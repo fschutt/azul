@@ -2,6 +2,13 @@ use std::fs;
 
 use super::*;
 
+fn programs_of(root: &Path, path: &str) -> BTreeSet<String> {
+    match Python::default().programs(&Scripts::of(root), path) {
+        Programs::Known(found) => found.as_ref().clone(),
+        Programs::TooMany => panic!("{path}: too many"),
+    }
+}
+
 fn list(text: &str) -> Vec<String> {
     named(text).programs.into_iter().collect()
 }
@@ -41,12 +48,32 @@ fn the_modules_and_the_scripts_next_to_a_script_are_read_with_it() {
     fs::write(scripts.join("a.py"), "import test_a\nsubprocess.run([\"jq\", \".\"])\n").unwrap();
     fs::write(scripts.join("sign.sh"), "grep -c x y | awk '{ print }'\nif true; then sed -n 1p z; fi\n").unwrap();
     fs::write(root.join("outside.py"), "run([\"curl\"])").unwrap();
-    let found = programs(&root, "scripts/test_a.py");
+    let found = programs_of(&root, "scripts/test_a.py");
     for name in ["jq", "grep", "awk", "sed"] {
         assert!(found.contains(name), "{name}: {found:?}");
     }
     assert!(!found.contains("curl"), "{found:?}");
-    assert!(programs(&root, "../x.py").is_empty());
-    assert!(programs(&root, "/etc/passwd").is_empty());
-    assert!(programs(&root, "scripts/none.py").is_empty());
+    assert!(programs_of(&root, "../x.py").is_empty());
+    assert!(programs_of(&root, "/etc/passwd").is_empty());
+    assert!(programs_of(&root, "scripts/none.py").is_empty());
+}
+
+#[test]
+fn a_script_is_taken_apart_once_and_there_is_an_end_of_the_scripts() {
+    let root = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-python-once-{}", std::process::id())));
+    fs::create_dir_all(&*root).unwrap();
+    fs::write(root.join("a.py"), "import b\n").unwrap();
+    fs::write(root.join("b.py"), "subprocess.run(['git', 'log'])\n").unwrap();
+    let (files, mut python) = (Scripts::of(&root), Python::default());
+    let mut of = |path: &str| match python.programs(&files, path) {
+        Programs::Known(found) => Some(found.iter().cloned().collect::<Vec<_>>()),
+        Programs::TooMany => None,
+    };
+    assert_eq!(of("a.py"), Some(vec!["git".to_string()]));
+    fs::write(root.join("b.py"), "subprocess.run(['tar', 'x'])\n").unwrap();
+    assert_eq!((of("a.py"), of("b.py")), (Some(vec!["git".to_string()]), Some(vec!["git".to_string()])));
+    for number in 0..MOST_SCRIPTS {
+        let _ = of(&format!("x{number}.py"));
+    }
+    assert_eq!((of("a.py").is_some(), of("one-more.py")), (true, None));
 }

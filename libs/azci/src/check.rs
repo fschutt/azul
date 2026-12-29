@@ -10,6 +10,7 @@
 //! Python script the programs that it starts by a name in its text are read (`python_reads`).
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
@@ -33,7 +34,8 @@ use crate::{
     job_scripts::Scripts,
     kvm,
     lanes::Reason,
-    native_linux, python_reads,
+    native_linux,
+    python_reads::{self, Programs, Python},
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, program_base, Command, Kind, Script, Shell},
     step_class::{self, Class, Context, Evidence, InScript, JobClass, Judgement, PathState},
@@ -58,6 +60,9 @@ const LONGEST_NOTE: usize = 2_000;
 const MOST_KEPT: usize = 256 << 20;
 /// The most calls of scripts that one job of a check follows, all matrix cells of the job together; the calls after that stay unread.
 const MOST_SCRIPT_CALLS: usize = 10_000;
+/// For a program that is started by its path, the commands before it are looked through for the one that made it: so many bytes of them for all
+/// programs of all jobs. A script of 200,000 such lines would look at the 200,000 lines before each of them.
+const MOST_LOOKED_THROUGH: u64 = 2 << 30;
 /// A script that one step calls this often or more is told in one diagnostic with its count.
 const MANY_CALLS: usize = 10;
 /// Diagnostics beyond this number are dropped.
@@ -285,6 +290,11 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         packages: Vec::new(),
         apt_commands: 0,
         evidence: Vec::new(),
+        evidence_of_cell: 0,
+        look: Cell::new(MOST_LOOKED_THROUGH),
+        python: Python::default(),
+        python_walked: BTreeSet::new(),
+        locks: cargo_git::Locks::default(),
         functions: BTreeSet::new(),
         artifacts: false,
         made: Vec::new(),
@@ -526,6 +536,15 @@ struct Checker<'a> {
     apt_commands: usize,
     /// What each command of each step is (`step_class`).
     evidence: Vec<Evidence>,
+    /// The first one of the cell being read.
+    evidence_of_cell: usize,
+    /// So many bytes of it may still be looked through for what made a program ([`MOST_LOOKED_THROUGH`]).
+    look: Cell<u64>,
+    python: Python,
+    /// The Python scripts that a step has started, by cell, step and path.
+    python_walked: BTreeSet<(String, Option<usize>, String)>,
+    /// The `Cargo.lock` files.
+    locks: cargo_git::Locks,
     /// Functions the script being read defines: a call of one is not a program.
     functions: BTreeSet<String>,
     /// The job being read downloads artifacts of earlier jobs.
@@ -594,6 +613,21 @@ pub fn reason_of_command(command: &Command) -> Option<(Reason, String)> {
         Some(found) => Some((Reason::Kernel, found.note)),
         None => reason_of_program(&command.program),
     }
+}
+
+/// The step and the text of the last of these commands that `is` looks for. Each one that is looked at takes its bytes out of `look`, and at 0 none is
+/// looked at any more.
+fn last_before(commands: &[Evidence], look: &Cell<u64>, is: &dyn Fn(&str, Option<Class>) -> bool) -> Option<(usize, String)> {
+    for command in commands.iter().rev() {
+        look.set(look.get().saturating_sub(64 + command.text.len() as u64));
+        if look.get() == 0 {
+            return None;
+        }
+        if let Some(step) = command.step.filter(|_| is(&command.text, command.judgement.class)) {
+            return Some((step, command.text.clone()));
+        }
+    }
+    None
 }
 
 /// What every job is, from the evidence of its commands: the highest class of its steps.
@@ -827,7 +861,7 @@ impl Checker<'_> {
         // a job of another system does not run here at all
         let here = self.target.platform.as_ref().is_some_and(|platform| platform.os == Os::Linux);
         let Some(root) = self.root.filter(|_| here) else { return };
-        let repositories = match cargo_git::needed(root, &self.folder, command, sub) {
+        let repositories = match self.locks.needed(root, &self.folder, command, sub) {
             Ok(repositories) => repositories,
             Err(why) => return self.add(site, Need::Program, "cargo", Verdict::Unsure, format!("whether its packages come from git is not known: {why}")),
         };
@@ -1047,12 +1081,7 @@ impl Checker<'_> {
             let path_state = |path: &str| files.map_or(PathState::Missing, |files| files.state(path));
             let programs_in = |language: &str, path: &str| files.map_or(InScript::NotThere, |files| files.programs_in(language, path));
             // the jobs are looked at one after the other: what is there of this one stands at the end
-            let first = self.evidence.iter().rposition(|e| e.cell != site.cell).map_or(0, |last| last + 1);
-            let earlier: Vec<(usize, String, Option<Class>)> = self.evidence[first..]
-                .iter()
-                .filter(|e| e.step.zip(site.step).is_some_and(|(a, b)| a <= b))
-                .map(|e| (e.step.unwrap_or(0), e.text.clone(), e.judgement.class))
-                .collect();
+            let earlier = |is: &dyn Fn(&str, Option<Class>) -> bool| last_before(&self.evidence[self.evidence_of_cell..], &self.look, is);
             let cx = Context {
                 path_state: &path_state,
                 programs_in: &programs_in,
@@ -1224,15 +1253,26 @@ impl Checker<'_> {
     /// The programs that a Python script of the checkout starts, as far as the tool list has them: the reading is a guess, so a program that
     /// is not there is no blocker.
     fn python(&mut self, site: &Site, command: &Command) {
-        let Some(root) = self.root else { return };
         let words = command.args.iter().map(|word| shell::unquote(word));
-        let files: Vec<String> = words.filter(|word| word.ends_with(".py") && !word.contains('$')).map(|word| word.trim_start_matches("./").to_string()).collect();
-        for file in files {
-            let inner = Site { job: site.job.clone(), cell: site.cell.clone(), step: site.step, via: Some(file.clone()) };
-            for program in python_reads::programs(root, &file) {
-                let (verdict, note) = self.program_verdict(&program);
+        let scripts: Vec<String> = words.filter(|word| word.ends_with(".py") && !word.contains('$')).map(|word| word.trim_start_matches("./").to_string()).collect();
+        for file in scripts {
+            let Some(files) = &self.files else { return };
+            // as a script of the shell, it is walked once for each step
+            if !self.python_walked.insert((site.cell.clone(), site.step, file.clone())) {
+                continue;
+            }
+            let programs = match self.python.programs(files, &file) {
+                Programs::Known(programs) => programs,
+                Programs::TooMany => {
+                    self.tell(format!("the jobs start more than {} Python scripts: which programs the ones after that start is not known", python_reads::MOST_SCRIPTS));
+                    return;
+                }
+            };
+            let inner = Site { job: site.job.clone(), cell: site.cell.clone(), step: site.step, via: Some(file) };
+            for program in programs.iter() {
+                let (verdict, note) = self.program_verdict(program);
                 if verdict <= Verdict::Patched {
-                    self.add(&inner, Need::Program, &program, verdict, note);
+                    self.add(&inner, Need::Program, program, verdict, note);
                 }
             }
         }
@@ -1444,6 +1484,7 @@ impl Checker<'_> {
 
     fn job(&mut self, workflow: &Workflow, job: &Job) {
         let site = Site { job: job.key.clone(), cell: job.id.clone(), step: None, via: None };
+        self.evidence_of_cell = self.evidence.len();
         match job.platform.os {
             Os::Linux => {}
             Os::Mac => self.add(
@@ -1580,6 +1621,11 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         packages: Vec::new(),
         apt_commands: 0,
         evidence: Vec::new(),
+        evidence_of_cell: 0,
+        look: Cell::new(MOST_LOOKED_THROUGH),
+        python: Python::default(),
+        python_walked: BTreeSet::new(),
+        locks: cargo_git::Locks::default(),
         functions: BTreeSet::new(),
         artifacts: false,
         made: ready::made(workflow),
@@ -1609,6 +1655,9 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         .collect();
     for line in repeated.into_iter().chain(checker.files.as_ref().and_then(Scripts::cut)) {
         checker.tell(line);
+    }
+    if checker.look.get() == 0 {
+        checker.tell(format!("the jobs start more programs by their path than azci looks at: {} MiB of the commands before them were looked through, and what made the others is not known", MOST_LOOKED_THROUGH >> 20));
     }
     let readiness = ready::judge(workflow, &checker.demands);
     let has_door = checker.reach.has_a_door();

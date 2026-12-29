@@ -101,8 +101,8 @@ pub struct Context<'a> {
     pub path_state: &'a dyn Fn(&str) -> PathState,
     /// Whether a script of the checkout starts programs, by its language and its path.
     pub programs_in: &'a dyn Fn(&str, &str) -> InScript,
-    /// The commands of the earlier steps of the job: step, text, class.
-    pub earlier: &'a [(usize, String, Option<Class>)],
+    /// The last command of the job before this one whose text and class are what is looked for: its step and its text.
+    pub earlier: &'a dyn Fn(&dyn Fn(&str, Option<Class>) -> bool) -> Option<(usize, String)>,
     /// Functions the script defines.
     pub functions: &'a BTreeSet<String>,
     /// The job downloads artifacts of earlier jobs.
@@ -732,23 +732,17 @@ fn execute_edge(command: &Command, cx: &Context<'_>) -> Judgement {
     if state == PathState::Binary {
         return Judgement::known(Class::Runner, format!("executes {path}, a binary of the checkout"));
     }
-    let built = cx
-        .earlier
-        .iter()
-        .rev()
-        .find(|(_, text, class)| matches!(class, Some(Class::Builder | Class::Runner)) && (text.contains("cargo") || text.contains("rustc") || text.contains("make") || text.contains("cmake") || text.contains("build")));
-    let written = cx.earlier.iter().rev().find(|(_, text, _)| {
-        let dir = path.split('/').next().unwrap_or(path);
-        text.contains(path) || (dir.len() > 2 && dir != "target" && text.contains(&format!("{dir}/")))
-    });
     let under_target = path.starts_with("target/") || path.contains("/target/");
     if under_target {
-        if let Some((step, text, _)) = built {
+        let builds = |text: &str, class: Option<Class>| matches!(class, Some(Class::Builder | Class::Runner)) && ["cargo", "rustc", "make", "build"].iter().any(|word| text.contains(word));
+        if let Some((step, text)) = (cx.earlier)(&builds) {
             let shown: String = text.chars().take(48).collect();
             return Judgement::known(Class::Runner, format!("executes {path}, built by step {} ({shown})", step + 1));
         }
     }
-    if let Some((step, _, _)) = written {
+    let folder = path.split_once('/').map(|(folder, _)| folder).filter(|folder| folder.len() > 2 && *folder != "target").map(|folder| format!("{folder}/"));
+    let writes = |text: &str, _: Option<Class>| text.contains(path) || folder.as_ref().is_some_and(|folder| text.contains(folder.as_str()));
+    if let Some((step, _)) = (cx.earlier)(&writes) {
         return Judgement::known(Class::Runner, format!("executes {path}, written by step {}", step + 1));
     }
     if cx.artifacts {

@@ -29,10 +29,11 @@ impl Place {
             let p = p.trim_start_matches("./");
             self.files.iter().find(|(name, _)| *name == p).map_or(InScript::NotThere, |(_, text)| in_script(language, text))
         };
+        let earlier = |is: &dyn Fn(&str, Option<Class>) -> bool| self.earlier.iter().rev().find(|(_, text, class)| is(text, *class)).map(|(step, text, _)| (*step, text.clone()));
         let cx = Context {
             path_state: &path_state,
             programs_in: &programs_in,
-            earlier: &self.earlier,
+            earlier: &earlier,
             functions: &self.functions,
             artifacts: self.artifacts,
             checkout: self.checkout,
@@ -181,7 +182,7 @@ fn what_cannot_be_said_is_unknown_and_never_guessed() {
     let cx = Context {
         path_state: &path_state,
         programs_in: &programs_in,
-        earlier: &place.earlier,
+        earlier: &|_| None,
         functions: &place.functions,
         artifacts: false,
         checkout: true,
@@ -318,7 +319,7 @@ fn judge_redirect(place: &Place) -> bool {
     let cx = Context {
         path_state: &path_state,
         programs_in: &programs_in,
-        earlier: &place.earlier,
+        earlier: &|_| None,
         functions: &place.functions,
         artifacts: false,
         checkout: true,

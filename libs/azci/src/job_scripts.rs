@@ -227,8 +227,7 @@ impl Scripts {
         let functions = step_class::functions_of(script);
         let path_state = |path: &str| self.state(path);
         let programs_in = |language: &str, path: &str| self.programs_in(language, path);
-        let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
-        let cx = Context { path_state: &path_state, programs_in: &programs_in, earlier: &earlier, functions: &functions, artifacts: false, checkout: true };
+        let cx = Context { path_state: &path_state, programs_in: &programs_in, earlier: &|_| None, functions: &functions, artifacts: false, checkout: true };
         // the first command that sends to GitHub, and the first that sends elsewhere
         let (mut to_github, mut elsewhere): (Option<String>, Option<String>) = (None, None);
         let (mut gh, mut more) = (false, false);

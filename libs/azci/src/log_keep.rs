@@ -136,8 +136,7 @@ pub fn class_of(command: &str) -> Option<Class> {
     let functions = step_class::functions_of(command);
     let path_state = |_: &str| PathState::Missing;
     let programs_in = |_: &str, _: &str| InScript::NotThere;
-    let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
-    let cx = Context { path_state: &path_state, programs_in: &programs_in, earlier: &earlier, functions: &functions, artifacts: false, checkout: false };
+    let cx = Context { path_state: &path_state, programs_in: &programs_in, earlier: &|_| None, functions: &functions, artifacts: false, checkout: false };
     let mut highest: Option<Class> = None;
     for command in shell::commands(command, Shell::Bash) {
         if let Some(judgement) = step_class::judge(&command, &cx) {
