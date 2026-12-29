@@ -270,6 +270,33 @@ mod inside {
         assert!(got(start(Lock::Off).unwrap()));
     }
 
+    /// A machine that has no `close_range`, for example a container whose own filter does not know the call. Here a filter of the test answers ENOSYS.
+    #[test]
+    fn a_start_on_a_machine_without_close_range() {
+        if std::env::var_os(PLACE).is_none() {
+            return;
+        }
+        let call = u32::try_from(libc::SYS_close_range).unwrap();
+        // load the number of the call; is it this one? ENOSYS : open
+        let steps = [(0x20, 0, 0, 0), (0x15, 0, 1, call), (0x06, 0, 0, 0x0005_0026), (0x06, 0, 0, 0x7FFF_0000)].map(|(code, jt, jf, k)| libc::sock_filter { code, jt, jf, k });
+        let filter = libc::sock_fprog { len: 4, filter: steps.as_ptr().cast_mut() };
+        // SAFETY: the filter lives until the call returns; both calls count for this thread, and the process ends after the test.
+        unsafe {
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong), 0);
+            assert_eq!(libc::syscall(libc::SYS_seccomp, 1u32, 0u32, &raw const filter), 0, "{}", io::Error::last_os_error());
+        }
+        let start = Start::new(&std::env::current_exe().unwrap(), &["--list".to_string()], None, &Reach::nothing(Lock::with(Setting::On).unwrap()));
+        println!("GOT {}", start.err().unwrap_or_else(|| "a start".to_string()));
+    }
+
+    #[test]
+    fn an_engine_that_would_keep_the_open_files_of_azci_does_not_start() {
+        let args = ["engine_lock::tests::inside::a_start_on_a_machine_without_close_range", "--exact", "--nocapture", "--test-threads", "1"];
+        let out = Command::new(std::env::current_exe().unwrap()).args(args).env(PLACE, "x").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(text.contains("GOT the lock of the engine: the open files of azci cannot be closed for it"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     /// Which sockets for the internet the program inside gets.
     #[test]
     fn the_sockets_inside() {

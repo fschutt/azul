@@ -159,6 +159,16 @@ fn rules_of(program: &Path, version: u32, reach: &Reach) -> Result<OwnedFd, Stri
     Ok(rules)
 }
 
+/// `CLOSE_RANGE_CLOEXEC`: the files stay open until the new process becomes another program.
+const AT_EXEC: u32 = 4;
+
+/// Closes every open file from the number `first` on, in the moment in which this process becomes another program. With 3 the engine keeps its input, its
+/// output and the errors, and gets none of the files that azci has open, for example the log of another job.
+fn close_the_rest(first: u32) -> io::Result<()> {
+    // SAFETY: plain numbers; the files are marked, and no memory is touched.
+    if unsafe { libc::syscall(libc::SYS_close_range, first, u32::MAX, AT_EXEC) } != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
 /// The answering side of the lock: it makes the connections of the engine once that runs.
 pub struct Watch {
     ear: Ear,
@@ -181,6 +191,9 @@ impl Watch {
 
 /// Puts the lock on the process that `command` starts.
 pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -> Result<Watch, String> {
+    // Asked here first, with a number that no open file has, because an error between fork and exec has no sentence. A container can have a filter of its
+    // own that does not know this call.
+    close_the_rest(u32::MAX).map_err(|e| format!("the lock of the engine: the open files of azci cannot be closed for it (close_range: {e})"))?;
     let rules = rules_of(program, version, reach)?;
     // the engine asks the DNS by itself only where no door does it
     let (sockets, internet) = match &reach.net {
@@ -193,8 +206,7 @@ pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -
     // SAFETY: the closure runs between fork and exec, takes no lock, allocates nothing and makes calls of the system only.
     unsafe {
         command.pre_exec(move || {
-            // files that somebody left open in azci: closed when the engine begins
-            libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32);
+            close_the_rest(3)?;
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
                 return Err(io::Error::last_os_error());
             }
