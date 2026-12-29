@@ -247,7 +247,7 @@ fn acme_plan(token: Option<&str>, names: &[&str]) -> Plan {
     let dns = token.map(|token| crate::acme_dns::Config::cloudflare(token.as_bytes().to_vec(), 0).unwrap());
     let way = if token.is_some() { crate::acme_site::Way::Dns } else { crate::acme_site::Way::Http };
     let settings = crate::acme_site::Settings { directory: "https://ca.test/d".to_string(), contact: None, terms: None, way, names: names.iter().map(|name| (*name).to_string()).collect() };
-    Plan { dns, ..Plan::new("pages.test", settings, &account, false, 2).unwrap() }
+    Plan { dns, ..Plan::new("pages.test", "main", settings, &account, false, 2).unwrap() }
 }
 
 #[test]
@@ -304,6 +304,7 @@ fn the_wait_for_the_report_begins_when_there_is_a_request_also_beside_a_certific
         fs::create_dir_all(site.join(folder)).unwrap();
     }
     fs::write(site.join("tls/bundle.pem"), "x").unwrap();
+    fs::write(site.join("acme-account"), "account-main-ca.test\n").unwrap();
     let go = |order: &str| {
         let start = std::time::Instant::now();
         let ran = acme_step(&tree, &acme_plan(None, &[]), Step::Go, order);
@@ -398,7 +399,7 @@ fn acme_off_takes_the_token_and_every_request_away_and_leaves_the_certificate() 
     for folder in ["state", "tls"] {
         fs::create_dir_all(site.join(folder)).unwrap();
     }
-    let gone = ["acme.txt", "acme-dns.txt", "acme-orderer", "state/acme-now", "state/acme-open", "state/acme-hold", "state/acme.txt"];
+    let gone = ["acme.txt", "acme-dns.txt", "acme-account", "acme-orderer", "state/acme-now", "state/acme-open", "state/acme-hold", "state/acme.txt"];
     let kept = ["tls/bundle.pem", "tls/from", "state/other"];
     for name in gone.iter().chain(&kept) {
         fs::write(site.join(name), "x").unwrap();

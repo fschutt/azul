@@ -24,13 +24,16 @@ fn settings() -> Settings {
     Settings { directory: DIRECTORY.to_string(), contact: None, terms: Some("https://ca.test/terms.pdf".to_string()), way: crate::acme_site::Way::Http, names: Vec::new() }
 }
 
+fn account_name() -> acme::AccountName {
+    acme::AccountName::of("main", DIRECTORY).unwrap()
+}
+
 /// A server that the owner's command has set up: the account key and its thumbprint, the settings of the site.
 fn server(dir: &TempDir, name: &str) -> Store {
     let proxy = Store::new(dir.path().join(name));
     let site = proxy.ensure_site(HOST).unwrap();
-    perm::make_private_dir(&proxy.acme_dir()).unwrap();
-    perm::write_file(&proxy.acme_account_file(), acme::key_pem(&account()).as_bytes(), 0o600, true).unwrap();
-    perm::write_file(&proxy.acme_thumbprint_file(), format!("{}\n", acme::thumbprint(&account())).as_bytes(), 0o600, true).unwrap();
+    acme_site::keep_account(&proxy, &account_name(), &acme::key_pem(&account()), &acme::thumbprint(&account())).unwrap();
+    acme_site::use_account(&site, &account_name()).unwrap();
     perm::write_file(&site.acme_file(), settings().to_text().as_bytes(), 0o600, true).unwrap();
     proxy
 }
@@ -166,7 +169,7 @@ fn the_files_are_private_and_the_account_key_is_in_no_line_of_the_log_nor_in_the
         assert_eq!(mode(&site.bundle_file()), 0o600);
         assert_eq!(mode(&site.tls_dir()), 0o700);
         assert_eq!(mode(&site.acme_state_file()), 0o600);
-        assert_eq!(mode(&proxy.acme_account_file()), 0o600);
+        assert_eq!(mode(&proxy.acme_account_file(&account_name())), 0o600);
         assert_eq!(mode(&proxy.acme_dir()), 0o700);
     }
 }
@@ -401,7 +404,7 @@ fn a_proxy_without_the_account_key_says_which_command_makes_it() {
     let dir = TempDir::new("azproxy-acme-serve");
     let proxy = server(&dir, "one");
     let authority = authority_of(&[&proxy]);
-    std::fs::remove_file(proxy.acme_account_file()).unwrap();
+    std::fs::remove_file(proxy.acme_account_file(&account_name())).unwrap();
     let log = pass(&proxy, &authority, &limits(), NOW, 1);
     assert!(log.iter().any(|line| line.contains("azproxy cert www.example.test --acme")), "{log:?}");
     assert_eq!(authority.state.lock().unwrap().orders, 0, "nothing was sent without the key");
@@ -804,7 +807,7 @@ fn the_further_names_over_http_are_answered_by_their_sites_and_in_one_certificat
 
 /// What `azproxy cert HOST --acme --root` puts in place for these settings.
 fn request(proxy: &Store, settings: Settings, dns: Option<acme_dns::Config>, now: u64) -> bool {
-    let plan = crate::acme_owner::Plan { dns, ..crate::acme_owner::Plan::new(HOST, settings, &account(), false, 30).unwrap() };
+    let plan = crate::acme_owner::Plan { dns, ..crate::acme_owner::Plan::new(HOST, "main", settings, &account(), false, 30).unwrap() };
     crate::acme_owner::install_local(proxy, &plan, now).unwrap()
 }
 

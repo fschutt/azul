@@ -8,7 +8,7 @@
 //! program and by no other. The command stops with one sentence for each server that cannot, with the command that fixes it.
 //!
 //! **What is sent.** The account key, over the standard input of `sh -s` (never an argument, never printed, never logged), into a
-//! folder of the server that only the service user can read: `<state>/acme/account.key`, mode 0600, owner the service user, folder 0700.
+//! folder of the server that only the service user can read: `<state>/acme/account-NETWORK-AUTHORITY.key`, mode 0600, owner the service user, folder 0700.
 //! The thumbprint of that key (public text) beside it. The settings of the site (`sites/HOST/acme.txt`): the authority's directory, the
 //! contact address when the person typed one, the terms the person agreed to.
 //!
@@ -67,6 +67,8 @@ pub const WAIT_MAX: u64 = 900;
 pub struct Plan {
     pub host: String,
     pub settings: acme_site::Settings,
+    /// The account of the network, or of the one proxy, that the site is kept with.
+    pub account: acme::AccountName,
     pub key_pem: Zeroizing<String>,
     pub thumbprint: String,
     /// Ask the authority now, whatever the certificate in place has left.
@@ -82,12 +84,14 @@ pub struct Plan {
 impl Plan {
     /// # Errors
     ///
-    /// A usage failure (64) for a host that is no name for a certificate.
-    pub fn new(host: &str, settings: acme_site::Settings, account: &Es256Key, renew: bool, wait_seconds: u64) -> Result<Plan, Failure> {
+    /// A usage failure (64) for a host that is no name for a certificate, and for a `scope` (the network or the proxy of the account) that is
+    /// no name.
+    pub fn new(host: &str, scope: &str, settings: acme_site::Settings, account: &Es256Key, renew: bool, wait_seconds: u64) -> Result<Plan, Failure> {
         if !acme::valid_name(host) {
             return Err(Failure::usage(format!("{host:?} is not a host name for a certificate: lower case letters, digits, - and . with at least one dot")));
         }
-        Ok(Plan { host: host.to_string(), settings, key_pem: acme::key_pem(account), thumbprint: acme::thumbprint(account), renew, wait_seconds, orderer: None, dns: None })
+        let name = acme::AccountName::of(scope, &settings.directory)?;
+        Ok(Plan { host: host.to_string(), settings, account: name, key_pem: acme::key_pem(account), thumbprint: acme::thumbprint(account), renew, wait_seconds, orderer: None, dns: None })
     }
 
     /// The plan for a server that takes the certificate of the server `orderer` and does not ask the authority for it: the same key and
@@ -293,9 +297,8 @@ pub fn install_local(proxy: &Store, plan: &Plan, now: u64) -> Result<bool, Failu
             let _ = std::fs::remove_file(acme_dns::file(&site));
         }
     }
-    perm::make_private_dir(&proxy.acme_dir())?;
-    perm::write_file(&proxy.acme_account_file(), plan.key_pem.as_bytes(), 0o600, true)?;
-    perm::write_file(&proxy.acme_thumbprint_file(), format!("{}\n", plan.thumbprint).as_bytes(), 0o600, true)?;
+    acme_site::keep_account(proxy, &plan.account, &plan.key_pem, &plan.thumbprint)?;
+    acme_site::use_account(&site, &plan.account)?;
     perm::write_file(&site.acme_file(), plan.settings.to_text().as_bytes(), 0o600, true)?;
     if plan.renew {
         perm::write_file(&site.acme_now_file(), b"", 0o600, true)?;
@@ -542,7 +545,7 @@ pub fn prepare(home: &Home, scope: &str, ask: &Ask<'_>, before: &[Before], agree
     // longest that a server has.
     let kept = || before.iter().filter_map(|one| one.dns_wait).max().unwrap_or(acme::DNS_WAIT_DEFAULT).min(acme::DNS_WAIT_MAX);
     let dns_wait = if way == Way::Dns { ask.dns.as_ref().map_or_else(kept, |dns| dns.wait) } else { 0 };
-    let plan = Plan { dns: ask.dns.clone(), ..Plan::new(ask.host, settings, &account, ask.renew, ask.wait_seconds + dns_wait)? };
+    let plan = Plan { dns: ask.dns.clone(), ..Plan::new(ask.host, scope, settings, &account, ask.renew, ask.wait_seconds + dns_wait)? };
     let _ = writeln!(out, "account of {scope} at {}: key {}", acme::host_name(&plan.settings.directory), plan.thumbprint);
     Ok(plan)
 }
@@ -709,6 +712,7 @@ mod remote {
             .replace("@MARKER@", &marker)
             .replace("@RENEW@", if plan.renew { "1" } else { "0" })
             .replace("@TRIES@", &tries.to_string())
+            .replace("@ACCOUNT@", plan.account.as_str())
             .replace("@KEY@", &format!("{key}{}", newline(key)))
             .replace("@SETTINGS@", &format!("{settings}{}", newline(&settings)));
         Ok(match text.split_once("@DNS@") {
@@ -749,9 +753,14 @@ fi
     const ARM: &str = r##"az_dir "$ROOT/sites" "$ROOT/sites/$SITE" "$ROOT/sites/$SITE/state" "$ROOT/sites/$SITE/tls" "$ROOT/acme"
 printf '%s\n' "$START" > "$TMP/hold"
 az_put 0600 "$ROOT/sites/$SITE/state/acme-hold" < "$TMP/hold"
-az_put 0600 "$ROOT/acme/account.key" < "$TMP/key"
+cat > "$TMP/account" <<'@MARKER@'
+@ACCOUNT@
+@MARKER@
+ACCOUNT=$(cat "$TMP/account")
+az_put 0600 "$ROOT/acme/$ACCOUNT.key" < "$TMP/key"
 sed -n 's/^AZ-ACME-THUMBPRINT=//p' "$TMP/check" > "$TMP/thumb"
-az_put 0600 "$ROOT/acme/account.thumbprint" < "$TMP/thumb"
+az_put 0600 "$ROOT/acme/$ACCOUNT.thumbprint" < "$TMP/thumb"
+az_put 0600 "$ROOT/sites/$SITE/acme-account" < "$TMP/account"
 ORDER=$(sed -n 's/^AZ-ACME-ORDER=//p' "$TMP/check")
 if [ -z "$ORDER" ]; then
   if [ "$($AS cat "$ROOT/sites/$SITE/acme.txt" 2> /dev/null)" = "$(cat "$TMP/settings")" ]; then ORDER=no; else ORDER=changed; fi
@@ -780,7 +789,8 @@ echo "AZ-SITE=$SITE"
     const GO: &str = r##"NEED=1
 TRY=yes
 open() { $AS test -f "$ROOT/sites/$SITE/state/acme-now" || $AS test -f "$ROOT/sites/$SITE/state/acme-open"; }
-order() { $AS "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$ROOT/acme/account.key" --settings-file "$ROOT/sites/$SITE/acme.txt" 2> /dev/null | sed -n 's/^AZ-ACME-ORDER=//p' | head -n 1; }
+ACCOUNT=$($AS cat "$ROOT/sites/$SITE/acme-account")
+order() { $AS "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$ROOT/acme/$ACCOUNT.key" --settings-file "$ROOT/sites/$SITE/acme.txt" 2> /dev/null | sed -n 's/^AZ-ACME-ORDER=//p' | head -n 1; }
 # A program that compares also keeps a request until it is fulfilled; one of an earlier version takes it away before it asks.
 KEEPS=$(order) || KEEPS=''
 if [ @RENEW@ = 0 ] && $AS test -f "$ROOT/sites/$SITE/tls/bundle.pem" && ! open; then NEED=0; fi
@@ -818,7 +828,7 @@ echo 'AZ-STATE=changed'
     /// Takes a site off ACME: the settings go first, so that a pass of the renewer that comes between finds a site that is not kept by it.
     const OFF: &str = r##"WAS=no
 if $AS test -f "$ROOT/sites/$SITE/acme.txt"; then WAS=yes; fi
-az_rm "$ROOT/sites/$SITE/acme.txt" "$ROOT/sites/$SITE/acme-dns.txt" "$ROOT/sites/$SITE/acme-orderer" "$ROOT/sites/$SITE/state/acme-now" "$ROOT/sites/$SITE/state/acme-open" "$ROOT/sites/$SITE/state/acme-hold" "$ROOT/sites/$SITE/state/acme.txt"
+az_rm "$ROOT/sites/$SITE/acme.txt" "$ROOT/sites/$SITE/acme-dns.txt" "$ROOT/sites/$SITE/acme-account" "$ROOT/sites/$SITE/acme-orderer" "$ROOT/sites/$SITE/state/acme-now" "$ROOT/sites/$SITE/state/acme-open" "$ROOT/sites/$SITE/state/acme-hold" "$ROOT/sites/$SITE/state/acme.txt"
 OUT=$($AS "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
 echo "AZ-ACME-WAS=$WAS"
 echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head -n 1)"
