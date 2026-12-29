@@ -112,6 +112,7 @@ impl Process {
             platform: Platform::Server,
             limits: Limits {
                 connect: Duration::from_millis(orders.connect_ms),
+                attempts: orders.attempts.unwrap_or(Limits::STANDARD.attempts),
                 ..Limits::STANDARD
             },
             provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),

@@ -284,6 +284,7 @@ impl Bench<'_> {
             space: space.to_string(),
             patience_secs: PATIENCE.as_secs(),
             connect_ms: millis(CONNECT),
+            attempts: None,
             steps,
         })
     }
@@ -313,7 +314,7 @@ impl Bench<'_> {
             });
             said.err().unwrap_or(why)
         };
-        let deadline = Instant::now() + LATE;
+        let mut late_since = None;
         let (told, end) = loop {
             let mut told = Vec::new();
             let hear = |line: &Line| {
@@ -337,7 +338,7 @@ impl Bench<'_> {
                     })?;
                     break (told, end);
                 }
-                HeadIs::Late if Instant::now() < deadline => {
+                HeadIs::Late if late_since.get_or_insert_with(Instant::now).elapsed() < LATE => {
                     self.files.say(&Event::HeadLate { client: name, head })?;
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
@@ -531,7 +532,7 @@ impl Bench<'_> {
 
     /// A node with another key than the client knows gets nothing from it, not even the credential. How much
     /// the client says is counted at the relay: a right node hears more than the length of the credential,
-    /// and this one less.
+    /// and this one less. Each attempt has a handshake of a few KB, so there is only one.
     async fn other_node(&self, name: &str, right: &Device, space: SpaceId) -> Result<(), String> {
         let first = self.nodes.names().into_iter().next();
         let door = self.nodes.door(&first.ok_or("the cluster has no node")?)?;
@@ -546,6 +547,7 @@ impl Bench<'_> {
                 .map_err(|e| format!("the relay: {e}"))?;
             let client = format!("{name}-{case}");
             let mut orders = self.orders(right, &client, space, vec![Step::ReadHead])?;
+            orders.attempts = Some(1);
             orders.nodes = vec![KnownNode {
                 id,
                 address: relay.address(),

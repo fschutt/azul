@@ -39,6 +39,8 @@ pub struct Orders {
     pub patience_secs: u64,
     /// How long a node may take for a new connection, in milliseconds.
     pub connect_ms: u64,
+    /// How often one question is asked in all; without it as often as an app does.
+    pub attempts: Option<u32>,
     pub steps: Vec<Step>,
 }
 

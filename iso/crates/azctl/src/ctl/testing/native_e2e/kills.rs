@@ -191,6 +191,7 @@ impl Round<'_, '_> {
             space: self.space.to_string(),
             patience_secs: WRITER_PATIENCE.as_secs(),
             connect_ms: millis(WRITER_CONNECT),
+            attempts: None,
             steps: vec![
                 Step::Store {
                     pack: kill.number,
