@@ -12,6 +12,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use super::TempDir;
 use crate::{
     config::{DatabaseEngine, SecretOptions},
+    database::no_other_address,
     runtime, ByteRange, DatabaseDrive, Drive, DriveError, ListRequest, ObjectInfo,
 };
 
@@ -334,6 +335,22 @@ fn a_server_database_needs_its_host_database_and_user_and_never_shows_its_passwo
     ));
 }
 
+/// A PGHOSTADDR in the environment sends a connection to its address, whatever host the drive names: the
+/// drive does not open then, so its password stays here.
+#[test]
+fn a_server_address_from_the_environment_does_not_take_the_password() {
+    use std::ffi::OsStr;
+    for free in [None, Some(OsStr::new(""))] {
+        assert!(no_other_address(free, "db.example").is_ok(), "{free:?}");
+    }
+    match no_other_address(Some(OsStr::new("203.0.113.9")), "db.example") {
+        Err(DriveError::InvalidConfig(why)) => {
+            assert!(why.contains("PGHOSTADDR") && why.contains("203.0.113.9") && why.contains("db.example"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// sqlx always trusts its compiled-in Mozilla roots: under an app that pinned or distrusted
 /// roots a PostgreSQL or MySQL database over TLS is refused when it opens (it would trust more
 /// than the app does); without TLS, or under the public roots, it opens.
@@ -451,16 +468,16 @@ fn database_with_rows(dir: &TempDir, tables: &[(&str, u32)]) -> PathBuf {
             .await
             .expect("a new database file");
         for (name, rows) in tables {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TABLE {name} (id INTEGER PRIMARY KEY, label TEXT)"
-            ))
+            )))
             .execute(&pool)
             .await
             .expect("a table");
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {rows}) \
                  INSERT INTO {name} (id, label) SELECT x, 'row ' || x FROM c"
-            ))
+            )))
             .execute(&pool)
             .await
             .expect("its rows");
