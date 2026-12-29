@@ -25,6 +25,8 @@ azlin-storage-azul = { path = "../storage-azul" }
 # A place (endpoint id and relay) as the ticket azul's endpoint dials.
 iroh-tickets = "1.0"
 iroh-base = "1"
+# The day a link ends. In Cargo.lock already, with the features azlin-appkit builds it with.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
 [dev-dependencies]
 azlin-storage = { path = "../storage", features = ["encryption", "testing"] }

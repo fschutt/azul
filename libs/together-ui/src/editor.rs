@@ -115,7 +115,8 @@ impl LiveDoc {
         if let Some(base) = base {
             news.doc = news.doc.take().map(|doc| self.both_or_beside(&base, &editor.doc, doc));
         }
-        looked.people = news.people.is_some() || self.says() != said;
+        let tells_news = self.tells_news(now);
+        looked.people = news.people.is_some() || tells_news;
         let people = everybody(self.people());
         match news.doc {
             Some(doc) if is_shown => {
