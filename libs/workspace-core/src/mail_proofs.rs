@@ -9,6 +9,7 @@ use azlin_update_flow::check::{Finding, Findings, Side};
 
 use crate::{
     mail_check::{Checked, Found, Proof, Way},
+    mail_update_words::said_of,
     words::Words,
 };
 
@@ -198,8 +199,8 @@ impl Round {
             let Some(test) = MailTest::of_proof(&line.proof, testers) else { continue };
             let finding = match line.found {
                 Found::Good => Finding::Works,
-                Found::Bad => Finding::Bad(said(&line.words)),
-                Found::NotTested => Finding::NotTested(said(&line.words)),
+                Found::Bad => Finding::Bad(said_of(&line.words)),
+                Found::NotTested => Finding::NotTested(said_of(&line.words)),
             };
             self.note(test, finding);
         }
@@ -230,17 +231,6 @@ impl Round {
         }
         out
     }
-}
-
-/// The sentence of a finding, as its key with what stands in it.
-fn said(words: &Words) -> String {
-    said_of(words).to_string()
-}
-
-/// A sentence of this library for the record of an update.
-#[must_use]
-pub fn said_of(words: &Words) -> azlin_update_flow::said::Said {
-    words.args.iter().fold(azlin_update_flow::said::Said::key(&words.key), |said, (name, value)| said.with(name, value))
 }
 
 #[cfg(test)]

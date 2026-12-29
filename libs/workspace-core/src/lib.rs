@@ -141,6 +141,10 @@ pub mod databases_backend_fake;
 pub mod limits;
 pub mod mail_check;
 pub mod mail_check_fake;
+pub mod mail_proofs;
+pub mod mail_update;
+mod mail_update_scripts;
+pub mod mail_update_words;
 #[cfg(feature = "mail-names")]
 pub mod mail_names;
 pub mod local_account;
@@ -238,6 +242,7 @@ mod stalwart_doors;
 pub mod stalwart_ssh;
 pub mod team;
 pub mod team_file;
+pub mod this_machine;
 pub mod timing;
 pub mod test_mail;
 pub mod upgrade;
