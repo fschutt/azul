@@ -12,7 +12,11 @@
 //! compare the two, and only then remove the old entry. Whatever fails before that leaves the old entry as it is, and the window says which key stays
 //! and why.
 
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+};
 
 use azul::prelude::*;
 use azul_appkit::{commands::Choice, l10n::t, pieces};
@@ -36,6 +40,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_commands::choice,
     ws_jobs::{Next, WsJob},
+    ws_key_records::Records,
     ws_lines::{Line, Place},
     ws_login::Job as LoginJob,
     ws_login_log as log,
@@ -51,6 +56,8 @@ pub(crate) struct Unnamed {
     pub(crate) quiet: Arc<dyn KeyringStore>,
     /// The gate of both, which remembers what was read.
     pub(crate) gate: KeyringGate,
+    /// The lists of this computer that name keys beside the workspace.
+    pub(crate) records: Records,
 }
 
 /// An entry that no program writes. A keyring that is locked says "I have to ask" about each name, also about this one.
@@ -197,9 +204,9 @@ pub(crate) struct Found {
 }
 
 impl Found {
-    /// The names of the keys that wait.
-    pub(crate) fn names(&self) -> BTreeSet<String> {
-        self.rows.iter().map(|row| row.name.clone()).collect()
+    /// The names of the keys that wait, and what the window calls each: "SSH key vps1".
+    pub(crate) fn waiting(&self) -> BTreeMap<String, String> {
+        self.rows.iter().map(|row| (row.name.clone(), title(&row.name))).collect()
     }
 
     fn to(&self, row: &Row) -> Option<To> {
@@ -211,8 +218,8 @@ impl Found {
     }
 }
 
-/// The names under which an earlier version may have kept a key for the workspace in `dir`. Blocking: it reads files.
-fn names(home: &Path, dir: &Path, id: &str, limits: &Limits) -> BTreeSet<String> {
+/// The names under which an earlier version may have kept a key for the workspace in `dir`, and the ones that `records` name. Blocking: it reads files.
+fn names(home: &Path, dir: &Path, records: &Records, id: &str, limits: &Limits) -> BTreeSet<String> {
     // The access to providers has the same names in every workspace. The SSH keys of a workspace that cannot be read are found at a later sign-in.
     let workspace = admin_model::look(dir, limits).unwrap_or_else(|words| {
         log::note(home, "old keys", id, &format!("the workspace was not read: {}", words.key));
@@ -225,8 +232,12 @@ fn names(home: &Path, dir: &Path, id: &str, limits: &Limits) -> BTreeSet<String>
     let of_workspace = crate::ws_recovery::names(&workspace).into_iter();
     let of_code = copied.into_iter().flat_map(|file| file.kept).map(|kept| (kept.service, kept.name));
     let next_server = crate::ws_vm_jobs::read_pending(dir).and_then(|pending| pending.key.store_name());
+    let beside = records.named();
+    for unread in &beside.unread {
+        log::note(home, "old keys", id, &format!("not read: {unread}"));
+    }
     let shared = of_workspace.chain(of_code).filter(|(service, _)| service == SHARED).map(|(_, name)| name);
-    shared.chain(next_server).filter(|name| account_key(name).is_some()).collect()
+    shared.chain(next_server).chain(beside.keys).filter(|name| account_key(name).is_some()).collect()
 }
 
 /// The account `id` signed in, and the person showed who they are: what an earlier version left without an account goes to it, or waits for an answer.
@@ -239,7 +250,7 @@ pub(crate) fn after_sign_in(job: &LoginJob, id: &str, accounts: &AccountsHere, l
     }
     // an error is no "it is not there"
     let is_there = |name: &String| !matches!(unnamed.quiet.get(name).map(|held| held.map(Zeroizing::new)), Ok(None));
-    let there: Vec<String> = names(&job.home, &job.dir, id, limits).into_iter().filter(is_there).collect();
+    let there: Vec<String> = names(&job.home, &job.dir, &unnamed.records, id, limits).into_iter().filter(is_there).collect();
     let known = accounts.all().map(|known| known.id().to_string());
     let known: Vec<String> = known.chain(account_remove::left_behind(&job.home, accounts)).collect();
     let whose = match accounts.old_keys() {
@@ -361,6 +372,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: OldKeysAct, out: &mut Vec<Effect>) {
     match act {
         OldKeysAct::Open => {
             if !ws.old_keys.rows.is_empty() {
+                // the button is on the sheet of the recovery code too
+                ws.close_sheet();
                 ws.sheet = Sheet::OldKeys;
             }
         }
@@ -405,6 +418,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         ws.close_sheet();
     }
     says_beside(ws);
+    ws.look_keys();
     // somebody signed out meanwhile: the next sign-in looks at everything anew
     if !has_moved || !ws.login.signed_in() {
         return Next::nothing();
@@ -412,6 +426,22 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     // the account may have access to a company now that it had none to a moment ago
     crate::ws_cloudflare::saved_tokens_changed(ws);
     Next { jobs: crate::ws_recovery::has_more_keys(ws), ..Next::nothing() }
+}
+
+/// For the pages of the recovery code and the backup: the keys of `titles` have no account yet, so they are not in it, and whoever moves to another
+/// computer now would leave them behind. The button asks whose they are. `None`: there is no such key.
+pub(crate) fn not_saved<'a>(app: &RefAny, titles: impl Iterator<Item = &'a String>) -> Option<Dom> {
+    let keys = titles.map(String::as_str).collect::<Vec<_>>().join(", ");
+    if keys.is_empty() {
+        return None;
+    }
+    let words = Words::new("azworkspace-old-keys-not-saved").arg("keys", keys);
+    let row = vec![
+        dot(Level::Warn),
+        pieces::block("flex-grow: 1; min-width: 0px; font-size: 13px;", pieces::text(say(&words))),
+        button(app, "azworkspace-access-assign", "workspace-old-keys-open", Act::OldKeys(OldKeysAct::Open)),
+    ];
+    Some(pieces::flex_row("gap: 10px; align-items: center;", row).with_id("workspace-old-keys-not-saved"))
 }
 
 /// One key: what it is, whom it goes to, and why it stayed.
@@ -438,6 +468,11 @@ fn row(ws: &Ws, app: &RefAny, at: usize, row: &Row) -> Dom {
         }
     }
     let mut rows = vec![pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", line)];
+    // The servers know one such key. An account without it makes one of its own at the next change, and the servers do not take that one.
+    let is_signing = matches!(account_key(&row.name), Some((AccountKey::Signing, _)));
+    if is_signing && found.accounts.len() > 1 && matches!(row.whom, Whom::Account(_)) {
+        rows.push(plain(&t("azworkspace-old-keys-signing-one")).with_id(format!("workspace-old-keys-{at}-others")));
+    }
     if let Some(stays) = &row.trouble {
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t(stays.words()))]).with_id(format!("workspace-old-keys-{at}-stays")));
     }

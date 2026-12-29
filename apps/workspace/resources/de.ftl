@@ -3931,7 +3931,7 @@ azworkspace-forget-line = { $name } von diesem Computer entfernen
 azworkspace-forget-yes = Konto entfernen
 azworkspace-forget-stays = Die Server, die Laufwerke und die anderen Konten bleiben, wie sie sind.
 azworkspace-forget-stays-last = Die Server und die Laufwerke bleiben, wie sie sind.
-azworkspace-forget-stays-here = Die Schlüssel Ihrer Server und Websites, die Anmeldungen bei Ihren Anbietern und die Geheimnisse für Builds bleiben auf diesem Computer.
+azworkspace-forget-stays-here = Die Schlüssel Ihrer Server und Websites, die Anmeldungen bei Ihren Anbietern und die Geheimnisse für Builds bleiben auf diesem Computer. Die SSH-Schlüssel und Anmeldungen des Kontos funktionieren erst wieder, wenn Sie es mit dem Wiederherstellungscode zurückholen.
 azworkspace-forget-no-code = Es gibt keinen Wiederherstellungscode. Ohne ihn kann niemand dieses Konto zurückholen.
 azworkspace-forget-code-unknown = Ob Ihr Wiederherstellungscode noch gilt, ließ sich nicht prüfen. Erstellen Sie zuerst einen neuen, sonst ist dieses Konto vielleicht für immer verloren.
 azworkspace-forget-checking = Es wird geprüft, ob das Konto Ihnen gehört
@@ -3994,7 +3994,7 @@ azworkspace-recovery-copy-rest = Schlüssel aufnehmen
 azworkspace-recovery-what = Mit diesem Code und einer Kopie dieses Ordners können Sie den Arbeitsbereich und seine Schlüssel auf einem anderen Computer wiederherstellen. Schreiben Sie den Code jetzt auf: Er wird nicht noch einmal gezeigt.
 azworkspace-recovery-dead = Der Wiederherstellungscode gilt nicht mehr
 azworkspace-recovery-files = Diese Zugänge kann der Code nicht wiederherstellen, weil sie als Dateien gespeichert sind: { $files }
-azworkspace-recovery-left = Der Code gilt ab jetzt. Diese Schlüssel sind nicht auf diesem Computer, nur der ältere Code öffnet sie: { $keys }. Die ältere Datei ist { $file }.
+azworkspace-recovery-left = Der Code gilt ab jetzt. Diese Schlüssel öffnet nur der ältere Code: { $keys }. Die ältere Datei ist { $file }.
 azworkspace-recovery-not-back = Diese Schlüssel wurden nicht wiederhergestellt: { $keys }. Sie sind beschädigt, oder dieser Computer hat andere unter denselben Namen.
 azworkspace-recovery-stores = Die Liste der Ablagen für Geheimnisse lässt sich nicht lesen, ihre Schlüssel würden fehlen. Es wurde kein Code erstellt.
 azworkspace-recovery-code = Wiederherstellungscode
@@ -4025,6 +4025,8 @@ azworkspace-old-keys-line = { $count ->
    *[other] { $count } Schlüssel aus einer früheren Version gehören noch keinem Konto
 }
 azworkspace-old-keys-beside = Ihr Konto hat neuere Schlüssel mit demselben Namen und benutzt diese. Die älteren bleiben im Schlüsselbund: { $keys }.
+azworkspace-old-keys-not-saved = Nicht enthalten, weil sie noch keinem Konto gehören: { $keys }
+azworkspace-old-keys-signing-one = Die anderen Konten können die Einstellungen Ihrer Server dann nicht mehr ändern.
 azworkspace-old-keys-asks = Der Schlüsselbund braucht für diesen Schlüssel Ihre Erlaubnis.
 azworkspace-old-keys-not-read = Dieser Schlüssel ließ sich nicht lesen. Er wurde nicht geändert.
 azworkspace-old-keys-not-written = Dieser Schlüssel ließ sich nicht für das Konto speichern. Der alte Eintrag wurde nicht geändert.
@@ -4179,7 +4181,7 @@ azworkspace-copy-saved = Sicherung gespeichert: { $path }. Sie öffnet sich nur 
         [yes] { " " }Sie stellt einen eigenen Arbeitsbereich wieder her, nicht den gemeinsamen.
        *[no] { "" }
     }
-azworkspace-copy-saved-without = Sicherung gespeichert: { $path }. Sie öffnet sich nur mit Ihrem aktuellen Wiederherstellungscode. Diese Dateien sind nicht darin: { $files }. Speichern Sie eine neue Sicherung, wenn Server oder Schlüssel dazukommen oder Sie den Code ersetzen.{ $shared ->
+azworkspace-copy-saved-without = Sicherung gespeichert: { $path }. Sie öffnet sich nur mit Ihrem aktuellen Wiederherstellungscode. Nicht darin sind: { $without }. Speichern Sie eine neue Sicherung, wenn Server oder Schlüssel dazukommen oder Sie den Code ersetzen.{ $shared ->
         [yes] { " " }Sie stellt einen eigenen Arbeitsbereich wieder her, nicht den gemeinsamen.
        *[no] { "" }
     }

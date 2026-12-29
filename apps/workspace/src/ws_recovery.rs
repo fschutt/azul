@@ -4,6 +4,7 @@
 //! While no code was written down, a line at the foot of the window says so. The code is shown once and kept nowhere.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -35,6 +36,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{work, Act, Effect, PathKind},
     ws_jobs::{Next, WsJob},
+    ws_key_records::Records,
     ws_keystore::OfAccount,
     ws_lines::{CodeNeed, Line, Place},
     ws_look::{button, controls, dot, field, path_field, plain, primary, say},
@@ -238,7 +240,8 @@ pub(crate) fn names(workspace: &Workspace) -> Vec<(String, String)> {
 /// `anew`: the keys of the servers and websites are copied again, for a backup with the ones that are in the keyring now.
 fn fill(file: &mut RecoveryFile, names: &[(String, String)], keyrings: &Keyrings, copies: &CopyKey, by_itself: bool, anew: bool) -> Result<(usize, usize), Words> {
     let (mut count, mut left) = (0, 0);
-    for (service, name) in names {
+    // the zone of two websites is named twice, and a key without a copy counts once
+    for (service, name) in names.iter().collect::<BTreeSet<_>>() {
         let is_missing = |file: &RecoveryFile| !file.holds(service, name, copies) || (anew && service == OWNER);
         let Some(keyring) = keyrings.of(service).filter(|_| is_missing(file)) else { continue };
         let found = match keyring.get(name) {
@@ -277,8 +280,10 @@ pub(crate) struct Job {
     left: Arc<std::sync::atomic::AtomicUsize>,
     keyrings: Keyrings,
     names: Vec<(String, String)>,
-    /// The keys that an earlier version left and that no account has yet: they are in no copy.
-    waiting: std::collections::BTreeSet<String>,
+    /// The keys that an earlier version left and that no account has yet, and what the window calls each: they are in no new copy.
+    waiting: BTreeMap<String, String>,
+    /// The lists of this computer that name keys beside the workspace.
+    records: Records,
     stores: Arc<dyn SecretStores>,
     dir: PathBuf,
     /// The account that is signed in.
@@ -343,7 +348,8 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
     // One that lies elsewhere is not in the folder, and in no copy of it.
     let elsewhere: Vec<String> = stores.iter().map(|store| &store.address).filter(|address| std::path::Path::new(address).is_absolute() && !std::path::Path::new(address).starts_with(&ci)).cloned().collect();
     names.extend(stores.into_iter().flat_map(|store| [format!("token:{}@{}", store.name, store.address), store.keyring_id]).map(|name| (CI.to_string(), name)));
-    names.retain(|(service, name)| service != SHARED || !job.waiting.contains(name));
+    names.extend(job.records.named().keys.into_iter().map(|name| (SHARED.to_string(), name)));
+    names.retain(|(service, name)| service != SHARED || !job.waiting.contains_key(name));
     let Task::Code(code) = &job.task else {
         let Some((mut file, proof)) = mine(&job.dir, &job.proven) else {
             return match &job.task {
@@ -367,13 +373,14 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
         made.copy.write(&path)?;
         // The backup is there. Where this note cannot be written the open point stays, and another backup is saved.
         let _stays_open = recovery::save(&job.dir, &file);
-        let without = [made.without, elsewhere].concat();
+        let waiting: Vec<String> = job.waiting.iter().filter(|(name, _)| !file.has(SHARED, name)).map(|(_, title)| title.clone()).collect();
+        let without = [waiting, made.without, elsewhere].concat();
         let shared = match made.shared {
             Shared::Yes => "yes",
             Shared::No => "no",
         };
         let key = if without.is_empty() { "azworkspace-copy-saved" } else { "azworkspace-copy-saved-without" };
-        return Ok(Some(Words::new(key).arg("path", path.display()).arg("files", without.join(", ")).arg("shared", shared)));
+        return Ok(Some(Words::new(key).arg("path", path.display()).arg("without", without.join(", ")).arg("shared", shared)));
     };
     let text = shared.get(ACCOUNT_KEY_NAME).map_err(|_| failed(ACCOUNT_KEY_NAME))?.map(Secret::from_string).ok_or_else(|| Words::new("azworkspace-login-no-key"))?;
     let keys = keys_of_text(&text)?;
@@ -386,7 +393,7 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
     let older = recovery::load(&job.dir).ok().flatten();
     let before: Vec<(String, String)> = older.iter().flat_map(|file| &file.kept).map(|kept| (kept.service.clone(), kept.name.clone())).collect();
     names.extend(before.iter().cloned());
-    names.retain(|(service, name)| service != SHARED || !job.waiting.contains(name));
+    names.retain(|(service, name)| service != SHARED || !job.waiting.contains_key(name));
     let mut file = RecoveryFile::new(code, &id, &keys, &mut OsRng, job.now)?;
     fill(&mut file, &names, &job.keyrings, &copies, false, false)?;
     let left: Vec<&str> = before.iter().filter(|(service, name)| !file.has(service, name)).map(|(_, name)| name.as_str()).collect();
@@ -626,6 +633,8 @@ pub(crate) struct RecoveryUi {
     pub(crate) asks: Asks,
     /// How many keys of this computer have no copy for the code.
     pub(crate) left: usize,
+    /// The keys of an earlier version that no account has yet and that the code does not bring back: what the window calls them.
+    waits: Vec<String>,
     pub(crate) keys: KeysBackup,
     /// The files of a copy lie here since a press on this page, and nobody has signed in yet: what he hears then.
     pub(crate) back: Option<Back>,
@@ -681,14 +690,19 @@ impl Ws {
         self.look_keys();
     }
 
-    /// Looks whether the keys of the servers and websites are in a backup that the newest code opens. No keyring is asked.
+    /// Looks whether the keys of the servers and websites are in a backup that the newest code opens, and which keys the code does not bring back
+    /// because they have no account yet. No keyring is asked.
     pub(crate) fn look_keys(&mut self) {
         let here = self.services.proxy_home.clone().map(|home| azproxy::keychain::Keychain::noted(&azproxy::home::Home::new(home))).unwrap_or_default();
+        let waiting = self.old_keys.waiting();
+        let file = if here.is_empty() && waiting.is_empty() { None } else { recovery::load(&self.dir).ok().flatten().filter(|_| self.recovery.is_made == Some(true)) };
+        self.recovery.waits = waiting.into_iter().filter(|(name, _)| !file.as_ref().is_some_and(|file| file.has(SHARED, name))).map(|(_, title)| title).collect();
         self.recovery.keys = if here.is_empty() {
             KeysBackup::NoKeys
+        } else if file.is_some_and(|file| here.iter().all(|name| file.is_backed_up(OWNER, name))) {
+            KeysBackup::Saved
         } else {
-            let file = recovery::load(&self.dir).ok().flatten().filter(|_| self.recovery.is_made == Some(true));
-            if file.is_some_and(|file| here.iter().all(|name| file.is_backed_up(OWNER, name))) { KeysBackup::Saved } else { KeysBackup::NotSaved }
+            KeysBackup::NotSaved
         };
     }
 
@@ -697,7 +711,7 @@ impl Ws {
             Task::Fill => self.services.quiet_keyrings(),
             Task::Rest | Task::Code(_) | Task::Copy(_) => self.services.keyrings(),
         };
-        WsJob::Recovery(Box::new(Job { task, left: Arc::default(), keyrings, names: names(&self.workspace), waiting: self.old_keys.names(), stores: self.services.secrets.stores.clone(), dir: self.dir.clone(), account: self.login.signed_in_id().map(str::to_string), proven: self.services.proven.clone(), now: azul_appkit::update::unix_now() }))
+        WsJob::Recovery(Box::new(Job { task, left: Arc::default(), keyrings, names: names(&self.workspace), waiting: self.old_keys.waiting(), records: self.services.unnamed.as_ref().map(|unnamed| unnamed.records.clone()).unwrap_or_default(), stores: self.services.secrets.stores.clone(), dir: self.dir.clone(), account: self.login.signed_in_id().map(str::to_string), proven: self.services.proven.clone(), now: azul_appkit::update::unix_now() }))
     }
 }
 
@@ -836,6 +850,9 @@ pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
             ],
         ));
     }
+    if is_made {
+        rows.extend(crate::ws_old_keys::not_saved(app, ws.recovery.waits.iter()));
+    }
     rows
 }
 
@@ -845,6 +862,7 @@ fn copy_page(ws: &Ws, app: &RefAny) -> Dom {
         plain(&t("azworkspace-copy-what")),
         path_field(app, Field::RecoveryPath, &ws.drafts.recovery_path, "azworkspace-copy-folder", "azworkspace-copy-folder-placeholder", "workspace-copy-folder", PathKind::Folder),
     ];
+    rows.extend(crate::ws_old_keys::not_saved(app, ws.recovery.waits.iter()));
     rows.extend(ws.recovery.problem.as_ref().map(problem));
     rows.push(controls(vec![
         button(app, "azworkspace-close", "workspace-copy-later", Act::CloseSheet),
@@ -883,11 +901,12 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
         code_field(ws, app),
     ];
     // A login that is a file is not in the keyring: nothing here has a copy of it.
-    let files: std::collections::BTreeSet<&str> = ws.workspace.servers.iter().filter_map(|server| server.key.as_ref()).filter(|key| key.store_name().is_none()).map(|key| key.path.as_str()).collect();
+    let files: BTreeSet<&str> = ws.workspace.servers.iter().filter_map(|server| server.key.as_ref()).filter(|key| key.store_name().is_none()).map(|key| key.path.as_str()).collect();
     if !files.is_empty() {
         let files = files.into_iter().collect::<Vec<_>>().join(", ");
         rows.push(plain(&azul_appkit::l10n::t_args("azworkspace-recovery-files", &[("files", azul_appkit::l10n::Arg::from(files))])).with_id("workspace-recovery-files"));
     }
+    rows.extend(crate::ws_old_keys::not_saved(app, ws.old_keys.waiting().values()));
     rows.extend(ws.recovery.problem.as_ref().map(problem));
     rows.push(controls(vec![
         button(app, "azworkspace-cancel", "workspace-sheet-cancel", Act::CloseSheet),

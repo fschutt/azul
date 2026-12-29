@@ -170,7 +170,7 @@ impl Services {
         let keyring = OfAccount::new(asking.clone(), quiet.clone(), owner);
         let owner_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).of_this_session());
         let timer_keyring = OfAccount::new(quiet.clone(), quiet.clone(), owner);
-        let unnamed = Some(crate::ws_old_keys::Unnamed { asking, quiet, gate: gate.clone() });
+        let unnamed = Some(crate::ws_old_keys::Unnamed { asking, quiet, gate: gate.clone(), records: crate::ws_key_records::Records::of_this_computer() });
         let timer_owner: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never).of_this_session());
         let proven = crate::ws_recovery::Proven::default();
         let with_copy = |keyring: Arc<dyn KeyringStore>, service: &'static str| match dir {

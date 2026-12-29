@@ -233,6 +233,7 @@ mod ws_save;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
+mod ws_key_records;
 mod ws_key_work;
 mod ws_keys_ui;
 mod ws_sshkeys;

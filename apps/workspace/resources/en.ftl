@@ -3931,7 +3931,7 @@ azworkspace-forget-line = Remove { $name } from this computer
 azworkspace-forget-yes = Remove account
 azworkspace-forget-stays = The servers, the drives and the other accounts stay as they are.
 azworkspace-forget-stays-last = The servers and the drives stay as they are.
-azworkspace-forget-stays-here = The keys of your servers and websites, the sign-ins of your providers and the secrets for builds stay on this computer.
+azworkspace-forget-stays-here = The keys of your servers and websites, the sign-ins of your providers and the secrets for builds stay on this computer. The SSH keys and sign-ins of the account work again only when you restore it with the recovery code.
 azworkspace-forget-no-code = There is no recovery code. Without one nobody can bring this account back.
 azworkspace-forget-code-unknown = Whether your recovery code still works could not be checked. Create another one first, or this account may be lost for good.
 azworkspace-forget-checking = Checking that the account is yours
@@ -3994,7 +3994,7 @@ azworkspace-recovery-copy-rest = Include keys
 azworkspace-recovery-what = With this code and a copy of this folder you can restore the workspace and its keys on another computer. Write the code down now: it is not shown again.
 azworkspace-recovery-dead = The recovery code is no longer valid
 azworkspace-recovery-files = The code cannot restore these logins because they are stored as files: { $files }
-azworkspace-recovery-left = The code works from now on. These keys are not on this computer, and only the older code opens them: { $keys }. The older file is { $file }.
+azworkspace-recovery-left = The code works from now on. Only the older code opens these keys: { $keys }. The older file is { $file }.
 azworkspace-recovery-not-back = These keys were not restored: { $keys }. They are damaged, or this computer has others under the same names.
 azworkspace-recovery-stores = The list of the secret stores cannot be read, so their keys would be missing. No code was created.
 azworkspace-recovery-code = Recovery code
@@ -4025,6 +4025,8 @@ azworkspace-old-keys-line = { $count ->
    *[other] { $count } keys from an earlier version belong to no account yet
 }
 azworkspace-old-keys-beside = Your account has newer keys of the same name and uses those. The older ones stay in the keychain: { $keys }.
+azworkspace-old-keys-not-saved = Not included, because they belong to no account yet: { $keys }
+azworkspace-old-keys-signing-one = The other accounts can then no longer change the settings of your servers.
 azworkspace-old-keys-asks = The keychain needs your permission for this key.
 azworkspace-old-keys-not-read = This key could not be read. It was not changed.
 azworkspace-old-keys-not-written = This key could not be saved for the account. The old entry was not changed.
@@ -4179,7 +4181,7 @@ azworkspace-copy-saved = Backup saved: { $path }. It opens only with your curren
         [yes] { " " }It restores a workspace of your own, not the shared one.
        *[no] { "" }
     }
-azworkspace-copy-saved-without = Backup saved: { $path }. It opens only with your current recovery code. These files are not in it: { $files }. After you add servers or keys, or replace the code, save a new backup.{ $shared ->
+azworkspace-copy-saved-without = Backup saved: { $path }. It opens only with your current recovery code. These are not in it: { $without }. After you add servers or keys, or replace the code, save a new backup.{ $shared ->
         [yes] { " " }It restores a workspace of your own, not the shared one.
        *[no] { "" }
     }

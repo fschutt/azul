@@ -21,6 +21,7 @@ use crate::{
     ws::{Maker, Services, Ws},
     ws_actions::{reduce, Act, Effect},
     ws_jobs::WsJob,
+    ws_key_records::Records,
     ws_keystore::{OfAccount, Owner},
     ws_old_keys::Unnamed,
     ws_person::SystemCheck,
@@ -260,6 +261,7 @@ impl Mac {
     /// The services of a real run of the program, behind a closed gate.
     pub(crate) fn services(&self, home: &Path) -> Services {
         let (mac, person) = (self.clone(), self.person_there());
+        let records = Records { azproxy: Some(home.join("proxy")), azci: Some(home.join("azci")) };
         let maker: Maker = Arc::new(move |gate, dir, owner| {
             let keyring = |service: &'static str, is_quiet: bool| -> Arc<dyn KeyringStore> {
                 Arc::new(GatedKeyring::new(Mac { is_quiet, ..mac.of(service) }, gate.clone()).of_this_session())
@@ -273,7 +275,7 @@ impl Mac {
                 timer_keyring: OfAccount::new(quiet.clone(), quiet.clone(), owner),
                 owner_keyring: with_copy(keyring(pages, false), pages),
                 timer_owner: keyring(pages, true),
-                unnamed: Some(Unnamed { asking, quiet, gate: gate.clone() }),
+                unnamed: Some(Unnamed { asking, quiet, gate: gate.clone(), records: records.clone() }),
                 gate: gate.clone(),
                 proven: proven.clone(),
                 secrets: crate::ws_secrets::SecretServices { system: Some(person.clone()), ..crate::ws_secrets::SecretServices::sample() },

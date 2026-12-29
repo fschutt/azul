@@ -15,6 +15,7 @@ use crate::{
     ws_keystore::KeyringKeys,
     ws_login::LoginAct,
     ws_mac_test::{texts, AtDialog, Mac, Person},
+    ws_recovery::RecoveryAct,
 };
 
 const KEY_ID: &str = "00112233445566778899aabbccddeeff";
@@ -126,7 +127,12 @@ fn with_two_accounts_the_window_asks_and_nobody_gets_a_key_for_coming_first() {
     assert_eq!((lines(&ws).len(), mac.peek(HETZNER).as_deref()), (1, Some("token of hetzner")));
     press(&mut ws, Act::OldKeys(OldKeysAct::Open));
     press(&mut ws, Act::OldKeys(OldKeysAct::For { name: HETZNER.to_string(), whom: Whom::Account(anna.clone()) }));
+    // the servers know one key that signs: whoever gives it to one account hears what the others lose
+    let others_lose = |ws: &Ws| said(ws).iter().any(|text| text == "The other accounts can then no longer change the settings of your servers.");
+    press(&mut ws, Act::OldKeys(OldKeysAct::For { name: SIGNING_KEY_NAME.to_string(), whom: Whom::Account(ben.clone()) }));
+    assert!(others_lose(&ws));
     press(&mut ws, Act::OldKeys(OldKeysAct::For { name: SIGNING_KEY_NAME.to_string(), whom: Whom::All }));
+    assert!(!others_lose(&ws));
     press(&mut ws, Act::OldKeys(OldKeysAct::Assign));
     assert!(ws.sheet == Sheet::None && lines(&ws).is_empty());
     assert_eq!((held(&ws, HETZNER), mac.peek(HETZNER), mac.peek(SIGNING_KEY_NAME)), (Ok(None), None, None));
@@ -142,6 +148,70 @@ fn with_two_accounts_the_window_asks_and_nobody_gets_a_key_for_coming_first() {
     press(&mut ws, Act::OldKeys(OldKeysAct::For { name: SSH.to_string(), whom: Whom::Account(anna) }));
     press(&mut ws, Act::OldKeys(OldKeysAct::Assign));
     assert_eq!((held(&ws, SSH).expect("read").as_deref(), mac.peek(SSH)), (Some("login of web"), None));
+}
+
+/// Anna took the server out of her workspace, and AzCI on it goes on: only the list of AzCI names the key that opens it.
+#[test]
+fn a_key_that_only_another_list_names_gets_its_account_too() {
+    const RUNNER: &str = "azlin-workspace-ssh-runner-ffeeddccbbaa99887766554433221100";
+    let (mac, home, id) = anna("old-keys-lists");
+    mac.put(RUNNER, "login of runner");
+    let nodes = home.path().join("azci/nodes");
+    std::fs::create_dir_all(&nodes).expect("a folder");
+    std::fs::write(nodes.join("runner"), format!("login=me@203.0.113.9\nport=22\nkey=store:{RUNNER}\n")).expect("written");
+    let mut ws = mac.start(&home);
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!((mac.peek(&entry_of(&id, RUNNER)).as_deref(), mac.peek(RUNNER)), (Some("login of runner"), None));
+    assert_eq!(held(&ws, RUNNER).expect("read").as_deref(), Some("login of runner"));
+}
+
+/// Anna presses "Not now", makes a recovery code and a backup, and wants to move to a new computer. The keys that wait are not in them. Each page on
+/// that way says so before she relies on it, and once she said that they are hers, the next backup has them.
+#[test]
+fn a_backup_names_the_keys_that_are_not_in_it() {
+    const MISSING: &str = "SSH key web, Access to hetzner";
+    let _english = crate::l10n::in_english();
+    let (mac, home, anna) = anna("old-keys-backup");
+    let mut ws = mac.start(&home);
+    login(&mut ws, LoginAct::Create);
+    press(&mut ws, Act::CloseSheet);
+    login(&mut ws, LoginAct::SignOut);
+    login(&mut ws, LoginAct::Choose(anna.clone()));
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!(troubles(&ws), [(SSH, None), (HETZNER, None)]);
+    press(&mut ws, Act::CloseSheet);
+
+    let sentence = format!("Not included, because they belong to no account yet: {MISSING}");
+    let on_the_sheet = |ws: &Ws| texts(&[crate::ws_recovery::sheet(ws, &RefAny::new(())).1]).contains(&sentence);
+    let in_the_settings = |ws: &Ws| texts(&crate::ws_recovery::setting(ws, &RefAny::new(()))).contains(&sentence);
+    press(&mut ws, Act::Recovery(RecoveryAct::Open));
+    assert!(on_the_sheet(&ws), "before the code is written down");
+    ws.drafts.recovery_code = ws.recovery.code.as_ref().expect("a code").to_string();
+    press(&mut ws, Act::Recovery(RecoveryAct::Save));
+    assert!(ws.recovery.problem.is_none() && ws.sheet == Sheet::Recovery && on_the_sheet(&ws), "before the backup is saved");
+    let stick = TempDir::new("old-keys-backup-stick");
+    let backup = |ws: &mut Ws| {
+        ws.drafts.recovery_path = stick.path().display().to_string();
+        press(ws, Act::Recovery(RecoveryAct::SaveCopy));
+        let said = ws.notice.clone().expect("what became of it");
+        (said.key.clone(), said.get("without").unwrap_or_default().to_string())
+    };
+    assert_eq!(backup(&mut ws), ("azworkspace-copy-saved-without".to_string(), MISSING.to_string()));
+    assert!(in_the_settings(&ws));
+
+    press(&mut ws, Act::Recovery(RecoveryAct::OpenCopy));
+    press(&mut ws, Act::OldKeys(OldKeysAct::Open));
+    assert_eq!(ws.sheet, Sheet::OldKeys, "the button beside the sentence");
+    for name in [SSH, HETZNER] {
+        press(&mut ws, Act::OldKeys(OldKeysAct::For { name: name.to_string(), whom: Whom::Account(anna.clone()) }));
+    }
+    press(&mut ws, Act::OldKeys(OldKeysAct::Assign));
+    assert!(!in_the_settings(&ws));
+    let file = recovery::load(&ws.dir).expect("read").expect("a recovery file");
+    assert!([SSH, HETZNER].iter().all(|name| file.has(SHARED, name)), "the code brings them back from now on");
+    press(&mut ws, Act::Recovery(RecoveryAct::OpenCopy));
+    assert!(!on_the_sheet(&ws));
+    assert_eq!(backup(&mut ws), ("azworkspace-copy-saved".to_string(), String::new()));
 }
 
 /// Anna's account goes from the computer after Ben said "Not now". He is the only one from then on, and he is asked all the same.
@@ -240,7 +310,7 @@ impl KeyringStore for EndsAfter {
 }
 
 fn over(ring: Arc<dyn KeyringStore>) -> Unnamed {
-    Unnamed { asking: ring.clone(), quiet: ring, gate: KeyringGate::opened_for("a test") }
+    Unnamed { asking: ring.clone(), quiet: ring, gate: KeyringGate::opened_for("a test"), records: Records::default() }
 }
 
 /// Gives `name` in a keyring that ends after `last` calls.

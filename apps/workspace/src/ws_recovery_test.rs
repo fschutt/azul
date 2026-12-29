@@ -39,7 +39,7 @@ impl Computer {
                 timer_keyring: of_account,
                 owner_keyring: copy(owner.clone(), OWNER),
                 timer_owner: owner.clone(),
-                unnamed: Some(Unnamed { asking: shared.clone(), quiet: shared.clone(), gate: gate.clone() }),
+                unnamed: Some(Unnamed { asking: shared.clone(), quiet: shared.clone(), gate: gate.clone(), records: Records { azproxy: Some(dir.join("proxy")), azci: None } }),
                 ci_keyring: Some(ci.clone()),
                 gate: gate.clone(),
                 proven: proven.clone(),
