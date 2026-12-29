@@ -1006,8 +1006,10 @@ fn read_value(value: &Value) -> Result<File, String> {
     }
     if let Some(value) = map.get("images") {
         let pairs = value.as_object().filter(|pairs| pairs.len() <= MOST_ROWS).ok_or("images is an object: { \"node:20\": [\"node\"] }")?;
+        // the build with the window gives the rows in the order of the file, and every other one in that of the alphabet: a job has to get the same tools from both
+        let pairs: BTreeMap<&String, &Value> = pairs.iter().collect();
         // the row that says the most comes first: a tag before a name, a name before a pattern
-        file.images = pairs.iter().map(|(name, value)| docker_image::row_of_json(name, value).map_err(|why| format!("images.{name}: {why}"))).collect::<Result<_, _>>()?;
+        file.images = pairs.into_iter().map(|(name, value)| docker_image::row_of_json(name, value).map_err(|why| format!("images.{name}: {why}"))).collect::<Result<_, _>>()?;
         file.images.sort_by_key(|row| {
             let name = row.names.first().map_or("", String::as_str);
             (row.tag.is_empty(), name.contains('*'), std::cmp::Reverse(name.len()))

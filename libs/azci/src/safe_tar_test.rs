@@ -160,6 +160,43 @@ fn a_hard_link_to_a_file_outside_the_folder_is_refused() {
     }
 }
 
+/// The link `a/b/c/l` stays inside. The same link in the top folder would lead three folders above it.
+#[cfg(unix)]
+#[test]
+fn a_hard_link_is_made_of_a_file_of_the_stream_and_of_nothing_else() {
+    let deep = |b: &mut Builder<Vec<u8>>| {
+        entry(b, "home/x/.ssh/id", EntryType::Regular, None, 0o644, b"of the stream");
+        entry(b, "a/b/c/l", EntryType::Symlink, Some("../../../home/x/.ssh/id"), 0o777, b"");
+    };
+    for target in ["a/b/c/l", "./a/b/c/l", "a/b", "before", "gone"] {
+        let bytes = stream(|b| {
+            deep(b);
+            entry(b, "l2", EntryType::Link, Some(target), 0o777, b"");
+        });
+        let to = scratch("hard-of-link");
+        fs::write(to.join("before"), "it was here").unwrap();
+        let why = unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap_err();
+        assert!(why.starts_with("l2: a hard link is a second name of a file"), "{target}: {why}");
+        assert!(fs::symlink_metadata(to.join("l2")).is_err(), "{target}");
+    }
+    let bytes = stream(|b| {
+        deep(b);
+        entry(b, "l2", EntryType::Link, Some("home/x/.ssh/id"), 0o777, b"");
+    });
+    let to = scratch("hard-of-file");
+    unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap();
+    assert_eq!(fs::read_to_string(to.join("l2")).unwrap(), "of the stream");
+    // the root of a box can have two names for one of its links
+    let bytes = stream(|b| {
+        entry(b, "etc/mawk", EntryType::Regular, None, 0o755, b"awk");
+        entry(b, "etc/awk", EntryType::Symlink, Some("mawk"), 0o777, b"");
+        entry(b, "usr/awk", EntryType::Link, Some("etc/awk"), 0o777, b"");
+    });
+    let to = scratch("hard-system");
+    unpack_system(&bytes[..], &to).unwrap();
+    assert_eq!(fs::read_link(to.join("usr/awk")).unwrap(), PathBuf::from("mawk"));
+}
+
 #[test]
 fn the_counts_of_entries_and_bytes_are_capped_with_a_named_error() {
     let bytes = stream(|b| {

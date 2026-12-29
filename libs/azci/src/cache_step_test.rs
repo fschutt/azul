@@ -200,8 +200,18 @@ fn a_changed_dependency_is_a_miss_and_the_reason_names_the_file() {
     fs::remove_file(root.join("doc/notes.md")).unwrap();
     assert_eq!(restore(&spec, &later, &store, &trust, &root).reason, "doc/notes.md was removed since the entry saved 3 h ago");
 
-    // a file that no pattern names is no dependency
+    // the bytes are the same, and a step that starts the file fails now
     put(&root, "doc/notes.md", "notes");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |bits: u32| fs::set_permissions(root.join("doc/src/gen.rs"), fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o755);
+        assert_eq!(restore(&spec, &later, &store, &trust, &root).reason, "doc/src/gen.rs changed since the entry saved 3 h ago");
+        mode(0o644);
+    }
+
+    // a file that no pattern names is no dependency
     put(&root, "other/readme.txt", "changed, and nobody reads it");
     assert!(restore(&spec, &later, &store, &trust, &root).hit);
 }
@@ -652,6 +662,35 @@ fn git_lists_the_tracked_and_the_untracked_files_and_leaves_out_the_ignored_and_
     let spec = StepSpec::parse(&args(&["list", "--deps", "sub", "--deps", "a.txt", "--outputs", "out"])).unwrap();
     let deps = dep_hashes(&root, &spec.deps, &spec.outputs).unwrap();
     assert_eq!(deps.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["a.txt", "sub/c.txt"]);
+}
+
+/// Left out without a word, a change in such a file alone would bring back the result of before.
+#[cfg(unix)]
+#[test]
+fn a_step_with_a_file_whose_name_cannot_be_written_down_has_no_kept_result() {
+    let root = folder("odd-names");
+    put(&root, "a.txt", "one");
+    put(&root, "sub/line\nbreak.txt", "two");
+    assert_eq!(dep_hashes(&root, &["a.txt".to_string()], &[]).unwrap().len(), 1);
+    let why = dep_hashes(&root, &["a.txt".to_string(), "sub".to_string()], &[]).unwrap_err();
+    assert!(why.contains("sub/line\\nbreak.txt"), "{why}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf_8_is_told_with_and_without_git() {
+    let root = folder("odd-bytes");
+    let odd = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"out/\xff.txt");
+    put(&root, "a.txt", "one");
+    put(&root, "out/b.txt", "two");
+    fs::write(root.join(odd), "three").unwrap();
+    for git in ["there is none", "there is one"] {
+        let why = list_files(&root).unwrap_err();
+        assert!(why.contains("\\xff.txt"), "{git}: {why}");
+        assert!(Command::new("git").arg("-C").arg(&root).args(["init", "-q"]).status().unwrap().success());
+    }
+    let why = collect_outputs(&root, &["out".to_string()]).unwrap_err();
+    assert!(why.contains("\\xff.txt"), "{why}");
 }
 
 #[test]

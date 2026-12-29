@@ -68,6 +68,14 @@ fn a_key_counts_only_when_the_machine_signed_it_for_this_sender_and_nonce() {
     assert!(check_key(&other, &sig, &me, &machine, NONCE, &p.machine.verify).is_err());
 }
 
+/// The machine that signs and the one that checks each write this text. An azci with the window had another order, and no secret went to a server.
+#[test]
+fn what_a_machine_signs_about_its_key_is_the_same_text_in_every_build() {
+    let public = KemPublic { suite: SUITE, bytes: vec![1, 0xab] };
+    let text = format!(r#"{{"key":"01ab","machine":"m","nonce":"n","sender":"s","suite":{},"v":1}}"#, SUITE.0);
+    assert_eq!(String::from_utf8(statement("m", "s", "n", &public)).unwrap(), text);
+}
+
 #[test]
 fn one_sender_holds_a_limited_number_of_keys() {
     let (p, mut keys) = (pair(), Keys::default());

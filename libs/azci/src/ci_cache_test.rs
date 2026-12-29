@@ -206,6 +206,89 @@ fn the_files_of_a_checkout_are_known_by_their_content() {
     assert_ne!(Tree::read(&root).unwrap().digest_for(flow, &Reads::Whole), other.digest_for(flow, &Reads::Whole));
 }
 
+/// A pass is remembered under the files that the job had. Each change here gives a job other files, and the length or the bytes alone do not show it.
+#[test]
+fn a_change_that_the_length_or_the_bytes_do_not_show_is_a_change() {
+    let root = scratch("quiet-change");
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success(), "git {args:?}");
+    let print = || Tree::read(&root).unwrap().digest_for(".github/workflows/a.yml", &Reads::Whole);
+    git(&["init", "-q"]);
+    put(&root, "build.sh", "true");
+    git(&["add", "-A"]);
+
+    // a file that is too long to be read each time
+    let long = |first: &str, second: u64| {
+        put(&root, "long.bin", first);
+        let file = fs::OpenOptions::new().write(true).open(root.join("long.bin")).unwrap();
+        file.set_len(MOST_FILE_BYTES + 1).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(second)).unwrap();
+        print()
+    };
+    let before = long("a", 1_700_000_000);
+    assert_eq!(before, print());
+    assert_ne!(before, long("b", 1_700_000_001), "the same length and other bytes");
+    fs::remove_file(root.join("long.bin")).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let mode = |bits: u32| fs::set_permissions(root.join("build.sh"), fs::Permissions::from_mode(bits)).unwrap();
+        let plain = print();
+        mode(0o755);
+        let may_run = print();
+        assert_ne!(plain, may_run, "a script that may be run now, not added");
+        git(&["add", "-A"]);
+        let added = print();
+        assert_ne!(plain, added, "a script that may be run now, added");
+        mode(0o644);
+        assert_ne!(added, print(), "a script that may not be run any more");
+        mode(0o755);
+
+        // two files with the same bytes, and a link that leads to the one and then to the other
+        put(&root, "a/text", "same");
+        put(&root, "b/text", "same");
+        symlink("a/text", root.join("link")).unwrap();
+        let first = print();
+        fs::remove_file(root.join("link")).unwrap();
+        symlink("b/text", root.join("link")).unwrap();
+        assert_ne!(first, print(), "a link that leads to another file");
+    }
+}
+
+/// Each change of such a file would look like the one before, and the job would be left out as unchanged.
+#[cfg(unix)]
+#[test]
+fn a_changed_file_that_cannot_be_read_is_told_and_no_job_is_left_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("unreadable");
+    assert!(Command::new("git").args(["init", "-q"]).arg(&root).status().unwrap().success());
+    put(&root, "closed.txt", "x");
+    fs::set_permissions(root.join("closed.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    // SAFETY: only asks for a number. The administrator reads every file, and then the file has a print like any other.
+    match (Tree::read(&root), unsafe { libc::geteuid() }) {
+        (read, 0) => assert!(read.is_ok()),
+        (read, _) => {
+            let why = read.unwrap_err();
+            assert!(why.contains("closed.txt"), "{why}");
+        }
+    }
+}
+
+/// Both files would have the name with the stand-in, and a change in the first would leave out the job as unchanged.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_names_that_are_not_utf_8_are_no_reason_to_leave_out_a_job() {
+    let root = scratch("odd-bytes");
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success(), "git {args:?}");
+    git(&["init", "-q"]);
+    for name in [b"\xfe.txt", b"\xff.txt"] {
+        fs::write(root.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name)), "x").unwrap();
+    }
+    assert!(Tree::read(&root).unwrap_err().contains("\\xfe.txt"), "not known to git");
+    git(&["add", "-A"]);
+    assert!(Tree::read(&root).unwrap_err().contains("\\xfe.txt"), "known to git");
+}
+
 #[test]
 fn a_folder_that_is_not_a_checkout_says_so() {
     let root = scratch("nogit");

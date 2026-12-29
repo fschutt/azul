@@ -10,7 +10,7 @@
 //! that ran it last, then any free node.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -24,9 +24,10 @@ use crate::{
     fsio::field,
     git::{Repository, NOT_IN_SUBMODULES},
     job::Code,
+    step_read::{self, Stands},
 };
 
-/// The most files of a checkout that are read for a print, and the most bytes of one changed file read.
+/// The most files of a checkout that are read for a print, and the most bytes of one changed file read: a longer one is known by its length and its time.
 pub const MOST_FILES: usize = 500_000;
 pub const MOST_FILE_BYTES: u64 = 64 << 20;
 /// The most records of one node; the oldest go.
@@ -35,8 +36,8 @@ const MOST_RECORDS: usize = 5000;
 // ---------------------------------------------------------------------------------------------------------------
 // the print of a job
 
-/// The files of a checkout as a print: for each file the id of its content. A file that git has and that is not changed is known
-/// by its blob; a changed or new file by the digest of its bytes.
+/// The files of a checkout as a print: for each file the id of its content and whether it may be run. A file that git has and that is not changed is known
+/// by its blob and its mode; a changed or new file by the digest of its bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tree {
     /// The digest of every file that is not a workflow file.
@@ -89,22 +90,22 @@ impl Tree {
 
     pub fn read(root: &Path) -> Result<Tree, String> {
         let repository = Repository::as_the_person_sees_it(root)?;
-        let names = |bytes: Vec<u8>| -> BTreeSet<String> {
-            bytes.split(|b| *b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect()
-        };
+        // the person may have a link to the checkout itself
+        let root = &root.canonicalize().map_err(|e| crate::fsio::io_error(root, &e))?;
         let mut files: BTreeMap<String, String> = BTreeMap::new();
         for record in repository.out(&["ls-files", "-s", "-z"])?.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-            let text = String::from_utf8_lossy(record);
-            let Some((head, path)) = text.split_once('\t') else { continue };
+            // `100644 9d0c... 0`, a tab and the name
+            let Some(at) = record.iter().position(|byte| *byte == b'\t') else { continue };
+            let (head, path) = (String::from_utf8_lossy(&record[..at]), crate::git::file_name(&record[at + 1..])?);
             let mut words = head.split(' ');
-            if let (Some(_mode), Some(blob), Some("0")) = (words.next(), words.next(), words.next()) {
-                files.insert(path.to_string(), format!("b:{blob}"));
+            if let (Some(mode), Some(blob), Some("0")) = (words.next(), words.next(), words.next()) {
+                files.insert(path.to_string(), format!("b:{mode}:{blob}"));
             }
         }
-        let mut changed = names(repository.out(&["diff", "--name-only", "-z", NOT_IN_SUBMODULES])?);
-        changed.extend(names(repository.out(&["ls-files", "--others", "--exclude-standard", "-z"])?));
-        for path in changed {
-            files.insert(path.clone(), content_id(&root.join(&path)));
+        for list in [repository.out(&["diff", "--name-only", "-z", NOT_IN_SUBMODULES])?, repository.out(&["ls-files", "--others", "--exclude-standard", "-z"])?] {
+            for path in crate::git::file_names(&list)? {
+                files.insert(path.to_string(), content_id(root, path)?);
+            }
         }
         if files.len() > MOST_FILES {
             return Err(format!("{} files in the checkout: more than {MOST_FILES}, so no job is left out as unchanged", files.len()));
@@ -150,12 +151,19 @@ impl Tree {
     }
 }
 
-fn content_id(path: &Path) -> String {
-    match fs::metadata(path) {
-        Err(_) => "gone".to_string(),
-        Ok(meta) if meta.is_dir() => "dir".to_string(),
-        Ok(meta) if meta.len() > MOST_FILE_BYTES => format!("big:{}", meta.len()),
-        Ok(_) => fs::read(path).map_or_else(|_| "unreadable".to_string(), |bytes| format!("w:{}", dircache::hex_of(&bytes))),
+/// What stands for a changed or a new file. One that cannot be read is an error: a second change of it would look like the first.
+fn content_id(root: &Path, path: &str) -> Result<String, String> {
+    match step_read::below(root, path)? {
+        Stands::Nothing => Ok("gone".to_string()),
+        // a submodule at another commit, or a repository that git does not know: no job gets their files from here
+        Stands::Folder(_) => Ok("dir".to_string()),
+        Stands::Link(target) => Ok(format!("l:{}", dircache::hex_of(target.as_os_str().as_encoded_bytes()))),
+        Stands::File(open) if open.size > MOST_FILE_BYTES => {
+            let changed = open.modified.ok_or_else(|| format!("{path}: more than {MOST_FILE_BYTES} bytes, and its disk does not say when it was changed"))?;
+            Ok(format!("big:{:o}:{}:{changed:?}", open.mode, open.size))
+        }
+        Stands::File(open) => Ok(format!("w:{}", open.id()?)),
+        Stands::Other(shown) => Err(step_read::no_file(&shown)),
     }
 }
 

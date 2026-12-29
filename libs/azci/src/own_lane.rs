@@ -966,7 +966,7 @@ fn file_name(bytes: &[u8]) -> Result<PathBuf, String> {
 
 #[cfg(not(unix))]
 fn file_name(bytes: &[u8]) -> Result<PathBuf, String> {
-    std::str::from_utf8(bytes).map(PathBuf::from).map_err(|_| "a file name is not UTF-8".to_string())
+    git::file_name(bytes).map(PathBuf::from)
 }
 
 /// What this lane may hold on the disk, and how it is shared.

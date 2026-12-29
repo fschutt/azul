@@ -8,6 +8,8 @@
 //! The quoting of a word for a shell, and the words of a command line with their quotes taken
 //! off, are here too: `quote` and `unquote`.
 
+use std::collections::HashSet;
+
 /// Larger scripts are not read.
 pub const LARGEST_SCRIPT: usize = 1 << 20;
 /// More commands in one script are not listed.
@@ -49,10 +51,138 @@ impl Command {
         }
         text
     }
+
+    /// What a shell reads that this command starts.
+    pub fn script(&self) -> Script<'_> {
+        let is_read_in = self.kind == Kind::Builtin && matches!(self.program.as_str(), "source" | ".");
+        if !is_read_in && !(self.kind == Kind::Program && is_shell(&self.program)) {
+            return Script::NoShell;
+        }
+        // `bash x.sh > log`, `bash < x.sh`
+        let (mut raw, mut input) = (Vec::new(), None);
+        let mut args = self.args.iter().map(String::as_str);
+        while let Some(word) = args.next() {
+            if !is_redirect(word) || word.starts_with("<(") {
+                raw.push(word);
+                continue;
+            }
+            let sign = word.trim_start_matches(|c: char| c.is_ascii_digit());
+            let name = if REDIRECTS.contains(&sign) { args.next() } else { sign.strip_prefix('<') };
+            if sign.starts_with('<') && !sign.starts_with("<<") && !sign.starts_with("<&") {
+                input = name.map(unquote);
+            }
+        }
+        let words: Vec<&str> = raw.iter().map(|word| unquote(word)).collect();
+        let found = if is_read_in && !words.is_empty() { Reads::File(0) } else { reads(&words) };
+        match found {
+            // the output of a command as a file
+            Reads::File(at) if words[at].starts_with("<(") => Script::Input,
+            Reads::File(at) => Script::File(words[at]),
+            Reads::Text(at) => Script::Text(as_given(raw[at])),
+            Reads::Input => input.map_or(Script::Input, Script::File),
+        }
+    }
+}
+
+/// What a shell reads that a command starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Script<'a> {
+    /// The command starts no shell.
+    NoShell,
+    /// `bash -euo pipefail x.sh`, `. x.sh`, `bash < x.sh`: the file as it is written, without its quotes.
+    File(&'a str),
+    /// `bash -c TEXT`: the text that the shell gets.
+    Text(String),
+    /// What another program writes (`curl ... | sh`). A shell that reads nothing is here too (`bash --version`).
+    Input,
+}
+
+/// The signs of a redirection whose file is the next word.
+static REDIRECTS: [&str; 11] = ["<", ">", ">>", "<<", "<<-", "<<<", "<>", "&>", "&>>", ">&", "<&"];
+
+/// The programs that are a shell.
+static SHELLS: [&str; 5] = ["bash", "sh", "dash", "zsh", "ksh"];
+
+/// Whether a program is a shell of the system: `bash`, `/bin/sh`. A file `tools/sh` of the checkout is none.
+fn is_shell(program: &str) -> bool {
+    SHELLS.contains(&program_base(program)) && (program.starts_with('/') || !program.contains('/'))
+}
+
+/// Which of the words behind the name of a shell its script is. The number is also how many words of options stand in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    /// `-euo pipefail x.sh`: a file.
+    File(usize),
+    /// `-eo pipefail -c TEXT`: a text.
+    Text(usize),
+    /// None of them.
+    Input,
+}
+
+/// The long options of bash that take a word.
+static LONG_WITH_WORD: [&str; 2] = ["rcfile", "init-file"];
+/// The others. Bash takes them with one `-` too, and then they look like a row of short ones: `bash -login x.sh`.
+static LONG: [&str; 12] =
+    ["debugger", "dump-po-strings", "dump-strings", "help", "login", "noediting", "noprofile", "norc", "posix", "restricted", "verbose", "version"];
+
+/// Finds the script behind the options of a shell. `words` have no quotes any more, and no redirection is among them.
+pub fn reads(words: &[&str]) -> Reads {
+    let (mut at, mut is_text, mut is_input) = (0, false, false);
+    while let Some(word) = words.get(at) {
+        let Some(letters) = word.strip_prefix(['-', '+']) else { break };
+        at += 1;
+        // `-` and `--` end the options
+        if matches!(letters, "" | "-") {
+            break;
+        }
+        let long = letters.strip_prefix('-');
+        if LONG_WITH_WORD.contains(&long.unwrap_or(letters)) {
+            at += 1;
+        } else if long.is_none() && !LONG.contains(&letters) {
+            is_text |= word.starts_with('-') && letters.contains('c');
+            is_input |= word.starts_with('-') && letters.contains('s');
+            // `-o pipefail`, `-O globstar`: each of these letters takes a word, also in `-euo pipefail`
+            at += letters.chars().filter(|letter| matches!(letter, 'o' | 'O')).count();
+        }
+    }
+    if at >= words.len() {
+        Reads::Input
+    } else if is_text {
+        Reads::Text(at)
+    } else if is_input {
+        Reads::Input
+    } else {
+        Reads::File(at)
+    }
+}
+
+/// A word as a program gets it: without its quotes. What the shell fills in (`$x`, `$(...)`) stays as it is written.
+fn as_given(raw: &str) -> String {
+    let mut text = String::with_capacity(raw.len());
+    let mut open: Option<char> = None;
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match (open, c) {
+            (Some(quote), c) if c == quote => open = None,
+            (None, '\'' | '"') => open = Some(c),
+            (Some('"') | None, '\\') => match chars.next() {
+                Some('\n') | None => {}
+                Some(next) => {
+                    // between two `"` it stands for itself in front of every other sign
+                    if open.is_some() && !"$`\"\\".contains(next) {
+                        text.push('\\');
+                    }
+                    text.push(next);
+                }
+            },
+            (_, c) => text.push(c),
+        }
+    }
+    text
 }
 
 /// The shell of a step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shell {
     Bash,
     /// PowerShell: a line starts with a program, a cmdlet or a variable.
@@ -184,6 +314,35 @@ pub fn commands(script: &str, shell: Shell) -> Vec<Command> {
             found
         }
     }
+}
+
+/// How a script of the checkout was read: its file, how many scripts started it, and the shell it is for. What is found in it is the same each time, so it is
+/// read once: a script of 20,000 lines can start another one in each of them, and that one a third.
+pub type Reading = (String, usize, Shell);
+
+/// Whether a command of a script, or of a script that it starts, is what `is` looks for. `read` gives the text of a file of the checkout. Below `deepest`
+/// scripts that start each other no more are read.
+pub fn any_command(script: &str, shell: Shell, deepest: usize, read: &dyn Fn(&str) -> Option<String>, is: &dyn Fn(&Command) -> bool) -> bool {
+    any_at(script, shell, (0, deepest), read, is, &mut HashSet::new())
+}
+
+fn any_at(script: &str, shell: Shell, (depth, deepest): (usize, usize), read: &dyn Fn(&str) -> Option<String>, is: &dyn Fn(&Command) -> bool, seen: &mut HashSet<Reading>) -> bool {
+    commands(script, shell).iter().any(|command| {
+        if is(command) {
+            return true;
+        }
+        if depth >= deepest {
+            return false;
+        }
+        let (file, shell) = match command.script() {
+            Script::Text(text) => return any_at(&text, Shell::Bash, (depth + 1, deepest), read, is, seen),
+            Script::File(file) => (file, Shell::Bash),
+            Script::NoShell if command.kind == Kind::Program && command.program.contains('/') => (command.program.as_str(), shell),
+            Script::NoShell | Script::Input => return false,
+        };
+        // one that was read before has none, or the search would have ended there
+        seen.insert((file.to_string(), depth, shell)) && read(file).is_some_and(|text| any_at(&text, shell, (depth + 1, deepest), read, is, seen))
+    })
 }
 
 /// The names a script defines as functions: `name() {`, `name () {`, `function name {`.

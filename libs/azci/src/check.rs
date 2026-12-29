@@ -34,7 +34,7 @@ use crate::{
     lanes::Reason,
     native_linux, python_reads,
     ready::{self, Ask, Demand, Readiness, Scope},
-    shell::{self, program_base, Command, Kind, Shell},
+    shell::{self, program_base, Command, Kind, Script, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
     cargo_git,
     rust_target::{self, Checked, Work},
@@ -1161,8 +1161,8 @@ impl Checker<'_> {
             ),
             Kind::Builtin => {
                 // `source x.sh` and `. x.sh` read another script
-                if matches!(command.program.as_str(), "source" | ".") {
-                    if let Some(file) = command.args.first().filter(|a| !a.contains('$')) {
+                if let Script::File(file) = command.script() {
+                    if !file.contains('$') {
                         self.script(site, file, depth, seen);
                     }
                 }
@@ -1218,15 +1218,9 @@ impl Checker<'_> {
                 if matches!(name, "python" | "python3") {
                     self.python(site, command);
                 }
-                if matches!(name, "bash" | "sh") {
-                    let file = command
-                        .args
-                        .iter()
-                        .find(|a| !a.starts_with('-'))
-                        .filter(|a| (a.ends_with(".sh") || a.contains('/')) && !a.contains('$'));
-                    if let Some(file) = file {
-                        let file = file.clone();
-                        self.script(site, &file, depth, seen);
+                if let Script::File(file) = command.script() {
+                    if (file.ends_with(".sh") || file.contains('/')) && !file.contains('$') {
+                        self.script(site, file, depth, seen);
                     }
                 }
             }

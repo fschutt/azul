@@ -724,3 +724,11 @@ fn a_program_that_is_fed_is_read_at_the_same_time_and_is_ended_when_it_never_end
     let failed = fed(&shell("cat >/dev/null; echo why >&2; exit 3"), b"x").unwrap_err();
     assert!(matches!(&failed, Trouble::Ended { code: Some(3), said, .. } if said == "why"), "{failed:?}");
 }
+
+#[test]
+fn a_list_of_names_is_read_whole_or_not_at_all() {
+    assert_eq!(file_names(b"a b\0c\nd\0\xc3\xa9\0").unwrap(), ["a b", "c\nd", "\u{e9}"]);
+    assert_eq!(file_names(b"").unwrap(), Vec::<&str>::new());
+    let why = file_names(b"a\0b/\xff\0c\0").unwrap_err();
+    assert!(why.contains("\"b/\\xff\" is not UTF-8"), "{why}");
+}

@@ -467,8 +467,12 @@ fn a_note_that_nobody_can_read_stops_both_ways() {
 
 #[test]
 fn a_note_reads_back_as_it_was_written() {
-    let note = Note { user: "ada".to_string(), changes: vec![(Change::Lingering, Noted::Before), (Change::Program, Noted::Made("ab".repeat(48))), (Change::Namespaces, Noted::Made(profile()))] };
-    assert_eq!(Note::read(&note.text()), Some(note));
+    let of = |changes: Vec<(Change, Noted)>| Note { user: "ada".to_string(), changes };
+    let all = || [(Change::Program, Noted::Made("ab".repeat(48))), (Change::Namespaces, Noted::Made(profile())), (Change::Lingering, Noted::Before)];
+    assert_eq!(Note::read(&of(all().into()).text()), Some(of(all().into())));
+    // it does not matter in which order they came
+    let [program, namespaces, lingering] = all();
+    assert_eq!(Note::read(&of(vec![lingering, program, namespaces]).text()), Some(of(all().into())));
 }
 
 #[test]

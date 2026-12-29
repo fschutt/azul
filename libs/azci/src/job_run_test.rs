@@ -450,7 +450,7 @@ fn a_step_that_builds_and_sends_in_one_script_is_no_step_that_only_sends() {
     fs::write(root.join("build.sh"), "cargo build --release\n").unwrap();
     fs::write(root.join("ship.sh"), "tar czf x.tgz out\ngh release upload v1 x.tgz\n").unwrap();
     fs::write(root.join("all.sh"), "bash build.sh\nbash ship.sh\n").unwrap();
-    let cause = |script: &str| publishers_in(&root, script, Shell::Bash, 0).map(|sends| sends.left_out().0);
+    let cause = |script: &str| publishers_in(&root, script, Shell::Bash).map(|sends| sends.left_out().0);
     for (script, wanted) in [
         ("cargo publish", Some(Cause::Publishes)),
         ("echo x > ~/.npmrc\nnpm publish", Some(Cause::Publishes)),
@@ -491,15 +491,63 @@ fn a_step_that_sends_is_refused_for_a_forge_also_when_it_builds_first() {
     assert_eq!(of_step("        run: cargo test"), Vec::<String>::new());
 }
 
+/// The first command that sends data out.
+fn publisher_in(root: &Path, script: &str, kind: Shell) -> Option<String> {
+    publishers_in(root, script, kind).map(|sends| sends.why)
+}
+
 #[test]
 fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_is_refused() {
     let root = scratch("publisher-root");
     fs::write(root.join("ship.sh"), "echo building\ngh release create v1 --notes x\n").unwrap();
-    assert!(publisher_in(&root, "bash ship.sh", Shell::Bash, 0).unwrap().contains("ship.sh"));
-    assert!(publisher_in(&root, "echo hello", Shell::Bash, 0).is_none());
+    assert!(publisher_in(&root, "bash ship.sh", Shell::Bash).unwrap().contains("ship.sh"));
+    assert!(publisher_in(&root, "echo hello", Shell::Bash).is_none());
     assert!(plain_relative("dl/x") && plain_relative("./x") && !plain_relative("../x") && !plain_relative("/x") && !plain_relative(""));
     let with = std::collections::BTreeMap::from([("path".to_string(), "../out".to_string())]);
     assert!(matches!(uses_act("actions/download-artifact", "v4", &with, &root, &dircache::Listing::new(Path::new("."))), Act::NoRun(_)));
+}
+
+/// A step that publishes is not started, however it starts its script.
+#[test]
+fn a_script_that_publishes_is_found_behind_the_options_of_its_shell() {
+    let root = scratch("publisher-options");
+    fs::write(root.join("ship.sh"), "echo building\ngh release create v1 --notes x\n").unwrap();
+    // a file of this name does not hide the program
+    fs::write(root.join("gh"), "echo nothing\n").unwrap();
+    for line in [
+        "bash -o pipefail ship.sh",
+        "bash -euo pipefail ship.sh",
+        "bash -O globstar ship.sh",
+        "bash --rcfile f ship.sh",
+        "/bin/bash -e ship.sh",
+        "dash ship.sh",
+        "bash < ship.sh",
+        "bash -ec 'gh release create v1 --notes x'",
+        "bash -o pipefail -c \"bash -e ship.sh\"",
+        "gh release create v1 --notes x",
+    ] {
+        let sends = publishers_in(&root, line, Shell::Bash).unwrap_or_else(|| panic!("{line}: nothing was found"));
+        assert!(sends.why.contains("gh release create") && sends.gh, "{line}: {}", sends.why);
+        assert!(calls_github(&root, line, Shell::Bash), "{line}");
+    }
+    for line in ["bash -o pipefail other.sh", "bash -c 'echo gh release create'", "bash --version"] {
+        assert!(publisher_in(&root, line, Shell::Bash).is_none(), "{line}");
+    }
+}
+
+/// Read once for each call, the last script would be read 25 million times, and the job would never start.
+#[test]
+fn a_script_that_is_started_many_times_is_read_once() {
+    let root = scratch("publisher-many");
+    let many = |file: &str| format!("bash {file}\n").repeat(5_000);
+    fs::write(root.join("a.sh"), many("b.sh")).unwrap();
+    fs::write(root.join("b.sh"), "echo building\n".repeat(5_000)).unwrap();
+    assert!(publisher_in(&root, &many("a.sh"), Shell::Bash).is_none());
+    assert!(!calls_github(&root, &many("a.sh"), Shell::Bash));
+    // and what is found the first time counts for the others
+    fs::write(root.join("b.sh"), "npm publish\n").unwrap();
+    let sends = publishers_in(&root, &format!("{}cargo test\n", many("a.sh")), Shell::Bash).unwrap();
+    assert_eq!((sends.why.as_str(), sends.more), ("a.sh: b.sh: npm publish: npm publish sends a package", true));
 }
 
 /// A pull request run has left an artifact, and a job of main asks for it by its run. An artifact of the same name in its own run does not stand in.
@@ -640,8 +688,8 @@ fn a_script_behind_a_link_is_read_only_inside_of_the_checkout() {
     for path in ["out.sh", "dangling.sh", "../outside.sh", "ci"] {
         assert_eq!(script_below(&work, path), None, "{path}");
     }
-    assert!(publisher_in(&work, "bash ./in.sh", Shell::Bash, 0).is_some());
-    assert!(publisher_in(&work, "bash ./out.sh", Shell::Bash, 0).is_none());
+    assert!(publisher_in(&work, "bash ./in.sh", Shell::Bash).is_some());
+    assert!(publisher_in(&work, "bash ./out.sh", Shell::Bash).is_none());
 }
 
 #[cfg(unix)]
@@ -2216,6 +2264,8 @@ fn the_regress_cases_of_a_job_wait_for_what_azci_prints() {
         let job = job_of(&workflow, words[0]);
         let plan = plan(&workflow, job, Unknown::Run, Path::new("/there-is-no-such-checkout")).unwrap();
 
+        // a case with a limit has a step that runs into it
+        let limit: Option<u64> = words.iter().position(|word| *word == "--step-limit").map(|at| words[at + 1].parse().unwrap());
         // every upload of the file is there under the job that `--assume` names
         let made = scratch(&format!("{id}-made"));
         let uploads = ready::uploads(&workflow);
@@ -2229,11 +2279,10 @@ fn the_regress_cases_of_a_job_wait_for_what_azci_prints() {
         let options = Options {
             assume: assumed.map(|maker| (maker, made.to_path_buf())).into_iter().collect(),
             keep_going: true,
+            step_limit_s: limit,
             tools: added.iter().map(|(tool, _)| tool.clone()).collect(),
             ..Options::default()
         };
-        // a case with a limit has a step that runs into it
-        let limit: Option<u64> = words.iter().position(|word| *word == "--step-limit").map(|at| words[at + 1].parse().unwrap());
         let mut guest = Fake::new(&id, Place::Guest, limit.map(|_| (1, Vec::new())).into_iter().collect());
         guest.stop = limit.map(Stop::Limit);
         let report = run(&plan, job, &uploads, &mut guest, &options, &[]);

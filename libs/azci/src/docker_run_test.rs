@@ -20,7 +20,7 @@ fn a_step_that_calls_docker_is_found_through_the_scripts_it_starts() {
     fs::write(root.join("ci.sh"), "set -e\nbash ./deep.sh\n").unwrap();
     fs::write(root.join("deep.sh"), "sudo docker run alpine true\n").unwrap();
     fs::write(root.join("plain.sh"), "echo docker\n").unwrap();
-    for script in ["docker run x", "x=$(docker ps -q)", "time podman run x", "bash ci.sh", "./ci.sh", "source deep.sh"] {
+    for script in ["docker run x", "x=$(docker ps -q)", "time podman run x", "bash ci.sh", "./ci.sh", "source deep.sh", "bash -eo pipefail ci.sh", "bash -c 'docker run x'"] {
         assert!(calls_docker(&root, script, Shell::Bash), "{script}");
     }
     for script in ["echo docker", "bash plain.sh", "cat docker-compose.yml", "bash ../ci.sh", "bash missing.sh"] {

@@ -16,7 +16,7 @@ use std::{
 use tar::{Archive, Builder, EntryType, Header};
 
 use crate::{
-    disk_names::{DiskNames, Kind},
+    disk_names::{Brought, DiskNames, Kind},
     step_read::{self, Stands},
 };
 
@@ -210,6 +210,17 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
                     let inside = if kind == EntryType::Link { plain_name(&target, &name).is_ok() } else { from_the_root || link_stays_inside(&name, text) };
                     if text.is_empty() || text.len() > MAX_NAME_BYTES || (text.starts_with('/') && !from_the_root) || text.contains('\0') || !inside {
                         return Err(format!("{name}: the link points out of the folder"));
+                    }
+                    // a hard link of a link is the same link in another folder, and its `..` go from there: `a/b/c/l -> ../../../x` stays inside, and as `l2`
+                    // it leads three folders above
+                    if kind == EntryType::Link {
+                        let file = plain_name(&target, &name)?;
+                        match names.brought(&file)? {
+                            Brought::File => {}
+                            // the links of a system may lead anywhere, and nothing is written through one
+                            Brought::Link if rule == Rule::System => {}
+                            Brought::Link | Brought::Nothing => return Err(format!("{name}: a hard link is a second name of a file, and the stream brought no file {file:?} before it")),
+                        }
                     }
                 }
                 if let Some((folder, _)) = name.rsplit_once('/') {

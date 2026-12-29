@@ -219,6 +219,7 @@ fn a_script_of_the_checkout_that_starts_no_program_is_a_generator() {
     assert_eq!(place.judge("python3 -c 'import os; os.system(\"x\")'").unwrap().class, None);
     // bash with a script is read by the checker
     assert!(place.judge("bash scripts/x.sh").is_none());
+    assert!(place.judge("bash -euo pipefail scripts/x.sh").is_none());
 }
 
 #[test]
