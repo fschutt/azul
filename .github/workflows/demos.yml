@@ -1076,9 +1076,11 @@ jobs:
       - name: The status table
         env:
           ONLY: ${{ needs.plan.outputs.only }}
+          ARTIFACTS: ${{ steps.numbers.outputs.artifacts }}
+          MINUTES: ${{ steps.numbers.outputs.minutes }}
         run: >-
           python3 scripts/demo_apps.py status demo-all demo-smoke demo-libinfo demo-proof
-          --artifacts=${{ steps.numbers.outputs.artifacts }} --runner_minutes=${{ steps.numbers.outputs.minutes }} --jobs=demo-jobs.json
+          "--artifacts=$ARTIFACTS" "--runner_minutes=$MINUTES" --jobs=demo-jobs.json
           ${ONLY:+"--only=$ONLY"}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

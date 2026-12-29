@@ -250,7 +250,7 @@ for node in one two; do
   printf 'Port %s\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPidFile none\nUsePAM no\nStrictModes no\nPasswordAuthentication no\nForceCommand env HOME=%s sh -s\n' "$ssh_port" "$base/host_key" "$base/key.pub" "$home" > "$base/sshd-$node.conf"
   /usr/sbin/sshd -D -e -f "$base/sshd-$node.conf" 2> "$base/sshd-$node.log" &
   pids+=($!)
-  wait_for 20 sh -c "ssh-keyscan -t ed25519 -p $ssh_port 127.0.0.1 2> /dev/null | grep -q ed25519" || { cat "$base/sshd-$node.log"; die "the sshd of $node does not answer"; }
+  wait_for 20 sh -c 'ssh-keyscan -t ed25519 -p "$1" 127.0.0.1 2> /dev/null | grep -q ed25519' sh "$ssh_port" || { cat "$base/sshd-$node.log"; die "the sshd of $node does not answer"; }
   ssh-keyscan -t ed25519 -p "$ssh_port" 127.0.0.1 2> /dev/null >> "$AZPROXY_HOME/known_hosts"
   mkdir -p "$state/sites/$host"
   chmod 700 "$state/sites" "$state/sites/$host"
@@ -278,7 +278,7 @@ chmod 600 "$base/hand.key"
 run "$base/hand.log" "$azproxy" cert --root "$two" --site "$host" --cert "$base/hand.pem" --key "$base/hand.key"
 hand="$(print_of < "$base/hand.pem")"
 at two
-wait_for 30 sh -c "openssl s_client -connect 127.0.0.1:$https -servername $host < /dev/null 2> /dev/null | openssl x509 -noout -fingerprint -sha256 | grep -qF '$hand'" || fail "the file that was made by hand is not served"
+wait_for 30 sh -c 'openssl s_client -connect "127.0.0.1:$1" -servername "$2" < /dev/null 2> /dev/null | openssl x509 -noout -fingerprint -sha256 | grep -qF -e "$3"' sh "$https" "$host" "$hand" || fail "the file that was made by hand is not served"
 
 step "on the second server the site is put on ACME: the hand-made file, which is good for 30 days, is replaced now"
 TOKEN=hook-secret-1 AZPROXY_HOME="$base/home" run "$base/net-root.log" "$azproxy" cert "$host" --acme --root "$two" --accept-terms --acme-directory "$long" --name "*.$apex" --dns-hook "$base/hook.sh" --dns-hook-env TOKEN --dns-wait 0

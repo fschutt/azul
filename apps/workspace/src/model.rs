@@ -496,10 +496,10 @@ impl PackageManager {
         };
         match self {
             PackageManager::Homebrew => vec![run(&["brew", "install", "--cask"], packages)],
-            PackageManager::Apt => vec![run(
-                &["pkexec", "sh", "-c"],
-                vec![format!("apt update && apt install -y {}", packages.join(" "))],
-            )],
+            PackageManager::Apt => vec![
+                run(&["pkexec", "apt", "update"], Vec::new()),
+                run(&["pkexec", "apt", "install", "-y"], packages),
+            ],
             PackageManager::Dnf => vec![run(&["pkexec", "dnf", "install", "-y"], packages)],
             PackageManager::Pacman => vec![run(&["pkexec", "pacman", "-S", "--noconfirm"], packages)],
             PackageManager::Flatpak => vec![run(
@@ -931,12 +931,8 @@ fn put_back_marks(marks: Vec<(PathBuf, Vec<u8>)>) -> Result<(), String> {
 // Older versions wrote this text into the shell file; an uninstall still has to find it.
 pub const RC_MARKER: &str = "# Azlin apps (AzInstallManager)";
 
-/// `text` as ONE word for a POSIX shell: in single quotes, where nothing is special, with a single
-/// quote written as `'\''`.
-#[must_use]
-pub fn sh_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
+/// The line for the shell's rc file. The folder is the last one in the PATH: as the first one it would come before the commands of the system.
+static PATH_LINE: &str = "export PATH=\"$PATH:$HOME/.azlin/bin\"";
 
 /// `text` as one quoted argument of the `Exec` key of a `.desktop` file (Desktop Entry
 /// Specification, "The Exec key"): in double quotes, with `"`, `` ` ``, `$` and `\` escaped by a
@@ -993,9 +989,9 @@ pub enum Shortcut {
     Icon { path: PathBuf, png: &'static [u8] },
     /// A symbolic link `link` to `target` (macOS: `~/.azlin/bin/<key>`).
     Link { link: PathBuf, target: PathBuf },
-    /// `line` once at the end of the shell's rc file `path`, after [`RC_MARKER`] (macOS: the
-    /// PATH entry of `~/.azlin/bin`). Never removed: other apps use it too.
-    RcLine { path: PathBuf, line: String },
+    /// `line` once at the end of the shell's rc file `path`, after [`RC_MARKER`] (macOS: the PATH entry of `~/.azlin/bin`). A shell runs it at
+    /// every start, so it is a constant and holds no value. Never removed: other apps use it too.
+    RcLine { path: PathBuf, line: &'static str },
     /// A Start Menu link (`.lnk`) at `path` to `target`, made by PowerShell's `WScript.Shell`
     /// (Windows has no other way without COM).
     StartMenu { path: PathBuf, target: PathBuf },
@@ -1035,24 +1031,17 @@ pub fn shortcuts(places: &Places, entry: &AppEntry, program: &Path) -> Vec<Short
             ]
         }),
         Os::MacOs => {
-            // The folder goes LAST in the PATH and in single quotes: first, a folder that an
-            // environment variable moved (AZLIN_CONFIG=/tmp/x/config.json) would shadow the
-            // system's commands, and unquoted, a `"` or a `$(...)` in it would run (REVIEW Y9).
-            let bin_dir = places.bin_dir().to_string_lossy().into_owned();
-            let line = format!("export PATH=\"$PATH\":{}", sh_quote(&bin_dir));
             let mut out = vec![Shortcut::Link {
                 link: places.bin_dir().join(entry.key),
                 target: program.to_path_buf(),
             }];
-            // A folder with a new line in its name cannot be one line of an rc file.
-            if !has_control_character(&bin_dir) {
-                out.push(Shortcut::RcLine {
-                    path: places.home.join(".zshrc"),
-                    line: line.clone(),
-                });
+            // An environment variable can move the folder (AZLIN_CONFIG=/tmp/x/config.json). Whoever does that sets the PATH too: a line for
+            // every shell of the person names no folder that another program chose.
+            if places.bin_dir() == places.home.join(".azlin/bin") {
+                out.push(Shortcut::RcLine { path: places.home.join(".zshrc"), line: PATH_LINE });
                 let bash = places.home.join(".bash_profile");
                 if bash.exists() {
-                    out.push(Shortcut::RcLine { path: bash, line });
+                    out.push(Shortcut::RcLine { path: bash, line: PATH_LINE });
                 }
             }
             out
@@ -2295,7 +2284,7 @@ mod model_tests {
         );
         assert_eq!(
             PackageManager::Apt.install_command(&[writer()]),
-            "pkexec sh -c \"apt update && apt install -y azlin-writer\""
+            "pkexec apt update && pkexec apt install -y azlin-writer"
         );
         assert_eq!(
             PackageManager::Flatpak.install_command(&[writer()]),
@@ -2355,7 +2344,8 @@ mod model_tests {
         assert_eq!(runs(PackageManager::Homebrew), vec![words(&["brew", "install", "--cask", "azlin-writer"])]);
         assert_eq!(
             runs(PackageManager::Apt),
-            vec![words(&["pkexec", "sh", "-c", "apt update && apt install -y azlin-writer"])]
+            vec![words(&["pkexec", "apt", "update"]), words(&["pkexec", "apt", "install", "-y", "azlin-writer"])],
+            "root runs apt and no shell"
         );
         assert_eq!(runs(PackageManager::Dnf), vec![words(&["pkexec", "dnf", "install", "-y", "azlin-writer"])]);
         assert_eq!(
@@ -2376,7 +2366,7 @@ mod model_tests {
         );
         assert_eq!(
             PackageManager::Apt.install_command(&apps),
-            "pkexec sh -c \"apt update && apt install -y azlin-writer\""
+            "pkexec apt update && pkexec apt install -y azlin-writer"
         );
     }
 
@@ -3055,53 +3045,38 @@ mod model_tests {
 
     // ---- REVIEW Y9: what a launcher line carries --------------------------------------------
 
-    #[test]
-    fn y9_sh_quote_is_one_word() {
-        assert_eq!(sh_quote("/a b/c"), "'/a b/c'");
-        assert_eq!(sh_quote("it's"), "'it'\\''s'");
-        assert_eq!(sh_quote("$(x)\"`"), "'$(x)\"`'");
-    }
-
-    /// The PATH line was `export PATH="<folder>:$PATH"`: a `"` ended the string and a `$(...)` in
-    /// the folder's name ran when the shell started, and the folder was FIRST in the PATH. The
-    /// line is run by `sh` here.
+    /// The PATH line was `export PATH="<folder>:$PATH"`: a `$(...)` in the folder's name ran when the shell started, and the folder was the
+    /// FIRST in the PATH. The line is run by `sh` here, with a home folder of that name.
     #[cfg(unix)]
     #[test]
     fn y9_the_path_line_runs_nothing_from_the_folder_name_and_puts_it_last() {
         let dir = TempDir::new("installmgr-pathline");
         let marker = dir.path().join("ran");
         let mut p = places(dir.path(), Os::MacOs);
-        p.azlin_dir = dir
-            .path()
-            .join(format!("a b\"c$(touch {})'d", marker.display()));
-        let made = shortcuts(&p, writer(), Path::new("/x/AzWriter"));
-        let line = made
-            .iter()
-            .find_map(|s| match s {
-                Shortcut::RcLine { line, .. } => Some(line.clone()),
+        p.home = dir.path().join(format!("a b\"c$(touch {})'d", marker.display()));
+        p.azlin_dir = p.home.join(".azlin");
+        let line_of = |p: &Places| {
+            shortcuts(p, writer(), Path::new("/x/AzWriter")).into_iter().find_map(|s| match s {
+                Shortcut::RcLine { line, .. } => Some(line),
                 _ => None,
             })
-            .expect("an rc line");
-        assert!(line.starts_with("export PATH=\"$PATH\":'"), "{line}");
+        };
+        let line = line_of(&p).expect("an rc line");
+        assert_eq!(line, PATH_LINE);
         let out = std::process::Command::new("sh")
             .arg("-c")
             .arg(format!("PATH=/usr/bin:/bin; {line}; printf '%s' \"$PATH\""))
+            .env("HOME", &p.home)
             .output()
             .expect("sh runs");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
             format!("/usr/bin:/bin:{}", p.bin_dir().display()),
             "the folder is one word, appended last"
         );
-        assert!(
-            !marker.exists(),
-            "the command in the folder's name did not run"
-        );
+        assert!(!marker.exists(), "the command in the folder's name did not run");
+        p.azlin_dir = dir.path().join("another");
+        assert_eq!(line_of(&p), None, "a folder that a variable moved is in no line for the shell");
     }
 
     #[test]
@@ -3211,7 +3186,7 @@ mod model_tests {
         }
         let rc = std::fs::read_to_string(dir.path().join(".zshrc")).unwrap();
         assert_eq!(rc.matches(RC_MARKER).count(), 1, "the PATH line is added once: {rc}");
-        assert!(rc.contains(&p.bin_dir().display().to_string()));
+        assert!(rc.contains(PATH_LINE));
         assert!(shortcuts(&p, &RUNTIME, program).is_empty());
         let windows = places(dir.path(), Os::Windows);
         assert!(matches!(
@@ -3663,16 +3638,12 @@ mod model_tests {
     fn x_delta_azdrive_keys_12_an_rc_file_that_is_not_utf8_keeps_every_byte_and_gets_the_line_once()
     {
         let dir = TempDir::new("installmgr-rc-latin1");
-        let p = places(dir.path(), Os::MacOs);
         let rc = dir.path().join(".zshrc");
         let original: &[u8] = b"# caf\xe9 au lait\nexport EDITOR=vim\nalias ll='ls -l'";
         std::fs::write(&rc, original).unwrap();
         let line = Shortcut::RcLine {
             path: rc.clone(),
-            line: format!(
-                "export PATH=\"$PATH\":{}",
-                sh_quote(&p.bin_dir().to_string_lossy())
-            ),
+            line: PATH_LINE,
         };
         line.make().unwrap();
         let after = std::fs::read(&rc).unwrap();
@@ -3695,7 +3666,7 @@ mod model_tests {
         let fresh = dir.path().join(".bash_profile");
         Shortcut::RcLine {
             path: fresh.clone(),
-            line: String::from("export A=1"),
+            line: "export A=1",
         }
         .make()
         .unwrap();
@@ -3718,7 +3689,7 @@ mod model_tests {
         let readable = std::fs::read(&rc).is_ok();
         let outcome = Shortcut::RcLine {
             path: rc.clone(),
-            line: String::from("export A=1"),
+            line: "export A=1",
         }
         .make();
         std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o600)).unwrap();

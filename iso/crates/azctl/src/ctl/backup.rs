@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use super::command_spec;
 use super::control::Ctl;
+use super::daily::{self, ScheduleFiles};
 use super::operation::Operation;
 use super::signed::Signed;
 
@@ -646,7 +647,7 @@ pub fn schedule_files(
     at: (u8, u8),
     dir: &str,
     log_dir: &str,
-) -> anyhow::Result<super::cert::ScheduleFiles> {
+) -> anyhow::Result<ScheduleFiles> {
     anyhow::ensure!(
         !env.is_empty()
             && env
@@ -659,55 +660,14 @@ pub fn schedule_files(
         hour < 24 && minute < 60,
         "{hour:02}:{minute:02} is not a time of day"
     );
-    let sh = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let xml = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    let program: Vec<String> = azctl.iter().map(|w| sh(w.as_str())).collect();
-    let cmd = format!(
-        "{} backup export --offsite --dir {} --env {env} --yes",
-        program.join(" "),
-        sh(dir)
-    );
-    let label = schedule_label(env);
+    let command = daily::command(azctl, &["backup", "export", "--offsite", "--dir", dir, "--env", env, "--yes"]);
     let unit = schedule_unit(env);
     let log = format!("{}/{unit}.log", log_dir.trim_end_matches('/'));
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>{label}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/sh</string>
-    <string>-c</string>
-    <string>{cmd}</string>
-  </array>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>{hour}</integer>
-    <key>Minute</key>
-    <integer>{minute}</integer>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>{log}</string>
-  <key>StandardErrorPath</key>
-  <string>{log}</string>
-</dict>
-</plist>
-"#,
-        cmd = xml(&cmd),
-        log = xml(&log),
-    );
     let service = format!(
         "[Unit]\nDescription=Azlin: the daily {env} export of Turso, off site (azctl backup export)\n\
          Wants=network-online.target\nAfter=network-online.target\n\n\
-         [Service]\nType=oneshot\nExecStart={cmd}\n"
+         [Service]\nType=oneshot\nExecStart={}\n",
+        daily::exec_line(&command)
     );
     // a day the computer was off runs at its next start (Persistent)
     let timer = format!(
@@ -715,8 +675,8 @@ pub fn schedule_files(
          [Timer]\nOnCalendar=*-*-* {hour:02}:{minute:02}:00\nPersistent=true\n\n\
          [Install]\nWantedBy=timers.target\n"
     );
-    Ok(super::cert::ScheduleFiles {
-        launchd: (format!("{label}.plist"), plist),
+    Ok(ScheduleFiles {
+        launchd: vec![daily::agent(&schedule_label(env), &command, at, &log)],
         systemd_service: (format!("{unit}.service"), service),
         systemd_timer: (format!("{unit}.timer"), timer),
     })
@@ -747,17 +707,11 @@ pub fn schedule(
     let files = schedule_files(&azctl, env, at, &dir, &log_dir)?;
     let (agents, written, load) = if mac {
         let agents = format!("{home}/Library/LaunchAgents");
-        let load = format!(
-            "launchctl bootstrap gui/$(id -u) {agents}/{}",
-            files.launchd.0
-        );
-        (agents, vec![files.launchd.clone()], load)
+        let load = daily::load_agents(&agents, &files.launchd);
+        (agents, files.launchd.clone(), load)
     } else {
         let agents = format!("{home}/.config/systemd/user");
-        let load = format!(
-            "systemctl --user daemon-reload && systemctl --user enable --now {}",
-            files.systemd_timer.0
-        );
+        let load = daily::load_timer(&files.systemd_timer.0);
         let units = vec![files.systemd_service.clone(), files.systemd_timer.clone()];
         (agents, units, load)
     };

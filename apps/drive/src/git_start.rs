@@ -33,6 +33,25 @@ pub(crate) enum Words {
     Typed,
 }
 
+/// What starts in the terminal of the command bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// A line that the shell of the person reads. The person typed it, or it is one of our own without a value.
+    Line(String, Words),
+    /// git with these words, and no shell reads them: one of them can be a name that somebody else chose.
+    Git(Vec<String>),
+}
+
+impl Start {
+    /// [`may_start`] for this one.
+    pub(crate) fn may_begin(&self, dir: &Path, synced: &[PathBuf]) -> Result<(), NoGit> {
+        match self {
+            Start::Line(line, words) => may_start(dir, synced, line, *words),
+            Start::Git(_) => may_start(dir, synced, "", Words::Ours),
+        }
+    }
+}
+
 /// Why git is not started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NoGit {

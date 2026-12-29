@@ -92,6 +92,37 @@ pub fn first_port() -> u16 {
     FIRST_FREE
 }
 
+/// How the server of a service begins.
+struct Begin {
+    /// Always the same text: what the workflow says stands in the variables.
+    script: &'static str,
+    variables: Vec<(String, String)>,
+}
+
+/// `$AZCI_MORE` is without quotes: it is several words, and `set -f` keeps a `*` in it as it is.
+static VALKEY: &str = "\
+set -f
+exec valkey-server --bind 0.0.0.0 --port 6379 --protected-mode no --save '' --appendonly no ${AZCI_PASSWORD:+--requirepass \"$AZCI_PASSWORD\"} $AZCI_MORE";
+
+/// What the entrypoint of the image does: a cluster with its user and its database, and then the server. The guest has no rules of a language,
+/// so the locale is the one that PostgreSQL brings itself: upper and lower know every letter, and text sorts by code point.
+///
+/// `pg_hba.conf` takes the place of the lines of initdb, which let every address of the loopback in without a password.
+static POSTGRES: &str = "\
+set -ef
+export PGDATA=/tmp/pgdata
+printf %s \"$AZCI_PASSWORD\" > /tmp/pw
+initdb -U \"$AZCI_USER\" --pwfile=/tmp/pw -A trust --no-sync --locale=C --locale-provider=builtin --builtin-locale=C.UTF-8 -E UTF8 $AZCI_MORE -D \"$PGDATA\"
+printf 'local all all trust\\nhost all all all %s\\n' \"$AZCI_METHOD\" > \"$PGDATA/pg_hba.conf\"
+if [ -n \"$AZCI_CREATE\" ]; then
+    printf '%s\\n' \"$AZCI_CREATE\" | postgres --single -j -D \"$PGDATA\" postgres
+fi
+exec postgres -D \"$PGDATA\" -h 0.0.0.0 -p 5432 -k '' -c fsync=off";
+
+fn variables<const N: usize>(pairs: [(&str, &str); N]) -> Vec<(String, String)> {
+    pairs.map(|(name, value)| (name.to_string(), value.to_string())).to_vec()
+}
+
 /// A package of the store that is a server.
 struct Kind {
     /// The names of images, without a registry.
@@ -104,7 +135,7 @@ struct Kind {
     port: u16,
     /// What is another thing here than in the image, in the words of the log.
     differs: &'static str,
-    script: fn(&Service) -> Result<String, String>,
+    begin: fn(&Service) -> Result<Begin, String>,
     #[cfg(unix)]
     answers: fn(&mut std::os::unix::net::UnixStream) -> bool,
 }
@@ -116,7 +147,7 @@ static KINDS: [Kind; 2] = [Kind {
     major: "9",
     port: 6379,
     differs: "",
-    script: valkey,
+    begin: valkey,
     #[cfg(unix)]
     answers: valkey_answers,
 }, Kind {
@@ -126,7 +157,7 @@ static KINDS: [Kind; 2] = [Kind {
     major: "18",
     port: 5432,
     differs: "; it sorts text by code point, not by the rules of a language",
-    script: postgres,
+    begin: postgres,
     #[cfg(unix)]
     answers: postgres_answers,
 }];
@@ -138,7 +169,7 @@ static NOT_YET: [(&[&str], &str); 3] = [
     (&["redis/redis-stack", "redis/redis-stack-server"], "the modules of Redis Stack are not in the tool store"),
 ];
 
-fn valkey(service: &Service) -> Result<String, String> {
+fn valkey(service: &Service) -> Result<Begin, String> {
     // the images of Bitnami read a password from the variables, and the official ones do not
     let reads = Image::parse(&service.image).is_ok_and(|image| image.name.starts_with("bitnami/"));
     let password = service.env("REDIS_PASSWORD").or_else(|| service.env("VALKEY_PASSWORD")).filter(|text| reads && !text.is_empty());
@@ -146,8 +177,7 @@ fn valkey(service: &Service) -> Result<String, String> {
     if !more.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_=.: ".contains(&b)) {
         return Err("VALKEY_EXTRA_FLAGS holds more than plain words".to_string());
     }
-    let password = password.map(|text| format!(" --requirepass {}", crate::shell::quote(text))).unwrap_or_default();
-    Ok(format!("exec valkey-server --bind 0.0.0.0 --port 6379 --protected-mode no --save '' --appendonly no{password} {more}").trim_end().to_string())
+    Ok(Begin { script: VALKEY, variables: variables([("AZCI_PASSWORD", password.unwrap_or_default()), ("AZCI_MORE", more)]) })
 }
 
 #[cfg(unix)]
@@ -158,9 +188,7 @@ fn valkey_answers(stream: &mut std::os::unix::net::UnixStream) -> bool {
     stream.write_all(b"PING\r\n").is_ok() && stream.read_exact(&mut answer).is_ok() && (answer == *b"+PONG\r\n" || answer.starts_with(b"-NOAUTH"))
 }
 
-/// What the entrypoint of the image does: a cluster with its user and its database, and then the server. The guest has no rules of a language,
-/// so the locale is the one that PostgreSQL brings itself: upper and lower know every letter, and text sorts by code point.
-fn postgres(service: &Service) -> Result<String, String> {
+fn postgres(service: &Service) -> Result<Begin, String> {
     let given = |names: [&str; 2]| names.iter().find_map(|name| service.env(name)).filter(|text| !text.is_empty());
     let user = given(["POSTGRES_USER", "POSTGRESQL_USERNAME"]).unwrap_or("postgres");
     let database = given(["POSTGRES_DB", "POSTGRESQL_DATABASE"]).unwrap_or(user);
@@ -173,19 +201,12 @@ fn postgres(service: &Service) -> Result<String, String> {
     if !more.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_=. ".contains(&b)) {
         return Err("POSTGRES_INITDB_ARGS holds more than plain words".to_string());
     }
-    let quote = crate::shell::quote;
-    let create = format!("CREATE DATABASE \"{}\";", database.replace('"', "\"\""));
-    let mut lines = vec!["set -e".to_string(), "export PGDATA=/tmp/pgdata".to_string(), format!("printf %s {} > /tmp/pw", quote(password.unwrap_or("none")))];
-    lines.push(format!("initdb -U {} --pwfile=/tmp/pw -A trust --no-sync --locale=C --locale-provider=builtin --builtin-locale=C.UTF-8 -E UTF8 {more} -D \"$PGDATA\"", quote(user)));
-    // in the place of the lines of initdb, which let every address of the loopback in without a password
+    // the cluster has a database `postgres` from the beginning
+    let create = if database == "postgres" { String::new() } else { format!("CREATE DATABASE \"{}\";", database.replace('"', "\"\"")) };
     // `md5` takes the password as it is kept: by SCRAM, or as MD5 where POSTGRES_INITDB_ARGS asks for that
     let method = if trusts { "trust" } else { "md5" };
-    lines.push(format!("printf 'local all all trust\\nhost all all all {method}\\n' > \"$PGDATA/pg_hba.conf\""));
-    if database != "postgres" {
-        lines.push(format!("printf '%s\\n' {} | postgres --single -j -D \"$PGDATA\" postgres", quote(&create)));
-    }
-    lines.push("exec postgres -D \"$PGDATA\" -h 0.0.0.0 -p 5432 -k '' -c fsync=off".to_string());
-    Ok(lines.join("\n"))
+    let given = [("AZCI_USER", user), ("AZCI_PASSWORD", password.unwrap_or("none")), ("AZCI_CREATE", &create), ("AZCI_METHOD", method), ("AZCI_MORE", more)];
+    Ok(Begin { script: POSTGRES, variables: variables(given) })
 }
 
 /// Asks for a session: a server that takes one asks for the password or lets the user in. While it starts or reads its log again it says 57P03.
@@ -227,7 +248,7 @@ pub fn tools(services: &[Service]) -> Result<Vec<String>, String> {
             return Err(format!("the service {}: {name} is not known before the run, as a secret is not", service.key));
         }
         let (kind, _) = kind_of(service)?;
-        (kind.script)(service).map_err(|why| format!("the service {}: {why}", service.key))?;
+        (kind.begin)(service).map_err(|why| format!("the service {}: {why}", service.key))?;
         Ok(kind.tool.to_string())
     };
     services.iter().map(of).collect()
@@ -365,7 +386,8 @@ pub fn start(store: &Store, like: &Spec, services: &[Service], in_container: boo
             }
         }
         let tools = crate::tool_use::fetch_for_job(store, &[kind.tool.to_string()], &mut crate::secrets::Wanted::default())?;
-        let spec = Spec { command: (kind.script)(service)?, tools, packages: Vec::new(), variables: Vec::new(), seed: None, outputs: false, trace: false, ..like.clone() };
+        let Begin { script, variables } = (kind.begin)(service)?;
+        let spec = Spec { command: script.to_string(), tools, packages: Vec::new(), variables, seed: None, outputs: false, trace: false, ..like.clone() };
         let job = runner::prepare(store, &spec, crate::rights::Asked::Judged, |_| Ok(()))?;
         job.ends_with(&loopback.folder.join("alive")).map_err(|e| e.to_string())?;
         crate::door_guest::note(&job.work(), Some(&crate::door_guest::Via { loopback: Some(folder), ..via(&format!("service {}", service.key))? }))?;

@@ -36,6 +36,7 @@ pub mod command_spec;
 pub mod config;
 pub mod connections;
 pub mod control;
+pub mod daily;
 pub mod dbcheck;
 pub mod dbsetup;
 pub mod dev;

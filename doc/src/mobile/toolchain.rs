@@ -537,3 +537,12 @@ pub fn shell_quote(s: &str) -> String {
         format!("'{}'", s.replace('\'', r"'\''"))
     }
 }
+
+/// A line that `eval` reads: it sets the variable. `word` comes from [`shell_quote`].
+pub fn export_line(name: &str, word: &str) -> String {
+    format!("export {name}={word}")
+}
+
+#[cfg(all(test, unix))]
+#[path = "toolchain_test.rs"]
+mod tests;

@@ -353,23 +353,17 @@ fn the_daily_export_runs_at_its_hour_and_goes_off_site() {
         "/home/op/.local/state/azlin",
     )
     .unwrap();
-    let cmd = "'/opt/azctl' backup export --offsite --dir '/home/op/.config/azlin/backups/trial' --env trial --yes";
-    assert_eq!(f.launchd.0, "io.azlin.backup-export.trial.plist");
-    assert!(f.launchd.1.contains(cmd), "{}", f.launchd.1);
+    let [(name, plist)] = &f.launchd[..] else { panic!("one agent: {f:?}") };
+    assert_eq!(name, "io.azlin.backup-export.trial.plist");
+    let words = ["/opt/azctl", "backup", "export", "--offsite", "--dir", "/home/op/.config/azlin/backups/trial", "--env", "trial", "--yes"];
+    let listed: String = words.iter().map(|word| format!("    <string>{word}</string>\n")).collect();
+    assert!(plist.contains(&format!("  <array>\n{listed}  </array>")), "{plist}");
+    let cmd = words.map(|word| format!("\"{word}\"")).join(" ");
     assert!(
-        f.launchd
-            .1
-            .contains("<key>Hour</key>\n    <integer>4</integer>")
-            && f.launchd
-                .1
-                .contains("<key>Minute</key>\n    <integer>5</integer>"),
-        "{}",
-        f.launchd.1
+        plist.contains("<key>Hour</key>\n    <integer>4</integer>") && plist.contains("<key>Minute</key>\n    <integer>5</integer>"),
+        "{plist}"
     );
-    assert!(f
-        .launchd
-        .1
-        .contains("/home/op/.local/state/azlin/azlin-backup-export-trial.log"));
+    assert!(plist.contains("/home/op/.local/state/azlin/azlin-backup-export-trial.log"));
     assert_eq!(f.systemd_service.0, "azlin-backup-export-trial.service");
     assert!(
         f.systemd_service.1.contains(&format!("ExecStart={cmd}")),
@@ -395,8 +389,9 @@ fn the_daily_export_planned_from_azctl_runs_azctl_as_its_cli() {
         "--cli".to_string(),
     ];
     let f = schedule_files(&words, "trial", (4, 5), "/x", "/y").unwrap();
-    let cmd = "'/Applications/AzCtl.app/Contents/MacOS/AzCtl' '--cli' backup export --offsite --dir '/x' --env trial --yes";
-    assert!(f.launchd.1.contains(cmd), "{}", f.launchd.1);
+    let cmd = "\"/Applications/AzCtl.app/Contents/MacOS/AzCtl\" \"--cli\" \"backup\" \"export\" \"--offsite\" \"--dir\" \"/x\" \"--env\" \"trial\" \"--yes\"";
+    let plist = &f.launchd[0].1;
+    assert!(plist.contains("<string>/Applications/AzCtl.app/Contents/MacOS/AzCtl</string>\n    <string>--cli</string>\n    <string>backup</string>"), "{plist}");
     assert!(
         f.systemd_service.1.contains(&format!("ExecStart={cmd}")),
         "{}",
