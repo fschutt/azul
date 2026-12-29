@@ -172,7 +172,8 @@ window).
 - **Your address.** The screen shows this computer's iroh address as text to copy and as a QR
   code, in one of two forms, said plainly next to the switch: "With direct addresses" (the
   default: the full ticket, faster, but it shows your IP addresses to whoever has it) or "Id
-  only" (the bare endpoint id, found through the configured relay; it shows no IP address). A
+  only" (the bare endpoint id: it holds no IP address and no relay, so the other computer finds
+  this one on the local network, and only there). A
   ticket too long for a QR code is there as text only.
 - **Calling.** A field for the other person's address and a Call button (Cancel while it rings).
   AzMeet dials it over iroh with the configured relay (any of the three; with `--relay off`,

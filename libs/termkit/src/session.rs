@@ -39,6 +39,31 @@ use crate::{
 /// A cell's size the PTY is told (`TIOCSWINSZ` carries pixels too).
 const CELL_PX: (u16, u16) = (8, 17);
 
+/// What a window lets the output of its programs do with the clipboard. Reading it is not among the
+/// choices: a question for its content is never answered.
+///
+/// Output is not only what a program on this computer means to say: it is also a log that is shown
+/// with `cat`, or the screen of a server. Any of them can hold the characters that ask for a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputCopies {
+    /// The clipboard stays as it is; the window says that it was asked.
+    #[default]
+    Refused,
+    /// The text goes to the clipboard (vim or tmux on a server copies this way).
+    Allowed,
+}
+
+/// What the output asked of the clipboard since the last look ([`Signals::take_copy`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputCopy {
+    /// Nothing.
+    NotAsked,
+    /// It asked for a copy, and the window does not allow it: the text is gone.
+    Refused,
+    /// This text is for the clipboard (the last one, when it asked several times).
+    Allowed(String),
+}
+
 /// What the engine told the app since the UI last looked.
 #[derive(Default)]
 pub struct Signals {
@@ -48,8 +73,9 @@ pub struct Signals {
     pub title: Mutex<Option<String>>,
     /// The bell rang.
     pub bell: AtomicBool,
-    /// What a program put on the clipboard (OSC 52), not yet handed to the system's.
-    pub clipboard: Mutex<Option<String>>,
+    /// What the output wants to have on the clipboard (OSC 52), until the window looks
+    /// ([`Signals::take_copy`]).
+    clipboard: Mutex<Option<String>>,
     /// The program ended.
     pub exited: AtomicBool,
     /// How the program ended: its exit code (`None` until it ended, and for a program a signal
@@ -79,9 +105,15 @@ impl Signals {
         self.bell.swap(false, Ordering::AcqRel)
     }
 
-    /// The text a program put on the clipboard since the last call (the last one wins).
-    pub fn take_clipboard(&self) -> Option<String> {
-        self.clipboard.lock().ok().and_then(|mut c| c.take())
+    /// What the output asked of the clipboard since the last call, under the rule of the window. The
+    /// only way to the text: who wants it has to say that the window allows it.
+    pub fn take_copy(&self, rule: OutputCopies) -> OutputCopy {
+        let asked = self.clipboard.lock().ok().and_then(|mut c| c.take());
+        match (asked, rule) {
+            (None, _) => OutputCopy::NotAsked,
+            (Some(_), OutputCopies::Refused) => OutputCopy::Refused,
+            (Some(text), OutputCopies::Allowed) => OutputCopy::Allowed(text),
+        }
     }
 
     /// The exit code of the program, once it ended by itself (`None` before, and when a
@@ -137,8 +169,8 @@ impl EventListener for Listener {
                     let _ = sender.send(Msg::Input(text.into_bytes().into()));
                 }
             }
-            // OSC 52's store: a program copies (vim, tmux over ssh); the window hands it to
-            // the system's clipboard.
+            // OSC 52's store: the output asks for a copy. It waits here until the window
+            // looks, which refuses it unless the person allowed it (`Signals::take_copy`).
             Event::ClipboardStore(_, text) => {
                 if let Ok(mut c) = s.clipboard.lock() {
                     *c = Some(text);
@@ -207,7 +239,8 @@ fn window_size(size: GridSize) -> WindowSize {
 fn new_term(size: GridSize, scrollback: usize, signals: &Arc<Signals>) -> Term<Listener> {
     let config = Config {
         scrolling_history: scrollback,
-        // OSC 52: a program may copy, never paste (read the clipboard).
+        // OSC 52: the engine passes on that the output asks for a copy (the window decides),
+        // and never a question for what is on the clipboard.
         osc52: alacritty_terminal::term::Osc52::OnlyCopy,
         ..Config::default()
     };
@@ -650,21 +683,8 @@ mod tests {
         let full = Session::replay(b"\x1b[?1049h\x1b[2J", GridSize::new(20, 3), 10);
         assert!(full.alternate_screen());
     }
-
-    /// OSC 52: a program (vim, tmux, over ssh) may put text on the clipboard; it never reads
-    /// it - what the user copied elsewhere is not a program's to take.
-    #[test]
-    fn a_program_may_set_the_clipboard_but_never_read_it() {
-        use alacritty_terminal::term::ClipboardType;
-        let signals = Arc::new(Signals::default());
-        let l = Listener(signals.clone());
-        l.send_event(Event::ClipboardStore(ClipboardType::Clipboard, "token 42".to_string()));
-        assert_eq!(signals.take_clipboard().as_deref(), Some("token 42"));
-        assert_eq!(signals.take_clipboard(), None);
-        l.send_event(Event::ClipboardLoad(
-            ClipboardType::Clipboard,
-            Arc::new(|text: &str| format!("\u{1b}]52;c;{text}\u{7}")),
-        ));
-        assert_eq!(signals.take_clipboard(), None);
-    }
 }
+
+#[cfg(test)]
+#[path = "session_clipboard_test.rs"]
+mod clipboard_test;
