@@ -1,5 +1,5 @@
 //! Azlin content: the content-defined chunker, the sealed chunk format AZL2, the pack format AZP2, the
-//! signed pointer v2, the chunk index with local deduplication, and the client's prune
+//! pointer v2, the chunk index with local deduplication, and the client's prune
 //! (planning/architecture.md section 5.7 "Content: chunks, packs, delta sync", section 5.5 "Keys";
 //! build unit S14, lanes W1-S14b to W1-S14e2).
 //!
