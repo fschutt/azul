@@ -214,6 +214,9 @@ pub const ACCT_DRIVE_TOKEN: AzString = AzString::from_const_str("__azmail_acct_d
 pub const AZLIN_CREATE_DRIVE: AzString = AzString::from_const_str("__azmail_azlin_create_drive");
 /// The "Code written down" button under a new drive's recovery code.
 pub const AZLIN_CODE_SAVED: AzString = AzString::from_const_str("__azmail_azlin_code_saved");
+/// "Send it there" and "Don't send", under the question about a server that only DNS names.
+pub const ACCT_HOSTS_SEND: AzString = AzString::from_const_str("__azmail_acct_hosts_send");
+pub const ACCT_HOSTS_KEEP: AzString = AzString::from_const_str("__azmail_acct_hosts_keep");
 /// The SMTP server (sending through one).
 pub const SEND_HOST: AzString = AzString::from_const_str("__azmail_send_host");
 /// The SMTP port.
