@@ -13,7 +13,6 @@
 3 apps/workspace/src/ws_ci_server_real.rs | SH019, SH020
 1 apps/workspace/src/ws_install_real.rs | SH011
 2 apps/workspace/src/ws_sync.rs | SH021
-3 dll/src/desktop/extra/video_codec/provision.rs | SH002, SH047
 3 doc/src/mobile/mod.rs | SH049
 2 iso/crates/azctl/src/ctl/backup.rs | SH044
 2 iso/crates/azctl/src/ctl/cert.rs | SH044
