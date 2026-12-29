@@ -517,6 +517,14 @@ pub fn program_mode(exe: &Path) -> u32 {
     }
 }
 
+/// Where the program that [`rollback`] puts back lies: beside the one that runs.
+#[must_use]
+pub fn previous(exe: &Path) -> PathBuf {
+    let mut name = exe.file_name().unwrap_or_default().to_os_string();
+    name.push(".prev");
+    exe.with_file_name(name)
+}
+
 /// Puts the file that `install` kept as `<exe>.prev` back; the file that runs now becomes the new `.prev`. There is a program at `exe`
 /// at every moment.
 pub fn rollback(exe: &Path) -> Result<PathBuf, String> {
@@ -528,7 +536,7 @@ pub fn rollback(exe: &Path) -> Result<PathBuf, String> {
     }
     let name = exe.file_name().ok_or("the program has no file name")?.to_string_lossy().to_string();
     let dir = exe.parent().ok_or("the program has no folder")?;
-    let (prev, swap) = (dir.join(format!("{name}.prev")), dir.join(format!("{name}.swap")));
+    let (prev, swap) = (previous(exe), dir.join(format!("{name}.swap")));
     // one that was ended before its last step left the other program there
     if !prev.is_file() && swap.is_file() {
         fs::rename(&swap, &prev).map_err(|e| format!("{}: {e}", prev.display()))?;

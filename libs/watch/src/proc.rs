@@ -7,14 +7,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::item::{Item, Items, Kind, Mark};
+use crate::{
+    alert::Origin,
+    item::{Item, Kind},
+    share::{Found, Shared, Shares, Whose},
+};
 
-/// The most processes and ports that are kept.
-const MOST_PROCESSES: usize = 65_536;
-const MOST_PORTS: usize = 4_096;
-const MOST_CONNECTIONS: usize = 65_536;
-/// The most bytes read of a table of connections: about 28 000 rows.
-const MOST_TABLE: u64 = 4 << 20;
+/// What is kept of the processes, of the ports, and of the connections of the one account that is asked for.
+static PROCESSES: Shares = Shares { root: 32_768, account: 16_384, accounts: 65_536 };
+static PORTS: Shares = Shares { root: 4_096, account: 512, accounts: 8_192 };
+static CONNECTIONS: Shares = Shares { root: 16_384, account: 16_384, accounts: 16_384 };
 /// The most bytes read of the words of a process.
 const MOST_WORDS: u64 = 1_024;
 
@@ -52,6 +54,20 @@ fn parse_stat(text: &str) -> Option<(String, u32)> {
     Some((name, parent))
 }
 
+/// The part of the path of a control group that names the service. Slices only group the services, and below `user@1000.service` a user has services of his
+/// own. What stands behind the service was made by the service itself, for example a group for each app.
+fn unit_of(path: &str) -> Option<String> {
+    let mut unit = String::new();
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        unit = format!("{unit}/{part}");
+        if part.ends_with(".slice") || (part.starts_with("user@") && part.ends_with(".service")) {
+            continue;
+        }
+        return part.ends_with(".service").then_some(unit);
+    }
+    None
+}
+
 #[cfg(unix)]
 fn owner(path: &Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
@@ -63,16 +79,64 @@ fn owner(_: &Path) -> Option<u32> {
     None
 }
 
+/// The account of a process. In the tests all folders belong to one account, so a file in the folder can name another one.
+fn account_of(folder: &Path) -> Option<u32> {
+    #[cfg(test)]
+    if let Some(number) = read(&folder.join("account"), 16).and_then(|text| text.trim().parse().ok()) {
+        return Some(number);
+    }
+    owner(folder)
+}
+
+/// Whether the rows after this one are wanted.
+enum Go {
+    On,
+    Enough,
+}
+
+/// Reads a table of the kernel row by row, without its head and without keeping it.
+fn rows(path: &Path, each: &mut dyn FnMut(&str) -> Go) {
+    let Ok(mut file) = fs::File::open(path) else { return };
+    let (mut held, mut piece, mut is_first) = (Vec::new(), [0u8; 16 << 10], true);
+    loop {
+        let count = match file.read(&mut piece) {
+            Ok(0) | Err(_) => return,
+            Ok(count) => count,
+        };
+        held.extend_from_slice(&piece[..count]);
+        // the lines that are whole, all at once: the rest of the piece is moved to the front once and not after each line
+        let whole = held.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+        for line in held[..whole].split_inclusive(|byte| *byte == b'\n') {
+            if std::mem::take(&mut is_first) {
+                continue;
+            }
+            match each(String::from_utf8_lossy(line).trim_end_matches('\n')) {
+                Go::On => {}
+                Go::Enough => return,
+            }
+        }
+        held.drain(..whole);
+        if held.len() > 4_096 {
+            return;
+        }
+    }
+}
+
 /// The folder `/proc`, or one that looks like it.
 #[derive(Clone, Debug)]
 pub struct Proc(pub PathBuf);
 
 impl Proc {
-    /// The numbers of all processes.
-    #[must_use]
-    pub fn ids(&self) -> BTreeSet<u32> {
-        let entries = fs::read_dir(&self.0).into_iter().flatten().flatten();
-        entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).take(MOST_PROCESSES).collect()
+    /// The numbers of the processes. `account` says whose a process is when that is known already.
+    pub fn ids(&self, account: &dyn Fn(u32) -> Option<u32>) -> Found<BTreeMap<u32, ()>> {
+        let mut out = Shared::new(PROCESSES);
+        for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            let Some(id) = entry.file_name().to_str().and_then(|name| name.parse().ok()) else { continue };
+            // drop: a process that ended between the two calls
+            let Some(account) = account(id).or_else(|| owner(&entry.path())) else { continue };
+            out.put(Whose::of(account), id, || Some(()));
+        }
+        out.end()
     }
 
     /// A process; `None` when it has ended.
@@ -81,7 +145,15 @@ impl Proc {
         let folder = self.0.join(id.to_string());
         let (name, parent) = parse_stat(&read(&folder.join("stat"), 4_096)?)?;
         let words = read(&folder.join("cmdline"), MOST_WORDS)?.replace('\0', " ").trim_end().to_string();
-        Some(Process { id, parent, account: owner(&folder)?, name, words })
+        Some(Process { id, parent, account: account_of(&folder)?, name, words })
+    }
+
+    /// The service of systemd that a process was started in, as the folder of its control group: `/system.slice/azproxy.service`. A process stays in it
+    /// when the one that started it has ended, and only root can take it out; from a service of a user, that user can. `None` for what a person started
+    /// in a sign-in.
+    #[must_use]
+    pub fn unit(&self, id: u32) -> Option<String> {
+        read(&self.0.join(id.to_string()).join("cgroup"), 4_096)?.lines().find_map(|line| unit_of(line.splitn(3, ':').nth(2)?))
     }
 
     /// The file that a process runs. Only for processes of the same account.
@@ -105,54 +177,45 @@ impl Proc {
 
     /// The listening ports. For UDP, and for TCP that only this server reaches, only the ones that somebody chose: every program that asks a name server
     /// has another one open for a moment, and so has every test that starts a server for itself.
-    #[must_use]
-    pub fn ports(&self, first_any: u16) -> Vec<Port> {
-        let mut out = Vec::new();
+    pub fn ports(&self, first_any: u16) -> Found<BTreeMap<Item, Port>> {
+        let mut out = Shared::new(PORTS);
         for (file, protocol) in [("tcp", Protocol::Tcp), ("tcp6", Protocol::Tcp), ("udp", Protocol::Udp), ("udp6", Protocol::Udp)] {
             // `net` is a link to the calling process; it is the same for each of them
-            self.table(&self.0.join("net").join(file), protocol, first_any, &mut out);
+            Proc::table(&self.0.join("net").join(file), protocol, first_any, &mut out);
         }
-        out
+        out.end()
     }
 
     /// Reads a table. The kernel writes the listening TCP ports first, so a server with many connections is not read to its end.
-    fn table(&self, path: &Path, protocol: Protocol, first_any: u16, out: &mut Vec<Port>) {
-        let Ok(mut file) = fs::File::open(path) else { return };
-        let (mut held, mut piece, mut is_first) = (Vec::new(), [0u8; 16 << 10], true);
-        loop {
-            let count = match file.read(&mut piece) {
-                Ok(0) | Err(_) => return,
-                Ok(count) => count,
-            };
-            held.extend_from_slice(&piece[..count]);
-            while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
-                let line = String::from_utf8_lossy(&held[..end]).into_owned();
-                held.drain(..=end);
-                if std::mem::take(&mut is_first) {
-                    continue;
+    fn table(path: &Path, protocol: Protocol, first_any: u16, out: &mut Shared<Item, Port>) {
+        rows(path, &mut |line| match parse_socket(line, protocol) {
+            Row::Open(port) => {
+                if port.port < first_any || protocol == Protocol::Tcp && !is_here(&port.address) {
+                    out.put(Whose::of(port.account), port.item(), || Some(port));
                 }
-                match parse_socket(&line, protocol) {
-                    Row::Open(port) if port.port < first_any || protocol == Protocol::Tcp && !is_here(&port.address) => out.push(port),
-                    Row::Open(_) | Row::NotRead => {}
-                    Row::Connected if protocol == Protocol::Tcp => return,
-                    Row::Connected => {}
-                }
-                if out.len() >= MOST_PORTS {
-                    return;
-                }
+                Go::On
             }
-            if held.len() > 4_096 {
-                return;
-            }
-        }
+            Row::NotRead => Go::On,
+            Row::Connected => match protocol {
+                Protocol::Tcp => Go::Enough,
+                Protocol::Udp => Go::On,
+            },
+        });
     }
 
-    /// The TCP connections to other servers that were made from here: not those to this server itself, and not those that came in at one of the
-    /// ports `listening`.
-    #[must_use]
-    pub fn connections(&self, listening: &BTreeSet<u16>) -> Vec<Connection> {
-        let tables = ["tcp", "tcp6"].into_iter().filter_map(|file| read(&self.0.join("net").join(file), MOST_TABLE));
-        tables.flat_map(|text| text.lines().skip(1).filter_map(parse_connection).filter(|row| !listening.contains(&row.from)).collect::<Vec<_>>()).take(MOST_CONNECTIONS).collect()
+    /// The TCP connections to other servers that `account` made from here, by socket: not those to this server itself, and not those that came in at one of
+    /// the ports `listening`. The table has the rows of all accounts, and those of the others take no place.
+    pub fn connections(&self, account: u32, listening: &BTreeSet<u16>) -> Found<BTreeMap<u64, Connection>> {
+        let mut out = Shared::new(CONNECTIONS);
+        for file in ["tcp", "tcp6"] {
+            rows(&self.0.join("net").join(file), &mut |line| {
+                if let Some(row) = parse_connection(line, account).filter(|row| !listening.contains(&row.from)) {
+                    out.put(Whose::of(account), row.socket, || Some(row));
+                }
+                Go::On
+            });
+        }
+        out.end()
     }
 
     /// The sockets that a process holds. None for a process of another account.
@@ -212,14 +275,6 @@ pub struct Connection {
     pub socket: u64,
 }
 
-/// The ports as items.
-#[must_use]
-pub fn port_items(ports: &[Port]) -> Items {
-    let mut out = Items::default();
-    ports.iter().for_each(|port| out.put(port.item(), Mark::Open { by: port.account }));
-    out
-}
-
 enum Row {
     Open(Port),
     /// A connection, not a listening port.
@@ -242,10 +297,10 @@ fn parse_socket(line: &str, protocol: Protocol) -> Row {
     read().map_or(Row::NotRead, Row::Open)
 }
 
-/// The same row for a connection that is there (01) or is being made (02).
-fn parse_connection(line: &str) -> Option<Connection> {
+/// The same row for a connection of `account` that is there (01) or is being made (02).
+fn parse_connection(line: &str, account: u32) -> Option<Connection> {
     let parts: Vec<&str> = line.split_whitespace().collect();
-    if !matches!(*parts.get(3)?, "01" | "02") {
+    if !matches!(*parts.get(3)?, "01" | "02") || parts.get(7)?.parse() != Ok(account) {
         return None;
     }
     let (address, port) = parts.get(2)?.split_once(':')?;
@@ -270,14 +325,71 @@ fn parse_address(text: &str) -> Option<String> {
     Some(format!("[{six}]"))
 }
 
-/// The account that a process of the ssh service signed in: `sshd-session: NAME@pts/0`, below a process of root. Any program can write these words, so the
-/// parent counts.
-#[must_use]
-pub fn signed_in(process: &Process, parent: Option<&Process>) -> Option<String> {
-    let rest = process.words.strip_prefix("sshd-session: ").or_else(|| process.words.strip_prefix("sshd: "))?;
-    let is_service = parent.is_some_and(|parent| parent.account == 0 && parent.name.starts_with("sshd"));
-    let (user, _) = rest.rsplit_once('@')?;
-    (is_service && !user.is_empty()).then(|| user.to_string())
+/// What a process says about a sign-in over ssh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Door {
+    /// Somebody is in.
+    In { user: String, from: Origin },
+    /// A process of the ssh service, and nobody is in yet. It gets another name and a session when somebody comes in, so it is asked again.
+    NotYet,
+    /// Another process tells this sign-in, or it is no process of the ssh service.
+    Other,
+}
+
+/// A session, as systemd wrote it down when somebody signed in.
+struct Session {
+    /// The process that opened it.
+    leader: u32,
+    account: u32,
+    from: Origin,
+}
+
+impl Proc {
+    /// What a process of the ssh service says. Any program can write such words, so the parent counts: it is the ssh service of root.
+    ///
+    /// For each connection there is a process of root, `sshd-session: NAME [priv]`, already before the password or the key was checked. Behind the sign-in
+    /// it starts one with the rights of the account: `sshd-session: NAME`, and `sshd-session: NAME@pts/0` as soon as there is a terminal or a command. With
+    /// `ssh -N`, which only forwards ports, it stays `NAME`. For root itself there is only the first process.
+    #[must_use]
+    pub fn door(&self, root: &Path, process: &Process, parent: Option<&Process>) -> Door {
+        let rest = process.words.strip_prefix("sshd-session: ").or_else(|| process.words.strip_prefix("sshd: "));
+        let Some(rest) = rest.filter(|_| parent.is_some_and(|parent| parent.account == 0 && parent.name.starts_with("sshd"))) else { return Door::Other };
+        // the process of root opened the session, and the one of the account is in it too
+        let session = || self.session(root, process.id).filter(|session| [process.id, process.parent].contains(&session.leader));
+        let of = |user: &str, from: Origin| if user.is_empty() { Door::NotYet } else { Door::In { user: user.to_string(), from } };
+        let is_in = |user: &str| of(user, session().map_or(Origin::NotKnown, |session| session.from));
+        if let Some(user) = rest.strip_suffix(" [priv]").filter(|_| process.account == 0) {
+            return match session().filter(|session| session.leader == process.id) {
+                Some(Session { account: 0, from, .. }) => of(user, from),
+                Some(_) => Door::Other,
+                None => Door::NotYet,
+            };
+        }
+        // `[accepted]`, `NAME [net]`: somebody is only asking
+        if rest.ends_with(']') {
+            return Door::NotYet;
+        }
+        match rest.rsplit_once('@') {
+            Some((user, _)) => is_in(user),
+            None if process.account != 0 => is_in(rest),
+            None => Door::NotYet,
+        }
+    }
+
+    /// The session of a process: `/proc/ID/cgroup` has its number, `/run/systemd/sessions/NUMBER` the rest. Both can be read without rights, and only root
+    /// can write them.
+    fn session(&self, root: &Path, id: u32) -> Option<Session> {
+        let groups = read(&self.0.join(id.to_string()).join("cgroup"), 4_096)?;
+        let number = groups.lines().flat_map(|line| line.split('/')).find_map(|part| part.strip_prefix("session-")?.strip_suffix(".scope"))?;
+        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let text = read(&root.join("run/systemd/sessions").join(number), 4_096)?;
+        let field = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+        let is_address = |text: &&str| (1..=255).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".:-_%".contains(&byte));
+        let from = field("REMOTE_HOST").filter(is_address).map_or(Origin::NotKnown, |address| Origin::Address { address: address.to_string() });
+        Some(Session { leader: field("LEADER")?.parse().ok()?, account: field("UID")?.parse().ok()?, from })
+    }
 }
 
 #[cfg(test)]

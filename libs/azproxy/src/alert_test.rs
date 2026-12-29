@@ -59,11 +59,14 @@ fn the_watch_and_the_proxy_have_rules_of_their_own() {
 fn the_refusals_of_the_runner_are_added_up_and_none_is_told_twice() {
     use azlin_watch::{alert::Wall, watch::Host};
 
-    let state = |functions: u64, sites: &[(&str, u64)]| {
+    let of_runner = |began_ms: u64, functions: u64, sites: &[(&str, u64)]| {
         let sites: serde_json::Map<String, serde_json::Value> = sites.iter().map(|(name, all)| ((*name).to_string(), json!({ "live": 1, "refused": { "all": all, "kinds": [] } }))).collect();
-        json!({ "program": "azrun", "functions_refused": { "all": functions, "kinds": [] }, "sites": sites })
+        json!({ "program": "azrun", "began_ms": began_ms, "functions_refused": { "all": functions, "kinds": [] }, "sites": sites })
     };
-    let host = here::Azproxy { store: Store::new("/var/lib/azproxy"), units: Vec::new(), refused: Arc::default() };
+    // the watch began at 100
+    let state = |functions, sites: &[(&str, u64)]| of_runner(50, functions, sites);
+    let new_host = || here::Azproxy { store: Store::new("/var/lib/azproxy"), units: Vec::new(), refused: Arc::new(std::sync::Mutex::new(here::Refused::since(100))) };
+    let host = new_host();
     let after = |state: Option<serde_json::Value>| {
         host.refused.lock().unwrap().hear(state.as_ref());
         host.refusals()
@@ -74,14 +77,18 @@ fn the_refusals_of_the_runner_are_added_up_and_none_is_told_twice() {
     assert_eq!(after(None), [(Wall::Runner, 5)], "a runner that does not answer leaves the sum as it is");
     assert_eq!(after(Some(state(1, &[("blog", 1)]))), [(Wall::Runner, 5)], "the shop was taken off the server");
     assert_eq!(after(Some(state(0, &[("blog", 1)]))), [(Wall::Runner, 5)]);
-    assert_eq!(after(Some(state(0, &[("blog", 0)]))), [(Wall::Runner, 5)], "the runner started again");
-    assert_eq!(after(Some(state(0, &[("blog", 2)]))), [(Wall::Runner, 7)]);
-    assert_eq!(after(Some(json!({ "program": "azrun", "sites": { "blog": { "live": 1 } } }))), [(Wall::Runner, 7)], "a runner that does not count");
+    assert_eq!(after(Some(of_runner(200, 0, &[("blog", 0)]))), [(Wall::Runner, 5)], "the runner started again");
+    assert_eq!(after(Some(of_runner(200, 0, &[("blog", 2)]))), [(Wall::Runner, 7)]);
+    assert_eq!(after(Some(of_runner(300, 0, &[("blog", 2)]))), [(Wall::Runner, 9)], "and again: it has the same count, and all of them are new");
+    assert_eq!(after(Some(json!({ "program": "azrun", "sites": { "blog": { "live": 1 } } }))), [(Wall::Runner, 9)], "a runner that does not count");
 
-    let late = here::Azproxy { store: Store::new("/var/lib/azproxy"), units: Vec::new(), refused: Arc::default() };
-    late.refused.lock().unwrap().hear(None);
-    late.refused.lock().unwrap().hear(Some(&state(0, &[("shop", 2)])));
-    assert_eq!(late.refusals(), [(Wall::Runner, 2)], "the runner began after the watch");
+    // the first question gets no answer: the runner says whether it was there before the watch
+    for (began_ms, count) in [(50, 0), (150, 2)] {
+        let late = new_host();
+        late.refused.lock().unwrap().hear(None);
+        late.refused.lock().unwrap().hear(Some(&of_runner(began_ms, 0, &[("shop", 2)])));
+        assert_eq!(late.refusals(), [(Wall::Runner, count)], "{began_ms}");
+    }
 }
 
 /// systemd starts the watch again a second after its goodbye, so the stop follows at once.

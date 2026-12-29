@@ -17,6 +17,7 @@ use crate::{
     alert::What,
     desk::{read_json, Desk},
     holes::{self, Hole, Package, Touches},
+    room::Room,
 };
 
 pub const EVERY_MS: u64 = 10 * 60_000;
@@ -28,11 +29,18 @@ static OWN: &str = "the releases of our programs";
 const MOST_LISTS: usize = 8;
 /// The packages of one question to the shared database.
 const MOST_ASKED: usize = 500;
-/// The entries of the shared database that are read in one round; the others come with the next.
-const MOST_ENTRIES: usize = 20;
-/// More holes of one program in one round are one alert.
+/// The entries of the shared database that are read in one round, for all packages; the others come with the next.
+const MOST_ENTRIES: usize = 17;
+/// After so many entries that cannot be read, the question ends: the database is most likely gone, and each try can take a minute.
+const MOST_FAILED: usize = 3;
+/// More holes that one list has in one round are one alert.
 const ONE_BY_ONE: usize = 5;
+/// The lists that are read whole in one round: the ones of GitHub, the one of Node and our own releases.
+const LISTS: usize = MOST_LISTS + 2;
 static DATABASE: &str = "https://api.osv.dev/v1/";
+/// A hole is told once, so an alert that found no place would never come again. The first round can find so many in each list and in the database; the next
+/// round reads the entries of the database that were left.
+const _: () = assert!(Room::Hole.places() >= LISTS * ONE_BY_ONE + 2 * MOST_ENTRIES, "the holes of two rounds have places");
 
 /// The list of the programs of others that are asked about, in the folder of the watch, and what the lookout remembers.
 pub static PROGRAMS: &str = "programs.json";
@@ -179,10 +187,12 @@ pub fn round(list: &Programs, memory: &mut Memory, fetch: &dyn Fetch, now_ms: u6
     if now_ms.abs_diff(memory.own_ms) >= OWN_MS {
         memory.own_ms = now_ms;
         let done = fetch.own().map(|all| {
+            let mut new = Vec::new();
             for own in all {
-                let new = holes::of_manifest(&own.manifest, &own.version).into_iter().filter(|hole| !list.known.contains(&hole.id));
-                out.extend(new.filter_map(|hole| memory.tell(&own.program, &own.version, hole)));
+                let found = holes::of_manifest(&own.manifest, &own.version).into_iter().filter(|hole| !list.known.contains(&hole.id));
+                new.extend(found.filter_map(|hole| memory.tell(&own.program, &own.version, hole)));
             }
+            out.extend(together(new));
         });
         out.extend(memory.answer(OWN, done, now_ms));
     }
@@ -198,8 +208,13 @@ pub fn round(list: &Programs, memory: &mut Memory, fetch: &dyn Fetch, now_ms: u6
         let done = ask_list(&address, &used, &list.known, memory, fetch, &mut out);
         out.extend(memory.answer(&address, done, now_ms));
     }
+    let mut places = MOST_ENTRIES;
+    // one answer for all questions of the round: the good answer to one would hide that another one gets none
+    let mut done = Ok(());
     for packages in list.packages.chunks(MOST_ASKED) {
-        let done = ask_database(packages, &list.known, memory, fetch, &mut out);
+        done = done.and(ask_database(packages, &list.known, memory, fetch, &mut places, &mut out));
+    }
+    if !list.packages.is_empty() {
         out.extend(memory.answer(DATABASE, done, now_ms));
     }
     out
@@ -210,14 +225,16 @@ fn ask_list(address: &str, used: &[&Used], known: &BTreeSet<String>, memory: &mu
         Page::Same => return Ok(()),
         Page::New { mark, text } => (mark, text),
     };
+    let mut found = Vec::new();
     for used in used {
-        let found = match used.list {
+        let holes = match used.list {
             List::Github { .. } => holes::of_project(&text, &used.version)?,
             List::Node => holes::of_node(&text, &used.version)?,
         };
-        let new: Vec<Said> = found.into_iter().filter(|hole| !known.contains(&hole.id)).filter_map(|hole| memory.tell(&used.program, &used.version, hole)).collect();
-        out.extend(together(new));
+        found.extend(holes.into_iter().filter(|hole| !known.contains(&hole.id)).map(|hole| (*used, hole)));
     }
+    // the page was read for every version that is used here: what is told from now on is in the memory
+    out.extend(together(found.into_iter().filter_map(|(used, hole)| memory.tell(&used.program, &used.version, hole)).collect()));
     // only a page that was read whole is not asked for again
     match mark {
         Some(mark) => memory.marks.insert(address.to_string(), mark),
@@ -226,9 +243,10 @@ fn ask_list(address: &str, used: &[&Used], known: &BTreeSet<String>, memory: &mu
     Ok(())
 }
 
-fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Memory, fetch: &dyn Fetch, out: &mut Vec<Said>) -> Result<(), String> {
+/// `places` is how many entries may still be read in this round. An entry that cannot be read is an error, and the ones behind it are read all the same.
+fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Memory, fetch: &dyn Fetch, places: &mut usize, out: &mut Vec<Said>) -> Result<(), String> {
     let found = holes::of_database(&fetch.post(&format!("{DATABASE}querybatch"), &holes::question(packages))?, packages.len())?;
-    let mut read = 0;
+    let mut failed = Vec::new();
     for (package, ids) in packages.iter().zip(found) {
         let mut new: Vec<Said> = Vec::new();
         for id in ids {
@@ -236,10 +254,8 @@ fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Mem
             if !is_name || known.contains(&id) || memory.told.contains(&key(&package.name, &package.version, &id)) {
                 continue;
             }
-            if read == MOST_ENTRIES {
-                break;
-            }
-            read += 1;
+            let Some(left) = places.checked_sub(1).filter(|_| failed.len() < MOST_FAILED) else { break };
+            *places = left;
             let page = fetch.get(&format!("{DATABASE}vulns/{id}"), None).and_then(|page| match page {
                 Page::New { text, .. } => holes::of_entry(&text),
                 Page::Same => Err("an entry of the database did not come".to_string()),
@@ -249,9 +265,8 @@ fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Mem
                 // withdrawn
                 Ok(None) => continue,
                 Err(why) => {
-                    // what was read so far is told now: it is in the memory
-                    out.extend(together(new));
-                    return Err(why);
+                    failed.push(why);
+                    continue;
                 }
             };
             // one hole has an entry in each of several lists
@@ -262,10 +277,10 @@ fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Mem
         }
         out.extend(together(new));
     }
-    Ok(())
+    failed.into_iter().next().map_or(Ok(()), Err)
 }
 
-/// Many holes of one program at once are one alert: a program that is behind has one fix for all of them.
+/// Many holes at once are one alert, for example those of a program that is far behind, or of three versions of it. The words name each of them.
 fn together(all: Vec<Said>) -> Vec<Said> {
     let count = all.len();
     if count <= ONE_BY_ONE {

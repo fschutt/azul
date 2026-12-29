@@ -7,6 +7,14 @@
 //! A server that was taken over can send alerts without end. Its first ones are the evidence of the break-in, so they stay, and the later ones are
 //! counted: "and 312 more since 2026-12-28 02:14 UTC". Each kind of alert has places of its own ([`crate::room`]), so a program that can cause one
 //! kind only leaves the places of the others free.
+//!
+//! What goes and was not seen by a person is always counted, a note too. Notes that say the same thing again and again are one [`Line`]: somebody signs in
+//! 40 times a day from home, and once from another address. These are two lines, and the second one stays where it is.
+//!
+//! In a full room, whoever has the most places gives one to another. Example: an app below `azrun` starts 40 programs and fills the room. Then a program
+//! starts below `azci`. It takes the place of the newest one of `azrun`, which is counted.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +44,7 @@ pub enum Turn {
     /// Higher than all before.
     New,
     /// Lower than the highest one, and it was never here. It is kept and rings: otherwise one alert with a very high number, signed by somebody who has
-    /// the key of the server, would make its real watch unheard.
+    /// the key of the server, would make its real watch unheard. What any program can cause comes late too, when a sign-in went ahead of it.
     Late,
     /// It was here, and may have gone since.
     Before,
@@ -63,22 +71,52 @@ pub enum How {
     Counted,
 }
 
+/// Alerts that are one line: the newest one is kept and stands for all. The times are those of the server that saw it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    /// The same for all alerts of the line, and for no other alert of the network.
+    pub name: String,
+    pub first_ms: u64,
+    pub last_ms: u64,
+    pub times: u64,
+}
+
+impl Line {
+    /// Example: `37x, 2026-12-28 02:14 UTC - 2026-12-29 08:00 UTC`.
+    #[must_use]
+    pub fn words(&self) -> String {
+        format!("{}x, {} - {}", self.times, clock(self.first_ms), clock(self.last_ms))
+    }
+}
+
 /// A kept alert, as far as the choice who goes needs it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Short {
     pub at: At,
     pub room: Room,
     pub weight: Weight,
     pub came_ms: u64,
+    pub line: Option<Line>,
+    /// Who made it ([`crate::alert::What::maker`]).
+    pub maker: String,
 }
 
-/// The alerts that were only counted, since a person looked at the ones of this server.
+/// The newest alert of the one who has the most places in a full room, when the maker of the new alert has fewer. It never weighs more than the new one.
+fn of_the_loudest<'a>(room: &'a [Short], new: &Short) -> Option<&'a Short> {
+    let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+    room.iter().for_each(|kept| *places.entry(&kept.maker).or_default() += 1);
+    let own = places.get(new.maker.as_str()).copied().unwrap_or(0);
+    let (loudest, _) = places.into_iter().max_by_key(|(_, count)| *count).filter(|(_, count)| *count > own + 1)?;
+    room.iter().rev().find(|kept| kept.maker == loudest && kept.weight <= new.weight)
+}
+
+/// The alerts of one weight that were only counted, since a person looked at the ones of this server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct More {
     pub count: u64,
     /// When the first one of them came.
     pub since_ms: u64,
-    /// The most that one of them weighs.
+    /// What each of them weighs. Three hundred notes do not look like three hundred critical alerts.
     pub weight: Weight,
 }
 
@@ -97,7 +135,8 @@ pub struct Numbers {
     starts: Vec<Start>,
     /// In the order in which they came.
     kept: Vec<Short>,
-    more: Option<More>,
+    /// At most one of each weight, the heaviest first.
+    more: Vec<More>,
     /// How many alerts came from a start that is forgotten. It only rises.
     unknown: u64,
 }
@@ -168,35 +207,56 @@ impl Numbers {
     }
 
     #[must_use]
-    pub fn more(&self) -> Option<More> {
-        self.more
+    pub fn more(&self) -> &[More] {
+        &self.more
     }
 
-    /// A person has looked at the alerts of this server. Whether there was a count.
-    pub fn see_more(&mut self) -> bool {
-        self.more.take().is_some()
+    /// A person has looked at alerts of this server. The count of the ones that ring goes when all kept ones that ring are seen, the count of the notes
+    /// when all are. Whether a count went.
+    pub fn see_more(&mut self, is_seen: &dyn Fn(At) -> bool) -> bool {
+        let (before, kept) = (self.more.len(), &self.kept);
+        self.more.retain(|more| !kept.iter().filter(|kept| kept.weight > Weight::Note || more.weight == Weight::Note).all(|kept| is_seen(kept.at)));
+        self.more.len() < before
     }
 
-    /// Whether a person has seen all kept alerts that ring.
-    #[must_use]
-    pub fn are_all_seen(&self, is_seen: &dyn Fn(At) -> bool) -> bool {
-        self.kept.iter().filter(|kept| kept.weight > Weight::Note).all(|kept| is_seen(kept.at))
+    /// The lines that are here, each with the alert that stands for it.
+    pub fn lines(&self) -> impl Iterator<Item = (At, &Line)> {
+        self.kept.iter().filter_map(|kept| Some((kept.at, kept.line.as_ref()?)))
     }
 
+    /// Counts an alert that has no place. A line counts as one.
     fn count(&mut self, short: &Short) {
-        let more = self.more.get_or_insert(More { count: 0, since_ms: short.came_ms, weight: short.weight });
-        *more = More { count: more.count.saturating_add(1), since_ms: more.since_ms.min(short.came_ms), weight: more.weight.max(short.weight) };
+        let since_ms = short.line.as_ref().map_or(short.came_ms, |line| line.first_ms.min(short.came_ms));
+        match self.more.iter_mut().find(|more| more.weight == short.weight) {
+            Some(more) => (more.count, more.since_ms) = (more.count.saturating_add(1), more.since_ms.min(since_ms)),
+            None => self.more.push(More { count: 1, since_ms, weight: short.weight }),
+        }
+        self.more.sort_by_key(|more| std::cmp::Reverse(more.weight));
+    }
+
+    /// Puts the alert into its line, when that is here. The alert that stood for the line until now goes.
+    fn join(&mut self, new: &mut Short) -> Option<At> {
+        let line = new.line.as_mut()?;
+        let (place, held) = self.kept.iter().enumerate().find_map(|(place, kept)| Some((place, kept.line.as_ref().filter(|held| held.name == line.name)?)))?;
+        (line.first_ms, line.last_ms) = (line.first_ms.min(held.first_ms), line.last_ms.max(held.last_ms));
+        line.times = line.times.saturating_add(held.times);
+        Some(self.kept.remove(place).at)
     }
 
     /// Writes down an alert that has not been here. What becomes of it, and which kept one of the same room goes to make a place.
-    pub fn take(&mut self, new: Short, is_seen: &dyn Fn(At) -> bool) -> (How, Option<At>) {
+    pub fn take(&mut self, mut new: Short, is_seen: &dyn Fn(At) -> bool) -> (How, Option<At>) {
         self.write_down(new.at, new.came_ms);
-        let room: Vec<Short> = self.kept.iter().filter(|kept| kept.room == new.room).copied().collect();
+        if let Some(out) = self.join(&mut new) {
+            self.kept.push(new);
+            return (How::Kept, Some(out));
+        }
+        let room: Vec<Short> = self.kept.iter().filter(|kept| kept.room == new.room).cloned().collect();
         if room.len() < new.room.places() {
             self.kept.push(new);
             return (How::Kept, None);
         }
         let mut out = room.iter().find(|kept| kept.weight == Weight::Note);
+        out.iter().filter(|kept| !is_seen(kept.at)).for_each(|kept| self.count(kept));
         // a note never takes the place of something that weighs more
         if out.is_none() && new.weight > Weight::Note {
             let mut first = 0;
@@ -209,7 +269,7 @@ impl Numbers {
         }
         if out.is_none() {
             // the newest of the lighter ones: also of these the first ones stay longest
-            out = room.iter().rev().find(|kept| kept.weight < new.weight);
+            out = room.iter().rev().find(|kept| kept.weight < new.weight).or_else(|| of_the_loudest(&room, &new));
             out.iter().for_each(|kept| self.count(kept));
         }
         let Some(out) = out else {

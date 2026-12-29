@@ -2,6 +2,7 @@
 //!
 //! What decides something knows no clock, no socket and no kernel:
 //! - [`item`]: what a server consists of (services, programs, ports, accounts, keys), as a list that can be compared.
+//! - [`share`]: the places of a list with a limit, for each account its own. What finds none is counted and told.
 //! - [`judge`]: what the difference between two such lists means, and how much it weighs.
 //! - [`alert`]: what is told.
 //! - [`signed`]: the texts that are signed: by the owner how a server is meant to be, by a server what it saw and that it is alive.
@@ -22,8 +23,10 @@
 //! - [`watch`]: one look after the other. [`tell`]: what it sees goes to the other servers.
 //!
 //! **What it does not see.** It finds changes. Somebody who changes no file that is looked at, opens no port and lives in a process that was there
-//! before is not seen; neither is a process that lives for less than [`watch::EVERY`]. Whoever is root on a server can stop the watch or
-//! make it lie: the others notice the silence, not the lie.
+//! before is not seen; neither is a process that lives for less than [`watch::EVERY`]. A program below `azproxy serve` or `azrun serve` is known by the unit
+//! of systemd when its parent has ended, if the unit has the name of the program. For azci there is no such rule: a job may leave programs behind in the same
+//! way. Whoever is root on a server can stop the watch or make it lie: the others notice the silence, not the lie. Of a sign-in it knows the account and the address, not the key: only root can read which key it
+//! was. A stolen key that is used from the address of its owner makes the number of the line higher and no new line.
 //!
 //! **Whom to believe after a break-in.** A server signs its alerts with its own key. If a server is taken over, its own alerts can no longer be
 //! believed; those of the others can. Example: `web1` is taken over at 02:14. What `web1` said until then stands on `web2` and stays there. What it
@@ -50,6 +53,7 @@ pub mod proc;
 pub mod prompt;
 pub mod room;
 pub mod setuid;
+pub mod share;
 pub mod signed;
 pub mod silence;
 pub mod stand;

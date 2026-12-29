@@ -279,7 +279,8 @@ fn the_calls_of_the_proxy_announce_switch_restart_and_stop_and_the_sentence_of_a
     assert_eq!(link.switch("blog.test", 2).unwrap()["version"], 2);
     let state = link.state_within(Duration::from_secs(30)).unwrap();
     assert_eq!(state["sites"]["blog.test"]["live"], 2);
-    // the watch of azproxy reads these two
+    // the watch of azproxy reads these three
+    assert!(state["began_ms"].as_u64().is_some_and(|began| (1..=crate::logs::now_ms()).contains(&began)), "{}", state["began_ms"]);
     assert_eq!((&state["sites"]["blog.test"]["refused"]["all"], &state["functions_refused"]["all"]), (&serde_json::json!(0), &serde_json::json!(0)));
     assert!(link.logs("blog.test", 20).unwrap().contains("v2 is live"));
     link.restart("blog.test", 2).unwrap();

@@ -6,9 +6,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    alert::What,
+    alert::{Group, List, What},
     item::{Kind, Mark},
     numbers::MOST_ALERTS,
+    share::Whose,
 };
 
 /// Who can cause an alert.
@@ -22,12 +23,12 @@ pub enum By {
 
 /// Makes the rooms out of one line for each: its name, its places and who can fill it.
 macro_rules! rooms {
-    ($($room:ident $places:literal $by:ident,)*) => {
+    ($($(#[$attribute:meta])* $room:ident $places:literal $by:ident,)*) => {
         /// What an alert is about, as far as its place goes.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
         pub enum Room {
-            $($room,)*
+            $($(#[$attribute])* $room,)*
         }
 
         impl Room {
@@ -53,17 +54,18 @@ macro_rules! rooms {
 }
 
 rooms! {
-    Child 60 AnyProgram,
+    Child 36 AnyProgram,
     Refused 20 AnyProgram,
-    Connected 45 AnyProgram,
-    PortOfAccount 50 AnyProgram,
+    Connected 29 AnyProgram,
+    PortOfAccount 35 AnyProgram,
     SetuidOfAccount 25 AnyProgram,
-    // a flood of the ones above brings these two
+    // a flood of the ones above brings these three. An alert about programs or connections that found no place is in the first one
+    NotAllOfAccount 8 AnyProgram,
     LeftOut 2 AnyProgram,
     AlertsMissing 6 AnyProgram,
 
     SignIn 35 Rights,
-    Program 20 Rights,
+    Program 16 Rights,
     Service 25 Rights,
     Timer 10 Rights,
     PortOfRoot 10 Rights,
@@ -79,7 +81,10 @@ rooms! {
     Touched 8 Rights,
     BeganAgain 8 Rights,
     Ends 4 Rights,
-    Hole 38 Rights,
+    // also the one about sign-ins that found no place
+    NotAllOfRoot 4 Rights,
+    // the most that the first two rounds of the lookout find
+    Hole 85 Rights,
     NotLooked 4 Rights,
     Weak 4 Rights,
     Left 4 Rights,
@@ -90,6 +95,8 @@ rooms! {
     HearsNobody 2 Rights,
     OtherBaseline 6 Rights,
     UnknownStart 3 Rights,
+    // also a room of a newer version
+    #[serde(other)]
     NotKnown 2 Rights,
 }
 
@@ -104,6 +111,7 @@ impl Room {
             What::Changed { item, was, is, .. } => Room::of_item(item.kind, is_of_root(was) || is_of_root(is)),
             What::Removed { item, was, .. } => Room::of_item(item.kind, is_of_root(was)),
             What::Back { item } => Room::of_item(item.kind, false),
+            What::PortsOfJob { .. } => Room::PortOfAccount,
             What::Child { .. } => Room::Child,
             What::Refused { .. } => Room::Refused,
             What::Touched { .. } => Room::Touched,
@@ -117,6 +125,10 @@ impl Room {
             What::SignIn { .. } => Room::SignIn,
             What::BeganAgain { .. } => Room::BeganAgain,
             What::Ends => Room::Ends,
+            What::NotAll { left } => match (&left.list, left.whose) {
+                (List::Names { of: Group::SignIn { .. } | Group::Touched, .. }, _) | (_, Whose::Root) => Room::NotAllOfRoot,
+                (_, Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown) => Room::NotAllOfAccount,
+            },
             What::LeftOut { .. } => Room::LeftOut,
             What::Silent { .. } => Room::Silent,
             What::HeardAgain { .. } => Room::HeardAgain,

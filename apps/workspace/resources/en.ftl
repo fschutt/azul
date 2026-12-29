@@ -863,6 +863,7 @@ azworkspace-watch-no-alerts = No alerts
 azworkspace-watch-seen = Seen
 azworkspace-watch-copy-prompt = Copy prompt
 azworkspace-watch-more-since = more since
+azworkspace-watch-not-shown = not shown
 azworkspace-watch-asking = Asking the server ...
 azworkspace-part-storage = Storage
 azworkspace-part-workspace = Workspace

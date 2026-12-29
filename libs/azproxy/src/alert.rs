@@ -170,7 +170,7 @@ mod here {
         lookout::{Fetch, Own, Page},
         packages,
         tell::Line,
-        watch::{self, Connects, Depth, Host, Service, Setup},
+        watch::{self, Connects, Depth, Host, Runs, Service, Setup},
     };
 
     use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store};
@@ -207,21 +207,26 @@ mod here {
     /// What the walls around the apps refused, out of the counts that the runner keeps for each site since its own start.
     #[derive(Debug, Default)]
     pub(super) struct Refused {
+        /// When the watch began, in milliseconds since 1970.
+        since_ms: u64,
         /// The refusals since the watch began. `None` until a runner that counts has answered.
         all: Option<u64>,
         /// The last count of each site, and of the server functions under the empty name.
         last: BTreeMap<String, u64>,
-        /// Whether the runner was asked before.
-        was_asked: bool,
+        /// When the runner began that gave the last counts.
+        runner_ms: Option<u64>,
     }
 
     impl Refused {
+        pub(super) fn since(since_ms: u64) -> Refused {
+            Refused { since_ms, ..Refused::default() }
+        }
+
         /// Takes the state of the runner, or `None` when it did not answer.
         ///
-        /// Example: the site `shop` had 2 refusals and has 5 now, so 3 are added. After a new start of the runner it has 1, and 1 is added. A site that was
-        /// taken off the server leaves the sum as it is.
+        /// Example: the site `shop` had 2 refusals and has 5 now, so 3 are added. A runner that began anew says so ("began_ms"): when it has 5 too, all 5
+        /// are added. A site that was taken off the server leaves the sum as it is.
         pub(super) fn hear(&mut self, state: Option<&serde_json::Value>) {
-            let is_first = !std::mem::replace(&mut self.was_asked, true);
             let Some(state) = state else { return };
             let count = |of: &serde_json::Value| of["all"].as_u64();
             let sites = state["sites"].as_object().into_iter().flatten().filter_map(|(name, site)| Some((name.clone(), count(&site["refused"])?)));
@@ -230,11 +235,19 @@ mod here {
                 // an older runner does not count
                 return;
             }
-            let more = |(name, now): (&String, &u64)| now.checked_sub(self.last.get(name).copied().unwrap_or(0)).unwrap_or(*now);
-            // what the runner had counted when the watch began is where the watch begins to count
-            let new = if is_first { 0 } else { now.iter().map(more).fold(0, u64::saturating_add) };
+            // one that does not say when it began counts as one that was always there
+            let runner_ms = state["began_ms"].as_u64().unwrap_or(0);
+            let new = match self.runner_ms {
+                Some(known) if known == runner_ms => {
+                    let more = |(name, now): (&String, &u64)| now.checked_sub(self.last.get(name).copied().unwrap_or(0)).unwrap_or(*now);
+                    now.iter().map(more).fold(0, u64::saturating_add)
+                }
+                // what a runner had counted before the watch began is where the watch begins to count, however late its first answer comes
+                None if runner_ms < self.since_ms => 0,
+                None | Some(_) => now.values().copied().fold(0, u64::saturating_add),
+            };
             self.all = Some(self.all.unwrap_or(0).saturating_add(new));
-            self.last = now;
+            (self.last, self.runner_ms) = (now, Some(runner_ms));
         }
 
         pub(super) fn all(&self) -> Option<u64> {
@@ -244,7 +257,7 @@ mod here {
 
     /// Asks the runner of the apps again and again, beside the looks of the watch: a runner that is held up does not hold up the watch.
     fn ask_runner(root: PathBuf) -> std::io::Result<Arc<Mutex<Refused>>> {
-        let refused: Arc<Mutex<Refused>> = Arc::default();
+        let refused = Arc::new(Mutex::new(Refused::since(azlin_watch::now_ms())));
         let kept = Arc::clone(&refused);
         // the thread ends with the program
         thread::Builder::new().name("azproxy-refusals".to_string()).spawn(move || {
@@ -300,8 +313,8 @@ mod here {
             all.map(|count| (Wall::Runner, count)).into_iter().collect()
         }
 
-        fn is_job(&self, _: &str) -> bool {
-            false
+        fn runs(&self, _: &str) -> Runs {
+            Runs::Other
         }
 
         fn is_named(&self, service: &Service, words: &str) -> bool {
@@ -483,7 +496,7 @@ WantedBy={writes}
 }
 
 #[cfg(feature = "install")]
-pub(crate) use from_afar::{before_update, restart_words, Announced};
+pub(crate) use from_afar::{before_update, before_way_back, restart_words, Announced};
 
 #[cfg(feature = "install")]
 mod from_afar {
@@ -496,6 +509,7 @@ mod from_afar {
         home::{split_login, Home},
         relay::remote::{self, Servers},
         remote::{trust_host, Remote, SCRIPT_SECONDS},
+        server_program::Part,
     };
 
     /// The owner's computer.
@@ -581,9 +595,19 @@ mod from_afar {
         NotTold,
     }
 
-    /// Before an update changes the programs of the server `name`: its watch, when one runs, is told which ones come. The key of the owner is
-    /// opened only then.
+    /// Before an update changes the programs of the server `name`: its watch, when one runs, is told which ones come.
     pub(crate) fn before_update(ssh: &dyn SshTransport, home: &Home, name: &str, files: &[(&str, &std::path::Path)]) -> Announced {
+        announce(ssh, home, name, &|owner| azlin_watch::command::expect_programs(owner, name, files))
+    }
+
+    /// Before an update of the server `name` is taken back: its watch, when one runs, is told that the programs of before come again.
+    pub(crate) fn before_way_back(ssh: &dyn SshTransport, home: &Home, name: &str) -> Announced {
+        let bins = [Part::Proxy, Part::Runner, Part::Engine, Part::Php].map(Part::bin);
+        announce(ssh, home, name, &|owner| azlin_watch::command::expect_way_back(owner, name, &bins))
+    }
+
+    /// Asks the server for its watch, and gives it the words when it has one. The key of the owner is opened only then.
+    fn announce(ssh: &dyn SshTransport, home: &Home, name: &str, words: &dyn Fn(&Owner<'_>) -> Result<usize, String>) -> Announced {
         let Ok(record) = home.record(name) else { return Announced::NoWatch };
         let own = record.link.to_string();
         // a server without the word `alert` has no watch
@@ -593,7 +617,7 @@ mod from_afar {
             return Announced::NoWatch;
         }
         let network = network_of(home, &Servers::Proxy(name.to_string()));
-        let told = owner_of(home, ssh, network.as_deref(), vec![name.to_string()]).map_err(|failure| failure.message).and_then(|owner| azlin_watch::command::expect_programs(&owner, name, files));
+        let told = owner_of(home, ssh, network.as_deref(), vec![name.to_string()]).map_err(|failure| failure.message).and_then(|owner| words(&owner));
         told.map_or(Announced::NotTold, Announced::Told)
     }
 

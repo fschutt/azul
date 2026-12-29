@@ -1020,11 +1020,15 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     if rollback {
         // the file and not a link to it: the old one lies beside the file
         let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(s)?;
+        let watch = alert_net::before_rollback(store, &exe);
         let prev = release::rollback(&exe)?;
         if json_out {
-            crate::say_json(&json!({"v": 1, "ok": true, "rolled_back": true, "file": exe.display().to_string(), "previous": prev.display().to_string()}));
+            crate::say_json(&json!({"v": 1, "ok": true, "rolled_back": true, "file": exe.display().to_string(), "previous": prev.display().to_string(), "watch": watch}));
         } else {
             crate::say(&format!("went back: {} is the file that was {}; the one that ran is {} now", exe.display(), prev.display(), prev.display()));
+            if let Some(line) = watch {
+                crate::say(&line);
+            }
         }
         return Ok(0);
     }

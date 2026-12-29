@@ -26,7 +26,7 @@ impl Test {
     fn state(&self, name: &str, is_whole: bool) {
         let mut items = Items::default();
         items.put(Item::new(Kind::Service, name), Mark::Line { digest: "aa".into() });
-        write_json(&self.other.own_folder().join("state.json"), &State { at_ms: now_ms(), is_whole, items }).unwrap();
+        write_json(&self.other.own_folder().join("state.json"), &State { at_ms: now_ms(), is_whole, items, left_out: Vec::new() }).unwrap();
     }
 }
 
@@ -79,7 +79,7 @@ fn an_announced_program_has_its_digest_and_its_time() {
     let words = format!("expect one --program /usr/bin/azci --file {}", file.display());
     test.run(&words).unwrap();
     let expected = test.other.expected(now_ms());
-    assert_eq!(expected[0].items, vec![(Item::new(Kind::Program, "/usr/bin/azci"), crate::digest(b"program"))]);
+    assert_eq!(expected[0].items, vec![(Item::new(Kind::Program, "/usr/bin/azci"), Comes::As { digest: crate::digest(b"program") })]);
     assert!(test.run(&format!("{words} --minutes 61")).is_err() && test.run(&format!("{words} --minutes 0")).is_err());
     assert!(test.run("expect one --program /x").is_err() && test.run("expect nobody --program /x --file /x").is_err());
 }
@@ -110,10 +110,20 @@ fn an_update_announces_the_programs_where_the_server_has_them_and_no_others() {
     let mut items = Items::default();
     items.put(Item::new(Kind::Program, "/opt/x/azproxy"), Mark::Line { digest: "aa".into() });
     items.put(Item::new(Kind::Service, "/etc/azproxy"), Mark::Line { digest: "aa".into() });
-    write_json(&test.other.own_folder().join("state.json"), &State { at_ms: now_ms(), is_whole: true, items }).unwrap();
+    write_json(&test.other.own_folder().join("state.json"), &State { at_ms: now_ms(), is_whole: true, items, left_out: Vec::new() }).unwrap();
     assert_eq!(expect_programs(&test, "one", &[("wasmer", &file)]), Ok(0));
     assert_eq!(expect_programs(&test, "one", &[("azproxy", &file), ("wasmer", &file)]), Ok(1));
     let held = test.other.expected(now_ms());
     assert_eq!(held.len(), 1);
-    assert_eq!(held[0].items, [(Item::new(Kind::Program, "/opt/x/azproxy"), program_digest(&file).unwrap())]);
+    assert_eq!(held[0].items, [(Item::new(Kind::Program, "/opt/x/azproxy"), Comes::As { digest: program_digest(&file).unwrap() })]);
+}
+
+#[test]
+fn a_way_back_announces_the_program_of_before_without_a_digest_from_the_server() {
+    let test = Test::new();
+    let mut items = Items::default();
+    items.put(Item::new(Kind::Program, "/opt/x/azproxy"), Mark::Line { digest: "aa".into() });
+    write_json(&test.other.own_folder().join("state.json"), &State { at_ms: now_ms(), is_whole: true, items, left_out: Vec::new() }).unwrap();
+    assert_eq!(expect_way_back(&test, "one", &["azproxy", "azrun"]), Ok(1));
+    assert_eq!(test.other.expected(now_ms())[0].items, [(Item::new(Kind::Program, "/opt/x/azproxy"), Comes::Before)]);
 }

@@ -5,7 +5,7 @@ use crate::{
     alert::Weight,
     help::{id, Folder, Net, NET, NOW},
     packages::NoPackages,
-    signed::{Baseline, Expected},
+    signed::{Baseline, Comes, Expected},
 };
 
 const HEAD: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
@@ -17,14 +17,20 @@ struct Test {
 }
 
 impl Host for Test {
-    fn vouches(&self, _: &Path, digest: &str) -> Option<String> {
-        (self.vouched.as_deref() == Some(digest)).then(|| "0.3.0".to_string())
+    /// As azci does it: it reads the file once more.
+    fn vouches(&self, program: &Path, digest: &str) -> Option<String> {
+        let is = fs::read(program).map(|bytes| crate::digest(&bytes)).ok();
+        (self.vouched.as_deref() == Some(digest) && is.as_deref() == Some(digest)).then(|| "0.3.0".to_string())
     }
     fn refusals(&self) -> Vec<(Wall, u64)> {
         self.refused.lock().unwrap().clone()
     }
-    fn is_job(&self, words: &str) -> bool {
-        words.contains("__job")
+    fn runs(&self, words: &str) -> Runs {
+        match words.split_once("__job ") {
+            Some((_, name)) => Runs::Job { name: name.to_string() },
+            None if words.contains("__box") => Runs::PartOfJob,
+            None => Runs::Other,
+        }
     }
     fn is_named(&self, service: &Service, words: &str) -> bool {
         service.program == "azproxy" && words.contains("/opt/hook.sh present ")
@@ -64,8 +70,19 @@ impl Server {
         self.proc.write(&format!("{id}/stat"), format!("{id} ({name}) S {parent} 1"));
     }
 
+    /// A process of another account than the one of the tests.
+    fn process_of(&self, account: u32, id: u32, name: &str, parent: u32, words: &str) {
+        self.proc.write(&format!("{id}/account"), account.to_string());
+        self.process(id, name, parent, words);
+    }
+
     fn listen(&self, ports: &[u16]) {
-        let rows: String = ports.iter().map(|port| format!("   0: 00000000:{port:04X} 00000000:0000 0A 0:0 0:0 0 0 0 {port} 1\n")).collect();
+        self.listen_as(ports.iter().map(|port| (*port, 0)));
+    }
+
+    /// Each port with the number of its account.
+    fn listen_as(&self, ports: impl Iterator<Item = (u16, u32)>) {
+        let rows: String = ports.map(|(port, account)| format!("   0: 00000000:{port:04X} 00000000:0000 0A 0:0 0:0 0 {account} 0 {port} 1\n")).collect();
         self.proc.write("net/tcp", format!("{HEAD}{rows}"));
     }
 
@@ -114,6 +131,62 @@ fn a_server_that_stays_as_it_is_says_nothing() {
 }
 
 #[test]
+fn a_sign_in_is_told_once_whenever_its_process_gets_its_name() {
+    let server = Server::new();
+    server.process_of(0, 800, "sshd", 1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
+    let (mut watch, _) = server.begin(NOW);
+    // somebody asks, and the watch looks before the key was checked
+    server.process_of(0, 801, "sshd-session", 800, "sshd-session: felix [priv]");
+    assert_eq!(looks(&mut watch, NOW, 1), vec![]);
+    server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix [priv]");
+    assert_eq!(looks(&mut watch, NOW + 2_000, 1), vec![]);
+    // in, but without a terminal: ssh -N
+    server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix");
+    assert_eq!(sentences(&watch.look(NOW + 4_000)), ["note sign-in"]);
+    // the terminal comes a moment later on the same connection: that is no second sign-in
+    server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix@pts/0");
+    assert_eq!(looks(&mut watch, NOW + 6_000, 120), vec![]);
+}
+
+#[test]
+fn one_account_from_two_addresses_in_the_same_minute_is_told_twice() {
+    let server = Server::new();
+    server.process_of(0, 800, "sshd", 1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
+    let (mut watch, _) = server.begin(NOW);
+    for (leader, address) in [(801, "203.0.113.5"), (811, "2001:db8::7"), (821, "203.0.113.5")] {
+        server.root.write(&format!("run/systemd/sessions/{leader}"), format!("UID=1000\nUSER=felix\nREMOTE_HOST={address}\nLEADER={leader}\n"));
+        for (id, account, parent, words) in [(leader, 0, 800, "sshd-session: felix [priv]"), (leader + 1, 1_000, leader, "sshd-session: felix@pts/0")] {
+            server.proc.write(&format!("{id}/cgroup"), format!("0::/user.slice/user-1000.slice/session-{leader}.scope\n"));
+            server.process_of(account, id, "sshd-session", parent, words);
+        }
+    }
+    let told: Vec<String> = looks(&mut watch, NOW, 1).iter().map(|alert| alert.what.sentence()).collect();
+    assert_eq!(told, ["sign-in: felix from 203.0.113.5", "sign-in: felix from 2001:db8::7"]);
+    let later = looks(&mut watch, NOW + 60_000, 2);
+    assert_eq!(later.iter().map(|alert| (alert.what.sentence(), alert.times)).collect::<Vec<_>>(), [("sign-in: felix from 203.0.113.5".to_string(), 1)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_ports_of_a_job_are_one_alert_under_the_name_of_the_outermost_job() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    for (id, name, parent, words) in [(300, "azci", 1, "azci __job 7"), (301, "azci", 300, "azci __box x.json"), (302, "azci", 301, "azci __job other"), (303, "node", 302, "node serve")] {
+        server.process_of(0, id, name, parent, words);
+    }
+    fs::create_dir_all(server.proc.0.join("303/fd")).unwrap();
+    for (handle, port) in [(3, 8_080), (4, 8_081)] {
+        std::os::unix::fs::symlink(format!("socket:[{port}]"), server.proc.0.join(format!("303/fd/{handle}"))).unwrap();
+    }
+    server.listen(&[8_080, 8_081]);
+    let alerts = looks(&mut watch, NOW, 1);
+    assert_eq!(alerts.iter().map(|alert| (alert.what.sentence(), alert.times, alert.weight())).collect::<Vec<_>>(), [("job 7 of azci opened ports".to_string(), 2, Weight::Note)]);
+    // a port of a process outside of the job
+    server.listen(&[8_080, 8_081, 4_444]);
+    assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical added"]);
+}
+
+#[test]
 fn a_key_a_program_and_a_port_are_each_told_with_the_next_look() {
     let server = Server::new();
     let (mut watch, _) = server.begin(NOW);
@@ -126,6 +199,74 @@ fn a_key_a_program_and_a_port_are_each_told_with_the_next_look() {
     assert_eq!(sentences(&alerts), ["critical added"]);
     assert_eq!((alerts[0].number, alerts[0].server.as_str()), (3, id(&server.net.one).to_string().as_str()));
     assert!(server.net.desk_one().own_folder().join("kept").read_dir().unwrap().count() >= 2);
+}
+
+#[test]
+fn an_account_with_too_many_ports_hides_none_of_root_and_none_of_its_own_is_called_gone() {
+    let server = Server::new();
+    let account = Whose::Account { number: 1_001 };
+    let changes = |weight: Weight, count: u64| LeftOut { list: List::Changes { weight }, whose: account, count };
+    let of_account = |first: u16, count: u16| (first..first + count).map(|port| (port, 1_001));
+    server.listen_as(of_account(9_999, 1));
+    let (mut watch, _) = server.begin(NOW);
+    // 600 ports that stand before the one that was there, and then one of root
+    server.listen_as(of_account(9_999, 1).chain(of_account(1_000, 600)));
+    let alerts = looks(&mut watch, NOW, 1);
+    let left_out: Vec<&LeftOut> = alerts.iter().filter_map(|alert| if let What::NotAll { left } = &alert.what { Some(left) } else { None }).collect();
+    assert_eq!(left_out, [&LeftOut { list: List::Ports, whose: account, count: 89 }, &changes(Weight::Critical, 512 - 64)]);
+    server.listen_as(of_account(9_999, 1).chain(of_account(1_000, 600)).chain([(4_444, 0)]));
+    let alerts = looks(&mut watch, NOW + 2_000, 1);
+    assert!(matches!(&alerts[..], [Alert { what: What::Added { item, is: Mark::Open { by: 0 }, .. }, .. }] if item.name == "tcp 0.0.0.0:4444"), "{alerts:?}");
+    let state = || server.net.desk_one().state().unwrap();
+    watch.write_state(NOW + 3_000);
+    assert_eq!(state().left_out, [LeftOut { list: List::Ports, whose: account, count: 89 }]);
+    // the port that was there from the start found no place all the time
+    let alerts = looks(&mut watch, NOW + 4_000, 2 * PORT_GONE_MS / 1_000);
+    assert_eq!(sentences(&alerts), Vec::<String>::new());
+    // now all of them are closed, and the list is whole again: that the port from the start is gone is one note, in the sum of its account
+    server.listen(&[4_444]);
+    let alerts = looks(&mut watch, NOW + 60_000, 2 * PORT_GONE_MS / 1_000);
+    assert!(alerts.iter().any(|alert| alert.what == What::NotAll { left: changes(Weight::Note, 1) }), "{:?}", sentences(&alerts));
+    watch.write_state(NOW + 90_000);
+    assert_eq!(state().left_out, []);
+}
+
+#[test]
+fn a_list_that_is_too_short_is_told_once_and_again_when_it_doubled_also_after_a_new_start() {
+    let server = Server::new();
+    let of_account = |count: u16| server.listen_as((1_000..1_000 + count).map(|port| (port, 1_001)));
+    let left = |alerts: &[Alert]| alerts.iter().filter_map(|alert| if let What::NotAll { left: LeftOut { list: List::Ports, count, .. } } = &alert.what { Some(*count) } else { None }).collect::<Vec<_>>();
+    of_account(522);
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(left(&alerts), [10]);
+    of_account(531);
+    assert_eq!(left(&looks(&mut watch, NOW, 90)), Vec::<u64>::new());
+    drop(watch);
+    let (mut watch, alerts) = server.begin(NOW + 100_000);
+    assert_eq!(left(&alerts), Vec::<u64>::new());
+    of_account(532);
+    assert_eq!(left(&looks(&mut watch, NOW + 100_000, 1)), [20]);
+}
+
+#[test]
+fn copies_of_one_account_take_no_place_from_another_one_and_the_first_ones_stay_for_a_week() {
+    let server = Server::new();
+    let (watch, _) = server.begin(NOW);
+    let whose = Whose::of(crate::help::owner_of(&server.root.0));
+    let kept = server.net.desk_one().own_folder().join("kept");
+    let other = if whose == Whose::Root { "1001" } else { "root" };
+    (0..COPIES.root).for_each(|number| crate::desk::write(&kept.join(format!("{NOW}-{other}-{number:012}")), b"x").unwrap());
+    let copy = |name: &str, now: u64| watch.copy(&Item::new(Kind::Login, server.root.write(name, "x").to_string_lossy()), now);
+    for number in 0..COPIES.of(whose) {
+        assert!(matches!(copy(&format!("a{number}"), NOW + number as u64), Copied::Kept), "{number}");
+    }
+    assert!(matches!(copy("late", NOW + 100), Copied::NoPlace(of) if of == whose));
+    assert!(copy("late", NOW + 100).line().unwrap().contains(&whose.word()));
+    // the copy of `a0` is older than a week, the one of `a1` is not yet
+    assert!(matches!(copy("later", NOW + COPY_MS + 1), Copied::Kept));
+    assert!(matches!(copy("latest", NOW + COPY_MS + 1), Copied::NoPlace(_)));
+    server.root.write("long", vec![0; 1 + (1 << 20)]);
+    assert!(matches!(watch.copy(&Item::new(Kind::Login, server.root.0.join("long").to_string_lossy()), NOW), Copied::TooLong));
 }
 
 #[test]
@@ -177,7 +318,7 @@ fn a_release_and_an_announced_change_ring_nowhere_and_only_with_the_right_digest
     let (mut watch, _) = server.begin(NOW);
     server.root.write("usr/bin/azci", "program two");
     assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note changed"]);
-    let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: 1, from_ms: NOW, until_ms: NOW + 60_000, items: vec![(Item::new(Kind::Program, server.root.0.join("usr/bin/azci").to_string_lossy()), crate::digest(b"program 3"))] };
+    let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: 1, from_ms: NOW, until_ms: NOW + 60_000, items: vec![(Item::new(Kind::Program, server.root.0.join("usr/bin/azci").to_string_lossy()), Comes::As { digest: crate::digest(b"program 3") })] };
     let signed = Signed::sign(&expected, &server.net.owner).unwrap();
     let question = serde_json::to_vec(&crate::desk::Question::Expected { signed }).unwrap();
     assert!(server.net.desk_one().answer_here(&question, NOW).starts_with(b"{\"t\":\"taken\""));
@@ -214,6 +355,46 @@ fn an_update_brings_the_unit_that_the_new_program_prints_and_no_other() {
 }
 
 #[test]
+fn an_update_that_the_owner_takes_back_later_is_a_note_and_so_are_its_unit_and_the_new_start_of_the_watch() {
+    let server = Server::new();
+    let (program, unit) = ("usr/bin/azci", "etc/systemd/system/azci.service");
+    server.root.write(unit, "unit of program one");
+    let announce = |comes: Comes, now: u64| {
+        let item = Item::new(Kind::Program, server.root.0.join(program).to_string_lossy());
+        let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: now, from_ms: now, until_ms: now + 900_000, items: vec![(item, comes)] };
+        let question = serde_json::to_vec(&crate::desk::Question::Expected { signed: Signed::sign(&expected, &server.net.owner).unwrap() }).unwrap();
+        assert!(server.net.desk_one().answer_here(&question, now).starts_with(b"{\"t\":\"taken\""));
+    };
+    let put = |watch: &mut Watch, file: &str, text: &str, at: u64| {
+        server.root.write(file, text);
+        sentences(&looks(watch, at, 1))
+    };
+    let (mut watch, _) = server.begin(NOW);
+    announce(Comes::As { digest: crate::digest(b"the next program") }, NOW);
+    // the watch looks between the program and its unit
+    assert_eq!(put(&mut watch, program, "the next program", NOW), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of the next program", NOW + 2_000), ["note changed"]);
+    drop(watch);
+    let (mut watch, alerts) = server.begin(NOW + 4_000);
+    assert_eq!(sentences(&alerts), ["note began-again"]);
+
+    let later = NOW + 2 * WAY_BACK_MS;
+    announce(Comes::Before, later);
+    assert_eq!(put(&mut watch, program, "program one", later), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of program one", later + 2_000), ["note changed"]);
+    // the program of before does not run any more, so the server puts the newer one back, and the owner tries again
+    assert_eq!(put(&mut watch, program, "the next program", later + 4_000), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of the next program", later + 6_000), ["note changed"]);
+    assert_eq!(put(&mut watch, program, "program one", later + 8_000), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of program one", later + 10_000), ["note changed"]);
+    drop(watch);
+    let (mut watch, alerts) = server.begin(later + 12_000);
+    assert_eq!(sentences(&alerts), ["note began-again"]);
+    // the announcement is still valid, and any other program is an attack
+    assert_eq!(put(&mut watch, program, "program evil", later + 14_000), ["critical changed"]);
+}
+
+#[test]
 fn a_program_that_nobody_announced_does_not_explain_its_unit() {
     let server = Server::new();
     let unit = "etc/systemd/system/azci.service";
@@ -239,6 +420,37 @@ fn a_program_that_the_service_never_starts_is_told_and_its_own_is_not() {
 }
 
 #[test]
+fn the_evidence_has_the_process_first_then_its_parents_and_children_and_then_the_newest() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, _) = server.begin(NOW);
+    server.process(201, "sh", 200, "sh -i");
+    server.process(202, "nc", 201, "nc -l");
+    server.process(203, "cat", 202, "cat");
+    // hundreds of others after them
+    (1_000..1_300).for_each(|id| server.process(id, "true", 1, "true"));
+    let alerts = looks(&mut watch, NOW, 1);
+    let of_shell = alerts.iter().find(|alert| matches!(alert.what, What::Child { process: 201, .. })).unwrap();
+    let short: Vec<String> = of_shell.evidence.iter().map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect();
+    assert_eq!(short[..5], ["about: 201", "parent: 200", "child: 202", "child: 203", "process: 1299"]);
+    assert_eq!(short.len(), PROCESSES);
+}
+
+#[test]
+fn a_process_with_hundreds_of_children_leaves_places_for_the_newest_ones() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, _) = server.begin(NOW);
+    server.process(201, "sh", 200, "sh -i");
+    (300..600).for_each(|id| server.process(id, "ps", 201, "ps"));
+    server.process(700, "late", 1, "late");
+    let alerts = looks(&mut watch, NOW, 1);
+    let of_shell = alerts.iter().find(|alert| matches!(alert.what, What::Child { process: 201, .. })).unwrap();
+    let count = |word: &str| of_shell.evidence.iter().filter(|line| line.starts_with(word)).count();
+    assert_eq!((count("about: 201 "), count("parent: "), count("child: "), count("process: 700 ")), (1, 1, STARTED, 1));
+}
+
+#[test]
 fn a_program_that_the_owner_named_and_what_it_starts_are_not_told() {
     let server = Server::new();
     server.process(200, "azproxy", 1, "azproxy serve");
@@ -252,6 +464,120 @@ fn a_program_that_the_owner_named_and_what_it_starts_are_not_told() {
     server.process(203, "curl", 200, "curl https://evil.example.org");
     server.process(101, "hook.sh", 100, "/bin/sh /opt/hook.sh present example.org abc");
     assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical child", "critical child"]);
+}
+
+#[test]
+fn a_service_that_a_look_sees_before_its_program_begins_is_known_and_so_is_what_it_starts() {
+    for before in ["/usr/lib/systemd/systemd-executor --deserialize 33", "(azproxy)"] {
+        let server = Server::new();
+        let (mut watch, _) = server.begin(NOW);
+        // as systemd has it for up to 0.1 s; with much work on the server it can be longer
+        server.process(200, before.split(' ').next().unwrap().rsplit('/').next().unwrap(), 1, before);
+        let count = if before.starts_with('(') { 4 } else { 1 };
+        (1..=count).for_each(|step| assert_eq!(watch.look(NOW + step * 500), vec![]));
+        server.process(200, "azproxy", 1, "azproxy serve");
+        assert_eq!(watch.look(NOW + 3_000), vec![]);
+        server.process(201, "sh", 200, "sh -i");
+        assert_eq!(sentences(&watch.look(NOW + 3_500)), ["critical child"], "{before}");
+    }
+}
+
+#[test]
+fn a_child_of_a_service_that_does_not_run_its_program_yet_is_judged_with_the_next_look() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, _) = server.begin(NOW);
+    // the first has the name of a thread and the second looks like the service itself: one becomes `ps`, the other a script that the owner named
+    server.process(201, "app-3", 200, "azproxy serve");
+    server.process(202, "azproxy", 200, "azproxy serve");
+    assert_eq!(watch.look(NOW + 500), vec![]);
+    server.process(201, "ps", 200, "ps -o pid=");
+    server.process(202, "hook.sh", 200, "/bin/sh /opt/hook.sh present example.org abc");
+    assert_eq!(looks(&mut watch, NOW + 500, 2), vec![]);
+    // a stranger that copies the words of the service is told half a second later, and once
+    server.process(203, "nc", 200, "azproxy serve");
+    assert_eq!(watch.look(NOW + 3_000), vec![]);
+    assert!(matches!(&watch.look(NOW + 3_500)[..], [Alert { what: What::Child { program, process: 203, .. }, .. }] if program == "nc"));
+    assert_eq!(looks(&mut watch, NOW + 3_500, 2), vec![]);
+}
+
+#[test]
+fn a_program_belongs_to_the_service_also_when_the_one_that_started_it_has_ended() {
+    let server = Server::new();
+    let started = |id: u32, group: &str, name: &str, parent: u32, words: &str| {
+        server.proc.write(&format!("{id}/cgroup"), format!("0::{group}\n"));
+        server.process(id, name, parent, words);
+    };
+    let proxy = "/system.slice/azproxy.service";
+    started(100, "/user.slice/user-1000.slice/user@1000.service/app.slice/azci.service", "azci", 1, "azci __serve");
+    started(200, proxy, "azproxy", 1, "azproxy serve");
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(alerts, vec![]);
+    // no look saw the program between them
+    started(201, proxy, "nc", 1, "nc -l");
+    started(202, "/system.slice/azproxy.service/evil.service", "sh", 1, "sh -i");
+    // what other services and people start in the same way, and a job of azci
+    started(301, "/system.slice/cron.service", "job", 1, "job");
+    started(302, "/user.slice/user-1000.slice/session-3.scope", "bash", 1, "-bash");
+    started(303, "/user.slice/user-1000.slice/user@1000.service/app.slice/azci.service", "gradle", 1, "gradle daemon");
+    let told = |alerts: Vec<Alert>| alerts.iter().filter_map(|alert| if let What::Child { service, process, .. } = &alert.what { Some((service.clone(), *process)) } else { None }).collect::<Vec<_>>();
+    assert_eq!(told(looks(&mut watch, NOW, 2)), [("azproxy".to_string(), 201), ("azproxy".to_string(), 202)]);
+    // one that a look saw below the service, and that begins another program after its parent has ended
+    started(210, proxy, "azproxy", 200, "azproxy __one");
+    started(211, proxy, "azproxy", 210, "azproxy __two");
+    assert_eq!(told(looks(&mut watch, NOW + 3_000, 2)), []);
+    fs::remove_dir_all(server.proc.0.join("210")).unwrap();
+    server.process(211, "azproxy", 1, "azproxy __two");
+    assert_eq!(told(looks(&mut watch, NOW + 6_000, 2)), []);
+    server.process(211, "xmrig", 1, "xmrig");
+    assert_eq!(told(looks(&mut watch, NOW + 9_000, 2)), [("azproxy".to_string(), 211)]);
+}
+
+#[test]
+fn what_a_script_of_the_owner_leaves_behind_and_what_an_editor_runs_is_not_told() {
+    let server = Server::new();
+    let started = |id: u32, group: &str, name: &str, parent: u32, words: &str| {
+        server.proc.write(&format!("{id}/cgroup"), format!("0::{group}\n"));
+        server.process(id, name, parent, words);
+    };
+    let (proxy, editor) = ("/system.slice/azproxy.service", "/user.slice/user-1000.slice/user@1000.service/app.slice/editor.service");
+    started(200, proxy, "azproxy", 1, "azproxy serve");
+    started(400, editor, "editor", 1, "editor --server");
+    // by hand, in the terminal of the editor, and the shell has ended
+    started(401, editor, "azproxy", 1, "azproxy serve --config my.conf");
+    started(402, editor, "node", 1, "node tool.js");
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(alerts, vec![]);
+    started(210, proxy, "hook.sh", 200, "/bin/sh /opt/hook.sh present example.org abc");
+    started(211, proxy, "curl", 210, "curl https://dns.example.org");
+    assert_eq!(looks(&mut watch, NOW, 2), vec![]);
+    fs::remove_dir_all(server.proc.0.join("210")).unwrap();
+    // it begins another program, and starts one
+    started(211, proxy, "agent", 1, "agent --stay");
+    started(212, proxy, "helper", 211, "helper");
+    assert_eq!(looks(&mut watch, NOW + 3_000, 2), vec![]);
+}
+
+#[test]
+fn a_program_that_changes_its_name_with_each_look_makes_few_alerts_and_hides_no_port_of_root() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, _) = server.begin(NOW);
+    let mut alerts = Vec::new();
+    // two minutes with a look every half second
+    for step in 1..=240u64 {
+        server.process(201, &format!("n{step}"), 200, "x");
+        if step == 200 {
+            server.listen(&[4_444]);
+        }
+        alerts.extend(watch.look(NOW + step * 500));
+    }
+    let of_root = alerts.iter().filter(|alert| matches!(&alert.what, What::Added { item, .. } if item.kind == Kind::Port)).count();
+    let children = alerts.iter().filter(|alert| matches!(alert.what, What::Child { .. })).count();
+    let sums: u64 = alerts.iter().map(|alert| if let What::NotAll { left: LeftOut { list: List::Names { .. }, count, .. } } = &alert.what { *count } else { 0 }).sum();
+    assert_eq!(of_root, 1);
+    assert!((20..=60).contains(&children) && alerts.len() - children <= 5, "{children} of {}", alerts.len());
+    assert!(sums >= 90, "{sums}");
 }
 
 #[test]
@@ -397,6 +723,27 @@ fn a_new_setuid_program_is_told_and_the_old_ones_are_not() {
     assert_eq!(sentences(&looks(&mut watch, NOW + 5_000, 5)), ["critical added"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_list_of_programs_that_is_too_short_is_not_told_again_after_a_new_start() {
+    let server = Server::new();
+    let whose = Whose::of(crate::help::owner_of(&server.root.0));
+    let too_many = crate::setuid::PROGRAMS.of(whose) + 1;
+    (0..too_many).for_each(|number| crate::help::set_mode(&server.root.write(&format!("opt/{number}"), "x"), 0o4755));
+    let left = |alerts: &[Alert]| alerts.iter().filter(|alert| matches!(&alert.what, What::NotAll { left: LeftOut { list: List::Setuid, count: 1, .. } })).count();
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!((left(&alerts), left(&looks(&mut watch, NOW, 5))), (0, 1));
+    drop(watch);
+    // the first round through the folders is not over when the watch begins
+    let (mut watch, alerts) = server.begin(NOW + 100_000);
+    assert_eq!((left(&alerts), left(&looks(&mut watch, NOW + 100_000, 5))), (0, 0));
+    // the list is in order for longer than a minute, and too short once more
+    std::fs::remove_file(server.root.0.join("opt/0")).unwrap();
+    assert_eq!(left(&looks(&mut watch, NOW + 110_000, 90)), 0);
+    crate::help::set_mode(&server.root.write("opt/0", "x"), 0o4755);
+    assert_eq!(left(&looks(&mut watch, NOW + 210_000, 5)), 1);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn whoever_opens_the_file_that_looks_like_a_key_is_told_at_once() {
@@ -481,10 +828,46 @@ fn the_way_back_is_known_to_a_watch_that_was_started_again() {
 }
 
 #[test]
+fn a_command_that_puts_the_old_program_back_knows_whether_the_watch_rings() {
+    let mut server = Server::new();
+    server.vouched = Some(crate::digest(b"the newer program"));
+    let (program, before) = (server.root.0.join("usr/bin/azci"), server.root.write("usr/bin/azci.prev", "program one"));
+    let asks = |vouched: Option<String>, now: u64| rings_for(&server.net.desk_one(), &Test { root: server.root.0.clone(), refused: Arc::default(), vouched }, &program, &before, now);
+    let rings = |now: u64| asks(None, now);
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(rings(NOW), Rings::Yes, "no update was here");
+    server.root.write("usr/bin/azci", "the newer program");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note changed"]);
+    assert_eq!((rings(NOW + 2_000), rings(NOW + 2 * WAY_BACK_MS)), (Rings::No, Rings::Yes));
+    // the way back leads to a signed release, and another program still runs
+    assert_eq!(asks(Some(crate::digest(b"program one")), NOW + 2 * WAY_BACK_MS), Rings::No);
+    // the watch says the same
+    let later = NOW + 2 * WAY_BACK_MS;
+    server.root.write("usr/bin/azci", "program one");
+    assert_eq!(sentences(&looks(&mut watch, later, 1)), ["critical changed"]);
+}
+
+#[test]
 fn tables_that_cost_much_are_read_less_often() {
     assert_eq!(tables_after(Duration::from_micros(700)), 0, "with every look");
     assert_eq!(tables_after(Duration::from_millis(5)), 1_000);
     assert_eq!(tables_after(Duration::from_secs(9)), TABLES_MS);
+}
+
+#[test]
+fn tables_that_became_long_are_read_less_often_also_when_they_were_short_at_the_start() {
+    let mut costs = Costs::default();
+    assert_eq!(costs.pause(), TABLES_MS);
+    let mut after = |ms: u64| {
+        costs.put(Duration::from_millis(ms));
+        costs.pause()
+    };
+    assert_eq!(after(0), 0);
+    // one reading that waited for the processor
+    assert_eq!([after(40), after(0)], [0, 0]);
+    // from now on each one takes 5 ms: the short one is forgotten after five of them
+    assert_eq!([after(5), after(5), after(5), after(5), after(5)], [0, 0, 0, 0, 1_000]);
+    assert_eq!(after(0), 0, "and back at once");
 }
 
 #[test]
