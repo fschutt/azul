@@ -309,7 +309,11 @@ pub fn send(line: &UnixStream, handed: &Handed) -> io::Result<()> {
     let handles: Vec<BorrowedFd<'_>> = handed.native.iter().map(AsFd::as_fd).collect();
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(SOCKETS_MAX))];
     let mut control = SendAncillaryBuffer::new(&mut space);
-    if !handles.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&handles)) {
+    // The room is no limit: it has a few bytes more than it needs, and two sockets more fit into them.
+    let is_too_many = handles.len() > SOCKETS_MAX;
+    if is_too_many
+        || !handles.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&handles))
+    {
         return Err(io::Error::other(format!(
             "{} sockets, and at most {SOCKETS_MAX} go over at once",
             handles.len()

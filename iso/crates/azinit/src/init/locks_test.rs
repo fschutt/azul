@@ -137,8 +137,10 @@ fn the_sockets_that_init_sends_are_the_ones_that_arrive() {
         assert_eq!(ports(&receive(&program).unwrap()), ports(&sent));
     }
     let (init, _program) = UnixStream::pair().unwrap();
-    let why = send(&init, &sockets(SOCKETS_MAX + 1)).unwrap_err();
-    assert!(why.to_string().contains("at once"), "{why}");
+    for more in [1, 2, 3] {
+        let why = send(&init, &sockets(SOCKETS_MAX + more)).unwrap_err();
+        assert!(why.to_string().contains("at once"), "{more}: {why}");
+    }
 }
 
 #[test]
