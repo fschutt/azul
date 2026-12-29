@@ -120,7 +120,7 @@ fn every_line_that_opens_something_has_words() {
     for words in &lines {
         assert!(!words.is_empty() && !words.contains("azworkspace-") && !words.contains('$'), "{words}");
     }
-    for wanted in ["Reach any public host from free (ci.yml), in jobs without a secret", "Reach ziglang.org from lint (ci.yml)", "Reach ziglang.org from test (ci.yml)", "Reach crates.io from commands started by hand"] {
+    for wanted in ["Reach any public host from free (ci.yml), in jobs without a secret", "Reach ziglang.org from lint, test (ci.yml)", "Reach old.example.com from test (ci.yml), also without post-quantum encryption", "Reach crates.io from commands started by hand"] {
         assert!(lines.iter().any(|line| line.contains(wanted)), "{wanted}: {lines:?}");
     }
 }
