@@ -3082,6 +3082,7 @@ version = "0.0.8"
 dependencies = [
  "anyhow",
  "azlin-crypto",
+ "azlin-run-program",
  "azlin-tls",
  "azul-core",
  "azul-css",
