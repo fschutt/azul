@@ -351,6 +351,43 @@ fn number(text: &str, most: u64, why: &str) -> Result<u64, Words> {
     text.trim().parse().ok().filter(|value| (1..=most).contains(value)).ok_or_else(|| Words::new(why).arg("most", most))
 }
 
+/// The words for the servers: what the form has and they do not. What was not changed here is not said, and stays as it is there: another person may have changed
+/// it since this form was read. The login goes whole, because a password is good for one mail server and one user only. Servers that differ, or that have
+/// none yet, get everything.
+fn words_for(form: &Form, held: Option<&Held>) -> Result<(Vec<String>, Option<Secret>), Words> {
+    let (host, from, user) = (form.host.trim(), form.from.trim(), form.user.trim());
+    if host.is_empty() || from.is_empty() {
+        return Err(Words::new("azworkspace-outside-missing"));
+    }
+    let port = number(&form.port, u64::from(u16::MAX), "azworkspace-outside-port-range")?;
+    let per_hour = number(&form.per_hour, MOST_PER_HOUR, "azworkspace-outside-per-hour-range")?;
+    let before = match held.and_then(Held::one) {
+        Some(Stand::Set(server)) => Some(server),
+        Some(Stand::NotSetUp | Stand::Unreadable | Stand::NotKnown | Stand::Silent { .. }) | None => None,
+    };
+    let is_new = |same: &dyn Fn(&MailServer) -> bool| !before.is_some_and(same);
+    let password = (!user.is_empty() && !form.password.expose().is_empty()).then(|| form.password.clone());
+    let mut words = vec!["set".to_string()];
+    if is_new(&|server| server.from == from) {
+        words.push(format!("--from={from}"));
+    }
+    if is_new(&|server| server.per_hour == per_hour) {
+        words.push(format!("--per-hour={per_hour}"));
+    }
+    if is_new(&|server| server.previews == form.previews) {
+        words.push(format!("--previews={}", form.previews.word()));
+    }
+    if password.is_some() || is_new(&|server| server.host == host && server.port == port && server.user == user) {
+        words.extend([format!("--host={host}"), format!("--port={port}")]);
+        match (user, &password) {
+            ("", _) => words.push("--no-login".to_string()),
+            (user, Some(_)) => words.push(format!("--user={user}")),
+            (user, None) => words.extend([format!("--user={user}"), "--keep-password".to_string()]),
+        }
+    }
+    Ok((words, password))
+}
+
 /// What a button does: a call for the servers, or nothing.
 pub(crate) fn update(st: &mut OutUi, act: OutAct, may: bool) -> Result<Option<OutCall>, Words> {
     let running = st.host.as_ref().is_some_and(|host| st.running.contains(host));
@@ -370,20 +407,7 @@ pub(crate) fn update(st: &mut OutUi, act: OutAct, may: bool) -> Result<Option<Ou
             Ok(None)
         }
         OutAct::Save => {
-            let form = &st.form;
-            let (host, from, user) = (form.host.trim(), form.from.trim(), form.user.trim());
-            if host.is_empty() || from.is_empty() {
-                return Err(Words::new("azworkspace-outside-missing"));
-            }
-            let port = number(&form.port, u64::from(u16::MAX), "azworkspace-outside-port-range")?;
-            let per_hour = number(&form.per_hour, MOST_PER_HOUR, "azworkspace-outside-per-hour-range")?;
-            let mut words = vec!["set".to_string(), format!("--host={host}"), format!("--port={port}"), format!("--from={from}"), format!("--per-hour={per_hour}"), format!("--previews={}", form.previews.word())];
-            let password = (!user.is_empty() && !form.password.expose().is_empty()).then(|| form.password.clone());
-            match (user, &password) {
-                ("", _) => words.push("--no-login".to_string()),
-                (user, Some(_)) => words.push(format!("--user={user}")),
-                (user, None) => words.extend([format!("--user={user}"), "--keep-password".to_string()]),
-            }
+            let (words, password) = words_for(&st.form, st.held.as_ref())?;
             Ok(Some(OutCall::Set(words, password)))
         }
         OutAct::Off => Ok(Some(OutCall::Off)),

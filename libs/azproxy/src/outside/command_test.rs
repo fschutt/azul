@@ -70,6 +70,26 @@ fn the_owner_sets_changes_shows_and_takes_away_the_mail_server() {
     assert_eq!(rig.json("status --site blog.example.org")["is"], "not-set-up");
 }
 
+/// Two people change the mail settings at the same moment, each another part. The later one must not bring the old value of the other part back.
+#[test]
+fn two_changes_at_once_both_hold() {
+    let rig = rig();
+    assert_eq!(rig.go("set --site blog.example.org --host mail.example.org --no-login --from blog@example.org", None).0, Ok(0));
+    let (site, root) = (rig.store.site(HOST).unwrap(), rig.store.proxy_root());
+    // The first one has read the settings and has not written yet.
+    let turn = lock::turn(site.root(), Thing::MailServer, "another program", lock::WAIT).unwrap();
+    let Stand::Set(first) = settings::stand(root, HOST) else { panic!("not set") };
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| rig.go("set --site blog.example.org --previews send", None));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        settings::keep(root, HOST, &MailSettings { per_hour: 30, ..*first }).unwrap();
+        drop(turn);
+        assert_eq!(second.join().unwrap().0, Ok(0));
+    });
+    let Stand::Set(now) = settings::stand(root, HOST) else { panic!("not set") };
+    assert_eq!((now.per_hour, now.previews), (30, Previews::Send));
+}
+
 #[test]
 fn a_call_that_is_none_changes_nothing() {
     let rig = rig();

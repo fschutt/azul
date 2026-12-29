@@ -31,6 +31,18 @@ fn the_mails_of_each_preview_are_counted_with_the_last_address() {
     assert_eq!(read(&store, NOW + 2 + KEPT).unwrap(), []);
 }
 
+/// The old and the new program of an update count at the same moment: no mail is lost from the count.
+#[test]
+fn mails_that_come_at_the_same_moment_are_all_counted() {
+    let (_dir, store) = store();
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| (0..5).for_each(|_| add(&store, 7, "anna@example.net", NOW).unwrap()));
+        }
+    });
+    assert_eq!(read(&store, NOW).unwrap(), [held(7, 15, NOW, "anna@example.net")]);
+}
+
 #[test]
 fn many_previews_do_not_fill_the_disk() {
     let (_dir, store) = store();
