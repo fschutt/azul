@@ -754,6 +754,30 @@ mod demux_tests {
         }
     }
 
+    /// A box: its length, its name, its content.
+    fn a_box(name: &[u8; 4], content: &[u8]) -> Vec<u8> {
+        [&(content.len() as u32 + 8).to_be_bytes()[..], name, content].concat()
+    }
+
+    /// A film in fragments (`moof`): the counts stand in the fragments then, and are compared with the length of the file as well. More
+    /// fragments than pictures are refused too, because the crate would divide by zero.
+    ///
+    /// Mutation: memory taken for the count of a fragment; the pictures of an empty fragment asked for.
+    #[test]
+    fn fragments_that_name_too_many_pictures_or_none_are_refused() {
+        let numbers = |numbers: &[u32]| numbers.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>();
+        // the track 1, and a run of pictures without a size for each
+        let fragment = |pictures: u32| a_box(b"traf", &[a_box(b"tfhd", &numbers(&[0, 1])), a_box(b"trun", &numbers(&[0, pictures]))].concat());
+        let film = |fragments: Vec<Vec<u8>>| {
+            let moof = a_box(b"moof", &[a_box(b"mfhd", &numbers(&[0, 1])), fragments.concat()].concat());
+            [twelve_frames(), moof].concat()
+        };
+        let why = |file: Vec<u8>| demux_mp4_h264(&file).map(|film| film.chunks.len()).expect_err("refused");
+        let many = why(film(vec![fragment(1_000_000), fragment(1_000_000)]));
+        assert!(many.contains("2000000 pictures"), "{many}");
+        assert_eq!(why(film(vec![fragment(2), fragment(0), fragment(0)])), "the MP4 has 3 fragments for 2 pictures");
+    }
+
     /// One picture says that it is 4 GB long. It is refused by itself, and the pictures before it are still shown.
     ///
     /// Mutation: memory taken for the size before it is compared with the length of the file.
