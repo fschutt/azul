@@ -130,6 +130,13 @@ const ALLOWED: &[Allow] = &[
          Azlin's is sent",
     ),
     Allow::exactly(
+        "apps/drive/src/page_deploy.rs",
+        FOREIGN,
+        1,
+        "a new website from a template: the files of WordPress from its makers (downloads.wordpress.org), compared with their checksums \
+         before the folder is made; the requests carry no key and no name of the person",
+    ),
+    Allow::exactly(
         "apps/drive/src/forge_place.rs",
         FOREIGN,
         1,

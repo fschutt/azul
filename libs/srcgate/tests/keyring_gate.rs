@@ -113,11 +113,11 @@ const ALLOWED: &[Allow] = &[
          (K5/P9 decision d)",
     ),
     Allow::exactly(
-        "apps/meet/src/call_audio.rs",
+        "libs/appkit/src/headless.rs",
         READ,
         1,
-        "no real microphone, speaker or camera is opened under AZ_BACKEND=headless (TO SHRINK: \
-         read in every build; not yet behind a test-hooks feature)",
+        "is_headless: AzMeet opens no real microphone, speaker or camera under AZ_BACKEND=headless, and a second start of an app shows no \
+         message box (TO SHRINK: read in every build; not yet behind a test-hooks feature)",
     ),
     Allow::exactly(
         "apps/workspace/src/ws_secrets.rs",

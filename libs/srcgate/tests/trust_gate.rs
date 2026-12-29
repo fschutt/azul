@@ -108,8 +108,9 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/azproxy/src/certlook.rs",
         CLIENT,
-        2,
-        "shown: a handshake that says what a stranger's browser would see at a site, blocked or not; nothing is sent",
+        3,
+        "shown (2): a handshake that says what a stranger's browser would see at a site, blocked or not; nothing is sent. trusted (1): the \
+         same question about a certificate that is at hand, for example one that another server of the network hands over; it connects to nobody",
     ),
     Allow::exactly(
         "libs/azproxy/src/deploykey/send.rs",
@@ -170,6 +171,18 @@ const ALLOWED: &[Allow] = &[
         CLIENT,
         1,
         "Me::new: a link between the servers of one owner has no certificate, so nobody's authority counts. Who is there says a signature under the owner's list, after the handshake. The configuration does not leave the crate",
+    ),
+    Allow::exactly(
+        "libs/azci/src/mesh/net/keys.rs",
+        CLIENT,
+        1,
+        "Identity::me: the provider goes into `Me::new` alone, for the links between the machines of one network (libs/mesh/src/me.rs above)",
+    ),
+    Allow::exactly(
+        "libs/azproxy/src/peers/hub.rs",
+        CLIENT,
+        1,
+        "Hub::new: the provider goes into `Me::new` alone, for the links between the servers of one owner (libs/mesh/src/me.rs above)",
     ),
     Allow::exactly(
         "libs/tls/src/run_ca.rs",
