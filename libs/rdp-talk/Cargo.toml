@@ -1,0 +1,23 @@
+[package]
+name = "azlin-rdp-talk"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    What the program azlin-rdp-setup and the app that starts it say to each other: one line of JSON each way, and the
+    types of both ends. The program holds the remote desktop client; the app holds the connection and the key store.
+"""
+publish = false
+
+[dependencies]
+# SHA-256 for the fingerprint of a certificate.
+azlin-crypto = { path = "../crypto", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+zeroize = "1"
+
+[lib]
+name = "azlin_rdp_talk"
+path = "src/lib.rs"
