@@ -109,7 +109,7 @@ impl OwnedServer<'_> {
         match self.mail_done(address, sent)? {
             Done::Added(Password::Made { password }) => Ok(Made::ByTheServer(Secret::new(password.expose()))),
             Done::Added(Password::AsTyped) => Ok(Made::AsTyped),
-            Done::Renewed(_) | Done::Locked(_) | Done::NewAdministrator => Err(self.no_answer()),
+            Done::Renewed(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
         }
     }
 
@@ -126,7 +126,7 @@ impl OwnedServer<'_> {
         }
         match self.mail_done(address, sent)? {
             Done::Renewed(renewed) => Ok((Secret::new(renewed.password.expose()), ended(address, &renewed))),
-            Done::Added(_) | Done::Locked(_) | Done::NewAdministrator => Err(self.no_answer()),
+            Done::Added(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
         }
     }
 
@@ -142,7 +142,7 @@ impl OwnedServer<'_> {
         }
         match self.mail_done(address, sent)? {
             Done::Locked(locked) => Ok(locked),
-            Done::Added(_) | Done::Renewed(_) | Done::NewAdministrator => Err(self.no_answer()),
+            Done::Added(_) | Done::Renewed(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
         }
     }
 
@@ -158,7 +158,7 @@ impl OwnedServer<'_> {
         }
         match self.mail_done("", sent)? {
             Done::NewAdministrator => Ok(()),
-            Done::Added(_) | Done::Renewed(_) | Done::Locked(_) => Err(self.no_answer()),
+            Done::Added(_) | Done::Renewed(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) => Err(self.no_answer()),
         }
     }
 }

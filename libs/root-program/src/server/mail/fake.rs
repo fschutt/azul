@@ -53,7 +53,7 @@ pub(super) struct Stalwart {
 }
 
 fn numbered(ways: &[&str]) -> Value {
-    Value::Object(ways.iter().enumerate().map(|(number, kind)| (number.to_string(), json!({ "@type": kind, "credentialId": number, "secret": "***" }))).collect())
+    Value::Object(ways.iter().enumerate().map(|(number, kind)| (number.to_string(), json!({ "@type": kind, "credentialId": number.to_string(), "secret": "***" }))).collect())
 }
 
 impl Stalwart {

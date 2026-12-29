@@ -19,14 +19,11 @@ use azlin_orders::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{basic, copy_file, made, write_copy, Administered, Changed, Credential, Credentials, Holder, MailServer, Named};
+use super::{basic, copy_file, made, write_copy, Administered, Changed, Credential, Credentials, Holder, MailServer, Named, AT_ONCE};
 use crate::{
-    mail::{Address, Done, DriveCopy, No, Others, Renewed, WaysIn},
+    mail::{ways, Address, Done, DriveCopy, No, Others, Renewed, WaysIn},
     Seen,
 };
-
-/// How many objects one request deletes. The mail server takes no more than 500.
-const AT_ONCE: usize = 100;
 
 /// `{"update": {"a": {"credentials/0/secret": "..."}}}`
 #[derive(Serialize)]
@@ -87,7 +84,7 @@ impl Named {
 
 /// An id of the mail server and the numbers of its credentials become names in a request. One that is more than a plain word is not taken.
 fn plain(word: &str) -> bool {
-    !word.is_empty() && word.len() <= 128 && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    ways::Id::try_from(word.to_string()).is_ok()
 }
 
 impl Administered<'_> {

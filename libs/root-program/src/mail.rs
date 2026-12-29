@@ -1,8 +1,13 @@
 //! The orders about the mail server on a server (Stalwart). It is a program of its own: `azlin-root` talks to it as its administrator.
 
+pub mod ways;
+
+use std::collections::BTreeSet;
+
 use azlin_orders::SecretText;
 use serde::{Deserialize, Serialize};
 
+use self::ways::{EndedWays, Mailboxes, Way, WholeServer};
 use crate::Seen;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +20,12 @@ pub enum Order {
     /// Locks the mailbox of somebody who is gone. Every way into it ends, nobody is told its new password, and nothing sends its mail elsewhere any more.
     /// The mail stays, and the copy of it into the drive goes on.
     LockMailbox { address: Address },
+    /// The mailboxes from this number on, with what lets a program into each and what sends its mail elsewhere. Nothing is changed.
+    ListMailboxes { from: u32 },
+    /// The registered programs, and what sends mail elsewhere for the whole server. Nothing is changed.
+    ListServer,
+    /// Ends these ways in. The passwords of the mailboxes stay.
+    EndWays { ways: BTreeSet<Way> },
     /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before. All programs that read or send
     /// mail here sign in again.
     NewAdministrator,
@@ -113,6 +124,9 @@ impl Order {
             Order::AddMailbox { .. } => "mail-add-mailbox",
             Order::NewPassword { .. } => "mail-new-password",
             Order::LockMailbox { .. } => "mail-lock-mailbox",
+            Order::ListMailboxes { .. } => "mail-list-mailboxes",
+            Order::ListServer => "mail-list-server",
+            Order::EndWays { .. } => "mail-end-ways",
             Order::NewAdministrator => "mail-new-administrator",
         }
     }
@@ -124,6 +138,9 @@ pub enum Done {
     Added(Password),
     Renewed(Renewed),
     Locked(Locked),
+    Mailboxes(Mailboxes),
+    WholeServer(WholeServer),
+    EndedWays(EndedWays),
     NewAdministrator,
 }
 

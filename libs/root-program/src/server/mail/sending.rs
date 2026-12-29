@@ -7,15 +7,12 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::Administered;
+use super::{Administered, AT_ONCE};
 use crate::mail::No;
-
-/// How many rules one request changes. The mail server takes no more than 500.
-const AT_ONCE: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(from = "bool")]
-enum Switch {
+pub(super) enum Switch {
     On,
     Off,
 }
@@ -27,7 +24,7 @@ impl From<bool> for Switch {
 }
 
 /// A rule is on when it does not say otherwise.
-fn on() -> Switch {
+pub(super) fn on() -> Switch {
     Switch::On
 }
 

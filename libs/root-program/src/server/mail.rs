@@ -17,6 +17,7 @@ mod link;
 mod lock;
 mod password;
 mod sending;
+mod ways;
 
 use std::{
     collections::BTreeMap,
@@ -50,6 +51,8 @@ const ADMINISTRATOR_MOST: u64 = 16 << 10;
 const SECRETS: &str = "/etc/azlin/mailboxes";
 /// Longer than any password that a person types.
 const PASSWORD_MOST: usize = 1024;
+/// How many objects one request changes or deletes. The mail server takes no more than 500.
+const AT_ONCE: usize = 100;
 /// The random bytes of a password that the server makes. It is written with 48 letters and digits.
 const RANDOM: usize = 24;
 
@@ -419,12 +422,23 @@ fn add_mailbox(server: &dyn MailServer, place: &Place, address: &Address, passwo
     }
 }
 
+/// An order that changes nothing.
+fn listed(list: Result<Done, No>) -> Carried<Done, No> {
+    list.map_or_else(Carried::No, Carried::Done)
+}
+
 /// What an order needs beyond the files of root.
 #[must_use]
 pub fn rights(order: &Order) -> &'static [Right] {
     match order {
-        // a file with a password belongs to the program that reads it, or to its group
-        Order::AddMailbox { .. } | Order::NewPassword { .. } | Order::LockMailbox { .. } | Order::NewAdministrator => &[Right::Files],
+        // a file with a password belongs to the program that reads it, or to its group. The password of the administrator is one of them
+        Order::AddMailbox { .. }
+        | Order::NewPassword { .. }
+        | Order::LockMailbox { .. }
+        | Order::ListMailboxes { .. }
+        | Order::ListServer
+        | Order::EndWays { .. }
+        | Order::NewAdministrator => &[Right::Files],
     }
 }
 
@@ -434,6 +448,9 @@ pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, pla
         Order::AddMailbox { address, password } => add_mailbox(server, place, &address, password, rng),
         Order::NewPassword { address, others } => password::renew(server, place, &address, others, rng),
         Order::LockMailbox { address } => lock::lock(server, place, &address, rng),
+        Order::ListMailboxes { from } => listed(Administered::new(server, place).and_then(|mail| mail.mailboxes(from)).map(Done::Mailboxes)),
+        Order::ListServer => listed(Administered::new(server, place).and_then(|mail| mail.whole_server()).map(Done::WholeServer)),
+        Order::EndWays { ways } => ways::end(server, place, &ways),
         Order::NewAdministrator => administrator::renew(server, system, place, rng),
     }
 }

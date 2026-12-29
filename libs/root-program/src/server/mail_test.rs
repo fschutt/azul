@@ -149,7 +149,7 @@ fn a_typed_password_stays_the_same_text_whatever_is_in_it() {
         // the request has one call, and that call makes one mailbox and does nothing else
         assert_eq!((set.as_array().unwrap().len(), set[0][1].as_object().unwrap().len()), (1, 1));
         assert_eq!(bed.owned.bed.text(ANNA), password);
-        assert!(!bed.called("sh"));
+        assert_eq!(bed.called("sh"), 0);
     }
     let long = "a".repeat(PASSWORD_MOST + 1);
     for password in ["", "two\nlines", "a\0", "tab\t", &long] {
