@@ -137,10 +137,10 @@ mod imp {
     /// only then does a span look at its thread's choice, so a process that never does (every
     /// product build) still pays the one atomic load and touches no thread-local.
     const THREAD_CHOICES: u8 = 0b1000;
-    /// Set in [`RECORDING`] when the names of callbacks must NOT be recovered with `addr2line`
-    /// (`AZ_PROBE_ADDR2LINE=0`, [`set_addr2line`]): the stable offset name stays. Not a mode and
+    /// Set in [`RECORDING`] when the names of callbacks must NOT be read from the program files
+    /// (`AZ_PROBE_SYMBOL_FILES=0`, [`set_symbol_files`]): the stable offset name stays. Not a mode and
     /// not a thread's choice, so [`store_mode`] keeps it.
-    const NO_ADDR2LINE: u8 = 0b1_0000;
+    const NO_SYMBOL_FILES: u8 = 0b1_0000;
 
     /// The recording mode in force on this thread: its own choice, else the process's.
     #[inline]
@@ -180,26 +180,27 @@ mod imp {
         }
     }
 
-    /// Stores the mode bits of [`RECORDING`], keeping [`THREAD_CHOICES`] and [`NO_ADDR2LINE`].
+    /// Stores the mode bits of [`RECORDING`], keeping [`THREAD_CHOICES`] and [`NO_SYMBOL_FILES`].
     fn store_mode(mode: u8) {
         let _ = RECORDING.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-            Some((old & (THREAD_CHOICES | NO_ADDR2LINE)) | mode)
+            Some((old & (THREAD_CHOICES | NO_SYMBOL_FILES)) | mode)
         });
     }
 
-    /// Whether the callback names the profiler only knows by address may be asked of the system's
-    /// `addr2line` (on unless [`set_addr2line`] said no).
-    pub(super) fn addr2line_allowed() -> bool {
-        RECORDING.load(Ordering::Relaxed) & NO_ADDR2LINE == 0
+    /// Whether the names of callbacks that the profiler only knows by address may be read from the
+    /// program files (on unless [`set_symbol_files`] said no).
+    #[cfg(target_os = "linux")]
+    fn symbol_files_allowed() -> bool {
+        RECORDING.load(Ordering::Relaxed) & NO_SYMBOL_FILES == 0
     }
 
-    /// Allows (`true`, the default) or forbids asking `addr2line` for callback names
-    /// (`AZ_PROBE_ADDR2LINE=0`).
-    pub(super) fn set_addr2line(on: bool) {
+    /// Allows (`true`, the default) or forbids reading the program files for callback names
+    /// (`AZ_PROBE_SYMBOL_FILES=0`).
+    pub(super) fn set_symbol_files(on: bool) {
         if on {
-            RECORDING.fetch_and(!NO_ADDR2LINE, Ordering::Relaxed);
+            RECORDING.fetch_and(!NO_SYMBOL_FILES, Ordering::Relaxed);
         } else {
-            RECORDING.fetch_or(NO_ADDR2LINE, Ordering::Relaxed);
+            RECORDING.fetch_or(NO_SYMBOL_FILES, Ordering::Relaxed);
         }
     }
 
@@ -359,9 +360,8 @@ mod imp {
     /// Span names are `&'static str`, so each distinct callback leaks ONE
     /// small string for the process lifetime — bounded by the number of
     /// distinct callbacks an app has.
-    /// Pointer→name cache shared with the BACKGROUND addr2line upgrade
-    /// thread (`spawn_addr2line_upgrade` replaces an offset placeholder with
-    /// the real symbol once the subprocess returns).
+    /// Pointer→name cache shared with the thread that reads the program file
+    /// (`look_up_later` replaces an offset placeholder with the real name).
     fn fn_name_cache() -> &'static std::sync::Mutex<std::collections::HashMap<usize, &'static str>>
     {
         use std::{
@@ -396,10 +396,10 @@ mod imp {
             {
                 // dladdr resolves names from .dynsym only — a statically
                 // linked, non--rdynamic binary yields NO symbol for its own
-                // functions. Fallback ladder: (1) `addr2line` against the
-                // module's DEBUG symbols (Linux, when the tool is installed —
-                // this recovers the real name, e.g. `cb:demo_button_click`,
-                // even on static binaries); (2) the MODULE-RELATIVE offset
+                // functions. Fallback ladder: (1) on Linux the table of
+                // symbols in the module's file (this recovers the real name,
+                // e.g. `cb:demo_button_click`, even on static binaries, unless
+                // the file is stripped); (2) the MODULE-RELATIVE offset
                 // (`cb:+0x<offset>`), stable across runs of the same binary
                 // (ASLR shifts the base, not the offset), so distinct
                 // callbacks stay distinguishable and comparable per version.
@@ -415,27 +415,16 @@ mod imp {
                     }
                 } else if rc != 0 && !info.dli_fbase.is_null() {
                     let offset = fn_ptr.wrapping_sub(info.dli_fbase as usize);
-                    let module = if info.dli_fname.is_null() {
-                        None
-                    } else {
-                        unsafe { core::ffi::CStr::from_ptr(info.dli_fname) }
-                            .to_str()
-                            .ok()
-                            .map(str::to_owned)
-                    };
-                    // The name lives in DEBUG symbols only - recovering it
-                    // means shelling out to addr2line, which loads the
-                    // module's DWARF: SECONDS on a debuginfo build of
-                    // libazul.so, and this used to run synchronously on the
-                    // MAIN THREAD inside the first span of every distinct
-                    // callback (the azpaint first-stroke stall: each newly
-                    // fired callback froze the event loop for seconds,
-                    // 2026-08-29). Return the stable offset name NOW and let
-                    // a detached thread upgrade the cache entry in place -
-                    // early histogram samples file under `cb:+0x<offset>`,
-                    // later ones under the real name, and nothing ever
-                    // blocks on symbolization.
-                    spawn_addr2line_upgrade(fn_ptr, module, offset);
+                    // Reading the file takes time that the event loop does not have. The offset is the name for now; a thread
+                    // puts the real one into the cache, and later spans have it.
+                    #[cfg(target_os = "linux")]
+                    {
+                        let module = (!info.dli_fname.is_null())
+                            .then(|| unsafe { core::ffi::CStr::from_ptr(info.dli_fname) }.to_bytes())
+                            .filter(|name| name.starts_with(b"/")) // the program itself has the name that it was started by
+                            .map(|name| std::path::PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name)));
+                        look_up_later(fn_ptr, module, offset);
+                    }
                     Box::leak(format!("cb:+0x{offset:x}").into_boxed_str())
                 } else {
                     // dladdr failed outright: the raw address still separates
@@ -454,122 +443,34 @@ mod imp {
         resolved
     }
 
-    /// Replace `fn_ptr`'s cached offset placeholder with the real symbol
-    /// name, resolved by `addr2line` on a DETACHED thread. At most one
-    /// spawn per pointer (the caller inserts the placeholder into the cache
-    /// in the same miss, so a second call is a cache hit and never gets
-    /// here). Failure or a missing tool simply leaves the offset name.
-    #[cfg(unix)]
-    fn spawn_addr2line_upgrade(fn_ptr: usize, module: Option<String>, offset: usize) {
-        if !cfg!(target_os = "linux") {
+    /// Looks for the real name in the table of symbols of the program file, on a thread of its own, and replaces the placeholder
+    /// `cb:+0x<offset>` in the cache. This runs once for each pointer, because the caller caches the placeholder in the same step.
+    /// Without a table in the file the placeholder stays.
+    ///
+    /// The offset is the address that the file itself uses, for a library and for a program that can be loaded anywhere. A program
+    /// with a fixed place uses the address in memory, so that one is tried next.
+    #[cfg(target_os = "linux")]
+    fn look_up_later(fn_ptr: usize, module: Option<std::path::PathBuf>, offset: usize) {
+        if !symbol_files_allowed() {
             return;
         }
-        std::thread::Builder::new()
-            .name("azul-addr2line".into())
-            .spawn(move || {
-                if let Some(sym) = addr2line_name(module.as_deref(), offset, fn_ptr) {
-                    let pretty: &'static str = Box::leak(format!("cb:{sym}").into_boxed_str());
-                    if let Ok(mut map) = fn_name_cache().lock() {
-                        map.insert(fn_ptr, pretty);
-                    }
-                }
-            })
-            .ok(); // spawn failure: the offset name stands
-    }
-
-    /// DEBUG-SYMBOL fallback: asks the system's `addr2line` for the function
-    /// name at `offset` inside `module` (Linux; other unixes rarely ship
-    /// it). Recovers real names on statically linked binaries whose own
-    /// functions are absent from `.dynsym` — exactly the case `dladdr`
-    /// cannot answer.
-    ///
-    /// Called from the detached `azul-addr2line` upgrade thread ONLY (never
-    /// on a caller's thread): loading a big binary's DWARF costs anywhere
-    /// from hundreds of ms to SECONDS, which is jank if anything waits on
-    /// it. Runs at most once per distinct callback pointer.
-    /// `AZ_PROBE_ADDR2LINE=0` disables it (`Probe::set_addr2line`).
-    ///
-    /// PIE executables and shared objects map file offsets 1:1 to link-time
-    /// addresses, so the module-relative offset is the right query; for a
-    /// non-PIE main binary (fixed 0x400000 base) the RAW pointer is, so a
-    /// failed first query retries with it.
-    /// Probed ONCE per process (first resolution), then a flag test: systems
-    /// without addr2line never spawn a second lookup attempt, and nothing
-    /// here can fail loudly — "not available" just means the offset form.
-    #[cfg(unix)]
-    fn addr2line_available() -> bool {
-        use std::sync::OnceLock;
-        // A fact about the machine (is `addr2line` installed), asked once.
-        static AVAILABLE: OnceLock<bool> = OnceLock::new();
-        *AVAILABLE.get_or_init(|| {
-            std::process::Command::new("addr2line")
-                .arg("--version")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        })
-    }
-
-    #[cfg(unix)]
-    fn addr2line_name(module: Option<&str>, offset: usize, raw_ptr: usize) -> Option<String> {
-        if !cfg!(target_os = "linux") {
-            return None;
-        }
-        if !addr2line_allowed() {
-            return None;
-        }
-        if !addr2line_available() {
-            return None;
-        }
-        // ONE lookup of the process at a time: each loads the whole debug info of the module, 2 GB of
-        // memory for a libazul with full line tables. A page with a dozen callbacks started a dozen at
-        // once, and those outlive an app that ends meanwhile.
-        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let module: std::borrow::Cow<'_, str> = match module {
-            Some(m) if !m.is_empty() => m.into(),
-            _ => std::env::current_exe()
-                .ok()?
-                .to_string_lossy()
-                .into_owned()
-                .into(),
+        let look = move || {
+            let module = module.map_or_else(std::env::current_exe, Ok).ok()?;
+            let mut file = std::fs::File::open(module).ok()?;
+            [offset, fn_ptr].into_iter().find_map(|at| crate::elf_names::function_at(&mut file, at as u64))
         };
-        let ask = |addr: usize| -> Option<String> {
-            let out = std::process::Command::new("addr2line")
-                .arg("-f") // function names…
-                .arg("-C") // …demangled
-                .arg("-i") // …with the full INLINE stack: a tiny callback's
-                //            first instruction often belongs to an inlined
-                //            callee (black_box, a getter), and the innermost
-                //            frame would name THAT. The callback is the
-                //            OUTERMOST frame — the last name in the output.
-                .arg("-e")
-                .arg(module.as_ref())
-                .arg(format!("0x{addr:x}"))
-                .output()
-                .ok()?;
-            if !out.status.success() {
-                return None;
+        let thread = std::thread::Builder::new().name("azul-symbols".into()).spawn(move || {
+            if let (Some(name), Ok(mut map)) = (look(), fn_name_cache().lock()) {
+                map.insert(fn_ptr, Box::leak(format!("cb:{name}").into_boxed_str()));
             }
-            let text = String::from_utf8_lossy(&out.stdout);
-            // Lines alternate name/location, innermost first; keep the last
-            // usable NAME line (the outermost frame).
-            let name = text
-                .lines()
-                .step_by(2)
-                .map(str::trim)
-                .filter(|n| !n.is_empty() && *n != "??")
-                .last()?;
-            Some(name.to_owned())
-        };
-        ask(offset).or_else(|| ask(raw_ptr))
+        });
+        drop(thread); // it ends by itself; without a thread the offset stays
     }
 
     /// [`super::Probe::span_for_fn`]: the recording gate runs BEFORE name
     /// resolution. With recording off this is one atomic load and an inert
-    /// guard - `resolve_fn_name` (dladdr; on a miss, a background addr2line
-    /// spawn) does not run at all. The old order resolved unconditionally,
+    /// guard - `resolve_fn_name` (dladdr; on a miss, a thread that reads the
+    /// program file) does not run at all. The old order resolved unconditionally,
     /// which paid symbolization for every distinct callback even with the
     /// probe entirely off.
     pub(super) fn open_for_fn(fn_ptr: usize) -> Span {
@@ -658,7 +559,7 @@ mod imp {
     pub(super) const fn track_scope(_on: bool) {}
 
     #[inline]
-    pub(super) const fn set_addr2line(_on: bool) {}
+    pub(super) const fn set_symbol_files(_on: bool) {}
 
     #[inline]
     pub(super) const fn drained_by_its_caller() -> bool {
@@ -752,14 +653,14 @@ impl Probe {
         imp::track_scope(on);
     }
 
-    /// Allow (`true`, the default) or forbid asking the system's `addr2line` for the name of a
-    /// callback the profiler only knows by its address (`AZ_PROBE_ADDR2LINE=0` forbids it). The
+    /// Allow (`true`, the default) or forbid reading the program file for the name of a callback
+    /// that the profiler only knows by its address (`AZ_PROBE_SYMBOL_FILES=0` forbids it). The
     /// app start sets it once ([`crate::settings::ServiceSettings::install`]).
     #[inline]
     // const only in the no-`probe` stub config; enabled `imp::` calls are non-const
     #[allow(clippy::missing_const_for_fn)]
-    pub fn set_addr2line(on: bool) {
-        imp::set_addr2line(on);
+    pub fn set_symbol_files(on: bool) {
+        imp::set_symbol_files(on);
     }
 
     /// Force event recording on/off for the whole PROCESS, overriding the
@@ -862,21 +763,19 @@ impl Probe {
     /// "`my_button_click` takes 0.2 ms on 1.5.0, took 0.1 ms on 1.4.3".
     ///
     /// With recording OFF this is one relaxed atomic load and an inert
-    /// guard - NO resolution runs (it used to run unconditionally, which
-    /// shelled out to `addr2line` on the caller's thread the first time
-    /// each distinct callback fired: seconds per callback on a debuginfo
-    /// build, with the probe entirely off - the azpaint first-stroke
-    /// stall, 2026-08-29).
+    /// guard - NO resolution runs (it used to run unconditionally on the
+    /// caller's thread the first time each distinct callback fired: seconds
+    /// per callback on a debuginfo build, with the probe entirely off - the
+    /// azpaint first-stroke stall, 2026-08-29).
     ///
     /// While recording, resolution runs ONCE per distinct pointer (a
     /// leak-once cache bounded by the number of distinct callbacks); every
     /// later call is one map lookup. When the symbol is unresolvable
     /// (static non-`-rdynamic` binaries keep their own functions out of
     /// `.dynsym`), the span opens under the stable module-relative offset
-    /// `cb:+0x<offset>` immediately while a DETACHED thread asks
-    /// `addr2line` (Linux, when installed; `AZ_PROBE_ADDR2LINE=0`
-    /// disables) and upgrades the cache to the real name for every span
-    /// after it; `cb:0x<addr>` is the last resort when `dladdr` fails
+    /// `cb:+0x<offset>` immediately while a thread reads the program file
+    /// (Linux; `AZ_PROBE_SYMBOL_FILES=0` disables) and puts the real name
+    /// into the cache for every span after it; `cb:0x<addr>` is the last resort when `dladdr` fails
     /// entirely.
     #[inline]
     // const only in the no-`probe` stub config; enabled `imp::` calls are non-const
@@ -1807,7 +1706,7 @@ mod autotest_generated {
 
     /// THE FIRST-STROKE STALL (azpaint, 2026-08-29): `span_for_fn` resolved
     /// the callback name BEFORE the recording gate, so the first span of
-    /// every distinct callback shelled out to addr2line on the caller's
+    /// every distinct callback looked for debug symbols on the caller's
     /// thread - seconds per callback on a debuginfo build, with the probe
     /// entirely off. The gate now runs first: recording off = no resolution.
     #[test]
@@ -1829,7 +1728,7 @@ mod autotest_generated {
         assert!(
             !imp::fn_name_cache_contains(a),
             "recording OFF must not resolve the callback name (that is where the synchronous \
-             addr2line jank lived)",
+             stall lived)",
         );
 
         drop(imp::open_for_fn_gated(true, b));
@@ -3256,71 +3155,22 @@ mod allocator_stats_tests {
             names.starts_with("cb:"),
             "span name keeps the cb: family prefix: {names}"
         );
-        // With addr2line installed (Linux), the DEBUG-symbol fallback must
-        // recover the REAL name — the test binary carries debuginfo. It runs
-        // on a DETACHED thread now (the synchronous form stalled the caller
-        // for seconds per callback on a big-debuginfo binary — the azpaint
-        // first-stroke stall, 2026-08-29), so the first resolution returns
-        // the offset placeholder and the cache upgrades in place: poll for
-        // the upgrade instead of asserting on the first return.
-        if cfg!(target_os = "linux")
-            && std::process::Command::new("addr2line")
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-        {
-            // WAIT ON THE PLACEHOLDER, NOT ON THE ANSWER.
-            //
-            // `resolve_fn_name` has exactly three shapes: `cb:<sym>` (resolved),
-            // `cb:0x<abs>` (resolved, but only to an address), and
-            // `cb:+0x<offset>` — the pre-upgrade PLACEHOLDER the detached
-            // addr2line thread replaces in place. So "is it still `cb:+0x`" is
-            // a direct read of "has symbolication finished yet", independent of
-            // whether it finished WELL.
-            //
-            // That is what makes the skip below safe: it is reachable only when
-            // resolution demonstrably did not complete. A completed-but-wrong
-            // resolution — `cb:?` above all, the defect this test exists for —
-            // is never the placeholder, so it falls through to the assert and
-            // still fails. A timeout can never launder a bad answer into a pass.
-            //
-            // 180s because 30s was measuring the RUNNER: this job shares a
-            // loaded CI box and addr2line walks the debuginfo of a large debug
-            // binary. Polling also stops the moment the placeholder is replaced,
-            // so a real failure is reported immediately instead of after the
-            // full deadline.
-            const UPGRADE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(180);
-            const PLACEHOLDER: &str = "cb:+0x";
-            let deadline = std::time::Instant::now() + UPGRADE_DEADLINE;
+        // The test binary has its table of symbols, so on Linux the thread that reads the file finds the real name. Until then the
+        // name is the placeholder `cb:+0x<offset>`; after a minute the thread counts as stuck.
+        if cfg!(target_os = "linux") {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             let mut latest = names;
-            while latest.starts_with(PLACEHOLDER) && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            while latest.starts_with("cb:+0x") && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
                 latest = super::imp::resolve_fn_name(f_one as usize);
             }
-            if latest.starts_with(PLACEHOLDER) {
-                // Deadline, not a verdict. Loud on purpose: a silent skip here
-                // would be indistinguishable from a pass.
-                eprintln!(
-                    "[azul][probe] SKIPPING the addr2line upgrade check: after {}s f_one is still \
-                     the placeholder {latest:?}, i.e. the detached symbolication thread never \
-                     finished. That measures this runner, not the code. The `cb:?` law above was \
-                     asserted unconditionally and still holds.",
-                    UPGRADE_DEADLINE.as_secs()
-                );
-                return;
-            }
-            // Reached only when symbolication FINISHED. `cb:?` and a bare
-            // address both land here and both fail, as they must.
-            assert!(
-                latest.contains("f_one"),
-                "the background addr2line upgrade must land, got: {latest}"
-            );
+            assert!(latest.contains("f_one"), "the name from the program file must arrive, got: {latest}");
         }
     }
 }
 
 /// The resolved name of a callback function pointer — the same ladder the
-/// `cb:` spans use (`dladdr` → `addr2line` → module-relative offset →
+/// `cb:` spans use (`dladdr` → the program file → module-relative offset →
 /// address). Cached; the returned string lives for the process.
 ///
 /// The action journal names handlers with this, so a problem report reads

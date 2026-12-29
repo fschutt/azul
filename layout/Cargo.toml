@@ -42,6 +42,8 @@ image                   = { version = "0.25", default-features = false, optional
 zune-jpeg               = { version = "0.5.8", default-features = false, features = ["std"], optional = true }
 rust-fontconfig = { version = "5.4", default-features = false, optional = true }
 libc                    = { version = "0.2", default-features = false, optional = true }
+# Writes the name of a function as in the source, for the profiler (src/elf_names.rs).
+rustc-demangle          = { version = "0.1", default-features = false, optional = true }
 serde                   = { version = "1.0", features = ["derive"] }
 brotli-decompressor     = { version = "5", default-features = false, features = ["std"], optional = true }
 accesskit               = { version = "0.25", default-features = false, optional = true }
@@ -140,7 +142,7 @@ text3-suite-wip = []
 default = ["std", "text_layout", "text_layout_hyphenation", "font_loading_multithreaded", "font_async_registry", "svg", "image_decoding", "png", "jpeg", "gif", "tiff", "bmp", "ico", "tga", "hdr", "webp", "pnm", "cpurender", "a11y", "widgets", "extra", "icons", "probe", "materials"]
 
 # Time and memory of the layout's phases (`probe::Probe::span`).
-probe = ["dep:libc"]
+probe = ["dep:libc", "dep:rustc-demangle"]
 
 # For the web lifter: leaves out code whose lifted form traps (the names of fonts), and lets rust-fontconfig use locks without
 # atomics, because std's lock spins for ever on one thread. Cargo unifies this for azul-core too.

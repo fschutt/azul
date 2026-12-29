@@ -31,6 +31,20 @@ fn a_snap_is_a_snap_wherever_it_lives_and_the_rest_falls_through() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_of_a_package_is_found_in_its_list() {
+    let info = std::env::temp_dir().join(format!("azul-dpkg-info-{}", std::process::id()));
+    std::fs::create_dir_all(&info).expect("a folder for the lists");
+    std::fs::write(info.join("paint.list"), "/.\n/srv\n/srv/paint\n").expect("a list");
+    std::fs::write(info.join("paint.md5sums"), "/srv/notes\n").expect("another file of dpkg");
+    assert!(is_in_a_package(&info, Path::new("/srv/paint")));
+    assert!(!is_in_a_package(&info, Path::new("/srv/pain")));
+    assert!(!is_in_a_package(&info, Path::new("/srv/notes")));
+    assert!(!is_in_a_package(&info.join("missing"), Path::new("/srv/paint")));
+    std::fs::remove_dir_all(&info).expect("the folder of this test");
+}
+
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[test]
 fn the_state_folder_is_under_the_data_home_the_platform_values_name() {

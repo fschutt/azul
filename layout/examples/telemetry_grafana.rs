@@ -340,6 +340,12 @@ fn count_nodes(nodes: &[azul_core::xml::XmlNodeChild]) -> usize {
     count
 }
 
+/// Starts this program once more, as the crash reporter for `dump`.
+fn start_reporter(dump: &std::path::Path) -> bool {
+    let exe = std::env::current_exe();
+    exe.and_then(|exe| std::process::Command::new(exe).env(telemetry::CRASH_DUMP_ENV, dump).spawn()).is_ok()
+}
+
 fn main() {
     let process_start = Instant::now();
     let args = Args::parse();
@@ -358,7 +364,7 @@ fn main() {
         AppMeta::new(&args.version, &args.channel),
         &settings,
     );
-    telemetry::install_panic_hook();
+    telemetry::install_panic_hook(start_reporter);
     // The app registers its support mailbox right after init — it must exist
     // both in the normal launch (arming the reinvoke-reporter) and in the
     // reporter process itself (init also gives the mail subject its

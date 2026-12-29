@@ -286,6 +286,8 @@ pub mod managers;
 /// is a tiny module of no-op stubs and pays zero cost.
 pub mod pgo;
 pub mod probe;
+#[cfg(all(target_os = "linux", feature = "probe", not(feature = "web_lift")))]
+mod elf_names;
 pub mod resource_handles;
 /// The switches the process environment used to flip, as plain values the owner of a window, a
 /// font manager or a cache hands down: one struct per group with a pure `from_lookup`, and a

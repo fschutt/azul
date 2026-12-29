@@ -116,7 +116,7 @@ fn the_engine_sets_its_panic_hooks_in_one_place() {
                 if text.contains("panic::set_hook(") {
                     found.push(name.clone());
                 }
-                for setter in ["logging::set_up_panic_hooks()", "telemetry::install_panic_hook()"] {
+                for setter in ["logging::set_up_panic_hooks()", "telemetry::install_panic_hook("] {
                     if text.contains(setter) {
                         setters.push(name.clone());
                     }

@@ -9,10 +9,10 @@ fn an_empty_environment_is_the_default() {
 }
 
 #[test]
-fn the_default_names_no_picker_and_allows_addr2line() {
+fn the_default_names_no_picker_and_reads_symbol_files() {
     let settings = ServiceSettings::default();
     assert_eq!(settings.file_picker, None);
-    assert!(settings.probe_addr2line, "on unless AZ_PROBE_ADDR2LINE=0");
+    assert!(settings.probe_symbol_files, "on unless AZ_PROBE_SYMBOL_FILES=0");
     assert_eq!(settings.platform, PlatformEnv::default());
 }
 
@@ -25,10 +25,10 @@ fn the_picker_is_read_as_written() {
 }
 
 #[test]
-fn addr2line_is_off_for_a_zero_and_only_for_a_zero() {
+fn symbol_files_are_off_for_a_zero_and_only_for_a_zero() {
     let allowed = |value: &str| {
-        ServiceSettings::from_lookup(&MapEnv::new().with("AZ_PROBE_ADDR2LINE", value))
-            .probe_addr2line
+        ServiceSettings::from_lookup(&MapEnv::new().with("AZ_PROBE_SYMBOL_FILES", value))
+            .probe_symbol_files
     };
     assert!(!allowed("0"));
     assert!(allowed("1"));

@@ -58,11 +58,27 @@ pub(crate) fn stand() {
         #[cfg(feature = "logging")]
         super::logging::set_up_panic_hooks();
         #[cfg(feature = "telemetry")]
-        azul_layout::telemetry::install_panic_hook();
+        azul_layout::telemetry::install_panic_hook(start_crash_reporter);
         // On a phone the app and the engine share one `std`, and with it the wall, whatever features the engine has.
         #[cfg(any(feature = "storage", target_os = "android", target_os = "ios"))]
         azlin_contain::engine_hooks_are_set();
     });
+}
+
+/// Starts this program once more, as the crash reporter for the dump in the file `dump`. It is a window of its own: it goes on when the
+/// app that crashed is gone, and it ends when the person closes it.
+#[cfg(feature = "telemetry")]
+pub(super) fn start_crash_reporter(dump: &std::path::Path) -> bool {
+    let started = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .env(azul_layout::telemetry::CRASH_DUMP_ENV, dump)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+    });
+    if let Err(why) = &started {
+        eprintln!("[azul] the crash reporter did not start: {why}");
+    }
+    started.is_ok()
 }
 
 #[cfg(all(test, feature = "logging"))]

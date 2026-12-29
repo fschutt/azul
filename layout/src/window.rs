@@ -27914,7 +27914,7 @@ impl LayoutWindow {
         );
 
         // "is the app's own code slow": EVERY event callback runs inside a
-        // cb:<name> span (dladdr -> addr2line -> module-offset naming), so
+        // cb:<name> span (dladdr -> program file -> module-offset naming), so
         // the callbacks sub-span panel shows real app code, not just timers.
         // The same dispatch feeds the ACTION JOURNAL (off unless a report or
         // crash path armed it) — the breadcrumb trail a problem report

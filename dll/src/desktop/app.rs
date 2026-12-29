@@ -739,7 +739,7 @@ impl App {
             }
 
             // Respawn the crash reporter dialog alongside the app if an unsent dump exists from a prior crash.
-            if azul_layout::telemetry::respawn_reporter_for_pending_crash() {
+            if azul_layout::telemetry::respawn_reporter_for_pending_crash(super::panic_hooks::start_crash_reporter) {
                 crate::plog_info!(
                     "[azul] a crash dump from a previous launch is pending - opened the crash \
                      reporter"

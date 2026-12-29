@@ -4,7 +4,7 @@
 //!
 //! Nothing here reads the process: [`ServiceSettings::from_lookup`] takes a `&dyn EnvSource`
 //! (`azul_css::env`), the one process reader is `azul_dll::env::ProcessEnv`, and `Default` is the
-//! behaviour of an EMPTY environment (no picker named, symbols recovered with `addr2line`, no forced
+//! behaviour of an EMPTY environment (no picker named, symbols read from the program files, no forced
 //! rollout cohort).
 //!
 //! What a service needs from a place that carries no context (a `FileDialog` function is a plain
@@ -29,21 +29,21 @@ pub struct ServiceSettings {
     /// the provider to ask (also in an e2e run); `None` leaves it to the registration in the config
     /// folder.
     pub file_picker: Option<String>,
-    /// `AZ_PROBE_ADDR2LINE` is not `0`: the profiler may ask the system's `addr2line` for the name
+    /// `AZ_PROBE_SYMBOL_FILES` is not `0`: the profiler may read the program file for the name
     /// of a callback it only knows by its address. On by default.
-    pub probe_addr2line: bool,
+    pub probe_symbol_files: bool,
     /// `AZ_UPDATE_BUCKET=<0-99>`: the rollout cohort the updater uses instead of drawing one, for
     /// drills and tests; `None` when it is unset or no number from 0 to 99.
     pub update_bucket: Option<u8>,
 }
 
 impl Default for ServiceSettings {
-    /// The empty environment's: no picker named, `addr2line` allowed.
+    /// The empty environment's: no picker named, program files read.
     fn default() -> Self {
         Self {
             platform: PlatformEnv::default(),
             file_picker: None,
-            probe_addr2line: true,
+            probe_symbol_files: true,
             update_bucket: None,
         }
     }
@@ -56,7 +56,7 @@ impl ServiceSettings {
         Self {
             platform: PlatformEnv::from_lookup(env),
             file_picker: env.var(PICKER_VAR),
-            probe_addr2line: env.var("AZ_PROBE_ADDR2LINE").is_none_or(|v| v != "0"),
+            probe_symbol_files: env.var("AZ_PROBE_SYMBOL_FILES").is_none_or(|v| v != "0"),
             update_bucket: env
                 .var("AZ_UPDATE_BUCKET")
                 .and_then(|v| v.parse::<u8>().ok())
@@ -66,13 +66,13 @@ impl ServiceSettings {
 
     /// Puts what the context-free code of the services needs where it finds it: the request
     /// runtime learns which file picker to ask (`request::set_file_picker`, with the `text_layout`
-    /// feature) and the profiler learns whether it may call `addr2line` (`Probe::set_addr2line`).
+    /// feature) and the profiler learns whether it may read program files (`Probe::set_symbol_files`).
     ///
     /// Call it once, at the start.
     pub fn install(&self) {
         #[cfg(feature = "text_layout")]
         crate::request::set_file_picker(self.file_picker.as_deref());
-        crate::probe::Probe::set_addr2line(self.probe_addr2line);
+        crate::probe::Probe::set_symbol_files(self.probe_symbol_files);
     }
 }
 

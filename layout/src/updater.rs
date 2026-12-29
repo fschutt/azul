@@ -133,23 +133,13 @@ impl InstallKind {
             return Self::WindowsStore;
         }
         if path_str.starts_with("/usr/") || path_str.starts_with("/opt/") {
-            // Under /usr the distro owns the file even when dpkg -S would
-            // not answer (rpm systems, manual make-install): notify-only.
+            // Under /usr the distro owns the file even when no package lists
+            // it (rpm systems, manual make-install): notify-only.
             return Self::SystemPackageManager;
         }
         #[cfg(target_os = "linux")]
-        {
-            // dpkg -S resolves ownership without touching the network; a
-            // missing dpkg binary (non-Debian) just falls through.
-            if let Ok(out) = std::process::Command::new("dpkg")
-                .arg("-S")
-                .arg(exe.as_os_str())
-                .output()
-            {
-                if out.status.success() {
-                    return Self::SystemPackageManager;
-                }
-            }
+        if is_in_a_package(Path::new("/var/lib/dpkg/info"), exe) {
+            return Self::SystemPackageManager;
         }
         // Writable check on the binary itself: metadata + a permissions
         // heuristic beats attempting an open-for-write on our own image.
@@ -188,6 +178,22 @@ impl InstallKind {
             Self::UserWritable | Self::ReadOnly => "",
         }
     }
+}
+
+/// Whether a package of Debian or Ubuntu brought the file `exe`. `info` is the folder where `dpkg` keeps one list for each package, with
+/// one path in each line: `/usr/bin/paint` is in `paint.list`. Other systems have no such folder.
+#[cfg(target_os = "linux")]
+fn is_in_a_package(info: &Path, exe: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    /// The longest list on a full desktop has 3 MB.
+    const MAX_LIST: u64 = 1 << 26;
+    let Ok(lists) = std::fs::read_dir(info) else { return false };
+    let exe = exe.as_os_str().as_bytes();
+    lists.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|end| end == "list")).any(|path| {
+        let mut list = Vec::new();
+        let read = std::fs::File::open(path).and_then(|file| std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_LIST), &mut list));
+        read.is_ok() && list.split(|byte| *byte == b'\n').any(|line| line == exe)
+    })
 }
 
 /// Build-time / app-chosen update behaviour; the EFFECTIVE mode is this

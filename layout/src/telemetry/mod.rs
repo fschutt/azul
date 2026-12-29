@@ -1067,19 +1067,11 @@ pub fn crash_reporting_owned_by_telemetry() -> bool {
     tier().allows_crashes()
 }
 
-/// Re-spawn THIS executable as the crash reporter for `dump`, detached — the
-/// takeover the panic hook uses; `AzApp::run` in the child sees
-/// [`CRASH_DUMP_ENV`] and shows the dialog instead of the app.
-fn spawn_reporter_for(dump: &std::path::Path) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    std::process::Command::new(exe)
-        .env(CRASH_DUMP_ENV, dump)
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .is_ok()
-}
+/// Starts the crash reporter for the dump in this file: the app's own program once more, with [`CRASH_DUMP_ENV`] set to the path.
+/// Its `AzApp::run` then shows the dialog instead of the app. The answer is whether it started.
+///
+/// This crate starts no program, so the shell brings the function along.
+pub type StartReporter = fn(&std::path::Path) -> bool;
 
 /// The newest queued crash dump among `pending` queue files (the hook can
 /// only enqueue; a dump still here on a later launch is a report the user
@@ -1106,10 +1098,10 @@ pub fn pending_crash_dump_path() -> Option<std::path::PathBuf> {
 /// On a NORMAL launch: if a crash dump from a previous run is still queued
 /// and the reporter can actually send it (a crash contact is registered and
 /// no endpoint auto-reports), open the reporter for it alongside the app —
-/// a respawn, exactly like the panic hook's. Returns whether one was
-/// spawned. Never inside the reporter process itself, under e2e, or below
+/// a second start of the program, as the panic hook does it. Returns whether
+/// one was started. Never inside the reporter process itself, under e2e, or below
 /// the crashes tier.
-pub fn respawn_reporter_for_pending_crash() -> bool {
+pub fn respawn_reporter_for_pending_crash(start: StartReporter) -> bool {
     let settings = settings();
     if settings.crash_dump.is_some() || settings.e2e_run {
         return false;
@@ -1120,7 +1112,7 @@ pub fn respawn_reporter_for_pending_crash() -> bool {
     if config_snapshot().signal_url("logs").is_some() {
         return false;
     }
-    pending_crash_dump_path().is_some_and(|p| spawn_reporter_for(&p))
+    pending_crash_dump_path().is_some_and(|p| start(&p))
 }
 
 /// A parsed crash dump, for the reporter process.
@@ -1282,7 +1274,7 @@ fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
 /// Nothing is uploaded in-hook: a hook that blocks on the network turns a
 /// recoverable panic into a hang. The next launch (or the crash mailer)
 /// drains the queue.
-pub fn install_panic_hook() {
+pub fn install_panic_hook(start_reporter: StartReporter) {
     // the hook reads the open spans' names (`crash.scope`): keep them from now on
     crate::probe::Probe::track_scope(true);
     let previous = std::panic::take_hook();
@@ -1405,7 +1397,7 @@ pub fn install_panic_hook() {
                             .map_or(0, |d| d.as_secs()),
                     ));
                     if std::fs::write(&file, &dump).is_ok() {
-                        drop(spawn_reporter_for(&file));
+                        let _started = start_reporter(&file);
                     }
                 }
             }

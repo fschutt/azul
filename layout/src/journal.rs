@@ -2,7 +2,7 @@
 //!
 //! Every event callback the engine dispatches leaves one entry — when it
 //! fired, which node it hit, and the resolved handler name (the same
-//! `cb:`-style resolution the probe uses: `dladdr`, then `addr2line`, then a
+//! `cb:`-style resolution the probe uses: `dladdr`, then the program file, then a
 //! module-relative offset). A problem report or crash dump can then answer
 //! "what happened right before this" without the app instrumenting anything.
 //!
