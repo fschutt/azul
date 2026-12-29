@@ -200,8 +200,8 @@ pub enum Runtime {
     /// This build can check no release: the PHP of the site runs on the server.
     #[default]
     Nowhere,
-    /// A job deploys with a deploy key. Nobody is there who can say yes to the list of the code that every visitor can read, so the PHP of the
-    /// site runs on the server.
+    /// A job deploys with a deploy key and without `--public-code`. Nobody is there who can say yes to the list of the code that every visitor can
+    /// read, so the PHP of the site runs on the server.
     NobodyToAsk,
     /// The folder that the person named (`--php-runtime DIR`).
     Folder(PathBuf),
@@ -278,7 +278,7 @@ struct Asked<'a> {
 impl PartsSource for Asked<'_> {
     fn parts(&self) -> azlin_sdt::Result<Answer> {
         let found = match self.runtime {
-            Runtime::NobodyToAsk => return Ok(Answer::Stays("a deploy key cannot say yes to the code that every visitor could read. Deploy from your computer when it is to run in the browser")),
+            Runtime::NobodyToAsk => return Ok(Answer::Stays("a deploy key cannot say yes to the code that every visitor could read. azproxy package FOLDER FILE.sdt on your computer shows the list and its code: give the job --public-code CODE")),
             runtime => php_kit(runtime).and_then(|kit| match kit {
                 Some(kit) => Ok(Answer::Parts(Box::new(Parts { kit, statements: statements_shown(self.folder)? }))),
                 None => Ok(Answer::Stays("there is no PHP runtime for the browser: this program can check no release, or the release has none")),

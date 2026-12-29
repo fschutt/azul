@@ -16,6 +16,11 @@ inputs:
   minutes:
     description: How many minutes the link of a preview works. Without it 7 days.
     default: ""
+  public-code:
+    description: >-
+      For a site whose PHP runs in the browser, the code that azproxy package shows with the list of what every visitor can read. Without it the
+      PHP runs on the servers.
+    default: ""
   at:
     description: The addresses of the servers, when the name of the site does not lead there yet.
     default: ""
@@ -60,6 +65,7 @@ runs:
         DEPLOY_FOLDER: ${{ inputs.folder }}
         DEPLOY_MODE: ${{ inputs.mode }}
         DEPLOY_MINUTES: ${{ inputs.minutes }}
+        DEPLOY_PUBLIC_CODE: ${{ inputs.public-code }}
         DEPLOY_AT: ${{ inputs.at }}
         DEPLOY_COMMENT: ${{ inputs.comment }}
         DEPLOY_TOKEN: ${{ inputs.token }}
