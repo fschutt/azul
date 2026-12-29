@@ -537,11 +537,14 @@ dependencies = [
  "azlin-content",
  "azlin-creds",
  "azlin-crypto",
+ "azlin-keys",
  "azlin-known",
+ "azlin-mesh",
  "azlin-pair",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-run-program",
  "azlin-tax",
  "azlin-token",
@@ -857,6 +860,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-crypto",
+ "getrandom 0.2.17",
  "subtle",
  "zeroize",
 ]
