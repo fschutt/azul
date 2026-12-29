@@ -5002,10 +5002,7 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
                 toml.dns = vec![hole.addr.to_string()];
                 toml.dns_fallback = vec![format!("udp://{}", dns.addr)];
                 toml.dev.dns_min_ttl_secs = Some(azlin_proto::units::Secs::new(1));
-                super::super::config::write_private(
-                    std::path::Path::new(&toml_path),
-                    toml.to_toml().as_bytes(),
-                )
+                super::super::config::write_node_toml(std::path::Path::new(&toml_path), &toml)
                 .map_err(|e| e.to_string())?;
                 dh::kill_node(&victim, true)?;
                 tokio::time::sleep(Duration::from_secs(1)).await;
