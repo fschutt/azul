@@ -70,12 +70,15 @@ header! {
 }
 
 words! {
-    /// What there was too much of.
+    /// What the client waits for.
     WhyWait {
         /// The device has as many uploads open as it may.
         1 Uploads,
-        /// Too many questions in a short time.
+        /// The client asked too many questions in a short time.
         2 Questions,
+        /// The node cannot read or write what it needs now, for example because its group chooses a new leader. Nothing is known about the object,
+        /// in particular not that it is missing. A write may still have happened: whoever asks again learns it.
+        3 Node,
     }
 }
 
