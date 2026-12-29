@@ -32,11 +32,15 @@ use std::{
 
 use crate::{
     cap::Cap,
-    names::{Admitted, OnDisk},
+    keys::{KnownHere, MayMake},
 };
 
-#[cfg(unix)]
-pub mod theirs;
+/// The bookkeeping folder of a synced folder, from its root: the root marker, the trash and the spool live in it.
+pub const SYNC_DIR: &str = ".azlin/sync";
+/// Where a delete here moves the file, in it.
+pub const TRASH_DIR: &str = ".azlin/sync/trash";
+/// Where big downloads are spooled on the folder's own disk, in it.
+pub const SPOOL_DIR: &str = ".azlin/sync/tmp";
 
 /// Why a path under the root cannot be walked.
 #[derive(Debug)]
@@ -122,6 +126,16 @@ pub fn is_disk_full(e: &io::Error) -> bool {
         let _ = e;
         false
     }
+}
+
+/// 64 random bits: the keys of a new std `RandomState`, over the time and the number of the process.
+#[must_use]
+pub fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    h.write_u32(std::process::id());
+    h.finish()
 }
 
 /// Windows: `file`, just opened below the root, still lies under the root's resolved path. Paths are
@@ -415,8 +429,8 @@ fn check_name(name: &str) -> Result<(), BeneathError> {
     }
     // Windows reads `C:x` as a path of its own (relative to drive C) and `a:s` as a stream:
     // joined to a folder's path, such a name leaves the folder.
-    if crate::key::System::here() == crate::key::System::Windows
-        && crate::key::windows_name_problem(name).is_some()
+    if crate::name::System::here() == crate::name::System::Windows
+        && crate::name::windows_name_problem(name).is_some()
     {
         return Err(BeneathError::BadName(name.to_string()));
     }
@@ -443,11 +457,11 @@ pub fn split_key(key: &str) -> (&str, &str) {
 }
 
 /// Whether the key may make folders: its purpose is one of a name made in a folder of this computer.
-fn makes_folders(key: &Admitted) -> Result<(), BeneathError> {
-    if key.purpose().makes_folders() {
+fn makes_folders(key: &impl MayMake) -> Result<(), BeneathError> {
+    if key.makes_folders() {
         Ok(())
     } else {
-        Err(BeneathError::BadName(key.as_str().to_string()))
+        Err(BeneathError::BadName(key.key().to_string()))
     }
 }
 
@@ -487,13 +501,13 @@ pub enum Names {
 #[derive(Debug, Clone, Copy)]
 pub struct Made;
 
-/// How a [`Dir`] was reached, for a folder walked to by the key of what is on this disk ALREADY ([`OnDisk`]: a
+/// How a [`Dir`] was reached, for a folder walked to by the key of what is on this disk ALREADY ([`KnownHere`]: a
 /// directory entry, a record this device wrote): [`Existing`]. It can look, remove what is there and move it out; it
 /// cannot make a name in itself and it is no folder a rename or a link makes one in.
 #[derive(Debug, Clone, Copy)]
 pub struct Looked;
 
-/// The folder of a name that is on this disk already, walked to by its [`OnDisk`] key
+/// The folder of a name that is on this disk already, walked to by its [`KnownHere`] key
 /// ([`Root::parent_of_existing`]): a [`Dir`] that has only the verbs a look needs - `stat`, `lstat`, `names`,
 /// `read_link`, `open_read`, `unlink`, `rmdir`, `sync`, and the move OUT of it (`rename`, `rename_noreplace`,
 /// `link_noreplace`, into a [`Dir`] that is made, never into another `Existing`). A key that claims it is on this disk
@@ -501,11 +515,11 @@ pub struct Looked;
 /// file already), so what it reaches must not create, rename into, link into or symlink: a caller that held a drive's key
 /// could `walk_record` to `proj/.git/hooks` and `create_new("post-commit")` there, with every protected-name row
 /// never asked (X-DELTA-STRUCT4-7; it was a plain `Dir`). A name that is to be made or replaced goes through an
-/// [`Admitted`] key ([`Root::parent_of_new`], [`Root::parent_of_admitted`]).
+/// [`MayMake`] key ([`Root::parent_of_new`], [`Root::parent_of_admitted`]).
 ///
 /// ```compile_fail,E0599
 /// // It cannot make a file in its folder ...
-/// use azul_storage::beneath::Existing;
+/// use azlin_beneath::Existing;
 /// fn make(existing: &Existing) {
 ///     let _ = existing.create_new("post-commit", 0o755);
 /// }
@@ -513,7 +527,7 @@ pub struct Looked;
 ///
 /// ```compile_fail,E0599
 /// // ... nor a link ...
-/// use azul_storage::beneath::Existing;
+/// use azlin_beneath::Existing;
 /// fn link(existing: &Existing) {
 ///     let _ = existing.symlink("elsewhere", "post-commit");
 /// }
@@ -521,7 +535,7 @@ pub struct Looked;
 ///
 /// ```compile_fail,E0308
 /// // ... and no rename or link of anything makes a name in it: the folder they put a name in is a made one.
-/// use azul_storage::beneath::Existing;
+/// use azlin_beneath::Existing;
 /// fn into(from: &Existing, target: &Existing) {
 ///     let _ = from.rename_noreplace("a", target, "post-commit");
 /// }
@@ -529,7 +543,7 @@ pub struct Looked;
 ///
 /// ```no_run
 /// // The control of the three above: what it does - look, remove what is there, move it out into a made folder.
-/// use azul_storage::beneath::{Dir, Existing};
+/// use azlin_beneath::{Dir, Existing};
 /// fn look(existing: &Existing, made: &Dir) {
 ///     let _ = existing.lstat("a.txt");
 ///     let _ = existing.open_read("a.txt");
@@ -541,7 +555,7 @@ pub struct Looked;
 pub type Existing = Dir<Looked>;
 
 /// A folder below a [`Root`], reached without a link. `K` says how: [`Made`] (the default: the root, the folders
-/// of a name that passed [`crate::names::Policy::admit`], the engine's own) may make names in it, [`Looked`]
+/// of a name that passed the policy of the names, the engine's own) may make names in it, [`Looked`]
 /// ([`Existing`]) may not.
 pub struct Dir<K = Made> {
     /// Its path from the root (`""` is the root, `a/b` a folder in it).
@@ -665,21 +679,21 @@ impl Root {
     }
 
     /// The folder `key` names - the whole key is a folder's path, `a/b` -, made where it is
-    /// missing. The key is an [`Admitted`] one (it passed the rows of its purpose, the protected names
-    /// in every spelling among them) of a purpose that makes folders ([`crate::names::Purpose::makes_folders`]):
+    /// missing. The key is an [`MayMake`] one (it passed the rows of its purpose, the protected names
+    /// in every spelling among them) of a purpose that makes folders ([`MayMake::makes_folders`]):
     /// no `&str` and no flag reaches a create (ARCH29 C6c; X-DELTA-AZDRIVE-FILES-1).
     ///
     /// # Errors
     ///
     /// As [`Root::dir_existing`] with the missing folders made, and [`BeneathError::BadName`] for a
     /// key of a purpose that makes no folder.
-    pub fn dir_new(&self, key: &Admitted) -> Result<Dir, BeneathError> {
+    pub fn dir_new(&self, key: &impl MayMake) -> Result<Dir, BeneathError> {
         makes_folders(key)?;
-        self.walk_with(key.as_str(), |dir, name| dir.make_child(name))
+        self.walk_with(key.key(), |dir, name| dir.make_child(name))
     }
 
-    /// One of the engine's own folders at the root of a synced folder ([`crate::names::SYNC_DIR`],
-    /// [`crate::names::SPOOL_DIR`]), made where it is missing. `rel` is a literal of the code: no name
+    /// One of the engine's own folders at the root of a synced folder ([`SYNC_DIR`],
+    /// [`SPOOL_DIR`]), made where it is missing. `rel` is a literal of the code: no name
     /// from a drive, a device or a person is in it (a `&'static str` is not made at run time from
     /// one), and every name of it still passes the walk's own checks.
     ///
@@ -699,18 +713,18 @@ impl Root {
     /// # Errors
     ///
     /// As [`Root::dir_existing`] with the missing folders made.
-    pub fn trash_dir(&self, stamp: &str, key: &OnDisk) -> Result<Dir, BeneathError> {
-        let folder = split_key(key.as_str()).0;
+    pub fn trash_dir(&self, stamp: &str, key: &impl KnownHere) -> Result<Dir, BeneathError> {
+        let folder = split_key(key.key()).0;
         let rel = if folder.is_empty() {
-            format!("{}/{stamp}", crate::names::TRASH_DIR)
+            format!("{}/{stamp}", TRASH_DIR)
         } else {
-            format!("{}/{stamp}/{folder}", crate::names::TRASH_DIR)
+            format!("{}/{stamp}/{folder}", TRASH_DIR)
         };
         self.walk_with(&rel, |dir, name| dir.make_child(name))
     }
 
     /// The folder of a name that is on this disk already and the key's last name:
-    /// `a/b/c.txt` -> (the folder `a/b`, `c.txt`). The key is an [`OnDisk`] one - a directory
+    /// `a/b/c.txt` -> (the folder `a/b`, `c.txt`). The key is an [`KnownHere`] one - a directory
     /// entry or a record this device wrote - and the walk NEVER makes a folder: a missing one is
     /// a not-found error and the disk is as it was (ARCH29 C6c).
     ///
@@ -719,20 +733,20 @@ impl Root {
     /// As [`Root::dir_existing`], and [`BeneathError::BadName`] for a key without a name.
     pub fn parent_of_existing<'k>(
         &self,
-        key: &'k OnDisk,
+        key: &'k impl KnownHere,
     ) -> Result<(Existing, &'k str), BeneathError> {
-        let (folder, name) = split_key(key.as_str());
+        let (folder, name) = split_key(key.key());
         check_name(name)?;
         Ok((self.dir_existing(folder)?.looked(), name))
     }
 
-    /// The folder of a name that passed the rows of its purpose ([`Admitted`]) and is on this disk already,
+    /// The folder of a name that passed the rows of its purpose ([`MayMake`]) and is on this disk already,
     /// and the key's last name: walked to and NEVER made (a missing folder is a not-found error and the disk is as
     /// it was) - for a caller that puts a name into it: a file replaced in place, a step a crash cut off and a
     /// recovery finishes. The key is an admitted one, so the protected names in every spelling were asked before a
     /// name is made there (X-DELTA-STRUCT4-7: a recovery took the keys of its journal as `OnDisk` ones and renamed
     /// into any folder that was there). As [`Root::parent_of_new`] it refuses a purpose that makes nothing
-    /// ([`crate::names::Purpose::makes_folders`]): the folder is a full [`Dir`], and a key admitted by the weakest
+    /// ([`MayMake::makes_folders`]): the folder is a full [`Dir`], and a key admitted by the weakest
     /// rows (a name a person typed, a rescue copy, a cached open) is no reason to put a name into it.
     ///
     /// # Errors
@@ -741,26 +755,26 @@ impl Root {
     /// no names.
     pub fn parent_of_admitted<'k>(
         &self,
-        key: &'k Admitted,
+        key: &'k impl MayMake,
     ) -> Result<(Dir, &'k str), BeneathError> {
         makes_folders(key)?;
-        let (folder, name) = split_key(key.as_str());
+        let (folder, name) = split_key(key.key());
         check_name(name)?;
         Ok((self.dir_existing(folder)?, name))
     }
 
     /// The folder of a name that is to be made here, made where it is missing, and the key's last
-    /// name. The key is an [`Admitted`] one - it passed the rows of its purpose, the protected
+    /// name. The key is an [`MayMake`] one - it passed the rows of its purpose, the protected
     /// names in every spelling among them - so a name from a drive that the full rows refuse never
     /// reaches a folder made here (ARCH29 C6c; X-DELTA-AZDRIVE-FILES-1). It takes no `&str` and no
-    /// flag, and refuses a purpose that makes no folder ([`crate::names::Purpose::makes_folders`]).
+    /// flag, and refuses a purpose that makes no folder ([`MayMake::makes_folders`]).
     ///
     /// # Errors
     ///
     /// As [`Root::dir_new`], and [`BeneathError::BadName`] for a key without a name.
-    pub fn parent_of_new<'k>(&self, key: &'k Admitted) -> Result<(Dir, &'k str), BeneathError> {
+    pub fn parent_of_new<'k>(&self, key: &'k impl MayMake) -> Result<(Dir, &'k str), BeneathError> {
         makes_folders(key)?;
-        let (folder, name) = split_key(key.as_str());
+        let (folder, name) = split_key(key.key());
         check_name(name)?;
         Ok((
             self.walk_with(folder, |dir, name| dir.make_child(name))?,
@@ -1284,12 +1298,16 @@ impl<K> Dir<K> {
 }
 
 /// What only a folder that may make names has: the new file, the link, the folder (the walks of the code's own and of an
-/// [`Admitted`] key) - and where the walks start from a path the user chose.
+/// [`MayMake`] key) - and where the walks start from a path the user chose.
 impl Dir<Made> {
-    /// The folder `name` in it, made when missing. Only the walks of an [`Admitted`] key, the engine's
+    /// The folder `name` in it, made when missing. Only the walks of an [`MayMake`] key, the engine's
     /// own folders and the contained drive's folder that is made make folders; every one is counted by
     /// `names_gate`.
-    pub(crate) fn make_child(&self, name: &str) -> Result<Dir, BeneathError> {
+    ///
+    /// # Errors
+    ///
+    /// When something else stands at the name, or the folder cannot be made or opened.
+    pub fn make_child(&self, name: &str) -> Result<Dir, BeneathError> {
         self.step(name, Making::IfMissing)
     }
 
@@ -1376,7 +1394,8 @@ impl Dir<Made> {
 
     /// This folder as one that may only be looked at ([`Existing`]): the capability to make names in it is given up and
     /// never gained.
-    pub(crate) fn looked(self) -> Dir<Looked> {
+    #[must_use]
+    pub fn looked(self) -> Dir<Looked> {
         Dir {
             rel: self.rel,
             path: self.path,
@@ -1427,7 +1446,7 @@ pub fn temp_name(name: &str) -> String {
     format!(
         ".{stem}.azul-storage-{}-{}.tmp",
         std::process::id(),
-        crate::ids::random_seed()
+        random_seed()
     )
 }
 
@@ -1747,7 +1766,7 @@ pub(crate) fn after_link(e: &io::Error) -> Fallback {
 }
 
 #[cfg(unix)]
-mod sys {
+pub(crate) mod sys {
     use std::{
         ffi::{CStr, CString, OsStr, OsString},
         io,
@@ -1788,6 +1807,25 @@ mod sys {
             )
         })?;
         Ok(owned(fd))
+    }
+
+    /// As [`open_dir_path`], but a link in the last place is an error.
+    pub fn open_dir_itself(path: &Path) -> io::Result<OwnedFd> {
+        let c = cstr(path.as_os_str())?;
+        // SAFETY: a valid C string and plain flags.
+        let fd = cvt(unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
+        Ok(owned(fd))
+    }
+
+    /// The same folder with a place of its own for a listing.
+    pub fn open_again(dir: &OwnedFd) -> io::Result<OwnedFd> {
+        openat_dir(dir, OsStr::new("."))
+    }
+
+    /// Makes the folder `name` and opens it.
+    pub fn make_dir(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<OwnedFd> {
+        mkdirat(dir, name, mode)?;
+        openat_dir(dir, name)
     }
 
     pub fn openat_dir(dir: &OwnedFd, name: &OsStr) -> io::Result<OwnedFd> {
