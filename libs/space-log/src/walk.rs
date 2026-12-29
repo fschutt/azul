@@ -124,7 +124,7 @@ pub enum GoesOn {
     Refused(Refusal),
     /// The last entry that this device took does not count any more. Its author had lost the right to write, and a server gave it out all
     /// the same before the space had its new key; or it stands beside the entry with its number that a manager has named with that key. The
-    /// device goes on from the entry that [`crate::part()`] finds.
+    /// device goes on from the entry that [`crate::part()`] finds, when that finds none missing that still counts.
     OursFell(Refusal),
     /// The storage was set back to a copy, and the last entry of this device is not in there. The restore was announced with the signature
     /// that counts, and the history goes on from the entry that it names, so the storage shows no other history now than the one that is

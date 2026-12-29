@@ -12,7 +12,7 @@ use azlin_space_log::walk::to_list;
 use azlin_space_log::{
     goes_on, Author, Checked, Doubt, Entries, EntryName, EntryRef, FileVersion, GoesOn, Kind,
     ListFault, Lists, LogPoint, NewTable, NoAuthor, NoTable, NotReadOn, NotTaken, Origins, Refusal,
-    Sealed, Unknown, VersionId, VersionList,
+    Remembered, Sealed, Unknown, VersionId, VersionList,
 };
 
 use crate::world::{number, World};
@@ -87,14 +87,21 @@ impl World {
 
     /// Anna writes a checkpoint for everything after `start`, and in it what this device knows.
     fn anna_sums_up(&mut self, start: &EntryRef, origins: &Origins) -> EntryRef {
+        let start = self.taken(start).remember();
+        self.anna_sums_up_from(&start, origins)
+    }
+
+    /// The same with a note about `start` from the time when it was the newest entry. After a new key that names a later one it is taken as
+    /// the newest no more.
+    fn anna_sums_up_from(&mut self, start: &Remembered, origins: &Origins) -> EntryRef {
         let table = self.table(origins);
-        let from = self.taken(start).remember();
-        let listed = self.walk(&from, &self.newest(), |walk| {
-            to_list(walk.way(), &start.point)
+        let from = *start.entry();
+        let listed = self.walk(start, &self.newest(), |walk| {
+            to_list(walk.way(), &from.point)
         });
         let mut body = self.log.change(&self.anna);
         body.kind = Kind::Checkpoint {
-            start: *start,
+            start: from,
             listed,
             origins: NO_TABLE_YET,
         };
@@ -346,6 +353,7 @@ fn an_entry_beside_the_log_with_the_key_of_somebody_who_left_proves_nothing() {
     let honest = world.bob.wrote("contract.pdf, Monday");
     let planted = world.bob.wrote("contract.pdf, with another bank account");
     let first = world.anna_brings(&[]);
+    let note = world.taken(&first).remember();
     let of_bob = world.bob_brings(&[honest]);
     let third = world.anna_brings(&[]);
     world.log.go_back_to(&first);
@@ -363,7 +371,7 @@ fn an_entry_beside_the_log_with_the_key_of_somebody_who_left_proves_nothing() {
             Err(NoAuthor::Nobody(Doubt::NotInTheLog { entry: number(2) }))
         );
         // The same when a checkpoint lies between.
-        world.anna_sums_up(&first, &device);
+        world.anna_sums_up_from(&note, &device);
     }
 }
 
@@ -636,9 +644,9 @@ fn a_page_holds_as_much_as_its_limit_says() {
             (version, an_entry((at / for_each_entry) as u64 + 1))
         };
         let lines: Vec<(FileVersion, EntryRef)> = (0..MOST_VERSIONS + 1).map(line).collect();
+        world.log.go_back_to(newest.entry());
         let table = world.table(&told(&newest, &lines));
         assert_eq!(table.pages.len(), 2);
-        world.log.go_back_to(newest.entry());
         world.anna_compacts(&told(&newest, &lines));
         let device = world.new_device();
         // The same lines make the same table.

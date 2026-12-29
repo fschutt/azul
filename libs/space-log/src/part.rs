@@ -6,6 +6,10 @@
 //! entry before Bob's. The files of that entry are the ground on which the two are brought together: Bob's change is left out,
 //! `contract.pdf` is there again, and what the person has written on this computer meanwhile is offered to the storage.
 //!
+//! **A false entry does not explain that good ones are gone.** Example: Anna's entries 101 and 102 count, and this computer has them. Bob, who
+//! was taken out, and the server give it an entry 103 of his. Then the server shows 100 again to everybody. The 103 falls with the new key.
+//! That Anna's two are gone is said all the same: [`Ours::CountUpTo`].
+//!
 //! In a shared folder two entries can follow the same one. There this is the base of an ordinary merge.
 //!
 //! **After an announced restore** the entries of this device can be gone from the storage, so it cannot read its way back. It has noted their
@@ -18,13 +22,13 @@ use azlin_seams::{Hash48, RestoreEpoch};
 
 use crate::body::Kind;
 use crate::check::{
-    check_named, counts_in_no_history, history_is_named, read_ours, Checked, Claim, NotTaken,
-    Refusal, Unknown,
+    check_named, counts_in_no_history, history_is_named, read_ours, still_counts, Checked, Claim,
+    NotTaken, Refusal, Unknown,
 };
 use crate::cuts::Cuts;
 use crate::guests::GuestPlaces;
 use crate::history::History;
-use crate::names::{EntryNumber, EntryRef, LogPoint};
+use crate::names::{EntryRef, LogPoint};
 use crate::space::{Place, Space};
 use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, MOST_OPENED};
 
@@ -43,7 +47,16 @@ pub enum Ours {
     /// They all count. In a shared folder two people have written at the same time. On a storage that takes one entry after the other the
     /// server has shown two histories, and the person has to know.
     Count,
-    /// One of them does not count any more, for this reason.
+    /// The older ones count, and nothing says why the storage does not have them. That is the same as [`Ours::Count`]. A later one does not
+    /// count any more, and neither does what came after that.
+    CountUpTo {
+        /// The newest one that counts.
+        last: LogPoint,
+        /// Why a later one does not. In a shared folder nobody may build on that one.
+        why: Refusal,
+    },
+    /// None of them counts any more. The oldest one is false for this reason, and the others were built on it. Or a new key names an entry of
+    /// the storage's history that lies beside them. So nothing good is missing in the storage.
     Fell(Refusal),
     /// The storage lost them with a restore that was announced with the signature that counts, and its history goes on from the entry that
     /// the restore names. The program offers again what this device has. Among it can be a change of somebody who may not write any more:
@@ -116,6 +129,15 @@ struct Wanted {
     ours: bool,
 }
 
+/// An entry that only this device has.
+struct OnlyOurs {
+    point: LogPoint,
+    /// The hashes of the entries directly before it.
+    before: Vec<Hash48>,
+    /// Whether it counts, without a look at the ones before it.
+    counts: Result<(), Refusal>,
+}
+
 /// The two ways back, one entry after the other. It asks for entries as [`crate::Walk`] does.
 pub struct Parting<'a> {
     space: Space<'a>,
@@ -134,9 +156,8 @@ pub struct Parting<'a> {
     aside: Option<Wanted>,
     /// The restore that is.
     lost: Option<RestoreEpoch>,
-    /// The lowest number that was read of the entries that only this device has.
-    only_ours: Option<EntryNumber>,
-    ours_fell: Option<Refusal>,
+    /// The entries that were read and that only this device has, the newest first.
+    only_ours: Vec<OnlyOurs>,
     read: usize,
     answer: Option<Result<Part, NotTaken>>,
 }
@@ -156,14 +177,25 @@ impl<'a> Parting<'a> {
             cuts: Cuts::after(&space, ours.entry().point, ours.restore_epoch),
             aside: None,
             lost: None,
-            only_ours: None,
-            ours_fell: None,
+            only_ours: Vec::new(),
             read: 0,
             answer: None,
         };
-        parting.wanted(*ours.entry()).ours = true;
+        parting.want_ours();
         parting.wanted(*theirs.entry()).theirs = true;
         parting
+    }
+
+    /// The entries of this device: the last one, and all those of its note that can be fetched. The way back from the last one can lead past
+    /// some of them, when that one is false.
+    ///
+    /// Example: Bob makes a checkpoint. Its list has Anna's entry 102, so this computer takes it. The entry before it is another 102, which
+    /// is his.
+    fn want_ours(&mut self) {
+        self.wanted(self.note.entry).ours = true;
+        for entry in self.note.history.read().collect::<Vec<_>>() {
+            self.wanted(entry).ours = true;
+        }
     }
 
     /// What it needs next. Until [`Parting::give`] is called the answer stays the same.
@@ -194,7 +226,7 @@ impl<'a> Parting<'a> {
     /// The entry with the highest number of those that are still to be read.
     ///
     /// Everything of the storage's history with a higher number was read before an entry of this device has its turn. When the last one of
-    /// this device is not in there, and a restore can be the reason, it waits, and the note says which others there are to look for.
+    /// this device is not in there, and a restore can be the reason, it waits, and the others of the note are only looked for.
     fn next_to_read(&mut self) -> Option<Wanted> {
         while let Some((point, wanted)) = self.open.pop_last() {
             if wanted.theirs || self.theirs.contains(&point.hash) {
@@ -208,11 +240,6 @@ impl<'a> Parting<'a> {
                 return Some(wanted);
             }
             self.aside = Some(wanted);
-            for entry in self.note.history.read().collect::<Vec<_>>() {
-                if entry.point.number < point.number {
-                    self.wanted(entry).ours = true;
-                }
-            }
         }
         if self.aside.is_some() && self.is_set_back() {
             self.lost = self.cuts.newest();
@@ -226,12 +253,8 @@ impl<'a> Parting<'a> {
     /// are read like any others.
     fn read_ours_instead(&mut self) {
         self.cuts.rule_out();
-        self.open.retain(|_, wanted| wanted.theirs);
-        for wanted in self.open.values_mut() {
-            wanted.ours = false;
-        }
-        if let Some(ours) = self.aside.take() {
-            self.open.insert(ours.entry.point, ours);
+        if self.aside.take().is_some() {
+            self.want_ours();
         }
     }
 
@@ -345,12 +368,17 @@ impl<'a> Parting<'a> {
             author: &body.author,
             position: body.position,
         };
-        match counts_in_no_history(&self.space, &claim) {
-            Ok(()) => {}
-            Err(NotTaken::Refused(why)) => self.ours_fell = Some(why),
+        let still = still_counts(&self.space, &claim);
+        let counts = match still.and_then(|()| counts_in_no_history(&self.space, &claim)) {
+            Ok(()) => Ok(()),
+            Err(NotTaken::Refused(why)) => Err(why),
             Err(not_known @ NotTaken::NotKnown(_)) => return Err(not_known),
-        }
-        self.only_ours = Some(body.number);
+        };
+        self.only_ours.push(OnlyOurs {
+            point: entry.point,
+            before: body.before.entries().map(EntryRef::hash).collect(),
+            counts,
+        });
         for earlier in body.before.entries() {
             self.wanted(*earlier).ours = true;
         }
@@ -411,25 +439,45 @@ impl<'a> Parting<'a> {
 
     fn answer_with(&self, common: Option<Checked>) -> Result<Part, NotTaken> {
         self.guests_after(common.as_ref())?;
-        let ours = match (self.lost, self.ours_fell, self.only_ours) {
-            (Some(epoch), _, _) => {
+        let ours = match self.lost {
+            Some(epoch) => {
                 let on_another = self.was_on_another(common.as_ref());
                 on_another.unwrap_or_else(|| Ours::Lost {
                     epoch,
                     deletions: self.deletions(common.as_ref()),
                 })
             }
-            (None, Some(why), _) => Ours::Fell(why),
-            (None, None, Some(number)) => {
-                let has = |named: &LogPoint| self.theirs.contains(&named.hash);
-                if history_is_named(&self.space, number, has)? {
-                    Ours::Fell(Refusal::OtherHistory { number })
-                } else {
-                    Ours::Count
-                }
-            }
-            (None, None, None) => Ours::Count,
+            None => self.without_a_restore()?,
         };
         Ok(Part { common, ours })
+    }
+
+    /// What became of the entries that only this device has, when no restore took them away.
+    fn without_a_restore(&self) -> Result<Ours, Unknown> {
+        let mut false_ones = BTreeSet::new();
+        let mut why = None;
+        let mut last = None;
+        // The oldest first, because an entry that was built on a false one falls with it.
+        for entry in self.only_ours.iter().rev() {
+            let on_a_false_one = entry.before.iter().any(|it| false_ones.contains(it));
+            if entry.counts.is_ok() && !on_a_false_one {
+                last = Some(entry.point);
+            } else {
+                false_ones.insert(entry.point.hash);
+                why = why.or(entry.counts.err());
+            }
+        }
+        let (Some(last), Some(oldest)) = (last, self.only_ours.last()) else {
+            return Ok(why.map_or(Ours::Count, Ours::Fell));
+        };
+        // In a shared folder an entry beside the named one is as good as that one.
+        if self.space.place == Place::OneAfterTheOther {
+            let number = oldest.point.number;
+            let has = |named: &LogPoint| self.theirs.contains(&named.hash);
+            if history_is_named(&self.space, number, has)? {
+                return Ok(Ours::Fell(Refusal::OtherHistory { number }));
+            }
+        }
+        Ok(why.map_or(Ours::Count, |why| Ours::CountUpTo { last, why }))
     }
 }

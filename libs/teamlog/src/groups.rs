@@ -53,9 +53,36 @@ pub struct Groups {
     roles: BTreeMap<(GroupId, MemberId), MemberFacts>,
 }
 
+/// How long something holds. A later end is greater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Until {
+    /// From this time on not any more.
+    Time(Stamp),
+    /// It has no end.
+    Always,
+}
+
+impl Until {
+    pub(crate) fn holds_at(self, now: Stamp) -> bool {
+        match self {
+            Until::Time(end) => now < end,
+            Until::Always => true,
+        }
+    }
+}
+
+impl From<Option<Stamp>> for Until {
+    fn from(ends: Option<Stamp>) -> Until {
+        ends.map_or(Until::Always, Until::Time)
+    }
+}
+
 /// What the log knows of a group besides its row: the kind, the state and the end of a project. A
 /// group that no `group_kind` or `group_state` entry touched has the default: a department, active, no
 /// end.
+///
+/// The end day alone says nothing about anybody: the owner of a project stays after it. Who is still in
+/// the group is asked of [`Groups::role_in`].
 ///
 /// Implements planning/architecture.md section 5.3 (`reg_group`: `kind`, `state`, `ends_at`) and
 /// section 5.9 (`group_kind`, `group_state`).
@@ -67,8 +94,29 @@ pub struct GroupFacts {
     pub kind: GroupKind,
     /// Whether it takes members.
     pub state: GroupState,
-    /// The leader's stamp from which a project is over; `None`: no end.
-    pub ends: Option<Stamp>,
+    ends: Option<Stamp>,
+}
+
+impl GroupFacts {
+    /// `ends` is the leader's stamp from which a project is over; `None`: no end.
+    pub(crate) fn new(kind: GroupKind, state: GroupState, ends: Option<Stamp>) -> GroupFacts {
+        GroupFacts { kind, state, ends }
+    }
+
+    /// The first moment at which the project is over, to show it, to store it and to hash it. It is no
+    /// answer to "may he still": that is [`Groups::role_in`].
+    ///
+    /// Implements planning/architecture.md section 5.3 (`reg_group.ends_at`).
+    ///
+    /// Caller: `hash.rs`, `admit.rs`; the window that shows the project.
+    pub fn end_to_show(&self) -> Option<Stamp> {
+        self.ends
+    }
+
+    /// How long everybody is in the group who is not its owner.
+    pub(crate) fn until(&self) -> Until {
+        self.ends.into()
+    }
 }
 
 impl Default for GroupFacts {
@@ -84,6 +132,9 @@ impl Default for GroupFacts {
 /// What the log knows of one membership besides the pair: the role in the group and the end of the
 /// membership. A membership that no `group_role` entry touched is a plain member with no end.
 ///
+/// Its own end is half of the answer: a project can be over before that. Who is still in the group is
+/// asked of [`Groups::role_in`].
+///
 /// Implements planning/architecture.md section 5.3 (`reg_group_member`: `role`, `expires_at`) and
 /// section 5.9 (`group_role`).
 ///
@@ -92,8 +143,39 @@ impl Default for GroupFacts {
 pub struct MemberFacts {
     /// The role in the group.
     pub role: GroupRole,
-    /// The leader's stamp from which the membership is over; `None`: no end.
-    pub ends: Option<Stamp>,
+    ends: Option<Stamp>,
+}
+
+impl MemberFacts {
+    /// `ends` is the leader's stamp from which the membership is over; `None`: no end.
+    pub(crate) fn new(role: GroupRole, ends: Option<Stamp>) -> MemberFacts {
+        MemberFacts { role, ends }
+    }
+
+    /// The end that this membership was given for itself, to show it, to store it and to hash it. It is
+    /// no answer to "may he still": that is [`Groups::role_in`].
+    ///
+    /// Implements planning/architecture.md section 5.3 (`reg_group_member.expires_at`).
+    ///
+    /// Caller: `hash.rs`, `past.rs`; the window that shows the members of a group.
+    pub fn end_to_show(&self) -> Option<Stamp> {
+        self.ends
+    }
+
+    /// How long this membership counts in the group with these facts. **This is the only place that says
+    /// when somebody's time in a group is over**, for the team as it is now and as it was at an earlier
+    /// place of the log.
+    ///
+    /// Example: Bob is in the project "fair" until December, and the project is over at the end of
+    /// November. So he is out at the end of November. Anna owns the project and stays, because somebody
+    /// has to be able to put its files away or to give it another day.
+    pub(crate) fn until(&self, group: &GroupFacts) -> Until {
+        let own = Until::from(self.ends);
+        match self.role {
+            GroupRole::Owner => own,
+            GroupRole::Member | GroupRole::Admin => own.min(group.until()),
+        }
+    }
 }
 
 impl Default for MemberFacts {
@@ -308,16 +390,21 @@ impl Groups {
     }
 
     /// The role of a member in a group at the leader's stamp `now`: `None` when the member is not a
-    /// direct member of the group or its membership is over.
+    /// direct member of the group, when its membership is over, or when the group is a project that is
+    /// over and the member does not own it.
     pub fn role_in(&self, group: &GroupId, member: &MemberId, now: Stamp) -> Option<GroupRole> {
-        if !self.members.get(group)?.contains(member) {
-            return None;
-        }
-        let facts = self.member_facts(group, member);
-        match facts.ends {
-            Some(ends) if ends <= now => None,
-            _ => Some(facts.role),
-        }
+        let until = self.time_in(group, member)?;
+        let role = self.member_facts(group, member).role;
+        until.holds_at(now).then_some(role)
+    }
+
+    /// How long a direct member of the group is in it; `None` for one who is not.
+    pub(crate) fn time_in(&self, group: &GroupId, member: &MemberId) -> Option<Until> {
+        let is_in = self.members.get(group)?.contains(member);
+        is_in.then(|| {
+            self.member_facts(group, member)
+                .until(&self.facts_of(group))
+        })
     }
 
     /// The highest role the member holds in the group or in a group above it at `now` (a role acts on
