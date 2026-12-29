@@ -127,6 +127,16 @@ async function putRelease(world, serial, files = {}) {
   return { manifest, sig };
 }
 
+// Puts the signed list of the mail server into the store: the text and its signature. The program files stay at the Stalwart project, where each mail
+// server downloads them; so /install/stalwart/manifest answers 200 and /install/stalwart/stalwart-server-x86_64-linux answers 404.
+async function putMailList(world, serial) {
+  const text = Buffer.from(`azlin-mail-server 1\nprogram stalwart\nserial ${serial}\nissued 1798490362\nversion v1.4.0\ntool v2.0.1\n`);
+  const sig = pattern(4765, serial % 200);
+  await putTool(world, "stalwart-install", String(serial), "manifest", await putObject(world, text, {}));
+  await putTool(world, "stalwart-install", String(serial), "manifest.sig", await putObject(world, sig, {}));
+  return { text, sig };
+}
+
 // One tools list: the text and its signature as rows (azlin-tools-list, <serial>, list) and (.., list.sig). Serial 8 is the text only.
 async function putList(world, serial) {
   const text = Buffer.from(`azlin-tools-list 1\nnamespace azlin-tools\nserial ${serial}\nissued 1781234567\ntool bash 1.2 wasm32-wasix sha384:${"ab".repeat(48)} -\n`);
@@ -176,6 +186,7 @@ export async function seed(world) {
   fx.v7["aarch64-apple-darwin"] = { ...fx.huge, size: 70 * MIB };
   fx.release7 = await putRelease(world, 7, Object.fromEntries(Object.entries(fx.v7).map(([target, object]) => [target, object])));
   await putRelease(world, 8);
+  fx.mailList = await putMailList(world, 2026122801);
   fx.list6 = await putList(world, 6);
   fx.list7 = await putList(world, 7);
   await putList(world, 8);
@@ -471,6 +482,12 @@ async function run(world) {
   assert.ok((await counted(world, TOOLS, "/install/azci/azci-x86_64-linux-x86-64-v3")).body.equals(fx.x86v3));
   assert.equal((await counted(world, TOOLS, "/install/azci/azci-aarch64-linux")).answer.status, 404, "a packed row is not sent");
   assert.equal((await counted(world, TOOLS, "/install/azci/azci-x86_64-macos")).answer.status, 404, "a platform that has no row");
+
+  const mailList = await counted(world, TOOLS, "/install/stalwart/manifest");
+  assert.equal(mailList.answer.status, 200);
+  assert.ok(mailList.body.equals(fx.mailList.text) && mailList.answer.headers.get("x-azci-serial") === "2026122801");
+  assert.ok((await counted(world, TOOLS, "/install/stalwart/manifest.sig")).body.equals(fx.mailList.sig));
+  assert.equal((await counted(world, TOOLS, "/install/stalwart/stalwart-server-x86_64-linux")).answer.status, 404, "the list has no file here");
 
   // a release lands between the manifest and the signature: the pair of the minute stays one serial
   await addRelease9(world, fx);

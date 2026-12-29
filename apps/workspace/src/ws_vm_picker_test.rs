@@ -1,11 +1,12 @@
 //! The flow "Add server" from its buttons: what opens in the browser, what goes into the list and when, what stays when a person goes
 //! back, leaves or signs in again. No test reaches a real provider or opens a browser.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
+    dns::{Kind, StaticDns},
     limits::Limits,
     runners_sample::sample_with_runners,
     vm::{model::ProviderId, ordered::VmState, vendors::VENDORS},
@@ -462,6 +463,34 @@ fn the_timer_reads_once_after_a_sign_in_and_a_sample_run_never_does_it_by_itself
     ws.running = 0;
     ws.vm.loaded = true;
     assert_eq!(due(&ws), None);
+}
+
+#[test]
+fn the_name_of_a_deleted_server_is_a_line_until_dns_has_it_no_more() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window("leftover");
+    ws.workspace = azworkspace_core::admin_model::sample();
+    let id = ws.workspace.domains.iter().find_map(|domain| domain.mail_server.clone()).expect("the sample has a mail server");
+    ws.workspace.server_mut(&id).expect("the server").ipv4 = Some("203.0.113.7".to_string());
+    press(&mut ws, Act::RemoveServer(id));
+    let left = ws.workspace.leftovers.first().expect("its name is written down").clone();
+    assert!(lines(&ws).is_empty(), "nobody looked yet");
+    let is_due = |ws: &mut Ws, now: u64| {
+        let sample = ws.services.sample_dns.take();
+        let due = names_due(ws, now);
+        ws.services.sample_dns = sample;
+        due
+    };
+    assert!(is_due(&mut ws, 1_800_000_000), "at once, and not in four hours");
+    ws.services.connect_dns = Arc::new(StaticDns::new().with(&left.name, Kind::A, &["203.0.113.7"]));
+    go(&mut ws, VmAct::LookNames);
+    let found = lines(&ws);
+    let line = found.iter().find(|line| line.words.get("name") == Some(left.name.as_str())).expect("a line");
+    assert_eq!((line.level, &line.place), (Level::Fail, &ws_lines::Place::Domain(left.zone.clone().expect("its domain"))));
+    assert!(!is_due(&mut ws, azul_appkit::update::unix_now()));
+    ws.services.connect_dns = Arc::new(StaticDns::new());
+    go(&mut ws, VmAct::LookNames);
+    assert!(lines(&ws).is_empty() && ws.workspace.leftovers.is_empty());
 }
 
 /// Nothing in the app may start a bill: the sources of the pages and of the work know one call to a provider, the delete.

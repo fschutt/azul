@@ -117,7 +117,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::Programs(_) => Dropped(Left::Install),
         WsJob::Mail(job) => next(job.kind(), Left::MailServer),
         WsJob::Vm(job) => match &**job {
-            VmJob::Look { .. } => Resumes,
+            VmJob::Look { .. } | VmJob::Names { .. } => Resumes,
             // the note about the key that waits: a file beside the workspace
             VmJob::KeepKey { .. } | VmJob::Leave { .. } | VmJob::ForgetKey { .. } => Goes,
             VmJob::Key { .. } => Dropped(Left::Keys),

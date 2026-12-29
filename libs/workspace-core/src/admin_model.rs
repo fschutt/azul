@@ -796,6 +796,9 @@ pub struct Workspace {
     /// The folders that wait for a web server ([`crate::half::SentFolder`]). Left out of the file while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sent: Vec<crate::half::SentFolder>,
+    /// The DNS names that pointed to a deleted server ([`crate::vm::leftover`]). An empty list is left out of the saved file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leftovers: Vec<crate::vm::leftover::Leftover>,
     pub onboarding: Onboarding,
     /// What the user gave for the steps that copy mail to the drive (bucket, region, drop key). Old files have none.
     #[serde(default, skip_serializing_if = "crate::drive_setup::DriveSetup::is_empty")]
@@ -832,7 +835,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), leftovers: Vec::new(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 
@@ -994,6 +997,7 @@ impl Workspace {
     /// made on it are to be made again where the mail goes next.
     pub fn remove_server(&mut self, id: &str) -> bool {
         let before = self.servers.len();
+        self.remember_names_of(id);
         // its keys stay in the keyring: they go into the list, where they can be deleted
         let left: Vec<(crate::ssh_keys::KeyRef, String)> = self.servers.iter().filter(|s| s.id == id).flat_map(|s| s.key.iter().chain(&s.classical_key).filter(|key| key.store_name().is_some()).map(|key| (key.clone(), s.name.clone()))).collect();
         for (key, name) in left {
