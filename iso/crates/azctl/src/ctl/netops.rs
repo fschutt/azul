@@ -932,15 +932,28 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        copy_key("n3", "note", Some(toml::Value::String("x".into()))).expect("written");
+        let vswitch = azlin_proto::node_toml::Vswitch {
+            vlan_id: 4000,
+            address: "10.42.0.13/24".into(),
+            mtu: 1400,
+            iface: None,
+        };
+        copy_vswitch("n3", Some(&vswitch)).expect("written");
         let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{mode:o}");
         let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains("seed") && text.contains("note"), "{text}");
+        let node = azlin_proto::node_toml::NodeToml::parse(&text).expect("still a node.toml");
+        assert_eq!((node.node_id, node.vswitch), (3, Some(vswitch)));
+        assert!(text.contains("seed"), "{text}");
         let left = std::fs::read_dir(&nodes).unwrap().count();
         assert_eq!(left, 1, "no temporary file stays behind");
+        // a key that no node.toml has, such as `note`, is refused, and the copy stays as it was
+        let e = copy_key("n3", "note", Some(toml::Value::String("x".into())))
+            .expect_err("an unknown key");
+        assert!(e.to_string().contains("note"), "{e}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
         // no copy: nothing to do
-        copy_key("n9", "note", None).expect("nothing to change");
+        copy_vswitch("n9", None).expect("nothing to change");
     }
 
     /// A node's `/admin/status` with nothing but `dns` and `net` set.
