@@ -195,8 +195,10 @@ fn an_update_brings_the_unit_that_the_new_program_prints_and_no_other() {
     let mut server = Server::new();
     let unit = "etc/systemd/system/azci.service";
     server.root.write(unit, "unit of program one");
-    server.vouched = Some(crate::digest(b"program two"));
+    server.vouched = Some(crate::digest(b"the next program"));
     let (mut watch, _) = server.begin(NOW);
+    // Each text has another length than the one before: two of the same length, written within one step of the kernel's clock, look the same to a watch whose
+    // looks are not half a second apart.
     let put = |watch: &mut Watch, program: &str, text: &str, at: u64| {
         server.root.write("usr/bin/azci", program);
         server.root.write(unit, text);
@@ -205,10 +207,10 @@ fn an_update_brings_the_unit_that_the_new_program_prints_and_no_other() {
         told.sort();
         told
     };
-    assert_eq!(put(&mut watch, "program two", "unit of program two", 0), ["note changed", "note changed"]);
+    assert_eq!(put(&mut watch, "the next program", "unit of the next program", 0), ["note changed", "note changed"]);
     // the update goes back, and the unit with it
     assert_eq!(put(&mut watch, "program one", "unit of program one", 2_000), ["note changed", "note changed"]);
-    assert_eq!(put(&mut watch, "program two", "unit of program two\nExecStartPre=/tmp/x", 4_000), ["critical changed", "note changed"]);
+    assert_eq!(put(&mut watch, "the next program", "unit of the next program\nExecStartPre=/tmp/x", 4_000), ["critical changed", "note changed"]);
 }
 
 #[test]
