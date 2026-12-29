@@ -440,6 +440,9 @@ pub mod http;
 /// again until its deadline.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 mod http_retry;
+/// The requests that reach the public internet only: the check of a server's addresses before a connection is made.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+mod http_reach;
 /// The TLS layer of the engine's HTTP agents: one client configuration per agent, and the memory of
 /// the key exchange group each host took.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
@@ -454,8 +457,8 @@ pub use azul_core::tls_testing;
 pub use http::{
     download_bytes, download_bytes_with_config, http_get, http_get_with_config, http_post,
     http_post_with_config, http_put_with_config, http_request_with_config, is_url_reachable,
-    HttpError, HttpHeader, HttpMethod, HttpRequestConfig, HttpResponse, HttpResponseTooLargeError,
-    HttpResult, HttpStatusError,
+    HttpError, HttpHeader, HttpMethod, HttpReach, HttpRequestConfig, HttpResponse,
+    HttpResponseTooLargeError, HttpResult, HttpStatusError,
 };
 
 /// JSON parsing and serialization for the C API.

@@ -313,6 +313,6 @@ fn a_stranger_nobody_knows_goes_and_one_who_calls_is_no_chat() {
     chat_link::view_peers(&mut s, &[peer("node-ben", true)]);
     peer_connected(&mut s, 8, String::from("node-ben"));
     assert_eq!(s.chat_conns.len(), 1);
-    direct_call::on_message(&mut s, 8, direct::DirectMsg::Hello { name: String::from("Ben"), ticket: String::from("t"), safety: direct::SAFETY_V2 });
+    direct_call::on_message(&mut s, 8, direct::DirectMsg::Hello { name: String::from("Ben"), ticket: String::from("t") });
     assert!(s.chat_conns.is_empty());
 }

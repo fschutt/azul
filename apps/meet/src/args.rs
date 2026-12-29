@@ -91,7 +91,7 @@ pub const SWITCHES: &[Switch] = &[
         flag: "--autocreate",
         var: "AZMEET_AUTOCREATE",
         takes: Takes::Nothing("1"),
-        help: "create a meeting at start and print AZMEET_LINK <link>",
+        help: "create a meeting at start and print AZMEET_LINK <link>, with its secret only where AZ_DEBUG or AZ_E2E is set",
     },
     Switch {
         flag: "--chat-room",

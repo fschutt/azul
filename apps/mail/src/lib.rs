@@ -49,7 +49,8 @@
 //!   `AZ_BACKEND=headless` only, the password to sign in with and a PEM certificate to trust (a
 //!   test server's). A shipped AzMail reads neither, whatever its environment holds. A headless
 //!   test run never touches the real keyring either: a libazul built with the test hooks serves
-//!   it from memory.
+//!   it from memory. Such a run also downloads the pictures of a mail from this computer, where a
+//!   shipped AzMail takes them from the public internet only.
 //! - `AZLIN_TOKEN_URL`, `AZLIN_S3_URL` (over the shared Azlin config's `endpoints`; the switches
 //!   `--azlin-token-url`, `--azlin-s3-url` win): where the Azlin services are.
 //!
@@ -1376,6 +1377,23 @@ fn test_ca_in(hooks: bool, var: &dyn Fn(&str) -> Option<String>) -> Option<PathB
     var(account::TEST_CA_VAR)
         .filter(|p| !p.trim().is_empty())
         .map(PathBuf::from)
+}
+
+/// Which servers the pictures, fonts and style sheets of a mail are fetched from: those of the public internet. The sender wrote the
+/// addresses, and `http://192.168.1.1/restart` would send the reader's computer to the router in the reader's home.
+pub(crate) fn picture_reach() -> azul::http::HttpReach {
+    picture_reach_in(cfg!(feature = "test-hooks"), &|name| std::env::var(name).ok())
+}
+
+/// [`picture_reach`] for a build that has the test hooks (`hooks`) or not, in the environment `var` reads: a headless run of a TEST
+/// build also takes pictures from this computer, where the web server of the test stands.
+fn picture_reach_in(hooks: bool, var: &dyn Fn(&str) -> Option<String>) -> azul::http::HttpReach {
+    use azul::http::HttpReach;
+    if hooks && var("AZ_BACKEND").as_deref() == Some("headless") {
+        HttpReach::Anywhere
+    } else {
+        HttpReach::PublicInternet
+    }
 }
 
 /// A new id for what leaves the process (a file name in the data tree, the S3 bucket later):
