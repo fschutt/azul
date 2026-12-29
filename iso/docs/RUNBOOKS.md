@@ -69,6 +69,7 @@ What lives where:
 | the off-site target's login | sealed to each node's key in its signed configuration | `azctl config set offsite.login` |
 | the prober's channel webhooks | the prober's machine | when a channel changes |
 | everything above, for backup | the encrypted secrets repo (`azctl keys`) | `azctl keys set <name>` |
+| the cluster's root key | a file sealed with a passphrase, on a stick or in a safe | never: another root key is another cluster |
 
 Never held by the operator: customers' keys, escrow keys (a company's own admins and key agent hold those), link
 keys.
@@ -82,9 +83,9 @@ azctl keys status                        # keys per environment, what each node 
 Every secret once, after the change to P-384 with ML-KEM-1024: [CHANGE-SECRETS.md](CHANGE-SECRETS.md).
 
 **Ceremonies** (after unit S12):
-- **Map key**: `azctl keys rotate map`. AzCtl signs a transition epoch with the old key naming the new one; nodes
-  and clients follow the chain; the old key is retired once every node and the compiled-in anchors of the next app
-  release carry the new one.
+- **Map key**: `azctl map key rotate --root-file <file>`. The cluster's root key vouches for the new key, and AzCtl signs
+  the current map again with it. The old key signs for one more day. Nodes and apps know the root key by its name, so
+  they take the new key without an update. The same command helps when the map key was stolen or lost.
 - **Payments key**: `azctl keys rotate payments`. The new public half goes into `ctl` signed with the map key; the
   metadata groups accept entitlements under both keys for a week, then only the new one.
 - **Release key**: as RELEASES.md says.
@@ -145,11 +146,12 @@ ordering. Steps 3-12 need units S4, S8 and S12.
    - The DNS provider of `azlin.io`, as a typed provider (PROVIDERS.md).
 
    ```sh
-   azctl config init                       # this computer: the Keychain's keys (map key included), the secrets repo
+   azctl config init                       # this computer: the Keychain's keys, the secrets repo
    azctl --env trial db create             # the eight databases, their schemas, the first endpoints document
    azctl --env trial config provider add dc1 --type manual   # where the T640 is rented: no API
    azctl --env trial map set classes.standard "4+2 6/6"      # stage 0: one server, never two shards on one disk
-   azctl --env trial map apply             # the first epoch (Touch ID); its map-key anchor goes into every join code
+   azctl --env trial map key init --root-file <file>         # the root key into a sealed file, the map key into the Keychain
+   azctl --env trial map apply             # the first epoch (Touch ID); the name of the root key goes into every join code
    ```
 2. **A release** with the server's image (RELEASES.md): the hardware profile registered (a draft until the capture
    of step 5 confirms it), `azctl release prepare`, CI's unsigned image, then `release import`, `release reproduce`,

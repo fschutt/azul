@@ -126,7 +126,7 @@ azctl secrets init               # your age identity (keychain + printed backup)
 azctl --env trial providers add dc1 --type <type> --set ...   # a server provider (docs/PROVIDERS.md); RUNBOOKS.md "Secrets" lists the rest
 azctl secrets set trial/token-server.turso_api_token ...   # node tokens: Turso Cloud takes only its own
 azctl --env trial schema apply   # schema/control.sql
-azctl --env trial map key init   # the operator's map key, which signs every cluster map and price ladder
+azctl --env trial map key init --root-file <file>   # the map key, which signs every cluster map and price ladder, and the root key that vouches for it
 ```
 
 Node tokens for Turso Cloud are minted at Turso's Platform API (`<env>/token-server.turso_api_token`,
