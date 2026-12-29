@@ -25,6 +25,9 @@ use crate::{
 
 /// The file in the home folder of the workspaces on this computer.
 pub const FILE: &str = "accounts-here.json";
+/// The entry of the keyring which says that somebody signed in on this computer. It holds no secret. [`FILE`] says the same with names, but a file is
+/// deleted easily, and the SSH keys of the servers stay in the keyring then. The entry stays too, also when the last account is removed.
+pub const SOMEBODY: &str = "azworkspace.somebody";
 /// The folder of the workspaces of every account but the first.
 pub const FOLDERS: &str = "accounts";
 const VERSION: u8 = 1;

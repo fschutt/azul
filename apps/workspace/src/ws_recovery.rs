@@ -17,7 +17,7 @@ use azul_storage::{
 };
 use azworkspace_core::{
     account::{self, ACCOUNT_KEY_NAME},
-    accounts_here::AccountsHere,
+    accounts_here::{AccountsHere, SOMEBODY},
     admin_model::Workspace,
     checks::{Fix, Level},
     key_store::KeyStore,
@@ -127,7 +127,8 @@ impl WithCopy {
 
     /// The key is in the keyring whatever becomes of its copy: one that is missing is made at the next sign-in ([`fill`]).
     fn copy(&self, name: &str, secret: &str) {
-        if name == NEWEST {
+        // notes of this computer, no keys
+        if name == NEWEST || name == SOMEBODY {
             return;
         }
         let _turn = self.proven.turn();

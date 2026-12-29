@@ -113,11 +113,12 @@ impl Row {
 }
 
 /// The entries, the longer name before the shorter one it starts with.
-static ROWS: [Row; 28] = [
+static ROWS: [Row; 29] = [
     row(Name::Is(ACCOUNT_KEY), Purpose::Workspace, "Azlin: account key").steady().never_twice(),
     row(Name::Starts(ACCOUNT_KEY_OF), Purpose::Workspace, "Azlin: account key {id}").steady().never_twice(),
     row(Name::Is("azworkspace.recovery.newest"), Purpose::Workspace, "Azlin: date of your recovery code"),
     row(Name::Starts("azworkspace.recovery.newest-"), Purpose::Workspace, "Azlin: date of the recovery code of account {id}"),
+    row(Name::Is("azworkspace.somebody"), Purpose::Workspace, "Azlin: somebody signed in on this computer"),
     row(Name::Is("azlin-workspace-runner-settings-signing"), Purpose::Workspace, "Azlin: key that signs the settings of your servers").steady().never_twice(),
     row(Name::Starts("azlin-workspace-ssh-"), Purpose::Ssh, "Azlin: SSH key {key}").steady(),
     row(Name::Starts("azlin-workspace-page-"), Purpose::Hosting, "Azlin: key of the private link of a page"),

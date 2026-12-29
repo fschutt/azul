@@ -105,6 +105,7 @@ fn every_entry_of_the_programs_has_a_place_and_a_name_a_person_understands() {
         (String::from(ACCOUNT), "io.azlin.workspace", "Azlin: account key"),
         (format!("{ACCOUNT}-{id}"), "io.azlin.workspace", "Azlin: account key 2f55"),
         (format!("azworkspace.recovery.newest-{id}"), "io.azlin.workspace", "Azlin: date of the recovery code of account 2f55"),
+        (String::from("azworkspace.somebody"), "io.azlin.workspace", "Azlin: somebody signed in on this computer"),
         (format!("azlin-workspace-ssh-vps1-{id}"), "io.azlin.ssh", "Azlin: SSH key vps1"),
         (String::from("AzMail/anna@example.org/imap"), "io.azlin.mail", "Azlin: mailbox anna@example.org"),
         (String::from("azlin-dav/7"), "io.azlin.mail", "Azlin: password of a calendar and contacts account"),
@@ -211,7 +212,7 @@ fn a_copy_of_the_key_of_an_account_is_one() {
     for key in [String::from(ACCOUNT), format!("{ACCOUNT}.copy"), format!("{ACCOUNT}-2f55"), format!("{ACCOUNT}-2f55.copy")] {
         assert!(is_account_key(&key), "{key}");
     }
-    for other in ["azlin-workspace-accounts", "azlin-workspace-ssh-vps1-00", "azworkspace.recovery.newest-2f55"] {
+    for other in ["azlin-workspace-accounts", "azlin-workspace-ssh-vps1-00", "azworkspace.recovery.newest-2f55", "azworkspace.somebody"] {
         assert!(!is_account_key(other), "{other}");
     }
 }

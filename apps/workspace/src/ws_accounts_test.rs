@@ -603,8 +603,40 @@ fn after_the_last_account_the_page_is_a_first_start() {
     assert!(mac.peek(ACCOUNT_KEY_NAME).is_none() && home.path().join("azlin.json").exists(), "the settings of the programs stay");
     let (dom, said) = page(&ws);
     assert!(has_id(&dom, "workspace-login-create") && !has_id(&dom, "workspace-login-account") && !has_id(&dom, "workspace-login-code"), "{said:?}");
+    // the logins of the servers are still in the keychain: the next account is not made without a question
+    let before = mac.dialogs();
     login(&mut ws, LoginAct::Create);
     assert!(ws.login.signed_in() && ws.dir == home.path());
+    assert_eq!(mac.dialogs(), before + 1);
+}
+
+/// Anna took her account off the computer and Berta signed out, and the computer is not locked. Ben deletes the folder `~/.azlin`, so that the program
+/// finds no account, and presses "Create new account". The login of Berta's server is still in the keychain. The computer asks who sits there, and
+/// Ben has neither her finger nor her password: no account is made, and the keychain stays closed.
+#[test]
+fn whoever_deletes_the_files_is_asked_who_they_are() {
+    const LOGIN_OF_WEB: &str = "azlin-workspace-ssh-web-1";
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-files-gone");
+    two.mac.put(LOGIN_OF_WEB, "login of web");
+    login(&mut two.ws, LoginAct::Forget(two.anna.clone()));
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert!(two.has_berta() && two.mac.peek(ACCOUNT_KEY_NAME).is_none());
+
+    let empty = TempDir::new("accounts-files-gone-2");
+    let mut ws = two.mac.start(&empty);
+    for does in [AtDialog::IsAnother, AtDialog::Closes, AtDialog::CannotBeAsked] {
+        two.mac.at_dialog(does);
+        login(&mut ws, LoginAct::Create);
+        assert!(ws.login.shown() && ws.login.refusal().is_some(), "{does:?}: {:?}", ws.login.step);
+        assert_eq!(ws.services.keyring.get(LOGIN_OF_WEB), Err(KeyringError::Deferred), "{does:?}");
+        assert!(AccountsHere::load(empty.path()).all().next().is_none() && two.mac.peek(ACCOUNT_KEY_NAME).is_none(), "{does:?}: none was made");
+    }
+
+    // Berta can: it is her finger
+    two.mac.at_dialog(AtDialog::ShowsHimself);
+    login(&mut ws, LoginAct::Create);
+    assert!(ws.login.signed_in());
 }
 
 /// The system reports an error, and the key is gone all the same: the account goes, and nobody is told that nothing was changed.

@@ -20,7 +20,8 @@
 //! time. A key that is not there is never replaced by a new one. A computer that has no way to ask, no finger and no password, signs nobody in.
 //!
 //! "Create new account" and the recovery code ask the person too, as soon as this computer knows an account ([`needs_person`]): the keyring
-//! holds more than the key of one account, and whoever finds the window locked must not come in beside him who left it. Only the first account
+//! holds more than the key of one account, and whoever finds the window locked must not come in beside him who left it. That somebody was here is
+//! also noted in the keyring ([`SOMEBODY`]), so it helps nobody to delete `~/.azlin` first. Only the first account
 //! of a computer is made without a question. Where the question does not work (a broken reader), the recovery code of the account whose key is
 //! here is the way in ([`leaves_his_ways`]).
 //!
@@ -49,7 +50,7 @@ use azul_storage::keyring::{Asking, KeyringError, KeyringStore};
 use azworkspace_core::{
     account::{self, Account, AccountFile, Fault, Route},
     account_remove,
-    accounts_here::AccountsHere,
+    accounts_here::{AccountsHere, SOMEBODY},
     key_store::KeyStore,
     limits::Limits,
     words::Words,
@@ -675,17 +676,19 @@ impl Proven {
     }
 }
 
-/// Whether this computer has an account of somebody: one in the list, or a key without its file.
+/// Whether somebody was here before: an account in the list, a key without its file, or the note of an earlier sign-in ([`SOMEBODY`]). Example: Anna
+/// signs out and leaves her computer unlocked. Ben deletes `~/.azlin` and presses "Create new account". The list is gone, the note is not, and the
+/// computer asks Ben for Anna's fingerprint or password before it opens the keyring, in which the SSH keys of Anna's servers still are.
 fn knows_somebody(job: &Job) -> bool {
     if job.file.is_some() || AccountsHere::load(&job.home).all().next().is_some() {
         return true;
     }
-    match job.quiet.get(account::ACCOUNT_KEY_NAME).map(|key| key.map(azworkspace_core::secret_stores::Zeroizing::new)) {
+    [SOMEBODY, account::ACCOUNT_KEY_NAME].into_iter().any(|entry| match job.quiet.get(entry).map(|held| held.map(azworkspace_core::secret_stores::Zeroizing::new)) {
         // without a keyring there is no key of anybody in it
         Ok(None) | Err(KeyringError::Unavailable) => false,
         Ok(Some(_))
         | Err(KeyringError::NotAsked | KeyringError::Denied | KeyringError::Deferred | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut | KeyringError::Failed(_)) => true,
-    }
+    })
 }
 
 /// Whether the person has to show who he is before this press opens anything.

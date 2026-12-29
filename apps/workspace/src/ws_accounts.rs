@@ -33,7 +33,7 @@ use azul_storage::{
 use azworkspace_core::{
     account::{self, Account, AccountFile, ACCOUNT_KEY_NAME},
     account_remove,
-    accounts_here::{AccountsHere, Known, Removal as Mark, Told},
+    accounts_here::{AccountsHere, Known, Removal as Mark, Told, SOMEBODY},
     checks::Level,
     limits::Limits,
     secret_stores::Zeroizing,
@@ -433,7 +433,21 @@ pub(crate) fn signed_in(job: &LoginJob, signed: &Account, limits: &Limits) -> Ac
     }
     // a list that is not written only means that the next start knows less of the account
     let _unwritten = here.save(&job.home, limits);
+    note_somebody(job, keyring.as_ref(), &signed.key_id);
     here
+}
+
+/// The keyring says from now on that somebody signed in on this computer ([`SOMEBODY`]). The note is written once, and the person is asked nothing
+/// for it: when the keyring would have to ask, the note waits for the next sign-in, and the log has the reason.
+fn note_somebody(job: &LoginJob, keyring: &dyn KeyringStore, id: &str) {
+    let noted = match job.quiet.get(SOMEBODY) {
+        Ok(Some(_)) => return,
+        Ok(None) => keyring.set(SOMEBODY, "yes"),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = noted {
+        log::note(&job.home, "sign in", id, &format!("the keyring did not note that somebody is here: {error}"));
+    }
 }
 
 // ---- the work ----
