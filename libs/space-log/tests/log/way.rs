@@ -681,6 +681,66 @@ fn a_restore_does_not_let_a_guests_old_device_back_in() {
     assert_eq!(world.goes_on(&note, &by_the_old), refused);
 }
 
+/// Entry 2 names place 12, and the entries 5 to 8 name four later ones. That is one more than a device keeps. The storage is set back to
+/// entry 4, and the 12 has to be left.
+#[test]
+fn many_places_in_a_row_do_not_push_out_the_one_before_them() {
+    let mut world = World::new();
+    let old_laptop = Person::guest(5, 6, 11).unwrap();
+    let first = world.anna_writes(1);
+    world.guest_writes(&Person::guest(4, 6, 12).unwrap(), |_| {});
+    let fourth = world.anna_writes(2);
+    for place in 13..=16 {
+        world.guest_writes(&Person::guest(4, 6, place).unwrap(), |_| {});
+    }
+    let eighth = world.taken(world.log.newest().unwrap());
+    let first = world.taken(&first).remember();
+    let ours = world.walk(&first, &eighth, |walk| walk.remember()).unwrap();
+    world.restores.push(restored_to(SPACE, 1, &fourth));
+    world.log.go_back_to(&fourth);
+    world.guest_writes(&old_laptop, |body| {
+        body.number = number(10);
+        body.restore_epoch = RestoreEpoch::new(1);
+    });
+    let fell = Refusal::GuestFell {
+        number: number(10),
+        named: azlin_seams::ChainSeq::new(11),
+        before: azlin_seams::ChainSeq::new(12),
+    };
+    let by_the_old = world.newest_after(1);
+    assert_eq!(world.part(&ours, &by_the_old), Err(fell.into()));
+}
+
+/// This computer came from entry 1 to a checkpoint that lists entry 2, so it has never read what entry 2 names. The storage is set back to
+/// entry 2, and the computer opens it now.
+#[test]
+fn the_place_that_the_common_entry_names_counts() {
+    let mut world = World::new();
+    let old_laptop = Person::guest(5, 6, 11).unwrap();
+    let first = world.anna_writes(1);
+    let by_the_new = world.guest_writes(&Person::guest(4, 6, 12).unwrap(), |_| {});
+    world.anna_writes(1);
+    let checkpoint = world.anna_writes_a_checkpoint(&first);
+    let checkpoint = world.taken(&checkpoint);
+    let first = world.taken(&first).remember();
+    let ours = world
+        .walk(&first, &checkpoint, |walk| walk.remember())
+        .unwrap();
+    world.restores.push(restored_to(SPACE, 1, &by_the_new));
+    world.log.go_back_to(&by_the_new);
+    world.guest_writes(&old_laptop, |body| {
+        body.number = number(6);
+        body.restore_epoch = RestoreEpoch::new(1);
+    });
+    let fell = Refusal::GuestFell {
+        number: number(6),
+        named: azlin_seams::ChainSeq::new(11),
+        before: azlin_seams::ChainSeq::new(12),
+    };
+    let by_the_old = world.newest_after(1);
+    assert_eq!(world.part(&ours, &by_the_old), Err(fell.into()));
+}
+
 /// Restore 1 goes back to entry 2, and restore 2 brings a better copy with four entries. The entry with place 12 was lost once and is there
 /// again, so the place counts again.
 #[test]
