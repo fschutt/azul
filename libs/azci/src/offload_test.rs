@@ -623,3 +623,35 @@ fn the_files_that_come_back_are_capped_in_count_and_in_bytes() {
     // the cap in bytes counts every file: 12 bytes fit a cap of 12
     assert_eq!(copy_capped(&from, &to.join("exact"), 10, 12), Ok(3));
 }
+
+#[cfg(unix)]
+#[test]
+fn the_files_that_come_back_do_not_go_through_a_link_of_the_folder() {
+    let (from, to, outside) = (scratch("back-link-from"), scratch("back-link-to"), scratch("back-link-outside"));
+    fs::create_dir_all(from.join("agents")).unwrap();
+    fs::write(from.join("agents/new.plist"), "of the job").unwrap();
+    for link in ["agents", "alone"] {
+        std::os::unix::fs::symlink(&*outside, to.join(link)).unwrap();
+    }
+    let copied = copy_capped(&from, &to, 10, 1 << 20);
+    assert!(!outside.join("new.plist").exists(), "the file went through the link");
+    let why = copied.unwrap_err();
+    assert!(why.contains("agents") && why.contains("link"), "{why}");
+    assert_eq!(fs::read_link(to.join("alone")).unwrap(), *outside);
+}
+
+#[test]
+fn a_git_folder_among_the_files_that_come_back_stays_out() {
+    let (from, to) = (scratch("back-git-from"), scratch("back-git-to"));
+    fs::create_dir_all(to.join(".git")).unwrap();
+    fs::write(to.join(".git/config"), "of the person").unwrap();
+    for name in [".git/config", "sub/.git/config", "sub/new.txt"] {
+        fs::create_dir_all(from.join(name).parent().unwrap()).unwrap();
+        fs::write(from.join(name), "of the job").unwrap();
+    }
+    let copied = copy_capped(&from, &to, 10, 1 << 20);
+    assert_eq!(fs::read_to_string(to.join(".git/config")).unwrap(), "of the person");
+    assert!(!to.join("sub/.git").exists());
+    assert_eq!(copied, Ok(1), "the files that came");
+    assert_eq!(fs::read_to_string(to.join("sub/new.txt")).unwrap(), "of the job");
+}

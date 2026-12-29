@@ -1602,3 +1602,7 @@ fn split_steps(store: &Store, args: &[String], given: &secrets::Given) -> Result
 #[cfg(test)]
 #[path = "programs_test.rs"]
 mod programs_tests;
+
+#[cfg(test)]
+#[path = "get_test.rs"]
+mod get_tests;
