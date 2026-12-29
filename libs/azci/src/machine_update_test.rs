@@ -37,7 +37,7 @@ impl Machine for Made {
         let mut out = Findings::default();
         out.note("start", starts(program));
         let works = !fs::read_to_string(program).unwrap().contains("broken");
-        out.note("job", if works { Finding::Works } else { Finding::Bad("no line".to_string()) });
+        out.note("job", if works { Finding::Works } else { Finding::Bad("no line".into()) });
         out
     }
 

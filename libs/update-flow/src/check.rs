@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::said::Said;
+
 /// The most findings that are kept, and the most characters of a reason.
 pub const MOST_FINDINGS: usize = 1_000;
 pub const MOST_WHY: usize = 300;
@@ -22,9 +24,9 @@ pub enum Finding {
     /// A page answered.
     Page { status: u16, bytes: u64 },
     /// It failed: why.
-    Bad(String),
+    Bad(Said),
     /// The test was skipped: why.
-    NotTested(String),
+    NotTested(Said),
 }
 
 /// How a page may differ: a status of this group stays in it.
@@ -54,10 +56,10 @@ pub fn short(text: &str) -> String {
 
 impl Finding {
     /// `Ok` is [`Finding::Works`], an error is [`Finding::Bad`] with its words.
-    pub fn of<E: std::fmt::Display>(result: Result<(), E>) -> Finding {
+    pub fn of<E: Into<Said>>(result: Result<(), E>) -> Finding {
         match result {
             Ok(()) => Finding::Works,
-            Err(why) => Finding::Bad(short(&why.to_string())),
+            Err(why) => Finding::Bad(why.into()),
         }
     }
 }
@@ -156,7 +158,7 @@ impl Findings {
 #[serde(rename_all = "kebab-case")]
 pub enum How {
     /// It worked before and fails now: why.
-    Broke(String),
+    Broke(Said),
     /// The page had one status and has another one.
     Status { before: u16, after: u16 },
     /// The page lost more than a quarter of its length.
@@ -164,7 +166,7 @@ pub enum How {
     /// The test of before is missing in the second round.
     Gone,
     /// It worked before and was skipped now: why. That counts as worse, because the new version may have caused it.
-    NotTested(String),
+    NotTested(Said),
 }
 
 /// A test that is worse than before.
@@ -196,7 +198,7 @@ pub struct Comparison {
     /// It failed before the update as well.
     pub bad_before: Vec<String>,
     /// The first round skipped it or did not have it, so there is no comparison: with the reason.
-    pub not_tested: Vec<(String, String)>,
+    pub not_tested: Vec<(String, Said)>,
     /// It works as before.
     pub good: usize,
 }

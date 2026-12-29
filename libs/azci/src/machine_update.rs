@@ -214,6 +214,14 @@ impl Hands for Program<'_> {
         self.machine.test(&self.files.program, when)
     }
 
+    fn may_begin(&mut self, _before: &Findings) -> Result<(), Said> {
+        if self.files.new.is_file() {
+            Ok(())
+        } else {
+            Err(format!("{} is missing", self.files.new.display()).into())
+        }
+    }
+
     fn close(&mut self) -> Closed {
         Program::stays_open()
     }
@@ -227,9 +235,6 @@ impl Hands for Program<'_> {
     }
 
     fn keep(&mut self) -> Result<String, Said> {
-        if !self.files.new.is_file() {
-            return Err(format!("{} is not there", self.files.new.display()).into());
-        }
         self.machine.wait_for_jobs()?;
         give(&self.files.program, &self.files.prev)?;
         sync_folder(&self.files.prev)?;
@@ -440,7 +445,7 @@ fn runs_a_job(program: &Path, store: &Store) -> Finding {
 
 #[cfg(not(unix))]
 fn runs_a_job(_program: &Path, _store: &Store) -> Finding {
-    Finding::NotTested("the small job needs a Unix shell".to_string())
+    Finding::NotTested("the small job needs a Unix shell".into())
 }
 
 /// Tests whether the program can start the sandbox of a native job. On a machine that forbids it the test fails before and after the update alike.
@@ -455,7 +460,7 @@ impl Machine for ThisMachine<'_> {
         let mut out = Findings::default();
         out.note("start", starts(program));
         if self.by_sudo {
-            out.note("job", Finding::NotTested(BY_SUDO.to_string()));
+            out.note("job", Finding::NotTested(BY_SUDO.into()));
             return out;
         }
         out.note("job", runs_a_job(program, self.store));
@@ -550,8 +555,8 @@ mod services {
             let state = systemctl(&["show", "-p", "ActiveState", "--value", &unit]);
             out.note(&unit, match state.as_deref().map(str::trim) {
                 Ok("active" | "activating") => Finding::Works,
-                Ok(other) => Finding::Bad(short(other)),
-                Err(why) => Finding::NotTested(short(why)),
+                Ok(other) => Finding::Bad(other.into()),
+                Err(why) => Finding::NotTested(why.as_str().into()),
             });
         }
     }
@@ -569,7 +574,7 @@ mod services {
                 }
             }
             if when == When::Before || began.elapsed() >= LISTENER_TIME {
-                return if listener::waits_for_a_network(store) { Finding::NotTested("this machine is in no network yet".to_string()) } else { Finding::Bad(last) };
+                return if listener::waits_for_a_network(store) { Finding::NotTested("this machine is in no network yet".into()) } else { Finding::Bad(last.into()) };
             }
             std::thread::sleep(LOOK);
         }

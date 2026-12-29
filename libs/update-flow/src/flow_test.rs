@@ -67,6 +67,8 @@ struct Part<'a> {
     /// The power goes at this step.
     cut_at: Option<u32>,
     steps: &'a Cell<u32>,
+    /// What `may_begin` answers in place of a yes.
+    refuses: Option<Said>,
     keep_fails: bool,
     back_fails: bool,
     ends: Vec<End>,
@@ -78,7 +80,7 @@ impl<'a> Part<'a> {
         fs::write(folder.join("program"), "old").unwrap();
         fs::write(folder.join("runs"), "").unwrap();
         fs::write(folder.join("letters"), "").unwrap();
-        Part { folder, new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps, keep_fails: false, back_fails: false, ends: Vec::new(), told: Vec::new() }
+        Part { folder, new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps, refuses: None, keep_fails: false, back_fails: false, ends: Vec::new(), told: Vec::new() }
     }
 
     fn step(&self) {
@@ -145,7 +147,7 @@ impl Hands for Part<'_> {
         let (program, runs) = (self.read("program"), self.has("runs"));
         let mut out = Findings::default();
         let inside = runs && (program == "old" || (program == "new" && self.new != New::BadInside));
-        out.note("job", if inside { Finding::Works } else { Finding::Bad(format!("{program} does not run")) });
+        out.note("job", if inside { Finding::Works } else { Finding::Bad(format!("{program} does not run").into()) });
         out.note("always bad", Finding::Bad("x".into()));
         let outside = inside && self.is_open() && !(program == "new" && self.new == New::BadOutside);
         out.note_at(Side::Outside, "port", if outside { Finding::Works } else { Finding::Bad("no answer".into()) });
@@ -155,6 +157,12 @@ impl Hands for Part<'_> {
         }
         self.letter();
         out
+    }
+
+    fn may_begin(&mut self, before: &Findings) -> Result<(), Said> {
+        self.step();
+        assert_eq!(before.fact("key"), Some("k"));
+        self.refuses.clone().map_or(Ok(()), Err)
     }
 
     fn close(&mut self) -> Closed {
@@ -627,6 +635,9 @@ fn hangs_when_it_is_told_to() {
             }
             self.0.test(when, before)
         }
+        fn may_begin(&mut self, before: &Findings) -> Result<(), Said> {
+            self.0.may_begin(before)
+        }
         fn close(&mut self) -> Closed {
             self.0.close()
         }
@@ -680,7 +691,7 @@ fn a_step_that_hangs_ends_the_run_and_the_next_start_goes_back() {
     let journal = record(folder.path()).unwrap();
     assert_eq!((journal.stage, journal.late), (Stage::PutIn, true));
     // the files of the other process, not new ones
-    let mut part = Part { folder: folder.path(), new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps: &steps, keep_fails: false, back_fails: false, ends: Vec::new(), told: Vec::new() };
+    let mut part = Part { folder: folder.path(), new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps: &steps, refuses: None, keep_fails: false, back_fails: false, ends: Vec::new(), told: Vec::new() };
     let report = resume_it(&mut part).unwrap();
     assert!(matches!(&report.end, End::WentBack { why: Why::Late(Stage::PutIn), .. }), "{report:?}");
     is_well(&part, "late");
@@ -702,6 +713,23 @@ fn a_version_that_was_used_is_not_taken_back_alone() {
     is_well(&part, "used");
 }
 
+/// A mail server without a mailbox for tests, for example: it is refused while it is still open and unchanged.
+#[test]
+fn a_part_that_is_not_ready_stays_open_and_as_it_was() {
+    let (folder, steps) = (Folder::new("refused"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    let why = Said::key("mail-no-test-mailbox", "the server has no mailbox for tests");
+    part.refuses = Some(why.clone());
+    let (report, heard) = run_it(&mut part);
+    assert_eq!(report.end, End::StayedOld { why: Why::NotReady(why) });
+    assert_eq!(heard, [Stage::Known]);
+    assert!(part.is_open() && !part.has("shut") && !part.has("copy"));
+    assert_eq!((part.read("program").as_str(), record(folder.path())), ("old", None));
+    // with its mailbox the next try goes through
+    part.refuses = None;
+    assert!(matches!(run_it(&mut part).0.end, End::Done { .. }));
+}
+
 #[test]
 fn a_person_can_stay_with_the_new_version() {
     let (folder, steps) = (Folder::new("stay"), Cell::new(0));
@@ -709,7 +737,7 @@ fn a_person_can_stay_with_the_new_version() {
     (part.new, part.stays_open) = (New::BadInside, true);
     assert!(is_cut(|| heard_by(folder.path(), &mut |stage| if stage == Stage::PutIn { std::panic::panic_any("cut") }, |turn, bench| drop(run(turn, &task(), &mut part, bench)))));
     let (report, _) = with(folder.path(), |turn, bench| stay_by_hand(turn, &mut part, bench).unwrap().unwrap());
-    assert!(matches!(&report.end, End::Done { tests, .. } if tests.worse.len() == 1), "{report:?}");
+    assert!(matches!(&report.end, End::Done { tests, .. } if tests.worse.iter().map(|one| one.name.as_str()).eq(["job", "port"])), "{report:?}");
     assert_eq!((part.read("program").as_str(), record(folder.path())), ("new", None));
 }
 
