@@ -164,7 +164,7 @@ bin"
 case_say names 'for n in cc gcc c++ g++ clang clang++ cpp x86_64-linux-gnu-gcc x86_64-linux-gnu-g++; do $n -v 2>&1 | grep -o "Target: .*"; done | sort | uniq -c | sed "s/^ *//"; for n in ld ld.lld x86_64-linux-gnu-ld aarch64-linux-gnu-ld x86_64-w64-mingw32-ld; do $n --version | cut -c1-10; done | sort | uniq -c | sed "s/^ *//"; aarch64-linux-gnu-gcc -v 2>&1 | grep Target; x86_64-w64-mingw32-g++ -v 2>&1 | grep Target; cc -dumpmachine; cc -print-resource-dir' \
   "7 Target: x86_64-pc-linux-gnu
 2 Target: x86_64-unknown-linux-gnu
-5 LLD 23.1.7
+5 LLD 23.1.8
 Target: aarch64-unknown-linux-gnu
 Target: x86_64-w64-windows-gnu
 x86_64-pc-linux-gnu
@@ -173,6 +173,20 @@ x86_64-pc-linux-gnu
 case_say arm 'aarch64-linux-gnu-gcc -nostdlib -static bare.c -o x && aarch64-linux-gnu-readelf -h x | grep -E "Type|Machine"; aarch64-linux-gnu-objdump -d x | grep -c ret' "  Type:                              EXEC (Executable file)
   Machine:                           AArch64
 2"
+# the processors of the other releases of Ubuntu: a program without a C library is linked, its processor is read back, and it has its function
+case_say riscv-power-z 'for t in riscv64 powerpc64le s390x; do $t-linux-gnu-gcc -O1 -nostdlib -static bare.c -o x-$t && $t-linux-gnu-readelf -h x-$t | grep -E "Type|Machine" | sed "s/  */ /g"; $t-linux-gnu-nm x-$t | grep -c " T add"; $t-linux-gnu-objdump -d x-$t | grep -cE "\s(ret|blr|br\s+%r14)$"; done' \
+  " Type: EXEC (Executable file)
+ Machine: RISC-V
+1
+1
+ Type: EXEC (Executable file)
+ Machine: PowerPC64
+1
+1
+ Type: EXEC (Executable file)
+ Machine: IBM S/390
+1
+1"
 case_say windows 'x86_64-w64-mingw32-gcc -nostdlib -Wl,-e,mainCRTStartup pe.c -o x.exe && head -c 2 x.exe && echo && x86_64-w64-mingw32-objdump -f x.exe | grep -o "file format.*"' "MZ
 file format coff-x86-64"
 # the sysroot follows from the target: a compile for WebAssembly sees nothing of Ubuntu
@@ -216,7 +230,8 @@ fi
 if [ -e "$TREE/../zlib.tar.gz" ] && [ -e "$BASE/make.webc" ] && wanted zlib; then
   mkdir -p "$W/zlib"; tar -xzf "$TREE/../zlib.tar.gz" -C "$W/zlib" --strip-components 1
   guest zlib 'CC=cc ./configure && make -j4 all && ls -l libz.a example minigzip'; c=$?
-  if [ $c = 0 ] && (cd "$W/zlib" && ./example > ../zlib.run 2>&1 && echo azlin | ./minigzip | ./minigzip -d | grep -q azlin && LD_LIBRARY_PATH=. ./examplesh >> ../zlib.run 2>&1); then ok zlib; else no zlib "the engine ended with $c: $(tail -n 3 "$W/zlib.out" "$W/zlib.run" 2>&1 | tr '\n' ' ' | cut -c1-300)"; fi
+  # the whole output is read before it is compared: `minigzip -d | grep -q` ends minigzip with SIGPIPE as soon as grep has its line, and pipefail makes that a failure
+  if [ $c = 0 ] && (cd "$W/zlib" && ./example > ../zlib.run 2>&1 && back=$(echo azlin | ./minigzip | ./minigzip -d) && [ "$back" = azlin ] && LD_LIBRARY_PATH=. ./examplesh >> ../zlib.run 2>&1); then ok zlib; else no zlib "the engine ended with $c: $(tail -n 3 "$W/zlib.out" "$W/zlib.run" 2>&1 | tr '\n' ' ' | cut -c1-300)"; fi
 fi
 echo "clang/prove.sh: $good as wanted, $bad not"
 [ "$bad" = 0 ] && [ "$good" -gt 0 ]

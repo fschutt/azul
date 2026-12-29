@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # clang/build.sh <tablegen|configure|make|install>: clang, lld and the binary tools of LLVM as ONE WASIX program that writes programs for Linux
-# (x86-64 and ARM), Windows and WebAssembly, run in the unpacked and patched release of llvm-project (row kind "tree"; one build line per step).
+# (x86-64, ARM, RISC-V, PowerPC, IBM Z), Windows and WebAssembly, run in the unpacked and patched release of llvm-project (row kind "tree"; one build line per step).
 # The program takes its work from the name it is started by (cc, g++, ld, ar, aarch64-linux-gnu-gcc, ...): llvm/tools/llvm-driver, patch 0002.
 # It holds no header and no library of a system. For *-linux-gnu it looks where Ubuntu has them, in / (azci puts the files of the -dev packages there).
 # Exceptions are off and wasm-opt does not run: nothing here needs fork or setjmp (patch 0001), and the asyncify pass would double the program.
@@ -12,7 +12,9 @@ N=$SRC/host-build
 B=$SRC/wasix-build
 J="${AZCI_JOBS:-2}"
 export WASIXCC_WASM_EXCEPTIONS=no WASIXCC_RUN_WASM_OPT=no
-TARGETS="X86;AArch64;WebAssembly"
+# The processors that Ubuntu is there for (amd64, arm64, riscv64, ppc64el, s390x) and WebAssembly. Each one that is missing is missing for clang,
+# lld and the binary tools: "error: unable to create target: 'No available targets are compatible with triple ...'"
+TARGETS="X86;AArch64;RISCV;PowerPC;SystemZ;WebAssembly"
 COMMON=(-G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release "-DLLVM_ENABLE_PROJECTS=clang;lld" "-DLLVM_TARGETS_TO_BUILD=$TARGETS"
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF -DCLANG_INCLUDE_TESTS=OFF
   -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_CURL=OFF -DLLVM_ENABLE_HTTPLIB=OFF)
