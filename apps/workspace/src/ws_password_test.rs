@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use azworkspace_core::{
-    access::mail::GONE,
     admin_model::{self, Mailbox, TakesOrders},
     limits::Limits,
+    server_orders::mail::{GONE, UNSURE},
 };
 
 use super::*;
@@ -34,11 +34,11 @@ fn asked() -> Ws {
     ws
 }
 
-fn ended_of(ws: &Ws) -> Ended {
+fn ended_of(ws: &Ws) -> EndedSignIns {
     match &ws.sheet {
         Sheet::Password { address, password, ended: Some(ended) } => {
             assert_eq!((address.as_str(), password.as_str()), ("ben@example.org", crate::ws_fakes::SAMPLE_PASSWORD));
-            Ended::clone(ended)
+            EndedSignIns::clone(ended)
         }
         other => panic!("the new password is shown with what ended, not {other:?}"),
     }
@@ -48,7 +48,7 @@ fn ended_of(ws: &Ws) -> Ended {
 fn a_new_password_is_asked_for_first_and_says_what_ended() {
     let mut ws = asked();
     crate::ws_e2e::press(&mut ws, Act::Password(PasswordAct::Go));
-    assert_eq!(ended_of(&ws), Ended { app_passwords: 2, programs: 2, notices: 1, ..Ended::default() });
+    assert_eq!(ended_of(&ws), EndedSignIns { app_passwords: 2, programs: 2, notices: 1, ..EndedSignIns::default() });
     assert_eq!(ben(&ws), Mailbox::Yes);
     assert!(ws.activity.iter().any(|entry| entry.words.key == "azworkspace-password-made-log"));
     // once more: there is nothing left to end but the sign-ins with the password before
@@ -62,7 +62,7 @@ fn the_admin_can_keep_the_app_passwords() {
     let mut ws = asked();
     crate::ws_e2e::press(&mut ws, Act::Password(PasswordAct::Switch));
     crate::ws_e2e::press(&mut ws, Act::Password(PasswordAct::Go));
-    assert_eq!(ended_of(&ws), Ended { kept: 2, programs: 2, notices: 1, ..Ended::default() });
+    assert_eq!(ended_of(&ws), EndedSignIns { kept: 2, programs: 2, notices: 1, ..EndedSignIns::default() });
 }
 
 #[test]
@@ -130,23 +130,23 @@ fn one_password_is_made_at_a_time_and_an_answer_that_did_not_come_is_in_the_acti
     ws_actions::reduce(&mut ws, Act::Password(PasswordAct::Ask("anna@example.org".to_string())));
     assert!(ws_actions::reduce(&mut ws, Act::Password(PasswordAct::Go)).is_empty());
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-password-wait"));
-    let result = Err(Words::new(azworkspace_core::access::mail::UNSURE).arg("address", "ben@example.org"));
+    let result = Err(Words::new(UNSURE).arg("address", "ben@example.org"));
     ws_jobs::apply(&mut ws, ws_jobs::WsResult::MailboxMade { domain: "example.org".to_string(), local: "ben".to_string(), result, ended: None });
-    assert!(ws.activity.iter().any(|entry| entry.words.key == azworkspace_core::access::mail::UNSURE));
+    assert!(ws.activity.iter().any(|entry| entry.words.key == UNSURE));
     ws_actions::reduce(&mut ws, Act::Password(PasswordAct::Ask("anna@example.org".to_string())));
     assert_eq!(ws_actions::reduce(&mut ws, Act::Password(PasswordAct::Go)).len(), 1, "and now it can");
 }
 
 #[test]
 fn nothing_is_called_ended_when_nobody_can_say_it() {
-    let ended = Ended { unsure: true, open: vec![Words::new("azworkspace-password-keys-open")], ..Ended::default() };
+    let ended = EndedSignIns { unsure: true, open: vec![Words::new("azworkspace-password-keys-open")], ..EndedSignIns::default() };
     assert!(ended_words(&ended).iter().all(|(level, _)| *level == Level::Warn));
 }
 
 #[test]
 fn what_is_still_open_is_a_line_that_needs_a_look() {
     let _words = crate::l10n::in_english();
-    let ended = Ended { open: vec![Words::new("azworkspace-password-notices-open")], ..Ended::default() };
+    let ended = EndedSignIns { open: vec![Words::new("azworkspace-password-notices-open")], ..EndedSignIns::default() };
     let words = ended_words(&ended);
     assert_eq!(words.last(), Some(&(Level::Warn, Words::new("azworkspace-password-notices-open"))));
     let app = RefAny::new(0u8);

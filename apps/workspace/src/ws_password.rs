@@ -8,7 +8,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::{access::mail::Ended, checks::Level, server_orders::mail::Others, words::Words};
+use azworkspace_core::{checks::Level, server_orders::mail::{EndedSignIns, Others}, words::Words};
 
 use crate::{
     ws::{Sheet, Ws},
@@ -79,7 +79,7 @@ pub(crate) fn sheet(app: &RefAny, ask: &Ask) -> (&'static str, Dom) {
 }
 
 /// What ended, one line for each kind, and what is still open.
-pub(crate) fn ended_words(ended: &Ended) -> Vec<(Level, Words)> {
+pub(crate) fn ended_words(ended: &EndedSignIns) -> Vec<(Level, Words)> {
     let mut lines = if ended.unsure { Vec::new() } else { vec![(Level::Ok, Words::new("azworkspace-password-ended-sessions"))] };
     for (count, key) in [
         (ended.app_passwords, "azworkspace-password-ended-apps"),
@@ -98,7 +98,7 @@ pub(crate) fn ended_words(ended: &Ended) -> Vec<(Level, Words)> {
 }
 
 /// The lines of [`ended_words`] for the sheet with the password.
-pub(crate) fn ended_lines(ended: &Ended) -> Dom {
+pub(crate) fn ended_lines(ended: &EndedSignIns) -> Dom {
     let rows = ended_words(ended).iter().map(|(level, words)| pieces::flex_row("gap: 8px; align-items: center;", vec![dot(*level), plain(&say(words))])).collect();
     pieces::column("gap: 4px; min-width: 0px;", rows).with_id("workspace-password-ended")
 }

@@ -18,28 +18,28 @@
 //!
 //! | System | What gives access | Taken away by |
 //! |---|---|---|
-//! | Mailbox | password, app passwords, API keys, passkeys, OAuth grants, forwarding rules | [`mail`] |
-//! | The same, for a new password | sessions, grants, push subscriptions; the keys when the admin wants it | [`mail::MailAccess::new_password`] |
-//! | Keys on other mailboxes | app passwords and API keys an admin made for others, OAuth clients | [`mail`], after a look at the list |
-//! | Mail administration | the administrator's password of the mail server | [`mail::rotate_admin`] |
-//! | Server | a line in `authorized_keys`, open ssh sessions | [`shell`] |
+//! | Mailbox | password, app passwords, API keys, passkeys, OAuth grants, forwarding rules | [`OwnedServer::take_from_mail`] |
+//! | The same, for a new password | sessions, grants, push subscriptions; the keys when the admin wants it | [`OwnedServer::new_password`] |
+//! | Keys on other mailboxes | app passwords and API keys an admin made for others, OAuth clients | [`OwnedServer::take_from_mail`], after a look at the list |
+//! | Mail administration | the administrator's password of the mail server | [`OwnedServer::new_administrator`] |
+//! | Server | a line in `authorized_keys`, open ssh sessions | [`OwnedServer::take_from_accounts`] |
 //! | Site with sign-in | the team list; sessions end with it | `azproxy access` (the app's adapter) |
 //! | Preview links | bearer links | `azproxy preview --revoke` (the app's adapter) |
 //! | Runners | the signed list of machines | `azci network remove` (the app's adapter) |
 //! | Drive | a member of the drive; then a new key | the app's adapter |
 //! | Pages | a key whose later versions go live by themselves | `azproxy site ask-again` on every server, and the list of the senders |
 //! | The rest | signing keys, provider logins, database passwords, room links | a person, [`model::Hand`] |
+//!
+//! [`OwnedServer::take_from_mail`]: crate::server_orders::OwnedServer::take_from_mail
+//! [`OwnedServer::new_password`]: crate::server_orders::OwnedServer::new_password
+//! [`OwnedServer::new_administrator`]: crate::server_orders::OwnedServer::new_administrator
+//! [`OwnedServer::take_from_accounts`]: crate::server_orders::OwnedServer::take_from_accounts
 
 pub mod audit;
 pub mod fake;
-pub mod mail;
 pub mod model;
 pub mod plan;
 pub mod seam;
-pub mod shell;
 pub mod work;
 
 pub use model::{Account, AccountUse, Book, Cause, Ends, Hand, Holding, Job, Names, Phase, Place, Ref, RefKind, Seen, Sessions, Step, StepState, Stops, Work};
-
-#[cfg(all(test, unix))]
-mod live_test;

@@ -17,7 +17,6 @@ use azul::{
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    access::mail::{Ended, GONE, UNSURE},
     admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, TakesOrders, Went, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
@@ -33,7 +32,7 @@ use azworkspace_core::{
     page_link::SharePart,
     rdap::{Bootstrap, Rdap},
     server_orders::{
-        mail::{Got, Made},
+        mail::{EndedSignIns, Got, Made, GONE, UNSURE},
         ports,
     },
     ssh::{self, HostKey, HostTrust, Target},
@@ -309,7 +308,7 @@ pub(crate) enum WsResult {
     /// What servers that take orders said of themselves while a piece of work ran.
     Heard(Vec<(Whose, TakesOrders)>),
     /// A mailbox was made, or why not. The password is the one the server made: it is shown once.
-    MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words>, ended: Option<Box<Ended>> },
+    MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words>, ended: Option<Box<EndedSignIns>> },
     /// What the test mail found: one line of the checks.
     MailTested { address: String, check: Check },
     /// The answer about the newest published version, or the reason there is none.

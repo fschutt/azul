@@ -541,7 +541,7 @@ fn the_undo_stops_and_removes_the_service_and_leaves_the_data() {
 }
 
 /// Writes the scripts of an install for the processor of this machine into the folder `AZ_MAIL_SCRIPTS`, so that they can be run by hand on a server that
-/// is thrown away afterwards: 1-download.sh, 2-service.sh, 3-configure.sh, 4-verify.sh, 5-rotate.sh, 6-restart.sh, 7-undo.sh.
+/// is thrown away afterwards: 1-download.sh, 2-service.sh, 3-configure.sh, 4-verify.sh, 5-restart.sh, 6-undo.sh.
 #[test]
 #[cfg_attr(not(feature = "tests-by-hand"), ignore = "writes files: AZ_MAIL_SCRIPTS=DIR")]
 fn the_scripts_of_an_install_as_files() {
@@ -554,9 +554,8 @@ fn the_scripts_of_an_install_as_files() {
         ("2-service", step(StepId::Service)),
         ("3-configure", step(StepId::Configure)),
         ("4-verify", step(StepId::Verify)),
-        ("5-rotate", crate::access::mail::rotate_admin_script()),
-        ("6-restart", restart_script()),
-        ("7-undo", undo_script()),
+        ("5-restart", restart_script()),
+        ("6-undo", undo_script()),
     ];
     for (name, script) in scripts {
         std::fs::write(to.join(format!("{name}.sh")), script).unwrap();

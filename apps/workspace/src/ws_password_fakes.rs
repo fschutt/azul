@@ -7,8 +7,7 @@ use std::{
 };
 
 use azworkspace_core::{
-    access::mail::{Ended, GONE},
-    server_orders::mail::{Got, Made, Others},
+    server_orders::mail::{EndedSignIns, Got, Made, Others, GONE},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
@@ -43,7 +42,7 @@ impl SampleMailboxes {
                 Asked::NewPassword(Others::Keep) => ways.app_passwords,
             };
             let was = std::mem::replace(ways, Ways { app_passwords: kept, ..Ways::default() });
-            let ended = Ended { app_passwords: was.app_passwords - kept, kept, programs: was.programs, notices: was.notices, ..Ended::default() };
+            let ended = EndedSignIns { app_passwords: was.app_passwords - kept, kept, programs: was.programs, notices: was.notices, ..EndedSignIns::default() };
             return Ok(Got::NewPassword { password: Secret::new(SAMPLE_PASSWORD), ended: Box::new(ended) });
         }
         match asked {

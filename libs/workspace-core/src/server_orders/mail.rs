@@ -9,10 +9,32 @@ use azlin_root::{
 
 use super::{Known, OwnedServer, Rng, Sent};
 use crate::{
-    access::mail::{Ended as EndedSignIns, GONE, UNSURE},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
+
+/// The key of the words that say that the server has no such mailbox.
+pub const GONE: &str = "azworkspace-password-no-mailbox";
+/// The key of the words that say that the change was sent and no answer came: the old password may be gone.
+pub const UNSURE: &str = "azworkspace-password-unsure";
+
+/// What ended with a new password.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct EndedSignIns {
+    pub app_passwords: usize,
+    pub api_keys: usize,
+    pub passkeys: usize,
+    /// Programs that were signed in without a password of their own (OAuth grants).
+    pub programs: usize,
+    /// Addresses the server told about new mail (push subscriptions).
+    pub notices: usize,
+    /// App passwords, API keys and passkeys that stay, because the admin wants it so.
+    pub kept: usize,
+    /// The second look did not find what it should: nobody can say that the old sign-ins ended.
+    pub unsure: bool,
+    /// What could not be ended or not be proven, in the words for the admin. The new password is set all the same.
+    pub open: Vec<Words>,
+}
 
 /// How a new mailbox got its password.
 #[derive(Clone, Debug, PartialEq, Eq)]
