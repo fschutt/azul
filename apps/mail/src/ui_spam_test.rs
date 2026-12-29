@@ -1,7 +1,7 @@
 //! File > Info > Spam check: what the page does with a look, and with the person's decisions.
 
 use super::*;
-use crate::spam::Reason;
+use crate::{spam::Reason, spam_run::Scanned};
 
 fn row(folder: &str, uid: u32, address: &str, suggestion: Suggestion) -> Row {
     Row {
@@ -33,11 +33,12 @@ fn what_a_look_found_is_the_pages_and_the_look_is_over() {
     learned.moved("pill@spam.example", true);
     page.found(Looked {
         learned: Ok(learned.clone()),
-        rows: Ok(vec![row("inbox", 2, "pill@spam.example", Suggestion::ToJunk)]),
+        rows: Ok(Scanned { rows: vec![row("inbox", 2, "pill@spam.example", Suggestion::ToJunk)], left_out: vec![LeftOut::Older, LeftOut::NotHere(2)] }),
     });
     assert!(!page.looking);
     assert_eq!(page.learned, learned);
     assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.left_out, [LeftOut::Older, LeftOut::NotHere(2)]);
     assert!(page.unreadable.is_none() && page.notice.is_empty());
 }
 
@@ -47,14 +48,14 @@ fn a_list_of_senders_that_cannot_be_used_is_said_and_keeps_the_page_empty() {
     let mut page = page_with(vec![row("inbox", 2, "pill@spam.example", Suggestion::ToJunk)]);
     page.found(Looked {
         learned: Err(String::from("not a list of senders")),
-        rows: Ok(Vec::new()),
+        rows: Ok(Scanned::default()),
     });
     assert_eq!(page.unreadable.as_deref(), Some("not a list of senders"));
     assert!(page.rows.is_empty());
     // The next look finds the file mended.
     page.found(Looked {
         learned: Ok(Learned::default()),
-        rows: Ok(Vec::new()),
+        rows: Ok(Scanned::default()),
     });
     assert!(page.unreadable.is_none());
 }
