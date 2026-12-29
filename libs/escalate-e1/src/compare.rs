@@ -28,7 +28,7 @@ use azlin_policy::{
 use azlin_seams::sim::{minimize, Rng};
 use azlin_seams::{
     signing_input, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceId, FakeScheme,
-    GroupId, Hash32, KeyId, MemberId, MemberKind, RestoreEpoch, Stamp,
+    GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, Stamp,
 };
 use azlin_teamlog::{
     admit, apply, entry_hash, invite_hash, replay, verify_signatures, Admitted, AppName, AppSpec,
@@ -478,7 +478,7 @@ pub struct Rig {
     /// The production's state, changed only by `apply`.
     pub prod: TeamState,
     /// The hash of every admitted entry, by position.
-    hashes: Vec<Hash32>,
+    hashes: Vec<Hash48>,
     /// The admitted entries with the stamps they were admitted at: what a new device replays.
     pub log: Vec<(RawEntry, Stamp)>,
     trusted: TrustedKeys,
@@ -508,17 +508,17 @@ impl Rig {
         }
     }
 
-    fn head_hash(&self) -> Hash32 {
+    fn head_hash(&self) -> Hash48 {
         match self.prod.head() {
             Some(h) => h.hash,
-            None => Hash32::ZERO,
+            None => Hash48::ZERO,
         }
     }
 
-    fn prev_hash(&self, spec: PrevSpec) -> Hash32 {
+    fn prev_hash(&self, spec: PrevSpec) -> Hash48 {
         match spec {
             PrevSpec::Head => self.head_hash(),
-            PrevSpec::Zero => Hash32::ZERO,
+            PrevSpec::Zero => Hash48::ZERO,
             PrevSpec::Stale(0) => self.head_hash(),
             PrevSpec::Stale(k) => {
                 let len = self.hashes.len();
@@ -642,7 +642,8 @@ impl Rig {
 
     /// The production's verdict on a converted entry at the leader's stamp, with the witness when it admits.
     fn prod_verdict(&self, raw: &RawEntry, now: Stamp) -> Result<Admitted, Refusal> {
-        let proposal = verify_signatures(&self.prod, raw, &FakeScheme, &self.trusted, &self.decoder)?;
+        let proposal =
+            verify_signatures(&self.prod, raw, &FakeScheme, &self.trusted, &self.decoder)?;
         admit(&self.prod, &proposal, now)
     }
 
@@ -673,7 +674,14 @@ impl Rig {
             AccountId::from_bytes(account_bytes(self.account)),
             account_kind(self.kind),
         );
-        match replay(start, entries, &FakeScheme, &self.trusted, &self.decoder, stamps) {
+        match replay(
+            start,
+            entries,
+            &FakeScheme,
+            &self.trusted,
+            &self.decoder,
+            stamps,
+        ) {
             Ok(state) => Ok(project_prod(&state.view())),
             Err((i, r)) => Err((i, class_of(&r))),
         }
@@ -843,7 +851,14 @@ impl Rig {
             AccountId::from_bytes(account_bytes(self.account)),
             account_kind(self.kind),
         );
-        match replay(start, &entries, &FakeScheme, &self.trusted, &self.decoder, &stamps) {
+        match replay(
+            start,
+            &entries,
+            &FakeScheme,
+            &self.trusted,
+            &self.decoder,
+            &stamps,
+        ) {
             Err((i, r)) => Err(format!(
                 "replay from the first entry stopped at entry {i}: {r:?}"
             )),
@@ -865,18 +880,18 @@ impl Rig {
 }
 
 /// A hash that no entry has: made from a number.
-fn garbage_hash(n: u64) -> Hash32 {
+fn garbage_hash(n: u64) -> Hash48 {
     let bytes = n.to_le_bytes();
-    Hash32::from_bytes(core::array::from_fn(|i| match bytes.get(i % 8) {
+    Hash48::from_bytes(core::array::from_fn(|i| match bytes.get(i % 8) {
         Some(b) => *b ^ 0xC3,
         None => 0xC3,
     }))
 }
 
 /// A hash that differs from `h` in its first byte.
-fn flip_first_byte(h: &Hash32) -> Hash32 {
+fn flip_first_byte(h: &Hash48) -> Hash48 {
     let orig = *h.as_bytes();
-    Hash32::from_bytes(core::array::from_fn(|i| match orig.get(i) {
+    Hash48::from_bytes(core::array::from_fn(|i| match orig.get(i) {
         Some(b) if i == 0 => b ^ 0x01,
         Some(b) => *b,
         None => 0,

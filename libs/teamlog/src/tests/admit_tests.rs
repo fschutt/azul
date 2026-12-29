@@ -9,7 +9,7 @@ use azlin_seams::{AccountKind, ByteCount, ChainSeq, Span};
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::sig::sigset_len;
 
-use super::kit::{account, at, device, group, hash, key, member};
+use super::kit::{account, at, device, group, hash, key, member, secret_hash};
 use super::signed::{dkeys, invite_op, join_op, sign_with, universe, Shape, SignedKit};
 use crate::admit::{admit, Invalid, PolicyReason, Refusal};
 use crate::devices::DeviceState;
@@ -1455,7 +1455,7 @@ fn member_invite_rules() {
             member: member(n),
             kind,
             role,
-            invite_hash: hash(n),
+            invite_hash: secret_hash(n),
             groups: groups.iter().map(|g| group(*g)).collect(),
             app: None,
         };
@@ -2351,7 +2351,7 @@ fn an_app_principal_is_never_managed_has_no_escrow_and_holds_none() {
             member: member(70),
             kind: azlin_seams::MemberKind::App,
             role: Role::Member,
-            invite_hash: hash(70),
+            invite_hash: secret_hash(70),
             groups: Default::default(),
             app: Some(crate::members::AppSpec {
                 scopes: Default::default(),

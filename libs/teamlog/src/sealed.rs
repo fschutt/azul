@@ -14,7 +14,7 @@
 //! every field unreadable; nothing in this crate caches a plaintext (an opened field is a `Zeroizing`
 //! buffer).
 
-use azlin_seams::{ByteCount, Entropy, EntropyError, Hash32, Secret};
+use azlin_seams::{ByteCount, Entropy, EntropyError, Hash48, Secret};
 use azul_crypto::aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg};
 use zeroize::Zeroizing;
 
@@ -86,8 +86,8 @@ pub enum SealError {
 }
 
 /// The associated data of a field: the context, the entry's hash and the field's name.
-fn associated_data(entry_hash: &Hash32, field: &str) -> Vec<u8> {
-    let mut ad = Vec::with_capacity(AD_CONTEXT.len() + 1 + Hash32::LEN + field.len());
+fn associated_data(entry_hash: &Hash48, field: &str) -> Vec<u8> {
+    let mut ad = Vec::with_capacity(AD_CONTEXT.len() + 1 + Hash48::LEN + field.len());
     ad.extend_from_slice(AD_CONTEXT);
     ad.push(0);
     ad.extend_from_slice(entry_hash.as_bytes());
@@ -110,7 +110,7 @@ fn associated_data(entry_hash: &Hash32, field: &str) -> Vec<u8> {
 /// glue), the tests.
 pub fn seal_field(
     k: &SealKey,
-    entry_hash: &Hash32,
+    entry_hash: &Hash48,
     field: &str,
     plain: &[u8],
     e: &mut dyn Entropy,
@@ -150,7 +150,7 @@ pub fn seal_field(
 /// Caller: the devices of members (AzWorkspace shows the names), the tests.
 pub fn open_field(
     k: &SealKey,
-    entry_hash: &Hash32,
+    entry_hash: &Hash48,
     field: &str,
     sealed: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, SealError> {

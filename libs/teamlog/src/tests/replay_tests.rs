@@ -15,7 +15,7 @@ use azlin_chain::{
 use azlin_policy::{AdminQuorum, PolicyPatch};
 use azlin_seams::sim::Rng;
 use azlin_seams::{
-    signing_input, AccountKind, ChainSeq, Domain, FakeScheme, Hash32, KeyId, MemberKind,
+    signing_input, AccountKind, ChainSeq, Domain, FakeScheme, Hash48, KeyId, MemberKind,
     RestoreEpoch, SigAlg, SignatureVerifier, Span, Stamp, VerifyError,
 };
 
@@ -813,11 +813,11 @@ impl ChainEntry for Linked<'_> {
         self.entry.seq
     }
 
-    fn prev(&self) -> Hash32 {
+    fn prev(&self) -> Hash48 {
         self.entry.prev
     }
 
-    fn hash(&self) -> Hash32 {
+    fn hash(&self) -> Hash48 {
         self.entry.hash
     }
 

@@ -7,10 +7,10 @@ use std::collections::BTreeSet;
 
 use azlin_policy::{AdminQuorum, PolicyPatch};
 use azlin_seams::{
-    AccountKind, ByteCount, ChainSeq, Hash32, MemberKind, PolicyEpoch, RestoreEpoch, Span,
+    AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, PolicyEpoch, RestoreEpoch, Span,
 };
 
-use super::kit::{at, by, device, group, hash, key, keys, member, Kit};
+use super::kit::{at, by, device, group, hash, key, keys, member, secret_hash, Kit};
 use crate::apply::{apply, Actor, Admitted};
 use crate::devices::{DeviceState, EnrolledBy};
 use crate::effects::{
@@ -82,7 +82,7 @@ fn script() -> Vec<Step> {
                 member: member(2),
                 kind: MemberKind::Person,
                 role: Role::Member,
-                invite_hash: hash(2),
+                invite_hash: secret_hash(2),
                 groups: groups_of_m2,
                 app: None,
             },
@@ -353,7 +353,7 @@ fn apply_member_invite_creates_invited_member_with_chosen_id() {
     assert_eq!(
         row.invite,
         Some(Invite {
-            hash: hash(7),
+            hash: secret_hash(7),
             inviter: Some(member(1)),
         })
     );
@@ -399,7 +399,7 @@ fn apply_member_invite_creates_invited_member_with_chosen_id() {
         member: member(3),
         kind: MemberKind::App,
         role: Role::Member,
-        invite_hash: hash(3),
+        invite_hash: secret_hash(3),
         groups: BTreeSet::new(),
         app: Some(AppSpec {
             scopes: BTreeSet::new(),
@@ -412,7 +412,7 @@ fn apply_member_invite_creates_invited_member_with_chosen_id() {
         member: member(4),
         kind: MemberKind::Person,
         role: Role::Member,
-        invite_hash: hash(4),
+        invite_hash: secret_hash(4),
         groups: BTreeSet::new(),
         app: None,
     };
@@ -423,7 +423,7 @@ fn apply_member_invite_creates_invited_member_with_chosen_id() {
     assert_eq!(
         kit.state.member(&member(4)).expect("invited").invite,
         Some(Invite {
-            hash: hash(4),
+            hash: secret_hash(4),
             inviter: None,
         })
     );
@@ -1591,7 +1591,7 @@ fn genesis_is_the_first_entry_and_only_the_first_entry() {
     let meta = crate::apply::EntryMeta {
         account: super::kit::account(),
         seq: ChainSeq::MIN,
-        prev: Hash32::ZERO,
+        prev: Hash48::ZERO,
         hash: hash(1),
         epoch: RestoreEpoch::ZERO,
     };
