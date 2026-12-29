@@ -22,7 +22,7 @@ When the file on this computer changes, the website says "New version on disk". 
 
 Other buttons: Rename, Pause and Remove. Pause answers every visitor with a short page on all servers, until you press Resume; a preview link still shows you the website. "Take offline" takes the website off its servers and out of the list: the address stops answering. "Only remove from list" leaves the servers as they are, for a server that will not answer again. The file stays where it is on this computer.
 
-The website shows whether its servers agree: "The same on all 3 servers", or "The same on 2 of 3 servers" with the ones that differ. "Send again" sends the current state to them. "Roll out" sends a version to 1 to 100 percent of visitors, and Preview makes a link that lasts a limited number of minutes. The sheets of Deploy, "Roll out", "Roll back" and Preview show the same command for a terminal, for example `azproxy deploy Site.sdt --network NAME --site www.example.com`.
+The website shows whether its servers agree: "The same on all 3 servers", or "The same on 2 of 3 servers. Different or no answer: web-3". "Send again" sends the current state to them. "Roll out" sends a version to 1 to 100 percent of visitors, and Preview makes a link that lasts a limited number of minutes. The sheets of Deploy, "Roll out", "Roll back" and Preview show the same command for a terminal, for example `azproxy deploy Site.sdt --network NAME --site www.example.com`.
 
 A second network serves some websites from other servers. Once you have one, Servers lists them under Networks, and each website says by which network it is served.
 

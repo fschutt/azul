@@ -106,7 +106,7 @@ azci secret set AZCI_STATUS_TOKEN
 
 On a Linux server without a keyring, the service reads the token from the credentials of its systemd unit: `LoadCredentialEncrypted=AZCI_STATUS_TOKEN:FILE`, with a file that `systemd-creds encrypt` made.
 
-- GitHub: a fine-grained token for the repository with "Commit statuses: Read and write", and "Pull requests: Read and write" for `--comment`. When there is no token, azci uses the sign-in of `gh`.
+- GitHub: a fine-grained token for the repository with `Commit statuses: Read and write`, and `Pull requests: Read and write` for `--comment`. When there is no token, azci uses the sign-in of `gh`.
 - GitLab: a project token with the role Developer and the scope `api`.
 - Forgejo and Gitea: a token with the scope `write:repository`, and `write:issue` for `--comment`.
 

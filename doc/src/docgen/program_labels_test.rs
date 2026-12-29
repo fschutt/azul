@@ -36,6 +36,10 @@ fn plain(text: &str) -> String {
     words.trim_end_matches(['.', '…', ':', '?', '!', ' ']).to_string()
 }
 
+/// The most words that a variable of a text stands for: `Open { $name }` is "Open Mail" or "Open the mail server". With any number of
+/// words `Pay { $amount }` would be the label of every quoted sentence that begins with Pay.
+const WORDS_OF_A_VARIABLE: usize = 3;
+
 /// One text of an app: `azworkspace-runners-add` of `workspace`.
 struct Label {
     app: String,
@@ -50,18 +54,20 @@ impl Label {
         self.pieces.len() > 1
     }
 
-    /// Whether the app can show `words` with this text: `until 10 Mar` for `until { $date }`. A variable is at least one letter.
+    /// Whether the app can show `words` with this text: `until 10 Mar` for `until { $date }`.
     fn shows(&self, words: &str) -> bool {
-        let Some((first, others)) = self.pieces.split_first() else { return false };
-        let Some(mut tail) = words.strip_prefix(first.as_str()) else { return false };
-        let Some((last, between)) = others.split_last() else { return tail.is_empty() };
-        for piece in between {
-            let from = tail.chars().next().map_or(0, char::len_utf8);
-            let Some(at) = tail[from..].find(piece.as_str()) else { return false };
-            tail = &tail[from + at + piece.len()..];
-        }
-        tail.len() > last.len() && tail.ends_with(last.as_str())
+        self.pieces.split_first().is_some_and(|(first, others)| words.strip_prefix(first.as_str()).is_some_and(|tail| continues(tail, others)))
     }
+}
+
+/// Whether `words` is a variable, then the first of `pieces`, then a variable, then the next piece, up to the last one. A variable is
+/// one to [`WORDS_OF_A_VARIABLE`] words.
+fn continues(words: &str, pieces: &[String]) -> bool {
+    let Some((piece, others)) = pieces.split_first() else { return words.is_empty() };
+    words.match_indices(piece.as_str()).any(|(at, _)| {
+        let tail = &words[at + piece.len()..];
+        (1..=WORDS_OF_A_VARIABLE).contains(&words[..at].split_whitespace().count()) && if others.is_empty() { tail.is_empty() } else { continues(tail, others) }
+    })
 }
 
 /// The texts of a message, one for each case of a select: `1 open point` and `{ $count } open points`.
@@ -79,7 +85,8 @@ fn texts_of(pattern: &Pattern<&str>) -> Vec<String> {
     texts
 }
 
-/// The texts of the file `text` of `app`. One of only variables (`{ $name }: { $why }`) could show any words, so it is left out.
+/// The texts of the file `text` of `app`, and what a text has in quotes itself: `Add task: "Pay rent tomorrow"` shows the example too.
+/// A text that begins and ends with a variable (`{ $used } of { $all }`) could be a part of any sentence, so it is left out.
 fn labels_of(app: &str, text: &str) -> Vec<Label> {
     let resource = parser::parse(text).unwrap_or_else(|(read, _)| read);
     let mut out = Vec::new();
@@ -87,9 +94,12 @@ fn labels_of(app: &str, text: &str) -> Vec<Label> {
         let Entry::Message(message) = entry else { continue };
         let Some(value) = &message.value else { continue };
         for one in texts_of(value) {
-            let pieces: Vec<String> = plain(&one).split(VARIABLE).map(str::to_string).collect();
-            if pieces.iter().any(|piece| piece.chars().any(char::is_alphanumeric)) {
-                out.push(Label { app: app.to_string(), key: format!("{app}: {}", message.id.name), pieces });
+            let inside = [("\"", "\""), ("“", "”"), ("„", "“")].into_iter().flat_map(|(open, close)| between(&one, open, close));
+            for words in inside.chain([one.as_str()]) {
+                let pieces: Vec<String> = plain(words).split(VARIABLE).map(str::to_string).collect();
+                if pieces.first().into_iter().chain(pieces.last()).any(|piece| piece.chars().any(char::is_alphanumeric)) {
+                    out.push(Label { app: app.to_string(), key: format!("{app}: {}", message.id.name), pieces });
+                }
             }
         }
     }
@@ -223,13 +233,11 @@ fn a_quoted_text_of_the_german_site_is_a_text_of_the_app_in_both_languages() {
     for (key, message) in &site_german.messages {
         let text = plain_text(&message.parts);
         let beside = site_english.message(key).map(|message| plain_text(&message.parts)).unwrap_or_default();
-        // "Pay rent tomorrow 9am" is what a person types: the English text has it in quotes, and no app has it as a text
-        let has_example = [("“", "”"), ("\"", "\"")].iter().flat_map(|(open, close)| between(&beside, open, close)).any(|quoted| !english.know(None, quoted));
         for quoted in between(&text, "„", "“") {
             seen.insert((key, quoted.to_string()));
             let keys: Vec<&Label> = german.that_show(None, quoted).collect();
             let fixed: Vec<&str> = keys.iter().filter(|label| !label.has_variables()).map(|label| label.key.as_str()).collect();
-            if keys.is_empty() && !has_example {
+            if keys.is_empty() {
                 writeln!(wrong, "doc/l10n/de/{}.ftl: {key}: „{quoted}“ is in no resources/de.ftl of an app", message.area).unwrap();
             } else if !fixed.is_empty() && !beside.is_empty() && !has_the_english(&all_english, &fixed, &beside) {
                 writeln!(wrong, "doc/l10n/en/{}.ftl: {key}: „{quoted}“ is {} in German, and the English text has other words than its en.ftl: {beside}", message.area, fixed.join(", ")).unwrap();
@@ -244,7 +252,7 @@ fn a_quoted_text_of_the_german_site_is_a_text_of_the_app_in_both_languages() {
 fn a_label_shows_its_words_with_any_value_of_its_variables() {
     let labels = labels_of(
         "drive",
-        "until = until { $date }\nmore = Upgrade…\nboth = { $name }: { $why }\ncopied = { $done } of { $all } files are copied.\npoints = { $count ->\n    [one] 1 open point\n   *[other] { $count } open points\n}\n",
+        "until = until { $date }\nmore = Upgrade…\nboth = { $name }: { $why }\ncopied = { $done } of { $all } files are copied.\nused = { $used } of { $all }\npay = Pay { $amount }\nadd = Add task: “Pay rent tomorrow 9am #home”\npoints = { $count ->\n    [one] 1 open point\n   *[other] { $count } open points\n}\n",
     );
     let shows = |words: &str| labels.iter().filter(|label| label.shows(&plain(words))).map(|label| label.key.as_str()).collect::<Vec<_>>();
     assert_eq!(shows("until 10 Mar"), ["drive: until"]);
@@ -252,7 +260,9 @@ fn a_label_shows_its_words_with_any_value_of_its_variables() {
     assert_eq!(shows("5 of 8 files are copied."), ["drive: copied"]);
     assert_eq!(shows("2 open points"), ["drive: points"]);
     assert_eq!(shows("1 open point"), ["drive: points"]);
-    for other in ["until", "Until 10 Mar", "Upgrade now", "of 8 files are copied", "a: b", "open points"] {
+    assert_eq!(shows("Pay 20 EUR"), ["drive: pay"]);
+    assert_eq!(shows("Pay rent tomorrow 9am #home"), ["drive: add"]);
+    for other in ["until", "Until 10 Mar", "Upgrade now", "of 8 files are copied", "a: b", "open points", "The name of a server"] {
         assert_eq!(shows(other), Vec::<&str>::new(), "{other}");
     }
 }
