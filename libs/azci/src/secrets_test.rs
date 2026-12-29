@@ -328,10 +328,12 @@ fn the_approval_speaks_only_for_its_own_secrets_in_the_files_of_a_commit() {
 fn a_run_reads_the_secrets_of_the_repository_that_it_belongs_to() {
     let scope = |repository: &str| scope_of_repository(repository);
     assert_eq!(scope("github.com/alice/shop").as_deref(), Some("alice/shop"));
-    assert_eq!(scope("gitlab.com/team/web/shop").as_deref(), Some("team/web/shop"));
+    for other in ["gitlab.com/team/web/shop", "gitlab.com/alice/shop", "evil.example/alice/shop"] {
+        assert_eq!(scope(other).as_deref(), Some(other), "the values of github.com/alice/shop are not for it");
+    }
     #[cfg(unix)]
     assert_eq!(scope("/home/ada/shop"), None);
-    for strange in ["shop", "github.com/", "git.sr.ht/~ada/shop", "github.com/alice//shop", "github.com/-x/shop"] {
+    for strange in ["shop", "alice/shop", "github.com/", "gitlab.com:8443/alice/shop", "git.sr.ht/~ada/shop", "github.com/alice//shop", "github.com/-x/shop"] {
         assert_eq!(scope(strange), None, "{strange}");
     }
 }

@@ -51,6 +51,8 @@ pub(crate) trait Backend {
     fn versions(&self, scope: &Scope, name: &str) -> Result<Vec<VersionInfo>>;
     /// The newest version and its value.
     fn read(&self, scope: &Scope, name: &str) -> Result<Option<(u64, Zeroizing<String>)>>;
+    /// The repositories that secrets were saved for and that differ from `repository` in the case of their letters only.
+    fn other_spellings(&self, repository: &str) -> Result<Vec<String>>;
     /// Saves `value` as the next version if the newest one is still `current` (0: there is
     /// none), in one step. `None`: it is not, and nothing was written.
     fn write(&self, scope: &Scope, name: &str, current: u64, value: &str) -> Result<Option<u64>>;
@@ -302,6 +304,24 @@ impl Secrets {
         writing(&*backend, backend.delete(scope, name))
     }
 
+    /// The value in one scope. The servers of repositories make no difference between `Alice/Shop` and `alice/shop`, so the secret of a repository is
+    /// found in the spelling that it was saved in. Else the job would get the value of the organization, and nobody would say so.
+    fn read_in(&self, backend: &dyn Backend, scope: &Scope, name: &str) -> Result<Option<(u64, Zeroizing<String>)>> {
+        self.check(scope, name)?;
+        let found = backend.read(scope, name)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+        let Scope::Repo(repository) = scope else { return Ok(None) };
+        for other in backend.other_spellings(repository)? {
+            let found = backend.read(&Scope::Repo(other), name)?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
     /// The values of the secrets a job names, each from the narrowest scope that has it.
     /// A job gets nothing it did not name; a name that is nowhere is `NotFound`.
     pub fn for_job(
@@ -319,8 +339,7 @@ impl Secrets {
         for name in names {
             let mut found = None;
             for scope in &scopes {
-                self.check(scope, name)?;
-                found = backend.read(scope, name)?;
+                found = self.read_in(&*backend, scope, name)?;
                 if found.is_some() {
                     break;
                 }

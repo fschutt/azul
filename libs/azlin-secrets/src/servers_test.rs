@@ -59,6 +59,9 @@ pub(crate) fn everything(secrets: &Secrets, store: &str) {
     assert_eq!(job_value(secrets, store, &all), "runner value\nin two lines");
     assert_eq!(job_value(secrets, store, &job("else", None, None)), "org-value-2");
     assert_eq!(job_value(secrets, store, &job("else", None, Some("me/app"))), "repo-value");
+    // a server of repositories says "me/app", and the person saved it for "Me/App": no silent value of the organization
+    assert_eq!(job_value(secrets, store, &job("else", None, Some("Me/App"))), "repo-value");
+    assert_eq!(job_value(secrets, store, &job("else", None, Some("me/app2"))), "org-value-2");
     assert_eq!(
         secrets.for_job(store, &["NOWHERE".to_string()], &all).err(),
         not_found

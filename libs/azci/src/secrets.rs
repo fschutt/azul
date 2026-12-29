@@ -384,12 +384,18 @@ impl Needs {
     }
 }
 
-/// The repository whose secrets a run of `repository` (`github.com/alice/shop`) reads, as the stores name it: `alice/shop`. One that lies only on this
-/// computer has none, and so has one with a sign that no store takes.
+/// The repository whose secrets a run of `repository` (`github.com/alice/shop`) reads, as the stores name it. The short name `alice/shop` is the one on
+/// GitHub. One on another server has its server in the name, `gitlab.com/alice/shop`: whoever calls his repository there like yours gets nothing of yours.
+/// One that lies only on this computer has none, and so has one with a sign that no store takes.
 pub fn scope_of_repository(repository: &str) -> Option<String> {
     let is_word = |word: &str| !word.is_empty() && !word.starts_with('-') && word.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-    let has_a_server = !Path::new(repository).is_absolute();
-    repository.split_once('/').map(|(_, path)| path).filter(|path| has_a_server && path.split('/').all(is_word)).map(str::to_string)
+    let (server, path) = repository.split_once('/').filter(|(server, path)| is_word(server) && path.split('/').all(is_word))?;
+    match server {
+        "github.com" => Some(path.to_string()),
+        // no owner on GitHub has a dot in the name, so this is never the short name of another repository
+        _ if server.contains('.') => Some(repository.to_string()),
+        _ => None,
+    }
 }
 
 impl Wanted {

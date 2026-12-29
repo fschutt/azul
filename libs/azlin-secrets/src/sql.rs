@@ -267,6 +267,14 @@ impl Backend for Sealed<'_> {
             .collect()
     }
 
+    fn other_spellings(&self, repository: &str) -> Result<Vec<String>> {
+        if !self.exists() {
+            return Ok(Vec::new());
+        }
+        let (same, small) = (text(repository), text(&repository.to_ascii_lowercase()));
+        self.run(&[format!("SELECT DISTINCT target FROM secrets WHERE scope = 'repo' AND target <> {same} AND lower(target) = {small} ORDER BY target")])
+    }
+
     fn read(&self, scope: &Scope, name: &str) -> Result<Option<(u64, Zeroizing<String>)>> {
         let found = self.newest(scope, name)?;
         if let Database::Server { seen, .. } = &self.database {

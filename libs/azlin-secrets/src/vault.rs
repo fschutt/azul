@@ -164,6 +164,11 @@ impl Backend for Vault<'_> {
         Ok(versions)
     }
 
+    fn other_spellings(&self, repository: &str) -> Result<Vec<String>> {
+        let saved = self.names("azci/repo")?.into_iter().filter_map(|folder| Some(folder.strip_suffix('/')?.replace('~', "/")));
+        Ok(saved.filter(|other| other != repository && other.eq_ignore_ascii_case(repository)).collect())
+    }
+
     fn read(&self, scope: &Scope, name: &str) -> Result<Option<(u64, Zeroizing<String>)>> {
         let (status, answer) =
             self.call("GET", &format!("secret/data/{}", path(scope, name)), None)?;
