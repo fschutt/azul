@@ -26,6 +26,9 @@
 //!
 //! [`Hand::WroteBack`]: crate::access::model::Hand::WroteBack
 //!
+//! Reading the settings of sshd (`sshd -T`) needs root. If that fails, the default paths such as `~/.ssh/authorized_keys` are used, and the
+//! step stays open until a person has checked the server, because sshd may be set to other paths.
+//!
 //! What this cannot do: evict somebody who was root here and prepared for it. Programs of root, a
 //! timer that writes a key back, another ssh server, other users of the server stay. The look names what
 //! sshd itself says about other ways in (a program that hands out keys, a certificate authority, a `Match`
@@ -37,7 +40,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 use crate::{
     access::{
-        model::{outside_name, Account, AccountUse, Ends, Entry, Names, Ref, RefKind, Seen, Sessions, Stops, MAX_OUTSIDE, MAX_REFS},
+        model::{outside_name, Account, AccountUse, Ends, Entry, Names, Passwords, Ref, RefKind, Seen, Sessions, Stops, MAX_OUTSIDE, MAX_REFS},
         seam::{Off, Taken},
     },
     as_user::AS_USER,
@@ -55,8 +58,13 @@ const KEY_FILES: &str = r#"set -f
 ALL=1
 if ! $SUDO true >/dev/null 2>&1; then SUDO=''; ALL=0; fi
 if ! can_switch; then echo 'AZ-KEY=no-switch'; exit 6; fi
-CONF=$(limited sh -c 'PATH="$PATH:/usr/sbin:/sbin"; sshd -T' || true)
-PATTERNS=$(printf '%s\n' "$CONF" | awk '$1 == "authorizedkeysfile" { $1 = ""; print }')
+# if sshd -T fails, use the default paths and print AZ-SETTINGS=not-known
+SETTINGS=not-known
+PATTERNS=''
+if CONF=$(limited sh -c 'PATH="$PATH:/usr/sbin:/sbin"; sshd -T'); then
+  PATTERNS=$(printf '%s\n' "$CONF" | awk '$1 == "authorizedkeysfile" { $1 = ""; print }')
+  if [ -n "$PATTERNS" ]; then SETTINGS=known; fi
+fi
 [ -n "$PATTERNS" ] || PATTERNS='.ssh/authorized_keys .ssh/authorized_keys2'
 # without the list of users the look would show a server without keys
 if [ "$ALL" = 1 ]; then USERS=$(limited getent passwd) && [ -n "$USERS" ] || { echo 'the list of users could not be read' >&2; exit 7; }; fi
@@ -82,6 +90,7 @@ trap 'rm -rf "${TMP:?}"' EXIT
 fn look_script() -> String {
     format!(
         r#"{PRELUDE}{AS_USER}{KEY_FILES}{ACCOUNTS}{SESSIONS}if [ "$ALL" = 1 ]; then echo 'AZ-SCOPE=all'; else echo 'AZ-SCOPE=own'; fi
+echo "AZ-SETTINGS=$SETTINGS"
 printf '%s\n' "$CONF" | awk '$1 == "passwordauthentication" || $1 == "kbdinteractiveauthentication" {{ if ($2 == "yes") print "AZ-PASSWORDS=yes" }}'
 printf '%s\n' "$CONF" | awk '($1 == "authorizedkeyscommand" || $1 == "trustedusercakeys" || $1 == "authorizedprincipalscommand") && $2 != "none" {{ print "AZ-WAY=" $0 }}'
 limited grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d | sed 's/^/AZ-WAY=Match: /' || true
@@ -506,9 +515,9 @@ struct Line {
     user: String,
 }
 
-struct Read {
+struct Listed {
     lines: Vec<Line>,
-    passwords: bool,
+    passwords: Passwords,
     /// Only the login of the workspace could be read.
     partial: bool,
     ways: Vec<String>,
@@ -522,7 +531,7 @@ struct Read {
     cut: bool,
 }
 
-impl Read {
+impl Listed {
     /// The accounts with at least one key. An account with two or more keys, or with an unreadable key file, counts as shared.
     fn accounts(&self) -> Vec<Account> {
         let mut out: Vec<Account> = Vec::new();
@@ -581,14 +590,14 @@ impl ShellAccess<'_> {
         self.ssh.run(self.target, script, Duration::from_secs(120u64.min(self.limits.command_seconds.max(1)))).map_err(Off::unreachable)
     }
 
-    fn read(&self) -> Result<Read, Off> {
+    fn read(&self) -> Result<Listed, Off> {
         let output = self.run(&look_script())?;
         can_switch(&output)?;
         // without the end mark the list may be half
         if output.code != 0 || output.truncated || !output.stdout.lines().any(|l| l == "AZ-END=1") {
             return Err(no_answer(&last_line(&output.stderr, &[])));
         }
-        let mut read = Read { lines: Vec::new(), passwords: false, partial: false, ways: Vec::new(), unread: Vec::new(), uses: Vec::new(), stops: Vec::new(), sessions: Sessions::NotKnown, cut: false };
+        let mut read = Listed { lines: Vec::new(), passwords: Passwords::NotKnown, partial: false, ways: Vec::new(), unread: Vec::new(), uses: Vec::new(), stops: Vec::new(), sessions: Sessions::NotKnown, cut: false };
         let mut user = "";
         // the names of a list come before the line that says that the list is complete
         let (mut services, mut jobs, mut root_jobs, mut sites) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -619,8 +628,10 @@ impl ShellAccess<'_> {
                 }
             } else if line == "AZ-SCOPE=own" {
                 read.partial = true;
+            } else if line == "AZ-SETTINGS=known" {
+                read.passwords = Passwords::KeysOnly;
             } else if line == "AZ-PASSWORDS=yes" {
-                read.passwords = true;
+                read.passwords = Passwords::Taken;
             } else if let Some(way) = line.strip_prefix("AZ-WAY=") {
                 if read.ways.len() < MAX_OUTSIDE {
                     read.ways.push(outside_name(way));
@@ -747,6 +758,10 @@ impl ShellAccess<'_> {
             return Err(Off::unreachable(Words::new("azworkspace-access-shell-programs").arg("names", outside_name(&running.join(", ")))));
         }
         let after = self.read()?;
+        // a step shows one reason at a time: open sessions first, the unread settings after they have ended
+        if let (None, Passwords::NotKnown) = (&taken.open, after.passwords) {
+            taken.open = Some(Words::new("azworkspace-access-shell-settings"));
+        }
         if !after.unread.is_empty() {
             return Err(Off::unreachable(Words::new("azworkspace-access-shell-unread").arg("names", outside_name(&after.unread.join(", ")))));
         }

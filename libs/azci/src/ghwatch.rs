@@ -34,7 +34,7 @@ use crate::{
     clock::now_ms,
     job::{Job, Spec, State, Status, Store},
     jobhook::{self, Clock, Flags, SystemClock},
-    ledger::{Full, Ledger},
+    ledger::{shown, Full, Ledger},
     textfmt::{cut, one_line},
 };
 
@@ -668,8 +668,8 @@ pub struct Begun {
     pub info: Info,
     pub target: Target,
     /// The looks of this watch and of all the watches in the last hour, with the first one.
-    pub own_looks: u32,
-    pub all_looks: u32,
+    pub own_looks: Result<u32, String>,
+    pub all_looks: Result<u32, String>,
     pub cap: u32,
     pub notes: Vec<String>,
 }
@@ -692,8 +692,8 @@ impl Begun {
             self.info.word(),
             show_seconds(self.info.look_every_s),
             agent::clock(self.info.next_ms.max(now)),
-            self.own_looks,
-            self.all_looks,
+            shown(&self.own_looks),
+            shown(&self.all_looks),
             self.cap
         )
     }
@@ -708,8 +708,8 @@ impl Begun {
             "ended": self.ended(),
             "look_every_s": self.info.look_every_s,
             "next_look_s": self.info.next_ms.saturating_sub(now) / 1000,
-            "looks_of_this_watch": self.own_looks,
-            "looks_of_all_watches": self.all_looks,
+            "looks_of_this_watch": self.own_looks.as_ref().ok(),
+            "looks_of_all_watches": self.all_looks.as_ref().ok(),
             "looks_cap_of_all_watches": self.cap,
             "text": self.text(now),
         })
@@ -809,10 +809,10 @@ pub fn begin(cx: &Cx, spawn: &dyn Spawn, target: &Target, look_every_s: u64, int
 pub fn status_line(store: &Store, config: &Config, now: u64) -> Option<String> {
     let running = running_watches(store);
     let used = Ledger::global(store).count(now);
-    if running == 0 && used == 0 {
+    if running == 0 && used == Ok(0) {
         return None;
     }
-    let mut line = format!("GitHub watches: {running} going on, {used} of {} looks in the last hour, all together (watch_looks_per_hour)", config.watch_looks_per_hour);
+    let mut line = format!("GitHub watches: {running} going on, {} of {} looks in the last hour, all together (watch_looks_per_hour)", shown(&used), config.watch_looks_per_hour);
     if let Err((_, why)) = Quota::of(store).check(now) {
         line.push_str(&format!(". {why}"));
     }

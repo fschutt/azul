@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     access::{
-        model::{Entry, Place, Ref, RefKind, Seen},
+        model::{Entry, Passwords, Place, Ref, RefKind, Seen},
         seam::{AccessSystems, Off, Take, Taken},
     },
     words::Words,
@@ -135,7 +135,7 @@ impl AccessSystems for FakeSystems {
                 entries.push(door.entry.clone());
             }
         }
-        Ok(Seen { entries, cut: false, hours: system.hours, open_mode: system.open_mode.clone(), passwords: system.passwords, partial: false, outside: Vec::new(), ..Seen::default() })
+        Ok(Seen { entries, cut: false, hours: system.hours, open_mode: system.open_mode.clone(), passwords: if system.passwords { Passwords::Taken } else { Passwords::KeysOnly }, partial: false, outside: Vec::new(), ..Seen::default() })
     }
 
     fn take(&self, take: &Take) -> Result<Taken, Off> {
