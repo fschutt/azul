@@ -17,7 +17,7 @@ use azul_crypto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    alert::{Alert, Cause, Ending, Wall, What},
+    alert::{Alert, Cause, Ending, LeftOut, List, Wall, What},
     board::goes_by_another,
     canary::Canaries,
     desk::{name_of, read_json, write_json, Desk, State},
@@ -34,6 +34,7 @@ use crate::{
     packages::Packages,
     proc::{self, Proc, Process},
     setuid::{Step, Walk},
+    share::{is_left_out, Left as NoPlace, Shares, Whose},
     signed::{Beat, Comes, Signed},
     silence::{Silence, BEAT_MS},
     tell::{Line, Say, Tell},
@@ -73,11 +74,14 @@ const LEFT_MS: u64 = 2_000;
 const MACHINE_MS: u64 = 3_600_000;
 /// The alerts of an earlier start that are told again.
 const AGAIN_MS: u64 = 3_600_000;
-/// The copies of changed files that are kept, and the most bytes of one.
-const MOST_COPIES: usize = 64;
+/// The copies of changed files that are kept, by the account of the file, and the most bytes of one.
+static COPIES: Shares = Shares { root: 48, account: 8, accounts: 48 };
 const MOST_COPY: u64 = 1 << 20;
+/// A copy that is older than this gives its place to a new one.
+const COPY_MS: u64 = 7 * 24 * 3_600_000;
 static CHANGES: &str = "changes.json";
 static LEFT: &str = "left.json";
+static NOT_ALL: &str = "not-all.json";
 
 /// How far below a service its programs are known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +226,34 @@ struct Slow {
     open: Option<(PathBuf, fs::File, Hasher)>,
 }
 
+/// A list that was too short, as it was told last.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct NotAll {
+    left: LeftOut,
+    at_ms: u64,
+}
+
+/// What became of the copy of a changed file.
+enum Copied {
+    Kept,
+    /// The account of the file has all its places.
+    NoPlace(Whose),
+    TooLong,
+    /// There is no file, or it cannot be read.
+    NoFile,
+}
+
+impl Copied {
+    /// For the evidence of the alert, when a person may miss the copy.
+    fn line(&self) -> Option<String> {
+        match self {
+            Copied::Kept | Copied::NoFile => None,
+            Copied::NoPlace(whose) => Some(format!("copy: none, there are {} files of {} already", COPIES.of(*whose), whose.word())),
+            Copied::TooLong => Some(format!("copy: none, the file has more than {MOST_COPY} bytes")),
+        }
+    }
+}
+
 /// The refusals of one wall.
 #[derive(Default)]
 struct Refusals {
@@ -240,6 +272,11 @@ pub struct Watch {
     first_any_port: u16,
     places: Vec<Place>,
     found: Vec<Items>,
+    /// What found no place in the list of each place, in the list of the ports and in the one of the setuid programs.
+    found_left: Vec<NoPlace>,
+    ports_left: NoPlace,
+    setuid_left: NoPlace,
+    not_all: BTreeMap<(List, Whose), NotAll>,
     read_ms: Vec<u64>,
     stamps: Vec<Option<files::Stamp>>,
     dirty: BTreeSet<usize>,
@@ -325,10 +362,16 @@ impl Watch {
         // The stamps come before the content: a file that changes in between then has another stamp at the first look.
         let stamps: Vec<Option<files::Stamp>> = places.iter().map(|place| files::stamp(&place.path)).collect();
         let clock = crate::now_ms();
+        let not_all: Vec<NotAll> = read_json(&own.join(NOT_ALL)).unwrap_or_default();
+        let (found, found_left) = places.iter().map(|place| files::look(place).both()).unzip();
         let once_more = stamps.iter().enumerate().filter(|(_, stamp)| stamp.is_some_and(|stamp| files::is_fresh(&stamp, clock))).map(|(at, _)| at).collect();
         let mut watch = Watch {
             first_any_port: proc.first_any_port(),
-            found: places.iter().map(files::look).collect(),
+            found,
+            found_left,
+            ports_left: NoPlace::new(),
+            setuid_left: NoPlace::new(),
+            not_all: not_all.into_iter().map(|told| ((told.left.list.clone(), told.left.whose), told)).collect(),
             read_ms: vec![now; places.len()],
             stamps,
             dirty: BTreeSet::new(),
@@ -380,6 +423,7 @@ impl Watch {
         }
         watch.read_baseline();
         watch.setuid = Items(watch.wanted.0.iter().filter(|(item, _)| item.kind == Kind::Setuid).map(|(item, mark)| (item.clone(), mark.clone())).collect());
+        news.extend(watch.look_at_limits(now));
         news.extend(watch.judge(now));
         let alerts = watch.alerts(news, now);
         (watch, alerts)
@@ -514,6 +558,7 @@ impl Watch {
             news.extend(self.quiet.tell(format!("canary {canary}"), What::Touched { canary }, now));
         }
         self.read_dirty(now);
+        news.extend(self.look_at_limits(now));
         news.extend(self.judge(now));
         self.alerts(news, now)
     }
@@ -524,9 +569,10 @@ impl Watch {
         for at in &due {
             self.dirty.remove(at);
             self.read_ms[*at] = now;
-            let items = files::look(&self.places[*at]);
-            self.has_changed |= items != self.found[*at];
-            self.found[*at] = items;
+            let (items, left) = files::look(&self.places[*at]).both();
+            // an item that had no place and now has one, or is gone, is looked at again
+            self.has_changed |= items != self.found[*at] || left.keys().ne(self.found_left[*at].keys());
+            (self.found[*at], self.found_left[*at]) = (items, left);
             self.relisten.insert(*at);
         }
     }
@@ -571,6 +617,7 @@ impl Watch {
             self.last.silence = now;
             news.extend(self.listen_to_others(now));
         }
+        news.extend(self.look_at_limits(now));
         news.extend(self.judge(now));
         if now.saturating_sub(self.last.state) >= STATE_MS {
             self.write_state(now);
@@ -580,7 +627,51 @@ impl Watch {
 
     fn write_state(&mut self, now: u64) {
         self.last.state = now;
-        self.keep("state.json", &State { at_ms: now, is_whole: self.is_whole, items: self.items() });
+        let left_out = self.left_out().into_iter().map(|((list, whose), count)| LeftOut { list, whose, count }).collect();
+        self.keep("state.json", &State { at_ms: now, is_whole: self.is_whole, items: self.items(), left_out });
+    }
+
+    /// What found no place in the lists of this moment.
+    fn left_out(&self) -> BTreeMap<(List, Whose), u64> {
+        let of_places = self.places.iter().zip(&self.found_left).map(|(place, left)| (List::Entries { path: place.path.to_string_lossy().into_owned() }, left));
+        let lists = [(List::Ports, &self.ports_left), (List::Setuid, &self.setuid_left)].into_iter().chain(of_places);
+        lists.flat_map(|(list, left)| left.iter().map(move |(whose, count)| ((list.clone(), *whose), *count)).collect::<Vec<_>>()).collect()
+    }
+
+    /// Whether an item that is not in a list may be there and only found no place in it.
+    fn may_be_there(&self, item: &Item, mark: &Mark) -> bool {
+        match item.kind {
+            Kind::Port => is_left_out(&self.ports_left, item.whose(mark)),
+            Kind::Setuid => is_left_out(&self.setuid_left, item.whose(mark)),
+            Kind::Program | Kind::Service | Kind::Timer | Kind::User | Kind::Group | Kind::Key | Kind::Sshd | Kind::Sudo | Kind::Cron | Kind::Login | Kind::NotKnown => {
+                self.places.iter().zip(&self.found_left).any(|(place, left)| !left.is_empty() && place.is_of_here(item))
+            }
+        }
+    }
+
+    /// Tells of each list that is too short, once for each account: again when twice as much found no place, and at most once in the quiet time.
+    fn look_at_limits(&mut self, now: u64) -> Vec<News> {
+        if self.not_all.is_empty() && self.ports_left.is_empty() && self.setuid_left.is_empty() && self.found_left.iter().all(NoPlace::is_empty) {
+            return Vec::new();
+        }
+        let (left_out, held) = (self.left_out(), self.not_all.len());
+        // one that is in order again is forgotten after the quiet time: an account that goes to and fro is told once a minute
+        self.not_all.retain(|key, told| left_out.contains_key(key) || now.saturating_sub(told.at_ms) < QUIET_MS);
+        let has_less = held != self.not_all.len();
+        let mut out = Vec::new();
+        for (key, count) in left_out {
+            let is_told = |told: &NotAll| count < told.left.count.saturating_mul(2) || now.saturating_sub(told.at_ms) < QUIET_MS;
+            if self.not_all.get(&key).is_some_and(is_told) {
+                continue;
+            }
+            let left = LeftOut { list: key.0.clone(), whose: key.1, count };
+            self.not_all.insert(key, NotAll { left: left.clone(), at_ms: now });
+            out.push(News { what: What::NotAll { left }, times: 1 });
+        }
+        if has_less || !out.is_empty() {
+            self.keep(NOT_ALL, &self.not_all.values().collect::<Vec<_>>());
+        }
+        out
     }
 
     fn look_slowly(&mut self, now: u64) {
@@ -595,7 +686,7 @@ impl Watch {
             Step::Going => {
                 // in the very first round, all files that are found are the starting point and no change
                 if self.first.is_whole || self.baseline.is_some() {
-                    for (item, mark) in &self.walk.found().0 {
+                    for (item, mark) in self.walk.so_far() {
                         if self.setuid.0.get(item) != Some(mark) {
                             self.setuid.put(item.clone(), mark.clone());
                             self.has_changed = true;
@@ -603,9 +694,10 @@ impl Watch {
                     }
                 }
             }
-            Step::Round(items) => {
-                self.has_changed |= items != self.setuid;
-                self.setuid = items;
+            Step::Round(found) => {
+                let (items, left) = found.both();
+                self.has_changed |= items != self.setuid || left.keys().ne(self.setuid_left.keys());
+                (self.setuid, self.setuid_left) = (items, left);
                 self.is_whole = true;
                 if !self.first.is_whole {
                     self.setuid.0.iter().for_each(|(item, mark)| self.first.items.put(item.clone(), mark.clone()));
@@ -656,13 +748,15 @@ impl Watch {
     }
 
     fn look_at_ports(&mut self, now: u64) {
-        let open = self.proc.ports(self.first_any_port);
-        self.sockets = open.iter().map(|port| (port.item(), port.socket)).collect();
-        let open = proc::port_items(&open).0;
-        for (item, mark) in &open {
+        let (open, left) = self.proc.ports(self.first_any_port).both();
+        self.has_changed |= left.keys().ne(self.ports_left.keys());
+        self.ports_left = left;
+        self.sockets = open.iter().map(|(item, port)| (item.clone(), port.socket)).collect();
+        for (item, port) in &open {
+            let mark = Mark::Open { by: port.account };
             if self.ports.get(item) != Some(&(mark.clone(), None)) {
-                self.has_changed |= self.ports.get(item).map(|(held, _)| held) != Some(mark);
-                self.ports.insert(item.clone(), (mark.clone(), None));
+                self.has_changed |= self.ports.get(item).map(|(held, _)| held) != Some(&mark);
+                self.ports.insert(item.clone(), (mark, None));
             }
         }
         let before = self.ports.len();
@@ -898,7 +992,7 @@ impl Watch {
         let (items, wanted) = (self.items(), std::mem::take(&mut self.wanted));
         let mut told = std::mem::take(&mut self.told);
         let mut signed = Vec::new();
-        let news = told.judge(&items, &wanted, now, &mut |item, is| {
+        let news = told.judge(&items, &wanted, now, &|item, mark| self.may_be_there(item, mark), &mut |item, is| {
             let cause = self.cause(item, is, now);
             if let (Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack, Some(is)) = (&cause, is) {
                 signed.push((item.clone(), is.clone(), cause.clone()));
@@ -980,7 +1074,7 @@ impl Watch {
             }
         }
         match item.kind {
-            Kind::Port if self.is_port_of_job(item) => Cause::Job,
+            Kind::Port if self.is_port_of_job(item, is) => Cause::Job,
             Kind::Service | Kind::Timer | Kind::Cron | Kind::Login | Kind::Sshd | Kind::Sudo | Kind::Setuid => {
                 let path = Path::new(&item.name);
                 let path = match is {
@@ -994,7 +1088,11 @@ impl Watch {
         }
     }
 
-    fn is_port_of_job(&self, item: &Item) -> bool {
+    fn is_port_of_job(&self, item: &Item, is: Option<&Mark>) -> bool {
+        // a job has the account of the watch. To look for the holder of each port of others would take long, and they can open many
+        if !matches!(is, Some(Mark::Open { by }) if *by == self.setup.account) {
+            return false;
+        }
         let holder = self.sockets.get(item).and_then(|socket| self.proc.holder(*socket, &self.processes, self.setup.account));
         let mut at = holder.and_then(|id| self.processes.get(&id));
         for _ in 0..64 {
@@ -1022,7 +1120,7 @@ impl Watch {
                 evidence.extend(files::unit_lines(Path::new(&item.name)).into_iter().map(|line| format!("unit: {line}")));
             }
             if !matches!(item.kind, Kind::Port | Kind::User | Kind::Group | Kind::NotKnown) {
-                self.copy(item, now);
+                evidence.extend(self.copy(item, now).line());
             }
         }
         let is_here = !matches!(news.what, What::Hole { .. } | What::NotLooked { .. });
@@ -1033,17 +1131,48 @@ impl Watch {
         Alert { server: self.setup.desk.own().to_string(), network: self.setup.desk.network().to_string(), boot: self.boot, number: self.number, at_ms: now, version: self.setup.version.clone(), what: news.what, times: news.times, evidence }.capped()
     }
 
-    /// Keeps the file as it is now, before the one who changed it cleans up.
-    fn copy(&self, item: &Item, now: u64) {
+    /// Keeps the file as it is now, before the one who changed it cleans up. Each account has places of its own for its files, and its first copies stay for
+    /// a week: a program that changes one file after the other takes no place from a file of root, and does not push out its own traces.
+    fn copy(&self, item: &Item, now: u64) -> Copied {
         let from = item.name.split(' ').next().filter(|_| item.kind == Kind::Key).unwrap_or(&item.name);
-        let folder = self.setup.desk.own_folder().join("kept");
-        let count = fs::read_dir(&folder).into_iter().flatten().count();
-        let mut bytes = Vec::new();
-        let is_file = fs::metadata(from).is_ok_and(|meta| meta.is_file() && meta.len() <= MOST_COPY);
-        if count < MOST_COPIES && is_file && fs::File::open(from).and_then(|file| file.take(MOST_COPY).read_to_end(&mut bytes)).is_ok() {
-            // drop: the alert goes out without the copy
-            let _ = crate::desk::write(&folder.join(format!("{now}-{}", crate::cut(&crate::digest(from.as_bytes()), 12))), &bytes);
+        let Some(meta) = fs::metadata(from).ok().filter(fs::Metadata::is_file) else { return Copied::NoFile };
+        if meta.len() > MOST_COPY {
+            return Copied::TooLong;
         }
+        let whose = Whose::of(files::owner(&meta));
+        let word = match whose {
+            Whose::Root => "root".to_string(),
+            Whose::Account { number } => number.to_string(),
+            Whose::HighNumbers | Whose::NotKnown => "high".to_string(),
+        };
+        let folder = self.setup.desk.own_folder().join("kept");
+        // TIME-WHOSE-DIGEST, the oldest first
+        let mut kept: Vec<(u64, bool, PathBuf)> = Vec::new();
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let mut parts = name.split('-');
+            if let (Some(Ok(time)), Some(of)) = (parts.next().map(str::parse), parts.next()) {
+                if (of == "root") == (whose == Whose::Root) {
+                    kept.push((time, of == word, entry.path()));
+                }
+            }
+        }
+        kept.sort();
+        let own = kept.iter().filter(|(_, is_own, _)| *is_own).count();
+        let is_full = own >= COPIES.of(whose) || whose != Whose::Root && kept.len() >= COPIES.accounts;
+        if is_full {
+            let old = kept.iter().find(|(time, is_own, _)| *is_own && now.saturating_sub(*time) > COPY_MS);
+            if !old.is_some_and(|(_, _, path)| fs::remove_file(path).is_ok()) {
+                return Copied::NoPlace(whose);
+            }
+        }
+        let mut bytes = Vec::new();
+        if fs::File::open(from).and_then(|file| file.take(MOST_COPY).read_to_end(&mut bytes)).is_err() {
+            return Copied::NoFile;
+        }
+        // drop: the alert goes out without the copy
+        let _ = crate::desk::write(&folder.join(format!("{now}-{word}-{}", crate::cut(&crate::digest(from.as_bytes()), 12))), &bytes);
+        Copied::Kept
     }
 
     /// The next sign of life.

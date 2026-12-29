@@ -1,5 +1,5 @@
 use super::*;
-use crate::item::Kind;
+use crate::{item::Kind, share::Left};
 
 const NOW: u64 = 1_000_000;
 
@@ -14,7 +14,63 @@ fn with(digest: &str) -> Items {
 }
 
 fn judge(told: &mut Told, is: &Items, wanted: &Items, now: u64) -> Vec<News> {
-    told.judge(is, wanted, now, &mut |_, _| Cause::NotSaid)
+    told.judge(is, wanted, now, &|_, _| false, &mut |_, _| Cause::NotSaid)
+}
+
+fn port(number: usize) -> Item {
+    Item::new(Kind::Port, format!("tcp 0.0.0.0:{number}"))
+}
+
+/// So many open ports of the account 1001 from `first` on.
+fn ports(first: usize, count: usize) -> Items {
+    Items((first..first + count).map(|number| (port(number), Mark::Open { by: 1_001 })).collect())
+}
+
+fn sum(count: u64) -> What {
+    What::NotAll { left: LeftOut { list: List::Changes { weight: Weight::Critical }, whose: Whose::Account { number: 1_001 }, count } }
+}
+
+#[test]
+fn an_account_with_too_many_changes_gets_one_sum_and_root_is_told_alone() {
+    let (mut told, nothing) = (Told::default(), Items::default());
+    let most = ONE_BY_ONE.of(Whose::of(1_001));
+    let mut open = ports(10_000, most + 1);
+    let news = judge(&mut told, &open, &nothing, NOW);
+    assert_eq!((news.len(), &news[most].what), (most + 1, &sum(1)));
+    // 5 more ports are counted until the quiet time is over, and a port of root is told at once
+    open.0.extend(ports(20_000, 5).0);
+    open.put(port(4_444), Mark::Open { by: 0 });
+    let news = judge(&mut told, &open, &nothing, NOW + 500);
+    assert!(matches!(&news[..], [News { what: What::Added { item, .. }, .. }] if *item == port(4_444)), "{news:?}");
+    assert!(told.waits());
+    assert_eq!(judge(&mut told, &open, &nothing, NOW + QUIET_MS), vec![News { what: sum(5), times: 1 }]);
+    assert_eq!(judge(&mut told, &open, &nothing, NOW + 3 * QUIET_MS), vec![]);
+    assert!(!told.waits());
+}
+
+#[test]
+fn an_account_that_opens_other_ports_with_each_look_gets_one_sum_in_a_minute() {
+    let (mut told, nothing) = (Told::default(), Items::default());
+    // this is 50 seconds
+    let news: usize = (0..100).map(|look| judge(&mut told, &ports(10_000 + look * 200, 200), &nothing, NOW + 500 * look as u64).len()).sum();
+    // the first look: 64 alone and a sum. Within the minute the 64 closed ones wait, and so does the next sum
+    assert_eq!(news, 65);
+    assert!(told.entries.len() <= 64 + 200, "{}", told.entries.len());
+}
+
+#[test]
+fn what_found_no_place_is_not_gone_and_not_as_signed_again() {
+    let left = Left::from([(Whose::Account { number: 1_001 }, 1)]);
+    let of_account = |item: &Item, mark: &Mark| crate::share::is_left_out(&left, item.whose(mark));
+    let (mut told, nothing) = (Told::default(), Items::default());
+    let mut look = |is: &Items, wanted: &Items, may_be_there: &dyn Fn(&Item, &Mark) -> bool, now| told.judge(is, wanted, now, may_be_there, &mut |_, _| Cause::NotSaid);
+    // one port that is wanted, and one that is not and was told
+    let wanted = ports(9_998, 1);
+    assert_eq!(look(&ports(9_998, 2), &wanted, &of_account, NOW).len(), 1);
+    assert_eq!(look(&nothing, &wanted, &of_account, NOW + QUIET_MS), vec![]);
+    // the list is whole again: now both are gone
+    let news = look(&nothing, &wanted, &|_, _| false, NOW + 2 * QUIET_MS);
+    assert!(matches!(&news[..], [News { what: What::Removed { .. }, .. }, News { what: What::Back { .. }, .. }]), "{news:?}");
 }
 
 #[test]
@@ -47,7 +103,7 @@ fn a_change_that_goes_to_and_fro_is_told_once_a_minute_with_its_count() {
 fn what_weighs_more_never_waits() {
     let mut told = Told::default();
     let mut light = |_: &Item, _: Option<&Mark>| Cause::Package { name: "x".into() };
-    assert_eq!(told.judge(&with("b"), &with("a"), NOW, &mut light).len(), 1);
+    assert_eq!(told.judge(&with("b"), &with("a"), NOW, &|_, _| false, &mut light).len(), 1);
     assert_eq!(judge(&mut told, &with("c"), &with("a"), NOW + 500).len(), 1);
 }
 
@@ -56,7 +112,7 @@ fn where_it_comes_from_is_asked_once_for_a_change_that_waits() {
     let (mut told, mut asked) = (Told::default(), 0);
     for step in 0..20 {
         let is = if step == 0 { "b" } else { "c" };
-        told.judge(&with(is), &with("a"), NOW + step * 500, &mut |_, _| {
+        told.judge(&with(is), &with("a"), NOW + step * 500, &|_, _| false, &mut |_, _| {
             asked += 1;
             Cause::NotSaid
         });

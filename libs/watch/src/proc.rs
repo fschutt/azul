@@ -7,11 +7,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::item::{Item, Items, Kind, Mark};
+use crate::{
+    item::{Item, Kind},
+    share::{Found, Shared, Shares, Whose},
+};
 
-/// The most processes and ports that are kept.
+/// The most processes that are kept.
 const MOST_PROCESSES: usize = 65_536;
-const MOST_PORTS: usize = 4_096;
+/// The ports that are kept.
+static PORTS: Shares = Shares { root: 4_096, account: 512, accounts: 8_192 };
 const MOST_CONNECTIONS: usize = 65_536;
 /// The most bytes read of a table of connections: about 28 000 rows.
 const MOST_TABLE: u64 = 4 << 20;
@@ -105,18 +109,17 @@ impl Proc {
 
     /// The listening ports. For UDP, and for TCP that only this server reaches, only the ones that somebody chose: every program that asks a name server
     /// has another one open for a moment, and so has every test that starts a server for itself.
-    #[must_use]
-    pub fn ports(&self, first_any: u16) -> Vec<Port> {
-        let mut out = Vec::new();
+    pub fn ports(&self, first_any: u16) -> Found<BTreeMap<Item, Port>> {
+        let mut out = Shared::new(PORTS);
         for (file, protocol) in [("tcp", Protocol::Tcp), ("tcp6", Protocol::Tcp), ("udp", Protocol::Udp), ("udp6", Protocol::Udp)] {
             // `net` is a link to the calling process; it is the same for each of them
             self.table(&self.0.join("net").join(file), protocol, first_any, &mut out);
         }
-        out
+        out.end()
     }
 
     /// Reads a table. The kernel writes the listening TCP ports first, so a server with many connections is not read to its end.
-    fn table(&self, path: &Path, protocol: Protocol, first_any: u16, out: &mut Vec<Port>) {
+    fn table(&self, path: &Path, protocol: Protocol, first_any: u16, out: &mut Shared<Item, Port>) {
         let Ok(mut file) = fs::File::open(path) else { return };
         let (mut held, mut piece, mut is_first) = (Vec::new(), [0u8; 16 << 10], true);
         loop {
@@ -132,13 +135,10 @@ impl Proc {
                     continue;
                 }
                 match parse_socket(&line, protocol) {
-                    Row::Open(port) if port.port < first_any || protocol == Protocol::Tcp && !is_here(&port.address) => out.push(port),
+                    Row::Open(port) if port.port < first_any || protocol == Protocol::Tcp && !is_here(&port.address) => out.put(Whose::of(port.account), port.item(), || Some(port)),
                     Row::Open(_) | Row::NotRead => {}
                     Row::Connected if protocol == Protocol::Tcp => return,
                     Row::Connected => {}
-                }
-                if out.len() >= MOST_PORTS {
-                    return;
                 }
             }
             if held.len() > 4_096 {
@@ -210,14 +210,6 @@ pub struct Connection {
     pub address: String,
     pub port: u16,
     pub socket: u64,
-}
-
-/// The ports as items.
-#[must_use]
-pub fn port_items(ports: &[Port]) -> Items {
-    let mut out = Items::default();
-    ports.iter().for_each(|port| out.put(port.item(), Mark::Open { by: port.account }));
-    out
 }
 
 enum Row {

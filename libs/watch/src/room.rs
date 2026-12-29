@@ -9,6 +9,7 @@ use crate::{
     alert::What,
     item::{Kind, Mark},
     numbers::MOST_ALERTS,
+    share::Whose,
 };
 
 /// Who can cause an alert.
@@ -53,17 +54,18 @@ macro_rules! rooms {
 }
 
 rooms! {
-    Child 60 AnyProgram,
+    Child 52 AnyProgram,
     Refused 20 AnyProgram,
     Connected 45 AnyProgram,
     PortOfAccount 50 AnyProgram,
     SetuidOfAccount 25 AnyProgram,
-    // a flood of the ones above brings these two
+    // a flood of the ones above brings these three
+    NotAllOfAccount 8 AnyProgram,
     LeftOut 2 AnyProgram,
     AlertsMissing 6 AnyProgram,
 
     SignIn 35 Rights,
-    Program 20 Rights,
+    Program 16 Rights,
     Service 25 Rights,
     Timer 10 Rights,
     PortOfRoot 10 Rights,
@@ -79,6 +81,7 @@ rooms! {
     Touched 8 Rights,
     BeganAgain 8 Rights,
     Ends 4 Rights,
+    NotAllOfRoot 4 Rights,
     Hole 38 Rights,
     NotLooked 4 Rights,
     Weak 4 Rights,
@@ -117,6 +120,10 @@ impl Room {
             What::SignIn { .. } => Room::SignIn,
             What::BeganAgain { .. } => Room::BeganAgain,
             What::Ends => Room::Ends,
+            What::NotAll { left } => match left.whose {
+                Whose::Root => Room::NotAllOfRoot,
+                Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown => Room::NotAllOfAccount,
+            },
             What::LeftOut { .. } => Room::LeftOut,
             What::Silent { .. } => Room::Silent,
             What::HeardAgain { .. } => Room::HeardAgain,

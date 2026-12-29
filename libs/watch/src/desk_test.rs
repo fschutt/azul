@@ -72,7 +72,7 @@ fn the_state_goes_to_the_owner_only() {
     let right = owned(&net, &ask(own, NOW));
     assert_eq!(say(&desk, &id(&net.two), &Question::State { signed: right.clone() }, NOW + 400_000), refused(NotTaken::Time));
     assert_eq!(say(&desk, &id(&net.two), &Question::State { signed: right.clone() }, NOW), Reply::NoWatch);
-    let state = State { at_ms: NOW, is_whole: true, items: Items::default() };
+    let state = State { at_ms: NOW, is_whole: true, items: Items::default(), left_out: Vec::new() };
     write_json(&desk.own_folder().join("state.json"), &state).unwrap();
     assert_eq!(say(&desk, &id(&net.two), &Question::State { signed: right }, NOW), Reply::State { state });
 }

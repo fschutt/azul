@@ -6,6 +6,7 @@ use crate::{
     item::{Item, Kind, Mark},
     left::Left,
     machine::Finding,
+    share::Whose,
 };
 
 /// The most lines and bytes that come with an alert.
@@ -89,6 +90,43 @@ impl Wall {
     }
 }
 
+/// A list of the watch that has a limit ([`crate::share`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum List {
+    Ports,
+    Setuid,
+    /// The entries of a folder, or the lines of a file.
+    Entries { path: String },
+    /// The changes that are told one by one. `weight` is the one of the heaviest that was left out.
+    Changes { weight: Weight },
+    #[serde(other)]
+    NotKnown,
+}
+
+/// What found no place in a list: whose it is, and how much of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub list: List,
+    pub whose: Whose,
+    pub count: u64,
+}
+
+impl LeftOut {
+    /// One sentence. The path in it may be the words of an attacker.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        let (whose, count) = (self.whose.word(), self.count);
+        match &self.list {
+            List::Ports => format!("{whose} has more open ports than are looked at: {count} are left out"),
+            List::Setuid => format!("{whose} has more setuid programs than are looked at: {count} are left out"),
+            List::Entries { path } => format!("{path} has more entries than are looked at: {count} or more are left out"),
+            List::Changes { .. } => format!("{whose} changed more ports or programs than are told one by one: {count} more"),
+            List::NotKnown => format!("{whose} has more than is looked at: {count} are left out"),
+        }
+    }
+}
+
 /// What was seen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "kebab-case")]
@@ -125,6 +163,8 @@ pub enum What {
     BeganAgain { ended: Ending, cause: Cause },
     /// The watch was asked to end.
     Ends,
+    /// A list was too short for all that is there, so something may be missing in it.
+    NotAll { left: LeftOut },
     /// This many alerts were dropped because their receiver was unreachable for too long.
     LeftOut { count: u64 },
     /// Another server has given no sign of life since then.
@@ -153,6 +193,12 @@ impl What {
             What::Removed { item, cause, .. } => explained(cause).unwrap_or(if item.kind == Kind::Port { Weight::Note } else { Weight::Warning }),
             What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
+            What::NotAll { left } => match (&left.list, left.whose) {
+                (List::Changes { weight }, _) => *weight,
+                // only root can hide something there, and root can do more than that
+                (List::Ports | List::Setuid | List::Entries { .. } | List::NotKnown, Whose::Root) => Weight::Warning,
+                (List::Ports | List::Setuid | List::Entries { .. } | List::NotKnown, Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown) => Weight::Critical,
+            },
             What::Hole { .. } | What::NotLooked { .. } | What::Weak { .. } | What::Left { .. } | What::LeftNotRead { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
             What::SignIn { has_shell: true, .. } | What::Back { .. } | What::LeftNoMore { .. } | What::HeardAgain { .. } => Weight::Note,
         }
@@ -179,6 +225,7 @@ impl What {
             What::SignIn { .. } => "sign-in",
             What::BeganAgain { .. } => "began-again",
             What::Ends => "ends",
+            What::NotAll { .. } => "not-all",
             What::LeftOut { .. } => "left-out",
             What::Silent { .. } => "silent",
             What::HeardAgain { .. } => "heard-again",
@@ -218,6 +265,7 @@ impl What {
                 Ending::Killed | Ending::NotKnown => format!("the watch was killed and started again{}", of(cause)),
             },
             What::Ends => "the watch was stopped".to_string(),
+            What::NotAll { left } => left.sentence(),
             What::LeftOut { count } => format!("{count} alerts were left out: too many at once"),
             What::Silent { server, .. } => format!("{server} is silent"),
             What::HeardAgain { server } => format!("{server} is heard again"),
@@ -251,6 +299,7 @@ impl What {
             | What::SignIn { .. }
             | What::BeganAgain { .. }
             | What::Ends
+            | What::NotAll { .. }
             | What::LeftOut { .. }
             | What::HearsNobody { .. }
             | What::NotKnown => None,

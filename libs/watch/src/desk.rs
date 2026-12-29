@@ -61,6 +61,8 @@ pub struct State {
     /// Whether all folders were looked through since the start.
     pub is_whole: bool,
     pub items: crate::item::Items,
+    /// What found no place among the items.
+    pub left_out: Vec<crate::alert::LeftOut>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

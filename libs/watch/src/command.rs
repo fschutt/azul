@@ -99,6 +99,7 @@ pub fn run(program: &dyn Program, words: &[String]) -> Result<Vec<String>, Strin
         ["state"] => {
             let state = own_state(program)?;
             let mut out: Vec<String> = state.items.0.iter().map(|(item, mark)| line_of(" ", item, mark)).collect();
+            out.extend(left_out(&state));
             out.push(summary(&state));
             Ok(out)
         }
@@ -165,6 +166,7 @@ fn show(kept: &Kept) -> Vec<String> {
         | What::SignIn { .. }
         | What::BeganAgain { .. }
         | What::Ends
+        | What::NotAll { .. }
         | What::LeftOut { .. }
         | What::Silent { .. }
         | What::HeardAgain { .. }
@@ -182,6 +184,11 @@ fn show(kept: &Kept) -> Vec<String> {
 
 fn line_of(sign: &str, item: &Item, mark: &Mark) -> String {
     format!("{sign} {:<14} {}  {}", item.kind.word(), plain(&item.name, 300), plain(&mark.line(), 300))
+}
+
+/// What is missing in the state, one line each.
+fn left_out(state: &State) -> impl Iterator<Item = String> + '_ {
+    state.left_out.iter().map(|left| format!("! {}", plain(&left.sentence(), 400)))
 }
 
 fn summary(state: &State) -> String {
@@ -289,6 +296,7 @@ fn approve(program: &dyn Program, name: &str, shown: Option<&str>) -> Result<Vec
             out.extend(was.map(|mark| line_of("-", item, mark)));
             out.extend(is.map(|mark| line_of("+", item, mark)));
         }
+        out.extend(left_out(&state));
         out.push(summary(&state));
         if state.is_whole {
             out.push(format!("to sign it: {} alert approve {} --state {}", program.name(), plain(name, 80), cut(&digest, 16)));

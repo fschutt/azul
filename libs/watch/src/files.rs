@@ -11,13 +11,16 @@ use azul_crypto::hash::{HashRole, Hasher};
 use crate::{
     hex,
     item::{Item, Items, Kind, Mark},
+    share::{Found, Shared, Shares, Whose},
 };
 
 /// The most bytes of a settings file that are read, and of a program.
 const MOST_FILE: u64 = 4 << 20;
 const MOST_PROGRAM: u64 = 512 << 20;
-/// The most names of one folder.
+/// The most names of one folder that are read.
 const MOST_NAMES: usize = 4_096;
+/// The items of one place that are kept: all of them are of the account that the place belongs to.
+static PLACE: Shares = Shares { root: 4_096, account: 512, accounts: 512 };
 /// How deep a folder is read: `multi-user.target.wants/x.service`.
 const DEPTH: usize = 2;
 /// The groups whose members have rights.
@@ -41,6 +44,22 @@ pub enum Holds {
 pub struct Place {
     pub path: PathBuf,
     pub holds: Holds,
+}
+
+impl Place {
+    /// Whether an item is one of this place.
+    #[must_use]
+    pub fn is_of_here(&self, item: &Item) -> bool {
+        let is_below = Path::new(&item.name).starts_with(&self.path);
+        match self.holds {
+            Holds::Files(kind) => item.kind == kind && is_below,
+            Holds::Units => matches!(item.kind, Kind::Service | Kind::Timer) && is_below,
+            // PATH DIGEST
+            Holds::Keys => item.kind == Kind::Key && item.name.starts_with(&*self.path.to_string_lossy()),
+            Holds::Accounts => item.kind == Kind::User,
+            Holds::Groups => item.kind == Kind::Group,
+        }
+    }
 }
 
 /// The places of a server. `root` is `/`, and a folder in the tests.
@@ -95,6 +114,12 @@ fn about(meta: &fs::Metadata) -> About {
 #[cfg(not(unix))]
 fn about(_: &fs::Metadata) -> About {
     About { mode: 0, owner: 0, changed: 0 }
+}
+
+/// The number of the account that a file belongs to.
+#[must_use]
+pub fn owner(meta: &fs::Metadata) -> u32 {
+    about(meta).owner
 }
 
 /// What changes with a change of a file or a folder: its number, the time of the kernel, its size.
@@ -184,7 +209,19 @@ fn is_unit(name: &str) -> bool {
     [".service", ".timer", ".socket", ".path", ".conf", ".mount", ".target"].iter().any(|end| name.ends_with(end))
 }
 
-fn folder(path: &Path, depth: usize, holds: Holds, out: &mut Items) {
+/// The items of one place while it is read.
+struct Out {
+    whose: Whose,
+    list: Shared<Item, Mark>,
+}
+
+impl Out {
+    fn put(&mut self, item: Item, mark: Mark) {
+        self.list.put(self.whose, item, || Some(mark));
+    }
+}
+
+fn folder(path: &Path, depth: usize, holds: Holds, out: &mut Out) {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(_) => {
@@ -194,7 +231,11 @@ fn folder(path: &Path, depth: usize, holds: Holds, out: &mut Items) {
             return;
         }
     };
-    for entry in entries.flatten().take(MOST_NAMES) {
+    for (at, entry) in entries.flatten().enumerate() {
+        if at >= MOST_NAMES {
+            out.list.leave(out.whose);
+            return;
+        }
         let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
         // a link to a folder is an item, not a folder: `is_dir` of the entry does not follow it
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -207,9 +248,7 @@ fn folder(path: &Path, depth: usize, holds: Holds, out: &mut Items) {
             continue;
         }
         let kind = kind_of(holds, &name);
-        if let Some(mark) = mark_of(&path, kind) {
-            out.put(Item::new(kind, path.to_string_lossy()), mark);
-        }
+        out.list.put(out.whose, Item::new(kind, path.to_string_lossy()), || mark_of(&path, kind));
     }
 }
 
@@ -225,14 +264,14 @@ fn kind_of(holds: Holds, name: &str) -> Kind {
 }
 
 /// The items of the lines of a file with keys. The key itself is no secret and is not kept either: its digest is enough to know it again.
-fn keys(path: &Path, text: &str, out: &mut Items) {
+fn keys(path: &Path, text: &str, out: &mut Out) {
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
         let digest = crate::digest(line.as_bytes());
         out.put(Item::new(Kind::Key, format!("{} {}", path.to_string_lossy(), crate::cut(&digest, 16))), Mark::Line { digest });
     }
 }
 
-fn accounts(text: &str, out: &mut Items) {
+fn accounts(text: &str, out: &mut Out) {
     for line in text.lines() {
         let parts: Vec<&str> = line.split(':').collect();
         let [name, _, number, group, _, home, shell] = parts[..] else { continue };
@@ -241,7 +280,7 @@ fn accounts(text: &str, out: &mut Items) {
     }
 }
 
-fn groups(text: &str, out: &mut Items) {
+fn groups(text: &str, out: &mut Out) {
     for line in text.lines() {
         let parts: Vec<&str> = line.split(':').collect();
         let [name, _, _, members] = parts[..] else { continue };
@@ -254,22 +293,28 @@ fn groups(text: &str, out: &mut Items) {
 }
 
 /// The current items of one place; an empty list when the place does not exist.
-#[must_use]
-pub fn look(place: &Place) -> Items {
-    let mut out = Items::default();
+pub fn look(place: &Place) -> Found<Items> {
+    let meta = fs::metadata(&place.path).ok();
+    let whose = meta.as_ref().map_or(Whose::Root, |meta| Whose::of(owner(meta)));
+    let mut out = Out { whose, list: Shared::new(PLACE) };
+    read(place, meta.as_ref(), &mut out);
+    out.list.end().map(Items)
+}
+
+fn read(place: &Place, meta: Option<&fs::Metadata>, out: &mut Out) {
     let path = &place.path;
-    let Ok(meta) = fs::metadata(path) else {
+    let Some(meta) = meta else {
         // a link that leads nowhere, or a file in a folder that is closed: the folder says more, when it can be seen
         if let (Holds::Files(kind), Some(mark @ Mark::Link { .. })) = (place.holds, mark_of(path, kind_of(place.holds, ""))) {
             out.put(Item::new(kind, path.to_string_lossy()), mark);
         }
-        return out;
+        return;
     };
     if meta.is_dir() {
-        folder(path, DEPTH, place.holds, &mut out);
-        return out;
+        folder(path, DEPTH, place.holds, out);
+        return;
     }
-    let lines: fn(&Path, &str, &mut Items) = match place.holds {
+    let lines: fn(&Path, &str, &mut Out) = match place.holds {
         Holds::Keys => keys,
         Holds::Accounts => |_, text, out| accounts(text, out),
         Holds::Groups => |_, text, out| groups(text, out),
@@ -278,14 +323,13 @@ pub fn look(place: &Place) -> Items {
             if let Some(mark) = mark_of(path, kind) {
                 out.put(Item::new(kind, path.to_string_lossy()), mark);
             }
-            return out;
+            return;
         }
     };
     match text_of(path) {
-        Some(text) => lines(path, &text, &mut out),
-        None => out.put(Item::new(kind_of(place.holds, ""), path.to_string_lossy()), closed(&meta)),
+        Some(text) => lines(path, &text, out),
+        None => out.put(Item::new(kind_of(place.holds, ""), path.to_string_lossy()), closed(meta)),
     }
-    out
 }
 
 /// The lines of a unit that say what it starts and as whom. Its environment stays on the server: it may hold secrets.

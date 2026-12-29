@@ -2,6 +2,7 @@
 //!
 //! What decides something knows no clock, no socket and no kernel:
 //! - [`item`]: what a server consists of (services, programs, ports, accounts, keys), as a list that can be compared.
+//! - [`share`]: the places of a list with a limit, for each account its own. What finds none is counted and told.
 //! - [`judge`]: what the difference between two such lists means, and how much it weighs.
 //! - [`alert`]: what is told.
 //! - [`signed`]: the texts that are signed: by the owner how a server is meant to be, by a server what it saw and that it is alive.
@@ -50,6 +51,7 @@ pub mod proc;
 pub mod prompt;
 pub mod room;
 pub mod setuid;
+pub mod share;
 pub mod signed;
 pub mod silence;
 pub mod stand;

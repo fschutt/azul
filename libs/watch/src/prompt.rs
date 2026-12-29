@@ -70,6 +70,7 @@ const fn task(what: &What) -> &'static str {
         | What::SignIn { .. }
         | What::BeganAgain { .. }
         | What::Ends
+        | What::NotAll { .. }
         | What::LeftOut { .. }
         | What::OtherBaseline { .. }
         | What::NotKnown => "Find out whether one of our programs has a hole through which this could happen, or whether a person or an update made the change. If there is a hole, fix it.",
@@ -113,6 +114,7 @@ pub(crate) fn text(kept: &Kept, others: &[Kept], mark: Option<&str>) -> String {
         | What::SignIn { .. }
         | What::BeganAgain { .. }
         | What::Ends
+        | What::NotAll { .. }
         | What::LeftOut { .. }
         | What::Silent { .. }
         | What::HeardAgain { .. }

@@ -37,8 +37,23 @@ fn listening_ports_are_read_and_connections_are_not() {
     folder.write("net/tcp", format!("{HEAD}{listen}{chosen_by_the_kernel}{connected}"));
     folder.write("net/tcp6", format!("{HEAD}   0: 00000000000000000000000001000000:0050 00000000000000000000000000000000:0000 0A 0:0 0:0 0 0 0 557 1\n"));
     folder.write("net/udp", format!("{HEAD}   0: 00000000:0035 00000000:0000 07 0:0 0:0 0 0 0 558 1\n   1: 00000000:C350 00000000:0000 07 0:0 0:0 0 0 0 559 1\n"));
-    let names: Vec<String> = Proc(folder.0.clone()).ports(32_768).iter().map(|port| port.item().name).collect();
-    assert_eq!(names, ["tcp 127.0.0.1:8080", "tcp 0.0.0.0:40001", "tcp [::1]:80", "udp 0.0.0.0:53"]);
+    let (ports, left) = Proc(folder.0.clone()).ports(32_768).both();
+    let names: Vec<(&str, u32)> = ports.iter().map(|(item, port)| (item.name.as_str(), port.account)).collect();
+    assert_eq!(names, [("tcp 0.0.0.0:40001", 1_000), ("tcp 127.0.0.1:8080", 1_000), ("tcp [::1]:80", 0), ("udp 0.0.0.0:53", 0)]);
+    assert!(left.is_empty());
+}
+
+#[cfg(target_endian = "little")]
+#[test]
+fn an_account_with_too_many_ports_hides_none_of_root() {
+    let folder = Folder::new();
+    // the ports of the account stand first in the table of the kernel
+    let of_account: String = (1_000..1_600).map(|port| format!("   0: 00000000:{port:04X} 00000000:0000 0A 0:0 0:0 0 1001 0 {port} 1\n")).collect();
+    folder.write("net/tcp", format!("{HEAD}{of_account}   0: 00000000:115C 00000000:0000 0A 0:0 0:0 0 0 0 7 1\n"));
+    let (ports, left) = Proc(folder.0.clone()).ports(32_768).both();
+    assert_eq!(ports.len(), 513);
+    assert_eq!(ports.get(&Item::new(Kind::Port, "tcp 0.0.0.0:4444")).map(|port| port.account), Some(0));
+    assert_eq!(left, crate::share::Left::from([(Whose::Account { number: 1_001 }, 88)]));
 }
 
 #[test]

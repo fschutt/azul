@@ -65,7 +65,12 @@ impl Server {
     }
 
     fn listen(&self, ports: &[u16]) {
-        let rows: String = ports.iter().map(|port| format!("   0: 00000000:{port:04X} 00000000:0000 0A 0:0 0:0 0 0 0 {port} 1\n")).collect();
+        self.listen_as(ports.iter().map(|port| (*port, 0)));
+    }
+
+    /// Each port with the number of its account.
+    fn listen_as(&self, ports: impl Iterator<Item = (u16, u32)>) {
+        let rows: String = ports.map(|(port, account)| format!("   0: 00000000:{port:04X} 00000000:0000 0A 0:0 0:0 0 {account} 0 {port} 1\n")).collect();
         self.proc.write("net/tcp", format!("{HEAD}{rows}"));
     }
 
@@ -126,6 +131,74 @@ fn a_key_a_program_and_a_port_are_each_told_with_the_next_look() {
     assert_eq!(sentences(&alerts), ["critical added"]);
     assert_eq!((alerts[0].number, alerts[0].server.as_str()), (3, id(&server.net.one).to_string().as_str()));
     assert!(server.net.desk_one().own_folder().join("kept").read_dir().unwrap().count() >= 2);
+}
+
+#[test]
+fn an_account_with_too_many_ports_hides_none_of_root_and_none_of_its_own_is_called_gone() {
+    let server = Server::new();
+    let account = Whose::Account { number: 1_001 };
+    let changes = |weight: Weight, count: u64| LeftOut { list: List::Changes { weight }, whose: account, count };
+    let of_account = |first: u16, count: u16| (first..first + count).map(|port| (port, 1_001));
+    server.listen_as(of_account(9_999, 1));
+    let (mut watch, _) = server.begin(NOW);
+    // 600 ports that stand before the one that was there, and then one of root
+    server.listen_as(of_account(9_999, 1).chain(of_account(1_000, 600)));
+    let alerts = looks(&mut watch, NOW, 1);
+    let left_out: Vec<&LeftOut> = alerts.iter().filter_map(|alert| if let What::NotAll { left } = &alert.what { Some(left) } else { None }).collect();
+    assert_eq!(left_out, [&LeftOut { list: List::Ports, whose: account, count: 89 }, &changes(Weight::Critical, 512 - 64)]);
+    server.listen_as(of_account(9_999, 1).chain(of_account(1_000, 600)).chain([(4_444, 0)]));
+    let alerts = looks(&mut watch, NOW + 2_000, 1);
+    assert!(matches!(&alerts[..], [Alert { what: What::Added { item, is: Mark::Open { by: 0 }, .. }, .. }] if item.name == "tcp 0.0.0.0:4444"), "{alerts:?}");
+    let state = || server.net.desk_one().state().unwrap();
+    watch.write_state(NOW + 3_000);
+    assert_eq!(state().left_out, [LeftOut { list: List::Ports, whose: account, count: 89 }]);
+    // the port that was there from the start found no place all the time
+    let alerts = looks(&mut watch, NOW + 4_000, 2 * PORT_GONE_MS / 1_000);
+    assert_eq!(sentences(&alerts), Vec::<String>::new());
+    // now all of them are closed, and the list is whole again: that the port from the start is gone is one note, in the sum of its account
+    server.listen(&[4_444]);
+    let alerts = looks(&mut watch, NOW + 60_000, 2 * PORT_GONE_MS / 1_000);
+    assert!(alerts.iter().any(|alert| alert.what == What::NotAll { left: changes(Weight::Note, 1) }), "{:?}", sentences(&alerts));
+    watch.write_state(NOW + 90_000);
+    assert_eq!(state().left_out, []);
+}
+
+#[test]
+fn a_list_that_is_too_short_is_told_once_and_again_when_it_doubled_also_after_a_new_start() {
+    let server = Server::new();
+    let of_account = |count: u16| server.listen_as((1_000..1_000 + count).map(|port| (port, 1_001)));
+    let left = |alerts: &[Alert]| alerts.iter().filter_map(|alert| if let What::NotAll { left: LeftOut { list: List::Ports, count, .. } } = &alert.what { Some(*count) } else { None }).collect::<Vec<_>>();
+    of_account(522);
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(left(&alerts), [10]);
+    of_account(531);
+    assert_eq!(left(&looks(&mut watch, NOW, 90)), Vec::<u64>::new());
+    drop(watch);
+    let (mut watch, alerts) = server.begin(NOW + 100_000);
+    assert_eq!(left(&alerts), Vec::<u64>::new());
+    of_account(532);
+    assert_eq!(left(&looks(&mut watch, NOW + 100_000, 1)), [20]);
+}
+
+#[test]
+fn copies_of_one_account_take_no_place_from_another_one_and_the_first_ones_stay_for_a_week() {
+    let server = Server::new();
+    let (watch, _) = server.begin(NOW);
+    let whose = Whose::of(crate::help::owner_of(&server.root.0));
+    let kept = server.net.desk_one().own_folder().join("kept");
+    let other = if whose == Whose::Root { "1001" } else { "root" };
+    (0..COPIES.root).for_each(|number| crate::desk::write(&kept.join(format!("{NOW}-{other}-{number:012}")), b"x").unwrap());
+    let copy = |name: &str, now: u64| watch.copy(&Item::new(Kind::Login, server.root.write(name, "x").to_string_lossy()), now);
+    for number in 0..COPIES.of(whose) {
+        assert!(matches!(copy(&format!("a{number}"), NOW + number as u64), Copied::Kept), "{number}");
+    }
+    assert!(matches!(copy("late", NOW + 100), Copied::NoPlace(of) if of == whose));
+    assert!(copy("late", NOW + 100).line().unwrap().contains(&whose.word()));
+    // the copy of `a0` is older than a week, the one of `a1` is not yet
+    assert!(matches!(copy("later", NOW + COPY_MS + 1), Copied::Kept));
+    assert!(matches!(copy("latest", NOW + COPY_MS + 1), Copied::NoPlace(_)));
+    server.root.write("long", vec![0; 1 + (1 << 20)]);
+    assert!(matches!(watch.copy(&Item::new(Kind::Login, server.root.0.join("long").to_string_lossy()), NOW), Copied::TooLong));
 }
 
 #[test]
