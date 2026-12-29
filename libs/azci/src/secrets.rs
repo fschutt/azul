@@ -722,6 +722,7 @@ fn person_is_here(agent: bool, wanted: &Wanted, more: &[String], ask: crate::per
         Answer::Yes => Ok(()),
         Answer::No => Err("secrets: the answer was not yes, the job gets none".to_string()),
         Answer::Nobody(why) => Err(format!("secrets: {why}: the job gets none until a person says yes")),
+        Answer::TooLong(why) => Err(format!("secrets: {why}")),
     }
 }
 
@@ -1260,7 +1261,7 @@ fn seen_by_a_person(reason: &str) -> Result<(), String> {
     match asks(&Question::new(format!("AzCI is asked to {reason}."), reason)) {
         Answer::Yes => Ok(()),
         Answer::No => Err("not confirmed".to_string()),
-        Answer::Nobody(why) => Err(why),
+        Answer::Nobody(why) | Answer::TooLong(why) => Err(why),
     }
 }
 

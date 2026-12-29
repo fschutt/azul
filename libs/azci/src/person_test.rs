@@ -158,7 +158,7 @@ fn a_question_that_nobody_would_read_to_its_end_is_not_asked() {
     let question = Question::new(text.clone(), &text).or("make the azci.json shorter");
     for way in [Way::Dialog, Way::Window] {
         let mut program = Program::default();
-        let Answer::Nobody(why) = by(way, &question, &unknown(), &mut program) else { panic!("{way:?}: somebody said something") };
+        let Answer::TooLong(why) = by(way, &question, &unknown(), &mut program) else { panic!("{way:?}: somebody said something") };
         assert!(program.asked.is_empty() && why.contains("pages") && why.ends_with("make the azci.json shorter"), "{way:?}: {why}");
     }
 }

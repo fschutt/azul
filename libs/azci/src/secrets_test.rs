@@ -259,6 +259,7 @@ fn an_agent_gets_the_secrets_of_a_run_only_when_a_person_types_yes() {
         assert!(refusal.unwrap_err().contains("nobody is there"));
         assert!(asked.len() == 1 && asked[0].text.contains("DEPLOY_TOKEN, NPM_TOKEN") && asked[0].reason.contains("DEPLOY_TOKEN, NPM_TOKEN"), "{asked:?}");
         assert!(person_is_here(agent, &wanted, &[], &mut |_| Answer::No).is_err());
+        assert_eq!(person_is_here(agent, &wanted, &[], &mut |_| Answer::TooLong("too many pages: name fewer".to_string())), Err("secrets: too many pages: name fewer".to_string()));
         assert_eq!(person_is_here(agent, &wanted, &[], &mut |_| Answer::Yes), Ok(()));
     }
 }

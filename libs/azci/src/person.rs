@@ -57,6 +57,8 @@ pub enum Answer {
     No,
     /// Nobody was asked, or nobody showed himself, and why.
     Nobody(String),
+    /// Nobody was asked, because the question has more pages than a person reads. What to do instead: the same question again ends in the same way.
+    TooLong(String),
 }
 
 /// Asks a [`Question`].
@@ -146,7 +148,7 @@ fn by(way: Way, question: &Question, caller: &Caller, means: &mut dyn Means) -> 
         Way::Dialog | Way::Window => {
             let pages = match Pages::of(&question.reason) {
                 Ok(pages) => pages,
-                Err(too_long) => return Answer::Nobody(format!("{too_long}: {}", question.instead)),
+                Err(too_long) => return Answer::TooLong(format!("{too_long}: {}", question.instead)),
             };
             means.show(&question.text);
             if way == Way::Dialog { means.dialog(&pages) } else { means.window(&question.reason, &pages) }

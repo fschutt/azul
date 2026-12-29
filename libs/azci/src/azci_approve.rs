@@ -802,6 +802,7 @@ pub fn add(store: &Store, clone: &Path, ask: AskPerson) -> Added {
         Answer::Yes => accept_here(store, &proposal).map_or_else(Added::Waits, |()| Added::Approved),
         Answer::No => Added::Refused,
         Answer::Nobody(why) => Added::Waits(format!("{why}: a person approves it (azci config approve)\n{}", proposal.sheet())),
+        Answer::TooLong(why) => Added::Waits(format!("{why}\n{}", proposal.sheet())),
     }
 }
 
@@ -924,6 +925,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                     Answer::Yes => accept_here(store, &proposal)?,
                     Answer::No => return Err("the approval stays as it was".to_string()),
                     Answer::Nobody(why) => return Err(format!("{why}: a person approves this at a terminal (azci config approve)\n{}", proposal.sheet())),
+                    Answer::TooLong(why) => return Err(format!("{why}\n{}", proposal.sheet())),
                 },
             }
             Ok(0)
