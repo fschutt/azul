@@ -138,6 +138,7 @@
 1 iso/crates/azinit/src/s3d/store/mod.rs
 3 iso/crates/azinit/src/s3d/upgrade.rs
 1 iso/crates/azinit/src/util/logging.rs
+1 iso/crates/azlin-node-setup/src/server.rs | read by the compiler, not by the program: the keys of the release that a build trusts
 1 iso/crates/azlin-proto/src/mutants.rs
 1 iso/crates/azlin-proto/src/pins.rs
 1 iso/crates/azlin-proto/src/pins/gate/kit/judgement.rs
