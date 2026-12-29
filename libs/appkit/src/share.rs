@@ -74,6 +74,16 @@ impl CopyAnswer {
     }
 }
 
+impl From<ExportResult> for CopyAnswer {
+    fn from(answer: ExportResult) -> Self {
+        match (answer.saved_as.into_option(), answer.error.into_option()) {
+            (Some(name), _) => Self::Saved(name.as_str().to_string()),
+            (None, Some(why)) => Self::Failed(why.as_str().to_string()),
+            (None, None) => Self::Cancelled,
+        }
+    }
+}
+
 /// Opens the system's "Save as" for a copy of `bytes` named `name` (`mime` is its type): the desktop's dialog, the phone's document picker.
 /// The person chooses the place; `on_result` is resumed with `data` and the answer, which [`copy_answer`] reads.
 pub fn save_copy(name: &str, mime: &str, bytes: Vec<u8>, data: RefAny, on_result: ResumeCallbackType) {
@@ -222,16 +232,12 @@ fn answer_received(data: &mut RefAny, info: &mut CallbackInfo, answer: ReceivedA
     then(&mut app, info, answer)
 }
 
-/// The answer of a "Save a copy" dialog.
+/// The answer of a "Save a copy" dialog, as the library handed it to the callback. With a linked libazul only the library can put one
+/// into a `RefAny`: an `ExportResult` that an app wraps itself has another type there. A test uses `CopyAnswer::from`.
 pub fn copy_answer(result: RefAny) -> CopyAnswer {
-    ExportResult::downcast(result).into_option().map_or_else(
-        || CopyAnswer::Failed(l10n::t(COPY_NO_ANSWER_KEY)),
-        |answer| match (answer.saved_as.into_option(), answer.error.into_option()) {
-            (Some(name), _) => CopyAnswer::Saved(name.as_str().to_string()),
-            (None, Some(why)) => CopyAnswer::Failed(why.as_str().to_string()),
-            (None, None) => CopyAnswer::Cancelled,
-        },
-    )
+    ExportResult::downcast(result)
+        .into_option()
+        .map_or_else(|| CopyAnswer::Failed(l10n::t(COPY_NO_ANSWER_KEY)), CopyAnswer::from)
 }
 
 /// The kit's key of the sentence for a copy that was saved.

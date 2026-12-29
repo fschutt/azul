@@ -34,6 +34,7 @@ fn accessibility(dom: &Dom) -> Option<&AccessibilityInfo> {
 
 #[test]
 fn the_keyboard_and_a_press_reach_the_mark() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let help = help_mark(WORDS);
     let mark = mark(&help).expect("the keyboard reaches it");
     let heard: Vec<EventFilter> = mark.root.callbacks.as_slice().iter().map(|cb| cb.event).collect();
@@ -46,6 +47,7 @@ fn the_keyboard_and_a_press_reach_the_mark() {
 
 #[test]
 fn a_screen_reader_hears_the_words_as_the_description() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let help = help_mark(WORDS);
     let info = mark(&help).and_then(accessibility).expect("the mark says what it is");
     assert_eq!(info.description, OptionString::Some(WORDS.into()));
@@ -54,6 +56,7 @@ fn a_screen_reader_hears_the_words_as_the_description() {
 
 #[test]
 fn the_title_stands_before_the_mark() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let row = with_help(Dom::create_span_with_text("Move DNS to Cloudflare"), WORDS);
     assert_eq!(row.children.as_slice().len(), 2);
 }
