@@ -16,14 +16,16 @@ use std::time::Duration;
 
 use rustix::mount::MountFlags;
 
-use azlin_proto::node_toml::NodeToml;
 use azlin_proto::units::ByteSize;
 
 use super::beneath::{Beneath, Kind};
 use super::census::Census;
 use super::disks;
+use super::own_settings;
 use super::parse::BootedPartition;
 use super::sys::Bounded;
+use super::upgrade::current_slot;
+use crate::s3d::admin::Files;
 
 pub const FW_CFG: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/azlin/node.toml/raw";
 pub const ESP_MOUNT: &str = "/boot/esp";
@@ -38,7 +40,8 @@ const ESP_MOUNT_LIMIT: Duration = Duration::from_secs(30);
 pub enum Source {
     /// QEMU's fw_cfg, set on the host. The node cannot change it.
     FwCfg,
-    /// `azlin/node.toml` on the ESP. The only source init can write changes back to.
+    /// The node.toml of the running release on the ESP ([`own_settings`]). The only source init can write
+    /// changes back to.
     Esp,
     /// A cloud's metadata service. The node cannot change it.
     Metadata,
@@ -56,7 +59,7 @@ pub enum Looked {
     Unavailable(String),
 }
 
-/// What reading `azlin/node.toml` of one volume came to.
+/// What reading the node.toml of one volume came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum OnVolume {
     /// The file.
@@ -439,16 +442,27 @@ fn node_toml_from(
     Looked::Nothing(notes)
 }
 
-/// `azlin/node.toml` under the mounted volume `root`.
-fn read_node_toml(root: &std::path::Path) -> OnVolume {
-    let path = root.join("azlin/node.toml");
-    match crate::util::safe_fs::read_regular_string(&path, 1 << 20) {
-        Ok(s) if s.trim().is_empty() => OnVolume::Without,
-        Ok(s) => OnVolume::Has(s),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OnVolume::Without,
-        Err(e) => OnVolume::Unreadable(format!("{}: {e}", path.display())),
+/// The node.toml for the release in `slot` under the mounted volume `root`.
+fn read_node_toml(root: &std::path::Path, slot: &str) -> OnVolume {
+    if let Some(said) = own_settings::passed_over(root, slot) {
+        crate::initwarn!("{said}");
+    }
+    match own_settings::look(root, slot) {
+        (_, Ok(text)) => OnVolume::Has(text),
+        (_, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => OnVolume::Without,
+        (file, Err(e)) => OnVolume::Unreadable(format!("{}: {e}", file.display())),
     }
 }
+
+/// How the ESP is mounted, whether to be read only or not: it holds no program that the running system
+/// starts, no device, and nothing that gives rights.
+pub const ESP_FLAGS: MountFlags = MountFlags::NOATIME
+    .union(MountFlags::NOSUID)
+    .union(MountFlags::NODEV)
+    .union(MountFlags::NOEXEC);
+/// Its files are for root alone (FAT knows no owner): node.toml holds the seed of the node. The kernel
+/// keeps this over a remount.
+const ESP_OPTIONS: &str = "umask=0077";
 
 /// Mounts the FAT volume `dev` read-only at `at`, within [`ESP_MOUNT_LIMIT`].
 fn mount_read_only(dev: &str, at: &str) -> Result<(), String> {
@@ -462,8 +476,8 @@ fn mount_read_only(dev: &str, at: &str) -> Result<(), String> {
                 &src,
                 &to,
                 "vfat",
-                MountFlags::RDONLY | MountFlags::NOATIME,
-                "",
+                ESP_FLAGS | MountFlags::RDONLY,
+                ESP_OPTIONS,
             )
         },
     );
@@ -538,7 +552,7 @@ impl Volumes for System {
         if let Err(why) = mount_main(&mut RealEsp, dev, notes) {
             return OnVolume::Unreadable(why);
         }
-        read_node_toml(std::path::Path::new(ESP_MOUNT))
+        read_node_toml(std::path::Path::new(ESP_MOUNT), &current_slot())
     }
 
     fn read_side(&mut self, dev: &str, notes: &mut Vec<String>) -> OnVolume {
@@ -555,7 +569,7 @@ impl Volumes for System {
         if let Err(why) = mount_read_only(dev, &at) {
             return OnVolume::Unreadable(why);
         }
-        let read = read_node_toml(std::path::Path::new(&at));
+        let read = read_node_toml(std::path::Path::new(&at), &current_slot());
         if let Err(e) = super::sys::umount(&at) {
             notes.push(format!("umount {at}: {e}"));
         }
@@ -582,9 +596,9 @@ pub(crate) fn changes_pending_in(dir: &std::path::Path) -> bool {
 }
 
 /// Applies the node.toml changes s3d asked for. s3d leaves each request as a JSON file in
-/// `/run/azlin/config/`. init writes the change into `azlin/node.toml` of the volumes that hold THIS
-/// node's node.toml - the booted one and any copy on another disk of the node - and into
-/// `/run/azlin/node.toml`, which s3d reads. A node.toml of another node (an old boot disk moved
+/// `/run/azlin/config/`. init writes the change into the node.toml of the volumes that hold THIS
+/// node's - the booted one and any copy on another disk of the node - and into `/run/azlin/node.toml`,
+/// init's own copy. A node.toml of another node (an old boot disk moved
 /// with `node move --keep-data`, a stick someone lent, the disk of a node that was replaced) is
 /// never written: the change carries this node's control token, admin hash and master keys. When
 /// node.toml did not come from an ESP there is nowhere to keep a change, so every request is
@@ -600,18 +614,17 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
 }
 
 /// What answering the requests in a directory needs of the machine it runs on: the files to write
-/// (and the disks' state that takes), the hand-over of init's copy to s3d, and letting go. The
+/// (and the disks' state that takes), the rights of init's own copy, and letting go. The
 /// machine's ([`Machine`]), and the pair tests' own: `answer_in` is the whole of init's answering
 /// bar these three, so a test that calls it exercises the sweep, the refusal, the answer and the
 /// order of the rest as init runs them (X-DELTA-NODE-INIT-18: `config_dir_pair` re-implemented
 /// them, and removing any of them from the code that runs passed).
 pub(crate) trait ChangeSite {
-    /// The files this node's change is written to, `/run/azlin/node.toml` (s3d's copy) last; or
-    /// why there are none (the refusal s3d passes on to the operator). Whatever it took to get them
-    /// is held until [`ChangeSite::release`].
-    fn targets(&mut self) -> Result<Vec<std::path::PathBuf>, String>;
-    /// s3d's copy was rewritten (root-owned): s3d must be able to read it, and not change it.
-    fn hand_over(&mut self);
+    /// The files this node's change is written to; or why there are none (the refusal s3d passes on to
+    /// the operator). Whatever it took to get them is held until [`ChangeSite::release`].
+    fn targets(&mut self) -> Result<Files, String>;
+    /// `/run/azlin/node.toml` was written anew: it becomes init's own again, to be read only.
+    fn keep_copy(&mut self);
     /// Everything is written, or nothing is: flush what was written, let go of what was mounted. Also
     /// after a [`ChangeSite::targets`] that failed.
     fn release(&mut self);
@@ -621,7 +634,7 @@ pub(crate) trait ChangeSite {
 /// answered. The steps and their order: nothing to do without a request; what s3d planted that is
 /// no regular file is swept away; a node.toml that did not come from the ESP is refused whole, in
 /// words; the files are made ready ([`ChangeSite::targets`]), and refused whole when there are
-/// none; the requests are answered on them; s3d's copy is handed over; then the site lets go.
+/// none; the requests are answered on them; init's copy gets its rights; then the site lets go.
 pub(crate) fn answer_in(
     dir: &std::path::Path,
     source: Option<Source>,
@@ -632,18 +645,18 @@ pub(crate) fn answer_in(
     }
     sweep_non_regular(dir);
     if let Some(why) = refusal(source) {
-        return crate::s3d::admin::answer_requests(dir, &[], Some(why));
+        return crate::s3d::admin::answer_requests(dir, &Files::default(), Some(why));
     }
     let targets = match site.targets() {
         Ok(targets) => targets,
         Err(why) => {
-            let n = crate::s3d::admin::answer_requests(dir, &[], Some(&why));
+            let n = crate::s3d::admin::answer_requests(dir, &Files::default(), Some(&why));
             site.release();
             return n;
         }
     };
     let n = crate::s3d::admin::answer_requests(dir, &targets, None);
-    site.hand_over();
+    site.keep_copy();
     site.release();
     crate::initlog!(
         "node.toml: {n} change(s) from s3d, {} file(s)",
@@ -660,7 +673,7 @@ struct Machine {
 }
 
 impl ChangeSite for Machine {
-    fn targets(&mut self) -> Result<Vec<std::path::PathBuf>, String> {
+    fn targets(&mut self) -> Result<Files, String> {
         // whose files may be written: the node that runs on the node.toml in /run
         let me = own_owner()?;
         self.hold = Some(
@@ -670,43 +683,44 @@ impl ChangeSite for Machine {
         );
         let main = disks::mounted_source(ESP_MOUNT);
         self.side = mount_sides(main.as_deref());
-        let mut candidates = vec![(
+        let mut volumes = vec![(
             main.unwrap_or_else(|| ESP_MOUNT.to_string()),
-            std::path::Path::new(ESP_MOUNT).join(NODE_TOML_ON_ESP),
+            std::path::PathBuf::from(ESP_MOUNT),
         )];
-        candidates.extend(self.side.iter().map(|s| (s.dev.clone(), s.file.clone())));
-        let (mut targets, notes) = files_of_this_node(&me, &candidates);
+        volumes.extend(
+            self.side
+                .iter()
+                .map(|s| (s.dev.clone(), s.at.clone().into())),
+        );
+        let (mut files, notes) = files_on(&me, &volumes, &current_slot());
         for note in &notes {
             crate::initwarn!("node.toml change: {note}");
         }
         // a side volume that is this node's goes read-write; the others stay as they were mounted
         for s in &mut self.side {
-            if !targets.contains(&s.file) {
+            let on_it = |file: &std::path::PathBuf| file.starts_with(&s.at);
+            if !files.of_this_release.iter().any(on_it) {
                 continue;
             }
             match remount_rw(&s.at) {
                 Ok(()) => s.writable = true,
                 Err(why) => {
                     crate::initwarn!("{why}; its node.toml is not changed");
-                    targets.retain(|t| *t != s.file);
+                    files.of_this_release.retain(|file| !on_it(file));
+                    files.of_others.retain(|file| !on_it(file));
                 }
             }
         }
-        if targets.is_empty() {
+        if files.of_this_release.is_empty() {
             return Err(nowhere_to_keep(&me, &notes));
         }
-        targets.push(std::path::PathBuf::from(super::NODE_TOML));
-        Ok(targets)
+        files.of_this_release.push(super::NODE_TOML.into());
+        Ok(files)
     }
 
-    fn hand_over(&mut self) {
-        // answer_requests wrote a new root-owned /run/azlin/node.toml. s3d must be able to read it,
-        // but not change it.
-        if let Err(e) = super::hand_to_s3d(super::NODE_TOML, super::S3D_OWNER) {
-            crate::initwarn!(
-                "{}: {e}: s3d may not read the changed node.toml",
-                super::NODE_TOML
-            );
+    fn keep_copy(&mut self) {
+        if let Err(e) = super::keep_for_init(super::NODE_TOML, super::ROOT) {
+            crate::initwarn!("{}: its rights: {e}", super::NODE_TOML);
         }
     }
 
@@ -728,17 +742,12 @@ impl ChangeSite for Machine {
     }
 }
 
-/// node.toml on a volume, below its mount point.
-const NODE_TOML_ON_ESP: &str = "azlin/node.toml";
-
 /// A volume other than the booted one, mounted on the side for a node.toml change.
 struct Side {
     /// The device.
     dev: String,
     /// Where it is mounted.
     at: String,
-    /// Its node.toml, mounted.
-    file: std::path::PathBuf,
     /// It was remounted read-write: the change is written to it, and it is flushed.
     writable: bool,
 }
@@ -764,7 +773,6 @@ fn mount_sides(main: Option<&str>) -> Vec<Side> {
         match mount_read_only(dev, &at) {
             Ok(()) => side.push(Side {
                 dev: dev.clone(),
-                file: std::path::Path::new(&at).join(NODE_TOML_ON_ESP),
                 at,
                 writable: false,
             }),
@@ -781,7 +789,7 @@ fn remount_rw(at: &str) -> Result<(), String> {
         &format!("remount:{at}"),
         "mount-esp",
         ESP_MOUNT_LIMIT,
-        move || super::sys::remount(&target, MountFlags::NOATIME, ""),
+        move || super::sys::remount(&target, ESP_FLAGS, ""),
     );
     match done {
         Bounded::Done(Ok(())) => Ok(()),
@@ -801,13 +809,13 @@ struct Owner {
 }
 
 impl Owner {
-    /// The owner the node.toml text `text` names; why not when it does not parse (the parser's
-    /// words, never a line of the text).
+    /// The owner the node.toml text `text` names, of whichever release it is; why not when it does not
+    /// parse (never a line of the text).
     fn of(text: &str) -> Result<Owner, String> {
-        let t = NodeToml::parse(text).map_err(|e| e.to_string())?;
+        let named = azlin_proto::node_toml::Named::parse(text).map_err(|e| e.to_string())?;
         Ok(Owner {
-            node_id: t.node_id,
-            keys: t.seed.public_keys(),
+            node_id: named.node_id,
+            keys: named.seed.public_keys(),
         })
     }
 }
@@ -827,6 +835,36 @@ fn own_owner_at(path: &std::path::Path) -> Result<Owner, String> {
         )
     })?;
     Owner::of(&text).map_err(|why| format!("this node's own node.toml does not parse: {why}"))
+}
+
+/// The files of the node `me` on `volumes` (a name to say each by, and where it is mounted), for a change
+/// that the release in `slot` makes; and what is to be said about files of others. A volume whose own
+/// node.toml is another node's gives none.
+fn files_on(
+    me: &Owner,
+    volumes: &[(String, std::path::PathBuf)],
+    slot: &str,
+) -> (Files, Vec<String>) {
+    let mut files = Files::default();
+    let mut notes = Vec::new();
+    for (name, root) in volumes {
+        let (own, _) = own_settings::look(root, slot);
+        let (this, mut said) = files_of_this_node(me, &[(name.clone(), own)]);
+        notes.append(&mut said);
+        if this.is_empty() {
+            continue;
+        }
+        files.of_this_release.extend(this);
+        let others = own_settings::others(root, slot);
+        let others: Vec<_> = others
+            .into_iter()
+            .map(|file| (name.clone(), file))
+            .collect();
+        let (others, mut said) = files_of_this_node(me, &others);
+        notes.append(&mut said);
+        files.of_others.extend(others);
+    }
+    (files, notes)
 }
 
 /// The files of `candidates` (a name to say the volume by, and where its node.toml is) that belong
@@ -1048,13 +1086,14 @@ admin = 9100
             }
             let text: String = text.into_iter().collect();
             let strict = NodeToml::parse(&text);
-            let lenient = super::super::logship::ship_config(&text);
+            let lenient = super::super::logship::settings_of(&text);
             if let Ok(n) = strict {
-                if !n.control_token.expose().trim().is_empty() {
+                let token = n.logs.as_ref().map_or(&n.control_token, |logs| &logs.token);
+                if !token.expose().trim().is_empty() {
                     let l = lenient.expect("the lenient reading of a file the strict one took");
                     assert_eq!(
-                        (l.node_id, l.token.expose().as_str()),
-                        (n.node_id, n.control_token.expose().trim())
+                        (l.node_id, l.database.token().expose().as_str()),
+                        (n.node_id, token.expose().trim())
                     );
                 }
             }
@@ -1460,28 +1499,32 @@ admin = 9100
     fn b7_5_a_volume_reads_as_has_without_or_unreadable() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(
-            read_node_toml(root.path()),
+            read_node_toml(root.path(), "a"),
             OnVolume::Without,
             "no azlin/ at all"
         );
         std::fs::create_dir_all(root.path().join("azlin")).unwrap();
-        assert_eq!(read_node_toml(root.path()), OnVolume::Without, "no file");
+        assert_eq!(
+            read_node_toml(root.path(), "a"),
+            OnVolume::Without,
+            "no file"
+        );
         let file = root.path().join("azlin/node.toml");
         std::fs::write(&file, "  \n").unwrap();
         assert_eq!(
-            read_node_toml(root.path()),
+            read_node_toml(root.path(), "a"),
             OnVolume::Without,
             "an empty file"
         );
         std::fs::write(&file, "node_id = 7\n").unwrap();
         assert_eq!(
-            read_node_toml(root.path()),
+            read_node_toml(root.path(), "a"),
             OnVolume::Has("node_id = 7\n".into())
         );
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         assert!(
-            matches!(read_node_toml(root.path()), OnVolume::Unreadable(_)),
+            matches!(read_node_toml(root.path(), "a"), OnVolume::Unreadable(_)),
             "a directory is no node.toml"
         );
     }
@@ -1717,7 +1760,7 @@ admin = 9100
     ) -> (String, std::path::PathBuf) {
         let root = dir.join(name);
         std::fs::create_dir_all(root.join("azlin")).unwrap();
-        let file = root.join(NODE_TOML_ON_ESP);
+        let file = root.join("azlin/node.toml");
         if let Some(text) = text {
             std::fs::write(&file, text).unwrap();
         }
@@ -1743,7 +1786,7 @@ admin = 9100
         let reseeded = volume(dir.path(), "sdd1", Some(&reseeded_text));
         let broken = volume(dir.path(), "sde1", Some("node_id = [\n"));
         let blank = volume(dir.path(), "sdf1", None);
-        let (mut targets, notes) = files_of_this_node(
+        let (targets, notes) = files_of_this_node(
             &me,
             &[
                 booted.clone(),
@@ -1781,7 +1824,11 @@ admin = 9100
         // the change, answered as init answers it: on the targets and the copy s3d reads
         let run = dir.path().join("run-node.toml");
         std::fs::write(&run, &mine).unwrap();
-        targets.push(run.clone());
+        let mut targets = Files {
+            of_this_release: targets,
+            of_others: vec![],
+        };
+        targets.of_this_release.push(run.clone());
         let requests = dir.path().join("config");
         std::fs::create_dir_all(&requests).unwrap();
         let request = crate::s3d::admin::ConfigRequest {
@@ -1832,6 +1879,42 @@ admin = 9100
             notes.is_empty(),
             "a volume without the file says nothing: {notes:?}"
         );
+    }
+
+    /// A volume of this node holds a node.toml for each release. The one the running release starts with
+    /// takes a change whole, the others what they know. On a volume whose own file is another node's,
+    /// also a file in a slot that names this node is left alone.
+    #[test]
+    fn a_volume_gives_the_file_of_the_running_release_and_those_of_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = toml_of(7, 1, "t");
+        let me = Owner::of(&mine).unwrap();
+        let slot = |name: &str, slot: &str, text: &str| {
+            let file = dir
+                .path()
+                .join(name)
+                .join(format!("azlin/slot-{slot}/node.toml"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+            file
+        };
+        let (name, installed) = volume(dir.path(), "sda2", Some(&mine));
+        // the release in slot b has a name that this one does not know
+        let of_b = slot("sda2", "b", &format!("{mine}a_new_name = 1\n"));
+        let own = [(name, dir.path().join("sda2"))];
+        let (files, notes) = files_on(&me, &own, "a");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(files.of_this_release, [installed.clone()]);
+        assert_eq!(files.of_others, [of_b.clone()]);
+        let (files, _) = files_on(&me, &own, "b");
+        assert_eq!(files.of_this_release, [of_b]);
+        assert_eq!(files.of_others, [installed]);
+
+        let (name, _) = volume(dir.path(), "sdb1", Some(&toml_of(9, 2, "their-token")));
+        slot("sdb1", "b", &mine);
+        let (files, notes) = files_on(&me, &[(name, dir.path().join("sdb1"))], "a");
+        assert!(files.is_empty(), "{files:?}");
+        assert!(notes[0].contains("node 9"), "{notes:?}");
     }
 
     /// X-DELTA-NODE-INIT-8: with no file of this node on any volume the change is refused, in words
@@ -1888,17 +1971,17 @@ admin = 9100
 
     /// A site of the test: the files it offers (or why none), and what it was asked to do.
     struct Offered {
-        files: Result<Vec<std::path::PathBuf>, String>,
+        files: Result<Files, String>,
         events: Vec<&'static str>,
     }
 
     impl ChangeSite for Offered {
-        fn targets(&mut self) -> Result<Vec<std::path::PathBuf>, String> {
+        fn targets(&mut self) -> Result<Files, String> {
             self.events.push("targets");
             self.files.clone()
         }
-        fn hand_over(&mut self) {
-            self.events.push("hand over");
+        fn keep_copy(&mut self) {
+            self.events.push("keep copy");
         }
         fn release(&mut self) {
             self.events.push("release");
@@ -1907,13 +1990,13 @@ admin = 9100
 
     /// X-DELTA-NODE-INIT-18: the answering was inline in a function that mounts disks, and the pair
     /// test built its own copy of the sweep, the refusal and the answer. `answer_in` is the whole
-    /// of it bar the disks: the site is asked for its files, the requests are answered on them, s3d's
-    /// copy is handed over and the site let go of - in that order; a site with no files gets the
-    /// requests refused whole, in its words, and is let go of without a hand-over; a node.toml that
+    /// of it bar the disks: the site is asked for its files, the requests are answered on them, init's
+    /// copy gets its rights and the site is let go of - in that order; a site with no files gets the
+    /// requests refused whole, in its words, and is let go of with its copy as it was; a node.toml that
     /// did not come from the ESP is refused before the site is touched; and with no request there
     /// is nothing to do. What s3d planted is swept first.
     #[test]
-    fn x_delta_node_init_18_answer_in_runs_the_sweep_the_answer_the_hand_over_and_the_release() {
+    fn x_delta_node_init_18_answer_in_runs_the_sweep_the_answer_the_copy_and_the_release() {
         use crate::s3d::admin::ConfigRequest;
         let setup = || {
             let dir = tempfile::tempdir().unwrap();
@@ -1936,23 +2019,23 @@ admin = 9100
             };
             (dir, requests, file, ask)
         };
-        // files: answered on them, handed over, released; the planted link is swept, not answered
+        // files: answered on them, the copy kept, released; the planted link is swept, not answered
         let (dir, requests, file, ask) = setup();
         ask("r1");
         std::os::unix::fs::symlink(dir.path().join("elsewhere"), requests.join("planted.json"))
             .unwrap();
         let mut site = Offered {
-            files: Ok(vec![file.clone()]),
+            files: Ok(Files::only(&file)),
             events: Vec::new(),
         };
         assert_eq!(answer_in(&requests, Some(Source::Esp), &mut site), 1);
-        assert_eq!(site.events, ["targets", "hand over", "release"]);
+        assert_eq!(site.events, ["targets", "keep copy", "release"]);
         assert!(requests.join("r1.done").exists());
         assert!(!requests.join("planted.json").exists() && !requests.join("planted.done").exists());
         assert!(std::fs::read_to_string(&file)
             .unwrap()
             .contains("admin_token_set_at = 9"));
-        // no files: refused in the site's words, released, never handed over
+        // no files: refused in the site's words, released, the copy as it was
         let (_dir, requests, file, ask) = setup();
         ask("r2");
         let mut site = Offered {
@@ -1972,7 +2055,7 @@ admin = 9100
         let (_dir, requests, _file, ask) = setup();
         ask("r3");
         let mut site = Offered {
-            files: Ok(Vec::new()),
+            files: Ok(Files::default()),
             events: Vec::new(),
         };
         assert_eq!(answer_in(&requests, Some(Source::Metadata), &mut site), 1);
@@ -1984,7 +2067,7 @@ admin = 9100
         // no request: nothing is done, not even the site's targets
         let (_dir, requests, _file, _ask) = setup();
         let mut site = Offered {
-            files: Ok(Vec::new()),
+            files: Ok(Files::default()),
             events: Vec::new(),
         };
         assert_eq!(answer_in(&requests, Some(Source::Esp), &mut site), 0);

@@ -63,6 +63,7 @@ fn x_ar4_9_a_vm_node_of_the_stack_records_its_own_overrides() {
         shape_of(&toml),
         [
             "dev-virtual-disks",
+            "dev-peer-ports",
             "ntp-off",
             "iroh-lookup-none",
             "firewall-off"
@@ -75,6 +76,10 @@ fn x_ar4_9_a_vm_node_of_the_stack_records_its_own_overrides() {
         toml.iroh.relays
     );
     assert_eq!(toml.iroh.port, None, "a VM keeps the fleet's fixed port");
+    // the second node and the fault proxy in front of it, as a VM finds them
+    for at in [port(17001) + 1, port(PROXY_BASE_PORT) + 1] {
+        assert!(toml.dev.peer_ports.contains(&at), "{at}");
+    }
     assert_eq!(toml.bind, None);
 }
 
@@ -111,11 +116,11 @@ fn x_ar4_13_the_environment_names_the_rows_no_node_can_report() {
         dev.shape(),
         [
             "dev-poll-interval",
+            "dev-disk-total",
             "bind",
             "firewall-off",
             "arg-fast-raft",
             "arg-max-volume-bytes",
-            "env-disk-total",
             "intervals-dev",
             "control-plane-engine"
         ],

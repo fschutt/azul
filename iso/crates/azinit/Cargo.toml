@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "azinit"
 path = "src/main.rs"
 
+# A lock can only be closed while a process has one thread, so this test has a `main` of its own.
+[[test]]
+name = "locks"
+harness = false
+
 [features]
 # Needed for "S3 over iroh" feature: S3 HTTP/1.1 requests, but on iroh streams, ALPN azlin/s3/1.
 iroh = ["dep:iroh", "dep:n0-error"]
@@ -90,6 +95,10 @@ log = { workspace = true }
 brotli = { workspace = true }
 async-trait = { workspace = true }
 time = { workspace = true }
+
+# The locks s3d and logship close on themselves (init/locks.rs): the filter of system calls and Landlock
+[target.'cfg(target_os = "linux")'.dependencies]
+azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

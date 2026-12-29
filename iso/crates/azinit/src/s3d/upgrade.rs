@@ -9,8 +9,10 @@
 //! - Under `init` (the image): the kernel and its evidence go to `/run/azlin/next/`, and `ready`
 //!   is the signal. init checks everything again, writes the other slot, loads the kernel with
 //!   `kexec_file_load` and kexecs into it.
-//! - As a plain process (`dev up`): the node re-executes itself with `AZLIN_RELEASE_OVERRIDE` set,
-//!   so the rolling-upgrade scenario can be tested without a kernel.
+//! - As a plain process (`dev up`): the node writes the version into [`NEXT_RELEASE`] beside its
+//!   node.toml and ends. The keeper of the local environment (`azctl node-keeper`) starts it again with
+//!   `--release VERSION`, so the rolling-upgrade scenario can be tested without a kernel. The node
+//!   cannot do it itself: its locks refuse the start of a program.
 //!
 //! A failed check is an error event; the node backs off and stays on its release.
 #![cfg_attr(
@@ -671,7 +673,76 @@ pub(crate) async fn drain(node: &Node) {
     tokio::time::sleep(Duration::from_secs(2)).await;
 }
 
-/// Under init: leave `ready` and wait to be stopped. As a process: become the new release in place.
+/// The file in which a node of the local environment names the release that it wants to be started as.
+/// It lies in the folder of the node's node.toml.
+pub const NEXT_RELEASE: &str = "next-release";
+
+/// The longest version in [`NEXT_RELEASE`].
+const NEXT_RELEASE_MAX: usize = 64;
+
+/// The version that the text of a [`NEXT_RELEASE`] file names.
+///
+/// # Errors
+/// The text is no version: letters, digits, `.`, `-`, `_` and `+`, 64 of them at most, the first a
+/// letter or a digit.
+pub fn next_release_of(text: &str) -> Result<String, String> {
+    let version = text.trim_end_matches('\n');
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+');
+    let begins = version.starts_with(|c: char| c.is_ascii_alphanumeric());
+    if begins && version.len() <= NEXT_RELEASE_MAX && version.chars().all(plain) {
+        Ok(version.to_string())
+    } else {
+        Err(format!("{NEXT_RELEASE} names no release"))
+    }
+}
+
+/// The release that the node wants to be started as; none when there is no such file.
+///
+/// # Errors
+/// The file does not read, or [`next_release_of`] refuses its text.
+pub fn read_next_release(file: &Path) -> Result<Option<String>, String> {
+    use std::io::Read as _;
+    let opened = match std::fs::File::open(file) {
+        Ok(opened) => opened,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let mut text = String::new();
+    // one line and a little more, so that a long file is refused and not read to its end
+    opened
+        .take(NEXT_RELEASE_MAX as u64 + 2)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    next_release_of(&text).map(Some)
+}
+
+/// Leaves `version` in the folder of the node.toml at `node_toml` for the keeper.
+///
+/// # Errors
+/// No release ([`next_release_of`]), or the file cannot be written.
+#[cfg(feature = "local")]
+fn leave_next_release(node_toml: &Path, version: &str) -> Result<(), String> {
+    next_release_of(version)?;
+    let file = node_toml.with_file_name(NEXT_RELEASE);
+    DurableFile::new(&file)
+        .replace(version.as_bytes())
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Takes away the version that an earlier run of the node at `node_toml` left for the keeper.
+///
+/// # Errors
+/// The file is there and cannot be removed.
+#[cfg(feature = "local")]
+pub(super) fn forget_next_release(node_toml: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(node_toml.with_file_name(NEXT_RELEASE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Under init: leave `ready` and wait to be stopped. As a process: leave the version for the keeper and
+/// end.
 pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     if super::platform::Platform::current().under_init() {
         ready_in(Path::new(NEXT_DIR), &plan.version)?;
@@ -689,27 +760,31 @@ pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
         }
         return Err("init did not take the handover within 10 minutes".into());
     }
-    #[cfg(unix)]
+    #[cfg(feature = "local")]
     {
-        use std::os::unix::process::CommandExt;
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let node_toml = super::NODE_TOML_PATH
+            .get()
+            .ok_or("this node was started without a node.toml")?;
+        leave_next_release(Path::new(node_toml), &plan.version)?;
         super::status::status_event(
             azlin_proto::events::EventKind::Upgrade,
-            format!("re-executing as release {} (process mode)", plan.version),
+            format!(
+                "ending, to be started as release {} (process mode)",
+                plan.version
+            ),
         );
         // the events not sent yet, this one included, wait on the first disk for the new
-        // release's start (LEDGER ST-18); exec keeps nothing of this process's memory
+        // release's start (LEDGER ST-18)
         super::status::save_unsent(&super::status::unsent_path(node));
-        let err = std::process::Command::new(exe)
-            .args(std::env::args().skip(1))
-            .env("AZLIN_RELEASE_OVERRIDE", &plan.version)
-            .exec();
-        Err(format!("exec: {err}"))
+        std::process::exit(0);
     }
-    #[cfg(not(unix))]
+    #[cfg(not(feature = "local"))]
     {
         let _ = node;
-        Err("in-place re-exec needs a Unix host".into())
+        Err(
+            "a node without init is one of the local test cluster, and this build starts none"
+                .into(),
+        )
     }
 }
 
@@ -1017,6 +1092,37 @@ pub async fn run(node: Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node of the local environment leaves the release it wants for the keeper, and its next start
+    /// takes the file away, so that a later stop does not bring it back.
+    #[cfg(feature = "local")]
+    #[test]
+    fn the_next_release_goes_through_a_file_beside_node_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let node_toml = dir.path().join("node.toml");
+        let file = dir.path().join(NEXT_RELEASE);
+        assert_eq!(read_next_release(&file), Ok(None));
+        leave_next_release(&node_toml, "v-chaos-7").unwrap();
+        assert_eq!(read_next_release(&file), Ok(Some("v-chaos-7".into())));
+        forget_next_release(&node_toml).unwrap();
+        assert_eq!(read_next_release(&file), Ok(None));
+        forget_next_release(&node_toml).unwrap();
+        assert!(leave_next_release(&node_toml, "two words").is_err());
+        assert_eq!(read_next_release(&file), Ok(None), "nothing was left");
+    }
+
+    #[test]
+    fn a_release_name_is_one_short_word() {
+        let longest = "9".repeat(NEXT_RELEASE_MAX);
+        for good in ["2026.12.30", "v-chaos-7", "1.0.0+a_b", longest.as_str()] {
+            assert_eq!(next_release_of(good), Ok(good.to_string()));
+        }
+        assert_eq!(next_release_of("9.9\n"), Ok("9.9".into()), "one line");
+        let longer = "9".repeat(NEXT_RELEASE_MAX + 1);
+        for bad in ["", "\n", "-x", "a b", "a/b", "a\nb", "é", longer.as_str()] {
+            assert!(next_release_of(bad).is_err(), "{bad:?}");
+        }
+    }
 
     /// The v1 gate opens only when every group this server acts for is whole and settled under
     /// the map epoch the node holds, with no repair waiting and no chunk lost; the block store's

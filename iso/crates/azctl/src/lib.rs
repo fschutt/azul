@@ -126,7 +126,7 @@ pub use ctl::api;
 /// their process ends, so they run only in a process of their own ([`Io::owns_process`]). They
 /// are dispatched before the ctl commands, so none may take a command's name (`lb` is the
 /// operator's Cloudflare command; the local balancer is `dev-lb`).
-const SERVER_ROLES: [&str; 8] = [
+const SERVER_ROLES: [&str; 9] = [
     "token",
     "dev-lb",
     "proxy",
@@ -134,6 +134,7 @@ const SERVER_ROLES: [&str; 8] = [
     "pay-sandbox",
     "local-db",
     "mock-host",
+    "node-keeper",
     "s3d",
 ];
 
@@ -146,8 +147,14 @@ const RUN_STACK: usize = 8 * 1024 * 1024;
 /// [`CANCELLED`] run of a command that only reads printed no document; one that changed something
 /// and ended itself at a checkpoint printed its error document (what it had changed: `completed`,
 /// `next`) before it returned [`CANCELLED`]. The run works on a thread of its own with
-/// [`RUN_STACK`], so any thread of the caller may start it.
+/// [`RUN_STACK`], so any thread of the caller may start it. On Linux `s3d` runs on the thread of the
+/// caller, and wants to be the only one ([`node`]).
 pub fn run(args: Vec<String>, io: Io) -> i32 {
+    #[cfg(all(feature = "local", target_os = "linux"))]
+    if args.first().is_some_and(|role| role == "s3d") {
+        let (_run, _entered) = ctx::begin(io);
+        return dispatch(args);
+    }
     // the run is handed over once its thread exists, so a thread the system refuses can still
     // be told on the run's own stderr
     let (hand, take) = std::sync::mpsc::channel::<(Vec<String>, Io)>();
@@ -177,6 +184,19 @@ pub fn run(args: Vec<String>, io: Io) -> i32 {
             1
         }
     }
+}
+
+/// A process-mode node of the local environment: azinit's S3 server, linked here, so no second
+/// binary is needed (`dev up --processes` starts it as `azctl s3d`). On Linux it closes its locks
+/// before the runtime starts (`azinit::init::locks`). They hold for the thread that closes them and
+/// for those that it starts, so a process with a second thread is refused.
+#[cfg(feature = "local")]
+fn node(args: &[String]) -> i32 {
+    // as the image's s3d: a guarded request may unwind, any other panic aborts (M05)
+    azinit::util::panics::install();
+    // a dev build runs any node (the suites'); what ships runs the local cluster's only
+    let begun = azinit::s3d::begin_local(args, azinit::s3d::LocalNodes::as_built());
+    ctx::block_on(async move { azinit::s3d::main_local(begun?).await })
 }
 
 /// The role `args` names, run.
@@ -216,19 +236,17 @@ fn dispatch(args: Vec<String>) -> i32 {
         // the watcher's test webhook and its tick (`dev up` and the stack start it)
         #[cfg(feature = "local")]
         Some("mock-host") => ctx::block_on(mocks::host_main(tail(&args))),
-        // a process-mode node of the local environment: azinit's S3 server, linked here, so no
-        // second binary is needed (`dev up --processes` starts it as `azctl s3d`)
+        // starts a node of the local environment again as the release it ended for (`dev up` starts it)
         #[cfg(feature = "local")]
-        Some("s3d") => {
-            // as the image's s3d: a guarded request may unwind, any other panic aborts (M05)
-            azinit::util::panics::install();
-            // a dev build runs any node (the suites'); what ships runs the local cluster's only
-            #[cfg(feature = "dev")]
-            let run = azinit::s3d::main(tail(&args));
-            #[cfg(not(feature = "dev"))]
-            let run = azinit::s3d::main_local(tail(&args));
-            ctx::block_on(run)
-        }
+        Some(ctl::keeper::ROLE) => match ctl::keeper::main(&tail(&args)) {
+            Ok(code) => code,
+            Err(e) => {
+                errln!("error: {e:#}");
+                2
+            }
+        },
+        #[cfg(feature = "local")]
+        Some("s3d") => node(&tail(&args)),
         Some("version") | Some("--version") | Some("-V") => {
             outln!("azctl {}{}", azlin_proto::version(), flavour());
             0
@@ -242,7 +260,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "local") {
-                    "|dev-lb|proxy|acme-mock|pay-sandbox|local-db|mock-host|s3d"
+                    "|dev-lb|proxy|acme-mock|pay-sandbox|local-db|mock-host|node-keeper|s3d"
                 } else {
                     ""
                 }

@@ -1631,6 +1631,9 @@ impl Ctl {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
+            log_level: Default::default(),
+            native: None,
+            logs: None,
         };
         // the seed stays kept until the caller wrote the node.toml it gets back (its seed with
         // it): a caller that fails before (a site that does not exist, a provider that does not

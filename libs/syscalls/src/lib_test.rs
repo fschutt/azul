@@ -1,7 +1,7 @@
 use super::*;
 
 /// The kernel's part: runs the filter over one call.
-fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
+pub(crate) fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
     let word = |at: u32| match at {
         0 => number,
         4 => way,
@@ -21,6 +21,7 @@ fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
             ABOVE => at += jump(held >= step.k),
             ANY_BIT => at += jump(held & step.k != 0),
             AND => held &= step.k,
+            JUMP => at += step.k as usize,
             ANSWER => return step.k,
             other => panic!("{other}"),
         }

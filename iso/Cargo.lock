@@ -461,6 +461,7 @@ dependencies = [
  "azlin-mesh",
  "azlin-proto",
  "azlin-sync-node",
+ "azlin-syscalls",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
@@ -1031,6 +1032,13 @@ dependencies = [
  "azlin-chain",
  "azlin-seams",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-syscalls"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

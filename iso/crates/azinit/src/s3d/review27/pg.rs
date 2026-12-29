@@ -114,7 +114,7 @@ async fn r08_orphan_shards_of_a_failed_write_are_not_counted_lost() {
 
 /// The size process mode gives a disk (`store::disk_total`), for this test's own disk only: it
 /// makes the disk full and gives it its filesystem back when it ends. Other tests running at the
-/// same time keep theirs (it once set the process's `AZLIN_DISK_TOTAL`).
+/// same time keep theirs (it once set a variable of the whole process).
 struct DiskTotal(std::path::PathBuf);
 
 impl DiskTotal {

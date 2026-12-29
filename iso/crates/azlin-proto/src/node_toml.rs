@@ -1,4 +1,10 @@
 //! `node.toml`: the node's identity and network configuration, provisioned once, never in the image (§4.8).
+//!
+//! **A key this release does not know is refused, with its name.** A misspelt `admin_form` once meant
+//! "no `admin_from`", and the node started with a setting nobody had chosen. Each release therefore
+//! has its settings file beside its kernel (`slot-a/node.toml`, `slot-b/node.toml`): an update writes
+//! the file of the new release and adds no key to the file of the old one, so a rollback starts with
+//! settings the old release can read.
 
 /// The metadata SSD's XFS label (REVIEW27 R01): `node provision --meta-disk` formats it, init
 /// mounts it at [`META_MOUNT`] (`iso/image/provision-rescue.sh` formats it by this name too).
@@ -251,6 +257,7 @@ use crate::keys::Seed;
 use crate::secret::Secret;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NodeToml {
     pub node_id: u64,
     pub seed: Seed,
@@ -298,6 +305,9 @@ pub struct NodeToml {
     /// Process mode only: bind address for the listeners (default `0.0.0.0` in the image, `127.0.0.1` locally).
     #[serde(default)]
     pub bind: Option<String>,
+    /// How much the node's programs write into the log.
+    #[serde(default)]
+    pub log_level: LogLevel,
     #[serde(default)]
     pub dev: Dev,
     /// "S3 over iroh": which relays the node's endpoint uses and whether it publishes its addresses.
@@ -325,11 +335,197 @@ pub struct NodeToml {
     /// How s3d shares the machine's memory: the object cache, the index caches, the reserve.
     #[serde(default)]
     pub memory: MemoryToml,
+    /// The door for `azlin/1`, the node's own protocol. Without the section the node opens no such
+    /// door.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeToml>,
+    /// Where the log shipper writes, with a token of its own. Without the section it writes with the
+    /// node's `control_token`, and the node's status says `logs-share-the-token`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<LogsToml>,
+}
+
+/// How much a program of the node writes into the log: node.toml's `log_level = "debug"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+    Trace,
+}
+
+/// The UDP port of the door for `azlin/1` on a server.
+pub const NATIVE_PORT: u16 = 12611;
+
+/// node.toml's `[native]`: the door for `azlin/1` and the keys whose credentials it takes.
+///
+/// ```toml
+/// [native]
+/// address = "every"
+/// port = 12611
+///
+/// [[native.anchors.identity]]
+/// group = 0
+/// key = "base64 of the public key"
+/// from = 1790000000
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeToml {
+    /// The address the door listens on: `"every"`, or one IP address.
+    pub address: ListenAddress,
+    /// The UDP port: [`NATIVE_PORT`] on a server. 0: the system picks one, so that several nodes of a
+    /// test run on one machine.
+    pub port: u16,
+    /// The keys the door trusts at its first start, before it has the anchors of the metadata group.
+    /// Without any it refuses every credential.
+    #[serde(default)]
+    pub anchors: AnchorsToml,
+}
+
+/// The address a door listens on: `"every"` or one IP address. `0.0.0.0` and `::` are refused, so
+/// that "every address" has one spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum ListenAddress {
+    /// Every address of the machine, IPv4 and IPv6.
+    Every,
+    /// This one only.
+    Only(std::net::IpAddr),
+}
+
+impl TryFrom<String> for ListenAddress {
+    type Error = String;
+
+    /// The error does not repeat the value: a secret may stand under the wrong key.
+    fn try_from(text: String) -> Result<ListenAddress, String> {
+        if text == "every" {
+            return Ok(ListenAddress::Every);
+        }
+        match text.parse::<std::net::IpAddr>() {
+            Ok(ip) if ip.is_unspecified() => {
+                Err("an address that stands for every address: write `every`".to_string())
+            }
+            Ok(ip) => Ok(ListenAddress::Only(ip)),
+            Err(_) => Err("neither `every` nor an IP address".to_string()),
+        }
+    }
+}
+
+impl From<ListenAddress> for String {
+    fn from(address: ListenAddress) -> String {
+        match address {
+            ListenAddress::Every => "every".to_string(),
+            ListenAddress::Only(ip) => ip.to_string(),
+        }
+    }
+}
+
+/// node.toml's `[native.anchors]`: the public keys a credential, an entitlement and an operator's
+/// order are checked with. Three lists, because a key that may sign the one may not sign the other.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnchorsToml {
+    /// The identity keys of the metadata groups: they certify the keys that sign credentials.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity: Vec<IdentityAnchor>,
+    /// The payments keys: they sign entitlements.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payments: Vec<KeyAnchor>,
+    /// The operator's keys: they sign orders to the node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operator: Vec<KeyAnchor>,
+}
+
+/// One identity key of one metadata group, and when it is trusted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityAnchor {
+    /// The number of the metadata group; the first one is 0.
+    pub group: u16,
+    /// The public key.
+    pub key: AnchorKey,
+    /// The first second the key is trusted.
+    pub from: crate::units::UnixSecs,
+    /// The first second it is no longer trusted. Without the key: until it is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<crate::units::UnixSecs>,
+}
+
+/// One key for payments or for the operator, and when it is trusted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyAnchor {
+    /// The public key.
+    pub key: AnchorKey,
+    /// The first second the key is trusted.
+    pub from: crate::units::UnixSecs,
+    /// The first second it is no longer trusted. Without the key: until it is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<crate::units::UnixSecs>,
+}
+
+/// The bytes of a public key, base64 in the file. How many bytes a key has is checked where the bytes
+/// become a key of `azlin-creds`, once, at the start of the node; here they are only bounded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct AnchorKey(Vec<u8>);
+
+/// The most bytes of an [`AnchorKey`]: an Ed25519 key with an ML-DSA-87 key (2,592 bytes) and room.
+pub const ANCHOR_KEY_MAX: usize = 4096;
+
+impl AnchorKey {
+    /// The key with these bytes; none for no bytes and for more than [`ANCHOR_KEY_MAX`].
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Option<AnchorKey> {
+        (!bytes.is_empty() && bytes.len() <= ANCHOR_KEY_MAX).then_some(AnchorKey(bytes))
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for AnchorKey {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<AnchorKey, String> {
+        // four characters stand for three bytes: a longer text is over the limit before it is read
+        if text.len() > ANCHOR_KEY_MAX.div_ceil(3) * 4 {
+            return Err(format!("a public key of more than {ANCHOR_KEY_MAX} bytes"));
+        }
+        crate::b64_decode(&text)
+            .and_then(AnchorKey::new)
+            .ok_or_else(|| "no public key in base64".to_string())
+    }
+}
+
+impl From<AnchorKey> for String {
+    fn from(key: AnchorKey) -> String {
+        crate::b64(&key.0)
+    }
+}
+
+/// node.toml's `[logs]`: the database the log shipper writes to, with a token that reaches the log's
+/// tables and nothing else of the node's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogsToml {
+    /// The database's URL (`libsql://...`).
+    pub address: String,
+    /// The token for it.
+    #[serde(serialize_with = "crate::secret::exposed")]
+    pub token: Secret<String>,
 }
 
 /// node.toml's `[memory]`: overrides of the memory budget s3d computes from `MemTotal` at start
 /// (`azinit::s3d::memory::budget`). Every field is optional; none set is the computed budget.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryToml {
     /// The object cache's size in bytes; 0 turns it off. None: its share of the free budget.
     #[serde(default)]
@@ -356,6 +552,7 @@ pub struct MemoryToml {
 /// node's private, provisioned file, so the target's password lives here and never in Turso. The
 /// password and the key are [`Secret`]s: a logged node.toml never carries them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct OffsiteToml {
     /// The target's base URL, ending in `/` (`https://dav.example.net/azlin/`), without the user
     /// and the password (they have fields of their own); https unless the target is this
@@ -407,6 +604,7 @@ pub struct OffsiteToml {
 /// so the log belongs on an SSD with power-loss protection, and a second copy on another device
 /// means losing the SSD loses nothing.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct MetaToml {
     /// The SSD's mount point (`/data/azlin-meta`): the Raft log, meta.db and its snapshots go in
     /// `meta/` under it, the data disks' indexes in `index/`. None: everything stays on the first
@@ -421,6 +619,7 @@ pub struct MetaToml {
 
 /// node.toml's `[map]`: where the node's trust in the cluster map starts.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MapToml {
     /// The operator's map keys, `g<N>:<base64 Ed25519 public key>` (`azctl map key show`). Empty:
     /// a dev build trusts the first key it sees and pins it; a release build takes no map until
@@ -454,6 +653,7 @@ impl Default for MapToml {
 /// and the admin port's TLS and token. The local stack turns it off (`enabled = false`); a
 /// release build refuses that and an empty `admin_from` ([`Firewall::policy`], OD6).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Firewall {
     /// init applies the ruleset at boot (off: no table, nothing filtered). On when unset.
     #[serde(default = "default_firewall_enabled")]
@@ -535,6 +735,7 @@ fn default_vswitch_mtu() -> u16 {
 /// is dialed at a peer's private address when both nodes have one (Turso `node_config`
 /// `vswitch_addr:<node id>`), else at its public one.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Vswitch {
     /// The VLAN id the provider shows for the private network.
     pub vlan_id: u16,
@@ -552,6 +753,7 @@ pub struct Vswitch {
 /// issue`, its key sealed to the block key) and is swapped on every control poll, without a
 /// restart.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Tls {
     /// TLS on `ports.s3`. Off (the default): plain HTTP on `ports.s3`, as process mode and the
     /// local VMs run.
@@ -579,6 +781,7 @@ pub struct Tls {
 /// published to and resolved from n0's DNS, iroh.link). A block that runs its own relay names it; a
 /// local stack names its relay and keeps its nodes out of n0's DNS.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Iroh {
     /// Relay URLs (`https://relay.example`); empty means n0's public relays when `address_lookup` is
     /// n0's, none otherwise.
@@ -614,6 +817,7 @@ impl Iroh {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Net {
     pub iface: String,
     #[serde(default)]
@@ -627,6 +831,7 @@ pub struct Net {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ports {
     pub s3: u16,
     pub cluster: u16,
@@ -645,6 +850,7 @@ impl Default for Ports {
 
 /// Knobs that exist only in `dev` builds and in tests (§16.4: clocks, faults).
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Dev {
     /// Report this release instead of the binary's version (canary routing tests, D53).
     #[serde(default)]
@@ -708,6 +914,15 @@ pub struct Dev {
     /// serving with no `liveness:` line, because its admin port answers for the whole start.
     #[serde(default)]
     pub start_delay_secs: Option<crate::units::Secs>,
+    /// The size every data directory of a plain process has: a directory has none of its own. The
+    /// tests that fill a disk set a small one. A node on real disks measures them.
+    #[serde(default)]
+    pub disk_total_bytes: Option<crate::units::ByteSize>,
+    /// The cluster ports of the other nodes, where they are not this node's own: a local VM reaches
+    /// each of them at a port of its host (`10.0.2.2:17002`). s3d connects only to ports that its
+    /// settings name.
+    #[serde(default)]
+    pub peer_ports: Vec<u16>,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: the public pool. A provider's own
@@ -822,6 +1037,22 @@ impl NodeToml {
     }
 }
 
+/// Whose node.toml it is. It reads from the file of any release: the names this one does not know do not
+/// count.
+#[derive(Debug, Deserialize)]
+pub struct Named {
+    pub node_id: u64,
+    pub seed: Seed,
+}
+
+impl Named {
+    /// # Errors
+    /// `s` is no TOML, or the number or the seed is missing or does not read.
+    pub fn parse(s: &str) -> Result<Named, ParseError> {
+        toml::from_str(s).map_err(|e: toml::de::Error| de_error(s, &e))
+    }
+}
+
 /// A TOML error in `s` as [`ParseError`]: where it is and what is wrong, never the text around
 /// it nor a value it quotes (node.toml holds the seed and the control token, ARCH27 K11-1, RF10:
 /// a value of the wrong type is named by serde with the value).
@@ -830,7 +1061,33 @@ fn de_error(s: &str, e: &toml::de::Error) -> ParseError {
     ParseError {
         line,
         column,
-        message: crate::scrub::serde_message(e.message().trim()),
+        message: without_a_pasted_name(&crate::scrub::serde_message(e.message().trim())),
+    }
+}
+
+/// No key of node.toml is longer than this.
+const KEY_NAME_MAX: usize = 40;
+
+/// `message` with the name of an unknown key only where it looks like one of ours: small letters,
+/// digits and `_`, at most [`KEY_NAME_MAX`]. A token pasted on a line of its own is such an unknown
+/// "key" to the parser, and this error goes into the log.
+#[must_use]
+pub fn without_a_pasted_name(message: &str) -> String {
+    const UNKNOWN: &str = "unknown field `";
+    let Some((name, rest)) = message
+        .strip_prefix(UNKNOWN)
+        .and_then(|after| after.split_once('`'))
+    else {
+        return message.to_string();
+    };
+    let ours = name.len() <= KEY_NAME_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if ours {
+        message.to_string()
+    } else {
+        format!("unknown field <value>{rest}")
     }
 }
 
@@ -839,10 +1096,10 @@ fn table_of(text: &str) -> Result<toml::Table, String> {
     toml::from_str(text).map_err(|e: toml::de::Error| de_error(text, &e).to_string())
 }
 
-/// `text` (a node.toml) with its top-level `key` set to `value`. Every other key - one
-/// [`NodeToml`] knows or one a newer release wrote - is kept, and the result must still parse as a
-/// [`NodeToml`]: the two keys that change at runtime (`admin_token_sha256`, `master_keys`, §4.8) are
-/// written through this.
+/// `text` (a node.toml) with its top-level `key` set to `value`. Every other key is kept, and the
+/// result must still parse as a [`NodeToml`], so a key this release does not know is refused here
+/// too: the keys that change at runtime (`admin_token_sha256`, `master_keys`, §4.8) are written
+/// through this.
 pub fn set_key(text: &str, key: &str, value: toml::Value) -> Result<String, String> {
     let mut table = table_of(text)?;
     table.insert(key.to_string(), value);
@@ -860,6 +1117,73 @@ pub fn remove_key(text: &str, key: &str) -> Result<String, String> {
     NodeToml::parse(&out).map_err(|e| format!("not a node.toml any more: {e}"))?;
     Ok(out)
 }
+
+/// What [`carry_over`] made of a node.toml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedOver {
+    pub text: String,
+    /// The names that changed and are not in it, such as `vswitch` or `firewall.admin_from`.
+    pub left_out: Vec<String>,
+}
+
+/// `text`, the node.toml of another release, with what changed between `before` and `after`, two states
+/// of the node.toml of the running release. Example: a new `control_token` goes into the file of the
+/// release that a rollback would start.
+///
+/// Only names that `text` has are set or taken away. A release refuses a name that it does not know, and
+/// this one cannot tell which names those are.
+///
+/// # Errors
+/// One of the three is no TOML.
+pub fn carry_over(text: &str, before: &str, after: &str) -> Result<CarriedOver, String> {
+    let mut into = table_of(text)?;
+    let mut left_out = Vec::new();
+    carry(
+        &mut into,
+        &table_of(before)?,
+        &table_of(after)?,
+        "",
+        &mut left_out,
+    );
+    Ok(CarriedOver {
+        text: toml::to_string_pretty(&into).map_err(|e| e.to_string())?,
+        left_out,
+    })
+}
+
+/// [`carry_over`] for one section, whose names begin with `path`.
+fn carry(
+    into: &mut toml::Table,
+    before: &toml::Table,
+    after: &toml::Table,
+    path: &str,
+    left_out: &mut Vec<String>,
+) {
+    use toml::Value;
+    for (name, new) in after {
+        let old = before.get(name);
+        if old == Some(new) {
+            continue;
+        }
+        let at = format!("{path}{name}");
+        match (into.get_mut(name), new) {
+            (None, _) => left_out.push(at),
+            (Some(Value::Table(into)), Value::Table(new)) => {
+                let none = toml::Table::new();
+                let old = old.and_then(Value::as_table).unwrap_or(&none);
+                carry(into, old, new, &format!("{at}."), left_out);
+            }
+            (Some(place), new) => *place = new.clone(),
+        }
+    }
+    for name in before.keys().filter(|name| !after.contains_key(*name)) {
+        into.remove(name);
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/node_toml_tests.rs"]
+mod key_tests;
 
 #[cfg(test)]
 mod tests {
@@ -952,6 +1276,9 @@ mod tests {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
+            log_level: LogLevel::default(),
+            native: None,
+            logs: None,
         };
         let s = n.to_toml();
         let back = NodeToml::parse(&s).unwrap();
@@ -1114,9 +1441,11 @@ mod tests {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
+            log_level: LogLevel::default(),
+            native: None,
+            logs: None,
         };
-        // a key from a newer release this one does not know
-        let text = format!("future_knob = 3\n{}", n.to_toml());
+        let text = n.to_toml();
         let out = set_key(
             &text,
             "admin_token_sha256",
@@ -1133,7 +1462,14 @@ mod tests {
             Some(crate::units::Secs::new(20))
         );
         assert_eq!(back.tls, n.tls, "the [tls] section stays");
-        assert!(out.contains("future_knob"), "unknown keys stay: {out}");
+        let of_a_newer_release = format!("future_knob = 3\n{text}");
+        let why = set_key(
+            &of_a_newer_release,
+            "admin_token_sha256",
+            toml::Value::String("bb".repeat(32)),
+        )
+        .unwrap_err();
+        assert!(why.contains("future_knob"), "it names the key: {why}");
         let anchors = toml::Value::Array(vec![toml::Value::String("g1:AAAA".into())]);
         let out = set_key(&out, "master_keys", anchors).unwrap();
         let keys = NodeToml::parse(&out).unwrap().master_keys;
@@ -1171,6 +1507,9 @@ mod tests {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
+            log_level: LogLevel::default(),
+            native: None,
+            logs: None,
         };
         let text = n.to_toml();
         assert!(
@@ -1205,13 +1544,17 @@ mod tests {
 
     #[test]
     fn remove_key_drops_one_section_and_keeps_every_other_key() {
-        let text = "future_knob = 3\nnode_id = 3\nseed = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"eyJ\"\n\n[vswitch]\nvlan_id = 4000\naddress = \"10.42.0.13/24\"\n";
+        let text = "node_id = 3\nseed = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"eyJ\"\n\n[vswitch]\nvlan_id = 4000\naddress = \"10.42.0.13/24\"\n";
         let out = remove_key(text, "vswitch").unwrap();
         assert!(
             !out.contains("vswitch") && !out.contains("vlan_id"),
             "{out}"
         );
-        assert!(out.contains("future_knob"), "unknown keys stay: {out}");
+        assert!(out.contains("control_token"), "the other keys stay: {out}");
+        let of_a_newer_release = format!("future_knob = 3\n{text}");
+        assert!(remove_key(&of_a_newer_release, "vswitch")
+            .unwrap_err()
+            .contains("future_knob"));
         assert!(remove_key("not = [toml", "x").is_err());
         assert!(
             remove_key(text, "node_id").is_err(),
@@ -1245,6 +1588,9 @@ mod tests {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
+            log_level: LogLevel::default(),
+            native: None,
+            logs: None,
         };
         let text = n.to_toml();
         let old = text.split("[tls]").next().unwrap();

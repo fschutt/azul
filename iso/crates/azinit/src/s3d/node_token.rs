@@ -802,6 +802,9 @@ mod tests {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
+            log_level: Default::default(),
+            native: None,
+            logs: None,
         }
     }
 

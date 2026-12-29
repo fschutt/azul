@@ -18,7 +18,7 @@ pub const DEV_ENV: &str = super::env::DEV;
 /// environment's waits on a poll count with (a bucket move's write freeze).
 pub const DEV_POLL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(2);
 /// How long a dev node drains before it hands over to a new release (`[dev] drain_secs`); the drain
-/// adds 2 s to it. A server's maintenance flag stands that long before it re-executes, and the other
+/// adds 2 s to it. A server's maintenance flag stands that long before it ends for the update, and the other
 /// servers' liveness look (`Intervals::liveness`) has to fall inside it.
 pub const DEV_DRAIN_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(1);
 // The stack's ports on the default base: their one table is `crate::localcfg`.
@@ -235,8 +235,8 @@ impl DevJson {
                 Source::Stack(_) => true,
                 Source::Arg("--fast-raft") => self.fast_raft,
                 Source::Arg(flag) => self.extra_node_args.iter().any(|a| a == flag),
-                Source::Env("AZLIN_DISK_TOTAL") => self.disk_bytes.is_some(),
-                Source::Env(_) | Source::Dev(_) | Source::Toml(_) => {
+                Source::Dev("disk_total_bytes") => self.disk_bytes.is_some(),
+                Source::Dev(_) | Source::Toml(_) => {
                     self.nodes.iter().any(|n| n.shape.iter().any(|s| s == o.id))
                 }
             })
@@ -1717,6 +1717,8 @@ fn apply_stack_overrides(
         // its data disks are QEMU's (no SMART, sparse files on this machine): judged as
         // process mode's directories, burned in with a sample
         toml.dev.virtual_disks = true;
+        // the other nodes are ports of this computer, and s3d connects only to ports it was told
+        toml.dev.peer_ports = peer_ports();
     } else {
         toml.bind = Some("127.0.0.1".into());
     }
@@ -1739,14 +1741,24 @@ fn apply_stack_overrides(
     toml.firewall.enabled = false;
 }
 
-/// The ids of the production overrides `toml` sets, in the table's order. The flags and variables
-/// the node is started with, and the stack's own rows, are [`DevJson::shape`]'s.
+/// The ports of this computer at which a VM may find another node: each node's cluster port, or the
+/// fault proxy in front of it. Nodes that join later have a port of these too.
+fn peer_ports() -> Vec<u16> {
+    use crate::localcfg::{NODE_CLUSTER_PORT, NODE_PORT_ROOM};
+    let first = [port(NODE_CLUSTER_PORT), port(PROXY_BASE_PORT)];
+    first
+        .into_iter()
+        .flat_map(|first| first..first.saturating_add(NODE_PORT_ROOM))
+        .collect()
+}
+
+/// The ids of the production overrides `toml` sets, in the table's order. The flags the node is
+/// started with, and the stack's own rows, are [`DevJson::shape`]'s.
 fn shape_of(toml: &azlin_proto::node_toml::NodeToml) -> Vec<String> {
     use azlin_proto::shape::{active, Probe};
     active(&Probe {
         node: toml,
         args: &[],
-        env: &|_| None,
     })
     .into_iter()
     .map(|o| o.id.to_string())
@@ -2159,7 +2171,21 @@ fn write_disk_total(nd: &DevNode, bytes: u64) -> anyhow::Result<()> {
     std::fs::write(&file, bytes.to_string()).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))
 }
 
-/// Starts one node's `s3d` process with the arguments `up` used.
+/// Writes `bytes` as the size of every directory disk into the node.toml at `path`, before the node
+/// starts and reads it.
+fn give_disks_a_size(path: &Path, bytes: u64) -> anyhow::Result<()> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mut node = azlin_proto::node_toml::NodeToml::parse(&text)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let size = Some(azlin_proto::units::ByteSize::new(bytes));
+    if node.dev.disk_total_bytes == size {
+        return Ok(());
+    }
+    node.dev.disk_total_bytes = size;
+    super::config::write_private(path, node.to_toml().as_bytes())
+}
+
 /// The role a process-mode node runs as: azinit's own word, which azctl takes too.
 pub const NODE_ROLE: &str = "s3d";
 
@@ -2177,20 +2203,42 @@ pub fn node_program() -> anyhow::Result<Option<PathBuf>> {
 }
 
 pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
-    spawn_node_with(dev, nd, None)
+    spawn_node_with(dev, nd, &StartAs::default())
+}
+
+/// How one start of a process-mode node differs from the others.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartAs {
+    /// The soft limit of open files (a chaos test's fd shortage, REVIEW27 R05). Unix only.
+    pub nofile: Option<u64>,
+    /// The release the node reports: what it asked for before it ended for an update
+    /// ([`super::keeper`]).
+    pub release: Option<String>,
+}
+
+/// Starts the keeper of the process-mode nodes in `dir`, unless it runs ([`super::keeper`]).
+fn ensure_keeper(dir: &Path) -> anyhow::Result<()> {
+    use super::keeper::{PROCESS, ROLE};
+    if read_pid(dir, PROCESS).is_some_and(pid_alive) {
+        return Ok(());
+    }
+    let mut cmd = crate::ctx::self_command();
+    cmd.arg(ROLE);
+    spawn(dir, PROCESS, cmd).map(|_| ())
 }
 
 /// Runs a program with a soft limit of open files. Its arguments are the limit, the program and the words of the program.
 static WITH_FEWER_FILES: &str = "ulimit -S -n \"$1\" && shift && exec \"$@\"";
 
-/// [`spawn_node`] with the node's soft limit of open files set to `nofile` (a chaos test's fd
-/// shortage, REVIEW27 R05): the node starts through [`WITH_FEWER_FILES`], so its
-/// hard limit stays the one it inherits. Process mode on Unix only.
-pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyhow::Result<()> {
+/// [`spawn_node`] with `start`'s differences, in process mode (a VM starts as it always does). With a
+/// limit of open files the node starts through [`WITH_FEWER_FILES`], so its hard limit stays the one it
+/// inherits.
+pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, start: &StartAs) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
     if dev.mode == "vms" {
         return spawn_vm(dev, nd);
     }
+    ensure_keeper(&state_dir())?;
     let mut cmd = match node_program()? {
         Some(azinit) => crate::ctx::command(azinit),
         None => crate::ctx::self_command(),
@@ -2204,6 +2252,9 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyh
         cmd.arg("--fast-raft");
     }
     cmd.args(&dev.extra_node_args);
+    if let Some(release) = &start.release {
+        cmd.arg("--release").arg(release);
+    }
     cmd.env("AZLIN_TEST_HOOKS", "1");
     // process-mode "disks" have no size; report 64 GiB each so capacity and placement see free
     // space, or the bytes in `<node dir>/disk-total`, which the tests that fill disks write
@@ -2211,8 +2262,8 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyh
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(64u64 * 1024 * 1024 * 1024);
-    cmd.env("AZLIN_DISK_TOTAL", total.to_string());
-    if let Some(n) = nofile {
+    give_disks_a_size(&ndir.join("node.toml"), total)?;
+    if let Some(n) = start.nofile {
         anyhow::ensure!(cfg!(unix), "a node's file limit is set on Unix only");
         let mut sh = crate::ctx::command("/bin/sh");
         sh.arg("-c")
@@ -2716,6 +2767,8 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     // the proof before anything stops: a folder that is no state folder is refused with the
     // environment still running, and it is checked while dev.json and plan.json are there
     let proof = if wipe { Some(state.wipeable()?) } else { None };
+    // the keeper first: it starts a node that ended for an update
+    stop(&dir, super::keeper::PROCESS);
     if let Ok(dev) = load_dev() {
         for nd in &dev.nodes {
             say!("{}: stopping", nd.name);
@@ -2770,7 +2823,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
 
 /// The services of an environment besides its nodes, in the order the documents list them: `dev
 /// up`'s, then the local stack's (the apps' database, the Workers, the watcher's helpers).
-pub const SERVICES: [&str; 12] = [
+pub const SERVICES: [&str; 13] = [
     "sqld",
     "lb",
     "token",
@@ -2783,6 +2836,7 @@ pub const SERVICES: [&str; 12] = [
     "worker-watcher",
     "worker-meet",
     MOCKS,
+    super::keeper::PROCESS,
 ];
 
 /// Where a service of `dev` answers (`proxy`: its admin address).

@@ -403,8 +403,18 @@ const MUST_BE_SECRET: &[(&str, &str, &str)] = &[
     ),
     ("iso/crates/azinit/src/s3d/offsite.rs", "DavClient", "auth"),
     (
-        "iso/crates/azinit/src/init/logship.rs",
-        "ShipConfig",
+        "iso/crates/azlin-proto/src/node_toml.rs",
+        "LogsToml",
+        "token",
+    ),
+    (
+        "iso/crates/azinit/src/contract/started.rs",
+        "LogDatabase::Own",
+        "token",
+    ),
+    (
+        "iso/crates/azinit/src/contract/started.rs",
+        "LogDatabase::Shared",
         "token",
     ),
     (

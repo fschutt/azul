@@ -92,7 +92,7 @@ pub const INTERFACES: &[Interface] = &[
         "firewall-peers",
         "azinit/src/init/firewall.rs: the peer set it applies",
         "azinit/src/s3d/netops.rs: PEERS_FILE",
-        &["/run/azlin/firewall", "/run/azlin/netx.json"],
+        &["/run/azlin/firewall"],
         "firewall_peers_pair",
     ),
     i(
@@ -125,16 +125,16 @@ pub const INTERFACES: &[Interface] = &[
     ),
     i(
         "node-toml",
-        "azinit/src/init/mod.rs: the node.toml init writes for its children",
-        "azinit/src/s3d/mod.rs and init/logship.rs: the readers",
-        &["/run/azlin/node.toml", "/run/azlin/home"],
+        "azinit/src/init/supervisor.rs: given_now, a child's part of init's copy on its standard input",
+        "azinit/src/contract/started.rs: read_settings, in s3d and logship",
+        &["/run/azlin/node.toml"],
         "node_toml_pair",
     ),
     i(
         "log-ring",
         "azinit/src/init/ring.rs and log.rs: the ring",
         "azinit/src/init/logship.rs: what it ships",
-        &["/run/azlin/log", "/run/azlin/logship"],
+        &["/run/azlin/log", "/run/azlin/ring", "/run/azlin/logship"],
         "log_ring_pair",
     ),
     i(

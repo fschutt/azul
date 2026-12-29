@@ -1,0 +1,146 @@
+//! What init does with a data disk between the mount and the store, and before it unmounts it (S0208,
+//! S0210).
+//!
+//! A data disk holds two things: the objects of the store, and `.azlin-log`, the ring of log lines that
+//! init writes ([`super::ring`]). The store must not reach the ring, and the log shipper must not reach
+//! the objects:
+//!
+//! - The root of the disk belongs to root and to the group of the store, with the sticky bit
+//!   ([`ROOT_MODE`]). The store makes files and folders of its own there. It cannot rename or remove what
+//!   is another user's, so `.azlin-log` stays where init put it.
+//! - The log shipper sees the ring at `/run/azlin/ring/<label>`, to be read only ([`show_ring`]). Its
+//!   list of files names that folder and no data disk.
+//!
+//! The metadata SSD holds no ring, and its root belongs to the store.
+
+use std::io;
+use std::path::Path;
+
+use rustix::io::Errno;
+use rustix::mount::MountFlags;
+
+use super::beneath::Beneath;
+use super::disks::DATA_ROOT;
+use super::ring::DISK_DIR;
+use super::sys;
+use crate::contract::files::DISK_RINGS;
+use crate::initwarn;
+
+/// How the data disks and the metadata SSD are mounted: reading writes nothing (`noatime`), and what
+/// somebody else put on a disk is no program, gives no rights and is no device.
+pub const FLAGS: MountFlags = MountFlags::NOATIME
+    .union(MountFlags::NOSUID)
+    .union(MountFlags::NODEV)
+    .union(MountFlags::NOEXEC);
+
+/// The root of a data disk: root and the group of the store make files there, and nobody removes or
+/// renames those of another user.
+pub const ROOT_MODE: u32 = 0o1770;
+
+/// Whether a disk was given to the store by this call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Given {
+    Now,
+    /// It was the store's before.
+    Before,
+}
+
+/// Gives the data disk mounted at `target` to the store, whose group is `gid`, and shows its ring to the
+/// log shipper. A ring that cannot be shown is said, and the disk serves all the same.
+///
+/// # Errors
+/// The root of the disk cannot be read or changed.
+pub fn give(target: &str, gid: u32) -> io::Result<Given> {
+    let given = own_root(Path::new(target), (0, gid))?;
+    let Some(ring) = ring_at(target) else {
+        return Ok(given);
+    };
+    match super::disks::is_mounted(&ring) {
+        Some(true) => return Ok(given),
+        Some(false) => {}
+        // shown twice it would have to be unmounted twice; the next look at the disks tries again
+        None => return Ok(given),
+    }
+    match show_ring(target, &ring) {
+        Ok(()) => Ok(Given::Now),
+        Err(e) => {
+            initwarn!("{target}: the log shipper cannot read the log ring on it: {e}");
+            Ok(given)
+        }
+    }
+}
+
+/// Makes `root` a folder of `owner` (user, group) with [`ROOT_MODE`], unless it is one already.
+fn own_root(root: &Path, owner: (u32, u32)) -> io::Result<Given> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let is = std::fs::metadata(root)?;
+    if (is.uid(), is.gid()) == owner && is.mode() & 0o7777 == ROOT_MODE {
+        return Ok(Given::Before);
+    }
+    // the owner first: until the mode follows, the group can only read
+    std::os::unix::fs::chown(root, Some(owner.0), Some(owner.1))?;
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(ROOT_MODE))?;
+    Ok(Given::Now)
+}
+
+/// Where the log shipper sees the ring of the data disk mounted at `target`:
+/// `/run/azlin/ring/azlin-data1` for `/data/azlin-data1`.
+fn ring_at(target: &str) -> Option<String> {
+    let label = target.strip_prefix(DATA_ROOT)?.strip_prefix('/')?;
+    Some(format!("{DISK_RINGS}/{label}"))
+}
+
+/// Binds the ring of the data disk at `target` to `at`, to be read only.
+fn show_ring(target: &str, at: &str) -> io::Result<()> {
+    let ring = ring_folder(Path::new(target), 0)?;
+    std::fs::create_dir_all(at)?;
+    // the path cannot lead elsewhere now: the folder is root's, in a folder with the sticky bit
+    sys::bind_read_only(&ring.path().to_string_lossy(), at)
+}
+
+/// The folder of the ring on the data disk at `disk`, made when there is none. It must belong to `owner`.
+///
+/// # Errors
+/// Something else has the name: a link, a file, or a folder of another user.
+fn ring_folder(disk: &Path, owner: u32) -> io::Result<Beneath> {
+    let top = Beneath::open(disk)?;
+    let name = Path::new(DISK_DIR);
+    match top.mkdir(name, 0o755) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let ring = top.sub(name)?;
+    let is = ring.owner()?;
+    if is != owner {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{DISK_DIR} belongs to user {is}, not to {owner}"),
+        ));
+    }
+    Ok(ring)
+}
+
+/// Unmounts the disk at `target`, and before it the ring that the log shipper sees: with that one left,
+/// the kernel would keep the disk in use.
+///
+/// # Errors
+/// One of the two is not unmounted.
+pub fn unmount(target: &str) -> io::Result<()> {
+    if let Some(ring) = ring_at(target) {
+        match sys::umount(&ring) {
+            Ok(()) => {
+                // an empty folder that stays is used again at the next mount
+                let _ = std::fs::remove_dir(&ring);
+            }
+            // the ring was not shown
+            Err(e) if matches!(Errno::from_io_error(&e), Some(Errno::INVAL | Errno::NOENT)) => {}
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{ring}: {e}"))),
+        }
+    }
+    sys::umount(target)
+}
+
+#[cfg(test)]
+#[path = "data_disk_test.rs"]
+mod tests;

@@ -48,9 +48,10 @@ fn signal_of(s: Sig) -> rustix::process::Signal {
     }
 }
 
-/// Whether `pid` runs (a frozen process runs too). A child of this process that ended and was
-/// not reaped is a zombie, which `kill(pid, 0)` still answers for: it is reaped here and counts
-/// as ended.
+/// Whether `pid` runs (a frozen process runs too). A process that ended and that its parent has not
+/// collected yet is a zombie, which `kill(pid, 0)` still answers for. A child of this process is
+/// collected here; the child of another one (a node that `test chaos` started, looked at by the keeper)
+/// is asked for its state. Both count as ended.
 #[cfg(unix)]
 pub fn alive(pid: u32) -> bool {
     use rustix::process::{test_kill_process, waitpid, WaitOptions};
@@ -64,10 +65,37 @@ pub fn alive(pid: u32) -> bool {
         Err(_) => {}
     }
     match test_kill_process(p) {
-        Ok(()) => true,
+        Ok(()) => !ended_and_uncollected(pid),
         // there, and another user's
         Err(e) => e == rustix::io::Errno::PERM,
     }
+}
+
+/// Whether `pid`, a process of this user, has ended and waits for its parent to collect it.
+#[cfg(target_os = "linux")]
+fn ended_and_uncollected(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| ended_in(&stat))
+}
+
+/// Field 3 of /proc/<pid>/stat (`state`): `Z` is a zombie, `X` a process that is just going.
+#[cfg(any(target_os = "linux", test))]
+fn ended_in(stat: &str) -> bool {
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, after)| after.split_whitespace().next());
+    matches!(state, Some("Z" | "X"))
+}
+
+/// Whether `pid`, a process of this user, has ended and waits for its parent to collect it: the system
+/// tells the start of a process that runs, and says of a zombie that there is no such process.
+#[cfg(target_os = "macos")]
+fn ended_and_uncollected(pid: u32) -> bool {
+    macos_process_start(pid).is_none()
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn ended_and_uncollected(_pid: u32) -> bool {
+    false
 }
 
 /// Sends `sig` to `pid`; whether it was sent.
