@@ -196,10 +196,14 @@ impl Secrets {
         Ok(secrets)
     }
 
-    /// The versions of a secret, the newest first.
+    /// The versions of a secret, the newest first: of the one that [`Secrets::delete_secret`] deletes for the same words.
     pub fn versions(&self, store: &str, scope: &Scope, name: &str) -> Result<Vec<VersionInfo>> {
-        let scope = &self.check(scope, name)?;
-        let versions = self.backend(store)?.versions(scope, name)?;
+        let known = self.check(scope, name)?;
+        let backend = self.backend(store)?;
+        let mut versions = backend.versions(scope, name)?;
+        if versions.is_empty() && known != *scope {
+            versions = backend.versions(&known, name)?;
+        }
         if versions.is_empty() {
             return Err(SecretsError::NotFound);
         }
@@ -297,10 +301,16 @@ impl Secrets {
 
     /// Removes every version of a secret in this scope and says how many there were. 0: it
     /// was deleted on another machine before, and this one takes that for right from now on.
+    /// Before a repository had one spelling, a value could be saved for `Alice/Shop`. The list shows it in these letters, and with them it is deleted, alone:
+    /// the value for `alice/shop`, which the jobs get, stays until it is named itself. Letters under which there is no value mean the one of `alice/shop`.
     pub fn delete_secret(&self, store: &str, scope: &Scope, name: &str) -> Result<u64> {
-        let scope = &self.check(scope, name)?;
+        let known = self.check(scope, name)?;
         let backend = self.backend(store)?;
-        writing(&*backend, backend.delete(scope, name))
+        let gone = match backend.delete(scope, name) {
+            Err(SecretsError::NotFound) if known != *scope => backend.delete(&known, name),
+            gone => gone,
+        };
+        writing(&*backend, gone)
     }
 
     /// The values of the secrets a job names, each from the narrowest scope that has it.

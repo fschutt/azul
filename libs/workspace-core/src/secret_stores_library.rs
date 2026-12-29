@@ -92,7 +92,7 @@ pub fn library_scope(scope: &Scope) -> lib::Scope {
     }
 }
 
-/// The scope of the seam.
+/// The scope of the seam, in the letters that the store has. `Scope::of` would show an old `Alice/Shop` as `alice/shop`, and it could not be deleted.
 #[must_use]
 pub fn seam_scope(scope: &lib::Scope) -> Scope {
     let kind = match scope {
@@ -101,7 +101,7 @@ pub fn seam_scope(scope: &lib::Scope) -> Scope {
         lib::Scope::Env(_) => ScopeKind::Env,
         lib::Scope::Runner(_) => ScopeKind::Runner,
     };
-    Scope::of(kind, scope.target())
+    Scope { kind, target: scope.target().to_string() }
 }
 
 fn seam_caps(caps: lib::Caps) -> Caps {

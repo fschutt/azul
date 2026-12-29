@@ -19,6 +19,32 @@ fn the_local_store_does_everything() {
     servers_test::a_write_that_comes_between_wins(&root, keyring, LOCAL_STORE);
 }
 
+/// The list shows it, so a person can take it away, and the value that the jobs get does not go with it.
+#[test]
+fn a_value_that_an_older_version_saved_in_other_letters_can_be_deleted() {
+    let root = test_folder("older-letters");
+    let secrets = Secrets::open(&root, Box::new(MemoryKeyring::default())).expect("open");
+    let (typed, known) = (Scope::Repo("Acme/Widgets".to_string()), Scope::Repo("acme/widgets".to_string()));
+    let old = |name: &str| assert_eq!(secrets.backend(LOCAL_STORE).expect("the store").write(&typed, name, 0, "old"), Ok(Some(1)));
+    let listed = || secrets.list(LOCAL_STORE).expect("list").into_iter().map(|info| (info.name, info.scope)).collect::<Vec<_>>();
+    assert_eq!(secrets.put(LOCAL_STORE, &Scope::Org, "KEPT", "v"), Ok(1));
+    old("TOKEN");
+    assert_eq!(listed(), [("KEPT".to_string(), Scope::Org), ("TOKEN".to_string(), typed.clone())]);
+    assert_eq!(secrets.delete_secret(LOCAL_STORE, &typed, "TOKEN"), Ok(1));
+    old("SECOND");
+    assert_eq!((secrets.put(LOCAL_STORE, &known, "SECOND", "new"), secrets.put(LOCAL_STORE, &known, "SECOND", "newer")), (Ok(1), Ok(2)));
+    // the question before the deletion counts the versions that go
+    let versions = || secrets.versions(LOCAL_STORE, &typed, "SECOND").map(|all| all.len());
+    assert_eq!(versions(), Ok(1));
+    assert_eq!(secrets.delete_secret(LOCAL_STORE, &typed, "SECOND"), Ok(1));
+    assert_eq!(listed(), [("KEPT".to_string(), Scope::Org), ("SECOND".to_string(), known)]);
+    // now these letters can only mean the one of today
+    assert_eq!(versions(), Ok(2));
+    assert_eq!(secrets.delete_secret(LOCAL_STORE, &typed, "SECOND"), Ok(2));
+    assert_eq!(listed(), [("KEPT".to_string(), Scope::Org)]);
+    assert_eq!(secrets.delete_secret(LOCAL_STORE, &typed, "SECOND").err(), Some(SecretsError::NotFound));
+}
+
 #[test]
 fn without_the_key_the_values_stay_closed() {
     let root = test_folder("local-key");
