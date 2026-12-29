@@ -165,7 +165,7 @@ fn a_link_is_made_for_the_automatic_case_and_not_for_the_others() {
     let found = ws.domain_view_of(CASE_CONNECT).and_then(|v| v.discovery.clone()).expect("what was found");
     // the template needs the keys the server made, as they are known after the install
     let spec = MailSpec { domain: CASE_CONNECT.to_string(), server_ip: Some("203.0.113.10".to_string()), dkim: sample().domains[0].dkim.clone(), dmarc: azworkspace_core::dns_records::DmarcPolicy::None };
-    match run(WsJob::ApplyLink { domain: CASE_CONNECT.to_string(), discovery: Box::new(found), spec, services }, &Limits::default()) {
+    match run(WsJob::ApplyLink { domain: CASE_CONNECT.to_string(), discovery: Box::new(found), spec, mail: MailMove::NotYet, services }, &Limits::default()) {
         WsResult::ApplyLink { result: Ok(url), .. } => assert!(url.starts_with("https://"), "{url}"),
         other => panic!("a link was expected, not {other:?}"),
     }

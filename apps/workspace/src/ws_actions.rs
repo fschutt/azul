@@ -8,6 +8,7 @@ use azworkspace_core::{
     admin_model::{Added, ConnectPath, Goal, MailDomain, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
+    cloudflare::InTheWay,
     dns::Kind,
     dns_records::{self, Expected, MailSpec},
     half::{self, Stand, Thing},
@@ -99,8 +100,10 @@ pub(crate) enum Act {
     CheckLines(String),
     /// "Check the key": the key works and the domain is in the Cloudflare account.
     CfCheck(String),
-    /// "Add the lines" at Cloudflare, or "Replace them" (`replace`) for the lines of the user's that are in the way.
-    CfWrite { domain: String, replace: bool },
+    /// "Add the lines" at Cloudflare, or "Replace them" for the lines of the user's that are in the way.
+    CfWrite { domain: String, in_the_way: InTheWay },
+    /// "Move mail": from now on new mail comes to our server.
+    MoveMail(String),
     /// "Take the key away".
     CfForget(String),
     /// The page of a link in the browser.
@@ -803,6 +806,25 @@ fn reverse_name_of(domain: &str, records: &[Expected]) -> Option<PtrSpec> {
     Some(PtrSpec::new(&address.value, &host))
 }
 
+/// Writes the lines of `domain` with the key of its card. Records of the person that a move of the mail was agreed for go with the others.
+fn write_lines(ws: &mut Ws, domain: String, in_the_way: InTheWay, out: &mut Vec<Effect>) {
+    let records = ws.workspace.lines_to_have(&domain);
+    let moves = ws.workspace.domain(&domain).map(|d| d.mail_move).unwrap_or_default();
+    let in_the_way = match (in_the_way, moves) {
+        (InTheWay::Replace, dns_records::MailMove::Now) => InTheWay::ReplaceAndMoveMail,
+        (asked @ (InTheWay::Leave | InTheWay::Replace | InTheWay::ReplaceAndMoveMail), _) => asked,
+    };
+    match ws_cloudflare::token(ws, &domain) {
+        Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),
+        Ok((company, token)) => {
+            let services = ws.services.clone();
+            work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, company, token, records, in_the_way, services }, out);
+            ws_cloudflare::name_company(ws, company);
+        }
+        Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
+    }
+}
+
 /// The text of the lines of a domain for a copy button.
 fn lines_of(ws: &Ws, domain: &str) -> Vec<azworkspace_core::dns_records::Expected> {
     ws.workspace.lines_to_have(domain)
@@ -1092,7 +1114,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     if ws.domain_view_of(&name).is_some_and(|v| v.connect_offered()) && ws.workspace.domain(&name).is_some_and(|d| d.spf_include.is_none()) =>
                 {
                     let services = ws.services.clone();
-                    work(ws, "azworkspace-busy-link", WsJob::ApplyLink { domain: name, discovery: Box::new(found), spec, services }, &mut out);
+                    let mail = ws.workspace.domain(&name).map(|d| d.mail_move).unwrap_or_default();
+                    work(ws, "azworkspace-busy-link", WsJob::ApplyLink { domain: name, discovery: Box::new(found), spec, mail, services }, &mut out);
                 }
                 _ => ws.domain_view(&name).advanced = true,
             }
@@ -1249,18 +1272,19 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         // a button that is drawn before the field changed may still be pressed
         Act::CfWrite { domain, .. } if !ws.domain_view_of(&domain).is_some_and(ws_cloudflare::may_write) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
-        Act::CfWrite { domain, replace } => {
-            let records = ws.workspace.lines_to_have(&domain);
-            match ws_cloudflare::token(ws, &domain) {
-                Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),
-                Ok((company, token)) => {
-                    let services = ws.services.clone();
-                    work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, company, token, records, replace, services }, &mut out);
-                    ws_cloudflare::name_company(ws, company);
+        Act::CfWrite { domain, in_the_way } => write_lines(ws, domain, in_the_way, &mut out),
+        Act::MoveMail(domain) => match ws.workspace.move_mail(&domain) {
+            Err(words) => ws.notice = Some(words),
+            Ok(()) => {
+                out.push(Effect::Save);
+                // the lines to copy and the page of the company have the mail in them from now on; where the app has a key it writes them
+                if ws.domain_view_of(&domain).is_some_and(ws_cloudflare::may_write) {
+                    write_lines(ws, domain, InTheWay::ReplaceAndMoveMail, &mut out);
+                } else if ws.domain_view_of(&domain).is_some_and(|view| view.connect_offered()) {
+                    out.extend(reduce(ws, Act::ConnectAt(domain)));
                 }
-                Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
             }
-        }
+        },
         Act::CfForget(domain) => {
             ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
             let view = ws.domain_view(&domain);

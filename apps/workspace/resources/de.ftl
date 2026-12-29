@@ -1547,6 +1547,15 @@ azworkspace-cf-conflicts = { $count ->
    *[other] { $count } vorhandene DNS-Einträge haben andere Werte und wurden nicht geändert: { $names }
 }
 azworkspace-cf-replace = DNS-Einträge ersetzen
+azworkspace-cf-held = Kommen beim Umstellen der Mail dazu: { $names }
+azworkspace-move-title = Ihre Mail läuft heute bei { $host }
+azworkspace-move-text = Nach dem Umstellen kommt neue Mail auf Ihrem Server an.
+azworkspace-move-go = Mail umstellen
+azworkspace-move-needs-mailbox = Zuerst ein Postfach anlegen
+azworkspace-move-needs-mailboxes = Noch nicht alle Adressen haben ein Postfach
+azworkspace-move-no-mailbox = An { $domain } gibt es noch kein Postfach.
+azworkspace-move-without = Noch ohne Postfach: { $addresses }
+azworkspace-line-mail-elsewhere = Mail läuft noch bei { $host }
 azworkspace-cf-replace-note = Die vorhandenen DNS-Einträge werden gelöscht.
 azworkspace-busy-cf = Cloudflare wird kontaktiert
 azworkspace-busy-company = { $host } wird kontaktiert

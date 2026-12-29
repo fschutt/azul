@@ -94,3 +94,31 @@ fn the_history_of_a_server_has_the_newest_first_and_ends_at_its_limit() {
     let kept: Workspace = serde_json::from_str(&serde_json::to_string(&ws).expect("text")).expect("a workspace");
     assert_eq!(&kept.servers[0].history, history, "it is there after a restart");
 }
+
+/// The mail went to our server before anybody had a mailbox there.
+#[test]
+fn the_mail_of_a_domain_is_moved_when_everybody_there_has_a_mailbox() {
+    use crate::dns_records::Role as Of;
+    let mut ws = sample();
+    let name = ws.domains[0].name.clone();
+    let set = |ws: &mut Workspace, state: State| ws.domains[0].records.iter_mut().filter(|r| r.role == Of::MailExchanger).for_each(|r| r.state = state.clone());
+    set(&mut ws, State::Wrong("1 aspmx.l.google.com".to_string()));
+    ws.domains[0].mail_move = MailMove::NotYet;
+    assert!(ws.domains[0].mail_waits_at().is_some() && !ws.lines_to_have(&name).iter().any(|line| line.role == Of::MailExchanger));
+    ws.people.iter_mut().filter_map(|person| person.mail.as_mut()).for_each(|mail| mail.mailbox = Mailbox::No);
+    assert_eq!((ws.may_move_mail(&name), ws.move_mail(&name).map_err(|words| words.key)), (MayMove::NoMailbox, Err("azworkspace-move-no-mailbox".to_string())));
+    let addresses: Vec<String> = ws.people.iter().filter_map(Person::address).filter(|address| address.ends_with(&format!("@{name}"))).collect();
+    ws.people.iter_mut().filter_map(|person| person.mail.as_mut()).find(|mail| mail.is_at(&name)).expect("an address").mailbox = Mailbox::Yes;
+    assert!(addresses.len() > 1 && matches!(ws.may_move_mail(&name), MayMove::Without(left) if left.len() == addresses.len() - 1));
+    assert!(ws.move_mail(&name).is_err() && ws.domains[0].mail_waits_at().is_some(), "one of them would lose mail");
+    ws.people.iter_mut().filter_map(|person| person.mail.as_mut()).for_each(|mail| mail.mailbox = Mailbox::Yes);
+    assert_eq!(ws.move_mail(&name), Ok(()));
+    assert!(ws.domains[0].mail_waits_at().is_none() && ws.lines_to_have(&name).iter().any(|line| line.role == Of::MailExchanger));
+    // a domain whose mail arrived here once: another mail exchanger is a fault from then on
+    ws.domains[0].mail_move = MailMove::NotYet;
+    set(&mut ws, State::Found);
+    let looked: Vec<Expected> = ws.domains[0].records.iter().cloned().map(|line| Expected { state: State::Found, ..line }).collect();
+    ws.note_lines(&name, looked, 9);
+    set(&mut ws, State::Wrong("5 mx.somebody.example".to_string()));
+    assert!(ws.domains[0].mail_waits_at().is_none());
+}

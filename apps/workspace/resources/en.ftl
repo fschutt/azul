@@ -1547,6 +1547,15 @@ azworkspace-cf-conflicts = { $count ->
    *[other] { $count } existing DNS records have other values and were not changed: { $names }
 }
 azworkspace-cf-replace = Replace DNS records
+azworkspace-cf-held = Added when you move the mail: { $names }
+azworkspace-move-title = Your mail runs at { $host } today
+azworkspace-move-text = After the move, new mail arrives on your server.
+azworkspace-move-go = Move mail
+azworkspace-move-needs-mailbox = Make a mailbox first
+azworkspace-move-needs-mailboxes = Not every address has a mailbox yet
+azworkspace-move-no-mailbox = There is no mailbox at { $domain } yet.
+azworkspace-move-without = Still without a mailbox: { $addresses }
+azworkspace-line-mail-elsewhere = Mail still runs at { $host }
 azworkspace-cf-replace-note = The existing DNS records are deleted.
 azworkspace-busy-cf = Contacting Cloudflare
 azworkspace-busy-company = Contacting { $host }

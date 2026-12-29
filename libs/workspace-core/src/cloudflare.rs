@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use crate::{
     dns::Kind,
-    dns_records::{Expected, Role},
+    dns_records::{leaves_the_mail, spf_beside, Expected, Role},
     limits::Limits,
     stalwart_plan::Secret,
     words::{redact_hex_runs, Outcome, Words},
@@ -133,6 +133,29 @@ pub enum Change {
     Replace(Expected, Vec<String>),
     /// A record that is not ours is in the way. It is left alone unless the caller says replace.
     Conflict(Expected, Vec<String>),
+    /// The mail of the domain arrives at somebody else, and this record would change that: it waits until a person says so.
+    Held(String),
+}
+
+/// What a write does with records of the person that are in the way of ours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InTheWay {
+    /// They stay, and the report names them.
+    Leave,
+    /// They are replaced, but none of those that bring the mail to somebody else.
+    Replace,
+    /// They are replaced, and from now on the mail comes to our server.
+    ReplaceAndMoveMail,
+}
+
+impl InTheWay {
+    /// Whether a record in the way goes.
+    pub(crate) const fn replaces(self) -> bool {
+        match self {
+            InTheWay::Leave => false,
+            InTheWay::Replace | InTheWay::ReplaceAndMoveMail => true,
+        }
+    }
 }
 
 /// What a plan was turned into.
@@ -146,6 +169,8 @@ pub struct Written {
     pub replaced: Vec<String>,
     /// Records that are in the way and were left alone.
     pub conflicts: Vec<String>,
+    /// Records that would take the mail away from where it arrives today, and wait.
+    pub held: Vec<String>,
 }
 
 /// Why a call did not do what it asked for.
@@ -463,15 +488,15 @@ impl<'a> Cloudflare<'a> {
 
     /// Writes what is not there yet, in one batch. Records that are right are kept; a record of
     /// ours with another value is replaced; a record that is not ours is a conflict and is left
-    /// alone, unless `replace_conflicts` is set (the user said so for these names).
+    /// alone, unless the person said so for these names ([`InTheWay`]). Mail that arrives at somebody else stays there until they say that too.
     ///
     /// # Errors
     ///
     /// The token cannot edit the zone's DNS ("DNS: Edit"), or Cloudflare cannot be reached. A
     /// refused batch writes nothing.
-    pub fn apply(&self, zone_id: &str, wanted: &[Expected], replace_conflicts: bool) -> Outcome<Written> {
+    pub fn apply(&self, zone_id: &str, wanted: &[Expected], in_the_way: InTheWay) -> Outcome<Written> {
         let existing = self.records(zone_id)?;
-        let plan = self.plan(wanted, &existing);
+        let plan = with_the_mail(self.plan(wanted, &existing), wanted, &existing, in_the_way);
         let mut written = Written::default();
         let mut deletes: Vec<String> = Vec::new();
         let mut posts: Vec<Value> = Vec::new();
@@ -488,13 +513,14 @@ impl<'a> Cloudflare<'a> {
                     written.replaced.push(label_of(record));
                     written.created.push(label_of(record));
                 }
-                Change::Conflict(record, ids) if replace_conflicts => {
+                Change::Conflict(record, ids) if in_the_way.replaces() => {
                     deletes.extend(ids.iter().cloned());
                     posts.push(post_body(record));
                     written.replaced.push(label_of(record));
                     written.created.push(label_of(record));
                 }
                 Change::Conflict(record, _) => written.conflicts.push(label_of(record)),
+                Change::Held(label) => written.held.push(label.clone()),
             }
         }
         deletes.sort();
@@ -733,6 +759,42 @@ pub(crate) fn plan_records(wanted: &[Expected], existing: &[CfRecord]) -> Vec<Ch
 #[must_use]
 pub(crate) fn plan_records_checking_aliases(wanted: &[Expected], existing: &[CfRecord]) -> Vec<Change> {
     wanted.iter().map(|record| plan_one(record, existing, wanted, true)).collect()
+}
+
+/// `plan` for `wanted`, with the mail of the domain left where it is or moved. The zone itself says where the mail arrives today: another mail
+/// exchanger, or the name of our mail host in use for another machine. Every provider goes through here, so no way of writing moves the mail
+/// along with other records.
+#[must_use]
+pub(crate) fn with_the_mail(plan: Vec<Change>, wanted: &[Expected], existing: &[CfRecord], in_the_way: InTheWay) -> Vec<Change> {
+    let changes = || wanted.iter().zip(&plan);
+    let at_somebody_else = changes().any(|(record, change)| record.role == Role::MailExchanger && matches!(change, Change::Conflict(..)));
+    let host_is_used = changes().any(|(record, change)| record.role == Role::MailExchanger && matches!(change, Change::Keep(_)))
+        && changes().any(|(record, change)| record.role == Role::Address && matches!(change, Change::Conflict(..)));
+    match in_the_way {
+        InTheWay::Leave | InTheWay::Replace if at_somebody_else || host_is_used => wanted
+            .iter()
+            .zip(plan)
+            .map(|(record, change)| match change {
+                Change::Keep(label) => Change::Keep(label),
+                Change::Conflict(..) if record.role == Role::Address => Change::Held(label_of(record)),
+                change if leaves_the_mail(record.role) => change,
+                Change::Create(_) | Change::Replace(..) | Change::Conflict(..) | Change::Held(_) => Change::Held(label_of(record)),
+            })
+            .collect(),
+        InTheWay::Leave | InTheWay::Replace => plan,
+        InTheWay::ReplaceAndMoveMail => plan
+            .into_iter()
+            .map(|change| match change {
+                // who else sends for the domain today goes on sending
+                Change::Conflict(record, ids) if record.role == Role::Spf => {
+                    let there: Vec<String> = existing.iter().filter(|one| ids.contains(&one.id)).map(|one| txt_text(&one.content)).collect();
+                    let value = spf_beside(&record.value, &there).unwrap_or_else(|| record.value.clone());
+                    Change::Conflict(Expected { value, ..record }, ids)
+                }
+                change @ (Change::Keep(_) | Change::Create(_) | Change::Replace(..) | Change::Conflict(..) | Change::Held(_)) => change,
+            })
+            .collect(),
+    }
 }
 
 /// The kinds of record that make a name an alias: nothing else may sit at that name.

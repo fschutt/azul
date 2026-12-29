@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     dns::{self, DnsLookup, Kind},
-    dns_records::{DkimAlgorithm, MailSpec},
+    dns_records::{mail_today, DkimAlgorithm, Expected, MailMove, MailSpec, MailToday, Role, State},
     limits::Limits,
     words::{Outcome, Words},
 };
@@ -555,6 +555,18 @@ pub fn mail_variables(spec: &MailSpec) -> Outcome<Vec<(String, String)>> {
         ("dkimedkey".to_string(), ed.public_key.clone()),
         ("dmarcpolicy".to_string(), spec.dmarc.tag().to_string()),
     ])
+}
+
+/// The groups of the mail template that the company may add now; `None`: all of them. While the mail of the domain arrives at somebody else, or
+/// DNS did not say where, only those that leave it there: the page of a company replaces the old mail exchanger without saying what that means.
+#[must_use]
+pub fn mail_groups(records: &[Expected], mail: MailMove) -> Option<&'static str> {
+    let host_is_used = records.iter().any(|record| record.role == Role::Address && matches!(record.state, State::Wrong(_)));
+    match (mail_today(records), mail) {
+        (_, MailMove::Now) | (MailToday::Nowhere | MailToday::Here, MailMove::NotYet) => None,
+        (MailToday::NotKnown | MailToday::Elsewhere(_), MailMove::NotYet) if host_is_used => Some("dkim,reports"),
+        (MailToday::NotKnown | MailToday::Elsewhere(_), MailMove::NotYet) => Some("server,dkim,reports"),
+    }
 }
 
 /// The template and the variables for a page on one or two Pages servers (IPv4 addresses).

@@ -7,9 +7,9 @@ use azul_storage::transport::{HttpCall, HttpReply, Transport};
 
 use crate::{
     dns::{Kind, StaticDns},
-    dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec},
+    dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailMove, MailSpec, Role, State},
     domain_connect::{
-        apply_query, apply_url, discover, discover_pages, mail_variables, page_variables, percent_encode, probe_template, ApplyRequest, Discovery, FoundBy,
+        apply_query, apply_url, discover, discover_pages, mail_groups, mail_variables, page_variables, percent_encode, probe_template, ApplyRequest, Discovery, FoundBy,
         ProviderSettings, Route, Service, SignatureOrder, Signed, TemplateState, UrlSigner, KNOWN_PROVIDERS, PROVIDER_ID, REDIRECT_URI,
     },
     limits::Limits,
@@ -598,4 +598,21 @@ fn discover_pages_with_unknown_provider_makes_no_http_calls_and_probe_trims_slas
     let state = probe_template(&probe_http, "https://domainconnect.api.godaddy.com/", Service::PagesProxy, &limits(), &mut problems);
     assert_eq!(state, TemplateState::Known);
     assert!(problems.is_empty());
+}
+
+/// The page of the company replaces a mail exchanger without a word about the mail that arrives there.
+#[test]
+fn the_groups_for_a_domain_with_mail_elsewhere_have_no_line_that_moves_it() {
+    let line = |role: Role, state: State| Expected { role, state, ..mail_records(&MailSpec { domain: "example.org".to_string(), server_ip: Some("203.0.113.7".to_string()), dkim: Vec::new(), dmarc: DmarcPolicy::None })[0].clone() };
+    let of = |exchanger: State, address: State, mail: MailMove| mail_groups(&[line(Role::Address, address), line(Role::MailExchanger, exchanger)], mail);
+    let google = || State::Wrong("1 aspmx.l.google.com".to_string());
+    assert_eq!(of(State::Missing, State::Missing, MailMove::NotYet), None, "there is no mail to lose");
+    assert_eq!(of(google(), State::Missing, MailMove::Now), None, "a person said so");
+    let template: serde_json::Value = serde_json::from_str(include_str!("../templates/azlin.io.mail-stalwart.json")).unwrap();
+    for (exchanger, address) in [(google(), State::Missing), (State::CouldNotAsk, State::CouldNotAsk), (google(), State::Wrong("198.51.100.9".to_string())), (State::Found, State::Wrong("198.51.100.9".to_string()))] {
+        let groups: Vec<&str> = of(exchanger, address.clone(), MailMove::NotYet).expect("not all of them").split(',').collect();
+        let added: Vec<&serde_json::Value> = template["records"].as_array().unwrap().iter().filter(|record| groups.contains(&record["groupId"].as_str().unwrap())).collect();
+        assert!(!added.is_empty() && added.iter().all(|record| ["A", "TXT"].contains(&record["type"].as_str().unwrap()) && record["host"] != "_dmarc"), "{added:?}");
+        assert_eq!(added.iter().any(|record| record["type"] == "A"), !matches!(address, State::Wrong(_)), "the name of the old mail host stays");
+    }
 }
