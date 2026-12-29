@@ -5,6 +5,7 @@
 //! example `C:\Windows\System32\dxgi.dll`. This works on every version of Windows; the flag that says the same,
 //! `LOAD_LIBRARY_SEARCH_SYSTEM32`, is unknown to a Windows 7 without updates.
 
+#[cfg(any(windows, test))]
 use alloc::vec::Vec;
 use core::fmt;
 
