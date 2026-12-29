@@ -400,3 +400,109 @@ fn what_touches_says_whether_it_presses() {
     assert_eq!(Toucher::from(TouchToolType::Mouse), Toucher::Pointer);
     assert_eq!(Toucher::from(TouchToolType::Palm), Toucher::PressesNothing);
 }
+
+// Every platform goes through here.
+
+/// The code of `source` without its comments and without white space (rustfmt breaks calls over lines).
+fn code_of(source: &str) -> String {
+    source
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<String>()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// The source files under `dir` that are no tests: their path below `shell2` and their code.
+fn sources_under(dir: &std::path::Path, below: &str, found: &mut Vec<(String, String)>) {
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let place = format!("{below}{name}");
+        if path.is_dir() {
+            if name != "tests" {
+                sources_under(&path, &format!("{place}/"), found);
+            }
+        } else if name.ends_with(".rs") && !name.ends_with("_test.rs") {
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            found.push((place, code_of(&source)));
+        }
+    }
+}
+
+/// A platform that keeps the list of the fingers itself and forgets the mouse has buttons that no finger can press: that is
+/// what Wayland and X11 did. So a shell that writes the list, or changes it, tells the first finger here.
+///
+/// Mutation: `ts.touch_points = ..` in a shell that calls neither `first_finger::contact` nor `first_finger::tell_the_mouse`.
+#[test]
+fn every_platform_with_a_touch_screen_tells_the_first_finger_here() {
+    let shell2 = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop/shell2");
+    let mut sources = Vec::new();
+    sources_under(&shell2, "", &mut sources);
+
+    let tells = |code: &str| {
+        code.contains("first_finger::contact(")
+            || (code.contains("first_finger::tell_the_mouse(")
+                && code.contains("first_finger::deliver("))
+    };
+    for shell in [
+        "android/mod.rs",
+        "headless/mod.rs",
+        "ios/mod.rs",
+        "linux/wayland/mod.rs",
+        "linux/x11/mod.rs",
+    ] {
+        let (_, code) = sources
+            .iter()
+            .find(|(place, _)| place == shell)
+            .unwrap_or_else(|| panic!("{shell} is not among {} files", sources.len()));
+        assert!(
+            tells(code),
+            "{shell}: a finger is told to the page and not to the mouse"
+        );
+    }
+
+    // Windows makes `WM_LBUTTONDOWN` and `WM_LBUTTONUP` for the first finger itself, in `DefWindowProc`: a press made here too
+    // would be a second click.
+    const MAKES_THE_MOUSE_ITSELF: &str = "windows/mod.rs";
+    let mut windows_seen = false;
+    for (place, code) in &sources {
+        if place == "common/first_finger.rs" || !code.contains("touch_points=") {
+            continue;
+        }
+        if place == MAKES_THE_MOUSE_ITSELF {
+            windows_seen = true;
+            let up = code
+                .split("WM_POINTERUP=>{")
+                .nth(1)
+                .expect("windows/mod.rs handles WM_POINTERUP");
+            let arm = &up[..up
+                .find("WM_LBUTTONDOWN=>")
+                .expect("and WM_LBUTTONDOWN after it")];
+            assert!(
+                arm.contains("def_window_proc_w("),
+                "{place}: without DefWindowProc nobody makes the mouse for the finger"
+            );
+            assert!(
+                !tells(code),
+                "{place}: the system makes the mouse already, this would be a second click"
+            );
+            continue;
+        }
+        assert!(
+            tells(code),
+            "{place} writes the list of the fingers and does not tell the first finger"
+        );
+    }
+    assert!(
+        windows_seen,
+        "{MAKES_THE_MOUSE_ITSELF} was not found: the exception has to follow it"
+    );
+}
