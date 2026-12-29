@@ -2525,6 +2525,17 @@ class AndroidIdentityTest(unittest.TestCase):
         self.assertEqual(asked.count("POST_NOTIFICATIONS"), 1)
         self.assertNotIn("USE_BIOMETRIC", asked)
 
+    def test_no_file_or_setting_of_an_app_goes_into_a_backup_or_to_a_new_phone(self):
+        root, _, _, files = self.render("AzMail")
+        space = "{http://schemas.android.com/apk/res/android}"
+        application = root.find("application")
+        self.assertEqual(application.get(space + "allowBackup"), "false")
+        self.assertEqual(application.get(space + "dataExtractionRules"), "@xml/azul_data_rules")
+        rules = ElementTree.fromstring(files["res/xml/azul_data_rules.xml"])
+        domains = {prefix + name for prefix in ("", "device_") for name in ("root", "file", "database", "sharedpref")} | {"external"}
+        for way in ("cloud-backup", "device-transfer"):
+            self.assertEqual({(e.tag, e.get("domain"), e.get("path")) for e in rules.find(way)}, {("exclude", name, ".") for name in domains}, way)
+
     def test_an_app_that_is_not_ours_keeps_the_permissions_of_the_template(self):
         root, asked, label, _ = self.render("AzCalculator", environment={"AZ_ANDROID_PERMISSIONS": "android.permission.CAMERA"})
         self.assertEqual((root.get("package"), label), ("org.example.none", "none"))
