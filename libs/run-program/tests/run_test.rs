@@ -265,6 +265,19 @@ fn a_program_that_is_left_says_how_it_ended() {
 }
 
 #[test]
+fn what_a_program_that_lives_on_says_can_go_into_a_file() {
+    let path = std::env::temp_dir().join(format!("run-program-left-{}", std::process::id()));
+    let (say, ended) = std::sync::mpsc::channel();
+    let log = Output::File(std::fs::File::create(&path).unwrap());
+    let number = child(&["folder"], LONG).out(log).leave(move |end| say.send(end).unwrap()).unwrap();
+    assert_eq!(ended.recv_timeout(Duration::from_secs(30)), Ok(End::Code(0)));
+    let said = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(!said.trim().is_empty());
+    assert!(goes(number));
+}
+
+#[test]
 fn the_thread_of_the_window_does_not_wait() {
     // a thread of its own: the mark stays on it
     let on_the_window = std::thread::spawn(|| {

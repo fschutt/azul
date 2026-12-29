@@ -1694,6 +1694,7 @@ pub fn launch(binary: &Path) -> Result<(), String> {
             End::Code(0) => {}
             end => eprintln!("[workspace] {app} {end}"),
         })
+        .map(drop)
         .map_err(|not| not.to_string())
 }
 

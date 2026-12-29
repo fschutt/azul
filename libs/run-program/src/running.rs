@@ -111,14 +111,19 @@ pub fn start(run: Run, life: Life) -> Result<Running, NotStarted> {
     Ok(running)
 }
 
-pub fn leave(run: Run, ended: impl FnOnce(End) + Send + 'static) -> Result<(), NotStarted> {
+pub fn leave(run: Run, ended: impl FnOnce(End) + Send + 'static) -> Result<u32, NotStarted> {
     let (mut command, name) = run.command()?;
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let into = |output| match output {
+        Output::File(file) => Stdio::from(file),
+        Output::Kept(_) | Output::Dropped | Output::Read | Output::Ours => Stdio::null(),
+    };
+    command.stdin(Stdio::null()).stdout(into(run.out)).stderr(into(run.err));
     let (mut child, _) = spawn(&mut command, &name, sys::start_alone)?;
+    let number = child.id();
     let waits = thread("program end").spawn(move || ended(child.wait().map_or_else(|e| End::NotKnown(e.kind()), End::of)));
     // without a thread nobody learns of the end; the program itself runs
     drop(waits);
-    Ok(())
+    Ok(number)
 }
 
 impl Running {

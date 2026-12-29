@@ -483,14 +483,14 @@ impl Run {
         running::start(self, sys::Life::OfTheValue)
     }
 
-    /// Starts a program that lives on without us, for example the browser with a page. It gets no input, its outputs are dropped, and no limit counts.
-    /// `ended` is called on a thread of its own when this program ends, also when what it opened goes on: `xdg-open` ends with the code 3 when there is
-    /// no browser.
+    /// Starts a program that lives on without us, for example the browser with a page, and gives its number. It gets no input, no limit counts, and its
+    /// outputs are dropped unless they go into a file ([`Output::File`]). `ended` is called on a thread of its own when this program ends, also when
+    /// what it opened goes on: `xdg-open` ends with the code 3 when there is no browser.
     ///
     /// # Errors
     ///
     /// It did not start.
-    pub fn leave(self, ended: impl FnOnce(End) + Send + 'static) -> Result<(), NotStarted> {
+    pub fn leave(self, ended: impl FnOnce(End) + Send + 'static) -> Result<u32, NotStarted> {
         running::leave(self, ended)
     }
 
