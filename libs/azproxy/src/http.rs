@@ -296,7 +296,7 @@ pub fn extras(head: &[u8]) -> Extras {
     extras
 }
 
-/// Whether a request says that somebody passed it on: a balancer, a tunnel or a proxy names the visitor or itself in one of these headers.
+/// Whether a request went through a balancer, a tunnel or another proxy: they add a header such as `X-Forwarded-For: 203.0.113.7` or `Via: 1.1 name`.
 #[must_use]
 pub fn is_passed_on(head: &[u8]) -> bool {
     static STARTS: [&[u8]; 5] = [b"x-forwarded-", b"forwarded:", b"via:", b"x-real-ip:", b"cf-connecting-ip:"];
@@ -320,8 +320,8 @@ pub enum HostSaid {
     Address(IpAddr),
 }
 
-/// Reads a `Host` header to its end; `None` for one that is neither a name nor an address, with or without a port. A browser takes a name whose
-/// last part is a number for an IPv4 address (`1684300900`, `0x64.1`), so one that is not written in the usual way is none of the two.
+/// Reads a whole `Host` header: `site.example:8080` is a name, `192.168.1.5` and `[::1]:80` are addresses. Anything else is `None`, such as
+/// `site.example:@evil.example`. So are the unusual spellings of an IPv4 address: a browser opens 100.100.100.100 for `1684300900` and 100.0.0.1 for `0x64.1`.
 #[must_use]
 pub fn host_said(value: &str) -> Option<HostSaid> {
     if let Some(rest) = value.trim().strip_prefix('[') {

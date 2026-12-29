@@ -877,8 +877,8 @@ impl Site {
     /// applies when no file is there, then the page for a missing path.
     #[must_use]
     pub fn route(&self, request_path: &str, query: Option<&str>) -> Route<'_> {
-        // The packer refuses such files; a package from before that has them. The address says nothing where neither we nor PHP hold such a file: a
-        // server of source code shows its visitors a page at `/src/.htaccess`.
+        // The packer refuses files such as `.env`, but a package made by an older version may contain one: it gets a 403. An app that shows source code
+        // may have a page at `/src/.htaccess`; without a file of that name, the request goes to the app.
         if never_sent(request_path) && (self.runs_php() || matches!(self.find(request_path), Found::File(_))) {
             return Route::Denied(None);
         }

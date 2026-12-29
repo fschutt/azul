@@ -1254,7 +1254,8 @@ fn patience_after(first: Duration, request: Duration) -> Duration {
 pub enum Wish {
     /// Something is wrong with this one; what.
     Broken(String),
-    /// A request ran over its time. Whoever may open a page can bring that about, so it says nothing of the start of the app and is no failed one.
+    /// A request took longer than `request_seconds`. Any visitor can cause that by opening a slow page, so it does not count as a failed start: five
+    /// failed starts in ten minutes close the app.
     OverTime,
     /// A person ordered it.
     Ordered,

@@ -1088,8 +1088,8 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     if doubled {
         request.target = format!("/{}", request.target.trim_start_matches('/'));
     }
-    // The app gets the header as it came, so all of it is read: `site.example:@evil.example` is not the name before its colon.
-    // Two of them are a mistake that two readers read two ways: the listener refuses it.
+    // The app receives the header unchanged, so the whole value is judged: a browser that follows `https://site.example:@evil.example/` goes to
+    // evil.example. A request with two Host headers gets a 400 from the listener, because the app might use the other one.
     let mut hosts = request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("host"));
     let (Some((_, header)), None) = (hosts.next(), hosts.next()) else { return None };
     let said = http::host_said(header)?;

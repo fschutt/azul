@@ -1,8 +1,8 @@
-//! Files of a folder in which an app may write while we read there.
+//! Opens files in a folder that an app can change at the same time, such as its uploads.
 //!
-//! The app can put a link in the place of a file or of a folder at any moment, also between a look at a path and its use. So nothing here is looked at
-//! first and opened by its path afterwards: the way goes down from the folder, each step opened inside the one before, and a step that is a link
-//! ends it.
+//! The app may replace a folder by a symbolic link at any moment. If azrun checked the path `uploads/2026/a.jpg` first and opened it afterwards, the app
+//! could turn `2026` into a link to `/etc` in between. So azrun opens `uploads`, then `2026` inside the open `uploads`, then `a.jpg` inside the open
+//! `2026`. A link at any of these steps is an error.
 
 use std::{
     fs::{self, File, Metadata},
@@ -15,7 +15,7 @@ use rustix::{
     io::Result,
 };
 
-/// Opens the folder `relative` of `base`, no step of which is a link.
+/// Opens the folder `relative` below `base`, one step at a time. A step that is a symbolic link is an error.
 fn down(base: &Path, relative: &Path) -> Result<OwnedFd> {
     let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let mut at = openat(CWD, base, folder, Mode::empty())?;
@@ -29,8 +29,8 @@ fn down(base: &Path, relative: &Path) -> Result<OwnedFd> {
     Ok(at)
 }
 
-/// Opens the plain file `relative` of the folder `base`. A link that stays inside the folder leads to its file; one that leads out of it, or that comes
-/// while we look, gives nothing.
+/// Opens the plain file `relative` in the folder `base`. A symbolic link to another file in the same folder is followed. A link that leads out of the
+/// folder, or one that appears while the file is being opened, gives `None`.
 #[must_use]
 pub fn open(base: &Path, relative: &str) -> Option<(File, Metadata)> {
     let base = fs::canonicalize(base).ok()?;
@@ -44,7 +44,8 @@ pub fn open(base: &Path, relative: &str) -> Option<(File, Metadata)> {
     meta.is_file().then_some((file, meta))
 }
 
-/// A name in a folder that is held open: whatever the app puts in the place of the folder, the name stays the one inside it.
+/// A file name in a folder that is kept open. When the app moves the folder away and puts a link in its place, this name still means the file in the
+/// folder that was opened.
 pub struct Held {
     path: PathBuf,
     /// The path goes through it.
@@ -56,7 +57,7 @@ impl Held {
     ///
     /// # Errors
     ///
-    /// The one of the step that is none, or a link.
+    /// A step of the path is missing, is no folder, or is a symbolic link.
     pub fn new(base: &Path, relative: &Path, name: &str) -> std::io::Result<Held> {
         let folder = down(base, relative)?;
         #[cfg(target_os = "linux")]

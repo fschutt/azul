@@ -1,18 +1,16 @@
 //! Which headers of a visitor an app gets.
 //!
-//! Two rules. The first lets through what is known: a name of letters, digits and `-`, and nothing else. PHP and other programs make one name of
-//! `X-Real-Ip`, `X_Real_Ip` and `X.Real.Ip`, so with any other sign a visitor could write a header a second time that the proxy has set or
-//! removed. Browsers and services send no such names, and other proxies drop them too.
+//! There are two rules.
 //!
-//! The second is a list of what a visitor must not say, by kinds and not by single names. It cannot be a list of what he may say: the pages of an app and
-//! the services that call it send names of their own (`X-WP-Nonce`, `X-CSRF-Token`, `HX-Request`, `Stripe-Signature`), and an app without them breaks in ways
-//! that nobody finds. What the list holds is what a server in front of an app says of a visitor, and here we are that server:
+//! 1. A header name consists of letters, digits and `-`; every other header is dropped. PHP turns `X-Real-Ip`, `X_Real_Ip` and `X.Real.Ip` into the same
+//!    variable, so a visitor could use `X_Real_Ip` to overwrite the address that the proxy sets. Other proxies drop such names too.
+//! 2. Headers that a server in front of an app uses to describe a visitor are dropped, because here azproxy is that server:
+//!    - who the visitor is: `X-Real-IP`, `X-Remote-User`, `SSL-Client-Verify`;
+//!    - which address he asked for: `X-Forwarded-Host`, `X-Original-URL`, `X-Script-Name`;
+//!    - messages between the parts of one program (`X-Middleware-Subrequest`) and headers of a single connection (`Connection`, `TE`).
 //!
-//! - who he is (his address, the user, the certificate that a front server has checked),
-//! - which address he asked for, when it is another one than in the first line,
-//! - what the parts of a program say to each other (`X-Middleware-...`), and what is only between two connections.
-//!
-//! A header with a proof in it (`Authorization`, a token, a signature) passes: the app checks it.
+//! Every other header passes. Pages and services send names of their own that an app needs, such as `X-CSRF-Token`, `HX-Request` or `Stripe-Signature`.
+//! Headers with a proof in them (`Authorization`, a token, a signature) pass as well: the app checks them.
 
 use crate::http::Request;
 

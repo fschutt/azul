@@ -223,7 +223,7 @@ impl Reader {
             let (field, keeps) = if first & 0x80 != 0 {
                 let (name, value) = self.field(input.number(first, 7)?)?;
                 if bytes.saturating_add(name.len() + value.len() + ENTRY_BYTES) > most {
-                    // The list is refused: nothing of it is copied any more.
+                    // The list is over the limit: the rest is decoded for the table and not copied.
                     (bytes, fields, begun) = (usize::MAX, Vec::new(), true);
                     continue;
                 }

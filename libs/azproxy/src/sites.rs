@@ -52,35 +52,35 @@ pub struct Sites {
     count_keys: OnceLock<Arc<crate::numbers::key::Keys>>,
     /// The way in of the deploy keys.
     uploads: Arc<crate::deploykey::door::Uploads>,
-    /// The bodies that are on their way now, for each address, over all listeners.
+    /// How many request bodies each address is sending now, counted over all listeners.
     bodies: Arc<crate::server::AddressCounts>,
 }
 
-/// Where a link leads that an app writes with the host of a request ([`Sites::leads`]).
+/// Where a link leads that an app builds from the `Host` header of a request ([`Sites::leads`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leads {
-    /// To a site here: it runs under this name, or its signed file lists it.
+    /// To a site on this server: a site runs under this name, or the signed file of a site lists it.
     KnownName,
-    /// To the address of this server that the request came in at, one of the internet.
+    /// To the public address of this server at which the request arrived.
     OwnAddress,
-    /// No further than this computer and its network.
+    /// To this computer or its local network: `localhost`, `box.lan`, `192.168.1.5`.
     NearHere,
-    /// To somebody else.
+    /// Anywhere else: `evil.example`, `203.0.113.7`.
     Stranger,
 }
 
-/// Where a visitor is, as far as this server can tell.
+/// Whether a visitor is in the local network of this server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Caller {
     /// On this computer or in its network.
     Near,
-    /// Anywhere else, or not known.
+    /// On the internet, or at an address that this server does not know.
     Far,
 }
 
 impl Caller {
-    /// `address` is the one of the connection, or the one that a balancer of `proxy-from` names. When the request says that somebody passed it on, that
-    /// address is his, and nobody knows who stands behind him.
+    /// `address` is the address of the connection, or the one that a balancer listed in `proxy-from` reports. A request that went through another proxy
+    /// counts as far: with a tunnel program on this computer, every visitor arrives from 127.0.0.1.
     #[must_use]
     pub fn of(address: Option<IpAddr>, head: &[u8]) -> Caller {
         if address.is_some_and(is_near) && !crate::http::is_passed_on(head) { Caller::Near } else { Caller::Far }
@@ -270,8 +270,8 @@ impl Sites {
         }
     }
 
-    /// Where a link to `host` leads, for a request that came in at the address `local`. An app writes links with the host of the request, also into
-    /// a mail with a new password, so on the plain listener it is asked in no name that leads to a stranger.
+    /// Where a link to `host` leads, for a request that arrived at the address `local`. Many apps build links from the `Host` header, also the one in
+    /// the mail for a new password. If somebody asks for that mail with `Host: evil.example`, the person who clicks sends the secret of the link there.
     #[must_use]
     pub fn leads(&self, host: &HostSaid, local: Option<IpAddr>) -> Leads {
         static NEAR: [&str; 5] = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
@@ -302,8 +302,8 @@ impl Sites {
         }
     }
 
-    /// Whether the app of a lone site is asked in the name `host`, for this visitor. A name or an address near here is another machine for
-    /// everybody who is not near himself: `192.168.1.5` in his mail leads into his own network.
+    /// Whether the app of the only site on the plain listener gets a request with this `host`. A local name counts for visitors of the local network:
+    /// for somebody on the internet, a link to `192.168.1.5` opens a device in his own home.
     #[must_use]
     pub fn asks_app(&self, host: &HostSaid, local: Option<IpAddr>, caller: Caller) -> bool {
         match self.leads(host, local) {
@@ -314,7 +314,7 @@ impl Sites {
     }
 }
 
-/// Whether an address is one of this computer or of a network that is not the internet.
+/// Whether an address is a local one: loopback, private or link-local, such as `127.0.0.1`, `192.168.1.5` or `fe80::1`.
 fn is_near(address: IpAddr) -> bool {
     match address.to_canonical() {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),

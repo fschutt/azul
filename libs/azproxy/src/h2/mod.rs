@@ -41,8 +41,8 @@ const MOST_UNSENT: usize = 64 * 1024;
 /// The frames without use (an empty one, a ping, a change of settings) that a client may send for each request, and at the start.
 const USELESS_AT_FIRST: u32 = 200;
 const USELESS_FOR_EACH: u32 = 20;
-/// What a list of headers over the cap counts for: it is read to its end, since the table of the connection follows from it, and nobody hears of it.
-/// A browser with too many cookies sends a few of them.
+/// How many useless frames one header list over the size limit counts as. The list is decoded to its end, because later requests refer to its entries,
+/// and then dropped. A browser with too many cookies sends a few such lists; a client that goes on sending them loses its connection.
 const USELESS_LIST: u32 = 5;
 /// The requests that a client may give up before their answer is out, besides as many as were answered.
 const GIVEN_UP: u32 = 100;

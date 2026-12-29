@@ -267,7 +267,7 @@ struct Socket {
     statements: usize,
     frames: u32,
     heard: Instant,
-    /// Since when the answer to a ping is waited for.
+    /// When the ping was sent whose answer has not come yet.
     asked: Option<Instant>,
     moved: Instant,
     inside: Option<Instant>,
@@ -1347,7 +1347,8 @@ impl Work {
             return if now >= until { Stay::Gone } else { Stay::Yes };
         }
         let quiet = now - socket.heard;
-        // The time for the answer counts from the ping: when this computer stood still for a while, nobody was asked yet.
+        // `pong` counts from the moment of the ping. After a pause of the whole computer, such as a virtual machine that was moved, every connection
+        // has been quiet for long: each one gets its ping first, and then the time to answer.
         if socket.asked.is_some_and(|since| now - since >= times.pong) || (socket.pending() > 0 && now - socket.moved >= times.stall) {
             return Stay::Gone;
         }

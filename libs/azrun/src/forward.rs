@@ -144,12 +144,12 @@ impl Read for Limited {
     }
 }
 
-/// How long an app may go on to write after the visitor has gone, before its connection is closed too.
+/// How long an app may go on writing after the visitor has closed the page. Then azrun closes the connection to the app.
 static WRITES_ON: Duration = Duration::from_secs(1);
 
-/// The way of an answer to the visitor, with the bytes that went out. When he has gone, what the app still writes is dropped: its page is at work
-/// until it ends or its time is over, and the next request must not be given to a process that never ends one. An app that writes on and on
-/// learns that nobody reads, and ends by that.
+/// Passes an answer on to the visitor and counts the bytes. When the visitor closes the page early, the rest of the answer is read and dropped, because
+/// the app still works on that request: the next visitor gets the process when it has finished. An app that keeps writing gets a closed connection
+/// after [`WRITES_ON`], which ends the page.
 struct Counting<'a> {
     inner: &'a mut dyn Write,
     count: u64,

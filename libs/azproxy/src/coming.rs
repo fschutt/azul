@@ -1,6 +1,9 @@
-//! The body of a request while it comes: how slowly it may come, and how many one address may be sending at the same moment. Each of them holds a
-//! thread and a place of `busy-requests`, so a body without an end, or many slow ones from one address, would keep out everybody else.
-//! The runner counts the same body with the same [`Pace`]: it is a door of its own, also for a proxy that does not count.
+//! The body of a request (a form, an upload) while it arrives. Reading it takes a thread and one of the `busy-requests` places, so it has two limits:
+//!
+//! - its speed: with `read-seconds` at 10, an upload of 80 KiB has 20 seconds in all, 10 and one more for each 8 KiB ([`Pace`]);
+//! - how many bodies one address sends at the same moment: `bodies-each`, or an eighth of `busy-requests`. One more gets a 503.
+//!
+//! azrun applies the same speed limit to the body that the proxy passes on.
 
 use std::{
     io,

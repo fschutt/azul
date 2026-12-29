@@ -760,8 +760,8 @@ pub fn forget_size(run_dir: &Path) {
     let _ = fs::remove_file(run_dir.join(CACHE_FILE));
 }
 
-/// The words that keep the errors of a server out of its pages: a message of PHP names files, statements and what stands in variables. It goes into the
-/// log of the site.
+/// Settings that send the error messages of PHP to the log of the site instead of the page. Such a message can contain file paths, SQL statements and
+/// the values of variables.
 static ERRORS_TO_THE_LOG: [&str; 3] = ["display_errors=0", "display_startup_errors=0", "log_errors=1"];
 
 /// The words of a command of PHP with the settings of a server, where neither its settings file nor its own words name them. `serves` is false
