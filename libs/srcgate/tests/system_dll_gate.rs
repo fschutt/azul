@@ -14,9 +14,9 @@ use azul_srcgate::{calls, code, files, idents, strings, workspace, Allow, Budget
 
 static ROOTS: &[Root] = &[
     Root { dir: "apps", min_files: 500 },
-    Root { dir: "core", min_files: 20 },
-    Root { dir: "dll", min_files: 100 },
-    Root { dir: "layout", min_files: 50 },
+    Root { dir: "core/src", min_files: 20 },
+    Root { dir: "dll/src", min_files: 100 },
+    Root { dir: "layout/src", min_files: 50 },
     Root { dir: "libs", min_files: 500 },
 ];
 
