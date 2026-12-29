@@ -257,7 +257,9 @@ fn the_code_that_fetches_or_installs_a_program_is_compiled_out_of_a_store_build(
             [
                 "resolve_oci",
                 "resolve_release_candidates",
-                "hydrate_sidecars"
+                "hydrate_sidecars",
+                // names GitHub's hosts in a request that one of the three sends, and sends none itself
+                "naming_github"
             ]
             .contains(&item.name.as_str()),
             "{} reaches the network and is compiled into a store build: only what reads a \
