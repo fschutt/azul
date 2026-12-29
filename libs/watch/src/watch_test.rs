@@ -732,6 +732,23 @@ fn the_way_back_is_known_to_a_watch_that_was_started_again() {
 }
 
 #[test]
+fn a_command_that_puts_the_old_program_back_knows_whether_the_watch_rings() {
+    let mut server = Server::new();
+    server.vouched = Some(crate::digest(b"the newer program"));
+    let (program, before) = (server.root.0.join("usr/bin/azci"), server.root.write("usr/bin/azci.prev", "program one"));
+    let rings = |now: u64| rings_for(&server.net.desk_one(), &Test { root: server.root.0.clone(), refused: Arc::default(), vouched: None }, &program, &before, now);
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(rings(NOW), Rings::Yes, "no update was here");
+    server.root.write("usr/bin/azci", "the newer program");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note changed"]);
+    assert_eq!((rings(NOW + 2_000), rings(NOW + 2 * WAY_BACK_MS)), (Rings::No, Rings::Yes));
+    // the watch says the same
+    let later = NOW + 2 * WAY_BACK_MS;
+    server.root.write("usr/bin/azci", "program one");
+    assert_eq!(sentences(&looks(&mut watch, later, 1)), ["critical changed"]);
+}
+
+#[test]
 fn tables_that_cost_much_are_read_less_often() {
     assert_eq!(tables_after(Duration::from_micros(700)), 0, "with every look");
     assert_eq!(tables_after(Duration::from_millis(5)), 1_000);

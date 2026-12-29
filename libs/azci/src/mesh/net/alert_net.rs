@@ -23,7 +23,7 @@ use azlin_watch::{
     packages,
     prompt::prompt,
     tell::Line,
-    watch::{self, Connects, Depth, Host, Runs, Service, Setup},
+    watch::{self, Connects, Depth, Host, Rings, Runs, Service, Setup},
 };
 use azul_crypto::{
     hash::{HashAlg, Hasher},
@@ -361,6 +361,30 @@ pub fn restart_after_update(store: &Store, program: &Path) -> Option<String> {
         service::install(manager, user_home, unit, &mut service::run_for_real).map(|_| Some("the watch was started again".to_string()))
     });
     done.unwrap_or_else(|why| Some(format!("the watch could not be started again: {why}")))
+}
+
+/// What `azci update --rollback` says about the watch of this machine, when it is on and will ring. The program goes back all the same: that is often
+/// needed at once, and the key which announces it is on the computer of the owner. It is asked before, because afterwards the watch has seen it already.
+pub fn before_rollback(store: &Store, program: &Path) -> Option<String> {
+    listener::manager_here()?;
+    let done = with_service(store, Some(program), |manager, user_home, unit| {
+        if !service::is_installed(manager, user_home, unit, &mut service::ask_for_real) {
+            return Ok(None);
+        }
+        let here = Here::open(store)?;
+        let network = Arc::new(Network::open(&here.home)?.ok_or_else(|| client::no_network(&here.home))?);
+        let name = here.desk.members()?.remove(here.desk.own()).unwrap_or_default();
+        let azci = Azci { home: here.home, store: store.root.clone(), network };
+        Ok(match watch::rings_for(&here.desk, &azci, program, &release::previous(program), now_ms()) {
+            Rings::No => None,
+            Rings::Yes => Some(line_of_ringing(&name, program)),
+        })
+    });
+    done.unwrap_or_else(|why| Some(format!("whether the watch rings is not known: {why}")))
+}
+
+fn line_of_ringing(name: &str, program: &Path) -> String {
+    format!("the watch rings: nobody announced this. On the computer with the owner key, before the next time: azci alert expect {name} --program {} --file FILE", program.display())
 }
 
 /// Takes the watch away with the listener (`azci uninstall`). The line to print, when there was one.

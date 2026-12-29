@@ -22,6 +22,12 @@ fn only_a_word_of_its_own_says_that_a_process_runs_a_job() {
 }
 
 #[test]
+fn a_way_back_that_rings_names_the_command_for_the_next_time() {
+    let line = line_of_ringing("build1", Path::new("/usr/local/bin/azci"));
+    assert!(line.ends_with("azci alert expect build1 --program /usr/local/bin/azci --file FILE"), "{line}");
+}
+
+#[test]
 fn a_hook_gets_the_prompt_and_the_word_that_the_evidence_is_data() {
     let folder = super::super::scratch("alert-hook");
     let home = Home::without_keyring(folder.to_path_buf());

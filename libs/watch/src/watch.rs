@@ -233,6 +233,51 @@ impl Change {
     }
 }
 
+/// Where the owner said that an item gets this digest. `changes` are the signed ones that this computer knows.
+fn signed_cause(changes: &[Change], desk: &Desk, host: &dyn Host, item: &Item, digest: &str, now: u64) -> Cause {
+    // the last signed change, when it replaced a file with this digest
+    let replaced = changes.iter().find(|change| change.item == *item && change.was.as_ref().and_then(Mark::digest) == Some(digest));
+    let is_meant = |comes: &Comes| match comes {
+        Comes::As { digest: wanted } => wanted == digest,
+        Comes::Before => replaced.is_some(),
+    };
+    for expected in desk.expected(now) {
+        if expected.items.iter().any(|(named, comes)| named == item && is_meant(comes)) {
+            return Cause::Expected { number: expected.number };
+        }
+    }
+    // unannounced only soon after the update, and once: an old program with a known hole is not put back later
+    if replaced.is_some_and(|change| change.cause != Cause::WentBack && change.is_within(WAY_BACK_MS, now)) {
+        return Cause::WentBack;
+    }
+    match item.kind {
+        Kind::Program => host.vouches(Path::new(&item.name), digest).map_or(Cause::NotSaid, |version| Cause::Release { version }),
+        _ => Cause::NotSaid,
+    }
+}
+
+/// Whether the watch rings for a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rings {
+    Yes,
+    No,
+}
+
+/// Whether the watch of this computer rings when `program` becomes the file `to` now. A command that is about to do that asks it first, so that it can say so.
+///
+/// Example: `azci update --rollback` 20 minutes after the update is a note, and the same a day later rings: then it can be somebody who wants the old
+/// program back because of its hole.
+#[must_use]
+pub fn rings_for(desk: &Desk, host: &dyn Host, program: &Path, to: &Path, now: u64) -> Rings {
+    let changes: Vec<Change> = read_json(&desk.own_folder().join(CHANGES)).unwrap_or_default();
+    let item = Item::new(Kind::Program, program.to_string_lossy());
+    let cause = files::mark_of(to, Kind::Program).and_then(|mark| mark.digest().map(|digest| signed_cause(&changes, desk, host, &item, digest, now)));
+    match cause {
+        None | Some(Cause::NotSaid | Cause::NotKnown) => Rings::Yes,
+        Some(Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack | Cause::Package { .. } | Cause::Job { .. }) => Rings::No,
+    }
+}
+
 /// Goes through our programs a piece at a time.
 #[derive(Default)]
 struct Slow {
@@ -1089,27 +1134,8 @@ impl Watch {
         news
     }
 
-    /// Where the owner said that an item gets this digest.
     fn signed_cause(&self, item: &Item, digest: &str, now: u64) -> Cause {
-        // the last signed change, when it replaced a file with this digest
-        let replaced = self.changes.iter().find(|change| change.item == *item && change.was.as_ref().and_then(Mark::digest) == Some(digest));
-        let is_meant = |comes: &Comes| match comes {
-            Comes::As { digest: wanted } => wanted == digest,
-            Comes::Before => replaced.is_some(),
-        };
-        for expected in self.setup.desk.expected(now) {
-            if expected.items.iter().any(|(named, comes)| named == item && is_meant(comes)) {
-                return Cause::Expected { number: expected.number };
-            }
-        }
-        // unannounced only soon after the update, and once: an old program with a known hole is not put back later
-        if replaced.is_some_and(|change| change.cause != Cause::WentBack && change.is_within(WAY_BACK_MS, now)) {
-            return Cause::WentBack;
-        }
-        match item.kind {
-            Kind::Program => self.setup.host.vouches(Path::new(&item.name), digest).map_or(Cause::NotSaid, |version| Cause::Release { version }),
-            _ => Cause::NotSaid,
-        }
+        signed_cause(&self.changes, &self.setup.desk, self.setup.host.as_ref(), item, digest, now)
     }
 
     /// Where the owner said that the program in its place now has this digest. The watch may have seen it a moment ago already.
