@@ -10,7 +10,7 @@
 //! that ran it last, then any free node.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -89,22 +89,20 @@ impl Tree {
 
     pub fn read(root: &Path) -> Result<Tree, String> {
         let repository = Repository::as_the_person_sees_it(root)?;
-        let names = |bytes: Vec<u8>| -> BTreeSet<String> {
-            bytes.split(|b| *b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned()).collect()
-        };
         let mut files: BTreeMap<String, String> = BTreeMap::new();
         for record in repository.out(&["ls-files", "-s", "-z"])?.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-            let text = String::from_utf8_lossy(record);
-            let Some((head, path)) = text.split_once('\t') else { continue };
+            // `100644 9d0c... 0`, a tab and the name
+            let Some(at) = record.iter().position(|byte| *byte == b'\t') else { continue };
+            let (head, path) = (String::from_utf8_lossy(&record[..at]), crate::git::file_name(&record[at + 1..])?);
             let mut words = head.split(' ');
             if let (Some(_mode), Some(blob), Some("0")) = (words.next(), words.next(), words.next()) {
                 files.insert(path.to_string(), format!("b:{blob}"));
             }
         }
-        let mut changed = names(repository.out(&["diff", "--name-only", "-z", NOT_IN_SUBMODULES])?);
-        changed.extend(names(repository.out(&["ls-files", "--others", "--exclude-standard", "-z"])?));
-        for path in changed {
-            files.insert(path.clone(), content_id(&root.join(&path)));
+        for list in [repository.out(&["diff", "--name-only", "-z", NOT_IN_SUBMODULES])?, repository.out(&["ls-files", "--others", "--exclude-standard", "-z"])?] {
+            for path in crate::git::file_names(&list)? {
+                files.insert(path.to_string(), content_id(&root.join(path)));
+            }
         }
         if files.len() > MOST_FILES {
             return Err(format!("{} files in the checkout: more than {MOST_FILES}, so no job is left out as unchanged", files.len()));

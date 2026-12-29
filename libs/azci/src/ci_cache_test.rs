@@ -206,6 +206,21 @@ fn the_files_of_a_checkout_are_known_by_their_content() {
     assert_ne!(Tree::read(&root).unwrap().digest_for(flow, &Reads::Whole), other.digest_for(flow, &Reads::Whole));
 }
 
+/// Both files would have the name with the stand-in, and a change in the first would leave out the job as unchanged.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_names_that_are_not_utf_8_are_no_reason_to_leave_out_a_job() {
+    let root = scratch("odd-bytes");
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success(), "git {args:?}");
+    git(&["init", "-q"]);
+    for name in [b"\xfe.txt", b"\xff.txt"] {
+        fs::write(root.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name)), "x").unwrap();
+    }
+    assert!(Tree::read(&root).unwrap_err().contains("\\xfe.txt"), "not known to git");
+    git(&["add", "-A"]);
+    assert!(Tree::read(&root).unwrap_err().contains("\\xfe.txt"), "known to git");
+}
+
 #[test]
 fn a_folder_that_is_not_a_checkout_says_so() {
     let root = scratch("nogit");

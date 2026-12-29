@@ -417,7 +417,7 @@ pub fn checkout_files(top: &Path) -> Result<Vec<String>, String> {
     // the folder of the last name: no part of it is a link
     let mut real = "";
     for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-        let name = std::str::from_utf8(name).map_err(|_| "a file name is not UTF-8")?;
+        let name = crate::git::file_name(name)?;
         // a file that a merge left with conflicts is in the list once for each side
         if files.last().is_some_and(|last| last == name) {
             continue;

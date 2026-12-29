@@ -964,6 +964,17 @@ pub fn out_in(folder: &Path, words: &[&str]) -> Result<Vec<u8>, Trouble> {
     Repository::at(folder)?.out(words)
 }
 
+/// The name of a file out of a list of git, or of a folder. One that is not UTF-8 is an error that shows its bytes. With a stand-in for what cannot be read, two
+/// files could have one name, and nobody would look at the second.
+pub fn file_name(bytes: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(bytes).map_err(|_| format!("the name of the file \"{}\" is not UTF-8.\nNext: rename the file", bytes.escape_ascii()))
+}
+
+/// The names in a list that git made with `-z`: a zero byte stands behind each.
+pub fn file_names(list: &[u8]) -> Result<Vec<&str>, String> {
+    list.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(file_name).collect()
+}
+
 /// [`out_in`] as text without the blanks around it.
 pub fn line_in(folder: &Path, words: &[&str]) -> Result<String, Trouble> {
     Repository::at(folder)?.line(words)
