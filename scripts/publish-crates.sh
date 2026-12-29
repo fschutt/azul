@@ -10,12 +10,13 @@
 # care where it came from. In CI it is a ~30-minute Trusted Publishing token
 # minted from GitHub's OIDC identity by rust-lang/crates-io-auth-action and
 # revoked when the job ends; the long-lived API token is only a transitional
-# fallback. That distinction matters here specifically: `cargo publish` runs a
-# VERIFICATION BUILD, which compiles the crate and its dependencies and
-# therefore executes every build script in the tree — with whatever is in this
-# environment. A permanent publish credential sitting there is the same
-# exposure class as the Apple signing cert that used to sit in the mobile job's
-# environment. A short-lived, claim-scoped token is worth far less if read.
+# fallback.
+#
+# NO BUILD BESIDE THE TOKEN. By itself `cargo publish` compiles the crate with
+# all its dependencies, and each of them may run a program of its own while it
+# is compiled: that program could read the token. So the crates are packed and
+# compiled in the job publish_safety, which has no token, and this script sends
+# them off with --no-verify.
 #
 # IDEMPOTENT. A version already on crates.io is skipped rather than failing with
 # "already uploaded". Publishing is irreversible, so a re-run after ANY partial
@@ -58,10 +59,9 @@ for crate in "${CRATES[@]}"; do
     continue
   fi
   echo "::group::cargo publish -p $crate ($version)"
-  # --token on the command line rather than the env var is deliberate: cargo
-  # reads either, and passing it explicitly keeps the intent visible in the log
-  # (the value itself is masked by Actions).
-  cargo publish -p "$crate" --token "$CARGO_REGISTRY_TOKEN"
+  # cargo reads CARGO_REGISTRY_TOKEN from the environment: an argument could be
+  # read by each program on the machine.
+  cargo publish --no-verify -p "$crate"
   echo "::endgroup::"
   sleep 20
 done

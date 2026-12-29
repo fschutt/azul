@@ -44,7 +44,10 @@ publish_crates_io() {
   if curl -fsSL "https://crates.io/api/v1/crates/azul/$V" -o /dev/null 2>/dev/null; then
     echo "  [crates.io] azul $V is already published"; return 0
   fi
-  ( cd "$w/azul-$V" && cargo publish --allow-dirty --token "$CARGO_REGISTRY_TOKEN" ) \
+  # --no-verify: a build here would run the build scripts of all dependencies
+  # beside the token, which cargo reads from the environment. The job
+  # verify_install_linux builds a program with this crate, without a token.
+  ( cd "$w/azul-$V" && cargo publish --no-verify --allow-dirty ) \
     || { echo "::error::[crates.io] cargo publish failed for azul $V"; return 1; }
   echo "  [crates.io] published azul $V"
 }
