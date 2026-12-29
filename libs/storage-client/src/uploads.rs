@@ -1,0 +1,383 @@
+//! A pack on its way to the storage.
+//!
+//! 1. The client writes down that it begins ([`crate::journal`]).
+//! 2. It sends the bytes to one node (`pack_put`), hears an id for this upload, and writes that down.
+//! 3. It commits the upload under the name of the pack (`pack_commit`), and writes that down too.
+//!
+//! The name of a pack is the hash of its bytes, and the commit asks for a name that nobody has yet.
+//! So whatever gets lost on the way, a repeat makes no second object: either the first one counted
+//! and the storage says that it is there, or it did not.
+//!
+//! Only a [`SealedPack`] goes out. There is no call that takes plain bytes, so a program cannot
+//! send a file as it is by mistake.
+
+use std::sync::Arc;
+
+use azlin_content::{pack::SealedPack, PackId, PackName};
+use azlin_contract::native::Status;
+use azlin_known::Read;
+use azlin_seams::SpaceId;
+use azlin_wire::{
+    ids::{ObjectName, ObjectVersion, UploadId},
+    refuse::{Missing, Refusal},
+    values::{ObjectBytes, ObjectLength},
+    verbs::{Cancel, Condition, HowMuch, ObjectGet, PackCommit, PackPut},
+};
+use bytes::Bytes;
+
+use crate::{
+    client::{unwritable, Client, Unanswered},
+    disk::{Name, Trouble},
+    fault::{Lost, NoLink, NotDone},
+    journal::{Note, Stage},
+    node::NodeId,
+    nodes::Whom,
+};
+
+/// How often one call sends the bytes of a pack anew, after a node has lost them before the commit.
+const SENT_ANEW: usize = 3;
+
+/// Hears about the steps of the uploads, for a bar on the screen or for a log.
+///
+/// It is called after the step stands in the journal and before the next one begins, on a thread
+/// that may wait: the upload goes on when the call returns.
+pub trait Uploads: Send + Sync {
+    fn step(&self, space: SpaceId, pack: PackId, step: Step);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// It is written down, and nothing was sent yet.
+    Begun,
+    /// A node has the bytes. Nobody else sees them yet.
+    Stored,
+    /// The pack is there for every device.
+    Committed,
+}
+
+/// A pack that is in the storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub pack: PackId,
+    pub version: ObjectVersion,
+}
+
+/// What became of an upload that [`Client::resume`] found in the journal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resumed {
+    /// The pack is in the storage.
+    Committed(Stored),
+    /// The storage does not have it. The bytes have to be sent again, with [`Client::store`].
+    Missing(PackId),
+    /// Nobody knows yet, for example because the node that has the bytes does not answer. The note
+    /// stays for the next try.
+    NotKnown(PackId, NotDone),
+}
+
+/// What belongs to one upload.
+#[derive(Clone, Copy)]
+struct Parcel {
+    space: SpaceId,
+    pack: PackId,
+    name: PackName,
+    length: u64,
+}
+
+impl Parcel {
+    fn note(&self, stage: Stage) -> Note {
+        Note {
+            name: self.name,
+            length: self.length,
+            stage,
+        }
+    }
+}
+
+/// What came of a commit.
+enum Commit {
+    Done(ObjectVersion),
+    /// The node does not know the upload any more: it was started anew, or it has waited too long.
+    Gone,
+}
+
+impl Client {
+    /// Stores a pack. When this returns, it is in the storage and safe, and no device knows of it
+    /// yet: that comes with a head that names it.
+    ///
+    /// A pack that was stored before is not sent again, so after any fault, and after a crash, the
+    /// same call goes on where it was.
+    ///
+    /// # Errors
+    ///
+    /// It is not stored, or nobody knows. The same call later goes on in both cases.
+    pub async fn store(&self, space: SpaceId, pack: SealedPack) -> Result<Stored, NotDone> {
+        let parcel = Parcel {
+            space,
+            pack: pack.id(),
+            name: pack.name(),
+            length: u64::from(pack.len().get()),
+        };
+        let bytes = Bytes::from(pack.into_bytes());
+        self.until_stopped(self.storing(parcel, bytes)).await
+    }
+
+    /// Goes on with every upload of a space that is written down here, without the bytes: after a
+    /// start of the program, for example. What is stored on a node is committed, and for the rest
+    /// the storage is asked whether it has it.
+    ///
+    /// # Errors
+    ///
+    /// The folder cannot be read, or the client was stopped. What happened to a single pack stands
+    /// in its [`Resumed`].
+    pub async fn resume(&self, space: SpaceId) -> Result<Vec<Resumed>, NotDone> {
+        self.until_stopped(async {
+            let mut all = Vec::new();
+            for pack in self.on_disk(move |folder| folder.uploads(space)).await?? {
+                let _turn = self.packs.take((space, pack)).await;
+                match self.resuming(space, pack).await {
+                    Ok(resumed) => all.extend(resumed),
+                    Err(why @ (NotDone::Stopped | NotDone::Disk(_))) => return Err(why),
+                    Err(why) => all.push(Resumed::NotKnown(pack, why)),
+                }
+            }
+            Ok(all)
+        })
+        .await
+    }
+
+    /// A head names these packs now, so their notes can go.
+    ///
+    /// # Errors
+    ///
+    /// The folder cannot be written, or the client was stopped.
+    pub async fn settle(&self, space: SpaceId, packs: &[PackId]) -> Result<(), NotDone> {
+        let packs = packs.to_vec();
+        self.until_stopped(async {
+            for pack in packs {
+                let _turn = self.packs.take((space, pack)).await;
+                self.forget(space, pack).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Gives up an upload. What a node has of it is thrown away. A pack that is already in the
+    /// storage stays there.
+    ///
+    /// # Errors
+    ///
+    /// The node could not be asked. The note stays then, and so does the upload, until the node
+    /// itself throws it away.
+    pub async fn cancel(&self, space: SpaceId, pack: PackId) -> Result<(), NotDone> {
+        self.until_stopped(async {
+            let _turn = self.packs.take((space, pack)).await;
+            if let Read::Known(Note { stage: Stage::Stored { node, upload }, .. }) =
+                self.note(space, pack).await?
+            {
+                let make = |_| Ok(Cancel { upload });
+                let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
+                match answer {
+                    Ok(_) | Err(Unanswered::Refused(Refusal::NotFound(_), _)) => {}
+                    Err(why) => return Err(why.into_not_done()),
+                }
+            }
+            self.forget(space, pack).await
+        })
+        .await
+    }
+
+    async fn storing(&self, parcel: Parcel, bytes: Bytes) -> Result<Stored, NotDone> {
+        let Parcel { space, pack, .. } = parcel;
+        // Two parts of a program may have cut the same content into the same pack.
+        let _turn = self.packs.take((space, pack)).await;
+        // It is closed never, so the only way to an error is a client that is gone.
+        let _slot = self.slots.acquire().await.map_err(|_| NotDone::Stopped)?;
+        let mut known = match self.note(space, pack).await? {
+            Read::NotThere => None,
+            Read::Known(note) => Some(note.stage),
+            // Whatever it said, the storage knows better.
+            Read::NotKnown(_) => Some(Stage::Begun),
+        };
+        for _ in 0..SENT_ANEW {
+            let there = match known.take() {
+                None => None,
+                Some(Stage::Stored { node, upload }) => {
+                    self.commit_or_find(parcel, node, upload).await?
+                }
+                // Also for a pack that was committed: nobody may have named it for so long that
+                // another device has cleared it away.
+                Some(Stage::Begun | Stage::Committed { .. }) => self.find(parcel).await?,
+            };
+            if let Some(version) = there {
+                return self.committed(parcel, version).await;
+            }
+            self.write(parcel, Stage::Begun).await?;
+            let (node, upload) = self.put(parcel, bytes.clone()).await?;
+            let stage = Stage::Stored { node, upload };
+            self.write(parcel, stage).await?;
+            known = Some(stage);
+        }
+        // The last bytes that were sent have not been committed yet.
+        match known {
+            Some(Stage::Stored { node, upload }) => {
+                match self.commit_or_find(parcel, node, upload).await? {
+                    Some(version) => self.committed(parcel, version).await,
+                    None => Err(NotDone::Unknown(Lost::Ended)),
+                }
+            }
+            Some(Stage::Begun | Stage::Committed { .. }) | None => Err(NotDone::Unknown(Lost::Ended)),
+        }
+    }
+
+    async fn resuming(&self, space: SpaceId, pack: PackId) -> Result<Option<Resumed>, NotDone> {
+        let note = match self.note(space, pack).await? {
+            Read::Known(note) => note,
+            // Settled meanwhile.
+            Read::NotThere => return Ok(None),
+            // The name of the pack stood in it. Without it nothing can be compared, but the bytes
+            // of the caller have it: he sends them again, and `store` finds out.
+            Read::NotKnown(_) => return Ok(Some(Resumed::Missing(pack))),
+        };
+        let parcel = Parcel {
+            space,
+            pack,
+            name: note.name,
+            length: note.length,
+        };
+        let there = match note.stage {
+            Stage::Stored { node, upload } => self.commit_or_find(parcel, node, upload).await?,
+            Stage::Begun | Stage::Committed { .. } => self.find(parcel).await?,
+        };
+        Ok(Some(match there {
+            Some(version) => Resumed::Committed(self.committed(parcel, version).await?),
+            None => Resumed::Missing(pack),
+        }))
+    }
+
+    /// Sends the bytes to a node.
+    async fn put(&self, parcel: Parcel, bytes: Bytes) -> Result<(NodeId, UploadId), NotDone> {
+        let length = ObjectLength::new(parcel.length).ok_or_else(unwritable)?;
+        let make = |map: Option<_>| {
+            Ok(PackPut {
+                space: parcel.space,
+                pack: parcel.pack,
+                length,
+                hash: parcel.name,
+                map: map.ok_or(NotDone::NoMapYet)?,
+            })
+        };
+        let answer = self.ask(make, bytes, 0, Whom::Anybody).await;
+        let answer = answer.map_err(Unanswered::into_not_done)?;
+        Ok((answer.from, answer.said.upload))
+    }
+
+    /// Commits an upload, and asks the storage when that brings no clear answer. `None`: the pack
+    /// is not there and the bytes have to be sent again.
+    async fn commit_or_find(
+        &self,
+        parcel: Parcel,
+        node: NodeId,
+        upload: UploadId,
+    ) -> Result<Option<ObjectVersion>, NotDone> {
+        match self.commit(parcel, node, upload).await {
+            Ok(Commit::Done(version)) => Ok(Some(version)),
+            Ok(Commit::Gone) => self.find(parcel).await,
+            // The node that has the bytes does not answer. The commit may have counted before.
+            Err(why @ (NotDone::NoNode(_) | NotDone::Unknown(_))) => match self.find(parcel).await {
+                Ok(there) => Ok(there),
+                // With one node both fail for one reason, and the first one says more.
+                Err(NotDone::NoNode(_)) => Err(why),
+                Err(why) => Err(why),
+            },
+            Err(why) => Err(why),
+        }
+    }
+
+    async fn commit(
+        &self,
+        parcel: Parcel,
+        node: NodeId,
+        upload: UploadId,
+    ) -> Result<Commit, NotDone> {
+        let make = |_| {
+            Ok(PackCommit {
+                space: parcel.space,
+                upload,
+                name: ObjectName::Pack { id: parcel.pack },
+                condition: Condition::New,
+            })
+        };
+        match self.ask(make, Bytes::new(), 0, Whom::Only(node)).await {
+            Ok(answer) => Ok(Commit::Done(answer.said.version)),
+            // Somebody has stored the same pack before, or this very upload was committed and the
+            // answer got lost. `find` compares the bytes.
+            Err(Unanswered::Refused(why, _)) if why.status() == Status::Conflict => Ok(Commit::Gone),
+            Err(Unanswered::Refused(why, _)) if why.status() == Status::NotFound => Ok(Commit::Gone),
+            // The node was taken out of the storage.
+            Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => Ok(Commit::Gone),
+            Err(why) => Err(why.into_not_done()),
+        }
+    }
+
+    /// Asks the storage whether it has these bytes under this name.
+    async fn find(&self, parcel: Parcel) -> Result<Option<ObjectVersion>, NotDone> {
+        let make = |_| {
+            Ok(ObjectGet {
+                space: parcel.space,
+                object: ObjectName::Pack { id: parcel.pack },
+                // From its end on there is nothing left, so no byte of it comes.
+                from: ObjectBytes::new(parcel.length).ok_or_else(unwritable)?,
+                much: HowMuch::ToTheEnd,
+            })
+        };
+        // The leading node: another one may not have heard yet of a commit that has just counted.
+        match self.ask(make, Bytes::new(), 0, Whom::Leader).await {
+            Ok(answer) if answer.said.hash == parcel.name => Ok(Some(answer.said.version)),
+            // The id is the beginning of the name, so other bytes under it are no accident.
+            Ok(_) => Err(NotDone::Unknown(Lost::Odd)),
+            // "There is no such space" is another answer, and one for a person.
+            Err(Unanswered::Refused(Refusal::NotFound(why), _)) if why.what == Missing::Object => {
+                Ok(None)
+            }
+            Err(why) => Err(why.into_not_done()),
+        }
+    }
+
+    async fn committed(&self, parcel: Parcel, version: ObjectVersion) -> Result<Stored, NotDone> {
+        self.write(parcel, Stage::Committed { version }).await?;
+        Ok(Stored {
+            pack: parcel.pack,
+            version,
+        })
+    }
+
+    async fn note(&self, space: SpaceId, pack: PackId) -> Result<Read<Note>, NotDone> {
+        let read = self.on_disk(move |folder| folder.read(Name::Upload(space, pack))).await?;
+        Ok(read.and_then(|bytes| Note::from_bytes(&bytes)))
+    }
+
+    /// Writes a step down, and tells the program of it.
+    async fn write(&self, parcel: Parcel, stage: Stage) -> Result<(), NotDone> {
+        let bytes = parcel.note(stage).to_bytes().map_err(Trouble::NotReadable)?;
+        let watcher = self.watcher.as_ref().map(Arc::clone);
+        let step = match stage {
+            Stage::Begun => Step::Begun,
+            Stage::Stored { .. } => Step::Stored,
+            Stage::Committed { .. } => Step::Committed,
+        };
+        let Parcel { space, pack, .. } = parcel;
+        let written = self.on_disk(move |folder| {
+            folder.write(Name::Upload(space, pack), &bytes)?;
+            if let Some(watcher) = watcher {
+                watcher.step(space, pack, step);
+            }
+            Ok::<_, Trouble>(())
+        });
+        Ok(written.await??)
+    }
+
+    pub(crate) async fn forget(&self, space: SpaceId, pack: PackId) -> Result<(), NotDone> {
+        Ok(self.on_disk(move |folder| folder.remove(Name::Upload(space, pack))).await??)
+    }
+}

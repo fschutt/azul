@@ -1,0 +1,306 @@
+//! The calls that read, list and delete, and those about the node itself.
+
+use azlin_content::{
+    pack::{pack_id, pack_name, HARD_MAX},
+    PackId,
+};
+use azlin_creds::refresh::RefreshAnswerWire;
+use azlin_regbase::SpaceId;
+use azlin_wire::{
+    head::Header,
+    ids::{ObjectName, ObjectVersion},
+    limits::NAMES_MOST,
+    refuse::{Forbidden, Missing, Refusal, WhyForbidden},
+    values::{Count, List, ObjectBytes, ObjectLength},
+    verbs::{
+        After, Delete, DeleteBody, Deleted, Deletions, HowMuch, Listed, ObjectClass, ObjectGet,
+        ObjectList, Objects, Ping, PingAnswer, Refresh, Rest,
+    },
+};
+use azul_crypto::rng::OsRng;
+use bytes::Bytes;
+
+use crate::{
+    client::{unwritable, Client, Unanswered},
+    fault::{Lost, NoLink, NotDone},
+    link::{Broke, Sending},
+    nodes::Whom,
+};
+
+/// What the storage has under a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found<T> {
+    Here(T),
+    /// The space is there, and it has no such object. A space that is not there, or that belongs to
+    /// somebody else, is [`NotDone::Refused`].
+    NotThere,
+}
+
+/// A part of an object as the storage gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub bytes: Vec<u8>,
+    /// The length of the whole object.
+    pub whole: u64,
+    pub version: ObjectVersion,
+}
+
+/// A page of a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub objects: Vec<Listed>,
+    /// Whether the list goes on after the last of them.
+    pub rest: Rest,
+}
+
+impl Client {
+    /// Reads a pack: its sealed bytes, whole. They are compared with the id, which is the beginning
+    /// of their hash, so a node cannot give another pack for this one. The keys that open them are
+    /// the caller's.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked, or what came is not this pack.
+    pub async fn pack(&self, space: SpaceId, pack: PackId) -> Result<Found<Vec<u8>>, NotDone> {
+        let object = ObjectName::Pack { id: pack };
+        let most = u64::from(HARD_MAX.get());
+        let read = self.read(space, object, ObjectBytes::START, HowMuch::ToTheEnd, most);
+        match self.until_stopped(read).await? {
+            Found::Here(part) if pack_id(&pack_name(&part.bytes)) == pack => {
+                Ok(Found::Here(part.bytes))
+            }
+            Found::Here(_) => Err(NotDone::Unknown(Lost::Odd)),
+            Found::NotThere => Ok(Found::NotThere),
+        }
+    }
+
+    /// Reads a part of an object: one piece of a file out of its pack, or an object of the
+    /// repository. A part cannot be compared with the hash of the whole. The seal of the piece in it
+    /// says whether it is the right one, when the caller opens it.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked.
+    pub async fn part(
+        &self,
+        space: SpaceId,
+        object: ObjectName,
+        from: u64,
+        length: u64,
+    ) -> Result<Found<Part>, NotDone> {
+        let (Some(from), Some(count)) = (ObjectBytes::new(from), ObjectLength::new(length)) else {
+            return Err(unwritable());
+        };
+        self.until_stopped(self.read(space, object, from, HowMuch::Bytes { count }, length)).await
+    }
+
+    async fn read(
+        &self,
+        space: SpaceId,
+        object: ObjectName,
+        from: ObjectBytes,
+        much: HowMuch,
+        most: u64,
+    ) -> Result<Found<Part>, NotDone> {
+        let make = |_| {
+            Ok(ObjectGet {
+                space,
+                object: object.clone(),
+                from,
+                much,
+            })
+        };
+        let answer = match self.ask(make, Bytes::new(), most, Whom::Anybody).await {
+            Ok(answer) => answer,
+            Err(Unanswered::Refused(Refusal::NotFound(why), _)) if why.what == Missing::Object => {
+                return Ok(Found::NotThere);
+            }
+            Err(why) => return Err(why.into_not_done()),
+        };
+        let whole = answer.said.whole.get();
+        // How much has to be there, by the length that the node itself names.
+        let left = whole.saturating_sub(from.get());
+        let wanted = match much {
+            HowMuch::ToTheEnd => left,
+            HowMuch::Bytes { count } => left.min(count.get()),
+        };
+        if answer.body.len() as u64 != wanted {
+            return Err(NotDone::Unknown(Lost::Odd));
+        }
+        Ok(Found::Here(Part {
+            bytes: answer.body,
+            whole,
+            version: answer.said.version,
+        }))
+    }
+
+    /// Lists the objects of a space in the order of their names, at most 1,000 at a time. The next
+    /// page begins after the last name of this one.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked.
+    pub async fn list(
+        &self,
+        space: SpaceId,
+        class: ObjectClass,
+        after: After,
+    ) -> Result<Page, NotDone> {
+        let make = |_| {
+            Ok(ObjectList {
+                space,
+                class,
+                after: after.clone(),
+                most: Count::ALL,
+            })
+        };
+        self.until_stopped(async {
+            let answer = self.ask(make, Bytes::new(), Objects::MOST, Whom::Anybody).await;
+            let answer = answer.map_err(Unanswered::into_not_done)?;
+            let odd = |_| NotDone::Unknown(Lost::Odd);
+            let objects = Objects::decode(&answer.body).map_err(odd)?.objects.into_vec();
+            // A node that begins the list anew each time would keep a caller busy for ever.
+            let mut last = match &after {
+                After::Start => None,
+                After::Name { name } => Some(name),
+            };
+            for object in &objects {
+                if object.name.class() != class || last.is_some_and(|last| *last >= object.name) {
+                    return Err(NotDone::Unknown(Lost::Odd));
+                }
+                last = Some(&object.name);
+            }
+            if objects.is_empty() && answer.said.rest == Rest::More {
+                return Err(NotDone::Unknown(Lost::Odd));
+            }
+            Ok(Page {
+                objects,
+                rest: answer.said.rest,
+            })
+        })
+        .await
+    }
+
+    /// Deletes objects, at most 1,000 at a time. Says for each one what became of it, in the order
+    /// of the question.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked. After [`NotDone::Unknown`] some of them may be gone; the same
+    /// call again says which.
+    pub async fn delete(
+        &self,
+        space: SpaceId,
+        names: Vec<ObjectName>,
+    ) -> Result<Vec<(ObjectName, Deleted)>, NotDone> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let question = DeleteBody {
+            names: List::<ObjectName, 1, NAMES_MOST>::new(names).ok_or_else(unwritable)?,
+        };
+        let body = Bytes::from(question.encode().map_err(|_| unwritable())?);
+        self.until_stopped(async {
+            // The note of an upload goes first. Otherwise it would say of a pack that it is in the
+            // storage, after this device itself has deleted it.
+            for name in question.names.as_slice() {
+                if let ObjectName::Pack { id } = name {
+                    self.forget(space, *id).await?;
+                }
+            }
+            let make = |_| Ok(Delete { space });
+            let answer = self.ask(make, body, Deletions::MOST, Whom::Leader).await;
+            let answer = answer.map_err(Unanswered::into_not_done)?;
+            let odd = |_| NotDone::Unknown(Lost::Odd);
+            let deletions = Deletions::decode(&answer.body).map_err(odd)?;
+            let pairs = deletions.pairs(&question).map_err(odd)?;
+            Ok(pairs.into_iter().map(|(name, became)| (name.clone(), *became)).collect())
+        })
+        .await
+    }
+
+    /// Asks whether the storage is there, and how much it has to do.
+    ///
+    /// # Errors
+    ///
+    /// No node could be asked.
+    pub async fn ping(&self) -> Result<PingAnswer, NotDone> {
+        self.until_stopped(async {
+            let answer = self.ask(|_| Ok(Ping {}), Bytes::new(), 0, Whom::Anybody).await;
+            Ok(answer.map_err(Unanswered::into_not_done)?.said)
+        })
+        .await
+    }
+
+    /// Gets a new credential for the account of [`Client::sign_in`]. The question goes over a
+    /// connection of its own, on which this device is a stranger: the old credential may have run
+    /// out, and then a node lets nobody in with it.
+    ///
+    /// The caller writes the answer down before he does anything else: the old token is worth
+    /// nothing any more. The next question of the client then asks the account for the new
+    /// credential.
+    ///
+    /// A refusal is an answer too, and says why ([`RefreshAnswerWire::reason`]).
+    ///
+    /// # Errors
+    ///
+    /// No node could be asked, or the program could not make the question. After
+    /// [`NotDone::Unknown`] the same call again brings the same credential, as long as the token has
+    /// not been used for another one.
+    pub async fn refresh(&self) -> Result<RefreshAnswerWire, NotDone> {
+        self.until_stopped(async {
+            let account = self.pool.account().ok_or(NotDone::NoNode(NoLink::NoCredential))?;
+            let tour = self.nodes.tour(Whom::Leader, &mut OsRng).map_err(NotDone::NoNode)?;
+            let mut last = NotDone::NoNode(NoLink::NoneKnown);
+            for node in tour.once() {
+                let link = match self.pool.dial(&node, self.chart.has(), None).await {
+                    Ok(link) => link,
+                    Err(why) => {
+                        last = keep_unknown(last, NotDone::NoNode(why));
+                        continue;
+                    }
+                };
+                let challenge = link.node().challenge;
+                let account = std::sync::Arc::clone(&account);
+                let made = self.tasks.blocking(move || {
+                    let request = account.renewal(&challenge).map_err(|_| NoLink::NoCredential)?;
+                    request.encode().map_err(|_| NoLink::NoCredential)
+                });
+                let body = made.await.map_err(|_| NotDone::Stopped)?.map_err(NotDone::NoNode)?;
+                let body = Bytes::copy_from_slice(&body);
+                let sending = Sending::new(Refresh {}, body).ok_or_else(unwritable)?;
+                let answered = link.ask(&sending, self.limits.answer).await;
+                link.close();
+                last = match answered {
+                    Ok((answered, body)) => match answered {
+                        azlin_wire::question::Answered::Done(_)
+                        | azlin_wire::question::Answered::Refused(Refusal::Forbidden(Forbidden {
+                            why: WhyForbidden::Refresh,
+                        })) => {
+                            let odd = |_| NotDone::Unknown(Lost::Odd);
+                            let answer = RefreshAnswerWire::decode(&body).map_err(odd)?;
+                            // The next question says `hello` with the new credential.
+                            self.pool.forget_links();
+                            return Ok(answer);
+                        }
+                        azlin_wire::question::Answered::Refused(why) => {
+                            keep_unknown(last, NotDone::Refused(why))
+                        }
+                    },
+                    Err(Broke::NotSent) => keep_unknown(last, NotDone::NoNode(NoLink::Ended)),
+                    Err(Broke::Lost(lost)) => NotDone::Unknown(lost),
+                };
+            }
+            Err(last)
+        })
+        .await
+    }
+}
+
+/// A question that got lost once may have been done, whatever the next node says.
+fn keep_unknown(before: NotDone, now: NotDone) -> NotDone {
+    match before {
+        NotDone::Unknown(_) => before,
+        _ => now,
+    }
+}
