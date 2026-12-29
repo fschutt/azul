@@ -819,6 +819,11 @@ fn fields_of_team_state(state: &TeamState) {
         seal_epoch: _,
         entitlement: _,
         pending_opens: _,
+        // Not hashed, and not counted in `FIELD_COUNT`: it is a table for looking up who could do what at
+        // an earlier place of the log, and it follows from the same entries as all the rest. A device that
+        // began at a checkpoint has a shorter one than a device that read from the first entry, and both
+        // have to get the same hash.
+        past: _,
     } = state;
 }
 

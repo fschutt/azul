@@ -21,7 +21,7 @@ use azlin_seams::{
 
 use super::kit::{account, at, device, group, hash, key, member};
 use super::signed::{dkeys, invite_op, join_op, trusted, Shape, SignedKit};
-use crate::admit::{Invalid, Refusal};
+use crate::admit::{Invalid, Refusal, MAX_AHEAD};
 use crate::apply::apply;
 use crate::members::{AppSpec, MemberState};
 use crate::ops::{
@@ -347,6 +347,15 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
             };
             entry = kit.reshape(&entry, shape);
         }
+        // Signed by a clock that runs ahead, or stamped with an old time by a server.
+        9 => {
+            let ahead = MAX_AHEAD.as_secs() + 1 + below(rng, 100);
+            let shape = Shape {
+                at: Some(at(kit.stamp().as_secs() + ahead)),
+                ..Shape::default()
+            };
+            entry = kit.reshape(&entry, shape);
+        }
         _ => {}
     }
     entry
@@ -421,6 +430,7 @@ struct Coverage {
 fn word(refusal: &Refusal) -> &'static str {
     match refusal {
         Refusal::Chain(_) => "chain",
+        Refusal::SignedAhead { .. } => "signed_ahead",
         Refusal::EpochNotAnnounced { .. } => "epoch",
         Refusal::BadSignature => "bad_signature",
         Refusal::SignerUnknown => "signer_unknown",
@@ -549,6 +559,7 @@ fn replay_equals_incremental_for_5000_seeded_sequences() {
     );
     for word in [
         "chain",
+        "signed_ahead",
         "bad_signature",
         "role",
         "scope",
