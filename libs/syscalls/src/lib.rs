@@ -14,10 +14,16 @@
 //!
 //! What an engine is refused can be told to another process ([`Told::ToTheWatch`]): the kernel gives that one the call, and it answers and counts
 //! ([`ways::serve`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
+//!
+//! A program of our own closes a filter on itself instead ([`node`]): it knows which calls it makes, so its list is shorter, and each of them says for what.
 
+mod details;
 pub mod kernel;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod node;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod node_linux;
 #[cfg(target_os = "linux")]
 pub mod ways;
 
@@ -113,6 +119,7 @@ const EQUAL: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
 const ABOVE: u16 = 0x35; // BPF_JMP | BPF_JGE | BPF_K
 const ANY_BIT: u16 = 0x45; // BPF_JMP | BPF_JSET | BPF_K
 const AND: u16 = 0x54; // BPF_ALU | BPF_AND | BPF_K
+const JUMP: u16 = 0x05; // BPF_JMP | BPF_JA
 const ANSWER: u16 = 0x06; // BPF_RET | BPF_K
 pub const OPEN: u32 = 0x7FFF_0000;
 pub const END: u32 = 0x8000_0000;
@@ -239,7 +246,8 @@ pub fn number_of(name: &str, machine: Machine) -> Option<u32> {
 /// The name of a call; `None` for one that `calls.txt` does not have.
 #[must_use]
 pub fn name_of(number: u32, machine: Machine) -> Option<&'static str> {
-    PARTS.iter().flat_map(|part| calls(part, machine)).find(|(_, there)| *there == number).map(|(name, _)| name)
+    // takes no memory: a signal handler asks too (`node_linux.rs`)
+    PARTS.iter().flat_map(|part| part_of(CALLS, part)).filter_map(|line| read(line, machine)).find(|(_, there)| *there == number).map(|(name, _)| name)
 }
 
 /// The numbers of the calls of one part of the list for `who`.

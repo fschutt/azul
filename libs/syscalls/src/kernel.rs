@@ -25,6 +25,20 @@ pub(crate) fn settings(who: Who) -> Vec<u32> {
     part_of(KNOWN, "prctl").filter_map(read).collect()
 }
 
+/// The arguments of the call `name` that the kernel reads with all their 64 bits (`!` in the part `details`): there the upper half counts too.
+pub(crate) fn wide(name: &str) -> Vec<u32> {
+    let line = part_of(KNOWN, "details").find(|line| line.split(' ').next() == Some(name)).unwrap_or_default();
+    line.split(' ').filter_map(|word| word.strip_suffix('!')?.split(':').next()?.parse().ok()).collect()
+}
+
+/// The arguments of the call `name` that say what it does: the number of each, and whether the choice stands behind a pointer. `None`: nobody has read this
+/// call in the source of the kernel.
+#[cfg(test)]
+pub(crate) fn choices(name: &str) -> Option<Vec<(u32, bool)>> {
+    let line = part_of(KNOWN, "details").find(|line| line.split(' ').next() == Some(name))?;
+    line.split(' ').skip(1).filter(|word| *word != "-").map(|word| Some((word.split(':').next()?.parse().ok()?, word.ends_with('*')))).collect()
+}
+
 /// The calls in the table of symbols `symbols` (`/proc/kallsyms`) that this program does not know, by name.
 #[must_use]
 pub fn unknown(symbols: &str, machine: Machine) -> Vec<String> {

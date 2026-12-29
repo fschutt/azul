@@ -22,7 +22,7 @@ const KEEP_SPEED: libc::c_ulong = 4;
 const LISTENER: libc::c_ulong = 8;
 
 /// Puts `filter` over the process that calls it and all that it starts. It can never be taken off again. Makes one call of the system.
-fn put(filter: &[Step], flags: libc::c_ulong) -> io::Result<libc::c_long> {
+pub(crate) fn put(filter: &[Step], flags: libc::c_ulong) -> io::Result<libc::c_long> {
     let program = libc::sock_fprog { len: u16::try_from(filter.len()).map_err(|_| io::ErrorKind::InvalidInput)?, filter: filter.as_ptr().cast_mut().cast() };
     // SAFETY: the struct and the instructions behind it live until the call returns, `Step` has the layout of `sock_filter`, and the kernel copies them.
     let done = unsafe { libc::syscall(libc::SYS_seccomp, SET_FILTER, flags, &raw const program) };
