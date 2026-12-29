@@ -108,6 +108,7 @@ mod e2e_ops;
 mod editor_ui;
 mod ids;
 mod import_other;
+mod join_server;
 mod nav;
 mod outside;
 mod print_ui;
@@ -343,6 +344,8 @@ pub(crate) struct CalState {
     pub(crate) ribbon_tab: usize,
     /// FILE is open on this page.
     pub(crate) backstage: Option<BackstagePage>,
+    /// The dialog that asks before AzMeet goes to a server the person never used.
+    pub(crate) join_asked: Option<join_server::Asked>,
     pub(crate) notice: azul_appkit::l10n::Text,
     /// The state of the search and command bar (row 3 of the Home tab).
     pub(crate) bar: azul_appkit::command_bar::BarState,
@@ -1577,6 +1580,17 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
         }
         return Update::RefreshDom;
     }
+    match join_server::check(&meet.server, &s.server, &s.settings_text) {
+        join_server::Named::Known => {}
+        join_server::Named::Unknown(server) => {
+            s.join_asked = Some(join_server::Asked { event: id.to_string(), server });
+            return Update::RefreshDom;
+        }
+        join_server::Named::Open(server) => {
+            s.notice = join_server::refusal(&server);
+            return Update::RefreshDom;
+        }
+    }
     // Forget the AzMeet windows that were closed.
     s.launched
         .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
@@ -1856,6 +1870,7 @@ pub fn start() {
         // File, the location, is the first tab and the one the window starts on
         ribbon_tab: 0,
         backstage,
+        join_asked: None,
         notice: azul_appkit::l10n::Text::default(),
         bar: azul_appkit::command_bar::BarState::default(),
         queued_commands: Vec::new(),

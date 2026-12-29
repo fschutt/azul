@@ -206,6 +206,8 @@ azcalendar-program-folder-unknown = the AzCalendar program's folder is unknown
 azcalendar-opening-azmeet = Opening AzMeet for "{ $title }"…
 azcalendar-azmeet-not-started = AzMeet could not be started ({ $why }), so the meeting link was copied: { $link }
 azcalendar-azmeet-no-handler = no app on this device opens the link
+azcalendar-join-other-server = This meeting is on { $host }, not on your meeting server. Join there?
+azcalendar-join-open-server = { $host } has no encrypted connection. AzMeet does not join there.
 
 ## The event window
 

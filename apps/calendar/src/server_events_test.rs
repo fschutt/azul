@@ -76,6 +76,7 @@ pub(crate) fn state(dir: &Path) -> CalState {
         kit: azul::prelude::RefAny::new(0u8),
         ribbon_tab: 0,
         backstage: None,
+        join_asked: None,
         notice: azul_appkit::l10n::Text::default(),
         bar: azul_appkit::command_bar::BarState::default(),
         queued_commands: Vec::new(),
