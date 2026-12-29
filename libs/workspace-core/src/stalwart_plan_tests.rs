@@ -543,7 +543,7 @@ fn the_undo_stops_and_removes_the_service_and_leaves_the_data() {
 /// Writes the scripts of an install for the processor of this machine into the folder `AZ_MAIL_SCRIPTS`, so that they can be run by hand on a server that
 /// is thrown away afterwards: 1-download.sh, 2-service.sh, 3-configure.sh, 4-verify.sh, 5-rotate.sh, 6-restart.sh, 7-undo.sh.
 #[test]
-#[ignore = "writes files: AZ_MAIL_SCRIPTS=DIR"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "writes files: AZ_MAIL_SCRIPTS=DIR")]
 fn the_scripts_of_an_install_as_files() {
     let to = std::path::PathBuf::from(std::env::var("AZ_MAIL_SCRIPTS").expect("AZ_MAIL_SCRIPTS names a folder"));
     let triple = triple_for(std::env::var("AZ_MAIL_ARCH").as_deref().unwrap_or(std::env::consts::ARCH)).unwrap();

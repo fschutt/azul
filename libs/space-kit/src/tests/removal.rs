@@ -330,7 +330,7 @@ fn a_folder_that_no_entry_names_is_no_space_and_a_chain_cannot_be_exchanged() {
 
 #[test]
 fn an_index_from_before_a_key_change_is_not_taken_back() {
-    for caches in [false, true] {
+    for (caches, is_lost) in [(false, false), (true, false), (false, true), (true, true)] {
         let dir = folder();
         let pc = if caches { Computer::with_cache(dir.path(), "owner") } else { Computer::new(dir.path(), "owner") };
         let owner = pc.connect().unwrap();
@@ -345,11 +345,56 @@ fn an_index_from_before_a_key_change_is_not_taken_back() {
         space.drive().unwrap().put("b.txt", b"two").unwrap();
         owner.remove_member("anna", false).unwrap();
         space.drive().unwrap().put("c.txt", b"three").unwrap();
-        // Everything of the old index is back, its manifest too.
+        // Everything of the old index is back, its manifest too. What the newer index is made of lies beside it, or is lost.
+        if is_lost {
+            std::fs::remove_dir_all(&index).unwrap();
+        }
         copy_tree(kept.path(), &index);
         let again = pc.connect().unwrap().space("books", false).unwrap();
-        assert!(again.drive().is_err(), "caches: {caches}");
+        if is_lost {
+            assert!(again.drive().is_err(), "caches: {caches}");
+        } else {
+            // This computer has a copy of the manifest that it wrote last, and puts it back.
+            let drive = again.drive().unwrap();
+            for (name, text) in [("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")] {
+                assert_eq!(drive.get(name).unwrap(), text.as_bytes(), "caches: {caches}: {name}");
+            }
+        }
         assert!(space.with_chain(|chain, _| Ok(chain.sealed() == chain.epoch())).unwrap());
+    }
+}
+
+/// Ben adds the last file. Anna's computer reads that and writes nothing afterwards, so the index that it wrote itself lacks the file. When the index from
+/// before a key change comes to lie there, her computer leaves it to the one of Ben to put the newest index back.
+#[test]
+fn an_index_that_lacks_what_its_computer_has_read_is_not_put_back() {
+    use super::apart::files;
+    let dir = folder();
+    let (annas, bens) = (Computer::with_cache(dir.path(), "Anna"), Computer::with_cache(dir.path(), "Ben"));
+    let anna = annas.connect().unwrap();
+    let space = anna.space("team", true).unwrap();
+    let ben = bens.join(&anna.invite_member("Ben").unwrap()).unwrap();
+    Computer::new(dir.path(), "Cleo").join(&anna.invite_member("Cleo").unwrap()).unwrap();
+    space.grant("Ben", Role::Editor).unwrap();
+    space.grant("Cleo", Role::Editor).unwrap();
+    space.drive().unwrap().put("one.txt", b"1").unwrap();
+    let index = dir.path().join(format!("s/{}/.azlin", hex_id(&space)));
+    let before = folder();
+    copy_tree(&index, before.path());
+
+    space.revoke("Cleo").unwrap();
+    space.drive().unwrap().put("two.txt", b"2").unwrap();
+    ben.space("team", false).unwrap().drive().unwrap().put("three.txt", b"3").unwrap();
+    let all = files(&anna);
+    assert_eq!(all.keys().collect::<Vec<_>>(), ["one.txt", "three.txt", "two.txt"]);
+
+    copy_tree(before.path(), &index);
+    let manifest = || std::fs::read(index.join("meta/manifest")).unwrap();
+    let old = manifest();
+    assert!(annas.connect().unwrap().space("team", false).and_then(|space| space.drive()).is_err());
+    assert_eq!(manifest(), old);
+    for pc in [&bens, &annas] {
+        assert_eq!(files(&pc.connect().unwrap()), all, "{}", pc.name);
     }
 }
 

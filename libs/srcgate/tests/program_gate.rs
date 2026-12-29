@@ -269,7 +269,7 @@ fn no_place_starts_a_program_by_itself_that_did_not_do_so_before() {
 
 /// Writes lower numbers into the register, and takes out the lines of files that start no program any more. It never writes a higher number.
 #[test]
-#[ignore = "it changes program_starts.txt; start it by hand after a start has moved"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "it changes program_starts.txt; start it by hand after a start has moved")]
 fn write_the_lower_numbers() {
     let text = read_register();
     let rows = register(&text).unwrap_or_else(|wrong| panic!("{REGISTER}: {wrong}"));

@@ -877,7 +877,7 @@ fn many_kept_notes_do_not_push_out_a_title() {
     let mut b = base.clone();
     b.title = "Title B".into();
     b.touch(noon() + Duration::hours(1));
-    let (mut t, _) = crate::task_merge::merge_tasks(Some(&base), &a, &b, false);
+    let (mut t, _) = crate::task_merge::merge_tasks(Some(&base), &a, &b, false, noon());
     assert!(t.kept.iter().any(|k| k.value == "Title B"));
     // Both devices type notes: each save finds the other one's.
     for n in 0..32 {
@@ -886,7 +886,7 @@ fn many_kept_notes_do_not_push_out_a_title() {
         mine.notes = format!("mine {n}");
         let mut theirs = was.clone();
         theirs.notes = format!("theirs {n}");
-        t = crate::task_merge::merge_tasks(Some(&was), &mine, &theirs, true).0;
+        t = crate::task_merge::merge_tasks(Some(&was), &mine, &theirs, true, noon()).0;
     }
     assert!(t.kept.iter().any(|k| k.value == "Title B"), "the other title is gone without a word");
 }

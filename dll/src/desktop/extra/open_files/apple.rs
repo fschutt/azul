@@ -82,7 +82,7 @@ pub unsafe fn did_open_url(url: *mut AnyObject, options: *mut AnyObject) -> bool
         let Some(link) = ns_string(text) else {
             return false;
         };
-        crate::plog_info!("[open] a link: {link}");
+        crate::plog_info!("[open] a link of the scheme {}", super::told(&link));
         queue(OpenRequest {
             action: OpenAction::View,
             items: OpenedItemVec::from_vec(vec![OpenedItem::url(AzString::from(link))]),

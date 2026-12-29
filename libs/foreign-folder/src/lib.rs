@@ -13,7 +13,8 @@
 //!   Only a folder with the name `.git` counts, or a file of this name that the other side confirms ([`place`]).
 //! - [`formatter::formatted`] gives a text to `rustfmt` or `gofmt`, in a folder of ours.
 //! - [`start::Before`] is for a fetch or a switch to another branch that the person asks for: the git of the person runs then, after a look at the settings.
-//! - [`repositories_by_content`] is for a sync: git takes a folder for a repository by what it holds, whatever its name is.
+//! - [`repositories_by_content`] is for a sync: git takes a folder for a repository by what it holds, whatever its name is. [`carried::carried`] says what of
+//!   such a repository a sync brings to this computer: its data, and never its settings and hooks.
 //!
 //! Nothing here opens a connection. The gate `libs/srcgate/tests/foreign_folder_gate.rs` refuses `gix::open`, the program git and `rustfmt` in
 //! the other crates.
@@ -27,6 +28,7 @@
 //! }
 //! ```
 
+pub mod carried;
 #[cfg(feature = "changes")]
 pub mod changes;
 pub mod formatter;

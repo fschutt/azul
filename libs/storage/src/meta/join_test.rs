@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{is_sealed_by, join_states, Joined};
+use super::{is_sealed_by, join_states, put_back, Joined};
 use crate::meta::{
     keys,
     merge::keep_both,
@@ -176,6 +176,31 @@ fn an_older_state_of_the_same_history_goes_on_to_the_newest_one() {
     assert_eq!(join_states(&bucket, (&own, &key(1)), &key(1), "Anna", revision).unwrap(), Joined::Both);
     assert_eq!(files(&bucket, key(1)).len(), 2);
     anna.pull().unwrap();
+}
+
+/// Anna's device gave the drive a new key, and the sync program put the index of Ben there, which lies under the old one. Anna's comes back, and then Ben's
+/// files come into it. An index of which something is missing is not put back, and one that is too old is not either.
+#[test]
+fn the_index_under_the_new_key_comes_back() {
+    let Apart { hers, his, .. } = apart();
+    reseal(&hers, &key(1), &key(2), "a", 1_800_000_000).unwrap();
+    let (own, old) = (manifest(&hers), manifest(&his));
+    come_together(&his, &hers, true);
+    let (there, version) = hers.read(keys::MANIFEST).unwrap().unwrap();
+    assert!(there == old && !is_sealed_by(&there, &key(2)));
+
+    let part = MemoryBucket::new();
+    part.overwrite(keys::MANIFEST, &old);
+    let of_part = part.read(keys::MANIFEST).unwrap().unwrap().1;
+    assert!(!put_back(&part, &own, &key(2), 0, &of_part).unwrap());
+    assert!(!put_back(&hers, &own, &key(2), 1_000, &version).unwrap());
+    assert_eq!(manifest(&hers), old);
+
+    assert!(put_back(&hers, &own, &key(2), 0, &version).unwrap());
+    assert_eq!(manifest(&hers), own);
+    assert!(matches!(put_back(&hers, &own, &key(2), 0, &version), Err(MetaError::Conflict { .. })));
+    assert_eq!(join_states(&hers, (&old, &key(1)), &key(2), "Ben", 0).unwrap(), Joined::Both);
+    assert_eq!(files(&hers, key(2)), of_both("anna", "ben", "Ben"));
 }
 
 /// Another device wrote the checkpoint of a state that this one had written, and the log entries are gone. The commits say that it goes on from there.

@@ -18,6 +18,7 @@ use azcloud_kit::sync::{
     HeldConflict,
 };
 use azul::sensor::{NetworkKind, NetworkState};
+use azul_appkit::l10n::Text;
 use azul_storage::{
     testing::TempDir, ByteRange, Drive, DriveError, ListPage, ListRequest, ObjectInfo,
     Precondition,
@@ -25,7 +26,6 @@ use azul_storage::{
 
 use crate::{
     jobs::Outcome,
-    l10n::Text,
     model::Settings,
     sync_jobs::{self, PassProgress, SyncChange, SyncJob, SyncOutcome, SyncWork},
     sync_store::SyncStore,
