@@ -3,8 +3,8 @@
 
 use super::{at, cert, revocation, signer, MapDouble, Rng};
 use crate::{
-    Cert, Directory, Domain, KeyRefusal, KeySigner, MemorySigner, Revocation, Role, Statement,
-    Window,
+    Cert, Directory, Domain, KeyRefusal, KeySigner, MemorySigner, Role, SignerRevocation,
+    Statement, Window,
 };
 
 const CASES: u64 = 2_000;
@@ -35,7 +35,7 @@ struct Rev {
 
 enum Item {
     Cert(Cert),
-    Rev(Revocation),
+    Rev(SignerRevocation),
 }
 
 /// THE REFERENCE MODEL. A key is valid in a role at `t` iff some statement of it in that role has a window that
@@ -191,7 +191,7 @@ fn k16_property_random_statements() {
             };
             let signed = revocation(r.role, &keys[r.key].key_id(), r.from, voucher, map);
             let text = signed.to_text().unwrap();
-            let parsed = Revocation::parse(&text).unwrap();
+            let parsed = SignerRevocation::parse(&text).unwrap();
             assert_eq!(parsed, signed, "seed {seed}");
             assert_eq!(parsed.to_text().unwrap(), text, "seed {seed}");
             items.push(Item::Rev(signed));

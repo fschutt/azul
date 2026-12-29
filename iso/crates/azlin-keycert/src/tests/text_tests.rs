@@ -8,9 +8,9 @@ use azlin_regbase::{BoundError, SetError};
 use super::{at, cert, half_of, map_id, revocation, signer, statement};
 use crate::{
     key_from_text, key_id_from_text, key_id_text, key_text, signature_from_text, signature_text,
-    Cert, IdError, KeySigner, MapKeyId, Name, NameError, Revocation, Role, SignatureSet, SignerId,
-    SignerPublic, Statement, TextError, CERT_DOMAIN, MAX_MAP_KEY_ID, MAX_NAME, MAX_TEXT,
-    REVOKE_DOMAIN,
+    Cert, IdError, KeySigner, MapKeyId, Name, NameError, Role, SignatureSet, SignerId,
+    SignerPublic, SignerRevocation, Statement, TextError, CERT_DOMAIN, MAX_MAP_KEY_ID, MAX_NAME,
+    MAX_TEXT, REVOKE_DOMAIN,
 };
 
 const MAP: u8 = 0x6d;
@@ -19,7 +19,7 @@ const PAYMENTS: u8 = 0x70;
 /// The certificate of the K1 statement and the revocation of its key, both signed by map key `g2`.
 struct Golden {
     cert: Cert,
-    revocation: Revocation,
+    revocation: SignerRevocation,
 }
 
 impl Golden {
@@ -121,7 +121,7 @@ fn k1_statement_text_is_canonical_and_golden() {
     // the revocation
     let written = golden.revocation_text();
     assert_eq!(golden.revocation.to_text().unwrap(), written);
-    let parsed = Revocation::parse(&written).unwrap();
+    let parsed = SignerRevocation::parse(&written).unwrap();
     assert_eq!(parsed, golden.revocation);
     assert_eq!(parsed.to_text().unwrap(), written);
     assert_ne!(CERT_DOMAIN, REVOKE_DOMAIN);
@@ -193,8 +193,8 @@ fn revocation_with_from(
     key: &crate::MemorySigner,
     from: i64,
     map: &crate::MemorySigner,
-) -> Result<Revocation, crate::IssueError> {
-    Revocation::issue(Role::Payments, key.key_id(), at(from), map_id("g1"), map)
+) -> Result<SignerRevocation, crate::IssueError> {
+    SignerRevocation::issue(Role::Payments, key.key_id(), at(from), map_id("g1"), map)
 }
 
 /// The base64 text with one of the bits set that its last character has no byte for: 2,626 bytes end in one
@@ -527,7 +527,7 @@ fn k13_strict_text() {
         ),
     ];
     for (label, text, want) in &revocation_cases {
-        assert_eq!(Revocation::parse(text).as_ref(), Err(want), "{label}");
+        assert_eq!(SignerRevocation::parse(text).as_ref(), Err(want), "{label}");
     }
 }
 
@@ -567,7 +567,7 @@ fn k13_every_accepted_text_is_its_own_canonical_spelling() {
                 accepted += 1;
                 assert_eq!(parsed.to_text().unwrap(), text, "case {case}");
             }
-        } else if let Ok(parsed) = Revocation::parse(&text) {
+        } else if let Ok(parsed) = SignerRevocation::parse(&text) {
             accepted += 1;
             assert_eq!(parsed.to_text().unwrap(), text, "case {case}");
         }
