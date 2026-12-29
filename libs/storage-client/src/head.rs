@@ -50,6 +50,12 @@ pub trait History: Sync {
     ///
     /// It is asked for old entries of this device too, which the storage may not have any more. So a
     /// caller keeps the entries that he has taken and made, and looks there first.
+    ///
+    /// [`Read::NotThere`] is an answer that counts: two servers of the storage have said it, or the only
+    /// one that there is. One server alone could hide an entry of somebody else with that word.
+    /// [`Client::part`](crate::Client::part) asks the second one, so its
+    /// [`Found::NotThere`](crate::Found::NotThere) can be passed on as it is. Whatever went wrong on the
+    /// way is [`Read::NotKnown`].
     fn opened(&self, entry: &EntryRef) -> impl Future<Output = Read<Vec<u8>>> + Send;
 
     /// Who may write in this space, from its signed member list and the signed log of the team.

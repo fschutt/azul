@@ -10,7 +10,7 @@ use azlin_contract::native::{Status, Verb};
 use azlin_seams::SpaceId;
 use azlin_wire::{
     ids::{ObjectName, RepositoryName},
-    refuse::{RetryAfter, WhyWait},
+    refuse::{Missing, NotFound, RetryAfter, WhyWait},
     values::Wait,
     verbs::{After, Deleted, ObjectClass, Rest},
 };
@@ -250,6 +250,41 @@ async fn a_pack_that_a_late_node_does_not_know_is_there() {
 
 fn last_asked(storage: &Storage) -> usize {
     storage.state().asked.last().expect("a question").0
+}
+
+/// One of two servers hides a pack and says that it is not there. Its word alone does not count while
+/// there is another one to ask. That one has the pack.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_server_alone_does_not_hide_a_pack() {
+    let not_there = || {
+        let what = Missing::Object;
+        Fate::Refused(NotFound { what }.into())
+    };
+    for (nodes, is_hidden) in [(2, false), (1, true)] {
+        let storage = Storage::start(nodes);
+        let folder = Room::new("client");
+        let client = client(&storage, &folder).await;
+        let pack = sealed(SPACE, b"a file");
+        let (id, bytes) = (pack.id(), pack.bytes().to_vec());
+        client.store(SPACE, pack).await.unwrap();
+        storage.state().fate(Verb::ObjectGet, not_there());
+        let expected = if is_hidden {
+            // There is nobody else.
+            Found::NotThere
+        } else {
+            Found::Here(bytes)
+        };
+        assert_eq!(client.pack(SPACE, id).await.unwrap(), expected);
+
+        // What is on no server is not there, and each of them was asked once.
+        client
+            .delete(SPACE, vec![ObjectName::Pack { id }])
+            .await
+            .unwrap();
+        let before = storage.state().count(Verb::ObjectGet);
+        assert_eq!(client.pack(SPACE, id).await.unwrap(), Found::NotThere);
+        assert_eq!(storage.state().count(Verb::ObjectGet) - before, nodes);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

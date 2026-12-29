@@ -502,23 +502,26 @@ impl Client {
                 };
                 Box::pin(self.has_landed(attempts, &memory, beside, said, &value, mine)).await
             }
-            Err(Unanswered::Refused(
-                Refused::Conflict(Conflict {
-                    with: LostTo::Head { head },
-                }),
+            Err(Unanswered::Refused {
+                why:
+                    Refused::Conflict(Conflict {
+                        with: LostTo::Head { head },
+                    }),
                 body,
-            )) => {
+                ..
+            }) => {
                 let shown = shown(head, body)?;
                 let looked = Box::pin(self.accept(beside, &memory, &shown, Some(&mine.ours)));
                 let looked = looked.await.map_err(|why| after_lost(attempts, why))?;
                 Ok(Sent::Other(looked))
             }
-            Err(Unanswered::Refused(
-                Refused::Conflict(Conflict {
-                    with: LostTo::KeyEpoch { epoch },
-                }),
-                _,
-            )) => {
+            Err(Unanswered::Refused {
+                why:
+                    Refused::Conflict(Conflict {
+                        with: LostTo::KeyEpoch { epoch },
+                    }),
+                ..
+            }) => {
                 self.take_back(attempts, space, known).await;
                 Ok(Sent::OldKey(epoch))
             }
