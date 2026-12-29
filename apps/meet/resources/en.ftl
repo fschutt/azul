@@ -419,6 +419,7 @@ azmeet-record-title = Recordings
 azmeet-record-start = Record call
 azmeet-record-stop = Stop recording
 azmeet-record-mark = Recording: { $names }.
+azmeet-record-more = { $count } more
 azmeet-record-missing = Not being recorded: { $names }. While they speak, nobody is recorded.
 azmeet-record-ask = { $name } records this call. Record your voice too?
 azmeet-record-yes = Record my voice

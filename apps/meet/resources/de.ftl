@@ -419,6 +419,7 @@ azmeet-record-title = Aufnahmen
 azmeet-record-start = Gespräch aufnehmen
 azmeet-record-stop = Aufnahme beenden
 azmeet-record-mark = Aufnahme: { $names }.
+azmeet-record-more = { $count } weitere
 azmeet-record-missing = Nicht aufgenommen: { $names }. Während sie sprechen, wird niemand aufgenommen.
 azmeet-record-ask = { $name } nimmt dieses Gespräch auf. Auch Ihre Stimme?
 azmeet-record-yes = Meine Stimme aufnehmen

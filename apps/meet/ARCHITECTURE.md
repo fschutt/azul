@@ -116,6 +116,10 @@ wire format are in `routes.rs`.
 
 The sound of a call is recorded, of everybody who says yes; the file stays on the recorder's computer (`ROADMAP.md` section 1). The picture, a transcript of the file and the upload are not built; this is how they are meant to work. The live transcript, which does not need a recording, is built (see below).
 
+The red strip at the top says who records. When there is no room for all of them, it shows the first
+names and a number ("Ada, Carl (1398f62c6d) and 2 more"), so no name stands there without the id
+that a direct call puts behind it. A screen reader says all names.
+
 - Whoever records does all of it on their own device: they tell every peer that they record
   (each window then shows it), write the audio (each participant's stream is separate already,
   so the transcript needs no speaker detection) and the active speaker's video.

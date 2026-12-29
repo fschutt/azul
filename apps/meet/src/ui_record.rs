@@ -6,12 +6,14 @@ use azul::{
     dom::{AccessibilityInfo, AccessibilityRole},
     widgets::ButtonType,
 };
-use azul_appkit::l10n::label;
+use azul_appkit::l10n::{and_list, label};
 
 use super::*;
 
 use crate::{
     call_ui::About,
+    code_blocks::NO_BREAK,
+    direct,
     record_run::{self, View},
     ui,
     ui_call::Window,
@@ -22,8 +24,13 @@ use crate::{
 const MARK: f32 = 40.0;
 /// A window narrower than this has the words of a line over its buttons.
 const NARROW: f32 = 640.0;
-const ONE_LINE: &str = "font-size: 0.875rem; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;";
+/// The words of a line: two lines of text have room in it.
 const WORDS: &str = "font-size: 0.875rem; line-height: 1.2; min-width: 0px; max-height: 34px; overflow: hidden; overflow-wrap: anywhere;";
+
+/// What a letter of the words takes of a line, px. They are 14 px high.
+const LETTER: f32 = 8.0;
+/// What " and 12 more." takes behind the names, px.
+const AND_MORE: f32 = 16.0 * LETTER;
 
 /// How high a line without a button is.
 const PLAIN: f32 = 44.0;
@@ -58,18 +65,64 @@ pub(crate) fn below(rec: &View, window: &Window) -> Window {
     Window { h: (window.h - taken).max(0.0), left: 0.0, right: 0.0, ..*window }
 }
 
-/// The strip. It has no way to shut it: it goes when the recording ends.
-#[must_use]
-pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
-    if !rec.runs {
-        return None;
+/// How wide the words of the mark are in `window`: beside its own controls and the red dot.
+fn line_width(window: &Window) -> f32 {
+    window.w - window.left.max(12.0) - window.right.max(12.0) - 26.0
+}
+
+/// How wide `text` is, px, as far as the letters say it: a Chinese letter and a picture take the room of two.
+fn width_of(text: &str) -> f32 {
+    text.chars().map(|c| if c < '\u{1100}' { LETTER } else { 2.0 * LETTER }).sum()
+}
+
+/// `name` in `room` px, cut in front of the id behind it ([`direct::with_id`]) and never in the id. No line breaks inside it: where a
+/// line has no room for the id, the name does not show without it either.
+fn fitted(name: &str, room: f32) -> String {
+    let (front, id) = direct::split_at_id(name).map_or((name, String::new()), |(front, id)| (front, format!(" {id}")));
+    let mut words = String::from(front);
+    if width_of(name) > room {
+        words = words.trim_end_matches('\u{2026}').to_string();
+        while !words.is_empty() && width_of(&words) + width_of(&id) + 2.0 * LETTER > room {
+            words.pop();
+        }
+        words = format!("{}\u{2026}", words.trim_end());
     }
-    let mut words = t_args("azmeet-record-mark", &[("names", Arg::from(rec.mark.as_str()))]);
+    format!("{words}{id}").replace(' ', &NO_BREAK.to_string())
+}
+
+/// `names` in a sentence whose lines are `line` px wide. If one line does not hold them all, it is the first ones and how many there are
+/// besides: "Ada, Carl (1398f62c6d) and 2 more". One name stands there at least. The strip has two lines for a sentence ([`WORDS`]): what
+/// comes before the names takes the first at most, and the names and the number fit on the second.
+fn some_of(names: &[String], line: f32) -> String {
+    let all = and_list(names.iter().map(|name| fitted(name, line)).collect());
+    if names.len() < 2 || width_of(&all) <= line {
+        return all;
+    }
+    let mut shown: Vec<String> = Vec::new();
+    let mut room = line - AND_MORE;
+    for name in names {
+        let name = fitted(name, line - AND_MORE);
+        if !shown.is_empty() && width_of(&name) > room {
+            break;
+        }
+        room -= width_of(&name) + width_of(", ");
+        shown.push(name);
+    }
+    let more = names.len() - shown.len();
+    if more > 0 {
+        shown.push(t_args("azmeet-record-more", &[("count", Arg::from(more))]));
+    }
+    and_list(shown)
+}
+
+/// What the mark says, with `names` for the people in it.
+fn mark_words(rec: &View, names: impl Fn(&[String]) -> String) -> String {
+    let mut words = t_args("azmeet-record-mark", &[("names", Arg::from(names(&rec.mark)))]);
     if !rec.unaware.is_empty() {
-        words = format!("{words} {}", t_args("azmeet-record-unaware", &[("names", Arg::from(rec.unaware.as_str()))]));
+        words = format!("{words} {}", t_args("azmeet-record-unaware", &[("names", Arg::from(names(&rec.unaware)))]));
     }
     if !rec.missing.is_empty() {
-        words = format!("{words} {}", t_args("azmeet-record-missing", &[("names", Arg::from(rec.missing.as_str()))]));
+        words = format!("{words} {}", t_args("azmeet-record-missing", &[("names", Arg::from(names(&rec.missing)))]));
     }
     if rec.keeps_some {
         words = format!("{words} {}", t("azmeet-record-kept"));
@@ -77,8 +130,19 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
     if let Some(key) = rec.own.key() {
         words = format!("{words} {}", t(key));
     }
-    // a screen reader says it when it comes and when it changes
-    let said = AccessibilityInfo { is_live_region: true, ..AccessibilityInfo::named(AzString::from(words.as_str()), AccessibilityRole::StaticText) };
+    words
+}
+
+/// The strip. It has no way to shut it: it goes when the recording ends.
+#[must_use]
+pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
+    if !rec.runs {
+        return None;
+    }
+    let line_px = line_width(window);
+    // a screen reader says it when it comes and when it changes, with everybody in it
+    let all = mark_words(rec, |names| and_list(names.to_vec()));
+    let said = AccessibilityInfo { is_live_region: true, ..AccessibilityInfo::named(AzString::from(all.as_str()), AccessibilityRole::StaticText) };
     let mark = Dom::create_div()
         .with_css(
             format!(
@@ -90,12 +154,7 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
             .as_str(),
         )
         .with_child(glyph("fiber_manual_record", 18, "color: #ffffff; flex-shrink: 0;"))
-        .with_child(
-            // (two lines have room in the mark of a phone, where one is not enough)
-            ui::text(&words, if window.w < NARROW { WORDS } else { ONE_LINE })
-                .with_id(ids::RECORD_MARK)
-                .with_accessibility_info(said),
-        );
+        .with_child(ui::text(&mark_words(rec, |names| some_of(names, line_px)), WORDS).with_id(ids::RECORD_MARK).with_accessibility_info(said));
     let mut strip = Dom::create_div()
         .with_css(
             format!(
@@ -123,12 +182,12 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
     if !rec.inside.is_empty() {
         strip.add_child(line(
             keys,
-            ui::text(&t_args("azmeet-record-inside", &[("names", Arg::from(rec.inside.as_str()))]), WORDS),
+            ui::text(&t_args("azmeet-record-inside", &[("names", Arg::from(some_of(&rec.inside, line_px)))]), WORDS),
             vec![small_pill(&STAGE_GROUND, ids::RECORD_OUT, &t("azmeet-record-out"), false, &about(rec.inside_of.clone()), record_run::on_no)],
         ));
     }
     if !rec.leaving.is_empty() {
-        strip.add_child(line(PLAIN, ui::text(&t_args("azmeet-record-leaving", &[("names", Arg::from(rec.leaving.as_str()))]), WORDS), Vec::new()));
+        strip.add_child(line(PLAIN, ui::text(&t_args("azmeet-record-leaving", &[("names", Arg::from(some_of(&rec.leaving, line_px)))]), WORDS), Vec::new()));
     }
     Some(strip)
 }
