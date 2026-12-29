@@ -613,6 +613,9 @@ fn a_folder_that_was_handed_over_opens_the_question_and_a_new_page_leads_to_its_
 #[test]
 fn the_folder_of_a_wordpress_becomes_a_new_site_and_its_page_knows_the_folder() {
     let (mut ws, machines) = world_all_up();
+    // a site is made only where its page can be saved
+    let home = azul_storage::testing::TempDir::new("azworkspace-new-wordpress");
+    ws.home = home.path().to_path_buf();
     let folder = "/home/anna/wordpress".to_string();
     press(&mut ws, deploy(DeployAct::NewPage(folder.clone())));
     assert_eq!(ws.sheet, Sheet::NewSite(NewSheet::Form), "{:?}", ws.notice);
