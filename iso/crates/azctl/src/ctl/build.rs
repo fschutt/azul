@@ -572,7 +572,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             run(&mut cmd, &iso, &env2)?;
         }
         let lines = image_lines(&o.image_slugs)?;
-        let version = image_version(&iso);
+        let version = image_version(&iso)?;
         for (target, arch) in [
             ("x86_64-unknown-linux-musl", "x86_64"),
             ("aarch64-unknown-linux-musl", "aarch64"),
@@ -646,7 +646,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         }
         // the boot loader's sentence names the version too
         let mut env2 = env.clone();
-        env2.push(version_env(&image_version(&iso)));
+        env2.push(version_env(&image_version(&iso)?));
         run_image_build(&iso, &cache, &args, &env2)?;
         for line in &lines {
             let release_build = image_control_url().is_some();
@@ -1037,10 +1037,14 @@ pub fn manifest_inputs() -> std::collections::BTreeMap<String, String> {
 /// The version an image built at `iso`'s commit carries: `AZLIN_IMAGE_VERSION` (CI passes the
 /// tag), else the tag on the commit, else a dev label `v-dev-<commit>` that no release build
 /// takes.
-pub fn image_version(iso: &Path) -> String {
+///
+/// # Errors
+/// None of the three is there: no variable, no tag, and the commit cannot be read. Such an image would
+/// have no name of its own, and a node could not tell it from the next one.
+pub fn image_version(iso: &Path) -> anyhow::Result<String> {
     if let Ok(v) = crate::ctx::var(IMAGE_VERSION) {
         if !v.is_empty() {
-            return v;
+            return Ok(v);
         }
     }
     // no tag on HEAD is the common case (a dev build), not a failure; git missing is said by the
@@ -1052,10 +1056,12 @@ pub fn image_version(iso: &Path) -> String {
     )
     .ok()
     .filter(|t| azlin_proto::release::version_key(t).is_some());
-    tag.unwrap_or_else(|| {
-        let c = git_commit(iso);
-        format!("v-dev-{}", c.get(..12).unwrap_or(&c))
-    })
+    if let Some(tag) = tag {
+        return Ok(tag);
+    }
+    let c = head_commit(iso)
+        .map_err(|e| anyhow::anyhow!("the image has no version: {IMAGE_VERSION} is not set, and the commit of the source is not known: {e:#}"))?;
+    Ok(format!("v-dev-{}", c.get(..12).unwrap_or(&c)))
 }
 
 /// What [`assemble_manifest`] builds a manifest from.
@@ -1181,7 +1187,7 @@ pub fn write_image_manifest(
     release_build: bool,
 ) -> anyhow::Result<azlin_proto::image::ImageManifest> {
     let dir = out.join("images").join(image_slug);
-    let version = image_version(iso);
+    let version = image_version(iso)?;
     let release_file =
         std::fs::read_to_string(iso.join("releases").join(&version).join("release.toml")).ok();
     let artifacts = artifacts_of(&dir, built)?;
@@ -1612,12 +1618,12 @@ mod tests {
     }
 
     /// The image of `v1.2.0` holds a program that says `v1.2.0`. One that was built without the version says
-    /// the crate's, and is refused before it gets into a kernel.
+    /// `dev`, and is refused before it gets into a kernel.
     #[test]
     fn a_program_with_another_version_than_its_image_is_refused() {
         let program = |says: &str| [b"\x7fELF..", says.as_bytes(), b"..rodata"].concat();
         assert_eq!(super::version_check(&program("v1.2.0"), "v1.2.0"), Ok(()));
-        for other in [env!("CARGO_PKG_VERSION"), "v1.1.9", ""] {
+        for other in ["dev", "v1.1.9", ""] {
             assert!(
                 super::version_check(&program(other), "v1.2.0").is_err(),
                 "{other}"
