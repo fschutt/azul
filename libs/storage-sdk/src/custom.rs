@@ -2,7 +2,7 @@
 //!
 //! The requests and replies are in `callbacks`. This file turns the engine's calls into requests
 //! and the host's replies into the engine's answers. What the host says is checked before the
-//! engine sees it: every name in a listing is a name a drive may have, a page and an answer stay
+//! engine sees it: every name in a listing is a name a drive may have and begins as it was asked for, a page and an answer stay
 //! within their caps, and a reply of the wrong kind is a `Protocol` error, never a crash.
 //!
 //! The engine calls a drive from several threads. With `serial` the calls take turns, so a host
@@ -220,7 +220,7 @@ impl Drive for CallbackDrive {
             refresh: request.refresh,
         }));
         match &reply {
-            StorageDriveReply::Listed(page) => page_of(page),
+            StorageDriveReply::Listed(page) => page_of(page)?.only_under(&request.prefix),
             other => Err(failure(other, "List", &request.prefix)),
         }
     }

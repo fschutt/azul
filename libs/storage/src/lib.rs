@@ -392,6 +392,21 @@ pub struct ListPage {
     pub next: Option<String>,
 }
 
+impl ListPage {
+    /// The page, when each of its names begins with `prefix`, which the request asked for. Many callers cut `prefix` off a name.
+    ///
+    /// # Errors
+    ///
+    /// [`DriveError::Protocol`]: the storage named something else, for example `a` in the folder `photos/`.
+    pub fn only_under(self, prefix: &str) -> Result<ListPage, DriveError> {
+        let mut names = self.folders.iter().chain(self.objects.iter().map(|object| &object.key));
+        match names.find(|name| !name.starts_with(prefix)) {
+            Some(other) => Err(DriveError::Protocol(format!("the listing of \"{prefix}\" names \"{other}\", which does not begin with it"))),
+            None => Ok(self),
+        }
+    }
+}
+
 /// An inclusive byte range, as in HTTP `Range: bytes=start-end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteRange {

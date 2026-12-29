@@ -29,7 +29,7 @@ const PAGE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 #[test]
 fn a_list_objects_v2_answer_parses_into_folders_objects_and_the_next_token() {
-    let page = parse_list(PAGE).unwrap();
+    let page = parse_list(PAGE, "mail/").unwrap();
     assert_eq!(page.folders, vec!["mail/inbox/".to_string()]);
     assert_eq!(page.objects.len(), 2);
     let first = &page.objects[0];
@@ -52,15 +52,15 @@ fn a_final_page_has_no_next_token() {
     let xml = r#"<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
         <Name>azdrive</Name><Prefix></Prefix><KeyCount>0</KeyCount><MaxKeys>1000</MaxKeys>
         <IsTruncated>false</IsTruncated></ListBucketResult>"#;
-    let page = parse_list(xml).unwrap();
+    let page = parse_list(xml, "").unwrap();
     assert!(page.objects.is_empty() && page.folders.is_empty());
     assert_eq!(page.next, None);
 }
 
 #[test]
 fn an_answer_that_is_not_a_listing_is_a_protocol_error() {
-    assert!(parse_list("<html>proxy login</html>").is_err());
-    assert!(parse_list("not xml at all").is_err());
+    assert!(parse_list("<html>proxy login</html>", "").is_err());
+    assert!(parse_list("not xml at all", "").is_err());
 }
 
 #[test]

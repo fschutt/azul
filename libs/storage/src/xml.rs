@@ -47,8 +47,8 @@ pub(crate) fn strip_quotes(etag: &str) -> String {
         .to_string()
 }
 
-/// A `ListBucketResult` to a page.
-pub(crate) fn parse_list(xml: &str) -> Result<ListPage, DriveError> {
+/// A `ListBucketResult` to a page with names under `prefix` ([`ListPage::only_under`]).
+pub(crate) fn parse_list(xml: &str, prefix: &str) -> Result<ListPage, DriveError> {
     let doc = Document::parse(xml.trim())
         .map_err(|e| DriveError::Protocol(format!("the listing is not XML ({e})")))?;
     let root = doc.root_element();
@@ -97,7 +97,7 @@ pub(crate) fn parse_list(xml: &str) -> Result<ListPage, DriveError> {
             }
         }
     }
-    Ok(page)
+    page.only_under(prefix)
 }
 
 /// A `ListPartsResult` to its parts and the marker of its next page (`None` on the last page).

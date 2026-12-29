@@ -336,7 +336,8 @@ fn a_ping_url_gets_its_suffix_and_never_shows_in_a_message() {
     assert_eq!(ping::url_for("https://hc.example/abc", Kind::Fail), "https://hc.example/abc/fail");
     assert!(ping::valid_url("https://hc-ping.com/1234"));
     assert!(ping::valid_url("http://localhost:8080/x"));
-    for bad in ["http://hc.example/x", "ftp://x", "https://a b", "", "https://x\n"] {
+    assert!(ping::valid_url("http://[::1]:8080/x"));
+    for bad in ["http://hc.example/x", "http://localhost.example/x", "http://127.0.0.1.example/x", "http://localhost@hc.example/x", "ftp://x", "https://a b", "", "https://x\n"] {
         assert!(!ping::valid_url(bad), "{bad:?}");
     }
     assert_eq!(ping::without("GET https://hc.example/abc failed", "https://hc.example/abc"), "GET <ping url> failed");
