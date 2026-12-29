@@ -31,7 +31,7 @@ fn the_lift_of_the_pans_finger_is_asked_for_a_move_before_it_is_handled() {
         .find("whileletSome(update)=motion_updates.pop_front(){")
         .expect("the updates of a drain are taken one at a time, so one can be put in front of another");
     let asked = code
-        .find("window.tap.lift_owes_a_move(lift,last)")
+        .find("first.lift_owes_a_move(lift,last)")
         .expect("the slop rule is asked whether the lift owes the pan a move");
     let handled = code
         .find("window.snapshot_window_state_baseline(\"android.drain_input.motion\")")

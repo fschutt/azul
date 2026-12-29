@@ -2094,6 +2094,8 @@ pub struct CommonWindowState {
     pub cpu_hit_tester: Option<azul_layout::headless::CpuHitTester>,
     /// Last hovered node (for hover state tracking)
     pub last_hovered_node: Option<HitTestNode>,
+    /// The first finger on the touch screen of each seat: it is the mouse of its seat (`first_finger`).
+    pub first_fingers: super::first_finger::FirstFingers,
     /// WebRender document ID. `None` only during X11/Wayland initialization.
     pub document_id: Option<DocumentId>,
     /// WebRender ID namespace. `None` only during X11/Wayland initialization.
@@ -2419,6 +2421,7 @@ impl CommonWindowState {
             hit_tester: None,
             cpu_hit_tester: None,
             last_hovered_node: None,
+            first_fingers: super::first_finger::FirstFingers::new(),
             document_id: None,
             id_namespace: None,
             render_api: None,
@@ -14137,6 +14140,8 @@ mod tests {
             ("WM_XBUTTONUP", "0x020C"),
             ("WM_ENTERSIZEMOVE", "0x0231"),
             ("WM_EXITSIZEMOVE", "0x0232"),
+            ("WM_CANCELMODE", "0x001F"),
+            ("WM_CAPTURECHANGED", "0x0215"),
         ] {
             assert!(
                 WINDOWS_MOD_RS.contains(&format!("const {name}: u32 = {value};")),
