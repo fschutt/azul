@@ -41,14 +41,6 @@ pub struct Signed<T> {
     version: i64,
 }
 
-impl<T> Signed<T> {
-    /// The version its signature covers.
-    #[must_use]
-    pub fn version(&self) -> i64 {
-        self.version
-    }
-}
-
 impl<T> std::ops::Deref for Signed<T> {
     type Target = T;
 

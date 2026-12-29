@@ -41,7 +41,7 @@ use azinit::util::http::ControlClient;
 use azlin_proto::args;
 use azlin_proto::control::Block;
 use azlin_proto::creds::Perms;
-use azlin_proto::keys::{BoxKey, Seed};
+use azlin_proto::keys::Seed;
 use azlin_proto::master::MasterKey;
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
 use azlin_proto::units::{ByteSize, Days, Secs};

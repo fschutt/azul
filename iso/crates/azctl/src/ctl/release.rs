@@ -1695,12 +1695,13 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            let id = node.id;
             let held = |ctl: &super::super::control::Ctl| {
                 let c = ctl.client.clone();
                 async move {
                     c.query(
                         "select desired_release from nodes where id = ?",
-                        azlin_proto::args![node.id],
+                        azlin_proto::args![id],
                     )
                     .await
                     .unwrap()
