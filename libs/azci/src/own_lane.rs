@@ -40,7 +40,11 @@ use crate::{
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
     own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
-    own_limits, private, processor, runner, system,
+    own_limits,
+    own_size::Size,
+    private, processor, runner,
+    standing::KeptFor,
+    system,
     tool_version::{self, Ours, Program},
     verdict::{JobVerdict, Lane},
     workflow::{self, Workflow},
@@ -251,7 +255,7 @@ pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
 /// runs. What only GitHub has stays with GitHub.
 pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
     match crate::ci_run::fate_of(workflow, job, None, listing) {
-        Fate::Run => match (unmet(job).or_else(|| other_processor(job)).or_else(|| job_run::plan_with(workflow, job, Unknown::Skip, listing).map_or_else(Some, |plan| other_version(&plan))), verdict.map(|verdict| verdict.of_cell(&job.id))) {
+        Fate::Run => match (unmet(job).or_else(|| other_processor(job)).or_else(|| job_run::plan_with(workflow, job, Unknown::Skip, listing).map_or_else(Some, |plan| node_of(&plan).err())), verdict.map(|verdict| verdict.of_cell(&job.id))) {
             (Some(why), _) => Fate::Block(why),
             (None, Some(v)) if v.lane == Lane::GitHubOnly => Fate::LeaveOut(Cause::OnlyOnGitHub, format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
             (None, _) => Fate::Run,
@@ -260,11 +264,12 @@ pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdic
     }
 }
 
-/// The version of a program that azci itself puts into a native job: Node, the pinned one. What the system of the box brings is not known here.
-pub fn own_version(program: Program) -> Option<Ours> {
+/// The versions of a program that azci itself can put into a native job: of Node the pinned ones. What the system of the box brings is not
+/// known here.
+pub fn own_versions(program: Program) -> Vec<Ours> {
     match program {
-        Program::Node => nodejs::pin_here(crate::runtime::MANIFEST).ok().map(|pin| Ours::Known(pin.version)),
-        Program::Python | Program::Ruby | Program::Go => None,
+        Program::Node => nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default().into_iter().map(|pin| Ours::Known(pin.version)).collect(),
+        Program::Python | Program::Ruby | Program::Go => Vec::new(),
     }
 }
 
@@ -275,9 +280,30 @@ pub fn other_processor(job: &workflow::Job) -> Option<String> {
     differs.then(|| format!("it runs on {}, and this machine is {}", crate::plan::arch_name(asked), crate::plan::arch_name(here)))
 }
 
-/// Why a job that asks for another major version than the one of azci is not started.
-fn other_version(plan: &job_run::Plan) -> Option<String> {
-    tool_version::of_plan(plan, &own_version).iter().find_map(|(program, fit, have)| tool_version::refusal(*program, fit, have))
+/// The Node that the box of a job gets; `None` when no step sets one up.
+///
+/// # Errors
+///
+/// Why the job is not started: it asks for a major version that azci does not have, or for two, or no Node is pinned for this machine.
+fn node_of(plan: &job_run::Plan) -> Result<Option<nodejs::Pin>, String> {
+    if !plan.steps.iter().any(|step| matches!(&step.act, job_run::Act::StandIn { tools, .. } if tools.contains(&"node"))) {
+        return Ok(None);
+    }
+    let pins = nodejs::pins_here(crate::runtime::MANIFEST)?;
+    let mut taken: Option<String> = None;
+    for (program, fit, ours) in tool_version::of_plan(plan, &own_versions) {
+        if let Some(why) = tool_version::refusal(program, &fit, &own_versions(program)) {
+            return Err(why);
+        }
+        let Ours::Known(version) = ours else { continue };
+        match &taken {
+            Some(first) if *first != version => return Err(format!("its steps ask for Node {first} and Node {version}, and the box of a native job has one")),
+            Some(_) => {}
+            None => taken = Some(version),
+        }
+    }
+    let wanted = |pin: &nodejs::Pin| taken.as_ref().is_none_or(|version| pin.version == *version);
+    Ok(pins.into_iter().find(wanted))
 }
 
 /// What a job asks for that a machine itself does not give: its steps would run without it, and their result would say nothing.
@@ -1134,11 +1160,19 @@ impl Record {
     }
 }
 
+/// Says at the start of a job when this machine gives it less than it asks for, and keeps that for its result.
+fn note_size(job: &Job, size: Size) -> Result<(), String> {
+    size.at_the_start().iter().for_each(|text| crate::ci_log::line(job, text));
+    job.write_state(&State { size, ..job.state() }).map_err(|e| e.to_string())
+}
+
 fn end(job: &Job, status: Status, exit: Option<i32>, signal: Option<i32>) {
     let status = if job.cancel_requested() { Status::Cancelled } else { status };
     let mut state = State::new(status);
     (state.exit, state.signal) = (exit, signal);
-    state.started_ms = match job.state().started_ms {
+    let before = job.state();
+    state.size = before.size;
+    state.started_ms = match before.started_ms {
         0 => crate::clock::now_ms(),
         began => began,
     };
@@ -1200,8 +1234,8 @@ fn noted<T>(job: &Job, run: impl FnOnce(&mut dyn FnMut(u32)) -> T) -> T {
 // the variables of the steps
 
 /// The settings of a machine for its native jobs. A service has none of the variables of the person who installs it: it keeps these.
-static OF_THE_MACHINE: [&str; 11] = [
-    "AZCI_NATIVE_NICE", "AZCI_NATIVE_LIMITS", "AZCI_NATIVE_MOST", "AZCI_DISK_MAX_MB", "AZCI_CACHE_MAX_MB", "AZCI_CACHE_REMOTE", "AZCI_RUSTC_CACHE", "AZCI_RUSTC_THROUGH", "AZCI_STEP_KEEP", "CARGO_HOME", "RUSTUP_HOME",
+static OF_THE_MACHINE: [&str; 12] = [
+    "AZCI_NATIVE_NICE", "AZCI_NATIVE_LIMITS", "AZCI_NATIVE_MOST", crate::own_jail::Without::VARIABLE, "AZCI_DISK_MAX_MB", "AZCI_CACHE_MAX_MB", "AZCI_CACHE_REMOTE", "AZCI_RUSTC_CACHE", "AZCI_RUSTC_THROUGH", "AZCI_STEP_KEEP", "CARGO_HOME", "RUSTUP_HOME",
 ];
 
 /// The variables that a service of native jobs is installed with: the settings of the machine that are set now, and the variables that
@@ -1276,17 +1310,16 @@ pub fn folder_of(program: &str) -> Option<PathBuf> {
     path.split(':').filter(|folder| !folder.is_empty()).map(PathBuf::from).find(|folder| is_name(program) && folder.join(program).is_file())
 }
 
-/// The pinned Node of azci, which is fetched once from nodejs.org and checked. The folder above its `bin`.
-fn node(store: &Path) -> Result<PathBuf, String> {
-    let pin = nodejs::pin_here(crate::runtime::MANIFEST)?;
-    let program = match nodejs::verified_program(store, &pin) {
+/// A pinned Node of azci, which is fetched once from nodejs.org and checked. The folder above its `bin`.
+fn node(store: &Path, pin: &nodejs::Pin) -> Result<PathBuf, String> {
+    let program = match nodejs::verified_program(store, pin) {
         Ok(program) => program,
         Err(_) => {
             // two jobs that start together fetch it once
             let folder = store.join(PLACES);
             private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-            crate::fsio::locked(&folder.join(nodejs::FOLDER), || {
-                nodejs::verified_program(store, &pin).or_else(|_| nodejs::install(store, &pin, &nodejs::Host::here(), &nodejs::fetch_archive).and_then(|_| nodejs::verified_program(store, &pin)))
+            crate::fsio::locked(&folder.join(pin.name()), || {
+                nodejs::verified_program(store, pin).or_else(|_| nodejs::install(store, pin, &nodejs::Host::here(), &nodejs::fetch_archive).and_then(|_| nodejs::verified_program(store, pin)))
             })?
         }
     };
@@ -1363,11 +1396,8 @@ fn note_handlers(job: &Job, emulation: &processor::Emulation) {
 fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan, emulation: processor::Emulation) -> Result<own_box::Needs, String> {
     let scripts = plan.steps.iter().filter_map(|step| step.act.script()).map(|(script, _)| script);
     // a job that is started by itself was not looked at before
-    if let Some(why) = other_version(plan) {
-        return Err(why);
-    }
-    let with_node = plan.steps.iter().any(|step| matches!(&step.act, job_run::Act::StandIn { tools, .. } if tools.contains(&"node")));
-    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: with_node.then(|| node(store)).transpose()?, emulation })
+    let pin = node_of(plan)?;
+    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: pin.as_ref().map(|pin| node(store, pin)).transpose()?, emulation })
 }
 
 /// The size of the box, out of the rules of a run: the line `native` as far as it is approved, as the main branch still has it, and as the commit of the run
@@ -1388,14 +1418,14 @@ fn of_the_default(clone: &Path, sha: &str) -> bool {
 }
 
 impl Own {
-    /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box. `rules`: those of the run.
+    /// `branch`: the run is for this one. `kept_for`: only a commit of the main branch leaves something for the next jobs. `door`: the address of the door of the job, the only way out of its box. `rules`: those of the run.
     #[allow(clippy::too_many_arguments)]
-    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, rules: &Rules) -> Result<Own, String> {
+    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, rules: &Rules, kept_for: &KeptFor) -> Result<Own, String> {
         let let_in = admitted(&store.root, checkout)?;
         let Admitted { repo, top: checkout, .. } = &let_in;
         let line = in_its_box(repo, rules)?;
         // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
-        let keeps = branch.map_or_else(|| of_the_default(checkout, sha), |branch| branch == default_branch(checkout));
+        let keeps = kept_for.is_main();
         let name = place_of(&plan.job_env)? + if keeps { "" } else { "-other" };
         let record = Record::start(store, &of.id, checkout)?;
         let job = record.job.clone();
@@ -1407,6 +1437,7 @@ impl Own {
                 place.on_branch(branch, sha)?;
             }
             let limits = own_limits::Limits::here(line)?;
+            note_size(&job, line.beside(limits))?;
             let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             let file = box_file(&place.dir);
             private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;
@@ -1493,7 +1524,9 @@ fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
         }
         note_handlers(job, &emulation);
         let keeper = crate::door_guest::Keeper::for_a_command(store, &let_in, job, COMMAND_LIMIT.as_secs(), find)?;
-        let limits = own_limits::Limits::here(in_its_box(repo, &crate::azci_approve::load_of(&store.root, top, common, None, find)?.rules)?)?;
+        let line = in_its_box(repo, &crate::azci_approve::load_of(&store.root, top, common, None, find)?.rules)?;
+        let limits = own_limits::Limits::here(line)?;
+        note_size(job, line.beside(limits))?;
         let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None, emulation };

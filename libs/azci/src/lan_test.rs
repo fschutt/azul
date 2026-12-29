@@ -59,19 +59,15 @@ fn the_service_answers_with_its_name_and_only_while_an_sshd_runs() {
         let (stop, looked) = (stop.clone(), looked.clone());
         thread::spawn(move || answer("box", SSH_PORT, &settings, &|port| port == SSH_PORT && looked.fetch_add(1, Ordering::Relaxed) < 1_000, &stop))
     };
-    let mut seen = Vec::new();
-    for _ in 0..10 {
-        seen = asks(at);
-        if !seen.is_empty() {
-            break;
-        }
-    }
+    // a busy machine may answer after the half second of one question
+    let asks_again = || (0..10).map(|_| asks(at)).find(|seen| !seen.is_empty()).unwrap_or_default();
+    let seen = asks_again();
     assert_eq!(seen.len(), 1);
     let said = &seen[0].announcement;
     assert_eq!((said.program.as_str(), said.name.as_str(), said.ssh_port, said.version.as_str()), ("azci", "box", 22, crate::update::build().as_str()));
     thread::sleep(Duration::from_millis(1_200));
     assert!(looked.load(Ordering::Relaxed) > 1, "it looks again whether an sshd is there");
-    assert_eq!(asks(at).len(), 1, "and goes on answering");
+    assert_eq!(asks_again().len(), 1, "and goes on answering");
     stop.store(true, Ordering::Relaxed);
     serving.join().unwrap();
     assert!(asks(at).is_empty());

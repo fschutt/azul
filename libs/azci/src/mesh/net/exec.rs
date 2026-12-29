@@ -18,6 +18,7 @@ use crate::{
     job::{Code, Job, Spec, Status, Store},
     refusal::Fault,
     runner,
+    step_read::{self, Stands},
 };
 
 use super::util::plain_relative;
@@ -150,12 +151,13 @@ impl Running for RunnerRunning {
     }
 }
 
-/// The files a job wrote that are plain files below its folder.
+/// The files a job wrote that are plain files below its folder. One that cannot be looked at stays in the list: the box says of it why it does not
+/// come back.
 fn written(job: &Job, work: &Path) -> Vec<String> {
     let Ok(list) = fs::read_to_string(job.dir.join("outputs")) else { return Vec::new() };
     list.split_terminator('\0')
         .filter(|name| plain_relative(name))
-        .filter(|name| fs::symlink_metadata(work.join(name)).is_ok_and(|m| m.is_file()))
+        .filter(|name| matches!(step_read::below(work, name), Ok(Stands::File(_)) | Err(_)))
         .map(str::to_string)
         .collect()
 }

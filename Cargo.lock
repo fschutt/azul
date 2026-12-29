@@ -1050,6 +1050,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-fonts-calmet",
  "azlin-lan",
+ "azlin-local-account",
  "azlin-lookalike",
  "azlin-mesh",
  "azlin-mesh-requests",
@@ -1105,6 +1106,7 @@ dependencies = [
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-testroom",
  "azlin-tls",
  "azlin-tls-server",
  "azlin-trust",
@@ -1501,6 +1503,7 @@ dependencies = [
  "azlin-dns",
  "azlin-pim",
  "azlin-storage",
+ "azlin-testroom",
  "azlin-tls",
  "azlin-trust",
  "azul-core",
@@ -1602,6 +1605,7 @@ dependencies = [
  "azlin-drop",
  "azlin-metrics",
  "azlin-storage",
+ "azlin-testroom",
  "azlin-tls",
  "azlin-trust",
  "azul-core",
@@ -1768,6 +1772,7 @@ dependencies = [
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-testroom",
  "serde",
  "serde_json",
  "tempfile",
@@ -1893,6 +1898,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-local-account"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-local-authentication",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-localai"
 version = "0.1.0"
 dependencies = [
@@ -1921,6 +1938,7 @@ dependencies = [
  "azlin-qr-read",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-testroom",
  "azul-dll",
  "base64 0.22.1",
  "chrono",
@@ -2030,6 +2048,7 @@ name = "azlin-mesh"
 version = "0.1.0"
 dependencies = [
  "azlin-crypto",
+ "azlin-testroom",
  "azlin-tls",
  "rustls",
  "rustls-rustcrypto-azul",
@@ -2744,6 +2763,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-testroom"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-tls"
 version = "0.1.0"
 dependencies = [
@@ -2876,6 +2899,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-directory",
  "azlin-keyfind",
+ "azlin-local-account",
  "azlin-metrics",
  "azlin-sdt",
  "azlin-secrets",
@@ -2915,6 +2939,7 @@ dependencies = [
  "azlin-drop",
  "azlin-mail-core",
  "azlin-storage",
+ "azlin-testroom",
  "azlin-workspace-core",
  "azlin-workspace-signer",
  "base64 0.22.1",
@@ -3052,6 +3077,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "spmc",
  "symphonia",
  "tfd",

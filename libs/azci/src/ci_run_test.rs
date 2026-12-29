@@ -629,6 +629,23 @@ fn a_step_name_with_an_escape_sequence_reaches_the_summary_as_plain_text() {
 }
 
 #[test]
+fn a_job_that_failed_on_a_smaller_machine_than_it_asks_for_says_so_in_the_run() {
+    let less = json!([{"what": "memory", "asked": 7168, "got": 4000}]);
+    for (step, passed) in [(StepEnd::OutOfMemory, false), (StepEnd::JobTimedOut, false), (StepEnd::Failed, false), (StepEnd::Passed, true)] {
+        let mut doc = report(&[("Test", step, "why")]);
+        let before = outcome_of(Some(i32::from(!passed)), &doc.to_string(), "").end;
+        doc["less"] = less.clone();
+        let end = outcome_of(Some(i32::from(!passed)), &doc.to_string(), "").end;
+        assert_eq!(end.standing(), before.standing());
+        if passed {
+            assert_eq!(end, before);
+        } else {
+            assert_eq!(end.reason(), format!("{}; ran with less than asked for: memory 4000 instead of 7168 MB", before.reason()));
+        }
+    }
+}
+
+#[test]
 fn the_last_line_of_a_log_reaches_the_reason_as_plain_text() {
     let end = outcome_of(Some(1), "", "start\n\u{1b}]0;owned\u{7}panic: it broke\u{1b}[0m\n").end;
     assert_eq!(end, Final::Failed("azci job ended with exit 1: panic: it broke".to_string()));
@@ -1022,9 +1039,27 @@ fn a_job_id_that_is_a_safe_file_name_keeps_it() {
     assert_eq!(slug(&"x".repeat(80)), "x".repeat(80));
 }
 
+/// The disks of macOS and Windows take two names that differ in capital letters only for one file.
+#[test]
+fn no_two_job_ids_share_a_file_on_a_disk_that_does_not_tell_capitals_apart() {
+    let taken = slug("Build").to_lowercase();
+    let ids = ["build", "Build", "BUILD", "bUILD", taken.as_str(), "test[a]", "test[A]", "deploy.", "deploy"];
+    let names: BTreeSet<String> = ids.iter().map(|id| slug(id).to_lowercase()).collect();
+    assert_eq!(names.len(), ids.len(), "{names:?}");
+    assert!(slug("Build").starts_with("Build-"));
+}
+
+#[test]
+fn a_job_does_not_get_the_name_of_a_file_of_the_run_or_of_a_device() {
+    for id in ["run", "event", "watch", "inputs", "con", "nul", "aux.x", "com1", "lpt9", "deploy."] {
+        assert_ne!(slug(id), id);
+    }
+    assert_eq!([slug("console"), slug("com10"), slug("runs")], ["console", "com10", "runs"]);
+}
+
 #[test]
 fn another_job_id_gets_a_name_with_eight_digits_of_the_whole_id() {
-    for id in ["test[ubuntu, 1.80]", "demos / build", "..", ".hidden", "run", "", "a/b"] {
+    for id in ["test[ubuntu, 1.80]", "demos / build", "..", ".hidden", "run", "", "a/b", "Build", "event", "build-0123abcd"] {
         let name = slug(id);
         let (head, digits) = name.rsplit_once('-').unwrap_or_else(|| panic!("{id:?} -> {name}"));
         assert!(digits.len() == 8 && digits.chars().all(|c| c.is_ascii_hexdigit()), "{id:?} -> {name}");
@@ -1472,7 +1507,7 @@ fn cancel_stops_the_processes_of_the_run_and_marks_the_jobs() {
     let dir = store.root.join("ci").join(c(1).to_string());
     fs::create_dir_all(&dir).unwrap();
     let mut child = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
-    fs::write(dir.join("test.pid"), child.id().to_string()).unwrap();
+    fs::write(dir.join("test.pid"), crate::process_id::line_of(child.id())).unwrap();
     // a big log and a link in the folder of the run are skipped
     big_log(&dir.join("test.log"), 24);
     std::os::unix::fs::symlink("/etc/passwd", dir.join("link.pid")).unwrap();
@@ -1943,7 +1978,7 @@ fn a_run_that_a_job_starts_is_told_only_when_it_has_begun() {
     let exe = dir.join("azci");
     let start = |text: &str, family: Option<&str>| {
         crate::scratch::write_exe(&exe, &format!("#!/bin/sh\n{text}\n")).unwrap();
-        start_with(&exe, &store, &dir, ".github/workflows/second.yml", "refs/heads/main", &[("mode".to_string(), "fast and = good".to_string())], 2, family)
+        start_with(&exe, &store, &dir, ".github/workflows/second.yml", "refs/heads/main", &[("mode".to_string(), "fast and = good".to_string())], &KeptFor::Side("refs/heads/feature".to_string()), 2, family)
     };
     let why = start("echo first; echo 'there is no plan' >&2; exit 3", None).unwrap_err();
     assert!(why.contains("did not start: there is no plan"), "{why}");
@@ -1952,6 +1987,14 @@ fn a_run_that_a_job_starts_is_told_only_when_it_has_begun() {
     let folder = store.root.join("ci").join(&run);
     assert_eq!(fs::read_to_string(folder.join("said")).unwrap().trim(), format!("run .github/workflows/second.yml --run {run} --ref refs/heads/main 2 {run}"));
     assert_eq!(given_inputs(&folder).unwrap(), Some(vec!["mode=fast and = good".to_string()]), "the inputs are on no command line");
+    // whatever branch it is for: with inputs of a side branch it gets no secret, and what it keeps is kept for that one
+    let side = KeptFor::Side("refs/heads/feature".to_string());
+    assert_eq!(held_down(Stands::Main, KeptFor::Main, starter(&folder).unwrap()), (Stands::StartedBelow, side.clone()));
+    assert!(!Stands::StartedBelow.gives_secrets() && !side.is_main());
+    assert_eq!(held_down(Stands::Main, KeptFor::Main, starter(&store.root).unwrap()), (Stands::Main, KeptFor::Main), "a person started it");
+    assert_eq!(held_down(Stands::Main, KeptFor::Main, Some(KeptFor::Main)), (Stands::Main, KeptFor::Main));
+    fs::write(folder.join(STARTER_FILE), "{").unwrap();
+    assert!(starter(&folder).is_err(), "a mark that cannot be read is not the word of a person");
     // the jobs of one family start so many runs and no more, in whatever run of it they are
     let begin = "echo '{}' > \"$AZCI_HOME/ci/$4/about.json\"";
     for _ in 0..MOST_STARTS {

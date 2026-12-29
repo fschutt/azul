@@ -746,7 +746,7 @@ impl Checker<'_> {
         let fit = tool_version::fit(program, &tool_version::asked(program, with, self.root), &have);
         match &fit {
             Fit::Same | Fit::Instead { .. } | Fit::NotStated => {}
-            Fit::Other { .. } => found.extend(tool_version::refusal(program, &fit, &have).map(|why| (Verdict::Missing, why))),
+            Fit::Other { .. } => found.extend(tool_version::refusal(program, &fit, std::slice::from_ref(&have)).map(|why| (Verdict::Missing, why))),
             // what is not known refuses nothing: the job runs, and the run says it (`tool_version::Told`)
             Fit::InTheRun { asked } => found.push((Verdict::Patched, format!("{} {asked} is known when the job runs; azci has {}", program.input(), have.text(program)))),
             Fit::FileNotRead { file, why } => found.push((Verdict::Patched, format!("the version in {file} was not read ({why}); azci has {}", have.text(program)))),
@@ -2210,7 +2210,8 @@ fn third_party_line(report: &Report, option: bool) -> Option<String> {
     if option {
         return Some(crate::native_policy::third_party_option_line("ci.toml"));
     }
-    report.findings.iter().any(|f| f.verdict == Verdict::Native).then(|| crate::native_policy::THIRD_PARTY_REFUSED.to_string())
+    let native = report.findings.iter().any(|f| f.verdict == Verdict::Native);
+    crate::native_policy::takes_others(crate::native_policy::lane_without_a_box()).err().filter(|_| native)
 }
 
 /// What is wrong in the `[agent]` table of `ci.toml` in the AzCI folder `root`, and that nobody is woken because of it.
@@ -2224,6 +2225,15 @@ fn agent_notes(root: &Path) -> Vec<String> {
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
     let options = parse(args)?;
+    // first of all, so that an error further down does not hide it
+    let open = match (crate::job::Store::open_default(), crate::runner::checkout_root()) {
+        (Ok(store), Ok(repo)) => crate::tag_wait::Open::of(&store, &repo),
+        // a file that is checked outside of a checkout has no watcher
+        (Err(_), Ok(_) | Err(_)) | (Ok(_), Err(_)) => crate::tag_wait::Open::default(),
+    };
+    for line in open.lines().iter().filter(|_| !options.json) {
+        crate::say(line);
+    }
     let word = options.ci.clone().or_else(|| options.files.is_empty().then(|| ci_files::DEFAULT_WORD.to_string()));
     let mut notes: Vec<String> = Vec::new();
     let mut at: Option<RunRef> = None;
@@ -2293,6 +2303,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         let mut document = report.json();
         if !agent.is_empty() {
             document["agent"] = json!(agent);
+        }
+        if open != crate::tag_wait::Open::default() {
+            document["open_problems"] = open.json();
         }
         let summary = report.apt(&table);
         document["apt"] = summary.json();

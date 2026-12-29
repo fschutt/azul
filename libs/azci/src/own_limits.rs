@@ -12,7 +12,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-use crate::own_end::{Limit, NoBox};
+use crate::{
+    own_end::{Limit, NoBox},
+    own_size::{Less, Size, What},
+};
 
 /// What a box may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,8 +35,6 @@ pub struct Limits {
     pub minutes: u64,
 }
 
-/// The names in a setting, in the order of the fields.
-static NAMES: [&str; 8] = ["cpus", "memory", "disk", "files", "processes", "open", "log", "minutes"];
 /// What stays free beside the most that a box may take, and below which a running one ends, in MB.
 pub const FLOOR_MB: u64 = 5 * 1024;
 /// The hundredths of the files that a disk can have which are free before a box starts.
@@ -60,7 +61,7 @@ impl Limits {
     pub fn with(mut self, text: &str) -> Result<Limits, String> {
         for word in text.split([' ', ',']).filter(|word| !word.is_empty()) {
             let (name, value) = word.split_once('=').ok_or_else(|| format!("{word:?}: a limit is NAME=NUMBER"))?;
-            let at = NAMES.iter().position(|there| *there == name).ok_or_else(|| format!("{name:?} is no limit: {}", NAMES.join(", ")))?;
+            let at = What::ALL.iter().position(|there| there.name() == name).ok_or_else(|| format!("{name:?} is no limit: {}", What::ALL.map(What::name).join(", ")))?;
             *self.fields()[at] = value.parse().ok().filter(|number| (1..=1 << 40).contains(number)).ok_or_else(|| format!("{word:?}: a number above 0 is needed"))?;
         }
         Ok(self)
@@ -89,8 +90,14 @@ impl Limits {
         self
     }
 
+    /// What a job that asks for these gets less of in a box with the limits `got`.
+    pub fn beside(mut self, mut got: Limits) -> Size {
+        let each = What::ALL.into_iter().zip(self.fields().into_iter().zip(got.fields()));
+        Size::of(each.filter(|(_, (asked, got))| got < asked).map(|(what, (asked, got))| Less { what, asked: *asked, got: *got }).collect())
+    }
+
     pub fn text(mut self) -> String {
-        NAMES.iter().zip(self.fields()).map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(" ")
+        What::ALL.iter().zip(self.fields()).map(|(what, value)| format!("{}={value}", what.name())).collect::<Vec<_>>().join(" ")
     }
 }
 

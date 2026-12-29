@@ -227,10 +227,15 @@ pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<
     lines.join("\n")
 }
 
+/// Where this user has credentials: files in the home folder, for example `~/.aws/credentials`, and names of variables.
+pub fn credentials_here() -> Vec<String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    credentials(home.as_deref(), &variable_names(std::env::vars_os()))
+}
+
 /// The text of `azci native setup --print` for this node.
 pub fn here(store: &Store, user: &str) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let found = credentials(home.as_deref(), &variable_names(std::env::vars_os()));
+    let found = credentials_here();
     let list = private::check_files(&native_linux::files_of(&store.root));
     let look = cgroup::look(&cgroup::Source::here());
     let member = match (fs::read_to_string("/proc/self/status"), fs::read_to_string("/etc/group")) {

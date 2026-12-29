@@ -19,7 +19,7 @@ use std::{
 };
 
 use crate::{
-    action_fetch::{GitHub, Source},
+    action_fetch::{GitHub, Points, Source},
     apt,
     catalogue::Catalogue,
     check, ci_files,
@@ -222,7 +222,7 @@ pub enum Sources {
 struct Nobody;
 
 impl Source for Nobody {
-    fn commit_of(&self, repository: &str, _reference: &str) -> Result<String, String> {
+    fn commit_of(&self, repository: &str, _reference: &str) -> Result<Points, String> {
         Err(format!("{repository} is not kept on this computer"))
     }
 
@@ -259,7 +259,7 @@ struct Patient<'a> {
     github: GitHub,
     began: Instant,
     stop: &'a Stop,
-    commits: RefCell<BTreeMap<(String, String), Result<String, String>>>,
+    commits: RefCell<BTreeMap<(String, String), Result<Points, String>>>,
     failed: RefCell<BTreeMap<(String, String), String>>,
 }
 
@@ -274,7 +274,7 @@ impl Patient<'_> {
 }
 
 impl Source for Patient<'_> {
-    fn commit_of(&self, repository: &str, reference: &str) -> Result<String, String> {
+    fn commit_of(&self, repository: &str, reference: &str) -> Result<Points, String> {
         let key = (repository.to_string(), reference.to_string());
         if let Some(known) = self.commits.borrow().get(&key) {
             return known.clone();

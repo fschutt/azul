@@ -160,6 +160,8 @@ struct FakeRuns {
     stopped: RefCell<Vec<Code>>,
     /// The runs whose process ended without a summary.
     died: RefCell<BTreeMap<Code, WentAway>>,
+    /// The runs whose state cannot be read, and why.
+    silent: RefCell<BTreeMap<Code, String>>,
 }
 
 fn c(n: u64) -> Code {
@@ -175,8 +177,11 @@ impl Runs for FakeRuns {
         Ok(run)
     }
 
-    fn going(&self, run: Code) -> bool {
-        self.going.borrow().contains(&run)
+    fn going(&self, run: Code) -> Going {
+        if let Some(why) = self.silent.borrow().get(&run) {
+            return Going::NotKnown(why.clone());
+        }
+        if self.going.borrow().contains(&run) { Going::Yes } else { Going::No }
     }
 
     fn stop(&self, run: Code) {
@@ -190,11 +195,11 @@ impl Runs for FakeRuns {
 }
 
 fn watch<'a>(git: &'a FakeGit, runs: &'a FakeRuns, word: &str) -> Watch<'a> {
-    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] }
+    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] }
 }
 
 fn watch_accepting<'a>(git: &'a FakeGit, runs: &'a FakeRuns, word: &str, accept: &'a Accepted) -> Watch<'a> {
-    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept, let_finish: false, only: &[], files: &[] }
+    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept, let_finish: false, only: &[], files: &[], extra: &[] }
 }
 
 fn accounts(names: &[&str]) -> Accepted {
@@ -395,14 +400,235 @@ fn what_the_watcher_saw_survives_its_file() {
     state.authors.insert("refs/pull/3/head".to_string(), (sha(2), Author { who: acct("alice"), head: acct("bob") }));
     state.refused.insert("refs/pull/3/head".to_string(), sha(2));
     (state.looks, state.ask_from, state.ask_pause) = (12, 15, 2);
-    assert_eq!(State::parse(&state.to_text()), state);
-    assert_eq!(State::parse("author\trefs/pull/1/head\taa\talice").authors.len(), 0, "an answer that was written with a login only is asked again");
-    assert_eq!(State::parse("").seen, None, "no file: no first look yet");
-    assert_eq!(State::parse("azci-watch 1\nlooked\n").seen, Some(BTreeMap::new()));
+    assert_eq!(State::parse(&state.to_text()), (state.clone(), Ok(())));
+    assert_eq!(State::parse("azci-watch 2\nend\n"), (State::default(), Ok(())));
+    assert_eq!(read_back("azci-watch 2\nlooked\nend\n").seen, Some(BTreeMap::new()));
     let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-state-{}", std::process::id())));
     let file = folder.join("x.state");
     state.save(&file).unwrap();
-    assert_eq!(State::load(&file), state);
+    assert_eq!(State::load(&file), Loaded::Known(state));
+}
+
+/// The state of a text that is whole.
+fn read_back(text: &str) -> State {
+    let (state, whole) = State::parse(text);
+    assert_eq!(whole, Ok(()), "{text}");
+    state
+}
+
+/// A watcher that followed two branches, a tag and a pull request, and the file of its state. Since then `dev` got a commit.
+fn a_state_file(root: &Path) -> (PathBuf, FakeGit) {
+    fs::create_dir_all(root).unwrap();
+    let git = FakeGit::default();
+    for (name, n) in [("refs/heads/dev", 1), ("refs/heads/main", 2), ("refs/tags/v1", 3)] {
+        git.set(name, sha(n));
+    }
+    let mut state = State::default();
+    let file = root.join("x.state");
+    assert!(round(&watch(&git, &FakeRuns::default(), "ci:push"), &mut state, &file).unwrap().save_failed.is_none());
+    git.set("refs/heads/dev", sha(9));
+    (file, git)
+}
+
+/// What the watcher that starts with this file runs at its first look, and its lines.
+fn started_with(file: &Path, git: &FakeGit) -> (Vec<String>, Vec<String>) {
+    let (mut state, _) = State::load(file).state(file);
+    let runs = FakeRuns::default();
+    let lines = look(&watch(git, &runs, "ci:push"), &mut state).unwrap();
+    let started = runs.refs.borrow().iter().map(|at| at.full().to_string()).collect();
+    (started, lines)
+}
+
+#[test]
+fn only_a_state_file_that_is_not_there_is_a_first_look() {
+    let root = scratch("first");
+    let (file, git) = a_state_file(&root);
+    assert_eq!(State::load(&root.join("none.state")), Loaded::First);
+    assert_eq!(State::load(&root.join("no-folder/none.state")), Loaded::First);
+    assert!(started_with(&root.join("none.state"), &git).0.is_empty());
+    assert_eq!(started_with(&file, &git).0, ["refs/heads/dev"], "a whole file: the commit that waits runs");
+}
+
+#[test]
+fn a_damaged_state_file_runs_what_it_does_not_show_and_stays_under_another_name() {
+    let root = scratch("damaged");
+    let (file, git) = a_state_file(&root);
+    let whole = fs::read_to_string(&file).unwrap();
+    let up_to_main = whole.find("seen\trefs/heads/main").unwrap();
+    let cases = [
+        ("empty", String::new(), Damage::NoHead, vec!["refs/heads/dev", "refs/heads/main"]),
+        ("zeros", "\0".repeat(4096), Damage::NoHead, vec!["refs/heads/dev", "refs/heads/main"]),
+        ("cut off before main", whole[..up_to_main].to_string(), Damage::CutOff, vec!["refs/heads/dev", "refs/heads/main"]),
+        ("cut off inside of main", whole[..up_to_main + 40].to_string(), Damage::CutOff, vec!["refs/heads/dev", "refs/heads/main"]),
+        ("without its end", whole.replace("end\n", ""), Damage::CutOff, vec!["refs/heads/dev"]),
+        ("a line of another kind", whole.replace("looked\n", "looked\nwhat\n"), Damage::Line(3), vec!["refs/heads/dev"]),
+    ];
+    for (name, text, why, runs) in cases {
+        fs::write(&file, &text).unwrap();
+        let Loaded::Damaged { why: found, kept: Kept::As(kept), .. } = State::load(&file) else { panic!("{name}") };
+        assert_eq!(found, why, "{name}");
+        assert_eq!(fs::read_to_string(&kept).unwrap(), text, "{name}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), text, "{name}: until a state is saved a restart finds the same, and no first look");
+        assert_eq!(started_with(&file, &git).0, runs, "{name}");
+        // the next state goes over the old file, and the kept one stays
+        State::default().save(&file).unwrap();
+        assert_eq!(fs::read_to_string(&kept).unwrap(), text, "{name}");
+    }
+}
+
+#[test]
+fn a_state_file_that_cannot_be_read_is_no_first_look() {
+    let root = scratch("unreadable");
+    let (_, git) = a_state_file(&root);
+    // a folder and a link without a target: reading them fails for every user, also for root
+    let mut places = vec![root.join("folder.state")];
+    fs::create_dir(&places[0]).unwrap();
+    #[cfg(unix)]
+    {
+        places.push(root.join("link.state"));
+        std::os::unix::fs::symlink("nowhere", &places[1]).unwrap();
+    }
+    for file in places {
+        assert!(matches!(State::load(&file), Loaded::Damaged { why: Damage::NotRead(_), .. }), "{}", file.display());
+        let (_, line) = State::load(&file).state(&file);
+        assert!(line.is_some_and(|line| line.contains("it cannot be read")));
+        assert_eq!(started_with(&file, &git).0, ["refs/heads/dev", "refs/heads/main"]);
+    }
+}
+
+/// A watcher that starts with a damaged state file and makes one look: a branch with a new commit, and the tag `v1`, which may be an old release.
+fn after_a_damaged_file(file: &Path, git: &FakeGit, runs: &FakeRuns) -> (State, Vec<String>) {
+    fs::write(file, "").unwrap();
+    let (mut state, _) = State::load(file).state(file);
+    let lines = round(&watch(git, runs, "ci:push"), &mut state, file).unwrap().lines;
+    (state, lines)
+}
+
+#[test]
+fn after_a_damaged_file_the_branches_run_and_the_tag_waits_until_somebody_decides() {
+    let root = scratch("damaged-tag");
+    let (file, git) = a_state_file(&root);
+    let v1 = git.refs.borrow()["refs/tags/v1"].clone();
+    let runs = FakeRuns::default();
+    let (mut state, lines) = after_a_damaged_file(&file, &git, &runs);
+    // the message has the tag, its commit and the command
+    let command = format!("git fetch origin refs/tags/v1 && azci run ci:push --ref {v1} --as refs/tags/v1");
+    assert!(lines.iter().any(|line| line.starts_with(&format!("refs/tags/v1 at commit {v1} waits")) && line.contains(&command) && line.contains("azci cancel refs/tags/v1")), "{lines:?}");
+    let started = || runs.refs.borrow().iter().map(|at| at.full().to_string()).collect::<Vec<_>>();
+    assert_eq!(started(), ["refs/heads/dev", "refs/heads/main"], "branches go on as usual");
+    // looks and restarts of the watcher do not end the wait, and a new commit of a branch runs meanwhile
+    for n in [7, 8] {
+        state = read_back(&fs::read_to_string(&file).unwrap());
+        assert_eq!(state.waiting["refs/tags/v1"].command, command);
+        git.set("refs/heads/dev", sha(n));
+        round(&watch(&git, &runs, "ci:push"), &mut state, &file).unwrap();
+    }
+    assert_eq!(started(), ["refs/heads/dev", "refs/heads/main", "refs/heads/dev", "refs/heads/dev"]);
+    // a new tag is no doubt: it runs
+    git.set("refs/tags/v2", sha(5));
+    runs.going.borrow_mut().clear();
+    round(&watch(&git, &runs, "ci:push"), &mut state, &file).unwrap();
+    assert_eq!(started().last().map(String::as_str), Some("refs/tags/v2"));
+    assert_eq!(state.waiting.keys().collect::<Vec<_>>(), ["refs/tags/v1"]);
+}
+
+#[test]
+fn a_waiting_tag_that_is_moved_runs_and_one_that_is_taken_away_waits_no_more() {
+    let root = scratch("moved-tag");
+    let (file, git) = a_state_file(&root);
+    let runs = FakeRuns::default();
+    let (mut state, _) = after_a_damaged_file(&file, &git, &runs);
+    runs.going.borrow_mut().clear();
+    git.set("refs/tags/v1", sha(6));
+    round(&watch(&git, &runs, "ci:push"), &mut state, &file).unwrap();
+    assert_eq!(runs.refs.borrow().last().map(|at| at.full().to_string()).as_deref(), Some("refs/tags/v1"));
+    assert!(state.waiting.is_empty());
+    let (mut state, _) = after_a_damaged_file(&file, &git, &runs);
+    assert_eq!(state.waiting.len(), 1);
+    git.refs.borrow_mut().remove("refs/tags/v1");
+    round(&watch(&git, &runs, "ci:push"), &mut state, &file).unwrap();
+    assert!(state.waiting.is_empty());
+}
+
+/// The file is damaged a second time and loses the line of the tag: the tag waits again and does not count as seen.
+#[test]
+fn a_waiting_tag_whose_line_is_lost_waits_again() {
+    let root = scratch("damaged-twice");
+    let (file, git) = a_state_file(&root);
+    let runs = FakeRuns::default();
+    let (state, _) = after_a_damaged_file(&file, &git, &runs);
+    let text: String = state.to_text().lines().filter(|line| !line.starts_with("waits") && *line != "end").map(|line| format!("{line}\n")).collect();
+    assert!(!text.contains("refs/tags/v1"), "{text}");
+    fs::write(&file, text).unwrap();
+    let (mut state, _) = State::load(&file).state(&file);
+    look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+    assert_eq!(state.waiting.keys().collect::<Vec<_>>(), ["refs/tags/v1"]);
+}
+
+/// `--only main` leaves the tags out. Without the option they are noted at the next look, and none of them is built.
+#[test]
+fn the_old_tags_run_nothing_when_only_is_taken_away() {
+    let (git, runs) = (FakeGit::default(), FakeRuns::default());
+    git.set("refs/heads/main", sha(1));
+    git.set("refs/tags/v1", sha(2));
+    let only = ["main".to_string()];
+    let mut state = State::default();
+    for _ in 0..2 {
+        look(&Watch { only: &only, ..watch(&git, &runs, "ci:push") }, &mut state).unwrap();
+    }
+    look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+    assert!(runs.started.borrow().is_empty());
+    git.set("refs/tags/v2", sha(3));
+    look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+    assert_eq!(told(&runs), ["--as refs/tags/v2"]);
+}
+
+/// The accounts decide whose code runs, and a refused head is shown as seen: a damaged file is no proof of either.
+#[test]
+fn a_damaged_file_proves_nothing_about_a_pull_request() {
+    let root = scratch("damaged-pull");
+    fs::create_dir_all(&root).unwrap();
+    let mut state = State { seen: Some(BTreeMap::from([(pull(1), sha(1)), ("refs/heads/main".to_string(), sha(2))])), ..State::default() };
+    state.authors.insert(pull(1), (sha(1), author_of("alice")));
+    state.refused.insert(pull(1), sha(1));
+    let file = root.join("x.state");
+    fs::write(&file, state.to_text().replace("end\n", "")).unwrap();
+    let (state, _) = State::load(&file).state(&file);
+    assert_eq!(state.seen, Some(BTreeMap::from([("refs/heads/main".to_string(), sha(2))])));
+    assert!(state.authors.is_empty() && state.refused.is_empty());
+}
+
+#[test]
+fn a_run_that_nobody_can_ask_about_keeps_its_place_and_is_named_once() {
+    let (git, runs) = (FakeGit::default(), FakeRuns::default());
+    git.set("refs/heads/main", sha(1));
+    let mut state = State::default();
+    let w = watch(&git, &runs, "ci:push");
+    look(&w, &mut state).unwrap();
+    git.set("refs/heads/main", sha(2));
+    look(&w, &mut state).unwrap();
+    runs.going.borrow_mut().clear();
+    runs.silent.borrow_mut().insert(c(1), "denied".to_string());
+    let lines = look(&w, &mut state).unwrap();
+    assert!(matches!(lines.as_slice(), [line] if line.contains("is not known (denied): it keeps its place")), "{lines:?}");
+    assert!(look(&w, &mut state).unwrap().is_empty(), "it is said once");
+    assert!(state.active.contains_key("refs/heads/main"));
+}
+
+/// After a restart of the machine the number of a run belongs to another program. The number of this test stands for it.
+#[test]
+fn a_run_whose_number_another_program_has_now_does_not_go() {
+    let root = scratch("reused");
+    let runs = RealRuns::new(PathBuf::from("azci"), root.clone(), Store { root: root.join("store") }, Vec::new());
+    let folder = runs.folder(c(7));
+    fs::create_dir_all(&folder).unwrap();
+    let here = std::process::id();
+    for (text, going) in [(crate::process_id::line_of(here), Going::Yes), (format!("{here} 1"), Going::No), (String::new(), Going::Yes)] {
+        fs::write(folder.join("run.pid"), &text).unwrap();
+        assert_eq!(runs.going(c(7)), going, "{text:?}");
+    }
+    fs::write(folder.join("run.pid"), here.to_string()).unwrap();
+    assert!(matches!(runs.going(c(7)), Going::NotKnown(_)), "a number alone names nobody");
 }
 
 #[test]
@@ -479,7 +705,7 @@ fn a_new_commit_pushed_to_a_local_bare_repository_is_seen_and_run_once() {
     git(&work, &["commit", "--quiet", "-m", "one"]);
     git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), FakeRuns::default());
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] };
     let mut state = State::default();
     let first = look(&w, &mut state).unwrap();
     assert!(first[0].contains("1 branch and 0 tags are there"), "{first:?}");
@@ -742,7 +968,7 @@ fn an_answer_of_gh_is_kept_with_its_head_in_the_file_and_asked_for_once() {
     assert_eq!(git.asked.borrow().len(), 2);
     assert_eq!(state.authors[&pull(1)], (sha(2), author_of("owner")));
     // the file keeps the answers: a watcher that starts again asks only for heads that are new
-    let mut again = State::parse(&state.to_text());
+    let mut again = read_back(&state.to_text());
     assert_eq!(again, state);
     let w = watch_accepting(&git, &runs, "ci:pr", &accept);
     let lines = look(&w, &mut again).unwrap();
@@ -790,7 +1016,7 @@ fn the_pause_after_a_failed_question_grows_by_doubling_to_a_most() {
     }
     assert_eq!(pauses[..8], [1, 2, 4, 8, 16, 32, 64, 64], "a failure doubles the pause, up to {MOST_ASK_PAUSE} looks: {pauses:?}");
     // the pause is in the file: a service that starts again keeps it
-    assert_eq!(State::parse(&state.to_text()).ask_pause, state.ask_pause);
+    assert_eq!(read_back(&state.to_text()).ask_pause, state.ask_pause);
 }
 
 #[test]
@@ -914,7 +1140,7 @@ fn a_run_that_dies_before_it_writes_its_summary_frees_its_place_among_the_two() 
         git.set(&pull(n), sha(1));
     }
     let mut state = State::default();
-    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &git, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &git, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] };
     look(&w, &mut state).unwrap();
     for n in 1..=4 {
         git.set(&pull(n), sha(2));
@@ -925,7 +1151,7 @@ fn a_run_that_dies_before_it_writes_its_summary_frees_its_place_among_the_two() 
     // the children end after three seconds and leave run.json missing: they are dead runs and leave the count
     let began = std::time::Instant::now();
     let dead: Vec<Code> = state.active.values().map(|a| a.run).collect();
-    while dead.iter().any(|run| runs.going(*run)) {
+    while dead.iter().any(|run| runs.going(*run) == Going::Yes) {
         assert!(began.elapsed() < Duration::from_secs(10), "the children of the runs are still counted as going");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -939,7 +1165,7 @@ fn a_run_that_dies_before_it_writes_its_summary_frees_its_place_among_the_two() 
     assert!(state.active.keys().eq([&pull(1), &pull(2)]) && state.active.values().all(|a| !dead.contains(&a.run)), "{second:?}");
     let again: Vec<Code> = state.active.values().map(|a| a.run).collect();
     let began = std::time::Instant::now();
-    while again.iter().any(|run| runs.going(*run)) {
+    while again.iter().any(|run| runs.going(*run) == Going::Yes) {
         assert!(began.elapsed() < Duration::from_secs(10), "the children of the runs are still counted as going");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -972,7 +1198,7 @@ fn a_run_that_died_runs_once_more_only_when_no_job_of_it_was_given_to_another_ma
         assert!(lines.iter().any(|line| line.contains(says)), "{lines:?}");
         assert_eq!(runs.started.borrow().len(), starts, "{lines:?}");
         // a service that starts again reads the same from its file
-        let mut state = State::parse(&state.to_text());
+        let mut state = read_back(&state.to_text());
         look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
         assert_eq!(runs.started.borrow().len(), starts);
         git.set(main, sha(3));
@@ -1089,7 +1315,7 @@ fn a_state_whose_save_fails_stays_in_memory_and_the_cap_of_two_holds() {
     let good = root.join("good").join("state");
     let saved = round(&w, &mut state, &good).unwrap();
     assert!(saved.save_failed.is_none());
-    assert_eq!(State::load(&good), state);
+    assert_eq!(State::load(&good), Loaded::Known(state));
 }
 
 #[test]
@@ -1284,7 +1510,7 @@ fn told(runs: &FakeRuns) -> Vec<String> {
 fn a_workflow_for_master_starts_for_master_and_for_nothing_else() {
     let (root, work) = remote_with_workflows("for-master");
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), FakeRuns::default());
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] };
     let mut state = State::default();
     look(&w, &mut state).unwrap();
     // another branch: no workflow is for it, and no run is made
@@ -1345,7 +1571,7 @@ fn a_pull_request_of_a_fork_is_told_its_base() {
     let forge = Forge(&real, owned());
     let runs = FakeRuns::default();
     let accept = accounts(&["owner", "guest"]);
-    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &forge, runs: &runs, accept: &accept, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &forge, runs: &runs, accept: &accept, let_finish: false, only: &[], files: &[], extra: &[] };
     let mut state = State::default();
     look(&w, &mut state).unwrap();
     forge.1.authors.borrow_mut().insert(pull(7), "guest".to_string());
@@ -1390,10 +1616,10 @@ fn the_tags_that_are_there_run_nothing_when_an_earlier_azci_followed_branches_on
     let (git, runs) = (FakeGit::default(), FakeRuns::default());
     git.set("refs/heads/main", sha(1));
     git.set("refs/tags/v1", sha(2));
-    let mut state = State::parse(&format!("azci-watch 1\nlooked\nseen\trefs/heads/main\t{}\n", sha(1)));
-    assert!(!state.tags);
+    let mut state = read_back(&format!("azci-watch 2\nlooked\nseen\trefs/heads/main\t{}\nend\n", sha(1)));
+    assert_eq!(state.tags, Tags::NotNoted);
     assert!(look(&watch(&git, &runs, "ci:push"), &mut state).unwrap().is_empty());
-    assert!(runs.started.borrow().is_empty() && State::parse(&state.to_text()).tags);
+    assert!(runs.started.borrow().is_empty() && read_back(&state.to_text()).tags == Tags::Noted);
     // from now on a new tag runs
     git.set("refs/tags/v2", sha(2));
     look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
@@ -1476,7 +1702,7 @@ fn a_ref_that_no_run_can_be_started_for_gets_a_mark_beside_its_commit() {
     assert_eq!(look(&w, &mut state).unwrap(), Vec::<String>::new());
     let open = &state.book.open[0];
     assert_eq!((open.sha.clone(), open.story.clone()), (sha(1), Story::Unread("\"-topic\" is not the name of a branch".to_string())));
-    assert_eq!(State::parse(&state.to_text()).book, state.book);
+    assert_eq!(read_back(&state.to_text()).book, state.book);
 }
 
 #[test]
@@ -1500,7 +1726,7 @@ fn what_a_look_starts_stops_and_refuses_is_in_the_book() {
     git.refs.borrow_mut().remove(&pull(2));
     look(&w, &mut state).unwrap();
     assert_eq!(stories(&state)[2].1, Story::Stopped(c(2), "stopped, its ref is gone".to_string()));
-    assert_eq!(State::parse(&state.to_text()).book, state.book);
+    assert_eq!(read_back(&state.to_text()).book, state.book);
     // nobody is told: the book stays empty
     let mut quiet = State::default();
     look(&w, &mut quiet).unwrap();
@@ -1533,7 +1759,7 @@ fn three_pushes_show_pending_then_red_then_green() {
     let exe = root.join("fake-azci");
     crate::scratch::write_exe(&exe, "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --run ] && run=$2; shift; done\necho $$ > \"$AZCI_HOME/ci/$run/run.pid\"\nwhile [ ! -e \"$AZCI_HOME/ci/$run/go\" ]; do sleep 0.05; done\n[ -e \"$AZCI_HOME/ci/$run/next.json\" ] && mv \"$AZCI_HOME/ci/$run/next.json\" \"$AZCI_HOME/ci/$run/run.json\"\nexit 0\n").unwrap();
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), RealRuns::new(exe, work.clone(), store.clone(), Vec::new()));
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] };
     let host = Host { place: place.clone(), door: Box::new(Rest::new(&place, Some(Zeroizing::new("t".to_string()))).unwrap()) };
     let mut state = State { telling: Some(Telling::default()), ..State::default() };
     look(&w, &mut state).unwrap();
@@ -1588,7 +1814,7 @@ fn only_the_named_branches_start_a_run_and_no_tag_does() {
 fn a_commit_whose_run_ended_without_a_result_is_still_known_after_a_restart() {
     let mut state = State { seen: Some(BTreeMap::new()), ..State::default() };
     state.again.insert("refs/heads/main".to_string(), sha(2));
-    assert_eq!(State::parse(&state.to_text()).again, state.again);
+    assert_eq!(read_back(&state.to_text()).again, state.again);
 }
 
 #[test]

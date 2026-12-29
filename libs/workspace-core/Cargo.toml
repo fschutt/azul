@@ -27,6 +27,8 @@ azlin-directory = { path = "../directory" }
 azlin-metrics = { path = "../metrics" }
 # The secret stores (a local file, libsql, Vault) and their keys: the library AzCI uses too. The window reaches it through `secret_stores_library` only.
 azlin-secrets = { path = "../azlin-secrets" }
+# Is the person of the local account there: the question for its password, which AzCI asks too.
+azlin-local-account = { path = "../local-account" }
 # The names of the frameworks a site is made with: the one list, which azproxy reads too.
 azlin-sdt = { path = "../sdt" }
 serde = { version = "1", features = ["derive"] }

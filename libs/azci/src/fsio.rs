@@ -32,7 +32,17 @@ pub fn read_text_capped(path: &Path, most: u64) -> Result<String, String> {
 
 /// [`read_text_capped`] with the name that its errors carry given: a path shown relative to a folder, for example.
 pub fn read_text_capped_as(path: &Path, name: &str, most: u64) -> Result<String, String> {
-    let meta = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // the open file is looked at, and a pipe does not hold its opening until somebody writes
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | libc::O_NOCTTY);
+    text_of(options.open(path).map_err(|e| format!("{name}: {e}"))?, name, most)
+}
+
+/// The text of an open file, as [`read_text_capped_as`] gives it.
+pub fn text_of(file: fs::File, name: &str, most: u64) -> Result<String, String> {
+    let meta = file.metadata().map_err(|e| format!("{name}: {e}"))?;
     if !meta.is_file() {
         return Err(format!("{name}: not a regular file"));
     }
@@ -40,7 +50,6 @@ pub fn read_text_capped_as(path: &Path, name: &str, most: u64) -> Result<String,
     if meta.len() > most {
         return Err(too_large());
     }
-    let file = fs::File::open(path).map_err(|e| format!("{name}: {e}"))?;
     let mut bytes = Vec::new();
     file.take(most + 1).read_to_end(&mut bytes).map_err(|e| format!("{name}: {e}"))?;
     if bytes.len() as u64 > most {
