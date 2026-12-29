@@ -549,7 +549,7 @@ class PublishTest(unittest.TestCase):
             text = printed.getvalue()
             self.assertIn("FAIL AzMail-linux.tar.gz", text)
             self.assertIn("FAIL AzWidgets-linux.tar.gz", text)
-            self.assertIn("AzMail-linux.tar.gz: has no libazul_localai_candle.so", text)
+            self.assertIn("AzMail-linux.tar.gz: has no runtime/libazul_localai_candle.so", text)
             self.assertIn("AzWidgets does not offer on-device AI", text)
 
     def test_a_folder_without_any_asset_fails_because_nothing_was_checked(self):
