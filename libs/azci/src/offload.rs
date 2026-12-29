@@ -27,6 +27,7 @@ use crate::{
     job::Store,
     ready::{self, Ask},
     shell::quote,
+    step_place::{self, Whose},
     workflow::{Job, What, Workflow},
 };
 
@@ -424,42 +425,36 @@ impl Repo for GitRepo {
 const MOST_BACK_FILES: usize = 20_000;
 const MOST_BACK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Copies the files of a folder into another, below it: the files of a run come back where the caller asked.
-fn copy_tree(from: &Path, to: &Path) -> Result<usize, String> {
-    copy_capped(from, to, MOST_BACK_FILES, MOST_BACK_BYTES)
-}
-
-/// [`copy_tree`] with the largest count and the largest sum of bytes named; a folder that holds more is an error that names the
-/// limit and the first file past it.
-fn copy_capped(from: &Path, to: &Path, most_files: usize, most_bytes: u64) -> Result<usize, String> {
-    fn walk(from: &Path, to: &Path, count: &mut usize, bytes: &mut u64, most: (usize, u64)) -> Result<(), String> {
-        fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-        let mut entries: Vec<_> = fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten().collect();
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let kind = entry.file_type().map_err(|e| format!("{}: {e}", entry.path().display()))?;
-            let target = to.join(entry.file_name());
-            if kind.is_dir() {
-                walk(&entry.path(), &target, count, bytes, most)?;
-            } else if kind.is_file() {
-                let size = entry.metadata().map_err(|e| format!("{}: {e}", entry.path().display()))?.len();
-                *count += 1;
-                *bytes = bytes.saturating_add(size);
-                if *count > most.0 || *bytes > most.1 {
-                    return Err(format!(
-                        "the files that came back are more than {} files or {} bytes (at {}): the rest stays in the download of the run",
-                        most.0,
-                        most.1,
-                        entry.path().display()
-                    ));
-                }
-                fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+/// Copies the files of a folder into another, below it: the files of a run come back where the caller asked. A link in that folder is not followed
+/// ([`step_place`]), and a link among the files is left out. A folder that holds more than `most_files` files or `most_bytes` bytes is an error that names
+/// the limit and the first file past it. A `.git` among the files stays out of a folder of the person.
+fn copy_capped(from: &Path, to: &Path, whose: Whose, most_files: usize, most_bytes: u64) -> Result<usize, String> {
+    step_place::results_folder(to, whose)?;
+    let (mut count, mut bytes, mut of_git) = (0, 0_u64, 0);
+    for path in crate::speculate::scan(from).keys() {
+        let source = from.join(path);
+        let meta = fs::symlink_metadata(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+        if whose == Whose::Person && step_place::names_git(path) {
+            of_git += usize::from(!meta.is_dir());
+            continue;
+        }
+        if meta.is_file() {
+            count += 1;
+            bytes = bytes.saturating_add(meta.len());
+            if count > most_files || bytes > most_bytes {
+                return Err(format!(
+                    "the files that came back are more than {most_files} files or {most_bytes} bytes (at {}): the rest stays in the download of the run",
+                    source.display()
+                ));
             }
         }
-        Ok(())
+        if meta.is_file() || meta.is_dir() {
+            step_place::copy_below(to, &path.replace('\\', "/"), &source, whose)?;
+        }
     }
-    let (mut count, mut bytes) = (0, 0);
-    walk(from, to, &mut count, &mut bytes, (most_files, most_bytes))?;
+    if of_git > 0 {
+        crate::say(&step_place::git_left_out(of_git));
+    }
     Ok(count)
 }
 
@@ -486,11 +481,11 @@ fn through(forge: &dyn Forge, offer: &Offer, branch: &str, keep: &Path) -> Resul
     forge.fetch(&handle, &download)?;
     if let Some(out) = out_of(&download) {
         if let Some(to) = offer.collect {
-            let copied = copy_tree(&out.join("collect"), to)?;
+            let copied = copy_capped(&out.join("collect"), to, crate::job_run::whose(to), MOST_BACK_FILES, MOST_BACK_BYTES)?;
             crate::say(&format!("{copied} files of the job are in {}", to.display()));
         }
         if let Some(to) = offer.json_to {
-            fs::copy(out.join("result.json"), to).map_err(|e| format!("the report of the job is not in the files of the run: {}: {e}", to.display()))?;
+            step_place::copy_to(&out.join("result.json"), to).map_err(|why| format!("the report of the job is not in the files of the run: {why}"))?;
         }
     } else if offer.collect.is_some() || offer.json_to.is_some() {
         return Err(format!("the run uploaded no {OUT_DIR}: the job did not get as far as writing its files; the log: {}", handle.url));

@@ -31,6 +31,7 @@ use crate::{
     kept_places::{self, Kept},
     location::Folder,
     replicate::sha384_of,
+    step_place::{self, Whose},
     textfmt::size,
 };
 
@@ -358,7 +359,7 @@ fn hand_over(from: &Path, row: &FileRow, to: &Folder, name: &str) -> Result<(), 
     if digest != row.digest {
         return Err(format!("{name}: the file is not the one the job made (its digest differs)"));
     }
-    to.put_sealed(name, from).map_err(|why| format!("{name}: {why}"))?;
+    to.put_sealed(name, from, Whose::Person).map_err(|why| format!("{name}: {why}"))?;
     if let Folder::Disk(root) = to {
         // read again: what a full or a broken disk kept is not taken for the file
         if sha384_of(&root.join(name))? != row.digest {
@@ -398,6 +399,10 @@ impl Source {
             }
             _ => None,
         };
+        let (of_git, rows): (Vec<FileRow>, Vec<FileRow>) = rows.into_iter().partition(|row| matches!(to, Folder::Disk(_)) && step_place::names_git(&row.path));
+        if !of_git.is_empty() {
+            eprintln!("AzCI: {folder}/{name}: {}", step_place::git_left_out(of_git.len()));
+        }
         for row in &rows {
             let from = match (self, &unpacked) {
                 (_, Some(folder)) => folder.join(&row.path),
@@ -410,8 +415,8 @@ impl Source {
             }
         }
         if let (Folder::Disk(root), true) = (to, rows.is_empty()) {
-            let empty = root.join(folder).join(name);
-            fs::create_dir_all(&empty).map_err(|e| io_error(&empty, &e))?;
+            fs::create_dir_all(root).map_err(|e| io_error(root, &e))?;
+            step_place::make_below(root, &format!("{folder}/{name}"), Whose::Person)?;
         }
         Ok(rows.len())
     }
@@ -462,6 +467,9 @@ fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path) -> Result<
     let place = |key: &str| list[key].as_str().map(place_of).transpose();
     let to_name = asked.to.clone().unwrap_or_else(|| run.to_string());
     let to = place_of(&to_name)?;
+    if let Folder::Disk(folder) = &to {
+        step_place::named_folder(&std::env::current_dir().map_err(|e| e.to_string())?, folder).map_err(|why| format!("--to {why}"))?;
+    }
     // the files of this machine first; what is gone from here comes from the place the run sent it to
     let away = Source::Places {
         logs: if asked.from.is_some() { asked.from.as_deref().map(place_of).transpose()? } else { place("logs_at")? },

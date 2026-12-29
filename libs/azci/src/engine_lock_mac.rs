@@ -44,13 +44,13 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
     text.push_str("(allow process-exec* file-read* file-map-executable (literal (param \"PROGRAM\")))\n");
     // V8 and Cranelift write code and run it; a program that splits in two shares its memory by a name
     text.push_str("(allow dynamic-code-generation)\n(allow ipc-posix-shm* (ipc-posix-name-prefix \"/wsm\") (ipc-posix-name-prefix \"wsm\"))\n");
-    let kept = reach.kept.real();
+    let bounds = reach.bounds()?;
     // The path that is compared with the kept places is the one that the rule names, links followed. macOS compares the rule with where a file really
     // lies when the engine opens it, so a link that somebody puts at the path afterwards leads out of the rule.
     let mut place = |path: &Path, rights: &str, by: By| -> Result<(), String> {
         let name = format!("P{}", named.len());
         let real = real(path)?;
-        kept.judge(path, &real, by)?;
+        bounds.judge(path, &real, by, &real)?;
         text.push_str(&format!("(allow {rights} (subpath (param \"{name}\")))\n"));
         named.push((name, real));
         Ok(())

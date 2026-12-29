@@ -343,7 +343,7 @@ pub fn package(store: &Store, engine: &dyn Runtime, used: &Used) -> Result<PathB
         fs::copy(&blob, source.join("program.wasm")).map_err(failed)?;
         fs::write(source.join("wasmer.toml"), manifest(&used.name)).map_err(failed)?;
         let watch = crate::host_panic::Watch::new()?;
-        let reach = crate::engine_lock::Reach { write: vec![work.clone()], kept: crate::engine_lock::Kept::here(store), ..crate::engine_lock::Reach::nothing(crate::engine_lock::Lock::of(store)?) };
+        let reach = crate::engine_lock::Reach { write: vec![work.clone()], kept: crate::engine_lock::Kept::here(store)?, ..crate::engine_lock::Reach::nothing(crate::engine_lock::Lock::of(store)?) };
         let mut start = engine.command(&["package".to_string(), "build".to_string(), "--out".to_string(), made.display().to_string(), source.display().to_string()], &reach)?;
         watch.give(start.command());
         // the engine makes its folders where these name them

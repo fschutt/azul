@@ -651,7 +651,7 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let path = out.join(FILE);
     let text = serde_json::to_string(&record_json(&records)).map_err(|e| e.to_string())?;
-    fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::step_place::write_to(&path, &text)?;
     crate::say(&format!("{} steps recorded in {}", records.len(), path.display()));
     Ok(0)
 }
