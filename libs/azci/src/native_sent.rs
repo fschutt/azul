@@ -149,7 +149,7 @@ pub fn question(store: &Store, of: &Admitted, arch: Arch, command: &str) -> Resu
     own_lane::in_its_box(&of.repo, &loaded.rules).map_err(|why| why.to_string())?;
     let below = name_in_git(of.below.to_str().ok_or("the name of this folder is no text")?);
     let file = azci_json::text_of(&of.top)?.as_deref().map(azci_json::digest_of);
-    let sent = Sent { repository: format!("{HOST}{}", of.repo), commit: own_lane::head_of(&of.top)?, file, known: loaded.known, asks: loaded.rules.asks, by_person: BTreeSet::new() };
+    let sent = Sent { repository: format!("{HOST}{}", of.repo), commit: own_lane::head_of(&of.top)?, file, known: loaded.known, asks: loaded.rules.of_job(&Who::Command).asks.clone(), by_person: BTreeSet::new() };
     Ask::parse(&Ask { arch, below, command: command.to_string(), sent }.to_command())
 }
 
@@ -172,8 +172,8 @@ pub trait Here {
     /// What the owner of the network and the person at this machine say now. An error for a `sender` that is no member of the network any more.
     fn applied(&self, sender: &str) -> Result<(Applied, OfMembers), Refusal>;
     fn approval(&self, repository: &str) -> Result<Option<Approval>, Shut>;
-    /// The rules of the files in `root`, as the approval of this machine counts them.
-    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded, NotTaken>;
+    /// The rules of the files in `root` for a command, as the approval of this machine counts them.
+    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded<JobRules>, NotTaken>;
     fn boxes(&self) -> &dyn own_box::Boxes;
 }
 
@@ -191,8 +191,8 @@ impl Here for ThisMachine<'_> {
         azci_approve::recorded(repository)
     }
 
-    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded, NotTaken> {
-        azci_approve::for_sent_with(&self.store.root, root, sent, &[], &|repository| self.approval(repository))
+    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded<JobRules>, NotTaken> {
+        azci_approve::for_sent_with(&self.store.root, root, sent, &Who::Command, &[], &|repository| self.approval(repository))
     }
 
     fn boxes(&self) -> &dyn own_box::Boxes {
@@ -202,7 +202,7 @@ impl Here for ThisMachine<'_> {
 
 /// What holds for a sent command at one moment.
 struct Look {
-    loaded: Loaded,
+    loaded: Loaded<JobRules>,
     limits: Limits,
     /// The processors that it may emulate. The azci.json of the files is the word of the sender, so its list counts only when it is the approved file.
     emulate: BTreeSet<Arch>,

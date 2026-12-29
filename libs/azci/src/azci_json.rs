@@ -259,7 +259,9 @@ pub fn told(asks: &BTreeSet<Ask>, groups: &Groups) -> Told {
     let (mut open, mut rest) = (BTreeSet::new(), Vec::new());
     for ask in asks {
         match ask {
-            Ask::Allow { who, host, classical } => drop(reached.entry(who).or_default().insert((host.clone(), *classical))),
+            Ask::Allow { who, host, classical } => {
+                reached.entry(who).or_default().insert((host.clone(), *classical));
+            }
             Ask::Open { who } => {
                 reached.entry(who).or_default();
                 open.insert(who);
@@ -280,10 +282,11 @@ pub fn told(asks: &BTreeSet<Ask>, groups: &Groups) -> Told {
             }
         }
         shown.extend(hosts.iter().map(|(host, classical)| shown_host(host, *classical)));
-        match who {
-            Who::Job { file, job } => alike.entry((Some(file), shown)).or_default().push(job),
-            Who::Command => drop(alike.entry((None, shown)).or_default()),
-        }
+        let (file, job) = match who {
+            Who::Job { file, job } => (Some(file), Some(job)),
+            Who::Command => (None, None),
+        };
+        alike.entry((file, shown)).or_default().extend(job);
     }
     let mut lines: Vec<(usize, String)> = alike
         .into_iter()
@@ -1091,6 +1094,15 @@ impl JobRules {
     /// The hosts that it reaches without a post-quantum key exchange too.
     pub fn classical(&self) -> Vec<String> {
         self.rules.asks.iter().filter_map(|ask| if let Ask::Allow { host, classical: true, .. } = ask { Some(host.clone()) } else { None }).collect()
+    }
+
+    /// What the job reaches, as one text: another text is another job for the memory of a run.
+    pub fn reaches(&self) -> String {
+        let ways = self.rules.asks.iter().filter_map(|ask| match ask {
+            Ask::Open { .. } | Ask::Allow { .. } | Ask::Redirect { .. } => Some(ask.to_string()),
+            Ask::Github(_) | Ask::MayGo { .. } | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => None,
+        });
+        ways.chain(self.rules.derived.iter().map(|(_, host)| host.clone())).collect::<Vec<_>>().join("; ")
     }
 
     /// Adds the hosts that the workflows name. Those of another job stay out.
