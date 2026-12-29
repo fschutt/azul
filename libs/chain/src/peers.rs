@@ -1,8 +1,8 @@
 //! Heads exchanged between devices (planning/architecture.md section 5.9 "a server could still
 //! withhold newer entries from one device, which would keep wrapping keys to a removed member. So
 //! ... devices of one account exchange the heads they have seen whenever they meet peer to peer (LAN
-//! sync, calls), so a hidden removal shows quickly"; section 6.10 V3 "a restore epoch the metadata
-//! group signs"; build unit S17, lane W1-S17a).
+//! sync, calls), so a hidden removal shows quickly"; section 6.10 V3 "a restore is
+//! announced"; build unit S17, lane W1-S17a).
 //!
 //! [`compare_peer`] reads a peer's signed head against this device's pin and says what it means; it
 //! changes nothing. A peer head this device has not seen yet is the alarm: the server showed the
@@ -35,8 +35,8 @@ use crate::pin::HeadPin;
 /// What a peer's head means to this device.
 ///
 /// Implements planning/architecture.md section 5.9 ("devices of one account exchange the heads they
-/// have seen ... so a hidden removal shows quickly") and section 6.10 V3 (a restore epoch the
-/// metadata group signs).
+/// have seen ... so a hidden removal shows quickly") and section 6.10 V3 (a restore is
+/// announced).
 ///
 /// Caller: `compare_peer`; the LAN-sync and call clients (CHAIN-GLUE) react to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -71,7 +71,7 @@ impl PeerVerdict {
 /// (`v`): a head that does not verify is `BadSignature` and raises nothing.
 ///
 /// Implements planning/architecture.md section 5.9 (a hidden removal shows quickly) and section 6.10
-/// V3 (a restore epoch the metadata group signs).
+/// V3 (a restore is announced).
 ///
 /// Caller: the peer-to-peer head exchange of the device clients (CHAIN-GLUE: LAN sync, calls).
 pub fn compare_peer(local: &HeadPin, peer: &SignedHead, v: &dyn HeadVerifier) -> PeerVerdict {

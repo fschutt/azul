@@ -74,7 +74,7 @@ pub mod walk;
 pub use body::{
     Author, Before, Body, FilesRoot, Flaw, Home, Kind, Pack, Position, Sealed, Versions,
 };
-pub use check::{check, Checked, Contradiction, NotTaken, Refusal, Taken, Unknown};
+pub use check::{check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown};
 pub use entry::{MakeError, Written, ENTRY_V1};
 pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
 pub use part::{part, Part, Parting};

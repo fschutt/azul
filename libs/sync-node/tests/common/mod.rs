@@ -7,10 +7,11 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 use azlin_chain::{
-    verify_record, ChainId, Head, RestoreRecord, RestoreSig, RestoreSigVerifier, RestoreSigner,
-    StrictTrust, VerifiedRestore,
+    verify_record, ChainId, Head, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows,
+    RestoreSig, RestoreSigVerifier, RestoreSigner, StrictTrust, VerifiedRestore,
 };
 use azlin_seams::{
     signing_input, AccountId, ChainSeq, DeviceId, Domain, FakeScheme, Hash48, KeyId, RestoreEpoch,
@@ -244,22 +245,8 @@ pub fn group_key() -> KeyId {
     KeyId::from_bytes([0x61; 32])
 }
 
-pub fn restore_bytes(rec: &RestoreRecord) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&rec.epoch.get().to_be_bytes());
-    out.extend_from_slice(&rec.at.as_secs().to_be_bytes());
-    out.extend_from_slice(&(rec.positions.len() as u32).to_be_bytes());
-    for head in &rec.positions {
-        out.push(head.chain.kind as u8);
-        out.extend_from_slice(&head.chain.id);
-        out.extend_from_slice(&head.seq.get().to_be_bytes());
-        out.extend_from_slice(head.hash.as_bytes());
-    }
-    out
-}
-
 pub fn restore_preimage(rec: &RestoreRecord) -> Vec<u8> {
-    signing_input(&RESTORE_DOMAIN, &restore_bytes(rec))
+    signing_input(&RESTORE_DOMAIN, &rec.signed_bytes())
 }
 
 pub fn restore_sig(rec: &RestoreRecord, by: RestoreSigner, key: KeyId) -> RestoreSig {
@@ -271,34 +258,46 @@ pub fn restore_sig(rec: &RestoreRecord, by: RestoreSigner, key: KeyId) -> Restor
     }
 }
 
-/// A restore record of the restore epoch `epoch_n` at `at_secs` that lists the spaces `spaces` (a
-/// position each), with no signature yet.
-pub fn restore_record(epoch_n: u64, at_secs: u64, spaces: &[u8]) -> RestoreRecord {
-    RestoreRecord {
-        epoch: epoch(epoch_n),
-        at: at(at_secs),
-        positions: spaces
-            .iter()
-            .map(|n| Head {
-                chain: ChainId::space(space(*n)),
-                seq: ChainSeq::new(1),
-                hash: hash_of_fill(*n),
-            })
-            .collect(),
-        signatures: Vec::new(),
+/// The restore of the epoch `epoch_n` at `at_secs` that covers the spaces `spaces`, the member list of
+/// each and the log of its files, with no signature yet.
+pub fn restore_record(epoch_n: u64, at_secs: u64, spaces: &[u8]) -> RestoreNotice {
+    let rows = spaces.iter().flat_map(|n| {
+        let hash = hash_of_fill(*n);
+        let members = Head {
+            chain: ChainId::space(space(*n)),
+            seq: ChainSeq::new(1),
+            hash,
+        };
+        let files = RestoreRow::Log {
+            space: space(*n),
+            end: LogEnd::Entry {
+                number: NonZeroU64::MIN,
+                hash,
+            },
+        };
+        [RestoreRow::Chain(members), files]
+    });
+    let rows = RestoreRows::new(rows).expect("each space once");
+    RestoreNotice {
+        record: rows
+            .record(epoch(epoch_n), at(at_secs))
+            .expect("the root of a tree in memory"),
+        rows: rows.show(|_| true).expect("the proofs of a tree in memory"),
     }
 }
 
-/// The record signed by the map key.
-pub fn map_signed(mut rec: RestoreRecord) -> RestoreRecord {
-    rec.signatures = vec![restore_sig(&rec, RestoreSigner::MapKey, map_key())];
-    rec
+/// The restore signed by the map key.
+pub fn map_signed(mut notice: RestoreNotice) -> RestoreNotice {
+    let sig = restore_sig(&notice.record, RestoreSigner::MapKey, map_key());
+    notice.record.signatures = vec![sig];
+    notice
 }
 
-/// The record signed by the group alone (the attack of E4).
-pub fn group_signed(mut rec: RestoreRecord) -> RestoreRecord {
-    rec.signatures = vec![restore_sig(&rec, RestoreSigner::Group, group_key())];
-    rec
+/// The restore signed by the group alone (the attack of E4).
+pub fn group_signed(mut notice: RestoreNotice) -> RestoreNotice {
+    let sig = restore_sig(&notice.record, RestoreSigner::Group, group_key());
+    notice.record.signatures = vec![sig];
+    notice
 }
 
 /// The signature verifier of restore records over `FakeScheme`.
