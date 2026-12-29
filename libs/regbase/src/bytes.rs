@@ -17,7 +17,7 @@
 //! | [`UsedHashes`] | the rotated-away token hashes of a family, oldest first | [`USED_HASHES_KEPT`] |
 //! | [`ClientVersion`] | `major.minor.patch`, ordered | - |
 //!
-//! `PublicKey32` and `Signature64` are in [`crate::sign`]: they are aliases of azlin-keys' types.
+//! Public keys and signatures are in [`crate::document`], hardware keys in [`crate::hardware`].
 
 use core::fmt;
 

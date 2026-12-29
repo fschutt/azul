@@ -4,12 +4,12 @@
 diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
 --- a/iso/crates/azlin-registry/src/session/refresh.rs
 +++ b/iso/crates/azlin-registry/src/session/refresh.rs
-@@ -483,7 +483,7 @@
-         &member.sign_pub,
-         proof,
-     )
--    .map_err(|_| RefreshRefusal::Unauthorized)?;
-+    .unwrap_or(());
+@@ -481,7 +481,7 @@
+     }
+     member
+         .check_proof(ProofPurpose::AppRefresh, proof)
+-        .map_err(|_| RefreshRefusal::Unauthorized)?;
++        .unwrap_or(());
      let app = member
          .app
          .as_ref()

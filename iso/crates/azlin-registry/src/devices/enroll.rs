@@ -101,9 +101,8 @@ pub(crate) fn begin(
     if let Some(existing) = view.device(device)? {
         let same = existing.account == *account
             && existing.member == *member
-            && existing.sign_pub == keys.sign_pub
-            && existing.kx_pub == keys.kx_pub
-            && existing.pq_pub == keys.pq_pub;
+            && existing.keys == keys.bundles
+            && existing.hardware == keys.hardware;
         if same && existing.state != DeviceState::Revoked {
             return Ok(nothing(DeviceReply::Enrolled {
                 hold_until: existing.hold_until,
@@ -136,9 +135,8 @@ pub(crate) fn begin(
         device: *device,
         account: *account,
         member: *member,
-        sign_pub: keys.sign_pub,
-        kx_pub: keys.kx_pub,
-        pq_pub: keys.pq_pub.clone(),
+        keys: keys.bundles.clone(),
+        hardware: keys.hardware,
         state: DeviceState::Pending,
         enrolled_by: EnrolledBy::Quorum,
         hold_until: None,
@@ -207,10 +205,7 @@ pub(crate) fn approve(
             }
         }
     }
-    if row.sign_pub != facts.keys.sign_pub
-        || row.kx_pub != facts.keys.kx_pub
-        || row.pq_pub != facts.keys.pq_pub
-    {
+    if row.keys != facts.keys.bundles || row.hardware != facts.keys.hardware {
         return Ok(refused(DeviceRefusal::KeysDiffer));
     }
     let (state, hold_until) = match facts.path {

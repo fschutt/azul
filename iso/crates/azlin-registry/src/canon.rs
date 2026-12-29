@@ -17,6 +17,8 @@
 //! | `Option<T>` | `0`, or `1` and the value |
 //! | `Vec<T>`, a set | the count as a `u64`, then the items |
 //! | a text, a blob | the length as a `u64`, then the bytes |
+//! | a public key (a bundle of one suite) | a blob: the suite as two bytes, then the bundle |
+//! | a key in a security chip | one byte for the kind, one for the chip, then the 65 bytes of the point |
 //!
 //! The decoder is STRICT: it refuses a short input, a byte after the end, a tag that is none, a
 //! value above its bound, a set that is not sorted and without duplicates, a time that is not a day
@@ -29,10 +31,11 @@
 
 use azlin_keys::{Epoch, Span, UnixTime};
 use azlin_regbase::{
-    AccountId, AccountKind, AccountRole, AnchorSet, ClientVersion, CredentialNonce, DayStart,
-    DeviceId, FamilyId, Features, Generation, GroupId, KeyEpoch, KeyWindow, LogIndex, MemberId,
-    MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, PublicKey32, RegionId, RegionSet,
-    SealedBlob, SignedBytes, SmallText, TokenHash, UsedHashes, VoterId, SMALL_TEXT_MAX,
+    strong_columns_len_max, AccountId, AccountKind, AccountRole, AnchorSet, ClientVersion,
+    CredentialNonce, DayStart, DeviceId, FamilyId, Features, Generation, GroupId, HardwareChip,
+    HardwareKey, HardwareKind, KeyEpoch, KeyWindow, LogIndex, MemberId, MemberKind, MetaGroupEpoch,
+    MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerId,
+    SignerPublic, SmallText, StrongColumns, TokenHash, UsedHashes, VoterId, SMALL_TEXT_MAX,
     USED_HASHES_KEPT,
 };
 use azlin_seams::ByteCount;
@@ -343,7 +346,7 @@ canon_id!(GroupId, 16);
 canon_id!(FamilyId, 16);
 canon_id!(CredentialNonce, 16);
 canon_id!(TokenHash, 32);
-canon_id!(PublicKey32, 32);
+canon_id!(SignerId, 48);
 
 macro_rules! canon_counter {
     ($ty:ty, $int:ty) => {
@@ -531,6 +534,44 @@ canon_words!(AccountKind, "AccountKind");
 canon_words!(AccountRole, "AccountRole");
 canon_words!(MemberKind, "MemberKind");
 
+/// A public key of one suite: a blob of its stored value. The bound is the longest value a row may
+/// hold; the type itself refuses every length but its suite's.
+macro_rules! canon_bundle {
+    ($ty:ty, $what:literal) => {
+        impl Canon for $ty {
+            fn put(&self, w: &mut Writer) {
+                w.blob(&self.to_bytes());
+            }
+
+            fn get(r: &mut Reader<'_>) -> Result<$ty, CanonError> {
+                <$ty>::from_bytes(r.blob(strong_columns_len_max())?)
+                    .map_err(|_| CanonError::BadValue($what))
+            }
+        }
+    };
+}
+
+canon_bundle!(SignerPublic, "SignerPublic");
+canon_bundle!(SealPublic, "SealPublic");
+canon_bundle!(StrongColumns, "StrongColumns");
+
+impl Canon for HardwareKey {
+    fn put(&self, w: &mut Writer) {
+        w.u8(self.kind().number());
+        w.u8(self.chip().number());
+        w.raw(self.public());
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<HardwareKey, CanonError> {
+        let kind = HardwareKind::from_number(u64::from(r.u8()?))
+            .ok_or(CanonError::BadTag("HardwareKind"))?;
+        let chip = HardwareChip::from_number(u64::from(r.u8()?))
+            .ok_or(CanonError::BadTag("HardwareChip"))?;
+        let public = r.array::<{ HardwareKey::PUBLIC_LEN }>()?;
+        HardwareKey::new(kind, chip, &public).map_err(|_| CanonError::BadValue("HardwareKey"))
+    }
+}
+
 impl Canon for KeyWindow {
     fn put(&self, w: &mut Writer) {
         self.public.put(w);
@@ -541,7 +582,7 @@ impl Canon for KeyWindow {
 
     fn get(r: &mut Reader<'_>) -> Result<KeyWindow, CanonError> {
         Ok(KeyWindow {
-            public: PublicKey32::get(r)?,
+            public: SignerPublic::get(r)?,
             not_before: UnixTime::get(r)?,
             not_after: Option::<UnixTime>::get(r)?,
             revoked_from: Option::<UnixTime>::get(r)?,

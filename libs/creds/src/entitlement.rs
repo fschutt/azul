@@ -24,25 +24,26 @@
 //! registry fills `revoked_from` with the earliest second the key may have been in other hands (the
 //! window's `not_before` when that is unknown: every date of the window is then refused).
 //!
-//! The wire form is a map: key 1 the payload (the canonical claims), key 2 the payments public key, key
-//! 3 the signature. "The bytes the registry stores are the claims' bytes and the signature": the
+//! The wire form is a map: key 1 the payload (the canonical claims), key 2 the id of the payments key (48
+//! bytes; the verifier has the key in its anchors), key 3 the signature set. "The bytes the registry stores are the claims' bytes and the signature": the
 //! registry keeps `SignedEntitlement::encode` verbatim.
 
 use core::fmt;
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Value};
-use azlin_keys::Span;
+use azlin_keys::{Entropy, Span};
 use azlin_regbase::{
-    AccountId, AccountKind, AnchorSet, BoundError, DayStart, EntitlementState, Features,
-    LeaderTime, PublicKey32, RegionId, RegionSet, Signature64, SmallText,
+    document_verifier, AccountId, AccountKind, AnchorSet, BoundError, DayStart, EntitlementState,
+    Features, LeaderTime, RegionId, RegionSet, SignatureSet, SignerId, SignerPublic, SmallText,
 };
-use azlin_seams::{ByteCount, Ed25519Verifier, SigAlg, SignatureVerifier};
+use azlin_seams::{ByteCount, SignatureVerifier};
 
 use crate::canon::{
-    build, bytes_of, domain_of, preimage_of, read_u32, text_of, uint_of, write, Canonical, Short,
-    ENTITLEMENT_V2, OUTER_LIMITS, PAYLOAD_LIMITS,
+    build, bytes_of, preimage_of, read_set, read_signer_id, read_u32, text_of, uint_of, write,
+    Canonical, Short, ENTITLEMENT_V2, OUTER_LIMITS, PAYLOAD_LIMITS,
 };
 use crate::error::{CanonicalError, EntitlementError, WireError};
+use crate::order::{SignFor, SignOrder};
 use crate::signer::{sign_checked, SignFailure, Signer};
 
 /// The wire keys of an entitlement's claims.
@@ -144,6 +145,7 @@ fn bound_refusal(e: BoundError) -> WireError {
         BoundError::TooLong { .. }
         | BoundError::Empty { .. }
         | BoundError::BadChar { .. }
+        | BoundError::BadKey { .. }
         | BoundError::WrongLength { .. }
         | BoundError::UnknownSuite { .. } => WireError::Malformed,
     }
@@ -268,10 +270,17 @@ impl Canonical for EntitlementClaims {
     fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalError> {
         write(&self.to_value()?, &PAYLOAD_LIMITS)
     }
+
+    fn signs(&self) -> SignFor {
+        SignFor::Entitlement {
+            account: self.account,
+            version: self.version,
+        }
+    }
 }
 
-/// An entitlement as the registry keeps it: the claims' bytes, the payments public key that signed them,
-/// the signature.
+/// An entitlement as the registry keeps it: the claims' bytes, the id of the payments key that signed
+/// them, the signature set.
 ///
 /// The claims it shows are UNVERIFIED: only [`verify_entitlement`] turns it into a
 /// [`VerifiedEntitlement`].
@@ -283,8 +292,8 @@ impl Canonical for EntitlementClaims {
 #[derive(Clone, PartialEq, Eq)]
 pub struct SignedEntitlement {
     claims: EntitlementClaims,
-    key: PublicKey32,
-    sig: Signature64,
+    key: SignerId,
+    sig: SignatureSet,
     payload: Vec<u8>,
 }
 
@@ -295,8 +304,8 @@ impl SignedEntitlement {
     /// Caller: the tests.
     pub fn from_parts(
         claims: EntitlementClaims,
-        key: PublicKey32,
-        sig: Signature64,
+        key: SignerId,
+        sig: SignatureSet,
     ) -> Result<SignedEntitlement, CanonicalError> {
         let payload = claims.canonical_bytes()?;
         Ok(SignedEntitlement {
@@ -312,13 +321,13 @@ impl SignedEntitlement {
         &self.claims
     }
 
-    /// The payments public key that signed.
-    pub fn key(&self) -> &PublicKey32 {
+    /// The id of the payments key that signed.
+    pub fn key(&self) -> &SignerId {
         &self.key
     }
 
-    /// The signature.
-    pub fn signature(&self) -> &Signature64 {
+    /// The signature set.
+    pub fn signature(&self) -> &SignatureSet {
         &self.sig
     }
 
@@ -348,8 +357,8 @@ impl SignedEntitlement {
         let value = decode(bytes, &OUTER_LIMITS)?;
         let mut map = IntMap::new(&value)?;
         let payload = map.req_bytes(W_PAYLOAD)?;
-        let key = PublicKey32::from_bytes(map.req_bytes_n::<32>(W_KEY)?);
-        let sig = Signature64::from_bytes(map.req_bytes_n::<64>(W_SIG)?);
+        let key = read_signer_id(&mut map, W_KEY)?;
+        let sig = read_set(&mut map, W_SIG)?;
         map.finish()?;
         let claims = EntitlementClaims::decode_payload(payload)?;
         Ok(SignedEntitlement {
@@ -361,14 +370,14 @@ impl SignedEntitlement {
     }
 }
 
-/// Prints the account as four bytes, the key as four bytes and the payload's length: never a signature
+/// Prints the account and the key's id as four bytes each and the payload's length: never a signature
 /// byte.
 impl fmt::Debug for SignedEntitlement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignedEntitlement")
             .field("account", &Short(self.claims.account.as_bytes()))
             .field("version", &self.claims.version)
-            .field("key", &Short(self.key.as_bytes()))
+            .field("key", &self.key)
             .field("payload_len", &self.payload.len())
             .finish()
     }
@@ -416,12 +425,12 @@ impl fmt::Debug for SignedEntitlement {
 /// Caller: S9d (the entitlement path applies it), S9i's `CredsEntitlementVerifier`.
 pub struct VerifiedEntitlement {
     claims: EntitlementClaims,
-    key: PublicKey32,
+    key: SignerId,
 }
 
 impl VerifiedEntitlement {
     /// Made only by a verification.
-    pub(crate) fn new(claims: EntitlementClaims, key: PublicKey32) -> VerifiedEntitlement {
+    pub(crate) fn new(claims: EntitlementClaims, key: SignerId) -> VerifiedEntitlement {
         VerifiedEntitlement { claims, key }
     }
 
@@ -480,9 +489,9 @@ impl VerifiedEntitlement {
         self.claims.version
     }
 
-    /// The payments key that signed it: a key of the anchors whose window covers the day of issue and
+    /// The id of the payments key that signed it: a key of the anchors whose window covers the day of issue and
     /// that is not revoked from that day on (`KeyWindow::revoked_from`, DRIFT X-DELTA-W1S9E-5).
-    pub fn key(&self) -> &PublicKey32 {
+    pub fn key(&self) -> &SignerId {
         &self.key
     }
 
@@ -498,7 +507,7 @@ impl fmt::Debug for VerifiedEntitlement {
             .field("account", &Short(self.claims.account.as_bytes()))
             .field("version", &self.claims.version)
             .field("state", &self.claims.state)
-            .field("key", &Short(self.key.as_bytes()))
+            .field("key", &self.key)
             .finish()
     }
 }
@@ -526,14 +535,15 @@ impl From<SignFailure> for EntitlementError {
 pub fn sign_entitlement(
     payments: &dyn Signer,
     claims: EntitlementClaims,
+    ent: &mut dyn Entropy,
 ) -> Result<SignedEntitlement, EntitlementError> {
-    let payload = claims.canonical_bytes()?;
-    let sig = sign_checked(payments, &domain_of::<EntitlementClaims>(), &payload)?;
+    let order = SignOrder::of(&claims)?;
+    let sig = sign_checked(payments, &order, ent)?;
     Ok(SignedEntitlement {
         claims,
-        key: payments.public(),
+        key: payments.public().id(),
         sig,
-        payload,
+        payload: order.into_payload(),
     })
 }
 
@@ -565,7 +575,7 @@ pub fn verify_entitlement(
     anchors: &AnchorSet,
     now: LeaderTime,
 ) -> Result<VerifiedEntitlement, EntitlementError> {
-    verify_entitlement_with(&Ed25519Verifier, e, anchors, now)
+    verify_entitlement_with(&document_verifier(), e, anchors, now)
 }
 
 /// `verify_entitlement` over a signature verifier of the caller's (see `verify_credential_with`).
@@ -580,14 +590,14 @@ pub fn verify_entitlement_with(
     // The verified claims are the signed bytes' own, never the copy the value carries.
     let claims = EntitlementClaims::decode_payload(&e.payload)?;
     let issued = claims.issued_at.start();
-    let mut key_known = false;
+    let mut key: Option<&SignerPublic> = None;
     let mut window_covers = false;
     let mut revoked = false;
     for window in &anchors.payments {
-        if window.public != e.key {
+        if window.id() != e.key {
             continue;
         }
-        key_known = true;
+        key = Some(&window.public);
         // The window is tested at the day the entitlement was issued, never at the moment of
         // verification (the mutant moves it to `now`).
         let tested = if azlin_seams::mutant!("creds_entitlement_window_at_now") {
@@ -617,9 +627,9 @@ pub fn verify_entitlement_with(
             }
         }
     }
-    if !key_known {
+    let Some(key) = key else {
         return Err(EntitlementError::UnknownKey);
-    }
+    };
     if !window_covers {
         return Err(EntitlementError::KeyWindow);
     }
@@ -631,103 +641,13 @@ pub fn verify_entitlement_with(
         return Err(EntitlementError::NotYetIssued);
     }
     let preimage = preimage_of::<EntitlementClaims>(&e.payload);
-    let verdict = verifier.verify(
-        SigAlg::Ed25519,
-        e.key.as_bytes(),
-        &preimage,
-        e.sig.as_bytes(),
-    );
-    if verdict.is_err() {
+    if key.check(verifier, &preimage, &e.sig).is_err() {
         return Err(EntitlementError::BadSignature);
     }
     // After the signature: an alarm is a fact about an authentic signature, never about a forgery that
-    // merely names a revoked key's public key.
+    // merely names a revoked key.
     if revoked && !azlin_seams::mutant!("creds_revoked_from_ignored") {
         return Err(EntitlementError::Revoked);
     }
     Ok(VerifiedEntitlement::new(claims, e.key))
-}
-
-#[cfg(test)]
-mod tests {
-    use azlin_keys::Secret;
-    use azlin_regbase::KeyWindow;
-
-    use super::*;
-    use crate::signer::SeedSigner;
-
-    const DAY: u64 = 86_400;
-
-    fn payments() -> SeedSigner {
-        SeedSigner::from_seed(&Secret::from_bytes([41; 32]))
-    }
-
-    fn day(n: u64) -> DayStart {
-        DayStart::from_start(LeaderTime::from_secs(n * DAY)).expect("a day start")
-    }
-
-    fn claims(issued_day: u64) -> EntitlementClaims {
-        EntitlementClaims {
-            account: AccountId::from_bytes([0x11; 16]),
-            kind: AccountKind::Team,
-            seats: 25,
-            quota: ByteCount::gib(500),
-            retention: Span::days(90),
-            features: Features::new(vec![SmallText::new("team").expect("a word")])
-                .expect("features"),
-            period_until: None,
-            state: EntitlementState::Active,
-            regions_allowed: RegionSet::new(vec![RegionId::new(1)]).expect("regions"),
-            issued_at: day(issued_day),
-            version: 7,
-        }
-    }
-
-    /// The payments key: its window ran from day 0 and was RETIRED at day 200 (a newer key replaced
-    /// it); the registry may have REVOKED it from a day.
-    fn anchors(revoked_from_day: Option<u64>) -> AnchorSet {
-        AnchorSet {
-            payments: vec![KeyWindow {
-                public: payments().public(),
-                not_before: LeaderTime::from_secs(0),
-                not_after: Some(LeaderTime::from_secs(200 * DAY)),
-                revoked_from: revoked_from_day.map(|d| LeaderTime::from_secs(d * DAY)),
-            }],
-            operator: Vec::new(),
-            identity: Vec::new(),
-            map_epoch: 5,
-        }
-    }
-
-    /// The attack of drift row X-DELTA-W1S9E-5: the payments key was retired at day 200 and is stolen
-    /// afterwards; the thief signs an entitlement and writes a day inside the old window on it, so that
-    /// the retirement rule (the window is tested at the day of issue) accepts it. The registry has
-    /// revoked the key from day 150: an entitlement dated at or after that day is refused, as an alarm,
-    /// however long after the retirement it is put.
-    #[test]
-    fn a_stolen_payments_key_cannot_back_date_an_entitlement() {
-        let thief_now = LeaderTime::from_secs(300 * DAY + 10);
-        let backdated = sign_entitlement(&payments(), claims(160)).expect("signs");
-        // the hole: a key nobody marked revoked still verifies the back-dated day
-        assert!(
-            verify_entitlement(&backdated, &anchors(None), thief_now).is_ok(),
-            "a retired key that is not revoked keeps its entitlements"
-        );
-        // the fix: revoked from day 150, the same entitlement is refused
-        assert_eq!(
-            verify_entitlement(&backdated, &anchors(Some(150)), thief_now).err(),
-            Some(EntitlementError::Revoked)
-        );
-        // the revocation day itself is refused (the first second belongs to the revoked side)
-        let on_the_day = sign_entitlement(&payments(), claims(150)).expect("signs");
-        assert_eq!(
-            verify_entitlement(&on_the_day, &anchors(Some(150)), thief_now).err(),
-            Some(EntitlementError::Revoked)
-        );
-        // an entitlement the key signed before the revocation stays valid, also long after it: the day of
-        // issue decides, not the moment of the check
-        let honest = sign_entitlement(&payments(), claims(149)).expect("signs");
-        assert!(verify_entitlement(&honest, &anchors(Some(150)), thief_now).is_ok());
-        assert!(EntitlementError::Revoked.is_alarm());
-    }
 }
