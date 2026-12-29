@@ -3898,6 +3898,31 @@ impl LayoutTreeBuilder {
         node_idx: usize,
         parent_idx: Option<usize>,
     ) {
+        let (position, float) = self
+            .nodes
+            .get(node_idx)
+            .map_or_default(|n| (n.computed_style.position, n.computed_style.float));
+        let (display_type, blockified) =
+            self.display_of_a_child(styled_dom, dom_id, position, float, parent_idx);
+        if blockified {
+            if let Some(node) = self.nodes.get_mut(node_idx) {
+                node.computed_style.display = display_type;
+                node.formatting_context =
+                    determine_formatting_context_for_display(styled_dom, dom_id, display_type);
+            }
+        }
+    }
+
+    /// The display type that the box of `dom_id` gets under the node `parent_idx`, and whether the place makes a block
+    /// of it: an `<img>` is inline in a paragraph and a block in a flex container.
+    fn display_of_a_child(
+        &self,
+        styled_dom: &StyledDom,
+        dom_id: NodeId,
+        position: LayoutPosition,
+        float: LayoutFloat,
+        parent_idx: Option<usize>,
+    ) -> (LayoutDisplay, bool) {
         let node_data = &styled_dom.node_data.as_container()[dom_id];
         // CSS Display 3 §2.4: a replaced element with a layout-internal display
         // value uses 'inline' — so it's inline-level and thus blockifiable.
@@ -3909,10 +3934,6 @@ impl LayoutTreeBuilder {
                 d
             }
         };
-        let (position, float) = self
-            .nodes
-            .get(node_idx)
-            .map_or_default(|n| (n.computed_style.position, n.computed_style.float));
         let is_absolute_or_fixed =
             matches!(position, LayoutPosition::Absolute | LayoutPosition::Fixed);
         let is_floated = float != LayoutFloat::None;
@@ -3930,13 +3951,38 @@ impl LayoutTreeBuilder {
             is_root,
             is_flex_grid_child,
         );
-        if display_type != raw_display {
-            if let Some(node) = self.nodes.get_mut(node_idx) {
-                node.computed_style.display = display_type;
-                node.formatting_context =
-                    determine_formatting_context_for_display(styled_dom, dom_id, display_type);
-            }
+        (display_type, display_type != raw_display)
+    }
+
+    /// Whether what a kept box holds NOW makes another kind of box of it: a row with only words in it is laid out as
+    /// lines, and with a block beside the words as a stack of blocks.
+    ///
+    /// `was` and `style` are of the old box, whose own style did not change. The new kind is worked out as for a box
+    /// that is made now ([`Self::create_node_from_dom`], [`Self::blockify_node_display`]). Every other kind (flex,
+    /// table, inline-block) follows from the box's own style alone.
+    pub(crate) fn holds_another_kind_of_content(
+        &self,
+        styled_dom: &StyledDom,
+        dom_id: NodeId,
+        parent_idx: Option<usize>,
+        was: FormattingContext,
+        style: &ComputedLayoutStyle,
+    ) -> bool {
+        let (display, blockified) =
+            self.display_of_a_child(styled_dom, dom_id, style.position, style.float, parent_idx);
+        if !matches!(display, LayoutDisplay::Block | LayoutDisplay::ListItem) {
+            return false;
         }
+        let now = if blockified {
+            determine_formatting_context_for_display(styled_dom, dom_id, display)
+        } else {
+            determine_formatting_context(styled_dom, dom_id)
+        };
+        matches!(
+            (was, now),
+            (FormattingContext::Inline, FormattingContext::Block { .. })
+                | (FormattingContext::Block { .. }, FormattingContext::Inline)
+        )
     }
 
     /// Room for `additional` more nodes, so that building a tree of a known
@@ -6149,28 +6195,6 @@ fn determine_formatting_context_for_display(
             establishes_new_context: true,
         },
     }
-}
-
-/// Whether what a kept box holds NOW makes another kind of box of it: a row with only words in it is laid out as
-/// lines, and with a block beside the words as a stack of blocks.
-///
-/// `was` and `display` are the formatting context and the display type the box was built with; its own style did not
-/// change. Every other kind (flex, table, inline-block) follows from that style alone.
-pub(crate) fn holds_another_kind_of_content(
-    styled_dom: &StyledDom,
-    node_id: NodeId,
-    was: FormattingContext,
-    display: LayoutDisplay,
-) -> bool {
-    if !matches!(display, LayoutDisplay::Block | LayoutDisplay::ListItem) {
-        return false;
-    }
-    let now = determine_formatting_context_for_display(styled_dom, node_id, display);
-    matches!(
-        (was, now),
-        (FormattingContext::Inline, FormattingContext::Block { .. })
-            | (FormattingContext::Block { .. }, FormattingContext::Inline)
-    )
 }
 
 /// The logic now correctly identifies all BFC roots.
