@@ -356,9 +356,20 @@ mod linux {
         every_user(&Place {
             folder: folder.path().to_path_buf(),
             this: std::env::current_exe().expect("this program"),
-            azinit: env!("CARGO_BIN_EXE_azinit").into(),
+            azinit: the_program(),
         });
         left_out("the users, the disks and the folders", "it needs root");
+    }
+
+    /// The program `azinit`: beside this test when both were copied to another machine (a small ARM64
+    /// server that cannot build them), else where cargo built it.
+    fn the_program() -> PathBuf {
+        let this = std::env::current_exe().expect("this program");
+        let beside = this.with_file_name("azinit");
+        if beside.is_file() {
+            return beside;
+        }
+        env!("CARGO_BIN_EXE_azinit").into()
     }
 
     fn left_out(what: &str, why: &str) {
@@ -384,7 +395,7 @@ mod linux {
         };
         let at = Place {
             this: copy(std::env::current_exe().expect("this program"), "this"),
-            azinit: copy(env!("CARGO_BIN_EXE_azinit").into(), "azinit"),
+            azinit: copy(the_program(), "azinit"),
             folder: folder.clone(),
         };
         every_user(&at);
