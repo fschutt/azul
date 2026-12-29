@@ -9,7 +9,7 @@ AzWorkspace is the desktop app for managing your workspace infrastructure: serve
 1. Launch AzWorkspace. The first screen offers **Create new account** and **Log in**.
 2. The Overview asks **What do you want to do first?** Tick **Mail, calendar and files for my company** and press **Next**.
 3. On the card **Mail**, press **Set up email**. The setup has seven chapters: Start, Storage, Address, Server, Set up, Connect, and First mailbox.
-4. Step through choosing the mail backup, domain name, server connection, SSH key and host-key fingerprint check, mail server installation, DNS records, and the first mailbox.
+4. The setup opens at the domain name. **Back** leads to the mail backup in Azlin Storage. The next pages are the server connection, SSH key and host-key fingerprint check, mail server installation, DNS records, and the first mailbox.
 5. Click **Open overview** to finish, or **Pause setup** to pause and resume from your current step later.
 
 Accounts use a signing key pair whose private half remains in the device keyring. AzWorkspace signs you out when you close it, or when it is in the background for more than 5 seconds; the key stays in the keyring. **Sign out** ends the sign-in at once.
@@ -37,11 +37,11 @@ Sheets that wrap CLI operations include a line **In a terminal:** showing the eq
 
 **Add server** has five steps. **Cancel** and **Back** are at the bottom, and the flow keeps its place when you leave it.
 
-1. **Provider**: press **Connect server** for a server you have, or compare the providers below it. Each one shows its price per month, its size, its countries and two lights for inbound and outbound connections. The button with the name of the provider opens the page where you create a server there. You order and pay on that page with your own account.
+1. **Provider**: press **Connect server** for a server you have, or compare the providers below it. Each one shows its price per month, its size, its countries and lights that say whether it lets connections in and out. For the purpose **Mail server** a line says whether it sends mail from the first day. The button with the name of the provider opens the page where you create a server there. You order and pay on that page with your own account.
 2. **Server**: the numbered steps for that page and the public key with **Copy key**. AzWorkspace creates the key by itself and keeps its private half in the keychain. For a server you have, this step is left out, and **Use my own key** takes a key of yours.
 3. **Address**: paste the address. User name (`root`) and port (`22`) are under **Advanced**. When the provider sends a root password, choose **Password** under **First sign-in**: AzWorkspace asks for it once and adds the key.
 4. **Check**: compare the fingerprint with the one at your provider and press **Yes, this is my server** (or **No, stop**). AzWorkspace looks at the server and shows one line for each check.
-5. **Tasks**: switch on **Websites**, **CI jobs** or **E-mail** and press **Install**.
+5. **Tasks**: switch on **Websites**, **CI jobs** or **E-mail** and press **Install**. With only **E-mail** the button is **Done**, and the mail server is set up afterwards: open the server and press **Set up mail server**.
 
 Only administrators of the workspace can add servers.
 
@@ -190,7 +190,7 @@ CLI flags accepted by AzWorkspace:
 - `--sample`: Launch a sample workspace populated with simulated servers.
 - `--apply KEY`: Install or update a single app by key.
 
-**Azlin Workspace Setup** walks through Welcome, Package manager (if detected), Destination, Apps, Updates (channel, auto-updates, HTTP/HTTPS update URL), Ready to install, Installing, and Done.
+**Install apps** walks through Welcome, Package manager (if detected), Destination, Apps, Updates (channel, auto-updates, HTTP/HTTPS update URL), Ready to install, Installing, and Done.
 
 Per-workspace resource caps:
 

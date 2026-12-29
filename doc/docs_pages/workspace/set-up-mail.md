@@ -8,8 +8,8 @@ While mail is being set up, the page Mail has a list of steps in the order they 
 
 ## Set up
 1. Without a mail server, the page Mail has the button "Set up email". It opens the pages of the [first setup](/apps/workspace/docs/first-start), which do all of this one after the other. The steps below do the same one by one.
-2. Add a server for the purpose E-mail ([Add a server](/apps/workspace/docs/add-a-server)) and the domain `example.com` ([Connect your domain](/apps/workspace/docs/connect-your-domain)).
-3. Open Mail and press Start at the step "Install mail server". Seven steps run and tick off: Sign in to server, Check server, Download mail server, Set up service, Set up domain and mail ports, Open mail ports, Test mail server.
+2. Add a server for the purpose "Mail server" ([Add a server](/apps/workspace/docs/add-a-server)) and the domain `example.com` ([Connect your domain](/apps/workspace/docs/connect-your-domain)).
+3. Open Mail and press Start at the step "Install mail server". It opens Servers. Open the server and press "Set up mail server". Seven steps run and tick off on its view Programs: Sign in to server, Check server, Download mail server, Set up service, Set up domain and mail ports, Open mail ports, Test mail server.
 4. Next step: "Add DNS records". Start opens Domains, and the sub-page DNS records has the records of the domain.
 5. Next step: "Get certificate". It is available once the DNS records are found.
 6. Open the sub-page Mailboxes. Under "Add address" type the Name, for example `Anna Meyer`, and the Email address, for example `anna@example.com`. Press "Add address".

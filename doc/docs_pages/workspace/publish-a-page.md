@@ -4,7 +4,7 @@
 The Websites section manages the websites of your company: which ones exist, how each is served, its address, its versions and the servers that serve it. A website is a folder of finished pages or a `.sdt` file made with ShareDot Pages. It is served by your own servers under your own address.
 
 ## How it works
-You open a website from where it lies on this computer, and Workspace sends it to your servers. Its versions are listed newest first, with the live one marked. Visitors get the live version. A server for websites runs AzPageProxy; it keeps the files in memory, ready to send. See the [Page Proxy documentation](/pages/proxy/docs) for the proxy itself. The proxy reads the website in clear text; the page of the website says so where you pick the servers.
+You open a website from where it lies on this computer, and Workspace sends it to your servers. Its versions are listed newest first, with the live one marked. Visitors get the live version. A server for websites runs AzPageProxy; it keeps the files in memory, ready to send. See the [Page Proxy documentation](/pages/proxy/docs) for the proxy itself. The proxy reads the website in clear text.
 
 ## Set up
 1. Add a server for websites: open Servers, press "Add server" and pick Websites as its purpose. Name it `pages1` and give its address, for example `198.51.100.20`. The steps are in [Add a server](/apps/workspace/docs/add-a-server).
@@ -13,12 +13,12 @@ You open a website from where it lies on this computer, and Workspace sends it t
 4. Type the Address, for example `www.example.com`, and press "Deploy website". Each server is listed with how far it is.
 5. Open the website and press "Copy DNS records". Add them to the DNS of `example.com` ([Connect your domain](/apps/workspace/docs/connect-your-domain)). "Connect domain" writes them for you and gets the certificate.
 
-You have a folder of finished pages? Press "Add website", type a name for the file such as `Site.sdt`, a Name such as `Company site` and the Address, and turn the servers on. Then open the website, press Deploy, choose Folder and pick it. "New WordPress website" sets up WordPress with its database on your servers.
+You have a folder of finished pages? Press "Add website", type a name for the file such as `Site.sdt`, a Name such as `Company site` and the Address. When you have more than one network of servers for websites, pick the one that serves it. Then open the website, press Deploy, choose Folder and pick it. "New WordPress website" sets up WordPress with its database on your servers.
 
 <!-- scene: publish-page-proxy -->
 
 ## Use it
-When the file on this computer changes, the website says "New version on disk". Press "Show new version" and "Deploy again". The website lists its Versions: "All versions" shows each with "Make live", and "Roll back" goes to the one before the live one.
+When the file on this computer changes, the website says "New version on disk". Press "Show new version" and "Deploy website". The website lists its Versions: "All versions" shows each with "Make live", and "Roll back" goes to the one before the live one.
 
 Other buttons: Rename, Pause and Remove. Pause answers every visitor with a short page on all servers, until you press Resume; a preview link still shows you the website. "Take offline" takes the website off its servers and out of the list: the address stops answering. "Only remove from list" leaves the servers as they are, for a server that will not answer again. The file stays where it is on this computer.
 

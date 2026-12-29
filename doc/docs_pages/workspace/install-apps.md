@@ -7,13 +7,13 @@ Azlin Workspace installs the Azlin apps you pick into a folder of your own, with
 Every app is fetched from its update source and checked against its signature before it is installed. Each app follows a channel: Stable gets tested releases a few days after publication, Beta gets every release the moment it is published. Updates are staged in the background and an app asks before it installs one. Workspace keeps one previous version, which Revert brings back. When a package manager such as Homebrew or winget is found, the wizard offers to install through it instead and shows the command.
 
 ## Set up
-1. Open Updates, sub-page Apps, and press "Install apps". The Overview has the same button while no app is installed. The page "Install Azlin apps" says that the apps go into a folder of your own. Press Next.
+1. Open Updates, sub-page Apps, and press "Install apps". The Overview has the same button while no app is installed. The first page, Welcome, says that the apps go into a folder of your own. Press Next.
 2. Package manager: if one is found, choose "Install with <manager> (recommended)" or "Install in home folder". Use Copy to put the shown command on the clipboard.
 3. Destination: keep the proposed folder or press Browse. The page shows the space required and the space available.
 4. Apps: tick the apps. They are grouped as Office, Mail, calendar and contacts, Pictures, music and video, and Tools. The Azlin runtime is shared by every app and stays ticked.
 5. Updates: choose Stable or Beta. Tick "Keep apps up to date automatically" if you want background updates.
 6. Ready to install: review Destination folder, Apps and Channel, then press Install. The page "Installing" names each app as it goes.
-7. Done: "Azlin apps installed". Press "Show installed apps".
+7. Done: the page counts them, for example "3 apps installed." Press Finish.
 
 <!-- scene: install-apps-wizard -->
 

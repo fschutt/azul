@@ -9,7 +9,7 @@ A runner works without any setting: it builds and tests, takes heavy runs when i
 ## Set up
 1. Open CI and press "Add runner" on the page with the runners. The steps of [Add a server](/apps/workspace/docs/add-a-server) open for a build runner. Name it `Build runner 1` and give its address.
 2. Put the runner program on it: in the last step, Tasks, leave CI jobs switched on and press Install. On a server that you have already, open Servers, the server and Programs, and press Install next to azci. Four steps run: Check host key, Copy program, Set up service, Test program. The same command is shown under "In a terminal:" with a Copy button.
-3. A machine on the local network can ask to join. A notification says "Runner wants to join". Open CI, press Review, and compare the Code and the Fingerprint with the screen of the other computer. Press Accept only when both are the same. Refuse ends the request. "Forward request" passes it on when somebody else created the network.
+3. A machine on the local network can ask to join. A notification says "Runner wants to join". Open CI, go to the page with the runners, press Review, and compare the Code and the Fingerprint with the screen of the other computer. Press Accept only when both are the same. Refuse ends the request. "Forward request" passes it on when somebody else created the network.
 4. Open the sub-page Stores, press "New secret" and save the secret, for example `PAGES_DEPLOY_KEY`. Its name is then on the sub-page Secrets too. For a secret that is kept elsewhere, press "Add secret" there and type the name it has. Text that looks like a secret is refused and the field is emptied.
 5. For a machine that an agent works on, open the sub-page Agents and tick "Agent: only sends runs" on its row.
 

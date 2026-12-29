@@ -16,7 +16,7 @@ The page says what the servers hold from the last look. Check now asks the serve
 
 1. In Websites choose Add website. Type a file name, for example `Site.sdt`, and a name for the website. The name is optional, and the name of the file is used when you leave it empty. The file name must end in `.sdt` and must have no folder path.
 
-2. In Servers choose Add server, the way you added the mail server, and pick Websites as its purpose. Then open the website, turn the server on under Servers, choose Set address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS records for it, with a Copy DNS records button. Put them in the DNS of your domain.
+2. In Servers choose Add server, the way you added the mail server, and pick Websites as its purpose. In the last step, Tasks, choose Install. Then open the website, switch your server on under Served by, choose Set address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS records for it, with a Copy DNS records button. Put them in the DNS of your domain.
 
 3. Put a version on the servers: open the website and choose Deploy. Choose Folder or Website file (.sdt) and type the path. The first version goes live right away. For a later version choose Upload without going live, and the servers hold the version while visitors keep the live one.
 
@@ -39,7 +39,7 @@ Make a version live by hand in Versions: choose Make live on a version. All vers
 
 Pause a website with Pause: every server answers its visitors with a short page and the status 503, for an app, its database and its jobs too. A preview link still shows it. Resume brings it back. A server that is off at that moment hears of it from the others when it is back. A browser that keeps the page for use without a connection shows its own copy.
 
-Rename or Remove a website. "Take offline" takes it off its servers and out of the list, and the address stops answering. The list keeps a website that a server still has, and names the server. "Only remove from list" asks no server. The file stays in your folder.
+Rename or Remove a website. "Take offline" takes it off its servers and out of the list, and the address stops answering. The list keeps a website that a server still has, and names the server. "Only remove from list" asks no server. The file stays where it is on this computer.
 
 Group servers into a network. A page is served by one or more networks. Each network holds the servers that serve the same sites. A page gets its servers from its networks.
 
