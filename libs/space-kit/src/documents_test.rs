@@ -251,6 +251,11 @@ fn a_guest_opens_reads_and_writes_through_the_desk_and_gets_nothing_else() {
         assert_eq!(ask(&Question::Line(9)), Answer::Nothing);
         assert_eq!(ask(&Question::Note([0xab; 16])), Answer::Nothing);
     }
+    // The key by its number, as the document asks for it, and the newest one, as the program asks before it knows the number.
+    let by_number = |id| ask(&Question::Key(WhichKey::Number(id)));
+    assert_eq!(by_number(guest.newest_key().unwrap()), ask(&Question::Key(WhichKey::Newest)));
+    assert!(matches!(by_number(guest.newest_key().unwrap()), Answer::Piece { total, .. } if total > 0));
+    assert_eq!(by_number([9; 16]), Answer::Nothing);
     // Only the next line, only a whole one, only one's own.
     let line = std::fs::read(w.root.path().join(anna.line_at(2))).unwrap();
     assert_eq!(ask(&Question::AddLine(2, line.clone())), Answer::Done, "the answer to it was lost");
@@ -632,9 +637,9 @@ fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
     let pcs = [w.computers[0].at_copy(w.root.path()), bens.at_copy(w.root.path())];
     // Each of them looks some times, as programs do that are open.
     for _ in 0..3 {
-        for pc in &pcs {
+        for (name, pc) in ["Anna", "Ben"].iter().zip(&pcs) {
             let space = pc.connect().unwrap().space("team", false).unwrap();
-            space.ready().unwrap_or_else(|why| panic!("{}, Ben first: {is_ben_first}: {why}", pc.name));
+            space.ready().map(drop).unwrap_or_else(|why| panic!("{name}, Ben first: {is_ben_first}: {why}"));
             for name in ["letter", "plan"] {
                 // drop: a line can wait for the other computer
                 let _ = space.document(name).and_then(|mut doc| doc.read(1, 9));
