@@ -8,15 +8,16 @@
 //!
 //! A backup is the object `<folder>/<set>/<UTC time>.<kind>.azb`. A run
 //!
-//! 1. pings `/start` when a monitoring URL is set, and runs the `--pre` hook,
+//! 1. pings `/start` when a monitoring URL is set, and runs the `--pre` command,
 //! 2. starts the dump tool and streams its output into the sealed upload,
-//! 3. leaves a record beside the backup that says which server made it, and applies the keep rules to
-//!    this server's own backups in the set when there are any (see [`super::server`]),
-//! 4. writes the status file and the Prometheus textfile, pings the result, runs the `--post` hook.
+//! 3. leaves a record beside the backup that says which server made it, and runs the `--post` command,
+//! 4. applies the keep rules to this server's own backups in the set when there are any (see
+//!    [`super::server`]), but only when everything before has worked ([`super::around`]),
+//! 5. writes the status file and the Prometheus textfile, and pings the result.
 //!
-//! A dump tool that ends with an error, or prints nothing, leaves no object and ends with code 10.
-//! Everything that is not part of the backup itself (status, ping, post hook) can fail and only
-//! says so: a backup that is on the drive stays a good backup.
+//! A dump tool that ends with an error, or prints nothing, leaves no object and ends with code 10. A status
+//! file or a ping can fail and only says so. A `--post` that fails leaves the backup where it is, and the
+//! run ends as a failed one.
 
 use std::{
     fs,
@@ -40,6 +41,7 @@ use zeroize::Zeroizing;
 
 use super::{
     args::Parsed,
+    around::{self, After, AllWorked, Around, Stored},
     config::{self, Settings},
     dir_backup, dir_restore,
     engines::{self, DbOptions, DumpPlan, Method},
@@ -74,7 +76,7 @@ const OTHER_SETS_MAX: usize = 50;
 /// A folder of a crashed run is removed after this many seconds.
 pub const STALE_WORK_SECONDS: u64 = 86_400;
 
-fn warn(cx: &mut Ctx<'_, '_>, text: &str) {
+pub(super) fn warn(cx: &mut Ctx<'_, '_>, text: &str) {
     let _ = writeln!(cx.io.stderr, "azdrive: warning: {text}");
 }
 
@@ -113,55 +115,16 @@ pub(super) struct Common {
     pub(super) set: String,
     pub(super) folder: String,
     pub(super) keep: KeepPolicy,
-    pub(super) pre: Option<String>,
-    pub(super) post: Option<String>,
+    pub(super) around: Around,
+    /// Whether nobody else can change the files that say where the backup of a job goes. A run asks first of all.
+    pub(super) files: Result<(), Failure>,
     /// The database or the folder, in words; `None` for a command.
     pub(super) source: Option<String>,
     /// Where the set is: the login and the folder. Two sets of one name in two places are two sets.
     pub(super) place: String,
     /// The set got its name from the database: another database may get the same name.
     pub(super) set_is_default: bool,
-    /// The commands of `--pre` and `--post` that a job of the system does not run, and why. The backup is made without them.
-    pub(super) left_out: Vec<String>,
 }
-
-impl Common {
-    /// Writes into the record of a run which commands were left out. Such a run counts as one that failed, so that the monitoring
-    /// tells it, and the record keeps the name of the backup that is stored.
-    pub(super) fn say_left_out(&self, record: &mut RunRecord) {
-        if self.left_out.is_empty() {
-            return;
-        }
-        let text = self.left_out.join(". ");
-        record.warning = Some(record.warning.take().map_or_else(|| text.clone(), |before| format!("{before}. {text}")));
-        if record.ok {
-            record.ok = false;
-            record.code = Some(LEFT_OUT.to_string());
-            record.error = Some(text);
-        }
-    }
-
-    /// Says which commands this run leaves out.
-    pub(super) fn warn_left_out(&self, cx: &mut Ctx<'_, '_>) {
-        for text in &self.left_out {
-            warn(cx, text);
-        }
-    }
-
-    /// How a run ends whose backup is stored: with an error when a command was left out.
-    pub(super) fn end(&self, cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
-        if self.left_out.is_empty() {
-            return Ok(());
-        }
-        if !cx.settings.json {
-            let _ = writeln!(cx.io.stderr, "azdrive: {}: the backup is stored, and a command of the job did not run", self.name);
-        }
-        Err(Failure::new(exit::FAILED, exit::REPORTED, ""))
-    }
-}
-
-/// The code in the record of a run that left a command out.
-static LEFT_OUT: &str = "command-left-out";
 
 pub(super) fn folder_of(settings: &Settings) -> Result<String, Failure> {
     let folder = settings.folder.as_deref().unwrap_or(FOLDER_DEFAULT).trim_matches('/').to_string();
@@ -178,29 +141,22 @@ pub(super) fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Resul
         )));
     }
     let folder = folder_of(cx.settings)?;
-    let mut left_out = Vec::new();
-    let mut command_of = |flag: &str| {
-        let text = cx.parsed.value(flag)?;
-        match started::check_text(&cx.parts.platform, cx.parts.starts_for, text) {
-            Ok(()) => Some(text.to_string()),
-            Err(why) => {
-                left_out.push(format!("The command of --{flag} did not run: {why}"));
-                None
-            }
-        }
-    };
-    let (pre, post) = (command_of("pre"), command_of("post"));
+    let settings = cx.settings;
+    let platform = &cx.parts.platform;
+    let where_it_goes: Vec<PathBuf> =
+        [&settings.config_file, &settings.link, &settings.recipient].into_iter().flatten().map(|file| platform.logical(file)).collect();
+    let files = started::check_files(platform, cx.parts.starts_for, where_it_goes.iter().map(PathBuf::as_path)).map_err(Failure::from);
+    let around = Around::judge(platform, cx.parts.starts_for, cx.parsed.value("pre"), cx.parsed.value("post"));
     Ok(Common {
         name,
         place: place_of(cx.settings, &folder, &set)?,
         set,
         folder,
         keep: keep_policy(cx.parsed)?,
-        pre,
-        post,
+        around,
+        files,
         source: None,
         set_is_default: false,
-        left_out,
     })
 }
 
@@ -435,6 +391,7 @@ struct Outcome {
     /// What the tool says is wrong in the database it copied: the copy is stored, and no older backup
     /// is removed for it.
     damaged: Option<String>,
+    after: After,
 }
 
 fn status_file(cx: &Ctx<'_, '_>, common: &Common) -> PathBuf {
@@ -445,10 +402,11 @@ fn status_file(cx: &Ctx<'_, '_>, common: &Common) -> PathBuf {
 /// ([`retention::NOBODY`]), and keeps the name of the backup on this computer. It comes after the backup,
 /// so that no record speaks of a backup that another server makes. A backup without it is left alone by
 /// the keep rules. A copy of a damaged database is none that a rule may count: it would remove a good one
-/// for it, one day after the database is well again ([`retention::DAMAGED`]).
-fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, set: &str, key: &str, server: Option<&Server>, damaged: bool) {
+/// for it, one day after the database is well again ([`retention::DAMAGED`]). The same holds for a backup that
+/// was made without its `--pre` and `--post`.
+fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, set: &str, key: &str, server: Option<&Server>, counts: Counts) {
     let mark = match server {
-        _ if damaged => retention::DAMAGED.to_string(),
+        _ if counts == Counts::No => retention::DAMAGED.to_string(),
         Some(server) => server.mark(),
         None => retention::NOBODY.to_string(),
     };
@@ -461,9 +419,17 @@ fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, set: &str
         warn(cx, &format!("the backup is stored and its record is not ({error}), so the keep rules never remove it"));
         return;
     }
-    if !damaged {
-        remember(cx, set, key, server);
+    match counts {
+        Counts::Yes => remember(cx, set, key, server),
+        Counts::No => {}
     }
+}
+
+/// Whether a backup may take the place of an older one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Counts {
+    Yes,
+    No,
 }
 
 /// Keeps the name of a backup this server made: the keep rules of a run look at no other.
@@ -476,7 +442,7 @@ pub(super) fn remember(cx: &mut Ctx<'_, '_>, set: &str, key: &str, server: Optio
     }
 }
 
-/// The keep rules after a run: what they removed, and what went wrong.
+/// The keep rules after a run in which all has worked: what they removed, and what went wrong.
 pub(super) fn keep_rules(
     cx: &Ctx<'_, '_>,
     common: &Common,
@@ -484,6 +450,7 @@ pub(super) fn keep_rules(
     server: &Server,
     kind: &str,
     made: &str,
+    _all: &AllWorked,
 ) -> (Option<PruneReport>, Option<String>) {
     let done = set_base(cx.settings, &common.folder, &common.set).and_then(|base| {
         let own = Own {
@@ -588,9 +555,8 @@ fn pipeline(
     track: &mut Track,
     build: impl FnOnce(&mut Ctx<'_, '_>, &Path) -> Result<DumpPlan, Failure>,
 ) -> Result<Outcome, Failure> {
-    if let Some(pre) = &common.pre {
-        run_hook(cx, "pre", pre, &[])?;
-    }
+    common.files.clone()?;
+    around::before(cx, common)?;
     let (_, public) = keys::recipient(cx.settings)?;
     let session = session::open(cx.settings, cx.parts)?;
     let mut work = WorkDir::new(&cx.settings.state_dir, started);
@@ -654,11 +620,15 @@ fn pipeline(
             format!("{program} ended well and printed nothing. A backup of nothing is not kept"),
         ));
     }
-    leave_record(cx, session.handle.drive(), &common.set, &key, server, damaged.is_some());
-    let (prune, prune_error) = match server {
-        Some(server) if !common.keep.is_empty() && damaged.is_none() => {
-            keep_rules(cx, common, session.handle.drive(), server, &plan.kind, &key)
-        }
+    let counts = match (&damaged, &common.around) {
+        (None, Around::NoneGiven | Around::Allowed { .. }) => Counts::Yes,
+        (Some(_), _) | (None, Around::Refused(_)) => Counts::No,
+    };
+    leave_record(cx, session.handle.drive(), &common.set, &key, server, counts);
+    let stored = if damaged.is_none() { Stored::Whole } else { Stored::NotWhole };
+    let after = around::after(cx, common, stored, &key);
+    let (prune, prune_error) = match (server, &after) {
+        (Some(server), After::Worked(all)) if !common.keep.is_empty() => keep_rules(cx, common, session.handle.drive(), server, &plan.kind, &key, all),
         _ => (None, None),
     };
     Ok(Outcome {
@@ -667,6 +637,7 @@ fn pipeline(
         prune,
         prune_error,
         damaged,
+        after,
     })
 }
 
@@ -683,7 +654,8 @@ fn record_of(common: &Common, track: &Track, started: u64, finished: u64, result
     };
     match result {
         Ok(outcome) => {
-            record.ok = outcome.prune_error.is_none() && outcome.damaged.is_none();
+            let fault = outcome.after.fault();
+            record.ok = outcome.prune_error.is_none() && outcome.damaged.is_none() && fault.is_none();
             record.key = Some(outcome.key.clone());
             record.bytes = outcome.report.bytes;
             record.stored = outcome.report.stored;
@@ -691,6 +663,10 @@ fn record_of(common: &Common, track: &Track, started: u64, finished: u64, result
             record.key_id = outcome.report.key_id.clone();
             record.pruned = outcome.prune.as_ref().map_or(0, |p| p.pruned.len() as u64);
             record.kept = outcome.prune.as_ref().map_or(0, |p| p.kept.len() as u64);
+            if let Some((code, text)) = fault {
+                record.code = Some(code.to_string());
+                record.error = Some(text);
+            }
             if let Some(text) = &outcome.prune_error {
                 record.code = Some("retention-failed".to_string());
                 record.error = Some(text.clone());
@@ -736,7 +712,7 @@ fn send_ping(cx: &mut Ctx<'_, '_>, base: Option<&str>, kind: Kind, body: &str) {
     }
 }
 
-pub(super) fn finish(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, base: Option<&str>) {
+pub(super) fn finish(cx: &mut Ctx<'_, '_>, record: &RunRecord, base: Option<&str>) {
     let status_dir = cx.settings.state_dir.join("status");
     let last = match status::write_status(&status_dir, record) {
         Ok(last) => last,
@@ -756,17 +732,40 @@ pub(super) fn finish(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, 
         let body = format!("{}: {}", record.set, record.code.as_deref().unwrap_or("failed"));
         send_ping(cx, base, Kind::Fail, &body);
     }
-    if let Some(post) = &common.post {
-        let key = record.key.clone().unwrap_or_default();
-        let env = [
-            ("AZDRIVE_BACKUP_STATUS", if record.ok { "ok" } else { "failed" }),
-            ("AZDRIVE_BACKUP_SET", record.set.as_str()),
-            ("AZDRIVE_BACKUP_KEY", key.as_str()),
-        ];
-        if let Err(failure) = run_hook(cx, "post", post, &env) {
-            warn(cx, &failure.message);
-        }
+}
+
+/// The end of a run that stored nothing: `--post` runs all the same, since it starts again what `--pre` has stopped.
+pub(super) fn after_nothing(cx: &mut Ctx<'_, '_>, common: &Common) {
+    // such a run starts no program at all
+    if common.files.is_err() {
+        return;
     }
+    // drop: the run has failed already, and a failure of the command was said
+    drop(around::after(cx, common, Stored::NotWhole, ""));
+}
+
+/// A job of the system whose file somebody else can change is not read, so its set is not known. `azdrive hook status` shows the
+/// refusal beside the job, and the monitoring gets it too.
+fn job_refused(cx: &mut Ctx<'_, '_>, job: &str, why: String) -> Failure {
+    let failure = Failure::new(exit::DENIED, "not-roots", why);
+    let now = cx.parts.clock.now();
+    let record = RunRecord {
+        set: job.to_string(),
+        engine: "job".to_string(),
+        kind: "job".to_string(),
+        tool: format!("azdrive {}", env!("CARGO_PKG_VERSION")),
+        started: now,
+        finished: now,
+        code: Some(failure.code.clone()),
+        error: Some(failure.message.clone()),
+        ..RunRecord::default()
+    };
+    if let Err(not_written) = status::write_refusal(&cx.settings.state_dir.join("status"), &record) {
+        warn(cx, &format!("the status file was not written: {}", not_written.message));
+    }
+    let base = ping_base(cx);
+    send_ping(cx, base.as_deref(), Kind::Fail, &format!("{job}: not-roots"));
+    failure
 }
 
 /// This server. One that cannot keep an id makes its backup all the same and removes none, and every run
@@ -801,18 +800,18 @@ fn run_backup(
         ..Track::default()
     };
     refuse_other_source(cx, common, base.as_deref())?;
-    common.warn_left_out(cx);
     let server = known_server(cx, common, &mut track);
     let result = pipeline(cx, common, server.as_ref(), started, &mut track, build);
     let finished = cx.parts.clock.now();
     let mut record = record_of(common, &track, started, finished, &result);
     record.source.clone_from(&common.source);
     record.place = Some(common.place.clone());
-    common.say_left_out(&mut record);
-    finish(cx, common, &record, base.as_deref());
+    if result.is_err() {
+        after_nothing(cx, common);
+    }
+    finish(cx, &record, base.as_deref());
     let outcome = result?;
-    report_done(cx, common, &record, &outcome)?;
-    common.end(cx)
+    report_done(cx, common, &record, &outcome)
 }
 
 /// `, left 3 alone (1.2 GiB)` for the backups the rules did not look at.
@@ -843,6 +842,7 @@ fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, outcom
             "pruned": outcome.prune.as_ref().map(|p| p.pruned.iter().map(|d| d.key.clone()).collect::<Vec<_>>()),
             "kept": outcome.prune.as_ref().map(|p| p.kept.len()),
             "retention_error": outcome.prune_error,
+            "command_error": outcome.after.fault().map(|(_, text)| text),
             "damaged": outcome.damaged,
             "warning": record.warning,
         }))?;
@@ -867,6 +867,17 @@ fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, outcom
             let _ = writeln!(
                 cx.io.stderr,
                 "azdrive: {}: the database is damaged ({text}). The backup is stored as {}, and no older one was removed for it",
+                common.name,
+                session::shown(cx.settings, &outcome.key)
+            );
+        }
+        return Err(Failure::new(exit::FAILED, exit::REPORTED, ""));
+    }
+    if outcome.after.fault().is_some() {
+        if !cx.settings.json {
+            let _ = writeln!(
+                cx.io.stderr,
+                "azdrive: {}: the backup is stored as {}. A command of --pre or --post did not run or failed, so no older backup was removed",
                 common.name,
                 session::shown(cx.settings, &outcome.key)
             );
@@ -1203,7 +1214,7 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         } else {
             // The mark tells the servers apart; their names are sealed in the backups.
             let server = match &item.by {
-                Some(by) if by == retention::DAMAGED => "  copy of a damaged database".to_string(),
+                Some(by) if by == retention::DAMAGED => "  copy of a damaged database, or made without --pre and --post".to_string(),
                 None if item.disputed => "  several servers".to_string(),
                 Some(by) if several => format!("  server {}", by.get(..8).unwrap_or(by)),
                 None if several => "  no server".to_string(),
@@ -1340,7 +1351,7 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
             exit::INTEGRITY,
             "newest-damaged",
             format!(
-                "{what}: the newest backup of {target}, {} of {} UTC, is a copy of a damaged database. {last}. Nothing was restored: give the name of the one to take",
+                "{what}: the newest backup of {target}, {} of {} UTC, is a copy of a damaged database, or was made without its --pre and --post. {last}. Nothing was restored: give the name of the one to take",
                 session::shown(settings, &damaged.key),
                 timefmt::utc(damaged.created)
             ),
@@ -1352,7 +1363,7 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
             warn(
                 cx,
                 &format!(
-                    "{target} has a newer copy of {} UTC, of a damaged database. This is the last good one, of {} UTC; to take the other name it: {}",
+                    "{target} has a newer copy of {} UTC, of a damaged database or without its --pre and --post. This is the last good one, of {} UTC; to take the other name it: {}",
                     timefmt::utc(damaged.created),
                     timefmt::utc(good.created),
                     session::shown(settings, &damaged.key)
@@ -1549,22 +1560,31 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             format!("backup run: there is no job file {job}.job in {}", user_jobs.display()),
         ));
     };
-    perm::check_not_writable(&path, "it says what runs")?;
     let platform = cx.parts.platform.clone();
     let here = platform.logical(&path);
     let starts_for = StartsFor::of_job(&platform, &here, &config::system_config_dir(&cx.settings.vars));
     let bytes = match starts_for {
-        StartsFor::Person => perm::read_capped(&path, JOB_FILE_MAX)?,
+        StartsFor::Person => {
+            perm::check_not_writable(&path, "it says what runs")?;
+            perm::read_capped(&path, JOB_FILE_MAX)?
+        }
         StartsFor::Job(account) => {
-            let file = only_root::open(&platform, &here, account.own())
-                .map_err(|why| Failure::new(exit::DENIED, "not-roots", format!("the job file {} is not read: {why}", here.display())))?;
+            let file = match only_root::open(&platform, &here, account.own()) {
+                Ok(file) => file,
+                Err(why) => {
+                    let text = format!("the job file {} is not read: {why}. {}", here.display(), why.way_out());
+                    return Err(job_refused(cx, &job, text));
+                }
+            };
+            if let Err(why) = status::remove_refusal(&cx.settings.state_dir.join("status"), &job) {
+                warn(cx, &format!("the old refusal of the job stays in its status: {}", why.message));
+            }
             keep_to_safe_folders(cx, account);
             perm::read_open_capped(&file, &path, JOB_FILE_MAX)?
         }
     };
     let text = String::from_utf8_lossy(&bytes).to_string();
     let mut args = job_args(&text, &path)?;
-    started::check_files(&platform, starts_for, &args)?;
     cx.parts.starts_for = starts_for;
     // The flags of this run go in front of whatever the job says, right after `backup <command>`:
     // behind a `--` they would be arguments of the command the job runs.

@@ -14,17 +14,38 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azul_storage::names::escaped;
+
+#[cfg(unix)]
+use super::dir_scan;
 use super::platform::Platform;
 
 /// The most links on one way.
 #[cfg(unix)]
 const MOST_LINKS: usize = 40;
 
+/// The user that a place belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub number: u32,
+    /// Its name in `/etc/passwd`. A Mac keeps the names of its users somewhere else.
+    pub name: Option<String>,
+}
+
+impl fmt::Display for Owner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.name {
+            Some(name) => f.write_str(name),
+            None => write!(f, "the user {}", self.number),
+        }
+    }
+}
+
 /// Why a job of root does not start what is at a path.
 #[derive(Debug)]
 pub enum NotRoots {
-    /// It belongs to the user with this number.
-    Owner(PathBuf, u32),
+    /// It belongs to another user.
+    Owner(PathBuf, Owner),
     /// Its group, or everybody, may write into it.
     Writable(PathBuf, u32),
     /// Nothing is there, so nobody can tell what will be.
@@ -36,10 +57,27 @@ pub enum NotRoots {
 impl fmt::Display for NotRoots {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NotRoots::Owner(at, uid) => write!(f, "{} belongs to the user {uid}, who can replace what is started", at.display()),
+            NotRoots::Owner(at, owner) => write!(f, "{} belongs to {owner}, who can change it", at.display()),
             NotRoots::Writable(at, mode) => write!(f, "{} can be changed by others (mode {:03o})", at.display(), mode & 0o777),
             NotRoots::Missing(at) => write!(f, "{} is not there", at.display()),
             NotRoots::NotRead(at, why) => write!(f, "{} cannot be read: {why}", at.display()),
+        }
+    }
+}
+
+impl NotRoots {
+    /// What the person does about it.
+    #[must_use]
+    pub fn way_out(&self) -> String {
+        match self {
+            NotRoots::Owner(_, owner) => format!(
+                "Run the job as {owner} with --run-as {}, or give the full path of one that belongs to root",
+                owner.name.as_deref().unwrap_or("USER")
+            ),
+            NotRoots::Writable(at, _) => {
+                format!("Take the right to write away from the others (chmod go-w {}), or give the full path of one that belongs to root", escaped(&at.to_string_lossy()))
+            }
+            NotRoots::Missing(_) | NotRoots::NotRead(..) => "Give the full path of one that is there and belongs to root".to_string(),
         }
     }
 }
@@ -93,7 +131,9 @@ fn judge(platform: &Platform, runs_as: Option<u32>, at: &Path, meta: &fs::Metada
     use std::os::unix::fs::MetadataExt;
 
     if meta.uid() != platform.root.uid && Some(meta.uid()) != runs_as {
-        return Err(NotRoots::Owner(at.to_path_buf(), meta.uid()));
+        let number = meta.uid();
+        let name = dir_scan::accounts(&platform.physical(Path::new("/etc/passwd"))).remove(&number);
+        return Err(NotRoots::Owner(at.to_path_buf(), Owner { number, name }));
     }
     let by_the_group = meta.mode() & 0o020 != 0 && platform.root.group != Some(meta.gid());
     if by_the_group || meta.mode() & 0o002 != 0 {

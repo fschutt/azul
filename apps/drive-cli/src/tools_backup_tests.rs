@@ -649,7 +649,7 @@ fn a_failing_pre_hook_stops_the_backup() {
 }
 
 #[test]
-fn the_post_hook_learns_how_it_went_and_cannot_change_how_it_went() {
+fn the_post_hook_learns_how_it_went_and_a_failure_of_it_leaves_the_backup_there() {
     let mut w = world("backup-post-hook");
     generator(&w);
     let seen: Arc<Mutex<Vec<Env>>> = Arc::default();
@@ -677,8 +677,9 @@ fn the_post_hook_learns_how_it_went_and_cannot_change_how_it_went() {
     w.program("gen", tool(b"log\n", ""));
     w.clock.advance(60);
     let warned = w.run(&["backup", "command", "--set", "s", "--post", "notify.sh", "--", "gen"], b"");
-    assert_eq!(warned.code, 0, "a post hook that fails does not undo a backup: {}", warned.stderr);
+    assert_eq!(warned.code, 1, "whoever watches the job learns it: {}", warned.stderr);
     assert!(warned.stderr.contains("warning: the post hook ended with status 3: notify: no network"), "{}", warned.stderr);
+    assert!(files_under(&w.bucket).contains(&object("s", NOW + 90, "raw")), "it does not undo a backup");
 }
 
 #[test]
@@ -800,10 +801,17 @@ fn a_job_that_is_missing_or_not_a_backup_is_refused() {
     assert!(w.starts().is_empty());
 }
 
-/// Writes a job into the config folder of the system. From now on root runs this program.
+/// Writes a job into the config folder of the system, with the login and the key of this server. From now on root runs this program.
 #[cfg(unix)]
 fn job_of_root(w: &mut World, name: &str, text: &str) {
     w.write(&format!("root/etc/azdrive/jobs/{name}.job"), text.as_bytes());
+    for (variable, file) in [("AZDRIVE_LINK", "link.json"), ("AZDRIVE_RECIPIENT", "recipient.pub")] {
+        let (from, to) = (PathBuf::from(&w.parts.vars[variable]), w.path(&format!("root/etc/azdrive/{file}")));
+        if from != to {
+            fs::copy(&from, &to).unwrap();
+            w.set(variable, &text_of(&to));
+        }
+    }
     let config_dir = text_of(&w.path("root/etc/azdrive"));
     w.set("AZDRIVE_CONFIG_DIR", &config_dir);
     w.parts.platform.account = crate::tools::platform::Account::Root;
@@ -842,6 +850,8 @@ fn a_run_of_a_job_of_root_starts_nothing_that_a_user_can_change() {
     job_of_root(&mut w, "key", "backup\ncommand\n--set\nkey\n--recipient\n/home/ada/ada.pub\n--\n/usr/bin/gen\n");
     let key = w.run(&["backup", "run", "key"], b"");
     assert_eq!(key.code, 77, "ada would read the backups of root: {}", key.stderr);
+    let status = fs::read_to_string(w.path("state/status/key.json")).unwrap();
+    assert!(status.contains("not-roots"), "{status}");
     assert!(files_under(&w.bucket).is_empty());
     assert!(w.starts().is_empty(), "nothing was started: {:?}", w.starts());
 
@@ -859,12 +869,84 @@ fn a_command_of_a_user_before_a_backup_of_root_is_left_out_and_the_backup_is_mad
     job_of_root(&mut w, "nightly", "backup\ncommand\n--set\nnightly\n--pre\n/home/ada/dump.sh\n--\n/usr/bin/gen\n");
     let out = w.run(&["backup", "run", "nightly"], b"");
     assert_eq!(out.code, 1, "the backup is there, and the run says that something is missing: {}", out.stderr);
-    assert!(out.stderr.contains("The command of --pre did not run"), "{}", out.stderr);
+    assert!(out.stderr.contains("no command of --pre or --post ran. --pre: \"/home/ada/dump.sh\" is refused"), "{}", out.stderr);
     assert_eq!(files_under(&w.bucket), [object("nightly", NOW, "raw")]);
     assert!(w.starts().iter().all(|start| start.program == "/usr/bin/gen"), "{:?}", w.starts());
     let status = fs::read_to_string(w.path("state/status/nightly.json")).unwrap();
-    assert!(status.contains("command-left-out"), "{status}");
+    assert!(status.contains("command-refused"), "{status}");
     assert_eq!(w.runner.kept_to.lock().unwrap().as_deref(), Some("/usr/bin"), "no program is searched in the folder of ada");
+}
+
+/// `--pre` stops the shop. Its `--post` was refused, so the shop stayed down, and the keep rules then took good backups for one that
+/// can lack something (S0040).
+#[cfg(unix)]
+#[test]
+fn a_run_without_all_its_commands_starts_none_and_removes_no_old_backup() {
+    let mut w = world_with_ada("backup-job-root-keep");
+    w.write("root/usr/bin/shop", b"");
+    let run = |w: &mut World, flags: &str| {
+        w.clock.advance(DAY);
+        job_of_root(w, "nightly", &format!("backup\ncommand\n--set\nnightly\n{flags}--\n/usr/bin/gen\n"));
+        let out = w.run(&["backup", "run", "nightly"], b"");
+        (out.code, out.stderr, object("nightly", now(w), "raw"))
+    };
+    let mut there = Vec::new();
+    for _ in 0..2 {
+        let (code, said, made) = run(&mut w, "");
+        assert_eq!(code, 0, "{said}");
+        there.push(made);
+    }
+    let stop = "--keep-daily\n1\n--pre\n/usr/bin/shop stop\n";
+    for (flags, says) in [
+        ("--keep-daily\n1\n--pre\n/home/ada/dump.sh\n--post\n/usr/bin/shop start\n".to_string(), "--pre: "),
+        (format!("{stop}--post\n/home/ada/dump.sh\n"), "--post: "),
+    ] {
+        let (code, said, made) = run(&mut w, &flags);
+        assert_eq!(code, 1, "{said}");
+        assert!(said.contains(says) && said.contains("no older backup was removed"), "{said}");
+        there.push(made);
+        assert_eq!(files_under(&w.bucket), there, "{flags}");
+    }
+    assert!(w.starts().iter().all(|start| start.program == "/usr/bin/gen"), "the shop goes on: {:?}", w.starts());
+
+    // both may run, and the second one fails
+    let both = format!("{stop}--post\n/usr/bin/shop start\n");
+    let code: crate::tools_harness::CodeWhen = Arc::new(|spec: &ProcSpec| if spec.args[1].ends_with(" start") { 3 } else { 0 });
+    w.program("/bin/sh", Program { code_when: Some(code), ..Program::default() });
+    let (code, said, made) = run(&mut w, &both);
+    assert_eq!(code, 1, "{said}");
+    there.push(made);
+    assert_eq!(files_under(&w.bucket), there);
+
+    // all works again: the rule holds, and what was made without its commands is counted by none
+    w.program("/bin/sh", Program::default());
+    let (code, said, made) = run(&mut w, &both);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(files_under(&w.bucket), [there[2].clone(), there[3].clone(), made]);
+}
+
+/// ada can put another job file there, so nobody reads the one that is there. The person finds that beside the job.
+#[cfg(unix)]
+#[test]
+fn a_refused_job_file_is_told_until_it_is_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = world_with_ada("backup-job-root-file");
+    w.set("AZDRIVE_PING_URL", "https://hc.example/nightly");
+    let good = "backup\ncommand\n--set\nshop\n--\n/usr/bin/gen\n";
+    job_of_root(&mut w, "nightly", good);
+    let jobs = w.path("root/etc/azdrive/jobs");
+    fs::set_permissions(&jobs, fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = w.run(&["backup", "run", "nightly"], b"");
+    assert_eq!(refused.code, 77, "{}", refused.stderr);
+    assert!(w.starts().is_empty(), "{:?}", w.starts());
+    let told = w.path("state/status/job+nightly.json");
+    assert!(fs::read_to_string(&told).unwrap().contains("not-roots"));
+    assert_eq!(w.pings(), [("https://hc.example/nightly/fail".to_string(), "nightly: not-roots".to_string())]);
+
+    fs::set_permissions(&jobs, fs::Permissions::from_mode(0o755)).unwrap();
+    let read = w.run(&["backup", "run", "nightly"], b"");
+    assert_eq!(read.code, 0, "{}", read.stderr);
+    assert!(!told.exists());
 }
 
 #[cfg(unix)]

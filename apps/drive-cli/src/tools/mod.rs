@@ -47,6 +47,7 @@ use crate::{
 };
 
 pub mod args;
+mod around;
 pub mod backup;
 pub mod completions;
 pub mod config;

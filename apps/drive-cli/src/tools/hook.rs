@@ -20,7 +20,9 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
-    args, backup, config, engines,
+    args,
+    around::Around,
+    backup, config, engines,
     exit::{self, Failure},
     only_root::{self, NotRoots},
     perm,
@@ -341,7 +343,7 @@ fn for_the_system(cx: &Ctx<'_, '_>, t: &mut Target, job_args: Option<&[String]>)
         Failure::new(
             exit::DENIED,
             "not-roots",
-            format!("{what} is run by {user}, and {why}. Put it in a folder that only root can change, for example /usr/local/bin, or give the job to its owner with --run-as USER"),
+            format!("{what} is run by {user}, and {why}. {}", why.way_out()),
         )
     };
     only_root::there(platform, &t.exe, account.own()).map_err(|why| refused("the program", &why))?;
@@ -360,24 +362,27 @@ fn for_the_system(cx: &Ctx<'_, '_>, t: &mut Target, job_args: Option<&[String]>)
             backup::job_args(&String::from_utf8_lossy(&bytes), &path)?
         }
     };
-    started::check_files(platform, StartsFor::Job(account), &written)?;
     check_started(platform, StartsFor::Job(account), &written)?;
     let kept = only_root::path_for_root(platform, t.path_var.as_deref(), account.own());
     t.path_var = kept.path_var;
     Ok(kept.left_out.iter().map(|(folder, why)| format!("{folder} is not in the PATH of the job: {why}")).collect())
 }
 
-/// Whether the job may start everything that its arguments name: the command after `--`, `--pre` and `--post`.
+/// The flags whose files say where a backup goes and who can open it.
+static WHERE_IT_GOES: &[&str] = &["config", "link", "recipient"];
+
+/// Whether the job may start everything that its arguments name (the command after `--`, `--pre` and `--post`), and whether the
+/// files that say where the backup goes are safe.
 fn check_started(platform: &Platform, starts_for: StartsFor, words_of_job: &[String]) -> Result<(), Failure> {
     let what = words_of_job.get(1).map_or("", String::as_str);
     let Some(command) = spec::find(&format!("backup {what}")) else {
         return Ok(());
     };
     let parsed = args::parse(command, words_of_job.get(2..).unwrap_or(&[]))?;
-    for flag in ["pre", "post"] {
-        if let Some(text) = parsed.value(flag) {
-            started::check_text(platform, starts_for, text)?;
-        }
+    started::check_files(platform, starts_for, WHERE_IT_GOES.iter().filter_map(|flag| parsed.value(flag)).map(Path::new))?;
+    match Around::judge(platform, starts_for, parsed.value("pre"), parsed.value("post")) {
+        Around::NoneGiven | Around::Allowed { .. } => {}
+        Around::Refused(why) => return Err(Failure::new(exit::DENIED, "not-roots", why)),
     }
     if what == "command" {
         started::check_command(platform, starts_for, &parsed.rest)?;

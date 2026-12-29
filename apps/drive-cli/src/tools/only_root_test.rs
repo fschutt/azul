@@ -72,7 +72,13 @@ fn a_program_of_a_user_is_taken_for_a_job_of_that_user_only() {
     platform.root = RootIs { uid: ada + 1, group: None };
     let exe = Path::new("/home/ada/bin/azdrive");
     let why = check(&platform, exe, None).unwrap_err();
-    assert!(matches!(&why, NotRoots::Owner(_, uid) if *uid == ada), "{why}");
+    assert!(matches!(&why, NotRoots::Owner(_, owner) if owner.number == ada), "{why}");
+    // the refusal says whose it is and what to do
+    fs::create_dir_all(platform.physical(Path::new("/etc"))).unwrap();
+    fs::write(platform.physical(Path::new("/etc/passwd")), format!("root:x:0:0::/root:/bin/sh\nada:x:{ada}:{ada}::/home/ada:/bin/sh\n")).unwrap();
+    let why = check(&platform, exe, None).unwrap_err();
+    assert!(why.to_string().contains("belongs to ada"), "{why}");
+    assert!(why.way_out().contains("--run-as ada") && why.way_out().contains("belongs to root"), "{}", why.way_out());
     check(&platform, exe, Some(ada)).unwrap();
     check(&platform, exe, Some(ada + 2)).unwrap_err();
 }
