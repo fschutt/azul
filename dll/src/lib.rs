@@ -252,6 +252,9 @@ pub mod e2e_web_runner;
 // Single reader of process environment (`ProcessEnv`), used by `cabi_internal` and `web`.
 #[cfg(any(feature = "cabi_internal", feature = "web"))]
 pub mod env;
+// Which variables the library that ships listens to, and `AZ_DEV` for the switches of developers.
+#[cfg(any(feature = "cabi_internal", feature = "web"))]
+pub mod dev_switches;
 
 // Target-independent handles for `extra::*` features (`audio`, `video_codec`, `sqlite`, `pdf`,
 // `webtransport`): re-exports `desktop::extra::*` when available, or `#[repr(C)]` stubs otherwise.

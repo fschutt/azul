@@ -26,7 +26,7 @@
 //!   environment made where a question is asked. The app makes ONE at its start
 //!   (`App::create`); every other construction is a place that reads the process again, past the
 //!   `env-read` rule (which sees only the one reader's two calls), so each is listed.
-//! - `az-name`: a string literal that IS a variable's name (`AZ_*`, `AZUL_*`, `TEXTDBG`, the
+//! - `az-name`: a string literal that IS a variable's name (`AZ_*`, `AZUL_*`, the
 //!   platform names in [`PLATFORM_NAMES`]) outside a settings file. A settings file is
 //!   `settings.rs`, `*_settings.rs` or a file under a `settings/` directory: the one place of a
 //!   crate that knows which variable means what.
@@ -125,7 +125,6 @@ static PLATFORM_NAMES: &[&str] = &[
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_CHAT_ID",
     "TEMP",
-    "TEXTDBG",
     "TMPDIR",
     "USERPROFILE",
     "WASM_LD",
@@ -179,10 +178,11 @@ fn env_names(t: &[Located]) -> Vec<usize> {
     strings(t, is_variable_name)
 }
 
-/// A settings file: the one place of a crate that names its variables.
+/// A settings file: the one place of a crate that names its variables. `dev_switches.rs` is the table of all of them
+/// (`dev_switches_gate.rs` compares it with the code).
 fn is_settings_file(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    name == "settings.rs" || name.ends_with("_settings.rs") || rel.contains("/settings/")
+    name == "settings.rs" || name.ends_with("_settings.rs") || rel.contains("/settings/") || rel == "dll/src/dev_switches.rs"
 }
 
 fn rules() -> Vec<Rule> {
@@ -207,7 +207,6 @@ fn rules() -> Vec<Rule> {
                 "let a = std::env::var(\"AZ_BACKEND\");",
                 "const NAME: &str = \"AZUL_FILE_PICKER\";",
                 "let h = \"HOME\";",
-                "let t = \"TEXTDBG\";",
                 "let w = \"WAYLAND_DISPLAY\";",
             ],
             &[
@@ -291,18 +290,6 @@ static W3: &[Allow] = &[
         "the panic hook writes the crash dump to the system's temp folder (`env::temp_dir`) for the reporter process it respawns",
     ),
     Allow::exactly(
-        "layout/src/tray_icon.rs",
-        NAME,
-        1,
-        "AZ_TRAY_ICON_DUMP: render_icon_to_rgba is called from the dll's platform tray code (tray/*, app_icon.rs), which has no settings carrier yet; W4 follows",
-    ),
-    Allow::exactly(
-        "layout/src/tray_icon.rs",
-        READ,
-        1,
-        "AZ_TRAY_ICON_DUMP: render_icon_to_rgba is called from the dll's platform tray code (tray/*, app_icon.rs), which has no settings carrier yet; W4 follows",
-    ),
-    Allow::exactly(
         "layout/src/updater.rs",
         NAME,
         2,
@@ -336,18 +323,6 @@ static W4: &[Allow] = &[
         "dll app start and shells: wired by cluster W4",
     ),
     Allow::exactly(
-        "dll/src/desktop/compositor2.rs",
-        NAME,
-        3,
-        "dll app start and shells: wired by cluster W4",
-    ),
-    Allow::exactly(
-        "dll/src/desktop/compositor2.rs",
-        READ,
-        3,
-        "dll app start and shells: wired by cluster W4",
-    ),
-    Allow::exactly(
         "dll/src/desktop/display.rs",
         NAME,
         5,
@@ -427,18 +402,6 @@ static W4: &[Allow] = &[
     ),
     Allow::exactly(
         "dll/src/desktop/shell2/common/debug_server/stub.rs",
-        READ,
-        1,
-        "dll app start and shells: wired by cluster W4",
-    ),
-    Allow::exactly(
-        "dll/src/desktop/shell2/headless/mod.rs",
-        NAME,
-        1,
-        "dll app start and shells: wired by cluster W4",
-    ),
-    Allow::exactly(
-        "dll/src/desktop/shell2/headless/mod.rs",
         READ,
         1,
         "dll app start and shells: wired by cluster W4",
@@ -488,28 +451,21 @@ static W4: &[Allow] = &[
     Allow::exactly(
         "dll/src/desktop/wr_translate2.rs",
         NAME,
-        5,
-        "dll app start and shells: wired by cluster W4",
+        1,
+        "WR_TRACY_PATH: the library of the Tracy profiler, which only a build with the feature `profiler` loads",
     ),
     Allow::exactly(
         "dll/src/desktop/wr_translate2.rs",
-        READ,
-        3,
-        "dll app start and shells: wired by cluster W4",
-    ),
-    Allow::exactly(
-        "dll/src/desktop/compositor2.rs",
         MAKER,
         1,
-        "dll app start and shells: wired by cluster W4 (show_hit_test_overlay builds a reader of \
-         its own, cached in a static)",
+        "dll app start and shells: wired by cluster W4 (the tracy path of the renderer options)",
     ),
     Allow::exactly(
-        "dll/src/desktop/wr_translate2.rs",
+        "dll/src/desktop/webrender_settings.rs",
         MAKER,
-        2,
-        "dll app start and shells: wired by cluster W4 (the tracy path of the renderer options and \
-         merge_overlay_env, cached in a static, each build a reader of their own)",
+        1,
+        "WebRenderSettings::of_the_process, read once: the translation of a display list runs far below a window and has no settings \
+         at hand",
     ),
 ];
 /// W5: dll linux shell and extras. Everything is wired through `PlatformEnv`, `LinuxSettings`

@@ -1675,8 +1675,7 @@ impl TextAntialiasing {
         }
     }
 
-    /// [`TextAntialiasing::from_lookup`] (`crate::settings`: `AZ_TEXT_AA`, `AZ_LCD_BLEND`, the
-    /// `AZ_LCD_*`) with the variables looked up by `var`.
+    /// [`TextAntialiasing::from_lookup`] (`crate::settings`: `AZ_TEXT_AA`, the `AZ_LCD_*`) with the variables looked up by `var`.
     #[must_use]
     pub fn from_vars(var: impl Fn(&str) -> Option<alloc::string::String>) -> Self {
         Self::from_lookup(&var)

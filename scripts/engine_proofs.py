@@ -14,7 +14,7 @@ a real window for a few seconds per backend.
     maps-mode        AzMaps pinned light draws light tiles whatever the desktop shows, and a switch
                      to dark re-renders the map in dark.
     widgets-click    A click on AzWidgets' radio buttons rebuilds the page comparing a handful of
-                     nodes (AZ_RECONCILE_DEBUG's `compared`), not the whole page.
+                     nodes (`compared` of AZ_DEV=reconcile-debug), not the whole page.
     widgets-gpu-dark AzWidgets in dark mode paints the Dialog row's "Delete file..." button with
                      the same face on the GPU as on the CPU.
     native-colour    A native screenshot of AzWidgets shows the "Delete file..." button in the
@@ -83,7 +83,7 @@ def maps_mode(args):
     data = os.path.join(args.logs, "maps-mode-data")
     app = e2e.App("azmaps-mode", os.path.join(args.bin, "AzMaps"),
                   ["--stats", "--data-dir", data, "--mode", "light"], 18962, args.logs, 120,
-                  extra_env={"AZ_MAP_DEBUG": "1"})
+                  extra_env={"AZ_DEV": "map-debug"})
     looks = lambda text: re.findall(r"spawn_pending: scheme=(\S+) look=(\S+)", text)
     try:
         started(app)
@@ -104,7 +104,7 @@ def maps_mode(args):
 
 def widgets_click(args):
     app = e2e.App("azwidgets-click", os.path.join(args.bin, "AzWidgets"), [], 18963, args.logs,
-                  120, extra_env={"AZ_RECONCILE_DEBUG": "1"})
+                  120, extra_env={"AZ_DEV": "reconcile-debug"})
     compared = lambda: [int(n) for n in re.findall(r"\[reconcile\] (\d+) compared",
                                                    open(app.err_path, errors="replace").read())]
     try:
@@ -117,7 +117,7 @@ def widgets_click(args):
         counts = compared()[seen:]
         print("nodes compared per rebuild: %s" % counts)
         if not counts:
-            fail("no rebuild reported what it compared (AZ_RECONCILE_DEBUG)")
+            fail("no rebuild reported what it compared (AZ_DEV=reconcile-debug)")
         if max(counts) > 100:
             fail("a click compared %d nodes; the radio group's own nodes are expected" % max(counts))
     finally:

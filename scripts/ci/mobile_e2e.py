@@ -2192,7 +2192,7 @@ def followed_the_path(moved_dp, path_dp, travel_dp):
 
 
 def qa_extra_env(text=None):
-    """AZ_QA_EXTRA_ENV="KEY=VALUE;KEY=VALUE": more knobs for the app under test, handed to it at its start (TABS: AZ_RECONCILE_DEBUG=1 for the [reconcile] lines). -> a dict."""
+    """AZ_QA_EXTRA_ENV="KEY=VALUE;KEY=VALUE": more knobs for the app under test, handed to it at its start (TABS: AZ_DEV=reconcile-debug for the [reconcile] lines). -> a dict."""
     text = os.environ.get("AZ_QA_EXTRA_ENV", "") if text is None else text
     out = {}
     for part in text.split(";"):

@@ -262,7 +262,7 @@ impl WebLiftSettings {
     pub fn from_process() -> Self {
         Self {
             temp_dir: std::env::temp_dir(),
-            ..Self::from_lookup(&crate::env::ProcessEnv::new())
+            ..Self::from_lookup(&crate::env::ProcessEnv::of_a_tool())
         }
     }
 

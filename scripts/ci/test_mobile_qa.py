@@ -2034,11 +2034,11 @@ class LocaleStepTests(unittest.TestCase):
 
 
 class ExtraEnvTests(unittest.TestCase):
-    """AZ_QA_EXTRA_ENV: the knobs a job hands to the app under test (TABS: AZ_RECONCILE_DEBUG=1 for the [reconcile] lines), and the pictures of an answer"""
+    """AZ_QA_EXTRA_ENV: the knobs a job hands to the app under test (TABS: AZ_DEV=reconcile-debug for the [reconcile] lines), and the pictures of an answer"""
 
     def test_the_knobs_are_read_in_order_and_junk_is_dropped(self):
         import mobile_e2e as e
-        self.assertEqual(e.qa_extra_env("AZ_RECONCILE_DEBUG=1;AZ_X= 2 ;;nothing;=7"), {"AZ_RECONCILE_DEBUG": "1", "AZ_X": "2"})
+        self.assertEqual(e.qa_extra_env("AZ_DEV=reconcile-debug;AZ_X= 2 ;;nothing;=7"), {"AZ_DEV": "reconcile-debug", "AZ_X": "2"})
         self.assertEqual(e.qa_extra_env(""), {})
 
     def test_the_environment_variable_is_the_default_source(self):
@@ -2057,11 +2057,11 @@ class ExtraEnvTests(unittest.TestCase):
     def test_the_android_property_keeps_the_old_value_without_extras(self):
         import mobile_e2e as e
         self.assertEqual(e.android_env_property(8795), "AZ_DEBUG=8795;AZ_LOG=info;AZ_DUMP_PRESENT=1")
-        self.assertEqual(e.android_env_property(8795, {"AZ_RECONCILE_DEBUG": "1"}), "AZ_DEBUG=8795;AZ_LOG=info;AZ_DUMP_PRESENT=1;AZ_RECONCILE_DEBUG=1")
+        self.assertEqual(e.android_env_property(8795, {"AZ_DEV": "reconcile-debug"}), "AZ_DEBUG=8795;AZ_LOG=info;AZ_DUMP_PRESENT=1;AZ_DEV=reconcile-debug")
 
     def test_a_property_over_91_characters_is_refused_not_cut(self):
         import mobile_e2e as e
-        self.assertLessEqual(len(e.android_env_property(8795, {"AZ_RECONCILE_DEBUG": "1"})), 91)
+        self.assertLessEqual(len(e.android_env_property(8795, {"AZ_DEV": "reconcile-debug"})), 91)
         with self.assertRaises(ValueError):
             e.android_env_property(8795, {"AZ_SOME_VERY_LONG_KNOB_NAME": "x" * 40})
 
