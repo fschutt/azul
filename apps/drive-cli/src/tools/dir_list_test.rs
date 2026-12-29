@@ -71,7 +71,7 @@ fn a_list_reads_back_as_it_was_written() {
 fn the_index_holds_only_what_a_later_run_can_take_over() {
     let mut good = file("good", &[(0, 0, 10)]);
     good.settled = true;
-    good.inode = 7;
+    (good.disk, good.inode) = (3, 7);
     let mut half = file("half", &[(0, 10, 10), (2, 0, 10)]);
     half.settled = true;
     let whole = list(vec![good, half, file("fresh", &[])]);
@@ -79,7 +79,11 @@ fn the_index_holds_only_what_a_later_run_can_take_over() {
     ListText::index(&whole).read_to_end(&mut text).unwrap();
     let back = read_back(&text, 64).unwrap();
     assert_eq!(back.entries.len(), 1);
-    assert_eq!((back.entries[0].path.shown(), back.entries[0].inode), ("good".to_string(), 7));
+    assert_eq!((back.entries[0].path.shown(), back.entries[0].identity()), ("good".to_string(), (3, 7)));
+    let mut text = Vec::new();
+    ListText::new(&whole).read_to_end(&mut text).unwrap();
+    let back = read_back(&text, 64).unwrap();
+    assert!(back.entries.iter().all(|e| e.identity() == (0, 0)), "the list on the drive names no disk of this computer");
 }
 
 #[test]
