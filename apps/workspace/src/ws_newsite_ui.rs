@@ -163,7 +163,11 @@ fn made(st: &NewUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let open = Act::OpenUrl(made.admin_url.clone());
     let mut last = vec![close];
     if let Some(page) = connect {
-        last.push(button(app, "azworkspace-pageconnect-button", "workspace-newsite-connect", act(NewAct::Connect(page))));
+        let label = match st.password {
+            Password::Asked => "azworkspace-newsite-connect-without",
+            Password::OnTheSheet | Password::Copied => "azworkspace-pageconnect-button",
+        };
+        last.push(button(app, label, "workspace-newsite-connect", act(NewAct::Connect(page))));
     }
     let Some(password) = &made.password else {
         if leads {
@@ -175,7 +179,10 @@ fn made(st: &NewUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let fact = |label: &str, value: Dom| pieces::flex_row("gap: 10px; align-items: baseline; min-width: 0px;", vec![pieces::block("width: 90px; flex-shrink: 0; font-size: 12px; opacity: 0.75;", pieces::text(t(label))), value]);
     rows.push(fact("azworkspace-newsite-admin", code(&made.admin).with_id("workspace-newsite-made-admin")));
     rows.push(fact("azworkspace-newsite-password", code(password.expose()).with_id("workspace-newsite-made-password")));
-    rows.push(muted(&t("azworkspace-newsite-password-once")));
+    rows.push(match st.password {
+        Password::Asked => row(dot(Level::Warn), &t("azworkspace-newsite-password-not-copied")).with_id("workspace-newsite-not-copied"),
+        Password::OnTheSheet | Password::Copied => muted(&t("azworkspace-newsite-password-once")),
+    });
     if leads {
         last.push(button(app, "azworkspace-newsite-open-admin", "workspace-newsite-open-admin", open));
     }

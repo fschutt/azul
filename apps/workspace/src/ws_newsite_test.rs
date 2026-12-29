@@ -85,6 +85,40 @@ fn a_site_is_made_from_an_address_and_its_password_is_gone_with_the_sheet() {
     assert_eq!((page.name.as_str(), page.app.as_ref().unwrap().admin.as_str()), ("Mein Laden", "admin"));
 }
 
+/// "Connect domain" closes the sheet that shows the password once. Somebody who has not copied it is told first.
+#[test]
+fn connect_does_not_take_a_password_away_that_nobody_copied() {
+    let made = |stage: &Stage, model: &mut Workspace, st: &mut NewUi, seen: &mut Seen, host: &str| {
+        press(stage, st, model, seen, NewAct::Open);
+        st.set(NewField::Address, host);
+        st.set(NewField::Email, "ada@example.org");
+        st.set(NewField::DbAddress, "mysql://wp@db.example.org/wp");
+        st.set(NewField::DbPassword, "Kestrel-Lagoon-7");
+        press(stage, st, model, seen, NewAct::Make);
+        assert_eq!(seen.sheet, Some(NewSheet::Made), "{:?}", seen.said);
+        st.made.as_ref().and_then(|made| made.page.clone()).unwrap()
+    };
+    // the domain has no certificate, so the sheet offers "Connect domain" beside the password
+    let (stage, mut model, mut st, _) = world();
+    let mut seen = Seen::default();
+    let page = made(&stage, &mut model, &mut st, &mut seen, "bare.example.org");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Connect(page.clone()));
+    assert_eq!((seen.sheet.as_ref(), st.password), (Some(&NewSheet::Made), Password::Asked), "the password is still there");
+    assert!(st.made.as_ref().is_some_and(|made| made.password.is_some()));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Copy);
+    assert_eq!((seen.copied.len(), st.password), (1, Password::Copied));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Connect(page));
+    assert_eq!((seen.sheet.as_ref(), st.password), (None, Password::OnTheSheet), "it is copied: the sheet may go");
+
+    // the second press is the answer of somebody who does not want it
+    let (stage, mut model, mut st, _) = world();
+    let mut seen = Seen::default();
+    let page = made(&stage, &mut model, &mut st, &mut seen, "bare.example.org");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Connect(page.clone()));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Connect(page));
+    assert!(seen.sheet.is_none() && st.made.is_none() && seen.copied.is_empty());
+}
+
 #[test]
 fn a_database_needs_its_password_and_one_with_a_site_in_it_is_taken_as_it_is() {
     let (stage, mut model, mut st, pages) = world();
