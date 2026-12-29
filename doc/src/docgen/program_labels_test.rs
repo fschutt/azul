@@ -5,7 +5,8 @@
 //! quoted text of the pages in the word files of the apps and name each one that is in none of them.
 //!
 //! So a text in quotes is a text that an app shows. An example that a person types, a file name or the button of another company goes
-//! in backticks: the domain `example.com`, the template `Edit zone DNS` of Cloudflare.
+//! in backticks: the domain `example.com`, the template `Edit zone DNS` of Cloudflare. A label without quotes (press Next) is not
+//! compared, and a label counts as shown as long as it stands in the word file, also when no page of the app uses it any more.
 
 use std::{
     collections::BTreeSet,
@@ -139,12 +140,13 @@ impl Labels {
     }
 }
 
-/// The texts of `line` between `open` and `close`.
+/// The texts of `line` between `open` and `close`. One that is not closed on its line goes to the end of it, so a label that is broken
+/// over two lines is named as a text that no app has.
 fn between<'a>(line: &'a str, open: &str, close: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut rest = line;
     while let Some((_, after)) = rest.split_once(open) {
-        let Some((inside, tail)) = after.split_once(close) else { break };
+        let (inside, tail) = after.split_once(close).unwrap_or((after, ""));
         out.push(inside);
         rest = tail;
     }
@@ -272,4 +274,5 @@ fn a_quoted_text_is_read_with_its_line_and_code_is_left_out() {
     let page = "Press \"Add runner\", then \"Save\".\n```bash\necho \"no label\"\n```\nThe file `a \"b\" c` and **Bold**.\n";
     assert_eq!(quoted_of_page(page, &[("\"", "\"")]), [(1, "Add runner".to_string()), (1, "Save".to_string())]);
     assert_eq!(quoted_of_page(page, &[("**", "**")]), [(5, "Bold".to_string())]);
+    assert_eq!(quoted_of_page("Press \"Add\nrunner\".\n", &[("\"", "\"")]), [(1, "Add".to_string()), (2, ".".to_string())]);
 }
