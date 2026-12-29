@@ -372,8 +372,8 @@ impl Tree {
     ///
     /// Names are compared letter by letter, and a disk can take two names of the commit for one: with `D -> .` a Mac also finds `d`, and `d/..` is then the
     /// folder above the commit. So behind a name that the commit does not have, no `..` is allowed. A commit that has the folder `d` and the link `D` passes
-    /// here, and [`crate::git_files::write`] refuses it when it finds the name taken. So azci itself writes the files of a commit with that function only, and
-    /// never with git or cargo.
+    /// here, and [`crate::git_files::write`] refuses it when it finds the name taken. So whoever writes the files of a commit that was judged here takes that
+    /// function, and not git or cargo.
     fn leads(&self, path: &str, target: &str, left: &mut usize, is_windows: bool) -> Leads {
         let parts = |text: &str| -> Option<Vec<String>> {
             let is_whole = text.starts_with('/') || text.contains('\0') || (is_windows && (text.starts_with('\\') || text.contains(':')));
