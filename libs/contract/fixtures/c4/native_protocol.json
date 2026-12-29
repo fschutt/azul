@@ -185,7 +185,7 @@
     {
       "name": "past_the_end_of_a_row",
       "direction": "request",
-      "hex": "0109000000000001a0",
+      "hex": "01ff000000000001a0",
       "error": "unknown_verb",
       "answer": "unsupported_verb"
     },

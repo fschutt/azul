@@ -2,6 +2,7 @@
 
 use azlin_wire::{
     bad::Bad,
+    scan,
     shape::{Field, Kind},
 };
 
@@ -11,6 +12,8 @@ use crate::{
     samples::rows,
 };
 
+/// The look at the shape finds the key in every header. Some headers are as long as their verb ever needs, `ping` with its one byte for example:
+/// one more field makes them too long, and that is refused before anybody looks at a key.
 #[test]
 fn an_unknown_field_is_refused() {
     for row in rows() {
@@ -25,22 +28,29 @@ fn an_unknown_field_is_refused() {
             [&[row.bytes[0] + 1][..], front, &row.bytes[1..], back].concat()
         };
 
-        let mut unknown = Vec::new();
-        head(NUMBER, last + 1, &mut unknown);
-        unknown.push(0);
-        assert_eq!(
-            (row.again)(&more(&[], &unknown)),
-            Err(Bad::UnknownKey { key: last + 1 }),
-            "{}",
-            row.name
-        );
+        let mut after = Vec::new();
+        head(NUMBER, last + 1, &mut after);
+        after.push(0);
         // Key 0 lists in a signed document what a reader must understand. A header has none.
-        assert_eq!(
-            (row.again)(&more(&[0, 0x80], &[])),
-            Err(Bad::UnknownKey { key: 0 }),
-            "{}",
-            row.name
-        );
+        for (bytes, key) in [(more(&[], &after), last + 1), (more(&[0, 0x80], &[]), 0)] {
+            let unknown = Bad::UnknownKey { key };
+            assert_eq!(
+                scan::check(&bytes, row.fields),
+                Err(unknown),
+                "{}",
+                row.name
+            );
+            let length = bytes.len() as u64;
+            let refused = if length > row.most {
+                Bad::TooLong {
+                    bytes: length,
+                    most: row.most,
+                }
+            } else {
+                unknown
+            };
+            assert_eq!((row.again)(&bytes), Err(refused), "{}", row.name);
+        }
     }
 }
 
