@@ -324,6 +324,13 @@ pub fn display_risks(key: &str) -> Vec<String> {
     risks
 }
 
+/// A character that a person does not see, and that a terminal or a line of text acts on: a control character, one that turns the
+/// direction of the text around, one without a width.
+#[must_use]
+pub fn is_unseen(c: char) -> bool {
+    is_control(c) || is_bidi(c) || is_invisible(c)
+}
+
 /// The name as a person should see it in the problem list: every risky character written as its
 /// code point, so a reversed extension cannot hide (`invoice<U+202E>fdp.exe`).
 #[must_use]

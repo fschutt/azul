@@ -17,6 +17,7 @@
 //!   octets, TEXT escaping, parameters, groups.
 //! - [`mail_address`]: address lines (`"Lovelace, Ada" <ada@example.org>,
 //!   bo@example.org`), the address in an entry, address checks.
+//! - [`shortened`]: text of somebody else, cut between two letters.
 //! - [`search`]: "every word, any case, diacritics folded" matching.
 //! - [`initials`]: an avatar's initials from a name.
 //! - [`task`] and [`task_store`]: the one task store - `tasks/<list>/<task
@@ -49,6 +50,7 @@ pub mod rrule;
 pub mod said;
 pub mod search;
 pub mod shared_files;
+pub mod shortened;
 pub mod task;
 pub mod task_merge;
 pub mod task_store;

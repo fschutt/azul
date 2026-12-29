@@ -515,6 +515,8 @@ const DELEGATING: &[(&str, &str)] = &[
     ("ServiceFolder", "libs/space-kit/src/folder.rs"),
     // The drive a member of a space writes to: it asks before each write whether the member still may.
     ("GuardedDrive", "libs/space-kit/src/guard.rs"),
+    // The drive that a space writes its index to: it keeps a copy of each manifest on this device.
+    ("NotedDrive", "libs/space-kit/src/own_index.rs"),
 ];
 
 /// The drives that sit on top of another drive and write every method themselves, on purpose (a
@@ -1559,6 +1561,11 @@ const CONDITION_TESTS: &[(&str, &str, &str)] = &[
         "GuardedDrive",
         "libs/space-kit/src/guard_test.rs",
         "a_guarded_drive_sends_every_condition_down_and_no_write_once_the_space_waits",
+    ),
+    (
+        "NotedDrive",
+        "libs/space-kit/src/own_index_test.rs",
+        "a_noted_drive_sends_every_condition_down_and_keeps_the_manifest_that_was_written",
     ),
     (
         "NoDriveBelow",

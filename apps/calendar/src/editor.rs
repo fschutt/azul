@@ -509,6 +509,10 @@ pub fn error_text(e: &EventError) -> String {
         EventError::EndNotAfterStart => t("azcalendar-end-after-start"),
         EventError::LastDayBeforeFirst => t("azcalendar-end-on-first-day"),
         EventError::BadAttendee(who) => not_an_address(who),
+        EventError::OverLimit(limit) => t_args(
+            "azcalendar-cannot-save",
+            &[("why", Arg::from(crate::chrome::limit_text(*limit)))],
+        ),
         // The rest are no edit of the form's: the event's own words (`event.rs`).
         other => t_args(
             "azcalendar-cannot-save",
