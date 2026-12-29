@@ -2224,6 +2224,15 @@ fn agent_notes(root: &Path) -> Vec<String> {
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
     let options = parse(args)?;
+    // first of all, so that an error further down does not hide it
+    let open = match (crate::job::Store::open_default(), crate::runner::checkout_root()) {
+        (Ok(store), Ok(repo)) => crate::tag_wait::Open::of(&store, &repo),
+        // a file that is checked outside of a checkout has no watcher
+        (Err(_), Ok(_) | Err(_)) | (Ok(_), Err(_)) => crate::tag_wait::Open::default(),
+    };
+    for line in open.lines().iter().filter(|_| !options.json) {
+        crate::say(line);
+    }
     let word = options.ci.clone().or_else(|| options.files.is_empty().then(|| ci_files::DEFAULT_WORD.to_string()));
     let mut notes: Vec<String> = Vec::new();
     let mut at: Option<RunRef> = None;
@@ -2293,6 +2302,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         let mut document = report.json();
         if !agent.is_empty() {
             document["agent"] = json!(agent);
+        }
+        if open != crate::tag_wait::Open::default() {
+            document["open_problems"] = open.json();
         }
         let summary = report.apt(&table);
         document["apt"] = summary.json();

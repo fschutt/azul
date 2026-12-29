@@ -139,10 +139,8 @@ fn a_server_that_never_answers_ends_with_a_timeout_in_about_the_time_asked() {
 
 #[test]
 fn nothing_listening_is_a_connect_error_not_a_hang() {
-    // a port that was free a moment ago
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let started = Instant::now();
-    let error = LoopbackTransport::new().send(&call(Method::Get, &format!("http://127.0.0.1:{port}/"), "", 4096)).unwrap_err();
+    let error = LoopbackTransport::new().send(&call(Method::Get, &format!("http://{}/", azul_testroom::closed_address()), "", 4096)).unwrap_err();
     assert!(error.contains("connect failed"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(4));
 }

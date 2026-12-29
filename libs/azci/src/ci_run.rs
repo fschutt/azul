@@ -47,6 +47,7 @@ use crate::{
     refusal::Refusal,
     runner, system,
     plan,
+    process_id::{self, Note, Runs},
     terminal::plain,
     tool_version::{self, Ours, Program},
     verdict::{self, JobVerdict, Lane},
@@ -1101,13 +1102,26 @@ pub fn dry_json(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], me
 // ---------------------------------------------------------------------------------------------------------------
 // the real launcher: one `azci job` for each job
 
-/// A name that is safe as a file name, and one name for one id: an id that is such a name keeps it, any other id (a character that
-/// a file name refuses, more than 80 characters, a dot at the start, or `run`, the name of a file of the run) becomes its
-/// first 64 safe characters, a dash and 8 hex digits of the digest of the whole id.
+/// The names in the folder of a run that belong to the run itself (`run.json`, `event.json`, `watch.log`, the inputs), so to no job of it.
+const OWN_NAMES: [&str; 4] = ["run", "event", "watch", "inputs"];
+
+/// Whether Windows takes this name for a device, whatever follows a dot in it.
+fn is_a_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let numbered = |kind: &str| stem.strip_prefix(kind).is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()));
+    matches!(stem, "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
+}
+
+/// A name that is safe as a file name, and one name for one id, also on the disks of macOS and Windows, where `Build` and `build` are one file.
+/// An id in small letters that is such a name keeps it. Any other id becomes its first 64 safe characters, a dash and 8 hex digits of the digest
+/// of the whole id: one with a capital letter or a character that a file name refuses, one of more than 80 characters, one with a dot at an
+/// end, a name of the run itself, a device of Windows, and one that looks as if it had got such digits already.
 pub fn slug(id: &str) -> String {
     let text: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
-    let own = text == id && !text.is_empty() && text.chars().count() <= 80 && !text.starts_with('.') && text != "run";
-    if own {
+    let small = !text.chars().any(|c| c.is_ascii_uppercase());
+    let has_digits = text.rsplit_once('-').is_some_and(|(_, end)| end.len() == 8 && end.chars().all(|c| c.is_ascii_hexdigit()));
+    let own = text == id && small && !text.is_empty() && text.chars().count() <= 80 && !text.starts_with('.') && !text.ends_with('.');
+    if own && !has_digits && !OWN_NAMES.contains(&text.as_str()) && !is_a_device(&text) {
         return text;
     }
     let head: String = text.chars().take(64).enumerate().map(|(i, c)| if i == 0 && c == '.' { '_' } else { c }).collect();
@@ -1450,7 +1464,7 @@ impl Launcher for Spawner {
             // drop: `azci job` reads it before anything else and refuses a part of it; one that ended at once says why in its log
             let _ = std::io::Write::write_all(&mut stdin, &handed);
         }
-        let _ = crate::private::write(&self.dir.join(format!("{name}.pid")), child.id().to_string());
+        process_id::note_down(&self.dir.join(format!("{name}.pid")), child.id());
         Ok(Box::new(Child1 { child, began: Instant::now(), report: self.dir.join(format!("{name}.json")), log: self.dir.join(format!("{name}.log")), code, art, store: self.store.clone(), dir: self.dir.clone(), id: entry.id.clone() }))
     }
 }
@@ -1827,7 +1841,7 @@ pub fn run_command(store: &Store, args: &[String], given: &crate::secrets::Given
     let _going = if options.dry {
         None
     } else {
-        let _ = crate::private::write(&dir.join("run.pid"), std::process::id().to_string());
+        process_id::note_down(&dir.join("run.pid"), std::process::id());
         Some(crate::fsio::lock_file_for(&dir.join(LOCK), Duration::from_secs(5))?.ok_or("another process drives this run already")?)
     };
     if let Some(inputs) = given_inputs(&dir)? {
@@ -1841,6 +1855,13 @@ pub fn run_command(store: &Store, args: &[String], given: &crate::secrets::Given
         None => (repo.clone(), None),
     };
     let result = run_in(store, &options, word.as_deref(), &root, at.as_ref(), run, &dir, (places.0.as_ref(), places.1.as_ref()));
+    // a tag that waits for a person is settled by this run, see tag_wait.rs
+    if let (Ok(_), false, Some(reference), Some(name)) = (&result, options.dry, &options.reference, options.at.as_ref().map(RunRef::full).filter(|name| name.starts_with(crate::tag_wait::TAGS))) {
+        let commit = crate::git::line_in(&repo, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")]).map_err(|why| why.to_string());
+        if let Err(why) = commit.and_then(|commit| crate::tag_wait::built_by_hand(store, &repo, name, commit.trim())) {
+            eprintln!("AzCI: {name} may still be shown as waiting for a decision: {why}");
+        }
+    }
     if let Some(tree) = tree {
         forget_checkout(&repo, &tree);
     }
@@ -2534,10 +2555,8 @@ pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
         })
         .collect();
     // the jobs first, so that no job starts again, then the driver
-    for (_, text) in files.iter().filter(|(n, _)| n.ends_with(".pid") && n != "run.pid") {
-        if let Ok(pid) = text.trim().parse::<u32>() {
-            system::kill_group(pid);
-        }
+    for (name, _) in files.iter().filter(|(n, _)| n.ends_with(".pid") && n != "run.pid") {
+        end_noted(&dir.join(name));
     }
     let mut stopped = 0;
     for (_, text) in files.iter().filter(|(n, _)| n.ends_with(".code")) {
@@ -2545,12 +2564,24 @@ pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
             stopped += 1;
         }
     }
-    if let Some((_, text)) = files.iter().find(|(n, _)| n == "run.pid") {
-        if let Ok(pid) = text.trim().parse::<u32>() {
-            system::kill_group(pid);
-        }
-    }
+    end_noted(&dir.join("run.pid"));
     Ok(stopped)
+}
+
+/// Ends the process that a pid file of a run names, with what it started. A number that another program has by now is left alone.
+fn end_noted(file: &Path) {
+    let not_known = |why: &str| eprintln!("AzCI: {}", plain(&format!("a process of the run may go on: {why}")));
+    match process_id::note_in(file) {
+        Note::Named(process) => match process.runs() {
+            Runs::Yes => {
+                system::kill_group(process.number());
+            }
+            Runs::No => {}
+            Runs::NotKnown(why) => not_known(&why.to_string()),
+        },
+        Note::NotThere => {}
+        Note::NotKnown(why) => not_known(&why),
+    }
 }
 
 /// The runs, newest first, or one run with its jobs.

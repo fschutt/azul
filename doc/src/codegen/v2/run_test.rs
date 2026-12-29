@@ -94,20 +94,23 @@ fn a_run_that_stops_on_a_failing_step_leaves_no_key() {
 }
 
 #[test]
-fn the_rust_group_writes_no_description_of_the_run_and_removes_nothing() {
+fn the_rust_group_says_which_api_it_is_from_and_removes_nothing_but_the_key_of_a_full_run() {
     let root = tempfile::tempdir().expect("a temporary project");
     let dir = root.path().join("shared");
     fs::create_dir_all(&dir).expect("the folder");
     fs::write(dir.join("keep.txt"), "kept").expect("a file");
-    let inputs = InputLog::new(root.path());
+    fs::write(dir.join(KEY_FILE), "the key of a full run").expect("a key");
+    let inputs = log_with_binary(root.path(), "beef");
     let options = CodegenOptions { rust_only: true, ..CodegenOptions::default() };
 
     let outcome = execute(&api(), &two_files(), None, &dir, &options, &inputs, Instant::now()).expect("the run");
     assert_eq!(outcome.key, None);
     assert!(dir.join("keep.txt").is_file());
-    for control in [KEY_FILE, INPUTS_FILE, OUTPUTS_FILE] {
+    for control in [KEY_FILE, OUTPUTS_FILE] {
         assert!(!dir.join(control).exists(), "{control}");
     }
+    let list = fs::read_to_string(dir.join(INPUTS_FILE)).expect("inputs.json");
+    assert!(list.contains(&crate::codegen::v2::inputs::sha256_hex(b"abc")), "{list}");
 }
 
 #[test]

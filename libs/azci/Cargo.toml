@@ -133,9 +133,9 @@ azlin-syscalls = { path = "../syscalls" }
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", optional = true }
 
-# Windows: the free space of a disk. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
+# Windows: the free space of a disk, and when a process started. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # Whether a client asks what the person has blocked (`azlin_trust::testing`).

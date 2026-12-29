@@ -1501,6 +1501,7 @@ dependencies = [
  "azlin-dns",
  "azlin-pim",
  "azlin-storage",
+ "azlin-testroom",
  "azlin-tls",
  "azlin-trust",
  "azul-core",
@@ -1768,6 +1769,7 @@ dependencies = [
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-testroom",
  "serde",
  "serde_json",
  "tempfile",
@@ -2030,6 +2032,7 @@ name = "azlin-mesh"
 version = "0.1.0"
 dependencies = [
  "azlin-crypto",
+ "azlin-testroom",
  "azlin-tls",
  "rustls",
  "rustls-rustcrypto-azul",
@@ -2744,6 +2747,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-testroom"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-tls"
 version = "0.1.0"
 dependencies = [
@@ -2915,6 +2922,7 @@ dependencies = [
  "azlin-drop",
  "azlin-mail-core",
  "azlin-storage",
+ "azlin-testroom",
  "azlin-workspace-core",
  "azlin-workspace-signer",
  "base64 0.22.1",
@@ -3052,6 +3060,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "spmc",
  "symphonia",
  "tfd",
