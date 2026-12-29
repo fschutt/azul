@@ -15,6 +15,7 @@
 //! | it brings two entries together on a storage that lets nobody write at the same time | [`Refusal::MergedHere`] |
 //! | its number leaves a gap and nothing was restored | [`Refusal::Numbers`] |
 //! | the gap after a restore is longer than [`MOST_LEFT_OUT`], for an entry or for the head | [`Refusal::TooManyLeftOut`] |
+//! | it is the first one after a restore, and does not stand on the entry that the signed restore names | [`Refusal::NotOnTheRestored`] |
 //! | the signed member list names a newer entry, or another one with this number | [`Refusal::Behind`], [`Refusal::OtherHistory`] |
 //! | its author may not write, or could not any more when the space got its new key | [`Refusal::NoRight`], [`Refusal::NoRightAtTheNewKey`] |
 //! | it is sealed with an older key than the one that the space had at the place that it names, or with a newer one | [`Refusal::OldKey`], [`Refusal::KeyNotThereYet`] |
@@ -200,6 +201,17 @@ pub enum Refusal {
         set_back_to: UpTo,
         /// The number of the entry that was shown.
         shown: EntryNumber,
+    },
+    /// The first entry after a restore stands on the one that the signed restore names. This one stands on another, so the entries between
+    /// the two would be gone, and the log would say that they never were there.
+    #[error("entry {number} was made after the announced restore {epoch}, and does not stand on {set_back_to}, which that restore names")]
+    NotOnTheRestored {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The restore epoch that it names.
+        epoch: RestoreEpoch,
+        /// What the signed restore says.
+        set_back_to: UpTo,
     },
     /// It brings two entries together, and on this storage no two can stand side by side.
     #[error("the entry brings two states together, and on this storage there is only ever one")]
@@ -635,9 +647,14 @@ fn place_of_the_entry(body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
     if let (Before::Merged(..), Place::OneAfterTheOther) = (&body.before, space.place) {
         return Err(Refusal::MergedHere);
     }
-    if !body.leaves_a_gap() {
-        return Ok(());
+    if body.leaves_a_gap() {
+        after_a_gap(body, space)?;
     }
+    on_the_restored(body, space)
+}
+
+/// The numbers leave a gap only after an announced restore, and a short one.
+fn after_a_gap(body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
     if body.restore_epoch == RestoreEpoch::ZERO {
         return Err(Refusal::Numbers {
             before: body.before.highest(),
@@ -655,6 +672,28 @@ fn place_of_the_entry(body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
         });
     }
     Ok(())
+}
+
+/// The first entry after a restore stands on the entry that the signed restore names.
+///
+/// Example: restore 1 set the log back to entry 90. A member and a hacked server show entry 98 with "after restore 1", and it stands on
+/// entry 50. A device that was away since entry 45 would take it, and 51 to 90 would be gone without a word.
+///
+/// The first one is seen by its gap, or by having nothing before it. For a restore that this device does not hold nobody can say it.
+fn on_the_restored(body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
+    let stands_on = match &body.before {
+        Before::First => UpTo::Nothing,
+        Before::After(entry) if body.leaves_a_gap() => UpTo::Entry(entry.point),
+        Before::After(_) | Before::Merged(..) => return Ok(()),
+    };
+    match space.set_back_by(body.restore_epoch) {
+        Some(set_back_to) if set_back_to != stands_on => Err(Refusal::NotOnTheRestored {
+            number: body.number,
+            epoch: body.restore_epoch,
+            set_back_to,
+        }),
+        Some(_) | None => Ok(()),
+    }
 }
 
 /// Whether the author of an entry could write there, and the key of its device.

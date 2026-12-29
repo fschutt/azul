@@ -5,8 +5,8 @@ use azlin_regbase::SetError;
 use azlin_seams::{Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::testkit::{at, Log, Person};
 use azlin_space_log::{
-    check, Before, Body, Contradiction, EntryRef, Kind, Next, NotTaken, Place, Refusal, Sealed,
-    ShownHead, Taken, Unknown, UpTo, MOST_LEFT_OUT,
+    check, goes_on, Before, Body, Contradiction, EntryRef, GoesOn, Kind, Next, NotTaken, Place,
+    Refusal, Sealed, ShownHead, Taken, Unknown, UpTo, MOST_LEFT_OUT,
 };
 
 use crate::forms::{with_signatures, Parts};
@@ -403,7 +403,7 @@ fn a_gap_in_the_numbers_needs_the_announcement() {
     );
     // The author says that there was a restore, and nobody else does.
     let mut world = World::new();
-    world.anna_writes(1);
+    let first = world.anna_writes(1);
     let gap = world.anna_writes_with(|body| {
         body.number = number(7);
         body.restore_epoch = RestoreEpoch::new(1);
@@ -415,8 +415,55 @@ fn a_gap_in_the_numbers_needs_the_announcement() {
             epoch: RestoreEpoch::new(1)
         }
     );
-    world.restores.push(restored_to_the_beginning(SPACE, 1));
+    world.restores.push(restored_to(SPACE, 1, &first));
     assert!(matches!(world.look_at(&head), Ok(Taken::Newest(_))));
+}
+
+/// The storage was set back to entry 3. A member and a hacked server show an entry "after the restore" that stands on entry 1, or on
+/// nothing. A device that was away since entry 1 would take it, and entries 2 and 3 would be gone without a word.
+#[test]
+fn the_first_entry_after_a_restore_stands_on_the_one_that_it_names() {
+    let after = |world: &mut World, at: u64| {
+        world.anna_writes_with(|body| {
+            body.number = number(at);
+            body.restore_epoch = RestoreEpoch::new(1);
+        })
+    };
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let away = world.taken(&first).remember();
+    let third = world.anna_writes(2);
+    world.restores.push(restored_to(SPACE, 1, &third));
+    let honest = after(&mut world, 5);
+    let head = world.head(5, 1, &honest);
+    assert!(matches!(world.look_at(&head), Ok(Taken::Newest(_))));
+
+    let not_there = |number: u64| Refusal::NotOnTheRestored {
+        number: self::number(number),
+        epoch: RestoreEpoch::new(1),
+        set_back_to: UpTo::Entry(third.point),
+    };
+    world.log.go_back_to(&first);
+    let on_the_first = after(&mut world, 5);
+    let head = world.head(5, 1, &on_the_first);
+    assert_eq!(refused(world.look_at(&head)), not_there(5));
+    // The same when it is not the newest one: whoever goes back to entry 1 finds it on the way.
+    let on_top = after(&mut world, 6);
+    let head = world.head(6, 1, &on_top);
+    let newest = world.look_at(&head).unwrap().entry().clone();
+    assert_eq!(
+        world.in_space(|space| goes_on(space, &away, &newest, &world.log)),
+        GoesOn::Refused(not_there(5))
+    );
+    // A whole new log.
+    let mut another = World::new();
+    another.restores.push(restored_to(SPACE, 1, &third));
+    let begins = after(&mut another, 1);
+    let head = another.head(1, 1, &begins);
+    assert_eq!(refused(another.look_at(&head)), not_there(1));
+    // That is right only when the copy had no entry yet.
+    another.restores = vec![restored_to_the_beginning(SPACE, 1)];
+    assert!(matches!(another.look_at(&head), Ok(Taken::Newest(_))));
 }
 
 /// Bob writes a checkpoint after a restore. It has entry 6 in its list and names entry 5 as the one before it, and its number is nearly the
@@ -445,17 +492,20 @@ fn a_checkpoint_that_names_an_older_entry_cannot_use_up_the_numbers() {
         };
     };
     let nearly_the_last = u64::MAX - 1;
+    let too_many = Refusal::TooManyLeftOut {
+        before: 5,
+        number: number(nearly_the_last),
+    };
     let (_, answer) = write(&mut world, nearly_the_last, &sums_up);
-    assert_eq!(
-        refused(answer),
-        Refusal::TooManyLeftOut {
-            before: 5,
-            number: number(nearly_the_last),
-        }
-    );
-    // As many numbers as a restore may leave out, and one more.
-    for (at, taken) in [(6 + MOST_LEFT_OUT, true), (7 + MOST_LEFT_OUT, false)] {
-        let (_, answer) = write(&mut world, at, &sums_up);
+    assert_eq!(refused(answer), too_many);
+    // With a shorter gap neither: it is not the first entry after the restore.
+    let (_, answer) = write(&mut world, 8, &sums_up);
+    assert!(matches!(refused(answer), Refusal::NotOnTheRestored { .. }));
+    // The first one leaves out as many numbers as a restore may, and not one more.
+    for (at, taken) in [(1 + MOST_LEFT_OUT, true), (2 + MOST_LEFT_OUT, false)] {
+        let mut world = World::new();
+        world.restores.push(restored_to_the_beginning(SPACE, 1));
+        let (_, answer) = write(&mut world, at, &|_| {});
         assert_eq!(answer.is_ok(), taken, "{at}");
     }
 }

@@ -3700,10 +3700,13 @@ that entry (`azlin-space-entry-v1`, suite 3).
   signed without a network arrives later.
 - Example: Bob left on Monday and still has the old key. On Tuesday he and a server put up a head without the file
   `contract.pdf`. Every device asks who signed the entry, and keeps the file.
-- A device that was away reads the checkpoints. Each names all entries since the one before it.
+- A device that was away reads the checkpoints. Each names all entries since the one before it. When the first one comes
+  so late that its list has no room for the first entries of the space, a prune keeps those.
 - After a restore the numbers go on above the highest one that the storage ever gave out, and at most 2^32 above the
   entry of the copy. A head or an entry that leaves out more is refused. Otherwise one false number near the highest one
   there is would be the last entry that the space ever gets.
+- The first entry after a restore stands on the entry that the signed record names (2.17). One that stands on another is
+  refused. Otherwise a member and a hacked server could leave out changes under cover of a true restore.
 - An entry names, by length and sum, a sealed list of the versions of files that it brought. A version is the SHA-384
   hash of its pointer (5.7).
 - Compactions and checkpoints name a sealed table. It says for every version that the space keeps which entry brought
@@ -4077,8 +4080,13 @@ and a duplicate is recognized by its index.
   lists and team logs do not go back with it, so a device goes on with them as before. An owner who sets one space back
   to yesterday needs none of this: he writes an ordinary new entry with yesterday's files.
 - **A device that was ahead of the copy** does not ask whether its last entry still counts: the signed lists were set
-  back too, and at the place that the entry names stands nothing, or later something else. It goes on from the entry
-  that the record names, and offers again what the storage has lost.
+  back too, and at the place that the entry names stands nothing, or later something else. It goes on from the newest
+  entry that both have, and offers again what the storage has lost.
+  - That holds only when the history of the storage goes on from the entry that the record names. Any other history is
+    refused as before, although there was a restore.
+  - After two restores the newest entry that both have can lie before the one that the record names. Restore 1 goes back
+    to entry 90, the device writes on, and restore 2 brings a better copy with 95 entries. The device never had 91 to
+    95. If it went on from 95, it would take their files for deleted here. So it needs the records of both restores.
 - **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
   with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
   one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has

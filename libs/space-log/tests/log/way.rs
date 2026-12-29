@@ -9,7 +9,7 @@ use azlin_space_log::{
     Refusal, Remembered, Sealed, Step, Unknown, UpTo, Walk,
 };
 
-use crate::world::{number, restored_to, restored_to_the_beginning, second_key, World, SPACE};
+use crate::world::{number, restored_to, second_key, World, SPACE};
 
 impl World {
     fn goes_on(&self, from: &Remembered, to: &Checked) -> GoesOn {
@@ -159,36 +159,47 @@ fn a_checkpoint_is_compared_with_the_entry_that_this_device_took() {
     );
 }
 
-/// The numbers may leave a gap once after a restore, and not a second time in the same restore epoch.
+/// The numbers leave a gap where the restore epoch rises, and nowhere else.
 #[test]
 fn a_gap_is_allowed_only_where_the_restore_epoch_rises() {
     let mut world = World::new();
-    world.restores.push(restored_to_the_beginning(SPACE, 1));
-    let write = |world: &mut World, at: u64| {
-        world.anna_writes_with(|body| {
+    let write = |world: &mut World, at: u64, epoch: u64| {
+        let entry = world.anna_writes_with(|body| {
             body.number = number(at);
-            body.restore_epoch = RestoreEpoch::new(1);
-        })
+            body.restore_epoch = RestoreEpoch::new(epoch);
+        });
+        let head = world.head(at, epoch, &entry);
+        (
+            entry,
+            world.look_at(&head).map(|taken| taken.entry().clone()),
+        )
     };
-    let taken = |world: &World, entry: &EntryRef| {
-        let head = world.head(entry.number().get(), 1, entry);
-        world.look_at(&head).unwrap().entry().clone()
-    };
-    let before = {
-        let mut earlier = World::new();
-        std::mem::swap(&mut earlier.log, &mut world.log);
-        let first = earlier.anna_writes(1);
-        let note = earlier.taken(&first).remember();
-        std::mem::swap(&mut earlier.log, &mut world.log);
-        note
-    };
-    let after = write(&mut world, 5);
-    let after = taken(&world, &after);
-    assert_eq!(world.goes_on(&before, &after), GoesOn::Yes);
-    let again = write(&mut world, 9);
-    let again = taken(&world, &again);
+    let first = world.anna_writes(1);
+    let from = world.taken(&first).remember();
+    world.restores.push(restored_to(SPACE, 1, &first));
+    let (fifth, after) = write(&mut world, 5, 1);
+    let after = after.unwrap();
+    assert_eq!(world.goes_on(&from, &after), GoesOn::Yes);
+
+    // No gap, and the epoch rises.
+    world.restores.push(restored_to(SPACE, 2, &fifth));
+    let (_, risen) = write(&mut world, 6, 2);
     assert_eq!(
-        world.goes_on(&after.remember(), &again),
+        world.goes_on(&after.remember(), &risen.unwrap()),
+        GoesOn::Refused(Refusal::Numbers {
+            before: 5,
+            number: number(6),
+        })
+    );
+
+    // A second gap in the same epoch. This device has the notice of the next restore only, so entry 9 alone looks like the first one after
+    // restore 1.
+    world.log.go_back_to(&fifth);
+    let (ninth, _) = write(&mut world, 9, 1);
+    world.restores = vec![restored_to(SPACE, 2, &ninth)];
+    let (_, newest) = write(&mut world, 12, 2);
+    assert_eq!(
+        world.goes_on(&after.remember(), &newest.unwrap()),
         GoesOn::Refused(Refusal::Numbers {
             before: 5,
             number: number(9),
@@ -424,6 +435,132 @@ fn an_entry_that_a_second_restore_brings_back_is_not_lost() {
     let head = world.head(5, 2, &third);
     let after_the_second = world.look_at(&head).unwrap().entry().clone();
     assert_eq!(world.goes_on(&ours, &after_the_second), GoesOn::Yes);
+}
+
+/// Restore 1 goes back to entry 2, and this computer writes entry 5 on top of that. Restore 2 brings a better copy with three entries. Entry
+/// 3 was never on this computer. If it counted as the one that both have, the program would miss its files here, take them for deleted, and
+/// delete again what restore 2 has brought back.
+#[test]
+fn after_two_restores_both_have_only_what_this_device_had() {
+    let mut world = World::new();
+    let second = world.anna_writes(2);
+    let third = world.anna_writes(1);
+    world.restores.push(restored_to(SPACE, 1, &second));
+    world.log.go_back_to(&second);
+    let write = |world: &mut World, at: u64, epoch: u64| {
+        let entry = world.anna_writes_with(|body| {
+            body.number = number(at);
+            body.restore_epoch = RestoreEpoch::new(epoch);
+        });
+        let head = world.head(at, epoch, &entry);
+        world.look_at(&head).unwrap().entry().clone()
+    };
+    let ours = write(&mut world, 5, 1).remember();
+    world.log.lose(ours.entry());
+    world.restores.push(restored_to(SPACE, 2, &third));
+    let head = world.head(6, 2, &third);
+    let set_back = world.look_at(&head).unwrap().entry().clone();
+    world.log.go_back_to(&third);
+    let after = write(&mut world, 7, 2);
+
+    let epoch = RestoreEpoch::new(2);
+    for theirs in [&set_back, &after] {
+        assert_eq!(world.goes_on(&ours, theirs), GoesOn::SetBack { epoch });
+        let part = world.part(&ours, theirs).unwrap();
+        assert_eq!(part.common.unwrap().entry(), &second);
+        assert_eq!(part.ours, Ours::Lost { epoch });
+    }
+    // Without the notice of restore 1 nobody can say what it took away. Then nothing is common, and everything here counts as new.
+    world.restores = vec![restored_to(SPACE, 2, &third)];
+    for theirs in [&set_back, &after] {
+        let part = world.part(&ours, theirs).unwrap();
+        assert_eq!(part.common, None);
+        assert_eq!(part.ours, Ours::Lost { epoch });
+    }
+}
+
+/// The storage was set back to entry 3. A member and a hacked server show a history that leaves out entries 2 and 3, and hide the place
+/// where it does behind a checkpoint. The restore was real, and it is no reason for this.
+#[test]
+fn a_restore_is_no_reason_for_a_history_that_does_not_go_on_from_it() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let third = world.anna_writes(2);
+    let fifth = world.anna_writes(2);
+    let ours = world.taken(&fifth).remember();
+    world.restores.push(restored_to(SPACE, 1, &third));
+    world.log.go_back_to(&first);
+    let write = |world: &mut World, at: u64, kind: Option<Kind>| {
+        world.anna_writes_with(|body| {
+            body.number = number(at);
+            body.restore_epoch = RestoreEpoch::new(1);
+            if let Some(kind) = kind {
+                body.kind = kind;
+            }
+        })
+    };
+    let false_one = write(&mut world, 8, None);
+    let hides_it = write(
+        &mut world,
+        9,
+        Some(checkpoint(&first, vec![false_one.hash()])),
+    );
+    let head = world.head(9, 1, &hides_it);
+    let theirs = world.look_at(&head).unwrap().entry().clone();
+    assert_eq!(world.goes_on(&ours, &theirs), GoesOn::No);
+    let part = world.part(&ours, &theirs).unwrap();
+    assert_eq!(part.common.unwrap().entry(), &first);
+    assert_eq!(part.ours, Ours::Count);
+}
+
+/// The server burnt down, and the copy ends with entry 2. It cannot know that somebody has taken entry 8, and goes on with number 4.
+#[test]
+fn a_storage_that_goes_on_with_lower_numbers_after_a_restore_shows_no_other_history() {
+    let mut world = World::new();
+    let copy = world.anna_writes(2);
+    let eighth = world.anna_writes(6);
+    let ours = world.taken(&eighth).remember();
+    world.restores.push(restored_to(SPACE, 1, &copy));
+    world.log.go_back_to(&copy);
+    let mut newest = copy;
+    for at in [4, 5] {
+        newest = world.anna_writes_with(|body| {
+            body.number = number(at);
+            body.restore_epoch = RestoreEpoch::new(1);
+        });
+    }
+    let head = world.head(5, 1, &newest);
+    let theirs = world.look_at(&head).unwrap().entry().clone();
+    let epoch = RestoreEpoch::new(1);
+    assert_eq!(world.goes_on(&ours, &theirs), GoesOn::SetBack { epoch });
+    let part = world.part(&ours, &theirs).unwrap();
+    assert_eq!(part.common.unwrap().entry(), &copy);
+    assert_eq!(part.ours, Ours::Lost { epoch });
+}
+
+/// A guest's entry with place 12 of his account's log is lost with a restore of this one space. His other laptop has read up to place 11 and
+/// writes. Everybody takes that, so this device has to take it too. It would refuse the space for ever otherwise.
+#[test]
+fn a_place_that_only_a_lost_entry_has_named_does_not_count() {
+    let mut world = World::new();
+    let one_laptop = Person::guest(4, 6, 12).unwrap();
+    let other_laptop = Person::guest(5, 6, 11).unwrap();
+    let first = world.anna_writes(1);
+    world.people.let_in(&one_laptop, 0);
+    world.people.let_in(&other_laptop, 0);
+    let body = world.log.change(&one_laptop);
+    let lost = world.log.add(&one_laptop, &body).unwrap();
+    let ours = world.taken(&lost).remember();
+    world.restores.push(restored_to(SPACE, 1, &first));
+    world.log.go_back_to(&first);
+    let mut body = world.log.change(&other_laptop);
+    body.number = number(4);
+    body.restore_epoch = RestoreEpoch::new(1);
+    let after = world.log.add(&other_laptop, &body).unwrap();
+    let head = world.head(4, 1, &after);
+    let theirs = world.look_at(&head).unwrap().entry().clone();
+    let epoch = RestoreEpoch::new(1);
+    assert_eq!(world.goes_on(&ours, &theirs), GoesOn::SetBack { epoch });
 }
 
 /// Two computers write into a shared folder at the same moment. A third entry brings both together, and both computers go on from there.
