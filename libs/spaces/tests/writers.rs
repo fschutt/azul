@@ -17,12 +17,12 @@ use azlin_space_log::{
     Versions, WithTheKey, Writer,
 };
 use azlin_spaces::{
-    access, Ended, Grantee, HistoryMode, Obligation, Principal, RekeyReason, SpaceKind, SpaceRole,
-    SpaceState, TakenOut, Writers,
+    access, Due, DueReason, Grantee, HistoryMode, Obligation, Principal, RekeyReason, SpaceKind,
+    SpaceRole, SpaceState, TakenOut, Writers,
 };
 use azlin_teamlog::{
-    DecodedEntry, DeviceState, FakeDecoder, GroupRole, InviteSecret, Op, PublicKeys, RawEntry,
-    Role, Signer, TeamState, TrustedKeys, TEAM_LOG_DOMAIN,
+    DecodedEntry, DeviceState, FakeDecoder, GroupKind, GroupRole, GroupState, InviteSecret, Op,
+    PublicKeys, RawEntry, Role, Signer, TeamState, TrustedKeys, TEAM_LOG_DOMAIN,
 };
 use common::*;
 
@@ -628,6 +628,23 @@ fn an_editor_who_becomes_a_viewer_makes_a_new_key_due() {
     entries.end_with_a_new_key(&mut w, &team);
 }
 
+/// What a manager's computer that has read these lists says at `now` about the next key.
+fn due(w: &World, teams: &[&Team], now: UnixTime) -> Read<Vec<Due>> {
+    let teams: Vec<&TeamState> = teams.iter().map(|team| &team.state).collect();
+    Writers::new(&w.state, &teams, now).key_is_due()
+}
+
+/// Member `n` of the account `home` has lost a right.
+fn lost_since(since: UnixTime, home: u8, n: u8) -> Due {
+    Due {
+        since,
+        reason: DueReason::Member {
+            account: account(home),
+            member: member(n),
+        },
+    }
+}
+
 /// When the memberships of these tests end.
 const FRIDAY: UnixTime = UnixTime::from_secs(5_000);
 
@@ -660,26 +677,360 @@ fn a_membership_that_ended_on_its_day_makes_a_new_key_due() {
     let mut laptop = Laptop::new();
     let (mut w, team) = a_group_until_friday(&laptop);
     let entries = TwoEntries::of(&mut laptop, places(2, team.place()));
-    let teams = [&team.state];
-    let ended = |w: &World, now| Writers::new(&w.state, &teams, now).ended_since_the_key();
-    assert_eq!(ended(&w, a_second_before(FRIDAY)), Read::Known(Vec::new()));
+    assert_eq!(
+        due(&w, &[&team], a_second_before(FRIDAY)),
+        Read::Known(Vec::new())
+    );
     // Member 7 goes on as before, so he is not among them.
-    let bob = Ended {
-        on: FRIDAY,
-        account: account(1),
-        member: member(5),
-    };
+    let bob = lost_since(FRIDAY, 1, 5);
     for now in [FRIDAY, LATER] {
-        assert_eq!(ended(&w, now), Read::Known(vec![bob]), "{now:?}");
+        assert_eq!(due(&w, &[&team], now), Read::Known(vec![bob]), "{now:?}");
     }
     // Without the log of the team nobody can say that nobody left.
-    assert_eq!(
-        Writers::new(&w.state, &[], LATER).ended_since_the_key(),
-        Read::NotKnown(Why::NoAnswer)
-    );
+    assert_eq!(due(&w, &[], LATER), Read::NotKnown(Why::NoAnswer));
     w.clock = FRIDAY.as_secs() + 1_000;
     entries.end_with_a_new_key(&mut w, &team);
-    assert_eq!(ended(&w, LATER), Read::Known(Vec::new()));
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+}
+
+/// The project "fair" (2) may write in the space, and it is over on Friday. Bob (5) is in it, and member 7
+/// owns it.
+fn a_project_until_friday(laptop: &Laptop) -> (World, Team) {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.has_group(2, None, 1_000);
+    team.lets_in_with(5, laptop.public(), 1_000);
+    team.lets_in(7, 1_000);
+    let is_a_project = Op::GroupKind {
+        group: group(2),
+        kind: GroupKind::Project,
+    };
+    team.adds(1, &[], is_a_project, 1_000);
+    team.puts(5, 2, true, 1_000);
+    team.puts(7, 2, true, 1_000);
+    let owns_it = Op::GroupRole {
+        group: group(2),
+        member: member(7),
+        role: GroupRole::Owner,
+        ends: None,
+    };
+    team.adds(1, &[], owns_it, 1_000);
+    let is_over = Op::GroupState {
+        group: group(2),
+        state: GroupState::Active,
+        ends: Some(FRIDAY),
+    };
+    team.adds(1, &[], is_over, 1_000);
+    w.do_by(1, grant_op(g(2), SpaceRole::Editor));
+    (w, team)
+}
+
+/// The memberships of a project have no end of their own. All the same everybody but its owner is out on
+/// its day.
+#[test]
+fn the_end_day_of_a_project_makes_a_new_key_due() {
+    let mut laptop = Laptop::new();
+    let (mut w, team) = a_project_until_friday(&laptop);
+    let entries = TwoEntries::of(&mut laptop, places(1, team.place()));
+    assert_eq!(
+        due(&w, &[&team], a_second_before(FRIDAY)),
+        Read::Known(Vec::new())
+    );
+    let bob = lost_since(FRIDAY, 1, 5);
+    assert_eq!(due(&w, &[&team], FRIDAY), Read::Known(vec![bob]));
+    w.clock = FRIDAY.as_secs() + 1_000;
+    entries.end_with_a_new_key(&mut w, &team);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+}
+
+/// The space of a team in which Bob (5) and member 7 are in "sales" (2), which is a part of "office" (1).
+/// Member 8 is in "office" alone.
+fn an_office(granted: &[(Grantee, SpaceRole)]) -> (World, Team) {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.has_group(1, None, 1_000);
+    team.has_group(2, Some(1), 1_000);
+    team.has_group(3, None, 1_000);
+    for (n, into) in [(5, 2), (7, 2), (8, 1)] {
+        team.lets_in(n, 1_000);
+        team.puts(n, into, true, 1_000);
+    }
+    for (grantee, role) in granted {
+        w.do_by(1, grant_op(*grantee, *role));
+    }
+    (w, team)
+}
+
+/// A new key whose author has read both lists to their end.
+fn gets_a_key(w: &mut World, team: &Team, number: u8) {
+    let place = team.place();
+    w.account.team_log = seq(place);
+    let after = azlin_spaces::UpTo::Nothing;
+    w.do_by(1, rekey_after(number.into(), number, after, place));
+}
+
+/// Nobody writes into the member list of a space that somebody has left the team. The space needs a new key
+/// all the same, and one that he could not open does not.
+#[test]
+fn somebody_who_left_the_team_makes_a_new_key_due_in_each_space_that_he_could_open() {
+    let nothing = Read::Known(Vec::new());
+    let is_out = || Op::MemberRemove { member: member(5) };
+    let is_suspended = || Op::MemberSuspend { member: member(5) };
+    let out_of_sales = || Op::GroupMember {
+        group: group(2),
+        member: member(5),
+        present: false,
+    };
+    // Whose grant the space has, and whether a removal and the end of his time in "sales" matter to it.
+    for (granted, by_a_removal, by_the_group) in [
+        ((m(5), SpaceRole::Viewer), true, false),
+        ((g(1), SpaceRole::Editor), true, true),
+        ((g(3), SpaceRole::Editor), false, false),
+        ((m(7), SpaceRole::Editor), false, false),
+        // An uploader never had the key.
+        ((m(5), SpaceRole::Uploader), false, false),
+    ] {
+        for (op, matters) in [
+            (is_out(), by_a_removal),
+            (is_suspended(), by_a_removal),
+            (out_of_sales(), by_the_group),
+        ] {
+            let (mut w, mut team) = an_office(&[granted]);
+            assert_eq!(due(&w, &[&team], LATER), nothing);
+            let name = op.name();
+            team.adds(1, &[], op, 2_000);
+            let bob = matters.then(|| lost_since(at(2_000), 1, 5));
+            let expected = Read::Known(bob.into_iter().collect());
+            assert_eq!(due(&w, &[&team], LATER), expected, "{name}, {granted:?}");
+            w.clock = 3_000;
+            gets_a_key(&mut w, &team, 2);
+            assert_eq!(due(&w, &[&team], LATER), nothing, "{name}, {granted:?}");
+        }
+    }
+}
+
+/// Bob (5) is out of the group for a while. An entry that he makes later and that names a place from that
+/// time is one that nobody can tell from an honest one without a new key.
+#[test]
+fn somebody_who_is_in_again_makes_a_new_key_due() {
+    let (mut w, mut team) = an_office(&[(g(2), SpaceRole::Editor)]);
+    team.puts(5, 2, false, 2_000);
+    team.puts(5, 2, true, 3_000);
+    let bob = lost_since(at(2_000), 1, 5);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(vec![bob]));
+    w.clock = 4_000;
+    gets_a_key(&mut w, &team, 2);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+}
+
+/// The phone of member 7 is lost. The member goes on with the other device, and whoever has the phone has
+/// the key.
+#[test]
+fn a_lost_device_makes_a_new_key_due() {
+    let is_lost = || Op::DeviceRemove { device: strong(7) };
+    let (mut w, mut team) = an_office(&[(m(7), SpaceRole::Viewer)]);
+    team.adds(1, &[], is_lost(), 2_000);
+    let phone = Due {
+        since: at(2_000),
+        reason: DueReason::Device {
+            account: account(1),
+            member: member(7),
+            device: strong(7),
+        },
+    };
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(vec![phone]));
+    w.clock = 3_000;
+    gets_a_key(&mut w, &team, 2);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+    // Member 7 never had the key of this space.
+    let (w, mut team) = an_office(&[(m(5), SpaceRole::Editor)]);
+    team.adds(1, &[], is_lost(), 2_000);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+}
+
+/// "Sales" (2) is no part of "office" (1) any more. Everybody in it loses what "office" had, but the one who
+/// has a grant of his own.
+#[test]
+fn a_group_that_moves_away_makes_a_new_key_due_for_everybody_in_it() {
+    let granted = [(g(1), SpaceRole::Editor), (m(7), SpaceRole::Manager)];
+    for (granted, who) in [(&granted[..1], vec![5, 7]), (&granted[..], vec![5])] {
+        let (w, mut team) = an_office(granted);
+        let moves = Op::GroupMove {
+            group: group(2),
+            new_parent: group(3),
+        };
+        team.adds(1, &[], moves, 2_000);
+        let lost = who.into_iter().map(|n| lost_since(at(2_000), 1, n));
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(lost.collect()));
+    }
+}
+
+/// The key names no place in the log of a guest's own account, so there the time says whether it knew.
+#[test]
+fn a_guest_who_left_his_own_team_makes_a_new_key_due() {
+    let guest = Grantee::External {
+        account: account(2),
+        member: member(5),
+    };
+    let (mut w, team) = an_office(&[(guest, SpaceRole::Editor)]);
+    let mut home = Team::new(account(2));
+    home.lets_in(5, 1_000);
+    home.adds(1, &[], Op::MemberRemove { member: member(5) }, 2_000);
+    let expected = Read::Known(vec![lost_since(at(2_000), 2, 5)]);
+    assert_eq!(due(&w, &[&team, &home], LATER), expected);
+    // Without the log of the other team nothing is said about him.
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+    w.clock = 3_000;
+    gets_a_key(&mut w, &team, 2);
+    assert_eq!(due(&w, &[&team, &home], LATER), Read::Known(Vec::new()));
+}
+
+/// Anna's computer had not read that Bob (5) was out when it made the new key. So Bob counts at the place
+/// that this key names, and the space needs one more.
+#[test]
+fn a_key_whose_author_missed_the_loss_is_followed_by_another_one() {
+    let ends_at = |time| Op::GroupRole {
+        group: group(2),
+        member: member(5),
+        role: GroupRole::Member,
+        ends: Some(at(time)),
+    };
+    for op in [Op::MemberRemove { member: member(5) }, ends_at(2_500)] {
+        let (mut w, mut team) = an_office(&[(g(2), SpaceRole::Editor)]);
+        let read_so_far = team.place();
+        team.adds(1, &[], op, 2_000);
+        w.clock = 3_000;
+        w.account.team_log = seq(team.place());
+        let stamp = w.now();
+        let after = azlin_spaces::UpTo::Nothing;
+        w.do_by(1, rekey_after(2, 2, after, read_so_far));
+        let bob = lost_since(stamp, 1, 5);
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(vec![bob]));
+        gets_a_key(&mut w, &team, 3);
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+    }
+}
+
+/// The member list of the space says by itself that a key is due. That is one of the reasons, and an
+/// archived space has none.
+#[test]
+fn the_reasons_of_the_member_list_are_among_them() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Forward);
+    let team = Team::new(account(1));
+    let mut expected = Vec::new();
+    for (role, reason) in [
+        // Whoever comes into a space that shows newcomers nothing older.
+        (SpaceRole::Editor, RekeyReason::Joiner),
+        (SpaceRole::Viewer, RekeyReason::Removal),
+    ] {
+        let grantee = m(5);
+        expected.push(Due {
+            since: w.now(),
+            reason: DueReason::Grant { grantee, reason },
+        });
+        w.do_by(1, grant_op(grantee, role));
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(expected.clone()));
+        assert_eq!(w.state.rekey_due(), Some(reason));
+    }
+    let mut old = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Forward);
+    old.do_by(1, grant_op(m(5), SpaceRole::Editor));
+    old.state.archive(at(5_000));
+    assert_eq!(due(&old, &[&team], LATER), Read::Known(Vec::new()));
+    gets_a_key(&mut w, &team, 2);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+    // Without the member list nobody can say that the space needs none.
+    w.state = SpaceState::new(space(1), account(1));
+    assert_eq!(due(&w, &[&team], LATER), Read::NotKnown(Why::NoAnswer));
+}
+
+/// Anything can happen in the two lists, and days come on which something ends. Whoever could read or make
+/// entries a moment before and no longer can is there, with the right second, and nobody else is.
+#[test]
+fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
+    const PEOPLE: [u8; 3] = [5, 7, 8];
+    let grantees = [m(5), m(7), m(8), g(1), g(2), g(3)];
+    let had = |w: &World, team: &Team, n: u8, now: UnixTime| {
+        let who = Principal::Member {
+            member: member(n),
+            groups: team.state.effective_groups(&member(n), now),
+        };
+        let caps = access(&w.state, &who, now);
+        [caps.can_read(), caps.can_read() && caps.can_write()]
+    };
+    let lost = |before: [bool; 2], after: [bool; 2]| {
+        let mut rights = before.into_iter().zip(after);
+        rights.any(|(before, after)| before && !after)
+    };
+    let mut rng = azlin_seams::sim::Rng::new(11);
+    let mut by_the_list = 0;
+    let mut by_the_team = 0;
+    for _ in 0..12 {
+        let (mut w, mut team) = an_office(&[]);
+        let mut expected = BTreeSet::new();
+        for _ in 0..40 {
+            let mut upto = |n: usize| rng.below(n as u64).unwrap_or(0) as usize;
+            let now = w.now();
+            // Entries come at 1,020, 1,030 and so on, and something can end at 1,025.
+            let day = at(now.as_secs() - 5);
+            for n in PEOPLE {
+                let before = had(&w, &team, n, a_second_before(day));
+                if lost(before, had(&w, &team, n, day)) {
+                    expected.insert(lost_since(day, 1, n));
+                }
+            }
+            let before = PEOPLE.map(|n| had(&w, &team, n, now));
+            let who = PEOPLE[upto(3)];
+            let into = upto(3) as u8 + 1;
+            let his_groups = team.state.groups().groups_of(&member(who));
+            let is_in_it = his_groups.is_some_and(|all| all.contains(&group(into)));
+            let is_of_the_list = upto(3) == 0;
+            if is_of_the_list {
+                let grantee = grantees[upto(6)];
+                let op = match upto(3) {
+                    0 => revoke_op(grantee),
+                    _ => grant_op(grantee, SpaceRole::ALL[upto(SpaceRole::ALL.len())]),
+                };
+                if w.submit_by(1, op).is_err() {
+                    continue;
+                }
+            } else {
+                if is_in_it && upto(2) == 0 {
+                    let has_an_end = Op::GroupRole {
+                        group: group(into),
+                        member: member(who),
+                        role: GroupRole::Member,
+                        ends: Some(at(now.as_secs() + 5 + 10 * upto(8) as u64)),
+                    };
+                    team.adds(1, &[], has_an_end, now.as_secs());
+                } else {
+                    team.puts(who, into, upto(3) != 0, now.as_secs());
+                }
+                w.clock += 10;
+            }
+            let Read::Known(due) = due(&w, &[&team], now) else {
+                panic!("both lists are at hand");
+            };
+            for (n, before) in PEOPLE.into_iter().zip(before) {
+                if !lost(before, had(&w, &team, n, now)) {
+                    continue;
+                }
+                if is_of_the_list {
+                    by_the_list += 1;
+                    assert!(due.iter().any(|due| {
+                        due.since == now && matches!(due.reason, DueReason::Grant { .. })
+                    }));
+                } else {
+                    by_the_team += 1;
+                    expected.insert(lost_since(now, 1, n));
+                }
+            }
+            let is_a_member = |due: &Due| matches!(due.reason, DueReason::Member { .. });
+            let members: BTreeSet<Due> = due.into_iter().filter(is_a_member).collect();
+            assert_eq!(members, expected);
+        }
+    }
+    let seen = (by_the_list, by_the_team);
+    assert!(seen.0 > 20 && seen.1 > 20, "{seen:?} rights were lost");
 }
 
 /// Whoever makes the new key wants to know which entries of somebody who left are from after that. So the

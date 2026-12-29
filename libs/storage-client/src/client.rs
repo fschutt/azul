@@ -273,6 +273,27 @@ impl Client {
         Q: Ask + Send + Sync,
         Q::Answer: Send,
     {
+        let asked = self.asking(attempts, make, body, length, whom).await;
+        asked.map_err(|why| match why {
+            // Between two attempts something else can fail, for example the way to a newer map. That
+            // says nothing about an attempt that got lost before.
+            Unanswered::Over(why) => Unanswered::Over(attempts.over(why)),
+            why => why,
+        })
+    }
+
+    async fn asking<Q>(
+        &self,
+        attempts: &mut Attempts,
+        make: impl Fn(Option<MapEpoch>) -> Result<Q, NotDone> + Send + Sync,
+        body: Bytes,
+        length: u64,
+        whom: Whom,
+    ) -> Result<Answer<Q::Answer>, Unanswered>
+    where
+        Q: Ask + Send + Sync,
+        Q::Answer: Send,
+    {
         self.bring_map().await?;
         let time = self
             .limits
@@ -310,7 +331,7 @@ impl Client {
             let node = tour.node()?;
             let next = match self.once(sending, &node, time).await {
                 Ok((Answered::Done(said), body)) => {
-                    self.nodes.has_answered(node.id);
+                    self.nodes.has_answered(node);
                     return Ok(Answer {
                         from: node.id,
                         said,
@@ -318,7 +339,7 @@ impl Client {
                     });
                 }
                 Ok((Answered::Refused(why), body)) => {
-                    self.nodes.has_answered(node.id);
+                    self.nodes.has_answered(node);
                     self.learn(&why);
                     match attempts.refused(Q::VERB, why, &mut OsRng) {
                         Next::Over(NotDone::Refused(why)) => {
@@ -421,10 +442,12 @@ impl Client {
                 Err(Stop::NewMap { .. }) => return Err(NotDone::Unknown(Lost::Odd)),
             };
             match answer.said.body {
-                MapBody::Same | MapBody::Seeds => {
+                MapBody::Same | MapBody::Seeds if before.is_some() => {
                     self.chart.is_newest();
                     return Ok(());
                 }
+                // This device has no map at all, so that is no answer. The next node is asked.
+                MapBody::Same | MapBody::Seeds => {}
                 MapBody::Map => match self.take_map(answer.body).await? {
                     Ok(()) => return Ok(()),
                     Err(why @ NoMap::NewerThanThisProgram { .. }) => return Err(NotDone::Map(why)),

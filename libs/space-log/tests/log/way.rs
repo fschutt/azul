@@ -2,12 +2,13 @@
 
 use azlin_cbor::{decode, encode, Limits, Value};
 use azlin_known::Why;
-use azlin_seams::{Hash48, RestoreEpoch};
+use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 use azlin_space_log::testkit::{at, Person};
 use azlin_space_log::walk::to_list;
 use azlin_space_log::{
-    goes_on, part, Body, Checked, Deletions, Entries, EntryRef, GoesOn, Kind, LookBack, Next,
-    NotTaken, Ours, Part, Parting, Place, Refusal, Remembered, Sealed, Step, Unknown, UpTo, Walk,
+    goes_on, part, Body, Checked, Deletions, Entries, EntryRef, GoesOn, KeyChange, Kind, LookBack,
+    Next, NotTaken, Ours, Part, Parting, Place, Refusal, Remembered, Sealed, Step, Unknown, UpTo,
+    Walk,
 };
 
 use crate::world::{number, restored_to, second_key, World, SPACE};
@@ -396,6 +397,76 @@ fn an_entry_beside_the_history_that_a_manager_named_falls() {
     let part = world.part(&ours, &theirs).unwrap();
     assert_eq!(part.common.unwrap().entry(), &first);
     assert_eq!(part.ours, Ours::Fell(fell));
+    // In a shared folder two entries can follow the same one, and the one beside the named one is as good.
+    world.place = Place::AtTheSameTime;
+    assert_eq!(world.goes_on(&ours, &theirs), GoesOn::No);
+    assert_eq!(world.part(&ours, &theirs).unwrap().ours, Ours::Count);
+}
+
+/// The entries of this device count up to this one, and what came later is Bob's or was built on that.
+fn counts_up_to(part: &Part, newest: &EntryRef) -> bool {
+    match part.ours {
+        Ours::CountUpTo { last, why } => {
+            last == newest.point && matches!(why, Refusal::NoRightAtTheNewKey { .. })
+        }
+        _ => false,
+    }
+}
+
+/// This computer has Anna's entries 2 and 3. Bob is taken out, and a server gives it an entry 4 of his. Then the server shows everybody
+/// entry 1 again, or another history after it. The 4 falls with the new key, and Anna's two are missed all the same.
+#[test]
+fn a_false_entry_does_not_hide_that_good_ones_are_gone() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let good = world.anna_writes(2);
+    let false_one = world.bob_writes_with(|body| body.position = at(5, 0));
+    let on_top = world.anna_writes_with(|body| body.position = at(5, 0));
+    let notes = [world.noted(&false_one), world.noted(&on_top)];
+    world.log.go_back_to(&first);
+    let others = world.anna_writes(4);
+    world.bob_is_out_and_the_new_key_names(&first);
+    for ours in &notes {
+        for theirs in [&first, &others] {
+            let part = world.part(ours, &world.taken(theirs)).unwrap();
+            assert!(counts_up_to(&part, &good), "{:?}", part.ours);
+            assert_eq!(part.common.unwrap().entry(), &first);
+        }
+    }
+    // A manager has looked at both, and his next key names the one that the storage has.
+    world.people.new_key(KeyChange {
+        epoch: Epoch::new(3).unwrap(),
+        at: at(9, 0),
+        after: UpTo::Entry(others.point),
+    });
+    for ours in &notes {
+        let part = world.part(ours, &world.taken(&others)).unwrap();
+        let fell = Refusal::OtherHistory { number: number(2) };
+        assert_eq!(part.ours, Ours::Fell(fell));
+    }
+}
+
+/// Anna's entry 2 is in the list of Bob's checkpoint, so this computer takes it. The entry before the checkpoint is another 2, which is
+/// Bob's too. So nobody who goes back from the checkpoint comes past Anna's.
+#[test]
+fn a_false_checkpoint_does_not_lead_past_the_good_ones() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let good = world.anna_writes(1);
+    let note = world.noted(&good);
+    world.log.go_back_to(&first);
+    let beside = world.bob_writes_with(|body| body.position = at(5, 0));
+    let false_one = world.bob_writes_with(|body| {
+        body.position = at(5, 0);
+        body.kind = checkpoint(&first, vec![good.hash(), beside.hash()]);
+    });
+    let false_one = world.taken(&false_one);
+    assert_eq!(world.goes_on(&note, &false_one), GoesOn::Yes);
+    let ours = world.walk(&note, &false_one, |walk| walk.remember());
+    let ours = ours.unwrap();
+    world.bob_is_out_and_the_new_key_names(&first);
+    let part = world.part(&ours, &world.taken(&first)).unwrap();
+    assert!(counts_up_to(&part, &good), "{:?}", part.ours);
 }
 
 #[test]

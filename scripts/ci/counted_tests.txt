@@ -34,9 +34,9 @@ together    | 16 | -       | -p azlin-together --lib
 together-ui | 33 | libazul | -p azlin-together-ui --lib
 tasks-core  | 70 | -       | -p azlin-tasks-core --features test-space
 cluster-map | 62 | -       | -p azlin-cluster-map
-storage-client | 73 | -    | -p azlin-client
+storage-client | 85 | -    | -p azlin-client
 fn          | 13 | -      | -p azlin-fn --features https
 # three rows: the tests in tests/log, the two doc tests and the two in the library itself. One of the doc tests shows that nobody makes a checked entry by hand
-space-log   | 97 | -       | -p azlin-space-log --features testkit --test log
+space-log   | 99 | -       | -p azlin-space-log --features testkit --test log
 space-log-doc | 2 | -     | -p azlin-space-log --features testkit --doc
 space-log-lib | 2 | -     | -p azlin-space-log --features testkit --lib

@@ -3356,7 +3356,7 @@ revocations in `ctl` are replayed into it only when they carry the operator key'
 
 **`reg_group`**: `account_id`, `group_id`, `parent` (nesting), `kind` (team, department, project or everyone), `state` (active or archived), `ends_at` (the first day on which a project is over; to be shown, access is asked of the team log), `name_sealed`, `key_epoch`, `log_seq`. The metadata group writes it from the team log's `group_create`, `group_kind`, `group_rename`, `group_state` and `group_move` entries. The name is sealed under the account's seal key. Sibling names are unique, ignoring case. An account has at most one `everyone` group. An admin or an owner of the account makes it with a `group_kind` entry on a top-level group that has no children and no direct member. Its kind never changes. It is never renamed, moved or archived, and has no policy patch. It holds every active member who is not a guest, without a row for each of them.
 
-**`reg_group_member`**: `account_id`, `group_id`, `member_id`, `role`, `added_by`, `added_at`, `expires_at`, `log_seq`. One row for each person or app that was put into a group by a `group_member` entry. The `role` is the role in this group: member, admin or owner. A `group_role` entry sets the role and the end day. `added_by` is the member who signed the entry. `added_at` and `expires_at` are day starts. The row holds the first day start at or after the end stamp of the entry, so it never says an end earlier than the log does. A membership counts as gone from its `expires_at` on, and the next admin device takes the row out. Membership in the groups above is computed and never stored.
+**`reg_group_member`**: `account_id`, `group_id`, `member_id`, `role`, `added_by`, `added_at`, `expires_at`, `log_seq`. One row for each person or app that was put into a group by a `group_member` entry. The `role` is the role in this group: member, admin or owner. A `group_role` entry sets the role and the end day. `added_by` is the member who signed the entry. `added_at` and `expires_at` are day starts. The row holds the first day start at or after the end stamp of the entry, so it never says an end earlier than the log does. A membership counts as gone from its `expires_at` on, and the next admin device takes the row out. The end day of a project takes no row out, so a later day brings everybody back. Membership in the groups above is computed and never stored.
 
 **`reg_group_policy`**: `account_id`, `group_id`, `patch`, `log_seq`. What a group makes stricter, set by `policy_set` on the group. The `patch` is the canonical bytes of a policy patch: the registry stores them and never reads them. The rules that hold for a group are the account policy with the patches from the top down to the group, each held to the level above it (5.10). The three group tables move with the account: its dump and its state digest hold them.
 
@@ -3499,9 +3499,14 @@ flowchart TB
 - **The removal works at once, the new key follows.** From the moment the nodes have the removal they refuse every write
   of that person, whatever key it is sealed with.
 - **When a new key is due.** Whenever somebody who has the key loses the right to read or the right to write: he is
-  removed, his role ends, an editor becomes a viewer, or his membership of a group comes to its last day.
-  - No entry comes on such a last day, and a node cannot make a key. So the devices of the managers and the key agent
-    look for ended memberships whenever they have read the lists.
+  removed, his role ends, an editor becomes a viewer, his membership of a group ends on its day, or a project that he
+  is in comes to its end day (7.2). A device that is taken out has the key as well, also when its member goes on with
+  another one.
+  - A node cannot make a key, the device that takes somebody out may be switched off right after that, and on an end day
+    no entry comes at all. So the devices of the managers and the key agent compare the lists with the newest key
+    whenever they have read them: the member list of the space, the log of the team, and the days that are over.
+  - Example: Bob leaves the team. Three spaces gave him a role, one of them through the group "sales". Each of the three
+    needs a new key, and a space that he had no right in does not.
 - **What a new key says.** Somebody who was taken out keeps the old key. With the help of a server he could show the
   others an entry of a space's log (5.9) that looks as if it came from before the removal. So a `space_rekey` names two
   more things: the last entry of the log that its author had seen, and how far the author had read the team log. An entry
@@ -3673,7 +3678,8 @@ and the metadata group replays it in order. The log is also the admin audit trai
   optional end day) and `group_move`: an admin of the account, or an admin or owner of the group it acts on (and so of
   every group below it). A group made by `group_create` has the kind department until a `group_kind` entry says otherwise, so the
   groups of the first log keep the rules they had. A kind must fit the group above it and the groups below it. Naming an
-  admin or an owner of a group, and archiving it, need an owner of that group. A group
+  admin or an owner of a group, archiving it, and setting or moving the end day of a project need an owner of that
+  group. A project with an end day keeps its kind, because with another kind it would have no day. A group
   admin may put any person into a team or a project it administers. A department takes only a person who is in no
   group yet or who is in a group of the department's own subtree. A move that would make the rules of a group below
   it looser is for an admin of the account, with the policy's quorum.
@@ -4130,6 +4136,11 @@ and a duplicate is recognized by its index.
     would take their files for deleted here. With each restore the note forgets what the storage has lost.
   - A device that is new in a space, or has lost its note, reads back to the newest checkpoint once and notes the
     entries on the way and those that the checkpoint lists.
+- **A false entry is no reason for the loss of good ones.** An entry of somebody who was removed falls with the new key
+  (5.6), and the device goes on from the newest entry that both have. When good entries of the device came after that
+  one and the storage does not have them, it goes on from nowhere and tells the person that the storage shows another
+  history. Example: a computer has Anna's entries 101 and 102, and a hacked server gives it a false 103 on top. Then
+  the server shows entry 100 again. The 103 falls, and the computer says that 101 and 102 are missing.
 - **A device that was shown another history before the restore**: a hacked server has shown one computer false entries
   91 to 97, and the operator sets the storage back to the true entry 95. The computer had an entry 95 too, another one.
   Its note says so: one of its hashes up to the end of the copy is not in the storage's history, or the end of the copy
@@ -5569,6 +5580,9 @@ Access follows role-based access control (RBAC)[^rbac] on a hierarchy of groups.
   devices) is the personal and family default, and a business can allow it by policy. The app shows each person which
   they are.
 - **Groups** nest (a department tree). They can be mirrored from the identity provider (IdP)[^idp], as proposals (7.3).
+- **A project can have an end day.** From that day on it gives access to its owner and to nobody else. Members, guests
+  and admins of the project are out, on the nodes and on the devices, and a new key is due (5.6). What somebody may do
+  without the project stays. The day deletes nothing, and a later day gives the access back.
 - **Admin roles** are scoped to a group subtree:
   - An **owner** may do everything, billing and owners included.
   - An **admin** may act on members, devices, groups, spaces and policies in its scope.

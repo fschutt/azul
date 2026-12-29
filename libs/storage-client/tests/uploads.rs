@@ -313,3 +313,33 @@ async fn an_upload_that_was_given_up_is_nowhere() {
     assert_eq!(storage.state().commits, []);
     next.stop().await;
 }
+
+/// The server that has the bytes of an upload is taken out of the storage. Nobody can ask it any more,
+/// so whoever gives the upload up is done with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_on_a_server_that_was_taken_out_can_be_given_up() {
+    let storage = Storage::start(2);
+    let folder = Room::new("client");
+    let pack = sealed(SPACE, b"a file");
+    let id = pack.id();
+    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    assert_eq!(
+        dying.store(SPACE, pack).await.unwrap_err(),
+        NotDone::Stopped
+    );
+    dying.stop().await;
+    let of_the_upload = {
+        let state = storage.state();
+        let mut asked = state.asked.iter();
+        asked.find(|(_, verb)| *verb == Verb::PackPut).unwrap().0
+    };
+    storage.state().taken_out.insert(of_the_upload);
+    storage.publish_map(2);
+
+    let next = client(&storage, &folder).await;
+    // The first node that it asks names the newer map.
+    next.ping().await.unwrap();
+    next.cancel(SPACE, id).await.unwrap();
+    assert_eq!(next.resume(SPACE).await.unwrap(), []);
+    next.stop().await;
+}

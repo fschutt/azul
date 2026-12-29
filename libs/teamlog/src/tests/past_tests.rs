@@ -11,8 +11,8 @@ use azlin_seams::{AccountKind, ChainSeq, MemberKind, RestoreEpoch, Stamp};
 use super::kit::{account, at, device, group, hash, keys, member, secret_hash, Kit};
 use crate::devices::DeviceState;
 use crate::members::{AppSpec, MemberState};
-use crate::ops::{GroupKind, GroupRole, Op};
-use crate::past::{Loss, MemberThen, NotReadSoFar};
+use crate::ops::{GroupKind, GroupRole, GroupState, Op};
+use crate::past::{Loss, LostBy, MemberThen, NotReadSoFar};
 use crate::roles::Role;
 use crate::state::TeamState;
 
@@ -39,7 +39,7 @@ fn any_op(rng: &mut Rng, now: u64) -> Op {
     let mut number = || (upto(9) + 1) as u8;
     let (a, b, c) = (number(), number(), number());
     let some = upto(4);
-    match upto(12) {
+    match upto(16) {
         0 => Op::GroupCreate {
             group: group(a),
             parent: (some > 0).then(|| group(b)),
@@ -64,7 +64,11 @@ fn any_op(rng: &mut Rng, now: u64) -> Op {
         5 => Op::GroupRole {
             group: group(a),
             member: member(b),
-            role: GroupRole::Member,
+            role: if upto(3) == 0 {
+                GroupRole::Owner
+            } else {
+                GroupRole::Member
+            },
             ends: (some > 0).then(|| at(now + upto(400))),
         },
         6 => Op::MemberRole {
@@ -80,6 +84,20 @@ fn any_op(rng: &mut Rng, now: u64) -> Op {
             keys: keys(c),
         },
         10 => Op::DeviceRemove { device: device(a) },
+        // Groups 7 and 8 are projects with a day.
+        11 | 12 => Op::GroupKind {
+            group: group(7 + a % 2),
+            kind: if some == 0 {
+                GroupKind::Team
+            } else {
+                GroupKind::Project
+            },
+        },
+        13 | 14 => Op::GroupState {
+            group: group(7 + a % 2),
+            state: GroupState::Active,
+            ends: (some > 0).then(|| at(now + upto(400))),
+        },
         _ => Op::MemberInvite {
             member: member(a),
             kind: MemberKind::Person,
@@ -159,7 +177,8 @@ fn an_earlier_place_says_what_the_state_said_then() {
 }
 
 /// A new key names an earlier place, and then the people of that place count. So everybody who had
-/// something there and has it no longer must be in the list, whatever the entry was that took it.
+/// something there and has it no longer must be in the list, whatever the entry was that took it. And
+/// whoever reads the list finds this member with it.
 #[test]
 fn whoever_had_something_and_has_it_no_longer_is_in_the_list() {
     let mut lost = 0usize;
@@ -191,14 +210,27 @@ fn whoever_had_something_and_has_it_no_longer_is_in_the_list() {
                     }
                     for who in must_be_there {
                         lost += 1;
-                        assert!(since.iter().any(|loss| loss.member == Some(who)));
+                        assert!(since.iter().any(|loss| match loss.by {
+                            LostBy::Member(member) | LostBy::Device { member, .. } => member == who,
+                            LostBy::InGroups(_) | LostBy::Below(_) => false,
+                        }));
                     }
+                    let finds = |loss: &Loss| match loss.by {
+                        LostBy::Member(who) | LostBy::InGroups(who) => who == member(n),
+                        LostBy::Device { .. } => false,
+                        LostBy::Below(top) => {
+                            let (_, before) = &after[loss.at.get() as usize - 1];
+                            before.effective_groups(&member(n), *now).contains(&top)
+                        }
+                    };
                     let had = earlier.effective_groups(&member(n), *now);
                     let has = state.effective_groups(&member(n), *now);
                     for gone in had.iter().filter(|group| !has.contains(group)) {
                         lost += 1;
                         assert!(
-                            since.iter().any(|loss| loss.groups.contains(gone)),
+                            since
+                                .iter()
+                                .any(|loss| loss.groups.contains(gone) && finds(loss)),
                             "seed {seed}, places {} to {index}, member {n}",
                             newest(earlier)
                         );
@@ -235,7 +267,7 @@ fn a_loss_names_exactly_what_was_lost() {
                 member: member(5),
                 present: false,
             },
-            None,
+            Some(LostBy::InGroups(member(5))),
             vec![1, 2, 3],
         ),
         // A new name takes nothing away. An end does, and a later end does not.
@@ -247,7 +279,7 @@ fn a_loss_names_exactly_what_was_lost() {
                 role: GroupRole::Member,
                 ends: Some(at(1_000_000)),
             },
-            None,
+            Some(LostBy::InGroups(member(6))),
             vec![4],
         ),
         (
@@ -261,25 +293,36 @@ fn a_loss_names_exactly_what_was_lost() {
             vec![],
         ),
         // Whoever has the device had all that its owner has.
-        (Op::DeviceRemove { device: device(6) }, Some(6), vec![4]),
+        (
+            Op::DeviceRemove { device: device(6) },
+            Some(LostBy::Device {
+                member: member(6),
+                device: device(6),
+            }),
+            vec![4],
+        ),
         (
             Op::GroupMove {
                 group: group(3),
                 new_parent: group(4),
             },
-            None,
+            Some(LostBy::Below(group(3))),
             vec![1, 2],
         ),
-        (Op::MemberRemove { member: member(5) }, Some(5), vec![]),
+        (
+            Op::MemberRemove { member: member(5) },
+            Some(LostBy::Member(member(5))),
+            vec![],
+        ),
     ];
     let mut expected = Vec::new();
-    for (op, who, groups) in steps {
+    for (op, by, groups) in steps {
         let name = op.name();
         assert!(kit.step(1, 1, op).applied, "{name}");
-        if who.is_some() || !groups.is_empty() {
+        if let Some(by) = by {
             expected.push(Loss {
                 at: newest(&kit.state),
-                member: who.map(member),
+                by,
                 groups: groups.into_iter().map(group).collect(),
             });
         }
@@ -294,6 +337,111 @@ fn a_loss_names_exactly_what_was_lost() {
         kit.state.ends_of(&member(6)),
         BTreeSet::from([at(1_000_000), at(2_000_000)])
     );
+}
+
+/// Group 3 is a project in group 2. Member 5 is in it and member 6 owns it.
+fn a_project() -> Kit {
+    let mut kit = three_floors();
+    let steps = [
+        Op::GroupKind {
+            group: group(3),
+            kind: GroupKind::Project,
+        },
+        Op::GroupMember {
+            group: group(3),
+            member: member(6),
+            present: true,
+        },
+        in_group_3(6, GroupRole::Owner),
+    ];
+    for op in steps {
+        assert!(kit.step(1, 1, op).applied);
+    }
+    kit
+}
+
+fn in_group_3(n: u8, role: GroupRole) -> Op {
+    Op::GroupRole {
+        group: group(3),
+        member: member(n),
+        role,
+        ends: None,
+    }
+}
+
+/// From this second on the project is over.
+fn is_over(on: Option<u64>) -> Op {
+    Op::GroupState {
+        group: group(3),
+        state: GroupState::Active,
+        ends: on.map(at),
+    }
+}
+
+/// The project got a day with one entry and a later one with the next. An entry of a space that names the
+/// place in between is judged by the first day.
+#[test]
+fn the_day_counts_as_it_was_at_the_place() {
+    let mut kit = a_project();
+    let mut places = vec![newest(&kit.state)];
+    for day in [Some(1_000_000), Some(2_000_000), None] {
+        assert!(kit.step(1, 1, is_over(day)).applied);
+        places.push(newest(&kit.state));
+    }
+    let ends = [None, Some(1_000_000), Some(2_000_000), None];
+    for (place, end) in places.into_iter().zip(ends) {
+        let then = kit.state.at_place(place).expect("it is read");
+        for now in [999_999, 1_000_000, 1_999_999, 2_000_000] {
+            let over = end.is_some_and(|end| end <= now);
+            let bob = if over { vec![] } else { vec![1, 2, 3] };
+            let bob: Vec<_> = bob.into_iter().map(group).collect();
+            assert_eq!(then.groups_of(&member(5), at(now)), bob, "{place:?}, {now}");
+            // The owner stays, and is in group 4 besides.
+            let owner = [1, 2, 3, 4].map(group);
+            assert_eq!(then.groups_of(&member(6), at(now)), owner);
+        }
+    }
+    // Both hear of each day. For the owner nothing is over then.
+    let days = BTreeSet::from([at(1_000_000), at(2_000_000)]);
+    for n in [5, 6] {
+        assert_eq!(kit.state.ends_of(&member(n)), days, "member {n}");
+    }
+}
+
+#[test]
+fn a_day_that_comes_or_comes_earlier_is_a_loss() {
+    let mut kit = a_project();
+    let before = newest(&kit.state);
+    let lost = |kit: &Kit| {
+        let all = losses(kit, before).into_iter();
+        all.map(|loss| (loss.at, loss.by, loss.groups))
+            .collect::<Vec<_>>()
+    };
+    let with_those_above: BTreeSet<_> = [1, 2, 3].map(group).into();
+    let mut expected = Vec::new();
+    let everybody = Some(LostBy::Below(group(3)));
+    for (op, by) in [
+        (is_over(Some(2_000_000)), everybody),
+        (is_over(Some(2_000_000)), None),
+        (is_over(Some(3_000_000)), None),
+        (is_over(Some(1_000_000)), everybody),
+        (is_over(None), None),
+        // Without a day an owner and a member are in the project for the same time.
+        (in_group_3(6, GroupRole::Member), None),
+        (in_group_3(6, GroupRole::Owner), None),
+        (is_over(Some(2_000_000)), everybody),
+        // From now on the day counts for him too.
+        (
+            in_group_3(6, GroupRole::Member),
+            Some(LostBy::InGroups(member(6))),
+        ),
+    ] {
+        assert!(kit.step(1, 1, op).applied);
+        if let Some(by) = by {
+            expected.push((newest(&kit.state), by, with_those_above.clone()));
+        }
+        assert_eq!(lost(&kit), expected);
+    }
 }
 
 /// "Not read" and "he was no member" are two answers.

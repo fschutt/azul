@@ -8,7 +8,7 @@ use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use azlin_chain::{LogEnd, RestoreRefusal, VerifiedRestore};
 use azlin_client::{
-    BadHead, Client, ClientSettings, Common, Found, HeadStep, Limits, Lost, Moved, NoNotice,
+    BadHead, Base, Client, ClientSettings, Common, Found, HeadStep, Limits, Lost, Moved, NoNotice,
     NotDone, NotReady, Ours, Refusal, Survivor, Unsure,
 };
 use azlin_cluster_map::fixture::{map_key, map_key_of, root};
@@ -23,10 +23,10 @@ use azlin_space_log::{
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
     head::Header,
-    ids::{ObjectName, RepositoryName},
-    refuse::{Forbidden, RetryAfter, WhyForbidden, WhyWait},
+    ids::{HeadNumber, MapEpoch, ObjectName, RepositoryName},
+    refuse::{Conflict, Forbidden, Lost as LostTo, MapStale, RetryAfter, WhyForbidden, WhyWait},
     values::Wait,
-    verbs::SignedRestore,
+    verbs::{HeadSetAnswer, SignedRestore},
 };
 use azul_testroom::Room;
 use common::{
@@ -163,6 +163,211 @@ async fn a_lost_answer_is_not_a_second_head() {
         assert_eq!(storage.state().moves, 2, "{what}");
         assert_eq!(head(&storage).number.get(), 2, "{what}");
     }
+}
+
+/// Work of a device that nobody else has, on top of what the storage has.
+async fn ahead(device: &Device) -> Base {
+    match device.look(None).await {
+        HeadStep::Ahead { theirs, .. } => theirs.base().clone(),
+        other => panic!("new work, and nobody else has any: {other:?}"),
+    }
+}
+
+/// The device sends its work, and hears nothing of it: this happens to the question, and no answer
+/// comes to the look after it.
+async fn sent_and_not_heard(storage: &Storage, device: &Device, fate: Fate) {
+    let base = ahead(device).await;
+    let entry = device.make_entry(&base).await.unwrap();
+    {
+        let mut state = storage.state();
+        state.fate(Verb::HeadSet, fate);
+        for _ in 0..LIMITS.attempts {
+            state.fate(Verb::HeadGet, Fate::QuestionLost);
+        }
+    }
+    let log = device.log();
+    let moved = device.client.move_head(&base, &entry, None, &log).await;
+    assert!(matches!(moved, Err(NotDone::Unknown(_))), "{moved:?}");
+}
+
+/// Anna adds `2.txt`, and the answer gets lost. She thinks better of it and deletes the file, and only
+/// then the storage can be reached again. It has her entry with the file. A client that takes that for
+/// the work of somebody else brings the file back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_was_deleted_after_a_lost_answer_stays_deleted() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    anna.add("2.txt");
+    sent_and_not_heard(&storage, &anna, Fate::AnswerLost).await;
+    assert_eq!(storage.state().moves, 2, "it has arrived");
+    anna.remove("2.txt");
+
+    let anna = anna.restarted(&storage).await;
+    anna.sync(None).await.unwrap();
+    assert_eq!(anna.files(), ["1.txt"]);
+    assert_eq!(storage.state().moves, 3);
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(None).await.unwrap();
+    assert_eq!(bob.files(), ["1.txt"]);
+}
+
+/// The same, and Bob has gone on from her entry meanwhile. Now the two have to be merged, and the step
+/// says from where: from the entry that has `2.txt`. So the program sees that she has deleted it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_after_a_lost_answer_begins_at_the_entry_that_arrived() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    anna.add("2.txt");
+    sent_and_not_heard(&storage, &anna, Fate::AnswerLost).await;
+    let hers = entry_of(&head(&storage));
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(None).await.unwrap();
+    bob.add("bob.txt");
+    bob.sync(None).await.unwrap();
+
+    anna.remove("2.txt");
+    match anna.look(None).await {
+        HeadStep::Merge {
+            after: Some(after),
+            theirs,
+            ..
+        } => {
+            assert_eq!(after.entry(), &hers);
+            assert_eq!(theirs.entry().entry(), &entry_of(&head(&storage)));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Anna's entry with `2.txt` is stuck on the way. The storage still shows the old head, so after she
+/// has deleted `1.txt` another entry of hers goes out, on top of the same one. Right before it the
+/// first one arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_that_arrives_late_is_not_taken_for_a_strangers() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    anna.add("2.txt");
+    sent_and_not_heard(&storage, &anna, Fate::Late).await;
+    assert_eq!(storage.state().moves, 1, "it has not arrived yet");
+    anna.remove("1.txt");
+    anna.sync(None).await.unwrap();
+    assert_eq!(anna.files(), ["2.txt"]);
+    assert_eq!(storage.state().moves, 3);
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(None).await.unwrap();
+    assert_eq!(bob.files(), ["2.txt"]);
+}
+
+/// Anna adds `2.txt`, Bob deletes it, and she puts it back. Her files are the same as in the entry that
+/// she sent before. That one has arrived long ago, and the file is new all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_put_back_is_new_work() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 2).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(None).await.unwrap();
+    bob.remove("2.txt");
+    bob.sync(None).await.unwrap();
+    anna.sync(None).await.unwrap();
+    assert_eq!(anna.files(), ["1.txt"]);
+
+    anna.add("2.txt");
+    let step = anna.look(None).await;
+    assert!(matches!(step, HeadStep::Ahead { .. }), "{step:?}");
+    for device in [&anna, &bob] {
+        device.sync(None).await.unwrap();
+        assert_eq!(device.files(), ["1.txt", "2.txt"]);
+    }
+}
+
+/// The first attempt arrives late, and after it the space gets a new key. The node says "that is an old
+/// key" to the second attempt. A program that believed it would make the same work a second time. That
+/// holds inside one call, and also when the first call has given up and the program calls again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_that_arrived_before_the_key_changed_is_there() {
+    for looks_that_get_lost in [0, LIMITS.attempts] {
+        let (storage, shared) = (Storage::start(1), Shared::default());
+        let (anna, _) = anna_with(&storage, &shared, 1).await;
+        anna.add("2.txt");
+        let base = ahead(&anna).await;
+        let entry = anna.make_entry(&base).await.unwrap();
+        let old_key = Conflict {
+            with: LostTo::KeyEpoch {
+                epoch: Epoch::new(2).unwrap(),
+            },
+        };
+        {
+            let mut state = storage.state();
+            state.fate(Verb::HeadSet, Fate::Late);
+            state.fate(Verb::HeadSet, Fate::Refused(old_key.into()));
+            for _ in 0..looks_that_get_lost {
+                state.fate(Verb::HeadGet, Fate::QuestionLost);
+            }
+        }
+        let log = anna.log();
+        let mut moved = anna.client.move_head(&base, &entry, None, &log).await;
+        if looks_that_get_lost > 0 {
+            assert!(matches!(moved, Err(NotDone::Unknown(_))), "{moved:?}");
+            moved = anna.client.move_head(&base, &entry, None, &log).await;
+        }
+        assert!(matches!(moved, Ok(Moved::Yes(_))), "{moved:?}");
+        assert_eq!(storage.state().moves, 2);
+    }
+}
+
+/// The answer gets lost, and what the device finds out after it does not say whether the entry has
+/// arrived: once the storage shows an old head, and once the node wants a newer map and has none that
+/// is good. "It is not the head" and "it never left" would both be a guess.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_lost_answer_nobody_says_that_nothing_was_done() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    anna.add("3.txt");
+    let base = ahead(&anna).await;
+    let entry = anna.make_entry(&base).await.unwrap();
+    let log = anna.log();
+    storage.state().fate(Verb::HeadSet, Fate::QuestionLost);
+    storage.state().heads.insert(SPACE, heads[0].clone());
+    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    assert_eq!(moved, Ok(Moved::NotKnown(refused(BadHead::Rollback))));
+
+    let newer = MapEpoch::new(2).unwrap();
+    {
+        let mut state = storage.state();
+        state.heads.insert(SPACE, heads[1].clone());
+        state.map = Some((newer, b"no map".to_vec()));
+        state.fate(Verb::HeadSet, Fate::QuestionLost);
+        let stale = MapStale { epoch: newer };
+        state.fate(Verb::HeadSet, Fate::Refused(stale.into()));
+    }
+    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    assert_eq!(moved, Err(NotDone::Unknown(Lost::Cut)));
+}
+
+/// The node says each time that the entry is the head now, under a number that it cannot have. The
+/// head itself stays where it was. The device does not go on asking for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_cannot_be_true_is_not_waited_out() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    anna.add("2.txt");
+    let base = ahead(&anna).await;
+    let entry = anna.make_entry(&base).await.unwrap();
+    for _ in 0..4 * LIMITS.attempts {
+        let answer = HeadSetAnswer {
+            number: HeadNumber::new(9).unwrap(),
+            hash: value(&entry).hash(),
+            restores: RestoreEpoch::new(0),
+            time: LeaderTime::from_secs(1_800_000_000),
+        };
+        storage.state().fate(Verb::HeadSet, Fate::says(answer));
+    }
+    let before = storage.state().count(Verb::HeadSet);
+    let log = anna.log();
+    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    assert_eq!(moved, Err(NotDone::Unknown(Lost::Odd)));
+    let sent = storage.state().count(Verb::HeadSet) - before;
+    assert_eq!(sent, LIMITS.attempts as usize);
 }
 
 /// The new head has arrived, and the program died before it could write that down. Until it starts
@@ -1225,6 +1430,40 @@ async fn a_file_that_a_false_entry_took_away_comes_back() {
     assert_eq!(head(&storage).number.get(), 3);
 }
 
+/// Carl has Anna's entries 2 and 3, and on top of them a false one of Bob. Then the server shows entry 1
+/// again. That Bob's entry is gone is no alarm, and it is no reason why Anna's are gone too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_false_entry_does_not_hide_that_good_ones_are_gone() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (_anna, heads) = anna_with(&storage, &shared, 3).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    let carl = Device::new(&storage, &shared, CARL).await;
+    carl.sync(None).await.unwrap();
+    bob.sync(None).await.unwrap();
+    let HeadStep::Same(base) = bob.look(None).await else {
+        panic!("he has taken it a moment ago");
+    };
+    bob.remove("1.txt");
+    let false_one = bob.make_entry(&base).await.unwrap();
+    storage.state().show(SPACE, 4, value(&false_one), 0);
+    carl.sync(None).await.unwrap();
+    assert_eq!(carl.files(), ["2.txt", "3.txt"]);
+
+    // Whoever made the key had read the log up to entry 1. Anna is still in the space.
+    let change = new_key_after(&heads[0]);
+    storage.state().key = change.epoch;
+    shared.team.change(|people| {
+        people.take_out(&bob.who, 1);
+        people.new_key(change);
+    });
+    carl.reads(&change);
+    storage.state().heads.insert(SPACE, heads[0].clone());
+    hears(&carl, None, refused(BadHead::Rollback)).await;
+    // With Anna's entries nothing is missing.
+    storage.state().heads.insert(SPACE, heads[2].clone());
+    is_false(&carl.look(None).await, &heads[2]);
+}
+
 /// The storage was restored too before Carl looks. The copy has another entry 2 than the one that he
 /// was shown, so first he hears that. With the restore alone his program would offer again what it
 /// "changed", and `1.txt` would be gone for everybody.
@@ -1309,8 +1548,33 @@ async fn a_late_node_is_no_alarm() {
     assert!(matches!(anna.look(None).await, HeadStep::Same(_)));
 }
 
+/// One of three nodes was taken over. It shows an old head and says that it leads. Nobody follows it,
+/// and it does not hold the device up either: another node is asked, and from then on that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_node_that_lies_does_not_hold_a_device_up() {
+    let (storage, shared) = (Storage::start(3), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    let liar = storage.state().asked.last().unwrap().0;
+    {
+        let mut state = storage.state();
+        state.leader = liar;
+        state.lies.insert(liar, heads[0].clone());
+    }
+    let asked = || {
+        let state = storage.state();
+        let of_the_liar = |asked: &&(usize, Verb)| **asked == (liar, Verb::HeadGet);
+        state.asked.iter().filter(of_the_liar).count()
+    };
+    let before = asked();
+    for _ in 0..2 {
+        let step = anna.look(None).await;
+        assert!(matches!(step, HeadStep::Same(_)), "{step:?}");
+        assert_eq!(asked(), before + 1);
+    }
+}
+
 /// The member list of the space names entry 2, and the storage shows entry 1. Bob hears that, and not
-/// "there is nothing new". The leading node has said it, so it is not asked a second time.
+/// "there is nothing new". There is no other node, so nobody is asked a second time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_head_behind_the_member_list_is_not_known() {
     let (storage, shared) = (Storage::start(1), Shared::default());

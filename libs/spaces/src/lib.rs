@@ -170,7 +170,7 @@ pub use state::{
     Actor, Authority, EntryRecord, SpaceRow, SpaceState, MAX_CAPABILITIES, MAX_ENTRIES, MAX_GRANTS,
     STATE_HASH_DOMAIN,
 };
-pub use writers::{Ended, Writers};
+pub use writers::{Due, DueReason, Writers};
 
 /// The ids of the mutation guards of this crate (`azlin_seams::mutant!`), each at one decision that a
 /// privilege escalation, a plant of a key epoch or a quota bypass would turn off. The hold that proves
