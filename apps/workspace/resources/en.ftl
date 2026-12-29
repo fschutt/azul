@@ -4026,6 +4026,9 @@ azworkspace-old-keys-line = { $count ->
 }
 azworkspace-old-keys-beside = Your account has newer keys of the same name and uses those. The older ones stay in the keychain: { $keys }.
 azworkspace-old-keys-not-saved = Not included, because they belong to no account yet: { $keys }
+azworkspace-old-keys-elsewhere = Another window has just assigned these keys to another account: { $keys }.
+azworkspace-old-keys-in-use = Your workspace uses this key.
+azworkspace-old-keys-not-known = Your workspace could not be read completely, so it is not known whether it uses this key.
 azworkspace-old-keys-not-yours = Your workspace does not use this key. It may belong to another account.
 azworkspace-old-keys-signing-one = The other accounts can then no longer change the settings of your servers.
 azworkspace-old-keys-asks = The keychain needs your permission for this key.

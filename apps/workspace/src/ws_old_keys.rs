@@ -98,6 +98,8 @@ pub(crate) enum Went {
     Moved,
     /// An account has a newer one of the same name and goes on with that. The old one lies beside it.
     Beside,
+    /// Another window gave it away a moment ago, and an account that was to get it does not have it.
+    Elsewhere,
 }
 
 /// The accounts that a key goes to: at least one.
@@ -136,7 +138,14 @@ fn give(ring: &dyn KeyringStore, unnamed: &Unnamed, name: &str, to: &To) -> Resu
     };
     // another window may be giving it away this moment
     let _held = ring.hold(name).map_err(Stays::NotRead)?;
-    let Some(old) = read(name)? else { return Ok(Went::Moved) };
+    let Some(old) = read(name)? else {
+        for id in to.ids() {
+            if read(&entry_of(id, name))?.is_none() {
+                return Ok(Went::Elsewhere);
+            }
+        }
+        return Ok(Went::Moved);
+    };
     let is_old = |held: &Zeroizing<String>| held.as_str() == old.as_str();
     let mut went = Went::Moved;
     for id in to.ids() {
@@ -178,13 +187,29 @@ pub(crate) enum Whom {
     All,
 }
 
-/// Which file names a key.
+/// Which file names a key. It helps the person to say whose the key is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NamedBy {
-    /// One of the workspace of the account that signed in.
+    /// Each workspace has this name: the access to Hetzner, the key that signs. No file says which account saved it.
+    EveryWorkspace,
+    /// A file of the account that signed in: it uses the key.
     Workspace,
-    /// Only a list that all accounts of this computer have ([`Records`]): the key may be the one of another account.
+    /// Only a list that all accounts of this computer have ([`Records`]), and no file of this account: the key may be the one of another account.
     Lists,
+    /// Such a list, and a file of this account could not be read. It may name the key too.
+    NotKnown,
+}
+
+impl NamedBy {
+    /// What the row says of it.
+    const fn words(self) -> Option<&'static str> {
+        match self {
+            NamedBy::EveryWorkspace => None,
+            NamedBy::Workspace => Some("azworkspace-old-keys-in-use"),
+            NamedBy::Lists => Some("azworkspace-old-keys-not-yours"),
+            NamedBy::NotKnown => Some("azworkspace-old-keys-not-known"),
+        }
+    }
 }
 
 /// A key without an account.
@@ -207,6 +232,8 @@ pub(crate) struct Found {
     accounts: Vec<String>,
     /// The keys that went to an account which has newer ones.
     beside: Vec<String>,
+    /// The keys that another window gave to somebody else.
+    elsewhere: Vec<String>,
 }
 
 impl Found {
@@ -226,26 +253,31 @@ impl Found {
 
 /// The names under which an earlier version may have kept a key for the workspace in `dir`, and the ones that `records` name. Blocking: it reads files.
 fn names(home: &Path, dir: &Path, records: &Records, id: &str, limits: &Limits) -> BTreeMap<String, NamedBy> {
-    // The access to providers has the same names in every workspace. The SSH keys of a workspace that cannot be read are found at a later sign-in.
+    // The SSH keys of a workspace that cannot be read are found at a later sign-in, or in the lists.
+    let mut is_all_read = !admin_model::was_put_aside(dir);
     let workspace = admin_model::look(dir, limits).unwrap_or_else(|words| {
+        is_all_read = false;
         log::note(home, "old keys", id, &format!("the workspace was not read: {}", words.key));
         Workspace::default()
     });
     let copied = recovery::load(dir).unwrap_or_else(|words| {
+        is_all_read = false;
         log::note(home, "old keys", id, &format!("the recovery file was not read: {}", words.key));
         None
     });
-    let of_workspace = crate::ws_recovery::names(&workspace).into_iter();
-    let of_code = copied.into_iter().flat_map(|file| file.kept).map(|kept| (kept.service, kept.name));
+    let shared = |names: Vec<(String, String)>| names.into_iter().filter(|(service, _)| service == SHARED).map(|(_, name)| name);
+    let of_code = copied.into_iter().flat_map(|file| file.kept).map(|kept| (kept.service, kept.name)).collect();
     let next_server = crate::ws_vm_jobs::read_pending(dir).and_then(|pending| pending.key.store_name());
     let beside = records.named();
     for unread in &beside.unread {
         log::note(home, "old keys", id, &format!("not read: {unread}"));
     }
-    let shared = of_workspace.chain(of_code).filter(|(service, _)| service == SHARED).map(|(_, name)| name);
-    let own = shared.chain(next_server).map(|name| (name, NamedBy::Workspace));
-    // the later one counts for a name that is there twice
-    beside.keys.into_iter().map(|name| (name, NamedBy::Lists)).chain(own).filter(|(name, _)| account_key(name).is_some()).collect()
+    let by_a_list = if is_all_read { NamedBy::Lists } else { NamedBy::NotKnown };
+    let lists = beside.keys.into_iter().map(|name| (name, by_a_list));
+    let own = shared(crate::ws_recovery::names(&workspace)).chain(shared(of_code)).chain(next_server).map(|name| (name, NamedBy::Workspace));
+    let every = shared(crate::ws_recovery::names(&Workspace::default())).map(|name| (name, NamedBy::EveryWorkspace));
+    // the last one counts for a name that is there more than once
+    lists.chain(own).chain(every).filter(|(name, _)| account_key(name).is_some()).collect()
 }
 
 /// The account `id` signed in, and the person showed who they are: what an earlier version left without an account goes to it, or waits for an answer.
@@ -265,13 +297,14 @@ pub(crate) fn after_sign_in(job: &LoginJob, id: &str, accounts: &AccountsHere, l
         OldKeys::OfTheOnlyAccount if known.iter().all(|other| other == id) => OldKeys::OfTheOnlyAccount,
         OldKeys::OfTheOnlyAccount | OldKeys::NeedAnAnswer => OldKeys::NeedAnAnswer,
     };
-    let mut found = Found { rows: Vec::new(), whose, accounts: known, beside: Vec::new() };
+    let mut found = Found { rows: Vec::new(), whose, accounts: known, beside: Vec::new(), elsewhere: Vec::new() };
     for (name, by) in there {
         match whose {
             OldKeys::NeedAnAnswer => found.rows.push(Row { name, by, trouble: None, whom: Whom::NotNow }),
             OldKeys::OfTheOnlyAccount => match give(unnamed.quiet.as_ref(), unnamed, &name, &To::one(id)) {
                 Ok(Went::Moved) => {}
                 Ok(Went::Beside) => found.beside.push(name),
+                Ok(Went::Elsewhere) => found.elsewhere.push(name),
                 Err(stays) => {
                     log::note(&job.home, "old keys", id, &format!("{name} has no account still: {stays:?}"));
                     found.rows.push(Row { name, by, trouble: Some(stays), whom: Whom::Account(id.to_string()) });
@@ -328,7 +361,7 @@ pub(crate) fn found(ws: &mut Ws, found: Found) {
 
 /// The person is asked about the keys now, unless the window shows them something else: then the line at its foot does.
 pub(crate) fn opens(ws: &mut Ws) {
-    says_beside(ws);
+    says_where(ws);
     if !ws.old_keys.rows.is_empty() && ws.sheet == Sheet::None {
         ws.sheet = Sheet::OldKeys;
     }
@@ -352,17 +385,19 @@ fn title(name: &str) -> String {
     say(&Words::new(key).arg("name", readable))
 }
 
-/// Says which keys lie beside newer ones now. Once.
-fn says_beside(ws: &mut Ws) {
-    let beside = std::mem::take(&mut ws.old_keys.beside);
-    if beside.is_empty() {
-        return;
-    }
-    let words = Words::new("azworkspace-old-keys-beside").arg("keys", beside.iter().map(|name| title(name)).collect::<Vec<_>>().join(", "));
-    if ws.notice.is_none() {
-        ws.notice = Some(words);
-    } else {
-        ws.log(azul_appkit::update::unix_now(), words);
+/// Says which keys lie beside newer ones now, and which another window gave away. Once.
+fn says_where(ws: &mut Ws) {
+    let (beside, elsewhere) = (std::mem::take(&mut ws.old_keys.beside), std::mem::take(&mut ws.old_keys.elsewhere));
+    for (key, names) in [("azworkspace-old-keys-beside", beside), ("azworkspace-old-keys-elsewhere", elsewhere)] {
+        if names.is_empty() {
+            continue;
+        }
+        let words = Words::new(key).arg("keys", names.iter().map(|name| title(name)).collect::<Vec<_>>().join(", "));
+        if ws.notice.is_none() {
+            ws.notice = Some(words);
+        } else {
+            ws.log(azul_appkit::update::unix_now(), words);
+        }
     }
 }
 
@@ -413,6 +448,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 match went {
                     Went::Moved => {}
                     Went::Beside => ws.old_keys.beside.push(name),
+                    Went::Elsewhere => ws.old_keys.elsewhere.push(name),
                 }
             }
             Err(stays) => {
@@ -425,7 +461,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     if ws.old_keys.rows.is_empty() && ws.sheet == Sheet::OldKeys {
         ws.close_sheet();
     }
-    says_beside(ws);
+    says_where(ws);
     ws.look_keys();
     // somebody signed out meanwhile: the next sign-in looks at everything anew
     if !has_moved || !ws.login.signed_in() {
@@ -481,10 +517,11 @@ fn row(ws: &Ws, app: &RefAny, at: usize, row: &Row) -> Dom {
     if is_signing && found.accounts.len() > 1 && matches!(row.whom, Whom::Account(_)) {
         rows.push(plain(&t("azworkspace-old-keys-signing-one")).with_id(format!("workspace-old-keys-{at}-others")));
     }
-    match (found.whose, row.by) {
-        (OldKeys::NeedAnAnswer, NamedBy::Lists) => rows.push(plain(&t("azworkspace-old-keys-not-yours")).with_id(format!("workspace-old-keys-{at}-not-yours"))),
-        (OldKeys::NeedAnAnswer, NamedBy::Workspace) | (OldKeys::OfTheOnlyAccount, NamedBy::Workspace | NamedBy::Lists) => {}
-    }
+    let by = match found.whose {
+        OldKeys::NeedAnAnswer => row.by.words(),
+        OldKeys::OfTheOnlyAccount => None,
+    };
+    rows.extend(by.map(|words| plain(&t(words)).with_id(format!("workspace-old-keys-{at}-by"))));
     if let Some(stays) = &row.trouble {
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t(stays.words()))]).with_id(format!("workspace-old-keys-{at}-stays")));
     }

@@ -4026,6 +4026,9 @@ azworkspace-old-keys-line = { $count ->
 }
 azworkspace-old-keys-beside = Ihr Konto hat neuere Schlüssel mit demselben Namen und benutzt diese. Die älteren bleiben im Schlüsselbund: { $keys }.
 azworkspace-old-keys-not-saved = Nicht enthalten, weil sie noch keinem Konto gehören: { $keys }
+azworkspace-old-keys-elsewhere = Ein anderes Fenster hat diese Schlüssel gerade einem anderen Konto zugeordnet: { $keys }.
+azworkspace-old-keys-in-use = Ihr Arbeitsbereich benutzt diesen Schlüssel.
+azworkspace-old-keys-not-known = Ihr Arbeitsbereich ließ sich nicht vollständig lesen. Ob er diesen Schlüssel benutzt, ist nicht bekannt.
 azworkspace-old-keys-not-yours = Ihr Arbeitsbereich benutzt diesen Schlüssel nicht. Er gehört vielleicht zu einem anderen Konto.
 azworkspace-old-keys-signing-one = Die anderen Konten können die Einstellungen Ihrer Server dann nicht mehr ändern.
 azworkspace-old-keys-asks = Der Schlüsselbund braucht für diesen Schlüssel Ihre Erlaubnis.

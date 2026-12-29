@@ -165,23 +165,71 @@ fn a_key_that_only_another_list_names_gets_its_account_too() {
     assert_eq!(held(&ws, RUNNER).expect("read").as_deref(), Some("login of runner"));
 }
 
-/// The list of AzCI names the key of Anna's server, and it is the same list for Ben. His sheet has the key too, and says that it may not be his.
-#[test]
-fn the_key_of_somebody_else_is_named_as_one() {
-    const NOT_YOURS: &str = "Your workspace does not use this key. It may belong to another account.";
-    let _english = crate::l10n::in_english();
-    let (mac, home, anna) = anna("old-keys-not-yours");
+/// The list of AzCI, which is the same for every account of this computer, names the key of Anna's server.
+fn azci_names_the_key(home: &TempDir) {
     let nodes = home.path().join("azci/nodes");
     std::fs::create_dir_all(&nodes).expect("a folder");
     std::fs::write(nodes.join("web"), format!("login=me@203.0.113.7\nport=22\nkey=store:{SSH}\n")).expect("written");
+}
+
+/// How many rows of the sheet say that this workspace uses the key, that it does not, and that nobody knows.
+fn whose_it_looks(ws: &Ws) -> [usize; 3] {
+    let sentences = [
+        "Your workspace uses this key.",
+        "Your workspace does not use this key. It may belong to another account.",
+        "Your workspace could not be read completely, so it is not known whether it uses this key.",
+    ];
+    sentences.map(|sentence| said(ws).iter().filter(|text| *text == sentence).count())
+}
+
+/// Ben's sheet has the key of Anna's server too, and says that it may not be his. Who saved the access to Hetzner is not known in either window.
+#[test]
+fn the_key_of_somebody_else_is_named_as_one() {
+    let _english = crate::l10n::in_english();
+    let (mac, home, anna) = anna("old-keys-not-yours");
+    azci_names_the_key(&home);
     let mut ws = mac.start(&home);
     login(&mut ws, LoginAct::Create);
-    let warns = |ws: &Ws| said(ws).iter().filter(|text| *text == NOT_YOURS).count();
-    assert_eq!((troubles(&ws), warns(&ws)), (vec![(SSH, None), (HETZNER, None)], 1), "Ben");
+    assert_eq!((troubles(&ws), whose_it_looks(&ws)), (vec![(SSH, None), (HETZNER, None)], [0, 1, 0]), "Ben");
     login(&mut ws, LoginAct::SignOut);
     login(&mut ws, LoginAct::Choose(anna));
     login(&mut ws, LoginAct::LogIn);
-    assert_eq!((troubles(&ws), warns(&ws)), (vec![(SSH, None), (HETZNER, None)], 0), "Anna");
+    assert_eq!((troubles(&ws), whose_it_looks(&ws)), (vec![(SSH, None), (HETZNER, None)], [1, 0, 0]), "Anna");
+}
+
+/// Anna's workspace file is damaged. Only the list names the key of her server now, and she is not told that it belongs to somebody else: she might
+/// give it away. That holds at the next sign-in too, when a new workspace was saved beside the damaged file.
+#[test]
+fn a_workspace_that_was_not_read_says_nothing_about_its_keys() {
+    let _english = crate::l10n::in_english();
+    let (mac, home, anna) = anna("old-keys-damaged");
+    azci_names_the_key(&home);
+    let mut ws = mac.start(&home);
+    login(&mut ws, LoginAct::Create);
+    login(&mut ws, LoginAct::SignOut);
+    std::fs::write(home.path().join("workspace.json"), "{").expect("written");
+
+    let mut ws = mac.start(&home);
+    login(&mut ws, LoginAct::Choose(anna.clone()));
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!((ws.login.signed_in_id(), whose_it_looks(&ws)), (Some(anna.as_str()), [0, 0, 1]));
+    admin_model::save(&ws.dir, &ws.workspace, &Limits::default()).expect("saved");
+    login(&mut ws, LoginAct::SignOut);
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!((ws.login.signed_in_id(), whose_it_looks(&ws)), (Some(anna.as_str()), [0, 0, 1]));
+}
+
+/// Two windows are open. In one of them somebody gave the key to Ben, and in the other one Anna takes it for herself a moment later.
+#[test]
+fn a_key_that_another_window_gave_away_is_not_said_to_be_hers() {
+    const ANNA: &str = "2f55aabbccddeeff00112233445566aa";
+    let below = Arc::new(MemoryKeyring::new());
+    below.set(&entry_of(BEN, SSH), "login of web").expect("kept");
+    let both = To::all(&[ANNA.to_string(), BEN.to_string()]).expect("two accounts");
+    for (to, went) in [(To::one(ANNA), Went::Elsewhere), (both, Went::Elsewhere), (To::one(BEN), Went::Moved)] {
+        assert_eq!(give_until(&below, usize::MAX, SSH, &to), Ok(went), "{to:?}");
+    }
+    assert_eq!(below.get(&entry_of(ANNA, SSH)), Ok(None));
 }
 
 /// Anna presses "Not now", makes a recovery code and a backup, and wants to move to a new computer. The keys that wait are not in them. Each page on
