@@ -7,6 +7,7 @@ pub mod a11y_refresh;
 #[cfg(feature = "a11y")]
 pub mod a11y_wire;
 pub mod bars;
+pub mod clip_answer;
 pub mod display;
 pub mod first_picture;
 pub mod ime;

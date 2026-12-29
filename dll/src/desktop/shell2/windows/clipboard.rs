@@ -13,7 +13,10 @@
 use clipboard_win::{formats, raw, Clipboard};
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Flavor, Platform};
 
-use super::super::common::{clipboard::MAX_FLAVOR_BYTES, debug_server::LogCategory};
+use super::super::common::{
+    clipboard::{is_secret_mark, ClipboardCopy, Published, MAX_FLAVOR_BYTES},
+    debug_server::LogCategory,
+};
 use crate::{log_debug, log_warn};
 
 /// Maximum `OpenClipboard` retries (~tens of ms worst case on the UI thread) so transient
@@ -94,29 +97,51 @@ fn format_name(format: u32) -> Option<String> {
     raw::format_name_big(format)
 }
 
-/// Writes all payload flavors to the clipboard, returning `true` if at least one succeeded
-/// (used by `CutToClipboard` before deleting selected text).
-pub fn write_payload(payload: &ClipboardPayload) -> bool {
+/// Writes every flavour of `copy` to the clipboard, and the marks of a secret with them.
+pub fn write_copy(copy: &ClipboardCopy) -> Published {
+    let payload = copy.payload();
     if payload.is_empty() {
-        return false;
+        return Published::Refused;
     }
     with_clipboard(|| {
         // Empty once before writing multiple formats (`raw::set` clears on every call).
         if raw::empty().is_err() {
             return None;
         }
-        let mut written = 0usize;
+        let mut landed = Landed::default();
         for entry in payload.items() {
-            let Some(format) = format_id(&entry.native) else {
-                continue;
-            };
-            if raw::set_without_clear(format, &entry.bytes).is_ok() {
-                written += 1;
-            }
+            let took = format_id(&entry.native)
+                .is_some_and(|format| raw::set_without_clear(format, &entry.bytes).is_ok());
+            landed.count(&entry.native, took);
         }
-        (written > 0).then_some(())
+        Some(landed.answer())
     })
-    .is_some()
+    .unwrap_or(Published::Refused)
+}
+
+/// What Windows took of a copy. The marks are formats like the text, but a clipboard with only the marks holds no copy.
+#[derive(Default)]
+struct Landed {
+    flavours: usize,
+    lost_marks: usize,
+}
+
+impl Landed {
+    fn count(&mut self, native: &str, took: bool) {
+        match (is_secret_mark(Platform::Windows, native), took) {
+            (false, true) => self.flavours += 1,
+            (true, false) => self.lost_marks += 1,
+            (false, false) | (true, true) => {}
+        }
+    }
+
+    const fn answer(&self) -> Published {
+        match (self.flavours, self.lost_marks) {
+            (0, _) => Published::Refused,
+            (_, 0) => Published::Done,
+            _ => Published::Unmarked,
+        }
+    }
 }
 
 /// Resolves a payload flavor name to its Win32 format ID, registering custom names
@@ -134,20 +159,6 @@ fn format_id(native: &str) -> Option<u32> {
     }
 }
 
-/// Write text to the Windows system clipboard.
-pub fn write_to_clipboard(text: &str) -> Result<(), ()> {
-    let payload = rich_clipboard::encode(
-        &rich_clipboard::RichItem::Text(text.to_owned()),
-        Platform::Windows,
-    )
-    .map_err(|_| ())?;
-    if write_payload(&payload) {
-        Ok(())
-    } else {
-        Err(())
-    }
-}
-
 /// Reads plain text via [`read_payload`] so RTF/`CF_HTML`-only clipboards also decode.
 pub fn get_clipboard_content() -> Option<String> {
     let payload = read_payload()?;
@@ -160,6 +171,25 @@ pub fn get_clipboard_content() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::shell2::common::clipboard::secret_marks;
+
+    /// A cut deletes its text only when the text landed: the marks of a secret alone are no copy. And a secret whose text
+    /// landed without one of the marks is reported, a history may keep it.
+    #[test]
+    fn the_marks_of_a_secret_do_not_count_as_the_copied_text() {
+        let answer = |text: bool, last_mark: bool| {
+            let mut landed = Landed::default();
+            landed.count("CF_UNICODETEXT", text);
+            let marks = secret_marks(Platform::Windows);
+            for (index, (mark, _)) in marks.iter().enumerate() {
+                landed.count(mark, last_mark || index + 1 < marks.len());
+            }
+            landed.answer()
+        };
+        assert_eq!(answer(true, true), Published::Done);
+        assert_eq!(answer(true, false), Published::Unmarked);
+        assert_eq!(answer(false, true), Published::Refused);
+    }
 
     /// Ensures predefined format names round-trip with `Flavor::from_windows_name`
     /// (fails if `format_name_big` runs before registry lookup, where `CF_DIB` yields `None`).

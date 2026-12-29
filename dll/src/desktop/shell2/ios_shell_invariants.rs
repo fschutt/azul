@@ -314,6 +314,32 @@ fn the_ios_edit_menu_asks_the_pasteboard_whether_it_has_strings_without_reading_
     );
 }
 
+/// A copied password stays on the phone and goes away by itself: without the first the shared clipboard takes it to the
+/// person's Mac, where a history keeps it, and without the second it lies there until the next copy.
+#[test]
+fn a_password_copied_on_ios_stays_on_the_phone_and_ends() {
+    let options = body(IOS_CLIPBOARD_RS, "unsafe fn options_of_a_secret()");
+    at(
+        options,
+        "forKey: UIPasteboardOptionLocalOnly",
+        "options_of_a_secret",
+    );
+    at(
+        options,
+        "forKey: UIPasteboardOptionExpirationDate",
+        "options_of_a_secret",
+    );
+    let write = body(IOS_CLIPBOARD_RS, "pub fn write_copy(");
+    let (_, secret) = write
+        .split_once("Secrecy::Secret =>")
+        .expect("write_copy has a way for a secret");
+    at(
+        secret,
+        "setItems: items options: options",
+        "the way of a secret in write_copy",
+    );
+}
+
 /// File picker must look up `UTType` by identifier rather than calling `performSelector:`
 /// on global C constants (which raises an aborting unrecognized-selector exception).
 #[test]

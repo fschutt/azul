@@ -42,7 +42,7 @@ use crate::{
         shell2::common::{
             accessibility::A11yActionQueue,
             app_shared::AppShared,
-            clipboard::ClipboardPayload,
+            clipboard::{ClipboardCopy, ClipboardPayload, Published},
             debug_server::{self, LogCategory},
             event::{self, CommonWindowState, HitTestNode, PlatformWindow},
             WindowError,
@@ -2290,11 +2290,13 @@ impl PlatformWindow for HeadlessWindow {
         false
     }
 
-    fn write_clipboard_payload(&mut self, payload: &ClipboardPayload) -> bool {
-        self.clipboard.lock().is_ok_and(|mut held| {
-            *held = Some(payload.clone());
-            true
-        })
+    fn write_clipboard_copy(&mut self, copy: &ClipboardCopy) -> Published {
+        self.clipboard
+            .lock()
+            .map_or(Published::Refused, |mut held| {
+                *held = Some(copy.payload().clone());
+                Published::Done
+            })
     }
 
     fn read_clipboard_payload(&mut self) -> Option<ClipboardPayload> {

@@ -6,7 +6,8 @@
 //!   the first timeout when an owner is dead. Unlisted private formats cannot be recovered as
 //!   `RichItem::Unknown` without `x11rb` or a `TARGETS`-tolerant fork.
 //! - Writes publish plain UTF-8 text only (`x11-clipboard` stores one `(target, value)` per
-//!   selection and answers `TARGETS` with that single target).
+//!   selection and answers `TARGETS` with that single target). A secret needs a second flavour, the
+//!   one that says so: it has an owner of its own (`secret_owner.rs`).
 //! - `INCR` (>~256 KB) is handled internally by `Clipboard::load`; because `SizeHint::AtLeast` is
 //!   not surfaced, [`MAX_FLAVOR_BYTES`] is enforced post-read.
 
@@ -21,7 +22,13 @@ use std::{
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Flavor, Platform};
 use x11_clipboard::Clipboard;
 
-use super::super::super::common::{clipboard::MAX_FLAVOR_BYTES, debug_server::LogCategory};
+use super::{
+    super::super::common::{
+        clipboard::{ClipboardCopy, Published, Secrecy, MAX_FLAVOR_BYTES},
+        debug_server::LogCategory,
+    },
+    secret_owner,
+};
 use crate::log_warn;
 
 /// Selection targets probed in `Flavor::read_rank` order (richest first).
@@ -65,7 +72,7 @@ static LAST_WRITTEN: Mutex<Option<String>> = Mutex::new(None);
 /// Separate fallback cell for PRIMARY so middle-click pastes selected text rather than copied text.
 static LAST_PRIMARY: Mutex<Option<String>> = Mutex::new(None);
 
-/// Updates the in-process PRIMARY fallback (shared by [`write_to_clipboard`] and
+/// Updates the in-process PRIMARY fallback (shared by [`write_copy`] and
 /// [`write_to_primary`]).
 fn park_primary(text: &str) {
     if let Ok(mut parked) = LAST_PRIMARY.lock() {
@@ -73,16 +80,31 @@ fn park_primary(text: &str) {
     }
 }
 
-/// Writes text to CLIPBOARD (Ctrl+C/V) and PRIMARY (middle-click) asynchronously.
+/// Puts a copy on CLIPBOARD (Ctrl+C/V) and, when it is no secret, on PRIMARY (middle-click), asynchronously.
 ///
-/// Parks text in [`LAST_WRITTEN`] before queuing the four-round-trip `Clipboard::store` on the
-/// worker thread, keeping the UI thread non-blocking while ensuring `Ok` means Cut can safely
-/// delete the selection.
-pub fn write_to_clipboard(text: &str) -> Result<(), ClipboardError> {
-    let sender = worker().ok_or(ClipboardError::InitFailed)?;
-    // A copy claims PRIMARY too, so both cells answer for it.
-    park_primary(text);
-    commit_copy(&LAST_WRITTEN, &sender, text)
+/// Parks its text in [`LAST_WRITTEN`] before queuing the round trips to the X server on the worker thread, keeping the UI
+/// thread non-blocking while [`Published::Done`] still means that Cut can safely delete the selection.
+pub fn write_copy(copy: &ClipboardCopy) -> Published {
+    let Some(text) = copy.plain_text() else {
+        return Published::Refused;
+    };
+    let Some(sender) = worker() else {
+        return Published::Refused;
+    };
+    match copy.secrecy() {
+        // A copy claims PRIMARY too, so both cells answer for it.
+        Secrecy::Ordinary => park_primary(&text),
+        Secrecy::Secret => {}
+    }
+    commit_copy(&LAST_WRITTEN, &sender, &text, job_for(copy, &text))
+}
+
+/// The work that puts `copy`, whose text is `text`, on the selections.
+fn job_for(copy: &ClipboardCopy, text: &str) -> ClipboardJob {
+    match copy.secrecy() {
+        Secrecy::Ordinary => ClipboardJob::Store(text.to_owned()),
+        Secrecy::Secret => ClipboardJob::StoreSecret(copy.clone()),
+    }
 }
 
 /// Parks `text` in-process and queues the X handoff without blocking the UI thread.
@@ -90,15 +112,16 @@ fn commit_copy(
     park: &Mutex<Option<String>>,
     sender: &Sender<ClipboardJob>,
     text: &str,
-) -> Result<(), ClipboardError> {
-    // Park before queuing so `Ok` guarantees the text is immediately retrievable.
+    job: ClipboardJob,
+) -> Published {
+    // Park before queuing so `Done` guarantees the text is immediately retrievable.
     match park.lock() {
         Ok(mut parked) => *parked = Some(text.to_owned()),
-        Err(_) => return Err(ClipboardError::WriteFailed),
+        Err(_) => return Published::Refused,
     }
     sender
-        .send(ClipboardJob::Store(text.to_owned()))
-        .map_err(|_| ClipboardError::WriteFailed)
+        .send(job)
+        .map_or(Published::Refused, |()| Published::Done)
 }
 
 /// Claims only the PRIMARY selection on text selection without overwriting CLIPBOARD.
@@ -137,6 +160,8 @@ enum ClipboardJob {
     ClaimPrimary(String),
     /// Take ownership of CLIPBOARD and PRIMARY with this text on the worker thread.
     Store(String),
+    /// Take ownership of CLIPBOARD alone with this secret, marked as one.
+    StoreSecret(ClipboardCopy),
 }
 
 /// Handle to the single lazily spawned clipboard worker thread (serializes X reads/writes so slow
@@ -161,12 +186,25 @@ fn worker() -> Option<MutexGuard<'static, Sender<ClipboardJob>>> {
                         }
                         ClipboardJob::ClaimPrimary(text) => claim_primary(&text),
                         ClipboardJob::Store(text) => store_both_selections(&text),
+                        ClipboardJob::StoreSecret(copy) => store_secret(&copy),
                     }
                 }
             });
         Mutex::new(tx)
     });
     m.lock().ok()
+}
+
+/// Worker-thread copy of a secret (blocking; never call on UI thread). When it cannot be done with the mark it is not done:
+/// the way of an ordinary copy would leave the password in every history.
+fn store_secret(copy: &ClipboardCopy) {
+    if let Err(why) = secret_owner::claim(copy) {
+        log_warn!(
+            LogCategory::Resources,
+            "[X11] a copied secret is not on the clipboard — pasting inside this app still works \
+             from the parked copy, other apps will not see it: {why}"
+        );
+    }
 }
 
 /// Worker-thread copy into CLIPBOARD and PRIMARY (blocking; never call on UI thread).
@@ -417,9 +455,35 @@ mod tests {
     };
 
     use super::{
-        await_selection_reply, commit_copy, resolve_paste, ClipboardJob, PASTE_UI_DEADLINE,
-        SELECTION_LOAD_TIMEOUT,
+        await_selection_reply, commit_copy, job_for, resolve_paste, ClipboardJob,
+        PASTE_UI_DEADLINE, SELECTION_LOAD_TIMEOUT,
     };
+    use crate::desktop::shell2::common::clipboard::{ClipboardCopy, Published};
+
+    /// A copy of `text`, as a password field with a copy button makes it when `concealed`.
+    fn copy_of(text: &str, concealed: bool) -> ClipboardCopy {
+        ClipboardCopy::of(&azul_layout::managers::selection::ClipboardContent {
+            plain_text: text.into(),
+            concealed,
+            ..Default::default()
+        })
+        .expect("a text can be copied")
+    }
+
+    /// `x11-clipboard` can say nothing beside the text, so a secret must never go its way: a history would keep the password.
+    #[test]
+    fn a_copied_password_does_not_go_the_way_that_cannot_say_it_is_one() {
+        match job_for(&copy_of("hunter2", true), "hunter2") {
+            ClipboardJob::StoreSecret(copy) => {
+                assert_eq!(copy.plain_text().as_deref(), Some("hunter2"))
+            }
+            other => panic!("the password went out as {other:?}"),
+        }
+        match job_for(&copy_of("hello", false), "hello") {
+            ClipboardJob::Store(text) => assert_eq!(text, "hello"),
+            other => panic!("an ordinary text went out as {other:?}"),
+        }
+    }
 
     /// A silent or dead selection owner returns `None` at `deadline` instead of hanging.
     ///
@@ -469,7 +533,10 @@ mod tests {
         let (tx, rx) = mpsc::channel::<ClipboardJob>();
 
         let started = Instant::now();
-        assert!(commit_copy(&park, &tx, "hello").is_ok());
+        assert_eq!(
+            commit_copy(&park, &tx, "hello", ClipboardJob::Store("hello".to_owned())),
+            Published::Done
+        );
         let elapsed = started.elapsed();
 
         assert!(
@@ -490,7 +557,15 @@ mod tests {
         let park = Mutex::new(None);
         let (tx, _rx) = mpsc::channel::<ClipboardJob>();
 
-        assert!(commit_copy(&park, &tx, "cut me").is_ok());
+        assert_eq!(
+            commit_copy(
+                &park,
+                &tx,
+                "cut me",
+                ClipboardJob::Store("cut me".to_owned())
+            ),
+            Published::Done
+        );
 
         assert_eq!(
             resolve_paste(None, park.lock().unwrap().clone()),

@@ -33,6 +33,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Insets;
 import android.os.Build;
+import android.os.PersistableBundle;
 import android.text.TextUtils;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
@@ -718,31 +719,48 @@ public final class NativeTextBridge {
         }
     }
 
+    // The answers of `setClipboard`, read by `android_core/clip_answer.rs`.
+    private static final int CLIP_REFUSED = 0;
+    private static final int CLIP_DONE = 1;
+    private static final int CLIP_UNMARKED = 2;
+
     /**
      * Publish the primary clip. `html` may be null for a plain clip.
      *
-     * Returns false on any failure, because the caller gates Cut's deletion
+     * `secret` is for a password or a key: Android hides it in the preview
+     * that comes up after a copy, and keyboards leave it out of their list of
+     * past copies. The mark is part of the system since Android 13. It is set
+     * on older versions too, where a keyboard may know it, but the answer is
+     * CLIP_UNMARKED there: nobody has promised to honour it.
+     *
+     * CLIP_REFUSED on any failure, because the caller gates Cut's deletion
      * on it: the clipboard is a Binder transaction and an oversized clip
      * throws in the system server, so "it did not land" has to be reportable.
      */
-    public static boolean setClipboard(Activity activity, String text, String html) {
+    public static int setClipboard(Activity activity, String text, String html, boolean secret) {
         if (activity == null || text == null) {
-            return false;
+            return CLIP_REFUSED;
         }
         try {
             ClipboardManager cm =
                     (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) {
-                return false;
+                return CLIP_REFUSED;
             }
             ClipData clip = html == null
                     ? ClipData.newPlainText("azul", text)
                     : ClipData.newHtmlText("azul", text, html);
+            if (secret) {
+                // ClipDescription.EXTRA_IS_SENSITIVE, written out: the constant itself is only there from Android 13 on.
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                clip.getDescription().setExtras(extras);
+            }
             cm.setPrimaryClip(clip);
-            return true;
+            return secret && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ? CLIP_UNMARKED : CLIP_DONE;
         } catch (Throwable t) {
             Log.w("azul", "NativeTextBridge.setClipboard: " + t);
-            return false;
+            return CLIP_REFUSED;
         }
     }
 

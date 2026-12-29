@@ -10,7 +10,10 @@
 
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Flavor, Platform};
 
-use super::super::super::common::debug_server::LogCategory;
+use super::super::super::common::{
+    clipboard::{bytes_offered_as, offered_names, ClipboardCopy, Published, Secrecy},
+    debug_server::LogCategory,
+};
 use crate::{
     desktop::shell2::linux::registry::LinuxWindowId, log_debug, log_info, log_warn, plog_info,
 };
@@ -29,43 +32,19 @@ pub fn get_clipboard_content(asking: Option<LinuxWindowId>) -> Option<String> {
 /// `events::data_source_send` serves whichever MIME type the peer selects; cleared on cancellation.
 static NATIVE_COPY: std::sync::Mutex<Option<ClipboardPayload>> = std::sync::Mutex::new(None);
 
-/// Bytes to serve for `mime` while owning the selection, matched by resolved [`Flavor`] so
-/// aliases like `UTF8_STRING` or `text/plain` serve `text/plain;charset=utf-8` bytes.
+/// Bytes to serve for `mime` while owning the selection ([`bytes_offered_as`]).
 pub(super) fn native_copy_bytes(mime: &str) -> Option<Vec<u8>> {
     let guard = NATIVE_COPY.lock().ok()?;
     let payload = guard.as_ref()?;
-    let want = Flavor::from_mime(mime);
-    payload
-        .items()
-        .iter()
-        .find(|i| Flavor::from_mime(&i.native) == want)
-        .map(|i| i.bytes.clone())
+    bytes_offered_as(payload, mime).map(<[u8]>::to_vec)
 }
 
-/// Every mime type to advertise for the selection we are about to take.
+/// Every mime type to advertise for the selection we are about to take ([`offered_names`]).
 pub(super) fn native_copy_mimes() -> Vec<String> {
     let Ok(guard) = NATIVE_COPY.lock() else {
         return Vec::new();
     };
-    let Some(payload) = guard.as_ref() else {
-        return Vec::new();
-    };
-    let mut mimes: Vec<String> = payload.items().iter().map(|i| i.native.clone()).collect();
-    // The pre-MIME spellings every older toolkit and terminal still asks for.
-    // Advertised only alongside real plain text, and served through the
-    // flavor match in `native_copy_bytes`.
-    if payload
-        .items()
-        .iter()
-        .any(|i| Flavor::from_mime(&i.native) == Flavor::PlainText)
-    {
-        for legacy in ["UTF8_STRING", "text/plain"] {
-            if !mimes.iter().any(|m| m == legacy) {
-                mimes.push(legacy.to_owned());
-            }
-        }
-    }
-    mimes
+    guard.as_ref().map(offered_names).unwrap_or_default()
 }
 
 /// Plain-text view of [`NATIVE_COPY`] served to callers requesting a string.
@@ -171,58 +150,53 @@ fn with_wayland_window<R>(
     }
 }
 
-/// Write string to Wayland clipboard
-pub(crate) fn write_to_clipboard(
-    asking: Option<LinuxWindowId>,
-    text: &str,
-) -> Result<(), ClipboardError> {
-    let payload = rich_clipboard::encode(
-        &rich_clipboard::RichItem::Text(text.to_owned()),
-        Platform::Unix,
-    )
-    .map_err(|_| ClipboardError::WriteFailed)?;
-    write_payload(asking, &payload).map_err(|_| ClipboardError::WriteFailed)
+/// Puts `copy` on the Wayland selection with every flavour, or on the X11 clipboard when the compositor gives no selection.
+pub(crate) fn write_copy(asking: Option<LinuxWindowId>, copy: &ClipboardCopy) -> Published {
+    publish(copy, || {
+        with_wayland_window(asking, |w| w.wayland_set_selection()) == Some(true)
+    })
 }
 
-/// Publish all payload flavors to the Wayland selection, logging a warning if falling back to
-/// plain-text-only XWayland drops rich flavors.
-pub(crate) fn write_payload(
-    asking: Option<LinuxWindowId>,
-    payload: &ClipboardPayload,
-) -> Result<(), ClipboardError> {
-    // Try native `wl_data_device` first (pure Wayland); park the payload and claim selection using
-    // the asking window's data device and serial so peers pull flavors via `data_source_send`.
-    if let Ok(mut g) = NATIVE_COPY.lock() {
-        *g = Some(payload.clone());
+/// Like [`write_copy`], acting directly on `window` to avoid a second `&mut` borrow through the registry.
+pub(crate) fn write_copy_on(window: &mut super::WaylandWindow, copy: &ClipboardCopy) -> Published {
+    publish(copy, || window.wayland_set_selection())
+}
+
+/// Parks `copy` for the peers that will ask for it (`data_source_send`) and claims the selection with `claim`.
+///
+/// The mark of a secret is one of the flavours, so it is offered with the others.
+fn publish(copy: &ClipboardCopy, claim: impl FnOnce() -> bool) -> Published {
+    if let Ok(mut parked) = NATIVE_COPY.lock() {
+        *parked = Some(copy.payload().clone());
     }
-    if with_wayland_window(asking, |w| w.wayland_set_selection()) == Some(true) {
+    if claim() {
         log_debug!(
             LogCategory::Resources,
-            "[Wayland Clipboard] native wl_data_source selection taken, offering {} flavor(s)",
-            payload.len()
+            "[Wayland Clipboard] native wl_data_source selection taken: {:?}",
+            copy
         );
-        return Ok(());
+        return Published::Done;
     }
+    // Not ours: a paste must not be answered with it, and a secret must not lie here.
     clear_native_copy();
-    xwayland_write_fallback(payload)
+    xwayland_write_fallback(copy)
 }
 
 /// XWayland write fallback delegated to `x11/clipboard.rs` worker to avoid UI-thread X round trips.
-fn xwayland_write_fallback(payload: &ClipboardPayload) -> Result<(), ClipboardError> {
-    let text = rich_clipboard::decode_payload(payload)
-        .ok()
-        .and_then(|item| item.plain_text().map(str::to_owned))
-        .ok_or(ClipboardError::WriteFailed)?;
-    if payload.len() > 1 {
-        log_warn!(
+fn xwayland_write_fallback(copy: &ClipboardCopy) -> Published {
+    let flavours = copy.payload().len();
+    match copy.secrecy() {
+        Secrecy::Ordinary if flavours > 1 => log_warn!(
             LogCategory::Resources,
             "[Wayland Clipboard] no compositor selection — falling back to XWayland, which \
              carries plain text only. {} of {} flavor(s) will not be published.",
-            payload.len() - 1,
-            payload.len()
-        );
+            flavours - 1,
+            flavours
+        ),
+        // A secret goes there with every flavour, for its mark is one of them.
+        Secrecy::Ordinary | Secrecy::Secret => {}
     }
-    super::super::x11::clipboard::write_to_clipboard(&text).map_err(|_| ClipboardError::WriteFailed)
+    super::super::x11::clipboard::write_copy(copy)
 }
 
 /// Read all clipboard flavors, answering locally when we own the selection to avoid blocking the
@@ -241,22 +215,8 @@ pub(crate) fn read_payload(asking: Option<LinuxWindowId>) -> Option<ClipboardPay
     super::super::x11::clipboard::read_payload()
 }
 
-/// Like [`write_payload`], acting directly on `window` to avoid a second `&mut` borrow through the registry.
-pub(crate) fn write_payload_on(
-    window: &mut super::WaylandWindow,
-    payload: &ClipboardPayload,
-) -> Result<(), ClipboardError> {
-    if let Ok(mut g) = NATIVE_COPY.lock() {
-        *g = Some(payload.clone());
-    }
-    if window.wayland_set_selection() {
-        return Ok(());
-    }
-    xwayland_write_fallback(payload)
-}
-
 /// The same as [`read_payload`], on a window the caller already holds. See
-/// [`write_payload_on`] for why that matters.
+/// [`write_copy_on`] for why that matters.
 pub(crate) fn read_payload_on(window: &mut super::WaylandWindow) -> Option<ClipboardPayload> {
     if let Ok(guard) = NATIVE_COPY.lock() {
         if let Some(payload) = guard.as_ref() {
@@ -706,7 +666,7 @@ mod tests {
         }
         for fallback in [
             "x11::clipboard::get_clipboard_content",
-            "x11::clipboard::write_to_clipboard",
+            "x11::clipboard::write_copy",
             "x11::clipboard::get_primary_content",
             "x11::clipboard::write_to_primary",
         ] {

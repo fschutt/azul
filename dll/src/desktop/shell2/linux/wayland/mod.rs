@@ -1339,14 +1339,14 @@ impl PlatformWindow for WaylandWindow {
 
     /// Publish clipboard content directly on `self` to avoid re-entrantly
     /// borrowing `&mut WaylandWindow` through the window registry.
-    fn write_clipboard_payload(
+    fn write_clipboard_copy(
         &mut self,
-        payload: &crate::desktop::shell2::common::clipboard::ClipboardPayload,
-    ) -> bool {
-        clipboard::write_payload_on(self, payload).is_ok()
+        copy: &crate::desktop::shell2::common::clipboard::ClipboardCopy,
+    ) -> crate::desktop::shell2::common::clipboard::Published {
+        clipboard::write_copy_on(self, copy)
     }
 
-    /// See [`Self::write_clipboard_payload`].
+    /// See [`Self::write_clipboard_copy`].
     fn read_clipboard_payload(&mut self) -> Option<crate::desktop::shell2::common::clipboard::ClipboardPayload> {
         clipboard::read_payload_on(self)
     }

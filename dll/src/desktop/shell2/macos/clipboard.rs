@@ -11,11 +11,16 @@
 //! is checked before copying bytes so oversized flavors are skipped cheaply.
 
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSPasteboard, NSPasteboardItem};
+use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem};
 use objc2_foundation::{NSArray, NSData, NSString};
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Flavor, Platform};
 
-use super::super::common::{clipboard::MAX_FLAVOR_BYTES, debug_server::LogCategory};
+use super::super::common::{
+    clipboard::{
+        is_secret_mark, secret_marks, ClipboardCopy, Published, Secrecy, MAX_FLAVOR_BYTES,
+    },
+    debug_server::LogCategory,
+};
 use crate::log_warn;
 
 /// Read every flavor on the general pasteboard, returning `None` if empty or unreachable.
@@ -87,40 +92,62 @@ fn take_bytes(data: &NSData, native: &str) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
-/// Publish a payload to the general pasteboard, creating one `NSPasteboardItem` per item index.
+/// Puts `copy` on the general pasteboard, one `NSPasteboardItem` per item index.
 ///
-/// Returns `false` if empty or rejected (`CutToClipboard` gates text deletion on this).
-pub fn write_payload(payload: &ClipboardPayload) -> bool {
+/// A secret carries the mark that clipboard histories honour ([`secret_marks`]) and stays on this Mac: the shared clipboard
+/// does not take it to the person's other devices.
+pub fn write_copy(copy: &ClipboardCopy) -> Published {
+    let payload = copy.payload();
     if payload.is_empty() {
-        return false;
+        return Published::Refused;
     }
     // Publish all items in a single `writeObjects:` call so multi-item payloads
     // are written atomically as separate pasteboard items.
-    let objects: Vec<_> = pasteboard_items(payload)
-        .into_iter()
-        .map(ProtocolObject::from_retained)
-        .collect();
-    if objects.is_empty() {
+    let items = pasteboard_items(payload);
+    if items.is_empty() {
         log_warn!(
             LogCategory::Resources,
             "[macOS] no representation of a {}-flavor payload could be set on a pasteboard item",
             payload.len()
         );
-        return false;
+        return Published::Refused;
     }
+    let answer = match copy.secrecy() {
+        Secrecy::Ordinary => Published::Done,
+        Secrecy::Secret if carries_the_mark(&items) => Published::Done,
+        Secrecy::Secret => Published::Unmarked,
+    };
+    let objects: Vec<_> = items
+        .into_iter()
+        .map(ProtocolObject::from_retained)
+        .collect();
 
     let pasteboard = NSPasteboard::generalPasteboard();
-    // `clearContents` invalidates the previous owner and bumps the change count.
-    pasteboard.clearContents();
-    let written = pasteboard.writeObjects(&NSArray::from_retained_slice(&objects));
-    if !written {
-        log_warn!(
-            LogCategory::Resources,
-            "[macOS] the pasteboard rejected a {}-item write",
-            objects.len()
-        );
+    // Both invalidate the previous owner and bump the change count.
+    match copy.secrecy() {
+        Secrecy::Ordinary => pasteboard.clearContents(),
+        Secrecy::Secret => pasteboard
+            .prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly),
+    };
+    if pasteboard.writeObjects(&NSArray::from_retained_slice(&objects)) {
+        return answer;
     }
-    written
+    log_warn!(
+        LogCategory::Resources,
+        "[macOS] the pasteboard rejected a {}-item write",
+        objects.len()
+    );
+    Published::Refused
+}
+
+/// Whether one of `items` took every mark of a secret.
+fn carries_the_mark(items: &[objc2::rc::Retained<NSPasteboardItem>]) -> bool {
+    items.iter().any(|item| {
+        let types: Vec<String> = item.types().iter().map(|ty| ty.to_string()).collect();
+        secret_marks(Platform::MacOs)
+            .iter()
+            .all(|(mark, _)| types.iter().any(|ty| ty == mark))
+    })
 }
 
 /// Build `NSPasteboardItem` objects grouped by item index in representation order
@@ -142,7 +169,8 @@ pub(super) fn pasteboard_items(
         for entry in group {
             let ty = NSString::from_str(&entry.native);
             let data = NSData::with_bytes(&entry.bytes);
-            if item.setData_forType(&data, &ty) {
+            // An item with nothing but the mark of a secret holds no copy.
+            if item.setData_forType(&data, &ty) && !is_secret_mark(Platform::MacOs, &entry.native) {
                 any = true;
             }
         }
@@ -162,38 +190,30 @@ pub fn get_clipboard_content() -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Write a plain string to the pasteboard.
-pub fn write_to_clipboard(text: &str) -> Result<(), ClipboardError> {
-    let payload = rich_clipboard::encode(
-        &rich_clipboard::RichItem::Text(text.to_owned()),
-        Platform::MacOs,
-    )
-    .map_err(|_| ClipboardError::WriteError)?;
-    if write_payload(&payload) {
-        Ok(())
-    } else {
-        Err(ClipboardError::WriteError)
-    }
-}
-
-/// Errors that can occur during macOS clipboard operations.
-#[derive(Debug, Copy, Clone)]
-pub enum ClipboardError {
-    /// The pasteboard refused every representation of the payload.
-    WriteError,
-}
-
-impl core::fmt::Display for ClipboardError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::WriteError => write!(f, "the macOS pasteboard rejected the write"),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use azul_layout::managers::selection::ClipboardContent;
+
     use super::*;
+
+    /// The items of a copied password carry the mark, those of an ordinary text do not. Only items: the pasteboard of the
+    /// person at this Mac is not touched.
+    #[test]
+    fn the_item_of_a_copied_password_carries_the_mark() {
+        for (concealed, marked) in [(true, true), (false, false)] {
+            let copy = ClipboardCopy::of(&ClipboardContent {
+                plain_text: "hunter2".into(),
+                concealed,
+                ..Default::default()
+            })
+            .expect("a text can be copied");
+            assert_eq!(
+                carries_the_mark(&pasteboard_items(copy.payload())),
+                marked,
+                "concealed: {concealed}"
+            );
+        }
+    }
 
     /// Modern UTIs and their legacy twins on the same item share one dedupe key.
     #[test]

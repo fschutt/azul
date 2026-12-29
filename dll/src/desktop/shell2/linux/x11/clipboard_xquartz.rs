@@ -8,22 +8,10 @@
 
 use std::sync::Mutex;
 
-use rich_clipboard::{decode_payload, encode, ClipboardPayload, Platform, RichItem};
+use rich_clipboard::{decode_payload, ClipboardPayload};
 
 /// Process-local `PRIMARY` selection buffer (no cross-process X selection on macOS).
 static LAST_PRIMARY: Mutex<Option<String>> = Mutex::new(None);
-
-/// Writes `text` to the macOS pasteboard (`CLIPBOARD` via XQuartz) and process-local `PRIMARY`.
-pub fn write_to_clipboard(text: &str) -> Result<(), ClipboardError> {
-    write_to_primary(text)?;
-    let payload = encode(&RichItem::Text(text.to_owned()), Platform::MacOs)
-        .map_err(|_| ClipboardError::WriteFailed)?;
-    if crate::desktop::shell2::macos::clipboard::write_payload(&payload) {
-        Ok(())
-    } else {
-        Err(ClipboardError::WriteFailed)
-    }
-}
 
 /// Stores `text` in the process-local `PRIMARY` selection (X11 select-to-copy).
 pub fn write_to_primary(text: &str) -> Result<(), ClipboardError> {

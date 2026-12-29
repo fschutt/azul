@@ -19,7 +19,10 @@ use azul_layout::{
 };
 
 use super::*;
-use crate::desktop::shell2::common::{clipboard::clipboard_content_to_payload, event::PlatformWindow};
+use crate::desktop::shell2::common::{
+    clipboard::{ClipboardCopy, Published},
+    event::PlatformWindow,
+};
 
 /// The app: a note, and every text its field told it.
 struct Note {
@@ -225,8 +228,8 @@ fn paste_by(window: &mut HeadlessWindow, way: Way, text: &str) {
 }
 
 fn paste_content(window: &mut HeadlessWindow, way: Way, content: ClipboardContent) {
-    let payload = clipboard_content_to_payload(&content).expect("a payload");
-    assert!(window.write_clipboard_payload(&payload));
+    let copy = ClipboardCopy::of(&content).expect("a copy");
+    assert_eq!(window.write_clipboard_copy(&copy), Published::Done);
     window.snapshot_window_state_baseline("test.paste");
     match way {
         Way::Callback => {

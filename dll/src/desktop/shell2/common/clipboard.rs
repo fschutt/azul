@@ -29,6 +29,139 @@ const PX_PER_PT: f32 = 4.0 / 3.0;
 /// decode limits handle any post-decode amplification (such as 8-bit `CF_DIB` expansion to RGBA).
 pub const MAX_FLAVOR_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Whether the clipboard histories of a system may keep a copy. Whoever copies has to say it: without it there is no
+/// [`ClipboardCopy`], and nothing else goes onto a clipboard.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Secrecy {
+    /// What a person copies all day. A history keeps it.
+    Ordinary,
+    /// A password or a key. A history leaves it out, and it does not go to the person's other devices.
+    Secret,
+}
+
+/// What became of a copy.
+#[must_use = "a cut deletes only what is on the clipboard, and a secret without its mark is worth a warning"]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Published {
+    /// It is on the clipboard, and a secret carries the mark of this system.
+    Done,
+    /// A secret is on the clipboard without a mark: this system knows none, or did not take it. A history may keep it.
+    Unmarked,
+    /// It is not on the clipboard.
+    Refused,
+}
+
+impl Published {
+    /// Whether the copy can be pasted: what a cut asks before it deletes the text.
+    #[must_use]
+    pub const fn is_on_clipboard(self) -> bool {
+        match self {
+            Self::Done | Self::Unmarked => true,
+            Self::Refused => false,
+        }
+    }
+}
+
+/// What goes onto a clipboard: every flavour of a content, and whether it is a secret.
+///
+/// The marks of the system ([`secret_marks`]) are put in here and nowhere else. A transport that hands over all flavours hands
+/// them over too; one that builds something of its own (X11, Android, iOS) asks [`Self::secrecy`].
+#[derive(Clone)]
+pub struct ClipboardCopy {
+    payload: ClipboardPayload,
+    secrecy: Secrecy,
+}
+
+impl ClipboardCopy {
+    /// `content` as this system's clipboard takes it. `None` when it cannot be encoded.
+    pub fn of(content: &ClipboardContent) -> Option<Self> {
+        let mut payload = clipboard_content_to_payload(content)?;
+        let secrecy = if content.concealed {
+            Secrecy::Secret
+        } else {
+            Secrecy::Ordinary
+        };
+        match secrecy {
+            Secrecy::Ordinary => {}
+            Secrecy::Secret => {
+                for (native, bytes) in secret_marks(payload.platform()) {
+                    payload.push(rich_clipboard::ClipboardItem::new(*native, bytes.to_vec()));
+                }
+            }
+        }
+        Some(Self { payload, secrecy })
+    }
+
+    /// The flavours, and the marks of a secret behind them.
+    #[must_use]
+    pub const fn payload(&self) -> &ClipboardPayload {
+        &self.payload
+    }
+
+    #[must_use]
+    pub const fn secrecy(&self) -> Secrecy {
+        self.secrecy
+    }
+
+    /// The richest flavour as plain text, for a transport that carries only text.
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    #[must_use]
+    pub fn plain_text(&self) -> Option<String> {
+        payload_plain_text(&self.payload)
+    }
+}
+
+/// Names the flavours and never what is in them: a copy may be a password, and this text ends in a log.
+impl core::fmt::Debug for ClipboardCopy {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let flavours: Vec<&str> = self
+            .payload
+            .items()
+            .iter()
+            .map(|item| item.native.as_str())
+            .collect();
+        f.debug_struct("ClipboardCopy")
+            .field("secrecy", &self.secrecy)
+            .field("flavours", &flavours)
+            .finish()
+    }
+}
+
+/// The names under which a Unix desktop offers `payload` to other programs: the name of every flavour, and beside plain text
+/// the two names from before MIME that older programs and terminals ask for ([`bytes_offered_as`] answers to them).
+#[cfg(any(target_os = "linux", test))]
+pub fn offered_names(payload: &ClipboardPayload) -> Vec<String> {
+    let mut names: Vec<String> = payload
+        .items()
+        .iter()
+        .map(|item| item.native.clone())
+        .collect();
+    let has_plain_text = payload
+        .items()
+        .iter()
+        .any(|item| Flavor::from_mime(&item.native) == Flavor::PlainText);
+    if has_plain_text {
+        for legacy in ["UTF8_STRING", "text/plain"] {
+            if !names.iter().any(|name| name == legacy) {
+                names.push(legacy.to_owned());
+            }
+        }
+    }
+    names
+}
+
+/// The bytes for a program that asks for `name`. Compared as a flavour, so that `UTF8_STRING` and `text/plain` get the
+/// `text/plain;charset=utf-8` bytes.
+#[cfg(any(target_os = "linux", test))]
+pub fn bytes_offered_as<'a>(payload: &'a ClipboardPayload, name: &str) -> Option<&'a [u8]> {
+    let wanted = Flavor::from_mime(name);
+    payload
+        .items()
+        .iter()
+        .find(|item| Flavor::from_mime(&item.native) == wanted)
+        .map(|item| item.bytes.as_slice())
+}
+
 /// Read the OS clipboard as a typed payload for `window` (`PlatformWindow::registry_window_id`,
 /// or `0` if none). Most platforms ignore `window`; Wayland requires it to look up the seat's
 /// `wl_data_device` and input serial (`linux/wayland/clipboard.rs::route_selection`).
@@ -83,46 +216,40 @@ fn asking_window(window: u64) -> Option<crate::desktop::shell2::linux::registry:
     (window != 0).then_some(window)
 }
 
-/// Publish a typed payload to the OS clipboard for `window` (`0` if none; Wayland requires the
-/// source window's `wl_data_source` and input serial).
+/// Puts `copy` on the clipboard of the system for `window` (`0` if none; Wayland needs the `wl_data_source` and the input serial
+/// of the window that copies).
 ///
-/// Returns `true` only if accepted by the platform transport (`CutToClipboard` skips deletion on failure).
-pub fn set_system_clipboard(window: u64, payload: &ClipboardPayload) -> bool {
+/// A cut deletes its text only when the answer [is on the clipboard](Published::is_on_clipboard).
+pub fn set_system_clipboard(window: u64, copy: &ClipboardCopy) -> Published {
     let _ = window;
     // macOS and Windows publish every fan-out flavor so rich editors preserve styling.
     #[cfg(target_os = "macos")]
     {
-        crate::desktop::shell2::macos::clipboard::write_payload(payload)
+        crate::desktop::shell2::macos::clipboard::write_copy(copy)
     }
     #[cfg(target_os = "windows")]
     {
-        crate::desktop::shell2::windows::clipboard::write_payload(payload)
+        crate::desktop::shell2::windows::clipboard::write_copy(copy)
     }
     #[cfg(target_os = "linux")]
     {
-        // Wayland publishes the full fan-out natively; X11 selection owners serve one target, so
-        // write the decoded plain-text representation there.
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            crate::desktop::shell2::linux::wayland::clipboard::write_payload(
+            crate::desktop::shell2::linux::wayland::clipboard::write_copy(
                 asking_window(window),
-                payload,
+                copy,
             )
-            .is_ok()
         } else {
-            let Some(text) = payload_plain_text(payload) else {
-                return false;
-            };
-            crate::desktop::shell2::linux::x11::clipboard::write_to_clipboard(&text).is_ok()
+            crate::desktop::shell2::linux::x11::clipboard::write_copy(copy)
         }
     }
     #[cfg(target_os = "ios")]
     {
-        crate::desktop::shell2::ios::clipboard::write_payload(payload)
+        crate::desktop::shell2::ios::clipboard::write_copy(copy)
     }
     // Android `ClipData.newHtmlText` supports HTML plus plain-text fallback.
     #[cfg(target_os = "android")]
     {
-        crate::desktop::shell2::android::clipboard::write_payload(payload)
+        crate::desktop::shell2::android::clipboard::write_copy(copy)
     }
     #[cfg(not(any(
         target_os = "windows",
@@ -132,8 +259,8 @@ pub fn set_system_clipboard(window: u64, payload: &ClipboardPayload) -> bool {
         target_os = "android"
     )))]
     {
-        let _ = payload;
-        false
+        let _ = copy;
+        Published::Refused
     }
 }
 
@@ -150,7 +277,8 @@ fn payload_plain_text(payload: &ClipboardPayload) -> Option<String> {
     item.plain_text().map(str::to_owned)
 }
 
-/// Convert [`ClipboardContent`] into a multi-flavor [`ClipboardPayload`].
+/// Convert [`ClipboardContent`] into a multi-flavor [`ClipboardPayload`]: what a drag carries. A copy is a [`ClipboardCopy`],
+/// which also says whether it is a secret.
 ///
 /// Returns `None` only on encoding failure; empty content encodes as empty plain text so an empty
 /// copy still clears the clipboard.
@@ -186,7 +314,7 @@ fn has_text(content: &ClipboardContent) -> bool {
         || content.html.is_some()
 }
 
-/// Encode `content`'s files, image, link, and concealed markers for `platform`.
+/// Encode `content`'s files, image and link for `platform`.
 fn extra_items(content: &ClipboardContent, platform: Platform) -> Vec<rich_clipboard::ClipboardItem> {
     let mut items = Vec::new();
     let mut add = |item: RichItem| {
@@ -210,17 +338,13 @@ fn extra_items(content: &ClipboardContent, platform: Platform) -> Vec<rich_clipb
     if let Some(link) = content.link.as_ref() {
         add(RichItem::Link(rich_clipboard::Link::to_url(link.as_str())));
     }
-    if content.concealed {
-        for (native, bytes) in concealed_markers(platform) {
-            items.push(rich_clipboard::ClipboardItem::new(*native, bytes.to_vec()));
-        }
-    }
     items
 }
 
-/// Platform-specific concealed-content markers to exclude clipboard entries from history/cloud sync
-/// (`nspasteboard.org` on macOS, DWORD 0 formats on Windows, KDE/Wayland password hint on Unix).
-fn concealed_markers(platform: Platform) -> &'static [(&'static str, &'static [u8])] {
+/// The marks that say "this is a secret" on `platform`, as further flavours beside the copied one: `nspasteboard.org` on macOS,
+/// DWORD 0 for the history and the cloud on Windows, the hint of KDE's password manager on Unix, which Klipper and the other
+/// histories honour. Android and iOS have no such flavour, their transports say it in the call.
+pub fn secret_marks(platform: Platform) -> &'static [(&'static str, &'static [u8])] {
     match platform {
         Platform::MacOs => &[("org.nspasteboard.ConcealedType", b"")],
         Platform::Windows => &[
@@ -232,11 +356,19 @@ fn concealed_markers(platform: Platform) -> &'static [(&'static str, &'static [u
     }
 }
 
-/// Whether the source marked `payload` concealed ([`concealed_markers`]).
-fn is_concealed(payload: &ClipboardPayload) -> bool {
-    concealed_markers(payload.platform())
+/// Whether `native` is one of the marks of `platform` and not a flavour that somebody pastes.
+pub fn is_secret_mark(platform: Platform, native: &str) -> bool {
+    secret_marks(platform)
         .iter()
-        .any(|(marker, _)| payload.items().iter().any(|i| i.native == *marker))
+        .any(|(mark, _)| *mark == native)
+}
+
+/// Whether the source marked `payload` as a secret ([`secret_marks`]).
+fn is_concealed(payload: &ClipboardPayload) -> bool {
+    payload
+        .items()
+        .iter()
+        .any(|item| is_secret_mark(payload.platform(), &item.native))
 }
 
 /// The clipboard as a callback reads it outside a paste
@@ -842,7 +974,9 @@ mod tests {
             concealed: true,
             ..Default::default()
         };
-        let payload = clipboard_content_to_payload(&content).expect("encodes");
+        let copy = ClipboardCopy::of(&content).expect("encodes");
+        assert_eq!(copy.secrecy(), Secrecy::Secret);
+        let payload = copy.payload();
         let natives: Vec<&str> = payload.items().iter().map(|i| i.native.as_str()).collect();
         let marker = match Platform::native() {
             Platform::MacOs => "org.nspasteboard.ConcealedType",
@@ -850,15 +984,68 @@ mod tests {
             Platform::Unix => "x-kde-passwordManagerHint",
         };
         assert!(natives.contains(&marker), "{natives:?}");
-        let back = payload_to_clipboard_content(&payload).expect("decodes");
+        let back = payload_to_clipboard_content(payload).expect("decodes");
         assert!(back.concealed);
         assert_eq!(back.plain_text.as_str(), "hunter2");
 
-        let plain = clipboard_content_to_payload(&ClipboardContent {
+        let plain = ClipboardCopy::of(&ClipboardContent {
             plain_text: "hello".into(),
             ..Default::default()
         })
         .expect("encodes");
-        assert!(!payload_to_clipboard_content(&plain).expect("decodes").concealed);
+        assert_eq!(plain.secrecy(), Secrecy::Ordinary);
+        assert!(
+            !payload_to_clipboard_content(plain.payload())
+                .expect("decodes")
+                .concealed
+        );
+    }
+
+    /// A program on a Unix desktop finds the hint among the names and reads `secret` under it; the text answers to its old
+    /// names too, and to a name that was never offered nothing comes.
+    #[test]
+    fn a_history_that_asks_a_secret_copy_for_the_hint_reads_secret() {
+        let mut payload = ClipboardPayload::new(Platform::Unix);
+        payload.push(rich_clipboard::ClipboardItem::new(
+            "text/plain;charset=utf-8",
+            b"hunter2".to_vec(),
+        ));
+        for (native, bytes) in secret_marks(Platform::Unix) {
+            payload.push(rich_clipboard::ClipboardItem::new(*native, bytes.to_vec()));
+        }
+        let names = offered_names(&payload);
+        assert!(
+            names.iter().any(|name| name == "x-kde-passwordManagerHint"),
+            "{names:?}"
+        );
+        assert_eq!(
+            bytes_offered_as(&payload, "x-kde-passwordManagerHint"),
+            Some(&b"secret"[..])
+        );
+        for text in ["UTF8_STRING", "text/plain", "text/plain;charset=utf-8"] {
+            assert!(names.iter().any(|name| name == text), "{text} in {names:?}");
+            assert_eq!(
+                bytes_offered_as(&payload, text),
+                Some(&b"hunter2"[..]),
+                "{text}"
+            );
+        }
+        assert_eq!(bytes_offered_as(&payload, "text/html"), None);
+    }
+
+    /// A log line about a copy names its flavours. The password itself is in no log.
+    #[test]
+    fn a_copy_in_a_log_line_does_not_show_the_password() {
+        let copy = ClipboardCopy::of(&ClipboardContent {
+            plain_text: "hunter2".into(),
+            concealed: true,
+            ..Default::default()
+        })
+        .expect("encodes");
+        let line = format!("{copy:?}");
+        assert!(line.contains("Secret"), "{line}");
+        assert!(!line.contains("hunter2"), "{line}");
+        // The bytes as numbers, as a derived `Debug` prints them ("104, 117" is "hu").
+        assert!(!line.contains("104, 117"), "{line}");
     }
 }

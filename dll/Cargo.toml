@@ -176,6 +176,8 @@ libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11-clipboard = { version = "0.9.3", optional = true }
+# The owner of the clipboard for a copied secret (shell2/linux/x11/secret_owner.rs); `x11-clipboard` is built on the same crate.
+x11rb = { version = "0.13.2", optional = true }
 accesskit_unix = { version = "0.24", optional = true }
 # Talks to GeoClue2 over D-Bus. Always there on Linux, because geolocation/linux.rs always compiles.
 zbus = "5"
@@ -690,6 +692,7 @@ _internal_deps = [
     "dep:png",
     # Platform-specific clipboard transports + the shared payload/codec layer
     "x11-clipboard",
+    "dep:x11rb",
     "clipboard-win",
     "dep:rich-clipboard",
     "dep:rclip-core",
