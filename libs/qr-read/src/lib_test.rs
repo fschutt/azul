@@ -67,6 +67,15 @@ impl Sheet {
         }
     }
 
+    /// Half the size, each pixel the mean of four: what AzCompanion makes of a frame of the camera.
+    fn halved(&self) -> Self {
+        let (width, height) = (self.width / 2, self.height / 2);
+        let at = |x: usize, y: usize| u32::from(self.luma[y * self.width + x]);
+        let mean = |x: usize, y: usize| ((at(x, y) + at(x + 1, y) + at(x, y + 1) + at(x + 1, y + 1)) / 4) as u8;
+        let luma = (0..width * height).map(|i| mean(i % width * 2, i / width * 2)).collect();
+        Self { width, height, luma }
+    }
+
     fn read(&self) -> Vec<String> {
         read(self.width, self.height, &self.luma)
     }
@@ -115,6 +124,26 @@ fn a_code_is_read_turned_from_the_side_and_in_a_mirror() {
             ((u + v * shear) / scale + half, v / scale + half)
         });
         assert_eq!(sheet.read(), [text], "scale {scale}, {angle} degrees, shear {shear}, depth {far}, mirror {mirror}");
+    }
+}
+
+/// The pairing code of AzReview, held so far away that a module is three pixels wide. The edges between black and white are grey there, a
+/// corner of a mark is seen one pixel off, and the small mark in the fourth corner was taken for something else.
+#[test]
+fn a_code_whose_modules_are_three_pixels_wide_is_read() {
+    let text = format!("azrv2:{}:e9e64acf:{}", "07".repeat(32), "t".repeat(60));
+    let half = modules(&text) / 2.0;
+    for (width, height, scale, angle, shear) in
+        [(720_usize, 1280_usize, 6.0_f32, 0.0_f32, 0.0_f32), (460, 460, 6.5, -5.0, 0.05), (460, 460, 6.5, 0.0, 0.05), (460, 460, 6.5, 8.0, 0.12)]
+    {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let mut sheet = Sheet::new(width, height);
+        sheet.code(&text, |x, y| {
+            let (x, y) = (x - width as f32 / 2.0, y - height as f32 / 2.0);
+            let (u, v) = (x * cos + y * sin, y * cos - x * sin);
+            ((u + v * shear) / scale + half, v / scale + half)
+        });
+        assert_eq!(sheet.halved().read(), [text.as_str()], "scale {scale}, {angle} degrees, shear {shear}");
     }
 }
 
