@@ -473,6 +473,8 @@ pub mod open_files;
 /// A locator is a path, an Android `content://` tree or an iOS bookmarked folder; the failures say what to do next. The behaviour is
 /// `azul-layout`'s.
 pub mod documents;
+/// Loads a library of Windows from the folder of Windows, never from beside the program.
+pub mod system_dll;
 /// Built-in user-agent default stylesheet.
 pub mod ua_css;
 /// Default font/text constants and small geometry helpers for layout.

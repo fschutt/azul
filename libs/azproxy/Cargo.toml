@@ -90,6 +90,8 @@ azlin-mesh = { path = "../mesh" }
 azlin-watch = { path = "../watch" }
 # The pictures as AVIF and WebP, for `package` and `deploy` on the computer of the owner.
 azlin-optimize = { path = "../optimize", features = ["site"], optional = true }
+# Windows: the first act of the program and its import list, so that no library beside it is loaded in place of one of Windows.
+azlin-system-dll = { path = "../system-dll" }
 # A program that is started for its output (`git`, `tasklist`) opens no console window beside AzWorkspace on Windows.
 azlin-start-mode = { path = "../start-mode" }
 # The question "who is there?" on the local network, the same for azci and AzWorkspace.

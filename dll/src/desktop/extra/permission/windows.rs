@@ -77,7 +77,7 @@ fn read_consent_value(root: Hkey, subkey: &str) -> Option<String> {
         *mut u32,               // pcbData
     ) -> i32;
 
-    let lib = unsafe { libloading::Library::new("advapi32.dll") }.ok()?;
+    let lib = crate::desktop::system_library("advapi32.dll").ok()?;
     let reg_get_value: libloading::Symbol<'_, RegGetValueW> =
         unsafe { lib.get(b"RegGetValueW\0") }.ok()?;
 

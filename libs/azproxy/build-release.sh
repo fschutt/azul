@@ -49,8 +49,16 @@ cargo run --locked --release -p azul-doc -- codegen all
 features=(--features desktop)
 [ -z "$exe" ] || features=(--no-default-features --features desktop)
 # a panic unwinds, as in the programs for servers: it costs one request (libs/azrun/src/fault.rs)
-CARGO_PROFILE_RELEASE_PANIC=unwind RUSTFLAGS="$flags" cargo build --locked --release -p azlin-azproxy "${features[@]}"
+build=(cargo build)
+linker=()
+if [ -n "$exe" ]; then
+  # Windows takes the libraries of the import list from its own folder, and not from beside the program, where a web page can have saved one
+  build=(cargo rustc)
+  linker=(-- -C link-arg=/DEPENDENTLOADFLAG:0x800)
+fi
+CARGO_PROFILE_RELEASE_PANIC=unwind RUSTFLAGS="$flags" "${build[@]}" --locked --release -p azlin-azproxy --bin azproxy "${features[@]}" ${linker[@]+"${linker[@]}"}
 cp "target/release/azproxy$exe" "$out/$name$exe"
+[ -z "$exe" ] || python3 -I scripts/ci/windows_imports.py --flag-counts "$out/$name$exe"
 
 sha() {
   if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
