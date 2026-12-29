@@ -14,8 +14,9 @@
 //! | [`CREDENTIAL_CERT_V1`] | the body of a certificate | the metadata group's identity key |
 //! | [`KEY_PROBE_V1`] | the probe of a new key of the metadata group | the new key itself |
 //!
-//! `azlin-credential-cert-v1` is new (DRIFT D-11): section 2.5's list has no certificate. Every domain
-//! is a constant ([`ALL_DOMAINS`] lists them, and a test runs `Domain::is_wellformed` over the list).
+//! Every domain is a constant ([`ALL_DOMAINS`] lists them, and a test runs `Domain::is_wellformed` over
+//! the list). planning/tables.md, section 2.5 "the signed documents and the bytes a signature covers", has
+//! every field and every byte, so that somebody can check a document with another library.
 //!
 //! The wire form of each structure is a CBOR map with unsigned-integer keys (the keys are constants of
 //! the module that owns the structure). A signed structure keeps the EXACT bytes the signature covers
@@ -41,8 +42,7 @@ pub const MEMBER_ASSERT_V1: Domain = Domain::new("azlin-member-assert-v1");
 /// The domain of an entitlement's claims: `azlin-entitlement-v2` (section 2.5).
 pub const ENTITLEMENT_V2: Domain = Domain::new("azlin-entitlement-v2");
 
-/// The domain of a certificate's body: `azlin-credential-cert-v1`. NEW (DRIFT D-11): section 2.5's
-/// list names no certificate, so S5b registers it as `Proposed` (W1/CONFLICTS.md C-12).
+/// The domain of a certificate's body: `azlin-credential-cert-v1` (section 2.5).
 pub const CREDENTIAL_CERT_V1: Domain = Domain::new("azlin-credential-cert-v1");
 
 /// The domain of the probe of a new key: `azlin-key-probe-v1`. A domain of its own, so that a probe is

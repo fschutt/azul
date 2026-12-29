@@ -967,6 +967,11 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
 the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas and
 golden fixtures[^golden-fixtures].
 
+**What a signature covers**: the domain string, a zero byte and the structure's bytes as they arrived. A signature is a
+set of two, Ed25519[^ed25519] and ML-DSA-87[^ml-dsa], and both have to hold. Each of the two also covers the names of
+both keys, so neither can be taken out of its set and shown alone or beside another one.
+(full table: tables.md, 2.5 signed documents)
+
 ### 2.6 Write modes (a), (b), (c)
 
 ```mermaid
