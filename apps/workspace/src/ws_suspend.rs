@@ -7,8 +7,7 @@
 //!
 //! The timer asks twice at every step: what the clock on the wall says, and how long the program ran. On a Mac and on Linux the
 //! second one stands still while the computer sleeps, on Android too, so the difference is the time it was away, and a step that comes
-//! late because
-//! the program was busy has no difference.
+//! late because the program was busy has no difference.
 //!
 //! On Windows the second clock goes on during the sleep (`QueryPerformanceCounter`), and on an iPhone an app that is held while the
 //! phone is awake has both clocks running. There the steps themselves are the clock: they come every [`STEP`], and one that is more
