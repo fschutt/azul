@@ -441,6 +441,56 @@ fn two_with_the_same_name_are_shown_with_a_part_of_their_id() {
     assert_eq!(incoming_view(&s).map(|view| view.name), Some(with_id("Ben", CARL)));
 }
 
+/// The person with endpoint id `id` takes the call that Ada makes to them, on connection `handle`, and calls themselves `name`.
+fn takes_the_call(s: &mut MeetState, handle: u64, id: &str, name: &str) {
+    s.direct.outgoing = Some(Outgoing {
+        who: at(id),
+        handle: Some(handle),
+        words: String::new(),
+        since_ms: 0,
+        accepted_meanwhile: Vec::new(),
+    });
+    assert!(on_message(s, handle, DirectMsg::Accept { name: name.into(), ticket: id.into() }));
+    assert!(s.direct.in_call_with(handle));
+}
+
+/// The names in the list of recent calls, after the call and after AzMeet was closed.
+fn recent_names(s: &mut MeetState) -> Vec<String> {
+    s.direct.end_call();
+    s.direct.recents = direct::recents_from_text(&direct::recents_to_text(&s.direct.recents));
+    view(s).recents.into_iter().map(|call| call.name).collect()
+}
+
+/// Carl calls himself Ben. In the call he stands with his id, and so he does where Ada can call him again.
+#[test]
+fn a_recent_call_has_the_id_that_stood_behind_the_name_in_the_call() {
+    // Ben is in the call when Carl comes into it
+    let mut s = in_a_call_with_ben();
+    takes_the_call(&mut s, 5, CARL, "Ben");
+    assert_eq!(remote_name(&s, CARL), direct::with_id("Ben", CARL));
+    assert_eq!(recent_names(&mut s), [direct::with_id("Ben", CARL)]);
+    // Ben was called first, and stands with his id from the moment on when the other one comes
+    let mut s = ada();
+    takes_the_call(&mut s, 2, BEN, "Ben");
+    assert_eq!(view(&s).recents.first().map(|call| call.name.as_str()), Some("Ben"));
+    takes_the_call(&mut s, 5, CARL, "Веn");
+    assert_eq!(recent_names(&mut s), [direct::with_id("Веn", CARL), direct::with_id("Ben", BEN)]);
+    // the same when Ben brings him in
+    let mut s = ada();
+    takes_the_call(&mut s, 2, BEN, "Ben");
+    carl_comes_in_as(&mut s, "ben");
+    assert_eq!(recent_names(&mut s), [direct::with_id("Ben", BEN)]);
+    // Ada has another name by the time she reads the list: what stood there stays
+    let mut s = ada();
+    takes_the_call(&mut s, 5, CARL, "Ada");
+    s.name = "Dora".to_string();
+    assert_eq!(recent_names(&mut s), [direct::with_id("Ada", CARL)]);
+    let mut s = ada();
+    takes_the_call(&mut s, 5, CARL, "Carl");
+    s.name = "Carl".to_string();
+    assert_eq!(recent_names(&mut s), ["Carl"]);
+}
+
 /// Ada is asked about nobody who is in the call already: a second yes put them in it twice, or left a row that waits for ever.
 #[test]
 fn whoever_is_in_the_call_is_not_asked_about_again() {

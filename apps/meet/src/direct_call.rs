@@ -15,7 +15,7 @@
 //! `AZMEET_DIRECT_BUSY <name>`, `AZMEET_DIRECT_JOINED <name>`, `AZMEET_DIRECT_LEFT <name>`.
 
 use super::*;
-use crate::direct::{self, AddressForm, Answer, DirectMsg, Incoming, Knock, Named, Outgoing, Person, Question, Recent, RosterPeer, Way};
+use crate::direct::{self, AddressForm, Answer, DirectMsg, Incoming, Knock, Mark, Named, Outgoing, Person, Question, Recent, RosterPeer, Way};
 use crate::reachable::{Claim, Reachable};
 
 /// This endpoint's id, empty while it is not bound.
@@ -92,9 +92,42 @@ fn now_secs() -> i64 {
     i64::try_from(wall_ms() / 1000).unwrap_or(i64::MAX)
 }
 
-/// Keeps `call` among the recent calls, in the settings.
-fn remember_call(s: &mut MeetState, call: Recent) {
+/// Keeps the call with `person` among the recent calls, in the settings.
+fn remember_call(s: &mut MeetState, person: &Person, outgoing: bool) {
+    let call = Recent {
+        name: person.name.clone(),
+        mark: mark_of(s, person.who.id(), &person.name),
+        address: person.who.address().to_string(),
+        at: now_secs(),
+        outgoing,
+    };
     direct::remember(&mut s.direct.recents, call);
+    keep_recents(s);
+}
+
+/// Somebody came into the call: whom it shows with an id from now on stands with it among the recent calls too.
+fn mark_recents(s: &mut MeetState) {
+    let marks: Vec<(String, Mark)> = s
+        .direct
+        .people
+        .iter()
+        .map(|(_, person)| (person.who.address().to_string(), mark_of(s, person.who.id(), &person.name)))
+        .filter(|(_, mark)| *mark != Mark::Nothing)
+        .collect();
+    let mut changed = false;
+    for (address, mark) in marks {
+        if let Some(call) = s.direct.recents.iter_mut().find(|call| call.address == address && call.mark == Mark::Nothing) {
+            call.mark = mark;
+            changed = true;
+        }
+    }
+    if changed {
+        keep_recents(s);
+    }
+}
+
+/// Has the settings keep the recent calls.
+fn keep_recents(s: &mut MeetState) {
     let text = direct::recents_to_text(&s.direct.recents);
     remember(s, |prefs| prefs.direct_calls = Some(text));
 }
@@ -222,6 +255,7 @@ fn join(s: &mut MeetState, node_id: &str) -> bool {
     println!("AZMEET_DIRECT_JOINED {}", person.name);
     eprintln!("[azmeet] {}: {} joined the direct call", s.name, person.name);
     s.direct.people.push((handle, person));
+    mark_recents(s);
     say_words(s, node_id);
     let waited = s.pending.iter().position(|p| p.handle == handle).map(|pos| s.pending.remove(pos));
     accept_peer(s, handle, node_id.to_string());
@@ -415,17 +449,9 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: &str) -> bool
         Some(endpoint) => Reachable::claimed(endpoint, out.who.id(), ticket).or(out.who.clone()),
         None => out.who.clone(),
     };
-    remember_call(
-        s,
-        Recent {
-            name: name.clone(),
-            address: who.address().to_string(),
-            at: now_secs(),
-            outgoing: true,
-        },
-    );
-    let crossed = out.crosses(who.id()) && s.direct.people.iter().any(|(_, p)| p.who.is(who.id()));
     let person = Person { who, name };
+    remember_call(s, &person, true);
+    let crossed = out.crosses(person.who.id()) && s.direct.people.iter().any(|(_, p)| p.who.is(person.who.id()));
     if crossed {
         // Two who called each other are in the call on both connections: both sides keep the same one.
         match direct::Stays::of(&own_id(s), person.who.id()) {
@@ -540,6 +566,7 @@ fn start_call(s: &mut MeetState, handle: u64, person: Person, words: String) -> 
     eprintln!("[azmeet] {}: in a direct call with {}", s.name, person.name);
     let id = person.who.id().to_string();
     s.direct.people.push((handle, person));
+    mark_recents(s);
     say_words(s, &id);
     accept_peer(s, handle, id)
 }
@@ -593,18 +620,27 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
 
 // ==== What the window shows ====
 
-/// The name `name` of the person with endpoint id `id`, as the window shows it in a direct call. Everybody chooses their own, so two
-/// people can have the same one, or this side's: then the beginning of their id stands behind it. So it does behind a name that looks
+/// What stands behind the name `name` of the person with endpoint id `id` in a direct call. Everybody chooses their own, so two
+/// people can have the same one, or this side's: then it is the beginning of their id. So it is for a name that looks
 /// as if it had one already ([`direct::needs_id`]): an id at the end of a name is always the real one.
-fn told_apart(s: &MeetState, id: &str, name: &str) -> String {
+fn mark_of(s: &MeetState, id: &str, name: &str) -> Mark {
     let shown = ui::person_name(name);
     let marked = direct::needs_id(&shown)
         || direct::same_name(&shown, &ui::person_name(&s.name))
         || s.direct.names_beside(id).any(|other| direct::same_name(&shown, &ui::person_name(other)));
     if marked {
-        direct::with_id(&shown, id)
+        Mark::Id(id.to_string())
     } else {
-        name.to_string()
+        Mark::Nothing
+    }
+}
+
+/// The name `name` of the person with endpoint id `id`, as the window shows it in a direct call ([`mark_of`]).
+fn told_apart(s: &MeetState, id: &str, name: &str) -> String {
+    match mark_of(s, id, name) {
+        // (the word for somebody without a name gets into the window's language where it shows)
+        Mark::Nothing => name.to_string(),
+        mark @ Mark::Id(_) => mark.behind(&ui::person_name(name)),
     }
 }
 
@@ -646,7 +682,7 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
         .recents
         .iter()
         .map(|r| ui::RecentRow {
-            name: ui::person_name(&r.name),
+            name: r.mark.behind(&ui::person_name(&r.name)),
             address: r.address.clone(),
             when: times::at_text(r.at, local_offset_at(u64::try_from(r.at).unwrap_or(0))),
             outgoing: r.outgoing,
@@ -929,15 +965,7 @@ fn take_call(mut data: RefAny, mut info: CallbackInfo, handle: u64) -> Update {
             send(s, handle, &DirectMsg::Expect { peer: (&newcomer).into() });
         }
     }
-    remember_call(
-        s,
-        Recent {
-            name: newcomer.name.clone(),
-            address: newcomer.who.address().to_string(),
-            at: now_secs(),
-            outgoing: false,
-        },
-    );
+    remember_call(s, &newcomer, false);
     start_call(s, call.handle, newcomer, call.words);
     save_prefs(s, &mut info);
     drop(guard);

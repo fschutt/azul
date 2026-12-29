@@ -221,12 +221,13 @@ window).
   their endpoint id behind it (`direct::same_name`). A name with brackets always is
   (`direct::needs_id`), so nobody can write an id of their own there. So is a name with a blank sign
   that takes up room (U+2800, U+3164), which would push the rest of the name out of a tile.
-  Letters that look alike count as the same ones (`azlin_lookalike::name_as_read`): a Cyrillic "a" in "Carl", or a capital "I"
-  for the "l". Accents do not count either, so "Zoë" and "Zoe" get their ids in a call that has both.
-  Alone, "Zoë", "Иван" and "Jürgen" stand as they are.
+  Letters that look alike count as the same ones (`azlin_lookalike::name_as_read`): a Cyrillic "a"
+  in "Carl", or a capital "I" for the "l". Accents do not count either, so "Zoë" and "Zoe" get their
+  ids in a call that has both. Alone, "Zoë", "Иван" and "Jürgen" stand as they are.
 - **Recent calls.** The screen lists the last ten direct calls (who, when, which way) with Call
   again; they are kept in this device's settings (`meet/settings.json`, `direct_calls`), never
-  sent anywhere.
+  sent anywhere. An id that stood behind a name in the call stands there too. It is kept with the
+  call (`direct::Mark`), as nobody knows later who else was in it.
 
 On the wire every direct-call message is a reliable iroh message of kind `9` (next to the media
 kinds; `8` is kept for chat records): the kind byte, a version byte, then JSON - `hello {name,

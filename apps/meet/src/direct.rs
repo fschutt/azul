@@ -225,6 +225,27 @@ pub fn with_id(name: &str, id: &str) -> String {
     format!("{}{more} ({id})", front.trim_end())
 }
 
+/// What stands behind a person's name in a direct call, and in the list of recent calls from then on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    /// The name stands alone: nobody else had the same one, and it needs no id ([`needs_id`]).
+    Nothing,
+    /// The beginning of this endpoint id ([`with_id`]).
+    Id(String),
+}
+
+impl Mark {
+    /// `name` as it stands with this mark.
+    #[must_use]
+    pub fn behind(&self, name: &str) -> String {
+        match self {
+            Self::Nothing => name.to_string(),
+            Self::Id(id) => with_id(name, id),
+        }
+    }
+}
+
 /// Words with a name in two parts: before the id that [`with_id`] put behind the name, and from the id on ("Carl", "(1398f62c6d)'s
 /// screen"). A narrow place cuts the first part off and never the second.
 #[must_use]
@@ -296,6 +317,8 @@ pub fn address(form: AddressForm, ticket: &str, relay_ticket: &str, id: &str) ->
 pub struct Recent {
     /// The other person's name.
     pub name: String,
+    /// What stood behind it in the call. Who else was there is not known any more when the list shows.
+    pub mark: Mark,
     /// The address to call them again: their ticket.
     pub address: String,
     /// When, seconds since 1970.
@@ -672,7 +695,7 @@ mod tests {
 
     #[test]
     fn a_recent_call_goes_first_once_and_the_list_stays_short() {
-        let call = |name: &str, address: &str, at: i64| Recent { name: name.into(), address: address.into(), at, outgoing: true };
+        let call = |name: &str, address: &str, at: i64| Recent { name: name.into(), mark: Mark::Nothing, address: address.into(), at, outgoing: true };
         let mut recents = Vec::new();
         remember(&mut recents, call("Ben", "b", 1));
         remember(&mut recents, call("Cleo", "c", 2));
