@@ -10,7 +10,7 @@ use azul::{
 };
 use azul_appkit::l10n::{label, t_args, Arg};
 
-use crate::{ids, meet_rooms, settings, CalState};
+use crate::{ids, meet_rooms, meeting::JoinAt, settings, CalState};
 
 /// The servers the person agreed to, the last one first, apart by spaces.
 const AGREED_KEY: &str = "joined_servers=";
@@ -69,23 +69,30 @@ impl Origin {
 /// What the server that an event names is to this person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Named {
-    /// The own server, one the person agreed to, or none: AzMeet starts.
-    Known,
+    /// The own server, one the person agreed to, or none: AzMeet starts and goes there, to the address
+    /// that was looked at and to no other.
+    Known(JoinAt),
     /// Another server: the person is asked first.
     Unknown(Origin),
     /// A server without encryption that is not this computer: AzMeet does not start.
     Open(Origin),
+    /// An address that no server has, with a longer host than there is (`https://meet.example.com:000...0443`, which
+    /// a program can still read): AzMeet does not start.
+    Unusable,
 }
 
 /// What `named`, the server of an event, is to a person whose meeting server is `own` and whose
 /// settings are `settings_text`.
 pub(crate) fn check(named: &str, own: &str, settings_text: &str) -> Named {
     // No address at all: AzMeet takes the own server.
-    let Some(origin) = Origin::of(named) else {
-        return Named::Known;
+    let Some(address) = meet_rooms::normalize_server(named) else {
+        return Named::Known(JoinAt::OwnServer);
+    };
+    let Some(origin) = Origin::of(&address) else {
+        return Named::Unusable;
     };
     if Origin::of(own).as_ref() == Some(&origin) || agreed(settings_text).contains(&origin) {
-        return Named::Known;
+        return Named::Known(JoinAt::Server(address));
     }
     match origin.scheme {
         Scheme::Http if !origin.is_this_computer() => Named::Open(origin),
