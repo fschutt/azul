@@ -120,8 +120,9 @@ pub enum Firewall {
     Off {
         open: BTreeSet<Port>,
     },
-    /// It is on, and the kernel has other rules than the ones that are written down: an order was cut off between the two, or somebody changed them in
-    /// the kernel. `open` is what is written down. The next order about a port gives that to the kernel, and so does a start of the server.
+    /// It is on, and the kernel has other rules than this program would write now: an order was cut off after the file and before the kernel, somebody
+    /// changed them in the kernel, or an older version of the program wrote them. `open` is what is written down. The next order about a port brings all
+    /// of it together.
     Differs {
         open: BTreeSet<Port>,
     },

@@ -37,7 +37,7 @@ use azul_crypto::{
 };
 use azworkspace_core::{
     orders::ToServer,
-    server_orders::OwnedServer,
+    server_orders::{OwnedServer, Taken},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, Target},
     words::{Outcome, Words},
 };
@@ -119,8 +119,8 @@ impl Trial {
         let words = |words: Words| words.to_string();
         if step == "take" {
             self.pin_host()?;
-            let known = server.take_orders(self.known()?, &mut OsRng).map_err(words)?;
-            println!("it takes the orders of this folder: {known:?}");
+            let Taken { known, program } = server.take_orders(self.known()?, &mut OsRng).map_err(words)?;
+            println!("it takes the orders of this folder: {known:?}, {program:?}");
             return self.keep(known);
         }
         let mut known = self.known()?.ok_or("run `take` first")?;

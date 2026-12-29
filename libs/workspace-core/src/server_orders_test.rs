@@ -6,7 +6,7 @@ use azlin_orders::{
     answer_line,
     frame::{Facts, LastOrder, Looked, Undo},
     send::{Command, Door, Reached},
-    Claimed, Digest, Number, OrderSet, OsRng, ServerId, StatePart, Unsure, Zeroizing,
+    Claimed, Digest, Number, OrderSet, OsRng, Release, ServerId, StatePart, Unsure, Zeroizing,
 };
 use azlin_root::{Firewall, Protocol, Seen, SignIn, Updates, UpdatesNo};
 use azul_crypto::sig::{default_suite, sig_keygen};
@@ -48,7 +48,11 @@ fn framed(answer: Framed) -> (Door, Reached<Words>) {
 }
 
 fn looked(orders: u32) -> (Door, Reached<Words>) {
-    let program = Facts { name: Order::NAME.to_string(), orders, version: Order::RELEASE, sha384: Digest::of(b"program") };
+    looked_with(orders, Order::RELEASE)
+}
+
+fn looked_with(orders: u32, version: Release) -> (Door, Reached<Words>) {
+    let program = Facts { name: Order::NAME.to_string(), orders, version, sha384: Digest::of(b"program") };
     framed(Ended::Done(frame::Done::Looked(Looked { program, last: LastOrder::None, undo: Undo::Quiet })))
 }
 
@@ -78,10 +82,29 @@ fn a_new_server_gets_the_program_and_then_takes_orders() {
     let server = ServerId([7; 32]);
     let claimed = answer_line(&Ended::<Claimed, ClaimNo>::Done(Claimed::New { server })).unwrap();
     let answers = vec![(Door::Machine, prints("Linux x86_64\n")), (Door::Place, prints("")), (Door::Claim, prints(&claimed)), looked(Order::VERSION)];
-    let known = with(answers, |owned, _| owned.take_orders(None, &mut OsRng)).unwrap();
-    assert_eq!((known.server, known.last), (server, Number::new(1)));
+    let Taken { known, program } = with(answers, |owned, _| owned.take_orders(None, &mut OsRng)).unwrap();
+    assert_eq!((known.server, known.last, program), (server, Number::new(1), ProgramThere::Newest));
     // one that is known is only looked at
     assert!(with(vec![looked(Order::VERSION)], |owned, known| owned.take_orders(Some(*known), &mut OsRng)).is_ok());
+}
+
+/// It can be used, and the person is told.
+#[test]
+fn a_server_that_keeps_an_old_program_says_why() {
+    let old = Release::read("0.0.0").unwrap();
+    let why = |mut answers: Vec<_>| {
+        answers.insert(0, looked_with(Order::VERSION, old));
+        match with(answers, |owned, known| owned.take_orders(Some(*known), &mut OsRng)) {
+            Ok(Taken { program: ProgramThere::Old { says, why }, .. }) => {
+                assert_eq!((says.key.as_str(), says.get("version")), ("azworkspace-orders-old-program", Some("0.0.0")));
+                why.key
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let on = |machine| (Door::Machine, prints(machine));
+    assert_eq!(why(vec![on("Linux x86_64\n")]), "azworkspace-orders-file-older");
+    assert_eq!(why(vec![on("Linux aarch64\n")]), "azworkspace-ssh-no-client");
 }
 
 #[test]

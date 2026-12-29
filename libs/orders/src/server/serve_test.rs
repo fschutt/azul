@@ -221,6 +221,9 @@ fn a_new_program_starts_here_and_is_the_right_one_before_it_counts() {
         assert_eq!(owned.bed.text(place), "the program");
         assert!(!owned.bed.at("/usr/local/bin/toy.new").exists());
     }
+    *owned.bed.machine.says.borrow_mut() = Ok(Facts { version: crate::Release::read("0.0.1").unwrap(), ..facts("toy", b"newer") });
+    assert_eq!(send(b"newer"), Ended::No(frame::No::OlderProgram));
+    assert_eq!(owned.bed.text(place), "the program");
     *owned.bed.machine.says.borrow_mut() = Ok(facts("toy", b"newer"));
     assert_eq!(send(b"newer"), Ended::Done(frame::Done::Replaced { program: facts("toy", b"newer") }));
     assert_eq!(owned.bed.text(place), "newer");
