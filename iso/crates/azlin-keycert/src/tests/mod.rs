@@ -4,17 +4,17 @@
 //!
 //! The doubles are here: [`MapDouble`] is a `MapKeys` that knows a few map keys (the real one is S42-INT's),
 //! [`signer`] makes a key from one byte, [`Rng`] is the seeded generator of the property tests (no `rand`, no
-//! `proptest` in wave 1). The golden vectors of `text_tests` and `signing_tests` were computed by an
-//! independent Ed25519 (RFC 8032, pure Python, `scratch/W1-S45a/golden.py`), not copied from this crate's
-//! output.
+//! `proptest` in wave 1). The post-quantum signature takes random bytes, so no test pins a whole signature: the
+//! classical half of a key and the framed bytes are pinned against an independent Ed25519 (RFC 8032, pure
+//! Python, `scratch/W1-S45a/golden.py`).
 
+use azlin_keys::{Entropy, EntropyError};
 use azlin_proto::units::{AnyClock, UnixSecs};
-use azlin_proto::Secret;
-use ed25519_dalek::VerifyingKey;
+use azlin_regbase::new_key_suite;
 
 use crate::{
-    signing_input, Cert, KeyId, MapKeyId, MapKeyRefusal, MapKeys, MemorySigner, Name, Revocation,
-    Role, Signature, Statement,
+    document_verifier, signing_input, Cert, DocumentKey, Domain, MapKeyId, MapKeyRefusal, MapKeys,
+    MemorySigner, Name, Revocation, Role, SignatureSet, SignerId, SignerPublic, Statement,
 };
 
 mod directory_tests;
@@ -27,14 +27,57 @@ pub(super) fn at(secs: i64) -> UnixSecs<AnyClock> {
     UnixSecs::new(secs)
 }
 
-/// A seed of one repeated byte.
-pub(super) fn seed(byte: u8) -> Secret<[u8; 32]> {
-    Secret::new([byte; 32])
+/// The random source of a test: it always gives the same bytes in the same order.
+struct Drawn(Rng);
+
+impl Entropy for Drawn {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        for chunk in out.chunks_mut(8) {
+            chunk.copy_from_slice(&self.0.next_u64().to_le_bytes()[..chunk.len()]);
+        }
+        Ok(())
+    }
 }
 
-/// The in-memory signer of the key whose seed is `byte` repeated 32 times.
+/// The key whose secret is the suite of new keys and `byte` 64 times: a seed of 32 bytes for each of the two
+/// algorithms.
+pub(super) fn document_key(byte: u8) -> DocumentKey {
+    let secret = [new_key_suite().0.to_be_bytes().as_slice(), &[byte; 64]].concat();
+    DocumentKey::from_secret(&secret).unwrap()
+}
+
+/// The in-memory signer of [`document_key`] `byte`.
 pub(super) fn signer(byte: u8) -> MemorySigner {
-    MemorySigner::from_seed(seed(byte))
+    MemorySigner::new(
+        document_key(byte),
+        Box::new(Drawn(Rng(0x0E47 + u64::from(byte)))),
+    )
+}
+
+/// The set with the lowest bit of byte `at` changed. In a set of the suite of new keys the bytes 50 to 113 are
+/// the classical signature and the bytes from 138 on the post-quantum one; before and between them stand the
+/// header and the heads of the two.
+pub(super) fn with_flipped(sig: &SignatureSet, at: usize) -> SignatureSet {
+    let mut bytes = sig.as_bytes().to_vec();
+    bytes[at] ^= 0x01;
+    SignatureSet::from_bytes(&bytes).unwrap()
+}
+
+/// The bytes of a set that holds only one of the two signatures: 0 is the classical one, 1 the post-quantum
+/// one. Apart from the missing signature the set is well formed: its count says 1 and its header names the key
+/// of the signature that is left.
+pub(super) fn half_of(sig: &SignatureSet, left: usize) -> Vec<u8> {
+    let bytes = sig.as_bytes();
+    let record = if left == 0 {
+        &bytes[26..114]
+    } else {
+        &bytes[114..]
+    };
+    let mut half = bytes[..24].to_vec();
+    half[7..23].copy_from_slice(&record[4..20]);
+    half.extend_from_slice(&1u16.to_be_bytes());
+    half.extend_from_slice(record);
+    half
 }
 
 pub(super) fn map_id(text: &str) -> MapKeyId {
@@ -57,7 +100,7 @@ pub(super) fn statement(
     Statement {
         role,
         generation,
-        key: key.public_key(),
+        key: key.public_key().clone(),
         not_before: at(not_before),
         not_after: not_after.map(at),
         name: name(label),
@@ -72,7 +115,7 @@ pub(super) fn cert(statement: Statement, voucher: &str, map: &MemorySigner) -> C
 /// The revocation of the `role` key `key` from `from`, signed by `map` as generation `voucher`.
 pub(super) fn revocation(
     role: Role,
-    key: &KeyId,
+    key: &SignerId,
     from: i64,
     voucher: &str,
     map: &MemorySigner,
@@ -82,14 +125,14 @@ pub(super) fn revocation(
 
 struct Known {
     id: MapKeyId,
-    key: VerifyingKey,
+    key: SignerPublic,
     from: UnixSecs<AnyClock>,
     until: Option<UnixSecs<AnyClock>>,
 }
 
 /// A `MapKeys` that knows a few map key generations: the double of S42-INT's chain. It frames the signed input
-/// with the crate's `signing_input` (the production `MapKeys` does the same) and checks the Ed25519 signature
-/// strictly; a key is valid in `[from, until)`.
+/// with `signing_input` (the production `MapKeys` does the same) and checks both signatures; a key is valid in
+/// `[from, until)`.
 pub(super) struct MapDouble {
     keys: Vec<Known>,
 }
@@ -114,7 +157,7 @@ impl MapDouble {
     ) -> MapDouble {
         self.keys.push(Known {
             id: map_id(id),
-            key: VerifyingKey::from_bytes(signer.public_key().as_bytes()).unwrap(),
+            key: signer.public_key().clone(),
             from: at(from),
             until: until.map(at),
         });
@@ -126,9 +169,9 @@ impl MapKeys for MapDouble {
     fn verify(
         &self,
         voucher: &MapKeyId,
-        domain: &str,
+        domain: &Domain,
         message: &[u8],
-        sig: &Signature,
+        sig: &SignatureSet,
         now: UnixSecs<AnyClock>,
     ) -> Result<(), MapKeyRefusal> {
         let known = self
@@ -139,11 +182,9 @@ impl MapKeys for MapDouble {
         if now < known.from || known.until.is_some_and(|end| now >= end) {
             return Err(MapKeyRefusal::NotValid);
         }
-        let input = signing_input(domain, message).map_err(|_| MapKeyRefusal::BadSignature)?;
-        let signature = ed25519_dalek::Signature::from_bytes(sig.as_bytes());
         known
             .key
-            .verify_strict(&input, &signature)
+            .check(&document_verifier(), &signing_input(domain, message), sig)
             .map_err(|_| MapKeyRefusal::BadSignature)
     }
 }
@@ -172,14 +213,6 @@ impl Rng {
 
     pub(super) fn chance(&mut self, percent: u64) -> bool {
         self.below(100) < percent
-    }
-
-    pub(super) fn bytes32(&mut self) -> [u8; 32] {
-        let mut out = [0u8; 32];
-        for chunk in out.chunks_mut(8) {
-            chunk.copy_from_slice(&self.next_u64().to_le_bytes()[..chunk.len()]);
-        }
-        out
     }
 
     /// A printable ASCII name of 1 to 64 characters, no space at either end.

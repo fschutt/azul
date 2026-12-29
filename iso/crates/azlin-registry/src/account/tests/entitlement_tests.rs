@@ -4,7 +4,7 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_keys::Span;
 use azlin_regbase::{
     AccountKind, AnchorSet, ClientVersion, DayStart, EntitlementState, Features, KeyWindow,
-    LogIndex, MetaGroupId, PolicyEpoch, PublicKey32, RegionId, RegionSet, SealedBlob, SmallText,
+    LogIndex, MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealedBlob, SmallText,
 };
 use azlin_seams::ByteCount;
 
@@ -21,6 +21,7 @@ use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::{account_digest, registry_digest};
 use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
 use crate::store::{Change, RegistryStore};
+use crate::testkit::{filler_seal_key, filler_signer};
 
 fn small(word: &str) -> SmallText {
     SmallText::new(word).unwrap()
@@ -333,11 +334,12 @@ fn s9d_02_a_repeat_is_verified_again_after_a_revocation() {
 #[test]
 fn s9d_02_a_revoked_key_reaches_the_verifier_through_the_anchors() {
     let account = account_id(1);
-    let key = PublicKey32::from_bytes([0x61; 32]);
+    let public = filler_signer(0x61);
+    let key = public.id();
     let mut world = World::new();
     let anchors = AnchorSet {
         payments: vec![KeyWindow {
-            public: key,
+            public,
             not_before: at(0, 0),
             not_after: None,
             revoked_from: Some(at(10, 0)),
@@ -358,7 +360,7 @@ fn s9d_02_a_revoked_key_reaches_the_verifier_through_the_anchors() {
             };
             let mut f = facts(account, 1);
             f.issued_at = day(issued);
-            let Some(window) = anchors.payments.iter().find(|w| w.public == key) else {
+            let Some(window) = anchors.payments.iter().find(|w| w.id() == key) else {
                 return Err(EntitlementError::UnknownKey);
             };
             match window.revoked_from {
@@ -496,8 +498,8 @@ fn s9d_04_an_entitlement_owns_only_its_columns() {
     row.policy = policy_of(AccountKind::Business);
     row.policy_epoch = PolicyEpoch::new(3);
     row.genesis_hash = Some([0x71; 32]);
-    row.audit_pub = Some(PublicKey32::from_bytes([0x72; 32]));
-    row.escrow_pub = Some(PublicKey32::from_bytes([0x73; 32]));
+    row.audit_pub = Some(filler_seal_key(0x72));
+    row.escrow_pub = Some(filler_seal_key(0x73));
     row.opaque_setup = Some(SealedBlob::from_slice(&[9; 40]).unwrap());
     row.links_disabled = true;
     row.ban_until = Some(day(500));

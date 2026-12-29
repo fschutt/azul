@@ -7,11 +7,12 @@
 //! table with five tiers. The registry double and the fault model of the simulation are `crate::sim`.
 
 use azlin_keycert::{
-    signing_input, Cert, Directory, KeySigner, MapKeyId, MapKeyRefusal, MapKeys, MemorySigner,
-    Name, PublicKey, Revocation, Role, Signature, Statement,
+    document_verifier, signing_input, Cert, Directory, DocumentKey, Domain, KeySigner, MapKeyId,
+    MapKeyRefusal, MapKeys, MemorySigner, Name, Revocation, Role, SignatureSet, SignerPublic,
+    Statement,
 };
+use azlin_keys::{Entropy, EntropyError};
 use azlin_proto::units::{AnyClock, ByteSize, Days, UnixSecs};
-use azlin_proto::Secret;
 
 use crate::{
     AccountId, AccountState, Day, Event, EventId, Features, Kind, Ledger, MemStore, PlanFacts,
@@ -172,16 +173,29 @@ pub(super) fn state(l: &Ledger<'_, MemStore, PlanTable>, a: u8) -> AccountState 
     l.state(&acct(a)).unwrap().unwrap()
 }
 
-/// The in-memory signer of the key whose seed is `byte` repeated 32 times.
-pub(super) fn signer(byte: u8) -> MemorySigner {
-    MemorySigner::from_seed(Secret::new([byte; 32]))
+/// The random source of a test: it always gives the same bytes in the same order.
+struct Drawn(Rng);
+
+impl Entropy for Drawn {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        for chunk in out.chunks_mut(8) {
+            chunk.copy_from_slice(&self.0.next_u64().to_le_bytes()[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+/// The in-memory signer of key number `n`: the same key each time, another one for another number.
+pub(super) fn signer(n: u8) -> MemorySigner {
+    let mut ent = Drawn(Rng(u64::from(n)));
+    let key = DocumentKey::generate(&mut ent).unwrap();
+    MemorySigner::new(key, Box::new(ent))
 }
 
 /// A keycert `MapKeys` that knows a few map key generations (valid for ever): the double of S42-INT's chain. It
-/// frames the input with keycert's `signing_input` (the production `MapKeys` does the same) and checks the signature
-/// strictly with `azlin_keys`.
+/// frames the input with `signing_input` (the production `MapKeys` does the same) and checks both signatures.
 pub(super) struct MapDouble {
-    keys: Vec<(MapKeyId, PublicKey)>,
+    keys: Vec<(MapKeyId, SignerPublic)>,
 }
 
 impl MapDouble {
@@ -191,7 +205,7 @@ impl MapDouble {
 
     pub(super) fn with(mut self, id: &str, signer: &MemorySigner) -> MapDouble {
         self.keys
-            .push((MapKeyId::new(id).unwrap(), signer.public_key()));
+            .push((MapKeyId::new(id).unwrap(), signer.public_key().clone()));
         self
     }
 }
@@ -200,9 +214,9 @@ impl MapKeys for MapDouble {
     fn verify(
         &self,
         voucher: &MapKeyId,
-        domain: &str,
+        domain: &Domain,
         message: &[u8],
-        sig: &Signature,
+        sig: &SignatureSet,
         _at: UnixSecs<AnyClock>,
     ) -> Result<(), MapKeyRefusal> {
         let (_, key) = self
@@ -210,13 +224,8 @@ impl MapKeys for MapDouble {
             .iter()
             .find(|(id, _)| id == voucher)
             .ok_or(MapKeyRefusal::UnknownKey)?;
-        let input = signing_input(domain, message).map_err(|_| MapKeyRefusal::BadSignature)?;
-        azlin_keys::sign::verify_preimage(
-            &input,
-            &azlin_keys::VerifyKey::from_bytes(*key.as_bytes()),
-            &azlin_keys::Signature::from_bytes(*sig.as_bytes()),
-        )
-        .map_err(|_| MapKeyRefusal::BadSignature)
+        key.check(&document_verifier(), &signing_input(domain, message), sig)
+            .map_err(|_| MapKeyRefusal::BadSignature)
     }
 }
 
@@ -232,7 +241,7 @@ pub(super) fn statement(
     Statement {
         role,
         generation,
-        key: key.public_key(),
+        key: key.public_key().clone(),
         not_before: at(not_before),
         not_after: not_after.map(at),
         name: Name::new(label).unwrap(),

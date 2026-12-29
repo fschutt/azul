@@ -21,8 +21,16 @@ fn claims(issued: u64, expires: u64) -> CredentialClaims {
 
 fn check(c: CredentialClaims, secs: u64) -> Result<(), CredError> {
     let f = fixture();
-    let credential = signed_credential(&f.cred, f.cert, c);
-    verify_credential(&credential, &f.anchors, &placement(), now(secs), &f.rules).map(|_| ())
+    let credential = signed_credential(&f.cred, &f.cert, c);
+    verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(secs),
+        &f.rules,
+    )
+    .map(|_| ())
 }
 
 #[test]
@@ -67,42 +75,90 @@ fn s9e_04_the_lifetime_is_capped_at_twelve_hours() {
     );
     // The cap is the rules', not a constant of the verifier.
     let f = fixture();
-    let credential = signed_credential(&f.cred, f.cert, claims(I, I + 7_200));
+    let credential = signed_credential(&f.cred, &f.cert, claims(I, I + 7_200));
     let strict = VerifyRules {
         max_credential_lifetime: span(7_199),
         ..VerifyRules::default()
     };
     assert_eq!(
-        verify_credential(&credential, &f.anchors, &placement(), now(I), &strict).err(),
+        verify_credential(
+            &credential,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(I),
+            &strict
+        )
+        .err(),
         Some(CredError::LifetimeTooLong)
     );
     let exact = VerifyRules {
         max_credential_lifetime: span(7_200),
         ..VerifyRules::default()
     };
-    assert!(verify_credential(&credential, &f.anchors, &placement(), now(I), &exact).is_ok());
+    assert!(verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(I),
+        &exact
+    )
+    .is_ok());
 }
 
 #[test]
 fn s9e_04_the_skew_is_the_rules() {
     let f = fixture();
-    let credential = signed_credential(&f.cred, f.cert, claims(I, E));
+    let credential = signed_credential(&f.cred, &f.cert, claims(I, E));
     let wide = VerifyRules {
         skew: span(120),
         ..VerifyRules::default()
     };
-    assert!(verify_credential(&credential, &f.anchors, &placement(), now(I - 120), &wide).is_ok());
+    assert!(verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(I - 120),
+        &wide
+    )
+    .is_ok());
     assert_eq!(
-        verify_credential(&credential, &f.anchors, &placement(), now(I - 121), &wide).err(),
+        verify_credential(
+            &credential,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(I - 121),
+            &wide
+        )
+        .err(),
         Some(CredError::NotYetValid)
     );
     let none = VerifyRules {
         skew: span(0),
         ..VerifyRules::default()
     };
-    assert!(verify_credential(&credential, &f.anchors, &placement(), now(I), &none).is_ok());
+    assert!(verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(I),
+        &none
+    )
+    .is_ok());
     assert_eq!(
-        verify_credential(&credential, &f.anchors, &placement(), now(I - 1), &none).err(),
+        verify_credential(
+            &credential,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(I - 1),
+            &none
+        )
+        .err(),
         Some(CredError::NotYetValid)
     );
 }
@@ -111,32 +167,39 @@ fn s9e_04_the_skew_is_the_rules() {
 fn s9e_04_the_issuer_refuses_what_the_verifier_would() {
     let f = fixture();
     let issuer =
-        azlin_creds::CredentialIssuer::new(&f.cred, f.cert, &f.anchors, at(I)).expect("an issuer");
+        azlin_creds::CredentialIssuer::new(&f.cred, f.cert.clone(), &f.anchors, at(I), &mut ent())
+            .expect("an issuer");
     let mut g = grant();
     g.expires_at = at(I);
     assert_eq!(
-        issuer.issue(g.clone()).err(),
+        issuer.issue(g.clone(), &mut ent()).err(),
         Some(IssueError::Claims(CredError::Malformed))
     );
     g.expires_at = at(I + 12 * 3_600 + 1);
     assert_eq!(
-        issuer.issue(g).err(),
+        issuer.issue(g, &mut ent()).err(),
         Some(IssueError::Claims(CredError::LifetimeTooLong))
     );
     // A credential that would outlive its certificate, or start before it, is refused too.
     let mut g = grant();
     g.expires_at = at(CERT_FROM + CERT_SPAN + 1);
     g.issued_at = at(CERT_FROM + CERT_SPAN - 60);
-    assert_eq!(issuer.issue(g).err(), Some(IssueError::OutsideCertificate));
+    assert_eq!(
+        issuer.issue(g, &mut ent()).err(),
+        Some(IssueError::OutsideCertificate)
+    );
     let mut g = grant();
     g.issued_at = at(CERT_FROM - 1);
     g.expires_at = at(CERT_FROM + 60);
-    assert_eq!(issuer.issue(g).err(), Some(IssueError::OutsideCertificate));
+    assert_eq!(
+        issuer.issue(g, &mut ent()).err(),
+        Some(IssueError::OutsideCertificate)
+    );
     // And one that fits exactly is issued.
     let mut g = grant();
     g.issued_at = at(CERT_FROM + CERT_SPAN - 60);
     g.expires_at = at(CERT_FROM + CERT_SPAN);
-    assert!(issuer.issue(g).is_ok());
+    assert!(issuer.issue(g, &mut ent()).is_ok());
 }
 
 #[test]
@@ -145,8 +208,15 @@ fn s9e_05_an_untrusted_clock_decides_nothing() {
     let bytes = credential.encode().expect("encodes");
     for secs in [0, I - 1_000, I, E - 1, E, E + 1_000, u64::MAX] {
         let untrusted = VerifierNow::untrusted(node(secs));
-        let refused =
-            verify_credential(&credential, &f.anchors, &placement(), untrusted, &f.rules).err();
+        let refused = verify_credential(
+            &credential,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            untrusted,
+            &f.rules,
+        )
+        .err();
         assert_eq!(
             refused,
             Some(CredError::ClockUntrusted),
@@ -155,7 +225,15 @@ fn s9e_05_an_untrusted_clock_decides_nothing() {
         assert_ne!(refused, Some(CredError::Expired));
         assert_ne!(refused, Some(CredError::NotYetValid));
         assert_eq!(
-            verify_credential_bytes(&bytes, &f.anchors, &placement(), untrusted, &f.rules).err(),
+            verify_credential_bytes(
+                &bytes,
+                &shown(),
+                &f.anchors,
+                &placement(),
+                untrusted,
+                &f.rules
+            )
+            .err(),
             Some(CredError::ClockUntrusted)
         );
     }
@@ -163,6 +241,7 @@ fn s9e_05_an_untrusted_clock_decides_nothing() {
     assert_eq!(
         verify_credential_bytes(
             b"\xff\xff",
+            &shown(),
             &f.anchors,
             &placement(),
             VerifierNow::untrusted(node(I)),
@@ -172,7 +251,15 @@ fn s9e_05_an_untrusted_clock_decides_nothing() {
         Some(CredError::ClockUntrusted)
     );
     // The same credential with a trusted clock is fine at the same instants.
-    assert!(verify_credential(&credential, &f.anchors, &placement(), now(I), &f.rules).is_ok());
+    assert!(verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(I),
+        &f.rules
+    )
+    .is_ok());
 }
 
 #[test]

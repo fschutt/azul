@@ -121,7 +121,7 @@ fn plan_columns(plan: &str, tables: &str) -> BTreeSet<(String, String)> {
 /// S9A-01 `columns_are_exactly_those_of_5_3_with_the_group_tables`: every column of the plan's
 /// tables is in `REGISTRY_COLUMNS`, and every other column is a named ADDITION (with its drift
 /// row): a column added to the document fails the test, so does one added to the code. Section 5.3
-/// lists the three tables of the user groups: 65 columns before them, 81 with them.
+/// lists the three tables of the user groups: 66 columns before them, 82 with them.
 #[test]
 fn s9a_01_columns_are_exactly_those_of_5_3_with_the_group_tables() {
     let (Some(plan), Some(tables)) = (plan(), tables()) else {
@@ -137,6 +137,9 @@ fn s9a_01_columns_are_exactly_those_of_5_3_with_the_group_tables() {
         ("reg_account", "min_client"),
         ("reg_member", "admin_scope"),
         ("reg_member", "attestation_policy"),
+        ("reg_member", "sig_pub"),
+        ("reg_device", "key_suite"),
+        ("reg_device", "hardware_key"),
         ("reg_device", "wipe_requested_at"),
         ("reg_family", "family_id"),
         ("reg_family", "revoked_at"),
@@ -157,7 +160,7 @@ fn s9a_01_columns_are_exactly_those_of_5_3_with_the_group_tables() {
     }
     assert_eq!(
         doc.len(),
-        81,
+        82,
         "the parser found {} columns: {doc:?}",
         doc.len()
     );

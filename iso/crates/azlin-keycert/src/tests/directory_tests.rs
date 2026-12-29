@@ -1,15 +1,16 @@
 //! K2 to K10 and K17: the rules of the directory, through `Cert`, `Revocation` and `Directory` only.
 
-use super::{at, cert, map_id, revocation, signer, statement, MapDouble};
+use super::{at, cert, half_of, map_id, revocation, signer, statement, with_flipped, MapDouble};
 use crate::{
-    Cert, CertRefusal, Directory, KeyId, KeyRefusal, KeySigner, MapKeyId, MemorySigner, PublicKey,
-    Revocation, Role, Signature, Statement, Window, MAX_CERTS_PER_ROLE, MAX_REVOCATIONS,
+    key_id_text, Cert, CertRefusal, Directory, Domain, KeyRefusal, KeySigner, MapKeyId,
+    MemorySigner, Revocation, Role, SignatureSet, SignerId, SignerPublic, Statement, Window,
+    MAX_CERTS_PER_ROLE, MAX_MAP_KEY_ID, MAX_REVOCATIONS,
 };
 
 /// The time the directory is filled at (the verifier's clock when it loads the rows).
 const NOW: i64 = 100;
 /// A signature domain such as a service would use (the real ones are registered by S5).
-const DOMAIN: &str = "azlin-test-v1";
+const DOMAIN: Domain = Domain::new("azlin-test-v1");
 const MSG: &[u8] = b"the payload";
 
 /// Two map key generations, `g1` and `g2`, and a `MapKeys` that knows both.
@@ -20,9 +21,17 @@ fn maps() -> (MemorySigner, MemorySigner, MapDouble) {
 }
 
 fn verdict(d: &Directory, role: Role, key: &MemorySigner, time: i64) -> Result<u32, KeyRefusal> {
-    let sig = key.sign(DOMAIN, MSG).unwrap();
-    d.verify(role, &key.key_id(), at(time), DOMAIN, MSG, &sig)
+    let sig = key.sign(&DOMAIN, MSG).unwrap();
+    d.verify(role, &key.key_id(), at(time), &DOMAIN, MSG, &sig)
         .map(|v| v.generation())
+}
+
+/// The voucher a role key would name to vouch for itself: as much of its id as a [`MapKeyId`] holds. The whole
+/// id does not fit in one.
+fn own_name_of(key: &MemorySigner) -> MapKeyId {
+    let id = key_id_text(&key.key_id());
+    assert!(MapKeyId::new(&id).is_err(), "a key id is no map key id");
+    MapKeyId::new(&id[..MAX_MAP_KEY_ID]).unwrap()
 }
 
 /// K2: every field of a statement is signed. Each of role, generation, key, not_before, not_after (to a later
@@ -43,8 +52,10 @@ fn k2_every_field_of_a_statement_is_signed() {
             .add_cert(&double, at(NOW), base.clone())
             .unwrap();
 
-        let mut flipped_bit = *key.public_key().as_bytes();
-        flipped_bit[31] ^= 1;
+        // one bit of the post-quantum half: the classical half of the key stays as it is
+        let mut flipped_bit = key.public_key().to_bytes();
+        *flipped_bit.last_mut().unwrap() ^= 1;
+        let flipped_bit = SignerPublic::from_bytes(&flipped_bit).unwrap();
         let mut steps: Vec<(&str, Cert)> = Vec::new();
         let mut step = |field: &'static str, change: &dyn Fn(&mut Cert)| {
             let mut tampered = base.clone();
@@ -54,10 +65,10 @@ fn k2_every_field_of_a_statement_is_signed() {
         step("role", &|c| c.statement.role = Role::Operator);
         step("generation", &|c| c.statement.generation += 1);
         step("key (another key)", &|c| {
-            c.statement.key = other.public_key()
+            c.statement.key = other.public_key().clone()
         });
         step("key (one bit)", &|c| {
-            c.statement.key = PublicKey::from_bytes(flipped_bit);
+            c.statement.key = flipped_bit.clone();
         });
         step("not_before", &|c| c.statement.not_before = at(1_001));
         step("not_after", &|c| {
@@ -68,12 +79,13 @@ fn k2_every_field_of_a_statement_is_signed() {
         }
         step("name", &|c| c.statement.name = super::name("payments-2"));
         step("voucher", &|c| c.voucher = map_id("g2"));
-        step("sig (one bit)", &|c| {
-            let mut bytes = *c.sig.as_bytes();
-            bytes[5] ^= 1;
-            c.sig = Signature::from_bytes(bytes);
+        step("sig (one bit of the classical one)", &|c| {
+            c.sig = with_flipped(&c.sig, 55)
         });
-        assert!(steps.len() >= 9);
+        step("sig (one bit of the post-quantum one)", &|c| {
+            c.sig = with_flipped(&c.sig, 143)
+        });
+        assert!(steps.len() >= 10);
         for (field, tampered) in steps {
             let mut d = Directory::new();
             assert_eq!(
@@ -100,12 +112,12 @@ fn k3_a_cert_of_one_role_never_verifies_another_role() {
     );
     let mut d = Directory::new();
     d.add_cert(&double, at(NOW), issued.clone()).unwrap();
-    let sig = operator.sign(DOMAIN, MSG).unwrap();
+    let sig = operator.sign(&DOMAIN, MSG).unwrap();
     let id = operator.key_id();
 
     // in its own role it verifies
     let ok = d
-        .verify(Role::Operator, &id, at(NOW), DOMAIN, MSG, &sig)
+        .verify(Role::Operator, &id, at(NOW), &DOMAIN, MSG, &sig)
         .unwrap();
     assert_eq!(
         (ok.role(), *ok.key_id(), ok.generation()),
@@ -113,7 +125,7 @@ fn k3_a_cert_of_one_role_never_verifies_another_role() {
     );
     // in the other role: the same key, the same signature, the same time, no such key
     assert_eq!(
-        d.verify(Role::Payments, &id, at(NOW), DOMAIN, MSG, &sig)
+        d.verify(Role::Payments, &id, at(NOW), &DOMAIN, MSG, &sig)
             .unwrap_err(),
         KeyRefusal::NoSuchKey
     );
@@ -170,7 +182,7 @@ fn k4_window_edges() {
     )
     .unwrap();
     let id = key.key_id();
-    let sig = key.sign(DOMAIN, MSG).unwrap();
+    let sig = key.sign(&DOMAIN, MSG).unwrap();
     for (time, want) in [
         (i64::MIN, Err(KeyRefusal::NotYetValid)),
         (999, Err(KeyRefusal::NotYetValid)),
@@ -187,7 +199,7 @@ fn k4_window_edges() {
             "check at {time}"
         );
         assert_eq!(
-            d.verify(Role::Payments, &id, at(time), DOMAIN, MSG, &sig)
+            d.verify(Role::Payments, &id, at(time), &DOMAIN, MSG, &sig)
                 .map(|_| ()),
             want,
             "verify at {time}"
@@ -297,7 +309,7 @@ fn k5_a_revoked_key_fails_from_its_time_and_not_before() {
     );
     // the operator key names itself as the voucher
     let operator = signer(0x6f);
-    let own_name = MapKeyId::new(&operator.key_id().to_hex()).unwrap();
+    let own_name = own_name_of(&operator);
     let by_operator = Revocation::issue(Role::Payments, id, at(1), own_name, &operator).unwrap();
     assert_eq!(
         d.add_revocation(&double, at(NOW), by_operator),
@@ -307,7 +319,7 @@ fn k5_a_revoked_key_fails_from_its_time_and_not_before() {
     let wrong_domain = {
         let mut r = revocation(Role::Payments, &id, 1, "g1", &g1);
         let text = r.signed_text().unwrap();
-        r.sig = g1.sign(crate::CERT_DOMAIN, text.as_bytes()).unwrap();
+        r.sig = g1.sign(&crate::CERT_DOMAIN, text.as_bytes()).unwrap();
         r
     };
     assert_eq!(
@@ -473,7 +485,7 @@ fn k8_a_role_key_cannot_vouch_for_itself() {
     let (g1, _g2, double) = maps();
     let operator = signer(0x6f);
     let st = statement(Role::Operator, 1, &operator, 0, None, "operator");
-    let own_name = || MapKeyId::new(&operator.key_id().to_hex()).unwrap();
+    let own_name = || own_name_of(&operator);
     let mut d = Directory::new();
 
     let selfie = Cert::issue(st.clone(), own_name(), &operator).unwrap();
@@ -583,8 +595,9 @@ fn k9_the_directory_is_bounded() {
 
     // revocations
     let id_of = |n: usize| {
-        let n = u64::try_from(n).unwrap();
-        KeyId::from_bytes(n.to_le_bytes())
+        let mut id = [0; SignerId::LEN];
+        id[..8].copy_from_slice(&u64::try_from(n).unwrap().to_le_bytes());
+        SignerId::from_bytes(id)
     };
     let mut kept_first = None;
     for n in 0..MAX_REVOCATIONS {
@@ -683,13 +696,10 @@ fn k10_two_keys_for_one_generation_are_a_conflict() {
         assert_eq!(verdict(&d, Role::Operator, &operator_key, 1_000), Ok(3));
     }
 
-    // an UNSIGNED conflicting certificate forks nothing
+    // a conflicting certificate that the map key did not sign forks nothing: here the second key signs its own
     let mut d = Directory::new();
     d.add_cert(&double, at(NOW), a.clone()).unwrap();
-    let forged = Cert {
-        sig: Signature::from_bytes([7; 64]),
-        ..b.clone()
-    };
+    let forged = Cert::issue(b.statement.clone(), map_id("g1"), &k2).unwrap();
     assert_eq!(
         d.add_cert(&double, at(NOW), forged),
         Err(CertRefusal::BadVoucherSignature)
@@ -764,8 +774,7 @@ fn k17_windows_are_the_certs_minus_what_a_revocation_ended() {
         .unwrap();
     }
     let window = |key: &MemorySigner, generation: u32, from: i64, to: Option<i64>| Window {
-        key: key.public_key(),
-        id: key.key_id(),
+        key: key.public_key().clone(),
         generation,
         not_before: at(from),
         not_after: to.map(at),
@@ -783,7 +792,7 @@ fn k17_windows_are_the_certs_minus_what_a_revocation_ended() {
         vec![window(&operator, 1, 0, None)]
     );
     // a key never appears under another role
-    let operator_key = operator.public_key();
+    let operator_key = operator.public_key().clone();
     assert!(dir
         .windows(Role::Payments)
         .iter()
@@ -791,13 +800,13 @@ fn k17_windows_are_the_certs_minus_what_a_revocation_ended() {
     assert!(Directory::new().windows(Role::Payments).is_empty());
     // the windows agree with `check` at their edges
     for w in dir.windows(Role::Payments) {
-        assert!(dir.check(Role::Payments, &w.id, w.not_before).is_ok());
+        assert!(dir.check(Role::Payments, &w.key.id(), w.not_before).is_ok());
         if let Some(end) = w.not_after {
-            assert!(dir.check(Role::Payments, &w.id, end).is_err());
+            assert!(dir.check(Role::Payments, &w.key.id(), end).is_err());
             assert!(dir
                 .check(
                     Role::Payments,
-                    &w.id,
+                    &w.key.id(),
                     end.minus(azlin_proto::units::Secs::new(1))
                 )
                 .is_ok());
@@ -848,44 +857,88 @@ fn x1_a_key_renewed_under_a_later_generation_keeps_one_id() {
     assert_eq!(w[1].not_after, Some(at(2_000)));
 }
 
-/// A key that is not a canonical, non-weak Ed25519 key cannot be certified, even with a valid voucher.
+/// A key put together from the classical half of one key and the post-quantum half of another belongs to
+/// nobody: even when the map key vouches for it, neither of the two signs for it, because a set counts only when
+/// BOTH its signatures are of the certified key.
 #[test]
-fn x2_a_weak_or_malformed_key_is_refused_even_when_vouched_for() {
+fn x2_a_key_put_together_from_two_keys_is_signed_for_by_neither() {
     let (g1, _g2, double) = maps();
-    let mut d = Directory::new();
-    let with_key = |bytes: [u8; 32], generation: u32| {
-        let st = Statement {
-            role: Role::Payments,
-            generation,
-            key: PublicKey::from_bytes(bytes),
-            not_before: at(0),
-            not_after: None,
-            name: super::name("odd key"),
-        };
-        cert(st, "g1", &g1)
+    let (a, b) = (signer(0x70), signer(0x71));
+    let (of_a, of_b) = (a.public_key().to_bytes(), b.public_key().to_bytes());
+    // the suite (2 bytes) and the classical key (32) of a, the post-quantum key of b
+    let mixed = SignerPublic::from_bytes(&[&of_a[..34], &of_b[34..]].concat()).unwrap();
+    let id = mixed.id();
+    let st = Statement {
+        role: Role::Payments,
+        generation: 1,
+        key: mixed,
+        not_before: at(0),
+        not_after: None,
+        name: super::name("two halves"),
     };
-    let mut identity = [0u8; 32];
-    identity[0] = 1; // y = 1: the neutral element, a key of order 1
-    let mut not_on_the_curve = [0u8; 32];
-    not_on_the_curve[0] = 2; // y = 2 has no x
-    let mut y_plus_p = [0xff; 32];
-    y_plus_p[0] = 0xf0;
-    y_plus_p[31] = 0x7f; // y = 3 + p: the same point as y = 3, spelled a second way
-    for (label, bytes) in [
-        ("small order", identity),
-        ("not a point", not_on_the_curve),
-        ("non-canonical", y_plus_p),
-    ] {
+    let mut d = Directory::new();
+    d.add_cert(&double, at(NOW), cert(st, "g1", &g1)).unwrap();
+    assert!(d.check(Role::Payments, &id, at(NOW)).is_ok());
+    for (label, half_owner) in [("the classical key's", &a), ("the other's", &b)] {
+        let sig = half_owner.sign(&DOMAIN, MSG).unwrap();
         assert_eq!(
-            d.add_cert(&double, at(NOW), with_key(bytes, 1)),
-            Err(CertRefusal::BadKey),
+            d.verify(Role::Payments, &id, at(NOW), &DOMAIN, MSG, &sig)
+                .unwrap_err(),
+            KeyRefusal::BadSignature,
             "{label}"
         );
     }
-    assert_eq!(d.cert_count(Role::Payments), 0);
-    // the control: y = 3 in its canonical spelling is a key of large order
-    let mut canonical = [0u8; 32];
-    canonical[0] = 3;
-    d.add_cert(&double, at(NOW), with_key(canonical, 1))
+}
+
+/// One signature of two is no signature: a set without its classical or without its post-quantum signature
+/// cannot be made at all, and one whose half is spoiled does not verify, neither the voucher's under a
+/// certificate nor the role key's under a message.
+#[test]
+fn x5_one_signature_of_two_is_refused() {
+    let (g1, _g2, double) = maps();
+    let key = signer(0x70);
+    let good = cert(
+        statement(Role::Payments, 1, &key, 0, None, "payments"),
+        "g1",
+        &g1,
+    );
+    let mut d = Directory::new();
+    d.add_cert(&double, at(NOW), good.clone()).unwrap();
+    let sig = key.sign(&DOMAIN, MSG).unwrap();
+    d.verify(Role::Payments, &key.key_id(), at(NOW), &DOMAIN, MSG, &sig)
         .unwrap();
+
+    for left in [0, 1] {
+        for set in [&good.sig, &sig] {
+            assert_eq!(
+                SignatureSet::from_bytes(&half_of(set, left)),
+                Err(azlin_regbase::SetError::Missing),
+                "only signature {left} is there"
+            );
+        }
+    }
+    for (label, byte) in [("classical", 60), ("post-quantum", 200)] {
+        let half_wrong = Cert {
+            sig: with_flipped(&good.sig, byte),
+            ..good.clone()
+        };
+        assert_eq!(
+            Directory::new().add_cert(&double, at(NOW), half_wrong),
+            Err(CertRefusal::BadVoucherSignature),
+            "the voucher's {label} signature is wrong"
+        );
+        assert_eq!(
+            d.verify(
+                Role::Payments,
+                &key.key_id(),
+                at(NOW),
+                &DOMAIN,
+                MSG,
+                &with_flipped(&sig, byte)
+            )
+            .unwrap_err(),
+            KeyRefusal::BadSignature,
+            "the {label} signature is wrong"
+        );
+    }
 }

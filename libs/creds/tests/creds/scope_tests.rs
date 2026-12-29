@@ -167,9 +167,7 @@ fn s9e_06_more_than_max_scopes_are_refused_never_truncated() {
     // On the wire: a credential whose payload lists one scope too many is `Malformed` (the strict
     // decoder says `TooMany`).
     let f = fixture();
-    let mut claims = claims_of(grant());
-    claims.device = None;
-    claims.family = None;
+    let claims = as_link(claims_of(grant()), None);
     let scope_values: Vec<Value> = many
         .iter()
         .map(|s| match s {
@@ -190,7 +188,15 @@ fn s9e_06_more_than_max_scopes_are_refused_never_truncated() {
         "the strict decoder"
     );
     assert_eq!(
-        verify_credential_bytes(&bytes, &f.anchors, &placement(), now(ISSUED), &f.rules).err(),
+        verify_credential_bytes(
+            &bytes,
+            &shown_nothing(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
         Some(CredError::Malformed)
     );
 }
@@ -198,9 +204,7 @@ fn s9e_06_more_than_max_scopes_are_refused_never_truncated() {
 #[test]
 fn s9e_06_an_unknown_scope_is_refused_never_read_as_allow_all() {
     let f = fixture();
-    let mut claims = claims_of(grant());
-    claims.device = None;
-    claims.family = None;
+    let claims = as_link(claims_of(grant()), None);
     let id = Value::Bytes(vec![1; 16]);
     let known = Value::Array(vec![Value::Uint(1), id.clone()]);
     let unknown_kind = Value::Array(vec![Value::Uint(99), id.clone()]);
@@ -232,7 +236,15 @@ fn s9e_06_an_unknown_scope_is_refused_never_read_as_allow_all() {
         let bytes = craft_credential(&f.cred, &f.cert, &payload);
         assert_eq!(Credential::decode(&bytes).err(), Some(expected), "{name}");
         assert_eq!(
-            verify_credential_bytes(&bytes, &f.anchors, &placement(), now(ISSUED), &f.rules).err(),
+            verify_credential_bytes(
+                &bytes,
+                &shown_nothing(),
+                &f.anchors,
+                &placement(),
+                now(ISSUED),
+                &f.rules
+            )
+            .err(),
             Some(CredError::UnknownScope),
             "{name}"
         );
@@ -251,17 +263,21 @@ fn s9e_06_an_unknown_scope_is_refused_never_read_as_allow_all() {
         .build()
         .expect("a payload");
     let bytes = craft_credential(&f.cred, &f.cert, &payload);
-    assert!(
-        verify_credential_bytes(&bytes, &f.anchors, &placement(), now(ISSUED), &f.rules).is_ok()
-    );
+    assert!(verify_credential_bytes(
+        &bytes,
+        &shown_nothing(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules
+    )
+    .is_ok());
 }
 
 #[test]
 fn s9e_06_a_scope_list_that_is_not_canonical_is_refused_on_the_wire() {
     let f = fixture();
-    let mut claims = claims_of(grant());
-    claims.device = None;
-    claims.family = None;
+    let claims = as_link(claims_of(grant()), None);
     let link = |n: u8| Value::Array(vec![Value::Uint(1), Value::Bytes(vec![n; 16])]);
     let app = |n: u8, bits: u64| {
         Value::Array(vec![
@@ -300,8 +316,15 @@ fn s9e_06_a_scope_list_that_is_not_canonical_is_refused_on_the_wire() {
 #[test]
 fn s9e_06_a_device_credential_has_no_scopes_and_the_verifier_leaves_it_so() {
     let (f, credential) = issue_fixture();
-    let verified = verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules)
-        .expect("verifies");
+    let verified = verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules,
+    )
+    .expect("verifies");
     assert!(
         verified.scopes().is_none(),
         "None stays None: the registry and the grants decide"
@@ -317,40 +340,69 @@ fn s9e_20_an_app_principals_credential_always_narrows() {
     })])
     .expect("a scope");
     // device None, family None, scopes Some: fine.
-    let mut app = claims_of(grant());
-    app.device = None;
-    app.family = None;
-    app.scopes = Some(scopes.clone());
-    let credential = signed_credential(&f.cred, f.cert, app.clone());
-    let verified = verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules)
-        .expect("an app principal's credential verifies");
+    let app = as_app(claims_of(grant()), scopes.clone());
+    let credential = signed_credential(&f.cred, &f.cert, app.clone());
+    let verified = verify_credential(
+        &credential,
+        &shown_app(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules,
+    )
+    .expect("an app principal's credential verifies");
     assert_eq!(verified.scopes(), Some(&scopes));
     // device None and no scopes: malformed (it would be unrestricted by anything).
     let mut open = app.clone();
     open.scopes = None;
-    let credential = signed_credential(&f.cred, f.cert, open.clone());
+    let credential = signed_credential(&f.cred, &f.cert, open.clone());
     assert_eq!(
-        verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules).err(),
+        verify_credential(
+            &credential,
+            &shown_app(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
         Some(CredError::Malformed)
     );
     // A device credential without its family: malformed.
     let mut device = claims_of(grant());
     device.family = None;
-    let credential = signed_credential(&f.cred, f.cert, device);
+    let credential = signed_credential(&f.cred, &f.cert, device);
     assert_eq!(
-        verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules).err(),
+        verify_credential(
+            &credential,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
         Some(CredError::Malformed)
     );
     // Present and empty scopes allow nothing and are no credential either.
     let mut empty = app.clone();
     empty.scopes = Some(Scopes::empty());
-    let credential = signed_credential(&f.cred, f.cert, empty);
+    let credential = signed_credential(&f.cred, &f.cert, empty);
     assert_eq!(
-        verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules).err(),
+        verify_credential(
+            &credential,
+            &shown_app(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
         Some(CredError::Malformed)
     );
     // The issuer refuses all three before it signs.
-    let issuer = CredentialIssuer::new(&f.cred, f.cert, &f.anchors, at(ISSUED)).expect("issuer");
+    let issuer = CredentialIssuer::new(&f.cred, f.cert.clone(), &f.anchors, at(ISSUED), &mut ent())
+        .expect("issuer");
     let to_grant = |c: azlin_creds::CredentialClaims| azlin_creds::GrantClaims {
         account: c.account,
         member: c.member,
@@ -362,10 +414,12 @@ fn s9e_20_an_app_principals_credential_always_narrows() {
         expires_at: c.expires_at,
         nonce: c.nonce,
         sso: c.sso,
+        holder: c.holder,
+        hardware: c.hardware,
     };
     assert_eq!(
-        issuer.issue(to_grant(open)).err(),
+        issuer.issue(to_grant(open), &mut ent()).err(),
         Some(IssueError::Claims(CredError::Malformed))
     );
-    assert!(issuer.issue(to_grant(app)).is_ok());
+    assert!(issuer.issue(to_grant(app), &mut ent()).is_ok());
 }
