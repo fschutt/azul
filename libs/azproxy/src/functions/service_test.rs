@@ -197,9 +197,50 @@ fn with_a_program(dir: &TempDir, number: u64, at: &str, rows: &str) -> Site {
     Site::load(&folder).unwrap()
 }
 
+/// Writes a secret where `azproxy set --site HOST --secret NAME` puts it.
+fn set_secret(store: &Store, name: &str, value: &str) {
+    let folder = store.proxy_root().join("secrets").join(HOST);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(name), value).unwrap();
+}
+
+/// The key of a payment company cannot be made up here: with a random one every payment would fail at the company, and the log would say that the
+/// key is wrong.
+#[test]
+fn a_program_waits_for_a_secret_that_nobody_has_set_and_the_other_versions_go_on() {
+    let dir = TempDir::new("fn-service");
+    let module = "_azl/server/functions.wasm";
+    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, module, ROWS))));
+    let mut service = Service::default();
+    let (again, lines) = look(&mut service, &store, &shared, 1000);
+    let sentence = format!("functions: the secret PAY_SECRET is not set for {HOST}: azproxy set --site {HOST} --secret PAY_SECRET --network NAME");
+    assert!(again && lines == [sentence.as_str()], "{lines:?}");
+    assert!(runner.take().is_empty() && Secret::read(store.proxy_root(), HOST, "PAY_SECRET").is_none(), "nothing is made up");
+    assert_eq!(ServiceState::load(&store.functions_state_file()).unwrap().word, Word::Failed);
+
+    set_secret(&store, "PAY_SECRET", "of-the-owner");
+    assert_eq!(look(&mut service, &store, &shared, 1001), (false, Vec::new()));
+    assert_eq!(runner.take()[0].1["secrets"], json!({ "PAY_SECRET": "of-the-owner" }));
+
+    // The next version asks for one more. It waits, and the version before it answers the pages that are open.
+    shared.set(with_a_program(&dir, 2, module, &ROWS.replace("PAY_SECRET", "NEW_SECRET")));
+    let (_, lines) = look(&mut service, &store, &shared, 2000);
+    assert!(lines.len() == 1 && lines[0].contains("NEW_SECRET is not set"), "{lines:?}");
+    let last: Vec<(u64, bool)> = runner.take().iter().map(|(_, call)| (call["version"].as_u64().unwrap(), call["live"] == true)).collect();
+    assert_eq!(last, [(1, true), (1, false)], "version 1 is told that it is live no more, and keeps running");
+
+    // The same for a version that is not live: the live one is ready, and the sentence stands beside it.
+    shared.set(with_a_program(&dir, 3, module, ROWS));
+    let (_, lines) = look(&mut service, &store, &shared, 2001);
+    assert!(lines.len() == 1 && lines[0].contains("version 2 waits: the secret NEW_SECRET is not set"), "{lines:?}");
+    let state = ServiceState::load(&store.functions_state_file()).unwrap();
+    assert!(state.word == Word::Ready && state.note.contains("NEW_SECRET"), "{state:?}");
+}
+
 #[test]
 fn a_site_of_files_announces_the_functions_of_its_program_each_with_its_own_variables() {
     let dir = TempDir::new("fn-service");
+    set_secret(&store(&dir), "PAY_SECRET", "of-the-owner");
     let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, "_azl/server/functions.wasm", ROWS))));
     let mut service = Service::default();
     assert_eq!(look(&mut service, &store, &shared, 1000), (false, Vec::new()));
@@ -210,13 +251,14 @@ fn a_site_of_files_announces_the_functions_of_its_program_each_with_its_own_vari
     // The function without `env` has none, and nothing is for all of them.
     let env: Vec<(&str, usize)> = set.functions.iter().map(|function| (function.name.as_str(), function.env.len())).collect();
     assert_eq!((env, set.env.len()), (vec![("cart.count", 0), ("pay.begin", 1)], 0));
-    assert_eq!(set.secrets.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["PAY_SECRET"]);
+    assert_eq!(set.secrets, [("PAY_SECRET".to_string(), "of-the-owner".to_string())]);
     assert!(shared.functions().unwrap().any());
 }
 
 #[test]
 fn a_module_that_everybody_could_download_is_refused() {
     let dir = TempDir::new("fn-service");
+    set_secret(&store(&dir), "PAY_SECRET", "of-the-owner");
     let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, "server/pay.wasm", ROWS))));
     let mut service = Service::default();
     let (_, lines) = look(&mut service, &store, &shared, 1000);

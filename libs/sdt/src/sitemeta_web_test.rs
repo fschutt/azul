@@ -271,6 +271,7 @@ fn the_variables_of_a_function_are_its_own() {
     let functions = web(MODULE).functions;
     assert_eq!(functions[0].secrets(), ["STRIPE_KEY"]);
     assert_eq!(functions[1].secrets(), ["STRIPE_HOOK"], "the function of the webhook does not get the key that pays");
+    assert_eq!(web(MODULE).secrets(), ["STRIPE_HOOK", "STRIPE_KEY"]);
     let mut names: Vec<&str> = functions[0].env.iter().map(|(name, _)| name.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, ["CURRENCY", "STRIPE_KEY"]);

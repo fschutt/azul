@@ -430,6 +430,15 @@ impl Web {
         self.functions.first().map(|function| function.code.program())
     }
 
+    /// The names of the secrets that functions have in variables of their own, each once.
+    #[must_use]
+    pub fn secrets(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.functions.iter().flat_map(ServerFunction::secrets).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// Whether the browser makes at least one page of a PHP site: then the package holds the PHP runtime for it.
     #[must_use]
     pub fn php_in_browser(&self) -> bool {

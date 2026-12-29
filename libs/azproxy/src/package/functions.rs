@@ -87,12 +87,13 @@ fn php_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
     Ok(out)
 }
 
-/// The names under which the code finds a secret of the site: the secrets, and the variables that hold one. The password of the database is
-/// none in the browser: the line of a page knows no password.
+/// The names under which the code finds a secret of the site: the secrets, and the variables that hold one, of the app and of a function of the
+/// site's own program. The password of the database is none in the browser: the line of a page knows no password.
 fn secret_names(meta: &SiteMeta) -> Vec<String> {
-    let Some(run) = &meta.run else { return Vec::new() };
-    let variables = run.env.iter().filter(|(_, value)| value.contains("${secret:")).map(|(name, _)| name);
-    let mut names: Vec<String> = run.secrets.iter().chain(variables).filter(|name| !["DB_PASSWORD", "DATABASE_URL", "MYSQL_PASSWORD"].contains(&name.as_str())).cloned().collect();
+    let of_run = meta.run.iter().flat_map(|run| &run.secrets).cloned();
+    let variables = meta.run.iter().map(|run| &run.env).chain(meta.web.functions.iter().map(|function| &function.env)).flatten();
+    let variables = variables.filter(|(_, value)| value.contains("${secret:")).map(|(name, _)| name.clone());
+    let mut names: Vec<String> = of_run.chain(meta.web.secrets()).chain(variables).filter(|name| !["DB_PASSWORD", "DATABASE_URL", "MYSQL_PASSWORD"].contains(&name.as_str())).collect();
     names.sort();
     names.dedup();
     names
