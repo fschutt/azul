@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use azul_storage::durable;
+
 /// How long the first program has for its answer.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 /// How often the second one looks for it.
@@ -63,11 +65,6 @@ impl Questions {
     /// The one of this program.
     fn own(&self) -> PathBuf {
         self.root.join(format!("{}{}", self.begins, std::process::id()))
-    }
-
-    /// The same while it is written: its name is the one of no question.
-    fn unfinished(&self) -> PathBuf {
-        self.root.join(format!("{}{}.new", self.begins, std::process::id()))
     }
 
     /// The files that are there, the oldest first. Anything that is no plain file is none of them.
@@ -150,8 +147,7 @@ fn begin_within(root: &Path, app: &str, wish: &str, answers_within: Duration) ->
 }
 
 fn open(root: &Path, app: &str) -> std::io::Result<File> {
-    azul_storage::durable::create_private_dirs(root)?;
-    File::options().write(true).create(true).truncate(false).open(root.join(format!(".{app}.lock")))
+    durable::open_private(&root.join(format!(".{app}.lock")), File::options().write(true).create(true).truncate(false))
 }
 
 /// Asks the program that has the folder to come to the front. One that is just ending leaves the folder to this one.
@@ -160,10 +156,9 @@ fn ask(lock: File, questions: Questions, wish: &str, answers_within: Duration) -
     if wish.len() > WISH_MAX {
         return Start::Hangs;
     }
-    // It is there with all of the wish, or not at all: the first program may look at any moment.
-    let written = questions.unfinished();
-    if std::fs::write(&written, wish).and_then(|()| std::fs::rename(&written, &question)).is_err() {
-        let _ = std::fs::remove_file(&written); // drop: a file that was not made is not there
+    // It is there with all of the wish, or not at all: the first program may look at any moment. (While it is written it has another name, and
+    // `Questions::waiting` takes a name that ends in a number only.)
+    if durable::replace_cache_private(&question, wish.as_bytes()).is_err() {
         return Start::Hangs;
     }
     let asked = Instant::now();

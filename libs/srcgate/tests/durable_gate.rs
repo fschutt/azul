@@ -143,6 +143,13 @@ const ALLOWED: &[Allow] = &[
          StateDir::lock takes it now, with no age: W13)",
     ),
     Allow::exactly(
+        "libs/appkit/src/one_program.rs",
+        RAW,
+        1,
+        "open: the lock file of the data folder of an app, opened through `durable::open_private` and locked as long as the app runs; it has \
+         no content",
+    ),
+    Allow::exactly(
         "libs/storage/src/docs.rs",
         RAW,
         1,
