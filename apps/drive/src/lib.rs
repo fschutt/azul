@@ -420,6 +420,8 @@ mod sync_store;
 /// The git side of a folder on this computer: the address row's branch chip, the quick
 /// switcher's branches, the check before a switch.
 mod git_repo;
+/// Whether git starts in a folder that somebody else can have written.
+mod git_start;
 #[cfg(test)]
 mod git_repo_tests;
 /// The repository's page: the forge's views of the folder's remote, in the place of the rows.

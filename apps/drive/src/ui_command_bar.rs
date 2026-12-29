@@ -65,7 +65,8 @@ use azul_termkit::{
 use crate::{
     actions::{self, Action},
     browse::{self, Place},
-    command_line::{self, invocation, needs_terminal, resolve_cd, shell_line, CdTarget, Platform, ShellLine},
+    command_line::{self, invocation, needs_terminal, resolve_cd, shell_line, starts_git, CdTarget, Platform, ShellLine},
+    git_start::Words,
     look::themed,
     ui_git, with_state, DriveState, HOME_ID,
 };
@@ -146,7 +147,8 @@ pub(crate) struct Run {
     pub interrupted: bool,
 }
 
-/// A program that ended with `exit` and left `output` on its screen (lines end in `\n`): what a saved scene shows again. No program runs.
+/// A program that ended with `exit` and left `output` on its screen (lines end in `\n`): what a saved scene shows again, and what `/status`
+/// answers. No program runs.
 #[must_use]
 pub(crate) fn recorded_run(line: &str, cwd: PathBuf, output: &str, exit: Option<i32>) -> Run {
     let screen = output.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -157,6 +159,14 @@ pub(crate) fn recorded_run(line: &str, cwd: PathBuf, output: &str, exit: Option<
         state: RunState::Ended(exit),
         interrupted: false,
     }
+}
+
+/// Shows `output` as the answer to `line`. No program ran.
+pub(crate) fn show_answer(s: &mut DriveState, line: &str, cwd: PathBuf, output: &str) {
+    let bar = &mut s.command_bar;
+    bar.run = Some(recorded_run(line, cwd, output, Some(0)));
+    bar.output_open = true;
+    bar.notice = None;
 }
 
 /// A sentence over the line, and whether "Open in Terminal" goes with it.
@@ -252,8 +262,9 @@ pub(crate) fn why_not(s: &DriveState) -> Text {
 // ==== Running ====
 
 /// Runs `line` in the open folder's shell (a typed line, a micro-action's, the switcher's
-/// `git switch`). One program at a time; a full-screen one is refused with "Open in Terminal".
-pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str) {
+/// `git switch`). One program at a time; a full-screen one is refused with "Open in Terminal". A line with git
+/// waits until a worker thread has looked at the folder ([`crate::git_start::may_start`]).
+pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str, words: Words) {
     let Some(cwd) = ui_git::local_folder(s) else {
         let why = why_not(s);
         say(s, why);
@@ -271,6 +282,19 @@ pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState
                 .into(),
             open_terminal: true,
         });
+        return;
+    }
+    if starts_git(line) {
+        ui_git::request_start(info, app, s, cwd, line, words);
+        return;
+    }
+    start_line(info, app, s, line, cwd);
+}
+
+/// Starts `line` in `cwd`, after [`run_line`] had no objection.
+pub(crate) fn start_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str, cwd: PathBuf) {
+    if s.command_bar.running() {
+        say(s, Text::key("azdrive-cli-busy"));
         return;
     }
     let shell = if cfg!(windows) {
@@ -375,7 +399,7 @@ pub(crate) fn go_command(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
 pub(crate) fn shell_command(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, text: &str) {
     match shell_line(text) {
         ShellLine::ChangeFolder(target) => change_folder(info, app, s, &target),
-        ShellLine::Run(line) => run_line(info, app, s, &line),
+        ShellLine::Run(line) => run_line(info, app, s, &line, Words::Typed),
     }
 }
 

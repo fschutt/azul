@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::command_line::{
-    env_of, invocation, needs_terminal, resolve_cd, shell_line, shell_quote, CdTarget, Invocation, Platform, ShellLine,
+    env_of, invocation, needs_terminal, resolve_cd, shell_line, shell_quote, starts_git, CdTarget, Invocation, Platform, ShellLine,
 };
 
 fn run(line: &str) -> ShellLine {
@@ -123,6 +123,7 @@ fn full_screen_programs_are_named_before_they_run() {
         ("git commit --amend", "git commit"),
         ("git rebase -i HEAD~3", "git rebase -i"),
         ("git add -p", "git add -p"),
+        ("git -c core.fsmonitor=false -C sub --no-pager commit", "git commit"),
         ("ssh build-box", "ssh"),
         ("ssh -p 2222 build-box", "ssh"),
     ] {
@@ -131,6 +132,7 @@ fn full_screen_programs_are_named_before_they_run() {
     for line in [
         "ls -la",
         "git status",
+        "git -c core.fsmonitor=false status",
         "git log --oneline",
         "git commit -m 'fix'",
         "git commit --amend --no-edit",
@@ -142,6 +144,16 @@ fn full_screen_programs_are_named_before_they_run() {
         "cargo build",
     ] {
         assert_eq!(needs_terminal(line), None, "{line}");
+    }
+}
+
+#[test]
+fn a_line_that_starts_git_is_known() {
+    for line in ["git status", "GIT_DIR=x git log", "sudo -u mia /usr/bin/git fetch", "cd sub && git pull", "echo $(git describe)", "C:\\Git\\git.exe status"] {
+        assert!(starts_git(line), "{line}");
+    }
+    for line in ["ls", "cat git/readme.txt", "echo git", "gitk", "man git"] {
+        assert!(!starts_git(line), "{line}");
     }
 }
 

@@ -18,7 +18,7 @@ use std::{
 };
 
 use azlin_foreign_folder::{
-    changes::{self, Apart, Limits, New, NotKnown, Renames},
+    changes::{self, Apart, Between, How, Limits, New, NotKnown, Renames},
     Head, Kind, NoPlace, Repository,
 };
 
@@ -128,12 +128,57 @@ pub fn stamp(files: &[PathBuf]) -> Stamp {
 /// A repository is there and it is not read: a damaged HEAD, a link in the place of a folder, a
 /// `.git` file that names the repository of somebody else.
 pub fn probe(dir: &Path, limits: &Limits) -> Result<Option<RepoInfo>, String> {
+    Ok(status(dir, limits)?.map(|found| found.info))
+}
+
+/// The most changed files that `/status` names. The others are counted.
+const FILES_NAMED: usize = 200;
+
+/// How the repository of a folder stands: what `/status` shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub info: RepoInfo,
+    /// The changed files as `git status --short` writes them: ` M notes.txt`, `?? new/`.
+    pub files: Vec<String>,
+    /// How many more there are.
+    pub more: usize,
+}
+
+/// One change as `git status --short` writes it. The first sign is for the next commit, the second one for the files on the disk.
+fn short_line(change: &changes::Change) -> String {
+    let path = &change.path;
+    let (sign, name) = match &change.how {
+        How::Conflict => return format!("UU {path}"),
+        How::New => return format!("?? {path}"),
+        How::Added => ('A', path.clone()),
+        How::Modified => ('M', path.clone()),
+        How::Deleted => ('D', path.clone()),
+        How::OtherKind => ('T', path.clone()),
+        How::Renamed { from } => ('R', format!("{from} -> {path}")),
+        How::Copied { from } => ('C', format!("{from} -> {path}")),
+    };
+    match change.between {
+        Between::CommitAndIndex => format!("{sign}  {name}"),
+        Between::IndexAndFiles => format!(" {sign} {name}"),
+    }
+}
+
+/// The repository holding `dir` with its changed files, read by AzDrive: git is not started.
+///
+/// # Errors
+/// As [`probe`].
+pub fn status(dir: &Path, limits: &Limits) -> Result<Option<Standing>, String> {
     let repository = match Repository::around(dir) {
         Ok(found) => found,
         Err(NoPlace::None(_)) => return Ok(None),
         Err(why) => return Err(why.to_string()),
     };
-    let changes = match scan(&repository, limits) {
+    let found = scan(&repository, limits);
+    let (files, more) = found.as_ref().map_or((Vec::new(), 0), |found| {
+        let named = found.list.iter().take(FILES_NAMED).map(short_line).collect();
+        (named, found.more + found.list.len().saturating_sub(FILES_NAMED))
+    });
+    let changes = match found {
         Ok(found) if found.known == 0 && found.new == 0 => Changes::Clean,
         Ok(found) => Changes::Dirty {
             changed: found.known,
@@ -150,7 +195,7 @@ pub fn probe(dir: &Path, limits: &Limits) -> Result<Option<RepoInfo>, String> {
         _ => (None, None),
     };
     let place = &repository.place;
-    Ok(Some(RepoInfo {
+    let info = RepoInfo {
         head: repository.head.clone(),
         work_dir: place.top.clone(),
         git_dir: place.folder.clone(),
@@ -159,7 +204,8 @@ pub fn probe(dir: &Path, limits: &Limits) -> Result<Option<RepoInfo>, String> {
         changes,
         upstream,
         ahead_behind,
-    }))
+    };
+    Ok(Some(Standing { info, files, more }))
 }
 
 /// The uncommitted changes, as the chip and the check before a switch count them: a new folder is
