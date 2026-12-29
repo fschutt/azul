@@ -474,6 +474,7 @@ pub fn report_dir(
     }
     #[cfg(not(feature = "updater"))]
     {
+        // drop: two names that only a build with the updater reads
         let _ = (platform, app_name);
         None
     }
