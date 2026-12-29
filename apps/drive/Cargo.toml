@@ -45,7 +45,8 @@ azlin-search-index = { path = "../../libs/search-index" }
 # can come from somebody else: this crate starts no program that it names, and never talks to a remote. The switch itself runs `git switch` in the
 # command bar.
 azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["changes"] }
-# The folder of Windows itself, for the programs of Windows that are started with their full path.
+# Starts git with its arguments one by one (a branch of a stranger can have any name), and names the folder of Windows for the programs of Windows
+# that are started with their full path.
 azlin-run-program = { path = "../../libs/run-program" }
 # The repository's page: the forge's views of the open folder's remote (azlin-forge-ui's place) over the accounts, the
 # keyring and the doors of azlin-forge. The words of the views are azlin-forge-ui's own, joined to AzDrive's (l10n.rs).
@@ -58,8 +59,6 @@ azlin-termkit = { path = "../../libs/termkit" }
 # records azproxy keeps on this computer and the custody of the owner's key are azlin-sdt's, the same code the command
 # line runs (AzDrive depends on the library, not on the azproxy program).
 azlin-sdt = { path = "../../libs/sdt" }
-# starts git with its arguments one by one: a branch of a stranger can have any name
-azlin-run-program = { path = "../../libs/run-program" }
 azlin-page-approval = { path = "../../libs/page-approval" }
 # The pictures, styles and scripts of a page made smaller when it is packaged, as the command line does; the results are kept in the
 # folder that both share.
