@@ -124,7 +124,7 @@ pub fn render() -> String {
         "only on {} (a shard is named by (pack id, position) and verified by its BLAKE3 hash, so a repeated write is",
         names(ZERO_RTT_VERBS)
     ));
-    line("harmless).");
+    line("harmless). For now a node refuses it there too, because data in 0-RTT goes out before the node has proven who it is.");
     line("");
     line("A frame that is not one is refused, and the status a node answers is part of the contract:");
     line("");
