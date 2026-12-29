@@ -1430,6 +1430,40 @@ async fn a_file_that_a_false_entry_took_away_comes_back() {
     assert_eq!(head(&storage).number.get(), 3);
 }
 
+/// Carl has Anna's entries 2 and 3, and on top of them a false one of Bob. Then the server shows entry 1
+/// again. That Bob's entry is gone is no alarm, and it is no reason why Anna's are gone too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_false_entry_does_not_hide_that_good_ones_are_gone() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (_anna, heads) = anna_with(&storage, &shared, 3).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    let carl = Device::new(&storage, &shared, CARL).await;
+    carl.sync(None).await.unwrap();
+    bob.sync(None).await.unwrap();
+    let HeadStep::Same(base) = bob.look(None).await else {
+        panic!("he has taken it a moment ago");
+    };
+    bob.remove("1.txt");
+    let false_one = bob.make_entry(&base).await.unwrap();
+    storage.state().show(SPACE, 4, value(&false_one), 0);
+    carl.sync(None).await.unwrap();
+    assert_eq!(carl.files(), ["2.txt", "3.txt"]);
+
+    // Whoever made the key had read the log up to entry 1. Anna is still in the space.
+    let change = new_key_after(&heads[0]);
+    storage.state().key = change.epoch;
+    shared.team.change(|people| {
+        people.take_out(&bob.who, 1);
+        people.new_key(change);
+    });
+    carl.reads(&change);
+    storage.state().heads.insert(SPACE, heads[0].clone());
+    hears(&carl, None, refused(BadHead::Rollback)).await;
+    // With Anna's entries nothing is missing.
+    storage.state().heads.insert(SPACE, heads[2].clone());
+    is_false(&carl.look(None).await, &heads[2]);
+}
+
 /// The storage was restored too before Carl looks. The copy has another entry 2 than the one that he
 /// was shown, so first he hears that. With the restore alone his program would offer again what it
 /// "changed", and `1.txt` would be gone for everybody.

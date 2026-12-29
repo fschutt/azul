@@ -689,10 +689,8 @@ enum Walked {
 
 /// Why an entry that this device knows is not in the history of a newer one.
 enum Missing {
-    /// The way back does not show a reason.
+    /// No restore is the reason. Whether it is false, or the storage hides something, says [`parted`].
     Unexplained,
-    /// It does not count any more.
-    Fell(log::Refusal),
     /// The storage lost it with this restore, which was announced, and the history of the newer one
     /// goes on from the copy.
     SetBack { epoch: RestoreEpoch },
@@ -720,8 +718,7 @@ async fn walked<H: History>(
         GoesOn::Yes => Ok(Walked::Yes(
             walk.remember().unwrap_or_else(|| to.remember()),
         )),
-        GoesOn::No => Ok(Walked::Not(Missing::Unexplained)),
-        GoesOn::OursFell(why) => Ok(Walked::Not(Missing::Fell(why))),
+        GoesOn::No | GoesOn::OursFell(_) => Ok(Walked::Not(Missing::Unexplained)),
         GoesOn::SetBack { epoch } => Ok(Walked::Not(Missing::SetBack { epoch })),
         GoesOn::Refused(why) => Err(Halt::of(&last, why.into())),
         GoesOn::NotKnown(why) => Err(Halt::of(&last, why.into())),
@@ -778,9 +775,13 @@ enum Became {
     Misled(Misled),
 }
 
-/// Whether `theirs` goes on from an entry that this device has taken. When it does not, every entry
-/// of this device counts, and no restore explains it, the storage shows another history than the
-/// one that it showed before.
+/// Whether `theirs` goes on from an entry that this device has taken. When it does not, an entry of
+/// this device counts that is not in there, and no restore explains it, the storage shows another
+/// history than the one that it showed before.
+///
+/// A false entry on top is no reason for that. Example: this device has entries 2 and 3 of Anna, and
+/// a hacked server has given it an entry 4 of Bob, who was taken out. Then the server shows entry 1
+/// again. That entry 4 is gone is right, and Anna's work is gone too.
 async fn came_from<H: History>(
     beside: Beside<'_, H>,
     ours: &Remembered,
@@ -803,20 +804,20 @@ async fn came_from<H: History>(
             deletions,
         },
         // Nobody has looked whether the entry that both have is the last one of the copy.
-        (log::Ours::Count, Missing::SetBack { epoch }) => Became::Lost {
-            epoch,
-            common,
-            deletions: Deletions::NotOffered,
-        },
+        (log::Ours::Count | log::Ours::CountUpTo { .. }, Missing::SetBack { epoch }) => {
+            Became::Lost {
+                epoch,
+                common,
+                deletions: Deletions::NotOffered,
+            }
+        }
         (log::Ours::OnAnotherHistory { epoch, set_back_to }, _) => Became::Misled(Misled {
             epoch,
             set_back_to,
             common,
         }),
-        (log::Ours::Fell(why), _) | (log::Ours::Count, Missing::Fell(why)) => {
-            Became::False(Fell { why, common })
-        }
-        (log::Ours::Count, Missing::Unexplained) => {
+        (log::Ours::Fell(why), _) => Became::False(Fell { why, common }),
+        (log::Ours::Count | log::Ours::CountUpTo { .. }, Missing::Unexplained) => {
             return Err(Halt::Refused(Refusal::OtherHistory));
         }
     };
