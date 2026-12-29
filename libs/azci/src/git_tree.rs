@@ -33,11 +33,13 @@ pub struct Limits {
     pub file: u64,
     /// The bytes of all files.
     pub files: u64,
+    /// The bytes that are read of the targets of links, when each link is followed to its end.
+    pub links: usize,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { entries: 1_000_000, depth: 128, path: 2_048, file: 512 << 20, files: 32 << 30 }
+        Limits { entries: 1_000_000, depth: 128, path: 2_048, file: 512 << 20, files: 32 << 30, links: 4 << 20 }
     }
 }
 
@@ -76,6 +78,8 @@ pub enum Refused {
     Mode { path: String, mode: u16 },
     /// A link that leads out of the files of the commit, on some disk at least.
     LinkOut { path: String, target: String },
+    /// Following the links of the commit takes too long.
+    LinksTooLong(usize),
     /// `.gitmodules`, `.gitattributes` or `.gitignore` as a link: git reads through none of them.
     LinkedSettings(String),
     TooMany(usize),
@@ -107,6 +111,7 @@ impl fmt::Display for Refused {
             Refused::Twice(path) => write!(to, "the commit has {:?} twice", shown(path)),
             Refused::Mode { path, mode } => write!(to, "{:?} is no file, no folder and no link (mode {mode:o})", shown(path)),
             Refused::LinkOut { path, target } => write!(to, "the link {:?} can lead out of the repository, to {:?}", shown(path), shown(target)),
+            Refused::LinksTooLong(most) => write!(to, "the links of the commit lead over each other for more than {most} bytes"),
             Refused::LinkedSettings(path) => write!(to, "{:?} is a link, and git reads it only as a file", shown(path)),
             Refused::TooMany(most) => write!(to, "the commit has more than {most} files and folders"),
             Refused::TooDeep { path, most } => write!(to, "{:?} lies more than {most} folders deep", shown(path)),
@@ -220,6 +225,25 @@ pub fn judged(name: &[u8], is_windows: bool) -> Result<&str, BadName> {
 /// The steps that a link may take over other links.
 const MOST_HOPS: usize = 64;
 
+/// Where a link leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leads {
+    /// To a place in the commit, or nowhere.
+    Inside,
+    /// Out of the commit or into `.git`, on some disk at least.
+    Out,
+    /// The bytes for all links of the commit are used up.
+    TooLong,
+}
+
+/// What a link meets on its way.
+enum Met<'a> {
+    Folder,
+    Link(&'a str),
+    /// A file, or a name that the commit does not have.
+    End,
+}
+
 impl Tree {
     /// The files of a commit. Every object that belongs to it is there, and each of them is within the limits.
     pub fn of(objects: &Objects, commit: Id, limits: &Limits) -> Result<Tree, Refused> {
@@ -288,63 +312,86 @@ impl Tree {
             }
         }
         let tree = Tree(found);
-        tree.links_stay_inside(is_windows)?;
+        tree.links_stay_inside(limits.links, is_windows)?;
         Ok(tree)
     }
 
-    fn links_stay_inside(&self, is_windows: bool) -> Result<(), Refused> {
+    fn links_stay_inside(&self, most: usize, is_windows: bool) -> Result<(), Refused> {
+        let mut left = most;
         for (path, what) in &self.0 {
             if let What::Link(target) = what {
-                if !self.stays_inside(path, target, is_windows) {
-                    return Err(Refused::LinkOut { path: path.clone(), target: target.clone() });
+                match self.leads(path, target, &mut left, is_windows) {
+                    Leads::Inside => {}
+                    Leads::Out => return Err(Refused::LinkOut { path: path.clone(), target: target.clone() }),
+                    Leads::TooLong => return Err(Refused::LinksTooLong(most)),
                 }
             }
         }
         Ok(())
     }
 
-    /// Whether the commit has a folder of exactly this name. A submodule is one too, and the folder above everything is none.
-    fn has_folder(&self, path: &str) -> bool {
-        let below = format!("{path}/");
-        matches!(self.0.get(path), Some(What::Module(_))) || self.0.range(below.clone()..).next().is_some_and(|(first, _)| first.starts_with(&below))
+    /// What the commit has at a path, in exactly this spelling. A submodule is a folder too.
+    fn met(&self, path: &str) -> Met<'_> {
+        match self.0.get(path) {
+            Some(What::Link(target)) => Met::Link(target),
+            Some(What::Module(_)) => Met::Folder,
+            Some(What::File(_) | What::Program(_)) => Met::End,
+            None => {
+                let below = format!("{path}/");
+                let is_folder = self.0.range(below.clone()..).next().is_some_and(|(first, _)| first.starts_with(&below));
+                if is_folder { Met::Folder } else { Met::End }
+            }
+        }
     }
 
-    /// Follows a link as a system does, over the other links of the commit: `y -> x/..` leads somewhere else when `x` is a link too. One that leads in a
-    /// circle leads nowhere and stays inside. So does a long row of links, when only names are left: each link of the commit is judged on its own.
-    fn stays_inside(&self, path: &str, target: &str, is_windows: bool) -> bool {
+    /// Follows a link as a system does, over the other links of the commit: `y -> x/..` leads somewhere else when `x` is a link too. It takes at most `left`
+    /// bytes of targets.
+    ///
+    /// Names are compared letter by letter, and a disk can take two names of the commit for one: with `D -> .` a Mac also finds `d`, and `d/..` is then the
+    /// folder above the commit. So behind a name that the commit does not have, no `..` is allowed. A commit that has the folder `d` and the link `D` passes
+    /// here, and [`crate::git_files::write`] refuses it when it finds the name taken. So azci itself writes the files of a commit with that function only, and
+    /// never with git or cargo.
+    fn leads(&self, path: &str, target: &str, left: &mut usize, is_windows: bool) -> Leads {
         let parts = |text: &str| -> Option<Vec<String>> {
             let is_whole = text.starts_with('/') || text.contains('\0') || (is_windows && (text.starts_with('\\') || text.contains(':')));
             (!is_whole).then(|| text.split(|sign| sign == '/' || (is_windows && sign == '\\')).filter(|part| !part.is_empty() && *part != ".").map(str::to_string).rev().collect())
         };
+        // names alone lead no way up, and each link that they meet is judged on its own
+        let by_names = |rest: &[String]| if rest.iter().any(|part| part == ".." || is_repository(part)) { Leads::Out } else { Leads::Inside };
+        // always a folder of the commit
         let mut at: Vec<String> = path.split('/').map(str::to_string).collect();
         at.pop();
-        let Some(mut rest) = parts(target) else { return false };
-        let mut hops = 0;
-        while let Some(part) = rest.pop() {
-            if part == ".." {
-                // With `D -> .` a Mac also finds `d`, and `d/..` is then the folder above the commit. So the name in front of a `..` is one of the commit,
-                // in the same spelling.
-                if !self.has_folder(&at.join("/")) {
-                    return false;
+        let mut rest = Vec::new();
+        let mut next = target;
+        for _ in 0..=MOST_HOPS {
+            let Some(less) = left.checked_sub(next.len()) else { return Leads::TooLong };
+            *left = less;
+            let Some(more) = parts(next) else { return Leads::Out };
+            rest.extend(more);
+            next = loop {
+                let Some(part) = rest.pop() else { return Leads::Inside };
+                if part == ".." {
+                    if at.pop().is_none() {
+                        return Leads::Out;
+                    }
+                    continue;
                 }
-                at.pop();
-                continue;
-            }
-            if is_repository(&part) {
-                return false;
-            }
-            at.push(part);
-            if let Some(What::Link(next)) = self.0.get(&at.join("/")) {
-                hops += 1;
-                if hops > MOST_HOPS {
-                    return !rest.iter().any(|part| part == ".." || is_repository(part));
+                if is_repository(&part) {
+                    return Leads::Out;
                 }
-                at.pop();
-                let Some(more) = parts(next) else { return false };
-                rest.extend(more);
-            }
+                at.push(part);
+                match self.met(&at.join("/")) {
+                    Met::Folder => {}
+                    Met::End => return by_names(&rest),
+                    Met::Link(target) => {
+                        at.pop();
+                        break target;
+                    }
+                }
+            };
         }
-        true
+        // a circle, or a longer row of links than a system follows
+        by_names(&rest)
     }
 }
 

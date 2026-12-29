@@ -91,7 +91,7 @@ fn links_stay_inside_of_the_commit() {
     assert_eq!(link(".gitmodules", "a"), Err(Refused::LinkedSettings(".gitmodules".to_string())));
     let tree = Tree::default();
     for target in ["C:\\Windows", "\\\\server\\share", "..\\a", "a\\..\\..\\b"] {
-        assert!(!tree.stays_inside("a", target, true), "{target}");
+        assert_eq!(tree.leads("a", target, &mut 100, true), Leads::Out, "{target}");
     }
 }
 
@@ -137,12 +137,33 @@ fn a_long_row_of_links_hides_no_way_out() {
     assert!(row("l0/f").is_ok());
 }
 
+/// Each link here is short, and each leads over a long one: the work grows with both.
+#[test]
+fn the_links_of_a_commit_are_followed_for_so_many_bytes_and_no_more() {
+    let bed = Bed::new("tree-work");
+    let objects = empty(&bed);
+    let (short, long) = (blob(&objects, b"long"), blob(&objects, "n/".repeat(2_000).as_bytes()));
+    let many = |count: usize, links: usize| {
+        let names: Vec<String> = (0..count).map(|n| format!("s{n}")).collect();
+        let mut entries: Vec<(&str, &[u8], Id)> = names.iter().map(|name| ("120000", name.as_bytes(), short)).collect();
+        entries.push(("120000", b"long", long));
+        Tree::below(&objects, folder(&objects, &entries), &Limits { links, ..Limits::default() }, false).map(|_| ())
+    };
+    // each short one takes its 4 bytes and the 4000 of the long one
+    assert_eq!(many(10, 44_040), Ok(()));
+    assert_eq!(many(10, 44_039), Err(Refused::LinksTooLong(44_039)));
+    assert_eq!(many(2_000, Limits::default().links), Err(Refused::LinksTooLong(4 << 20)));
+    // a way stops at the first name that the commit does not have, however many follow
+    let far = blob(&objects, format!("{}..", "n/".repeat(2_000)).as_bytes());
+    assert!(matches!(read(&objects, folder(&objects, &[("120000", b"far", far)])), Err(Refused::LinkOut { .. })));
+}
+
 #[test]
 fn a_commit_over_a_limit_is_refused() {
     let bed = Bed::new("tree-limits");
     let objects = empty(&bed);
     let (small, large) = (blob(&objects, b"x"), blob(&objects, &[b'x'; 1000]));
-    let limits = Limits { entries: 50, depth: 3, path: 20, file: 900, files: 5 };
+    let limits = Limits { entries: 50, depth: 3, path: 20, file: 900, files: 5, links: 100 };
     let judge = |top| Tree::below(&objects, top, &limits, false);
     let one = folder(&objects, &[("100644", b"a", small)]);
     let mut deep = one;
