@@ -38,7 +38,7 @@ fn control_query(
     use azlin_proto::hrana::HranaError;
     let refused = |e: rusqlite::Error| HranaError::Stmt(e.to_string(), stmt.sql.clone());
     let mut q = db.prepare(&stmt.sql).map_err(refused)?;
-    let cols: Vec<String> = q.column_names().iter().map(|c| c.to_string()).collect();
+    let cols: Vec<String> = q.column_names().map(String::from).collect();
     let rows = q
         .query_map(
             rusqlite::params_from_iter(stmt.args.iter().map(param)),

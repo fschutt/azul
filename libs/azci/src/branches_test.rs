@@ -253,6 +253,44 @@ fn a_machine_without_a_clone_fetches_the_same_and_knows_the_files_of_a_commit() 
 }
 
 #[test]
+fn the_files_of_a_submodule_are_compared_and_no_program_of_it_starts() {
+    let bed = Bed::new("submodule");
+    let part = bed.root.join("part");
+    fs::create_dir_all(&part).unwrap();
+    git(&part, &["init", "-q", "-b", "main"]);
+    fs::write(part.join("x"), "one\n").unwrap();
+    fs::write(part.join(".gitattributes"), "* filter=x\n").unwrap();
+    git(&part, &["add", "-A"]);
+    git(&part, &["commit", "-q", "-m", "part"]);
+    bed.commit(None);
+    let allowed = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
+    bed.server(&[&allowed[..], &["add", part.to_str().unwrap(), "part"]].concat());
+    let tip = bed.commit(None);
+    bed.clone_it();
+    let branches = bed.fetched(&[]);
+    let is_whole = || branches.keeps_files_of(&bed.work(), &tip);
+    assert_eq!(is_whole(), Ok(true), "a submodule that was not fetched");
+    bed.in_work(&[&allowed[..], &["update", "--init"]].concat());
+    assert_eq!(is_whole(), Ok(true));
+    // the settings of the submodule name a program, and git would ask it about a file that has another time
+    let (inner, marker) = (bed.work().join("part"), bed.root.join("started"));
+    git(&inner, &["config", "filter.x.clean", &format!("touch '{}'; cat", marker.display())]);
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    fs::File::options().write(true).open(inner.join("x")).unwrap().set_modified(later).unwrap();
+    assert_eq!(is_whole(), Ok(true));
+    assert!(!marker.exists());
+    fs::write(inner.join("x"), "two\n").unwrap();
+    assert_eq!(is_whole(), Ok(false), "a file of the submodule is another one");
+    // the index of the submodule can say that it is the same
+    git(&inner, &["update-index", "--assume-unchanged", "x"]);
+    assert_eq!(is_whole(), Ok(false));
+    fs::write(inner.join("x"), "one\n").unwrap();
+    assert_eq!(is_whole(), Ok(true));
+    fs::rename(inner.join(".git"), bed.root.join("taken")).unwrap();
+    assert_eq!(is_whole(), Ok(false), "files that belong to no commit");
+}
+
+#[test]
 fn a_repository_from_nowhere_has_its_own_branches() {
     let bed = Bed::new("own");
     let first = bed.commit(None);

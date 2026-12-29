@@ -2,7 +2,7 @@
 //! table of functions that remembers what is bound, so the tests run without a GPU; the same case over a real OpenGL ES
 //! context is in `gles_host_test.rs`.
 
-use core::{cell::Cell, ffi::c_void};
+use core::cell::Cell;
 use std::rc::Rc;
 
 use azul_core::{
@@ -119,12 +119,13 @@ fn context(version: &'static core::ffi::CStr, srgb: bool) -> GlContextPtr {
     });
     // SAFETY: every field is a function pointer, null is valid for each.
     let mut gl: GenericGlContext = unsafe { core::mem::zeroed() };
-    gl.glGetIntegerv = get_integer as extern "system" fn(u32, *mut i32) as *const () as *mut c_void;
-    gl.glBindFramebuffer = bind_framebuffer as extern "system" fn(u32, u32) as *const () as *mut c_void;
-    gl.glEnable = enable as extern "system" fn(u32) as *const () as *mut c_void;
-    gl.glDisable = disable as extern "system" fn(u32) as *const () as *mut c_void;
-    gl.glIsEnabled = is_enabled as extern "system" fn(u32) -> u8 as *const () as *mut c_void;
-    gl.glGetString = get_string as extern "system" fn(u32) -> *const u8 as *const () as *mut c_void;
+    // `_`: the crate of the table has its own `c_void` on macOS and takes the one of Rust on Linux.
+    gl.glGetIntegerv = get_integer as extern "system" fn(u32, *mut i32) as *const () as *mut _;
+    gl.glBindFramebuffer = bind_framebuffer as extern "system" fn(u32, u32) as *const () as *mut _;
+    gl.glEnable = enable as extern "system" fn(u32) as *const () as *mut _;
+    gl.glDisable = disable as extern "system" fn(u32) as *const () as *mut _;
+    gl.glIsEnabled = is_enabled as extern "system" fn(u32) -> u8 as *const () as *mut _;
+    gl.glGetString = get_string as extern "system" fn(u32) -> *const u8 as *const () as *mut _;
     let gl = GlContextPtr::new(RendererType::Software, Rc::new(gl));
     // Making the context may ask the driver; the tests look at what happens after it.
     change(|driver| driver.asked_for_srgb = false);
