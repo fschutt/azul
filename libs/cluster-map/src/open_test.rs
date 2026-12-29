@@ -4,6 +4,7 @@ use crate::fixture::{
 };
 use crate::keys::MapKey;
 use crate::map::{ClusterMap, Rule, ServerState};
+use crate::seeds::Seed;
 
 const T0: i64 = 1_760_000_000;
 
@@ -162,4 +163,64 @@ fn more_bytes_than_a_map_can_have_are_refused_unread() {
         why(&long, &anchors(), &Seen::Never),
         Refused::Unreadable { .. }
     ));
+}
+
+/// The list that a stranger gets of `map`.
+fn seeds_of(map: &ClusterMap) -> Vec<u8> {
+    let key = map_key(0);
+    let row = key.sign(map).expect("signs");
+    let list = SignedSeeds::of(&row, map, &vouched(&key, T0));
+    list.to_bytes().expect("bytes")
+}
+
+/// Somebody without an account learns the seeds, who runs the cluster and nothing else: no address between the servers, no name of
+/// another server and no disk stands in the bytes.
+#[test]
+fn a_stranger_gets_the_seeds_and_not_the_map() {
+    let mut m = map(4);
+    m.seeds = vec![1, 3];
+    let bytes = seeds_of(&m);
+    let list = open_seeds(&bytes, &anchors(), &Seen::Never).expect("a list");
+    let seed = |server: ServerId| Seed {
+        key: link(server),
+        udp: vec![SocketAddr::from(([10, 0, 0, server as u8], PORT))],
+    };
+    assert_eq!(list.seeds, [seed(1), seed(3)]);
+    assert_eq!((list.operator.as_str(), list.epoch), ("Test", 4));
+    let text = String::from_utf8(bytes).expect("text");
+    let hidden = [link(2).to_string(), ":9001".into(), "capacity".into()];
+    for word in &hidden {
+        assert!(!text.contains(word), "{word}");
+        assert!(crate::sign::text_of(&m).contains(word), "{word}");
+    }
+}
+
+/// The app was a stranger first and has the map now. A list of an older map, a list that was touched, the list in place of the map and
+/// the map in place of the list are refused.
+#[test]
+fn a_list_of_seeds_is_judged_like_a_map() {
+    let mut old = map(3);
+    old.seeds = vec![1];
+    let mut now = map(4);
+    now.seeds = vec![1];
+    let seen = open(&bytes(&now), &anchors(), &Seen::Never).expect("a map");
+    let seen = seen.seen();
+    let list = seeds_of(&now);
+    assert!(open_seeds(&list, &anchors(), &seen).is_ok());
+    let no = |bytes: &[u8]| open_seeds(bytes, &anchors(), &seen).expect_err("refused");
+    assert_eq!(
+        no(&seeds_of(&old)),
+        Refused::Older {
+            seen: 4,
+            offered: 3
+        }
+    );
+    let mut other = now.clone();
+    other.disks[0].weight_milli = 500;
+    assert_eq!(no(&seeds_of(&other)), Refused::Fork { epoch: 4 });
+    let text = String::from_utf8(list.clone()).expect("text");
+    let touched = text.replacen("10.0.0.1", "10.0.0.9", 1);
+    assert_eq!(no(touched.as_bytes()), Refused::NotSigned);
+    assert_eq!(no(&bytes(&now)), Refused::NotSigned);
+    assert_eq!(why(&list, &anchors(), &seen), Refused::NotSigned);
 }

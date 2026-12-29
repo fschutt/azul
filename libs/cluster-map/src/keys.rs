@@ -39,6 +39,8 @@ pub const KEY_OVERLAP_SECS: i64 = 86_400;
 pub enum Purpose {
     /// The text of a map.
     Map,
+    /// The list of the seeds that is made from a map.
+    Seeds,
     /// The root's word for a map key.
     Vouch,
     /// Another document of the operator: a price list.
@@ -49,6 +51,7 @@ impl Purpose {
     const fn domain(self) -> &'static str {
         match self {
             Purpose::Map => "azlin-map-v1",
+            Purpose::Seeds => "azlin-seeds-v1",
             Purpose::Vouch => "azlin-root-vouch-v1",
             Purpose::Document => "azlin-operator-document-v1",
         }
@@ -346,6 +349,10 @@ impl MapKey {
 
     pub(crate) fn sign_map(&self, body: &str) -> Result<String, CryptoError> {
         self.secret.sign(Purpose::Map, body.as_bytes())
+    }
+
+    pub(crate) fn sign_seeds(&self, text: &str) -> Result<String, CryptoError> {
+        self.secret.sign(Purpose::Seeds, text.as_bytes())
     }
 }
 

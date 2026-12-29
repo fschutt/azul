@@ -168,12 +168,14 @@ fn a_map_with_one_signature_of_two_is_refused() {
         let bytes = STANDARD.decode(sig).expect("base64");
         SigSet::from_bytes(&bytes, &Policy::strongest().limits).expect("a set")
     };
-    let whole = set(&row.sig);
+    let (over_map, over_seeds) = row.signatures().expect("two signatures");
+    let whole = set(over_map);
     assert_eq!(whole.records.len(), 2, "Ed25519 and ML-DSA-87");
-    let thief = set(&map_key_of(&root(), 0, 9).sign(&map).expect("signs").sig);
+    let thief = map_key_of(&root(), 0, 9).sign(&map).expect("signs");
+    let thief = set(thief.signatures().expect("two signatures").0);
     let judge = |set: &SigSet| {
         let row = MapRow {
-            sig: STANDARD.encode(set.to_bytes()),
+            sig: format!("{}.{over_seeds}", STANDARD.encode(set.to_bytes())),
             ..row.clone()
         };
         verify_row(&trust, &row, T0)
@@ -655,10 +657,32 @@ fn the_signature_of_another_document_is_none_of_a_map() {
     let sig = key.sign_document(bytes).expect("signs");
     let judge = |purpose, sig: &str| check_signature(&trust, purpose, 0, bytes, sig, T0);
     assert_eq!(judge(Purpose::Document, &sig), Ok(()));
-    assert_eq!(judge(Purpose::Map, &row.sig), Ok(()));
+    let (over_map, over_seeds) = row.signatures().expect("two signatures");
+    assert_eq!(judge(Purpose::Map, over_map), Ok(()));
     let crossed = Err(Refusal::BadSignature { key_gen: 0 });
     assert_eq!(judge(Purpose::Map, &sig), crossed);
-    assert_eq!(judge(Purpose::Document, &row.sig), crossed);
+    assert_eq!(judge(Purpose::Document, over_map), crossed);
+    assert_eq!(judge(Purpose::Seeds, over_seeds), crossed);
+}
+
+/// A server that takes a map can hand out its list of seeds: a row whose list is not signed, or signed as something else, is refused
+/// here and not by the first stranger who asks.
+#[test]
+fn a_map_without_the_signature_of_its_seeds_is_refused() {
+    let key = map_key(0);
+    let trust = anchored(&key);
+    let maps = chain(&key, 2);
+    let row = &maps[1].1;
+    let (over_map, _) = row.signatures().expect("two signatures");
+    let (_, of_the_first) = maps[0].1.signatures().expect("two signatures");
+    let judge = |sig: String| {
+        let row = MapRow { sig, ..row.clone() };
+        verify_row(&trust, &row, T0)
+    };
+    assert_eq!(judge(over_map.to_string()), Err(Refusal::Unsigned));
+    let wrong = Err(Refusal::BadSignature { key_gen: 0 });
+    assert_eq!(judge(format!("{over_map}.{over_map}")), wrong);
+    assert_eq!(judge(format!("{over_map}.{of_the_first}")), wrong);
 }
 
 /// Every map key that a second root vouches for is a stranger, whatever number it has.

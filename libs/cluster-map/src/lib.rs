@@ -43,6 +43,7 @@ pub mod keys;
 pub mod map;
 pub mod names;
 pub mod open;
+pub mod seeds;
 pub mod sign;
 
 /// The placement groups: a piece belongs to the group that the low 14 bits of its hash name. Fixed: another number moves every

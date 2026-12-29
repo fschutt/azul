@@ -19,6 +19,7 @@ pub use crate::keys::{
 };
 use crate::map::{ClusterMap, DiskId, DiskState, MapError, ServerId, ServerState, FORM};
 use crate::names::{LinkId, MapHash};
+use crate::seeds::SeedList;
 
 /// The text of a map may be at most this long (3 datacenters x 3 servers x 12 disks is about 15 KB).
 pub const MAX_BODY: usize = 1 << 20;
@@ -48,13 +49,16 @@ struct Form {
     clippy::expect_used,
     reason = "a map has numbers, texts and lists, and JSON writes each of them"
 )]
-fn text_of(map: &ClusterMap) -> String {
+pub(crate) fn text_of(map: &ClusterMap) -> String {
     serde_json::to_string(&Written { form: FORM, map }).expect("numbers, texts and lists")
 }
 
-/// Reads the text of a map. The signature is checked before ([`verify_row`]).
-pub(crate) fn read(body: &str) -> Result<ClusterMap, MapError> {
-    let broken = |e: serde_json::Error| MapError::Invalid(format!("the body is not a map: {e}"));
+fn broken(e: serde_json::Error) -> MapError {
+    MapError::Invalid(format!("the body is not a map: {e}"))
+}
+
+/// Whether `body` has the form that this program reads. Looked at before the rest: a later form may have fields that nobody knows here.
+pub(crate) fn form_of(body: &str) -> Result<(), MapError> {
     if body.len() > MAX_BODY {
         return Err(MapError::Invalid(format!(
             "the body is longer than {MAX_BODY} bytes"
@@ -69,6 +73,12 @@ pub(crate) fn read(body: &str) -> Result<ClusterMap, MapError> {
             "the body has form {form}, and form {FORM} is the oldest that is read"
         )));
     }
+    Ok(())
+}
+
+/// Reads the text of a map. The signature is checked before ([`verify_row`]).
+pub(crate) fn read(body: &str) -> Result<ClusterMap, MapError> {
+    form_of(body)?;
     let Read { form: _, map } = serde_json::from_str(body).map_err(broken)?;
     map.validate()?;
     if text_of(&map) != body {
@@ -98,7 +108,8 @@ pub struct MapRow {
     pub hash: String,
     /// The map-key generation whose key signed it.
     pub key_gen: u32,
-    /// The signature set over the body, base64.
+    /// Two signature sets, base64, with a dot between them: over the body, and over the list of the seeds that is made from it
+    /// ([`SeedList`]).
     pub sig: String,
     /// When it was signed (the body's created_at).
     pub created_at: i64,
@@ -111,6 +122,12 @@ impl MapRow {
     /// The body is no map, or one that must not be used.
     pub fn parse(&self) -> Result<ClusterMap, MapError> {
         read(&self.body)
+    }
+
+    /// The signature of the map and the one of its list of seeds; none when the row does not hold two.
+    #[must_use]
+    pub fn signatures(&self) -> Option<(&str, &str)> {
+        self.sig.split_once('.')
     }
 
     /// The hash of the body as it is, whatever the row says.
@@ -139,16 +156,19 @@ impl MapKey {
                 "its text is longer than {MAX_BODY} bytes"
             )));
         }
-        let sig = self
-            .sign_map(&body)
-            .map_err(|e| MapError::Invalid(format!("it cannot be signed: {e}")))?;
+        let hash = MapHash::of(&body);
+        let unsigned = |e| MapError::Invalid(format!("it cannot be signed: {e}"));
+        let over_map = self.sign_map(&body).map_err(unsigned)?;
+        let over_seeds = self
+            .sign_seeds(&SeedList::of(map, hash).text())
+            .map_err(unsigned)?;
         Ok(MapRow {
             cluster: map.cluster.clone(),
             epoch: map.epoch,
-            hash: MapHash::of(&body).to_string(),
+            hash: hash.to_string(),
             body,
             key_gen: self.gen,
-            sig,
+            sig: format!("{over_map}.{over_seeds}"),
             created_at: map.created_at,
         })
     }
@@ -458,9 +478,15 @@ pub fn verify_row(trust: &MapTrust, row: &MapRow, now: i64) -> Result<ClusterMap
             why: format!("the body is longer than {MAX_BODY} bytes"),
         });
     }
+    let key_gen = row.key_gen;
+    // with one signature where two belong, the second one counts as missing
+    let (over_map, over_seeds) = row.signatures().unwrap_or((row.sig.as_str(), ""));
     let body = row.body.as_bytes();
-    check_signature(trust, Purpose::Map, row.key_gen, body, &row.sig, now)?;
+    check_signature(trust, Purpose::Map, key_gen, body, over_map, now)?;
     let map = row.parse()?;
+    let seeds = SeedList::of(&map, row.hash_of_body()).text();
+    let seeds = seeds.as_bytes();
+    check_signature(trust, Purpose::Seeds, key_gen, seeds, over_seeds, now)?;
     if map.cluster != row.cluster || map.epoch != row.epoch {
         return Err(Refusal::WrongRow {
             why: format!(

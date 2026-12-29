@@ -1,6 +1,7 @@
 //! The map for a program that holds nothing but bytes: an app that dialed a server from an `azlin://` text and asked it for the map,
 //! or that reads the copy it kept. [`open`] takes the bytes and what the app knows beforehand, and gives the map or says why not.
-//! There is no answer that gives a map together with a doubt about it.
+//! There is no answer that gives a map together with a doubt about it. Before the app has an account, a server gives it the list of the
+//! seeds and not the map; [`open_seeds`] reads that one in the same way.
 //!
 //! ```text
 //! azlin://203.0.113.7:12611/<key of the server>?map=<name of the root key>
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::keys::{key_trust, KeyRow, Purpose};
 use crate::map::{ClusterMap, DiskState, MapError, ServerId};
 use crate::names::{LinkId, MapHash, RootId};
+use crate::seeds::SeedList;
 use crate::sign::{MapRow, MAX_BODY};
 
 /// The most bytes of a signed map, looked at before anything else is. The text of the map stands in it as a JSON string, which can
@@ -38,12 +40,14 @@ pub struct SignedMap {
 pub struct Unreadable(String);
 
 impl SignedMap {
-    /// The map of `row` for whoever holds only the name of the root. `key` is the row of the map key that signed it.
+    /// The map of `row` for whoever holds only the name of the root. `key` is the row of the map key that signed it. Whether the
+    /// signatures hold is for the reader to see: a row without them gives bytes that nobody takes.
     #[must_use]
     pub fn of(row: &MapRow, key: &KeyRow) -> SignedMap {
+        let (sig, _) = row.signatures().unwrap_or_default();
         SignedMap {
             key: key.clone(),
-            sig: row.sig.clone(),
+            sig: sig.to_string(),
             body: row.body.clone(),
         }
     }
@@ -71,6 +75,29 @@ impl SignedMap {
             )));
         }
         serde_json::from_slice(bytes).map_err(|e| Unreadable(format!("no signed map: {e}")))
+    }
+}
+
+/// The signed list of the seeds, for somebody who has no credential. It has the parts of a signed map, and neither passes for the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedSeeds(SignedMap);
+
+impl SignedSeeds {
+    /// The list that was signed together with `map`, which is the one in `row`.
+    #[must_use]
+    pub fn of(row: &MapRow, map: &ClusterMap, key: &KeyRow) -> SignedSeeds {
+        let (_, sig) = row.signatures().unwrap_or_default();
+        SignedSeeds(SignedMap {
+            key: key.clone(),
+            sig: sig.to_string(),
+            body: SeedList::of(map, row.hash_of_body()).text(),
+        })
+    }
+
+    /// # Errors
+    /// More than [`MAX_SIGNED`] bytes, which nobody would read.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Unreadable> {
+        self.0.to_bytes()
     }
 }
 
@@ -202,41 +229,71 @@ impl Opened {
 /// # Errors
 /// Why there is none.
 pub fn open(signed: &[u8], anchors: &Anchors, seen: &Seen) -> Result<Opened, Refused> {
+    let body = signed_body(signed, anchors, Purpose::Map)?;
+    let map = crate::sign::read(&body)?;
+    let hash = MapHash::of(&body);
+    belongs(anchors, &map.root, &map.cluster)?;
+    not_older(seen, map.epoch, hash)?;
+    Ok(Opened { hash, map })
+}
+
+/// The list of the seeds in `signed`, under the same conditions as a map in [`open`]. A list names the map it was made from, so `seen`
+/// is the same for both: whoever has seen map 7 takes no list of map 6.
+///
+/// # Errors
+/// Why there is none.
+pub fn open_seeds(signed: &[u8], anchors: &Anchors, seen: &Seen) -> Result<SeedList, Refused> {
+    let body = signed_body(signed, anchors, Purpose::Seeds)?;
+    let list = crate::seeds::read(&body)?;
+    belongs(anchors, &list.root, &list.cluster)?;
+    not_older(seen, list.epoch, list.map)?;
+    Ok(list)
+}
+
+/// The text in `signed`, which the operator signed exactly like this. Nobody reads it before.
+fn signed_body(signed: &[u8], anchors: &Anchors, purpose: Purpose) -> Result<String, Refused> {
     let signed = SignedMap::from_bytes(signed).map_err(|e| Refused::Unreadable { why: e.0 })?;
     let trust = key_trust(Some(&anchors.root), &[], std::slice::from_ref(&signed.key));
-    let key = trust.pin(signed.key.gen).ok_or(Refused::NotSigned)?;
-    key.key
-        .verify(Purpose::Map, signed.body.as_bytes(), &signed.sig)
+    let pin = trust.pin(signed.key.gen).ok_or(Refused::NotSigned)?;
+    pin.key
+        .verify(purpose, signed.body.as_bytes(), &signed.sig)
         .map_err(|_| Refused::NotSigned)?;
-    // the operator signed exactly this text; only now it is read
-    let map = crate::sign::read(&signed.body).map_err(|e| match e {
-        MapError::Newer { form } => Refused::NewerThanThisProgram { form },
-        MapError::Invalid(why) => Refused::Unreadable { why },
-    })?;
-    if map.root != anchors.root {
+    Ok(signed.body)
+}
+
+fn belongs(anchors: &Anchors, root: &RootId, cluster: &str) -> Result<(), Refused> {
+    if *root != anchors.root {
         return Err(Refused::NotSigned);
     }
-    if anchors.cluster.as_ref().is_some_and(|c| *c != map.cluster) {
-        return Err(Refused::OtherCluster { named: map.cluster });
+    match &anchors.cluster {
+        Some(ours) if ours != cluster => Err(Refused::OtherCluster {
+            named: cluster.to_string(),
+        }),
+        Some(_) | None => Ok(()),
     }
-    let hash = MapHash::of(&signed.body);
+}
+
+fn not_older(seen: &Seen, offered: u64, hash: MapHash) -> Result<(), Refused> {
     match *seen {
-        Seen::Never => {}
-        Seen::At { epoch, .. } if map.epoch < epoch => {
-            return Err(Refused::Older {
-                seen: epoch,
-                offered: map.epoch,
-            });
-        }
+        Seen::At { epoch, .. } if offered < epoch => Err(Refused::Older {
+            seen: epoch,
+            offered,
+        }),
         Seen::At {
             epoch,
             hash: before,
-        } if map.epoch == epoch && before != hash => {
-            return Err(Refused::Fork { epoch });
-        }
-        Seen::At { .. } => {}
+        } if offered == epoch && before != hash => Err(Refused::Fork { epoch }),
+        Seen::At { .. } | Seen::Never => Ok(()),
     }
-    Ok(Opened { hash, map })
+}
+
+impl From<MapError> for Refused {
+    fn from(e: MapError) -> Refused {
+        match e {
+            MapError::Newer { form } => Refused::NewerThanThisProgram { form },
+            MapError::Invalid(why) => Refused::Unreadable { why },
+        }
+    }
 }
 
 #[cfg(test)]
