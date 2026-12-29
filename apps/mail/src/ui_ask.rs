@@ -280,7 +280,7 @@ extern "C" fn on_confirm(mut data: RefAny, mut info: CallbackInfo, event: Standa
                 crate::spawn_azlin(s, &mut info, app, crate::AzlinAction::Delete { folder, uids });
             }
             (Some(Ask::Link { href, .. }), true) => {
-                // the answered question goes from the window: it is drawn again either way
+                // drop: the notice says why it did not open, and the window is drawn again either way
                 let _ = ui_fraud::open_web(s, &href);
             }
             (Some(Ask::File { index, wish, .. }), true) => match wish {
