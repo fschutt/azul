@@ -42,3 +42,15 @@ fn a_folder_over_its_quota_gets_the_marker_and_loses_it_when_it_is_under_again()
 fn a_missing_folder_counts_as_empty() {
     assert_eq!(usage(Path::new("/definitely/not/here"), 10).bytes, 0);
 }
+
+/// A site over its quota puts a link in the place of the note that says so: the runner makes no file where the link leads.
+#[test]
+fn a_full_site_makes_no_file_in_the_folder_of_another_site() {
+    let scratch = Scratch::new("quota4");
+    let (own, foreign) = (scratch.path().join("own"), scratch.path().join("other-site"));
+    fill(&own, "big", 2 * 1024 * 1024);
+    fs::create_dir_all(&foreign).unwrap();
+    std::os::unix::fs::symlink(foreign.join("made"), own.join(".azrun-full")).unwrap();
+    assert!(check(&own, 1, 1000).over);
+    assert_eq!(fs::read_dir(&foreign).unwrap().count(), 0);
+}
