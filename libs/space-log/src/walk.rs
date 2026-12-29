@@ -155,6 +155,9 @@ pub enum Step<A> {
 /// Fetches entries of a log and opens their seal.
 pub trait Entries {
     /// The opened bytes of an entry. Nothing about them is believed.
+    ///
+    /// [`Why::Unreadable`](azlin_known::Why::Unreadable) is for a seal that does not open with the key that belongs to it. When this device
+    /// does not have that key yet, the reason is another one, because the same question has another answer once the key is there.
     fn opened(&self, entry: &EntryRef) -> Read<Vec<u8>>;
 }
 

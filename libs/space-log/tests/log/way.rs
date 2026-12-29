@@ -51,7 +51,7 @@ impl World {
     }
 
     /// The note of a device that has read the log from this entry back to its beginning, or to the newest checkpoint.
-    fn noted(&self, newest: &EntryRef) -> Remembered {
+    pub fn noted(&self, newest: &EntryRef) -> Remembered {
         let newest = self.taken(newest);
         self.in_space(|space| {
             let mut look = LookBack::new(space, &newest);
@@ -99,7 +99,7 @@ impl World {
     }
 }
 
-fn checkpoint(start: &EntryRef, listed: Vec<Hash48>) -> Kind {
+pub fn checkpoint(start: &EntryRef, listed: Vec<Hash48>) -> Kind {
     Kind::Checkpoint {
         start: *start,
         listed,

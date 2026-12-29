@@ -808,6 +808,51 @@ pub(crate) fn read_ours(
     read(opened, space, entry).map(|raw| raw.body)
 }
 
+/// Reads an entry that this device took earlier and that is not in the history of the storage, and says whether it still counts.
+pub(crate) fn judge_ours(
+    opened: Read<&[u8]>,
+    space: &Space<'_>,
+    entry: &EntryRef,
+) -> Result<(Body, Result<(), Refusal>), NotTaken> {
+    let body = read_ours(opened, space, entry)?;
+    let claim = claim_of(&body, entry);
+    let still = still_counts(space, &claim);
+    let counts = answer(still.and_then(|()| counts_in_no_history(space, &claim)))?;
+    Ok((body, counts))
+}
+
+/// The same for an entry that this device has never taken, because only a false entry names it. So it is checked like any new one, with the
+/// signature. Otherwise the author of the false entry could write one in Anna's name, and this device would say that Anna's work is gone.
+pub(crate) fn judge_said(
+    opened: Read<&[u8]>,
+    space: &Space<'_>,
+    entry: &EntryRef,
+) -> Result<(Body, Result<(), Refusal>), NotTaken> {
+    let raw = read(opened, space, entry)?;
+    let body = raw.body.clone();
+    let claim = claim_of(&body, entry);
+    let judged = judge(raw, space, key_changes(space)?, entry, Shown::ByALaterOne);
+    let counts = answer(judged.and_then(|_| counts_in_no_history(space, &claim)))?;
+    Ok((body, counts))
+}
+
+const fn claim_of<'a>(body: &'a Body, entry: &EntryRef) -> Claim<'a> {
+    Claim {
+        point: entry.point,
+        author: &body.author,
+        position: body.position,
+    }
+}
+
+/// An entry that does not count is an answer. That nobody can say it now is none.
+fn answer(counts: Result<(), NotTaken>) -> Result<Result<(), Refusal>, Unknown> {
+    match counts {
+        Ok(()) => Ok(Ok(())),
+        Err(NotTaken::Refused(why)) => Ok(Err(why)),
+        Err(NotTaken::NotKnown(why)) => Err(why),
+    }
+}
+
 /// Whether the signed member list says that a history is the true one: a new key names an entry of it with this number or a higher one.
 /// Then an entry with this number that is not in that history is a false one, whoever wrote it.
 pub(crate) fn history_is_named(
