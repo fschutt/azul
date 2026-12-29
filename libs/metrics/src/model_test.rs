@@ -61,11 +61,13 @@ fn the_catalog_has_valid_unique_names() {
     }
 }
 
+/// 0 is fine and more is a problem, so the last word says what is wrong: `pages.down` at 1 reads right, and `pages.up` at 1 would mean the opposite.
+/// `watch.alert` is above 0 while an alert of a server waits for a person, `watch.silent` while the watch of a server gives no sign of life.
 #[test]
 fn every_state_series_is_named_for_the_problem() {
     for entry in CATALOG.iter().filter(|e| e.kind == Kind::State) {
         let last = entry.name.rsplit('.').next().unwrap();
-        assert!(matches!(last, "failed" | "closed" | "needed" | "drift" | "down" | "offline"), "{}", entry.name);
+        assert!(matches!(last, "failed" | "closed" | "needed" | "drift" | "down" | "offline" | "alert" | "silent"), "{}", entry.name);
     }
 }
 
