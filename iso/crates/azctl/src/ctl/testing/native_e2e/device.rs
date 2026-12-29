@@ -34,6 +34,7 @@ use azlin_wire::values::CredentialBytes;
 use azlin_wire::verbs::Platform;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use rustls::crypto::CryptoProvider;
 
 use super::entries::{
     author_of, body, no_entry, Named, Newest, Noted, Stands, Work, Writers, ENTRY_MOST,
@@ -84,6 +85,16 @@ pub async fn run(path: &Path) -> anyhow::Result<i32> {
     Ok(code)
 }
 
+/// The cryptography of the connections: aws-lc-rs with the hybrid key exchanges and no other. The list that
+/// the library gives by itself has X25519 alone in it too, and the client refuses such a list.
+fn provider() -> CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP256R1MLKEM768],
+        ..default_provider()
+    }
+}
+
 /// A client that has started.
 struct Process {
     orders: Orders,
@@ -125,7 +136,7 @@ impl Process {
                 attempts: orders.attempts.unwrap_or(Limits::STANDARD.attempts),
                 ..Limits::STANDARD
             },
-            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            provider: Arc::new(provider()),
             uploads: Some(Arc::new(Steps {
                 voice,
                 pauses: pauses(&orders, space)?,
@@ -612,3 +623,7 @@ impl Account for Person {
         Err(NoCredential)
     }
 }
+
+#[cfg(test)]
+#[path = "device_tests.rs"]
+mod tests;
