@@ -45,6 +45,8 @@ const LARGEST_LIST: u64 = 16 << 20;
 /// How many folders of objects lead to one another, and the most packs of one.
 const MOST_ALTERNATES: usize = 5;
 const MOST_PACKS: usize = 20_000;
+/// The most folders of a checkout that are looked at for another repository.
+const MOST_FOLDERS: usize = 100_000;
 /// How long a look that is out of time has to end by itself.
 const GRACE: Duration = Duration::from_secs(1);
 
@@ -248,6 +250,41 @@ fn within<T: Send + 'static>(time: Duration, ask: impl FnOnce(&Arc<AtomicBool>) 
     }
 }
 
+/// Whether something has this name. A link counts, wherever it leads.
+fn is_there(at: &Path) -> Result<bool, NotKnown> {
+    match fs::symlink_metadata(at) {
+        Ok(_) => Ok(true),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(why) => Err(failed(format!("{}: {why}", at.display()))),
+    }
+}
+
+/// The first folder below `top` that has a `.git`. No link is followed. The disk is asked for the name, so that `.GIT` counts where it is the same one.
+fn repository_below(top: &Path, stop: &AtomicBool) -> Result<Option<PathBuf>, NotKnown> {
+    let (mut open, mut seen) = (vec![top.to_path_buf()], 0);
+    while let Some(folder) = open.pop() {
+        seen += 1;
+        if stop.load(Ordering::Acquire) {
+            return Err(NotKnown::OutOfTime);
+        }
+        if seen > MOST_FOLDERS {
+            return Err(failed(format!("the checkout has more than {MOST_FOLDERS} folders, which are too many for a look")));
+        }
+        let is_top = folder == top;
+        if !is_top && is_there(&folder.join(".git"))? {
+            return Ok(Some(folder));
+        }
+        let not_read = |why: io::Error| failed(format!("{}: {why}", folder.display()));
+        for entry in fs::read_dir(&folder).map_err(not_read)? {
+            let entry = entry.map_err(not_read)?;
+            if entry.file_type().map_err(not_read)?.is_dir() && !(is_top && entry.file_name() == ".git") {
+                open.push(entry.path());
+            }
+        }
+    }
+    Ok(None)
+}
+
 impl Repository {
     /// What changed in the checkout.
     pub fn changes(&self, limits: &Limits, new: New, renames: Renames) -> Result<Changes, NotKnown> {
@@ -258,11 +295,16 @@ impl Repository {
         self.ask(limits.time, Index::Taken, move |opened, stop| changes_of(&opened.repository, &limits, new, renames, stop))
     }
 
-    /// The folders in the checkout that are repositories of their own, as the index has them. `.gitmodules` need not name them for git to go into them.
-    pub fn submodules(&self, limits: &Limits) -> Result<Vec<String>, NotKnown> {
-        self.ask(limits.time, Index::Taken, |opened, _| {
-            let index = opened.repository.index_or_empty().map_err(failed)?;
-            Ok(index.entries().iter().filter(|entry| entry.mode == gix::index::entry::Mode::COMMIT).map(|entry| entry.path(&index).to_string()).collect())
+    /// A repository of its own in the checkout, or the folder with the repositories of submodules. git goes into one when a commit has it as a submodule.
+    /// The index says that for this branch only: after `git switch other` git also reads the settings of a submodule that only `other` has. So the folders
+    /// on the disk are looked at.
+    pub fn another_inside(&self, limits: &Limits) -> Result<Option<PathBuf>, NotKnown> {
+        let (top, submodules) = (self.place.top.clone(), self.place.common.join("modules"));
+        within(limits.time, move |stop| {
+            if is_there(&submodules)? {
+                return Ok(Some(submodules));
+            }
+            top.map_or(Ok(None), |top| repository_below(&top, stop))
         })
     }
 

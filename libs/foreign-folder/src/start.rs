@@ -56,10 +56,10 @@ pub enum NoStart {
     Person(NoSettings),
     /// The first typed word is an option, which can lead git to another repository, or a command that starts git in the submodules.
     Command(String),
-    /// The checkout has this submodule. Its settings are its own, and a typed `git status` obeys those too.
-    Submodule(String),
-    /// Whether there are submodules was not found out.
-    Submodules(NotKnown),
+    /// Another repository is in this one. Its settings are its own, and git obeys those too where a commit has it as a submodule.
+    Inside(PathBuf),
+    /// Whether another one is inside was not found out.
+    InsideNotKnown(NotKnown),
 }
 
 impl fmt::Display for NoStart {
@@ -71,8 +71,8 @@ impl fmt::Display for NoStart {
             }
             NoStart::Person(why) => why.fmt(to),
             NoStart::Command(word) => write!(to, "{word:?} can lead git to settings that nobody has looked at. Begin with another command of git."),
-            NoStart::Submodule(at) => write!(to, "{at:?} is a submodule with git settings of its own, which can start a program"),
-            NoStart::Submodules(why) => why.fmt(to),
+            NoStart::Inside(at) => write!(to, "{} is another repository with git settings of its own, which can start a program", at.display()),
+            NoStart::InsideNotKnown(why) => write!(to, "whether another repository is inside this one was not found out: {why}"),
         }
     }
 }
@@ -116,11 +116,6 @@ fn is_harmless(one: &Setting) -> bool {
     }
 }
 
-/// Whether a setting gives the typed command a meaning: `alias.st = !program`. git passes over an alias with the name of a command of its own.
-fn is_alias_of(one: &Setting, command: &str) -> bool {
-    one.section == "alias" && one.part.as_ref().unwrap_or(&one.name).eq_ignore_ascii_case(command)
-}
-
 /// `filter.x.clean`
 fn name_of(one: &Setting) -> String {
     match &one.part {
@@ -156,7 +151,8 @@ impl Repository {
         let place = &self.place;
         let theirs = person.settings(&Of { folder: &place.folder, branch: self.head.branch(), settings: &self.settings }).map_err(NoStart::Person)?;
         let is_the_persons = |one: &Setting| theirs.all(&one.section, one.part.as_deref(), &one.name).last().is_some_and(|last| last.value == one.value);
-        let is_typed = |one: &Setting| matches!(words, Words::Typed(command) if is_alias_of(one, command));
+        // `alias.st = !program` gives a typed word a meaning. A word need not be spelled like that: with `help.autocorrect` git takes the nearest alias.
+        let is_typed = |one: &Setting| matches!(words, Words::Typed(_)) && one.section == "alias";
         if let Some(one) = self.settings.0.iter().find(|one| (!is_harmless(one) || is_typed(one)) && !is_the_persons(one)) {
             return Err(NoStart::Names { setting: name_of(one), at: place.common.join("config") });
         }
@@ -164,8 +160,8 @@ impl Repository {
             if command.starts_with('-') || command.eq_ignore_ascii_case("submodule") {
                 return Err(NoStart::Command(command.to_string()));
             }
-            if let Some(first) = self.submodules(&Limits::default()).map_err(NoStart::Submodules)?.into_iter().next() {
-                return Err(NoStart::Submodule(first));
+            if let Some(at) = self.another_inside(&Limits::default()).map_err(NoStart::InsideNotKnown)? {
+                return Err(NoStart::Inside(at));
             }
         }
         // git finds the same repository as we did, and looks for none

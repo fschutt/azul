@@ -118,9 +118,11 @@ fn a_typed_word_that_the_folder_gives_a_meaning_is_refused() {
         let why = may_start(&top, &[], line, Words::Typed);
         assert!(matches!(&why, Err(NoGit::Repository(NoStart::Names { setting, .. })) if setting == "alias.st"), "{line}: {why:?}");
     }
-    assert_eq!(may_start(&top, &[], "git status", Words::Typed), Ok(()), "a word of git itself comes first");
     // nobody has looked at the settings there
     assert_eq!(may_start(&top, &[], "cd part && git status", Words::Typed), Err(NoGit::AnotherFolder));
+    assert_eq!(may_start(&top, &[], "git status", Words::Ours), Ok(()), "a word of git itself comes before an alias");
+    bed.git(&top, &["config", "--unset", "alias.st"]);
+    assert_eq!(may_start(&top, &[], "git status", Words::Typed), Ok(()));
     let why = may_start(&top, &[], "git --git-dir=part/.git status", Words::Typed);
     assert!(matches!(&why, Err(NoGit::Repository(NoStart::Command(_)))), "{why:?}");
 }
