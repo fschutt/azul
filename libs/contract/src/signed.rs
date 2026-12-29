@@ -1,7 +1,8 @@
 //! The signed structures and their domain strings (planning/architecture.md 2.5 "Signed structures, each
 //! with its own domain string"). A signature is made over `domain || 0x00 || the structure's bytes`, so a
 //! signature of one structure is no signature of another; the construction itself is the CBOR codec's and
-//! the signing helpers' (azlin-cbor, azlin-keys). This is the list.
+//! the signing helpers' (azlin-cbor, azlin-keys). This is the list. A test looks through the sources: each
+//! domain that a program signs with stands here, so nobody takes one for a second structure.
 
 /// Where a domain string comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,5 +72,83 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
     proposed(
         "azlin-log-record-v1",
         "an append-log record's signature (5.13): `author_device`",
+    ),
+    proposed(
+        "azlin-refresh-v1",
+        "a device shows its key to renew its credential (2.4)",
+    ),
+    proposed(
+        "azlin-enroll-finish-v1",
+        "a new device shows its keys to get its first credential (5.3)",
+    ),
+    proposed(
+        "azlin-app-refresh-v1",
+        "an app shows its key to renew its credential (5.3)",
+    ),
+    proposed(
+        "azlin-hello-v1",
+        "a device shows its key on a new connection, over the exporter of the connection (2.5)",
+    ),
+    proposed(
+        "azlin-app-hello-v1",
+        "an app shows its key on a new connection, over the exporter of the connection (2.5)",
+    ),
+    proposed(
+        "azlin-credential-cert-v1",
+        "the certificate of the key that signs credentials (5.11), signed by the operator",
+    ),
+    proposed(
+        "azlin-key-v1",
+        "the certificate of a key that signs the map, signed by the offline root",
+    ),
+    proposed(
+        "azlin-key-revoke-v1",
+        "takes such a certificate back, signed by the offline root",
+    ),
+    proposed(
+        "azlin-space-entry-v1",
+        "an entry of the log of a space (5.13): the files, and who changed them",
+    ),
+    proposed(
+        "azlin-restore-order-v1",
+        "the operator's order to set a space back to a time, `restore_as_of` (5.13)",
+    ),
+    proposed(
+        "azlin-promote-order-v1",
+        "the order that makes another region the home of a space, `space_promote` (2.10)",
+    ),
+    proposed(
+        "azlin-space-kit-people-v1",
+        "space-kit: a change of who may use a space",
+    ),
+    proposed("azlin-space-kit-log-v1", "space-kit: a line of a log"),
+    proposed(
+        "azlin-space-kit-upload-v1",
+        "space-kit: an upload that waits for its approval",
+    ),
+    proposed("azlin-space-kit-link-v1", "space-kit: a link"),
+    proposed(
+        "azlin-space-kit-link-caller-v1",
+        "space-kit: who asks through a link",
+    ),
+    proposed(
+        "azlin-space-kit-second-use-v1",
+        "space-kit: a code that was used a second time",
+    ),
+    proposed(
+        "azlin-space-kit-document-line-v1",
+        "space-kit: a change of a document that several people have open",
+    ),
+    proposed(
+        "azlin-space-kit-document-guests-v1",
+        "space-kit: the guests of such a document",
+    ),
+    proposed(
+        "azlin-space-kit-document-here-v1",
+        "space-kit: a device says that it has such a document open",
+    ),
+    proposed(
+        "azlin-space-kit-document-proof-v1",
+        "space-kit: two devices that have such a document open and are connected directly show who they are",
     ),
 ];
