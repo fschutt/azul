@@ -53,6 +53,7 @@
 //! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
 //! | `objects` | reading, listing, deleting |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
+//! | `restored` | the signed notice that the storage was set back to a copy |
 //! | `disk`, `tasks`, `turns` | small files, the tasks of this client, one after the other |
 
 #![forbid(unsafe_code)]
@@ -72,6 +73,7 @@ mod nodes;
 mod objects;
 mod pool;
 mod repeat;
+mod restored;
 mod settings;
 mod tasks;
 mod tls;
@@ -87,6 +89,7 @@ pub use head::{Base, HeadStep, History, Moved, NotReady, Ours, Refusal, Survivor
 pub use memory::BadHead;
 pub use node::{NodeAt, NodeId};
 pub use objects::{Found, Page, Part};
+pub use restored::NoNotice;
 pub use settings::{BadLimit, ClientSettings, Limits};
 pub use tls::NoTls;
 pub use uploads::{Resumed, Step, Stored, Uploads};
