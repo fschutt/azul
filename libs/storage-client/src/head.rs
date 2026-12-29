@@ -29,8 +29,8 @@ use std::{fmt, future::Future};
 use azlin_known::{Read, Why};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
-    self as log, Before, Checked, EntryNumber, EntryRef, FilesRoot, Members, Next, Remembered,
-    Unknown,
+    self as log, check::Next, Before, Checked, EntryNumber, EntryRef, FilesRoot, Members,
+    Remembered, Unknown,
 };
 use azlin_sync_node::Version;
 
@@ -46,6 +46,9 @@ pub trait History: Sync {
 
     /// Fetches an entry of the log and opens its seal. The caller believes nothing of it: this crate
     /// checks the bytes, and hands them out as a [`Checked`].
+    ///
+    /// It is asked for old entries of this device too, which the storage may not have any more. So a
+    /// caller keeps the entries that he has taken and made, and looks there first.
     fn opened(&self, entry: &EntryRef) -> impl Future<Output = Read<Vec<u8>>> + Send;
 
     /// Who may write in this space, from its signed member list and the signed log of the team.
@@ -55,7 +58,7 @@ pub trait History: Sync {
 /// The newest state of this device. The caller writes it down together with his files, so it is
 /// true after a crash as well. The entry comes from [`Base::entry`], and
 /// [`Remembered::to_bytes`] is its form for a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ours {
     /// It is this entry, and there is nothing that was not sent.
     At(Remembered),
@@ -69,17 +72,30 @@ pub enum Ours {
 
 impl Ours {
     /// The entry on which this device stands.
-    pub(crate) const fn on(&self) -> Option<Remembered> {
+    pub(crate) const fn on(&self) -> Option<&Remembered> {
         match self {
-            Ours::At(entry) => Some(*entry),
-            Ours::Unsent { after, .. } => *after,
+            Ours::At(entry) => Some(entry),
+            Ours::Unsent { after, .. } => after.as_ref(),
+        }
+    }
+
+    /// Whether it is this work after this entry, and nothing else.
+    pub(crate) fn is_work(&self, on: Option<&Remembered>, files: &FilesRoot) -> bool {
+        match self {
+            Ours::At(_) => false,
+            Ours::Unsent { after, root } => root == files && is_same(after.as_ref(), on),
         }
     }
 }
 
+/// Whether two notes are about the same entry. What else they hold may differ.
+fn is_same(a: Option<&Remembered>, b: Option<&Remembered>) -> bool {
+    a.map(Remembered::entry) == b.map(Remembered::entry)
+}
+
 /// The head that a new one replaces. There is no way to make one: it comes with a [`HeadStep`], so
 /// nobody moves a head without having heard what stands there now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Base {
     space: SpaceId,
     /// None where the space has no head yet.
@@ -88,7 +104,7 @@ pub struct Base {
 }
 
 /// A head that this device has accepted: its number, its value and its entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct At {
     pub(crate) number: Version,
     pub(crate) value: Hash48,
@@ -110,7 +126,7 @@ impl Base {
         }
     }
 
-    pub(crate) const fn at(space: SpaceId, head: At, next: Option<Next>) -> Base {
+    pub(crate) fn at(space: SpaceId, head: At, next: Option<Next>) -> Base {
         Base {
             space,
             head: Some(head),
@@ -122,6 +138,12 @@ impl Base {
         self.head.as_ref()
     }
 
+    /// Whether both are about the same head of the same space.
+    pub(crate) fn is_same_head(&self, other: &Base) -> bool {
+        let head = |base: &Base| base.head().map(|head| (head.number, head.value));
+        self.space == other.space && head(self) == head(other)
+    }
+
     #[must_use]
     pub const fn space(&self) -> SpaceId {
         self.space
@@ -130,8 +152,8 @@ impl Base {
     /// The entry that the next one comes after. The caller keeps it as [`Ours::At`] when he has
     /// taken its files.
     #[must_use]
-    pub fn entry(&self) -> Option<Remembered> {
-        self.head.map(|head| head.entry)
+    pub fn entry(&self) -> Option<&Remembered> {
+        self.head.as_ref().map(|head| &head.entry)
     }
 
     /// What the next entry has to say about the ones before it. None after the last number.
@@ -196,10 +218,15 @@ pub enum HeadStep {
     },
     /// The entry on which this device stands does not count any more: its author had lost the right
     /// to write, and a server gave it out before the new key of the space was there. The storage
-    /// goes on without it. What only this device has stays here and is offered again on top of
-    /// theirs, and a file that the false entry took away comes back.
+    /// goes on without it. That is no alarm.
+    ///
+    /// `common` is the newest entry that both histories have. What this device itself has changed
+    /// since then stays, and is offered again on top of theirs. What the false entry has changed is
+    /// left out, so a file that it took away comes back. Without a common entry everything on this
+    /// device counts as new.
     OursFell {
         why: log::Refusal,
+        common: Option<Checked>,
         ours: Ours,
         theirs: Theirs,
     },
@@ -242,6 +269,12 @@ pub enum Unsure {
     Ours(Why),
     /// The entry with this number: the newest one, or one on the way back.
     Entry { number: EntryNumber, why: Unknown },
+    /// The member list of the space names an entry that the storage does not show, also after
+    /// several questions: a node is late, or it holds something back.
+    Behind {
+        shown: EntryNumber,
+        named: EntryNumber,
+    },
     /// The note about the newest head that this device has accepted.
     Memory(Why),
     /// There is no such note. Either [`Client::join`](crate::Client::join) was never called for
@@ -254,6 +287,10 @@ impl fmt::Display for Unsure {
         match self {
             Unsure::Ours(why) => write!(out, "the newest state of this device: {why}"),
             Unsure::Entry { number, why } => write!(out, "entry {number}: {why}"),
+            Unsure::Behind { shown, named } => write!(
+                out,
+                "the storage shows entry {shown}, and the member list of the space names entry {named}"
+            ),
             Unsure::Memory(why) => write!(out, "the note of what this device has seen: {why}"),
             Unsure::NeverJoined => {
                 out.write_str("this device has no note of what it has seen in this space")
@@ -288,7 +325,8 @@ pub enum NotReady {
     /// here first. Otherwise a crash now would leave a head that this device does not know as its
     /// own.
     NotOurs,
-    /// Its number, the entry before it or its count of restores are not those of [`Base::next`].
+    /// Its number, the entry before it or its count of restores are not those of [`Base::next`], or
+    /// the member list of the space names a newer entry than the base. The caller looks again.
     OtherBase,
     /// It is no entry that the other devices would take.
     Entry(log::Refusal),
@@ -329,6 +367,14 @@ impl Halt {
     }
 }
 
+/// An entry that this device took, and that does not count any more.
+#[derive(Clone, Debug)]
+pub(crate) struct Fell {
+    pub(crate) why: log::Refusal,
+    /// The newest entry that the history of this device and that of the storage both have.
+    pub(crate) common: Option<Checked>,
+}
+
 /// A head that was accepted and written down.
 pub(crate) struct Accepted {
     pub(crate) base: Base,
@@ -336,8 +382,8 @@ pub(crate) struct Accepted {
     pub(crate) theirs: Option<Checked>,
     /// A restore that is not made good yet.
     pub(crate) open: Option<RestoreEpoch>,
-    /// The entry on which this device stands does not count any more, for this reason.
-    pub(crate) fell: Option<log::Refusal>,
+    /// The entry on which this device stands does not count any more.
+    pub(crate) fell: Option<Fell>,
     /// The entry that this device tried to send for the work that it has now is in the history of
     /// the head: it has arrived, and only the answer got lost.
     pub(crate) has_arrived: bool,
@@ -352,7 +398,10 @@ pub(crate) fn step(ours: Option<Ours>, accepted: Accepted) -> HeadStep {
         fell,
         has_arrived,
     } = accepted;
-    let theirs = theirs.map(|entry| Theirs { entry, base });
+    let theirs = theirs.map(|entry| Theirs {
+        entry,
+        base: base.clone(),
+    });
     // A device that has nothing has lost nothing, whatever happened to the storage.
     let Some(ours) = ours else {
         return match theirs {
@@ -376,19 +425,23 @@ pub(crate) fn step(ours: Option<Ours>, accepted: Accepted) -> HeadStep {
             None => HeadStep::NoneYet(base),
         };
     };
-    if let Some(why) = fell {
-        return HeadStep::OursFell { why, ours, theirs };
+    if let Some(Fell { why, common }) = fell {
+        return HeadStep::OursFell {
+            why,
+            common,
+            ours,
+            theirs,
+        };
     }
+    let is_on_theirs = is_same(ours.on(), base.entry());
     match ours {
-        Ours::At(on) if Some(on) == base.entry() => HeadStep::Same(base),
+        Ours::At(_) if is_on_theirs => HeadStep::Same(base),
         Ours::At(_) => HeadStep::Forward { theirs },
         // It was sent, it has arrived, and the answer got lost. Or somebody else had the same files.
         Ours::Unsent { root, .. } if root == *theirs.entry.root() => HeadStep::Same(base),
         // It has arrived, and another device has gone on from there.
         Ours::Unsent { .. } if has_arrived => HeadStep::Forward { theirs },
-        Ours::Unsent { after, root } if after == base.entry() => {
-            HeadStep::Ahead { ours: root, theirs }
-        }
+        Ours::Unsent { root, .. } if is_on_theirs => HeadStep::Ahead { ours: root, theirs },
         Ours::Unsent { root, .. } => HeadStep::Merge { ours: root, theirs },
     }
 }

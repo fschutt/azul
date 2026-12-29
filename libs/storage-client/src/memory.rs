@@ -10,7 +10,7 @@ use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits as Form, Value};
 use azlin_chain::VerifiedRestore;
 use azlin_known::{Read, Why};
 use azlin_seams::{Hash48, RestoreEpoch, SpaceId};
-use azlin_space_log::{Checked, FilesRoot, Remembered, ShownHead, Unknown};
+use azlin_space_log::{FilesRoot, Remembered, ShownHead, Unknown};
 use azlin_sync_node::{judge, judge_none, NoHead, Seen, Served, Standing, Version};
 
 use crate::head::At;
@@ -19,7 +19,7 @@ use crate::head::At;
 const FORM: u64 = 1;
 
 /// The note about one space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Memory {
     /// The newest head whose entry was checked and accepted. None before the first one.
     newest: Option<At>,
@@ -33,7 +33,7 @@ pub(crate) struct Memory {
 }
 
 /// An entry of this device on its way, and the files that it stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Tried {
     pub(crate) entry: Remembered,
     pub(crate) root: FilesRoot,
@@ -114,37 +114,34 @@ impl Memory {
     }
 
     /// The note before this entry is sent.
-    pub(crate) fn trying(&self, mine: &Checked) -> Memory {
+    pub(crate) fn trying(&self, tried: Tried) -> Memory {
         Memory {
-            tried: Some(Tried {
-                entry: mine.remember(),
-                root: *mine.root(),
-            }),
-            ..*self
+            tried: Some(tried),
+            ..self.clone()
         }
     }
 
     /// The note without the newest head, because its entry does not count any more.
-    pub(crate) const fn without_newest(&self) -> Memory {
+    pub(crate) fn without_newest(&self) -> Memory {
         Memory {
             newest: None,
-            ..*self
+            ..self.clone()
         }
     }
 
     /// The note after this head was accepted.
-    pub(crate) const fn after(&self, weighed: Weighed, newest: Option<At>) -> Memory {
+    pub(crate) fn after(&self, weighed: Weighed, newest: Option<At>) -> Memory {
         Memory {
             newest,
             epoch: weighed.epoch,
             open: weighed.open,
-            tried: self.tried,
+            tried: self.tried.clone(),
         }
     }
 
     fn seen(&self) -> Seen {
         Seen {
-            version: self.newest.map(|head| head.number),
+            version: self.newest.as_ref().map(|head| head.number),
             restore_epoch: self.epoch,
         }
     }
@@ -189,7 +186,7 @@ impl Memory {
             restore_epoch: restores,
             value_hash: value,
         };
-        let hash = self.newest.map(|head| head.value);
+        let hash = self.newest.as_ref().map(|head| head.value);
         match judge(&seen, &served, hash, restore, space) {
             Standing::InSync | Standing::Behind => Ok(as_before),
             Standing::Restored { epoch } => Ok(restored(epoch)),
@@ -204,11 +201,11 @@ impl Memory {
     pub(crate) fn healed(&self, epoch: RestoreEpoch) -> Memory {
         Memory {
             open: self.open.filter(|open| *open != epoch),
-            ..*self
+            ..self.clone()
         }
     }
 
-    pub(crate) fn to_bytes(self) -> Result<Vec<u8>, Why> {
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, Why> {
         let mut map = IntMapBuilder::new()
             .put(1, Value::Uint(FORM))
             .put(2, Value::Uint(self.epoch.get()));
@@ -216,7 +213,7 @@ impl Memory {
             number,
             value,
             entry,
-        }) = self.newest
+        }) = &self.newest
         {
             map = map
                 .put(3, Value::Uint(number.get()))
@@ -226,7 +223,7 @@ impl Memory {
         if let Some(open) = self.open {
             map = map.put(5, Value::Uint(open.get()));
         }
-        if let Some(Tried { entry, root }) = self.tried {
+        if let Some(Tried { entry, root }) = &self.tried {
             map = map
                 .put(7, Value::Bytes(entry.to_bytes()))
                 .put(8, Value::Bytes(root.as_bytes().to_vec()));

@@ -1,0 +1,343 @@
+//! A pack on its way: what gets lost, what a crash leaves, and how often it is committed.
+
+mod common;
+
+use std::sync::Arc;
+
+use azlin_client::{
+    Client, ClientSettings, Found, NotDone, Refusal as _, Resumed, Step, Stored, Uploads,
+};
+use azlin_content::PackId;
+use azlin_contract::native::{Status, Verb};
+use azlin_seams::SpaceId;
+use azlin_testroom::Room;
+use azlin_wire::{
+    ids::ObjectName,
+    refuse::{Overloaded, RetryAfter, WhyWait},
+    values::{List, Wait},
+    verbs::{After, Deleted, ObjectClass, Rest},
+};
+use common::{
+    device::{place, settings},
+    seal::sealed,
+    storage::{Fate, Storage},
+    OTHER_SPACE, SPACE,
+};
+
+async fn client(storage: &Storage, folder: &Room) -> Client {
+    client_with(storage, folder, None).await
+}
+
+async fn client_with(
+    storage: &Storage,
+    folder: &Room,
+    uploads: Option<Arc<dyn Uploads>>,
+) -> Client {
+    let settings = ClientSettings {
+        uploads,
+        ..settings(storage, folder)
+    };
+    let client = Client::start(settings).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    client
+}
+
+/// The answer of a commit gets lost, or the one of the upload before it, or the question itself, or
+/// the node cannot say whether it was done. Each time the pack is there once, and it was committed
+/// once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_answer_is_not_a_second_commit() {
+    let node_waits = RetryAfter {
+        wait: Wait::new(5).unwrap(),
+        why: WhyWait::Node,
+    };
+    let cases = [
+        vec![(Verb::PackCommit, Fate::AnswerLost)],
+        vec![(Verb::PackCommit, Fate::QuestionLost)],
+        vec![(Verb::PackCommit, Fate::AnswerLost); 4],
+        vec![(Verb::PackPut, Fate::AnswerLost)],
+        vec![(Verb::PackPut, Fate::QuestionLost)],
+        vec![
+            (Verb::PackPut, Fate::AnswerLost),
+            (Verb::PackCommit, Fate::AnswerLost),
+        ],
+        vec![(Verb::PackCommit, Fate::Refused(node_waits.into()))],
+    ];
+    for fates in cases {
+        let what = format!("{fates:?}");
+        let storage = Storage::start(1);
+        for (verb, fate) in fates {
+            storage.state().fate(verb, fate);
+        }
+        let folder = Room::new("client");
+        let client = client(&storage, &folder).await;
+        let pack = sealed(SPACE, b"a file");
+        let (id, bytes) = (pack.id(), pack.bytes().to_vec());
+        let stored = client.store(SPACE, pack.clone()).await.unwrap();
+        assert_eq!(stored.pack, id);
+        assert_eq!(storage.state().commits, [ObjectName::Pack { id }], "{what}");
+        // The same call again sends nothing any more.
+        let puts = storage.state().count(Verb::PackPut);
+        assert_eq!(client.store(SPACE, pack).await.unwrap(), stored, "{what}");
+        assert_eq!(storage.state().count(Verb::PackPut), puts, "{what}");
+        assert_eq!(
+            client.pack(SPACE, id).await.unwrap(),
+            Found::Here(bytes),
+            "{what}"
+        );
+        client.stop().await;
+    }
+}
+
+/// The program dies in the moment in which this step stands on the disk, and before anything else
+/// is done.
+struct DiesAt(Step);
+
+impl Uploads for DiesAt {
+    fn step(&self, _: SpaceId, _: PackId, step: Step) {
+        assert!(
+            step != self.0,
+            "the program ends here, as this test wants it"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_crash_at_any_step_the_upload_goes_on_where_it_was() {
+    for (step, bytes_are_needed) in [
+        (Step::Begun, true),
+        (Step::Stored, false),
+        (Step::Committed, false),
+    ] {
+        let storage = Storage::start(1);
+        let folder = Room::new("client");
+        let pack = sealed(SPACE, b"a file");
+        let id = pack.id();
+        let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(step)))).await;
+        assert_eq!(
+            dying.store(SPACE, pack.clone()).await.unwrap_err(),
+            NotDone::Stopped
+        );
+        dying.stop().await;
+
+        let next = client(&storage, &folder).await;
+        assert_eq!(next.resume(OTHER_SPACE).await.unwrap(), []);
+        let resumed = next.resume(SPACE).await.unwrap();
+        if bytes_are_needed {
+            assert_eq!(resumed, [Resumed::Missing(id)], "{step:?}");
+            next.store(SPACE, pack).await.unwrap();
+        } else {
+            let there = matches!(resumed.as_slice(), [Resumed::Committed(Stored { pack, .. })] if *pack == id);
+            assert!(there, "{step:?}: {resumed:?}");
+        }
+        assert_eq!(
+            storage.state().commits,
+            [ObjectName::Pack { id }],
+            "{step:?}"
+        );
+        // The caller has a head that names it. After that nothing is left to go on with.
+        next.settle(SPACE, &[id]).await.unwrap();
+        assert_eq!(next.resume(SPACE).await.unwrap(), []);
+        next.stop().await;
+    }
+}
+
+/// Between a crash and the next start the node threw the upload away. The bytes go out again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_that_the_node_forgot_is_sent_again() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let pack = sealed(SPACE, b"a file");
+    let id = pack.id();
+    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    assert_eq!(
+        dying.store(SPACE, pack.clone()).await.unwrap_err(),
+        NotDone::Stopped
+    );
+    dying.stop().await;
+    storage.state().forget_uploads();
+
+    let next = client(&storage, &folder).await;
+    assert_eq!(next.resume(SPACE).await.unwrap(), [Resumed::Missing(id)]);
+    next.store(SPACE, pack).await.unwrap();
+    assert_eq!(storage.state().commits, [ObjectName::Pack { id }]);
+    next.stop().await;
+}
+
+/// Four parts of a program store the same pack at the same moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_pack_at_the_same_time_goes_out_once() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = client(&storage, &folder).await;
+    let pack = sealed(SPACE, b"a file");
+    let store = || client.store(SPACE, pack.clone());
+    let (a, b, c, d) = tokio::join!(store(), store(), store(), store());
+    let first = a.unwrap();
+    assert_eq!([b.unwrap(), c.unwrap(), d.unwrap()], [first; 3]);
+    assert_eq!(storage.state().count(Verb::PackPut), 1);
+    client.stop().await;
+}
+
+/// An entry of the log lies under a name. Other bytes under the same name are refused and do not
+/// take its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_is_taken_keeps_its_bytes() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = client(&storage, &folder).await;
+    let name = place("log", &[1; 16]);
+    let first = sealed(SPACE, b"the first one");
+    let bytes = first.bytes().to_vec();
+    client
+        .store_object(SPACE, name.clone(), first)
+        .await
+        .unwrap();
+    let second = client
+        .store_object(SPACE, name.clone(), sealed(SPACE, b"another one"))
+        .await;
+    match second.unwrap_err() {
+        NotDone::Refused(why) => assert_eq!(why.status(), Status::Conflict),
+        other => panic!("{other:?}"),
+    }
+    let object = ObjectName::Repository { name };
+    match client.part(SPACE, object, 0, 1 << 20).await.unwrap() {
+        Found::Here(part) => assert_eq!(part.bytes, bytes),
+        Found::NotThere => panic!("it is gone"),
+    }
+    client.stop().await;
+}
+
+/// Device A has committed a pack a moment ago. Device B asks a node that has not come as far. "Not
+/// there" would mean a lost file to the program, so the node names the one that leads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pack_that_a_late_node_does_not_know_is_there() {
+    let storage = Storage::start(3);
+    let folder = Room::new("client");
+    let pack = sealed(SPACE, b"a file");
+    let (id, bytes) = (pack.id(), pack.bytes().to_vec());
+    let client = client(&storage, &folder).await;
+    client.store(SPACE, pack).await.unwrap();
+    let asked = last_asked(&storage);
+    {
+        let mut state = storage.state();
+        state.leader = (asked + 1) % 3;
+        state.late.insert(asked);
+    }
+    assert_eq!(client.pack(SPACE, id).await.unwrap(), Found::Here(bytes));
+    assert_eq!(last_asked(&storage), storage.state().leader);
+    let unknown = sealed(SPACE, b"another file").id();
+    assert_eq!(client.pack(SPACE, unknown).await.unwrap(), Found::NotThere);
+    client.stop().await;
+}
+
+/// The same with a node that does not notice that it is late, and says "not there". Only the
+/// leading one is believed that.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_leading_node_says_that_a_pack_is_not_there() {
+    let storage = Storage::start(3);
+    let folder = Room::new("client");
+    let pack = sealed(SPACE, b"a file");
+    let (id, bytes) = (pack.id(), pack.bytes().to_vec());
+    let client = client(&storage, &folder).await;
+    client.store(SPACE, pack).await.unwrap();
+    // The client hears who leads, from a node that is late.
+    let asked = last_asked(&storage);
+    {
+        let mut state = storage.state();
+        state.leader = (asked + 1) % 3;
+        state.late.insert(asked);
+    }
+    client.pack(SPACE, id).await.unwrap();
+    // Then the leading one has too much to do, and the client goes on with another.
+    storage.state().late.clear();
+    let busy = Overloaded {
+        others: List::new(Vec::new()).unwrap(),
+    };
+    storage
+        .state()
+        .fate(Verb::ObjectGet, Fate::Refused(busy.into()));
+    client.pack(SPACE, id).await.unwrap();
+    let (other, leader) = (last_asked(&storage), storage.state().leader);
+    assert_ne!(other, leader);
+
+    storage.state().unaware.insert(other);
+    assert_eq!(client.pack(SPACE, id).await.unwrap(), Found::Here(bytes));
+    let state = storage.state();
+    let nodes: Vec<usize> = state
+        .asked
+        .iter()
+        .rev()
+        .take(2)
+        .map(|(node, _)| *node)
+        .collect();
+    assert_eq!(nodes, [leader, other]);
+    drop(state);
+    client.stop().await;
+}
+
+fn last_asked(storage: &Storage) -> usize {
+    storage.state().asked.last().expect("a question").0
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_stored_is_listed_and_what_is_deleted_is_gone() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = client(&storage, &folder).await;
+    let mut names = Vec::new();
+    for plain in [b"one", b"two", b"six"] {
+        let stored = client.store(SPACE, sealed(SPACE, plain)).await.unwrap();
+        names.push(ObjectName::Pack { id: stored.pack });
+    }
+    names.sort();
+    let page = client
+        .list(SPACE, ObjectClass::Pack, After::Start)
+        .await
+        .unwrap();
+    let listed: Vec<ObjectName> = page.objects.into_iter().map(|object| object.name).collect();
+    assert_eq!((&listed, page.rest), (&names, Rest::End));
+    let after = After::Name {
+        name: names[0].clone(),
+    };
+    let page = client.list(SPACE, ObjectClass::Pack, after).await.unwrap();
+    assert_eq!(page.objects.len(), 2);
+
+    let gone = client.delete(SPACE, names[..2].to_vec()).await.unwrap();
+    assert_eq!(
+        gone,
+        [
+            (names[0].clone(), Deleted::Gone),
+            (names[1].clone(), Deleted::Gone)
+        ]
+    );
+    let page = client
+        .list(SPACE, ObjectClass::Pack, After::Start)
+        .await
+        .unwrap();
+    assert_eq!(page.objects.len(), 1);
+    client.stop().await;
+}
+
+/// Somebody gives an upload up. The node throws away what it has, and nothing is left here that a
+/// later start would go on with.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_that_was_given_up_is_nowhere() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let pack = sealed(SPACE, b"a file");
+    let id = pack.id();
+    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    assert_eq!(
+        dying.store(SPACE, pack).await.unwrap_err(),
+        NotDone::Stopped
+    );
+    dying.stop().await;
+
+    let next = client(&storage, &folder).await;
+    next.cancel(SPACE, id).await.unwrap();
+    assert_eq!(next.resume(SPACE).await.unwrap(), []);
+    assert_eq!(storage.state().open_uploads(), 0);
+    assert_eq!(storage.state().commits, []);
+    next.stop().await;
+}
