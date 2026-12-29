@@ -31,6 +31,7 @@ use crate::{
     approval::{Hosts, Loaded, Withheld},
     apt,
     azci_approve::{Files, Sent},
+    branches::Stands,
     check, ci_files,
     ci_ref::{self, RunRef},
     ci_remote::{self, Away, Snapshot},
@@ -39,7 +40,7 @@ use crate::{
     expr::Tri,
     ci_cache::{self, Memory},
     ci_handover, ci_pages, ci_secrets, own_lane,
-    dircache::Listing,
+    dircache::{Listing, Shelf},
     end::{self, Basis, Cause, Judged, Left, Part, Silent, Standing, Verdict},
     job::{Code, Status, Store},
     job_run::{self, Act},
@@ -48,6 +49,7 @@ use crate::{
     runner, system,
     plan,
     process_id::{self, Note, Runs},
+    standing::KeptFor,
     terminal::plain,
     tool_version::{self, Ours, Program},
     verdict::{self, JobVerdict, Lane},
@@ -1660,6 +1662,27 @@ fn forget_checkout(repo: &Path, tree: &Path) {
 /// In the folder of a run: the inputs of its dispatch.
 static INPUTS_FILE: &str = "inputs.json";
 
+/// The file beside it: whose job asked for the run.
+static STARTER_FILE: &str = "started-by.json";
+
+/// Whose job started the run in `dir`; `None`: a person or the watcher did.
+fn starter(dir: &Path) -> Result<Option<KeptFor>, String> {
+    let file = dir.join(STARTER_FILE);
+    if dir.as_os_str().is_empty() || !file.exists() {
+        return Ok(None);
+    }
+    serde_json::from_str(&crate::fsio::read_text_capped(&file, 1 << 16)?).map(Some).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// How a run stands that a job started: at most as high as that job. A job of a side branch that starts a release workflow on main hands it its inputs, so the
+/// run gets the rights of the side branch, and what it keeps is kept for that branch.
+fn held_down(stands: Stands, kept_for: KeptFor, starter: Option<KeptFor>) -> (Stands, KeptFor) {
+    match starter {
+        Some(by) if !by.is_main() => (if stands.gives_secrets() { Stands::StartedBelow } else { stands }, by),
+        Some(_) | None => (stands, kept_for),
+    }
+}
+
 /// The inputs that [`start_dispatch`] left for the run in `dir`.
 fn given_inputs(dir: &Path) -> Result<Option<Vec<String>>, String> {
     let file = dir.join(INPUTS_FILE);
@@ -1688,15 +1711,16 @@ pub fn main_worktree(root: &Path) -> PathBuf {
 }
 
 /// Starts the run of a workflow file as a call of a job asks for it (`gh workflow run`), and does not wait for it. `depth` says how many runs
-/// started one another before this one, `family` names the first of them. The inputs go over a file: they are on no command line.
-pub fn start_dispatch(store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], depth: usize, family: Option<&str>) -> Result<String, String> {
+/// started one another before this one, `family` names the first of them. The inputs go over a file: they are on no command line. `by`: whose job it is.
+#[allow(clippy::too_many_arguments)]
+pub fn start_dispatch(store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], by: &KeptFor, depth: usize, family: Option<&str>) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    start_with(&exe, store, root, file, reference, inputs, depth, family)
+    start_with(&exe, store, root, file, reference, inputs, by, depth, family)
 }
 
 /// [`start_dispatch`] with the program named.
 #[allow(clippy::too_many_arguments)]
-fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], depth: usize, family: Option<&str>) -> Result<String, String> {
+fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], by: &KeptFor, depth: usize, family: Option<&str>) -> Result<String, String> {
     if let Some(folder) = family.and_then(Code::parse).map(|code| store.root.join("ci").join(code.to_string())).filter(|folder| folder.is_dir()) {
         crate::fsio::locked(&folder.join(STARTS_FILE), || {
             let list = folder.join(STARTS_FILE);
@@ -1710,7 +1734,7 @@ fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &st
     // said before anything starts
     Event::from_args(Some("workflow_dispatch"), &list)?;
     let (run, dir) = new_run(store)?;
-    crate::private::write(&dir.join(INPUTS_FILE), json!(list).to_string()).map_err(|e| format!("the run {run}: {e}"))?;
+    crate::private::write(&dir.join(INPUTS_FILE), json!(list).to_string()).and_then(|()| crate::private::write(&dir.join(STARTER_FILE), json!(by).to_string())).map_err(|e| format!("the run {run}: {e}"))?;
     // the worktree of this run goes when this run ends: the new one starts in the repository itself
     let root = &main_worktree(root);
     let branch = crate::github::ref_name(reference);
@@ -1975,13 +1999,16 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         _ => Files::Other,
     };
     let (mut opened, stands) = crate::azci_approve::for_run(&store.root, root, pull.then_some(at), &files_are)?;
+    let kept_for = KeptFor::of(&stands, at, head.as_deref().ok());
+    let (stands, kept_for) = held_down(stands, kept_for, starter(dir)?);
+    opened.kept_for = kept_for;
     // a person who names a secret on the command line gives it to this run, whatever branch it is
     let by_person = !agent && std::io::IsTerminal::is_terminal(&std::io::stdin());
     let is_free = stands.gives_secrets() || by_person;
     let site_key = opened.rules.deploy().map(|to| to.secret.clone()).filter(|_| !pull && options.pages_to.is_none());
     let from_names: Vec<String> = if pull { Vec::new() } else { opened.rules.from_stores().into_iter().map(|(name, ..)| name).collect() };
     let given = crate::azci_approve::give(&mut opened, &stands, &options.wanted.names, by_person, &from_names);
-    let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), ..options.wanted.clone() };
+    let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), needs: if stands.gives_secrets() { crate::secrets::Needs::TheApproval } else { crate::secrets::Needs::APerson }, ..options.wanted.clone() };
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
     if native.is_some() {
         own_lane::in_its_box(&repo_of_lane, &opened.rules)?;
@@ -2021,7 +2048,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let mut step_lines: Vec<String> = Vec::new();
     let mut versions = tool_version::Told::default();
     let mut step_cache = options.dry.then(|| {
-        let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone());
+        let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone()).kept_for(&opened.kept_for);
         (crate::step_plan::open_cache(), run_info)
     });
     for file in &files {
@@ -2061,6 +2088,11 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 entry.reads = ci_cache::Reads::Whole;
             }
         }
+        for (entry, job) in entries[from..].iter_mut().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
+            if let Err(why) = opened.rules.may_enter(&job.environment) {
+                entry.fate = Fate::Block(why);
+            }
+        }
         let ours = |program: Program| if native.is_some() { own_lane::own_versions(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)).into_iter().collect() };
         for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
             // a plan that cannot be made has blocked the job already
@@ -2090,6 +2122,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         // what passed on one processor says nothing about another
         about.push_str(&format!(" native {}", plan::arch_name(plan::this_arch())));
     }
+    // a pass of a pull request counts for that pull request only: one whose branch is called `main` still leaves the main branch to be tested
+    about.push_str(&format!(" kept for {}", opened.kept_for.folder().display()));
     let tree = match &native {
         Some(sha) => ci_cache::Tree::of_commit(root, sha),
         None => ci_cache::Tree::read(root),
@@ -2108,7 +2142,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         dir: store.root.join("ci").join("memory"),
         run,
         run_dir: dir.to_path_buf(),
-        dircache: crate::nodehome::node_dir()?.join("dircache"),
+        dircache: Shelf::of(&crate::nodehome::node_dir()?, None, &opened.repository, &opened.kept_for),
         here: "here".to_string(),
         at_start,
     };
@@ -2217,7 +2251,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let origin = crate::github::origin(&repository);
     let subject = own_lane::subject_of(root);
     let more = json!({
-        "subject": subject,
+        "subject": subject, "kept_for": opened.kept_for,
         "number": next_number(store, run, origin.as_deref()), "origin": origin, "sha": crate::github::Facts::of(root).field("sha"), "event_name": event.as_ref().map_or("push", |event| event.name.as_str()),
         "files": files.iter().map(named).collect::<Vec<_>>(), "name": files.first().filter(|_| files.len() == 1).map(|file| job_run::workflow_name(&root.join(file).display().to_string())),
     });

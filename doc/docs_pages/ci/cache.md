@@ -11,6 +11,7 @@ Three layers work together:
 - Unchanged jobs: a job that passed on the node with the same workflow, the same files, tools and engine does not run again. The line says `unchanged since run CODE`. A job that publishes or deploys always runs.
 - Compile cache: azci keeps what a compile made under a key (sources, flags, compiler, target). The next build takes the files instead of compiling. Dependencies and the test binary of the crate you build come from it.
 - Step caches: a long step keeps the files it wrote under the files it read, and puts them back when the same files come again.
+- `actions/cache`: each repository has its own. A job of a side branch or of a pull request reads what the main branch saved, and saves for its own branch or pull request only.
 
 Entries of the shared cache are signed by their maker. A reader believes an entry only when the signature verifies, the signer is in the pool list, enough signers made the same files, and every file has the digest the entry names. All of this is checked before a single file is written. A refusal is one line that names the check.
 

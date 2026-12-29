@@ -502,6 +502,23 @@ fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_i
     assert!(matches!(uses_act("actions/download-artifact", "v4", &with, &root, &dircache::Listing::new(Path::new("."))), Act::NoRun(_)));
 }
 
+/// A pull request run has left an artifact, and a job of main asks for it by its run. An artifact of the same name in its own run does not stand in.
+#[test]
+fn a_download_names_another_run_and_gets_no_file() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: get\n        uses: actions/download-artifact@v4\n        with:\n          name: site\n          path: dl\n          run-id: 12345\n          github-token: x\n";
+    let workflow = of(flow);
+    let made = scratch("other-run");
+    fs::create_dir_all(made.join("site")).unwrap();
+    fs::write(made.join("site/index.html"), "of this run").unwrap();
+    let options = Options { assume: vec![("build".to_string(), made.to_path_buf())], ..Options::default() };
+    let mut exec = Fake::new("other-run-job", Place::Guest, Vec::new());
+    let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut exec, &options, &[]);
+    assert_eq!(state_of(&report, "get"), StepEnd::CouldNotRun);
+    assert!(report.steps[0].reason.contains("artifact site of the run 12345"), "{}", report.steps[0].reason);
+    assert!(!exec.work.join("dl").exists());
+    assert_ne!(report.verdict().exit_code(), 0);
+}
+
 #[test]
 fn patterns_with_a_star_and_the_reasons_of_failures() {
     assert!(glob_match("e2e-shard-*", "e2e-shard-3") && glob_match("*", "") && glob_match("a*c*e", "abcde"));
@@ -983,7 +1000,7 @@ fn run_with_cache(workflow: &Workflow, plan: &Plan, job: &str, work: &Path, opti
 #[test]
 fn a_cache_is_restored_by_its_key_then_by_a_restore_key_and_saved_after_the_job() {
     let root = cache_scratch("cache-flow");
-    let cache = root.join("dircache");
+    let cache = dircache::Shelf::of(&root, None, "r", &KeptFor::Main);
     fs::write(root.join("lock.txt"), "one").unwrap();
     let (workflow, first_plan) = plan_for_cache(&root);
     let options = Options { dircache: Some(cache.clone()), ..Options::default() };
@@ -1031,7 +1048,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let root = cache_scratch("cache-failed");
     fs::write(root.join("lock.txt"), "one").unwrap();
     let (workflow, plan) = plan_for_cache(&root);
-    let cache = root.join("dircache");
+    let cache = dircache::Shelf::of(&root, None, "r", &KeptFor::Main);
     let work = root.join("w");
     fs::create_dir_all(work.join("deps")).unwrap();
     fs::write(work.join("deps/a.txt"), "hello").unwrap();
@@ -1040,7 +1057,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert_eq!(report.steps[1].end, StepEnd::Failed);
     assert_eq!(report.caches[0].what, "miss", "no cache is saved after a failure");
-    assert!(!cache.exists() || fs::read_dir(&cache).unwrap().next().is_none());
+    assert!(!root.join("dircache").exists(), "no folder of a cache either");
     let report = run_with_cache(&workflow, &plan, "j", &work, &Options::default());
     assert_eq!(report.steps[0].end, StepEnd::Provided);
     assert!(report.steps[0].reason.contains("no folder for the directory cache"), "{}", report.steps[0].reason);
@@ -2041,7 +2058,7 @@ fn an_artifact_and_a_cache_with_a_secret_of_the_job_are_not_kept() {
     fs::write(work.join("clean.txt"), "nothing").unwrap();
     fs::create_dir_all(work.join("loot")).unwrap();
     fs::write(work.join("loot/x"), crate::cache_goprog::base64_encode(HELD.as_bytes())).unwrap();
-    let options = Options { collect: Some(into.to_path_buf()), dircache: Some(caches.to_path_buf()), ..Options::default() };
+    let options = Options { collect: Some(into.to_path_buf()), dircache: Some(dircache::Shelf::of(&caches, None, "r", &KeptFor::Main)), ..Options::default() };
     let report = run(&plan, &workflow.jobs[0], &[], &mut door, &options, &[]);
     assert_eq!((state_of(&report, "clean"), state_of(&report, "loot")), (StepEnd::Collected, StepEnd::NoResult), "{}", text(&report));
     assert!(into.join("clean/clean.txt").exists() && !into.join("loot").exists());
@@ -2143,4 +2160,17 @@ fn a_job_whose_steps_would_fill_the_memory_is_refused() {
     };
     assert_eq!(planned(2), Ok(4));
     assert!(planned(200).unwrap_err().contains("too large"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_changes_while_an_artifact_is_made_neither_holds_azci_nor_leads_it_out() {
+    use crate::step_read::tests::{has_the_key, while_it_changes};
+    let (work, into, outside) = (scratch("swap-art-work"), scratch("swap-art-into"), scratch("swap-art-outside"));
+    let (at, to) = (work.to_path_buf(), into.to_path_buf());
+    while_it_changes(&work, &outside, move |turn| {
+        // drop: a turn that meets the change is refused, and the next one is looked at
+        let _ = collect(&to, &at, "a", &["in".to_string()], Hidden::Taken, Seen::Here);
+        assert!(!has_the_key(&to), "turn {turn}");
+    });
 }

@@ -546,8 +546,7 @@ impl Config {
             }
         }
         if let Some(work) = work {
-            let text = if crate::step_place::link_on_the_way(work, ".azlin/ci.toml").is_none() { fs::read_to_string(work.join(".azlin/ci.toml")).ok() } else { None };
-            if let Some(text) = text {
+            if let Some(text) = crate::step_read::file(work, ".azlin/ci.toml").ok().and_then(|open| open.text(1 << 20).ok()) {
                 config.apply(&text, ".azlin/ci.toml");
             }
         }

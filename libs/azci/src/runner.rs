@@ -29,6 +29,7 @@ use crate::{
     profile::{self, Back},
     rights::{self, Asked, Origin},
     secrets::{self, Copied},
+    step_read::{self, Stands},
     tool_use::{self, Used},
 };
 
@@ -402,17 +403,19 @@ fn wrote(job: &Job, back: &Back) -> Result<Vec<String>, String> {
 /// Copies the files a job wrote into the folder `to`. Links are left out.
 pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
     for name in wrote(job, back)? {
-        let from = job.work().join(&name);
         let target = to.join(&name);
         let failed = |e: std::io::Error| format!("copying {name}: {e}");
-        let found = fs::symlink_metadata(&from).map_err(failed)?;
-        if found.is_dir() {
-            fs::create_dir_all(&target).map_err(failed)?;
-        } else if found.is_file() {
-            if let Some(folder) = target.parent() {
-                fs::create_dir_all(folder).map_err(failed)?;
+        match step_read::below(&job.work(), &name)? {
+            Stands::Nothing => return Err(format!("copying {name}: it is not there")),
+            Stands::Link(_) | Stands::Other(_) => {}
+            Stands::Folder(_) => fs::create_dir_all(&target).map_err(failed)?,
+            Stands::File(open) => {
+                if let Some(folder) = target.parent() {
+                    fs::create_dir_all(folder).map_err(failed)?;
+                }
+                let mut room = u64::MAX;
+                open.copy_to(&target, &mut room)?;
             }
-            fs::copy(&from, &target).map_err(failed)?;
         }
     }
     Ok(())

@@ -227,3 +227,27 @@ fn a_gap_between_two_looks_at_the_clock_is_a_sleep_and_a_clock_that_was_set_back
     assert_eq!(awake.look(now + 1_001 + 2 * SLEPT_MS), 1);
     assert_eq!((awake.look(now), awake.look(now + 1_000)), (1, 1));
 }
+
+/// A job leaves a link into azci's own folder in the place of a file it wrote, of a folder above one, and of its whole folder.
+#[cfg(unix)]
+#[test]
+fn no_link_brings_a_file_of_the_machine_back_as_an_output() {
+    use std::os::unix::fs::symlink;
+    let base = crate::scratch::Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/outputs-{}", std::process::id())));
+    let (node, work) = (base.join("node"), base.join("work"));
+    std::fs::create_dir_all(&node).unwrap();
+    std::fs::create_dir_all(work.join("real")).unwrap();
+    std::fs::write(node.join("node.key"), "the key of the machine").unwrap();
+    std::fs::write(work.join("real/out"), "made").unwrap();
+    let node = node.canonicalize().unwrap();
+    symlink(node.join("node.key"), work.join("file")).unwrap();
+    symlink(&node, work.join("above")).unwrap();
+    symlink(&node, base.join("moved")).unwrap();
+    let listed = |work: &std::path::Path, name: &str| {
+        list_outputs(&Finished { status: "passed".to_string(), exit: Some(0), outputs: vec![name.to_string()], work: work.to_path_buf(), seconds: 0 }).map(|listed| listed.paths.len())
+    };
+    assert_eq!(listed(&work, "real/out"), Ok(1));
+    for (work, name) in [(&work, "file"), (&work, "above/node.key"), (&base.join("moved"), "node.key")] {
+        assert!(listed(work, name).is_err(), "{}/{name} came back", work.display());
+    }
+}

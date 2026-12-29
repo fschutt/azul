@@ -37,7 +37,7 @@ fn spec(name: &str) -> StepSpec {
 }
 
 fn run_of(root: &Path, scope: Scope) -> Run {
-    Run { root: root.to_path_buf(), scope, repo: "o/r".to_string(), platform: "linux-x86_64-test".to_string(), busted: Vec::new(), secrets: Vec::new(), now_s: 0 }
+    Run { root: root.to_path_buf(), scope, repo: "o/r".to_string(), of_ref: String::new(), platform: "linux-x86_64-test".to_string(), busted: Vec::new(), secrets: Vec::new(), now_s: 0 }
 }
 
 fn busts(run: &Run, name: &str) -> bool {

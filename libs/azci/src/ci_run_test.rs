@@ -1978,7 +1978,7 @@ fn a_run_that_a_job_starts_is_told_only_when_it_has_begun() {
     let exe = dir.join("azci");
     let start = |text: &str, family: Option<&str>| {
         crate::scratch::write_exe(&exe, &format!("#!/bin/sh\n{text}\n")).unwrap();
-        start_with(&exe, &store, &dir, ".github/workflows/second.yml", "refs/heads/main", &[("mode".to_string(), "fast and = good".to_string())], 2, family)
+        start_with(&exe, &store, &dir, ".github/workflows/second.yml", "refs/heads/main", &[("mode".to_string(), "fast and = good".to_string())], &KeptFor::Side("refs/heads/feature".to_string()), 2, family)
     };
     let why = start("echo first; echo 'there is no plan' >&2; exit 3", None).unwrap_err();
     assert!(why.contains("did not start: there is no plan"), "{why}");
@@ -1987,6 +1987,14 @@ fn a_run_that_a_job_starts_is_told_only_when_it_has_begun() {
     let folder = store.root.join("ci").join(&run);
     assert_eq!(fs::read_to_string(folder.join("said")).unwrap().trim(), format!("run .github/workflows/second.yml --run {run} --ref refs/heads/main 2 {run}"));
     assert_eq!(given_inputs(&folder).unwrap(), Some(vec!["mode=fast and = good".to_string()]), "the inputs are on no command line");
+    // whatever branch it is for: with inputs of a side branch it gets no secret, and what it keeps is kept for that one
+    let side = KeptFor::Side("refs/heads/feature".to_string());
+    assert_eq!(held_down(Stands::Main, KeptFor::Main, starter(&folder).unwrap()), (Stands::StartedBelow, side.clone()));
+    assert!(!Stands::StartedBelow.gives_secrets() && !side.is_main());
+    assert_eq!(held_down(Stands::Main, KeptFor::Main, starter(&store.root).unwrap()), (Stands::Main, KeptFor::Main), "a person started it");
+    assert_eq!(held_down(Stands::Main, KeptFor::Main, Some(KeptFor::Main)), (Stands::Main, KeptFor::Main));
+    fs::write(folder.join(STARTER_FILE), "{").unwrap();
+    assert!(starter(&folder).is_err(), "a mark that cannot be read is not the word of a person");
     // the jobs of one family start so many runs and no more, in whatever run of it they are
     let begin = "echo '{}' > \"$AZCI_HOME/ci/$4/about.json\"";
     for _ in 0..MOST_STARTS {

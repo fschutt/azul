@@ -34,6 +34,8 @@ azci secret ls
 azci run --secret GH_TOKEN -- 'gh run list'
 ```
 
+The computer asks you before the value leaves the keyring: a Mac with its login dialog, Linux with the password of your account. A run whose secrets you approved in [azci.json](/ci/docs/azci-json) does not ask.
+
 ## Use it
 
 Add the secrets of a repository or an environment:

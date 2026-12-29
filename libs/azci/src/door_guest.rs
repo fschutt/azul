@@ -30,6 +30,7 @@ use crate::{
     github_api,
     job::Store,
     secrets::{self, Values},
+    standing::KeptFor,
 };
 
 /// The option of the engine that leads every connection of the guest to one address, and the variable that has the word for it.
@@ -238,7 +239,7 @@ impl Keeper {
     pub fn open(ask: &Opening<'_>, mut loaded: Loaded, packed: &[u8]) -> Result<(Keeper, Zeroizing<Vec<u8>>, Vec<String>), String> {
         let mut values = secrets::unpack(packed)?;
         let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
-        let pull = crate::ci_run::is_pull(Some(ask.facts.event_name()), at.as_ref());
+        let pull = loaded.kept_for.is_pull() || crate::ci_run::is_pull(Some(ask.facts.event_name()), at.as_ref());
         if loaded.takes_derived() && loaded.hosts == Hosts::NotRead && ask.has_engine {
             let derived = match ask.work {
                 Work::File(file) => azci_derive::of_run(&ask.store.root, ask.root, &[PathBuf::from(file)], pull.then_some(at.as_ref())),
@@ -290,7 +291,7 @@ impl Keeper {
         let provider: Option<Box<dyn Provider>> = match (ask.away, real) {
             (true, _) => Some(Box::new(Away)),
             (_, true) => None,
-            _ => local(ask, &token, pull).map(|local| Box::new(local) as Box<dyn Provider>),
+            _ => local(ask, &token, pull, loaded.kept_for.clone().or_side(ask.facts.field("ref"))).map(|local| Box::new(local) as Box<dyn Provider>),
         };
         let classical: Vec<String> = loaded.rules.asks.iter().filter_map(|rule| if let Ask::Allow { host, classical: true } = rule { Some(host.clone()) } else { None }).collect();
         let about = json!({
@@ -437,14 +438,14 @@ fn run_of_this() -> Option<String> {
 }
 
 /// azci answers for GitHub, when the job has a repository there.
-fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local> {
+fn local(ask: &Opening<'_>, token: &str, pull: bool, kept_for: KeptFor) -> Option<github_api::Local> {
     let repository = ask.facts.field("repository").filter(|name| name.split('/').filter(|part| !part.is_empty()).count() == 2 && name.matches('/').count() == 1)?.to_string();
     let (store, root) = (ask.store.clone(), ask.root.to_path_buf());
     let started = AtomicUsize::new(0);
     let depth = std::env::var(DEPTH).ok().and_then(|text| text.parse::<usize>().ok()).unwrap_or(0);
     let family = std::env::var(crate::ci_run::FAMILY).ok().filter(|name| !name.is_empty()).or_else(run_of_this);
     let dispatch = {
-        let store = store.clone();
+        let (store, by) = (store.clone(), kept_for.clone());
         // a run starts in the repository itself. One without files has none, and then in the checkout
         let from = Some(crate::ci_run::main_worktree(ask.clone)).filter(|from| from != ask.clone).unwrap_or_else(|| root.clone());
         move |file: &str, reference: &str, inputs: &[(String, String)]| {
@@ -454,11 +455,11 @@ fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local
             if started.fetch_add(1, Ordering::AcqRel) >= MOST_STARTS {
                 return Err(format!("a job starts at most {MOST_STARTS} runs"));
             }
-            crate::ci_run::start_dispatch(&store, &from, file, reference, inputs, depth + 1, family.as_deref())
+            crate::ci_run::start_dispatch(&store, &from, file, reference, inputs, &by, depth + 1, family.as_deref())
         }
     };
     let origin = crate::github::origin(ask.clone);
-    Some(github_api::Local { store, root, clone: ask.clone.to_path_buf(), repository, origin, no_login: ask.no_login, run: run_of_this(), rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, dispatch: Box::new(dispatch) })
+    Some(github_api::Local { store, root, clone: ask.clone.to_path_buf(), repository, origin, no_login: ask.no_login, run: run_of_this(), rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, kept_for, dispatch: Box::new(dispatch) })
 }
 
 #[cfg(test)]

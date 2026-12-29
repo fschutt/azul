@@ -1775,7 +1775,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if !arguments.remove {
         takes_jobs()?;
-        match crate::azci_approve::add(store, &repo, &mut crate::secrets::ask_on_the_terminal) {
+        match crate::azci_approve::add(store, &repo, &mut crate::person::asks) {
             Added::Approved => {}
             Added::Refused => return Err("nothing was installed".to_string()),
             Added::Waits(why) => eprintln!("AzCI: not approved: {why}"),
@@ -1838,7 +1838,7 @@ fn own_secret(name: &str, repository: Option<&str>) -> Result<Zeroizing<String>,
             return Ok(Zeroizing::new(text.trim_end_matches(['\r', '\n']).to_string()));
         }
     }
-    let wanted = crate::secrets::Wanted { names: vec![name.to_string()], repository: repository.map(str::to_string), ..crate::secrets::Wanted::default() };
+    let wanted = crate::secrets::Wanted { names: vec![name.to_string()], repository: repository.map(str::to_string), needs: crate::secrets::Needs::Nobody, ..crate::secrets::Wanted::default() };
     // (the lines behind the first one say what to type for a run)
     let mut values = crate::secrets::for_here(&wanted).map_err(|why| why.lines().next().unwrap_or_default().to_string())?;
     values.remove(name).filter(|value| !value.is_empty()).ok_or_else(|| format!("there is no secret {name}"))

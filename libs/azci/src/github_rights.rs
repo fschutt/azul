@@ -1,8 +1,8 @@
 //! What the token of a job may do, as the `permissions:` of its workflow say it (`github_api.rs`).
 //!
-//! GitHub refuses a call that the workflow did not ask the right for, and so does azci: a job that passes here and is refused there would be no
-//! news to anybody until it matters. A workflow that says nothing gets what the settings of the repository say at GitHub, and nobody knows them here:
-//! the call is answered, and the step is approximated.
+//! GitHub refuses a call that the workflow did not ask the right for, and so does azci. Otherwise a job could pass here for weeks and fail at
+//! GitHub on the day of a release. For a workflow without `permissions:` GitHub asks the settings of the repository, which azci cannot see. Such a workflow
+//! may read here, as in a new repository at GitHub, and a refused write names the line that is missing, for example `contents: write`.
 
 use serde_yaml::Value as Yaml;
 
@@ -37,15 +37,31 @@ impl Rights {
         own.or_else(|| field(&yaml, "permissions")).map_or(Rights::Unsaid, read)
     }
 
-    /// Whether the token may write to one of the scopes; `None`: the workflow does not say.
-    pub fn may_write(&self, scopes: &[&str]) -> Option<bool> {
+    /// Whether the token may write to one of the scopes.
+    pub fn may_write(&self, scopes: &[&str]) -> May {
         match self {
-            Rights::Unsaid => None,
-            Rights::All => Some(true),
-            Rights::Writes(list) => Some(list.iter().any(|scope| scopes.contains(&scope.as_str()))),
+            Rights::Unsaid => May::Unsaid,
+            Rights::All => May::Yes,
+            Rights::Writes(list) if list.iter().any(|scope| scopes.contains(&scope.as_str())) => May::Yes,
+            Rights::Writes(_) => May::No,
         }
     }
 }
+
+/// What a token may do with a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum May {
+    Yes,
+    No,
+    /// The workflow lacks `permissions:`. The call is refused here; at GitHub the settings of the repository would decide.
+    Unsaid,
+    /// It is the token of a person: only GitHub knows what that one may.
+    OfAPerson,
+}
+
+/// What the report says of a write that is refused because the workflow asks for no right.
+pub static UNSAID: &str = "the workflow has no permissions: line, so its token only reads here";
 
 /// Whether the checkouts of a job keep no login for the pushes after them (`persist-credentials: false`).
 pub fn keeps_no_login(file: &str, job: &str) -> bool {
