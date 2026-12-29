@@ -97,7 +97,7 @@ pub(crate) struct CallUi {
     moved_at: Option<u64>,
     /// A computer's pointer rests on the rows of the controls, or the Tab key goes through them: they stay.
     on_controls: bool,
-    /// The people panel shows the safety codes.
+    /// The people panel shows the safety codes, in a direct call the safety words.
     pub codes: bool,
     /// The start page's form for a meeting at a set time is open.
     pub scheduling: bool,
@@ -106,8 +106,6 @@ pub(crate) struct CallUi {
     pub fullscreen: bool,
     /// The window as it was before the whole screen.
     frame_before: Option<WindowFrame>,
-    /// The safety words of a direct call: in its details, once the line that says them is closed.
-    pub words: String,
     /// The displays to choose from while the menu of them is open: the native id, the name.
     pub displays: Vec<(u32, String)>,
     /// The knocks put aside here ([`knock_key`]) until the call is left or the device asks again.
@@ -137,7 +135,6 @@ impl CallUi {
         self.spoke_at = None;
         self.refused.clear();
         self.displays.clear();
-        self.words.clear();
         self.staged = Staged::default();
     }
 

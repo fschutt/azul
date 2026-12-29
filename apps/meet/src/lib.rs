@@ -231,6 +231,8 @@ mod device_state;
 mod nav;
 mod notes;
 mod rate;
+mod reachable;
+mod relays;
 mod rooms;
 mod routes;
 mod sample_de;
@@ -1397,17 +1399,17 @@ fn consumer_stream(id: u32) -> (u32, u16) {
 }
 
 fn short_id(id: &str) -> &str {
-    id.get(..10).unwrap_or(id)
+    id.get(..direct::ID_CHARS).unwrap_or(id)
 }
 
 /// The name to show for the peer with endpoint id `node_id`: its member's, from the signed
-/// announcement read last.
+/// announcement read last; in a direct call the one they said, told apart from the same name of somebody else.
 fn remote_name(s: &MeetState, node_id: &str) -> String {
     s.room
         .as_ref()
         .and_then(|room| room.peers.iter().find(|p| p.node_id == node_id))
         .map(|p| p.name.clone())
-        .or_else(|| s.direct.name_of(node_id))
+        .or_else(|| direct_call::name_in_call(s, node_id))
         .unwrap_or_else(|| short_id(node_id).to_string())
 }
 
@@ -1486,7 +1488,8 @@ fn knock_rows(s: &MeetState, chat: &chatroom::ChatRoom) -> Vec<ui::MemberRow> {
 }
 
 /// The people panel: this side, then everyone the meeting server lists with a member's signed
-/// announcement (and connected peers it no longer lists), each with its safety code.
+/// announcement (and connected peers it no longer lists), each with its safety code. In a direct call: everyone in it, each with
+/// the safety words between them and this side, then whom this side let in and who did not say yes yet.
 fn people(s: &MeetState) -> Vec<ui::PersonView> {
     let now = now_ms(s);
     let me = my_state(s);
@@ -1501,7 +1504,8 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
         muted: me.muted,
         deafened: me.deafened,
         speaking: call_ui::i_speak(s, now),
-        code: my_code,
+        code: my_code.filter(|_| !s.direct.in_call),
+        words: None,
         verified: false,
         presence: Some(nav::Presence::Here),
     }];
@@ -1517,6 +1521,7 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
             deafened: r.and_then(|r| r.state).is_some_and(|state| state.deafened),
             speaking: r.is_some_and(|r| call_ui::speaks(s, r.key, now)),
             code: member.map(|m| m.safety_code.clone()),
+            words: r.and_then(|r| direct_call::words_with(s, &r.node_id)),
             verified: device.is_some_and(|d| s.index.is_verified(d)),
             presence,
         }
@@ -1524,15 +1529,17 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
     if let Some(room) = &s.room {
         for p in &room.peers {
             let remote = s.remotes.iter().find(|r| r.node_id == p.node_id);
-            // a whole pie for who is connected, a half one for who is being dialled, none for who waits
-            let (key, presence) = if remote.is_some() {
-                ("azmeet-status-connected", Some(nav::Presence::Here))
-            } else if rooms::dials(&room.node_id, &p.node_id) {
-                ("azmeet-status-connecting", Some(nav::Presence::Connecting))
+            // a whole pie for who is connected, a half one for who is being dialled, none for who waits and for who is not dialled
+            let (status, presence) = if remote.is_some() {
+                (t("azmeet-status-connected"), Some(nav::Presence::Here))
+            } else if !rooms::dials(&room.node_id, &p.node_id) {
+                (t("azmeet-status-waiting"), None)
+            } else if let Some(relay) = relays::in_the_way(s, &p.ticket) {
+                (t_args("azmeet-status-unknown-relay", &[("relay", Arg::from(relay.host().as_str()))]), None)
             } else {
-                ("azmeet-status-waiting", None)
+                (t("azmeet-status-connecting"), Some(nav::Presence::Connecting))
             };
-            rows.push(person(p.name.clone(), &t(key), presence, remote, p.device.as_deref()));
+            rows.push(person(p.name.clone(), &status, presence, remote, p.device.as_deref()));
         }
         // Connected peers whose record expired from the server stay listed.
         for r in &s.remotes {
@@ -1545,6 +1552,9 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
                     None,
                 ));
             }
+        }
+        for name in direct_call::awaited(s) {
+            rows.push(person(name, &t("azmeet-status-waiting"), None, None, None));
         }
     }
     rows
@@ -1989,7 +1999,6 @@ fn stage_view(s: &MeetState) -> ui::StageView {
         fullscreen: s.call.fullscreen,
         clock: format!("{:02}:{:02}", now.hour(), now.minute()),
         day: azul_appkit::l10n::short_date(now.date_naive(), now.date_naive()),
-        words: s.call.words.clone(),
         displays: s.call.displays.clone(),
         share_display: s.share_display,
         leaving: s.call.leaving.is_some() && s.call.leaving == s.open_room,
@@ -2980,12 +2989,19 @@ fn relay_only() -> bool {
     setting_on("AZMEET_RELAY_ONLY")
 }
 
+/// Whether everything this side sends goes through relays: the switch says so, or "Without IP addresses" is chosen on the
+/// direct-call screen. It is about the whole endpoint. A connection tells the other side every IP address of the endpoint as soon
+/// as it stands, so an endpoint that has some cannot keep them from one person.
+fn through_relays_only(s: &MeetState) -> bool {
+    relay_only() || s.direct.form == direct::AddressForm::WithoutAddresses
+}
+
 /// What the statistics' Network section starts with: how this side's packets may travel.
 fn transport_line(s: &MeetState) -> Option<String> {
     let room = s.room.as_ref()?;
     Some(format!(
         "Transport: {}",
-        rooms::transport_label(&room.relay, relay_only())
+        rooms::transport_label(&room.relay, through_relays_only(s))
     ))
 }
 
@@ -3221,6 +3237,7 @@ fn apply_launch_args(s: &mut MeetState) {
     s.mic_name = prefs.microphone;
     s.speaker_name = prefs.speaker;
     s.direct.recents = direct::recents_from_text(prefs.direct_calls.as_deref().unwrap_or_default());
+    s.direct.form = if prefs.relays_only { direct::AddressForm::WithoutAddresses } else { direct::AddressForm::WithAddresses };
 }
 
 pub fn start() {
@@ -3257,18 +3274,21 @@ fn relay_for(worker: &str, saved: Option<&str>) -> Relay {
     let host = server_address(worker)
         .map(|(host, _)| host)
         .unwrap_or_default();
-    // A relay the environment or the config file names, or the profile's unless that is n0's
-    // default (Azlin's profiles name Azlin's relay): `rooms::shared_relay`.
+    let setting = rooms::relay_setting_of(launch_args().switch("AZMEET_RELAY"), saved, shared_relay_setting());
+    rooms::relay_choice(setting, &host)
+}
+
+/// The relay setting of the shared Azlin config: one the environment or the config file names, or the
+/// profile's unless that is n0's default (Azlin's profiles name Azlin's relay): `rooms::shared_relay`.
+fn shared_relay_setting() -> Option<&'static str> {
     let resolved = azlin_endpoints().get(azlin_config::Endpoint::Relay);
-    let shared = match resolved.source {
+    match resolved.source {
         azlin_config::Source::Env(_) | azlin_config::Source::File(_) => {
             rooms::shared_relay(resolved.value.as_deref(), false)
         }
         azlin_config::Source::Profile(_) => rooms::shared_relay(resolved.value.as_deref(), true),
         _ => None,
-    };
-    let setting = rooms::relay_setting_of(launch_args().switch("AZMEET_RELAY"), saved, shared);
-    rooms::relay_choice(setting, &host)
+    }
 }
 
 /// The room session the window starts with, for the meetings service at `worker` (`from`:
@@ -3295,7 +3315,10 @@ fn room_at_start(worker: String, relay: Relay, from: &str) -> RoomSession {
 // second AzMeet writes over the files of this one.
 #[deny(unused_variables)]
 fn start_rooms(worker: String, from: &str) {
-    let relay = relay_for(&worker, store::Prefs::read(saved_settings()).relay.as_deref());
+    let saved = store::Prefs::read(saved_settings());
+    let relay = relay_for(&worker, saved.relay.as_deref());
+    // (what `through_relays_only` says once the window's state stands)
+    let relays_only = relay_only() || saved.relays_only;
     let name = display_name();
     if relay_only() && relay == Relay::Off {
         eprintln!(
@@ -3306,7 +3329,7 @@ fn start_rooms(worker: String, from: &str) {
     // For scripts: how this side's packets may travel (the relay phase of azmeet_e2e.py).
     println!(
         "AZMEET_TRANSPORT {}",
-        rooms::transport_label(&relay, relay_only())
+        rooms::transport_label(&relay, relays_only)
     );
     let wish = wish::Wish::of_start(launch_args(), setting);
     let keeper = files_root().and_then(|root| wish::keep(root, &wish));
@@ -3322,7 +3345,7 @@ fn start_rooms(worker: String, from: &str) {
     // then, "the Android context is not ready"). The start screen and the settings need no endpoint, and say nothing about one.
     eprintln!(
         "[azmeet] {name}: network not started (relays {relay:?}{}), meeting server {} ({from})",
-        if relay_only() { ", relay only" } else { "" },
+        if relays_only { ", relay only" } else { "" },
         if worker.is_empty() { "none" } else { worker.as_str() }
     );
     me.link_status = String::from("not in a meeting");

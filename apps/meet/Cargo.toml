@@ -42,6 +42,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # The sealed rooms (CRYPTO.md): the device identity, the invite, the room keys, the room state machine and the
 # records the peers exchange. Shared with AzChat. It does its cryptography through azlin-crypto (suite 3).
 azlin-room-core = { path = "../../libs/room-core" }
+# Which two names of people look the same (direct.rs). Plain Rust, no network.
+azlin-lookalike = { path = "../../libs/lookalike" }
 # The alphabet of the room codes and the reading of a typed code (AzCI makes its job codes with it).
 azlin-readcode = { path = "../../libs/readcode" }
 

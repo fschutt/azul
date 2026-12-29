@@ -244,6 +244,30 @@ impl IrohEndpoint {
         id
     }
 
+    /// The relays that `ticket` names, except iroh's public ones and those in `known`: `https://host:port/path/` each, without a user name. `connect` reaches every relay that a ticket names, and whoever runs it sees the IP address of this endpoint; an app that wants to ask first asks here. This connects to nobody. Empty when the ticket names no other relay, and for a text that is no ticket.
+    ///
+    /// # Arguments
+    ///
+    /// * `ticket` - Ticket string or endpoint ID.
+    /// * `known` - URLs of the relays that need no question. A text that is no URL counts for nothing.
+    ///
+    /// # Returns
+    ///
+    /// The URLs of the relays that are not known.
+    pub fn unknown_relays_in_ticket(&self, ticket: AzString, known: StringVec) -> StringVec {
+        #[cfg(az_iroh_engine)]
+        let relays: Vec<AzString> = engine::unknown_relays_in_ticket(ticket.as_str(), known.as_ref())
+            .into_iter()
+            .map(AzString::from_string)
+            .collect();
+        #[cfg(not(az_iroh_engine))]
+        let relays: Vec<AzString> = {
+            let _ = (ticket, known);
+            Vec::new()
+        };
+        StringVec::from_vec(relays)
+    }
+
     /// Dials the peer identified by `ticket` or endpoint ID; queues `PeerConnected` or `Error` events and returns `false` if dialing cannot start.
     ///
     /// # Arguments

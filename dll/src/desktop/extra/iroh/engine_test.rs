@@ -267,6 +267,52 @@ fn a_relay_ticket_leads_to_the_relay_and_has_no_ip_address() {
     assert_eq!(engine.relay_ticket(), "", "its relays are switched off");
 }
 
+/// Whoever makes an address chooses the relay in it, and `connect` goes there. An app that wants to ask first has to be told of every relay it does not know, however its address is written, and must not be asked about its own ones.
+#[test]
+fn the_relays_that_an_app_does_not_know_are_named_however_the_ticket_writes_them() {
+    let unknown = |relays: &[&str], known: &[&str]| {
+        let addr = relays.iter().fold(EndpointAddr::new(neighbour_id(9)), |addr, relay| {
+            addr.with_relay_url(RelayUrl::from_str(relay).expect("a relay's address"))
+        });
+        let known: Vec<AzString> = known.iter().map(|url| AzString::from((*url).to_string())).collect();
+        unknown_relays_in_ticket(&EndpointTicket::new(addr).to_string(), &known)
+    };
+    let ours = ["https://relay.example.com"];
+    let none: [&str; 0] = [];
+
+    // iroh's own relays and the app's, in any spelling of the same place
+    for relay in [
+        "https://use1-1.relay.n0.iroh.link.",
+        "https://euc1-1.relay.n0.iroh.link/",
+        "https://relay.example.com/",
+        "https://relay.example.com.:443",
+        "wss://RELAY.example.com",
+    ] {
+        assert_eq!(unknown(&[relay], &ours), none, "{relay}");
+    }
+    // another host, port, scheme or path is another relay, also with the name of a known one written before it
+    for (relay, named) in [
+        ("https://other.example.com", "https://other.example.com/"),
+        ("https://relay.example.com@other.example.com", "https://other.example.com/"),
+        ("https://relay.example.com.other.example.com", "https://relay.example.com.other.example.com/"),
+        ("https://relay.example.com:8443", "https://relay.example.com:8443/"),
+        ("http://relay.example.com", "http://relay.example.com/"),
+        ("https://relay.example.com/other", "https://relay.example.com/other/"),
+    ] {
+        assert_eq!(unknown(&[relay], &ours), [named], "{relay}");
+    }
+    // a known relay beside it does not hide it
+    assert_eq!(unknown(&["https://relay.example.com", "https://other.example.com"], &ours), ["https://other.example.com/"]);
+    // without a relay of one's own, and with a setting that cannot be read, only iroh's are known
+    assert_eq!(unknown(&["https://relay.example.com"], &[]), ["https://relay.example.com/"]);
+    assert_eq!(unknown(&["https://relay.example.com"], &["relay"]), ["https://relay.example.com/"]);
+
+    let id = neighbour_id(9).to_string();
+    for text in [id.as_str(), "", "Ben"] {
+        assert_eq!(unknown_relays_in_ticket(text, &[]), none, "{text:?} names no relay");
+    }
+}
+
 /// What the neighbour `seed` announces on the network: its text (if any) and one address.
 fn neighbour(seed: u8, advertised: Option<&str>, address: &str) -> EndpointInfo {
     let mut data = EndpointData::new(vec![TransportAddr::Ip(

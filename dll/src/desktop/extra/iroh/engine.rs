@@ -30,6 +30,7 @@ use tokio::{
 };
 
 use azul_core::tls::TrustRoots;
+use azul_css::AzString;
 
 use super::{
     discovery::{self, Held, LocalDiscovery, LocalDiscoveryState, Wanted},
@@ -111,6 +112,28 @@ fn address_in(ticket: &str) -> Result<EndpointAddr, String> {
 /// The endpoint id that `ticket` names, as lowercase hex; a bare id names itself. Empty for any other text.
 pub(super) fn id_in_ticket(ticket: &str) -> String {
     address_in(ticket).map_or_else(|_| String::new(), |addr| addr.id.to_string())
+}
+
+/// The relays that `ticket` names and that are neither iroh's public ones nor in `known`, each once. They are compared, and written, in the
+/// form that relays are compared in (`https://relay.example.com:8443/`): two spellings of one relay are one relay, a name or a password in
+/// front of the host does not count, and another scheme, host, port or path is another relay. A relay for which there is no such form stands
+/// as the ticket has it, and is never a known one. None for a ticket without a relay, and for a text that is no ticket.
+pub(super) fn unknown_relays_in_ticket(ticket: &str, known: &[AzString]) -> Vec<String> {
+    let Ok(addr) = address_in(ticket) else {
+        return Vec::new();
+    };
+    let known: std::collections::BTreeSet<String> = RelayMode::Default
+        .relay_map()
+        .urls::<Vec<RelayUrl>>()
+        .into_iter()
+        .chain(known.iter().filter_map(|url| RelayUrl::from_str(url.as_str().trim()).ok()))
+        .filter_map(|url| url.signature_canonical())
+        .collect();
+    let named: std::collections::BTreeSet<String> = addr
+        .relay_urls()
+        .map(|url| url.signature_canonical().unwrap_or_else(|| url.to_string()))
+        .collect();
+    named.difference(&known).cloned().collect()
 }
 
 /// The ticket of `addr` with its relay and without its IP addresses. Empty when it has no relay: nobody would be found by it.

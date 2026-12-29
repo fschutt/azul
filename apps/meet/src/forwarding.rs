@@ -563,8 +563,7 @@ pub(crate) fn receive_item(
         // A direct call's hello, answer or roster, from a peer or a connection still waiting.
         match direct::decode(bytes) {
             direct::Decoded::Message(msg) => return direct_call::on_message(s, conn, msg),
-            direct::Decoded::OtherVersion => return direct_call::on_other_version(s, conn),
-            direct::Decoded::Damaged => return false,
+            direct::Decoded::OtherVersion | direct::Decoded::Damaged => return direct_call::on_not_understood(s, conn),
             direct::Decoded::NotDirect => {}
         }
         // A chat message over the peers.
