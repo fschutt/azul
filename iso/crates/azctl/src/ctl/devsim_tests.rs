@@ -283,8 +283,8 @@ fn without_a_preset_a_start_is_servers_of_the_cluster_map() {
         (c.nodes, c.layout, c.disks_per_node, c.store)
     };
     let map = |nodes, disks| (nodes, "4+2".to_string(), disks, StoreKind::V1);
-    assert_eq!(start(None, None, None), map(3, 2), "one of three may fail");
-    assert_eq!(start(None, Some("4+2"), None), map(3, 2));
+    assert_eq!(start(None, None, None), map(3, 3), "one of three may fail");
+    assert_eq!(start(None, Some("4+2"), None), map(3, 3));
     assert_eq!(start(Some(1), Some("4+2"), Some(12)), map(1, 12));
     // a layout that the map does not have is asked for by its name, and then it is a block
     let block = |nodes, layout: &str| (nodes, layout.to_string(), 2, StoreKind::Block);

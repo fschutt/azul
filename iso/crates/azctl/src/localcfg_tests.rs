@@ -154,13 +154,10 @@ fn only_the_single_preset_runs_on_the_block_store() {
     assert_eq!(Preset::Single.store(), StoreKind::Block);
 }
 
-/// A chunk is six pieces and no two of them lie on one disk: a single server needs six disks, each of two
-/// servers three. With one disk less the shape is refused.
+/// A chunk is six pieces and no two of them lie on one disk. A single server needs six disks, each of two
+/// servers three, each of three servers two: with one disk less the shape is refused.
 #[test]
 fn few_servers_get_as_many_disks_as_the_pieces_of_a_chunk_need() {
-    for (servers, disks) in [(1, 6), (2, 3), (3, 2), (6, 2), (12, 2)] {
-        assert_eq!(disks_for(servers), disks, "{servers} servers");
-    }
     let with = |servers, disks_per_server| {
         let shape = Shape {
             servers,
@@ -173,6 +170,22 @@ fn few_servers_get_as_many_disks_as_the_pieces_of_a_chunk_need() {
     for (servers, disks) in [(1, 6), (2, 3), (3, 2)] {
         assert!(with(servers, disks).is_ok(), "{servers} servers");
         assert!(with(servers, disks - 1).is_err(), "{servers} servers");
+    }
+    for servers in 1..=MAX_SERVERS {
+        assert!(
+            with(servers, disks_for(servers)).is_ok(),
+            "{servers} servers"
+        );
+    }
+}
+
+/// While one server is down, a chunk still has six pieces and each needs a disk of its own: with two
+/// disks in each of three servers only four are left, and nothing could be written.
+#[test]
+fn with_one_server_down_the_others_still_have_a_disk_for_every_piece() {
+    for servers in 3..=MAX_SERVERS {
+        let left = (servers - 1) * disks_for(servers);
+        assert!(left >= K + M, "{servers} servers: {left} disks are left");
     }
 }
 
