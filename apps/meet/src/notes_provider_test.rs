@@ -79,7 +79,7 @@ fn a_provider_that_fails_leaves_the_key_sentences_and_the_reason() {
     let out = write("Launch", TRANSCRIPT, None, Writer::Provider { generator: &mut engine, name: "OpenAI" }, &Limits::DEFAULT, &never, &mut |_| {}).unwrap();
     assert_eq!(out.source, Source::Extractive);
     assert_eq!(out.model_error, Some("ai-error-backend"));
-    assert!(out.markdown.contains("Key sentences extracted without AI generation"));
+    assert!(out.markdown.contains(&azul_appkit::l10n::t("ai-summary-footer-extractive")), "{}", out.markdown);
 }
 
 #[test]

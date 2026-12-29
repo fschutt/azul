@@ -127,6 +127,7 @@ fn notes_of_a_room_that_is_not_there_are_not_started() {
 
 #[test]
 fn the_sample_talk_in_german_gives_notes_in_german() {
+    let _words = crate::l10n::speak_in(azul_appkit::args::LanguagePref::German, "de-DE");
     let out = write_notes::write_notes("4k7-29q", &sample_transcript("de-DE"), None, None, &|| false).expect("notes");
     for part in ["Anna: Wir haben beschlossen", "Bernd: Ich schicke den Bericht", "Dario: Ich k\u{fc}mmere mich", "Anna: Es ist noch unklar"] {
         assert!(out.markdown.contains(part), "{part}: {}", out.markdown);
