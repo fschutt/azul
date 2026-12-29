@@ -15,7 +15,7 @@ use azlin_doc_sync::{
     Session, Spot, Standing, Store,
 };
 use azlin_space_kit::{
-    documents::{Document, DocumentLine, FrameKeys, Lists, Right, State, Writer},
+    documents::{Document, DocumentLine, DocumentLinkInfo, FrameKeys, Lists, Right, State, Writer},
     Answer, FarFolder,
 };
 use azul_room_core::find::{plan_dials, Dialed, Finder, Place, Verified};
@@ -98,6 +98,19 @@ pub struct Other {
     pub pointer: Option<(i32, i32)>,
     pub view: Option<View>,
     pub typing: bool,
+}
+
+/// Who made a copy of the document ([`Together::basis`]), as far as this device may know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Maker {
+    /// The person themself, on another device or before this one lost its own copy.
+    Me,
+    /// A member, by the name in the signed list.
+    Member(String),
+    /// Somebody who came by a link.
+    Guest,
+    /// It has no name here: members have none for guests, and somebody who was put out has none any more.
+    Unknown,
 }
 
 /// What a tick did.
@@ -867,6 +880,25 @@ impl Together {
     #[must_use]
     pub fn basis(&self) -> Basis {
         self.session.as_ref().map_or(Basis::Log, Session::basis)
+    }
+
+    /// Who `person` is, for the words about the copy that they made.
+    #[must_use]
+    pub fn maker(&self, person: Person) -> Maker {
+        if self.person == Some(person) {
+            return Maker::Me;
+        }
+        if let Some(name) = self.table.names.get(&person.0).filter(|name| !name.trim().is_empty()) {
+            return Maker::Member(name.clone());
+        }
+        let is_guest = self.table.writers.iter().any(|(by, (who, _))| matches!(by, Writer::Link { .. }) && *who == person.0);
+        if is_guest { Maker::Guest } else { Maker::Unknown }
+    }
+
+    /// The links to the document that stand, whoever made them, also those whose end has come ([`DocumentLinkInfo::until`]).
+    #[must_use]
+    pub fn links(&self) -> &[DocumentLinkInfo] {
+        &self.table.links
     }
 
     /// Whether the document is here as it is in its folder: nothing is on the way.
