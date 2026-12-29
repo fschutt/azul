@@ -63,6 +63,7 @@ libs/azproxy/src/help.rs | tmp-path | examples: | examples of the help with file
 libs/azproxy/src/install.rs | tmp-path | cannot be made in /tmp | a sentence for the person
 
 # files for a test run
+libs/testroom/src/lib.rs | asks-for-temp | Room::under | the crate for tests: each folder is new, a name that is taken is passed over, and it gets the mode 0700
 apps/drive/src/e2e/a_store.rs | asks-for-temp | let tmp | the test looks whether something was left there
 apps/drive/src/e2e/mod.rs | asks-for-temp | unwrap_or_else | the folder of a test run; its name holds the time in nanoseconds
 apps/selftest/src/lib.rs | asks-for-temp | az-selftest-report.json | a program for tests of a device; the script that started it reads the report there
