@@ -97,7 +97,7 @@ fn named(asked: &Asked<'_>, output: &Path, package: Option<&Path>, from_registry
                 return Err(format!("its build script reads the variable {name}, which looks like a secret"));
             }
             let value = asked.value(name).map(|value| asked.mapper.store(value));
-            lines.push(crate::rustc_cache::said("script-env", name, value.as_deref()));
+            lines.push(crate::rustc_cache::key_line("script-env", name, value.as_deref()));
         }
         if let Some(path) = line.strip_prefix("rerun-if-changed=") {
             let path = package.map_or_else(|| absolute(asked.root, path), |package| package.join(path));

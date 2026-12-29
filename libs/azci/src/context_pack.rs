@@ -194,7 +194,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let pack = build(&folder.unwrap_or_else(|| PathBuf::from(".")), max)?;
     if let Some(file) = out {
         // a file that is there stays: a pack is never written over something
-        crate::step_place::write_new(&file, &pack.text)?;
+        crate::step_place::write_first(&file, &pack.text)?;
     }
     say(&pack.summary()?);
     Ok(0)

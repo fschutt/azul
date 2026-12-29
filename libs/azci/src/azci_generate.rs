@@ -950,7 +950,7 @@ pub fn command(root: &Path, words: &[&str], confirm: &mut dyn FnMut(&str) -> Opt
     } else {
         crate::say(&found.sheet());
     }
-    crate::step_place::write_new(&root.join(azci_json::NAME), &text)?;
+    crate::step_place::write_first(&root.join(azci_json::NAME), &text)?;
     crate::say("azci.json is written; it counts once it is on the main branch and approved (azci config approve)");
     Ok(u8::from(!found.fakes.is_empty() || !found.unread.is_empty()))
 }

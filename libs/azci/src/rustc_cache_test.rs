@@ -31,10 +31,10 @@ fn only_a_compiler_started_by_cargo_is_the_wrapper_also_with_the_cache_off() {
 /// `option_env!("KIND")` gives `None` or `Some("unset")`, and the description of a package can have many lines.
 #[test]
 fn a_variable_is_one_line_of_the_key_whatever_its_value() {
-    assert_ne!(said("env-dep", "KIND", None), said("env-dep", "KIND", Some("unset")));
-    let line = said("env", "CARGO_PKG_DESCRIPTION", Some("a\nenv CARGO_PKG_NAME=b"));
+    assert_ne!(key_line("env-dep", "KIND", None), key_line("env-dep", "KIND", Some("unset")));
+    let line = key_line("env", "CARGO_PKG_DESCRIPTION", Some("a\nenv CARGO_PKG_NAME=b"));
     assert_eq!(line, "env CARGO_PKG_DESCRIPTION=\"a\\nenv CARGO_PKG_NAME=b\"\n");
-    assert_ne!(line, format!("{}{}", said("env", "CARGO_PKG_DESCRIPTION", Some("a")), said("env", "CARGO_PKG_NAME", Some("b"))));
+    assert_ne!(line, format!("{}{}", key_line("env", "CARGO_PKG_DESCRIPTION", Some("a")), key_line("env", "CARGO_PKG_NAME", Some("b"))));
 }
 
 #[test]

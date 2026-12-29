@@ -638,7 +638,7 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
 
 /// The line of the key for a variable. The value is quoted, so a line break in it (the description of a package has some) starts no further line, and the
 /// value `unset` is another key than a variable that is not set.
-pub(crate) fn said(kind: &str, name: &str, value: Option<&str>) -> String {
+pub(crate) fn key_line(kind: &str, name: &str, value: Option<&str>) -> String {
     value.map_or_else(|| format!("{kind} {name} unset\n"), |value| format!("{kind} {name}={value:?}\n"))
 }
 
@@ -711,7 +711,7 @@ fn prepare_kind(config: &Config, args: &[String], kind: Kind) -> Result<Prepared
         .collect();
     pairs.sort();
     for (name, value) in pairs {
-        text.push_str(&said("env", &name, Some(&value)));
+        text.push_str(&key_line("env", &name, Some(&value)));
     }
     // the variables the crate reads: with a path of this machine in the value, the key has the word for the place; the
     // other key has the value as it is, for a crate whose files hold the path
@@ -722,11 +722,11 @@ fn prepare_kind(config: &Config, args: &[String], kind: Kind) -> Result<Prepared
         }
         match value {
             Some(v) if mapper.store(v) != *v => {
-                reads.push(said("env-dep", name, Some(&mapper.store(v))));
-                raw_reads.push(said("env-dep-raw", name, Some(v)));
+                reads.push(key_line("env-dep", name, Some(&mapper.store(v))));
+                raw_reads.push(key_line("env-dep-raw", name, Some(v)));
             }
             value => {
-                let line = said("env-dep", name, value.as_deref());
+                let line = key_line("env-dep", name, value.as_deref());
                 reads.push(line.clone());
                 raw_reads.push(line);
             }

@@ -706,7 +706,7 @@ pub fn write_own(to: &Path, text: &str) -> Result<(), String> {
 }
 
 /// [`write_own`] for a file that must not be there yet, such as the first `azci.json`: the system makes the file or refuses, and it follows no link.
-pub fn write_new(to: &Path, text: &str) -> Result<(), String> {
+pub fn write_first(to: &Path, text: &str) -> Result<(), String> {
     named_file(&current()?, to)?;
     no_link(to)?;
     let failed = |e: io::Error| format!("{}: {e}", to.display());

@@ -339,7 +339,7 @@ fn a_file_of_azci_itself_is_not_written_where_a_checkout_has_a_link() {
     for (name, to) in [("azci.json", theirs.clone()), ("baseline.toml", base.join("not-there"))] {
         let link = base.join(name);
         std::os::unix::fs::symlink(&to, &link).unwrap();
-        for why in [write_own(&link, "x").unwrap_err(), write_new(&link, "x").unwrap_err()] {
+        for why in [write_own(&link, "x").unwrap_err(), write_first(&link, "x").unwrap_err()] {
             assert!(why.contains(&format!("{name} is a link to {}", to.display())) && why.lines().count() == 1, "{why}");
         }
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
@@ -348,9 +348,9 @@ fn a_file_of_azci_itself_is_not_written_where_a_checkout_has_a_link() {
     assert!(!base.join("not-there").exists());
     // a file of azci is written anew, and a first one goes over no other
     let own = base.join("plain.toml");
-    write_new(&own, "1").unwrap();
+    write_first(&own, "1").unwrap();
     write_own(&own, "2").unwrap();
-    assert!(write_new(&own, "3").is_err());
+    assert!(write_first(&own, "3").is_err());
     assert_eq!(fs::read(&own).unwrap(), b"2");
 }
 
