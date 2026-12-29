@@ -65,6 +65,21 @@ pub(crate) fn on_own_ticket(s: &mut MeetState, ticket: OwnTicket) -> bool {
     }
 }
 
+/// The address of the person with endpoint id `id`: the `ticket` that they say is theirs, when it names them, else `known`, an
+/// address that does. "Call" in the list of recent calls dials it, and so do the others in a call.
+fn address_of(s: &MeetState, id: &str, ticket: String, known: &str) -> String {
+    let named = s
+        .endpoint
+        .as_ref()
+        .map(|endpoint| endpoint.id_in_ticket(ticket.as_str()).as_str().to_string())
+        .unwrap_or_default();
+    if !named.is_empty() && named.eq_ignore_ascii_case(id) {
+        ticket
+    } else {
+        known.to_string()
+    }
+}
+
 /// Sends `msg` on connection `handle`.
 fn send(s: &MeetState, handle: u64, msg: &DirectMsg) {
     if let Some(endpoint) = s.endpoint.as_ref() {
@@ -324,6 +339,7 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool 
     let words = direct::safety_words(&own_id(s), &id);
     println!("AZMEET_DIRECT_INCOMING {words} {name}");
     eprintln!("[azmeet] {}: {name} calls directly ({})", s.name, short_id(&id));
+    let ticket = address_of(s, &id, ticket, &id);
     s.direct.incoming = Some(Incoming {
         handle,
         id,
@@ -344,12 +360,12 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bo
     };
     let name = chatroom::clean_name(name);
     let words = out.words.clone();
-    let address = if ticket.is_empty() { out.address.clone() } else { ticket.clone() };
+    let address = address_of(s, &out.id, ticket, &out.address);
     remember_call(
         s,
         Recent {
             name: name.clone(),
-            address,
+            address: address.clone(),
             at: now_secs(),
             outgoing: true,
         },
@@ -358,7 +374,7 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bo
     let person = RosterPeer {
         id: out.id,
         name,
-        ticket,
+        ticket: address,
     };
     if crossed {
         // Two who called each other are in the call on both connections: both sides keep the same one.

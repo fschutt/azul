@@ -114,6 +114,38 @@ fn an_address_that_names_nobody_or_this_computer_is_not_called() {
     }
 }
 
+/// Ben says that his address is Carl's: "Call" next to his name would call Carl from then on.
+#[test]
+fn an_address_that_names_somebody_else_is_not_kept_as_bens() {
+    let _words = crate::l10n::in_english();
+    let (ben, carl) = (quiet_endpoint(), quiet_endpoint());
+    let ben_id = ben.endpoint_id().as_str().to_string();
+    let bens = ben.ticket().as_str().to_string();
+    let carls = carl.ticket().as_str().to_string();
+    for (says, kept) in [(&carls, &ben_id), (&bens, &bens), (&String::new(), &ben_id)] {
+        // he calls
+        let mut s = MeetState::new("Ada", make_kit());
+        s.endpoint = Some(quiet_endpoint());
+        s.direct.knocks.push(Knock { handle: 7, id: ben_id.clone(), since_ms: 0 });
+        assert!(on_message(&mut s, 7, DirectMsg::Hello { name: "Ben".into(), ticket: says.clone() }));
+        assert_eq!(s.direct.incoming.as_ref().map(|call| &call.ticket), Some(kept));
+        // he is called
+        let mut s = MeetState::new("Ada", make_kit());
+        s.endpoint = Some(quiet_endpoint());
+        s.direct.outgoing = Some(Outgoing {
+            address: ben_id.clone(),
+            handle: Some(1),
+            id: ben_id.clone(),
+            words: String::new(),
+            since_ms: 0,
+            accepted_meanwhile: Vec::new(),
+        });
+        assert!(on_message(&mut s, 1, DirectMsg::Accept { name: "Ben".into(), ticket: says.clone() }));
+        assert_eq!(s.direct.recents.first().map(|call| &call.address), Some(kept));
+        assert_eq!(s.direct.people.first().map(|(_, person)| &person.ticket), Some(kept));
+    }
+}
+
 /// Without a relay the address is the bare id, and the note says that it is for the same network.
 #[test]
 fn the_screen_says_how_far_the_address_reaches() {

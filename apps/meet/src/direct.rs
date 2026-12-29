@@ -288,7 +288,7 @@ pub struct Incoming {
     pub id: String,
     /// The name the caller gave.
     pub name: String,
-    /// The caller's ticket: how a newcomer to the call dials it, and the recent call's address.
+    /// The caller's address, which names nobody else: how a newcomer to the call dials them, and the recent call's address.
     pub ticket: String,
     /// The safety words of both ids.
     pub words: String,
