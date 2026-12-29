@@ -3,7 +3,8 @@
 #   bash libs/azci/engine-compare.sh <AzCI built with --features embedded> <the wasmer of the tool store> [--case ID]...
 #
 # Both engines run the same cases. A case whose verdict or output hash differs between them is listed, and the script ends with 1.
-# A case that one of them skips (the N-API cases: the embedded engine has no N-API) is listed as skipped and does not count.
+# A case that one of them skips (the N-API cases: the embedded engine has no N-API) is listed as skipped and does not count. When no case
+# ran on both, nothing was compared, and the script ends with 1.
 # The script uploads no file and fetches only what the cases fetch from the tool store.
 set -euo pipefail
 
@@ -25,7 +26,7 @@ embedded="$base/azci-wasmer"
 
 note() { printf '== %s\n' "$1"; }
 
-# 1 says that a case failed: the comparison below shows which. Any other code means that the cases did not run, and the script ends with it.
+# 1 says that a case failed or that none was started: the comparison below shows it. Any other code means that the cases did not run, and the script ends with it.
 cases_with() {
   local engine="$1" to="$2" code=0; shift 2
   "$azci" regress run --json --dir "$cases" --engine "$engine" "$@" > "$to" || code=$?
@@ -52,16 +53,18 @@ for case in sorted(set(binary) | set(embedded)):
     a, b = binary.get(case), embedded.get(case)
     if a is None or b is None:
         different.append((case, "only one engine ran it", "", ""))
-    elif "SKIP" in (a["verdict"], b["verdict"]) and a["verdict"] != b["verdict"]:
-        skipped.append((case, a["verdict"], b["verdict"], b["detail"]))
+    elif "SKIP" in (a["verdict"], b["verdict"]):
+        skipped.append((case, a["verdict"], b["verdict"], (b if b["verdict"] == "SKIP" else a)["detail"]))
     elif (a["verdict"], a["hash"]) != (b["verdict"], b["hash"]):
         different.append((case, "verdict or output hash", f'{a["verdict"]} {a["hash"]}', f'{b["verdict"]} {b["hash"]}'))
     else:
         same += 1
-print(f"{same} cases the same, {len(skipped)} skipped by one engine only, {len(different)} different")
+print(f"{same} cases the same, {len(skipped)} skipped by one engine or both, {len(different)} different")
 for case, a, b, why in skipped:
     print(f"  skipped: {case}: binary {a}, embedded {b}: {why}")
 for case, what, a, b in different:
     print(f"  DIFFERENT: {case}: {what}: binary [{a}] embedded [{b}]")
-sys.exit(1 if different else 0)
+if not same and not different:
+    print("no case ran on both engines: nothing was compared")
+sys.exit(1 if different or not same else 0)
 PY

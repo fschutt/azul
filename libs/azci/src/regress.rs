@@ -1000,12 +1000,18 @@ pub fn counts(rows: &[Row]) -> BTreeMap<&'static str, usize> {
     found
 }
 
+/// Whether no case was started: there was none, or each one is a `SKIP`, for example on a machine that has none of the tools they need.
+fn none_started(rows: &[Row]) -> bool {
+    rows.iter().flat_map(|r| r.outcomes.iter()).all(|o| o.word == Word::Skip)
+}
+
+/// 2 when a case cannot be read. 1 when a case fails the run, and when no case was started: such a run has looked at no engine. Else 0.
 pub fn exit_code(rows: &[Row], strict: bool) -> u8 {
     let all = || rows.iter().flat_map(|r| r.outcomes.iter());
     if all().any(|o| o.word == Word::Invalid) {
         return 2;
     }
-    u8::from(all().any(|o| o.word.fails(strict)))
+    u8::from(none_started(rows) || all().any(|o| o.word.fails(strict)))
 }
 
 pub fn matrix_text(rows: &[Row], engines: &[Engine]) -> String {
@@ -1026,6 +1032,9 @@ pub fn matrix_text(rows: &[Row], engines: &[Engine]) -> String {
     }
     let counted: Vec<String> = counts(rows).iter().map(|(w, n)| format!("{n} {w}")).collect();
     out.push_str(&format!("\n{}\n", if counted.is_empty() { "no cases".to_string() } else { counted.join(", ") }));
+    if none_started(rows) {
+        out.push_str("no case was started, so this run says nothing about the engine: exit 1\n");
+    }
     out
 }
 
@@ -1464,7 +1473,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 say("baseline.toml is as it was");
             }
             let failed = rows.iter().any(|r| r.outcomes.iter().any(|x| x.word != Word::Ok));
-            Ok(u8::from(failed))
+            Ok(u8::from(failed || none_started(&rows)))
         }
         _ => Err(USAGE.to_string()),
     }

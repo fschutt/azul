@@ -332,9 +332,29 @@ fn a_need_that_is_not_met_is_a_skip_that_says_what_is_missing() {
     assert_eq!(rows[0].outcomes[0].word, Word::Skip);
     assert!(rows[0].outcomes[0].detail.contains(&format!("needs {other_arch}; this machine is {}", arch_name())), "{}", rows[0].outcomes[0].detail);
     assert!(rows[1].outcomes[0].detail.contains(&format!("needs {other_os}; this machine is {}", os_name())), "{}", rows[1].outcomes[0].detail);
-    assert_eq!(exit_code(&rows, false), 0, "a SKIP does not fail a run");
-    assert_eq!(exit_code(&rows, true), 1, "but a strict one");
     assert!(detail_text(&rows).contains("SKIP"));
+}
+
+#[test]
+fn a_run_in_which_no_case_was_started_is_red_and_a_skip_beside_a_case_that_held_is_not() {
+    let dir = scratch("none-started");
+    let other_os = if os_name() == "linux" { "macos" } else { "linux" };
+    add_case(&dir, "elsewhere", &case_toml("elsewhere", &format!("[needs]\nos = [\"{other_os}\"]\n"), "false", "exit = 0"));
+    add_case(&dir, "here", &case_toml("here", "", "true", "exit = 0"));
+    let store = Store { root: dir.join("store") };
+    let ctx = context(&store, &dir);
+    let engines = vec![engine(&dir, Role::Patched)];
+
+    let skipped = run_all(&dir, &["elsewhere".to_string()], &engines, &ctx);
+    assert_eq!(exit_code(&skipped, false), 1, "a run that started nothing has checked nothing");
+    assert_eq!(exit_code(&[], false), 1);
+    assert_eq!(rows_json(&skipped, &engines, false)["exit"], 1);
+    assert!(matrix_text(&skipped, &engines).contains("no case was started"), "{}", matrix_text(&skipped, &engines));
+
+    let both = run_all(&dir, &["elsewhere".to_string(), "here".to_string()], &engines, &ctx);
+    assert_eq!(exit_code(&both, false), 0, "a SKIP does not fail a run that looked at something");
+    assert_eq!(exit_code(&both, true), 1, "but a strict one");
+    assert!(!matrix_text(&both, &engines).contains("no case was started"));
 }
 
 #[test]
