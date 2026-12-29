@@ -43,7 +43,7 @@ use azlin_seams::{
     KeyId, MemberId, MemberKind, Stamp,
 };
 use azlin_space_log::UpTo;
-use azlin_teamlog::Loss;
+use azlin_teamlog::{Loss, LostBy};
 
 use crate::apply::Admitted;
 use crate::grant::{Grant, Grantee, Payer};
@@ -105,7 +105,10 @@ pub struct TakenOut {
 
 impl From<&Loss> for TakenOut {
     fn from(loss: &Loss) -> TakenOut {
-        let member = loss.member.map(Grantee::Member);
+        let member = match loss.by {
+            LostBy::Member(member) | LostBy::Device { member, .. } => Some(Grantee::Member(member)),
+            LostBy::InGroups(_) | LostBy::Below(_) => None,
+        };
         let groups = loss.groups.iter().copied().map(Grantee::Group);
         TakenOut {
             at: loss.at,

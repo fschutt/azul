@@ -144,20 +144,49 @@ pub enum Counts {
 }
 
 /// Somebody lost something with one entry: a member or a device was taken out or locked, a member left a
-/// group or got an earlier end there, or a group went to another place in the tree.
+/// group or got an earlier end there, a group went to another place in the tree, or a project got an end
+/// day or an earlier one.
+///
+/// Whether a right in a space went with it depends on the grants of that space. Example: Bob leaves
+/// "sales", and in the space "plans" he has a grant of his own.
 ///
 /// Implements planning/architecture.md section 5.6 (what a removal costs).
 ///
-/// Caller: `Then::taken_out_after`; `azlin-spaces` asks it before it takes a new key of a space.
+/// Caller: `Then::taken_out_after`; `azlin-spaces` asks it before it takes a new key of a space, and to
+/// find out that one is due.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loss {
     /// The place of the entry.
     pub at: ChainSeq,
-    /// The member, when the member itself or one of its devices was taken out. `None` when only groups
-    /// were lost.
-    pub member: Option<MemberId>,
+    /// Who lost something.
+    pub by: LostBy,
     /// The groups, those above them included.
     pub groups: BTreeSet<GroupId>,
+}
+
+/// Who lost something with an entry.
+///
+/// Implements planning/architecture.md section 5.6 (what a removal costs).
+///
+/// Caller: `Loss::by`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LostBy {
+    /// This member, and everything: it was suspended or taken out.
+    Member(MemberId),
+    /// One device of a member. Whoever has the device could do everything that the member can, and the
+    /// member may go on with another one.
+    Device {
+        /// The member.
+        member: MemberId,
+        /// The device that was taken out.
+        device: DeviceId,
+    },
+    /// This member, and only the groups that the loss names.
+    InGroups(MemberId),
+    /// Everybody who was in this group or in one below it, and only the groups that the loss names. The
+    /// owner of a project loses nothing on its end day, so whoever asks compares what each of them had
+    /// before the entry and after it.
+    Below(GroupId),
 }
 
 /// This state has not read as far as the place that was asked for. That says nothing about anybody.
@@ -175,15 +204,16 @@ pub struct NotReadSoFar {
 /// In whose name somebody can get at a space, and for how long.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Reach {
-    member: Option<MemberId>,
+    /// Whose reach it is; `None` when nobody is there who could get at anything.
+    whose: Option<LostBy>,
     groups: BTreeMap<GroupId, Until>,
 }
 
 impl Reach {
-    /// The groups alone.
-    fn of_groups(groups: impl IntoIterator<Item = GroupId>, until: Until) -> Reach {
+    /// What everybody in this group and below it can get at through these groups.
+    fn below(group: GroupId, groups: impl IntoIterator<Item = GroupId>, until: Until) -> Reach {
         Reach {
-            member: None,
+            whose: Some(LostBy::Below(group)),
             groups: groups.into_iter().map(|id| (id, until)).collect(),
         }
     }
@@ -265,7 +295,9 @@ impl Past {
     /// Notes what somebody had before the entry at `place` and does not have after it, or not as long. An
     /// earlier end counts now, because on that day there is no entry.
     pub(crate) fn note_loss(&mut self, place: ChainSeq, before: &Reach, after: &Reach) {
-        let member = before.member.filter(|_| after.member.is_none());
+        let Some(whose) = before.whose else {
+            return;
+        };
         let shorter = |(id, until): &(&GroupId, &Until)| after.groups.get(*id) < Some(*until);
         let groups: BTreeSet<GroupId> = before
             .groups
@@ -273,10 +305,15 @@ impl Past {
             .filter(shorter)
             .map(|(id, _)| *id)
             .collect();
-        if member.is_some() || !groups.is_empty() {
+        let by = match (whose, after.whose) {
+            (LostBy::Member(member), Some(_)) => LostBy::InGroups(member),
+            (by, _) => by,
+        };
+        let is_out = matches!(by, LostBy::Member(_) | LostBy::Device { .. });
+        if is_out || !groups.is_empty() {
             self.losses.push(Loss {
                 at: place,
-                member,
+                by,
                 groups,
             });
         }
@@ -296,23 +333,29 @@ impl TeamState {
             // Whoever has the device could do everything that the member can.
             Op::DeviceRemove { device } => match self.device(device) {
                 Some(found) if found.state != DeviceState::Revoked => {
-                    self.reach_of_member(&found.member, now)
+                    let its_device = LostBy::Device {
+                        member: found.member,
+                        device: *device,
+                    };
+                    let mut reach = self.reach_of_member(&found.member, now);
+                    reach.whose = reach.whose.map(|_the_member| its_device);
+                    reach
                 }
                 Some(_) | None => Reach::default(),
             },
             // Everybody below it loses the groups that were above it.
             Op::GroupMove { group, .. } => {
-                Reach::of_groups(self.with_those_above(group), Until::Always)
+                Reach::below(*group, self.with_those_above(group), Until::Always)
             }
             // A day that is set, or moved to an earlier one, ends the time of everybody in the project but
             // its owner.
             Op::GroupState { group, .. } => {
                 let until = self.groups().facts_of(group).until();
-                Reach::of_groups(self.with_those_above(group), until)
+                Reach::below(*group, self.with_those_above(group), until)
             }
             // The everyone group holds people without a row for each of them.
             Op::GroupKind { group, .. } => match self.groups().kind_of(group) {
-                GroupKind::Everyone => Reach::of_groups([*group], Until::Always),
+                GroupKind::Everyone => Reach::below(*group, [*group], Until::Always),
                 GroupKind::Team | GroupKind::Department | GroupKind::Project => Reach::default(),
             },
             Op::Genesis { .. }
@@ -339,7 +382,7 @@ impl TeamState {
             Some(_) | None => return Reach::default(),
         };
         let mut reach = Reach {
-            member: Some(*id),
+            whose: Some(LostBy::Member(*id)),
             groups: BTreeMap::new(),
         };
         for direct in self.groups().groups_of(id).into_iter().flatten() {

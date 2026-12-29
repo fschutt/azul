@@ -3473,9 +3473,13 @@ flowchart TB
   of that person, whatever key it is sealed with.
 - **When a new key is due.** Whenever somebody who has the key loses the right to read or the right to write: he is
   removed, his role ends, an editor becomes a viewer, his membership of a group ends on its day, or a project that he
-  is in comes to its end day (7.2).
-  - No entry comes on such a day, and a node cannot make a key. So the devices of the managers and the key agent look
-    for ended memberships and projects whenever they have read the lists.
+  is in comes to its end day (7.2). A device that is taken out has the key as well, also when its member goes on with
+  another one.
+  - A node cannot make a key, the device that takes somebody out may be switched off right after that, and on an end day
+    no entry comes at all. So the devices of the managers and the key agent compare the lists with the newest key
+    whenever they have read them: the member list of the space, the log of the team, and the days that are over.
+  - Example: Bob leaves the team. Three spaces gave him a role, one of them through the group "sales". Each of the three
+    needs a new key, and a space that he had no right in does not.
 - **What a new key says.** Somebody who was taken out keeps the old key. With the help of a server he could show the
   others an entry of a space's log (5.9) that looks as if it came from before the removal. So a `space_rekey` names two
   more things: the last entry of the log that its author had seen, and how far the author had read the team log. An entry

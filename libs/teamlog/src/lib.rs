@@ -115,7 +115,7 @@ pub use ops::{
     GroupState, InviteSecret, Op, OpName, PolicyScope, UnknownOp, APP_BODY_MAX, APP_NAME_MAX_LEN,
     SEALED_MAX,
 };
-pub use past::{Counts, DeviceThen, Loss, MemberThen, NotReadSoFar, Then};
+pub use past::{Counts, DeviceThen, Loss, LostBy, MemberThen, NotReadSoFar, Then};
 pub use proposal::{
     AssertionVerdict, Proposal, RawEntry, Signer, TrustedKeys, ASSERTIONS_MAX, COSIGS_MAX,
     PREIMAGE_MAX, TEAM_LOG_DOMAIN,
