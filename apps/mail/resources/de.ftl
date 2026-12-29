@@ -939,6 +939,13 @@ azmail-spam-row-junk = { $from }: { $subject } (Junk-Ordner)
 azmail-spam-send-receive-first = Drücken Sie zuerst Senden/Empfangen, um sich anzumelden.
 azmail-spam-error-write = Die Entscheidung ließ sich nicht speichern: { $why }
 azmail-spam-again = Erneut prüfen
+azmail-spam-left-older = Nur die neuesten { $most } E-Mails jedes Ordners wurden geprüft.
+azmail-spam-left-not-here =
+    { $count ->
+        [one] 1 E-Mail ist nicht auf diesem Computer und wurde nicht geprüft.
+       *[other] { $count } E-Mails sind nicht auf diesem Computer und wurden nicht geprüft.
+    }
+azmail-spam-left-full = Die Liste endet bei { $most }. Prüfen Sie danach erneut.
 
 # Ende-zu-Ende-Verschlüsselung
 azmail-crypt-title = Verschlüsselung
@@ -1057,6 +1064,7 @@ azmail-fraud-account-other-folder = In diesem Ordner werden Bankverbindungen nic
 azmail-fraud-account-beside = Diese E-Mail nennt auch eine Bankverbindung, die bei diesem Absender neu ist.
 azmail-fraud-new-list-failed = AzMail kann keine neue Liste beginnen: { $why }
 azmail-fraud-text-not-read = AzMail kann diese E-Mail nicht vollständig lesen und hat sie nicht geprüft.
+azmail-fraud-attached-mail = Die angehängte E-Mail ist nicht geprüft.
 azmail-fraud-stopped = Die Prüfung wurde unerwartet beendet
 azmail-fraud-new-list = Neue Liste beginnen
 azmail-ask-link = { $target } öffnen?
