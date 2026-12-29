@@ -7,6 +7,7 @@ use crate::{
     left::Left,
     machine::Finding,
     numbers::Line,
+    room::Room,
     share::Whose,
 };
 
@@ -263,6 +264,34 @@ impl What {
         }
     }
 
+    /// Who can make alerts of this kind in any number: the service, the account, the address of a sign-in. Empty where that is always the same one. In a full
+    /// room the one who has the most places gives one to another ([`crate::numbers`]).
+    #[must_use]
+    pub fn maker(&self) -> String {
+        match self {
+            What::Child { service, .. } | What::Connected { service, .. } => service.clone(),
+            What::Added { item, is: mark, .. } | What::Changed { item, is: mark, .. } | What::Removed { item, was: mark, .. } => item.whose(mark).word(),
+            What::PortsOfJob { name } => job(name),
+            What::SignIn { user, from, .. } => format!("{user} {}", from.words()),
+            What::NotAll { left } => left.whose.word(),
+            What::Silent { server, .. } | What::HeardAgain { server } | What::OtherBaseline { server } | What::AlertsMissing { server, .. } | What::UnknownStart { server, .. } => server.clone(),
+            What::Hole { program, .. } => program.clone(),
+            What::Back { .. }
+            | What::Refused { .. }
+            | What::Touched { .. }
+            | What::NotLooked { .. }
+            | What::Weak { .. }
+            | What::Left { .. }
+            | What::LeftNoMore { .. }
+            | What::LeftNotRead { .. }
+            | What::BeganAgain { .. }
+            | What::Ends
+            | What::LeftOut { .. }
+            | What::HearsNobody { .. }
+            | What::NotKnown => String::new(),
+        }
+    }
+
     /// A short stable name.
     #[must_use]
     pub const fn code(&self) -> &'static str {
@@ -417,12 +446,42 @@ pub struct Alert {
 }
 
 impl Alert {
-    /// The line that the alert belongs to: the ordinary sign-ins of one account from one address are one line. A sign-in from another address begins a line
-    /// of its own, so somebody who uses a stolen key elsewhere is seen beside the owner of the account. Every other alert stands alone.
+    /// The line that a note belongs to: notes about the same thing are one line. Every alert that weighs more stands alone.
+    ///
+    /// Examples: the ordinary sign-ins of one account from one address; a port that only this server reaches and that opens and closes all day; the ports of
+    /// one job. A sign-in from another address begins a line of its own, so somebody who uses a stolen key elsewhere is seen beside the owner of the account.
     #[must_use]
     pub fn line(&self) -> Option<Line> {
-        let What::SignIn { user, has_shell: true, from } = &self.what else { return None };
-        let name = crate::digest(&serde_json::to_vec(&(&self.server, user, from)).ok()?);
+        if self.weight() > Weight::Note {
+            return None;
+        }
+        let about = match &self.what {
+            What::Added { item, .. } | What::Changed { item, .. } | What::Removed { item, .. } | What::Back { item } => serde_json::to_vec(item),
+            What::NotAll { left } => serde_json::to_vec(&(&left.list, left.whose)),
+            What::PortsOfJob { .. }
+            | What::Child { .. }
+            | What::Refused { .. }
+            | What::Touched { .. }
+            | What::Connected { .. }
+            | What::Hole { .. }
+            | What::NotLooked { .. }
+            | What::Weak { .. }
+            | What::Left { .. }
+            | What::LeftNoMore { .. }
+            | What::LeftNotRead { .. }
+            | What::SignIn { .. }
+            | What::BeganAgain { .. }
+            | What::Ends
+            | What::LeftOut { .. }
+            | What::Silent { .. }
+            | What::HeardAgain { .. }
+            | What::HearsNobody { .. }
+            | What::OtherBaseline { .. }
+            | What::AlertsMissing { .. }
+            | What::UnknownStart { .. }
+            | What::NotKnown => serde_json::to_vec(&self.what),
+        };
+        let name = crate::digest(&serde_json::to_vec(&(&self.server, Room::of(&self.what), about.ok()?)).ok()?);
         Some(Line { name, first_ms: self.at_ms, last_ms: self.at_ms, times: u64::from(self.times.max(1)) })
     }
 

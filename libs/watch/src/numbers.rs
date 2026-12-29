@@ -8,8 +8,13 @@
 //! counted: "and 312 more since 2026-12-28 02:14 UTC". Each kind of alert has places of its own ([`crate::room`]), so a program that can cause one
 //! kind only leaves the places of the others free.
 //!
-//! What goes and was not seen by a person is always counted, a note too. Alerts that say the same thing again and again are one [`Line`]: somebody signs
-//! in 40 times a day from home, and once from another address. These are two lines, and the second one stays where it is.
+//! What goes and was not seen by a person is always counted, a note too. Notes that say the same thing again and again are one [`Line`]: somebody signs in
+//! 40 times a day from home, and once from another address. These are two lines, and the second one stays where it is.
+//!
+//! In a full room, whoever has the most places gives one to another. Example: an app below `azrun` starts 40 programs and fills the room. Then a program
+//! starts below `azci`. It takes the place of the newest one of `azrun`, which is counted.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +97,17 @@ pub struct Short {
     pub weight: Weight,
     pub came_ms: u64,
     pub line: Option<Line>,
+    /// Who made it ([`crate::alert::What::maker`]).
+    pub maker: String,
+}
+
+/// The newest alert of the one who has the most places in a full room, when the maker of the new alert has fewer. It never weighs more than the new one.
+fn of_the_loudest<'a>(room: &'a [Short], new: &Short) -> Option<&'a Short> {
+    let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+    room.iter().for_each(|kept| *places.entry(&kept.maker).or_default() += 1);
+    let own = places.get(new.maker.as_str()).copied().unwrap_or(0);
+    let (loudest, _) = places.into_iter().max_by_key(|(_, count)| *count).filter(|(_, count)| *count > own + 1)?;
+    room.iter().rev().find(|kept| kept.maker == loudest && kept.weight <= new.weight)
 }
 
 /// The alerts of one weight that were only counted, since a person looked at the ones of this server.
@@ -253,7 +269,7 @@ impl Numbers {
         }
         if out.is_none() {
             // the newest of the lighter ones: also of these the first ones stay longest
-            out = room.iter().rev().find(|kept| kept.weight < new.weight);
+            out = room.iter().rev().find(|kept| kept.weight < new.weight).or_else(|| of_the_loudest(&room, &new));
             out.iter().for_each(|kept| self.count(kept));
         }
         let Some(out) = out else {

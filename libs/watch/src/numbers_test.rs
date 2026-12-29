@@ -12,7 +12,7 @@ const ROOM: Room = Room::Service;
 const PLACES: u64 = ROOM.places() as u64;
 
 fn short(number: u64, weight: Weight, came_ms: u64) -> Short {
-    Short { at: at(1, number), room: ROOM, weight, came_ms, line: None }
+    Short { at: at(1, number), room: ROOM, weight, came_ms, line: None, maker: String::new() }
 }
 
 /// An ordinary sign-in from a place.
@@ -150,6 +150,26 @@ fn a_sign_in_that_others_from_many_places_push_out_is_counted() {
     assert_eq!(numbers.more(), [More { count: 1, since_ms: NOW + 1_000, weight: Weight::Note }]);
     // the count of the notes goes when a person has seen the notes too
     assert!(!numbers.see_more(&|at| at.number > 3) && numbers.see_more(&|_| true));
+}
+
+#[test]
+fn in_a_full_room_the_loudest_one_gives_places_to_another() {
+    let of = |number: u64, maker: &str| Short { maker: maker.into(), ..short(number, Weight::Critical, NOW + number * 1_000) };
+    let mut numbers = Numbers::default();
+    for number in 1..=600 {
+        numbers.take(of(number, "azrun"), &|_| false);
+    }
+    assert_eq!(numbers.more()[0].count, 600 - PLACES);
+    // the newest one of azrun that was kept goes and is counted, the first ones stay
+    assert_eq!(numbers.take(of(601, "azci"), &|_| false), (How::Kept, Some(at(1, PLACES))));
+    assert!(is_kept(&numbers, 1) && is_kept(&numbers, 601));
+    assert_eq!(numbers.more()[0].count, 600 - PLACES + 1);
+    // until both have the same: then the first ones stay
+    let kept = (602..=700).filter(|number| numbers.take(of(*number, "azci"), &|_| false).0 == How::Kept).count() as u64;
+    assert_eq!(kept + 1, PLACES / 2);
+    assert_eq!(numbers.take(of(701, "azrun"), &|_| false).0, How::Counted);
+    // a warning moves nothing that is critical
+    assert_eq!(numbers.take(Short { weight: Weight::Warning, ..of(702, "another") }, &|_| false).0, How::Counted);
 }
 
 #[test]

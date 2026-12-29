@@ -36,3 +36,19 @@ fn the_evidence_is_cut_between_characters() {
     assert_eq!(alert.evidence.len(), MOST_LINES);
     assert!(alert.evidence.iter().all(|line| line.len() == MOST_LINE));
 }
+
+#[test]
+fn notes_about_the_same_thing_are_one_line_and_what_weighs_more_stands_alone() {
+    let line = |what: What| crate::help::alert(&crate::help::keys().1, 1, what).line().map(|line| line.name);
+    let port = |name: &str| Item::new(Kind::Port, name);
+    let opened = |name: &str| line(What::Added { item: port(name), is: Mark::Open { by: 1_000 }, cause: Cause::NotSaid });
+    let here = "tcp 127.0.0.1:3000";
+    assert_eq!(opened(here), line(What::Removed { item: port(here), was: Mark::Open { by: 1_000 }, cause: Cause::NotSaid }));
+    assert!(opened(here).is_some() && opened(here) != opened("tcp 127.0.0.1:3001"));
+    assert_eq!(opened("tcp 0.0.0.0:3000"), None);
+    let job = |name: &str| line(What::PortsOfJob { name: name.into() });
+    assert!(job("12") == job("12") && job("12") != job("13"));
+    let sign_in = |has_shell: bool, address: &str| line(What::SignIn { user: "felix".into(), has_shell, from: Origin::Address { address: address.into() } });
+    assert!(sign_in(true, "203.0.113.5").is_some() && sign_in(true, "203.0.113.5") != sign_in(true, "203.0.113.6"));
+    assert_eq!(sign_in(false, "203.0.113.5"), None);
+}

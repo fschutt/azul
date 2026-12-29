@@ -119,7 +119,7 @@ fn a_flood_of_one_server_leaves_its_first_alerts_and_those_of_the_others() {
     // the record is filled up by hand: to sign hundreds of alerts shows the same and takes long
     let mut numbers = desk.numbers(&one);
     let (room, weight) = (Room::of(&What::Ends), What::Ends.weight());
-    while numbers.take(Short { at: At { boot: 0xabc, number: numbers.were_here(0xabc, 1_000) + 1 }, room, weight, came_ms: NOW, line: None }, &|_| false).0 == How::Kept {}
+    while numbers.take(Short { at: At { boot: 0xabc, number: numbers.were_here(0xabc, 1_000) + 1 }, room, weight, came_ms: NOW, line: None, maker: String::new() }, &|_| false).0 == How::Kept {}
     write_json(&desk.numbers_file(&one), &numbers).unwrap();
     let late = take(&net.one, 900);
     assert_eq!((late.how, desk.alert(&late.name)), (How::Counted, None));
@@ -175,7 +175,7 @@ fn what_an_app_can_cause_600_times_does_not_hide_what_comes_after_it() {
         let mut is_kept = |name: &u16| {
             let what = flood(*name);
             number += 1;
-            numbers.take(Short { at: At { boot: 0xabc, number }, room: Room::of(&what), weight: what.weight(), came_ms: NOW, line: None }, &|_| false).0 == How::Kept
+            numbers.take(Short { at: At { boot: 0xabc, number }, room: Room::of(&what), weight: what.weight(), came_ms: NOW, line: None, maker: what.maker() }, &|_| false).0 == How::Kept
         };
         assert_eq!((1..=600).filter(|name| is_kept(name)).count(), Room::of(&flood(1)).places());
     }

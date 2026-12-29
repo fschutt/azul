@@ -107,7 +107,7 @@ pub struct Kept {
 
 /// What the numbers need of an alert.
 fn short_of(alert: &Alert, came_ms: u64) -> Short {
-    Short { at: At { boot: alert.boot, number: alert.number }, room: Room::of(&alert.what), weight: alert.weight(), came_ms, line: alert.line() }
+    Short { at: At { boot: alert.boot, number: alert.number }, room: Room::of(&alert.what), weight: alert.weight(), came_ms, line: alert.line(), maker: alert.what.maker() }
 }
 
 /// Who is in the network now: the id of each server and its name.
