@@ -155,7 +155,11 @@ fn the_line_is_what_a_person_types() {
 fn a_windows_prompt_gets_the_command_as_values() {
     let folder = "C:\\it\u{2019}; echo HOSTILE; $(echo HOSTILE)";
     let words: Vec<String> = ["netsh", "advfirewall", "firewall", "add", "rule", "name=azci-listener", &format!("program=\"{folder}\\azci.exe\"")].iter().map(ToString::to_string).collect();
-    let asked = sys(Os::Windows, false).privileged(&words);
+    let keep = scratch("fw-prompt");
+    let home = Home::at(keep.to_path_buf());
+    let none = Path::new("/none");
+    let sys = Sys { os: Os::Windows, path: None, vars: Vec::new(), root: false, terminal: false, exe: none, ufw_conf: none, socketfilterfw: none, home: &home };
+    let asked = sys.privileged(&words);
     assert_eq!(asked, BEHIND_THE_PROMPT, "the text for PowerShell is always the same");
     let [program, rest] = for_the_prompt(&words);
     assert_eq!(program, ("AZCI_PROGRAM", "netsh".to_string()));

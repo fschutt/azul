@@ -38,6 +38,9 @@
 //! lies there can be the one that the other manager sealed under his key. A signed entry of him names that key ([`Chain::keys_that_gave_way`]), and the
 //! next manager's device makes a new key and goes on with 3 from there.
 //!
+//! The index that lies there afterwards names the files of one of the two computers. The other computer brings in what it has added, renamed and deleted
+//! since the two went apart ([`crate::own_index`]). It does the same when nobody has changed the key: each of the two folders had an index of its own.
+//!
 //! 3 and 4 need the file with the older keys. While it is missing the change stays open and the boxes of older epochs
 //! stay where they are, because one of them may hold the last copy of a key.
 
@@ -57,7 +60,12 @@ use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
 use azul_storage::{
     crypto::DriveKey,
     encrypted::{EncryptedDrive, IndexProvider},
-    meta::{repo::cached_floor, DriveBucket, IndexProfile, MetaIndexProvider, MetaStore, ReclaimOptions},
+    meta::{
+        join::{is_sealed_by, join_states, Joined},
+        keys::MANIFEST,
+        repo::cached_floor,
+        Bucket as _, DriveBucket, IndexProfile, MetaIndexProvider, MetaStore, ReclaimOptions,
+    },
     ops::list_all,
     rotation::rewrap_index_with,
     Drive, DriveError, Limit, ListRequest, ScopedDrive,
@@ -73,6 +81,7 @@ use crate::{
     log::Reached,
     names::{Carried, NameKey, NameRule, Names},
     older::{not_arrived, KeyOf, Older},
+    own_index::{NotedDrive, OwnIndex},
     people::{People, PeopleOp},
     places::{Added, Kept},
     service::{check_pin, Host, Inner, Service, Work},
@@ -400,6 +409,8 @@ pub struct Space {
     pub(crate) svc: Arc<Inner>,
     pub(crate) id: SpaceId,
     pub(crate) bucket: Bucket,
+    /// What this device wrote last into the index.
+    own_index: OwnIndex,
     name: String,
     provider: MetaIndexProvider,
     live: Arc<Mutex<Live>>,
@@ -494,10 +505,12 @@ impl Space {
             restore: host.restore.clone(),
             reclaim: ReclaimOptions::shadow(),
         });
+        let own_index = OwnIndex::new(service.inner.lock().kept.clone(), hex(id.as_bytes()), host.restore.clone());
         Ok(Space {
             svc: Arc::clone(&service.inner),
             id,
-            bucket: bucket_of(&host.drive, &id)?,
+            bucket: Arc::new(NotedDrive::new(bucket_of(&host.drive, &id)?, own_index.clone())),
+            own_index,
             name,
             provider,
             live: Arc::new(Mutex::new(Live { chain, open: None, looked: (0, 0), checked: None, look: true, waited: 0 })),
@@ -1220,7 +1233,9 @@ impl Space {
 
     fn opened(&self, live: &mut Live, role: Role) -> Result<Open> {
         let epoch = live.chain.epoch();
-        if let Some(open) = live.open.as_ref().filter(|open| open.epoch == epoch) {
+        // (Two managers can both have made the key of an epoch. When the other list holds, the epoch has the same number and another key.)
+        let is_newest = |open: &&Open| open.epoch == epoch && live.chain.commitment() == Some(commitment(&open.key));
+        if let Some(open) = live.open.as_ref().filter(is_newest) {
             return Ok(open.clone());
         }
         let key = self.own_key(&live.chain, &self.svc.me.keys, &hex(self.svc.device_id().as_bytes()))?;
@@ -1304,6 +1319,7 @@ impl Space {
         // entry of the change says. (Not when the index can be the one of another history: it has a count of its own.)
         let seen = older.known().first().filter(|_| gave_way.is_empty()).map_or(0, |previous| self.seen_revision(previous));
         let floor = seen.max(live.chain.index_floor());
+        self.bring_in_own_index(live, (epoch, &key), &older, (role, floor));
         if epoch > 1 || !gave_way.is_empty() {
             if let Err(e) = self.index_revision(&key, floor) {
                 if let Some((under, revision)) = self.index_that_gave_way(&gave_way)? {
@@ -1323,6 +1339,8 @@ impl Space {
                 } else if !self.finish_change(live, (&key, older.known()), floor, role, e)? {
                     return self.open_behind(epoch, key, older, names);
                 }
+                // The index lies under the newest key only now.
+                self.bring_in_own_index(live, (epoch, &key), &older, (role, floor));
             }
             if !gave_way.is_empty() {
                 live.chain.forget_keys_that_gave_way();
@@ -1353,6 +1371,64 @@ impl Space {
                 .with_reclaim(self.provider.reclaim_mode(&drive)),
         );
         Ok(Open { epoch, key, older, names, files, behind: false })
+    }
+
+    /// Brings what this device wrote into the index, where another one came to lie in its place ([`crate::own_index`]). `key` is the newest key, the one of
+    /// `epoch`, and `floor` the revision that the index had at least. What fails is in [`Service::unfinished`], and the next opening tries it again: a space
+    /// opens all the same.
+    fn bring_in_own_index(&self, live: &Live, (epoch, key): (u32, &DriveKey), older: &Older, (role, floor): (Role, u64)) {
+        if matches!(role, Role::Manager | Role::Editor) {
+            let done = self.try_bring_in(live, (epoch, key), older, floor);
+            self.svc.note(Work::TakeInIndex { space: self.id_text() }, &done);
+        }
+    }
+
+    fn try_bring_in(&self, live: &Live, (epoch, key): (u32, &DriveKey), older: &Older, floor: u64) -> Result<()> {
+        let bucket = DriveBucket::new(Arc::clone(&self.bucket));
+        let Some((there, _)) = bucket.read(MANIFEST).map_err(of_meta)? else { return Ok(()) };
+        let newest = self.own_index.newest();
+        if newest.as_deref() == Some(there.as_slice()) && self.own_index.waiting().is_empty() {
+            return Ok(());
+        }
+        self.own_index.set_aside()?;
+        // Where the index lies under another key, or somebody who is out has the newest one, a manager's device changes that first. Nobody writes before.
+        if !is_sealed_by(&there, key) || self.with_people(live, |chain, people| chain.known_outside(people).is_some())? {
+            return Ok(());
+        }
+        let waiting = self.own_index.waiting();
+        // This device can have written one of them under a key from before, or under one of the list that gave way.
+        let others = if waiting.iter().all(|(_, own)| is_sealed_by(own, key)) {
+            Vec::new()
+        } else {
+            [older.known(), &self.strays_beside((epoch, key), &live.chain.named_keys())?].concat()
+        };
+        let mut done = Vec::new();
+        for (at, own) in waiting {
+            let joined = match std::iter::once(key).chain(&others).find(|under| is_sealed_by(&own, *under)) {
+                _ if own == there => Joined::Follows,
+                Some(under) => {
+                    let joined = join_states(&bucket, (&own, under), key, &self.svc.host.device, floor).map_err(of_meta)?;
+                    if matches!(joined, Joined::Follows | Joined::Both) && commitment(under) != commitment(key) {
+                        // The files that came in have their keys under the old one, and whoever joins later has the newest one.
+                        let index = self.provider.open_index(&self.id_text(), Arc::clone(&self.bucket), key)?;
+                        rewrap_index_with(index.as_ref(), under, &others, key)?;
+                    }
+                    joined
+                }
+                // The file with the older keys can still arrive.
+                None if older.missing_file().is_some() => continue,
+                None => Joined::Gone,
+            };
+            match joined {
+                Joined::Follows | Joined::Both | Joined::Gone => done.push(at),
+                Joined::Older => {}
+            }
+        }
+        if newest.is_some() && done.is_empty() {
+            return Ok(());
+        }
+        let Some((there, _)) = bucket.read(MANIFEST).map_err(of_meta)? else { return Ok(()) };
+        self.own_index.settle(&done, &there)
     }
 
     /// The key that the index lies under, when it is one of `gave_way` and this device has it, and the revision of the index.

@@ -84,7 +84,7 @@
 
 // The events without azul types live in azlin-calendar-core, so a headless process (the Azlin
 // Bridge's CalDAV) runs the same code; they keep their module names here (`crate::event`).
-pub use azcal_core::{calendars, event, ics, meet_rooms};
+pub use azcal_core::{calendars, event, ics, limits, meet_rooms};
 
 pub mod args;
 pub mod editor;

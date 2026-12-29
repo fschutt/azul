@@ -63,8 +63,7 @@ pub fn check_private(path: &Path, what: &str) -> Result<(), Failure> {
         Some(mode) if mode & 0o077 != 0 => Err(Failure::config(
             "file-too-open",
             format!(
-                "{} is readable by others (mode {mode:03o}): {what}. Run: chmod 600 {}",
-                path.display(),
+                "{} is readable by others (mode {mode:03o}): {what}. Change its mode with chmod 600",
                 path.display()
             ),
         )),
@@ -82,8 +81,7 @@ pub fn check_not_writable(path: &Path, what: &str) -> Result<(), Failure> {
         Some(mode) if mode & 0o022 != 0 => Err(Failure::config(
             "file-too-open",
             format!(
-                "{} can be changed by others (mode {mode:03o}): {what}. Run: chmod go-w {}",
-                path.display(),
+                "{} can be changed by others (mode {mode:03o}): {what}. Change its mode with chmod go-w",
                 path.display()
             ),
         )),
@@ -141,7 +139,7 @@ fn check_not_open_to_all(dir: &Path) -> Result<(), Failure> {
     if mode & 0o002 != 0 && mode & 0o1000 == 0 {
         return Err(Failure::config(
             "dir-too-open",
-            format!("{} can be changed by every user (mode {:03o}): a file in it could be taken away and put back. Run: chmod o-w {}", dir.display(), mode & 0o777, dir.display()),
+            format!("{} can be changed by every user (mode {:03o}): a file in it could be taken away and put back. Change its mode with chmod o-w", dir.display(), mode & 0o777),
         ));
     }
     Ok(())

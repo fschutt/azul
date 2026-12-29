@@ -91,7 +91,7 @@ block ls-before 60 "$A" node ls
 note "node ls before: $(grep '^here' "$OUT/ls-before.txt" | sed 's/  */ /g')"
 
 # a job on a node that differs: its code on the output, and no line about the version
-block run-differs 300 bash -c "$A run --node here -- 'echo hello from the node'"
+block run-differs 300 "$A" run --node here -- 'echo hello from the node'
 note "lines about the version: $(grep -c 'AzCI: node' "$OUT/run-differs.txt") (0)"
 block ls-after 60 "$A" node ls
 note "node ls after: $(grep '^here' "$OUT/ls-after.txt" | sed 's/  */ /g')"

@@ -287,6 +287,14 @@ azcalendar-import-zone-without-rules = Die Zeitzone „{ $zone }“ hat in der D
 azcalendar-import-no-start = „{ $title }“ hat keinen Beginn und wurde übersprungen.
 azcalendar-import-past-midnight = „{ $title }“ geht über Mitternacht hinaus: Hier endet es um 23:59 an seinem ersten Tag.
 azcalendar-import-first-date-only = „{ $title }“: { $why }; nur sein erster Termin wird importiert.
+azcalendar-import-in-part = „{ $title }“ wurde gekürzt: { $why }.
+azcalendar-limit-title = Der Titel ist zu lang
+azcalendar-limit-location = Der Ort ist zu lang
+azcalendar-limit-notes = Die Notizen sind zu lang
+azcalendar-limit-guests = Zu viele Teilnehmer
+azcalendar-limit-days = Der Termin dauert zu lange
+azcalendar-limit-repeat = Der Termin wiederholt sich zu oft
+azcalendar-limit-reminder = Die Erinnerung ist zu früh
 azcalendar-import-cancelled = „{ $title }“ ist abgesagt und wird ausgelassen.
 azcalendar-import-not-events =
     { $count ->

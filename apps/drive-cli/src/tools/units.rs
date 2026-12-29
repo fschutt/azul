@@ -377,7 +377,7 @@ pub fn first_fields(line: &str, n: usize) -> String {
 pub fn job_file(job: &str, args: &[String]) -> Result<String, Failure> {
     let mut out = format!("# {MARKER} job={job}\n# Written by `azdrive hook install`. One argument per line.\n");
     for arg in args {
-        if arg.is_empty() || arg.contains(['\n', '\r']) || arg.starts_with('#') || arg.trim().is_empty() {
+        if arg.is_empty() || arg.contains(['\n', '\r']) || arg.trim_start().starts_with('#') || arg.trim().is_empty() {
             return Err(Failure::usage(format!(
                 "the job cannot hold the argument \"{}\": a job file has one argument per line, and no empty one and none that starts with #",
                 arg.chars().take(40).collect::<String>().replace(['\n', '\r'], " ")

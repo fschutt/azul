@@ -252,18 +252,20 @@ class ShellTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(HERE / "crash_reports.py"), "--exe", EXE, "--id", BID, "--since", str(f.marker),
                                "--out", str(f.out), *extra, str(f.reports)], capture_output=True, text=True)
 
-    def evaluated(self, f, *extra):
-        """What `eval "$(crash_reports.py ... --shell)"` leaves in the shell: crash_app, crash_other, crash_extra."""
-        done = self.run_cli(f, "--shell", *extra)
+    def answer(self, f, *extra):
+        """What ios_smoke.sh reads from `crash_reports.py ... --lines`: crash_app, crash_other, crash_extra."""
+        done = self.run_cli(f, "--lines", *extra)
         self.assertEqual(done.returncode, 0, done.stderr)
-        script = f'eval "$1"; printf "%s\\n" "$crash_app" "$crash_other" "$crash_extra"'
+        smoke = (HERE / "ios_smoke.sh").read_text()
+        read = next(line.strip() for line in smoke.splitlines() if "read -r crash_app" in line)
+        script = f'reports=$1; {read}; printf "%s\\n" "$crash_app" "$crash_other" "$crash_extra"'
         out = subprocess.run(["bash", "-c", script, "x", done.stdout], capture_output=True, text=True, check=True).stdout
         return out.split("\n")[:3], done.stderr
 
     def test_the_daemons_report_alone_leaves_no_crash_for_the_verdict_and_an_information_line(self):
         f = Folder(self)
         f.add(EXACT, DAEMON_DIAG)
-        (app, other, extra), info = self.evaluated(f)
+        (app, other, extra), info = self.answer(f)
         self.assertEqual(app, "")
         self.assertEqual(other, EXACT)
         self.assertEqual(extra, '{"system_reports": ["%s"]}' % EXACT)
@@ -275,13 +277,13 @@ class ShellTests(unittest.TestCase):
         f = Folder(self)
         f.add(EXACT, DAEMON_DIAG)
         f.add("AzMail-2026-11-28-073102.ips", APP_IPS)
-        (app, other, _), info = self.evaluated(f)
+        (app, other, _), info = self.answer(f)
         self.assertEqual((app, other), ("AzMail-2026-11-28-073102.ips", EXACT))
         self.assertIn("reports of the app: AzMail-2026-11-28-073102.ips", info)
 
     def test_no_report_at_all(self):
         f = Folder(self)
-        (app, other, extra), info = self.evaluated(f)
+        (app, other, extra), info = self.answer(f)
         self.assertEqual((app, other, extra), ("", "", "{}"))
         self.assertIn("reports of the app: none", info)
 
@@ -289,8 +291,14 @@ class ShellTests(unittest.TestCase):
         f = Folder(self)
         name = "AzMail-2026-11-28-073102 $(echo pwned)'x.ips"
         f.add(name, APP_IPS)
-        (app, _, _), _ = self.evaluated(f)
+        (app, _, _), _ = self.answer(f)
         self.assertEqual(app, name)
+
+    def test_a_line_break_in_a_file_name_does_not_begin_the_next_answer(self):
+        f = Folder(self)
+        f.add("AzMail-2026-11-28-073102 a\nb.ips", APP_IPS)
+        (app, other, extra), _ = self.answer(f)
+        self.assertEqual((app, other, extra), ("AzMail-2026-11-28-073102 a b.ips", "", "{}"))
 
     def test_the_wait_option_ends_at_once_when_the_apps_report_is_there(self):
         f = Folder(self)

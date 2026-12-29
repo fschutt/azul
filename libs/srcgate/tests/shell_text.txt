@@ -17,8 +17,6 @@
 3 libs/azci-tools/bash-wasix/build.sh | SH057
 1 libs/azci-tools/clang/prove.sh | SH057: stays, the line is the test itself
 1 libs/azci-tools/regress/run_case.py | SH058
-2 libs/azci/analysis/agent_proof.sh | SH057
-1 libs/azci/analysis/update_proof.sh | SH057
 1 libs/azci/build-release.sh | SH057
 1 libs/azci/native-box-smoke.sh | SH057: stays, the line is the test itself
 1 libs/azci/native-box-tries.sh | SH057: stays, the line is the test itself
@@ -45,7 +43,6 @@
 14 libs/azproxy/azproxy-on-host.sh | SH056
 1 libs/azproxy/compat/azl-compat.php | SH070: stays
 2 libs/azproxy/release-servers.sh | SH056
-1 libs/azproxy/smoke-acme-here.sh | SH057
 6 libs/azproxy/src/acme_owner.rs | SH027
 3 libs/azproxy/src/alert.rs | SH028
 3 libs/azproxy/src/app_install.rs | SH024
@@ -101,12 +98,10 @@
 10 libs/workspace-testbeds/src/bin/azworkspace-vmrelay.rs | SH060
 6 libs/workspace-testbeds/src/bin/azworkspace-vmtest.rs | SH060
 2 libs/workspace-testbeds/src/bin/azworkspace-vmupgrade.rs | SH060
-1 scripts/android/setup_sdk.sh | SH057
 1 scripts/azdrive_fullsim_e2e.py | SH058: stays, the shell runs the command that the person gave
 5 scripts/build_registry_mirrors.sh | SH057
 2 scripts/check.sh | SH057: stays, the texts are constants and read the folders from variables
 1 scripts/ci/api_stub_check.py | SH058: stays, the shell runs the command that the person gave
-1 scripts/ci/ios_smoke.sh | SH057
 1 scripts/e2e_language_matrix.sh | SH057: stays, `opam env` is made for eval
 1 scripts/mesh_bed/bed.sh | SH056
 1 scripts/native_optionals_smoke.sh | SH057: stays, `opam env` is made for eval

@@ -29,12 +29,15 @@ use azul_appkit::{
     ui as kit, ModePref, Theme,
 };
 use azcal_core::opened::{opened, Opened};
+use azul_pim::shortened::shortened;
 use chrono::NaiveDate;
 
 use crate::{
     args::BackstagePage,
     calendars::{self, Calendar, Colour},
-    editor_ui, event, ics, ids, meet_rooms, print, settings, tasks, ui_frame, ui_location,
+    editor_ui, event, ics, ids,
+    limits::Limit,
+    meet_rooms, print, settings, tasks, ui_frame, ui_location,
     views::ViewKind,
     CalState, ERROR, PAGE, SECONDARY,
 };
@@ -1093,8 +1096,11 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
                 problems.push(t_args(
                     "azcalendar-import-left-out",
                     &[
-                        ("title", Arg::from(imported.title.as_str())),
-                        ("why", Arg::from(e.to_string())),
+                        ("title", Arg::from(shortened(&imported.title, TITLE_SHOWN))),
+                        ("why", Arg::from(match e {
+                            event::EventError::OverLimit(limit) => limit_text(limit),
+                            other => other.to_string(),
+                        })),
                     ],
                 ));
                 continue;
@@ -1153,7 +1159,7 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
 pub(crate) fn import_note(note: &ics::ImportNote) -> String {
     use ics::ImportNote;
     // The messages quote the title or zone as the language quotes.
-    let name = |title: &str| Arg::from(title);
+    let name = |title: &str| Arg::from(shortened(title, TITLE_SHOWN));
     match note {
         ImportNote::ZoneWithoutRules(zone) => t_args(
             "azcalendar-import-zone-without-rules",
@@ -1176,8 +1182,32 @@ pub(crate) fn import_note(note: &ics::ImportNote) -> String {
             "azcalendar-import-not-events",
             &[("count", Arg::from(*count))],
         ),
+        ImportNote::OverLimit { title, limit } => {
+            let key = match limit {
+                Limit::Days => "azcalendar-import-left-out",
+                Limit::Repeat => "azcalendar-import-first-date-only",
+                Limit::Title | Limit::Location | Limit::Notes | Limit::Guests | Limit::Reminder => "azcalendar-import-in-part",
+            };
+            t_args(key, &[("title", name(title)), ("why", Arg::from(limit_text(*limit)))])
+        }
     }
 }
+
+/// What an event has too much of, as the end of a sentence.
+pub(crate) fn limit_text(limit: Limit) -> String {
+    t(match limit {
+        Limit::Title => "azcalendar-limit-title",
+        Limit::Location => "azcalendar-limit-location",
+        Limit::Notes => "azcalendar-limit-notes",
+        Limit::Guests => "azcalendar-limit-guests",
+        Limit::Days => "azcalendar-limit-days",
+        Limit::Repeat => "azcalendar-limit-repeat",
+        Limit::Reminder => "azcalendar-limit-reminder",
+    })
+}
+
+/// The letters of a title that a message shows. A file can hold one of thousands.
+const TITLE_SHOWN: usize = 80;
 
 /// The name of the calendar Export writes (all of them: "AzCalendar").
 fn export_name(s: &CalState) -> String {
