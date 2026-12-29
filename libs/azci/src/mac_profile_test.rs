@@ -16,7 +16,7 @@ fn a_profile_is_whole_and_opens_nothing_without_a_name_but_these() {
         let text = text(&reach(net));
         assert!(text.starts_with("(version 3)\n(deny default)\n"));
         assert_eq!(checked(&text), Ok(()));
-        assert_eq!(open_as_a_whole(&text), ["mach-bootstrap", "syscall-unix", "syscall-mach", "syscall-mig", "process-fork", "dynamic-code-generation"]);
+        assert_eq!(open_as_a_whole(&text), ["mach-bootstrap", "process-fork", "dynamic-code-generation"]);
         assert!(text.ends_with("(deny file-write-setugid)\n"));
     }
 }

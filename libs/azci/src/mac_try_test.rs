@@ -35,6 +35,14 @@ fn a_try_in_which_a_program_crashed_is_not_whole() {
 }
 
 #[test]
+fn a_program_that_never_ran_does_not_show_that_azci_ended_it() {
+    assert_eq!((left(Some(Tried::GotOut), true), left(Some(Tried::GotOut), false)), (Tried::Refused, Tried::GotOut));
+    for started in [None, Some(Tried::NotTried), Some(Tried::Refused)] {
+        assert_eq!(left(started, true), Tried::NotTried);
+    }
+}
+
+#[test]
 fn a_job_that_ends_by_itself_was_not_held() {
     let ran = |end: BoxEnd| Ran { end, told: Vec::new() };
     let memory = |limit: &Limit| matches!(limit, Limit::Memory { .. });

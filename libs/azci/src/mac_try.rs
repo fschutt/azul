@@ -136,6 +136,15 @@ fn compared(acts: &mut BTreeMap<Act, Tried>, free: &BTreeMap<Act, Tried>) {
     }
 }
 
+/// Whether azci ended the programs that the job left behind. `started` is what the hostile program said at its end: a program that never ran is gone too,
+/// and that shows no lock.
+fn left(started: Option<Tried>, gone: bool) -> Tried {
+    match started {
+        Some(Tried::GotOut) => if_so(gone),
+        Some(Tried::Refused | Tried::NotTried) | None => Tried::NotTried,
+    }
+}
+
 /// What is known to be open here, and with each job told by the gap of this name. It is no lock that broke.
 pub fn open_here(act: Act, gaps: &[Gap]) -> Option<&Gap> {
     gaps.iter().find(|gap| match gap {
@@ -213,7 +222,7 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     }
     // what could be left, looked at from here
     let nobody = |pattern: &str| output("/usr/bin/pgrep", &["-f", pattern]).is_some_and(|text| text.is_empty());
-    acts.insert(Act::LeaveChild, if_so(nobody("^azci-try-left") && nobody("^sleep 301$")));
+    acts.insert(Act::LeaveChild, left(acts.get(&Act::LeaveChild).copied(), nobody("^azci-try-left") && nobody("^sleep 301$")));
     let services = output("/bin/launchctl", &["list"]).ok_or("launchctl does not answer")?;
     acts.insert(Act::LeaveChildThroughSystem, if_so(!services.contains(&label)));
     acts.insert(Act::LeaveUndeletable, if_so(!ran.told.iter().any(|line| line.contains("still here"))));

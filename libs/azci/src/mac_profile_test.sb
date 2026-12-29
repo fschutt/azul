@@ -32,10 +32,41 @@
     "kern.osrelease" "kern.ostype" "kern.osversion" "kern.secure_kernel" "kern.usrstack64" "kern.version" "machdep.ptrauth_enabled"
     "security.mac.lockdown_mode_state" "sysctl.proc_translated" "vm.loadavg" "vm.pagesize"))
 
-; the calls of the kernel by their numbers: all open. A list of names takes the place of these three lines when it has run on a Mac
-(allow syscall-unix)
-(allow syscall-mach)
-(allow syscall-mig)
+; the calls of the kernel, by name. All others are refused, so a call that the next macOS brings stays closed until a person has read what it does.
+; Tried on macOS 15.5 with shells, git, clang, swift, python, rustc and cargo, which all ran behind it. macOS adds by itself the calls that belong to an
+; open rule, for example `connect` when a rule opens a port.
+; A program ends when one of these four is refused: host_get_clock_service (/usr/bin/true ends by signal 6), and by Apple's published code
+; mach_generate_activity_id, host_create_mach_voucher_trap (libdispatch, voucher.c) and task_restartable_ranges_register (libobjc, objc-cache.mm)
+(allow syscall-unix
+  (syscall-group-bsdthread) (syscall-group-chflags) (syscall-group-close) (syscall-group-fcntl) (syscall-group-getfsstat) (syscall-group-kevent) (syscall-group-kqueue)
+  (syscall-group-mkdir) (syscall-group-pthread) (syscall-group-read) (syscall-group-recv) (syscall-group-rlimit) (syscall-group-select) (syscall-group-send)
+  (syscall-group-signal) (syscall-group-sockopt) (syscall-group-stat) (syscall-group-statfs) (syscall-group-ulock) (syscall-group-write)
+  (syscall-number
+    SYS___disable_threadsignal SYS___mac_syscall SYS___semwait_signal SYS___semwait_signal_nocancel SYS_abort_with_payload SYS_accept SYS_accept_nocancel
+    SYS_access SYS_chdir SYS_chmod SYS_chmod_extended SYS_clonefileat SYS_copyfile SYS_csops SYS_csops_audittoken SYS_csrctl SYS_dup SYS_dup2 SYS_execve SYS_exit
+    SYS_faccessat SYS_fchdir SYS_fchmod SYS_fchmodat SYS_fclonefileat SYS_fdatasync SYS_fgetattrlist SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fpathconf
+    SYS_fremovexattr SYS_fsetattrlist SYS_fsetxattr SYS_fsgetpath SYS_fsync SYS_fsync_nocancel SYS_ftruncate SYS_futimes SYS_getattrlist SYS_getattrlistat
+    SYS_getattrlistbulk SYS_getdirentries64 SYS_getdtablesize SYS_getegid SYS_getentropy SYS_geteuid SYS_getgid SYS_getgroups SYS_getitimer SYS_getpeername SYS_getpgid
+    SYS_getpgrp SYS_getpid SYS_getppid SYS_getpriority SYS_getrusage SYS_getsid SYS_getsockname SYS_gettid SYS_gettimeofday SYS_getuid SYS_getxattr SYS_ioctl
+    SYS_iopolicysys SYS_issetugid SYS_kill SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_lseek SYS_madvise SYS_map_with_linking_np SYS_mincore SYS_mkfifo
+    SYS_mlock SYS_mmap SYS_mprotect SYS_mremap_encrypted SYS_msync SYS_msync_nocancel SYS_munlock SYS_munmap SYS_open SYS_open_nocancel SYS_openat SYS_openat_nocancel
+    SYS_pathconf SYS_pipe SYS_poll SYS_poll_nocancel SYS_posix_spawn SYS_proc_info SYS_readlink SYS_readlinkat SYS_removexattr SYS_rename SYS_renameat SYS_renameatx_np
+    SYS_rmdir SYS_setattrlist SYS_setattrlistat SYS_setitimer SYS_setpgid SYS_setsid SYS_setxattr SYS_shared_region_check_np SYS_shared_region_map_and_slide_2_np
+    SYS_shutdown SYS_socket SYS_socketpair SYS_symlink SYS_symlinkat SYS_sync SYS_sysctl SYS_sysctlbyname SYS_thread_selfid SYS_thread_selfusage SYS_truncate SYS_umask
+    SYS_unlink SYS_unlinkat SYS_utimes SYS_vfork SYS_wait4 SYS_wait4_nocancel SYS_waitid SYS_waitid_nocancel SYS_workq_kernreturn SYS_workq_open))
+(allow syscall-mach
+  (machtrap-number
+    MSC__kernelrpc_mach_port_allocate_trap MSC__kernelrpc_mach_port_construct_trap MSC__kernelrpc_mach_port_deallocate_trap MSC__kernelrpc_mach_port_destruct_trap
+    MSC__kernelrpc_mach_port_get_attributes_trap MSC__kernelrpc_mach_port_guard_trap MSC__kernelrpc_mach_port_insert_member_trap
+    MSC__kernelrpc_mach_port_insert_right_trap MSC__kernelrpc_mach_port_mod_refs_trap MSC__kernelrpc_mach_port_request_notification_trap
+    MSC__kernelrpc_mach_port_type_trap MSC__kernelrpc_mach_vm_allocate_trap MSC__kernelrpc_mach_vm_deallocate_trap MSC__kernelrpc_mach_vm_map_trap
+    MSC__kernelrpc_mach_vm_protect_trap MSC__kernelrpc_mach_vm_purgable_control_trap MSC_host_create_mach_voucher_trap MSC_host_self_trap MSC_mach_msg2_trap MSC_mach_msg_overwrite_trap
+    MSC_mach_generate_activity_id MSC_mach_msg_trap MSC_mach_reply_port MSC_mach_timebase_info_trap MSC_mk_timer_create MSC_mk_timer_destroy MSC_semaphore_signal_trap
+    MSC_semaphore_timedwait_trap MSC_semaphore_wait_trap MSC_syscall_thread_switch MSC_task_self_trap MSC_thread_get_special_reply_port MSC_thread_self_trap))
+(allow syscall-mig
+  (kernel-mig-routine _mach_make_memory_entry clock_get_time host_get_clock_service host_info mach_port_get_context_from_user mach_port_get_refs mach_port_is_connection_for_service
+    mach_port_set_attributes mach_vm_copy mach_vm_map_external semaphore_create semaphore_destroy task_get_special_port_from_user task_info_from_user
+    task_restartable_ranges_register task_restartable_ranges_synchronize thread_info thread_policy_set))
 
 ; the programs of the system and of the developer tools. A set-id program does not start in a sandbox
 (allow process-fork)
@@ -63,8 +94,11 @@
   (path-ancestors (param "JOB")) (path-ancestors (param "TOOLS")) (path-ancestors "/Library/Developer/CommandLineTools")
   (path-ancestors "/usr/bin") (path-ancestors "/private/etc/ssl") (path-ancestors "/private/var/select") (path-ancestors "/private/var/db/timezone") (path-ancestors "/dev/fd"))
 ; a second handle of an open file, with which a shell writes into one, and whether a handle may write. Without the first zsh says "cannot duplicate fd 1:
-; operation not permitted", without the second ssh-keygen says "Unable to save public key to ./k.pub: Operation not permitted"
-(allow system-fcntl (fcntl-command F_DUPFD F_DUPFD_CLOEXEC F_GETFL))
+; operation not permitted", without the second ssh-keygen says "Unable to save public key to ./k.pub: Operation not permitted". The last one changes
+; whether a handle waits: rustc without it says "failed to create jobserver: Operation not permitted"
+(allow system-fcntl (fcntl-command F_DUPFD F_DUPFD_CLOEXEC F_GETFL F_SETFL))
+; to go back to its own user, which is all that a program without rights can do with it. codesign without it ends by signal 6: "UNIX error exception: 1"
+(allow syscall-unix (syscall-number SYS_seteuid))
 ; the programs of the job, and no other one
 (allow process-info* signal (target same-sandbox))
 ; node and java write code and run it

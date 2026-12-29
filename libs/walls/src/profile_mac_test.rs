@@ -5,8 +5,7 @@ fn the_beginning_names_all_that_it_opens_but_these() {
     assert_eq!(checked(START), Ok(()));
     assert_eq!(checked(SOCKETS), Ok(()));
     assert!(START.starts_with("(version 3)\n(deny default)\n"));
-    // the last three go when the list of calls has run on a Mac
-    assert_eq!(open_as_a_whole(START), ["mach-bootstrap", "syscall-unix", "syscall-mach", "syscall-mig"]);
+    assert_eq!(open_as_a_whole(START), ["mach-bootstrap"]);
     assert!(open_as_a_whole(SOCKETS).is_empty());
 }
 
