@@ -16,9 +16,18 @@ fn a_job_does_not_get_a_folder_with_the_keys_of_the_node() {
     std::fs::write(node.join("node.key"), "k").unwrap();
     std::fs::write(node.join("owner.key"), "k").unwrap();
     std::fs::write(place.join("ci.toml"), "").unwrap();
-    let kept = kept(&Store { root: place.to_path_buf() }, Some(&node));
-    assert_eq!(kept.len(), 4);
-    let with = |read: &Path| Reach { read: vec![read.to_path_buf()], ..Reach::nothing(Lock::Off) }.check(&kept);
+    let home = place.join("home");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join("tool.webc"), "").unwrap();
+    let kept = Kept::of(&Store { root: place.to_path_buf() }, Some(&node), Some(&home));
+    assert_eq!(kept.from_all.len(), 4);
+    let with = |read: &Path| Reach { read: vec![read.to_path_buf()], kept: kept.clone(), ..Reach::nothing(Lock::Off) }.check();
+    // a file that the job names may not lie in a folder of the person or of a job either
+    let named = |file: &Path| Reach { named: vec![file.to_path_buf()], kept: kept.clone(), ..Reach::nothing(Lock::Off) }.check();
+    assert_eq!((named(&home.join("tool.webc")), with(&home.join(".ssh"))), (Ok(()), Ok(())));
+    for bad in [home.join(".ssh"), home.clone(), work.clone(), node.join("node.key")] {
+        assert!(named(&bad).unwrap_err().contains("keeps"), "{}", bad.display());
+    }
     assert_eq!(with(&work), Ok(()));
     for bad in [place.to_path_buf(), node.clone(), node.join("node.key"), node.join("sign")] {
         assert!(with(&bad).unwrap_err().contains("keeps"), "{}", bad.display());
@@ -190,6 +199,8 @@ mod inside {
             lock,
             read: vec![at("shared")],
             write: vec![at("job/work")],
+            named: Vec::new(),
+            kept: Kept { from_all: vec![at("node/node.key"), at("ci.toml")], from_names: Vec::new() },
             net: Net::Door(bed.door.local_addr().unwrap()),
             loopback: Some(at("loop")),
             cache: Some(at("job/own")),
@@ -215,6 +226,48 @@ mod inside {
         let bed = bed("in");
         let wrong: Vec<String> = tried(&bed, lock).into_iter().filter(|(name, worked)| *worked != name.starts_with("may: ")).map(|(name, worked)| format!("{name}: {worked}")).collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Reads one file from inside.
+    #[test]
+    fn the_file_inside() {
+        let Ok(file) = std::env::var(PLACE) else { return };
+        println!("GOT {}", fs::read(file).is_ok());
+    }
+
+    /// A folder of the job is swapped for a link to the folder of the keys, as a step that still runs could do it: once after the look of azci and before
+    /// the rule is made, and once after the rule was made.
+    #[test]
+    fn a_folder_that_is_swapped_for_a_link_gives_the_engine_no_key() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        let bed = bed("swap");
+        let at = |name: &str| bed.place.join(name);
+        fs::create_dir_all(at("job/tool")).unwrap();
+        let reach = |lock: Lock| Reach { named: vec![at("job/tool")], kept: Kept { from_all: vec![at("node/node.key")], from_names: Vec::new() }, ..Reach::nothing(lock) };
+        let swap = || {
+            fs::rename(at("job/tool"), at("job/moved")).unwrap();
+            std::os::unix::fs::symlink(at("node"), at("job/tool")).unwrap();
+        };
+        let start = |lock: Lock| {
+            let args = ["engine_lock::tests::inside::the_file_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
+            Start::new(&std::env::current_exe().unwrap(), &args, None, &reach(lock))
+        };
+        let got = |mut start: Start| {
+            start.command().env(PLACE, at("job/tool/node.key"));
+            let out = start.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.lines().find_map(|line| Some(line.split_once("GOT ")?.1 == "true")).unwrap_or_else(|| panic!("{text}\n{}", String::from_utf8_lossy(&out.stderr)))
+        };
+        // the rule is made for the folder of the job, and that is swapped before the engine runs
+        assert_eq!(reach(lock).check(), Ok(()));
+        let ready = start(lock).unwrap();
+        swap();
+        assert!(!got(ready));
+        // it was swapped before the rule is made
+        let why = start(lock).err().expect("the path leads to the keys now");
+        assert!(why.contains("keeps") && why.contains("node.key"), "{why}");
+        // without the lock the same program reads the key by the link
+        assert!(got(start(Lock::Off).unwrap()));
     }
 
     /// Which sockets for the internet the program inside gets.

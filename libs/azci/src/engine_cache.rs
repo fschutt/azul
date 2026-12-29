@@ -17,7 +17,7 @@ use std::{
 use crate::{
     atoms, compiled,
     engine::Runtime,
-    engine_lock::{Lock, Reach, OWN_FOLDERS},
+    engine_lock::{Kept, Lock, Reach, OWN_FOLDERS},
     fsio::io_error,
     job::{Engine, Store},
     tool_use::{self, Used},
@@ -216,8 +216,7 @@ fn compile(store: &Store, engine: &dyn Runtime, lock: Lock, program: &Program, t
     };
     bytes?;
     let made = own.folder.join("made.wasmu");
-    let mut reach = Reach::nothing(lock);
-    reach.write.push(own.folder.clone());
+    let reach = Reach { write: vec![own.folder.clone()], kept: Kept::here(store), ..Reach::nothing(lock) };
     let words = ["compile", "--cranelift", "-o"].map(str::to_string).into_iter().chain([made.display().to_string(), module.display().to_string()]);
     let mut start = engine.command(&words.collect::<Vec<_>>(), &reach)?;
     let watch = crate::host_panic::Watch::new()?;
