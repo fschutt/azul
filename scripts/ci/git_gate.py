@@ -163,4 +163,4 @@ def main():
     print(f"git_gate: every git starts in {SOURCE}/{HOME}, {len(files)} files read")
 
 
-main()
+if __name__ == "__main__": main()
