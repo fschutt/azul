@@ -37,6 +37,8 @@ pub fn first(args: &[String]) -> Option<i32> {
     match azlin_service_parent::begin("azproxy", &[exit::TRY_LATER]) {
         azlin_service_parent::Part::Over(code) => Some(code),
         azlin_service_parent::Part::Service => {
+            #[cfg(windows)]
+            azrun::os::service::log_beside(args, "--config", "azproxy");
             azrun::fault::others_end("azproxy");
             None
         }
@@ -91,6 +93,7 @@ pub fn serve(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Writ
         let _ = writeln!(err, "azproxy: {line}");
     };
     crate::serve::serve(&store, &config, &limits, &opener, &UreqTransport::for_links(limits.link_private), &clock, &stop, &mut log)?;
+    azrun::sys::say_ended();
     Ok(exit::OK)
 }
 

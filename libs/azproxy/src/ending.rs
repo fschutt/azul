@@ -26,6 +26,7 @@ pub fn stop_on_signal() -> Arc<AtomicBool> {
         let _ = azrun::sys::wait_shutdown_signal();
         flag.store(true, Ordering::SeqCst);
         thread::sleep(Duration::from_secs(MOST_SECONDS));
+        azrun::sys::say_ended();
         std::process::exit(0);
     });
     // Without the thread nobody would take the signal, and the program could only be killed.

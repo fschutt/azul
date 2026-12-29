@@ -118,7 +118,7 @@ impl OfRunner for Kept {
 
     fn is_a_problem(self) -> bool {
         match self {
-            Kept::FilesAndPorts | Kept::Profile => false,
+            Kept::FilesAndPorts | Kept::Profile | Kept::Container => false,
             Kept::NotAsked | Kept::EngineOnly | Kept::EngineAgreed | Kept::Files | Kept::FilesAgreed => true,
         }
     }
@@ -141,7 +141,7 @@ impl OfRunner for Standing {
         match self {
             Standing::InForce | Standing::ByHand => false,
             // Nothing is broken, and the memory of the apps stands beside it in the status.
-            Standing::LittleRoom | Standing::NotMeasured => false,
+            Standing::LittleRoom | Standing::NotMeasured | Standing::EachProcess => false,
             Standing::SomeWithout | Standing::NoGroups | Standing::NoController | Standing::Refused => true,
         }
     }

@@ -10,11 +10,11 @@ use std::{
     fmt,
     io::{self, BufReader, Write},
     net::{IpAddr, TcpStream},
-    os::unix::net::UnixStream,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use azrun::os::net::UnixStream;
 use azlin_sdt::proxy::valid_host;
 
 use super::{hosts_command::Kind, smtp::Login};

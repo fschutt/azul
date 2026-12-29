@@ -6,10 +6,6 @@ use std::{
     collections::VecDeque,
     fs,
     io::{self, BufRead},
-    os::unix::{
-        fs::{chown, MetadataExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -20,9 +16,13 @@ use std::{
 };
 
 use azlin_contain::Wall;
+use azrun::os::{
+    fs::{identity, share, Identity},
+    net::{UnixListener, UnixStream},
+};
 
 /// The device and the number of a socket.
-pub type Mark = (u64, u64);
+pub type Mark = Identity;
 
 /// Opens the socket in a folder that only `group` (the one of the app runner) may enter; without a group only this user can. A socket that
 /// an ended program left there is taken away.
@@ -35,10 +35,7 @@ pub fn listen(socket: &Path, group: Option<u32>) -> Result<(UnixListener, Mark),
     let folder = socket.parent().ok_or("the socket has no folder")?;
     fs::create_dir_all(folder).map_err(|error| say(folder, &error))?;
     let share = |path: &Path, mode: u32| -> Result<(), String> {
-        if let Some(group) = group {
-            chown(path, None, Some(group)).map_err(|error| format!("{}: the group of the app runner cannot be set: {error}", path.display()))?;
-        }
-        fs::set_permissions(path, fs::Permissions::from_mode(if group.is_some() { mode } else { mode & 0o700 })).map_err(|error| say(path, &error))
+        share(path, if group.is_some() { mode } else { mode & 0o700 }, group).map_err(|error| format!("{}: its rights and the group of the app runner cannot be set: {error}", path.display()))
     };
     share(folder, 0o710)?;
     if fs::symlink_metadata(socket).is_ok() {
@@ -49,14 +46,14 @@ pub fn listen(socket: &Path, group: Option<u32>) -> Result<(UnixListener, Mark),
     }
     let listener = UnixListener::bind(socket).map_err(|error| say(socket, &error))?;
     share(socket, 0o660)?;
-    let meta = fs::symlink_metadata(socket).map_err(|error| say(socket, &error))?;
-    Ok((listener, (meta.dev(), meta.ino())))
+    let made = identity(socket).map_err(|error| say(socket, &error))?;
+    Ok((listener, made))
 }
 
 /// Whether the socket is still the one with this mark: a person, or a clean-up of the folder, may have taken it.
 #[must_use]
 pub fn is_there(socket: &Path, made: Mark) -> bool {
-    fs::symlink_metadata(socket).is_ok_and(|meta| (meta.dev(), meta.ino()) == made)
+    identity(socket).is_ok_and(|now| now == made)
 }
 
 /// What is done with a connection. It runs in a thread of its own.

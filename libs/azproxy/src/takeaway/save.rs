@@ -5,7 +5,6 @@
 
 use std::{
     fs, io,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -14,6 +13,8 @@ use azdrive_cli::tools::{
     perm,
     timefmt::{size, utc},
 };
+
+use azrun::os::fs::{closed, identity, identity_of, sync_folder, DirBuilderExt, OpenOptionsExt};
 
 use super::{below, earlier_of, is_file, look, people, plain, places, secrets, trouble, version_of, Listing, SiteHas};
 use crate::catchup::SIGNED_FILE;
@@ -70,7 +71,7 @@ fn folder(path: &Path) -> Result<(), Failure> {
 }
 
 fn sync(dir: &Path) -> Result<(), Failure> {
-    fs::File::open(dir).and_then(|dir| dir.sync_all()).map_err(|error| trouble(dir, &error))
+    sync_folder(dir).map_err(|error| trouble(dir, &error))
 }
 
 /// The same file under a second name; a copy where the disk is another one or takes no more names for it.
@@ -82,7 +83,7 @@ fn file(from: &Path, to: &Path) -> Result<(), Failure> {
     let mut source = fs::File::open(from).map_err(|error| trouble(from, &error))?;
     let meta = source.metadata().map_err(|error| trouble(from, &error))?;
     let looked = fs::symlink_metadata(from).map_err(|error| trouble(from, &error))?;
-    if !meta.is_file() || !looked.is_file() || (meta.ino(), meta.dev()) != (looked.ino(), looked.dev()) {
+    if !meta.is_file() || !looked.is_file() || identity_of(&source).ok().is_none_or(|open| identity(from).ok() != Some(open)) {
         return Err(Failure::new(exit::FAILED, "link", format!("{} changed while it was read", from.display())));
     }
     let mut target = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to).map_err(|error| trouble(to, &error))?;
@@ -104,7 +105,7 @@ fn file(from: &Path, to: &Path) -> Result<(), Failure> {
 
 /// Whether there is room at `to` for what does not lie on the same disk.
 fn room(listing: &Listing, root: &Path, runner: Option<&Path>, to: &Path) -> Result<(), Failure> {
-    let disk = |path: &Path| fs::metadata(path).map(|meta| meta.dev());
+    let disk = |path: &Path| fs::canonicalize(path).and_then(|path| identity(&path)).map(|(disk, _)| disk);
     let target = disk(to).map_err(|error| trouble(to, &error))?;
     // One that cannot be looked at counts as another disk: the check is then too strict, never too loose.
     let is_elsewhere = |path: PathBuf| !disk(&path).is_ok_and(|disk| disk == target);
@@ -150,10 +151,7 @@ pub fn save(root: &Path, runner: Option<&Path>, to: &Path, now: u64) -> Result<O
     if below(to, &[])?.is_none() {
         folder(to)?;
     }
-    let meta = fs::symlink_metadata(to).map_err(|error| trouble(to, &error))?;
-    if meta.mode() & 0o077 != 0 {
-        return Err(Failure::config("dir-too-open", format!("{} is open to other users: chmod 700 it", to.display())));
-    }
+    closed(to).map_err(|why| Failure::config("dir-too-open", why))?;
     room(&listing, root, runner, to)?;
     let stamp: String = utc(now).chars().map(|c| match c { ' ' => '-', ':' => '.', c => c }).collect();
     let taken = |name: &str| fs::symlink_metadata(to.join(name)).is_ok() || fs::symlink_metadata(to.join(format!("{name}.part"))).is_ok();
