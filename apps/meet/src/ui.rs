@@ -445,6 +445,8 @@ pub(crate) struct StageView {
 pub(crate) struct DirectView {
     /// This computer's address in the form chosen, and how a caller gets here by it.
     pub address: direct::OwnAddress,
+    /// Why the form cannot be changed now (a key of the texts): its name stands there instead of the switch.
+    pub form_fixed: Option<&'static str>,
     /// "Copy" was clicked for it.
     pub copied: bool,
     /// The Call field as typed.
@@ -1396,23 +1398,30 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
     let d = &view.direct;
     let (chosen, note) = match d.address.reach {
         direct::Reach::Direct => (0, "azmeet-direct-with-addresses-note"),
-        direct::Reach::ThroughRelay => (1, "azmeet-direct-without-addresses-note"),
-        direct::Reach::SameNetwork => (1, "azmeet-direct-same-network-note"),
+        direct::Reach::ThroughRelay | direct::Reach::RelayAwaited => (1, "azmeet-direct-without-addresses-note"),
+        direct::Reach::NoRelay => (1, "azmeet-direct-needs-relay"),
+    };
+    let address = match d.address.reach {
+        direct::Reach::RelayAwaited => t("azmeet-direct-relay-awaited"),
+        direct::Reach::Direct | direct::Reach::ThroughRelay | direct::Reach::NoRelay => d.address.text.clone(),
+    };
+    let forms = [t("azmeet-direct-with-addresses"), t("azmeet-direct-without-addresses")];
+    let form = match d.form_fixed {
+        None => Segmented::create(strings(&forms))
+            .with_selected_index(chosen)
+            .with_on_change(data.clone(), actions.direct_form)
+            .dom()
+            .with_id(ids::DIRECT_FORM),
+        Some(why) => Dom::create_div()
+            .with_css("display: flex; flex-direction: column;")
+            .with_child(text(&forms[chosen], "font-size: 0.9375rem;"))
+            .with_child(text(&t(why), &format!("white-space: normal; {SECONDARY}"))),
     };
     let mut card = Dom::create_div()
         .with_css(CARD)
         .with_id(ids::DIRECT)
         .with_child(with_help(text(&t("azmeet-direct-your-address"), SECTION_TITLE), "azmeet-direct-intro"))
-        .with_child(
-            Segmented::create(strings(&[
-                t("azmeet-direct-with-addresses"),
-                t("azmeet-direct-without-addresses"),
-            ]))
-            .with_selected_index(chosen)
-            .with_on_change(data.clone(), actions.direct_form)
-            .dom()
-            .with_id(ids::DIRECT_FORM),
-        )
+        .with_child(form)
         .with_child(text(
             &t(note),
             &format!("margin: 4px 0px 6px 0px; white-space: normal; {SECONDARY}"),
@@ -1422,7 +1431,7 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
                 .with_css(ROW)
                 .with_child(
                     text(
-                        &d.address.text,
+                        &address,
                         "font-size: 0.75rem; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
                          nowrap; text-overflow: ellipsis; margin-right: 6px;",
                     )
@@ -1436,8 +1445,9 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
                         .with_css("flex-shrink: 0;"),
                 ),
         );
-    // The QR code of the address, when it fits one (a long ticket does not: its text is there).
-    if let Ok(symbol) = azul_appkit::qr::QrCode::encode(d.address.text.as_bytes()) {
+    // The QR code of the address, when there is one and it fits (a long ticket does not: its text is there).
+    let symbol = Some(d.address.text.as_bytes()).filter(|address| !address.is_empty()).map(azul_appkit::qr::QrCode::encode);
+    if let Some(Ok(symbol)) = symbol {
         card = card.with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; justify-content: center; margin: 10px 0px;")

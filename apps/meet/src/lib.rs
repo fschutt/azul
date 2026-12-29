@@ -2986,12 +2986,19 @@ fn relay_only() -> bool {
     setting_on("AZMEET_RELAY_ONLY")
 }
 
+/// Whether everything this side sends goes through relays: the switch says so, or "Without IP addresses" is chosen on the
+/// direct-call screen. It is about the whole endpoint. A connection tells the other side every IP address of the endpoint as soon
+/// as it stands, so an endpoint that has some cannot keep them from one person.
+fn through_relays_only(s: &MeetState) -> bool {
+    relay_only() || s.direct.form == direct::AddressForm::WithoutAddresses
+}
+
 /// What the statistics' Network section starts with: how this side's packets may travel.
 fn transport_line(s: &MeetState) -> Option<String> {
     let room = s.room.as_ref()?;
     Some(format!(
         "Transport: {}",
-        rooms::transport_label(&room.relay, relay_only())
+        rooms::transport_label(&room.relay, through_relays_only(s))
     ))
 }
 
@@ -3227,6 +3234,7 @@ fn apply_launch_args(s: &mut MeetState) {
     s.mic_name = prefs.microphone;
     s.speaker_name = prefs.speaker;
     s.direct.recents = direct::recents_from_text(prefs.direct_calls.as_deref().unwrap_or_default());
+    s.direct.form = if prefs.relays_only { direct::AddressForm::WithoutAddresses } else { direct::AddressForm::WithAddresses };
 }
 
 pub fn start() {
@@ -3301,7 +3309,10 @@ fn room_at_start(worker: String, relay: Relay, from: &str) -> RoomSession {
 // second AzMeet writes over the files of this one.
 #[deny(unused_variables)]
 fn start_rooms(worker: String, from: &str) {
-    let relay = relay_for(&worker, store::Prefs::read(saved_settings()).relay.as_deref());
+    let saved = store::Prefs::read(saved_settings());
+    let relay = relay_for(&worker, saved.relay.as_deref());
+    // (what `through_relays_only` says once the window's state stands)
+    let relays_only = relay_only() || saved.relays_only;
     let name = display_name();
     if relay_only() && relay == Relay::Off {
         eprintln!(
@@ -3312,7 +3323,7 @@ fn start_rooms(worker: String, from: &str) {
     // For scripts: how this side's packets may travel (the relay phase of azmeet_e2e.py).
     println!(
         "AZMEET_TRANSPORT {}",
-        rooms::transport_label(&relay, relay_only())
+        rooms::transport_label(&relay, relays_only)
     );
     let wish = wish::Wish::of_start(launch_args(), setting);
     let keeper = files_root().and_then(|root| wish::keep(root, &wish));
@@ -3328,7 +3339,7 @@ fn start_rooms(worker: String, from: &str) {
     // then, "the Android context is not ready"). The start screen and the settings need no endpoint, and say nothing about one.
     eprintln!(
         "[azmeet] {name}: network not started (relays {relay:?}{}), meeting server {} ({from})",
-        if relay_only() { ", relay only" } else { "" },
+        if relays_only { ", relay only" } else { "" },
         if worker.is_empty() { "none" } else { worker.as_str() }
     );
     me.link_status = String::from("not in a meeting");

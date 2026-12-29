@@ -172,10 +172,17 @@ window).
 - **Your address.** The screen shows this computer's iroh address as text to copy and as a QR
   code, in one of two forms, said plainly next to the switch: "With direct addresses" (the
   default: the full ticket, faster, but it shows your IP addresses to whoever has it) or "Without
-  IP addresses" (the endpoint id and the relay, so a call comes through from anywhere; whoever
-  connects can see the IP addresses then, as iroh looks for a direct path. Without a relay it is
-  the bare endpoint id, by which the other computer finds this one on the local network, and only
-  there). A ticket too long for a QR code is there as text only.
+  IP addresses" (the endpoint id and the relay). A ticket too long for a QR code is there as text
+  only.
+- **Without IP addresses** is about the whole endpoint, not about the text on the screen: iroh tells
+  the other side of every connection all IP addresses of the endpoint as soon as the connection
+  stands, before anybody answers a call. So the endpoint is made anew without IP transports
+  (`IrohConfig::with_relay_only`): it has no UDP socket and knows no address of its own, and
+  everything goes through relays, in both directions, meetings too. The choice stays after a
+  restart. It costs speed, a new endpoint id (an address given out before is gone) and the local
+  network: a bare endpoint id cannot be called. It cannot change while a connection is open. It
+  needs a relay; without one nothing is bound, and the window says so. The relays see the IP
+  addresses: this side's own, and the one that the address of the other person names.
 - **Calling.** A field for the other person's address and a Call button (Cancel while it rings).
   AzMeet dials it over iroh with the configured relay (any of the three; with `--relay off`,
   direct addresses only) and, once connected, says hello: its name and its own ticket. A call

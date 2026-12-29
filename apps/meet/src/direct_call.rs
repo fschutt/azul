@@ -15,7 +15,7 @@
 //! `AZMEET_DIRECT_BUSY <name>`, `AZMEET_DIRECT_JOINED <name>`, `AZMEET_DIRECT_LEFT <name>`.
 
 use super::*;
-use crate::direct::{self, Answer, DirectMsg, Incoming, Knock, Named, Outgoing, Person, Question, Recent, RosterPeer, Way};
+use crate::direct::{self, AddressForm, Answer, DirectMsg, Incoming, Knock, Named, Outgoing, Person, Question, Recent, RosterPeer, Way};
 use crate::reachable::{Claim, Reachable};
 
 /// This endpoint's id, empty while it is not bound.
@@ -49,8 +49,16 @@ fn own_relay_ticket(s: &MeetState) -> String {
         .unwrap_or_default()
 }
 
+/// Whether this session has no relay at all (`--relay off`, a meeting server on this computer).
+fn without_relay(s: &MeetState) -> bool {
+    s.room.as_ref().is_some_and(|room| room.relay == Relay::Off)
+}
+
 /// This computer's address in the form the direct-call screen shows.
 pub(crate) fn own_address(s: &MeetState) -> direct::OwnAddress {
+    if s.direct.form == AddressForm::WithoutAddresses && without_relay(s) {
+        return direct::OwnAddress { text: String::new(), reach: direct::Reach::NoRelay };
+    }
     direct::address(s.direct.form, &own_ticket(s), &own_relay_ticket(s), &own_id(s))
 }
 
@@ -623,6 +631,7 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
         .collect();
     ui::DirectView {
         address: own_address(s),
+        form_fixed: form_fixed(s),
         copied: s.direct.copied,
         call_text: s.direct.call_text.clone(),
         calling: s.direct.outgoing.is_some(),
@@ -698,17 +707,44 @@ pub(crate) extern "C" fn on_back(mut data: RefAny, _info: CallbackInfo) -> Updat
     Update::RefreshDom
 }
 
+/// Why the form of the address cannot be changed now (a key of the texts); `None` when it can.
+fn form_fixed(s: &MeetState) -> Option<&'static str> {
+    if s.direct.form == AddressForm::WithAddresses && without_relay(s) {
+        Some("azmeet-direct-needs-relay")
+    } else if endpoint_in_use(s) || s.direct.incoming.is_some() {
+        Some("azmeet-direct-form-in-use")
+    } else {
+        None
+    }
+}
+
+/// The form of the address is chosen, and with it how this computer is connected to everybody (`through_relays_only`): the endpoint is
+/// made anew. That gives it another id and ends its connections, so nothing changes while it has one ([`form_fixed`]). The choice
+/// stands also when no endpoint can be bound for it: there is none then, and not the one from before with its IP addresses.
+pub(crate) fn choose_form(s: &mut MeetState, form: AddressForm) {
+    if form == s.direct.form || form_fixed(s).is_some() {
+        return;
+    }
+    s.direct.form = form;
+    s.direct.copied = false;
+    remember(s, |prefs| prefs.relays_only = form == AddressForm::WithoutAddresses);
+    s.endpoint = None;
+    s.direct.knocks.clear();
+    if let Some(room) = s.room.as_mut() {
+        // (this ticket names the endpoint that is gone)
+        room.ticket.clear();
+    }
+    ensure_endpoint(s, true);
+}
+
 /// "With direct addresses" / "Without IP addresses".
-pub(crate) extern "C" fn on_form(mut data: RefAny, _info: CallbackInfo, state: SegmentedState) -> Update {
+pub(crate) extern "C" fn on_form(mut data: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
-    guard.direct.form = if state.selected_index == 1 {
-        direct::AddressForm::WithoutAddresses
-    } else {
-        direct::AddressForm::WithAddresses
-    };
-    guard.direct.copied = false;
+    let form = if state.selected_index == 1 { AddressForm::WithoutAddresses } else { AddressForm::WithAddresses };
+    choose_form(&mut guard, form);
+    save_prefs(&mut guard, &mut info);
     Update::RefreshDom
 }
 
@@ -718,12 +754,14 @@ pub(crate) extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Up
         let Some(mut guard) = data.downcast_mut::<MeetState>() else {
             return Update::DoNothing;
         };
+        let address = own_address(&guard).text;
+        // (there is none yet while the relay is not reached)
+        if address.is_empty() {
+            return Update::DoNothing;
+        }
         guard.direct.copied = true;
-        own_address(&guard).text
+        address
     };
-    if address.is_empty() {
-        return Update::DoNothing;
-    }
     copy_text(&mut info, &address);
     Update::RefreshDom
 }
@@ -782,6 +820,11 @@ fn dial(s: &mut MeetState) -> Update {
     let who = Reachable::in_address(&endpoint, &address);
     if who.as_ref().is_some_and(|who| who.is(&own_id(s))) {
         s.direct.note = Text::key("azmeet-direct-yourself");
+        return Update::RefreshDom;
+    }
+    // A bare id is found on the local network, where an endpoint without IP addresses is not.
+    if through_relays_only(s) && who.as_ref().is_some_and(|who| who.is(who.address())) {
+        s.direct.note = Text::key("azmeet-direct-address-needs-relay");
         return Update::RefreshDom;
     }
     let Some(who) = who.filter(|who| endpoint.connect(who.address())) else {

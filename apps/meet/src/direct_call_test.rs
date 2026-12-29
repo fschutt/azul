@@ -153,18 +153,107 @@ fn an_address_that_names_somebody_else_is_not_kept_as_bens() {
     }
 }
 
-/// Without a relay the address is the bare id, and the note says that it is for the same network.
+/// Without a relay nobody can be reached without an IP address: the screen shows no address then, and says why.
 #[test]
 fn the_screen_says_how_far_the_address_reaches() {
     let _words = crate::l10n::in_english();
     let mut s = MeetState::new("Ada", make_kit());
     s.endpoint = Some(quiet_endpoint());
-    s.direct.form = direct::AddressForm::WithoutAddresses;
-    assert_eq!(view(&s).address, direct::OwnAddress { text: own_id(&s), reach: direct::Reach::SameNetwork });
-    s.direct.form = direct::AddressForm::WithAddresses;
+    s.direct.form = AddressForm::WithoutAddresses;
+    assert_eq!(view(&s).address, direct::OwnAddress { text: String::new(), reach: direct::Reach::RelayAwaited });
+    s.room = Some(RoomSession::new(String::new(), Relay::Off));
+    assert_eq!(view(&s).address, direct::OwnAddress { text: String::new(), reach: direct::Reach::NoRelay });
+    assert_eq!(view(&s).form_fixed, None, "the other form is there to choose");
+    s.direct.form = AddressForm::WithAddresses;
+    assert_eq!(view(&s).form_fixed, Some("azmeet-direct-needs-relay"));
     // (which addresses the ticket holds may change from one moment to the next)
     let shown = view(&s).address;
     assert!(shown.reach == direct::Reach::Direct && shown.text != own_id(&s), "{shown:?}");
+}
+
+/// A relay that never answers (the discard port): binding does not wait for it.
+const SILENT_RELAY: &str = "http://127.0.0.1:9";
+
+/// Ada's window with the relay `relay` and an endpoint, as when she opens the direct-call screen.
+fn with_relay(relay: Relay) -> MeetState {
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(RoomSession::new(String::new(), relay));
+    assert!(ensure_endpoint(&mut s, false));
+    s
+}
+
+/// How many addresses `ticket` has besides the endpoint id: of the relay and of the computer. A ticket is "endpoint" and, in base32,
+/// a zero, the 32 bytes of the id, the number of addresses, the addresses.
+fn addresses_in(ticket: &str) -> u8 {
+    let letters = ticket.strip_prefix("endpoint").expect("a ticket");
+    let mut bits = letters.bytes().flat_map(|letter| {
+        let five = match letter {
+            b'a'..=b'z' => letter - b'a',
+            _ => letter - b'2' + 26,
+        };
+        (0..5).rev().map(move |bit| five >> bit & 1)
+    });
+    let mut bytes = std::iter::from_fn(|| Some(bits.by_ref().take(8).fold(0u8, |byte, bit| byte << 1 | bit)));
+    bytes.nth(33).expect("the number of addresses")
+}
+
+/// Waits until `endpoint` has found the IP addresses of this computer.
+fn until_it_tells_its_addresses(endpoint: &IrohEndpoint) {
+    // (at the latest its loopback address; a minute of looking is a computer without a network at all)
+    let found = (0..3_000).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        addresses_in(endpoint.ticket().as_str()) > 0
+    });
+    assert!(found, "{}", endpoint.ticket().as_str());
+}
+
+/// "Without IP addresses" is about the whole endpoint: whoever Ada calls, whoever calls her, whom they bring in and the meeting server
+/// get the ticket of it, and a connection tells the other side the same addresses.
+#[test]
+fn without_ip_addresses_there_is_none_that_anybody_could_get() {
+    let _words = crate::l10n::in_english();
+    let mut s = with_relay(Relay::Custom(SILENT_RELAY.to_string()));
+    until_it_tells_its_addresses(s.endpoint.as_ref().expect("bound"));
+    let before = own_id(&s);
+    choose_form(&mut s, AddressForm::WithoutAddresses);
+    assert!(s.endpoint.is_some() && own_id(&s) != before, "another endpoint");
+    assert!(kit_prefs(&s.kit).relays_only, "also after a restart");
+    // As much time as another endpoint takes to find them: this one still has none, for no call and on no page.
+    until_it_tells_its_addresses(&IrohEndpoint::bind(IrohConfig::create(ALPN).with_relay_mode(IrohRelayMode::Disabled).with_local_discovery(false)));
+    assert_eq!(addresses_in(&own_ticket(&s)), 0);
+    assert_eq!(own_address(&s).text, "", "the relay is not reached: there is no address yet");
+}
+
+/// The endpoint made anew ends every connection of the one before.
+#[test]
+fn the_form_does_not_change_while_a_connection_is_open() {
+    let _words = crate::l10n::in_english();
+    let mut s = with_relay(Relay::Custom(SILENT_RELAY.to_string()));
+    let before = own_id(&s);
+    s.direct.knocks.push(knock(7, BEN));
+    on_message(&mut s, 7, hello());
+    assert_eq!(view(&s).form_fixed, Some("azmeet-direct-form-in-use"), "Ben calls");
+    choose_form(&mut s, AddressForm::WithoutAddresses);
+    assert_eq!((s.direct.form, own_id(&s)), (AddressForm::WithAddresses, before));
+    assert!(s.direct.incoming.is_some() && !kit_prefs(&s.kit).relays_only);
+}
+
+/// The choice is there from the last time, and AzMeet runs without a relay now: an endpoint with IP addresses would break it.
+#[test]
+fn without_ip_addresses_and_without_a_relay_nothing_is_bound() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(RoomSession::new(String::new(), Relay::Off));
+    s.direct.form = AddressForm::WithoutAddresses;
+    assert!(!ensure_endpoint(&mut s, true) && s.endpoint.is_none());
+    assert_eq!(t_text(&s.notice), t("azmeet-direct-needs-relay"));
+    // a bare id is found on the local network, where this endpoint is not
+    let mut s = with_relay(Relay::Custom(SILENT_RELAY.to_string()));
+    s.direct.form = AddressForm::WithoutAddresses;
+    s.direct.call_text = BEN.to_string();
+    assert_eq!(dial(&mut s), Update::RefreshDom);
+    assert!(s.direct.outgoing.is_none());
+    assert_eq!(t_text(&s.direct.note), t("azmeet-direct-address-needs-relay"));
 }
 
 /// The relay is known only after the screen opened: the address on it is the one without the relay until the window changes.

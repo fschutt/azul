@@ -192,14 +192,15 @@ pub fn same_name(one: &str, other: &str) -> bool {
     compared(one) == compared(other)
 }
 
-/// Which form of this computer's address the dialog shows.
+/// Which form of this computer's address the dialog shows, and with it how this computer is connected to everybody.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AddressForm {
     /// The full ticket: the endpoint id, the relay and the direct addresses. Faster to reach,
     /// but it shows this computer's IP addresses to whoever has it.
     #[default]
     WithAddresses,
-    /// The endpoint id and the relay: no IP address in it.
+    /// The endpoint id and the relay. The endpoint has no IP transport then: everything goes through relays, in both directions,
+    /// and no other person learns an IP address of this computer, neither from the address nor from a connection.
     WithoutAddresses,
 }
 
@@ -211,9 +212,10 @@ pub enum Reach {
     Direct,
     /// Through the relay, from anywhere.
     ThroughRelay,
-    /// The address is the bare endpoint id, as this computer has no relay: the other side finds it by looking on the local network,
-    /// and only there.
-    SameNetwork,
+    /// Through the relay, once this computer has reached it. There is no address before that.
+    RelayAwaited,
+    /// Not at all: an address without IP addresses needs a relay, and this computer uses none.
+    NoRelay,
 }
 
 /// This computer's address as the dialog shows it.
@@ -223,14 +225,14 @@ pub struct OwnAddress {
     pub reach: Reach,
 }
 
-/// This computer's address in `form`, from its `ticket`, its ticket without IP addresses (`relay_ticket`, empty without a relay)
-/// and its endpoint `id`.
+/// This computer's address in `form`, from its `ticket`, its ticket with the relay alone (`relay_ticket`, empty before the relay is
+/// reached) and its endpoint `id`.
 #[must_use]
 pub fn address(form: AddressForm, ticket: &str, relay_ticket: &str, id: &str) -> OwnAddress {
     let (text, reach) = match form {
         AddressForm::WithAddresses if ticket.is_empty() => (id, Reach::Direct),
         AddressForm::WithAddresses => (ticket, Reach::Direct),
-        AddressForm::WithoutAddresses if relay_ticket.is_empty() => (id, Reach::SameNetwork),
+        AddressForm::WithoutAddresses if relay_ticket.is_empty() => ("", Reach::RelayAwaited),
         AddressForm::WithoutAddresses => (relay_ticket, Reach::ThroughRelay),
     };
     OwnAddress { text: text.to_string(), reach }
@@ -443,7 +445,7 @@ pub struct Knock {
 pub struct DirectState {
     /// The direct-call screen shows (Settings > Meetings > "Direct call...").
     pub open: bool,
-    /// Which form of this computer's address the screen shows.
+    /// Which form of this computer's address the screen shows ([`AddressForm`]: the endpoint is bound for it).
     pub form: AddressForm,
     /// The Call field as typed.
     pub call_text: String,
@@ -585,14 +587,14 @@ mod tests {
     }
 
     #[test]
-    fn the_address_without_ip_addresses_has_the_relay_or_says_that_it_is_for_the_same_network() {
+    fn the_address_without_ip_addresses_is_the_relays_and_there_is_none_before_it_is_reached() {
         let shown = |form, ticket: &str, relay_ticket: &str| {
             let own = address(form, ticket, relay_ticket, ADA);
             (own.text, own.reach)
         };
         assert_eq!(shown(AddressForm::WithAddresses, "endpointxyz", "endpointrelay"), ("endpointxyz".into(), Reach::Direct));
         assert_eq!(shown(AddressForm::WithoutAddresses, "endpointxyz", "endpointrelay"), ("endpointrelay".into(), Reach::ThroughRelay));
-        assert_eq!(shown(AddressForm::WithoutAddresses, "endpointxyz", ""), (ADA.into(), Reach::SameNetwork));
+        assert_eq!(shown(AddressForm::WithoutAddresses, "endpointxyz", ""), (String::new(), Reach::RelayAwaited));
         assert_eq!(shown(AddressForm::WithAddresses, "", ""), (ADA.into(), Reach::Direct), "no ticket yet: the id");
     }
 
