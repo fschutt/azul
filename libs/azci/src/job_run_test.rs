@@ -1403,10 +1403,12 @@ fn a_step_with_a_multi_line_argument_runs_in_a_guest_as_on_a_native_node() {
     let workflow = of(MULTI_LINE_STEPS);
     for job in ["test_lib_e2e_build", "rubygems"] {
         let plan = plan(&workflow, job_of(&workflow, job), Unknown::Skip, Path::new("/there-is-no-such-checkout")).unwrap();
+        // the first job compiles azul-layout, which is over the memory of a guest: with `keep_going` it runs there all the same
+        let options = Options { keep_going: true, ..Options::default() };
         for place in [Place::Guest, Place::Native] {
             let mut exec = Fake::new(&format!("multi-{job}"), place, Vec::new());
-            let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut exec, &Options::default(), &[]);
-            assert_eq!((report.steps[0].end, exec.commands.len()), (StepEnd::Passed, 1), "{job}");
+            let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut exec, &options, &[]);
+            assert_eq!((report.steps[0].end, exec.commands.len()), (StepEnd::Passed, 1), "{job}: {}", report.steps[0].reason);
         }
     }
 }

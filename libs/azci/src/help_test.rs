@@ -377,12 +377,13 @@ fn negative(sentence: &str) -> bool {
         .any(|w| matches!(w.as_str(), "not" | "no" | "never" | "nothing" | "neither" | "nor" | "without" | "cannot" | "can't" | "doesn't" | "don't" | "didn't" | "isn't" | "won't"))
 }
 
-/// Sentences that keep a negative word, each with the reason. The names of two verdicts that azci check prints, and a value of a flag.
-static ALLOWED: [(&str, &str); 4] = [
+/// Sentences that keep a negative word, each with the reason. The names of two verdicts that azci check prints, a value of a flag and the name of a variable.
+static ALLOWED: [(&str, &str); 5] = [
     ("it sees no keys of other users and no process that lives for less than half a second.", "whoever relies on the watch has to know what gets past it"),
     ("needs a tool the store does not have", "the name of a verdict, which azci check prints for a job in the same words"),
     ("cannot be told from the file alone", "the name of a verdict, which azci check prints for a job in the same words"),
     ("MODE is ask (the default; it shows the command and asks once), yes (it runs the command) or no (it prints the command)", "no is one of the three values of the flag"),
+    ("AZCI_NATIVE_WITHOUT=landlock also takes a kernel that lacks Landlock.", "without is a part of the name of the variable"),
 ];
 
 /// Every string of the product text that is prose: the sentences of the table, the skill, the hint of an agent and the tools of the
