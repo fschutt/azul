@@ -737,6 +737,9 @@ fn x_delta_money_apps_19_a_book_whose_ladders_all_fail_the_chain_is_an_error_not
         // a signed row nothing vouches for
         let row = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(7, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
         ctl.client.execute(row, vec![]).await.unwrap();
+        super::map::key_init(&ctl, "trial")
+            .await
+            .expect("the key that checks the row");
         let err = ladder_tier_ids(&ctl, "trial")
             .await
             .expect_err("a book that refused every ladder is not an empty book");
@@ -863,5 +866,196 @@ fn x_delta_ops_cmd_32_the_plans_of_a_draft_delete_and_a_rates_reset_name_what_go
             !plan.is_destructive() && plan.targets().is_empty(),
             "{plan:?}"
         );
+    });
+}
+
+// ---- the signed rows and the key that checks them ----------------------------------------------
+
+/// The tables of signed prices, each with the column that numbers its rows.
+const SIGNED: [(&str, &str); 3] = [
+    ("price_ladders", "version"),
+    ("price_changes", "id"),
+    ("competitor_tables", "version"),
+];
+
+/// Writes row 7 of `table` with `sig` where the signature stands: whoever can write to the database
+/// can do that.
+async fn plant(ctl: &super::control::Ctl, table: &str, number: &str, sig: Option<&str>) {
+    let insert = format!(
+        "insert into {table}({number}, body, hash, key_gen, sig, created_at) values(7, '{{}}', 'not-a-hash', 0, ?, 0)"
+    );
+    ctl.client
+        .execute(&insert, azlin_proto::args![sig.map(String::from)])
+        .await
+        .expect("the row");
+}
+
+/// Reads `table` as the commands do and answers how many rows were refused. None of them counted.
+async fn refused_rows(ctl: &super::control::Ctl, table: &str) -> anyhow::Result<usize> {
+    if table == "competitor_tables" {
+        let (good, refused) = competitor_tables(ctl, "trial").await?;
+        assert!(good.is_empty(), "{table}: {good:?}");
+        return Ok(refused.len());
+    }
+    let (good, refused) = super::prices::book(ctl, "trial").await?;
+    assert!(
+        good.ladders.is_empty() && good.changes.is_empty(),
+        "{table}: {good:?}"
+    );
+    Ok(refused.len())
+}
+
+/// `r` stopped because this computer has no map key, and the error says which one and where to get
+/// it.
+fn names_the_missing_key<T>(r: anyhow::Result<T>, what: &str) {
+    let Err(e) = r else {
+        panic!("{what}: a row that nobody checked was taken for no row")
+    };
+    let said = format!("{e:#}");
+    assert_eq!(
+        super::out::kind_of(&e),
+        super::out::NOT_CONFIGURED,
+        "{said}"
+    );
+    assert!(
+        said.contains("no map key of trial")
+            && said.contains("copy `trial/map-key` from the keychain of the computer that made it"),
+        "{what}: {said}"
+    );
+}
+
+/// In a new environment nobody has signed a price and nobody has made the map key: every reader of
+/// the prices ended with "no map key", also `prices apply`, which makes the key.
+#[test]
+fn without_a_price_row_no_key_is_asked_for_and_no_price_is_set() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for (table, _) in SIGNED {
+            let refused = refused_rows(&ctl, table).await.expect("nothing to check");
+            assert_eq!(refused, 0, "{table}");
+        }
+        let shown = show(&ctl, "trial").await.expect("nothing to check");
+        let text = show_text(&shown);
+        assert!(text.starts_with("no price is set"), "{text}");
+    });
+}
+
+/// The prices were signed on another computer. This one cannot say whether they are ours, so it says
+/// that, and not that there are none.
+#[test]
+fn a_signed_price_on_a_computer_without_the_map_key_is_refused_and_the_key_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let row = prices::sign_ladder(&MapKey::from_seed(0, [3; 32]), &decided(1, 0), 0)
+            .expect("signed on the other computer");
+        ctl.client
+            .execute(
+                "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(1, ?, ?, ?, ?, 0)",
+                azlin_proto::args![row.body, row.hash, row.key_gen, row.sig],
+            )
+            .await
+            .expect("the row");
+        names_the_missing_key(super::prices::book(&ctl, "trial").await, "the book");
+        names_the_missing_key(active_ladder(&ctl, "trial").await, "the active ladder");
+        names_the_missing_key(ladder_tier_ids(&ctl, "trial").await, "the tiers");
+        names_the_missing_key(show(&ctl, "trial").await, "prices show");
+    });
+}
+
+/// Somebody who can write to the database adds a price without a signature, or with one of his own.
+#[test]
+fn an_unsigned_or_wrongly_signed_price_is_refused_with_the_map_key_and_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let rows = || {
+            let sigs = [None, Some("not-a-signature")];
+            SIGNED
+                .into_iter()
+                .flat_map(move |at| sigs.into_iter().map(move |sig| (at, sig)))
+        };
+        for ((table, number), sig) in rows() {
+            plant(&ctl, table, number, sig).await;
+            names_the_missing_key(refused_rows(&ctl, table).await, table);
+            forget(&ctl, table).await;
+        }
+        super::map::key_init(&ctl, "trial").await.expect("the key");
+        for ((table, number), sig) in rows() {
+            plant(&ctl, table, number, sig).await;
+            let refused = refused_rows(&ctl, table).await.expect("the key is here");
+            assert_eq!(refused, 1, "{table} {sig:?}");
+            forget(&ctl, table).await;
+        }
+    });
+}
+
+async fn forget(ctl: &super::control::Ctl, table: &str) {
+    ctl.client
+        .execute(&format!("delete from {table}"), vec![])
+        .await
+        .expect("deleted");
+}
+
+/// A table that is gone is no table without rows, whether this computer has the map key or not.
+#[test]
+fn prices_that_cannot_be_read_are_an_error_and_never_no_price() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for with_key in [false, true] {
+            if with_key {
+                super::map::key_init(&ctl, "trial").await.expect("the key");
+            }
+            for (table, _) in SIGNED {
+                ctl.client
+                    .execute(&format!("drop table {table}"), vec![])
+                    .await
+                    .expect("dropped");
+                let e = refused_rows(&ctl, table)
+                    .await
+                    .expect_err("the table is gone");
+                let said = format!("{e:#}");
+                assert!(
+                    said.contains(table) && said.contains("azctl schema apply"),
+                    "{said}"
+                );
+                ctl.apply_schema().await.unwrap();
+            }
+        }
+    });
+}
+
+/// The local environment asks nobody to make a key first.
+#[test]
+fn the_first_prices_apply_in_dev_makes_the_map_key() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "dev", |ctl| async move {
+        let (_, hash) = seeded(&ctl).await;
+        assert!(
+            super::map::own_anchor("dev").is_none(),
+            "setup: nobody has made a key"
+        );
+        let cfg = super::config::CtlConfig::default();
+        apply(
+            &cfg,
+            &ctl,
+            "dev",
+            "decided",
+            None,
+            None,
+            None,
+            true,
+            false,
+            Some(&hash),
+        )
+        .await
+        .expect("signed with the key it made");
+        assert!(super::map::own_anchor("dev").is_some(), "the key is here");
+        let (book, refused) = super::prices::book(&ctl, "dev")
+            .await
+            .expect("the key is here");
+        assert_eq!(book.ladders.len(), 1, "{refused:?}");
     });
 }
