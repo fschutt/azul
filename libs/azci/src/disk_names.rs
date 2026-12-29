@@ -76,6 +76,15 @@ pub fn check_beside(place: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// What a list put to a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brought {
+    File,
+    Link,
+    /// The name is free, a folder is there, or what is there was in the folder before.
+    Nothing,
+}
+
 /// The names of a list that were put into a folder, and which thing of the disk each one is.
 pub struct DiskNames {
     folder: PathBuf,
@@ -124,6 +133,19 @@ impl DiskNames {
         self.way.clear();
         self.way.push_str(name.rsplit_once('/').map_or("", |(folder, _)| folder));
         Ok(())
+    }
+
+    /// What stands at `name`, seen from the list.
+    pub fn brought(&self, name: &str) -> Result<Brought, String> {
+        let place = self.folder.join(name);
+        let failed = |e: io::Error| format!("{name:?}: {e}");
+        match here(&place).map_err(failed)? {
+            Some(there) if self.of_thing.contains_key(&there.thing) => {
+                let is_link = fs::symlink_metadata(&place).map_err(failed)?.file_type().is_symlink();
+                Ok(if is_link { Brought::Link } else { Brought::File })
+            }
+            Some(_) | None => Ok(Brought::Nothing),
+        }
     }
 
     /// The entry of another name that is this file or link.
