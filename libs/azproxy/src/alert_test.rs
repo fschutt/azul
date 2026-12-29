@@ -41,6 +41,17 @@ fn the_dns_hook_of_a_website_is_known_below_the_proxy_only() {
     assert!(!host.is_named(&service("azrun"), words) && !host.is_named(&service("azproxy"), "/bin/sh /opt/other.sh present example.org abc"));
 }
 
+/// systemd starts the watch again a second after its goodbye, so the stop follows at once.
+#[cfg(feature = "install")]
+#[test]
+fn the_watch_is_stopped_right_behind_its_goodbye() {
+    let text = from_afar::script_of(&Instance::new(Some("shop")).unwrap(), Switch::Off);
+    let lines: Vec<&str> = text.lines().skip_while(|line| !line.contains("alert-azproxy-shop.service\" ]; then")).skip(1).collect();
+    assert_eq!(lines[0], "$SUDO systemctl disable alert-azproxy-shop.service");
+    assert!(lines[1].starts_with("$AS \"/usr/local/bin/azproxy\" alert stop --root '/var/lib/azproxy-shop'"), "{text}");
+    assert_eq!(lines[2], "$SUDO systemctl stop alert-azproxy-shop.service");
+}
+
 /// The program of the test prints the words that it is started with.
 #[cfg(all(feature = "server", target_os = "linux"))]
 #[test]

@@ -379,6 +379,8 @@ fn the_watch_says_goodbye_and_stops_before_the_proxy_does() {
     let asked = machine.asked();
     let at = |line: &str| asked.lines().position(|asked| asked == line).unwrap_or_else(|| panic!("{line}: {asked}"));
     let goodbye = at(&format!("azproxy alert stop --root {}/var/lib/azproxy", machine.root()));
+    // nothing that may take a second stands between the goodbye and the stop: systemd starts the watch again after that time
+    assert_eq!((at("systemctl disable alert-azproxy.service"), at("systemctl stop alert-azproxy.service")), (goodbye - 1, goodbye + 1), "{asked}");
     let (watch, proxy) = (at("systemctl disable --now alert-azproxy.service"), at("systemctl disable --now azproxy.service"));
     assert!(goodbye < watch && watch < proxy && proxy < at("userdel azproxy"), "{asked}");
     assert!(!machine.there("etc/systemd/system/alert-azproxy.service") && !said.contains("SHARED="), "{said}");

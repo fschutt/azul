@@ -203,10 +203,13 @@ again() {{
 }}
 # a connection that ends here leaves the server as it was
 trap 'again; exit 45' HUP INT TERM
-# The watch is told first that it ends: it takes the decoy files away that it put into the folders of keys, and tells the owner.
+# The watch is told first that it ends: it takes the decoy files away that it put into the folders of keys, and tells the owner. systemd starts it
+# again a second later, so it is stopped right behind that; `disable`, which may take longer, comes before. What failed here, the loop below does again.
 if is_there "$WUNIT"; then
+  ctl disable "$WATCH" >/dev/null 2>&1 || true # drop: the loop below says it
   # drop: a watch that does not run says no goodbye
   $AS "$BIN" alert {STOP} --root "$ROOT" </dev/null >/dev/null 2>&1 || true
+  ctl stop "$WATCH" >/dev/null 2>&1 || true # drop: the loop below says it
 fi
 for S in $WATCH $SERVICE $RUNNER; do
   case "$S" in "$SERVICE") FILE="$UNIT";; "$RUNNER") FILE="$RUNIT";; *) FILE="$WUNIT";; esac

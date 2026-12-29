@@ -451,19 +451,20 @@ mod from_afar {
             trust_host(self.ssh, self.home, host, record.ssh_port, None, &mut never)?;
             Ok(remote)
         }
+    }
 
-        /// The script that makes the service of the watch on a server, or takes it away.
-        fn script(&self, name: &str, to: Switch) -> Result<String, Failure> {
-            let instance = self.home.record(name)?.server()?;
-            let service = instance.watch_service();
-            let (folder, systemctl) = (instance.unit_path().rsplit_once('/').map_or_else(String::new, |(folder, _)| folder.to_string()), instance.systemctl());
-            // a unit of the user names the home itself
-            let root = instance.root().replace("$HOME", "%h");
-            let begin = format!("set -eu\n{}", instance.privilege());
-            Ok(match to {
-                Switch::On => format!("{begin}$SUDO mkdir -p \"{folder}\"\n$SUDO tee \"{folder}/{service}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_text(&root, &instance)),
-                Switch::Off => format!("{begin}if [ -f \"{folder}/{service}\" ]; then\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} disable --now {service}\n$SUDO rm -f -- \"{folder}/{service}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
-            })
+    /// The script that makes the service of the watch on a server, or takes it away. systemd starts a watch again a second after it ended by itself. So
+    /// `off` disables the service first, which may take that long, and stops it right behind the goodbye of the watch: that one takes away the decoy
+    /// files in the folders of keys, and a watch that began again would put them back.
+    pub(super) fn script_of(instance: &crate::unit::Instance, to: Switch) -> String {
+        let service = instance.watch_service();
+        let (folder, systemctl) = (instance.unit_path().rsplit_once('/').map_or_else(String::new, |(folder, _)| folder.to_string()), instance.systemctl());
+        // a unit of the user names the home itself
+        let root = instance.root().replace("$HOME", "%h");
+        let begin = format!("set -eu\n{}", instance.privilege());
+        match to {
+            Switch::On => format!("{begin}$SUDO mkdir -p \"{folder}\"\n$SUDO tee \"{folder}/{service}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_text(&root, instance)),
+            Switch::Off => format!("{begin}if [ -f \"{folder}/{service}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{folder}/{service}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
         }
     }
 
@@ -490,7 +491,7 @@ mod from_afar {
             self.names
                 .iter()
                 .map(|name| {
-                    let step = self.script(name, to).and_then(|script| self.remote(name)?.run_ok(&script, SCRIPT_SECONDS, "the service of the watch"));
+                    let step = self.home.record(name).and_then(|record| self.remote(name)?.run_ok(&script_of(&record.server()?, to), SCRIPT_SECONDS, "the service of the watch"));
                     let word = match to {
                         Switch::On => "the watch runs",
                         Switch::Off => "the watch is off",
