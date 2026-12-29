@@ -126,7 +126,9 @@ async fn a_request_after_the_other_end_closed_goes_on_a_new_connection() {
 async fn a_request_out_of_time_does_not_end_the_connection_that_is_opening() {
     let addr = echo().await;
     let conns = Conns::new(None);
-    let late = conns.ask(2, &addr, request(b"hello"), Instant::now()).await;
+    // The time ended a second ago. A timer rounds up to the next millisecond, so with `now` the connection and the request can still get through in time.
+    let ended = Instant::now() - Duration::from_secs(1);
+    let late = conns.ask(2, &addr, request(b"hello"), ended).await;
     assert!(matches!(late, Err(ClusterError::Unsent(_))), "{late:?}");
     let opened = conns.lines().get(&2).unwrap().opened;
     assert_eq!(ask(&conns, &addr).await.unwrap().1, "hello");
