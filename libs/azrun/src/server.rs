@@ -221,7 +221,7 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool, counted: Cou
 }
 
 /// Until here a read of `stream` ended after `read-seconds` of the runner, the time for a head. From here on it ends after the time that the proxy
-/// gives the body of this request.
+/// gives the body of this request, when it says one.
 fn wait_for_body(stream: &UnixStream, request: &http::Request) {
     if let Some(pause) = crate::bridge::pause_of(request) {
         // Zero seconds would switch the limit off.

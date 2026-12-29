@@ -39,23 +39,35 @@ fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> Request {
 }
 
 #[test]
-fn the_runner_waits_for_a_body_as_long_as_the_proxy_says_and_has_no_time_of_its_own() {
-    let of = |seconds: &str| Request { headers: vec![(crate::bridge::PAUSE.to_string(), seconds.to_string())], ..request("POST", "/echo", &[]) };
-    for (seconds, whole) in [("30", false), ("60", true)] {
+fn the_runner_waits_for_a_body_as_long_as_the_proxy_says_and_its_own_time_counts_only_when_the_proxy_says_none() {
+    let of = |said: Option<&str>| Request { headers: said.map(|seconds| (crate::bridge::PAUSE.to_string(), seconds.to_string())).into_iter().collect(), ..request("POST", "/echo", &[]) };
+    // What the proxy says, the time of the runner, and whether an upload that stops for 45 seconds arrives whole.
+    for (said, own, whole) in [(Some("30"), 60, false), (Some("60"), 30, true), (None, 30, false), (None, 60, true), (Some("soon"), 60, true)] {
         let (mut visitor, clock) = pauses(&[0, 45, 0]);
-        let mut body = body_of(&of(seconds), &Framing::Fixed(30), &mut visitor, clock).unwrap();
-        let came = http::copy_fixed(&mut body, 30, &mut Vec::new());
-        assert_eq!((came.is_ok(), came.is_err_and(|error| error.is_timeout())), (whole, !whole), "{seconds} seconds");
+        let came = http::copy_fixed(&mut body_of(&of(said), &mut visitor, Duration::from_secs(own), clock), 30, &mut Vec::new());
+        assert_eq!((came.is_ok(), came.is_err_and(|error| error.is_timeout())), (whole, !whole), "{said:?}, {own}");
     }
-    for unread in ["", "soon", "-1"] {
-        assert!(body_of(&of(unread), &Framing::Fixed(30), &mut Cursor::new(b"abc"), Instant::now).is_none(), "{unread:?}");
-    }
+}
+
+/// During an update the runner is new for a moment and the proxy is not: an upload of that moment goes through.
+#[test]
+fn an_upload_from_an_older_proxy_goes_through_and_the_log_says_whose_time_counted() {
     let rig = rig(test_limits());
     let runner = live(&rig, "memory_mb = 64");
-    let silent = Request { headers: vec![("X-Azrun-Site".to_string(), "blog.test".to_string()), ("Content-Length".to_string(), "3".to_string())], ..request("POST", "/echo", &[]) };
-    let (head, body, _) = visit(&runner, &silent, b"abc");
-    assert_eq!(status_of(&head), 400);
-    assert!(String::from_utf8_lossy(&body).contains(crate::bridge::PAUSE), "the refusal names what is missing");
+    let told = |runner: &Runner| runner.lookup("blog.test", None).unwrap().logs().tail(50).iter().filter(|line| line.contains(crate::bridge::PAUSE)).count();
+    let (head, _, _) = visit(&runner, &request("POST", "/echo", &[("Content-Length", "3")]), b"abc");
+    assert_eq!((status_of(&head), told(&runner)), (200, 0), "a proxy of today says it");
+    let older = |length: &[(&str, &str)]| {
+        let mut request = request("POST", "/echo", length);
+        request.headers.retain(|(name, _)| name != crate::bridge::PAUSE);
+        request
+    };
+    let (head, body, _) = visit(&runner, &older(&[("Content-Length", "3")]), b"abc");
+    assert!(status_of(&head) == 200 && body.ends_with(b"abc"), "{head}");
+    assert_eq!(told(&runner), 1);
+    let (head, _, _) = visit(&runner, &older(&[]), b"");
+    assert_eq!((status_of(&head), told(&runner)), (200, 1), "a request without a body has no pause to speak of");
+    runner.shutdown();
 }
 
 /// Serves a request whose body is `body`; returns the head, the body of the answer and whether the request body was read.
