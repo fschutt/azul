@@ -15,6 +15,7 @@ azdrive-transfer-left = { $count ->
         [one] Der Ordner „{ $name }“ bleibt, weil er nicht leer ist.
        *[other] { $count } Ordner (zum Beispiel „{ $name }“) bleiben, weil sie nicht leer sind.
     }
+azdrive-transfer-git-settings = Einstellungen und Hooks des Git-Repositorys bleiben auf dem Laufwerk.
 
 ## Menüband und Datei-Menü
 azdrive-file-about = Info zu AzDrive

@@ -661,7 +661,7 @@ impl SyncStates {
             return Vec::new();
         }
         let here = self.files.iter().filter(|(_, r)| r.here()).map(|(key, _)| key.clone()).collect();
-        let repositories = super::repositories::Repositories::of(&here, &super::RemoteIndex::empty());
+        let repositories = super::repositories::of(&here, &super::RemoteIndex::empty());
         let mut candidates: Vec<(&String, &FileRecord)> = self
             .files
             .iter()
