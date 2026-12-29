@@ -297,7 +297,7 @@ pub fn means_no_acls(code: i32) -> bool {
 
 #[cfg(windows)]
 pub use sys::{
-    file_system_name, final_path, free_space, fstat, lstat, make_private, open_dir, rename,
+    file_system_name, final_path, free_space, fstat, info, lstat, make_private, open_dir, rename,
     resolved, stat,
 };
 
@@ -547,7 +547,12 @@ mod sys {
 
     /// The `fstat` of an open file.
     pub fn fstat(file: &File) -> io::Result<Stat> {
-        info_of_handle(file.as_raw_handle()).map(|info| info.stat())
+        info(file).map(|info| info.stat())
+    }
+
+    /// What the system says of an open file, with its attributes and its reparse tag.
+    pub fn info(file: &File) -> io::Result<Info> {
+        info_of_handle(file.as_raw_handle())
     }
 
     /// The bytes free for this user on the disk of `path` (quotas counted). `path` is a folder of the

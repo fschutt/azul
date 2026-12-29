@@ -139,6 +139,7 @@ pub mod verbs;
 pub mod watcher;
 /// What std does not tell on Windows - a file's identity and change time, the free space and the file
 /// system of a disk, a rename written through -; its model is built and tested on every host.
+#[cfg(any(windows, test))]
 pub(crate) use azlin_beneath::win;
 /// Extended attributes carried with a copy on this computer (Finder tags and labels, the resource
 /// fork, `user.*` attributes): a Move whose copy would lose them keeps its source.
