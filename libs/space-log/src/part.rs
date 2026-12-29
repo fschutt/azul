@@ -46,6 +46,9 @@ pub struct Part {
     pub ours: Ours,
     /// An entry of this device's side that nobody can judge and that did not stop the search. With [`PassedOver::NotShown`] the person has
     /// to hear of it.
+    ///
+    /// It never comes with [`Ours::Lost`] or [`Ours::OnAnotherHistory`]. There a restore is the reason, and the entries that only this
+    /// device has are not read.
     pub passed_over: Option<PassedOver>,
 }
 
