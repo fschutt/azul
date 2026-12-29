@@ -160,7 +160,7 @@ impl RepoFolder {
         };
         if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
             drop(file);
-            // the disk is full, for example; the error of the write is the one that is told
+            // drop: the disk is full, for example; the error of the write is the one that is told
             let _ = self.folder.remove(&place);
             return Err(self.failed(at, &error));
         }
