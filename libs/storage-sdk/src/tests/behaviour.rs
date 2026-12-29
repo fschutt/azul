@@ -492,6 +492,8 @@ fn a_started_folder_passes_until_it_is_stopped_and_pause_holds_it_back() {
     folder.resume();
     assert!(wait_for(|| arrives(&phone, &phone_local, "second.txt")), "a resumed folder sends it");
 
+    // The pass that sent it may still run. A pass that `stop` cuts leaves a folder that needs attention.
+    assert!(wait_for(|| folder.status().state == SyncFolderState::Idle), "{:?}", folder.status());
     folder.stop();
     assert_eq!(folder.status().state, SyncFolderState::Stopped);
     fs::write(local.join("third.txt"), "3").unwrap();
