@@ -29,6 +29,18 @@ pub(crate) fn put(filter: &[Step], flags: libc::c_ulong) -> io::Result<libc::c_l
     if done < 0 { Err(io::Error::last_os_error()) } else { Ok(done) }
 }
 
+/// No program that this one starts gets more rights. The kernel asks for it before a filter and before a list of Landlock.
+pub(crate) fn no_new_rights() -> io::Result<()> {
+    // SAFETY: plain numbers.
+    let done = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) };
+    if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// How many threads this process has.
+pub(crate) fn threads() -> io::Result<usize> {
+    Ok(std::fs::read_dir("/proc/self/task")?.count())
+}
+
 pub(crate) fn here() -> io::Result<Machine> {
     Machine::here().ok_or_else(|| io::ErrorKind::Unsupported.into())
 }

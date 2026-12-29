@@ -10,14 +10,14 @@ use super::*;
 
 /// How a child ended.
 #[derive(Debug, PartialEq, Eq)]
-enum End {
+pub(crate) enum End {
     Exit(i32),
     Signal(i32),
 }
 
 /// Runs `work` in a child of one thread, as `main` begins: the filter wants to be there before the threads, and the test program has some. Answers how the child
 /// ended, and what it wrote to its standard error.
-fn child(work: impl FnOnce()) -> (End, String) {
+pub(crate) fn child(work: impl FnOnce()) -> (End, String) {
     let mut ends = [0; 2];
     // SAFETY: the call writes two numbers.
     assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);

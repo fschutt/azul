@@ -16,6 +16,7 @@
 //! ([`ways::serve`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
 //!
 //! A program of our own closes a filter on itself instead ([`node`]): it knows which calls it makes, so its list is shorter, and each of them says for what.
+//! Which files and ports it reaches with them is a second lock ([`reach`], Landlock).
 
 mod details;
 pub mod kernel;
@@ -24,6 +25,9 @@ pub mod linux;
 pub mod node;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod node_linux;
+pub mod reach;
+#[cfg(target_os = "linux")]
+mod reach_linux;
 #[cfg(target_os = "linux")]
 pub mod ways;
 

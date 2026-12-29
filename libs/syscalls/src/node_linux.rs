@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    linux::{here, put},
+    linux::{here, no_new_rights, put, threads},
     name_of,
     node::{compiled, Node},
     Machine,
@@ -58,14 +58,11 @@ impl std::error::Error for NotShut {}
 pub fn shut(node: Node) -> Result<(), NotShut> {
     let at = |step: Step| move |why: io::Error| NotShut::System(step, why);
     let machine = here().map_err(at(Step::Filter))?;
-    match std::fs::read_dir("/proc/self/task").map_err(at(Step::Threads))?.count() {
+    match threads().map_err(at(Step::Threads))? {
         1 => {}
         many => return Err(NotShut::Threads(many)),
     }
-    // SAFETY: plain numbers.
-    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) } != 0 {
-        return Err(NotShut::System(Step::NoNewRights, io::Error::last_os_error()));
-    }
+    no_new_rights().map_err(at(Step::NoNewRights))?;
     listen().map_err(at(Step::Answer))?;
     put(&compiled(machine, node), 0).map_err(at(Step::Filter))?;
     try_it()
@@ -213,4 +210,4 @@ impl std::fmt::Write for Line {
 
 #[cfg(test)]
 #[path = "node_linux_test.rs"]
-mod tests;
+pub(crate) mod tests;
