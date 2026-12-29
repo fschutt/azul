@@ -194,15 +194,15 @@ fn every_cfg_dev_site_is_accounted() {
         Allow::exactly("iso/crates/azinit/src/s3d/meta/db.rs", NEEDLE, 1, "all_chunks, the simulation's read of every live chunk"),
         Allow::exactly("iso/crates/azctl/src/ctx.rs", NEEDLE, 1, "a helper only a dev build calls (dead_code allowance)"),
         Allow::exactly("iso/crates/azctl/src/lib.rs", NEEDLE, 2, "the build's name; the cluster's servers bind the loopback alone"),
-        Allow::exactly("iso/crates/azctl/src/ctl/command_spec.rs", NEEDLE, 1, "the row of `test sim`: AzCtl for a customer has no simulation in it"),
+        Allow::exactly("iso/crates/azctl/src/ctl/command_spec.rs", NEEDLE, 3, "the rows of `test sim`, `test native` and `test native-device`: AzCtl for a customer has neither the simulation nor the test with real servers in it"),
         Allow::exactly("iso/crates/azctl/src/ctl/dev.rs", NEEDLE, 1, "the shipped cluster trusts no key"),
         Allow::exactly("iso/crates/azctl/src/ctl/devsim.rs", NEEDLE, 1, "servers in VMs need a dev build's image (`vms_ok`)"),
-        Allow::exactly("iso/crates/azctl/src/ctl/mod.rs", NEEDLE, 2, "the Sim subcommand and its arm"),
+        Allow::exactly("iso/crates/azctl/src/ctl/mod.rs", NEEDLE, 6, "three subcommands and their arms: `test sim`, `test native`, and `test native-device`, the client process that `test native` starts"),
         Allow::exactly("iso/crates/azctl/src/ctl/approvers.rs", NEEDLE, 3, "a release build lists no stand-in for a phone, and signs a list with the release key"),
         Allow::exactly("iso/crates/azctl/src/ctl/release.rs", NEEDLE, 1, "a release build neither trusts nor makes the dev release keys"),
         Allow::exactly("iso/crates/azctl/src/ctl/relkey.rs", NEEDLE, 3, "the dev key and the run key are made and sign only in a dev build"),
         Allow::exactly("iso/crates/azctl/src/ctl/setup.rs", NEEDLE, 1, "the setup page says whether this is a dev build"),
-        Allow::exactly("iso/crates/azctl/src/ctl/testing/mod.rs", NEEDLE, 2, "the simulation harness modules"),
+        Allow::exactly("iso/crates/azctl/src/ctl/testing/mod.rs", NEEDLE, 3, "the simulation harness modules, and native_e2e, which runs the client library: only a dev build of azctl links it"),
     ];
     Gate {
         name: "every_cfg_dev_site_is_accounted",
