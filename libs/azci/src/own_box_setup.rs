@@ -604,10 +604,14 @@ impl<'a> Machine<'a> {
             }
             Access::Named(named) => named,
         };
-        if named.users.remove(&self.uid).is_some() {
-            own_box_access::give(copy, &Access::Named(named), self.lists)?;
-            (self.say)(&format!("{}: {} cannot start it any more", copy.display(), self.user));
+        match named.users.get(&self.uid) {
+            Some(May::Start) => {}
+            // the administrator shut this account out by hand: without that line it could start the copy through one of its groups
+            Some(May::Nothing) | None => return Ok(()),
         }
+        named.users.remove(&self.uid);
+        own_box_access::give(copy, &Access::Named(named), self.lists)?;
+        (self.say)(&format!("{}: {} cannot start it any more", copy.display(), self.user));
         Ok(())
     }
 

@@ -230,6 +230,9 @@ fn only_the_accounts_that_were_named_can_start_the_copy_and_an_update_keeps_them
     own_box_access::give(&root.join(COPY), &group, &root.lists).unwrap();
     fs::write(home(&root, "bob"), azci("1.2.0")).unwrap();
     made(&root, "bob", 1001);
+    assert_eq!(own_box_access::of(&root.join(COPY), &root.lists), Ok(group.clone()));
+    // the line that shuts Eve out is no right of hers to take back: she is in the group that can start the copy
+    taken(&root, "eve", 1002);
     assert_eq!(own_box_access::of(&root.join(COPY), &root.lists), Ok(group));
 }
 
