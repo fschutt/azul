@@ -4,7 +4,7 @@
 
 use std::{fs, io::Read, path::Path};
 
-use azul_storage::Credentials;
+use azul_storage::{trust::host_of_url, Credentials};
 use serde::Deserialize;
 
 /// The version of the link this build reads.
@@ -75,19 +75,6 @@ pub struct DriveLink {
     pub rights: String,
 }
 
-fn host_of(endpoint: &str) -> &str {
-    let rest = endpoint
-        .split_once("://")
-        .map_or(endpoint, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if let Some(inner) = authority.strip_prefix('[') {
-        return inner.split(']').next().unwrap_or("");
-    }
-    authority
-        .rsplit_once(':')
-        .map_or(authority, |(host, _)| host)
-}
-
 fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host
@@ -119,7 +106,7 @@ impl DriveLink {
             return Err("link-bad:version".to_string());
         }
         let secure = link.endpoint.starts_with("https://")
-            || (link.endpoint.starts_with("http://") && is_loopback(host_of(&link.endpoint)));
+            || (link.endpoint.starts_with("http://") && host_of_url(&link.endpoint).is_some_and(|host| is_loopback(&host)));
         if !secure
             || link.endpoint.chars().count() > MAX_FIELD_CHARS
             || link

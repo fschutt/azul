@@ -10,6 +10,7 @@ use azlin_tls::{
     trust::{Blocked, Trust},
     ClientTls,
 };
+use azul_storage::{operator::is_this_computer, trust::host_of_url};
 
 /// How long a ping may take.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,10 +58,7 @@ pub enum Kind {
 /// Whether a text can be a ping URL: https, or http to this computer, no space, not too long.
 #[must_use]
 pub fn valid_url(url: &str) -> bool {
-    let host_ok = url.strip_prefix("https://").is_some()
-        || url
-            .strip_prefix("http://")
-            .is_some_and(|rest| rest.starts_with("localhost") || rest.starts_with("127.0.0.1") || rest.starts_with("[::1]"));
+    let host_ok = url.starts_with("https://") || (url.starts_with("http://") && host_of_url(url).is_some_and(|host| is_this_computer(&host)));
     host_ok && url.len() <= 2048 && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
