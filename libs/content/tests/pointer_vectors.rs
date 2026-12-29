@@ -1,13 +1,11 @@
 //! C1: the known answers of the pointer v2 and of the chunk-list object (planning/architecture.md
 //! section 5.7 "Pointer v2"), pinned in `tests/vectors/pointer_v2.json` and `tests/vectors/chunk_list.json`.
 //!
-//! The positive vectors are five pointers, each signed with a fixed test key for a fixed space: the
-//! minimal one (an empty file), a small file in one chunk, one with every field (a time before 1970, a
-//! transform, previews, streams, attributes, labels, derived records), the same with a field of a newer
-//! minor version and a `crit` list, and the pointer of a huge file with a chunk-list object. The bytes of
-//! each are also written by the INDEPENDENT reference encoder of `pointer_common` (a mini CBOR emitter
-//! written from the documented layout), and the smallest one by HAND below; the signature is checked with
-//! the preimage spelled out and azlin-keys' public `verify`, not with the code of the module under test.
+//! The positive vectors are five pointers: the minimal one (an empty file), a small file in one chunk,
+//! one with every field (a time before 1970, a transform, previews, streams, attributes, labels, derived
+//! records), the same with a field of a newer minor version and a `crit` list, and the pointer of a huge
+//! file with a chunk-list object. The bytes of each are also written by the INDEPENDENT reference encoder of `pointer_common` (a mini CBOR emitter
+//! written from the documented layout), and the smallest one by HAND below.
 //!
 //! The negative vectors give bytes and the word of the refusal they get; their words are written here, in
 //! the table of the test, never taken from the library's answer. The files are written only under
@@ -21,8 +19,6 @@ use azlin_content::pointer::{
     decode_chunk_list, encode_chunk_list, object_name, ChunkListRef, Decoded, ObjectSealer,
     PointerV2,
 };
-use azlin_keys::sign::{signing_input, verify as keys_verify, POINTER_V2};
-use azlin_keys::VerifyAt;
 use azul_crypto::hash::blake3_256;
 use pointer_common::*;
 
@@ -30,7 +26,7 @@ use pointer_common::*;
 /// entries (keys 1, 2, 3, 4, 5, 7, 8 and 15); `v` 2; `size` 0; `mtime` `[1_700_000_000, 0]`
 /// (1_700_000_000 = 0x6553F100); `mode` 0o644 = 420 = 0x01A4; `blake3` 32 bytes of 0x10; `chunks` the empty
 /// array; `author_device` 16 bytes of 0xA1; `created_at` 1_700_000_100 = 0x6553F164.
-const MINIMAL_EMPTY_UNSIGNED: &str = concat!(
+const MINIMAL_EMPTY: &str = concat!(
     "a8",
     "0102",
     "0200",
@@ -64,47 +60,18 @@ fn outcome(bytes: &[u8]) -> String {
     }
 }
 
-/// The signature checked without the module under test: the preimage spelled out, and azlin-keys'
-/// public `verify` over `space || body`.
-fn check_signature_independently(p: &PointerV2) {
-    let mut message = space().as_bytes().to_vec();
-    message.extend_from_slice(&reference_encode(p, false));
-    assert_eq!(
-        signing_input(&POINTER_V2, &message),
-        reference_preimage(&space(), p),
-        "the preimage is domain, NUL, space id, body"
-    );
-    let sig = p.sig.expect("a signed pointer");
-    keys_verify(&POINTER_V2, &message, &author_key().verify_key(), &sig)
-        .expect("an independent verifier accepts the signature");
-}
-
 #[test]
 fn c1_the_smallest_pointer_by_hand() {
     // The bytes written by hand are what the library writes and the reference encoder writes.
-    let expected = from_hex(MINIMAL_EMPTY_UNSIGNED);
+    let expected = from_hex(MINIMAL_EMPTY);
     let p = minimal_empty();
-    assert_eq!(
-        reference_encode(&p, false),
-        expected,
-        "the reference encoder"
-    );
+    assert_eq!(reference_encode(&p), expected, "the reference encoder");
     assert_eq!(p.to_cbor().expect("writes").as_slice(), expected.as_slice());
     // ... and reading them gives the pointer back.
     match PointerV2::from_cbor(&expected, &OBJECT).expect("reads") {
         Decoded::Current(q) => assert_eq!(*q, p),
         Decoded::Newer(v) => panic!("newer {v}"),
     }
-    // Signed: key 14 joins the map (nine entries), and nothing else moves.
-    let signed = signed(minimal_empty());
-    let with_sig = signed.to_cbor().expect("writes");
-    assert_eq!(with_sig[0], 0xa9, "nine entries now");
-    assert_eq!(
-        with_sig.len(),
-        expected.len() + 3 + 64,
-        "key 14, a byte string head of two bytes, 64 bytes"
-    );
-    check_signature_independently(&signed);
 }
 
 #[test]
@@ -122,37 +89,24 @@ fn c1_pointer_golden_vectors() {
     let mut rows: Vec<String> = Vec::new();
     let mut bytes_of_case = std::collections::BTreeMap::new();
     for (name, p) in positives {
-        let p = signed(p);
         let bytes = p.to_cbor().expect("writes").to_vec();
         assert_eq!(
             bytes,
-            reference_encode(&p, true),
+            reference_encode(&p),
             "{name}: the library writes what the documented layout says"
         );
-        // Signing again gives the same bytes: the signature is deterministic.
-        let mut again = p.duplicate();
-        again.sign(&space(), &author_key()).expect("signs again");
-        assert_eq!(
-            again.to_cbor().expect("writes").as_slice(),
-            bytes.as_slice()
-        );
-        // Reading gives the pointer back, and it writes back to the same bytes and verifies.
+        // Reading gives the pointer back, and it writes back to the same bytes.
         match PointerV2::from_cbor(&bytes, &OBJECT).expect("reads") {
             Decoded::Current(q) => {
                 assert_eq!(*q, p, "{name}");
                 assert_eq!(q.to_cbor().expect("writes").as_slice(), bytes.as_slice());
-                q.verify(&space(), &directory(), VerifyAt::Now)
-                    .expect("verifies");
             }
             Decoded::Newer(v) => panic!("{name}: newer {v}"),
         }
-        check_signature_independently(&p);
-        let sig = p.sig.expect("signed");
         rows.push(format!(
-            "{{\"name\": \"{name}\", \"valid\": true, \"expect\": \"current\", \"size\": {}, \"chunks\": \"{:?}\", \"sig\": \"{}\", \"hex\": \"{}\"}}",
+            "{{\"name\": \"{name}\", \"valid\": true, \"expect\": \"current\", \"size\": {}, \"chunks\": \"{:?}\", \"hex\": \"{}\"}}",
             p.size.get(),
             p.chunks,
-            to_hex(sig.as_bytes()),
             to_hex(&bytes)
         ));
         bytes_of_case.insert(name, bytes);
@@ -162,7 +116,7 @@ fn c1_pointer_golden_vectors() {
     let full_bytes = bytes_of_case["full"].clone();
     let unknown_bytes = bytes_of_case["full_with_unknown_and_crit"].clone();
     let one_chunk_bytes = bytes_of_case["minimal_one_chunk"].clone();
-    let minimal = from_hex(MINIMAL_EMPTY_UNSIGNED);
+    let minimal = from_hex(MINIMAL_EMPTY);
     let table: Vec<(&str, Vec<u8>, &str)> = vec![
         (
             "truncated_half",
@@ -288,7 +242,7 @@ fn c1_pointer_golden_vectors() {
 
     check_vector_file("pointer_v2", &render_rows(&rows));
 
-    // The rows as the file has them: every one is read by the library, the positive ones verify.
+    // The rows as the file has them: every one is read by the library.
     let from_file = read_rows("pointer_v2");
     assert_eq!(from_file.len(), rows.len());
     for row in &from_file {
@@ -299,9 +253,6 @@ fn c1_pointer_golden_vectors() {
             let Decoded::Current(p) = PointerV2::from_cbor(&bytes, &OBJECT).expect("reads") else {
                 panic!("{name}: not current");
             };
-            p.verify(&space(), &directory(), VerifyAt::Now)
-                .expect("the pinned pointer verifies");
-            assert_eq!(to_hex(p.sig.expect("signed").as_bytes()), field(row, "sig"));
             assert_eq!(p.to_cbor().expect("writes").as_slice(), bytes.as_slice());
         }
     }

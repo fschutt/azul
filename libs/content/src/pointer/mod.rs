@@ -1,13 +1,11 @@
-//! The signed pointer v2: one per file version, in the repository, naming the file's size, times,
-//! mode, plaintext BLAKE3, transform, chunks (or a chunk-list object for huge files), previews, streams,
-//! extended attributes, labels and derived records, SIGNED by its author device
-//! (planning/architecture.md section 5.7 "Pointer v2"; rule M2 of section 6.10: "pointers against their
-//! author's signature"; build unit S14, lane W1-S14d).
+//! The pointer v2: one per file version, in the repository, naming the file's size, times, mode,
+//! plaintext BLAKE3, transform, chunks (or a chunk-list object for huge files), previews, streams,
+//! extended attributes, labels, derived records and the device that made it
+//! (planning/architecture.md section 5.7 "Pointer v2"; build unit S14, lane W1-S14d).
 //!
 //! | module | what |
 //! |---|---|
 //! | `wire` | the deterministic CBOR codec: `PointerV2::to_cbor`, `PointerV2::from_cbor` |
-//! | `sign` | `PointerV2::sign`, `PointerV2::verify`, the witness [`Verified`] |
 //! | `validate` | the limits, the ranges, the sums (`PointerV2::validate`, `check_consistency`) |
 //! | `chunk_list` | the sealed chunk-list object of a huge file, the seam [`ObjectSealer`] |
 //! | `error` | [`PointerError`], [`SealError`] |
@@ -34,7 +32,7 @@
 //! | 11 | `xattrs` | array of `[name, value]` (text, bytes); absent when empty |
 //! | 12 | `labels` | array of text; absent when empty |
 //! | 13 | `derived` | array of `[extractor, model_id, model_version, chunk reference]`; absent when empty |
-//! | 14 | `sig` | 64 bytes; absent: unsigned |
+//! | 14 | | not used any more: the signature of the author stood here. A pointer that has it is refused |
 //! | 15 | `created_at` | unsigned integer: seconds since 1970 |
 //! | 16 and up | unknown | kept as they are, so a copy re-encodes byte for byte |
 //!
@@ -48,15 +46,20 @@
 //! listed in `crit` (the prune of S14e2 decides what is live from the chunks a pointer names, and a
 //! reader that skipped such a field would call them unreferenced).
 //!
-//! # What the signature covers
+//! # Who made it
 //!
-//! `sig` is Ed25519 over `"azlin-pointer-v2" || 0x00 || space_id (16) || the canonical CBOR of the pointer
-//! WITHOUT key 14` (the one signing rule of ARCH29 9.13: `azlin_keys::sign::signing_input`), so a pointer
-//! signed for one space is refused in another and every field is covered: the unknown ones, `crit` and
-//! the chunk references too. `verify` finds the author's key through
-//! `DeviceDirectory::verify_key(author_device, at)`; the instant `at` is a parameter because a device
-//! may be revoked later (DRIFT X-DELTA-W1S14D-2: verify at the repository log entry's chain position,
-//! `VerifyAt::ChainSeq`, not at `created_at`, which a revoked device can backdate).
+//! A pointer has no signature. `author_device` and `created_at` are what whoever wrote the bytes says,
+//! and nothing is decided by them. What is signed is the entry of the space's log that brought the
+//! version (`azlin_space_log`, section 5.9 "The log of a space"): it names the SHA-384 hash of the
+//! pointer's bytes. A program that shows who wrote a file asks `azlin_space_log::Origins::who_wrote`, with
+//! the hash of the bytes that [`PointerV2::to_cbor`] writes and with `author_device`.
+//!
+//! Example: somebody with the key of the space writes a pointer that says "Bob's laptop made me". It
+//! reads here without an error. No entry that Bob's laptop signed lists it, so the window shows the red
+//! banner and not Bob's name.
+//!
+//! So the encoding is the identity of a version, and it has to be the same everywhere: one pointer has
+//! one encoding, and a copy that went through an older program has the bytes of the original.
 //!
 //! # Key material
 //!
@@ -91,14 +94,13 @@
 use core::fmt;
 
 use azlin_cbor::{SecretValue, Value};
-use azlin_keys::{DeviceId, Signature, UnixTime};
+use azlin_keys::{DeviceId, UnixTime};
 
 use crate::ids::ChunkRef;
 use crate::units::{FileSize, FileTime};
 
 mod chunk_list;
 mod error;
-mod sign;
 mod validate;
 mod wire;
 
@@ -107,7 +109,6 @@ pub use chunk_list::{
     MAX_SEAL_OVERHEAD,
 };
 pub use error::{Limit, Part, PointerError, SealError};
-pub use sign::Verified;
 
 // ---------------------------------------------------------------------------------------------
 // The limits of a pointer (section 1.4 rule 4: "Everything has a limit, stated up front")
@@ -118,11 +119,15 @@ pub use sign::Verified;
 /// Caller: `PointerV2::to_cbor`, `PointerV2::from_cbor`, INT-S14-1 (the writer's own version check).
 pub const VERSION: u8 = 2;
 
-/// The highest key this build knows: the keys 1 to 15 are the fields above; a key from 16 up is
-/// unknown and kept.
+/// The highest key this build knows: the keys 1 to 15 without 14 are the fields above; a key from 16 up
+/// is unknown and kept.
 ///
 /// Caller: `PointerV2::validate` (the check of `crit`), `UnknownFields`.
 pub const LAST_KNOWN_KEY: u64 = 15;
+
+/// The key of the signature that pointers had once. No field gets it again, and a pointer with it is
+/// refused.
+const GONE_KEY: u64 = 14;
 
 /// The most chunk references a pointer holds inline: 1,024 (a pointer of about 100 KiB at most). A
 /// file with more chunks has a chunk-list object, and a file with at most this many has none, so each
@@ -417,9 +422,10 @@ impl DerivedRef {
 }
 
 /// The fields of a NEWER minor version of the pointer, kept as they were read (keys 16 and up, strictly
-/// ascending) so that a copy still verifies: "ignore unknown fields" and a signature over the bytes are
-/// compatible only when a copy re-encodes them byte for byte (check C9). Their values are wiped when
-/// this is dropped (rule R17: a newer field may carry key material this build cannot recognise).
+/// ascending), so that a copy is the same version: a version is the hash of its pointer's bytes, so
+/// "ignore unknown fields" works only when a copy re-encodes them byte for byte (check C9). Their values
+/// are wiped when this is dropped (rule R17: a newer field may carry key material this build cannot
+/// recognise).
 ///
 /// Caller: `PointerV2::from_cbor` (fills it), `PointerV2::to_cbor` (writes it back), the tests of a
 /// newer minor version.
@@ -506,14 +512,13 @@ fn wipe_entries(entries: Vec<(u64, Value)>) {
 }
 
 /// One pointer v2 (section 5.7 "Pointer v2"): everything a device needs to rebuild one version of a
-/// file, signed by the device that made it. Written and read by [`PointerV2::to_cbor`] and
-/// [`PointerV2::from_cbor`], signed and verified by [`PointerV2::sign`] and [`PointerV2::verify`].
+/// file. Written and read by [`PointerV2::to_cbor`] and [`PointerV2::from_cbor`].
 ///
 /// The chunk hashes inside are key material: no `Clone` (a copy is [`PointerV2::duplicate`]), a
 /// redacted `Debug`.
 ///
 /// Caller: INT-S14-1 (azlin-storage writes and reads pointers), INT-S14-2 (azlin-cloud-kit's sync engine),
-/// INT-S16 (log records carry signed pointers).
+/// INT-S16 (log records carry pointers).
 #[derive(PartialEq, Eq)]
 pub struct PointerV2 {
     /// The size of the original file in bytes (key 2), at most `MAX_FILE_SIZE`.
@@ -531,10 +536,9 @@ pub struct PointerV2 {
     /// The chunks (key 7): the raw lengths add up to the transformed length (`transform.out_len`) or,
     /// without a transform, to `size`.
     pub chunks: ChunkList,
-    /// The device that made this pointer and signed it (key 8).
+    /// The device that made this pointer (key 8). A claim: the signed entry that brought the version
+    /// says whether it is true (see the module documentation).
     pub author_device: DeviceId,
-    /// The author's signature (key 14), `None` until [`PointerV2::sign`].
-    pub sig: Option<Signature>,
     /// The previews (key 9).
     pub previews: Vec<Preview>,
     /// The streams (key 10).
@@ -547,9 +551,9 @@ pub struct PointerV2 {
     /// The derived records (key 13).
     pub derived: Vec<DerivedRef>,
     /// When the pointer was made (key 15), seconds since 1970. The device's own clock: it proves
-    /// nothing of WHEN (see the module documentation: verify at the log entry's position).
+    /// nothing of WHEN.
     pub created_at: UnixTime,
-    /// The fields of a newer minor version (keys 16 and up), kept so a copy still verifies (C9).
+    /// The fields of a newer minor version (keys 16 and up), kept so a copy is the same version (C9).
     pub unknown: UnknownFields,
     /// The keys the reader must understand (key 0), kept so a copy keeps its must-understand markers
     /// (rule R18): ascending, each from 1 to 15. This build writes none; a newer writer may list a
@@ -560,7 +564,7 @@ pub struct PointerV2 {
 impl PointerV2 {
     /// A second owner of the same pointer: the only way to copy one (every chunk reference through
     /// `ChunkRef::duplicate`, the unknown fields and `crit` included, so the copy encodes to the same
-    /// bytes and still verifies).
+    /// bytes).
     ///
     /// Caller: INT-S14-1 (a new version is made from the previous pointer), the tests.
     pub fn duplicate(&self) -> PointerV2 {
@@ -572,7 +576,6 @@ impl PointerV2 {
             transform: self.transform.clone(),
             chunks: self.chunks.duplicate(),
             author_device: self.author_device,
-            sig: self.sig,
             previews: self.previews.iter().map(Preview::duplicate).collect(),
             streams: self.streams.iter().map(StreamRef::duplicate).collect(),
             xattrs: self.xattrs.clone(),
@@ -619,7 +622,6 @@ impl fmt::Debug for PointerV2 {
             .field("transform", &self.transform.as_ref().map(|t| t.id))
             .field("chunks", &self.chunks)
             .field("author_device", &self.author_device)
-            .field("signed", &self.sig.is_some())
             .field("previews", &self.previews.len())
             .field("streams", &self.streams.len())
             .field("xattrs", &self.xattrs.len())
@@ -648,8 +650,8 @@ impl fmt::Debug for PointerV2 {
 /// Caller: INT-S14-1 and INT-S14-2 (every read of a pointer).
 #[derive(Debug)]
 pub enum Decoded {
-    /// A pointer of this build's format (version 2), valid and in its one canonical encoding. Its
-    /// signature is NOT checked: that is [`PointerV2::verify`].
+    /// A pointer of this build's format (version 2), valid and in its one canonical encoding. Who made
+    /// it is NOT known from it (see the module documentation).
     Current(Box<PointerV2>),
     /// A pointer of a newer format: its version number. Nothing else of it was read.
     Newer(u8),

@@ -13,8 +13,8 @@ use azlin_content::pointer::{ChunkList, ChunkListRef, Decoded, Part, PointerErro
 use azlin_content::{ChunkError, FileSize, FileTime};
 use pointer_common::*;
 
-fn full_signed() -> Vec<u8> {
-    signed(full()).to_cbor().expect("writes").to_vec()
+fn full_as_bytes() -> Vec<u8> {
+    full().to_cbor().expect("writes").to_vec()
 }
 
 fn read(bytes: &[u8]) -> Result<Decoded, PointerError> {
@@ -59,7 +59,7 @@ fn list_ref_value(name: [u8; 32], count: u64, total: u64) -> Value {
 #[test]
 fn c2_strict_decoding_negatives_truncated_at_every_prefix() {
     for p in [full_with_unknown(), minimal_empty()] {
-        let bytes = signed(p).to_cbor().expect("writes").to_vec();
+        let bytes = p.to_cbor().expect("writes").to_vec();
         for n in 0..bytes.len() {
             assert_eq!(
                 err_of(&bytes[..n]),
@@ -74,7 +74,7 @@ fn c2_strict_decoding_negatives_truncated_at_every_prefix() {
 
 #[test]
 fn c2_extra_trailing_bytes_are_refused() {
-    let bytes = full_signed();
+    let bytes = full_as_bytes();
     for tail in [vec![0u8], vec![0xff], vec![0xa0], bytes.clone()] {
         let mut longer = bytes.clone();
         longer.extend_from_slice(&tail);
@@ -196,7 +196,7 @@ fn c2_not_a_map_with_unsigned_keys() {
 
 #[test]
 fn c2_wrong_type_per_top_level_field() {
-    let bytes = full_signed();
+    let bytes = full_as_bytes();
     // Every key of the pointer: the error a text string where it does not belong gets. The keys read
     // through the typed accessors say `WrongType(key)`; the three whose value is a record say which
     // record.
@@ -214,7 +214,7 @@ fn c2_wrong_type_per_top_level_field() {
         (11, PointerError::Shape(ShapeError::WrongType(11))),
         (12, PointerError::Shape(ShapeError::WrongType(12))),
         (13, PointerError::Shape(ShapeError::WrongType(13))),
-        (14, PointerError::Shape(ShapeError::WrongType(14))),
+        (14, PointerError::BadUnknown),
         (15, PointerError::Shape(ShapeError::WrongType(15))),
     ];
     assert_eq!(table.len(), 15, "every key of the pointer");
@@ -229,15 +229,8 @@ fn c2_wrong_type_per_top_level_field() {
 
 #[test]
 fn c2_wrong_length_fields() {
-    let bytes = full_signed();
-    for (key, len) in [
-        (5u64, 31usize),
-        (5, 33),
-        (8, 15),
-        (8, 17),
-        (14, 63),
-        (14, 65),
-    ] {
+    let bytes = full_as_bytes();
+    for (key, len) in [(5u64, 31usize), (5, 33), (8, 15), (8, 17)] {
         let wrong = with_entry(&bytes, key, Some(Value::Bytes(vec![7; len])));
         assert_eq!(
             err_of(&wrong),
@@ -249,16 +242,20 @@ fn c2_wrong_length_fields() {
 
 #[test]
 fn c2_wrong_type_at_every_leaf_of_a_fully_populated_pointer() {
-    // The tree of the signed fully populated pointer: every leaf is replaced, one at a time, by a value
+    // The tree of the fully populated pointer: every leaf is replaced, one at a time, by a value
     // of another type, and every one of those pointers is refused. Not replaced: the parameters of the
     // transform (any CBOR value is a valid parameter).
-    let bytes = full_signed();
+    let bytes = full_as_bytes();
     let root = tree(&bytes);
     let paths = leaf_paths(&root);
     let mut checked = 0usize;
     for path in &paths {
-        // The root map's entries are the keys 1 to 15 in order: entry i is key i + 1.
-        let key = path[0] as u64 + 1;
+        // The root map's entries are the keys 1 to 13 and 15 in order: entry i is key i + 1, the last one 15.
+        let key = if path[0] == 13 {
+            15
+        } else {
+            path[0] as u64 + 1
+        };
         if key == 6 && path.get(1) == Some(&2) {
             continue;
         }
@@ -275,7 +272,7 @@ fn c2_wrong_type_at_every_leaf_of_a_fully_populated_pointer() {
 
 #[test]
 fn c2_versions() {
-    let bytes = full_signed();
+    let bytes = full_as_bytes();
     // 0 and 1 are formats this build does not read.
     assert_eq!(
         err_of(&with_entry(&bytes, 1, Some(Value::Uint(0)))),
@@ -328,7 +325,7 @@ fn c2_versions() {
 
 #[test]
 fn c2_crit_lists_and_unknown_keys() {
-    let bytes = full_signed();
+    let bytes = full_as_bytes();
 
     // An unknown key that is not in `crit` is accepted, and kept.
     let with_unknown = with_entry(&bytes, 40, Some(text("a newer field")));
@@ -361,11 +358,11 @@ fn c2_crit_lists_and_unknown_keys() {
         Some(Value::Array(vec![
             Value::Uint(2),
             Value::Uint(7),
-            Value::Uint(14),
+            Value::Uint(15),
         ])),
     );
     match read(&known).expect("known keys may be listed") {
-        Decoded::Current(p) => assert_eq!(p.crit, vec![2, 7, 14]),
+        Decoded::Current(p) => assert_eq!(p.crit, vec![2, 7, 15]),
         Decoded::Newer(_) => panic!("version 2"),
     }
 
@@ -397,7 +394,7 @@ fn c2_crit_lists_and_unknown_keys() {
 
 #[test]
 fn c2_missing_fields() {
-    let bytes = full_signed();
+    let bytes = full_as_bytes();
     // The required keys: a missing one is named.
     for key in [2u64, 3, 4, 5, 7, 8, 15] {
         assert_eq!(
@@ -406,9 +403,8 @@ fn c2_missing_fields() {
             "key {key}"
         );
     }
-    // The optional keys: the previews, streams, attributes, labels, derived records and the signature
-    // may be absent.
-    for key in [9u64, 10, 11, 12, 13, 14] {
+    // The optional keys: the previews, streams, attributes, labels and derived records may be absent.
+    for key in [9u64, 10, 11, 12, 13] {
         assert!(
             matches!(
                 read(&with_entry(&bytes, key, None)),
@@ -424,9 +420,27 @@ fn c2_missing_fields() {
     );
 }
 
+/// A pointer from the time when pointers were signed is not read as one without a signature.
+#[test]
+fn c2_a_pointer_with_the_old_signature_is_refused() {
+    let bytes = full_as_bytes();
+    let signature = Value::Bytes(vec![7; 64]);
+    let with_signature = with_entry(&bytes, 14, Some(signature));
+    assert_eq!(err_of(&with_signature), Some(PointerError::BadUnknown));
+    // Nobody can call the key one that has to be understood either.
+    let listed = with_entry(&bytes, 0, Some(Value::Array(vec![Value::Uint(14)])));
+    assert_eq!(
+        err_of(&listed),
+        Some(PointerError::Shape(ShapeError::CritUnknown(14)))
+    );
+    let mut p = full();
+    p.crit = vec![14];
+    assert_eq!(p.to_cbor().err(), Some(PointerError::BadCrit));
+}
+
 #[test]
 fn c2_an_empty_list_is_absent_never_an_empty_array() {
-    let bytes = full_signed();
+    let bytes = full_as_bytes();
     for key in [9u64, 10, 11, 12, 13] {
         assert_eq!(
             err_of(&with_entry(&bytes, key, Some(Value::Array(Vec::new())))),
@@ -442,10 +456,7 @@ fn c2_an_empty_list_is_absent_never_an_empty_array() {
 
 #[test]
 fn c12_declared_size_reasonableness() {
-    let one = signed(minimal_one_chunk())
-        .to_cbor()
-        .expect("writes")
-        .to_vec();
+    let one = minimal_one_chunk().to_cbor().expect("writes").to_vec();
     // A size above 2^50 is refused at decode, whatever the chunks say (and at encode).
     for size in [(1u64 << 50) + 1, u64::MAX, u64::MAX - 1] {
         assert_eq!(
@@ -523,7 +534,7 @@ fn c12_chunk_counts_and_the_largest_valid_pointer() {
         .to_cbor()
         .expect("the largest valid pointer writes")
         .to_vec();
-    assert_eq!(bytes, reference_encode(&p, true));
+    assert_eq!(bytes, reference_encode(&p));
     assert!(matches!(read(&bytes), Ok(Decoded::Current(_))));
     // One chunk more than the cap, or a total that cannot belong to that many chunks: refused.
     for (count, total, size, expected) in [
@@ -565,13 +576,10 @@ fn c12_chunk_counts_and_the_largest_valid_pointer() {
 
 #[test]
 fn c12_every_number_of_a_chunk_reference_at_its_extremes() {
-    let one = signed(minimal_one_chunk())
-        .to_cbor()
-        .expect("writes")
-        .to_vec();
+    let one = minimal_one_chunk().to_cbor().expect("writes").to_vec();
     let root = tree(&one);
     // chunks[0] = [full, raw_len, pack, offset, stored_len]. This pointer has no transform, so the map's
-    // entries are the keys 1, 2, 3, 4, 5, 7, 8, 14, 15: key 7 is entry 5.
+    // entries are the keys 1, 2, 3, 4, 5, 7, 8, 15: key 7 is entry 5.
     let at = |field: usize, v: Value| {
         let mutated = replace_at(&root, &[5, 0, field], &v);
         err_of(&bytes_of(&mutated))
@@ -667,10 +675,7 @@ fn c12_times_are_bounded_to_the_years_0_to_9999() {
         assert_eq!(both(&p), (expected, expected), "created_at {secs}");
     }
     // Nanoseconds of a second or more are no time at all: the reader refuses them.
-    let one = signed(minimal_one_chunk())
-        .to_cbor()
-        .expect("writes")
-        .to_vec();
+    let one = minimal_one_chunk().to_cbor().expect("writes").to_vec();
     let root = tree(&one);
     let bad = bytes_of(&replace_at(&root, &[2, 1], &Value::Uint(1_000_000_000)));
     assert_eq!(err_of(&bad), Some(PointerError::BadTime));

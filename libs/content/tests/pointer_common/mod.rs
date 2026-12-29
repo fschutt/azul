@@ -1,7 +1,7 @@
 //! Helpers the pointer test files share: a seeded generator (SplitMix64, no `rand`), hex, the fixtures
-//! (the pointers of the golden vectors and the keys that sign them), an INDEPENDENT reference encoder
+//! (the pointers of the golden vectors), an INDEPENDENT reference encoder
 //! written from the documented layout of the wire form (a mini CBOR emitter of this file, not the
-//! library's writer), the doubles of the two seams (`ObjectSealer`, `DeviceDirectory`), a random
+//! library's writer), the double of the seam `ObjectSealer`, a random
 //! generator of valid pointers, and the tools that edit a pointer at the level of its CBOR value (so the
 //! tests can build the bytes of pointers the library refuses to write).
 //!
@@ -21,7 +21,7 @@ use azlin_content::pointer::{
     TransformRef, UnknownFields,
 };
 use azlin_content::{ChunkLen, ChunkRef, FileSize, FileTime, Full, PackId, PackOffset};
-use azlin_keys::{DeviceId, MapDirectory, Secret, SignKeypair, Signature, SpaceId, UnixTime};
+use azlin_keys::{DeviceId, SpaceId, UnixTime};
 use azul_crypto::hash::blake3_256;
 use azul_crypto::kdf::Blake3Keyed;
 use zeroize::Zeroizing;
@@ -254,9 +254,8 @@ fn refs_bytes(refs: &[ChunkRef]) -> Vec<u8> {
     cbor::array(&refs.iter().map(ref_bytes).collect::<Vec<_>>())
 }
 
-/// The bytes of `p` by the documented layout, without the library's writer. `with_sig` false is the
-/// body the signature covers.
-pub fn reference_encode(p: &PointerV2, with_sig: bool) -> Vec<u8> {
+/// The bytes of `p` by the documented layout, without the library's writer.
+pub fn reference_encode(p: &PointerV2) -> Vec<u8> {
     let chunks = match &p.chunks {
         ChunkList::Inline(refs) => refs_bytes(refs),
         ChunkList::Object(r) => cbor::map(&[
@@ -359,11 +358,6 @@ pub fn reference_encode(p: &PointerV2, with_sig: bool) -> Vec<u8> {
         let items: Vec<Vec<u8>> = p.crit.iter().map(|k| cbor::uint(*k)).collect();
         e.push((0, cbor::array(&items)));
     }
-    if with_sig {
-        if let Some(sig) = &p.sig {
-            e.push((14, cbor::bytes(sig.as_bytes())));
-        }
-    }
     cbor::map(&e)
 }
 
@@ -377,21 +371,12 @@ pub fn both(
     Option<azlin_content::pointer::PointerError>,
 ) {
     let written = p.to_cbor().err();
-    let read = PointerV2::from_cbor(&reference_encode(p, true), &OBJECT).err();
+    let read = PointerV2::from_cbor(&reference_encode(p), &OBJECT).err();
     (written, read)
 }
 
-/// The preimage the signature covers, spelled out: the domain, a NUL, the space id, the body.
-pub fn reference_preimage(space: &SpaceId, p: &PointerV2) -> Vec<u8> {
-    let mut m = b"azlin-pointer-v2".to_vec();
-    m.push(0);
-    m.extend_from_slice(space.as_bytes());
-    m.extend_from_slice(&reference_encode(p, false));
-    m
-}
-
 // ---------------------------------------------------------------------------------------------
-// Keys, ids, the directory
+// Ids
 // ---------------------------------------------------------------------------------------------
 
 pub fn space() -> SpaceId {
@@ -408,23 +393,6 @@ pub fn author_id() -> DeviceId {
 
 pub fn other_id() -> DeviceId {
     DeviceId::from_bytes([0xA2; 16])
-}
-
-pub fn author_key() -> SignKeypair {
-    SignKeypair::from_seed(&Secret::from_bytes([0x41; 32]))
-}
-
-pub fn other_key() -> SignKeypair {
-    SignKeypair::from_seed(&Secret::from_bytes([0x42; 32]))
-}
-
-/// A directory that knows the author (active at every time and position) and, as a second device, the
-/// other key.
-pub fn directory() -> MapDirectory {
-    let mut d = MapDirectory::new();
-    d.insert_active(author_id(), author_key().verify_key());
-    d.insert_active(other_id(), other_key().verify_key());
-    d
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -478,7 +446,6 @@ fn base(size: u64, chunks: ChunkList) -> PointerV2 {
         transform: None,
         chunks,
         author_device: author_id(),
-        sig: None,
         previews: Vec::new(),
         streams: Vec::new(),
         xattrs: Vec::new(),
@@ -613,19 +580,6 @@ pub fn huge(sealer: &dyn ObjectSealer) -> (PointerV2, Vec<u8>, Vec<ChunkRef>) {
         .expect("the list encodes");
     let p = base(list.total_raw.get(), ChunkList::Object(list));
     (p, sealed, refs)
-}
-
-/// Signs `p` as the author for the test space.
-pub fn signed(mut p: PointerV2) -> PointerV2 {
-    p.sign(&space(), &author_key()).expect("signs");
-    p
-}
-
-/// A copy of `p` with a signature the test chose (no check that it verifies).
-pub fn with_sig(p: &PointerV2, sig: [u8; 64]) -> PointerV2 {
-    let mut q = p.duplicate();
-    q.sig = Some(Signature::from_bytes(sig));
-    q
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -879,7 +833,7 @@ fn random_value(rng: &mut SplitMix64, depth: u32) -> Value {
 
 /// A random pointer that satisfies every rule (so `to_cbor` writes it): any number of chunks from none
 /// to a chunk-list object, optional transform, previews, streams, attributes, labels, derived records,
-/// unknown fields, `crit` and a signature (random bytes: nothing here verifies it).
+/// unknown fields and `crit`.
 pub fn random_pointer(rng: &mut SplitMix64) -> PointerV2 {
     let shape = rng.below(20);
     let n: u64 = match shape {
@@ -935,11 +889,6 @@ pub fn random_pointer(rng: &mut SplitMix64) -> PointerV2 {
         transform,
         chunks,
         author_device: DeviceId::from_bytes(rng.array::<16>()),
-        sig: if rng.chance(70) {
-            Some(Signature::from_bytes(rng.array::<64>()))
-        } else {
-            None
-        },
         previews: Vec::new(),
         streams: Vec::new(),
         xattrs: Vec::new(),

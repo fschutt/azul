@@ -11,7 +11,6 @@ use azlin_content::pointer::{
     PointerError, SealError, MAX_SEAL_OVERHEAD,
 };
 use azlin_content::{ChunkError, ChunkRef, FileSize};
-use azlin_keys::VerifyAt;
 use azul_crypto::hash::blake3_256;
 use pointer_common::*;
 use zeroize::Zeroizing;
@@ -433,14 +432,12 @@ fn c7_the_writer_refuses_what_the_reader_would_refuse() {
 }
 
 #[test]
-fn c7_a_signed_pointer_names_its_object_and_cannot_be_given_another() {
-    // The pointer carries the object's name and is signed: the list a signed pointer names cannot be
-    // swapped for another without breaking the signature.
+fn c7_a_pointer_with_another_list_is_another_version() {
+    // The pointer carries the object's name, and a version is the hash of the pointer's bytes: whoever
+    // exchanges the list makes a version that no signed entry lists.
     let sealer = TestSealer::new();
     let (p, sealed, refs) = huge(&sealer);
-    let p = signed(p);
-    p.verify(&space(), &directory(), VerifyAt::Now)
-        .expect("verifies");
+    let bytes = p.to_cbor().expect("writes");
     let ChunkList::Object(list) = &p.chunks else {
         panic!("an object");
     };
@@ -454,18 +451,12 @@ fn c7_a_signed_pointer_names_its_object_and_cannot_be_given_another() {
     let mut swapped = p.duplicate();
     swapped.chunks = ChunkList::Object(other_list);
     swapped.size = other_list.total_raw;
-    assert_eq!(
-        swapped.verify(&space(), &directory(), VerifyAt::Now).err(),
-        Some(PointerError::BadSignature)
-    );
+    assert_ne!(swapped.to_cbor().expect("writes"), bytes);
     // The same list under another name is another pointer too.
     let mut renamed = p.duplicate();
     renamed.chunks = ChunkList::Object(ChunkListRef {
         name: [0xAB; 32],
         ..*list
     });
-    assert_eq!(
-        renamed.verify(&space(), &directory(), VerifyAt::Now).err(),
-        Some(PointerError::BadSignature)
-    );
+    assert_ne!(renamed.to_cbor().expect("writes"), bytes);
 }
