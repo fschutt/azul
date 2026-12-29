@@ -721,13 +721,6 @@ fn the_macos_keychain_is_used_through_the_security_framework_never_through_a_pro
 }
 
 #[test]
-fn a_keychain_write_on_windows_reads_the_value_from_stdin() {
-    let script = super::keychain::windows_add_script("trial/turso-token");
-    assert!(script.contains("[Console]::In.ReadLine()"), "{script}");
-    assert!(script.contains("'trial/turso-token'"), "{script}");
-}
-
-#[test]
 fn the_keychain_file_is_replaced_whole_through_the_private_writer() {
     let src: String = include_str!("keychain.rs")
         .split_whitespace()

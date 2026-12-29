@@ -110,9 +110,9 @@ rustix = { version = "=1.1.6", features = ["process"], optional = true }
 security-framework = { version = "=3.7.0", features = ["OSX_10_15"], optional = true }
 
 # the passphrase prompt turns the console's echo off itself (ctl/relkey.rs); a process's state and
-# its end (ctl/procs.rs)
+# its end (ctl/procs.rs); the Credential Manager (ctl/keychain.rs)
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"], optional = true }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Console", "Win32_System_Threading"], optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
