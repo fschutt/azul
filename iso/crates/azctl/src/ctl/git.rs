@@ -285,11 +285,8 @@ pub(crate) fn commit_at(
     let who = who.to_ref(&mut time_buf);
     repo.commit_as(who, who, "HEAD", message, tree, parent)?;
     let mut index = repo.index_from_tree(&tree)?;
-    // `Umask`: the index gets the rights that every new file of this user gets
-    index.write(
-        gix::index::write::Options::default(),
-        gix::fs::SharedPermissions::Umask,
-    )?;
+    // the second default: the index gets the rights that every new file of this user gets
+    index.write(gix::index::write::Options::default(), Default::default())?;
     Ok(true)
 }
 
