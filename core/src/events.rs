@@ -2256,6 +2256,13 @@ fn matches_focus_filter(
         (FocusEventFilter::PinchOut, EventType::PinchOut) => true,
         (FocusEventFilter::RotateClockwise, EventType::RotateClockwise) => true,
         (FocusEventFilter::RotateCounterClockwise, EventType::RotateCounterClockwise) => true,
+        (FocusEventFilter::DoubleClick, EventType::DoubleClick) => true,
+        (FocusEventFilter::FocusIn, EventType::FocusIn) => true,
+        (FocusEventFilter::FocusOut, EventType::FocusOut) => true,
+        // The steps of an input method: "n", "ni", then the character it stands for.
+        (FocusEventFilter::CompositionStart, EventType::CompositionStart) => true,
+        (FocusEventFilter::CompositionUpdate, EventType::CompositionUpdate) => true,
+        (FocusEventFilter::CompositionEnd, EventType::CompositionEnd) => true,
         // Pen events on the focused element (Enter/Leave are hover-only, not focus changes).
         (FocusEventFilter::PenDown, EventType::PenDown) => true,
         (FocusEventFilter::PenMove, EventType::PenMove) => true,
@@ -2460,6 +2467,9 @@ fn matches_window_filter(
         (WindowEventFilter::PinchOut, EventType::PinchOut) => true,
         (WindowEventFilter::RotateClockwise, EventType::RotateClockwise) => true,
         (WindowEventFilter::RotateCounterClockwise, EventType::RotateCounterClockwise) => true,
+        (WindowEventFilter::DoubleClick, EventType::DoubleClick) => true,
+        (WindowEventFilter::DpiChanged, EventType::WindowDpiChanged) => true,
+        (WindowEventFilter::MonitorChanged, EventType::WindowMonitorChanged) => true,
         // Pen barrel gestures and hover. The filter variants shipped long
         // before any `EventType` existed that could reach them.
         (PenSqueeze, EventType::PenSqueeze) => true,
@@ -3905,6 +3915,11 @@ static ALL_HOVER: &[HoverEventFilter] = &[
     // Dial events (included so derived planning emits them).
     HoverEventFilter::DialRotate,
     HoverEventFilter::DialClick,
+    // The two buttons under the thumb.
+    HoverEventFilter::BackMouseDown,
+    HoverEventFilter::BackMouseUp,
+    HoverEventFilter::ForwardMouseDown,
+    HoverEventFilter::ForwardMouseUp,
 ];
 
 /// Every `FocusEventFilter` variant, so planning can be derived from matching.
@@ -3965,6 +3980,11 @@ static ALL_FOCUS: &[FocusEventFilter] = &[
     FocusEventFilter::Reset,
     FocusEventFilter::Invalid,
     FocusEventFilter::TypingStyleChanged,
+    // The two buttons under the thumb.
+    FocusEventFilter::BackMouseDown,
+    FocusEventFilter::BackMouseUp,
+    FocusEventFilter::ForwardMouseDown,
+    FocusEventFilter::ForwardMouseUp,
 ];
 
 /// Every `WindowEventFilter` variant, so planning can be derived from matching.
@@ -4049,6 +4069,15 @@ static ALL_WINDOW: &[WindowEventFilter] = &[
     WindowEventFilter::TimeUpdate,
     WindowEventFilter::VolumeChange,
     WindowEventFilter::MediaError,
+    // The two buttons under the thumb.
+    WindowEventFilter::BackMouseDown,
+    WindowEventFilter::BackMouseUp,
+    WindowEventFilter::ForwardMouseDown,
+    WindowEventFilter::ForwardMouseUp,
+    // What devices report without a place on the page.
+    WindowEventFilter::RawMouseMotion,
+    WindowEventFilter::ModifiersChanged,
+    WindowEventFilter::HidReport,
 ];
 
 /// Every `ComponentEventFilter` variant for derived event planning.
