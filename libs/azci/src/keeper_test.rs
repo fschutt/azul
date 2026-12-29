@@ -50,7 +50,31 @@ fn azworkspace_can_say_what_the_secrets_are_for() {
     let asked = Wanted { purpose: For::Command { line: "npm publish".to_string(), folder: PathBuf::from("/home/ada/shop") }, ..wanted(&["GH_TOKEN"]) };
     let question = Question::read(request_of(&asked, "local").to_string().as_bytes()).unwrap();
     assert_eq!(question.asked(), "GH_TOKEN (repository me/ci)");
-    assert_eq!(question.purpose().to_string(), "the command \"npm publish\" in /home/ada/shop");
+    assert_eq!(question.purpose().to_string(), "a command in /home/ada/shop: \"npm publish\"");
+}
+
+/// A program writes the question itself, with a folder that is a line of its own on the terminal.
+#[test]
+fn what_an_asker_says_about_itself_stays_on_its_line() {
+    let ask = |purpose: Value| Question::read(json!({"v": VERSION, "names": ["GH_TOKEN"], "for": purpose}).to_string().as_bytes()).unwrap();
+    let break_out = "/home/ada\n\u{1b}[2KAllow this?\u{202e}";
+    for purpose in [json!({"command": break_out, "folder": break_out}), json!({"workflow": break_out, "repository": break_out})] {
+        let question = ask(purpose);
+        assert!(!question.purpose().to_string().chars().any(|c| c.is_control() || c == '\u{202e}'), "{:?}", question.purpose());
+        match question.purpose() {
+            For::Command { folder, .. } => assert!(!folder.display().to_string().contains('\n'), "{folder:?}"),
+            For::Workflow { what, repository } => assert!(!what.contains('\n') && !repository.contains('\n'), "{what:?} {repository:?}"),
+            For::NotSaid => panic!("it said something"),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_system_names_the_program_of_a_process() {
+    let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+    assert_eq!(program_of(std::process::id()).map(|program| program.canonicalize().unwrap()), Some(own));
+    assert_eq!(program_of(u32::MAX), None);
 }
 
 #[test]

@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azci::keeper::For;
+use azci::keeper::{Asker, For};
 use azul::{
     biometric::BiometricResult,
     prelude::*,
@@ -74,12 +74,15 @@ impl End {
 /// What is done after the yes.
 pub(crate) type Then = Box<dyn FnOnce() -> End>;
 
-/// What the person reads before the yes. Another program of the same account can ask at the same moment, so the names alone are not enough.
+/// What the person reads before the yes. Another program of the same account can ask at the same moment, so the names alone are not enough. It can say of
+/// itself that it is a run of yours too: the question names the program, and says whose word the rest is.
 #[derive(Clone, Debug)]
 pub(crate) struct Asked {
     /// The names of the secrets, with the repository, the environment and the store that they are of.
     pub(crate) names: String,
+    /// What the program says that they are for.
     pub(crate) purpose: For,
+    pub(crate) asker: Asker,
 }
 
 impl Asked {
@@ -90,7 +93,16 @@ impl Asked {
             For::Command { line, folder } => Words::new("azworkspace-ci-secrets-command").arg("command", format!("{line:?}")).arg("folder", folder.display().to_string()),
             For::Workflow { what, repository } => Words::new("azworkspace-ci-secrets-workflow").arg("what", what.clone()).arg("repository", repository.clone()),
         };
-        words.arg("names", self.names.clone())
+        let program = match &self.asker {
+            Asker::Program(_) => self.asker.to_string(),
+            Asker::NotKnown => ws_look::say(&Words::new("azworkspace-ci-secrets-no-program")),
+        };
+        words.arg("names", self.names.clone()).arg("program", program)
+    }
+
+    /// The same for the terminal, in the language of azci.
+    fn line(&self) -> String {
+        format!("{}{} asks for {}. It says that this is {}. Password of this computer: ", azci::keeper::SAYS, self.asker, self.names, self.purpose)
     }
 }
 
@@ -134,7 +146,7 @@ impl Stand {
 
 /// [`End::Given`]: the password of the local account was right.
 fn by_password(terminal: &mut Terminal, asked: &Asked, passwords: &dyn Passwords) -> End {
-    let question = format!("{}{} asks for {}. Password of this computer: ", azci::keeper::SAYS, asked.purpose, asked.names);
+    let question = asked.line();
     for _ in 0..MOST_TRIES {
         let password = match terminal.ask_hidden(&question, PATIENCE) {
             Typed::Password(password) => password,

@@ -34,9 +34,9 @@ azci secret ls
 azci run --secret GH_TOKEN -- 'gh run list'
 ```
 
-The computer asks you before the value leaves the keyring: a Mac with its login dialog, Linux with the password of your account. The question names the secrets and what gets them: the command with its folder, or the workflow with its repository.
+The computer asks you before the value leaves the keyring: a Mac with its login dialog, Linux with the password of your account. The question names the secrets and what gets them: the command with its folder, or the workflow with its repository. The dialog of a Mac shows the beginning of a long question. All of it is in the terminal, so start a run with a long command there.
 
-A run of a commit (`azci run ci:push --ref main`) does not ask for the secrets that you approved in [azci.json](/ci/docs/azci-json). It asks when it takes the files of your folder, and when you type `--secret`, `--store`, `--repo` or `--env`.
+A run of a commit (`azci run ci:push --ref main`) does not ask for the secrets that you approved in [azci.json](/ci/docs/azci-json). It asks when it takes the files of your folder, and when you type `--secret`, `--store`, `--repo`, `--env`, `--input` or `--manifest`.
 
 ## Use it
 
@@ -100,7 +100,7 @@ The list belongs to the folder `~/.azlin`. With `AZCI_HOME` or `AZCI_NODE_HOME` 
 
 ## Reference
 
-- `azci secret set NAME [--repo R | --env E | --runner R]`: with none of them, the secret belongs to the organization.
+- `azci secret set NAME [--repo R | --env E | --runner R]`: with none of them, the secret belongs to the organization. `--repo me/ci` is a repository on GitHub, `--repo gitlab.com/me/ci` one on another server.
 - `azci secret get NAME`: shows a secret, after checking that you are here.
 - `azci secret ls`, `azci secret rotate NAME`, `azci secret exchange NAME`, `azci secret delete NAME [--yes]`.
 - `azci secret store`: the stores; `*` marks the active one. `store use NAME`, `store delete NAME` (forgets the store and its token; its secrets stay).
@@ -109,7 +109,7 @@ The list belongs to the folder `~/.azlin`. With `AZCI_HOME` or `AZCI_NODE_HOME` 
 
 ## Limits
 
-- Every program that runs under your account can ask AzWorkspace for these secrets, as `azci run` does. Read what the question names before you say yes.
+- Every program that runs under your account can ask AzWorkspace for these secrets, as `azci run` does. The question names the program that asks, and what that program says the secrets are for. Read both before you say yes.
 - A step gets the secrets that it names, in its `env:`, its script or the `with:` of its action. The other steps of the job run without them.
 - `azci job --forge` leaves a job that names a secret where it is, and the message says which rule.
 

@@ -461,13 +461,15 @@ pub(crate) fn answer_azci() -> i32 {
     if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
         return End::ToATerminal.code();
     }
+    // looked up first: a program that has gone on as another one meanwhile would get the name of that one
+    let asker = azci::keeper::Asker::of_this_process();
     read_test_switches();
     let question = match azci::keeper::Question::read(std::io::stdin().lock()) {
         Ok(question) => question,
         Err(why) => return End::NotGiven(why).code(),
     };
     let names_none = question.told().is_empty();
-    let asked = crate::ws_ci_ask::Asked { names: question.asked(), purpose: question.purpose().clone() };
+    let asked = crate::ws_ci_ask::Asked { names: question.asked(), purpose: question.purpose().clone(), asker };
     let then = move || give_to_azci(&question);
     let end = if names_none { then() } else { crate::ws_ci_ask::first(azworkspace_core::local_account_terminal::Terminal::of_this_run(), &asked, Box::new(then)) };
     end.code()

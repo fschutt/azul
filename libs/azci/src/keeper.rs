@@ -130,7 +130,9 @@ fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
     }
     let text = |key: &str| request[key].as_str().map(str::to_string);
     let said = |key: &str| request["for"][key].as_str().map(str::to_string);
-    let purpose = match (said("command"), said("folder"), said("workflow"), said("repository")) {
+    // the person reads them in one line with the rest of the question. A command is shown in quotes, with every sign that is not seen written out
+    let one_line = |key: &str| said(key).map(|text| crate::textfmt::one_line(&text, usize::MAX));
+    let purpose = match (said("command"), one_line("folder"), one_line("workflow"), one_line("repository")) {
         (Some(line), Some(folder), None, None) => For::Command { line, folder: PathBuf::from(folder) },
         (None, None, Some(what), Some(repository)) => For::Workflow { what, repository },
         (None, None, None, None) if request["for"].is_null() => For::NotSaid,
@@ -191,6 +193,51 @@ pub fn ask(root: &Path, wanted: &Wanted, runner: &str) -> Result<Values, String>
     }
     said.lines().for_each(|line| eprintln!("{line}"));
     secrets::unpack(&packed)
+}
+
+/// The program that asks, as the system names it. What the secrets are for is its own word: every program of the account can write "ci:push" there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Asker {
+    Program(PathBuf),
+    /// The system does not say, or that process has ended.
+    NotKnown,
+}
+
+impl Asker {
+    /// The program that started this process.
+    pub fn of_this_process() -> Asker {
+        #[cfg(unix)]
+        return program_of(std::os::unix::process::parent_id()).map_or(Asker::NotKnown, Asker::Program);
+        #[cfg(not(unix))]
+        Asker::NotKnown
+    }
+}
+
+impl std::fmt::Display for Asker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Asker::Program(program) => f.write_str(&crate::textfmt::one_line(&program.display().to_string(), usize::MAX)),
+            Asker::NotKnown => f.write_str("a program that this computer does not name"),
+        }
+    }
+}
+
+/// The program that the process with this number runs.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn program_of(process: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{process}/exe")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn program_of(process: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let process = i32::try_from(process).ok()?;
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the call writes at most as many bytes as it is told, and the buffer has them
+    let length = unsafe { libc::proc_pidpath(process, path.as_mut_ptr().cast(), path.len() as u32) };
+    path.truncate(usize::try_from(length).ok().filter(|length| *length > 0)?);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
 }
 
 /// The question of a run, as [`ask`] writes it.
