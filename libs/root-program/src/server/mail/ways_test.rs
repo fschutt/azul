@@ -118,13 +118,16 @@ impl Large {
                 if self.fails.get() == Fails::Changes {
                     return json!({ "destroyed": gone });
                 }
+                if set == "x:OAuthClient/set" {
+                    self.clients.borrow_mut().retain(|(id, _)| !gone.contains(&id.as_str()));
+                    return json!({ "destroyed": gone });
+                }
                 let mut accounts = self.accounts.borrow_mut();
-                let mut account = || accounts.get_mut(asked["accountId"].as_str().unwrap()).unwrap();
+                let account = accounts.get_mut(asked["accountId"].as_str().unwrap()).unwrap();
                 match set {
-                    "x:AppPassword/set" => account().credentials.retain(|(kind, id)| kind != "AppPassword" || !gone.contains(&id.as_str())),
-                    "x:ApiKey/set" => account().credentials.retain(|(kind, id)| kind != "ApiKey" || !gone.contains(&id.as_str())),
-                    "x:OAuthGrant/set" => account().grants.retain(|(id, _)| !gone.contains(&id.as_str())),
-                    "x:OAuthClient/set" => self.clients.borrow_mut().retain(|(id, _)| !gone.contains(&id.as_str())),
+                    "x:AppPassword/set" => account.credentials.retain(|(kind, id)| kind != "AppPassword" || !gone.contains(&id.as_str())),
+                    "x:ApiKey/set" => account.credentials.retain(|(kind, id)| kind != "ApiKey" || !gone.contains(&id.as_str())),
+                    "x:OAuthGrant/set" => account.grants.retain(|(id, _)| !gone.contains(&id.as_str())),
                     other => panic!("{other} was not expected"),
                 }
                 json!({ "destroyed": gone })
