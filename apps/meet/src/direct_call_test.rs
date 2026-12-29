@@ -465,6 +465,7 @@ fn recent_names(s: &mut MeetState) -> Vec<String> {
 /// Carl calls himself Ben. In the call he stands with his id, and so he does where Ada can call him again.
 #[test]
 fn a_recent_call_has_the_id_that_stood_behind_the_name_in_the_call() {
+    let _words = crate::l10n::in_english();
     // Ben is in the call when Carl comes into it
     let mut s = in_a_call_with_ben();
     takes_the_call(&mut s, 5, CARL, "Ben");
