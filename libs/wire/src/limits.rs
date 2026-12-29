@@ -17,7 +17,8 @@ pub const OBJECT_MOST: u32 = HARD_MAX.get();
 /// The most bytes of the answer to `object_get` for a restore: the signed record, which is the root of a tree, and the rows of the space that was asked
 /// for with their proofs.
 pub const RESTORE_MOST: u32 = 64 * KIB;
-/// The most keys that sign one restore. One that signs the map is enough for a device.
+/// The most keys that sign one restore. One that signs the map is enough for a device. A new map key signs the newest restore again, so there are two
+/// for a time.
 pub const RESTORE_SIGNERS_MOST: u32 = 4;
 /// The most rows of a restore that belong to one space: its chain, its log, and the team log of the account for a member.
 pub const RESTORED_ROWS_MOST: u32 = 3;

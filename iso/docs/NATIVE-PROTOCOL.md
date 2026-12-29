@@ -152,7 +152,7 @@ counted from 0 (X-DELTA-W1S5-2).
 
 Retries are bounded: 5 attempts (**est.**), with jittered backoff; then the error surfaces. A lost
 connection or a timeout counts as **elsewhere** for verbs flagged idempotent; for the verbs
-`head_cas`, `log_append`, `team_log_append`, `device_remove`, `restore_as_of`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`, `link_update`, `space_promote` the client first reads whether the write landed.
+`head_cas`, `log_append`, `team_log_append`, `device_remove`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`, `link_update`, `space_promote` the client first reads whether the write landed.
 
 ## Limits
 
@@ -203,7 +203,6 @@ which the plan names without fields or a domain (X-DELTA-W1S5-5).
 | `azlin-key-v1` | the certificate of a key that signs the map, signed by the offline root | proposed (X-DELTA-W1S5-9) |
 | `azlin-key-revoke-v1` | takes such a certificate back, signed by the offline root | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-entry-v1` | an entry of the log of a space (5.13): the files, and who changed them | proposed (X-DELTA-W1S5-9) |
-| `azlin-restore-order-v1` | the operator's order to set a space back to a time, `restore_as_of` (5.13) | proposed (X-DELTA-W1S5-9) |
 | `azlin-restore-record-v1` | the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-promote-order-v1` | the order that makes another region the home of a space, `space_promote` (2.10) | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-people-v1` | space-kit: a change of who may use a space | proposed (X-DELTA-W1S5-9) |

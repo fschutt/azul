@@ -14,9 +14,10 @@ use azlin_seams::{
 };
 use azlin_wire::{
     head::Header,
+    ids::HeadNumber,
     limits::{RESTORE_SIGNERS_MOST, SIGNATURES_MOST},
     restore::NotSendable,
-    verbs::SignedRestore,
+    verbs::{RestoreAsOf, Restoring, SignedRestore},
 };
 
 fn account(byte: u8) -> AccountId {
@@ -178,6 +179,47 @@ fn a_restore_with_one_changed_bit_does_not_count() {
             assert!(believed(&changed).is_none(), "byte {at}, bit {bit}");
         }
     }
+}
+
+/// The operator sets one space back: he makes a record with one row, and the node reads the entry out of it.
+#[test]
+fn a_restore_of_one_space_counts_and_names_its_entry() {
+    let rows = RestoreRows::new([RestoreRow::Log {
+        space: space(1),
+        end: SIXTH,
+    }])
+    .unwrap();
+    let mut record = rows
+        .record(RestoreEpoch::new(4), Stamp::from_secs(1_798_520_400))
+        .unwrap();
+    record.signatures = vec![signature(&record, RestoreSigner::MapKey)];
+    let bytes = sent(RestoreNotice {
+        record,
+        rows: rows.show(|_| true).unwrap(),
+    });
+
+    let ask = |byte| RestoreAsOf {
+        space: space(byte),
+        what: Restoring::SetBack {
+            now: HeadNumber::new(9).unwrap(),
+            hash: Hash48::from_bytes([9; 48]),
+            from: HeadNumber::new(6).unwrap(),
+        },
+    };
+    let document = SignedRestore::decode(&bytes).unwrap();
+    let entry = ask(1).entry(&document).unwrap();
+    assert_eq!(
+        LogEnd::Entry {
+            number: entry.number.non_zero(),
+            hash: entry.hash
+        },
+        SIXTH
+    );
+    assert!(ask(2).entry(&document).is_err());
+
+    let restore = believed(&bytes).unwrap();
+    assert_eq!(restore.log(&space(1)), Some(SIXTH));
+    assert!(!restore.covers(&ChainId::space(space(1))));
 }
 
 #[test]

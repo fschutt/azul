@@ -189,7 +189,6 @@ pub const READ_BEFORE_REPEAT: &[Verb] = &[
     Verb::LogAppend,
     Verb::TeamLogAppend,
     Verb::DeviceRemove,
-    Verb::RestoreAsOf,
     Verb::SpaceCreate,
     Verb::SpaceRekey,
     Verb::SpaceHistory,
