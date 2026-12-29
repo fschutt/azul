@@ -17,12 +17,15 @@ command -v cargo-deny > /dev/null || { echo "advisories.sh: cargo-deny is not in
 locks=$(python3 scripts/supply-chain/lockfile_guard.py --list-locks) && [ -n "$locks" ] || { echo "advisories.sh: git names no Cargo.lock" >&2; exit 2; }
 
 failed=()
-deny() { # FOLDER MANIFEST: cargo-deny takes the deny.toml of FOLDER or of a folder above it
-  echo "== cargo-deny: $1, $2"
-  (cd "$1" && cargo deny --color never --manifest-path "$2" check advisories) || failed+=("cargo-deny $1 $2")
+deny() { # LOCK FOLDER ARGUMENT..: cargo-deny in FOLDER, with the deny.toml that it finds there or in a folder above
+  local lock=$1 folder=$2
+  shift 2
+  echo "== cargo-deny: $lock"
+  (cd "$folder" && cargo deny --color never "$@" check advisories) || failed+=("cargo-deny $lock")
 }
-for lock in $locks; do deny . "${lock%Cargo.lock}Cargo.toml"; done
-for folder in iso iso/azworker/token iso/azworker/watcher iso/fuzz; do deny "$folder" Cargo.toml; done
+for lock in $locks; do deny "$lock" . --manifest-path "${lock%Cargo.lock}Cargo.toml"; done
+# without --manifest-path: with it cargo-deny does not look above iso/fuzz, which has no deny.toml of its own
+for folder in iso iso/azworker/token iso/azworker/watcher iso/fuzz; do deny "$folder/Cargo.lock" "$folder"; done
 
 echo "== advisories that RustSec does not have"
 python3 scripts/supply-chain/osv_guard.py || failed+=("osv_guard.py")

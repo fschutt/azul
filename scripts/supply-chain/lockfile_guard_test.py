@@ -489,7 +489,7 @@ class TrackedLocks(unittest.TestCase):
         for name in ("rust.yml", "advisories.yml"):
             self.assertRegex((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"), r"(?m)^\s+(run: )?scripts/supply-chain/advisories\.sh\b", name)
         script = (ROOT / "scripts/supply-chain/advisories.sh").read_text(encoding="utf-8")
-        folders = re.search(r"(?m)^for folder in (.*); do deny \"\$folder\" Cargo\.toml; done$", script).group(1).split()
+        folders = re.search(r'(?m)^for folder in (.*); do deny "\$folder/Cargo\.lock" "\$folder"; done$', script).group(1).split()
         self.assertEqual(sorted(folders), sorted(str(p.parent) for p in osv.every_lock(ROOT) if p.parts[0] == "iso"))
 
     def test_without_git_the_root_lock_is_the_only_one(self):
