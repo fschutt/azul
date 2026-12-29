@@ -417,9 +417,11 @@ fn the_settings_of_the_person_for_this_repository_count_and_those_for_another_on
     let (of_work, of_other) = (said(&work), said(&other));
     assert_eq!((of_work.last("user", None, "name"), of_work.last("credential", None, "username"), of_work.last("credential", None, "helper")), (Some("a"), Some("work"), None));
     assert_eq!((of_other.last("user", None, "name"), of_other.last("credential", None, "username")), (Some("a"), None));
-    // the address of the second remote counts too, and git hears no name of a remote: it would print a long one before each address
-    assert_eq!((of_work.last("user", None, "email"), of_other.last("user", None, "email")), (Some("a@git.example"), None));
+    // git hears no name of a remote: it would print a long one before each address
     assert_eq!(of_work.parts("remote"), ["any"]);
+    // the address of the second remote counts too; git knows this condition since 2.36
+    let knows = version().unwrap().number >= Some((2, 36));
+    assert_eq!((of_work.last("user", None, "email"), of_other.last("user", None, "email")), (knows.then_some("a@git.example"), None));
 }
 
 #[test]
