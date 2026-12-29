@@ -80,6 +80,7 @@ impl Server {
             left: vec![left::Place { folder: self.root.0.join("left"), owner: crate::help::owner_of(&self.root.0) }],
             services: vec![
                 Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here },
+                Service { program: "azproxy", word: "alert serve", starts: &["dpkg"], depth: Depth::Children, connects: Connects::NotLimited },
                 Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
             ],
             version: "0.2.0+gabc".to_string(),
@@ -249,6 +250,25 @@ fn a_program_that_the_owner_named_and_what_it_starts_are_not_told() {
     server.process(203, "curl", 200, "curl https://evil.example.org");
     server.process(101, "hook.sh", 100, "/bin/sh /opt/hook.sh present example.org abc");
     assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical child", "critical child"]);
+}
+
+#[test]
+fn a_program_below_a_service_gets_no_other_rule_by_the_name_that_it_chooses() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(alerts, vec![]);
+    // a program below the proxy calls itself as the watch is called, and starts a shell two steps further down
+    server.process(201, "azproxy", 200, "azproxy alert serve");
+    server.process(202, "azproxy", 201, "azproxy with other words");
+    server.process(203, "sh", 202, "sh -i");
+    let alerts = looks(&mut watch, NOW, 1);
+    assert!(matches!(&alerts[..], [Alert { what: What::Child { service, program, process: 203 }, .. }] if service == "azproxy" && program == "sh"), "{alerts:?}");
+    // the watch itself is below no service: dpkg is its own, and what dpkg starts is the business of dpkg
+    server.process(300, "azproxy", 1, "azproxy alert serve");
+    server.process(301, "dpkg", 300, "dpkg -S /etc/hosts");
+    server.process(302, "sh", 301, "sh -c x");
+    assert_eq!(looks(&mut watch, NOW + 2_000, 1), vec![]);
 }
 
 #[test]

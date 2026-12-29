@@ -727,17 +727,24 @@ impl Watch {
         false
     }
 
-    /// The service that a process belongs to.
+    /// The service that a process belongs to: the outermost one above it that counts all below it, or else its parent.
+    ///
+    /// A program chooses its own name and words. An app below `azproxy serve` can call itself `azproxy alert serve`, and what it starts is still looked at
+    /// as a part of `azproxy serve`.
     fn service_above(&self, id: u32) -> Option<&Service> {
         let mut above = self.processes.get(&id)?.parent;
+        let mut found = None;
         for level in 0..64 {
             if let Some(at) = self.services.get(&above) {
                 let service = &self.setup.services[*at];
-                return (level == 0 || service.depth == Depth::All).then_some(service);
+                if level == 0 || service.depth == Depth::All {
+                    found = Some(service);
+                }
             }
-            above = self.processes.get(&above)?.parent;
+            let Some(process) = self.processes.get(&above) else { break };
+            above = process.parent;
         }
-        None
+        found
     }
 
     /// The first refusal of a wall is told at once, and what comes in the minute after it is told as one sum when the minute is over.
