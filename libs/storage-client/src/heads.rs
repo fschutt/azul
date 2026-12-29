@@ -636,8 +636,8 @@ impl Client {
             // A restore that is still open does not change where the entry is, so this comes before
             // the step.
             if accepted.arrived == Some(*new) {
-                let base = accepted.base;
-                return match accepted.theirs {
+                let Accepted { base, theirs, .. } = *accepted;
+                return match theirs {
                     Some(theirs) if theirs.entry().point == new.point => Ok(Moved::Yes(base)),
                     Some(entry) => Ok(Moved::Under(Theirs { entry, base })),
                     None => Err(NotDone::Unknown(Lost::Odd)),
