@@ -195,6 +195,19 @@ pub enum Survivor {
     Nothing(Base),
 }
 
+/// The newest entry that this device and the storage both have after a restore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Common {
+    /// The one on which this device stands: [`Ours`] names it. The storage lost nothing that this
+    /// device had taken from there. It may not have the entry itself any more, only later ones that
+    /// name it.
+    Ours,
+    /// This one. The storage lost what came after it.
+    Entry(Checked),
+    /// There is none, so everything on this device counts as new.
+    Nothing,
+}
+
 /// What the head of a space means for this device. It is the only form in which a head comes out of
 /// this crate.
 #[must_use]
@@ -218,12 +231,10 @@ pub enum HeadStep {
     /// files of this device stand on an entry that the storage lost, it is not done, whatever was
     /// reported.
     ///
-    /// `common` is the newest entry that this device and the storage both have, so what this device
-    /// has changed since then is what it offers. Without a common entry everything on this device
-    /// counts as new.
+    /// What this device has changed since the entry in `common` is what it offers.
     Restored {
         epoch: RestoreEpoch,
-        common: Option<Checked>,
+        common: Common,
         ours: Ours,
         theirs: Survivor,
     },
@@ -395,9 +406,9 @@ pub(crate) struct Accepted {
     pub(crate) open: Option<RestoreEpoch>,
     /// The entry on which this device stands does not count any more.
     pub(crate) fell: Option<Fell>,
-    /// For a restore that is not made good: the newest entry that this device and the storage both
-    /// have.
-    pub(crate) common: Option<Checked>,
+    /// The newest entry that this device and the storage both have. When the entry of this device
+    /// does not count any more, `fell` says it.
+    pub(crate) common: Common,
     /// The entry that this device tried to send for the work that it has now is in the history of
     /// the head: it has arrived, and only the answer got lost.
     pub(crate) has_arrived: bool,

@@ -85,7 +85,9 @@ pub use azlin_cluster_map::open::{Anchors, Refused as NoMap};
 pub use client::{Client, NoStart};
 pub use disk::Trouble;
 pub use fault::{Lost, NoLink, NotDone};
-pub use head::{Base, HeadStep, History, Moved, NotReady, Ours, Refusal, Survivor, Theirs, Unsure};
+pub use head::{
+    Base, Common, HeadStep, History, Moved, NotReady, Ours, Refusal, Survivor, Theirs, Unsure,
+};
 pub use memory::BadHead;
 pub use node::{NodeAt, NodeId};
 pub use objects::{Found, Page, Part};
