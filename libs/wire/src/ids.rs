@@ -5,7 +5,7 @@ use std::fmt;
 use azlin_cbor::Value;
 use azlin_content::{PackId, PackName};
 use azlin_regbase::{Challenge, SpaceId};
-use azlin_seams::RestoreEpoch;
+use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 
 use crate::{
     bad::Bad,
@@ -45,7 +45,12 @@ foreign_id! {
     PackId = 16,
     PackName = 32,
     Challenge = 16,
+    Hash48 = 48,
 }
+
+/// The hash of a head, `azlin_sync_node::HeadValue::hash` of its bytes. The device remembers the same one, to notice a server that shows two heads
+/// with one number. Nobody makes it with a function of his own.
+pub type HeadHash = Hash48;
 
 /// An id of this protocol. `Debug` shows its first four bytes.
 macro_rules! id {
@@ -100,9 +105,12 @@ id! {
     NodeId = 48,
     /// One upload, from `pack_put` until its `pack_commit`. The node draws it.
     UploadId = 16,
-    /// The hash of a head, `azlin_sync_node::HeadValue::hash` of its bytes. The device remembers the same one, to notice a server that shows two
-    /// heads with one number. Nobody makes it with a function of his own.
-    HeadHash = 48,
+    /// A file request: a place in a space where somebody can put files without reading any. The device that makes it draws the id.
+    RequestId = 16,
+    /// One file that was put there. The one who sends it draws the id.
+    DropId = 16,
+    /// The name of a log inside a space, such as the log of one conversation. It is random and says nothing about it.
+    LogName = 16,
     /// The signature of a key in a chip, `azlin_regbase::HardwareSignature`: for P-256 the two numbers of the signature, 32 bytes each.
     HardwareSignature = 64,
 }
@@ -169,6 +177,8 @@ counter! {
     ObjectVersion,
     /// The number of a head. Each change raises it by one, a restore too.
     HeadNumber,
+    /// The place of a record in its log.
+    RecordNumber,
 }
 
 /// How often the metadata was brought back from a copy; 0 is "never".
@@ -184,6 +194,25 @@ impl Worth for RestoreEpoch {
 
     fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
         number(value, field).map(RestoreEpoch::new)
+    }
+}
+
+/// Which key of a space or of a group is meant. The first is 1, and each removal of a member makes the next one.
+impl Worth for Epoch {
+    const KIND: Kind = Kind::Number {
+        least: 1,
+        most: u32::MAX as u64,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Uint(u64::from(self.get()))
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        u32::try_from(number(value, field)?)
+            .ok()
+            .and_then(Epoch::new)
+            .ok_or(Bad::OverLimit { field })
     }
 }
 
@@ -273,5 +302,7 @@ choice! {
         1 Pack { id: PackId },
         /// A part of the repository: an entry of its log, a checkpoint.
         2 Repository { name: RepositoryName },
+        /// A file that came in through a file request, as its sender sealed it. `request_upload` makes it and never `pack_commit`.
+        3 Drop { request: RequestId, drop: DropId },
     }
 }

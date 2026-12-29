@@ -3,15 +3,19 @@
 use azlin_content::{pack::pack_id, PackId, PackName};
 use azlin_contract::native::Verb;
 use azlin_regbase::{LeaderTime, SpaceId};
+use azlin_seams::RestoreEpoch;
 
 use crate::{
     bad::Bad,
     body::BodyLength,
     head::Header,
-    ids::{MapEpoch, ObjectName, ObjectVersion, UploadId},
-    limits::NAMES_MOST,
+    ids::{
+        DropId, LogName, MapEpoch, ObjectName, ObjectVersion, RecordNumber, RepositoryName,
+        RequestId, UploadId,
+    },
+    limits::{NAMES_MOST, OBJECT_MOST, RESTORE_MOST},
     question::{Answer, Ask},
-    values::{Count, List, ObjectBytes, ObjectLength, WhyNotKnown},
+    values::{Count, List, ObjectLength, ReadBytes, ReadLength, WhyNotKnown},
 };
 
 // ---- pack_put ----
@@ -81,6 +85,16 @@ choice! {
     }
 }
 
+choice! {
+    /// Whether a pack takes the place of records of a log.
+    #[derive(Copy)]
+    Covers {
+        1 Nothing,
+        /// The pack has all records of this log up to this one, so the node deletes them there. This is how a log becomes shorter.
+        2 Log { log: LogName, through: RecordNumber },
+    }
+}
+
 header! {
     /// Gives an upload its name. From the answer on it is there for every device.
     PackCommit {
@@ -88,6 +102,7 @@ header! {
         2 must upload: UploadId,
         3 must name: ObjectName,
         4 must condition: Condition,
+        5 must covers: Covers,
     }
 }
 
@@ -101,6 +116,13 @@ header! {
 impl Ask for PackCommit {
     const VERB: Verb = Verb::PackCommit;
     type Answer = PackCommitAnswer;
+
+    fn check(&self) -> Result<(), Bad> {
+        match self.name {
+            ObjectName::Pack { .. } | ObjectName::Repository { .. } => Ok(()),
+            ObjectName::Drop { .. } => Err(Bad::NotAllowed { field: "name" }),
+        }
+    }
 }
 
 impl Answer for PackCommitAnswer {}
@@ -113,7 +135,42 @@ choice! {
     HowMuch {
         1 ToTheEnd,
         /// So many bytes, or fewer when the object ends before.
-        2 Bytes { count: ObjectLength },
+        2 Bytes { count: ReadLength },
+    }
+}
+
+choice! {
+    /// What `object_get` reads: an object of the space, or the record of a restore.
+    Wanted {
+        1 Pack { id: PackId },
+        2 Repository { name: RepositoryName },
+        3 Drop { request: RequestId, drop: DropId },
+        /// The signed record of the restore with this number, `azlin_chain::RestoreRecord`. A device that reads a higher number of restores in the
+        /// answer to `head_get` asks for it, and believes the number only when the record verifies.
+        4 Restore { number: RestoreEpoch },
+    }
+}
+
+impl Wanted {
+    /// The most bytes that it can have as a whole.
+    #[must_use]
+    pub const fn most(&self) -> u64 {
+        match self {
+            Wanted::Pack { .. } | Wanted::Repository { .. } | Wanted::Drop { .. } => {
+                OBJECT_MOST as u64
+            }
+            Wanted::Restore { .. } => RESTORE_MOST,
+        }
+    }
+}
+
+impl From<ObjectName> for Wanted {
+    fn from(name: ObjectName) -> Wanted {
+        match name {
+            ObjectName::Pack { id } => Wanted::Pack { id },
+            ObjectName::Repository { name } => Wanted::Repository { name },
+            ObjectName::Drop { request, drop } => Wanted::Drop { request, drop },
+        }
     }
 }
 
@@ -121,8 +178,8 @@ header! {
     /// Reads an object or a part of it.
     ObjectGet {
         1 must space: SpaceId,
-        2 must object: ObjectName,
-        3 must from: ObjectBytes,
+        2 must object: Wanted,
+        3 must from: ReadBytes,
         4 must much: HowMuch,
     }
 }
@@ -131,12 +188,37 @@ header! {
     /// The body is the part. When it breaks off, the stream ends with a reset.
     ObjectGetAnswer {
         /// The length of the whole object.
-        1 must whole: ObjectLength,
+        1 must whole: ReadLength,
         /// The BLAKE3 hash of the whole object. A part cannot be checked with it.
         2 must hash: PackName,
         3 must version: ObjectVersion,
         /// The length of the body.
-        4 must length: ObjectBytes,
+        4 must length: ReadBytes,
+    }
+}
+
+impl ObjectGetAnswer {
+    /// Whether this is an answer to `asked`: no more than such an object can have, and as much of it as was asked for. A client looks here before
+    /// it takes memory for the body.
+    ///
+    /// # Errors
+    ///
+    /// [`Bad::TooLong`], or a `length` that is not the part that was asked for.
+    pub fn answers(&self, asked: &ObjectGet) -> Result<(), Bad> {
+        let (whole, most) = (self.whole.get(), asked.object.most());
+        if whole > most {
+            return Err(Bad::TooLong { bytes: whole, most });
+        }
+        let rest = whole.saturating_sub(asked.from.get());
+        let part = match asked.much {
+            HowMuch::ToTheEnd => rest,
+            HowMuch::Bytes { count } => rest.min(count.get()),
+        };
+        if self.length.get() == part {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "length" })
+        }
     }
 }
 
@@ -284,10 +366,11 @@ impl Answer for CancelAnswer {}
 // ---- object_list ----
 
 words! {
-    /// The two kinds of objects of a space.
+    /// The kinds of objects of a space.
     ObjectClass {
         1 Pack,
         2 Repository,
+        3 Drop,
     }
 }
 
@@ -297,6 +380,7 @@ impl ObjectName {
         match self {
             ObjectName::Pack { .. } => ObjectClass::Pack,
             ObjectName::Repository { .. } => ObjectClass::Repository,
+            ObjectName::Drop { .. } => ObjectClass::Drop,
         }
     }
 }

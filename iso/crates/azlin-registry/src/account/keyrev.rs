@@ -30,7 +30,7 @@
 //! kind itself is DRIFT X-DELTA-W1S9D-21: S45d's `Row` has no payments-key revocation, and the signature
 //! domain of the row is the glue's to register.
 
-use azlin_regbase::{AnchorSet, DayStart, LeaderTime, PublicKey32, SignedBytes};
+use azlin_regbase::{AnchorSet, DayStart, LeaderTime, SignedBytes, SignerId};
 
 use super::operator::OperatorError;
 use super::refusal::{AccountRefusal, AccountWrite};
@@ -48,8 +48,8 @@ use crate::store::{Change, RegistryRead};
 /// X-DELTA-W1S9D-21: S45d has no such row kind yet); read by `apply_key_revocation`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyRevocationFacts {
-    /// The payments key.
-    pub key: PublicKey32,
+    /// The payments key, by its id.
+    pub key: SignerId,
     /// The first second from which what the key signs is not trusted.
     pub from: LeaderTime,
     /// The day the operator signed the row (carried for azctl; no rule here reads it).
@@ -91,8 +91,8 @@ pub struct KeyRevocationCmd {
 /// Caller: `apply_key_revocation`; S9i answers the operator with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyRevocationReply {
-    /// The key the row was about.
-    pub key: PublicKey32,
+    /// The id of the key the row was about.
+    pub key: SignerId,
     /// `Updated` when a stored window changed, `Unchanged` when the key was revoked from that second or
     /// from an earlier one already.
     pub write: AccountWrite,
@@ -150,7 +150,7 @@ where
     let mut named = false;
     let mut changed = false;
     for window in revoked.payments.iter_mut() {
-        if window.public != facts.key {
+        if window.id() != facts.key {
             continue;
         }
         named = true;
@@ -202,7 +202,7 @@ pub fn carry_revocations(stored: &AnchorSet, incoming: AnchorSet) -> AnchorSet {
     for window in carried.payments.iter_mut() {
         let mut from = window.revoked_from;
         for held in stored.payments.iter() {
-            if held.public != window.public {
+            if held.id() != window.id() {
                 continue;
             }
             if let Some(held_from) = held.revoked_from {

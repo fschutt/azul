@@ -88,6 +88,7 @@ members = [
     "libs/enroll", # Azlin enroll: enrollment holds, recovery paths and escrow-opening waits (W1-S17e)
     "libs/escrow", # Azlin escrow: the escrow key as a split seed, sealed shares, wraps and an attested key agent, on azlin-crypto (W1-S17f)
     "libs/idtoken", # Azlin idtoken: strict checking of an identity provider's ID token for the key agent (W1-S17g)
+    "libs/space-log", # azlin-space-log: the log of a space, one signed entry for each time its head moves, and the check that refuses an entry of somebody who may not write there; no file, no clock, builds for wasm32
     "libs/sync-node", # Azlin sync: space heads, compare-and-swap, append logs and the device's head guard (W1-S16a)
     "libs/spaces", # Azlin spaces: space chains, grants and authorized key epochs (W1-S16b)
     "libs/links", # Azlin links: the server side of links: options, bounds, resolving, counters and credentials (W1-S16c1)

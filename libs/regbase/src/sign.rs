@@ -7,25 +7,13 @@
 //! this crate (`azlin-sig-v1 || len(domain) || domain || canonical`) is VOID (conflict C-01); this
 //! module holds no framing of its own.
 //!
-//! `PublicKey32` and `Signature64` keep their names but are aliases of azlin-keys' public-data
-//! types (`VerifyKey`, `Signature`): both are `Copy`, ordered and hashable (so they are map keys)
-//! and have `from_bytes` / `as_bytes`.
+//! The keys and the signatures themselves are in [`crate::document`]: a key is a public key of every
+//! algorithm of a suite, and a signature is a set with one signature of each.
 //!
-//! The three domains of the key proofs of [`crate::proof`] are registered here for uniqueness; they
-//! join azlin-contract's `signed.rs` as `Proposed` rows through S5b (conflict C-12).
+//! The five domains of the proofs of [`crate::proof`] are registered here for uniqueness; they join
+//! azlin-contract's `signed.rs` as `Proposed` rows through S5b (conflict C-12).
 
 pub use azlin_keys::sign::{signing_input, Domain};
-
-/// An Ed25519 public key (the `sign_pub` columns): 32 bytes of public data. It is
-/// `azlin_keys::VerifyKey`.
-///
-/// Caller: every key column of azlin-registry's rows, `KeyWindow`, `verify_key_proof`.
-pub type PublicKey32 = azlin_keys::VerifyKey;
-
-/// An Ed25519 signature: 64 bytes of public data. It is `azlin_keys::Signature`.
-///
-/// Caller: `KeyProof`, azlin-creds' certificates and entitlements (S9e).
-pub type Signature64 = azlin_keys::Signature;
 
 /// The domain of a device's key proof for a refresh (planning/architecture.md section 2.4
 /// "refresh: device key or token"; X-D-07).
@@ -45,7 +33,24 @@ pub const ENROLL_FINISH_V1: Domain = Domain::new("azlin-enroll-finish-v1");
 /// Caller: `ProofPurpose::AppRefresh`.
 pub const APP_REFRESH_V1: Domain = Domain::new("azlin-app-refresh-v1");
 
-/// The signature domains this crate defines: the three key proofs. It defines no other.
+/// The domain of a device's proof on a new connection (`hello`): the holder of the credential is the
+/// device the credential names.
+///
+/// Caller: `HelloFrom::Device`.
+pub const HELLO_V1: Domain = Domain::new("azlin-hello-v1");
+
+/// The domain of an app principal's proof on a new connection (`hello`).
+///
+/// Caller: `HelloFrom::App`.
+pub const APP_HELLO_V1: Domain = Domain::new("azlin-app-hello-v1");
+
+/// The signature domains this crate defines: the proofs of a key. It defines no other.
 ///
 /// Caller: the tests, INT-WIRE (the comparison with azlin-contract's `SIGNED_DOMAINS`).
-pub const PROOF_DOMAINS: &[Domain] = &[REFRESH_V1, ENROLL_FINISH_V1, APP_REFRESH_V1];
+pub const PROOF_DOMAINS: &[Domain] = &[
+    REFRESH_V1,
+    ENROLL_FINISH_V1,
+    APP_REFRESH_V1,
+    HELLO_V1,
+    APP_HELLO_V1,
+];

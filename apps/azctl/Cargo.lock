@@ -607,6 +607,7 @@ dependencies = [
  "azlin-mesh",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-wire",
@@ -749,6 +750,7 @@ dependencies = [
  "azlin-mesh",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-space-log",
  "azlin-sync-node",
  "azlin-wire",
  "bytes",
@@ -884,6 +886,16 @@ name = "azlin-known"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-links"
+version = "0.1.0"
+dependencies = [
+ "azlin-policy",
+ "azlin-seams",
+ "subtle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-localai"
 version = "0.1.0"
 dependencies = [
@@ -956,6 +968,14 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "azlin-policy"
+version = "0.1.0"
+dependencies = [
+ "azlin-seams",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1035,6 +1055,18 @@ dependencies = [
  "azlin-keys",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-space-log"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-chain",
+ "azlin-known",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1150,6 +1182,7 @@ dependencies = [
  "azlin-contract",
  "azlin-creds",
  "azlin-known",
+ "azlin-links",
  "azlin-regbase",
  "azlin-seams",
  "azlin-sync-node",
