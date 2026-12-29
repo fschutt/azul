@@ -53,6 +53,10 @@ name = "routes"
 path = "src/routes.rs"
 
 [[example]]
+name = "dialogs"
+path = "src/dialogs.rs"
+
+[[example]]
 name = "resume"
 path = "src/resume.rs"
 
