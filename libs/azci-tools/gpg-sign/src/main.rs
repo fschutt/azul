@@ -9,7 +9,8 @@
 //!   gpg --batch --armor --export                         the public key on standard output
 //!
 //! The keys live in `azci-keys.pgp` of the folder `--homedir DIR`, or `$GNUPGHOME`, or `$HOME/.gnupg`. A key that has no
-//! passphrase signs; a key with a passphrase is named in the message. The folder is created with the mode 0700 and the file with
+//! passphrase signs; a key with a passphrase is named in the message. A key on a NIST curve (P-256,
+//! P-384, P-521) or on Ed448 does not sign, see `signs_here`. The folder is created with the mode 0700 and the file with
 //! the mode 0600 on the platforms that set modes (unix); a WASI run keeps the mode of the folder that the job made, so the job
 //! makes it private (mode 0700) before `--import`.
 //!
@@ -31,13 +32,14 @@ use sequoia_openpgp as openpgp;
 use openpgp::{
     armor,
     cert::{Cert, CertParser},
-    crypto::KeyPair,
+    crypto::{mpi::PublicKey, KeyPair},
     parse::Parse,
     policy::StandardPolicy,
     serialize::{
         stream::{Armorer, Message, Signer},
         Serialize,
     },
+    types::Curve,
     Result,
 };
 
@@ -59,6 +61,7 @@ fn help() -> String {
         "usage: {NAME} [--batch] [--yes] [--armor] [--homedir DIR] [--local-user KEY] [-o OUT] VERB [FILE]\n\
          verbs: --import [FILE] (key from FILE or standard input), --detach-sign FILE, --clearsign FILE, --export [KEY], --version, --help\n\
          The folder of the keys (--homedir, $GNUPGHOME or $HOME/.gnupg) is created with the mode 0700 and the key file with the mode 0600 where the platform sets modes; a WASI run has the modes of the folder that the job made, so make it 0700 before --import.\n\
+         A key on a NIST curve (P-256, P-384, P-521) or on Ed448 does not sign; Ed25519 keys do.\n\
          {RSA_SENTENCE}\n\
          The source of this program and of sequoia-openpgp (LGPL-2.0-or-later) is at https://github.com/fschutt/azul/tree/master/libs/azci-tools/gpg-sign."
     )
@@ -292,11 +295,24 @@ fn names_cert(cert: &Cert, name: &str) -> bool {
     by_hex || (!name.is_empty() && cert.userids().any(|u| String::from_utf8_lossy(u.userid().value()).contains(name)))
 }
 
-/// The key pair that signs: the first key with a secret that is alive, not revoked and for signing; `user` picks the key whose
-/// fingerprint, key id or user id contains it.
+/// Whether this tool signs with a key of this kind. A signature with a NIST key (P-256, P-384, P-521) or an Ed448 key would run the
+/// arithmetic of crypto-bigint 0.5, whose time depends on the secret key (RUSTSEC-2026-0387), and sequoia-openpgp 2.6.0, the newest
+/// one, brings no other. The kinds named here use other crates. A kind that a later sequoia adds is refused until it is written here.
+fn signs_here(key: &PublicKey) -> bool {
+    match key {
+        PublicKey::Ed25519 { .. } | PublicKey::RSA { .. } | PublicKey::MLDSA65_Ed25519 { .. } => true,
+        PublicKey::SLHDSA128s { .. } | PublicKey::SLHDSA128f { .. } | PublicKey::SLHDSA256s { .. } => true,
+        PublicKey::EdDSA { curve, .. } => *curve == Curve::Ed25519,
+        _ => false,
+    }
+}
+
+/// The key pair that signs: the first key with a secret that is alive, not revoked, for signing and of a kind that [`signs_here`];
+/// `user` picks the key whose fingerprint, key id or user id contains it.
 fn signer_of(certs: &[Cert], user: Option<&str>) -> Result<KeyPair> {
     let policy = StandardPolicy::new();
     let mut protected = Vec::new();
+    let mut refused = Vec::new();
     let mut named = 0;
     for cert in certs {
         if let Some(user) = user {
@@ -306,6 +322,10 @@ fn signer_of(certs: &[Cert], user: Option<&str>) -> Result<KeyPair> {
         }
         named += 1;
         for key in cert.keys().with_policy(&policy, None).supported().alive().revoked(false).for_signing().secret() {
+            if !signs_here(key.key().mpis()) {
+                refused.push((cert.fingerprint().to_hex(), key.key().pk_algo()));
+                continue;
+            }
             if key.key().secret().is_encrypted() {
                 protected.push(cert.fingerprint().to_hex());
                 continue;
@@ -315,6 +335,9 @@ fn signer_of(certs: &[Cert], user: Option<&str>) -> Result<KeyPair> {
     }
     if let Some(fingerprint) = protected.first() {
         return Err(anyhow_message(format!("the key {fingerprint} has a passphrase; this tool signs with keys that have none")));
+    }
+    if let Some((fingerprint, kind)) = refused.first() {
+        return Err(anyhow_message(format!("this tool does not sign with the key {fingerprint} ({kind}); take an Ed25519 key")));
     }
     match user {
         Some(user) if named == 0 => Err(anyhow_message(format!("no key matches {user}; import it with --import"))),

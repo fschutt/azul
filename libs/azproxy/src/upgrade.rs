@@ -22,7 +22,11 @@
 //! A program that several proxies of one server share is not updated here: a rollback of one would change the others. The server
 //! keeps the serial of the release (`FILE.serial`), and refuses an older one from whatever computer it comes.
 
-use std::{io::Write, path::PathBuf, time::Duration};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
@@ -37,6 +41,7 @@ use azworkspace_core::{
 };
 
 use crate::{
+    alert::Announced,
     app_install::ENGINE_PATH,
     fleet::{look, look_at, query_of, sign_in, Seen, Standing, SITES_MOST},
     home::Home,
@@ -141,8 +146,20 @@ enum Task {
 }
 
 /// The line of a script that sets `RAS`, what a step inside the folder of the app runner runs through.
-fn runner_as(user: &str) -> String {
+pub(crate) fn runner_as(user: &str) -> String {
     format!("if [ \"$(id -u)\" = 0 ]; then RAS='runuser -u {user} --'; else RAS='sudo -n -u {user}'; fi\n")
+}
+
+/// The shell function `package FILE FOLDER SHA256`: puts a package into the folder of the app runner, under its SHA-256. The file is
+/// written with the rights of the user of the runner, who owns the folder. `rights` is the shell variable with the command that switches to
+/// that user, for example `$RAS`.
+pub(crate) fn package_function(rights: &str) -> String {
+    format!(
+        r#"package() {{
+  cat "$1" | {rights} sh -c 'umask 027; cat > "$1.part" && [ "$(sha256sum "$1.part" | cut -c1-64)" = "$2" ] && mv -f -- "$1.part" "$1" && exit 0; rm -f -- "$1.part"; exit 1' sh "$2/$3" "$3"
+}}
+"#
+    )
 }
 
 /// The script for one server. `stage` holds the programs of `sent`, each under its own name; `serial` is the one of the release.
@@ -213,11 +230,7 @@ each() {{
     "$1" "$K" || return 1
   done
 }}
-# a package lies under its SHA-256. The user of the runner writes it: the folder is his, and a link that lies there leads to nothing he could not reach
-package() {{
-  cat "$STAGE/php" | $RAS sh -c 'umask 027; cat > "$1.part" && [ "$(sha256sum "$1.part" | cut -c1-64)" = "$2" ] && mv -f -- "$1.part" "$1" && exit 0; rm -f -- "$1.part"; exit 1' sh "$TOOLS/$WANT_PHP" "$WANT_PHP"
-}}
-# DIR SITE...: the answers of the sites over HTTP, and over HTTPS in DIR.tls
+{package}# DIR SITE...: the answers of the sites over HTTP, and over HTTPS in DIR.tls
 ask() {{
   D=$1; shift
   rm -rf -- "$D" "$D.tls"; mkdir -p "$D" "$D.tls"
@@ -377,7 +390,7 @@ main() {{
       prepare "$RUNIT" "$STAGE/runit" 0644 || READY=0
     fi
     if [ -n "$WANT_ENGINE" ]; then prepare "$ENGINE" "$STAGE/wasmer" 0755 || READY=0; fi
-    if [ "$READY" = 1 ] && [ -n "$WANT_PHP" ]; then package || READY=0; fi
+    if [ "$READY" = 1 ] && [ -n "$WANT_PHP" ]; then package "$STAGE/php" "$TOOLS" "$WANT_PHP" || READY=0; fi
     if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
     # what this update leaves alone keeps no older one: it would be of another release
     each forget
@@ -429,6 +442,7 @@ exit $RC
         runner_service = names.service(),
         runner_home = names.home(),
         runner_as = runner_as(&names.user()),
+        package = package_function("$RAS"),
         socket = names.socket(),
         want_proxy = want(Part::Proxy),
         want_runner = want(Part::Runner),
@@ -647,7 +661,17 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
         return Err(failure);
     }
     let sent: Vec<Sent> = files.iter().map(|(part, (_, listed))| Sent { part: *part, sha256: listed.sha256.clone() }).collect();
+    let coming: Vec<(&str, &Path)> = files.iter().map(|(part, (file, _))| (part.bin(), file.as_path())).collect();
+    let announced = crate::alert::before_update(ssh, home, name, &coming);
     let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?, pause)?;
+    match announced {
+        Announced::NoWatch => {}
+        // an update that could not be announced goes on: the watch then tells it as a change that nobody announced
+        Announced::Told(_) | Announced::NotTold => {
+            // drop: a watch that does not start again goes silent, and the other servers say so
+            let _ = remote.run(&crate::alert::restart_words(&instance), 60);
+        }
+    }
     note_version(home, name, &remote, &instance);
     Ok(outcome)
 }

@@ -103,14 +103,17 @@ fn reports_dir(project_root: &Path) -> PathBuf {
 
 pub(crate) mod cdp {
     use std::{
-        io::{BufRead, BufReader},
+        io::ErrorKind,
         net::TcpStream,
         path::Path,
-        process::{Child, Command, Stdio},
-        sync::atomic::{AtomicU64, Ordering},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            mpsc,
+        },
         time::{Duration, Instant},
     };
 
+    use azlin_run_program::{Cap, Env, Output, Program, Run, Running, Time, DESKTOP, SYSTEM};
     use tungstenite::{connect, stream::MaybeTlsStream, Message, WebSocket};
 
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -154,64 +157,96 @@ pub(crate) mod cdp {
         }
     }
 
+    /// What Chrome gets of our environment: the folders, the screen and the settings of the fonts. A token of a CI job stays here.
+    pub(crate) fn variables() -> Env {
+        Env::ours(&[
+            SYSTEM,
+            DESKTOP,
+            &["FONTCONFIG_FILE", "FONTCONFIG_PATH", "LD_LIBRARY_PATH"],
+        ])
+    }
+
+    /// Waits for the line `DevTools listening on ws://127.0.0.1:PORT/devtools/browser/UUID`, which comes in pieces.
+    pub(crate) fn debug_port(
+        messages: &mpsc::Receiver<Vec<u8>>,
+        limit: Duration,
+        mut runs: impl FnMut() -> bool,
+    ) -> Result<u16, String> {
+        const MARK: &str = "ws://127.0.0.1:";
+        let began = Instant::now();
+        let mut said = Vec::new();
+        while began.elapsed() < limit {
+            // asked before the wait: what Chrome printed before its end is still read
+            let running = runs();
+            match messages.recv_timeout(Duration::from_millis(100)) {
+                Ok(piece) => said.extend(piece),
+                Err(mpsc::RecvTimeoutError::Timeout) if running => continue,
+                Err(_) => {
+                    return Err(format!(
+                        "Chrome ended before it named its port: {}",
+                        String::from_utf8_lossy(&said).trim()
+                    ))
+                }
+            }
+            let text = String::from_utf8_lossy(&said);
+            let port = text
+                .split_once(MARK)
+                .and_then(|(_, after)| after.split_once('/'));
+            if let Some((port, _)) = port {
+                return port
+                    .parse()
+                    .map_err(|_| format!("Chrome named the port {port:?}"));
+            }
+        }
+        Err(format!("Chrome did not name its port within {limit:?}"))
+    }
+
     /// A persistent Chrome instance communicating via CDP over WebSocket.
     pub struct ChromeCdp {
         ws: WebSocket<MaybeTlsStream<TcpStream>>,
-        child: Child,
+        chrome: Running,
         page_enabled: bool,
     }
 
     impl ChromeCdp {
         /// Launch Chrome headless with remote debugging and connect via WebSocket.
         pub fn launch(chrome_path: &str) -> Result<Self, String> {
-            let mut child = Command::new(chrome_path)
-                .arg("--headless")
-                // Pages taller than the viewport otherwise grow a scrollbar
-                // in CDP screenshots — a 15px x full-height strip azul never
-                // paints (16,200 diff px on grid-alignment-001 alone).
-                .arg("--hide-scrollbars")
-                .arg("--disable-gpu")
-                .arg("--no-sandbox")
-                .arg("--disable-dev-shm-usage")
-                .arg("--disable-dbus")
-                .arg("--disable-features=dbus")
-                .arg("--remote-debugging-port=0")
-                .arg("--disable-extensions")
-                .arg("--disable-background-networking")
-                .arg("--disable-sync")
-                .arg("--no-first-run")
-                .arg("about:blank")
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("Failed to spawn Chrome: {}", e))?;
-
-            // Parse the debugging port from stderr
-            // Chrome prints: "DevTools listening on ws://127.0.0.1:PORT/devtools/browser/UUID"
-            let stderr = child.stderr.take().ok_or("No stderr from Chrome")?;
-            let reader = BufReader::new(stderr);
-
-            let mut debug_port = None;
-
-            let start = Instant::now();
-            let timeout = Duration::from_secs(15);
-
-            for line in reader.lines() {
-                if start.elapsed() > timeout {
-                    break;
-                }
-                let line = line.map_err(|e| format!("Read stderr: {}", e))?;
-                // Extract port from ws://127.0.0.1:PORT/...
-                if let Some(idx) = line.find("ws://127.0.0.1:") {
-                    let after = &line[idx + "ws://127.0.0.1:".len()..];
-                    if let Some(slash) = after.find('/') {
-                        debug_port = after[..slash].parse::<u16>().ok();
-                    }
-                    break;
-                }
-            }
-
-            let port = debug_port.ok_or("Chrome didn't print debug port within 15s")?;
+            let (tell, messages) = mpsc::channel();
+            let mut chrome = Run::new(
+                Program::named(chrome_path),
+                [
+                    "--headless",
+                    // Pages taller than the viewport otherwise grow a scrollbar
+                    // in CDP screenshots — a 15px x full-height strip azul never
+                    // paints (16,200 diff px on grid-alignment-001 alone).
+                    "--hide-scrollbars",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-dbus",
+                    "--disable-features=dbus",
+                    "--remote-debugging-port=0",
+                    "--disable-extensions",
+                    "--disable-background-networking",
+                    "--disable-sync",
+                    "--no-first-run",
+                    "about:blank",
+                ],
+                variables(),
+                Time::NoLimit {
+                    because: "one Chrome draws the pages of all tests, and it ends with this value",
+                },
+            )
+            .out(Output::Dropped)
+            .err(Output::Kept(Cap::first(64 * 1024)))
+            .heard(move |_, piece| {
+                let _ = tell.send(piece.to_vec()); // drop: after the port nobody waits for more
+            })
+            .start()
+            .map_err(|e| e.to_string())?;
+            let port = debug_port(&messages, Duration::from_secs(15), || chrome.runs())?;
+            // From here on its messages are read and dropped, so that Chrome does not stop at a full pipe.
+            drop(messages);
 
             // Get the page WebSocket URL from the JSON API
             // We need to connect to a page target, not the browser target
@@ -237,12 +272,32 @@ pub(crate) mod cdp {
             // Connect WebSocket to the page target
             let (ws, _response) = connect(&page_ws_url)
                 .map_err(|e| format!("WebSocket connect to {}: {}", page_ws_url, e))?;
+            // `next_message` comes back after a second of silence
+            if let MaybeTlsStream::Plain(stream) = ws.get_ref() {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .map_err(|e| format!("WebSocket: {}", e))?;
+            }
 
             Ok(ChromeCdp {
                 ws,
-                child,
+                chrome,
                 page_enabled: false,
             })
+        }
+
+        /// The next message of Chrome, or `None` when it said nothing for a second. A page whose script never ends keeps Chrome silent;
+        /// whoever waits for an answer looks at the clock then.
+        fn next_message(&mut self) -> Result<Option<Message>, String> {
+            match self.ws.read() {
+                Ok(msg) => Ok(Some(msg)),
+                Err(tungstenite::Error::Io(e))
+                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(format!("WS read: {}", e)),
+            }
         }
 
         /// Send a CDP command and return the result JSON.
@@ -271,7 +326,9 @@ pub(crate) mod cdp {
                     return Err(format!("Timeout waiting for CDP response to '{}'", method));
                 }
 
-                let msg = self.ws.read().map_err(|e| format!("WS read: {}", e))?;
+                let Some(msg) = self.next_message()? else {
+                    continue;
+                };
 
                 if let Message::Text(text) = msg {
                     if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -302,10 +359,9 @@ pub(crate) mod cdp {
                     return Ok(()); // Proceed anyway
                 }
 
-                let msg = self
-                    .ws
-                    .read()
-                    .map_err(|e| format!("WS read during navigate: {}", e))?;
+                let Some(msg) = self.next_message()? else {
+                    continue;
+                };
 
                 if let Message::Text(text) = msg {
                     if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -542,8 +598,13 @@ pub(crate) mod cdp {
 
     impl Drop for ChromeCdp {
         fn drop(&mut self) {
+            // drop: a Chrome that does not answer is ended a moment later
             let _ = self.send_command("Browser.close", &serde_json::json!({}));
-            let _ = self.child.wait();
+            // It writes its profile down; after five seconds it is ended by the drop of `chrome`.
+            let asked = Instant::now();
+            while self.chrome.runs() && asked.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 }
@@ -1512,7 +1573,9 @@ fn generate_chrome_layout_with_timeout(
     height: u32,
     temp_dir: &Path,
 ) -> Result<(), String> {
-    use std::process::{Command, Stdio};
+    use azlin_run_program::{Cap, Output, Program, Rest, Run, Time};
+    /// The most that is read of a page that Chrome prints; the pages of the tests have a few kilobytes.
+    const DOM_BYTES: usize = 64 << 20;
 
     let canonical_path = test_file
         .canonicalize()
@@ -1558,54 +1621,39 @@ fn generate_chrome_layout_with_timeout(
     let temp_html = temp_dir.join(format!("chrome_layout_{}.html", std::process::id()));
     fs::write(&temp_html, &extraction_html).map_err(|e| format!("write temp html: {}", e))?;
 
-    // Spawn with timeout
-    let mut child = Command::new(chrome_path)
-        .arg("--headless")
-        .arg("--no-sandbox")
-        .arg("--disable-dev-shm-usage")
-        .arg("--disable-dbus")
-        .arg("--disable-features=dbus")
-        .arg("--disable-gpu")
-        .arg("--dump-dom")
-        .arg(format!("--window-size={},{}", width, height))
-        .arg(format!("file://{}", temp_html.display()))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("spawn chrome: {}", e))?;
-
-    let timeout = Duration::from_secs(10);
-    let start = Instant::now();
-    let exit = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = fs::remove_file(&temp_html);
-                    break Err("timeout after 10s".to_string());
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&temp_html);
-                break Err(format!("wait error: {}", e));
-            }
-        }
-    };
-    let _ = fs::remove_file(&temp_html);
-
-    let status = exit?;
-    if !status.success() {
-        return Err("chrome dump-dom failed".to_string());
+    let ran = Run::new(
+        Program::named(chrome_path),
+        [
+            "--headless".to_string(),
+            "--no-sandbox".to_string(),
+            "--disable-dev-shm-usage".to_string(),
+            "--disable-dbus".to_string(),
+            "--disable-features=dbus".to_string(),
+            "--disable-gpu".to_string(),
+            "--dump-dom".to_string(),
+            format!("--window-size={},{}", width, height),
+            format!("file://{}", temp_html.display()),
+        ],
+        cdp::variables(),
+        Time::AtMost(Duration::from_secs(10)),
+    )
+    .out(Output::Kept(Cap::first(DOM_BYTES)))
+    .err(Output::Dropped)
+    .run();
+    let _ = fs::remove_file(&temp_html); // drop: a page that stays in the temporary folder harms nobody
+    let ran = ran.map_err(|e| e.to_string())?;
+    if !ran.went_well() {
+        return Err(format!("Chrome {}", ran.end));
     }
 
     // Parse stdout for layout data
-    let stdout = child
-        .wait_with_output()
-        .map_err(|e| format!("read output: {}", e))?;
-    let dom_output = String::from_utf8_lossy(&stdout.stdout);
+    let dom_output = match ran.out.rest {
+        Rest::Complete | Rest::StillOpen { dropped: 0 } => ran.out.text(),
+        Rest::Dropped(_) | Rest::StillOpen { .. } => {
+            return Err(format!("the page is larger than {} bytes", DOM_BYTES))
+        }
+        Rest::Broken(why) => return Err(format!("read output: {}", why)),
+    };
 
     if let Some(start) = dom_output.find("<pre id=\"azul-layout-data\"") {
         if let Some(content_start) = dom_output[start..].find('>') {
@@ -2421,6 +2469,10 @@ fn write_summary_json(
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "autodebug_chrome_test.rs"]
+mod chrome_tests;
 
 #[cfg(test)]
 mod tests {

@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::{
     inventory, say,
     shell::Command,
-    workflow::{self, Job, What, Workflow},
+    workflow::{self, Job, Step, What, Workflow},
 };
 
 /// A file larger than this is not read.
@@ -35,7 +35,7 @@ const DEEPEST: usize = 8;
 const MOST_PLACES: usize = 6;
 
 /// The rules, by name, with what each looks for. `azci advise --rules` prints them.
-pub static RULES: [(&str, &str); 11] = [
+pub static RULES: [(&str, &str); 12] = [
     ("no-timeout", "a job without timeout-minutes: a hung step holds a runner for the 6 hours GitHub allows"),
     ("no-concurrency", "a workflow on push or pull request without a concurrency group: a newer push does not stop the older run"),
     ("deep-checkout", "fetch-depth: 0 in a job that reads no history"),
@@ -46,6 +46,7 @@ pub static RULES: [(&str, &str); 11] = [
     ("apt-update-repeated", "apt-get update in more than one job"),
     ("unpinned-action", "an action named by a tag or a branch, which its owner can move"),
     ("pipe-to-shell", "a step that pipes curl or wget into a shell"),
+    ("text-in-script", "a script that gets the text of an event pasted in, which whoever wrote the title or the branch name can turn into a command"),
     ("cdylib-next-to-rlib", "a library of the workspace that builds a cdylib, dylib or staticlib next to its rlib and that another crate depends on"),
 ];
 
@@ -93,6 +94,70 @@ fn line_of(text: &str, needle: &str) -> usize {
 fn job_line(text: &str, key: &str) -> usize {
     let head = format!("{key}:");
     text.lines().position(|l| l.starts_with(' ') && l.trim_start().starts_with(head.as_str())).map_or(0, |p| p + 1)
+}
+
+/// The ends of an event's fields that hold a number, a digest or a word that GitHub chose, as in `github.event.number` or `head.sha`: they are safe to paste into a script.
+static NOT_FREE_TEXT: [&str; 12] =
+    ["number", "id", "sha", "before", "after", "action", "node_id", "created_at", "updated_at", "merged", "draft", "conclusion"];
+
+/// Whether an expression gives text that somebody outside can write: a field of the event, or the name of a pull request's branch.
+fn is_free_text(expression: &str) -> bool {
+    let plain: String = expression.replace("['", ".").replace("[\"", ".").replace("']", "").replace("\"]", "");
+    plain.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '*'))).any(|word| {
+        let word = word.to_ascii_lowercase();
+        if word == "github.head_ref" {
+            return true;
+        }
+        let Some(field) = word.strip_prefix("github.event.") else { return word == "github.event" };
+        !field.rsplit('.').next().is_some_and(|last| NOT_FREE_TEXT.contains(&last))
+    })
+}
+
+/// The `${{ ... }}` of a line, whole.
+fn expressions_in(line: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = line;
+    while let Some(from) = rest.find("${{") {
+        let Some(to) = rest[from..].find("}}") else { break };
+        found.push(&rest[from..from + to + 2]);
+        rest = &rest[from + to + 2..];
+    }
+    found
+}
+
+/// The name a value gets in `env:`: the last word of its expression, `TITLE` for `github.event.issue.title`.
+fn name_for(expression: &str) -> String {
+    let last = expression.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).rfind(|word| !word.is_empty());
+    last.map_or_else(|| "TEXT".to_string(), str::to_ascii_uppercase)
+}
+
+/// What a step gives to a shell or to node as it stands: `run:`, and the `script:` of an action.
+fn script_as_written(step: &Step) -> Option<String> {
+    let raw = &step.raw.step;
+    match &step.what {
+        What::Run { .. } => workflow::get(raw, "run").and_then(workflow::text_of),
+        What::Uses { .. } => workflow::get(raw, "with").and_then(|with| workflow::get(with, "script")).and_then(workflow::text_of),
+        What::Nothing => None,
+    }
+}
+
+/// Each `(line of the file, expression)` that pastes free text into a script.
+fn pasted_text(text: &str, jobs: &[&Job]) -> BTreeSet<(usize, String)> {
+    let mut found = BTreeSet::new();
+    for step in jobs.iter().flat_map(|job| &job.steps) {
+        let Some(script) = script_as_written(step) else { continue };
+        for line in script.lines() {
+            for expression in expressions_in(line).into_iter().filter(|e| is_free_text(e)) {
+                // the line of the script first: the same expression may stand in an `env:`, where it is right
+                let mut at: Vec<usize> = text.lines().enumerate().filter(|(_, l)| l.contains(line.trim())).map(|(n, _)| n + 1).collect();
+                if at.is_empty() {
+                    at.push(line_of(text, expression));
+                }
+                found.extend(at.into_iter().map(|n| (n, expression.to_string())));
+            }
+        }
+    }
+    found
 }
 
 fn compiles(command: &Command) -> Option<&str> {
@@ -361,6 +426,19 @@ pub fn advise_workflow(text: &str, file: &str, workflow: &Workflow) -> Vec<Findi
             piped,
             "pipe a download into a shell".to_string(),
             "download the file, check its sha256 against a value written in the workflow, then run it".to_string(),
+        ));
+    }
+
+    let pasted = pasted_text(text, &jobs);
+    if let Some((line, expression)) = pasted.first() {
+        let name = name_for(expression);
+        found.push(Finding::new(
+            "text-in-script",
+            file,
+            *line,
+            pasted.iter().map(|(line, expression)| format!("line {line}: {expression}")).collect(),
+            "paste text of the event into a script, where it can end the string and start a command".to_string(),
+            format!("give it to the step as `env: {{ {name}: \"{expression}\" }}` and write \"${name}\" in the script (process.env.{name} in JavaScript)"),
         ));
     }
     found

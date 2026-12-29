@@ -26,7 +26,7 @@ use azci::{
     node::{self, Node},
     program_source::{self, Source},
     refusal::Fault,
-    rights::{Compute, HeavyRuns, Rule},
+    rights::{Compute, HeavyRuns, NativeJobs, Rule},
     update::{self, Outcome as UpdateOutcome, Program},
 };
 use azlin_mesh_requests::{digits_of, text_of, Requests};
@@ -34,7 +34,7 @@ use azproxy::lan::{self, DiscoverSettings};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     mesh::{clean_text, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, Removed, UpdateState, NAME_CHARS},
-    runner_rules::{Follows, Hardware, Heavy, Rules, Runner, RunnerList, Stop},
+    runner_rules::{Follows, Hardware, Heavy, Native, Rules, Runner, RunnerList, Stop},
     ssh::{check_host_key, HostTrust, OpenSsh, PolicySsh, SshTransport, Target},
     words::Words,
 };
@@ -375,9 +375,9 @@ impl AzciMesh {
 }
 
 /// What a machine may do, as azci writes it.
-fn rule_of(rules: &Rules) -> Rule {
-    let Rules { builds, tests, heavy, compute, compute_idle, names, senders } = rules.clone();
-    Rule { builds, tests, heavy, compute, compute_idle, secrets: names, senders }
+fn decided(rules: &Rules) -> rights_net::Decided {
+    let Rules { builds, tests, heavy, compute, compute_idle, native, names, senders } = rules.clone();
+    rights_net::Decided { rule: Rule { builds, tests, heavy, compute, compute_idle, secrets: names, senders }, native }
 }
 
 /// Why a machine takes no job, for the words of the window.
@@ -405,7 +405,7 @@ pub(crate) fn runner_list(overview: rights_net::Overview) -> RunnerList {
             this: row.this,
             keeper: row.keeper,
             agent: row.agent,
-            rules: Rules { builds, tests, heavy, compute, compute_idle, names: secrets, senders },
+            rules: Rules { builds, tests, heavy, compute, compute_idle, native: row.native, names: secrets, senders },
             follows: match row.follows {
                 rights_net::Follows::Version { epoch, since } => Follows::Version { version: epoch, since },
                 rights_net::Follows::Stopped(why) => Follows::Stopped(stop_of(&why)),
@@ -421,6 +421,12 @@ pub(crate) fn runner_list(overview: rights_net::Overview) -> RunnerList {
                 Some(Compute::Possible) => Hardware::Possible,
                 Some(Compute::Missing) => Hardware::Missing,
                 None => Hardware::NotSaid,
+            },
+            native: match row.native_there {
+                Some(NativeJobs::Taken) => Native::Taken,
+                Some(NativeJobs::OffInNetwork) => Native::Off,
+                Some(NativeJobs::OffHere) => Native::OffThere,
+                None => Native::NotSaid,
             },
         }
     });
@@ -544,7 +550,7 @@ impl MeshBackend for AzciMesh {
 
     fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError> {
         let (store, home) = self.store_and_quiet_home()?;
-        rights_net::save(&store, &home, id, &rule_of(was), rule_of(rules)).map(runner_list).map_err(rules_error)
+        rights_net::save(&store, &home, id, &decided(was), decided(rules)).map(runner_list).map_err(rules_error)
     }
 
     fn set_agent(&self, id: &str, on: bool) -> Result<RunnerList, MeshError> {

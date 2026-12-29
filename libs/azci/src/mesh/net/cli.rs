@@ -29,10 +29,12 @@ use crate::{
     job::Store,
     log_keep,
     mesh::{firewall, listener, settings},
+    rights::OfMembers,
     textfmt::id12,
 };
 
 use super::{
+    alert_net,
     blobs::BlobStore,
     client::{self, Caller},
     custody,
@@ -65,6 +67,8 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     let result = match sub {
         "serve" => serve_command(store, rest),
         "__serve" => daemon_command(store, rest),
+        "alert" => alert_net::command(store, rest),
+        alert_net::HIDDEN_WORD => alert_net::serve(store, rest),
         "__join" => super::over_ssh::command(store, rest),
         "create" if name == "network" => network::create_command(store, rest),
         "show" if name == "network" => network::show_command(rest),
@@ -760,6 +764,28 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             Ok(0)
         }
+        [key, value] if key == "native-from-members" => {
+            let says = match value.as_str() {
+                "on" => OfMembers::Taken,
+                "off" => OfMembers::NotTaken,
+                _ => return Err("native-from-members is on or off".to_string()),
+            };
+            // it lets the commands of others run on this machine, so an agent does not say yes for the person
+            if says == OfMembers::Taken && crate::agent::strict_caller().is_agent() {
+                return Err("a person says yes to the native jobs of other machines, at a terminal of this machine".to_string());
+            }
+            let home = Home::open_quietly()?;
+            super::rights::set_native_of_members(&home, says)?;
+            if json_out {
+                crate::say_json(&json!({"v": 1, "ok": true, "key": key, "value": value, "file": home.native_file().display().to_string()}));
+            } else {
+                crate::say(&format!("native jobs of other machines: {value}"));
+                if says == OfMembers::Taken {
+                    crate::say("They run when the owner of the network switched them on for this machine too, and only for a repository whose line native is approved. A sender can read what jobs of that repository compiled and fetched here.");
+                }
+            }
+            Ok(0)
+        }
         [key, value] if key == "compiled-modules" => {
             if !matches!(value.as_str(), "signed" | "local") {
                 return Err("compiled-modules is signed or local".to_string());
@@ -880,7 +906,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     }
     let home = Home::open()?;
     let dial = keys::own_dial(&home)?;
-    let custody = custody::state(&home);
+    let (custody, owner_key) = (custody::state(&home), custody::owner_state(&home));
     let view = members::load(&home)?.map(|(_, view)| view);
     // read from the list: the key stays in its keyring for a question like this
     let id = view.as_ref().map(|view| members::own(&home, view)).transpose()?.flatten().map(members::Member::id_text);
@@ -902,6 +928,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             "v": 1, "folder": home.dir.display().to_string(), "id": id, "dial": dial, "mesh": mesh,
             "settings": view.is_some().then(|| super::rights::status_json(&home)),
             "keys": custody.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence})),
+            "owner_key": owner_key.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence})),
             "disk_max_mb": limit >> 20, "disk_max_source": source, "disk_floor_mb": settings::MIN_DISK_MB, "disk_ceiling_percent": settings::MAX_DISK_PERCENT,
             "relay": conf.relay, "relay_state": relay.json(), "request_minutes": conf.request_minutes(), "port": conf.listener_port(),
             "listener": listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port, "lets_nobody_in": l.lets_in.trouble()})),
@@ -920,6 +947,9 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     }
     if let Some((_, sentence)) = &custody {
         crate::say(&format!("key of this machine: {sentence}"));
+    }
+    if let Some((_, sentence)) = &owner_key {
+        crate::say(&format!("owner key:           {sentence}"));
     }
     match &view {
         Some(view) => {
@@ -1067,7 +1097,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
         let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
         let caller = Caller::new(&bound.endpoint, &home, &identity)?;
         let blob_store = BlobStore::open(home.blobs_dir())?;
-        let mut got: Option<(release::Release, Value, String, std::path::PathBuf)> = None;
+        let mut got: Option<(release::Release, String, std::path::PathBuf)> = None;
         let mut notes: Vec<String> = Vec::new();
         let mut failure: Option<String> = None;
         'kinds: for (at, kind) in kinds.iter().enumerate() {
@@ -1104,9 +1134,22 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
                     continue;
                 }
                 let blob = blob_store.path(&found.id);
-                match release::install(&blob, &exe, &found.version, release::Digest::Id(&found.id)) {
+                // This machine holds the record before the program is replaced: the watch asks it whether the owner signed the new one.
+                // drop: a record that cannot be read is replaced
+                let before = release::load(&home, &owner, kind).ok().flatten();
+                let is_new = release::keep(&home, &envelope, &found, Some(&blob)).unwrap_or_else(|why| {
+                    notes.push(format!("the record of the release is not kept here: {why}"));
+                    false
+                });
+                let done = release::install(&blob, &exe, &found.version, release::Digest::Id(&found.id));
+                if done.is_err() && is_new {
+                    if let Err(why) = release::take_off(&home, &found, before.as_ref()) {
+                        eprintln!("AzCI: {} is not in, and still stands on the record of this machine: {why}", found.version);
+                    }
+                }
+                match done {
                     Ok(prev) => {
-                        got = Some((found, envelope, target.name.clone(), prev));
+                        got = Some((found, target.name.clone(), prev));
                         break 'kinds;
                     }
                     Err(release::NotReplaced::IllegalInstruction) if at + 1 < kinds.len() => {
@@ -1130,7 +1173,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     for note in &notes {
         eprintln!("AzCI: {note}");
     }
-    let Some((found, envelope, from, prev)) = got else {
+    let Some((found, from, prev)) = got else {
         if json_out {
             crate::say_json(&json!({"v": 1, "ok": true, "updated": false, "version": current, "target": mine, "why": "no member holds a newer release for this machine", "notes": notes}));
         } else {
@@ -1138,17 +1181,19 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
         }
         return Ok(0);
     };
-    // this machine holds it now and hands it on
     let blob = BlobStore::open(home.blobs_dir())?.path(&found.id);
-    let _ = release::keep(&home, &envelope, &found, Some(&blob));
     let _ = std::fs::remove_file(&blob);
     // the listener service runs the new program from its next start; it is started again here when no job runs on this machine
     let restarted = if crate::update::running_here(store) == 0 { listener::restart_after_update(store, &exe) } else { None };
+    let watch = alert_net::restart_after_update(store, &exe);
     if json_out {
-        crate::say_json(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted}));
+        crate::say_json(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted, "watch": watch}));
     } else {
         crate::say(&format!("updated azci {current} -> {} (from {from}): {}", found.version, exe.display()));
         crate::say(&format!("the old file is {}; `azci update --rollback` puts it back.", prev.display()));
+        if let Some(line) = watch {
+            crate::say(&line);
+        }
         match restarted {
             Some(line) => crate::say(&line),
             None => crate::say("A running listener keeps the old version until it is started again: `azci join NAME` does that when no job runs here."),

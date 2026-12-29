@@ -14,7 +14,7 @@ use crate::{
     clock::Clock,
     config::Config,
     deploykey::{
-        bed::{live_on, Bed, NOW},
+        bed::{live_on, roomy, Bed, NOW},
         list::May,
         take,
     },
@@ -46,31 +46,44 @@ fn served(proxies: &[&Store], run: &dyn Fn(&[SocketAddr])) {
     let stop = AtomicBool::new(false);
     let clock: Clock = Arc::new(|| NOW);
     std::thread::scope(|scope| {
-        let mut addresses = Vec::new();
+        let (mut addresses, mut servers) = (Vec::new(), Vec::new());
         for proxy in proxies {
-            // A port that is free: the listener of the test before it is gone.
-            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-            let config = Config { root: proxy.root().to_path_buf(), port, ..Config::default() };
             let (stop, clock) = (&stop, &clock);
-            let root = (*proxy).clone();
-            scope.spawn(move || {
-                let transport = crate::proxylist::peer_transport();
-                let log = Mutex::new(Vec::new());
-                crate::serve::serve(&root, &config, &Limits::default(), &NoOpener, &transport, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string())).unwrap();
+            let (address, server) = azul_testroom::on_free_port(|port| {
+                let config = Config { root: proxy.root().to_path_buf(), port, ..Config::default() };
+                let root = (*proxy).clone();
+                let server = scope.spawn(move || {
+                    let transport = crate::proxylist::peer_transport();
+                    let log = Mutex::new(Vec::new());
+                    crate::serve::serve(&root, &config, &roomy(), &NoOpener, &transport, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string()))
+                });
+                let address = SocketAddr::from(([127, 0, 0, 1], port));
+                let until = std::time::Instant::now() + Duration::from_secs(20);
+                // It ends by itself when another test has the port by now: then the next port is tried.
+                while !server.is_finished() {
+                    if TcpStream::connect(address).is_ok() && get(address, "/", "").0 == 200 {
+                        return Ok((address, server));
+                    }
+                    if std::time::Instant::now() > until {
+                        // The scope waits for its threads: without this word the test would hang here and not fail.
+                        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                        panic!("the proxy does not answer");
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(format!("the proxy ended on port {port}: {:?}", server.join().unwrap().err()))
             });
-            addresses.push(SocketAddr::from(([127, 0, 0, 1], port)));
-        }
-        for address in &addresses {
-            let until = std::time::Instant::now() + Duration::from_secs(20);
-            while TcpStream::connect(address).is_err() || get(*address, "/", "").0 != 200 {
-                assert!(std::time::Instant::now() < until, "the proxy does not answer");
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            addresses.push(address);
+            servers.push(server);
         }
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&addresses)));
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let ends: Vec<_> = servers.into_iter().map(|server| server.join().unwrap()).collect();
         if let Err(panic) = outcome {
             std::panic::resume_unwind(panic);
+        }
+        for end in ends {
+            end.unwrap();
         }
     });
 }
@@ -250,18 +263,18 @@ fn the_certificate_is_checked_for_the_name_of_the_site_whatever_address_is_asked
     let other = pki::make(&["other.example.org"], pki::LONG, 1);
     let run = |shown: &pki::Pki, trusted: &pki::Pki| {
         let certificates = Arc::new(Certificates::new());
-        certificates.set(HOST, tls::load(&shown.chain_pem, &shown.key_pem, &Limits::default(), Policy::Hybrid, NOW).unwrap());
+        certificates.set(HOST, tls::load(&shown.chain_pem, &shown.key_pem, &roomy(), Policy::Hybrid, NOW).unwrap());
         let sites = Arc::new(Sites::new());
         let live = crate::site::Site::load(&bed.site.current().unwrap().unwrap()).unwrap();
         sites.add(HOST, Arc::new(Shared::new(Some(live))));
         sites.uploads().open(bed.proxy.clone());
         let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
-        let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, Limits::default(), Arc::new(|| NOW)).unwrap();
+        let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, roomy(), Arc::new(|| NOW)).unwrap();
         let (address, stop) = (server.addr(), server.stop_handle());
         let thread = std::thread::spawn(move || server.run());
         let mut roots = RootCertStore::empty();
         roots.add(rustls::pki_types::CertificateDer::from(trusted.ca_der.clone())).unwrap();
-        let job = Job { secret: &secret, folder: &docs, what: None, minutes: 60, commit: String::new(), servers: vec![At { address, plain: false }], roots: Arc::new(roots), allow: &[], secret_ok: &[], limits: &Limits::default(), now: NOW };
+        let job = Job { secret: &secret, folder: &docs, what: None, minutes: 60, commit: String::new(), servers: vec![At { address, plain: false }], roots: Arc::new(roots), allow: &[], secret_ok: &[], limits: &roomy(), now: NOW };
         let sent = job.send(&crate::home::Home::new(bed.dir.path().join("ci")), &mut OsRng);
         stop.stop();
         let _ = thread.join();

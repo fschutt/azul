@@ -15,7 +15,7 @@ use crate::strict_provider;
 /// [`strict_provider`] for an endpoint of QUIC: the same key exchange groups, TLS 1.3 only, and cipher suites that seal the packets of QUIC.
 #[must_use]
 pub fn quic_provider() -> CryptoProvider {
-    let mut cipher_suites = rustls::crypto::ring::default_provider().cipher_suites;
+    let mut cipher_suites = rustls::crypto::ring::DEFAULT_CIPHER_SUITES.to_vec();
     cipher_suites.retain(|suite| suite.tls13().is_some_and(|suite| suite.quic.is_some()));
     CryptoProvider { cipher_suites, ..strict_provider() }
 }

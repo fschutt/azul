@@ -111,7 +111,7 @@ class Machine(unittest.TestCase):
         self.assertEqual([name for name in started if f"--file {name}" not in script], [])
 
     def test_no_job_of_our_own_machine_starts_a_runner_at_github(self):
-        for name in ("push", "nightly"):
+        for name in ("push", "nightly", "advisories"):
             jobs = (own_ci.ROOT / f".github/workflows/{name}.yml").read_text().split("\njobs:\n")[1]
             for job in re.split(r"^(?=  [\w-]+:$)", jobs, flags=re.M):
                 if job.strip():

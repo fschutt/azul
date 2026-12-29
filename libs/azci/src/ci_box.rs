@@ -111,7 +111,7 @@ pub fn going(store: &Store) -> Vec<Job> {
 }
 
 /// A folder or a file named `.git` in a tree from another machine: git reads settings from it that start programs, so it is refused.
-fn git_inside(root: &Path) -> Result<Option<PathBuf>, String> {
+pub fn git_inside(root: &Path) -> Result<Option<PathBuf>, String> {
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?.flatten() {

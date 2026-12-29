@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::cli::{CliJob, CliOutput, SpawnError, Spawner};
+use crate::cli::{CliJob, CliOutput, End, SpawnError, Spawner, GIT_OURS};
 use crate::limits::{cap_text, MAX_MESSAGE_LEN};
 use crate::store::{CommitId, FileEntry, ShardRepo, StoreError, FILES_PREFIX};
 
@@ -157,6 +157,7 @@ impl GitRepo {
         CliJob {
             program: self.program.clone(),
             args: all,
+            ours: GIT_OURS,
             env: GIT_ENV
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -177,7 +178,7 @@ impl GitRepo {
             SpawnError::Cancelled => StoreError::Backend(String::from("cancelled")),
             SpawnError::Failed(why) => StoreError::Backend(why_text(&why)),
         })?;
-        if out.timed_out {
+        if matches!(out.end, End::OverTime(_)) {
             return Err(StoreError::Backend(String::from("git took too long")));
         }
         Ok(out)
@@ -186,7 +187,7 @@ impl GitRepo {
     /// Runs one git command and returns what it printed, whatever its exit code was.
     fn run(&self, job: &CliJob) -> Result<CliOutput, StoreError> {
         let out = self.spawn(job)?;
-        if out.stdout_truncated {
+        if out.end == End::TooMuch {
             return Err(StoreError::Backend(String::from(
                 "git printed more than this build reads",
             )));
@@ -201,7 +202,7 @@ impl GitRepo {
         stdin: Vec<u8>,
     ) -> Result<CliOutput, StoreError> {
         let out = self.run(&self.job(args, stdin, LOCAL_TIMEOUT_SECS, MAX_SMALL_STDOUT))?;
-        if out.code == Some(0) {
+        if out.end == End::Code(0) {
             Ok(out)
         } else {
             Err(StoreError::Backend(failure_text(&out)))
@@ -216,7 +217,12 @@ impl GitRepo {
             LOCAL_TIMEOUT_SECS,
             MAX_SMALL_STDOUT,
         ))?;
-        Ok(out.code == Some(0))
+        match out.end {
+            End::Code(0) => Ok(true),
+            End::Code(_) => Ok(false),
+            // git was stopped before it had looked
+            _ => Err(StoreError::Backend(failure_text(&out))),
+        }
     }
 
     /// After a refused `update-ref`: moved by someone, or broken?
@@ -246,7 +252,7 @@ impl GitRepo {
             LOCAL_TIMEOUT_SECS,
             MAX_SMALL_STDOUT,
         ))?;
-        if out.code == Some(0) {
+        if out.end == End::Code(0) {
             return Ok(());
         }
         match self.why_not_moved(name, expect, &out) {
@@ -381,9 +387,9 @@ fn failure_text(out: &CliOutput) -> String {
     let start = lines.len().saturating_sub(3);
     let tail = lines.get(start..).unwrap_or_default().join(" / ");
     let tail = if tail.is_empty() {
-        match out.code {
-            Some(code) => format!("git exited with {code}"),
-            None => String::from("git was stopped"),
+        match out.end {
+            End::Code(code) => format!("git exited with {code}"),
+            end => format!("git {end}"),
         }
     } else {
         tail
@@ -567,8 +573,8 @@ impl ShardRepo for GitRepo {
             LOCAL_TIMEOUT_SECS,
             MAX_SMALL_STDOUT,
         ))?;
-        match out.code {
-            Some(0) => {
+        match out.end {
+            End::Code(0) => {
                 let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if valid_oid(&oid) {
                     Ok(Some(oid))
@@ -576,7 +582,7 @@ impl ShardRepo for GitRepo {
                     Err(bad_oid(&oid))
                 }
             }
-            Some(1) => Ok(None),
+            End::Code(1) => Ok(None),
             _ => Err(StoreError::Backend(failure_text(&out))),
         }
     }
@@ -593,7 +599,7 @@ impl ShardRepo for GitRepo {
             LOCAL_TIMEOUT_SECS,
             MAX_LIST_STDOUT,
         ))?;
-        if out.code != Some(0) {
+        if out.end != End::Code(0) {
             return Err(StoreError::Backend(failure_text(&out)));
         }
         parse_refs(&out.stdout)
@@ -609,8 +615,8 @@ impl ShardRepo for GitRepo {
             LOCAL_TIMEOUT_SECS,
             MAX_LIST_STDOUT,
         ))?;
-        match out.code {
-            Some(0) => parse_tree(&out.stdout),
+        match out.end {
+            End::Code(0) => parse_tree(&out.stdout),
             _ if !self.object_exists(commit)? => {
                 Err(StoreError::Missing(format!("commit {commit}")))
             }
@@ -641,9 +647,9 @@ impl ShardRepo for GitRepo {
             LOCAL_TIMEOUT_SECS,
             MAX_SMALL_STDOUT,
         ))?;
-        match out.code {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
+        match out.end {
+            End::Code(0) => Ok(true),
+            End::Code(1) => Ok(false),
             _ => {
                 for oid in [ancestor, of] {
                     if !self.object_exists(oid)? {
@@ -719,7 +725,7 @@ impl ShardRepo for GitRepo {
             LOCAL_TIMEOUT_SECS,
             MAX_SMALL_STDOUT,
         ))?;
-        let made = if imported.code == Some(0) {
+        let made = if imported.end == End::Code(0) {
             self.ref_tip_raw(&tmp)
         } else {
             // A parent the repository does not have is a missing object, not a broken git.
@@ -770,7 +776,7 @@ impl ShardRepo for GitRepo {
             let mut args: Vec<&str> = STALLED.to_vec();
             args.extend(what);
             let out = self.run(&self.job(&args, Vec::new(), timeout, MAX_SMALL_STDOUT))?;
-            if out.code == Some(0) {
+            if out.end == End::Code(0) {
                 Ok(out)
             } else {
                 Err(StoreError::Backend(failure_text(&out)))
@@ -857,7 +863,7 @@ impl ShardRepo for GitRepo {
             args.extend(specs.iter().map(String::as_str));
             let out = self.run(&self.job(&args, Vec::new(), timeout, MAX_SMALL_STDOUT))?;
             let said = parse_push(&out.stdout)?;
-            if out.code != Some(0) && said.is_empty() {
+            if out.end != End::Code(0) && said.is_empty() {
                 return Err(StoreError::Backend(failure_text(&out)));
             }
             refused.extend(said);
@@ -898,7 +904,7 @@ impl GitRepo {
             MAX_BLOB_STDOUT,
         );
         let out = self.spawn(&job)?;
-        if out.stdout_truncated {
+        if out.end == End::TooMuch {
             if let Some((a, b)) = (ids.len() > 1).then(|| ids.split_at(ids.len() / 2)) {
                 let mut first = self.read_chunk(a)?;
                 first.extend(self.read_chunk(b)?);
@@ -908,7 +914,7 @@ impl GitRepo {
                 "one blob is bigger than this build reads",
             )));
         }
-        if out.code != Some(0) {
+        if out.end != End::Code(0) {
             return Err(StoreError::Backend(failure_text(&out)));
         }
         parse_batch(&out.stdout, ids)

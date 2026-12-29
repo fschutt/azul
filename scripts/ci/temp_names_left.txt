@@ -46,6 +46,14 @@ iso/crates/azctl/src/ctl/servers.rs | tmp-path | /tmp/node.toml | the rescue sys
 iso/crates/azinit/src/init/mod.rs | tmp-path | target: | the first program of our own system makes these folders
 libs/azproxy/src/package/frameworks.rs | tmp-path | /tmp | the folder of one site inside of its box, and an address that visitors do not get
 
+# `azci check` starts a program that tries to leave its box. The files that it looks for have a random word in their names
+libs/azci/src/lock_acts.rs | tmp-path | self.mark | the program tries to write there, and the name holds a random word
+libs/azci/src/lock_acts_linux.rs | tmp-path | baits.mark | the program tries to read the file with a random word in its name
+libs/azci/src/lock_acts_linux.rs | tmp-path | /tmp/.X11-unix | the program asks whether it reaches the screen of the person
+libs/azci/src/lock_try_linux.rs | tmp-path | self.baits.mark | the file has a random word in its name, and this is its end
+libs/azci/src/lock_try_linux.rs | tmp-path | sweep( | removes what an earlier try of this user left
+libs/azci/src/lock_try_linux.rs | tmp-path | other.join("kept") | a file with a random word in its name, which only this user can open
+
 # a folder that is named and in which this program makes no file
 libs/azci/src/forge.rs | asks-for-temp | current_dir | gh starts where no repository is; git refuses a repository of another user
 libs/azci/src/native_policy.rs | asks-for-temp | current_dir | gh starts where no repository is; git refuses a repository of another user

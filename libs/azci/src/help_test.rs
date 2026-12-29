@@ -378,7 +378,8 @@ fn negative(sentence: &str) -> bool {
 }
 
 /// Sentences that keep a negative word, each with the reason. The names of two verdicts that azci check prints, and a value of a flag.
-static ALLOWED: [(&str, &str); 3] = [
+static ALLOWED: [(&str, &str); 4] = [
+    ("it sees no keys of other users and no process that lives for less than half a second.", "whoever relies on the watch has to know what gets past it"),
     ("needs a tool the store does not have", "the name of a verdict, which azci check prints for a job in the same words"),
     ("cannot be told from the file alone", "the name of a verdict, which azci check prints for a job in the same words"),
     ("MODE is ask (the default; it shows the command and asks once), yes (it runs the command) or no (it prints the command)", "no is one of the three values of the flag"),
@@ -519,7 +520,7 @@ static VERBS: &[(&str, &[&str])] = &[
     ("kvm", &["test", "setup", "teardown"]),
     ("workaround", &["ls", "prove"]),
     ("node", &["add", "ls", "update", "ignore-version"]),
-    ("set", &["port", "disk-max", "relay", "compiled-modules", "storage-location", "storage-when-full", "logs-passed-minutes", "logs-failed-days", "logs-stream", "logs-stream-kinds", "logs-important", "logs-shorten"]),
+    ("set", &["port", "disk-max", "relay", "compiled-modules", "native-from-members", "storage-location", "storage-when-full", "logs-passed-minutes", "logs-failed-days", "logs-stream", "logs-stream-kinds", "logs-important", "logs-shorten"]),
     ("metrics", &["CODE", "--jobs"]),
     ("trace", &["record", "replay", "static"]),
     ("regress", &["run", "tools", "baseline", "list"]),

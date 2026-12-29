@@ -149,7 +149,7 @@ struct_layout!(storage_drive_callback, StorageDriveCallback { cb: StorageDriveCa
 
 // ---- enums without data ----------------------------------------------------------------------
 
-enum_layout!(sync_error_kind_enum, SyncErrorKind { InvalidName, NotFound, InvalidRange, Denied, Locked, KeyRefused, Service, Transport, Io, Protocol, Unsupported, InvalidConfig, Conflict, Corrupt, Cancelled, LimitExceeded, SignInAgain, Other });
+enum_layout!(sync_error_kind_enum, SyncErrorKind { InvalidName, NotFound, InvalidRange, Denied, Locked, KeyRefused, Service, Transport, Io, Protocol, Unsupported, InvalidConfig, Conflict, NotArrived, Corrupt, Cancelled, LimitExceeded, SignInAgain, Other });
 enum_layout!(storage_link_access_enum, StorageLinkAccess { ReadOnly, ReadWrite });
 enum_layout!(storage_link_audience_enum, StorageLinkAudience { Anyone, SignedIn, SpaceMembers, People, Approval });
 enum_layout!(storage_link_notify_enum, StorageLinkNotify { Never, FirstOpen, EveryOpen });

@@ -1,0 +1,16 @@
+[package]
+name = "azlin-known"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    An answer that can say "not known": what a file holds or what a server said is there, is not there, or nobody can tell and why.
+    With the one way to read a file where only "no such file" counts as empty, and the form of the questions a script asks on a
+    server, each with its value and its exit code. std only, no dependencies.
+"""
+publish = false
+
+[lib]
+name = "azlin_known"
+path = "src/lib.rs"

@@ -52,6 +52,8 @@ azlin-trust = { path = "../../libs/trust", features = ["testing"] }
 # The tests of the cloud verbs are a TEST build: their transport reaches the servers on this computer
 # (`azul_storage::trust::test_build`); a shipped `azdrive` sends to Azlin hosts only. `testing::TempDir` too.
 azlin-storage = { path = "../../libs/storage", features = ["testing"] }
+# A folder and a closed port of each test alone.
+azlin-testroom = { path = "../../libs/testroom" }
 # The tests sign the cards of storage operators of their own. In the tree through azlin-cloud-kit.
 azlin-crypto = { path = "../../libs/crypto" }
 # Throwaway roots and a loopback TLS server (azul-core's tls_testing) for the key exchange memory

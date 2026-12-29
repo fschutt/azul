@@ -127,10 +127,63 @@ pub struct Kinds {
     pub compute: Option<String>,
 }
 
+/// What the person at a machine says to native jobs of other machines: the owner of the network and this person both say yes, or none runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum OfMembers {
+    Taken,
+    /// Nobody said yes, or somebody took it back.
+    NotTaken,
+}
+
+/// Whether a machine takes native jobs of other machines, as it says itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum NativeJobs {
+    Taken,
+    /// The settings of the network do not switch them on.
+    OffInNetwork,
+    /// They are on in the network, and the person at the machine did not say yes.
+    OffHere,
+}
+
+impl NativeJobs {
+    pub fn of(in_network: bool, here: OfMembers) -> NativeJobs {
+        match (in_network, here) {
+            (false, _) => NativeJobs::OffInNetwork,
+            (true, OfMembers::NotTaken) => NativeJobs::OffHere,
+            (true, OfMembers::Taken) => NativeJobs::Taken,
+        }
+    }
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            NativeJobs::Taken => "taken",
+            NativeJobs::OffInNetwork => "off-in-network",
+            NativeJobs::OffHere => "off-here",
+        }
+    }
+
+    pub fn of_tag(tag: &str) -> Option<NativeJobs> {
+        [NativeJobs::Taken, NativeJobs::OffInNetwork, NativeJobs::OffHere].into_iter().find(|jobs| jobs.tag() == tag)
+    }
+
+    /// The line of `azci check`.
+    pub fn text(self) -> &'static str {
+        match self {
+            NativeJobs::Taken => "native jobs of other machines: on",
+            NativeJobs::OffInNetwork => "native jobs of other machines: off in the settings of the network",
+            NativeJobs::OffHere => "native jobs of other machines: off on this machine (azci set native-from-members on)",
+        }
+    }
+}
+
 /// The rule of this machine as it holds now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Applied {
     pub rule: Rule,
+    /// The native jobs of other machines run here. Off unless the owner of the network switched it on for this machine.
+    pub native: bool,
     /// The number of the settings; 0 when the owner made none.
     pub version: u64,
     pub me: String,
@@ -176,6 +229,17 @@ impl Applied {
             (None, Origin::Ssh | Origin::Member(_)) => HeavyRuns::by_size(size),
         };
         kinds.fit(rule.builds, rule.tests, heavy, settings)
+    }
+
+    /// Whether a native job of these kinds that `sender` sends runs here. `here`: what the person at this machine says to it.
+    pub fn takes_native(&self, kinds: &Kinds, here: OfMembers, sender: &str, size: Size) -> Result<(), Refusal> {
+        self.takes_from(Origin::Member(sender))?;
+        match NativeJobs::of(self.native, here) {
+            NativeJobs::OffInNetwork => return Err(Refusal::NativeOff { settings: self.version }),
+            NativeJobs::OffHere => return Err(Refusal::NativeNotHere),
+            NativeJobs::Taken => {}
+        }
+        self.takes(kinds, Origin::Member(sender), size)
     }
 
     /// Whether a job here may have the secret. The spelling counts: another one is another secret.
@@ -226,6 +290,33 @@ pub fn here() -> Result<Option<Applied>, Refusal> {
     return crate::mesh::net::rights::here();
     #[cfg(not(feature = "mesh"))]
     Ok(None)
+}
+
+/// What the person at this machine says to native jobs of other machines.
+pub fn native_of_members() -> Result<OfMembers, Refusal> {
+    #[cfg(feature = "mesh")]
+    return crate::mesh::net::rights::native_of_members_here();
+    #[cfg(not(feature = "mesh"))]
+    Ok(OfMembers::NotTaken)
+}
+
+/// Whether the machine with the id `sender` is in the network of this one now.
+pub fn is_member(sender: &str) -> Result<(), Refusal> {
+    #[cfg(feature = "mesh")]
+    return crate::mesh::net::rights::is_member(sender);
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = sender;
+        Err(Refusal::NoMember)
+    }
+}
+
+/// Whether this machine takes native jobs of other machines; `None` in no network.
+pub fn native_jobs_here() -> Result<Option<NativeJobs>, Refusal> {
+    Ok(match here()? {
+        Some(applied) => Some(NativeJobs::of(applied.native, native_of_members()?)),
+        None => None,
+    })
 }
 
 /// The machine that the secrets call `runner`: this one ([`crate::secrets::HERE`]) or another one.
@@ -319,7 +410,7 @@ pub enum Takes {
     NotAsked,
     /// It takes no job of this sender.
     None(Refusal),
-    Some { builds: bool, tests: bool, heavy: HeavyRuns, settings: u64 },
+    Some { builds: bool, tests: bool, heavy: HeavyRuns, native: NativeJobs, settings: u64 },
 }
 
 impl Takes {
@@ -332,7 +423,7 @@ impl Takes {
             return Takes::None(Fault::from_json(&part["fault"]).into());
         }
         match (part["builds"].as_bool(), part["tests"].as_bool(), part["heavy"].as_str().and_then(HeavyRuns::of_tag)) {
-            (Some(builds), Some(tests), Some(heavy)) => Takes::Some { builds, tests, heavy, settings: part["epoch"].as_u64().unwrap_or(0) },
+            (Some(builds), Some(tests), Some(heavy)) => Takes::Some { builds, tests, heavy, native: part["native"].as_str().and_then(NativeJobs::of_tag).unwrap_or(NativeJobs::OffInNetwork), settings: part["epoch"].as_u64().unwrap_or(0) },
             (_, _, _) => Takes::None(Refusal::Unknown),
         }
     }
@@ -347,12 +438,24 @@ impl Takes {
         }
     }
 
+    /// Whether it takes native jobs of this sender. A machine that did not say so does not.
+    pub fn takes_native(&self, kinds: &Kinds) -> Result<(), Refusal> {
+        match self {
+            Takes::NotAsked => return Err(Refusal::Unknown),
+            Takes::None(refusal) => return Err(refusal.clone()),
+            Takes::Some { native: NativeJobs::OffInNetwork, settings, .. } => return Err(Refusal::NativeOff { settings: *settings }),
+            Takes::Some { native: NativeJobs::OffHere, .. } => return Err(Refusal::NativeNotHere),
+            Takes::Some { native: NativeJobs::Taken, .. } => {}
+        }
+        self.takes(kinds)
+    }
+
     pub fn takes(&self, kinds: &Kinds) -> Result<(), Refusal> {
         self.any()?;
         match (self, &kinds.compute) {
             (Takes::NotAsked | Takes::None(_), _) => Ok(()),
             (Takes::Some { .. }, Some(_)) => Err(Refusal::NoConfidential),
-            (Takes::Some { builds, tests, heavy, settings }, None) => kinds.fit(*builds, *tests, *heavy, *settings),
+            (Takes::Some { builds, tests, heavy, settings, .. }, None) => kinds.fit(*builds, *tests, *heavy, *settings),
         }
     }
 }

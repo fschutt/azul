@@ -14,15 +14,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azul_storage::beneath::theirs;
+
 use crate::sys;
 
-/// The folder of the notes, in the folder of a version.
+/// The folder of the notes, in the folder of a version, where no app writes ([`crate::mounts::run_dir`]).
 static NOTES: &str = "processes";
+/// The notes that releases up to 0.3.2 wrote into the folders of the sites. This runner has its own elsewhere ([`crate::notes`]).
+static OLD_NOTES: [&str; 2] = [".azrun-folder", ".azrun-full"];
 
 /// The moment a process started, in ticks since the machine did; `None` when it is gone, or on a system without `/proc`.
 #[must_use]
 pub fn started_at(pid: u32) -> Option<u64> {
-    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let text = crate::room::text_of(format!("/proc/{pid}/stat")).ok()?;
     // The name of the program stands in parentheses and may hold anything; the fields are counted after the last one.
     let (_, rest) = text.rsplit_once(')')?;
     let mut fields = rest.split_whitespace();
@@ -76,7 +80,7 @@ pub fn claim(home: &Path) -> Result<File, String> {
 pub fn sweep(home: &Path) -> usize {
     let dirs = |path: &Path| fs::read_dir(path).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<PathBuf>>();
     let mut ended = 0;
-    for version in dirs(&home.join("run")).iter().flat_map(|site| dirs(site)) {
+    for version in dirs(&home.join("apps")).iter().flat_map(|site| dirs(site)) {
         for note in dirs(&version.join(NOTES)) {
             let pid = note.file_name().and_then(|name| name.to_str()).and_then(|name| name.parse::<u32>().ok());
             let started = fs::read_to_string(&note).ok().and_then(|text| text.trim().parse::<u64>().ok());
@@ -95,6 +99,17 @@ pub fn sweep(home: &Path) -> usize {
             let _ = fs::remove_file(&note);
         }
     }
+    // A site that was full before the update would read `.azrun-full` in its folder and refuse every upload from then on, also with room again.
+    for folder in dirs(&home.join("mounts")).iter().flat_map(|site| dirs(site)) {
+        let Ok(folder) = theirs::Folder::open(&folder) else { continue };
+        for name in OLD_NOTES {
+            // drop: in most folders there is none; what cannot be taken away is an ordinary file of the site from now on
+            let _ = folder.remove_file(name);
+        }
+    }
+    // Earlier releases had the folders of the versions here, with their secrets, and an app could write all of its own.
+    // drop: on most servers there is none, and one that stays is read by nobody
+    let _ = fs::remove_dir_all(home.join("run"));
     ended
 }
 

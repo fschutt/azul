@@ -1,7 +1,8 @@
 //! The files of an action that a workflow names (`uses: owner/repository/folder@v4`).
 //!
 //! An action is foreign code, so it is taken at one commit. A name that can move (a tag, a branch) is asked for once in a run, the commit
-//! is shown and noted, and every job of the run takes that commit. git fetches the commit without its history: a git object is named by its
+//! is shown and noted, and every job of the run takes that commit. A tag that names another commit than the last time is held until a person
+//! approves the new one (`action_tags.rs`). git fetches the commit without its history: a git object is named by its
 //! digest, so the files are the ones that the commit names. They are kept as one tar file under the SHA-384 of its bytes, and the digest
 //! is checked at every use. Nothing of an action runs here: its files are read, and unpacked into the folder of a job.
 //!
@@ -18,7 +19,7 @@ use std::{
 use azul_crypto::hash::{HashAlg, Hasher};
 
 use crate::{
-    fsio, git,
+    action_tags, fsio, git,
     safe_tar,
     system::{self, Ended},
 };
@@ -104,10 +105,28 @@ impl Named {
     }
 }
 
+/// What a name of an action stands for now, with its commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Points {
+    /// A tag stays where it is, unless its owner, or whoever took his account, moves it.
+    Tag(String),
+    /// A branch moves with every commit.
+    Branch(String),
+}
+
+impl Points {
+    pub fn commit(&self) -> &str {
+        match self {
+            Points::Tag(commit) | Points::Branch(commit) => commit,
+        }
+    }
+}
+
 /// Where the files of actions come from.
 pub trait Source {
-    /// The commit that a tag or a branch names now.
-    fn commit_of(&self, repository: &str, reference: &str) -> Result<String, String>;
+    /// What a tag or a branch names now.
+    fn commit_of(&self, repository: &str, reference: &str) -> Result<Points, String>;
     /// Writes the files of the commit as a tar file.
     fn files(&self, repository: &str, commit: &str, to: &Path) -> Result<(), String>;
 }
@@ -146,14 +165,17 @@ fn run(folder: &Path, command: Command) -> Result<String, String> {
 }
 
 /// The commit in the answer of `git ls-remote`: a tag goes before a branch of the same name, and a signed tag means the commit it names.
-fn commit_in(answer: &str, reference: &str) -> Option<String> {
-    let of = |name: &str| answer.lines().filter_map(|line| line.split_once('\t')).find(|(_, there)| *there == name).map(|(commit, _)| commit.to_string());
+fn commit_in(answer: &str, reference: &str) -> Option<Points> {
+    let of = |name: &String| {
+        let commit = answer.lines().filter_map(|line| line.split_once('\t')).find(|(_, there)| there == name).map(|(commit, _)| commit.to_string())?;
+        Some(if name.starts_with("refs/heads/") { Points::Branch(commit) } else { Points::Tag(commit) })
+    };
     let names = if reference.starts_with("refs/") {
         vec![format!("{reference}^{{}}"), reference.to_string()]
     } else {
         vec![format!("refs/tags/{reference}^{{}}"), format!("refs/tags/{reference}"), format!("refs/heads/{reference}")]
     };
-    names.iter().find_map(|name| of(name)).filter(|commit| is_commit(commit))
+    names.iter().find_map(of).filter(|points| is_commit(points.commit()))
 }
 
 /// A folder of this use alone, taken away at its end.
@@ -174,7 +196,7 @@ impl Drop for Bench {
 }
 
 impl Source for GitHub {
-    fn commit_of(&self, repository: &str, reference: &str) -> Result<String, String> {
+    fn commit_of(&self, repository: &str, reference: &str) -> Result<Points, String> {
         let bench = Bench::new()?;
         let patterns = if reference.starts_with("refs/") {
             vec![reference.to_string(), format!("{reference}^{{}}")]
@@ -274,7 +296,7 @@ impl Shelf<'_> {
                 return Ok(commit);
             }
         }
-        let commit = self.source.commit_of(&named.repository, &named.reference).map_err(|why| format!("{}: {why}", named.text()))?;
+        let commit = self.source.commit_of(&named.repository, &named.reference).and_then(|now| action_tags::take(&self.root, named, &now)).map_err(|why| format!("{}: {why}", named.text()))?;
         if crate::private::make_folder(&self.root.join("names")).is_ok() {
             let _ = fsio::write_whole(&note, &commit);
         }

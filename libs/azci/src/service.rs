@@ -83,6 +83,17 @@ pub fn unit_path(manager: Manager, home: &Path, unit: &Unit) -> Option<PathBuf> 
     }
 }
 
+/// What neither a service of azci nor anything it starts needs, as far as the systemd of a user can take it away: new rights, sockets of odd parts of
+/// the kernel, 32 bit, and calls that only a machine's own programs make. Folders and another user take root: `azci native setup --print` has the
+/// lines. macOS and Windows have no such words for an agent and a task; there the lock of the engine (`engine_lock.rs`) is what holds.
+static WALLS: &str = "NoNewPrivileges=yes\nRestrictRealtime=yes\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\nSystemCallArchitectures=native\nSystemCallFilter=~@clock @module @raw-io @reboot @swap bpf perf_event_open userfaultfd add_key request_key keyctl\nSystemCallErrorNumber=EPERM\n";
+
+/// A watcher whose jobs all run in WebAssembly makes no namespace. The box of a native job is made of them, and a member of the network can ask the
+/// listener for one.
+fn makes_boxes(unit: &Unit) -> bool {
+    unit.args.iter().any(|arg| arg == "--native" || arg == "__serve")
+}
+
 /// The text of the unit file; for a scheduled task, the command line it runs.
 pub fn unit_text(manager: Manager, unit: &Unit) -> String {
     match manager {
@@ -94,8 +105,9 @@ pub fn unit_text(manager: Manager, unit: &Unit) -> String {
             // what its native jobs may take of the machine all together
             let slice = if unit.args.iter().any(|arg| arg == "--native") { format!("Slice={}\n", crate::own_limits::SLICE) } else { String::new() };
             format!(
-                "[Unit]\nDescription={}\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\n{slice}{kill}WorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=30\n\n[Install]\nWantedBy=default.target\n",
+                "[Unit]\nDescription={}\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\n{WALLS}{}{slice}{kill}WorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=30\n\n[Install]\nWantedBy=default.target\n",
                 unit.about.replace('\n', " "),
+                if makes_boxes(unit) { "" } else { "RestrictNamespaces=yes\n" },
                 // the whole line is the path: with quotes it would not begin with a slash
                 unit.folder.display().to_string().replace('%', "%%"),
                 exec.join(" ")

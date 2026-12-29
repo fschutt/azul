@@ -6,7 +6,7 @@
 set -uo pipefail
 STASH="${LINK_STASH:-$PWD/link-stash}"
 REAL_CC="${REAL_CC:-cc}"
-if printf '%s\n' "$*" | grep -q -e '-shared' && printf '%s\n' "$*" | grep -q 'libazul\.so'; then
+if [[ "$*" == *-shared* && "$*" == *libazul.so* ]]; then
   tmp=""
   for a in "$@"; do
     case "$a" in

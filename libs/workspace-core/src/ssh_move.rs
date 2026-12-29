@@ -14,10 +14,13 @@
 //! [`Progress::may_delete`] is the one gate of step 5.
 
 use std::{
+    ffi::OsStr,
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
+use azlin_run_program::{End, Env, Program, Run, Time};
 use azul_crypto::{
     aead::{aead_open, aead_seal, AeadAlg},
     ids::AlgId,
@@ -419,26 +422,26 @@ pub trait TestLogin {
     fn try_host(&self, host: &str, socket: &Path, public_file: &Path) -> Result<(), String>;
 }
 
+/// How long one sign-in may take, with a host whose login shell is slow.
+const TEST_LOGIN_LIMIT: Duration = Duration::from_secs(60);
+
 /// The person's own `ssh`, in batch mode (no question), with only the given key, through the agent.
 pub struct SshProgram;
 
 impl TestLogin for SshProgram {
     fn try_host(&self, host: &str, socket: &Path, public_file: &Path) -> Result<(), String> {
         let host = clean_pattern(host).filter(|h| !h.starts_with('-')).ok_or_else(|| "host".to_string())?;
-        let output = azlin_start_mode::no_console_window(&mut std::process::Command::new("ssh"))
-            .arg("-o")
-            .arg(format!("IdentityAgent={}", socket.display()))
-            .args(["-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "PasswordAuthentication=no", "-i"])
-            .arg(public_file)
-            .args(["--", host, "true"])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| e.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            let text = String::from_utf8_lossy(&output.stderr);
-            Err(text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ssh failed").chars().take(200).collect())
+        let agent = format!("IdentityAgent={}", socket.display());
+        let words = ["-o", &agent, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "PasswordAuthentication=no", "-i"]
+            .into_iter()
+            .map(OsStr::new)
+            .chain([public_file.as_os_str()])
+            .chain(["--", &host, "true"].map(OsStr::new));
+        let ran = Run::new(Program::on_path("ssh"), words, Env::ours(crate::ssh::SSH_OURS), Time::AtMost(TEST_LOGIN_LIMIT)).run().map_err(|e| e.to_string())?;
+        match ran.end {
+            End::Code(0) => Ok(()),
+            End::Code(_) => Err(ran.err.text().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ssh failed").chars().take(200).collect()),
+            end => Err(format!("ssh {end}")),
         }
     }
 }

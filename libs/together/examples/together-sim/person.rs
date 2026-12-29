@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use azlin_run_program::process::{Process, What};
 use azlin_space_kit::{Host, Role, Service, ServiceFolder, Space};
 use azlin_together::{
     doc_sync::{Cursor, Standing},
@@ -287,7 +288,7 @@ pub fn run(args: &Args) {
         if kill.is_some_and(|at| now >= at) {
             std::fs::write(dir.join("killed"), now.to_string()).expect("written");
             // As if the program or the computer broke down: nothing is closed.
-            let _ = std::process::Command::new("kill").args(["-9", &std::process::id().to_string()]).status();
+            let _ = Process::of(std::process::id()).map(|here| here.end(What::TheProcess));
             std::thread::sleep(Duration::from_secs(5));
         }
         let is_away = away.is_some_and(|(a, b)| (start + a..start + b).contains(&now));

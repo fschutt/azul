@@ -315,7 +315,7 @@ jobs:
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: The signing service of AzWorkspace
         working-directory: apps/workspace-signer/worker
@@ -1383,7 +1383,7 @@ jobs:
       - name: Setup Node (the mail Worker's tests)
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
 
       # The page behind a link of an encrypted drive (libs/link-page): the module that opens the files in the browser
       # must build for it and import nothing. test/run.mjs is the same page in Chromium and Firefox, by hand.
@@ -1631,8 +1631,8 @@ jobs:
       - name: Run the tests of the libraries of the programs without a window
         run: |
           set -o pipefail
-          cargo test --locked -p azlin-agent-kit -p azlin-azrun -p azlin-credits -p azlin-dns -p azlin-idtoken -p azlin-importer -p azlin-keyfind -p azlin-lan -p azlin-lookalike -p azlin-mail-crypt -p azlin-mesh-requests -p azlin-page-approval -p azlin-qr-read -p azlin-readcode \
-            -p azlin-service-parent -p azlin-start-mode -p azlin-tls -p azlin-tls-server -p azlin-trust -p azlin-webauthn --no-fail-fast 2>&1 | tee azul-program-libraries-tests.txt
+          cargo test --locked -p azlin-agent-kit -p azlin-azrun -p azlin-credits -p azlin-dns -p azlin-idtoken -p azlin-importer -p azlin-keyfind -p azlin-known -p azlin-lan -p azlin-local-account -p azlin-lookalike -p azlin-mail-crypt -p azlin-mesh-requests -p azlin-page-approval -p azlin-qr-read -p azlin-readcode -p azlin-run-program \
+            -p azlin-service-parent -p azlin-start-mode -p azlin-syscalls -p azlin-testroom -p azlin-tls -p azlin-tls-server -p azlin-trust -p azlin-watch -p azlin-webauthn --no-fail-fast 2>&1 | tee azul-program-libraries-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-program-libraries-tests.txt
 
       - name: Run azlin-termkit tests
@@ -2042,6 +2042,14 @@ jobs:
           set -o pipefail
           cargo test -p azlin-forge-ui --lib --no-fail-fast 2>&1 | tee azul-forge-ui-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-forge-ui-tests.txt
+
+      - name: Run azlin-watch-ui tests
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
+        run: |
+          set -o pipefail
+          cargo test -p azlin-watch-ui --lib --no-fail-fast 2>&1 | tee azul-watch-ui-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-watch-ui-tests.txt
 
       - name: Run azlin-routing tests
         run: |
@@ -5052,7 +5060,7 @@ jobs:
         continue-on-error: true
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Set up Python
         if: env.SCRIPTING == 'true' && matrix.family.key == 'scripting-b'
         continue-on-error: true
@@ -5476,7 +5484,7 @@ jobs:
         continue-on-error: true
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Set up Python
         if: env.SCRIPTING == 'true' && matrix.family.key == 'scripting-b'
         continue-on-error: true
@@ -7834,20 +7842,14 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The same script runs every day in advisories.yml.
       - name: Advisories must be clean
         shell: bash
         run: |
-          set -o pipefail
-          failed=0
-          cargo deny --color never check advisories || failed=1
-          for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
-            [ "$lock" = "Cargo.lock" ] || cargo deny --color never --manifest-path "${lock%Cargo.lock}Cargo.toml" check advisories || failed=1
-          done
-          (cd iso && cargo deny --color never check advisories) || failed=1
-          if [ "$failed" = 1 ]; then
-            echo "::error::cargo-deny found a security advisory in the dependency tree. See the job summary for the full report."
+          scripts/supply-chain/advisories.sh || {
+            echo "::error::a crate has a security advisory, or an ignored one is due. See this step's output."
             exit 1
-          fi
+          }
 
       - name: Upload cargo-deny report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -8803,7 +8805,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: "20"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
       - name: Download shared libazul + codegen

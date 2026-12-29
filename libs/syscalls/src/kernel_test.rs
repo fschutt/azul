@@ -30,11 +30,13 @@ fn the_kernel_that_runs_here_has_no_call_that_nobody_looked_at() {
 fn every_operation_of_prctl_is_judged_and_a_new_one_is_closed() {
     for line in part_of(KNOWN, "prctl") {
         let whose = line.rsplit(' ').next().unwrap();
-        assert!(["engine", "job", "nobody", "value"].contains(&whose), "{line}: look at it, and say who may ask for it");
+        assert!(["engine", "job", "host", "nobody", "value"].contains(&whose), "{line}: look at it, and say who may ask for it");
     }
     let (job, engine) = (settings(Who::Job { bound: false }), settings(Who::Engine));
     assert!(engine.iter().all(|one| job.contains(one)) && engine.len() < 25, "{engine:?}");
     // a name for a thread; the memory map of a process, and an operation that no kernel has yet
     assert!(engine.contains(&15) && ![35, 82].iter().any(|closed| job.contains(closed)), "{job:?}");
-    assert_eq!(settings(Who::Host), engine);
+    // PR_SET_PDEATHSIG: an engine cannot switch off that it ends together with azrun
+    assert!(!engine.contains(&1) && job.contains(&1));
+    assert_eq!(settings(Who::Host).into_iter().filter(|one| *one != 1).collect::<Vec<_>>(), engine);
 }

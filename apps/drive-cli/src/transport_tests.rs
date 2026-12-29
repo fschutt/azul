@@ -218,8 +218,7 @@ fn a_transport_for_links_refuses_a_private_address_when_it_connects_and_names_th
 
 #[test]
 fn a_transport_for_links_that_may_go_private_tries_the_address() {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let url = format!("https://127.0.0.1:{closed}/l/abcdefghijkl");
+    let url = format!("https://{}/l/abcdefghijkl", azul_testroom::closed_address());
     let Err(failed) = UreqTransport::for_links(true).send(&link_call(&url)) else {
         panic!("nothing listens there");
     };

@@ -135,7 +135,7 @@ ensure_codegen() {
 
 install_target() {
     local target="$1"
-    if ! rustup target list --installed | grep -q "^${target}$"; then
+    if ! grep -q "^${target}$" <<< "$(rustup target list --installed)"; then
         log_info "Installing target: $target"
         if ! rustup target add "$target" 2>/dev/null; then
             return 1

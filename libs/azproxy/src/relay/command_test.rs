@@ -96,7 +96,7 @@ fn a_secret_is_written_for_the_proxy_and_unbind_takes_it_away_with_the_configura
 fn the_check_of_a_database_that_does_not_answer_says_why_in_json() {
     let dir = TempDir::new("relay-cmd");
     let _ = proxy(&dir);
-    let port = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
+    let port = azul_testroom::CLOSED_PORT;
     assert_eq!(go(&dir, None, &format!("relay bind --site wp.example.org --root ROOT --engine mysql --url mysql://u@127.0.0.1:{port}/blog --access rw --secret DB_PASSWORD --tls plaintext")).0, 0);
     let (code, out, _) = go(&dir, None, "relay check --site wp.example.org --root ROOT --json");
     let value: Value = serde_json::from_str(&out).unwrap();
@@ -281,7 +281,7 @@ fn statements_for_a_database_that_does_not_answer_are_not_known_to_run() {
     let dir = TempDir::new("relay-cmd");
     let site = proxy(&dir);
     assert!(unrun(&site.relay_dir(), &dir.path().join("r"), SITE).is_empty(), "without a database nobody refuses them");
-    let port = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
+    let port = azul_testroom::CLOSED_PORT;
     assert_eq!(go(&dir, None, &format!("relay bind --site wp.example.org --root ROOT --engine mysql --url mysql://u@127.0.0.1:{port}/blog --access rw --secret DB_PASSWORD --tls plaintext")).0, 0);
     let left = unrun(&site.relay_dir(), &dir.path().join("r"), SITE);
     assert!(matches!(&left[..], [Left::Open(reason)] if reason.why == Cause::StatementsUnasked), "{left:?}");

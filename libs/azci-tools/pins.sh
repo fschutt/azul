@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # pins.sh: the downloads of tools.json that depend on the machine (Wasmer and wasixcc), chosen by uname -sm.
 #   bash libs/azci-tools/pins.sh platform | wasmer-url | wasmer-sha256 | wasixcc-url | wasixcc-sha256
-#   . libs/azci-tools/pins.sh     (the functions azci_platform, azci_has_pin, azci_pin, azci_check_sha)
+#   . libs/azci-tools/pins.sh     (the functions azci_platform, azci_has_pin, azci_pin, azci_check_sha, fetch_pin and those of fetch.sh)
 # The key of a machine: linux_amd64 (Linux x86_64), linux_aarch64 (Linux aarch64 or arm64), darwin_arm64 (macOS arm64). tools.json holds
 # <key>_url and <key>_sha256 in "wasmer" and "wasixcc". AZCI_PLATFORM=<key> overrides the machine (to read the pin of another one).
 # A machine without a pin gets an empty platform and a message on stderr: Wasmer 7.6.0 has no macOS x86_64 build, and wasixcc 0.4.7 has
 # no build for Linux riscv64 or Windows.
 _pins_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$_pins_dir/fetch.sh"
 
 azci_platform() {
   [ -n "${AZCI_PLATFORM:-}" ] && { echo "$AZCI_PLATFORM"; return; }
@@ -38,6 +39,13 @@ azci_pin() {
 # azci_check_sha <sha256> <file>: sha256sum on Linux, shasum on macOS
 azci_check_sha() {
   if command -v sha256sum >/dev/null; then echo "$1  $2" | sha256sum -c -; else echo "$1  $2" | shasum -a 256 -c -; fi
+}
+
+# fetch_pin <section> <file>: the pinned download of <section> for this machine
+fetch_pin() {
+  local url sha256
+  url="$(azci_pin "$1" url)" && sha256="$(azci_pin "$1" sha256)" || return 2
+  fetch "$url" "$sha256" "$2"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

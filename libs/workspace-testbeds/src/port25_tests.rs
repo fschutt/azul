@@ -62,11 +62,6 @@ fn listener(greeting: Option<&'static str>, connections: usize) -> (u16, Arc<Mut
     (port, received)
 }
 
-fn closed_port() -> u16 {
-    let socket = TcpListener::bind("0.0.0.0:0").unwrap();
-    socket.local_addr().unwrap().port()
-}
-
 fn probe(hosts: &[&str], port: u16, greeting_seconds: u32) -> azworkspace_core::port25_probe::Port25 {
     let script = port25_script_timed(hosts, port, greeting_seconds + 3, greeting_seconds).unwrap();
     parse_port25(&run_script(&script), &Limits::default())
@@ -101,8 +96,7 @@ fn a_closed_port_is_refused_and_two_of_them_are_shut() {
     if !tools() {
         return;
     }
-    let port = closed_port();
-    let answer = probe(&["127.0.0.1", "127.0.0.2"], port, 2);
+    let answer = probe(&["127.0.0.1", "127.0.0.2"], azul_testroom::CLOSED_PORT, 2);
     assert!(answer.hosts.iter().all(|(_, r)| *r == HostResult::Refused), "{answer:?}");
     assert_eq!(answer.verdict(), Port25Verdict::Shut);
 }

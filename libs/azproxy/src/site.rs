@@ -44,7 +44,7 @@ use crate::{
 use azlin_sdt::{
     hashed::may_hold_hash,
     limits::Limits as SdtLimits,
-    path::{is_page, names_file},
+    path::{is_page, names_file, never_sent},
     sdtfile::{digest_of, SdtFile, BUILD_ID_LABEL},
     sitemeta::{self, Hashed, Mode, Options, Routes, SiteMeta, Source},
     source::ReadAt,
@@ -867,11 +867,21 @@ impl Site {
         Found::Missing(self.not_found.as_deref().and_then(|page| self.get(page)).filter(|page| self.folders().is_none_or(|routes| !routes.in_folder(&format!("/{}", page.path)))))
     }
 
+    /// Whether PHP answers for this site: its server sends every file of its folder that it does not run.
+    fn runs_php(&self) -> bool {
+        self.meta.as_deref().is_some_and(|meta| meta.web.php.is_some() || meta.run.as_ref().and_then(|run| run.command.first()).is_some_and(|word| word == "php"))
+    }
+
     /// How a request for `request_path` (decoded, starting with `/`) with `query` is answered: the rules of the version first
     /// (what is denied, a redirect, a rewrite that has no condition), then its files and their folders, then a rewrite that
     /// applies when no file is there, then the page for a missing path.
     #[must_use]
     pub fn route(&self, request_path: &str, query: Option<&str>) -> Route<'_> {
+        // The packer refuses files such as `.env`, but a package made by an older version may contain one: it gets a 403. An app that shows source code
+        // may have a page at `/src/.htaccess`; without a file of that name, the request goes to the app.
+        if never_sent(request_path) && (self.runs_php() || matches!(self.find(request_path), Found::File(_))) {
+            return Route::Denied(None);
+        }
         let rules = self.rules.as_deref();
         if let Some(rules) = rules.filter(|rules| rules.has_first_rules()) {
             if rules.denies(request_path) {

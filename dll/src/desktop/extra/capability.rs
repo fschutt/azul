@@ -283,7 +283,7 @@ impl PlatformCapability {
         } else if cfg!(target_os = "windows") {
             cap(
                 true,
-                "Media Foundation (nokhwa)",
+                "Media Foundation",
                 "device presence confirmed at open()",
             )
         } else if cfg!(target_os = "android") {

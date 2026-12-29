@@ -161,8 +161,8 @@ fn a_run_that_nobody_can_answer_for_is_an_error_and_never_stays_pending() {
         let mut after = Book::default();
         for line in book.to_lines().lines() {
             match line.split_once('\t').unwrap() {
-                ("open", text) => after.read_line(text),
-                (_, text) => after.read_name(text),
+                ("open", text) => assert_eq!(after.read_line(text), LineRead::Taken),
+                (_, text) => assert_eq!(after.read_name(text), LineRead::Taken),
             }
         }
         assert_eq!(after.open, book.open);
@@ -300,7 +300,7 @@ fn two_refs_on_one_commit_have_a_line_each() {
     assert_eq!(bed.last(SHA), [("azci / Tests (push tag v1.2.0)".to_string(), "success".to_string()), ("azci / Tests (push)".to_string(), "failure".to_string())]);
     // days later, after a restart: a new branch at that commit, and main again under its own name
     let mut after = Book::default();
-    book.to_lines().lines().for_each(|line| after.read_name(line.strip_prefix("name\t").unwrap()));
+    book.to_lines().lines().for_each(|line| assert_eq!(after.read_name(line.strip_prefix("name\t").unwrap()), LineRead::Taken));
     after.note(of("refs/heads/topic", Story::Run(c(2)), "push"));
     world.settle(&mut after);
     assert_eq!(bed.last(SHA).iter().find(|(name, _)| name == "azci / Tests (push)").unwrap().1, "failure");
@@ -471,7 +471,7 @@ fn a_link_leads_to_logs_that_arrived_or_there_is_none() {
 fn a_line_of_the_book_that_is_damaged_is_left_out() {
     let mut book = Book::default();
     for text in ["", "{}", "[]", "{\"sha\": 1}", "{\"story\": \"run\", \"run\": \"zzz\"}"] {
-        book.read_line(text);
+        assert_eq!(book.read_line(text), LineRead::NotUnderstood);
     }
     assert!(book.is_empty());
     assert_eq!(context_of(&"x".repeat(200), "push").chars().count(), 100);

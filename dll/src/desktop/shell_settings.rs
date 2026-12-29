@@ -122,19 +122,31 @@ struct GatedKnob {
     how: &'static str,
 }
 
+/// Whether a script or the debug server can drive this build: the libraries of developers and tests, not the one that ships. Such a
+/// build can also write a picture of a window into a file that a variable names.
+const SCRIPTING: bool = cfg!(any(feature = "debug-server", feature = "e2e-scripting"));
+
+/// The picture file of a headless run (`AZ_HEADLESS_SNAPSHOT_PATH`), for a build that a script can drive (`scripting`) or not. The
+/// library that ships takes none: a variable in a shell profile would write what the window shows, a mail for example, to that file.
+fn headless_snapshot_path(scripting: bool, env: &dyn EnvSource) -> Option<String> {
+    if !scripting {
+        return None;
+    }
+    env.var(HEADLESS_SNAPSHOT_PATH)
+}
+
 /// Feature-gated knobs checked via `cfg!` (not `#[cfg]`) so every entry stays evaluated across builds.
-fn gated_knobs() -> [GatedKnob; 6] {
-    let scripting = cfg!(any(feature = "debug-server", feature = "e2e-scripting"));
+fn gated_knobs() -> [GatedKnob; 7] {
     [
         GatedKnob {
             name: E2E,
-            compiled: scripting,
+            compiled: SCRIPTING,
             feature: "debug-server",
             how: "cargo build -p azul-dll --features build-dll,debug-server",
         },
         GatedKnob {
             name: "AZ_DEBUG",
-            compiled: scripting,
+            compiled: SCRIPTING,
             feature: "debug-server",
             how: "cargo build -p azul-dll --features build-dll,debug-server",
         },
@@ -147,20 +159,27 @@ fn gated_knobs() -> [GatedKnob; 6] {
             feature: "e2e-test",
             how: "cargo build -p azul-dll --features build-dll,e2e-test",
         },
-        // First-frame PNG snapshot (headless/mod.rs). Read only under `cpurender`; without it
-        // the run looks normal and no file appears.
+        // First-frame PNG snapshot (headless/mod.rs). `debug-server` and `e2e-scripting` bring the
+        // software renderer that paints it.
         GatedKnob {
             name: HEADLESS_SNAPSHOT_PATH,
-            compiled: cfg!(feature = "cpurender"),
-            feature: "cpurender",
-            how: "cargo build -p azul-dll --features build-dll,cpurender",
+            compiled: SCRIPTING,
+            feature: "debug-server",
+            how: "cargo build -p azul-dll --features build-dll,debug-server",
         },
-        // Per-frame PNG dump out of CpuBackend::render_frame: the same gate.
+        // Per-frame PNGs and display lists out of CpuBackend::render_frame
+        // (`azul_layout::settings::render::CAN_DUMP`): the same two features.
         GatedKnob {
             name: "AZ_DUMP_FRAME_DIR",
-            compiled: cfg!(feature = "cpurender"),
-            feature: "cpurender",
-            how: "cargo build -p azul-dll --features build-dll,cpurender",
+            compiled: SCRIPTING,
+            feature: "debug-server",
+            how: "cargo build -p azul-dll --features build-dll,debug-server",
+        },
+        GatedKnob {
+            name: "AZ_DUMP_DL_DIR",
+            compiled: SCRIPTING,
+            feature: "debug-server",
+            how: "cargo build -p azul-dll --features build-dll,debug-server",
         },
         // Layout profiling (`azul-layout`'s `probe` feature, enabled by `_internal_deps`). Uses
         // `Probe::enabled()` because `azul-dll` has no `probe` feature of its own for `cfg!`.
@@ -226,7 +245,7 @@ pub struct ShellSettings {
     /// after the first rendered frame.
     pub exit_after_first_frame: bool,
     /// `AZ_HEADLESS_SNAPSHOT_PATH`: the PNG the first rendered frame of a headless run is written
-    /// to; `None` when it is unset or not UTF-8.
+    /// to; `None` when it is unset or not UTF-8, and in a build without [`SCRIPTING`].
     pub headless_snapshot_path: Option<String>,
     /// `NO_COLOR` is set: disable ANSI colors in the built-in stderr logger.
     pub no_color: bool,
@@ -330,7 +349,7 @@ impl ShellSettings {
             e2e_scenario: not_empty(E2E_TEST),
             e2e_runtime: not_empty(E2E_RUNTIME),
             exit_after_first_frame: env.var(EXIT_AFTER_FIRST_FRAME).is_some(),
-            headless_snapshot_path: env.var(HEADLESS_SNAPSHOT_PATH),
+            headless_snapshot_path: headless_snapshot_path(SCRIPTING, env),
             no_color: env.is_set(NO_COLOR),
             rust_log: azul_core::rust_log::RustLog::from_lookup(env),
             log_stderr_off: env.var(LOG_STDERR).is_some_and(|v| {

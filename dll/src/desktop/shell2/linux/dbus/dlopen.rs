@@ -1,4 +1,4 @@
-//! Runtime dynamic loading of `libdbus-1.so.3` for GNOME global menus, tray, and notifications.
+//! Runtime dynamic loading of `libdbus-1.so.3` for the tray and the notifications.
 //!
 //! Uses `dlopen` to avoid a compile-time `libdbus-dev` dependency during cross-compilation.
 //! All loaded symbols are `unsafe` C FFI pointers; callers must validate pointers and errors.

@@ -77,11 +77,11 @@ pub fn run_command_as(project_root: &Path, api_path: &Path, args: &[&str], exe: 
     let api_raw = inputs.read(api_path).with_context(|| format!("Failed to read api.json from {}", api_path.display()))?;
     println!("[timing] read api.json and hash it: {} ms", started.elapsed().as_millis());
 
+    let started = Instant::now();
+    let threads = options.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let binary = inputs.fingerprint_binary_with(exe, threads)?;
+    println!("[timing] hash the {} binary ({} bytes): {} ms", binary.name, binary.bytes, started.elapsed().as_millis());
     if !options.rust_only {
-        let started = Instant::now();
-        let threads = options.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
-        let binary = inputs.fingerprint_binary_with(exe, threads)?;
-        println!("[timing] hash the {} binary ({} bytes): {} ms", binary.name, binary.bytes, started.elapsed().as_millis());
         let key = inputs.key("all")?;
         if let Some(files) = finds_its_output(&options, &dir, &key) {
             println!(
@@ -226,6 +226,14 @@ pub fn execute(
         write_if_changed(&dir.join(KEY_FILE), format!("{key}\n").as_bytes())?;
         println!("[codegen] key {key}");
         outcome.key = Some(key);
+    } else if write_if_changed(&dir.join(INPUTS_FILE), inputs.inputs_json("rust")?.as_bytes())? {
+        // dll/build.rs reads which api.json the Rust files are from. The folder is no longer the finished output of a full run: without the key the
+        // next full run writes it all, and its own list with it
+        match fs::remove_file(dir.join(KEY_FILE)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("cannot remove {}", dir.join(KEY_FILE).display())),
+        }
     }
     println!("{}", totals.line(wall.elapsed()));
 

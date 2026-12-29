@@ -154,6 +154,21 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
+/// What a refusal of this server says, sorted as `ClusterError` and `HranaError` sort a status: a 5xx is a failure of this
+/// server (the database did not answer), 400 and its like say that the request is wrong, 429 says "not now", and any other
+/// one, as 401 and 404, refuses the caller.
+impl azlin_proto::outcome::Classified for Response {
+    fn failure(&self) -> azlin_proto::outcome::Failure {
+        use azlin_proto::outcome::Failure;
+        match self.status {
+            400 | 413 | 414 | 415 | 422 => Failure::Rejected,
+            408 | 425 | 429 => Failure::Busy,
+            500.. => Failure::NoAnswer,
+            _ => Failure::Denied,
+        }
+    }
+}
+
 impl Response {
     pub fn json(status: u16, v: Value) -> Response {
         Response {
@@ -2321,7 +2336,7 @@ impl<H: HttpPost> Service<H> {
     /// The router (§10.1).
     pub async fn handle(&self, req: Request, now: i64) -> Response {
         let link = req.path.starts_with("/l/");
-        let mut answer = self.routed(req, now).await;
+        let mut answer = self.routed(req, UnixSecs::new(now)).await;
         if link {
             links::let_read(&mut answer);
         }
@@ -2329,7 +2344,8 @@ impl<H: HttpPost> Service<H> {
     }
 
     /// The answer of the route of `req`.
-    async fn routed(&self, req: Request, now: i64) -> Response {
+    async fn routed(&self, req: Request, now: UnixSecs<WorkerClock>) -> Response {
+        let now = now.get();
         // bounded before anything else (RCONTROL17 RC8)
         if req.body.len() > MAX_BODY_BYTES.to_usize() {
             let why = format!(
@@ -2444,7 +2460,9 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "drives", id, "lockdown", "cancel"]) => {
                 drives::lockdown_cancel(self, id, &req, now).await
             }
-            ("POST", ["v1", "drives", id, "links"]) => links::create(self, id, &req, now).await,
+            ("POST", ["v1", "drives", id, "links"]) => {
+                links::create(self, id, &req, UnixSecs::new(now)).await
+            }
             // whoever has a link, from the page of any host
             ("GET", ["l", ticket]) => links::open(self, ticket, UnixSecs::new(now)).await,
             ("POST", ["l", ticket, "objects"]) => {

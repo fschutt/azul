@@ -6,19 +6,26 @@
 //! - **Reads:** its version, its runtime with the compiled code of it, and the libraries of the system.
 //! - **Writes:** the folders that it keeps, and the one of its process, where the code is that it compiles ([`crate::compiled`]).
 //! - **Unix sockets:** none with a name. A pair of joined ones is given.
-//! - **Ports (from Landlock 4, Linux 6.7):** it listens on its own port, and connects to the doors that the proxy has for it. The engine asks the same
-//!   on every kernel ([`crate::ways`]).
+//! - **Ports:** it listens on its own port on 127.0.0.1, and connects to the doors that the proxy has for it there. The runner makes both calls for it after a
+//!   look at the address ([`azlin_syscalls::ways`]), on every kernel, and the engine asks the same before that ([`crate::ways`]). From Landlock 4 on (Linux 6.7)
+//!   the kernel has a rule for the ports as well, for the case that the filter of the calls fails.
+//! - **Signals:** to itself. Landlock keeps them inside from its version 6 on (Linux 6.12), and a second filter of the calls does it before that. The host of
+//!   the server functions has no such filter on an older kernel, because it ends its sandboxes with a signal; each sandbox has one.
 //!
-//! What stays open: before Linux 6.12 a process may send signals to others of the same user.
-//!
-//! On a kernel before Linux 6.2 (Landlock 1 and 2) nothing is said when a file is cut short; before 5.19 (Landlock 1) a file is not moved from one
-//! folder to another: the app gets the error of another disk and copies, as every program has to.
+//! On a kernel before Linux 6.2 (Landlock 1 and 2) nothing is said when a file is cut short by its path, so that call is closed on every kernel; an open
+//! file is cut as before. Before 5.19 (Landlock 1) a file is not moved from one folder to another: the app gets the error of another disk and copies, as
+//! every program has to.
 
 use std::path::{Path, PathBuf};
 
 use azlin_sdt::sitemeta_run::Program;
 
-use crate::{engine::package_file, mounts::MountPath, plan::Plan, ways};
+use crate::{
+    engine::package_file,
+    mounts::{self, MountPath},
+    plan::Plan,
+    ways,
+};
 
 /// The walls of one process.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -64,8 +71,10 @@ pub fn of(program: &Path, tools: &Path, plan: &Plan, mounts: &[MountPath], run_d
     if let Program::Package { sha256, .. } = &plan.run.program {
         read.push(package_file(tools, sha256));
     }
-    // Nothing inside of `run_dir` has a rule of its own: the app may put a link in its place, and the rule would be for the folder it leads to.
-    let mut write = vec![run_dir.to_path_buf()];
+    // Both lie in a folder of the runner. Nothing inside of `own` has a rule of its own: the app may put a link in its place, and the rule would be for
+    // the folder it leads to.
+    let mut write = vec![mounts::own(run_dir)];
+    read.push(mounts::given(run_dir));
     for mount in mounts {
         if mount.persist.is_some() { write.push(mount.host.clone()) } else { read.push(mount.host.clone()) }
     }

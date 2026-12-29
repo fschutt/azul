@@ -126,7 +126,8 @@ extract "$CACHE/xfsprogs-$XFSPROGS_VERSION.tar.xz" "$WORK/src"
 bin="$WORK/src/xfsprogs-$XFSPROGS_VERSION/mkfs/mkfs.xfs"
 [ -x "$bin" ] || { echo "no $bin (see $WORK/xfs-make.log)" >&2; exit 1; }
 # the initramfs has no dynamic loader
-if readelf -l "$bin" | grep -q INTERP; then echo "$bin is not static" >&2; exit 1; fi
+parts="$(readelf -lW "$bin")" || { echo "readelf cannot read $bin" >&2; exit 1; }
+if grep -q INTERP <<< "$parts"; then echo "$bin is not static" >&2; exit 1; fi
 llvm-strip --strip-all -o "$OUT/mkfs.xfs-$ARCH" "$bin"
 echo "$pins" > "$OUT/mkfs.xfs-$ARCH.pins"
 log "wrote $OUT/mkfs.xfs-$ARCH ($(du -h "$OUT/mkfs.xfs-$ARCH" | cut -f1))"

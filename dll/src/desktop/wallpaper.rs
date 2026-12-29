@@ -369,17 +369,9 @@ mod platform {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    fn gsettings(schema: &str, key: &str) -> Option<String> {
-        let out = std::process::Command::new("gsettings")
-            .args(["get", schema, key])
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    }
-
     fn gnome() -> Option<std::path::PathBuf> {
+        let questions = crate::desktop::system_tool::Questions::new();
+        let gsettings = |schema: &str, key: &str| questions.ask("gsettings", &["get", schema, key]);
         let dark = gsettings("org.gnome.desktop.interface", "color-scheme")
             .is_some_and(|v| v.contains("dark"));
         let key = if dark { "picture-uri-dark" } else { "picture-uri" };

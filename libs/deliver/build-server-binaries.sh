@@ -43,7 +43,7 @@ flock -n 9 || die "another build runs in $WORK"
 # FILE SHA256 URL: a pinned file, kept in WORK
 fetch() {
   if ! echo "$2  $1" | sha256sum -c --quiet - 2> /dev/null; then
-    curl -fsSL --retry 3 -o "$1.part" "$3"
+    curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$1.part" "$3"
     echo "$2  $1.part" | sha256sum -c --quiet - || die "$3 is not the pinned file"
     mv "$1.part" "$1"
   fi

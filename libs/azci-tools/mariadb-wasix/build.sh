@@ -5,24 +5,23 @@
 # into the programs: a WASIX program loads no plugin. Not in: what is a plugin only (the login with ed25519 among it), wsrep, performance_schema, the engines of other projects.
 # Needs: wasixcc on PATH with its pinned toolchain (libc line azlin10), a host gcc and g++, make, cmake and perl.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../recipe-common.sh"; recipe mariadb
+needs wasixcc gcc g++ ar make cmake perl
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC=$PWD; TOP="$(cd .. && pwd)"; J="${AZCI_JOBS:-2}"; L="$TOP/libs"; H="$TOP/host"; B="$TOP/wasm"
-folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
+SRC=$PWD; TOP="$(cd .. && pwd)"; LOGS="$TOP" SOURCES="$TOP"; L="$TOP/libs"; H="$TOP/host"; B="$TOP/wasm"
 export PATH="$H/bin:$PATH" PKG_CONFIG_LIBDIR=/nowhere
-# run <log> <command...>: the output into the log; its errors when the command fails
-run() { local log="$TOP/$1.log" c; shift; c="$*"; "$@" > "$log" 2>&1 || { grep -m 40 -A 3 -E 'error:|CMake Error|undefined symbol|duplicate symbol|[*][*][*]' "$log" | cut -c1-300 >&2; echo "--"; tail -n 8 "$log" | cut -c1-300 >&2; echo "mariadb: ${c:0:200} failed" >&2; exit 4; }; }
-wasm() { [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; }
 OFF="COLUMNSTORE CONNECT DUCKDB FEDERATED FEDERATEDX MROONGA OQGRAPH PERFSCHEMA ROCKSDB S3 SPHINX SPIDER VIDEX AUTH_GSSAPI AUTH_PAM CRACKLIB_PASSWORD_CHECK HASHICORP_KEY_MANAGEMENT AWS_KEY_MANAGEMENT HANDLERSOCKET TEST_SQL_DISCOVERY"
 STATIC="ARCHIVE BLACKHOLE AUTH_PARSEC AUTH_MYSQL_SHA2 SEQUENCE"
+fmt="$(folder fmt-)"
 COMMON=(-DCMAKE_BUILD_TYPE=Release -DWITHOUT_DYNAMIC_PLUGINS=ON -DWITH_WSREP=OFF -DWITH_UNIT_TESTS=OFF -DWITH_EMBEDDED_SERVER=OFF -DWITH_NUMA=OFF -DWITH_SYSTEMD=no -DWITH_JEMALLOC=no
-  -DWITH_MARIABACKUP=OFF -DSECURITY_HARDENED=OFF -DMYSQL_MAINTAINER_MODE=OFF -DWITH_ZLIB=bundled -DLIBFMT_INCLUDE_DIR="$(folder fmt-)/include" -DHAVE_SYSTEM_LIBFMT=1 -DWITH_READLINE=OFF
+  -DWITH_MARIABACKUP=OFF -DSECURITY_HARDENED=OFF -DMYSQL_MAINTAINER_MODE=OFF -DWITH_ZLIB=bundled -DLIBFMT_INCLUDE_DIR="$fmt/include" -DHAVE_SYSTEM_LIBFMT=1 -DWITH_READLINE=OFF
   -DCURSES_LIBRARY=mariadbline -DCURSES_INCLUDE_PATH="$HERE/compat" -DCURSES_HAVE_CURSES_H="$HERE/compat/curses.h" -DREADLINE_INCLUDE_DIR="$HERE/compat" -DREADLINE_LIBRARY=mariadbline)
 for p in $OFF; do COMMON+=("-DPLUGIN_$p=NO"); done; for p in $STATIC; do COMMON+=("-DPLUGIN_$p=STATIC"); done
 export WASIXCC_WASM_EXCEPTIONS=yes
 case "${1:-}" in
 tools)
-  for d in "$(folder m4-)" "$(folder bison-)"; do
-    (cd "$d" && run "host-$(basename "$d")" ./configure --prefix="$H" --disable-nls && run "host-$(basename "$d")-make" make -j"$J" && run "host-$(basename "$d")-install" make install)
+  for d in m4- bison-; do
+    (enter "$d"; d="$PWD"; run "host-$(basename "$d")" ./configure --prefix="$H" --disable-nls; run "host-$(basename "$d")-make" make -j"$J"; run "host-$(basename "$d")-install" make install)
   done
   mkdir -p "$H/lib" "$L/lib" "$L/include"
   gcc -O2 -c "$HERE/compat/readline.c" -o "$H/readline.o"; ar rcs "$H/lib/libmariadbline.a" "$H/readline.o"
@@ -54,7 +53,7 @@ install)
   rm -rf "$TOP/dest"; run install make -C "$B" install DESTDIR="$TOP/dest"
   D="$TOP/dest/mariadb"; mkdir -p "$AZCI_STAGE"
   cp -R "$D/bin" "$D/share" "$D/scripts" "$AZCI_STAGE/"
-  for f in mariadbd mariadb mariadb-admin mariadb-dump mariadb-check; do wasm "$AZCI_STAGE/bin/$f" || { echo "mariadb: bin/$f is no wasm file" >&2; exit 5; }; done
+  for f in mariadbd mariadb mariadb-admin mariadb-dump mariadb-check; do is_wasm "$AZCI_STAGE/bin/$f" || stop "bin/$f is no WebAssembly file"; done
   cp COPYING THIRDPARTY "$AZCI_STAGE/"
   ;;
 *) echo "usage: build.sh tools|configure|server|install" >&2; exit 2 ;;

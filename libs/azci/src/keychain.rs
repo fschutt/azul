@@ -1,5 +1,5 @@
-//! The system keyring, behind the gate of azlin-storage, and the check that the user is at the
-//! machine, both through azul. A build without the window (a node's) has neither.
+//! The system keyring, behind the gate of azlin-storage, and the window that asks the person on Windows
+//! (`person.rs`), both through azul. A build without the window (a node's) has neither.
 //!
 //! Every call into the system keyring stands behind a `KeyringGate`, which stays closed until the
 //! person acts. The command line is one explicit action of the person, so its gate is open
@@ -8,8 +8,6 @@
 //! answers [`KeyringError::Deferred`] and the system is not asked at all. The window will build its keyrings
 //! closed ([`Keyrings::closed`]) and open them with the first thing the person does that needs
 //! a secret; no window action reads a secret yet.
-
-use std::io::IsTerminal;
 
 use azlin_secrets::Keyring;
 #[cfg(feature = "gui")]
@@ -212,35 +210,22 @@ pub fn read_test_switches() {
     std::mem::forget(App::create(RefAny::new(0u8), AppConfig::create()));
 }
 
-/// What runs once the user has shown they are here.
-pub type Then = Box<dyn FnOnce() -> Result<(), String>>;
-
-/// Runs `then` after the system's check that the user is here (Touch ID or the password).
-/// Where the system cannot ask, only for an interactive terminal.
-///
-/// When the check runs, the process ends with its outcome and this does not return.
-pub fn for_the_user(reason: String, then: Then) -> Result<(), String> {
-    #[cfg(feature = "gui")]
-    if presence::can_ask() {
-        return presence::ask(reason, then);
-    }
-    let _ = reason;
-    only_in_a_terminal(then)
+/// The dialog of the system from a small window (`person.rs`, on Windows): azul asks from one. The window ends this process with the code of the answer.
+#[cfg(feature = "gui")]
+pub fn person_at_the_window(reason: String) -> azlin_local_account::dialog::Said {
+    presence::ask(reason)
 }
 
-fn only_in_a_terminal(then: Then) -> Result<(), String> {
-    if std::io::stdout().is_terminal() {
-        then()
-    } else {
-        Err("this system cannot check that you are here, so this works only in a terminal".to_string())
-    }
+#[cfg(not(feature = "gui"))]
+pub fn person_at_the_window(_reason: String) -> azlin_local_account::dialog::Said {
+    azlin_local_account::dialog::Said::NotAsked
 }
 
-/// azul asks from a window, so a small one opens for the question.
 #[cfg(feature = "gui")]
 mod presence {
-    use std::{io::Write, time::Instant};
+    use std::time::Instant;
 
+    use azlin_local_account::dialog::Said;
     use azul::{
         biometric::{BiometricPrompt, BiometricResult},
         prelude::*,
@@ -248,68 +233,37 @@ mod presence {
         time::SystemTimeDiff,
     };
 
-    use super::{only_in_a_terminal, Then};
-
     /// The question waits this long.
     const PATIENCE_SECONDS: u64 = 120;
-
-    pub fn can_ask() -> bool {
-        // a Linux session without a display cannot open the window that asks
-        !cfg!(target_os = "linux")
-            || ["DISPLAY", "WAYLAND_DISPLAY"]
-                .iter()
-                .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
-    }
 
     struct Asking {
         reason: String,
         since: Instant,
-        then: Option<Then>,
     }
 
-    pub fn ask(reason: String, then: Then) -> Result<(), String> {
-        let asking = Asking { reason, since: Instant::now(), then: Some(then) };
-        let app = App::create(RefAny::new(asking), AppConfig::create().with_theme("flora"));
+    pub fn ask(reason: String) -> Said {
+        let app = App::create(RefAny::new(Asking { reason, since: Instant::now() }), AppConfig::create().with_theme("flora"));
         let mut window = WindowCreateOptions::create(layout);
         window.window_state.title = "AzCI".into();
-        window.window_state.size.dimensions = LogicalSize::create(460.0, 140.0);
+        window.window_state.size.dimensions = LogicalSize::create(460.0, 180.0);
         window.create_callback = Some(Callback::create(on_open)).into();
         app.run(window);
         // the window was closed without an answer
-        Err("not confirmed".to_string())
+        Said::No
     }
 
-    /// The command is over: ends the process with its outcome.
-    fn end(done: Result<(), String>) -> ! {
-        let code = match done {
-            Ok(()) => 0,
-            Err(why) => {
-                eprintln!("AzCI: {why}");
-                2
-            }
-        };
-        let _ = std::io::stdout().flush();
-        std::process::exit(code)
+    /// The question is over: ends the process with its outcome.
+    fn end(said: Said) -> ! {
+        std::process::exit(i32::from(crate::person::window::code(said)))
     }
 
     extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
-        let reason = data
-            .downcast_ref::<Asking>()
-            .map(|a| a.reason.clone())
-            .unwrap_or_default();
+        let reason = data.downcast_ref::<Asking>().map(|a| a.reason.clone()).unwrap_or_default();
         Dom::create_body()
             .with_css("padding: 24px;")
             .with_child(Dom::create_p_with_text(format!("AzCI wants to {reason}.").as_str()))
-            .with_callback(
-                EventFilter::Window(WindowEventFilter::BiometricResult),
-                data.clone(),
-                on_answer,
-            )
-            .with_callback(
-                EventFilter::Window(WindowEventFilter::CloseRequested),
-                data,
-                on_close,
-            )
+            .with_callback(EventFilter::Window(WindowEventFilter::BiometricResult), data.clone(), on_answer)
+            .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), data, on_close)
     }
 
     extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -317,46 +271,31 @@ mod presence {
         let Some(reason) = reason else {
             return Update::DoNothing;
         };
-        info.request_biometric_auth(BiometricPrompt {
-            reason: AzString::from(reason.as_str()),
-            cancel_label: AzString::from(""),
-            allow_device_credential: true,
-        });
+        info.request_biometric_auth(BiometricPrompt { reason: AzString::from(reason.as_str()), cancel_label: AzString::from(""), allow_device_credential: true });
         let get_time = info.get_system_time_fn();
-        info.add_timer(
-            TimerId::unique(),
-            Timer::create(data, on_wait, get_time)
-                .with_interval(Duration::System(SystemTimeDiff::from_millis(500))),
-        );
+        info.add_timer(TimerId::unique(), Timer::create(data, on_wait, get_time).with_interval(Duration::System(SystemTimeDiff::from_millis(500))));
         Update::RefreshDom
     }
 
-    extern "C" fn on_answer(mut data: RefAny, info: CallbackInfo) -> Update {
+    extern "C" fn on_answer(_: RefAny, info: CallbackInfo) -> Update {
         let Some(result) = info.get_biometric_result().into_option() else {
             return Update::DoNothing;
         };
-        let then = data.downcast_mut::<Asking>().and_then(|mut a| a.then.take());
-        let Some(then) = then else {
-            return Update::DoNothing;
-        };
         end(match result {
-            BiometricResult::Authenticated | BiometricResult::FellBackToPasscode => then(),
-            BiometricResult::Unavailable | BiometricResult::NotEnrolled => only_in_a_terminal(then),
-            BiometricResult::Cancelled => Err("cancelled".to_string()),
-            _ => Err("the check failed".to_string()),
+            BiometricResult::Authenticated | BiometricResult::FellBackToPasscode => Said::Yes,
+            BiometricResult::Unavailable | BiometricResult::NotEnrolled | BiometricResult::Error => Said::NotAsked,
+            BiometricResult::Cancelled => Said::No,
+            BiometricResult::Failed | BiometricResult::LockedOut => Said::NotHim,
         })
     }
 
     extern "C" fn on_close(_: RefAny, _: CallbackInfo) -> Update {
-        end(Err("cancelled".to_string()))
+        end(Said::No)
     }
 
     extern "C" fn on_wait(mut data: RefAny, _: TimerCallbackInfo) -> TimerCallbackReturn {
-        let waited = data
-            .downcast_ref::<Asking>()
-            .is_some_and(|a| a.since.elapsed().as_secs() >= PATIENCE_SECONDS);
-        if waited {
-            end(Err("no answer".to_string()));
+        if data.downcast_ref::<Asking>().is_some_and(|a| a.since.elapsed().as_secs() >= PATIENCE_SECONDS) {
+            end(Said::NoAnswer);
         }
         TimerCallbackReturn::continue_unchanged()
     }

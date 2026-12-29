@@ -325,9 +325,10 @@ impl Instance {
             *port = Some(door.port());
             doors.push(door);
         }
-        let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
-        mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
-        mounts::make_private_dir(&run_dir.join("sessions")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        let run_dir = mounts::run_dir(&ctx.home, &plan.site, plan.version);
+        for name in ["tmp", "sessions"] {
+            mounts::make_private_dir(&mounts::own(&run_dir).join(name)).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        }
         // What this version compiled when it ran before is not taken over: it may be of somebody who broke into it.
         engine::clear_code(&run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
@@ -429,7 +430,7 @@ impl Instance {
         let why = crate::workers::Why::RequestOverTime;
         match reached {
             Reached::Worker(hold) if !hold.is_first() => self.workers.end_now(hold, why),
-            Reached::Worker(_) | Reached::Only(_) => self.restart(Wish::Broken(why.to_string())),
+            Reached::Worker(_) | Reached::Only(_) => self.restart(Wish::OverTime),
         }
     }
 
@@ -705,7 +706,7 @@ impl Instance {
         engine::may_start(engine::kept(&self.ctx.engine))?;
         self.linked.call_once(|| {
             if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan) {
-                self.ctx.compiled.give(&self.ctx, &line, &store, &engine::code_folder(&self.run_dir), &self.site.logs);
+                self.ctx.compiled.give(&self.ctx, &line, &store, &self.run_dir, &self.site.logs);
             }
         });
         engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, listens, command)
@@ -944,6 +945,7 @@ impl Instance {
             });
             let was_spawned = spawned.is_ok();
             let mut ordered = false;
+            let mut over_time = false;
             let outcome = match spawned {
                 Ok(spawned) => {
                     let mut spawned = spawned.noted_in(&self.run_dir);
@@ -957,6 +959,7 @@ impl Instance {
                     }
                     let outcome = self.watch(&mut spawned, port);
                     ordered = matches!(outcome, Outcome::Restart(Wish::Ordered));
+                    over_time = matches!(outcome, Outcome::Restart(Wish::OverTime));
                     match outcome {
                         Outcome::Exited(_) | Outcome::Restart(_) => self.is_out_of_work(),
                         Outcome::Stop => {}
@@ -1023,7 +1026,7 @@ impl Instance {
             // (a request over its time, a memory limit) begins again with a clean list.
             if was_ready_long {
                 failures.clear();
-            } else {
+            } else if !over_time {
                 failures.push_back(now);
             }
             while failures.front().is_some_and(|at| now.duration_since(*at) > Duration::from_secs(limits.failed_window_seconds)) {
@@ -1033,7 +1036,7 @@ impl Instance {
                 self.fail(format!("the app ended {} times in {} minutes; the last time: {outcome}", failures.len(), limits.failed_window_seconds / 60));
                 return;
             }
-            in_a_row = if was_ready_long { 1 } else { in_a_row + 1 };
+            in_a_row = if was_ready_long || over_time { 1 } else { in_a_row + 1 };
             let wait = limits.restart_wait(in_a_row);
             self.note(&format!("starts again in {wait} seconds"));
             let until = Instant::now() + Duration::from_secs(wait);
@@ -1049,7 +1052,7 @@ impl Instance {
                         live.restart_wanted = None;
                         break;
                     }
-                    Some(Wish::Broken(_)) => {
+                    Some(Wish::Broken(_) | Wish::OverTime) => {
                         drop(live);
                         thread::sleep(Duration::from_millis(100));
                     }
@@ -1252,6 +1255,9 @@ fn patience_after(first: Duration, request: Duration) -> Duration {
 pub enum Wish {
     /// Something is wrong with this one; what.
     Broken(String),
+    /// A request took longer than `request_seconds`. Any visitor can cause that by opening a slow page, so it does not count as a failed start: five
+    /// failed starts in ten minutes close the app.
+    OverTime,
     /// A person ordered it.
     Ordered,
 }
@@ -1260,6 +1266,7 @@ impl std::fmt::Display for Wish {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Wish::Broken(why) => f.write_str(why),
+            Wish::OverTime => crate::workers::Why::RequestOverTime.fmt(f),
             Wish::Ordered => f.write_str("a restart was ordered"),
         }
     }

@@ -30,6 +30,11 @@ autoexamples = true
 # tests/integration_test_registry_is_exhaustive.rs fails when one is missing there.
 autotests = false
 
+# `#[cfg(feature = "...")]` with a name that `[features]` does not have switches code off for good: that is an error here.
+# A cfg of the compiler's command line is named in `check-cfg`: `azul_pgo` is set by a profiled build (src/pgo.rs).
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(azul_pgo)"] }
+
 [dependencies]
 # `azul_css::codegen` comes with this crate's `codegen` feature.
 azul-css                = { version = "0.0.24", path = "../css", default-features = false, features = ["parser"] }

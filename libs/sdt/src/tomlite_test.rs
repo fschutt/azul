@@ -140,7 +140,7 @@ fn a_file_of_two_hundred_thousand_keys_is_read_at_once() {
     for n in 0..200_000 {
         text.push_str(&format!("\"files/dir{}/file{n}.html\" = \"sha256-{:064x}\"\n", n % 500, n));
     }
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     let t = ok(&text);
     assert_eq!(sub(&t, "files").entries.len(), 200_000);
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());

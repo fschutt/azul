@@ -598,6 +598,11 @@ fn look_of(sha: &str) -> azworkspace_core::words::Outcome<Output> {
     output(0, &format!("ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={sha}\nAZPROXY_VERSION=azproxy 0.2.0\n"), "")
 }
 
+/// The answer of a server that runs no watch, before an update is announced to it.
+fn no_watch() -> azworkspace_core::words::Outcome<Output> {
+    output(0, "", "")
+}
+
 fn lost() -> azworkspace_core::words::Outcome<Output> {
     Err(Words::new("azworkspace-ssh-timeout").arg("host", "a"))
 }
@@ -611,20 +616,20 @@ fn a_lost_connection_reads_the_answer_that_the_script_left() {
         ("AZ-WHY=service azproxy.service\nAZ-RESULT=broken\nAZ-EXIT=0\n", Outcome::Broken { why: Why::Service("azproxy.service".to_string()) }),
         ("\nAZ-EXIT=137\n", Outcome::Unknown { why: "the server did not say how it ended".to_string() }),
     ] {
-        let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), lost(), output(0, "RUNS=1\n", ""), lost(), ended(answer), output(0, "", ""), look_of(OLD_SHA)]);
+        let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), no_watch(), lost(), output(0, "RUNS=1\n", ""), lost(), ended(answer), output(0, "", ""), look_of(OLD_SHA)]);
         let world = World::new(&ssh);
         assert_eq!(world.upgrade(&ssh).unwrap(), expected, "{answer}");
     }
-    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), lost(), ended("AZ-ERROR=disk\nAZ-EXIT=49\n"), output(0, "", "")]);
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), no_watch(), lost(), ended("AZ-ERROR=disk\nAZ-EXIT=49\n"), output(0, "", "")]);
     assert_eq!(World::new(&ssh).upgrade(&ssh).unwrap_err().code, "disk");
 }
 
 #[test]
 fn a_machine_that_started_again_in_the_middle_is_not_known_and_a_script_that_never_began_changed_nothing() {
-    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), lost(), output(0, "RUNS=gone\n", ""), look_of(OLD_SHA)]);
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), no_watch(), lost(), output(0, "RUNS=gone\n", ""), look_of(OLD_SHA)]);
     assert!(matches!(World::new(&ssh).upgrade(&ssh).unwrap(), Outcome::Unknown { .. }));
     let waits = || output(0, "RUNS=0\n", "");
-    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), lost(), waits(), waits(), waits(), output(0, "", "")]);
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), no_watch(), lost(), waits(), waits(), waits(), output(0, "", "")]);
     assert_eq!(World::new(&ssh).upgrade(&ssh).unwrap_err().code, "ssh-unreachable");
     assert!(ssh.scripts().last().unwrap().starts_with("rm -rf -- '/tmp/azlin-stage.upgrade-"), "the folder is gone before anybody says that nothing was changed");
 }
@@ -633,7 +638,7 @@ fn a_machine_that_started_again_in_the_middle_is_not_known_and_a_script_that_nev
 #[test]
 fn a_look_that_fails_after_the_update_does_not_change_its_outcome() {
     let done = || output(0, "AZ-RESULT=done\nAZ-SITE=x 200 200\n", "");
-    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), done(), output(0, "", ""), lost()]);
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), no_watch(), done(), output(0, "", ""), lost()]);
     let world = World::new(&ssh);
     assert!(matches!(world.upgrade(&ssh).unwrap(), Outcome::Done(_)));
     assert_eq!(ssh.copies().len(), 1);
@@ -925,7 +930,7 @@ fn a_file_that_the_release_lacks_for_one_processor_is_named_before_any_server_ch
     let one = Scripted::new(7).answering(vec![on_arm(true)]);
     let refused = world.upgrade(&one).unwrap_err();
     assert_eq!((refused.code.as_str(), one.scripts().len(), one.copies().len()), ("no-server-build", 1, 0));
-    // The whole command, with a release that has nothing for ARM.
+    // The whole command, with a release that has no programs for ARM.
     let both = Scripted::new(7).answering(vec![look_of(OLD_SHA), on_arm(false)]);
     let (status, out, _) = told(&world, &both, &["a", "b"], Wish::Update, false);
     assert_eq!(status.unwrap(), exit::REFUSED, "{out}");

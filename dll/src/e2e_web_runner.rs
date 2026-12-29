@@ -5,6 +5,7 @@
 //! node/bun/deno (`AZ_E2E_RUNTIME` overrides), and exits with its status code.
 //! The bundle is a plain list of names and contents (TLV), so this builds into every flavor.
 
+use azlin_run_program::{End, Env, Input, Output, Program, Run, Time, SYSTEM};
 use azul_layout::own_folder::NewFolder;
 
 /// Unpacks the bundle into a folder that is new and that only this user can open: the scripts in it run as this user.
@@ -65,14 +66,8 @@ fn pick_runtime(
         ("bun", vec![]),
         ("deno", vec!["run".to_string(), "-A".to_string()]),
     ] {
-        let ok = std::process::Command::new(cand)
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
+        let version = Run::new(Program::on_path(cand), ["--version"], Env::ours(&[SYSTEM]), Time::AtMost(std::time::Duration::from_secs(10)));
+        if version.run().is_ok_and(|ran| ran.went_well()) {
             return Some((cand.to_string(), extra));
         }
     }
@@ -108,19 +103,21 @@ pub fn maybe_run_and_exit(shell: &crate::desktop::shell_settings::ShellSettings)
     eprintln!(
         "[azul-e2e] executing embedded web harness via {rt}: AZ_BACKEND={backend} AZ_E2E={e2e}"
     );
-    // AZ_BACKEND / AZ_E2E pass through the inherited environment; run.mjs
-    // reads them (desktop-parity invocation). Node self-re-execs with
-    // --experimental-websocket where needed.
-    let status = std::process::Command::new(&rt)
-        .args(&extra)
-        .arg(&run_mjs)
-        .status();
+    // Node starts itself again with --experimental-websocket where that is needed.
+    let env = Env::WholeOfThePerson { because: "run.mjs reads AZ_BACKEND, AZ_E2E and its other settings there, as this program does" };
+    let words = extra.iter().map(std::ffi::OsStr::new).chain([run_mjs.as_os_str()]);
+    let because = "each test in it has a limit of its own";
+    let run = Run::new(Program::named(&rt), words, env, Time::NoLimit { because }).input(Input::Ours).out(Output::Ours).err(Output::Ours);
+    let ran = run.run();
     // `exit` below drops no value: the folder goes here
     drop(dir);
-    match status {
-        Ok(s) => std::process::exit(s.code().unwrap_or(2)),
+    match ran {
+        Ok(ran) => std::process::exit(match ran.end {
+            End::Code(code) => code,
+            _ => 2,
+        }),
         Err(e) => {
-            eprintln!("error: failed to spawn {rt}: {e}");
+            eprintln!("error: {e}");
             std::process::exit(2);
         }
     }

@@ -156,7 +156,15 @@ pub fn from_drive(error: &DriveError, what: &str) -> Failure {
         DriveError::InvalidRange { key } => {
             return Failure::new(INTEGRITY, "integrity", format!("{what}: {key} is shorter than expected"));
         }
-        _ => {}
+        DriveError::Denied { .. }
+        | DriveError::Locked { .. }
+        | DriveError::KeyRefused { .. }
+        | DriveError::Service(_)
+        | DriveError::Transport(_)
+        | DriveError::NotArrived { .. }
+        | DriveError::Protocol(_)
+        | DriveError::Unsupported(_)
+        | DriveError::InvalidConfig(_) => {}
     }
     let found = classify(error);
     let exit = match (found.kind, found.code.as_str()) {

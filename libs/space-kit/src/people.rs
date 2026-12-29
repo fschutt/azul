@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    places::{self, is_newer, Act, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended},
+    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended},
     util::{b64, conflict, corrupt, create, denied, hex, now, unb64, unhex, Result, RECORD_LIMIT},
 };
 
@@ -1185,8 +1185,12 @@ impl People {
         self.code_replaced_since(len) || self.code_set.is_some_and(|seq| seq >= len)
     }
 
-    /// Whether `what` takes out the only device of a member who is still here: that can be said once he has another one.
-    pub(crate) fn waits_for_another_device(&self, what: &PeopleOp) -> bool {
+    /// Whether the rules refuse `what` for now only. The only device of a member who is still here can be taken out once he has another one. And a lower
+    /// rank can be given once an owner has raised the version of the account.
+    pub(crate) fn refuses_for_now(&self, what: &PeopleOp) -> bool {
+        if self.format < what.needs() {
+            return true;
+        }
         let PeopleOp::RemoveDevice { device } = what else { return false };
         let member = id16("", device).ok().and_then(|id| self.devices.get(&DeviceId::from_bytes(id))).map(|device| device.member);
         member.is_some_and(|member| self.active_devices(&member).len() == 1)
@@ -1262,6 +1266,11 @@ impl People {
         keys: &SecretKeys,
         second: Option<&SecretKeys>,
     ) -> Result<()> {
+        self.say(drive, what, keys, second)?.done()
+    }
+
+    /// [`People::append`] for a caller who has to know whether the rules refused it.
+    pub(crate) fn say(&mut self, drive: &dyn Drive, what: &PeopleOp, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<Added> {
         self.append_as(drive, 1, what, keys, second)
     }
 
@@ -1273,10 +1282,10 @@ impl People {
         }
         // The first programs parse this and then say that they have to be updated.
         let filler = PeopleOp::Withdraw { invite: String::new() };
-        self.append_as(drive, FORMAT, &filler, keys, None).or_else(|e| if self.format >= FORMAT { Ok(()) } else { Err(e) })
+        self.append_as(drive, FORMAT, &filler, keys, None).and_then(Added::done).or_else(|e| if self.format >= FORMAT { Ok(()) } else { Err(e) })
     }
 
-    fn append_as(&mut self, drive: &dyn Drive, v: u32, what: &PeopleOp, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<()> {
+    fn append_as(&mut self, drive: &dyn Drive, v: u32, what: &PeopleOp, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<Added> {
         for _ in 0..32 {
             self.refresh(drive)?;
             if self.fork.is_some() || self.unmended.is_some() || !places::is_whole(self, drive, &self.kept)? {
@@ -1298,7 +1307,7 @@ impl People {
                 // With what he adds now this history has the word of an owner, and the other one has none.
                 if let Some(left) = places::impose(self, fork.first, drive, &self.kept) {
                     (self.fork, self.unmended) = (Some(fork), Some(left));
-                    return self.is_mended();
+                    return self.is_mended().map(|()| Added::Done);
                 }
                 self.read_on(drive)?;
             }
@@ -1310,8 +1319,8 @@ impl People {
             let mut after = People { kept: self.kept.clone(), ..after };
             let body = Body { v, seq: after.next, prev: hex(after.head.as_bytes()), at: now(), by: hex(keys.id.as_bytes()), what: what.clone() };
             let (key, bytes) = (key_of(after.next), sign_entry(&body, keys, second)?);
-            if let Some(refused) = after.take(&bytes)? {
-                return Err(refused);
+            if let Some(refused) = Added::refused(after.take(&bytes))? {
+                return Ok(refused);
             }
             if places::add(drive, &key, &bytes)? {
                 // Without a copy it is not known here: then the next look reads it, and until then it is an error.
@@ -1319,7 +1328,7 @@ impl People {
                 behind.iter().flat_map(|behind| &behind.files).try_for_each(|(key, bytes)| self.kept.put(key, bytes))?;
                 self.kept.put(&key, &bytes)?;
                 *self = after;
-                return Ok(());
+                return Ok(Added::Done);
             }
         }
         Err(conflict("the account (it kept changing)"))

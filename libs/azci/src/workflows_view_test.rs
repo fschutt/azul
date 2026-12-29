@@ -242,14 +242,3 @@ fn a_key_that_reads_as_the_job_of_a_called_file_is_refused() {
     let Opened::File(file) = open(&root.join(".github/workflows/ci.yml")) else { panic!("a workflow file") };
     assert!(matches!(&file.read, Read::Broken(why) if why.contains("a / b")), "{:?}", file.read);
 }
-
-#[test]
-fn a_computer_without_an_engine_has_the_door_of_the_one_that_a_run_fetches() {
-    let root = repository("no-engine", &[]);
-    let store = Store { root: root.join("no-store") };
-    let pinned = std::env::var_os("AZCI_WASMER").is_none() && crate::runtime::target(std::env::consts::OS, std::env::consts::ARCH).is_some();
-    if pinned {
-        assert!(has_a_door(&store));
-    }
-    assert!(!store.root.exists(), "a look makes no store");
-}

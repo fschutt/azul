@@ -1,0 +1,388 @@
+
+# cargo-vet config file
+
+[cargo-vet]
+version = "0.10"
+
+[imports.bytecode-alliance]
+url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
+
+[imports.embark-studios]
+url = "https://raw.githubusercontent.com/EmbarkStudios/rust-ecosystem/main/audits.toml"
+
+[imports.google]
+url = "https://raw.githubusercontent.com/google/rust-crate-audits/main/audits.toml"
+
+[imports.isrg]
+url = "https://raw.githubusercontent.com/divviup/libprio-rs/main/supply-chain/audits.toml"
+
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
+[imports.zcash]
+url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
+
+[[exemptions.ahash]]
+version = "0.8.17"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.autocfg]]
+version = "1.5.2"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.bitflags]]
+version = "2.13.2"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.bzip2]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.castaway]]
+version = "0.2.4"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.cc]]
+version = "1.14.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.cfg-if]]
+version = "1.0.5"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.compact_str]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.cpufeatures]]
+version = "0.2.17"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.crypto-common]]
+version = "0.1.7"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.digest]]
+version = "0.10.7"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.either]]
+version = "1.19.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.enum-display-derive]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.enum-primitive-derive]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.equivalent]]
+version = "1.0.3"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.find-msvc-tools]]
+version = "0.1.18"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.flate2]]
+version = "1.1.11"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.generic-array]]
+version = "0.14.7"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.getrandom]]
+version = "0.4.4"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.hashbrown]]
+version = "0.17.2"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.indexmap]]
+version = "2.15.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.itertools]]
+version = "0.15.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.itoa]]
+version = "1.0.19"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.jobserver]]
+version = "0.1.35"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.js-sys]]
+version = "0.3.107"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.libbz2-rs-sys]]
+version = "0.2.7"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.libc]]
+version = "0.2.191"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.liblzma]]
+version = "0.4.9"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.liblzma-sys]]
+version = "0.4.11"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.log]]
+version = "0.4.35"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.md-5]]
+version = "0.10.6"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.memchr]]
+version = "2.8.4"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.niffler]]
+version = "3.0.2"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.nom]]
+version = "8.0.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.num]]
+version = "0.4.3"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.num-bigint]]
+version = "0.4.8"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.num-complex]]
+version = "0.4.6"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.num-derive]]
+version = "0.5.1"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.num-integer]]
+version = "0.1.47"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.num-iter]]
+version = "0.1.46"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.once_cell]]
+version = "1.21.4"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.proc-macro2]]
+version = "1.0.107"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.quick-xml]]
+version = "0.42.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.r-efi]]
+version = "7.2.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.rpm]]
+version = "0.30.2"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.rpm-version]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.rpmrepo_metadata]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.rustversion]]
+version = "1.0.23"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.serde]]
+version = "1.0.230"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.serde_core]]
+version = "1.0.230"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.serde_derive]]
+version = "1.0.230"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.sha1]]
+version = "0.10.7"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.sha3]]
+version = "0.10.9"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.syn]]
+version = "1.0.109"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.syn]]
+version = "2.0.119"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.syn]]
+version = "3.0.10"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.thiserror]]
+version = "2.0.21"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.thiserror-impl]]
+version = "2.0.21"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.typenum]]
+version = "1.20.1"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.unicode-ident]]
+version = "1.0.27"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.version_check]]
+version = "0.9.5"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.wasm-bindgen]]
+version = "0.2.130"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.wasm-bindgen-macro]]
+version = "0.2.130"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.wasm-bindgen-macro-support]]
+version = "0.2.130"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.wasm-bindgen-shared]]
+version = "0.2.130"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.zerocopy]]
+version = "0.8.66"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.zerocopy-derive]]
+version = "0.8.66"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.zeroize]]
+version = "1.9.2"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.zlib-rs]]
+version = "0.6.9"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.zmij]]
+version = "1.0.23"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.zstd]]
+version = "0.14.5"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.zstd-safe]]
+version = "8.4.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."
+
+[[exemptions.zstd-sys]]
+version = "2.2.0+zstd.1.6.0"
+criteria = "safe-to-deploy"
+notes = "Not read. In this lock when the store was made, 2026-12-29."

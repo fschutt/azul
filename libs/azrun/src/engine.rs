@@ -25,7 +25,7 @@ use crate::{
     callers::Listens,
     compiled,
     host_panic::{new_tag, TAG_ENV},
-    mounts::{make_private_dir, MountPath},
+    mounts::{self, make_private_dir, MountPath},
     plan::{expand, Plan},
     walls::{self, Walls},
     ways,
@@ -111,8 +111,11 @@ pub(crate) fn may_start(kept: Kept) -> Result<(), NoLine> {
 /// The folder that an app writes its compiled code to ([`crate::compiled`]): of its version alone, so nothing that it puts there is run by the next
 /// one or by another site.
 pub(crate) fn code_folder(run_dir: &Path) -> PathBuf {
-    run_dir.join("code")
+    mounts::own(run_dir).join(CODE)
 }
+
+/// Its name in the folder that the app may write ([`mounts::own`]).
+pub(crate) static CODE: &str = "code";
 
 /// Takes that folder away. The app may have put a file or a link in its place: a link goes, and what it leads to stays.
 ///
@@ -198,7 +201,7 @@ impl From<&str> for NoLine {
 }
 
 /// The line that starts `command` (the command of `[run]`, or of a job) for this plan. `listens` is `None` for a job. `secrets_dir` is
-/// the folder with one 0400 file for each secret; `run_dir` is the home of the process (its `HOME` and temporary folder).
+/// the folder with one 0400 file for each secret; `run_dir` is the folder of the running version ([`mounts::run_dir`]).
 ///
 /// # Errors
 ///
@@ -265,7 +268,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             argv.push(format!("{}:/run/secrets", secrets_dir.display()));
             if port.is_some() && crate::phpwire::may_have_workers(plan) {
                 argv.push("--volume".to_string());
-                argv.push(format!("{}:{}", run_dir.join("sessions").display(), crate::phpwire::SESSIONS));
+                argv.push(format!("{}:{}", mounts::own(run_dir).join("sessions").display(), crate::phpwire::SESSIONS));
             }
             argv.push("--cwd".to_string());
             argv.push(plan.run.workdir.clone());
@@ -314,7 +317,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
                 Program::Package { .. } => walls.read.push(compiled::store(cache)),
                 Program::Module(_) => {}
             }
-            Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag), walls: Some(walls) })
+            Ok(Line { argv, env, cwd: Some(mounts::own(run_dir)), panic_tag: Some(tag), walls: Some(walls) })
         }
     }
 }
@@ -328,11 +331,11 @@ pub fn forget(run_dir: &Path) {
     let _ = clear_code(run_dir);
     for name in ENV_FILES {
         // drop: a version without secrets has none of them, and one that stays is as closed as it was before
-        let _ = std::fs::remove_file(run_dir.join(name));
+        let _ = std::fs::remove_file(mounts::given(run_dir).join(name));
     }
 }
 
-/// Writes the variables that hold a secret into a file of the run folder, for the engine to give them to the guest. The server and a job have
+/// Writes the variables that hold a secret into a file that the app may read and not change, for the engine to give them to the guest. The server and a job have
 /// a file each: the variables with the port of the server are not in the one of a job.
 fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> Result<PathBuf, String> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
@@ -340,15 +343,16 @@ fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> R
     for (name, value) in hidden {
         text.push_str(&format!("{name}=\"{}\"\n", quoted(value)));
     }
-    let file = run_dir.join(ENV_FILES[usize::from(port.is_none())]);
+    let given = mounts::given(run_dir);
+    let file = given.join(ENV_FILES[usize::from(port.is_none())]);
     // The next start of an app that ended needs no room on the disk.
     if std::fs::read(&file).is_ok_and(|have| have == text.as_bytes()) {
         return Ok(file);
     }
     // Jobs start side by side: each writes a file of its own, and the last one to take the name has the same text as the others.
-    let fresh = run_dir.join(format!("env-{}", new_tag()?));
+    let fresh = given.join(format!("env-{}", new_tag()?));
     let say = |error: std::io::Error| format!("{}: {error}", file.display());
-    std::fs::create_dir_all(run_dir).map_err(say)?;
+    make_private_dir(&given).map_err(say)?;
     let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o400).open(&fresh).and_then(|mut to| to.write_all(text.as_bytes())).and_then(|()| std::fs::rename(&fresh, &file));
     if let Err(error) = written {
         // drop: the first error is the one to tell, and the folder goes with the version
@@ -409,12 +413,13 @@ fn usual_names(plain: &mut Vec<(String, String)>, hidden: &mut Vec<(String, Stri
     }
 }
 
-/// The environment every process gets: a path, a home and a temporary folder inside the run folder, and the clock set to UTC.
+/// The environment every process gets: a path, a home and a temporary folder inside the folder that it may write, and the clock set to UTC.
 fn base_env(run_dir: &Path) -> Vec<(String, String)> {
+    let own = mounts::own(run_dir);
     vec![
         ("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string()),
-        ("HOME".to_string(), run_dir.display().to_string()),
-        ("TMPDIR".to_string(), run_dir.join("tmp").display().to_string()),
+        ("HOME".to_string(), own.display().to_string()),
+        ("TMPDIR".to_string(), own.join("tmp").display().to_string()),
         ("LANG".to_string(), "C.UTF-8".to_string()),
         (azlin_service_parent::GUEST_ZONE.0.to_string(), azlin_service_parent::GUEST_ZONE.1.to_string()),
     ]

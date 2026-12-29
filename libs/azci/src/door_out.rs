@@ -97,9 +97,22 @@ pub fn is_public(address: IpAddr) -> bool {
     }
 }
 
+/// Addresses that look like ones of the internet and lead to the platform below a rented machine: the settings and the keys of that machine, or the
+/// inner services of the provider. The other ones of that kind are in the ranges of [`is_public_4`]: 169.254.0.0/16 (AWS, Google, Azure, Oracle and most
+/// others), 100.100.100.200 (Alibaba), and for IPv6 fd00:ec2::254 (AWS), fd20:ce::254 (Google), fd00:c1::a9fe:a9fe (Oracle), fd00:42::42 (Scaleway).
+static OF_A_CLOUD: [(Ipv4Addr, u32); 3] = [
+    // Azure, "a virtual public IP address": learn.microsoft.com/azure/virtual-network/what-is-ip-address-168-63-129-16
+    (Ipv4Addr::new(168, 63, 129, 16), 32),
+    // IBM Cloud, the service endpoints: cloud.ibm.com/docs/vpc?topic=vpc-service-endpoints-for-vpc
+    (Ipv4Addr::new(161, 26, 0, 0), 16),
+    (Ipv4Addr::new(166, 8, 0, 0), 14),
+];
+
 fn is_public_4(address: Ipv4Addr) -> bool {
     let [a, b, c, _] = address.octets();
-    !(address.is_private()
+    let is_of = |(network, length): &(Ipv4Addr, u32)| (u32::from(address) ^ u32::from(*network)) >> (32 - length) == 0;
+    !(OF_A_CLOUD.iter().any(is_of)
+        || address.is_private()
         || address.is_loopback()
         || address.is_link_local()
         || address.is_multicast()
@@ -185,6 +198,20 @@ impl World for Web {
         let answer = answer.map_err(|why| self.0.describe(&format!("https://{}/", call.host), &why))?;
         let headers = answer.headers().iter().filter_map(|(name, value)| Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))).collect();
         Ok(Came { status: answer.status().as_u16(), headers, body: Box::new(answer.into_body().into_with_config().limit(u64::MAX).reader()) })
+    }
+}
+
+/// For what azci fetches itself from a git server. The whole answer has a time and a size.
+impl crate::git_wire::Web for Web {
+    fn open(&self, call: &crate::git_wire::Call<'_>) -> Result<crate::git_wire::Opened, String> {
+        let agent = self.0.for_url(call.url);
+        let answer = match call.method {
+            crate::git_wire::Method::Get => call.headers.iter().fold(agent.get(call.url), |request, (name, value)| request.header(*name, value)).config().timeout_global(Some(call.time)).build().call(),
+            crate::git_wire::Method::Post(body) => call.headers.iter().fold(agent.post(call.url), |request, (name, value)| request.header(*name, value)).config().timeout_global(Some(call.time)).build().send(body),
+        };
+        let answer = answer.map_err(|why| self.0.describe(call.url, &why))?;
+        let headers = answer.headers().iter().filter_map(|(name, value)| Some((name.as_str().to_ascii_lowercase(), value.to_str().ok()?.to_string()))).collect();
+        Ok(crate::git_wire::Opened { status: answer.status().as_u16(), headers, body: Box::new(answer.into_body().into_with_config().limit(call.most).reader()) })
     }
 }
 

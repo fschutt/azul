@@ -16,7 +16,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     mesh::{Machine, MachineKind},
     networks::NetworkKind,
-    runner_rules::{Follows, Hardware, Heavy, Rules, Runner, RunnerList},
+    runner_rules::{Follows, Hardware, Heavy, Native, Rules, Runner, RunnerList},
     runners::RunnerRow,
 };
 
@@ -195,6 +195,14 @@ fn advanced(list: &RunnerList, runner: &Runner, rules: &Rules, model: &Workspace
     }
     if rules.compute {
         rows.push(line("compute-idle", &t("azworkspace-runner-compute-idle"), rules.compute_idle, Rules { compute_idle: !rules.compute_idle, ..rules.clone() }, may));
+    }
+    rows.push(line("native", &t("azworkspace-runner-native"), rules.native, Rules { native: !rules.native, ..rules.clone() }, may && (!runner.agent || rules.native)));
+    if rules.native {
+        rows.push(muted(&t("azworkspace-runner-native-reads")).with_id("workspace-runner-native-reads"));
+    }
+    match runner.native {
+        Native::OffThere => rows.push(muted(&t("azworkspace-runner-native-off-there")).with_id("workspace-runner-native-off-there")),
+        Native::Taken | Native::Off | Native::NotSaid => {}
     }
 
     rows.push(heading(&t("azworkspace-runner-secrets")));

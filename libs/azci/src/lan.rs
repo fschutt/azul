@@ -6,7 +6,8 @@
 //! ssh connects to it. A machine without an sshd here does not answer, because nobody could add it.
 
 use std::{
-    net::{Ipv4Addr, SocketAddr, TcpStream},
+    io,
+    net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
@@ -81,16 +82,31 @@ fn me(name: &str, ssh_port: u16) -> Announcement {
 
 /// Answers the questions of the local network under `name` until `stop` is set, while an sshd runs here. Another program of this computer
 /// that answers already (`azproxy announce`) is left to do it. Blocking: a thread of the service calls it.
+///
+/// `bind` opens the socket. After each round (`settings.seconds`) the service looks again whether an sshd runs, and goes on with the same socket:
+/// with a new one for each round, another program could take the port in between, and the machine would not be found any more.
 #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
-pub fn answer(name: &str, port: u16, settings: &AnnounceSettings, sshd: &dyn Fn(u16) -> bool, stop: &AtomicBool) {
+pub fn answer(name: &str, port: u16, settings: &AnnounceSettings, bind: &dyn Fn() -> io::Result<UdpSocket>, sshd: &dyn Fn(u16) -> bool, stop: &AtomicBool) {
+    let mut held: Option<UdpSocket> = None;
     while !stop.load(Ordering::Relaxed) {
         if sshd(port) {
-            match azlin_lan::announce(settings, &me(name, port), stop, &mut |_| {}) {
-                Ok(_) => continue,
-                Err(LanError::NotPlain(_)) => return,
-                Err(_) => {}
+            // the group is joined once: the socket stays in it
+            let join_group = settings.join_group && held.is_none();
+            let ours = held.take().map_or_else(bind, Ok).and_then(|socket| Ok((socket.try_clone()?, socket)));
+            // drop: the port belongs to another program that answers, or the network is gone; both are looked at again below
+            if let Ok((kept, socket)) = ours {
+                match azlin_lan::announce_on(socket, join_group, settings.seconds, &me(name, port), stop, &mut |_| {}) {
+                    Ok(_) => {
+                        held = Some(kept);
+                        continue;
+                    }
+                    Err(LanError::NotPlain(_)) => return,
+                    Err(LanError::InUse(_) | LanError::NotSent(_) | LanError::Io(_)) => {}
+                }
             }
         }
+        // no sshd here: nobody could reach this machine, so the port is free for others
+        held = None;
         for _ in 0..AGAIN_S * 5 {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -105,7 +121,10 @@ pub fn answer(name: &str, port: u16, settings: &AnnounceSettings, sshd: &dyn Fn(
 pub fn answer_in_the_background(store: &Store, name: &str, stop: std::sync::Arc<AtomicBool>) {
     if on_here(store).is_ok() {
         let (name, port) = (name.to_string(), ssh_port(store));
-        thread::spawn(move || answer(&name, port, &AnnounceSettings::lan(ROUND_S), &sshd_answers, &stop));
+        thread::spawn(move || {
+            let settings = AnnounceSettings::lan(ROUND_S);
+            answer(&name, port, &settings, &|| UdpSocket::bind(settings.bind), &sshd_answers, &stop);
+        });
     }
 }
 

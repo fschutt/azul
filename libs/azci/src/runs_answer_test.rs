@@ -5,6 +5,7 @@ use crate::{
     ci_run,
     end::{self, Final},
     job::{Job, Spec, State, Status},
+    lock_cases::{Kind, Up, Wall},
     scratch::{Held, Scratch},
 };
 
@@ -54,7 +55,13 @@ fn a_red_job_names_its_failed_tests_and_how_many_more_there_are() {
     assert_eq!((found.failed.len(), found.failed[0].as_str(), exit), (MOST_FAILED, "area::case_0", 0));
     assert_eq!(found.failed.len() + found.failed_more, 25);
     let green = job(&store, Status::Passed, "test area::case ... ok\n");
-    assert_eq!(parse_steps(&asked(&store, &["steps", &green.code.to_string()]).0).unwrap(), JobSteps::default());
+    let page = |job: &Job| parse_steps(&asked(&store, &["steps", &job.code.to_string()]).0).unwrap();
+    assert_eq!(page(&green), JobSteps::default());
+    let locks = Locks { kind: Kind::Native, walls: vec![(Wall::Box, Up::Stands), (Wall::Account, Up::Stands), (Wall::VirtualMachine, Up::NotOffered)] };
+    locks.keep(&green.dir).unwrap();
+    assert_eq!(page(&green), JobSteps { locks: Some(locks), ..JobSteps::default() });
+    fs::write(green.dir.join("locks.json"), "{\"kind\":\"native\",\"walls\":[[\"moat\",\"stands\"]]}").unwrap();
+    assert_eq!(page(&green), JobSteps::default(), "a lock that this azci does not know");
     assert_eq!(parse_log(&asked(&store, &["log", &green.code.to_string(), "1000"]).0).unwrap(), "test area::case ... ok\n");
 }
 

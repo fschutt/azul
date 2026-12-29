@@ -710,7 +710,11 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
         Mail::ThroughTheDoor { without } if plan.outside.is_some() => own.extend([format!("disable_functions=\"{without}\""), format!("{OWN_MAIL}=1")]),
         Mail::ThroughTheDoor { .. } | Mail::TakenOut | Mail::Unread => {}
     }
-    // The list of the version gets these files, which hold no secret, and not the folder of the secrets.
+    // Where the app reads which of its folders are full.
+    if plan.run.mounts.iter().any(|mount| matches!(mount.source, MountSource::Persist { .. })) {
+        files.push(crate::notes::GUEST_FULL.to_string());
+    }
+    // The list of the version gets these places, which hold no secret, and not the folder of the secrets.
     match &found.basedir {
         Value::Text(dirs) if files.iter().all(|file| covers(dirs, file)) => {}
         Value::Text(dirs) | Value::Filled(dirs) => own.push(format!("open_basedir=\"{dirs}:{}\"", files.join(":"))),
@@ -760,14 +764,25 @@ pub fn forget_size(run_dir: &Path) {
     let _ = fs::remove_file(run_dir.join(CACHE_FILE));
 }
 
+/// Settings that send the error messages of PHP to the log of the site instead of the page. Such a message can contain file paths, SQL statements and
+/// the values of variables.
+static ERRORS_TO_THE_LOG: [&str; 3] = ["display_errors=0", "display_startup_errors=0", "log_errors=1"];
+
 /// The words of a command of PHP with the settings of a server, where neither its settings file nor its own words name them. `serves` is false
-/// for a job: it runs each file once.
+/// for a job: it runs each file once, and nobody but the owner reads what it says.
 #[must_use]
 pub fn tuned(mut words: Vec<String>, plan: &Plan, run_dir: &Path, serves: bool) -> Vec<String> {
     if words.first().is_none_or(|word| word != "php") {
         return words;
     }
-    let Ok((found, _)) = settings(&words, plan) else { return words };
+    let quiet = ERRORS_TO_THE_LOG.iter().filter(|_| serves).flat_map(|setting| ["-d".to_string(), (*setting).to_string()]);
+    let Ok((found, end)) = settings(&words, plan) else {
+        // Nobody knows where the settings of this command end; before them they still win over every settings file.
+        words.splice(1..1, quiet);
+        return words;
+    };
+    // After its own settings: neither a file nor a word of the version sends errors to visitors.
+    words.splice(end..end, quiet);
     // What the command itself says stands after these words, and PHP takes the last one.
     let mut own = Vec::new();
     if matches!(&found.basedir, Value::Text(dirs) if covers_all(dirs, plan)) {

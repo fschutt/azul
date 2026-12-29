@@ -91,7 +91,7 @@ start() { # the number of cores
   for _ in $(seq 100); do
     running "$PROXY" || { echo "the proxy ended at its start: $OUT/logs/azproxy.log" >&2; return 1; }
     # Twice: the first answer may be the one that is made just now.
-    if curl -sk --resolve "$HOST:$((PORT + 1)):127.0.0.1" "https://$HOST:$((PORT + 1))/12k" -o /dev/null -D - 2>/dev/null | grep -qi '^age:'; then return 0; fi
+    if curl -sk -m 30 --resolve "$HOST:$((PORT + 1)):127.0.0.1" "https://$HOST:$((PORT + 1))/12k" -o /dev/null -D - 2>/dev/null | grep -qi '^age:'; then return 0; fi
     sleep 0.3
   done
   echo "the proxy gives no page from memory: $OUT/logs/azproxy.log" >&2

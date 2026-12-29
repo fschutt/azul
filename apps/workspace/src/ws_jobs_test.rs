@@ -496,9 +496,9 @@ fn a_try_that_failed_with_a_withdrawn_version_goes_on_with_the_checked_one() {
     install.set(StepId::Download, StepStatus::Failed(Words::new("azworkspace-install-failed")));
     let server = Arc::new(EmptyServer::default());
     ws.services.ssh = server.clone();
-    let Some(WsJob::Install { server: name, target, domain, install, mut services }) = install_job(&ws, &id) else { panic!("an install job") };
+    let Some(WsJob::Install { server: name, target, domain, install, lists, mut services }) = install_job(&ws, &id) else { panic!("an install job") };
     services.ssh = server.clone();
-    run(WsJob::Install { server: name, target, domain, install, services }, &ws.limits);
+    run(WsJob::Install { server: name, target, domain, install, lists, services }, &ws.limits);
     let scripts = server.0.lock().expect("the scripts");
     let downloads: Vec<&String> = scripts.iter().filter(|s| s.contains("DIR=\"/opt/stalwart/releases/")).collect();
     assert_eq!(downloads.len(), 2, "a look and a download");
@@ -705,4 +705,16 @@ fn the_release_cache_and_a_saved_text_are_0600_in_folders_of_0700_under_umask_00
             assert_eq!(mode_bits(zone.parent().unwrap()), 0o700, "its folder");
         },
     );
+}
+
+#[test]
+fn the_list_that_came_before_an_installation_is_the_one_the_window_goes_on_with() {
+    let (mut ws, id) = server_with_key();
+    let Some(WsJob::Install { lists, .. }) = install_job(&ws, &id) else { panic!("an install job") };
+    assert_eq!(lists, ws.services.sample_dns.is_none().then(|| ws.dir.clone()), "a sample run asks nobody");
+    let built_in = (*ws.services.approved).clone();
+    let release = azworkspace_core::stalwart_plan::Release { stalwart: "v99.0.0".to_string(), cli: built_in.release.cli.clone() };
+    let list = Approved { serial: 9, release, ..built_in };
+    let _next = apply(&mut ws, WsResult::MailList(Box::new(list)));
+    assert_eq!((ws.services.approved.serial, ws.services.approved.release.stalwart.as_str()), (9, "v99.0.0"));
 }
