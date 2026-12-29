@@ -6,7 +6,24 @@ use azul::{
     image::{RawImage, RawImageData},
 };
 
-use crate::ColorU;
+use crate::{autosave::PictureId, ColorU};
+
+/// A picture that lies under the strokes.
+pub(crate) struct Imported {
+    /// Straight RGBA8.
+    pub image: RawImage,
+    /// The file it came from: what the autosave keeps.
+    pub file: Vec<u8>,
+    pub id: PictureId,
+}
+
+impl Imported {
+    /// The picture in `file`; `None` when it is none that can be read.
+    pub(crate) fn of_file(file: Vec<u8>, id: PictureId) -> Option<Self> {
+        let (w, h, rgba) = azul_appkit::picture::decode_upright(&file)?;
+        Some(Self { image: RawImage::create_rgba8(w, h, rgba, false), file, id })
+    }
+}
 
 /// Where a picture of `sw` x `sh` lies on a canvas of `w` x `h` (left, top, width, height):
 /// whole, in its proportions, in the middle.
