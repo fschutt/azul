@@ -103,15 +103,15 @@ fn a_makefile_that_a_pull_request_changes_or_brings_opens_no_host() {
     let files = [work.join(".github/workflows/ci.yml")];
     let (cargo, go) = ("index.crates.io", "proxy.golang.org");
     let own = of_run(&store, &work, &files, None);
-    assert!(own.hosts.contains(go) && !own.hosts.contains(cargo), "{own:?}");
+    assert!(hosts(&own).contains(&go) && !hosts(&own).contains(&cargo), "{own:?}");
     let at = RunRef::parse("refs/pull/7/merge").unwrap().between(Some("main"), Some("change")).unwrap();
     let pull = || of_run(&store, &work, &files, Some(Some(&at)));
-    assert!(pull().hosts.contains(cargo) && !pull().hosts.contains(go), "changed: {:?}", pull());
+    assert!(hosts(&pull()).contains(&cargo) && !hosts(&pull()).contains(&go), "changed: {:?}", pull());
     // make takes a GNUmakefile before a Makefile, and `main` has none
     write(&work, "GNUmakefile", "all:\n\tgo build ./...\n");
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "three"]);
-    assert!(pull().hosts.contains(cargo) && !pull().hosts.contains(go), "brought: {:?}", pull());
+    assert!(hosts(&pull()).contains(&cargo) && !hosts(&pull()).contains(&go), "brought: {:?}", pull());
 }
 
 #[test]
