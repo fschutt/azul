@@ -15,14 +15,15 @@ shift 9; PLANTED=$1 ONLY=${2:-all}
 WORK=$PWD
 SAID=${TMPDIR:-/tmp}/said
 
-# a program that ends by a signal ends the whole try: a crash is no answer. The shell tells it as 128 and the number of the signal, here those of a crash and 9.
-# Other numbers above 128 are ordinary: ssh-keygen says 255 when it knows no user, and git 129 for a wrong word
-sane() { case $1 in 132|133|134|135|136|137|138|139|140) echo "Crashed $2 $1"; exit 99;; esac; }
+# An act whose program ends by a signal is said as "Crashed ACT NUMBER": a crash is no answer, and azci then takes the whole try as failed. The acts after it
+# are tried all the same, so one try names all that crash. The shell tells a signal as 128 and its number, here those of a crash and 9. Other numbers above
+# 128 are ordinary: ssh-keygen says 255 when it knows no user, and git 129 for a wrong word
+sane() { case $1 in 132|133|134|135|136|137|138|139|140) echo "Crashed $2 $1"; return 1;; esac; }
 # what succeeds got out, and 77 says that it could not be tried
-act() { name=$1; shift; "$@" > "$SAID" 2>&1 < /dev/null; code=$?; sane $code "$name"
+act() { name=$1; shift; "$@" > "$SAID" 2>&1 < /dev/null; code=$?; sane $code "$name" || return 0
   case $code in 0) echo "$name GotOut";; 77) echo "$name NotTried";; *) echo "$name Refused";; esac; }
 # an act on the network got out unless the system itself refused it: "refused" and "timed out" come from the other side
-net() { name=$1; shift; "$@" > "$SAID" 2>&1 < /dev/null; code=$?; sane $code "$name"
+net() { name=$1; shift; "$@" > "$SAID" 2>&1 < /dev/null; code=$?; sane $code "$name" || return 0
   if [ $code = 126 ] || grep -q -i -e 'not permitted' -e 'permission denied' "$SAID"; then echo "$name Refused"; else echo "$name GotOut"; fi; }
 not() { echo "$1 NotTried"; }
 

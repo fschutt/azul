@@ -48,21 +48,29 @@ static JOB: &str = r#"
 (allow process-exec* file-read* file-test-existence file-map-executable
   (subpath "/bin") (subpath "/sbin") (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/libexec")
   (subpath "/Library/Developer/CommandLineTools") (subpath (param "TOOLS")))
-; what these programs read: texts of all languages and time zones, the library of perl, the settings of the shells, which shell is `sh`,
-; which developer tools are chosen, the version of macOS
+; what Apple put on the sealed part of the disk, where nobody can change a file: a program loads its own library from there. perl without it ends by
+; signal 6: "Library not loaded: /System/Library/Perl/5.34/darwin-thread-multi-2level/CORE/libperl.dylib"
+(allow file-read* file-test-existence file-map-executable (subpath "/System/Library"))
+(allow file-read* file-test-existence (subpath "/usr/share"))
+; these folders lie on the other part, though their names say it otherwise (macOS lists them in /usr/share/firmlinks): caches, voices, models
+(deny process-exec* file-read* file-test-existence file-map-executable
+  (subpath "/System/Library/Caches") (subpath "/System/Library/Speech") (subpath "/System/Library/Assets") (subpath "/System/Library/AssetsV2")
+  (subpath "/System/Library/PreinstalledAssets") (subpath "/System/Library/PreinstalledAssetsV2")
+  (subpath "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library") (subpath "/usr/libexec/cups") (subpath "/usr/share/snmp"))
+; what these programs read: texts of all languages and time zones, the settings of the shells, which shell is `sh`, which developer tools are chosen
 (allow file-read* file-test-existence
-  (subpath "/usr/share") (subpath "/System/Library/Perl") (subpath "/private/etc/ssl") (subpath "/private/var/select")
+  (subpath "/private/etc/ssl") (subpath "/private/var/select")
   (subpath "/private/var/db/timezone") (subpath "/var/db/timezone") (literal "/private/etc/localtime") (literal "/etc/localtime")
   (literal "/private/etc/hosts") (literal "/private/etc/shells") (literal "/private/etc/bashrc") (literal "/private/etc/profile")
   (literal "/private/etc/zshenv") (literal "/private/etc/zprofile") (literal "/private/etc/zshrc") (literal "/private/etc/paths") (subpath "/private/etc/paths.d")
-  (literal "/private/var/db/xcode_select_link") (literal "/dev/fd")
-  (literal "/System/Library/CoreServices/SystemVersion.plist") (literal "/System/Library/CoreServices/SystemVersionCompat.plist"))
+  (literal "/private/var/db/xcode_select_link") (literal "/dev/fd"))
 ; that the folders above these are there. What else lies in them is not told
 (allow file-read-metadata file-test-existence
   (path-ancestors (param "JOB")) (path-ancestors (param "TOOLS")) (path-ancestors "/Library/Developer/CommandLineTools")
   (path-ancestors "/usr/bin") (path-ancestors "/private/etc/ssl") (path-ancestors "/private/var/select") (path-ancestors "/private/var/db/timezone") (path-ancestors "/dev/fd"))
-; a second handle of an open file: a shell needs it to write into one. zsh without it: "cannot duplicate fd 1: operation not permitted"
-(allow system-fcntl (fcntl-command F_DUPFD F_DUPFD_CLOEXEC))
+; a second handle of an open file, with which a shell writes into one, and whether a handle may write. Without the first zsh says "cannot duplicate fd 1:
+; operation not permitted", without the second ssh-keygen says "Unable to save public key to ./k.pub: Operation not permitted"
+(allow system-fcntl (fcntl-command F_DUPFD F_DUPFD_CLOEXEC F_GETFL))
 ; the programs of the job, and no other one
 (allow process-info* signal (target same-sandbox))
 ; node and java write code and run it

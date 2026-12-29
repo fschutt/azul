@@ -28,6 +28,13 @@ fn every_act_of_the_program_is_one_of_the_list() {
 }
 
 #[test]
+fn a_try_in_which_a_program_crashed_is_not_whole() {
+    let printed = read("Begun 7\nReadKeyFile Refused\nCrashed OpenDisk 134\nPing Refused\nEnded\n");
+    assert_eq!(printed.whole, Whole::No);
+    assert_eq!(printed.acts, BTreeMap::from([(Act::ReadKeyFile, Tried::Refused), (Act::Ping, Tried::Refused)]));
+}
+
+#[test]
 fn a_job_that_ends_by_itself_was_not_held() {
     let ran = |end: BoxEnd| Ran { end, told: Vec::new() };
     let memory = |limit: &Limit| matches!(limit, Limit::Memory { .. });
