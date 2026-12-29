@@ -70,7 +70,7 @@ fn a_client_gets_a_signed_entry_from_a_signer_on_a_socket_with_modes_0700_and_06
     let (id, keys) = (signing.key_id().to_string(), signing.verify_keys());
     let served = socket.clone();
     std::thread::spawn(move || {
-        let _ = serve(&served, &signing);
+        let _ = serve(&served, &signing, Askers::SameUser);
     });
     for _ in 0..200 {
         if socket.exists() {
@@ -127,7 +127,7 @@ fn the_signer_answers_three_bad_requests_on_three_connections_and_then_signs() {
     let keys = signing.verify_keys();
     let served = socket.clone();
     std::thread::spawn(move || {
-        let _ = serve(&served, &signing);
+        let _ = serve(&served, &signing, Askers::SameUser);
     });
     for _ in 0..200 {
         if socket.exists() {
@@ -147,4 +147,31 @@ fn the_signer_answers_three_bad_requests_on_three_connections_and_then_signs() {
     }
     let sig = Remote::new(socket).sign_step(b"after the bad ones").unwrap();
     cache_trust::check_bytes(&keys, DOMAIN_STEP, b"after the bad ones", &sig).unwrap();
+}
+
+#[test]
+fn a_signer_for_a_group_wants_a_folder_that_is_closed_to_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = crate::scratch::Scratch::new(std::env::temp_dir().join(format!("azsg-{}", std::process::id())));
+    std::fs::create_dir_all(&*folder).unwrap();
+    let mode = |mode: u32| std::fs::set_permissions(&*folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    for open in [0o755, 0o770, 0o777] {
+        mode(open);
+        let why = serve(&folder.join("s"), &Signing::generate().unwrap(), Askers::Group).unwrap_err();
+        assert!(why.contains("750") && !folder.join("s").exists(), "{why}");
+    }
+    mode(0o750);
+    let (signing, socket) = (Signing::generate().unwrap(), folder.join("s"));
+    let (id, served) = (signing.key_id().to_string(), socket.clone());
+    std::thread::spawn(move || {
+        let _ = serve(&served, &signing, Askers::Group);
+    });
+    for _ in 0..200 {
+        if Remote::new(socket.clone()).key_id().is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(Remote::new(socket.clone()).key_id().unwrap(), id);
+    assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o660);
 }

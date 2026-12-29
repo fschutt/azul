@@ -24,6 +24,7 @@ use crate::{
     git_config::{Setting, Settings},
     own_end::{Hidden, NoBox},
     own_jail,
+    own_lane::Leftovers,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +78,8 @@ impl Mount {
     }
 }
 
-/// All kinds of folders that a box shows. A new one needs a new word here, and says in [`Sources::path`] where it is and what is looked at.
+/// All kinds of folders that a box shows. A new one needs a new word here, and says in [`Sources::path`] where it is and what is looked at. The box of
+/// another member's job has only those of [`ForMember`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     /// The checkout of the job, or what lies at this path below it.
@@ -152,6 +154,75 @@ impl Sources<'_> {
             Source::Toolchains(path) if path.file_name().is_none_or(|name| name != TOOLCHAINS) => Err(format!("{}: no folder of toolchains", path.display()).into()),
             Source::Toolchains(path) => self.private.toolchains(path),
         }
+    }
+}
+
+/// A folder in the box of a job that another member of the network sent.
+///
+/// The job writes into the member's own folders and nowhere else, and this type has no word for anything else: [`OwnFolder`] names no folder of this
+/// machine, and what [`OfMachine`] names is read. Example: the compile cache of the person holds what was compiled for private repositories. It is not
+/// among these names, so no change of one word shows it to a member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForMember {
+    /// The member's own: the job writes there.
+    Own(OwnFolder),
+    /// Of this machine, and only read.
+    Read(OfMachine),
+    /// Of this machine and read. What the job writes over it goes with the box.
+    Over(OfMachine),
+}
+
+/// The folders that belong to one member and one repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnFolder {
+    /// The files that he sent.
+    Files,
+    Temporary,
+    /// What the box and azci hand each other.
+    Seen,
+    /// What his jobs fetched with cargo.
+    Cargo(Shared),
+    /// What his jobs compiled.
+    Cache,
+}
+
+/// What such a job reads of this machine: programs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OfMachine {
+    /// What azci made for this box, by its name in the folder of the box.
+    Made(&'static str),
+    /// The toolchains of the person's rustup.
+    Toolchains(PathBuf),
+}
+
+/// The folders of the box of such a job.
+pub struct SourcesOfMember<'a> {
+    pub private: &'a Private,
+    pub place: &'a Path,
+    pub own: &'a Path,
+    pub seen: &'a Path,
+    pub temporary: &'a Path,
+    pub leftovers: &'a Leftovers,
+}
+
+impl SourcesOfMember<'_> {
+    pub fn mount(&self, folder: &ForMember, to: &str) -> Result<Mount, NoBox> {
+        let (cargo, cache) = (self.leftovers.cargo(), self.leftovers.cache());
+        let sources = Sources { private: self.private, files: self.place, whose: Whose::Azci, own: self.own, seen: self.seen, temporary: self.temporary, cargo: &cargo, cache: &cache };
+        let of_machine = |what: &OfMachine| match what {
+            OfMachine::Made(name) => Source::Own(*name),
+            OfMachine::Toolchains(path) => Source::Toolchains(path.clone()),
+        };
+        let (source, how) = match folder {
+            ForMember::Own(OwnFolder::Files) => (Source::Checkout(PathBuf::new()), How::Write),
+            ForMember::Own(OwnFolder::Temporary) => (Source::Temporary, How::Write),
+            ForMember::Own(OwnFolder::Seen) => (Source::Seen, How::Write),
+            ForMember::Own(OwnFolder::Cargo(shared)) => (Source::Cargo(*shared), How::Write),
+            ForMember::Own(OwnFolder::Cache) => (Source::Cache, How::Write),
+            ForMember::Read(what) => (of_machine(what), How::Read),
+            ForMember::Over(what) => (of_machine(what), How::Over),
+        };
+        sources.mount(&source, to, how)
     }
 }
 

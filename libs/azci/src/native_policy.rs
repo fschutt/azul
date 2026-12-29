@@ -1,39 +1,72 @@
 //! Which repositories may run native steps on this node. A native step runs a program of the node's list as the user who owns the
 //! node, so only the repositories of the owners of the node run them. The owners are the `[native] owners` list of `ci.toml` in
 //! the AzCI folder of the node; a node without that list takes the GitHub login of its user. Every other repository runs in the
-//! WASM lane until a locked lane exists on this node.
+//! WASM lane, or in a lane whose box holds what `lock_cases.rs` lists.
 
 use std::{fs, path::Path, process::Command};
 
-use crate::landlock::JobOwner;
+use crate::{
+    landlock::JobOwner,
+    lock_cases::{start, Case, Lane, Stands, Start},
+};
 
 /// At most this many owners are read from `ci.toml`; the rest are named in the diagnostic and left out.
 const MOST_OWNERS: usize = 16;
 /// The longest name of a GitHub account.
 const LONGEST_OWNER: usize = 39;
 
-/// Why no native job of a third party starts, in one line: for the job, for `[jobs] third_party` of the `ci.toml` and for `azci check`.
-///
-/// A native step is a program of the user of this node, and the keys of the node belong to that user. The jail of `landlock.rs` does not keep them
-/// from it. Such a job waits for the Linux guest, or for a user who owns none of the keys.
-pub static THIRD_PARTY_REFUSED: &str = "native jobs of a third party are refused: a program of this node's user can reach the keys of the node. WASM jobs run as before";
+/// The refusal names so many of the cases and counts the others.
+const MOST_NAMED: usize = 3;
 
-/// Whether a native step of a job of `owner` may start on this node. No setting and no mode of the node changes the answer for a third party.
-pub fn may_start_natively(owner: JobOwner) -> Result<(), String> {
-    match owner {
-        JobOwner::Own => Ok(()),
-        JobOwner::ThirdParty => Err(format!("AzCI: {THIRD_PARTY_REFUSED}")),
+/// The lane for native steps that run outside of a box, on this system.
+pub fn lane_without_a_box() -> Lane {
+    if cfg!(windows) {
+        Lane::WindowsProgram
+    } else if cfg!(target_os = "macos") {
+        Lane::MacStep
+    } else {
+        Lane::LinuxListed
     }
 }
 
-/// What is said about `[jobs] third_party = true` in the file `name`.
-pub fn third_party_option_line(name: &str) -> String {
-    format!("{name}: [jobs] third_party = true has no effect: {THIRD_PARTY_REFUSED}")
+/// Whether `lane` may run native jobs of other people. It may when its box stops each case of `lock_cases.rs` that is up to a box. There is no
+/// setting for it.
+///
+/// This asks only what the lane promises. Whether its locks work on this machine is asked when the box starts, for jobs of the owner too
+/// (`own_box::Sealed::start`).
+///
+/// # Errors
+///
+/// One line that says what such a job could do. The log of the job shows it, and `azci check` shows it for `[jobs] third_party` of the `ci.toml`.
+pub fn takes_others(lane: Lane) -> Result<(), String> {
+    match start(lane, &|_| None) {
+        Start::Runs { .. } => Ok(()),
+        Start::Refused { faults } => Err(refused(&faults)),
+    }
 }
 
-/// Whether this node has a locked lane for the native steps of other repositories. No node has one yet.
-pub fn locked_lane_here() -> bool {
-    false
+fn refused(faults: &[(Case, Stands)]) -> String {
+    let named: Vec<&str> = faults.iter().take(MOST_NAMED).map(|(case, _)| case.words()).collect();
+    let more = match faults.len() - named.len() {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    };
+    format!("native jobs of a third party are refused, because they could {}{more}. WASM jobs run as before", named.join(", "))
+}
+
+/// Whether a job of `owner` may start a native step in `lane`.
+pub fn may_start_natively(owner: JobOwner, lane: Lane) -> Result<(), String> {
+    match owner {
+        JobOwner::Own => Ok(()),
+        JobOwner::ThirdParty => takes_others(lane).map_err(|why| format!("AzCI: {why}")),
+    }
+}
+
+/// What azci says about `[jobs] third_party = true` in the file `name`. The setting is about steps outside of a box. In a box, a job of anybody
+/// runs once the person has approved the azci.json of its repository.
+pub fn third_party_option_line(name: &str) -> String {
+    let why = takes_others(lane_without_a_box()).err().unwrap_or_else(|| "native jobs of a third party run here".to_string());
+    format!("{name}: [jobs] third_party = true has no effect: {why}")
 }
 
 /// An account name as GitHub writes it: letters, digits and single dashes inside.
@@ -117,10 +150,10 @@ pub fn repo_of_job(dir: &Path) -> Option<String> {
     (!repo.is_empty() && repo.len() <= 140).then(|| repo.to_string())
 }
 
-/// Whether a native step may run for `repo`: the repository belongs to one of the owners, or this node has a locked lane. The
-/// error is the one line that the log of the job gets.
-pub fn check(repo: Option<&str>, owners: &[String], locked_lane: bool) -> Result<(), String> {
-    if locked_lane {
+/// Whether `repo` may run a native step in `lane`. It may when it belongs to one of the owners, or when the lane takes jobs of other people. The
+/// error is the line for the log of the job.
+pub fn check(repo: Option<&str>, owners: &[String], lane: Lane) -> Result<(), String> {
+    if takes_others(lane).is_ok() {
         return Ok(());
     }
     let owner_of_repo = repo.and_then(|r| r.split_once('/')).map(|(owner, _)| owner.to_ascii_lowercase());
@@ -136,9 +169,9 @@ pub fn check(repo: Option<&str>, owners: &[String], locked_lane: bool) -> Result
     ))
 }
 
-/// [`check`] for the node with the AzCI folder `root`.
+/// [`check`] for the node with the AzCI folder `root` and a program of its own list.
 pub fn check_here(root: &Path, repo: Option<&str>) -> Result<(), String> {
-    check(repo, &owners_of(root, &gh_login), locked_lane_here())
+    check(repo, &owners_of(root, &gh_login), Lane::LinuxListed)
 }
 
 #[cfg(test)]

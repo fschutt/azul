@@ -1738,9 +1738,6 @@ impl StyledDom {
             let _ = bd;
         }
 
-        #[cfg(feature = "table_layout")]
-        if let Err(_e) = crate::dom_table::generate_anonymous_table_elements(self) {}
-
         // A DOM born in an inactive window is `:backdrop` from its first frame.
         self.sync_backdrop_state();
     }

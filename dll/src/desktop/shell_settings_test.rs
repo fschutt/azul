@@ -135,7 +135,7 @@ fn the_scripts_are_paths_that_are_not_empty() {
     assert_eq!(settings.e2e_scenario.as_deref(), Some("/tmp/scenario.json"));
     assert_eq!(
         settings.headless_snapshot_path.as_deref(),
-        Some("/tmp/out.png")
+        SCRIPTING.then_some("/tmp/out.png")
     );
     // an empty script is none; an empty snapshot path stays what it was (a path to fail on)
     let env = MapEnv::new()
@@ -147,7 +147,21 @@ fn the_scripts_are_paths_that_are_not_empty() {
     assert_eq!(settings.e2e_runtime, None);
     assert_eq!(settings.e2e_script, None);
     assert_eq!(settings.e2e_scenario, None);
-    assert_eq!(settings.headless_snapshot_path.as_deref(), Some(""));
+    assert_eq!(settings.headless_snapshot_path.as_deref(), SCRIPTING.then_some(""));
+}
+
+/// The library that ships has neither `debug-server` nor `e2e-scripting`: it writes no picture of a window into a file that a
+/// variable names, and it says that the variable has no effect in this build.
+#[test]
+fn a_shipped_build_takes_no_picture_file_from_a_variable() {
+    let env = MapEnv::new().with("AZ_HEADLESS_SNAPSHOT_PATH", "/tmp/out.png");
+    assert_eq!(headless_snapshot_path(false, &env), None);
+    assert_eq!(headless_snapshot_path(true, &env).as_deref(), Some("/tmp/out.png"));
+    for name in ["AZ_HEADLESS_SNAPSHOT_PATH", "AZ_DUMP_FRAME_DIR", "AZ_DUMP_DL_DIR"] {
+        let settings = ShellSettings::from_lookup(&MapEnv::new().with(name, "/tmp/out"));
+        let told: Vec<&str> = settings.inert_knobs().iter().map(|knob| knob.name).collect();
+        assert_eq!(told.contains(&name), !SCRIPTING, "{name}");
+    }
 }
 
 #[test]
@@ -215,6 +229,7 @@ fn a_knob_that_needs_a_feature_this_build_lacks_is_reported_when_it_is_set() {
         .with("AZ_E2E_TEST", "x")
         .with("AZ_HEADLESS_SNAPSHOT_PATH", "x")
         .with("AZ_DUMP_FRAME_DIR", "x")
+        .with("AZ_DUMP_DL_DIR", "x")
         .with("AZ_PROFILE", "cpu");
     let all = ShellSettings::from_lookup(&env);
     let expected: Vec<&str> = gated_knobs()

@@ -15,19 +15,19 @@ WASM CI runs your builds and tests on the machines you already own: a server, a 
 Install it:
 
 ```
-curl -fsSL ci.azlin.io/install.sh | bash
+curl -fsSL https://ci.azlin.io/install.sh | bash
 ```
 
 In PowerShell, the same address gives the script for PowerShell:
 
 ```
-irm ci.azlin.io/install.ps1 | iex
+irm https://ci.azlin.io/install.ps1 | iex
 ```
 
 To read the script first, download it, look at it, and run it:
 
 ```
-curl -fsSLo install.sh ci.azlin.io/install.sh
+curl -fsSLo install.sh https://ci.azlin.io/install.sh
 less install.sh
 bash install.sh
 ```

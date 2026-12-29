@@ -16,7 +16,8 @@
 //!   container (`outputs.azs`: zstd frames of at most 1 MiB, a file after a file). The text is signed with suite 3 by the node that
 //!   saved it; a reader believes it when the signer is in the key list of the network, and a run of scope `push` believes entries of
 //!   scope `push` only. A run of scope `pr` reads its own scope first and then `push`, and writes `pr` only.
-//! * The scope comes from the event and the ref of the run.
+//! * The scope comes from the event and the ref of the run, and is `push` only when its commit is on the main branch. Entries of scope `pr` name
+//!   the ref too: a pull request does not read what another one saved.
 //! * Restore and save are library functions: the planner calls them with a [`StepRun`], a [`StepStore`], a [`StepTrust`] and a
 //!   [`StepSigner`]. `azci cache step` is the same code for a terminal.
 
@@ -40,6 +41,8 @@ use crate::{
     clock::ago,
     git::Repository,
     job_run::glob_match,
+    standing::KeptFor,
+    step_read::{self, Stands},
 };
 
 /// The first line of the text a key is made of.
@@ -63,6 +66,10 @@ const MOST_PLAIN_BYTES: u64 = 16 << 30;
 const KEPT_PER_STEP: usize = 3;
 /// The most files one step lists, as dependencies or as outputs.
 const MOST_FILES: usize = 200_000;
+/// The newest entries of one step of scope `pr` that stay, of all refs of the repository together.
+const KEPT_OF_ALL_REFS: usize = 12;
+/// Between the repository and the ref in an entry of scope `pr`.
+const OF_REF: char = '#';
 /// The longest entry text read, in bytes.
 const MOST_ENTRY_BYTES: u64 = 64 << 20;
 /// The longest path in an entry.
@@ -376,6 +383,8 @@ pub struct StepRun {
     pub scope: Scope,
     /// The repository: `GITHUB_REPOSITORY`, else the digest of the origin address.
     pub repo: String,
+    /// Whose entries of scope `pr` the run uses, as the name of a folder ([`KeptFor::folder`]): two pull requests have two folders, and each reads its own.
+    pub of_ref: String,
     /// `os-arch-cpu_class-guest` of this machine.
     pub platform: String,
     /// Steps whose restore is a miss in this run: names, or `all`.
@@ -424,10 +433,28 @@ impl StepRun {
             root: root.to_path_buf(),
             scope: scope_of(&event, &git_ref, &protected),
             repo: repo_of(get, root),
+            of_ref: KeptFor::Unsaid.or_side(Some(&git_ref)).folder().display().to_string(),
             platform: platform_here(),
             busted: get("AZCI_BUST_CACHE").map(|t| t.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()).unwrap_or_default(),
             secrets: crate::rustc_cache::secret_values(env),
             now_s: crate::clock::now_s(),
+        }
+    }
+
+    /// For a run whose standing azci worked out itself. A job that sets `GITHUB_REF=refs/heads/main` still writes the entries of its own branch.
+    pub fn kept_for(mut self, kept_for: &KeptFor) -> StepRun {
+        if !kept_for.is_main() {
+            self.scope = Scope::Pr;
+        }
+        self.of_ref = kept_for.folder().display().to_string();
+        self
+    }
+
+    /// The repository as an entry of the scope names it: those of scope `pr` name the ref too.
+    fn repo_in(&self, scope: Scope) -> String {
+        match scope {
+            Scope::Push => self.repo.clone(),
+            Scope::Pr => format!("{}{OF_REF}{}", self.repo, self.of_ref),
         }
     }
 
@@ -658,7 +685,7 @@ pub fn key_of(text: &str) -> String {
 }
 
 fn key_for(spec: &StepSpec, run: &StepRun, scope: Scope, deps: &[(String, String)]) -> String {
-    key_of(&key_text(&spec.name, &run.repo, scope, &run.platform, &spec.bust, &spec.outputs, deps))
+    key_of(&key_text(&spec.name, &run.repo_in(scope), scope, &run.platform, &spec.bust, &spec.outputs, deps))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -686,7 +713,7 @@ impl Record {
     fn new(spec: &StepSpec, run: &StepRun) -> Record {
         Record {
             name: spec.name.clone(),
-            repo: run.repo.clone(),
+            repo: run.repo_in(run.scope),
             scope: run.scope,
             platform: run.platform.clone(),
             bust: spec.bust.clone(),
@@ -970,13 +997,12 @@ fn write_archive(root: &Path, files: &[FileInfo], to: &Path) -> Result<(), Strin
     let mut packer = zstd::bulk::Compressor::new(ZSTD_LEVEL).map_err(|e| format!("zstd: {e}"))?;
     let mut buffer = vec![0u8; CHUNK];
     for f in files {
-        let full = root.join(&f.path);
         out.write_all(&[1]).map_err(fail)?;
         put_u32(&mut out, u32::try_from(f.path.len()).map_err(|_| "a path is too long".to_string())?).map_err(fail)?;
         out.write_all(f.path.as_bytes()).map_err(fail)?;
         put_u32(&mut out, f.mode).map_err(fail)?;
         put_u64(&mut out, f.size).map_err(fail)?;
-        let mut file = fs::File::open(&full).map_err(|e| io_err(&full, e))?;
+        let mut file = step_read::file(root, &f.path)?.bytes();
         let mut left = f.size;
         while left > 0 {
             let want = usize::try_from(left.min(CHUNK as u64)).unwrap_or(CHUNK);
@@ -1305,6 +1331,11 @@ impl StepStore for LocalStepStore {
         for old in same.iter().filter(|e| e.key != entry.key).skip(KEPT_PER_STEP - 1) {
             self.drop_folder(old.scope, &old.key);
         }
+        let whole = |repo: &str| repo.split(OF_REF).next().unwrap_or(repo).to_string();
+        let of_refs: Vec<StepEntry> = self.all().into_iter().filter(|e| e.scope == Scope::Pr && e.name == entry.name && whole(&e.repo) == whole(&entry.repo)).collect();
+        for old in of_refs.iter().filter(|e| e.key != entry.key).skip(KEPT_OF_ALL_REFS - 1) {
+            self.drop_folder(old.scope, &old.key);
+        }
         Ok(())
     }
 
@@ -1318,7 +1349,7 @@ impl StepStore for LocalStepStore {
 
     fn remove(&self, repo: &str, name: &str, scope: Option<Scope>) -> Result<usize, String> {
         let mut removed = 0;
-        for entry in self.all().into_iter().filter(|e| e.repo == repo && e.name == name && scope.is_none_or(|s| s == e.scope)) {
+        for entry in self.all().into_iter().filter(|e| (e.repo == repo || e.repo.strip_prefix(repo).is_some_and(|rest| rest.starts_with(OF_REF))) && e.name == name && scope.is_none_or(|s| s == e.scope)) {
             removed += self.drop_folder(entry.scope, &entry.key);
         }
         Ok(removed)
@@ -1448,7 +1479,7 @@ fn check_entry(entry: &StepEntry, spec: &StepSpec, run: &StepRun, scope: Scope, 
     let same = entry.key == key
         && entry.scope == scope
         && entry.name == spec.name
-        && entry.repo == run.repo
+        && entry.repo == run.repo_in(scope)
         && entry.platform == run.platform
         && entry.bust == spec.bust
         && entry.outputs == spec.outputs;
@@ -1497,7 +1528,7 @@ fn reason_for_miss(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, deps: 
             return "an entry of scope pr is not used by a push run".to_string();
         }
     }
-    let newest = scopes_read(run.scope).into_iter().find_map(|scope| store.newest(&run.repo, &spec.name, scope).ok().flatten());
+    let newest = scopes_read(run.scope).into_iter().find_map(|scope| store.newest(&run.repo_in(scope), &spec.name, scope).ok().flatten());
     let Some(old) = newest else {
         return format!("no earlier entry for {} with scope {}", spec.name, run.scope.as_str());
     };
@@ -1588,7 +1619,7 @@ fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) ->
         let mut files = Vec::new();
         // the move goes through open folders: a link made after the check above is refused there as well
         for f in &entry.files {
-            crate::step_place::place_below(into, &f.path, &temp.join(&f.path))?;
+            crate::step_place::place_below(into, &f.path, &temp.join(&f.path), crate::step_place::Whose::Azci)?;
             files.push(f.path.clone());
         }
         Ok(files)
@@ -1676,36 +1707,22 @@ fn refused(record: &Record, why: &str) -> SaveReport {
 
 /// The files under the output paths, with their hashes. Errors name the file.
 fn collect_outputs(root: &Path, outputs: &[String]) -> Result<Vec<FileInfo>, String> {
-    // a step can leave a link in the place of a folder that names any place of this machine
-    if let Some(link) = outputs.iter().find_map(|path| crate::step_place::link_on_the_way(root, path)) {
-        return Err(format!("{} is a link: an output holds files", link.display()));
-    }
     let mut found: BTreeMap<String, FileInfo> = BTreeMap::new();
     let mut stack: Vec<String> = outputs.to_vec();
     while let Some(path) = stack.pop() {
-        let full = root.join(&path);
-        let meta = fs::symlink_metadata(&full).map_err(|_| format!("the output {path} is missing after the job"))?;
-        if meta.file_type().is_symlink() {
-            return Err(format!("{path} is a link: an output holds files"));
-        }
-        if meta.is_dir() {
-            for item in fs::read_dir(&full).map_err(|e| io_err(&full, e))? {
-                let name = item.map_err(|e| io_err(&full, e))?.file_name().to_string_lossy().into_owned();
-                stack.push(format!("{path}/{name}"));
+        match step_read::below(root, &path)? {
+            Stands::Nothing => return Err(format!("the output {path} is missing after the job")),
+            Stands::Link(_) => return Err(format!("{path} is a link: an output holds files")),
+            Stands::Other(shown) => return Err(step_read::no_file(&shown)),
+            Stands::Folder(folder) => stack.extend(folder.names()?.iter().map(|name| format!("{path}/{}", name.to_string_lossy()))),
+            Stands::File(open) => {
+                if path.chars().any(char::is_control) {
+                    return Err(format!("{path:?} has a control character in its name"));
+                }
+                let (size, mode) = (open.size, open.mode);
+                let hash = cache::id_of_reader(HashRole::Content, open.bytes()).map_err(|e| format!("{path}: {e}"))?;
+                found.insert(path.clone(), FileInfo { path, hash, size, mode });
             }
-        } else {
-            if path.chars().any(char::is_control) {
-                return Err(format!("{path:?} has a control character in its name"));
-            }
-            #[cfg(unix)]
-            let mode = {
-                use std::os::unix::fs::PermissionsExt;
-                meta.permissions().mode() & 0o777
-            };
-            #[cfg(not(unix))]
-            let mode = 0o644;
-            let hash = cache::file_id(HashRole::Content, &full).map_err(|e| io_err(&full, e))?;
-            found.insert(path.clone(), FileInfo { path, hash, size: meta.len(), mode });
         }
         if found.len() > MOST_FILES {
             return Err(format!("the outputs hold more than {MOST_FILES} files"));
@@ -1715,13 +1732,13 @@ fn collect_outputs(root: &Path, outputs: &[String]) -> Result<Vec<FileInfo>, Str
 }
 
 /// Whether a file holds one of the values.
-fn file_holds(path: &Path, values: &[String]) -> Result<bool, String> {
+fn file_holds(root: &Path, path: &str, values: &[String]) -> Result<bool, String> {
     let needles: Vec<&[u8]> = values.iter().map(String::as_bytes).filter(|n| !n.is_empty()).collect();
     let Some(longest) = needles.iter().map(|n| n.len()).max() else { return Ok(false) };
-    let mut file = fs::File::open(path).map_err(|e| io_err(path, e))?;
+    let mut file = step_read::file(root, path)?.bytes();
     let (mut carry, mut chunk) = (Vec::<u8>::new(), vec![0u8; CHUNK]);
     loop {
-        let n = file.read(&mut chunk).map_err(|e| io_err(path, e))?;
+        let n = file.read(&mut chunk).map_err(|e| format!("{path}: {e}"))?;
         if n == 0 {
             return Ok(false);
         }
@@ -1783,7 +1800,7 @@ pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Optio
         return Ok(refused(record, &format!("the outputs hold {}, more than any entry", crate::textfmt::size(plain))));
     }
     for f in &files {
-        if file_holds(&run.root.join(&f.path), &run.secrets)? {
+        if file_holds(&run.root, &f.path, &run.secrets)? {
             return Ok(refused(record, &format!("{} holds the value of a secret variable", f.path)));
         }
     }

@@ -10,7 +10,6 @@
 const RUN_RS: &str = include_str!("shell2/run.rs");
 const X11_RS: &str = include_str!("shell2/linux/x11/mod.rs");
 const WAYLAND_RS: &str = include_str!("shell2/linux/wayland/mod.rs");
-const GNOME_MENU_RS: &str = include_str!("shell2/linux/gnome_menu/manager.rs");
 const TRAY_RS: &str = include_str!("tray/mod.rs");
 const TRAY_LINUX_RS: &str = include_str!("tray/linux.rs");
 const TRAY_MACOS_RS: &str = include_str!("tray/macos.rs");
@@ -84,13 +83,12 @@ fn the_multi_window_linux_wait_includes_the_app_sources() {
     );
 }
 
-/// Ensures all shared libdbus users (`tray`, `notifications`, `gnome_menu`) drain all queued messages and register the connection fd.
+/// Ensures all shared libdbus users (`tray`, `notifications`) drain all queued messages and register the connection fd.
 #[test]
 fn every_d_bus_user_drains_the_shared_connection_completely() {
     for (user, src) in [
         ("tray/linux.rs", TRAY_LINUX_RS),
         ("notifications/linux.rs", NOTIFY_LINUX_RS),
-        ("gnome_menu/manager.rs", GNOME_MENU_RS),
     ] {
         assert!(
             !src.contains("dbus_connection_read_write_dispatch)("),

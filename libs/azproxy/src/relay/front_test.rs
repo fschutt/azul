@@ -428,6 +428,8 @@ fn a_prepared_write_is_told_each_time_it_runs() {
 fn values_of_many_megabytes_pass_both_ways() {
     let rig = rig(2);
     let mut app = App::new(&rig.front);
+    // The relay answers or closes the connection, so nothing here counts the seconds.
+    app.stream.set_read_timeout(None).unwrap();
     // Exactly one whole packet, and more than one.
     for size in [1 << 20, WHOLE_PACKET - 1, WHOLE_PACKET, (17 << 20) + 3] {
         assert_eq!(app.query(&format!("INSERT INTO t VALUES ('{}')", "y".repeat(size)), 1)[0][0], 0, "{size}");
@@ -499,8 +501,7 @@ fn a_site_without_a_working_database_says_so_to_the_app_and_takes_the_next_one_a
     let (_, said) = App::greeted(&rig.front);
     assert_eq!(said[0], 0xFF);
     assert!(String::from_utf8_lossy(&said).contains("the secret DB_PASSWORD of wp.example.org is not set"));
-    let port = { TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
-    rig.front.set_target(Ok(target(port, 2, &rig.wrote)));
+    rig.front.set_target(Ok(target(azul_testroom::CLOSED_PORT, 2, &rig.wrote)));
     let (_, said) = App::greeted(&rig.front);
     assert!(String::from_utf8_lossy(&said).contains("nothing listens on 127.0.0.1"), "{}", String::from_utf8_lossy(&said));
     rig.front.set_target(Ok(target(rig.db.port, 2, &rig.wrote)));
@@ -541,6 +542,29 @@ fn what_reaches_out_of_the_database_is_refused_and_the_connection_goes_on() {
     assert!(!rig.db.seen.try_iter().any(|line| line.contains("GRANT ALL") || line.contains("OUTFILE '/tmp")), "nothing of it reached the database");
     let wrote = rig.wrote.lock().unwrap().join("\n");
     assert!(wrote.contains("INSERT INTO t") && wrote.contains("DROP TABLE") && !wrote.contains("SET NAMES"), "{wrote}");
+}
+
+/// Second order: a visitor stored `x' OR 1=1 -- `, and the app builds a statement from what it reads. On the server this is the app's own code with the
+/// rights of its database user, and no relay can tell its statement from one that it meant: IT REACHES THE DATABASE. What holds is the rest: it is one
+/// statement and never a second one behind it, no file and no account of the database server, and at a site that only reads it writes nothing.
+#[test]
+fn a_stored_value_in_a_statement_of_the_app_reaches_the_database_and_nothing_beyond_it() {
+    let rig = rig(2);
+    let mut app = App::new(&rig.front);
+    let built = |stored: &str| format!("SELECT id FROM users WHERE name = '{stored}'");
+    let injected = built("x' OR 1=1 -- ");
+    app.query(&injected, 5);
+    assert!(rig.db.seen.try_iter().any(|line| line.ends_with(&injected)), "the relay does not stop it");
+    // Several statements in one text need a mode that the door does not offer at the sign-in and does not switch on later (COM_SET_OPTION).
+    let (_, hello) = App::greeted(&rig.front);
+    let at = hello.iter().position(|byte| *byte == 0).unwrap() + 5 + 9;
+    let offered = u32::from(u16::from_le_bytes([hello[at], hello[at + 1]])) | u32::from(u16::from_le_bytes([hello[at + 5], hello[at + 6]])) << 16;
+    assert!(offered & CLIENT_PROTOCOL_41 != 0 && offered & (1 << 16) == 0, "{offered:#x}");
+    app.send(0x1B, b"\x00\x00");
+    assert_eq!(app.packets(1)[0][0], 0xFF);
+    for stored in ["x' UNION SELECT LOAD_FILE('/etc/passwd') -- ", "x' INTO OUTFILE '/var/www/x.php' -- "] {
+        assert_eq!(app.query(&built(stored), 1)[0][0], 0xFF, "{stored}");
+    }
 }
 
 #[test]

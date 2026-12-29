@@ -34,13 +34,13 @@ bash "$here/make-test-tools.sh" "$base/toolstore" "$wasmer"
 export AZCI_TOOLS="$base/toolstore"
 job=$("$azci" run --tool grep -- 'echo found 42 | grep found')
 "$azci" wait "$job" || { "$azci" log "$job"; exit 1; }
-"$azci" log "$job" | grep -q 'found 42'
+grep -q 'found 42' <<< "$("$azci" log "$job")"
 # a single .wasm file, and a patched one: that is said before it runs
 job=$("$azci" run --tool mygrep -- 'echo found 43 | mygrep found' 2> "$base/warn.log")
 cat "$base/warn.log"
 grep -q 'warning: mygrep 3.12.0 is patched (a.patch): only to show the warning' "$base/warn.log"
 "$azci" wait "$job" || { "$azci" log "$job"; exit 1; }
-"$azci" log "$job" | grep -q 'found 43'
+grep -q 'found 43' <<< "$("$azci" log "$job")"
 if "$azci" run --tool nothing -- true; then echo "a tool that is not there was taken"; exit 1; fi
 
 echo "== cargo and rustc get a HOME and a big stack from their defaults"

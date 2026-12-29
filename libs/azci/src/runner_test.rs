@@ -352,7 +352,7 @@ fn an_engine_run_with_the_panic_message_of_the_guest_or_another_tag_passes() {
 /// The engine of a test, as [`warm_up`] runs one.
 #[cfg(unix)]
 fn started(engine: &Path, limit_mb: Option<u64>) -> Result<Vec<u8>, Unready> {
-    run_engine(&|| Command::new(engine), &format!("test-{}", std::process::id()), limit_mb, &Preparing("bash, coreutils, python/python".to_string()))
+    run_engine(&|| Ok(Start::unlocked(Command::new(engine))), &format!("test-{}", std::process::id()), limit_mb, &Preparing("bash, coreutils, python/python".to_string()))
 }
 
 #[cfg(unix)]
@@ -381,4 +381,49 @@ fn what_azci_says_of_the_limits_is_said_before_the_engine_starts() {
     let mut started = in_the_group(Some(Err("Permission denied (os error 13)".to_string())), &mut say, &start).unwrap();
     assert!(started.child.wait().unwrap().success() && started.group.is_none());
     assert_eq!(*order.borrow(), ["azci: no cgroup limit: Permission denied (os error 13)", "start, in a group: false"]);
+}
+
+/// The checkout of a stranger can hold the link `agents -> ~/Library/LaunchAgents`. The job puts a real folder in its place, and the results must hold that
+/// folder, not send the file to where the link led.
+#[cfg(unix)]
+#[test]
+fn the_files_of_a_job_go_into_the_results_and_never_through_a_link_that_is_there() {
+    use std::os::unix::fs::symlink;
+    let store = store("results-links");
+    let job = store.create(&Spec { command: "true".to_string(), ..Spec::default() }).unwrap();
+    let (results, outside) = (store.root.join("results"), store.root.join("outside"));
+    for folder in [&results, &outside] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(outside.join("theirs.txt"), "theirs").unwrap();
+    // the links that came with the checkout
+    symlink(&outside, results.join("agents")).unwrap();
+    symlink(outside.join("theirs.txt"), results.join("one.txt")).unwrap();
+    symlink(&outside, results.join("alone")).unwrap();
+    // the job put its own things in the place of two of them
+    fs::create_dir_all(job.work().join("agents")).unwrap();
+    fs::write(job.work().join("agents/new.plist"), "of the job").unwrap();
+    fs::write(job.work().join("one.txt"), "of the job").unwrap();
+    fs::create_dir_all(job.work().join(".git")).unwrap();
+    fs::write(job.work().join(".git/config"), "of the job").unwrap();
+    fs::write(job.dir.join("outputs"), ".git\0.git/config\0agents\0agents/new.plist\0one.txt\0").unwrap();
+    let copied = copy_outputs(&job, &results, &Back::All);
+    assert!(!outside.join("new.plist").exists(), "the file went through the link");
+    assert_eq!(fs::read_to_string(outside.join("theirs.txt")).unwrap(), "theirs");
+    copied.unwrap();
+    assert_eq!(fs::read_to_string(results.join("agents/new.plist")).unwrap(), "of the job");
+    assert_eq!(fs::read_to_string(results.join("one.txt")).unwrap(), "of the job");
+    assert!(["agents", "one.txt"].iter().all(|name| !fs::symlink_metadata(results.join(name)).unwrap().file_type().is_symlink()));
+    // the native steps that run in the results would take the settings of this repository
+    assert!(!results.join(".git").exists());
+    // the job left this one alone
+    assert_eq!(fs::read_link(results.join("alone")).unwrap(), outside);
+    // the job has a file where the person has a folder with notes that git does not know
+    fs::create_dir_all(results.join("src")).unwrap();
+    fs::write(results.join("src/notes.txt"), "theirs").unwrap();
+    fs::write(job.work().join("src"), "of the job").unwrap();
+    fs::write(job.dir.join("outputs"), "src\0").unwrap();
+    let why = copy_outputs(&job, &results, &Back::All).unwrap_err();
+    assert!(why.starts_with("copying src: "), "{why}");
+    assert_eq!(fs::read_to_string(results.join("src/notes.txt")).unwrap(), "theirs");
 }

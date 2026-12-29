@@ -1559,7 +1559,7 @@ impl Fence {
         removal.push(azlin_proto::rowsig::node_removed_stmt(
             &master,
             self.node.id,
-            azinit::util::now(),
+            azlin_proto::units::UnixSecs::new(azinit::util::now()),
         ));
         if let Err(e) = ctl.client.commit(&removal).await {
             return Err(if e.may_have_applied() {

@@ -177,7 +177,7 @@ fn as_good(ours: &Loaded, theirs: &Loaded, host: &str, now: u64) -> bool {
     }
     let mut own = RootCertStore::empty();
     for issuer in ours.key.cert.iter().skip(1) {
-        // drop: a certificate that cannot be an issuer vouches for nothing, so without it `theirs` is trusted less, never more
+        // drop: a certificate that cannot be an issuer signs no other one, so leaving it out makes `theirs` trusted less, never more
         let _ = own.add(issuer.clone());
     }
     !own.is_empty() && !by(ours, crate::certlook::browser_roots()) && by(theirs, own)

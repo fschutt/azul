@@ -83,6 +83,12 @@ fn run_e2e_dispatcher(dir: &str) {
         }
     };
 
+    use azlin_run_program::{Cap, End, Env, Output, Program, Run, Time};
+    /// How long the tests of one file may take.
+    const ONE_FILE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+    /// The end of each log is kept: the summary is there.
+    const MOST_LOG: usize = 64 << 20;
+
     for _ in 0..max_jobs {
         let files = files.clone();
         let tx = tx.clone();
@@ -98,17 +104,18 @@ fn run_e2e_dispatcher(dir: &str) {
                     }
                 };
                 
-                let output = std::process::Command::new(&current_exe)
-                    .env("AZ_E2E", &file)
-                    .output();
-                    
-                let res = match output {
-                    Ok(out) => {
-                        let success = out.status.success();
-                        (file, success, out.stdout, out.stderr)
+                let log = || Output::Kept(Cap::last(MOST_LOG));
+                let env = Env::WholeOfThePerson { because: "it is this program again, with one test file" };
+                let run = Run::new(Program::file(current_exe.clone()), [""; 0], env, Time::AtMost(ONE_FILE)).variable("AZ_E2E", &file).out(log()).err(log());
+                let res = match run.run() {
+                    Ok(mut ran) => {
+                        if !matches!(ran.end, End::Code(_)) {
+                            ran.err.bytes.extend_from_slice(format!("\nthe test program {}\n", ran.end).as_bytes());
+                        }
+                        (file, ran.went_well(), ran.out.bytes, ran.err.bytes)
                     },
                     Err(e) => {
-                        (file, false, Vec::new(), format!("Failed to spawn child: {}", e).into_bytes())
+                        (file, false, Vec::new(), e.to_string().into_bytes())
                     }
                 };
                 let _ = tx.send(res);

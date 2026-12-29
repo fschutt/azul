@@ -46,7 +46,7 @@ use super::{
     pair::{self, About, Asking},
     release,
     remote::{follow_in, late_word, Setup},
-    scratch, signed,
+    scratch, scratch_home, signed,
     serve::{Config, Server},
     stranger,
     talk::{Ask, Begun, JobStatus, Outputs, Said},
@@ -122,7 +122,9 @@ impl Executor for ShellExecutor {
         let file = fs::File::create(&log).map_err(|e| e.to_string())?;
         let err = file.try_clone().map_err(|e| e.to_string())?;
         let mut command = Command::new("sh");
-        command.arg("-c").arg(&spec.command).current_dir(&work).stdout(Stdio::from(file)).stderr(Stdio::from(err));
+        // a native job is a question, and this runner has no box for its command
+        let script = crate::native_sent::Ask::parse(&spec.command).map_or_else(|_| spec.command.clone(), |ask| ask.command);
+        command.arg("-c").arg(script).current_dir(&work).stdout(Stdio::from(file)).stderr(Stdio::from(err));
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let child = Guest(command.spawn().map_err(|e| e.to_string())?);
@@ -164,13 +166,13 @@ impl Running for Shell {
         let mut outputs = Vec::new();
         files_below(&self.work.join("out"), &self.work, &mut outputs);
         let ended = if self.cancelled.load(Ordering::SeqCst) {
-            "cancelled"
+            JobStatus::Cancelled
         } else if status.success() {
-            "passed"
+            JobStatus::Passed
         } else {
-            "failed"
+            JobStatus::Failed
         };
-        Some(Finished { status: ended.to_string(), exit: status.code(), work: self.work.clone(), outputs, seconds: self.began.elapsed().as_secs() })
+        Some(Finished { status: ended, exit: status.code(), work: self.work.clone(), outputs, seconds: self.began.elapsed().as_secs() })
     }
 
     fn cancel(&mut self) -> Result<(), crate::refusal::Fault> {
@@ -279,7 +281,7 @@ async fn join_and_accept(node: &Node, name: &str) -> (Home, Identity, Vec<String
 /// A new machine joins `founder` and says the port it serves on (the person accepts as soon as the request shows), then it serves
 /// on that port.
 async fn join_serving(founder: &Node, name: &str) -> (Node, crate::scratch::Scratch) {
-    let keep = scratch(&format!("{name}-home"));
+    let keep = scratch_home(name);
     let home = Home::at(keep.to_path_buf());
     let identity = keys::load_or_create(&home).unwrap();
     // the endpoint takes its port from the system first and holds it, so no other test can take the port the joiner announces
@@ -1867,3 +1869,25 @@ async fn the_machines_of_a_network_hand_each_other_the_sums_of_their_jobs() {
 
 #[path = "loopback_rights_test.rs"]
 mod settings;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_tells_an_alert_over_its_link_and_a_stranger_to_the_text_is_refused() {
+    use azlin_watch::{
+        alert::{Alert, What},
+        desk::{Question as Words, Reply, MOST_WORDS},
+        signed::{NotTaken, Signed},
+    };
+    let kept = founder_home("alert-founder");
+    let founder = serve(kept.clone(), "founder", ShellExecutor::new("alert-exec"), Duration::from_secs(60)).await;
+    let (home, identity, _, _keep) = join_and_accept(&founder, "alert-member").await;
+    let (_caller, link) = dial(&home, &founder).await;
+    let alert = Alert { server: identity.id_text(), network: view(&home).id(), boot: 1, number: 1, at_ms: 1, version: String::new(), what: What::Ends, times: 1, evidence: Vec::new() };
+    let mut replies = Vec::new();
+    for signed in [Signed::sign(&alert, &identity.signing).unwrap(), Signed::sign(&Alert { network: "other".into(), ..alert }, &identity.signing).unwrap()] {
+        let words = serde_json::to_vec(&Words::Alert { signed }).unwrap();
+        let (said, reply) = link.ask(&Ask::Alert, &words, MOST_WORDS, Duration::from_secs(20)).await.unwrap();
+        assert!(matches!(said, Said::Alert), "{said:?}");
+        replies.push(serde_json::from_slice::<Reply>(&reply).unwrap());
+    }
+    assert_eq!(replies, [Reply::Taken, Reply::Refused { why: NotTaken::OtherNetwork }]);
+}

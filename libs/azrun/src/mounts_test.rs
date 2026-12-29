@@ -35,7 +35,9 @@ fn the_live_version_gets_the_tree_and_the_live_folder_of_each_persistent_mount()
     let scratch = Scratch::new("mounts");
     let plan = plan(&scratch, Mode::Live, PreviewMode::Copy);
     let paths = prepare(&home(&scratch), &plan, false, 1000).unwrap();
-    assert_eq!(paths.len(), 2);
+    assert_eq!(paths.len(), 3);
+    // The app reads there which of its folders are full, and cannot write: a folder that is written has `persist`.
+    assert_eq!((paths[2].guest.as_str(), paths[2].host.clone(), paths[2].persist.is_none()), (notes::GUEST_FULL, notes::full_folder(&home(&scratch), "blog.test"), true));
     assert_eq!((paths[0].guest.as_str(), paths[0].host.as_path()), ("/app", plan.tree.as_path()));
     assert_eq!(paths[1].host, home(&scratch).join("mounts/blog.test/db"));
     assert!(paths[1].host.is_dir());
@@ -117,10 +119,11 @@ fn the_quota_check_looks_at_the_live_folders_only() {
     let scratch = Scratch::new("mounts7");
     let live = prepare(&home(&scratch), &plan(&scratch, Mode::Live, PreviewMode::Copy), false, 1000).unwrap();
     fs::write(live[1].host.join("big"), vec![0u8; 2 * 1024 * 1024]).unwrap();
-    let found = check_quotas(&live, 1000);
+    let found = check_quotas(&home(&scratch), "blog.test", &live, 1000);
     assert_eq!(found.len(), 1);
     assert!(found[0].1.over);
-    assert!(live[1].host.join(quota::FULL_MARKER).is_file());
+    let full = live.iter().find(|path| path.guest == notes::GUEST_FULL).unwrap();
+    assert!(full.host.join("db").is_file() && full.persist.is_none(), "the app reads there that its folder db is full");
 }
 
 #[test]
@@ -160,7 +163,6 @@ fn a_folder_holds_files_when_one_lies_anywhere_in_it_and_nobody_takes_an_unreada
     let folder = scratch.path().join("uploads");
     assert!(!has_files(&folder, 100).unwrap(), "it is not there");
     fs::create_dir_all(folder.join("2026/12")).unwrap();
-    fs::write(folder.join(quota::FULL_MARKER), "").unwrap();
     assert!(!has_files(&folder, 100).unwrap(), "folders and the mark of the runner are no files");
     fs::write(folder.join("2026/12/a.png"), "x").unwrap();
     assert!(has_files(&folder, 100).unwrap());
@@ -174,4 +176,36 @@ fn a_folder_holds_files_when_one_lies_anywhere_in_it_and_nobody_takes_an_unreada
     assert!(looked.is_err() || looked.is_ok_and(|files| !files));
     fs::write(scratch.path().join("plain"), "x").unwrap();
     assert!(has_files(&scratch.path().join("plain"), 100).is_err());
+}
+
+/// The live site swaps a folder for a link while its files are copied for a preview.
+#[test]
+fn a_copy_for_a_preview_takes_no_file_of_another_site_along() {
+    let scratch = Scratch::new("copy");
+    let (live, foreign) = (scratch.path().join("live"), scratch.path().join("other-site"));
+    for (folder, text) in [(live.join("2026"), "of this site"), (foreign.clone(), "of the other")] {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a"), text).unwrap();
+    }
+    let app = crate::testkit::Swapper::start(&live.join("2026"), &foreign);
+    for number in 1..=5_000 {
+        let to = scratch.path().join(format!("copy-{number}"));
+        // drop: a folder that is on its way to another name may be an error of the copy; what counts is what was copied
+        let _ = copy_tree(&live, &to, 1 << 20, 1000);
+        for name in ["2026", "2026.aside"] {
+            let text = std::fs::read_to_string(to.join(name).join("a")).unwrap_or_default();
+            assert_ne!(text, "of the other", "copy {number}");
+        }
+    }
+    assert!(app.stop() > 100);
+}
+
+/// The runner looks for the databases of a site before and after a job.
+#[test]
+fn a_named_pipe_beside_a_database_holds_no_job() {
+    let scratch = Scratch::new("pipe");
+    let home = home(&scratch);
+    let paths = prepare(&home, &plan(&scratch, Mode::Live, PreviewMode::Copy), true, 1000).unwrap();
+    crate::testkit::pipe(&paths.iter().find(|path| path.persist.is_some()).unwrap().host.join("x.sqlite"));
+    assert!(crate::testkit::ends(move || assert!(databases(&paths).is_empty())));
 }

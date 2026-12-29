@@ -1,6 +1,18 @@
 
 # cargo-vet audits file
 
+[[audits.as-slice]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "0.2.1"
+notes = "Read in full: 94 lines, traits that give a slice of arrays, slices and vectors. no_std, no unsafe, build script, I/O or environment access. Used by aligned, in av-scenechange (the AV1 encoder rav1e)."
+
+[[audits.bcrypt-pbkdf]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "0.11.0"
+notes = "Read in full, and the difference to 0.10.0: the key derivation of OpenSSH's private key files, on the RustCrypto traits of digest 0.11 and blowfish 0.10. Empty input, zero rounds and a too long output are refused. No unsafe, build script, I/O or environment access. The steps and the seed are those of OpenBSD as I know them; I did not run its test vectors. Used by ssh-key."
+
 [[audits.clipboard-win]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
@@ -37,11 +49,29 @@ criteria = "safe-to-deploy"
 delta = "0.14.0 -> 0.15.0"
 notes = "Breaking API release: Position becomes a struct, all_equal_value gets its own error type, *_with_hasher adaptors, strip_prefix(_by), array_windows / circular_array_windows and array_combinations_with_replacement, tuple_windows and tuple_combinations deprecated, Debug for the remaining public types, PeekingNext for vec::IntoIter, a PadUsing::next_back fix. The unsafe blocks (either_or_both.rs, next_array.rs) are unchanged; no build script, no I/O, env or FFI; the rest is tests and clippy fixes."
 
+[[audits.pastey]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "0.1.1"
+notes = 'Read in full: a procedural macro, the fork of paste 1.0.15. It joins and changes the case of identifiers in the tokens it is given. It reads an environment variable of the build only where the calling source writes env!("NAME") inside paste!. No unsafe, file, network or process access, no build script. Used by av-scenechange.'
+
 [[audits.rand]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
 delta = "0.10.2 -> 0.10.3"
 notes = "Bug fixes in safe code: WeightedIndex returns Error::Overflow instead of panicking on an infinite float sum, Uniform::new_inclusive accepts large finite float ranges (the scale is derived from the range and checked for finiteness), a deserialized Uniform<char> or UniformInt with a bad range no longer panics or wraps when sampled, WeightedIndex::weights() reports exact lengths. No unsafe, no new dependencies; the rest is docs and tests."
+
+[[audits.rust-fontconfig]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "5.3.1 -> 5.4.0"
+notes = "Our own crate. The whole difference is read: the font folders come from HOME or USERPROFILE (else the home folder of the account), SystemRoot, WINDIR, LOCALAPPDATA and XDG_DATA_DIRS; the default folders are scanned when fonts.conf is missing or leads to no font; build_from_dirs is new; fixed-pitch faces come first for monospace. No new unsafe, dependency or build script."
+
+[[audits.rustls]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "0.23.46 -> 0.23.48"
+notes = "Read: every changed file of src except the tests. A server now checks that the message that ends early data ends its record (GHSA-2mjx-qc3c-rqvc, once more). A write after the keys of a TLS 1.2 connection are used up gives EncryptError, where it was dropped without a word before. QUIC: the client refuses a ticket with an early data size of 0, a handshake message must not span packet number spaces, and an endpoint needs TLS13_AES_128_GCM_SHA256 with QUIC when it is made. The default group order of ring and aws-lc-rs puts P-384 before the other classical groups; ring::default_provider is deprecated. No unsafe added, build.rs and the dependencies unchanged."
 
 [[audits.rustls-webpki]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"

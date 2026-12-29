@@ -13,7 +13,7 @@ use azworkspace_core::{
     access::{
         audit::{self, Event},
         fake::FakeSystems,
-        model::{Place, Ref, Seen},
+        model::{Ends, Place, Ref, Seen},
         plan::{is_nobodys, places, plan_change, plan_hours, plan_lost, plan_removal, strangers, wanted_who, Choice, Looks, Plan, Sites},
         seam::{AccessSystems, Off},
         work::{Came, DayStep, Removal, Start, StartWhat},
@@ -55,6 +55,8 @@ pub(crate) enum AccessAct {
     Successor(String),
     /// These keys on other people's mailboxes stay, or go.
     Choose { items: Vec<Ref>, stay: bool },
+    /// For a shared account such as `deploy`: end only the sessions of the removed key, or all programs of the account.
+    EndsAt { place: Place, account: Ref, ends: Ends },
     /// Takes a person away from a place of a group they are not in.
     TakeStranger { person: String, place: Place },
     /// What came back and went again is allowed from now on.
@@ -558,6 +560,14 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
                     ws.access_ui.choice.spare.push(item.clone());
                 }
                 ws.access_ui.decided.push(item);
+            }
+        }
+        AccessAct::EndsAt { place, account, ends } => {
+            let chosen = &mut ws.access_ui.choice.everything;
+            chosen.retain(|(at, one)| !(*at == place && one.same(&account)));
+            match ends {
+                Ends::SessionsOfKey => {}
+                Ends::EverythingOf(_) => chosen.push((place, account)),
             }
         }
         AccessAct::TakeStranger { person, place } => match ws.workspace.take_stranger(&person, &place, &ws.access_ui.looks, &actor, day, now) {

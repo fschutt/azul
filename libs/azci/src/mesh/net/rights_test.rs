@@ -133,7 +133,7 @@ fn settings_that_cannot_be_read_any_more_stop_every_job_until_they_come_again() 
 fn an_unknown_key_or_a_wrong_form_is_refused() {
     let net = net("rights-form");
     let list = net.network.now().unwrap();
-    let good = Runner { id: net.box_id.clone(), rule: no_tests() }.json();
+    let good = Runner { id: net.box_id.clone(), rule: no_tests(), native: false }.json();
     let try_one = |change: &dyn Fn(&mut Value)| {
         let mut body = json!({"v": 1, "network": list.id(), "epoch": 1, "issued": 1, "runners": [good.clone()], "repositories": []});
         change(&mut body);
@@ -245,6 +245,19 @@ fn a_machine_whose_key_is_not_in_the_list_has_no_defaults() {
     let other = Identity::generate().unwrap().id_text();
     assert_eq!(applied(&net.pc, &other), Err(Refusal::Outside));
     assert_eq!(applied(&net.pc, ""), Err(Refusal::Outside));
+}
+
+#[test]
+fn a_member_that_was_taken_out_is_one_no_more_and_a_strange_id_never_was() {
+    let net = net("rights-member");
+    assert_eq!(is_member_in(&net.pc, &net.box_id), Ok(()));
+    for strange in ["", "box", &"0".repeat(net.box_id.len())] {
+        assert_eq!(is_member_in(&net.pc, strange), Err(Refusal::NoMember), "{strange:?}");
+    }
+    let _ = net.network.remove(&net.owner, "box").unwrap();
+    assert_eq!(is_member_in(&net.pc, &net.box_id), Err(Refusal::NoMember));
+    std::fs::remove_file(net.pc.network_file()).unwrap();
+    assert!(matches!(is_member_in(&net.pc, &net.box_id), Err(Refusal::Unreadable(_))), "a list that is gone says yes to nobody");
 }
 
 #[test]

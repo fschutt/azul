@@ -1,4 +1,5 @@
 use super::*;
+use crate::lock_cases::{Held, CASES, LANES};
 
 fn owners(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| n.to_string()).collect()
@@ -6,41 +7,49 @@ fn owners(names: &[&str]) -> Vec<String> {
 
 #[test]
 fn a_repository_of_an_owner_runs_native_steps() {
-    assert_eq!(check(Some("octocat/hello"), &owners(&["octocat"]), false), Ok(()));
-    assert_eq!(check(Some("OctoCat/hello"), &owners(&["octocat"]), false), Ok(()));
-    assert_eq!(check(Some("lab/tool"), &owners(&["octocat", "lab"]), false), Ok(()));
+    assert_eq!(check(Some("octocat/hello"), &owners(&["octocat"]), Lane::LinuxListed), Ok(()));
+    assert_eq!(check(Some("OctoCat/hello"), &owners(&["octocat"]), Lane::LinuxListed), Ok(()));
+    assert_eq!(check(Some("lab/tool"), &owners(&["octocat", "lab"]), Lane::LinuxListed), Ok(()));
 }
 
 #[test]
 fn a_foreign_or_unknown_repository_gets_the_one_line() {
-    let line = check(Some("mallory/fork"), &owners(&["octocat"]), false).unwrap_err();
+    let line = check(Some("mallory/fork"), &owners(&["octocat"]), Lane::LinuxListed).unwrap_err();
     assert_eq!(
         line,
         "native steps run for the repositories of the owners of this node (octocat); mallory/fork runs in the WASM lane until a locked lane exists. Owners are set in ci.toml [native] owners."
     );
-    let line = check(None, &owners(&["octocat"]), false).unwrap_err();
+    let line = check(None, &owners(&["octocat"]), Lane::LinuxListed).unwrap_err();
     assert!(line.contains("a job of an unknown repository"), "{line}");
-    let line = check(Some("octocat-evil/x"), &owners(&["octocat"]), false).unwrap_err();
+    let line = check(Some("octocat-evil/x"), &owners(&["octocat"]), Lane::LinuxListed).unwrap_err();
     assert!(line.contains("octocat-evil/x runs in the WASM lane"), "{line}");
-    let line = check(Some("octocat/hello"), &[], false).unwrap_err();
+    let line = check(Some("octocat/hello"), &[], Lane::LinuxListed).unwrap_err();
     assert!(line.contains("none are set"), "{line}");
 }
 
 #[test]
-fn a_native_job_of_a_third_party_never_starts_and_one_of_the_owner_does() {
-    assert_eq!(may_start_natively(JobOwner::Own), Ok(()));
-    let line = may_start_natively(JobOwner::ThirdParty).unwrap_err();
-    assert!(line.starts_with("AzCI: native jobs of a third party are refused: ") && line.contains("WASM jobs run as before") && !line.contains('\n'), "{line}");
+fn a_native_job_of_a_third_party_starts_only_in_a_lane_whose_box_holds_every_case() {
+    for lane in LANES {
+        assert_eq!(may_start_natively(JobOwner::Own, lane), Ok(()));
+        // a lane takes jobs of other people only when it has an answer for each case
+        let open = CASES.into_iter().find(|case| matches!(lane.held(*case), Held::NotHeld { .. }));
+        match (may_start_natively(JobOwner::ThirdParty, lane), open) {
+            (Ok(()), None) => {}
+            (Err(line), Some(case)) => assert!(line.starts_with("AzCI: native jobs of a third party are refused, because they could ") && line.contains(case.words()) && line.ends_with("WASM jobs run as before") && !line.contains('\n'), "{line}"),
+            (result, open) => panic!("{lane:?}: {result:?}, open: {open:?}"),
+        }
+    }
+    assert_eq!(may_start_natively(JobOwner::ThirdParty, Lane::LinuxBox), Ok(()));
+    assert!(may_start_natively(JobOwner::ThirdParty, Lane::LinuxListed).unwrap_err().contains("read keys and files of the person"));
     // the option says the same reason, and names itself
     let option = third_party_option_line("ci.toml");
-    assert!(option.contains("[jobs] third_party = true has no effect") && option.ends_with(THIRD_PARTY_REFUSED) && !option.contains('\n'), "{option}");
+    assert!(option.contains("[jobs] third_party = true has no effect") && option.ends_with(&takes_others(lane_without_a_box()).unwrap_err()) && !option.contains('\n'), "{option}");
 }
 
 #[test]
 fn a_locked_lane_admits_any_repository() {
-    assert_eq!(check(Some("mallory/fork"), &owners(&["octocat"]), true), Ok(()));
-    assert_eq!(check(None, &[], true), Ok(()));
-    assert!(!locked_lane_here());
+    assert_eq!(check(Some("mallory/fork"), &owners(&["octocat"]), Lane::LinuxBox), Ok(()));
+    assert_eq!(check(None, &[], Lane::LinuxBox), Ok(()));
 }
 
 #[test]

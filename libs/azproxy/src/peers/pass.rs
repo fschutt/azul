@@ -307,7 +307,7 @@ impl Write for Pieces<'_> {
 /// only servers may send are taken out; the runner's side sets them from the lines above.
 #[must_use]
 pub fn question(app: &str, which: Which, request: &Request, signed_in: bool, visit: &Visit<'_>, offer: bool) -> String {
-    let mut text = format!("pass {app}\naddress {}\nhttps {}\nbody {}\nwait {}\n", visit.peer, u8::from(visit.https), visit.body_cap, visit.wait.as_secs());
+    let mut text = format!("pass {app}\naddress {}\nhttps {}\nbody {}\nwait {}\npause {}\n", visit.peer, u8::from(visit.https), visit.body_cap, visit.wait.as_secs(), visit.pause.as_secs());
     match which {
         Which::Live => {}
         Which::OnSite(version) => text.push_str(&format!("version {version}\n")),

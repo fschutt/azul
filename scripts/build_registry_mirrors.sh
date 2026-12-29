@@ -78,6 +78,13 @@ integrity_of() { printf 'sha512-%s' "$(openssl dgst -sha512 -binary "$1" | base6
 
 first() { ls -1 "$1" 2>/dev/null | head -1; }
 
+# The paths in a jar, one per line. The checks below search in this text and not in a pipe from unzip: `grep -q` leaves at the
+# first match, unzip then dies while it writes the next of 28000 names, and with pipefail the pipe counts as "no match". A jar
+# that begins with libazul.so passed the check for native libraries that way.
+jar_names() {
+  unzip -Z1 "$1" || { echo "::error::[maven] $1 cannot be read as a jar (unzip exit $?)" >&2; return 1; }
+}
+
 # --------------------------------------------------------------------------
 # Maven — static maven2 layout. Fixes the java.md / kotlin.md instructions.
 #   repositories { maven { url "https://azul.rs/ui/maven" } }  +  rs.azul:azul:<V>
@@ -131,9 +138,10 @@ build_maven() {
   # rs.azul:azul-natives
   local njar="$ART/maven-jar/azul-natives-$V.jar"
   [ -f "$njar" ] || { echo "::error::[maven] $njar missing - the maven job must upload azul-natives-$V.jar (libazul for three platforms)"; return 1; }
-  local native
+  local native names
+  names="$(jar_names "$njar")" || return 1
   for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
-    unzip -l "$njar" | grep -q "$native" \
+    grep -qxF "$native" <<< "$names" \
       || { echo "::error::[maven] $njar carries no $native - JNA would fail at runtime; refusing to publish"; return 1; }
   done
   local ndir="$SITE/ui/maven/rs/azul/azul-natives/$V"
@@ -161,10 +169,11 @@ POM
   # rs.azul:azul
   local jar="$ART/maven-jar/azul-$V.jar"
   [ -f "$jar" ] || { echo "::error::[maven] $jar missing - the maven job must upload azul-$V.jar (the Java classes)"; return 1; }
-  if ! unzip -l "$jar" | grep -qE '\.class$'; then
+  names="$(jar_names "$jar")" || return 1
+  if ! grep -q '\.class$' <<< "$names"; then
     echo "::error::[maven] $jar contains no .class files - refusing to publish it as rs.azul:azul:$V"; return 1
   fi
-  if unzip -l "$jar" | grep -qE "$natives"; then
+  if grep -qE "$natives" <<< "$names"; then
     echo "::error::[maven] $jar carries a native library - it belongs in azul-natives, and a second copy adds 89 MB to the site"; return 1
   fi
   local dir="$SITE/ui/maven/rs/azul/azul/$V"
@@ -173,7 +182,7 @@ POM
   # NO sources jar. It is 12 MB, and Maven only fetches it when a human asks an IDE to attach
   # sources, which degrades to "sources not available" exactly as it does for the many Central
   # artifacts that publish none. The Pages artifact is capped at 1 GB.
-  echo "  [maven] published azul-$V.jar ($(unzip -l "$jar" | grep -cE '\.class$') classes)"
+  echo "  [maven] published azul-$V.jar ($(grep -c '\.class$' <<< "$names") classes)"
   # Consumer POM (declares the natives and the JNA runtime dep; matches the maven-central pom).
   cat > "$dir/azul-$V.pom" <<POM
 <?xml version="1.0" encoding="UTF-8"?>
@@ -213,10 +222,11 @@ POM
   local kjar="$ART/maven-jar/azul-kotlin-$V.jar" kpom="$ART/maven-jar/azul-kotlin-$V.pom"
   [ -f "$kjar" ] || { echo "::error::[maven] $kjar missing - the maven job must upload azul-kotlin-$V.jar (the Kotlin Maven route depends on rs.azul:azul-kotlin:$V)"; return 1; }
   [ -f "$kpom" ] || { echo "::error::[maven] $kpom missing - the maven job writes it next to the jar"; return 1; }
-  if ! unzip -l "$kjar" | grep -qE '\.class$'; then
+  names="$(jar_names "$kjar")" || return 1
+  if ! grep -q '\.class$' <<< "$names"; then
     echo "::error::[maven] $kjar contains no .class files - refusing to publish it as rs.azul:azul-kotlin:$V"; return 1
   fi
-  if unzip -l "$kjar" | grep -qE "$natives"; then
+  if grep -qE "$natives" <<< "$names"; then
     echo "::error::[maven] $kjar carries a native library - it belongs in azul-natives, and a second copy adds 89 MB to the site"; return 1
   fi
   if ! grep -q '<artifactId>azul-natives</artifactId>' "$kpom"; then
@@ -227,7 +237,7 @@ POM
   cp "$kjar" "$kdir/azul-kotlin-$V.jar"
   cp "$kpom" "$kdir/azul-kotlin-$V.pom"
   write_maven_metadata azul-kotlin
-  echo "  [maven] published azul-kotlin-$V.jar ($(unzip -l "$kjar" | grep -cE '\.class$') classes)"
+  echo "  [maven] published azul-kotlin-$V.jar ($(grep -c '\.class$' <<< "$names") classes)"
 }
 
 # maven-metadata.xml, so that version resolution and `latest`/`release` work, and the .sha1/.md5

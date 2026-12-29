@@ -25,9 +25,10 @@
 
 use std::{
     io::{self, BufRead, Write},
-    process::{Command, Stdio},
+    time::Duration,
 };
 
+use azlin_run_program::{Env, Input, Output, Program, Run, Time, Zeroizing};
 use azul_crypto::compat::sha256;
 
 use super::{
@@ -182,26 +183,24 @@ pub fn serve_bucket<B: Bucket, S: Sealer>(
     serve(&mut repo, input, output, index_pack)
 }
 
+/// How long git may work on one pack.
+const INDEX_PACK_LIMIT: Duration = Duration::from_secs(60 * 60);
+
 /// Takes a pack into the repository git runs the helper for (`GIT_DIR`): `git index-pack
 /// --stdin`, its own output kept off the protocol.
 pub fn index_pack(pack: &[u8]) -> io::Result<()> {
-    let mut child = Command::new("git")
-        .args(["index-pack", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()?;
-    {
-        let mut input = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("git index-pack took no input"))?;
-        input.write_all(pack)?;
-    }
-    let status = child.wait()?;
-    if status.success() {
+    // a large pack on a slow disk takes its time, and git says how far it is only at a terminal
+    let env = Env::WholeOfThePerson { because: "git started this program with the variables that name its repository, and this is git again" };
+    let ran = Run::new(Program::on_path("git"), ["index-pack", "--stdin"], env, Time::AtMost(INDEX_PACK_LIMIT))
+        .input(Input::Bytes(Zeroizing::new(pack.to_vec())))
+        .out(Output::Dropped)
+        .err(Output::Ours)
+        .run()
+        .map_err(io::Error::other)?;
+    if ran.went_well() {
         Ok(())
     } else {
-        Err(io::Error::other(format!("git index-pack: {status}")))
+        Err(io::Error::other(format!("git index-pack {}", ran.end)))
     }
 }
 

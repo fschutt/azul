@@ -113,7 +113,7 @@ rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs
 webpki-roots = "=1.0.10"
 
 # storage
-rusqlite = { version = "=0.40.2", features = ["bundled", "hooks"] }
+rusqlite = { version = "=0.41.1", features = ["bundled", "hooks"] }
 
 # crypto
 crypto_box = { version = "=0.9.1", features = ["seal", "std"] }
@@ -123,7 +123,7 @@ blake3 = "=1.8.7"
 sha2 = "=0.11.0"
 hmac = "=0.13.0"
 md-5 = "=0.11.0"
-jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["rust_crypto", "use_pem"] }
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
 subtle = "2"
 getrandom = "0.3"
 blind-rsa-signatures = "=0.19.0"
@@ -131,10 +131,12 @@ blind-rsa-signatures = "=0.19.0"
 # misc
 mimalloc = "=0.1.52"
 toml = "=1.1.6"
-libc = "=0.2.190"
+libc = "=0.2.191"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-postcard = { version = "1", features = ["use-std"] }
+# default features off: they add heapless (fixed-size buffers for microcontrollers), and with it the
+# unmaintained atomic-polyfill. This workspace encodes into a Vec, so `use-std` is enough.
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 base64 = "0.22"
 hex = "0.4"
 data-encoding = "2"
@@ -158,7 +160,7 @@ s3s-aws = "=0.17.0"
 # azctl's secrets store is a git repository: its local work (init, commit, the history of a file,
 # the remotes) without a git program. SHA-1 repositories, and the index, so that the git program
 # that still talks to a remote (clone, pull, push) finds the work tree clean.
-gix = { version = "=0.89.0", default-features = false, features = ["sha1", "index"] }
+gix = { version = "=0.91.0", default-features = false, features = ["sha1", "index"] }
 # `image import-ci`: GitHub hands a CI run's artifact over as a ZIP file; deflate only.
 zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2"] }
 

@@ -19,9 +19,10 @@ use crate::{
     ci_run::Fault,
     clock::{now_ms, now_s},
     end::{self, Agreed, Cause, HadBegun, Left, Silent},
-    job::{Job, State, Status, Store},
+    job::{Job, Printed, State, Status, Store},
     refusal::{self, Refusal},
     remote::{self, Late, Record},
+    step_place::{self, Whose},
 };
 
 use azlin_mesh::Member as Membership;
@@ -133,7 +134,7 @@ pub fn state_on_box(store: &Store, job: &Job) -> Result<String, String> {
     let exit = state.exit.map_or(String::new(), |exit| format!(" (exit {exit})"));
     Ok(match state.status {
         JobStatus::Running => "running".to_string(),
-        JobStatus::Passed | JobStatus::Partly | JobStatus::Failed | JobStatus::Cancelled | JobStatus::Lost | JobStatus::NotKnown => {
+        JobStatus::Passed | JobStatus::Partly | JobStatus::Failed | JobStatus::Cancelled | JobStatus::Lost | JobStatus::NotStarted | JobStatus::NotKnown => {
             format!("{}{exit}, {} s there", state.status.word(), state.seconds)
         }
     })
@@ -268,8 +269,17 @@ enum Start {
 /// Sends the files and the job to the box and writes its code into the record.
 async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, caller: &Caller, target: &Target, blob_store: &BlobStore) -> Start {
     let mut spec = job.spec();
-    // a workflow job is a question, not a command: a machine that does not know it fails it
-    if !crate::ci_ask::is_ask(&spec.command) {
+    let native = match crate::native_sent::question_of(job) {
+        Ok(question) => question,
+        Err(why) => {
+            end(job, Status::Failed, Some(127), Some(&format!("what is asked of {}: {why}", target.name)));
+            return Start::Ended;
+        }
+    };
+    // a workflow job and a native one are questions, not commands: a machine that does not know them fails them
+    if let Some(question) = &native {
+        spec.command.clone_from(question);
+    } else if !crate::ci_ask::is_ask(&spec.command) {
         spec.command = crate::tool_use::handed_command(&spec.command);
     }
     let built = match Parts::of(job) {
@@ -294,6 +304,11 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
         let link = caller.call(target).await.map_err(|why| {
             (Begun::No, format!("{} cannot be reached: {why}. The job did not run\nNext: start the listener on {} (azci mesh serve), and check that both machines are on one network or share a relay", target.name, target.name))
         })?;
+        if native.is_some() {
+            // the machine decides again; an older azci would hand the question to bash
+            let pong = caller.ping(&link).await.map_err(never)?;
+            crate::rights::Takes::of(&pong.about["rights"]).takes_native(&crate::rights::kinds_of(&job.spec().command)).map_err(|why| never(why.to_string()))?;
+        }
         let secrets = if setup.secrets.is_empty() {
             None
         } else {
@@ -447,6 +462,7 @@ pub(super) async fn late_word(setup: &Setup, caller: &Caller, target: &Target, c
         JobStatus::Passed => Late::Ended { status: Status::Passed, exit, at_ms },
         JobStatus::Partly => Late::Ended { status: Status::Partly, exit, at_ms },
         JobStatus::Failed => Late::Ended { status: Status::Failed, exit, at_ms },
+        JobStatus::NotStarted => Late::Ended { status: Status::Failed, exit: Some(i32::from(end::NOT_RUN_EXIT)), at_ms },
         JobStatus::Lost => Late::Ended { status: Status::Lost, exit, at_ms },
         JobStatus::NotKnown => Late::NotKnown { at_ms },
     })
@@ -522,6 +538,8 @@ fn end_of(status: JobStatus, exit: Option<i32>, missing: &[String]) -> (Status, 
         JobStatus::Failed => (Status::Failed, bad),
         JobStatus::Cancelled => (Status::Cancelled, bad),
         JobStatus::Lost => (Status::Lost, bad),
+        // the code of a command that ran is another one
+        JobStatus::NotStarted => (Status::Failed, Some(i32::from(end::NOT_RUN_EXIT))),
         JobStatus::Running | JobStatus::NotKnown => (Status::Failed, bad.or(Some(1))),
     }
 }
@@ -560,6 +578,12 @@ fn finish(job: &Job, record: &Record, outcome: &Outcome) {
             return;
         }
     }
+    if outcome.status == JobStatus::NotStarted {
+        let mut state = job.state();
+        state.printed = Printed::NotStarted(format!("it did not start on {}, and its log says why", record.node));
+        // drop: the next write of the state says how the job ended, and it fails in the same way
+        let _ = job.write_state(&state);
+    }
     end(job, status, exit, None);
 }
 
@@ -576,18 +600,26 @@ fn files_left(what: String) -> Left {
     Left { number: None, step: String::new(), cause: Cause::FilesNotHere, what, agreed: Agreed::No }
 }
 
-/// The files the job wrote, copied to the folder `--out` named; a line for each file that could not be. A link is left in the work folder and named
-/// in the log: the file it points at is a file of this machine, and the copy would carry its bytes into the folder.
+/// The files the job wrote, copied to the folder `--out` named; a line for each file that could not be, for example because a link stands on its way in that
+/// folder. A link of the job is left in the work folder and named in the log: the file it points at is a file of this machine, and the copy would carry its
+/// bytes into the folder. The `.git` of the job is left there as well, with one line for all of its files.
 fn copy_out(job: &Job, dir: &Path, written: &[String]) -> Vec<String> {
     let work = job.work();
     let mut missing = Vec::new();
+    if let Err(why) = step_place::results_folder(dir, Whose::Person) {
+        return vec![why];
+    }
+    let (of_git, written): (Vec<&String>, Vec<&String>) = written.iter().partition(|name| step_place::names_git(name));
+    if !of_git.is_empty() {
+        end_note(job, &step_place::git_left_out(of_git.len()));
+    }
     for name in written {
-        let (from, to) = (work.join(name), dir.join(name));
+        let from = work.join(name);
+        if step_place::link_on_the_way(&work, name).is_some() {
+            end_note(job, &format!("{name}: a link stays in the work folder, its target is a file of this machine"));
+            continue;
+        }
         match fs::symlink_metadata(&from) {
-            Ok(found) if found.file_type().is_symlink() => {
-                end_note(job, &format!("{name}: a link stays in the work folder, its target is a file of this machine"));
-                continue;
-            }
             Ok(found) if !found.is_file() => continue,
             Err(e) => {
                 missing.push(format!("{name}: {e}"));
@@ -595,9 +627,8 @@ fn copy_out(job: &Job, dir: &Path, written: &[String]) -> Vec<String> {
             }
             Ok(_) => {}
         }
-        let copied = to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::copy(&from, &to).map(|_| ()));
-        if let Err(e) = copied {
-            missing.push(format!("{}: {e}", to.display()));
+        if let Err(why) = step_place::copy_below(dir, name, &from, Whose::Person) {
+            missing.push(format!("{name}: {why}"));
         }
     }
     missing

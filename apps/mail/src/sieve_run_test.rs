@@ -2,6 +2,8 @@
 
 use std::{cell::RefCell, io::Cursor, io::Read, io::Write, rc::Rc};
 
+use azul_testroom::CLOSED_PORT;
+
 use super::*;
 use crate::{
     rules::{Action, Condition, Match, Rule},
@@ -112,18 +114,14 @@ fn target<'a>(account: &'a Account, secret: &'a Secret, port: u16) -> Target<'a>
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 #[test]
 fn no_rule_that_was_ever_on_puts_nothing_and_does_not_connect() {
     let dir = TempDir::new("sieve-none");
     let store = MailStore::new(dir.folder());
     let account = account_without_a_server();
     let secret = Secret::new(String::from("pw"));
-    // The port is one nothing listens at, and a connection would be Unavailable and be written down.
-    let outcome = after_sync(&target(&account, &secret, free_port()), &store, &RuleSet::default());
+    // Nothing listens at the port: a connection would be Unavailable and be written down.
+    let outcome = after_sync(&target(&account, &secret, CLOSED_PORT), &store, &RuleSet::default());
     assert_eq!(outcome, Ok(Outcome::Current));
     assert!(State::read(&store).is_none(), "nothing was noted");
 }
@@ -134,7 +132,7 @@ fn a_server_with_no_sieve_is_asked_once_for_the_same_rules_and_again_when_they_c
     let store = MailStore::new(dir.folder());
     let account = account_without_a_server();
     let secret = Secret::new(String::from("pw"));
-    let port = free_port();
+    let port = CLOSED_PORT;
     let rules = rule_on();
     assert_eq!(after_sync(&target(&account, &secret, port), &store, &rules), Ok(Outcome::Unavailable));
     let state = State::read(&store).expect("what was tried is noted");
@@ -173,5 +171,5 @@ fn only_accounts_with_folders_on_a_server_have_rules_there() {
     let dir = TempDir::new("sieve-pop3");
     let store = MailStore::new(dir.folder());
     let secret = Secret::new(String::from("pw"));
-    assert_eq!(after_sync(&target(&pop3, &secret, free_port()), &store, &rule_on()), Ok(Outcome::Current));
+    assert_eq!(after_sync(&target(&pop3, &secret, CLOSED_PORT), &store, &rule_on()), Ok(Outcome::Current));
 }

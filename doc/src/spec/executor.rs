@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use azlin_run_program::{Cap, Env, Input, Output, Program, Run, Time, Zeroizing};
 use nanospinner::MultiSpinner;
 
 use super::SpecConfig;
@@ -2905,10 +2906,13 @@ fn run_apply_agent(prompt: &str, workspace_root: &Path, group_id: usize) -> Resu
     let result_path =
         workspace_root.join(format!(".claude-agents/apply-group-{}.result", group_id));
 
+    // The agent prints every event of its work, many megabytes in an hour. A file takes them all; a pipe that nobody reads would stop it.
+    let result = fs::File::create(&result_path)
+        .map_err(|e| format!("Failed to create {}: {}", result_path.display(), e))?;
     let start = Instant::now();
-
-    let mut child = Command::new("claude")
-        .args([
+    let ran = Run::new(
+        Program::on_path("claude"),
+        [
             "-p",
             "--dangerously-skip-permissions",
             "--verbose",
@@ -2920,69 +2924,38 @@ fn run_apply_agent(prompt: &str, workspace_root: &Path, group_id: usize) -> Resu
             "Bash(cargo test*)",
             "mcp__*",
             "rust-analyzer-lsp",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .current_dir(workspace_root)
-        .env("GIT_DIR", workspace_root.join(".git"))
-        .env("GIT_WORK_TREE", workspace_root)
-        .spawn()
-        .map_err(|e| format!("Failed to spawn claude: {}", e))?;
+        ],
+        Env::WholeOfThePerson {
+            because: "the agent works with the login and the tools of the person",
+        },
+        Time::AtMost(Duration::from_secs(3600)),
+    )
+    .folder(workspace_root)
+    .variable("GIT_DIR", workspace_root.join(".git"))
+    .variable("GIT_WORK_TREE", workspace_root)
+    .input(Input::Bytes(Zeroizing::new(prompt.as_bytes().to_vec())))
+    .out(Output::File(result))
+    .err(Output::Kept(Cap::last(64 * 1024)))
+    .run()
+    .map_err(|e| e.to_string())?;
+    let elapsed = start.elapsed().as_secs();
 
-    // Write prompt to stdin
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt.as_bytes());
+    // Detect token exhaustion or rate limits in output
+    let said = fs::read(&result_path)
+        .map_err(|e| format!("Failed to read {}: {}", result_path.display(), e))?;
+    if let Some(failure_reason) = detect_failure_reason(&String::from_utf8_lossy(&said)) {
+        println!("    -> detected: {} ({}s)", failure_reason, elapsed);
     }
-
-    // Wait with timeout (60 minutes)
-    let timeout = Duration::from_secs(3600);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let elapsed = start.elapsed().as_secs();
-                let stdout = child
-                    .stdout
-                    .take()
-                    .map(|mut s| {
-                        let mut buf = String::new();
-                        std::io::Read::read_to_string(&mut s, &mut buf).ok();
-                        buf
-                    })
-                    .unwrap_or_default();
-
-                let _ = fs::write(&result_path, &stdout);
-
-                // Detect token exhaustion or rate limits in output
-                if let Some(failure_reason) = detect_failure_reason(&stdout) {
-                    println!("    -> detected: {} ({}s)", failure_reason, elapsed);
-                }
-
-                if status.success() {
-                    println!("    -> OK ({}s)", elapsed);
-                    return Ok(true);
-                } else {
-                    println!(
-                        "    -> failed exit={} ({}s)",
-                        status.code().unwrap_or(-1),
-                        elapsed
-                    );
-                    return Ok(false);
-                }
-            }
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    println!("    -> timeout ({}s)", timeout.as_secs());
-                    return Ok(false);
-                }
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Err(e) => {
-                return Err(format!("Failed to wait for agent: {}", e));
-            }
-        }
+    if ran.went_well() {
+        println!("    -> OK ({}s)", elapsed);
+        return Ok(true);
     }
+    println!("    -> claude {} ({}s)", ran.end, elapsed);
+    let complaint = ran.err.text();
+    if !complaint.trim().is_empty() {
+        println!("{}", complaint.trim_end());
+    }
+    Ok(false)
 }
 
 // ── CLI argument parsing ───────────────────────────────────────────────

@@ -23,16 +23,16 @@ verbs=("put" "get" "ls" "rm" "backup db" "backup command" "backup list" "backup 
        "restore db" "hook install" "hook status" "hook uninstall" "hook print" "login" "logout" "whoami" "keygen")
 top="$("$x86" help)"
 for verb in "${verbs[@]}"; do
-  printf '%s\n' "$top" | grep -qE "^  $verb " || fail "azdrive help has no line for \"$verb\""
+  grep -qE "^  $verb " <<< "$top" || fail "azdrive help has no line for \"$verb\""
   # shellcheck disable=SC2086  # a verb of two words is two arguments
   "$x86" help $verb >/dev/null || fail "azdrive help $verb does not end well"
 done
-"$x86" help markdown | grep -qF '### `azdrive restore db`' || fail "azdrive help markdown has no section for restore db"
-"$x86" man | grep -q 'restore db' || fail "the man page has no entry for restore db"
+grep -qF '### `azdrive restore db`' <<< "$("$x86" help markdown)" || fail "azdrive help markdown has no section for restore db"
+grep -q 'restore db' <<< "$("$x86" man)" || fail "the man page has no entry for restore db"
 
 # The history of a server: the app installs the timer from the text these two verbs print.
-"$x86" monitor print-unit | grep -q '^User=azlin-monitor' || fail "azdrive monitor print-unit does not print the unit"
-"$x86" monitor print-timer | grep -q '^OnUnitInactiveSec=' || fail "azdrive monitor print-timer does not print the timer"
+grep -q '^User=azlin-monitor' <<< "$("$x86" monitor print-unit)" || fail "azdrive monitor print-unit does not print the unit"
+grep -q '^OnUnitInactiveSec=' <<< "$("$x86" monitor print-timer)" || fail "azdrive monitor print-timer does not print the timer"
 
 # Both CPUs hold the verbs: the aarch64 file cannot run here, so its text is searched. KEY_REACH is what AzWorkspace asks for before it leaves an
 # upload key on a server: a program that does not say it is refused as too old.
@@ -40,8 +40,8 @@ for text in "backup verify" "restore db" "hook install" "backup detect" "azlin-m
   for file in "$x86" "$arm"; do grep -aqF "$text" "$file" || fail "$file has no text \"$text\""; done
 done
 if command -v file >/dev/null; then
-  file "$x86" | grep -qE "statically linked|static-pie linked" || fail "the x86_64 file is not static: $(file "$x86")"
-  file "$arm" | grep -qE "ARM aarch64|aarch64" || fail "the aarch64 file is not an aarch64 file: $(file "$arm")"
+  grep -qE "statically linked|static-pie linked" <<< "$(file "$x86")" || fail "the x86_64 file is not static: $(file "$x86")"
+  grep -qE "ARM aarch64|aarch64" <<< "$(file "$arm")" || fail "the aarch64 file is not an aarch64 file: $(file "$arm")"
 fi
 
 echo "ok: azdrive $version has all ${#verbs[@]} verbs, on both CPUs"

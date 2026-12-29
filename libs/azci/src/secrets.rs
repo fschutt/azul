@@ -295,6 +295,20 @@ pub struct Wanted {
     pub read_by_tools: Vec<(String, String)>,
     /// What the environment had of `names`. It counts only where there is no keyring.
     pub given: Given,
+    /// Whose yes the values need.
+    pub needs: Needs,
+}
+
+/// Whose yes comes before the secrets of a job are read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Needs {
+    /// A person's, each time: somebody named the secret for a command, or for files that no approval covers.
+    #[default]
+    APerson,
+    /// The owner approved the repository, and the files are those of a commit that gets its secrets. An agent that says what it is asks all the same.
+    TheApproval,
+    /// The service of the watcher reads its own token.
+    Nobody,
 }
 
 impl Wanted {
@@ -391,6 +405,9 @@ pub struct Source<'a> {
     pub keyring: &'a dyn Fn() -> Box<dyn Keyring>,
     /// What the owner of the network made of a machine (`rights.rs`).
     pub rule: &'a dyn Fn(&str) -> Result<Standing, Refusal>,
+    /// Asks the person at this computer.
+    pub person: &'a dyn Fn(&crate::person::Question) -> crate::person::Answer,
+    pub caller: &'a crate::agent::Caller,
 }
 
 /// What a run holds for its jobs on one machine.
@@ -444,7 +461,7 @@ impl Source<'_> {
     /// [`Source::read`] after the check of who asks. AzWorkspace makes that check itself.
     fn read_checked(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
         if self.giver(runner) != Giver::AzWorkspace {
-            person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+            self.confirmed(wanted, &[], runner)?;
         }
         self.read(wanted, runner)
     }
@@ -466,23 +483,30 @@ impl Source<'_> {
         self.read_checked(wanted, machine)
     }
 
+    /// [`Source::for_run_from`] without stores of an azci.json.
+    #[cfg(test)]
+    pub fn for_run(&self, wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
+        self.confirmed(wanted, &[], HERE)?;
+        self.for_run_confirmed(wanted, machines)
+    }
+
     /// The secrets for the jobs of one run, for this machine first and then for each of `machines`. The values that azci reads itself
     /// are asked for once. A machine that gets none has the reason in its place.
-    pub fn for_run(&self, wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
+    fn for_run_confirmed(&self, wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
         if names_none(wanted) {
             return Ok((0..=machines.len()).map(|_| Ok(Got::default())).collect());
-        }
-        if self.giver(HERE) != Giver::AzWorkspace {
-            person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
         }
         let others = machines.iter().map(|machine| not_here(machine).and_then(|()| self.read_open(wanted, machine)));
         Ok(std::iter::once(self.read_open(wanted, HERE)).chain(others).collect())
     }
 
-    /// [`Source::for_run`] with the secrets that azci.json takes out of stores that it names: the name in the job, the store, the name
+    /// The secrets for the jobs of one run, with those that azci.json takes out of stores that it names: the name in the job, the store, the name
     /// there. The settings of a machine have to allow both names. A name of the command line wins.
     pub fn for_run_from(&self, wanted: &Wanted, from: &[(String, String, String)], machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
-        let mut all = self.for_run(wanted, machines)?;
+        // one question for all of them
+        let more: Vec<String> = from.iter().map(|(name, ..)| name.clone()).filter(|name| !wanted.names.contains(name)).collect();
+        self.confirmed(wanted, &more, HERE)?;
+        let mut all = self.for_run_confirmed(wanted, machines)?;
         let mut stores: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
         for (name, store, there) in from.iter().filter(|(name, ..)| !wanted.names.contains(name)) {
             stores.entry(store).or_default().push((name, there));
@@ -492,7 +516,7 @@ impl Source<'_> {
             names.sort();
             names.dedup();
             let one = Wanted { names, store: Some(store.to_string()), read_by_tools: Vec::new(), ..wanted.clone() };
-            let got = self.for_run(&one, machines)?;
+            let got = self.for_run_confirmed(&one, machines)?;
             for ((have, more), machine) in all.iter_mut().zip(got).zip(std::iter::once(HERE).chain(machines.iter().map(String::as_str))) {
                 let rule = (self.rule)(machine);
                 put_from(have, more, &list, &|name| match &rule {
@@ -502,6 +526,26 @@ impl Source<'_> {
             }
         }
         Ok(all)
+    }
+}
+
+impl Source<'_> {
+    /// Whether the values may be read: somebody said yes, or nobody has to. `more`: the names that azci.json takes out of other stores.
+    fn confirmed(&self, wanted: &Wanted, more: &[String], runner: &str) -> Result<(), String> {
+        let needs = match self.giver(runner) {
+            // it asks its person itself
+            Giver::AzWorkspace => return Ok(()),
+            Giver::Keyring => wanted.needs,
+            // whoever started the run has the values in its own environment
+            Giver::Environment => Needs::TheApproval,
+        };
+        let is_agent = self.caller.is_agent();
+        match needs {
+            Needs::Nobody => return Ok(()),
+            Needs::TheApproval if !is_agent => return Ok(()),
+            Needs::TheApproval | Needs::APerson => {}
+        }
+        person_is_here(is_agent, wanted, more, &mut |question| (self.person)(question))
     }
 }
 
@@ -520,7 +564,8 @@ fn not_here(machine: &str) -> Result<(), String> {
 /// Calls `then` with the source of this process. A job's keyring never opens the gate and never shows a dialog.
 fn with_source<T>(then: impl FnOnce(&Source) -> Result<T, String>) -> Result<T, String> {
     let root = root()?;
-    then(&Source { root: &root, has_keyring: cfg!(any(feature = "gui", test)), keyring: &|| keychain::keyring(Dialogs::Never), rule: &crate::rights::of_machine })
+    let caller = crate::agent::strict_caller();
+    then(&Source { root: &root, has_keyring: cfg!(any(feature = "gui", test)), keyring: &|| keychain::keyring(Dialogs::Never), rule: &crate::rights::of_machine, person: &crate::person::asks, caller: &caller })
 }
 
 /// The values of the secrets a job on this machine names, from the narrowest scope that has each. Never shows a dialog or a sheet. A
@@ -558,28 +603,24 @@ fn put_from(have: &mut Result<Got, String>, more: Result<Got, String>, list: &[(
     }
 }
 
-/// [`for_job_in`] after the check of who asks: an agent gets a secret only when the person at the terminal types yes.
+/// [`for_job_in`] for AzWorkspace, after its person showed himself there.
 pub fn for_job_with(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, runner: &str) -> Result<Values, String> {
-    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
     for_job_in(root, keyring, wanted, runner)
 }
 
-/// The check before a job takes secrets from the keyring: a person starts it, or one types yes
-/// for it. `confirm` shows the question and answers `None` when there is nobody to ask.
-pub fn person_is_here(
-    agent: bool,
-    wanted: &Wanted,
-    confirm: &mut dyn FnMut(&str) -> Option<bool>,
-) -> Result<(), String> {
-    if !agent || (wanted.names.is_empty() && wanted.store.is_none()) {
+/// The check before a job takes secrets from the keyring: a person confirms it, whoever started the run (`person.rs`).
+fn person_is_here(agent: bool, wanted: &Wanted, more: &[String], ask: crate::person::Ask) -> Result<(), String> {
+    use crate::person::{Answer, Question};
+    if names_none(wanted) && more.is_empty() {
         return Ok(());
     }
-    let names = if wanted.names.is_empty() { "the secrets its tools read".to_string() } else { wanted.names.join(", ") };
-    let question = format!("An agent started this run and asks for {names}. Give them to the job? Type yes:");
-    match confirm(&question) {
-        Some(true) => Ok(()),
-        Some(false) => Err("secrets: the answer was not yes, the job gets none".to_string()),
-        None => Err("secrets: an agent gets secrets only with a person at a terminal who types yes".to_string()),
+    let names: Vec<&str> = wanted.names.iter().chain(more).map(String::as_str).collect();
+    let names = if names.is_empty() { "the secrets its tools read".to_string() } else { names.join(", ") };
+    let who = if agent { "An agent started this run. It" } else { "This run" };
+    match ask(&Question::new(format!("{who} asks for {names}."), &format!("give a job {names}"))) {
+        Answer::Yes => Ok(()),
+        Answer::No => Err("secrets: the answer was not yes, the job gets none".to_string()),
+        Answer::Nobody(why) => Err(format!("secrets: {why}: the job gets none until a person says yes")),
     }
 }
 
@@ -1044,10 +1085,8 @@ fn get(name: &str, rest: &[&str]) -> Result<(), String> {
     let secrets = open(Dialogs::Allowed)?;
     let store = active(&secrets)?;
     let (_, value) = secrets.get(&store, &scope, name).map_err(words)?;
-    keychain::for_the_user(
-        format!("show the secret {name}"),
-        Box::new(move || print_value(&value)),
-    )
+    seen_by_a_person(&format!("show the secret {name}"))?;
+    print_value(&value)
 }
 
 fn list(rest: &[&str]) -> Result<(), String> {
@@ -1099,17 +1138,20 @@ fn exchange(name: &str, rest: &[&str]) -> Result<(), String> {
     // the version read here is the one that gets replaced: if it changes while the user is
     // asked, nothing is written
     let (version, old) = secrets.get(&store, &scope, name).map_err(words)?;
-    let name = name.to_string();
-    keychain::for_the_user(
-        format!("replace the secret {name} and show its old value"),
-        Box::new(move || {
-            let new_version = secrets
-                .edit(&store, &scope, &name, version, &new)
-                .map_err(words)?;
-            eprintln!("{name} version {new_version} ({}); the old value follows", place(&scope));
-            print_value(&old)
-        }),
-    )
+    seen_by_a_person(&format!("replace the secret {name} and show its old value"))?;
+    let new_version = secrets.edit(&store, &scope, name, version, &new).map_err(words)?;
+    eprintln!("{name} version {new_version} ({}); the old value follows", place(&scope));
+    print_value(&old)
+}
+
+/// Before a value goes onto the screen.
+fn seen_by_a_person(reason: &str) -> Result<(), String> {
+    use crate::person::{asks, Answer, Question};
+    match asks(&Question::new(format!("AzCI is asked to {reason}."), reason)) {
+        Answer::Yes => Ok(()),
+        Answer::No => Err("not confirmed".to_string()),
+        Answer::Nobody(why) => Err(why),
+    }
 }
 
 fn delete(name: &str, rest: &[&str]) -> Result<(), String> {

@@ -15,13 +15,14 @@ fn the_defaults_count_as_nothing_and_each_setting_once() {
         Rules { heavy: Some(true), ..d.clone() },
         Rules { compute: true, ..d.clone() },
         Rules { compute: true, compute_idle: false, ..d.clone() },
+        Rules { native: true, ..d.clone() },
         Rules { names: some(&[]), ..d.clone() },
         Rules { senders: some(&["a"]), ..d.clone() },
     ] {
         assert_eq!(one.changed(), 1, "{one:?}");
     }
-    let all = Rules { builds: false, tests: false, heavy: Some(false), compute: true, compute_idle: false, names: some(&["A"]), senders: some(&[]) };
-    assert_eq!(all.changed(), 6);
+    let all = Rules { builds: false, tests: false, heavy: Some(false), compute: true, compute_idle: false, native: true, names: some(&["A"]), senders: some(&[]) };
+    assert_eq!(all.changed(), 7);
 }
 
 #[test]
@@ -36,6 +37,7 @@ fn a_secret_is_found_at_the_runners_whose_settings_name_it() {
         follows: Follows::Silent,
         heavy: Heavy::NotSaid,
         compute: Hardware::NotSaid,
+        native: Native::NotSaid,
     };
     let list = RunnerList { version: 3, may_sign: true, list: vec![runner("a", some(&["NPM_TOKEN"])), runner("b", None), runner("c", some(&["npm_token"]))] };
     assert_eq!(list.naming("NPM_TOKEN"), vec!["A".to_string()], "azci compares the exact name");

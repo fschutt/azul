@@ -73,7 +73,7 @@ impl Caller {
 /// How many filters stand around a process; `None` for one that has ended.
 #[cfg(target_os = "linux")]
 fn filters(pid: u32) -> Option<u32> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let text = crate::room::text_of(format!("/proc/{pid}/status")).ok()?;
     text.lines().find_map(|line| line.strip_prefix("Seccomp_filters:"))?.trim().parse().ok()
 }
 

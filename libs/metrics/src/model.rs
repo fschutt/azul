@@ -387,6 +387,8 @@ pub static CATALOG: &[Info] = &[
     Info { name: "runner.queue.length", kind: Kind::Gauge, unit: Unit::Count },
     Info { name: "runner.job.seconds", kind: Kind::Gauge, unit: Unit::Seconds },
     Info { name: "runner.job.failed.day", kind: Kind::Gauge, unit: Unit::Count },
+    Info { name: "watch.alert", kind: Kind::State, unit: Unit::None },
+    Info { name: "watch.silent", kind: Kind::State, unit: Unit::None },
     Info { name: "storage.used.bytes", kind: Kind::Gauge, unit: Unit::Bytes },
     Info { name: "storage.plan.bytes", kind: Kind::Gauge, unit: Unit::Bytes },
     Info { name: "storage.used.pct", kind: Kind::Gauge, unit: Unit::Percent },

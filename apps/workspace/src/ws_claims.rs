@@ -111,6 +111,7 @@ fn waits(job: &WsJob) -> Waits {
         | WsJob::Proof(_)
         | WsJob::Access(_)
         | WsJob::Times(_)
+        | WsJob::Watch(_)
         | WsJob::Recovery(_)
         | WsJob::LookInstall { .. }
         | WsJob::ApplyStep { .. } => Waits::ToTheEnd,

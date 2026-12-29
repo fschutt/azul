@@ -124,7 +124,7 @@
 //!   address, else none: the settings ask for one. A headless run (`AZ_BACKEND=headless`)
 //!   keeps no files unless it is given a data root (`--data-dir`, `AZLIN_DATA`), so without one
 //!   nothing saved outranks the configuration there.
-//! - `--identity-file <path>` (`AZMEET_IDENTITY_FILE`): keep this device's seed in that file
+//! - `--identity-file <path>` (only as a switch): keep this device's seed in that file
 //!   (made with mode 0600) instead of the system keyring - for tests (a headless run's keyring
 //!   lives in memory) and unattended machines.
 //! - `--starts-at <time>` / `--ends-at <time>` (`AZMEET_STARTS_AT`, `AZMEET_ENDS_AT`, RFC 3339):

@@ -222,6 +222,26 @@ fn an_rsa_key_signs_and_the_signature_verifies() {
     verify_detached(&cert, &fs::read(&out).unwrap(), b"Origin: azul\n").unwrap();
 }
 
+/// The code that signs with these keys takes a time that depends on the secret (RUSTSEC-2026-0387), so it is never reached.
+#[test]
+fn a_key_on_a_nist_curve_or_ed448_is_imported_and_never_signs() {
+    for (name, suite) in [("p256", CipherSuite::P256), ("p384", CipherSuite::P384), ("p521", CipherSuite::P521), ("ed448", CipherSuite::Cv448)] {
+        let home = folder(&format!("refused-{name}"));
+        let (cert, text) = key_text(suite, None);
+        import(&home, &text).unwrap();
+        let certs = read_keyring(&home).unwrap();
+        for said in [detach_sign(&certs, None, b"data", true), clear_sign(&certs, Some("repo@example.org"), b"data")] {
+            let why = said.expect_err(name).to_string();
+            assert!(why.contains(&cert.fingerprint().to_hex()) && why.contains("take an Ed25519 key"), "{name}: {why}");
+        }
+        // another key of the folder signs
+        let (good, text) = key_text(CipherSuite::Cv25519, None);
+        import(&home, &text).unwrap();
+        let signature = detach_sign(&read_keyring(&home).unwrap(), None, b"data", true).unwrap();
+        verify_detached(&good, &signature, b"data").unwrap();
+    }
+}
+
 #[test]
 fn a_missing_key_and_a_key_with_a_passphrase_name_what_is_missing() {
     let home = folder("missing");

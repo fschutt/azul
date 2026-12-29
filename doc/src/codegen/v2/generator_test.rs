@@ -121,8 +121,9 @@ fn a_full_run_into_a_folder_with_something_in_it_is_refused_before_anything_is_w
 }
 
 #[test]
-fn only_rust_writes_the_three_files_into_the_named_folder_and_replaces_nothing() {
+fn only_rust_writes_the_three_files_and_their_input_into_the_named_folder_and_replaces_nothing() {
     let root = tempfile::tempdir().expect("a temporary folder");
+    fs::write(root.path().join("api.json"), "{}").expect("the file that is listed as input");
     let out = root.path().join("shared");
     fs::create_dir_all(&out).expect("the folder");
     fs::write(out.join("keep.txt"), "kept").expect("a file that was there");
@@ -131,7 +132,7 @@ fn only_rust_writes_the_three_files_into_the_named_folder_and_replaces_nothing()
     let api = api();
     generate_all_v2_with(&api, root.path(), &options).expect("the Rust group generates");
 
-    assert_eq!(names_in(&out), ["dll_api_external.rs", "dll_api_internal.rs", "keep.txt", "reexports.rs"]);
+    assert_eq!(names_in(&out), ["dll_api_external.rs", "dll_api_internal.rs", "inputs.json", "keep.txt", "reexports.rs"]);
     assert_eq!(fs::read_to_string(out.join("keep.txt")).expect("the file"), "kept");
     assert!(!root.path().join("target").exists(), "nothing went into the project's own target folder");
 

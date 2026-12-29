@@ -10,8 +10,10 @@
 # OpenSSL are in; no ICU, readline or libxml, so xml values, contrib/xml2, and ICU collations are missing. auth_delay, basebackup_to_shell, sepgsql and the modules for Perl and Python are left out.
 # Needs: wasixcc on PATH with its pinned toolchain (libc line azlin10), a host gcc, make, perl and zic (tzdata).
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../recipe-common.sh"; recipe postgresql
+needs wasixcc gcc make perl
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC=$PWD; TOP="$(cd .. && pwd)"; NATIVE="$TOP/native"; J="${AZCI_JOBS:-2}"; PRE=/postgresql
+TOP="$(cd .. && pwd)"; NATIVE="$TOP/native"; PRE=/postgresql; LOGS="$TOP" SOURCES="$TOP"
 CLIENTS="psql pg_dump scripts pgbench pg_ctl pg_controldata pg_resetwal pg_checksums pg_basebackup pg_waldump"
 CONTRIB="amcheck auto_explain basic_archive bloom btree_gin btree_gist citext cube dict_int dict_xsyn file_fdw fuzzystrmatch hstore isn lo ltree pageinspect
   passwordcheck pg_buffercache pg_freespacemap pg_logicalinspect pg_overexplain pg_prewarm pg_stat_statements pg_surgery pg_trgm pg_visibility pg_walinspect pgcrypto
@@ -27,15 +29,10 @@ modules() {
   for d in $SPI; do echo "$d:contrib/spi"; done
   for d in ${PG_MORE_MODULES:-}; do echo "$d"; done
 }
-# folder <name prefix>: the unpacked folder of a release (its archive lies next to it)
-folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
 ZLIB="$(folder zlib-)"; SSL="$(folder openssl-)"; L="$TOP/libs"
 export PATH="$NATIVE/bin:$TOP/wbin:$PATH"
-# run <log> <command...>: the output into the log; its errors when the command fails
-run() { local log="$TOP/$1.log" c; shift; c="$*"; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error:|undefined symbol|duplicate symbol|[*][*][*]' "$log" | cut -c1-300 >&2; echo "--"; tail -n 8 "$log" | cut -c1-300 >&2; echo "postgresql: ${c:0:200} failed" >&2; exit 4; }; }
 # mk: make without shared libraries (an empty $(shlib)): everything is linked into the programs
 mk() { make -j"$J" shlib= "$@"; }
-wasm() { [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; }
 # server_libpq: libpq for the inside of the server (subscriptions, dblink, postgres_fdw), into mods/libpq. libpq and the server bring functions of the same
 # name, one with malloc and one with palloc. In a shared library each has its own; in one program they need two names, so that libpq and what it brings
 # are compiled once more with a header that puts libpq_ in front of these names.
@@ -43,7 +40,7 @@ server_libpq() {
   local o="$TOP/mods/libpq" a; rm -rf "${o:?}"; mkdir -p "$o"
   run libpq-names mk -C src/common libpgcommon_shlib.a; run libpq-names2 mk -C src/port libpgport_shlib.a
   wasixnm --defined-only src/common/libpgcommon_shlib.a src/port/libpgport_shlib.a 2> "$o/nm.log" | awk '$2 ~ /[TDBRV]/ { print "#define " $3 " libpq_" $3 }' | sort -u > "$o/names.h"
-  [ "$(wc -l < "$o/names.h")" -gt 100 ] || { echo "postgresql: no names for libpq" >&2; exit 4; }
+  [ "$(wc -l < "$o/names.h")" -gt 100 ] || stop "no names for libpq"
   rm -f src/common/*_shlib.o src/common/libpgcommon_shlib.a src/port/*_shlib.o src/port/libpgport_shlib.a src/interfaces/libpq/*.o src/interfaces/libpq/libpq.a
   for a in common:libpgcommon_shlib port:libpgport_shlib interfaces/libpq:libpq; do run "server-${a#*:}" mk -C "src/${a%%:*}" "${a#*:}.a" COPT="-include $o/names.h"; cp "src/${a%%:*}/${a#*:}.a" "$o/"; done
   rm -f src/common/*_shlib.o src/common/libpgcommon_shlib.a src/port/*_shlib.o src/port/libpgport_shlib.a src/interfaces/libpq/*.o src/interfaces/libpq/libpq.a
@@ -52,8 +49,8 @@ export WASIXCC_WASM_EXCEPTIONS=yes
 case "${1:-}" in server | clients | install) export WCC_INCLUDE="$HERE/compat/wasix_compat.h" ;; esac
 case "${1:-}" in
 tools)
-  for d in "$(folder m4-)" "$(folder bison-)" "$(folder flex-)"; do
-    (cd "$d" && unset CC AR NM RANLIB && run "host-$(basename "$d")" ./configure --prefix="$NATIVE" --disable-nls && run "host-$(basename "$d")-make" make -j"$J" && run "host-$(basename "$d")-install" make install)
+  for d in m4- bison- flex-; do
+    (enter "$d"; d="$PWD"; unset CC AR NM RANLIB; run "host-$(basename "$d")" ./configure --prefix="$NATIVE" --disable-nls; run "host-$(basename "$d")-make" make -j"$J"; run "host-$(basename "$d")-install" make install)
   done
   mkdir -p "$TOP/wbin"
   cat > "$TOP/wbin/wcc" <<'W'
@@ -74,14 +71,16 @@ W
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
   ;;
 configure)
+  # Debian and Ubuntu keep zic (package tzdata, or libc-bin) in a folder that is not on the PATH of a person
+  zic="$(PATH="$PATH:/usr/sbin" command -v zic)" || stop "this computer lacks zic, the compiler of the time zones"
   # libpgcommon gives its encoding functions private names, so that they do not meet the ones of the shared libpq: there is none here, and libpq.a
   # and the clients take them from libpgcommon by their plain names
   sed -i 's/-DUSE_PRIVATE_ENCODING_FUNCS//' src/common/Makefile src/bin/initdb/Makefile
-  ! grep -rq --include=Makefile -e -DUSE_PRIVATE_ENCODING_FUNCS src || { echo "postgresql: another Makefile asks for the private names" >&2; exit 2; }
+  ! grep -rq --include=Makefile -e -DUSE_PRIVATE_ENCODING_FUNCS src || stop "another Makefile asks for the private names"
   FLAGS="-I$HERE/compat -I$ZLIB -I$L/include"
   WASIXCC_AUTOCONF_WORKAROUNDS=yes CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread -ffile-prefix-map=$TOP=. -ffile-prefix-map=$HERE=." CPPFLAGS="$FLAGS" \
-    LDFLAGS="-pthread -L$ZLIB -L$L/lib" BISON="$NATIVE/bin/bison" FLEX="$NATIVE/bin/flex" ZIC="$(command -v zic || echo /usr/sbin/zic)" \
-    run configure ./configure --host=wasm32-wasmer-wasi --build="$(env -u CC CC_FOR_BUILD=gcc sh config/config.guess)" --prefix="$PRE" --with-template=linux --disable-rpath \
+    LDFLAGS="-pthread -L$ZLIB -L$L/lib" BISON="$NATIVE/bin/bison" FLEX="$NATIVE/bin/flex" ZIC="$zic" \
+    run configure ./configure "${HOST[@]}" --prefix="$PRE" --with-template=linux --disable-rpath \
     --without-readline --without-icu --with-openssl --without-zstd --without-lz4 --with-zlib ${PG_CONFIGURE:-}
   ;;
 server)
@@ -95,7 +94,7 @@ server)
   run modules wcc -O2 -pthread -I"$HERE/compat" -I"$TOP/mods" -Isrc/include -c "$HERE/modules.c" -o "$TOP/mods/modules.o"
   rm -f src/backend/postgres
   run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/mods/modules.o $(tr '\n' ' ' < "$TOP/mods/objects") $TOP/mods/libpq/libpq.a $TOP/mods/libpq/libpgcommon_shlib.a $TOP/mods/libpq/libpgport_shlib.a -Wl,-z,stack-size=8388608"
-  wasm src/backend/postgres || { echo "postgresql: postgres is no wasm file" >&2; exit 4; }
+  is_wasm src/backend/postgres || stop "postgres is no WebAssembly file"
   ;;
 clients)
   touch src/interfaces/libpq/libpq-refs-stamp # a check of the shared libpq
@@ -118,10 +117,10 @@ install)
   cp contrib/unaccent/unaccent.rules contrib/dict_xsyn/xsyn_sample.rules "$S/tsearch_data/"
   cp src/backend/snowball/snowball_create.sql "$S/"
   cp src/backend/snowball/stopwords/*.stop "$S/tsearch_data/"
-  for f in "$D$PRE"/bin/*; do wasm "$f" || { echo "postgresql: $f is no wasm file" >&2; exit 5; }; done
+  for f in "$D$PRE"/bin/*; do is_wasm "$f" || stop "$f is no WebAssembly file"; done
   for f in postgres.bki system_constraints.sql system_functions.sql system_views.sql information_schema.sql sql_features.txt snowball_create.sql \
     postgresql.conf.sample pg_hba.conf.sample errcodes.txt timezone/UTC timezonesets/Default tsearch_data/english.stop psqlrc.sample extension/plpgsql.control extension/pgcrypto.control extension/uuid-ossp.control extension/pg_trgm.control; do
-    [ -s "$S/$f" ] || { echo "postgresql: share/$f is missing" >&2; exit 5; }
+    [ -s "$S/$f" ] || stop "share/$f is missing"
   done
   mkdir -p "$AZCI_STAGE/lib"
   cp -R "$D$PRE/bin" "$AZCI_STAGE/bin"; cp -R "$S" "$AZCI_STAGE/share"
@@ -129,7 +128,7 @@ install)
   modules | while IFS=: read -r l _; do echo "linked into bin/postgres" > "$AZCI_STAGE/lib/$l.so"; done
   # These programs have no asyncify, so the engine copies their stack at a fork. It does that for programs with this mark: a custom section without content
   for f in postgres pg_ctl pg_dump pg_restore pg_basebackup; do printf '\000\022\021wasix.engine_fork' >> "$AZCI_STAGE/bin/$f"; done
-  for f in "$AZCI_STAGE"/bin/*; do ! grep -qa proc_fork "$f" || grep -qa 'wasix[.]engine_fork' "$f" || { echo "postgresql: $f forks and has no mark" >&2; exit 5; }; done
+  for f in "$AZCI_STAGE"/bin/*; do ! grep -qa proc_fork "$f" || grep -qa 'wasix[.]engine_fork' "$f" || stop "$f forks and has no mark"; done
   chmod 0755 "$AZCI_STAGE"/bin/*
   cp COPYRIGHT "$AZCI_STAGE/COPYRIGHT"; cp "$ZLIB/LICENSE" "$AZCI_STAGE/LICENSE.zlib"; cp "$SSL/LICENSE.txt" "$AZCI_STAGE/LICENSE.openssl"
   echo "postgresql-wasix/build.sh: $(ls "$AZCI_STAGE/bin" | tr '\n' ' ')in $AZCI_STAGE/bin"

@@ -512,7 +512,7 @@ mod_decl_excluded() {
       '#['*|'#!['*|'//'*|')'*|']'*|'#'*) top=$((top - 1)) ;;
       *)
         # Also step over interior lines of a multi-line attribute.
-        if printf '%s' "$trimmed" | grep -qE '^[A-Za-z_(]+[A-Za-z0-9_]*[[:space:]]*(=|\()' \
+        if grep -qE '^[A-Za-z_(]+[A-Za-z0-9_]*[[:space:]]*(=|\()' <<< "$trimmed" \
            && [ "$((decl_line - top))" -lt 20 ]; then
           top=$((top - 1))
         else

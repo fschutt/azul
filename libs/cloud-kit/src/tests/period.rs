@@ -20,13 +20,14 @@ use azul_storage::{
     HttpReply, Method,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use num_bigint_dig::BigUint;
 use rsa::{
     pkcs8::{EncodePublicKey, LineEnding},
     pss::{Signature, VerifyingKey},
+    sha2::Sha384,
     signature::Verifier,
-    BigUint, RsaPublicKey,
+    BoxedUint, PublicKey,
 };
-use sha2::Sha384;
 
 use super::{header, json, Fake, Shared, TOKEN};
 use crate::{
@@ -92,8 +93,10 @@ fn big(hex: &str) -> BigUint {
     BigUint::parse_bytes(hex.as_bytes(), 16).unwrap()
 }
 
-fn public_key(n: &str) -> RsaPublicKey {
-    RsaPublicKey::new(big(n), BigUint::from(65_537_u32)).unwrap()
+fn public_key(n: &str) -> PublicKey {
+    let n = big(n).to_bytes_be();
+    let bits = u32::try_from(n.len() * 8).unwrap();
+    PublicKey::new(BoxedUint::from_be_slice(&n, bits).unwrap(), BoxedUint::from(65_537_u64)).unwrap()
 }
 
 /// The issuer's public key as the token server hands it out: SPKI PEM.

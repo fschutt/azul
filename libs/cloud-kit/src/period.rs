@@ -36,10 +36,9 @@ use std::{
 
 use azul_crypto::hash::{blake3_256, hash_parts, HashAlg};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use num_bigint_dig::ModInverse;
+use num_bigint_dig::{BigUint, ModInverse};
 use rsa::{
-    pkcs1::DecodeRsaPublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts, BigUint,
-    RsaPublicKey,
+    pkcs1::DecodeRsaPublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts, PublicKey,
 };
 use serde::{Deserialize, Serialize};
 
@@ -146,14 +145,18 @@ impl fmt::Debug for Blinded {
 pub struct Issuer {
     tier: String,
     year: u32,
-    key: RsaPublicKey,
+    /// The modulus and the public exponent.
+    n: BigUint,
+    e: BigUint,
+    /// The modulus' length in bytes.
+    size: usize,
 }
 
 impl fmt::Debug for Issuer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Issuer")
             .field("key_id", &self.key_id())
-            .field("bits", &self.key.n().bits())
+            .field("bits", &self.n.bits())
             .finish()
     }
 }
@@ -175,18 +178,22 @@ impl Issuer {
                 "the issuer key of {tier}/{year} is no RSA public key of 2048 to 4096 bits"
             ))
         };
-        let key = RsaPublicKey::from_public_key_pem(pem)
-            .or_else(|_| RsaPublicKey::from_pkcs1_pem(pem))
+        let key = PublicKey::from_public_key_pem(pem)
+            .or_else(|_| PublicKey::from_pkcs1_pem(pem))
             .map_err(|_| not_a_key())?;
-        let e = key.e();
-        let exponent_ok = *e == BigUint::from(3_u32) || *e == BigUint::from(65_537_u32);
-        if !(2048..=4096).contains(&(key.size() * 8)) || !exponent_ok {
+        let n = BigUint::from_bytes_be(&key.n_bytes());
+        let e = BigUint::from_bytes_be(&key.e_bytes());
+        let size = key.size();
+        let exponent_ok = e == BigUint::from(3_u32) || e == BigUint::from(65_537_u32);
+        if !(2048..=4096).contains(&(size * 8)) || !exponent_ok {
             return Err(not_a_key());
         }
         Ok(Issuer {
             tier: tier.to_string(),
             year,
-            key,
+            n,
+            e,
+            size,
         })
     }
 
@@ -217,7 +224,7 @@ impl Issuer {
         let randomizer = random::<RANDOMIZER_BYTES>()?;
         let salt = random::<HASH_BYTES>()?;
         let message = token_message(&self.tier, self.year, &nonce);
-        let n = self.key.n();
+        let n = &self.n;
         let encoded = emsa_pss_encode(&prepared_hash(&randomizer, &message), n.bits() - 1, &salt)?;
         let m = BigUint::from_bytes_be(&encoded);
         if inverse(&m, n).is_none() {
@@ -231,12 +238,12 @@ impl Issuer {
                 break (r, r_inverse);
             }
         };
-        let blinded = (m * r.modpow(self.key.e(), n)) % n;
+        let blinded = (m * r.modpow(&self.e, n)) % n;
         Ok(Blinded {
             nonce,
             randomizer,
             inverse: r_inverse,
-            message: STANDARD.encode(pad(&blinded, self.key.size())),
+            message: STANDARD.encode(pad(&blinded, self.size)),
         })
     }
 
@@ -261,11 +268,11 @@ impl Issuer {
         let raw = STANDARD
             .decode(blind_signature.trim())
             .map_err(|_| bad("is not base64"))?;
-        let size = self.key.size();
+        let size = self.size;
         if raw.len() != size {
             return Err(bad(&format!("has {} bytes, not {size}", raw.len())));
         }
-        let n = self.key.n();
+        let n = &self.n;
         let z = BigUint::from_bytes_be(&raw);
         if z >= *n {
             return Err(bad("is not below the key's modulus"));
@@ -326,8 +333,8 @@ impl Issuer {
     /// salt allow. Every other layout (the trailer, the zero bits, the padding, the marker, the
     /// hash) differs from it.
     fn pss_verifies(&self, m_hash: &[u8], signature: &[u8]) -> bool {
-        let n = self.key.n();
-        if signature.len() != self.key.size() {
+        let n = &self.n;
+        if signature.len() != self.size {
             return false;
         }
         let signature = BigUint::from_bytes_be(signature);
@@ -335,7 +342,7 @@ impl Issuer {
             return false;
         }
         let em_bits = n.bits() - 1;
-        let em = pad(&signature.modpow(self.key.e(), n), em_bits.div_ceil(8));
+        let em = pad(&signature.modpow(&self.e, n), em_bits.div_ceil(8));
         let Some(salt) = pss_salt(&em, em_bits) else {
             return false;
         };

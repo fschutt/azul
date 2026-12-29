@@ -1,12 +1,12 @@
 use std::io::Cursor;
 
 use super::*;
-use crate::testkit::{running, test_limits, Scratch};
+use crate::testkit::{ends, pipe, running, test_limits, Scratch, Swapper};
 
 fn folder(scratch: &Scratch) -> Folder {
     let path = scratch.path().join("uploads");
     fs::create_dir_all(&path).unwrap();
-    Folder { path, old: scratch.path().join("old"), keep_free: 0 }
+    Folder { path, old: scratch.path().join("old"), notes: Notes::of(scratch.path(), "blog.test", "uploads"), keep_free: 0 }
 }
 
 fn write(folder: &Folder, path: &str, was: Was, text: &str, date: u64) -> Result<(), ApiError> {
@@ -15,7 +15,7 @@ fn write(folder: &Folder, path: &str, was: Was, text: &str, date: u64) -> Result
 
 /// The files of the listing, without its mark.
 fn named(folder: &Folder) -> String {
-    let text = list(&folder.path).unwrap();
+    let text = list(folder).unwrap();
     let (mark, files) = text.split_once('\n').unwrap();
     assert!(mark.starts_with("mark ") && mark.len() > 10, "{mark}");
     files.to_string()
@@ -45,7 +45,7 @@ fn a_file_is_written_with_its_date_named_read_and_put_away() {
     write(&folder, "2026/12/a b.png", Was::None, "hello", 5_000_000_007).unwrap();
     assert_eq!(named(&folder), "5 5000000007 2026/12/a%20b.png\n");
     let mut text = String::new();
-    open(&folder.path, "2026/12/a b.png").unwrap().read_to_string(&mut text).unwrap();
+    open(&folder.path, "2026/12/a b.png").unwrap().0.read_to_string(&mut text).unwrap();
     assert_eq!(text, "hello");
     write(&folder, "2026/12/a b.png", Was::File(5, 5_000_000_007), "second", 6).unwrap();
     remove(&folder, "2026/12/a b.png", Was::File(6, 6), 1).unwrap();
@@ -114,18 +114,18 @@ fn a_part_that_cannot_be_read_is_an_error_and_another_folder_has_another_mark() 
     let scratch = Scratch::new("files");
     let folder = folder(&scratch);
     write(&folder, "2026/a", Was::None, "x", 1).unwrap();
-    let first = list(&folder.path).unwrap();
-    assert_eq!(list(&folder.path).unwrap(), first, "the mark stays");
+    let first = list(&folder).unwrap();
+    assert_eq!(list(&folder).unwrap(), first, "the mark stays");
     // An administrator reads what nobody may.
     if fs::metadata("/proc/self").is_ok_and(|meta| meta.uid() != 0) {
         fs::set_permissions(folder.path.join("2026"), fs::Permissions::from_mode(0o000)).unwrap();
-        assert!(list(&folder.path).is_err());
+        assert!(list(&folder).is_err());
         fs::set_permissions(folder.path.join("2026"), fs::Permissions::from_mode(0o750)).unwrap();
     }
-    assert!(list(&folder.path.join("none")).is_err());
+    assert!(list(&Folder { path: folder.path.join("none"), ..folder.clone() }).is_err());
     fs::rename(&folder.path, scratch.path().join("elsewhere")).unwrap();
     fs::create_dir(&folder.path).unwrap();
-    assert_ne!(list(&folder.path).unwrap().lines().next(), first.lines().next(), "an empty folder in the place of the disk that is not mounted");
+    assert_ne!(list(&folder).unwrap().lines().next(), first.lines().next(), "an empty folder in the place of the disk that is not mounted");
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn a_path_that_leaves_the_folder_or_goes_through_a_link_is_refused() {
     fs::create_dir_all(scratch.path().join("secret")).unwrap();
     fs::write(scratch.path().join("secret/key"), "k").unwrap();
     std::os::unix::fs::symlink(scratch.path().join("secret"), folder.path.join("way")).unwrap();
-    for path in ["", "/etc/passwd", "../secret/key", "a/../b", "a//b", "./a", "a\nb", &"x".repeat(MOST_PATH + 1), "way/key", ".azrun-part-1-1", MARK, quota::FULL_MARKER] {
+    for path in ["", "/etc/passwd", "../secret/key", "a/../b", "a//b", "./a", "a\nb", &"x".repeat(MOST_PATH + 1), "way/key", ".azrun-part-1-1"] {
         assert!(write(&folder, path, Was::None, "x", 1).is_err(), "{path:?}");
         assert!(open(&folder.path, path).is_none(), "{path:?}");
         assert!(remove(&folder, path, Was::File(1, 1), 1).is_err() || path == "way/key", "{path:?}");
@@ -154,7 +154,7 @@ fn a_file_over_the_quota_or_cut_short_leaves_nothing_behind() {
     assert!(put(&folder, "kept", Was::File(3, 1), 2, 1, 10, &mut Cursor::new(b"abc".to_vec()), 2).is_err());
     assert_eq!(fs::read_dir(&folder.path).unwrap().count(), 1, "no part of a file stays");
     assert_eq!(fs::read_to_string(folder.path.join("kept")).unwrap(), "old");
-    fs::write(folder.path.join(quota::FULL_MARKER), "full").unwrap();
+    folder.notes.say_full(true).unwrap();
     assert_eq!(write(&folder, "more", Was::None, "x", 1).unwrap_err().status, 507);
     assert_eq!(write(&folder, "kept", Was::File(3, 1), "larger", 1).unwrap_err().status, 507);
     write(&folder, "kept", Was::File(3, 1), "sm", 1).unwrap();
@@ -178,5 +178,130 @@ fn a_file_goes_in_and_out_and_away_over_the_socket_before_the_app_is_there() {
     assert_eq!(call("GET", "/v1/files?site=blog.test&folder=uploads", b"").text().lines().count(), 1);
     for bad in ["site=..&folder=uploads", "site=blog.test&folder=../x", "site=blog.test&folder=", "folder=uploads"] {
         assert_eq!(call("GET", &format!("/v1/files?{bad}"), b"").status, 400, "{bad}");
+    }
+}
+
+/// Two sites: the folder `uploads` of the first with the folder `2026` in it, and the folder `2026` of the second. Each has `COUNT` files of the
+/// same names, lengths and dates, so nothing but their text says whose they are.
+fn two_sites(scratch: &Scratch, count: usize) -> (Folder, PathBuf) {
+    let folder = folder(scratch);
+    let foreign = scratch.path().join("other-site/2026");
+    for (at, text) in [(folder.path.join("2026"), "of this site"), (foreign.clone(), "of the other")] {
+        fs::create_dir_all(&at).unwrap();
+        for number in 0..count {
+            fs::write(at.join(number.to_string()), text).unwrap();
+            File::options().write(true).open(at.join(number.to_string())).unwrap().set_modified(UNIX_EPOCH + Duration::from_nanos(5)).unwrap();
+        }
+    }
+    (folder, foreign)
+}
+
+/// A site may write its folder while the runner works in it. What it swaps there never makes the runner read, write or take away a file of another
+/// site.
+#[test]
+fn a_site_that_swaps_a_folder_for_a_link_gets_no_file_of_another_site() {
+    let scratch = Scratch::new("files");
+    let (folder, foreign) = two_sites(&scratch, 1);
+    let app = Swapper::start(&folder.path.join("2026"), &foreign);
+    let mut own = 0;
+    for request in 1..=20_000 {
+        let mut text = String::new();
+        if let Some((mut file, _)) = open(&folder.path, "2026/0") {
+            file.read_to_string(&mut text).unwrap();
+            own += 1;
+        }
+        assert_ne!(text, "of the other", "request {request} got the file of the other site");
+    }
+    assert!(app.stop() > 100 && own > 100, "{own}");
+}
+
+#[test]
+fn a_site_that_swaps_a_folder_for_a_link_puts_no_file_into_the_folder_of_another_site() {
+    let scratch = Scratch::new("files");
+    let (folder, foreign) = two_sites(&scratch, 1);
+    let app = Swapper::start(&folder.path.join("2026"), &foreign);
+    let mut written = 0;
+    for request in 1..=5_000 {
+        written += usize::from(write(&folder, &format!("2026/new-{request}"), Was::None, "x", 1).is_ok());
+        assert_eq!(fs::read_dir(&foreign).unwrap().count(), 1, "request {request} wrote into the folder of the other site");
+    }
+    assert!(app.stop() > 100 && written > 100, "{written}");
+}
+
+#[test]
+fn a_site_that_swaps_a_folder_for_a_link_takes_no_file_of_another_site_away() {
+    const COUNT: usize = 5_000;
+    let scratch = Scratch::new("files");
+    let (folder, foreign) = two_sites(&scratch, COUNT);
+    let app = Swapper::start(&folder.path.join("2026"), &foreign);
+    let mut gone = 0;
+    for request in 0..COUNT {
+        gone += usize::from(remove(&folder, &format!("2026/{request}"), Was::File(12, 5), 10).is_ok());
+        assert!(foreign.join(request.to_string()).exists(), "request {} took the file of the other site away", request + 1);
+    }
+    assert!(app.stop() > 100 && gone > 100, "{gone}");
+}
+
+/// The other site has a file of another length, which no list of this one names.
+#[test]
+fn a_site_that_swaps_a_folder_for_a_link_sees_no_file_of_another_site_in_its_list() {
+    let scratch = Scratch::new("files");
+    let (folder, foreign) = two_sites(&scratch, 3);
+    fs::write(foreign.join("letter"), "a letter of the other site").unwrap();
+    let app = Swapper::start(&folder.path.join("2026"), &foreign);
+    for request in 1..=5_000 {
+        let text = list(&folder).unwrap_or_default();
+        assert!(!text.contains("letter"), "list {request} names the file of the other site: {text}");
+    }
+    assert!(app.stop() > 100);
+}
+
+/// The runner once wrote down in the folder itself which folder it is. A site that put a link in the place of that note had the runner write to where
+/// the link leads.
+#[test]
+fn a_link_with_the_name_of_a_note_of_the_runner_changes_no_file_of_another_site() {
+    let scratch = Scratch::new("files");
+    let (folder, foreign) = two_sites(&scratch, 1);
+    std::os::unix::fs::symlink(foreign.join("0"), folder.path.join(".azrun-folder")).unwrap();
+    let text = list(&folder).unwrap();
+    assert_eq!((fs::read_to_string(foreign.join("0")).unwrap().as_str(), text.contains("azrun-folder")), ("of the other", false));
+}
+
+/// Opening a named pipe waits for whoever writes to it, and a site can make one with any name.
+#[test]
+fn a_named_pipe_holds_no_request() {
+    let scratch = Scratch::new("files");
+    let folder = folder(&scratch);
+    for name in ["a.png", ".azrun-folder"] {
+        pipe(&folder.path.join(name));
+    }
+    let path = folder.path.clone();
+    assert!(ends(move || assert!(open(&path, "a.png").is_none())), "a picture that is a pipe");
+    assert!(ends(move || assert!(!list(&folder).unwrap().contains("a.png"))), "a list");
+}
+
+/// The app takes the folder away after it was opened, and puts a link to another one in its place.
+#[test]
+fn a_file_that_is_being_written_stays_in_the_folder_that_was_opened() {
+    let scratch = Scratch::new("files");
+    let (folder, foreign) = two_sites(&scratch, 1);
+    let (at, name) = place(&folder, "2026/new", Folders::AsTheyAre).unwrap();
+    fs::rename(folder.path.join("2026"), folder.path.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&foreign, folder.path.join("2026")).unwrap();
+    at.new_file(name, 0o640).unwrap();
+    assert!(folder.path.join("moved/new").is_file() && !foreign.join("new").exists());
+    assert_eq!(place(&folder, "2026/new", Folders::Made).err().unwrap().status, 409, "the way goes through a link now");
+}
+
+#[test]
+fn what_is_no_plain_file_of_the_folder_itself_is_not_opened() {
+    let scratch = Scratch::new("files");
+    let (folder, foreign) = two_sites(&scratch, 1);
+    for (to, name) in [("2026/0", "file"), ("2026", "year"), (foreign.join("0").to_str().unwrap(), "out")] {
+        std::os::unix::fs::symlink(to, folder.path.join(name)).unwrap();
+    }
+    assert!(open(&folder.path, "2026/0").is_some());
+    for path in ["file", "year/0", "out", "2026", "none", "2026/none", "../other-site/2026/0"] {
+        assert!(open(&folder.path, path).is_none(), "{path}");
     }
 }

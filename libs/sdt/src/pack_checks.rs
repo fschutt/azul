@@ -13,7 +13,7 @@ use crate::{
     error::{Result, SdtError},
     hashed::{self, keep, Keep},
     pack_walk::{is_allowed, Walked},
-    path::{content_type, is_page, names_file, secret_name},
+    path::{content_type, is_page, names_file, secret_name, SecretName},
     pattern::{expand, Pattern},
     sitemeta::{Hashed, Kind, Rewrite, SiteMeta, Source},
     sitemeta_run::{MountSource, Program},
@@ -556,7 +556,7 @@ pub struct Suspect {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
-    Name(&'static str),
+    Name(SecretName),
     Key(u32),
 }
 
@@ -564,14 +564,14 @@ impl Suspect {
     /// Whether it is a file that no library brings (`.env`, `id_rsa`, `.git/`): one word for all does not let it in.
     #[must_use]
     pub fn is_own(&self) -> bool {
-        matches!(self.why, Why::Name(pattern) if pattern != "*.pem")
+        matches!(self.why, Why::Name(name) if !name.comes_with_libraries())
     }
 
     /// The file with the reason, for a list.
     #[must_use]
     pub fn text(&self) -> String {
         match self.why {
-            Why::Name(pattern) => format!("{} (it matches {pattern})", self.shown),
+            Why::Name(name) => format!("{} (it matches {})", self.shown, name.pattern()),
             Why::Key(line) => format!("{} (a private key on line {line})", self.shown),
         }
     }
@@ -591,7 +591,7 @@ pub fn refuse_suspects(suspects: &[Suspect]) -> Result<()> {
     let detail = if suspects.len() == 1 {
         let (shown, path) = (&first.shown, &first.path);
         match first.why {
-            Why::Name(pattern) => format!("{shown} looks like a secret (it matches {pattern}): leave it out with [package] exclude = [\"{path}\"], or put it in on purpose with allow = [\"{path}\"] in [package] (or --allow {path})"),
+            Why::Name(name) => format!("{shown} looks like a secret (it matches {}): leave it out with [package] exclude = [\"{path}\"], or put it in on purpose with allow = [\"{path}\"] in [package] (or --allow {path})", name.pattern()),
             Why::Key(line) => format!("{shown} line {line}: holds a private key; keep the key outside the folder, leave the file out with [package] exclude, or put it in on purpose with allow = [\"{path}\"] in [package]"),
         }
     } else {
@@ -658,10 +658,12 @@ pub(crate) fn why_suspect(path: &str, content: Option<&[u8]>) -> Option<Why> {
     let Some(bytes) = content else { return name.map(Why::Name) };
     match name {
         // The list of authorities that a library brings.
-        Some("*.pem") if is_public_pem(bytes) => None,
+        Some(SecretName::Pem) if is_public_pem(bytes) => None,
         // The public half of a key, or a part of a program that has such a name.
-        Some("id_*") if is_no_key(bytes) => None,
-        Some(pattern) => Some(Why::Name(pattern)),
+        Some(SecretName::SshKey | SecretName::KeyFile) if is_no_key(bytes) => None,
+        // Keynote writes a talk as a zip.
+        Some(SecretName::KeyFile) if bytes.starts_with(b"PK\x03\x04") => None,
+        Some(name) => Some(Why::Name(name)),
         None => private_key_line(bytes).map(Why::Key),
     }
 }

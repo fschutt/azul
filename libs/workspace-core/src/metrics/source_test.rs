@@ -11,7 +11,7 @@ use super::{
     source_domains::{days_until, role_code, samples_of, DomainsSource, Expiry, NoExpiry, RdapExpiry},
     source_drive::{self, DriveSource},
     source_mail::{self, MailSource},
-    source_other::{page_readings, runner_readings, NoPages, NoRunners, NoStorage, PageReading, PagesApi, PagesSource, Reach, RunnerReading, RunnersApi, RunnersSource, StorageApi, StorageReading, StorageSource, WorkspaceSource},
+    source_other::{page_readings, runner_readings, NoPages, NoRunners, NoStorage, NoWatch, PageReading, PagesApi, PagesSource, Reach, RunnerReading, RunnersApi, RunnersSource, StorageApi, StorageReading, StorageSource, WatchApi, WatchSource, WorkspaceSource},
     source_server::{self, Sampler, ServerSource},
     testkit::{ok, target, FakeSsh, Ports, NOW},
 };
@@ -366,10 +366,31 @@ fn pages_runners_and_storage_give_their_readings_or_say_they_are_not_set_up() {
         (PagesSource(Arc::new(NoPages)).collect(&ctx), "azworkspace-gap-pages-none"),
         (RunnersSource(Arc::new(NoRunners)).collect(&ctx), "azworkspace-gap-runners-none"),
         (StorageSource(Arc::new(NoStorage)).collect(&ctx), "azworkspace-gap-storage-none"),
+        (WatchSource(Arc::new(NoWatch)).collect(&ctx), "azworkspace-gap-watch-none"),
     ] {
         assert!(got.samples.is_empty());
         assert_eq!((got.gaps[0].kind, got.gaps[0].why.key.as_str()), (GapKind::NotAvailable, key));
     }
+}
+
+struct Boards(Vec<&'static str>);
+
+impl WatchApi for Boards {
+    fn read(&self) -> Outcome<Vec<azlin_watch::board::Board>> {
+        Ok(self.0.iter().map(|text| azlin_watch::board::Board::parse(text).unwrap()).collect())
+    }
+}
+
+#[test]
+fn a_server_has_the_worst_alert_that_nobody_looked_at_and_a_silent_watch_is_a_fault() {
+    let one = r#"{"v":1,"network":"n","servers":[{"id":"1","name":"a","life":{"t":"silent","since_ms":1},"approved":{"t":"not-yet"}},{"id":"2","name":"b","life":{"t":"this-server"},"approved":{"t":"not-yet"}},{"id":"3","name":"c","life":{"t":"off"},"approved":{"t":"not-yet"}}],
+        "alerts":[{"id":"x","server":"b","about":"b","at_ms":1,"came_ms":1,"weight":"warning","kind":"changed","sentence":"s","times":1,"is_seen":false,"rings":true},{"id":"y","server":"b","about":"c","at_ms":1,"came_ms":1,"weight":"critical","kind":"changed","sentence":"s","times":1,"is_seen":true,"rings":false}]}"#;
+    let two = r#"{"v":1,"network":"m","servers":[{"id":"2","name":"b","life":{"t":"heard","ms_ago":4},"approved":{"t":"not-yet"}}],
+        "alerts":[{"id":"z","server":"b","about":"b","at_ms":1,"came_ms":1,"weight":"critical","kind":"changed","sentence":"s","times":1,"is_seen":false,"rings":true}]}"#;
+    let got = WatchSource(Arc::new(Boards(vec![one, two]))).collect(&Context::at(NOW)).samples;
+    let of = |metric: &str, name: &str| value(&got, metric, Some(("member", name)));
+    assert_eq!(["a", "b", "c"].map(|name| of("watch.alert", name)), [Some(0.0), Some(2.0), Some(0.0)]);
+    assert_eq!(["a", "b", "c"].map(|name| of("watch.silent", name)), [Some(1.0), Some(0.0), None], "no watch runs on the last one");
 }
 
 #[test]
@@ -419,7 +440,7 @@ fn a_label_is_added_to_every_sample_and_replaces_one_of_the_same_name() {
     assert!(labelled.iter().all(|s| s.key.label("server") == Some("srv-1")));
     assert_eq!(labelled[0].key.labels.len(), 1);
     assert_eq!(Gap::not_available(Part::Mail, "mail:x", "queue", Words::new("k")).kind, GapKind::NotAvailable);
-    assert_eq!(Part::ALL.len(), 8);
+    assert_eq!(Part::ALL.len(), 9);
     assert_eq!(Part::Drive.words_key(), "azworkspace-part-drive");
 }
 

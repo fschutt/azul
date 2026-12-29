@@ -760,6 +760,13 @@ static W6: &[Allow] = &[
          does not link azul-dll, so it has its own beside azul_dll::env",
     ),
     Allow::exactly(
+        "doc/src/reftest/autodebug.rs",
+        NAME,
+        2,
+        "not a read: two names in the list of variables that the started Chrome gets (its fonts); \
+         libs/run-program takes them from the process when it starts the program",
+    ),
+    Allow::exactly(
         "doc/src/reftest/pipeline.rs",
         WRITE,
         1,

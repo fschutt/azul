@@ -45,6 +45,7 @@ pub fn describe(words: &Words) -> String {
         "azworkspace-ssh-user-invalid" => "the user is not a name that ssh takes".to_string(),
         "azworkspace-ssh-port-invalid" => "the ssh port is not from 1 to 65535".to_string(),
         "azworkspace-ssh-key-write-failed" => format!("the known_hosts file in {} cannot be written", get("folder")),
+        "azworkspace-ssh-known-hosts-unread" => format!("the known servers in {} cannot be read: {}", get("file"), get("why")),
         "azworkspace-ssh-failed" => format!("ssh to {} as {} failed", get("host"), get("user")),
         "azproxy-key-in-store" => "the key of this server is kept in the key store of AzWorkspace, and this program reads a key from a file. Use AzWorkspace for this server, or install it again with --key FILE".to_string(),
         _ => words.to_string(),
@@ -94,6 +95,7 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
             let path = output.stderr.lines().find_map(|line| line.strip_prefix("AZ-LINK=")).unwrap_or("a folder");
             ("link", format!("{path} on the server is a link, and a folder of the proxy is never a link: the service user made it, or something else did. Look at it on the server (ls -ld {path}), and take the link away if it is not yours"))
         }
+        "sites-unread" => ("sites-unread", "the folder of the websites is on the server, and the user of the proxy cannot read it".to_string()),
         "sites-full" => ("sites-full", format!("the proxy serves {} sites already, the most it takes (setting sites): take one away first", crate::limits::Limits::default().sites)),
         other if !other.is_empty() => ("script", format!("the script said {other}")),
         // The azproxy of the server says that it can be tried again: nobody knows more than that.

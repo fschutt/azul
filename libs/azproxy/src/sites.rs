@@ -15,6 +15,7 @@
 
 use std::{
     collections::BTreeMap,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -22,7 +23,7 @@ use std::{
     },
 };
 
-use crate::{kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared};
+use crate::{http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -51,6 +52,39 @@ pub struct Sites {
     count_keys: OnceLock<Arc<crate::numbers::key::Keys>>,
     /// The way in of the deploy keys.
     uploads: Arc<crate::deploykey::door::Uploads>,
+    /// How many request bodies each address is sending now, counted over all listeners.
+    bodies: Arc<crate::server::AddressCounts>,
+}
+
+/// Where a link leads that an app builds from the `Host` header of a request ([`Sites::leads`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leads {
+    /// To a site on this server: a site runs under this name, or the signed file of a site lists it.
+    KnownName,
+    /// To the public address of this server at which the request arrived.
+    OwnAddress,
+    /// To this computer or its local network: `localhost`, `box.lan`, `192.168.1.5`.
+    NearHere,
+    /// Anywhere else: `evil.example`, `203.0.113.7`.
+    Stranger,
+}
+
+/// Whether a visitor is in the local network of this server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    /// On this computer or in its network.
+    Near,
+    /// On the internet, or at an address that this server does not know.
+    Far,
+}
+
+impl Caller {
+    /// `address` is the address of the connection, or the one that a balancer listed in `proxy-from` reports. A request that went through another proxy
+    /// counts as far: with a tunnel program on this computer, every visitor arrives from 127.0.0.1.
+    #[must_use]
+    pub fn of(address: Option<IpAddr>, head: &[u8]) -> Caller {
+        if address.is_some_and(is_near) && !crate::http::is_passed_on(head) { Caller::Near } else { Caller::Far }
+    }
 }
 
 /// What the plain listener does with a request.
@@ -155,6 +189,12 @@ impl Sites {
         &self.uploads
     }
 
+    /// The bodies of requests that are on their way, for each address.
+    #[must_use]
+    pub fn bodies(&self) -> &Arc<crate::server::AddressCounts> {
+        &self.bodies
+    }
+
     /// The WebSockets of the pages of all sites.
     #[must_use]
     pub fn line(&self) -> &Arc<crate::line::Line> {
@@ -228,6 +268,57 @@ impl Sites {
             (Some(only), None) => Route::Site(Arc::clone(only)),
             _ => Route::Foreign,
         }
+    }
+
+    /// Where a link to `host` leads, for a request that arrived at the address `local`. Many apps build links from the `Host` header, also the one in
+    /// the mail for a new password. If somebody asks for that mail with `Host: evil.example`, the person who clicks sends the secret of the link there.
+    #[must_use]
+    pub fn leads(&self, host: &HostSaid, local: Option<IpAddr>) -> Leads {
+        static NEAR: [&str; 5] = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
+        match host {
+            HostSaid::Name(name) => {
+                let listed = |shared: &Arc<Shared>| shared.get().and_then(|site| site.meta.as_ref().map(|meta| meta.site.hosts.contains(name))) == Some(true);
+                if self.get(name).is_some() || self.read().values().any(listed) {
+                    Leads::KnownName
+                } else if !name.contains('.') || NEAR.iter().any(|end| name.ends_with(end)) {
+                    Leads::NearHere
+                } else {
+                    Leads::Stranger
+                }
+            }
+            HostSaid::Address(address) => {
+                // The listener for both kinds has an IPv4 address in the form of IPv6.
+                let address = address.to_canonical();
+                // First whether it is near: behind a router the own address is one of a private network, and for a visitor from outside it is
+                // a machine in his.
+                if is_near(address) {
+                    Leads::NearHere
+                } else if local.is_some_and(|local| local.to_canonical() == address) {
+                    Leads::OwnAddress
+                } else {
+                    Leads::Stranger
+                }
+            }
+        }
+    }
+
+    /// Whether the app of the only site on the plain listener gets a request with this `host`. A local name counts for visitors of the local network:
+    /// for somebody on the internet, a link to `192.168.1.5` opens a device in his own home.
+    #[must_use]
+    pub fn asks_app(&self, host: &HostSaid, local: Option<IpAddr>, caller: Caller) -> bool {
+        match self.leads(host, local) {
+            Leads::KnownName | Leads::OwnAddress => true,
+            Leads::NearHere => caller == Caller::Near,
+            Leads::Stranger => false,
+        }
+    }
+}
+
+/// Whether an address is a local one: loopback, private or link-local, such as `127.0.0.1`, `192.168.1.5` or `fe80::1`.
+fn is_near(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
 

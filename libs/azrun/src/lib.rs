@@ -72,7 +72,11 @@ pub mod logs;
 #[cfg(feature = "runner")]
 pub mod mounts;
 #[cfg(feature = "runner")]
+pub mod notes;
+#[cfg(feature = "runner")]
 pub mod outside;
+#[cfg(feature = "runner")]
+pub mod passes;
 #[cfg(feature = "runner")]
 pub mod people;
 #[cfg(feature = "runner")]

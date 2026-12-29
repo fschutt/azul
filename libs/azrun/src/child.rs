@@ -114,12 +114,14 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
         Ok(child)
     };
     let (mut child, place) = place.start(caps, start, &|refused| logs.line("runner", refused))?;
-    let refused = match heard.take().map(|ear| ear.count(refusals_of(logs))) {
+    let refused = match heard.take().map(|ear| ear.count(child.id(), refusals_of(logs))) {
         None => None,
         Some(Ok(watching)) => Some(watching),
+        // Without the watch the app gets no port, so its start ends here, with the reason.
         Some(Err(error)) => {
-            logs.line("runner", &format!("nobody counts what process {} is refused by the system: {error}", child.id()));
-            None
+            sys::signal_group(child.id(), true);
+            child.wait()?;
+            return Err(io::Error::new(error.kind(), format!("the walls of the app: {error}")));
         }
     };
     if let Err(error) = crate::room::ends_first(child.id(), crate::room::Mark::OfAnApp) {
@@ -269,7 +271,7 @@ impl Drop for Spawned {
 /// The resident memory of a process in KiB, read from `/proc/PID/status`.
 #[must_use]
 pub fn rss_kib(pid: u32) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let text = crate::room::text_of(format!("/proc/{pid}/status")).ok()?;
     let line = text.lines().find(|line| line.starts_with("VmRSS:"))?;
     line.split_whitespace().nth(1)?.parse().ok()
 }

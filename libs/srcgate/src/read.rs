@@ -143,7 +143,8 @@ fn declared_targets(package: &Path) -> Vec<PathBuf> {
 fn crates_of(dir: &Path) -> Result<Vec<(PathBuf, Vec<PathBuf>)>, String> {
     let is_src = |d: &Path| d.join("lib.rs").is_file() || d.join("main.rs").is_file();
     let is_package = |p: &Path| p.join("Cargo.toml").is_file() && is_src(&p.join("src"));
-    if is_src(dir) {
+    // a package can have a `main.rs` of its own beside its `src`, as `dll` has
+    if is_src(dir) && !is_package(dir) {
         // a `src` folder named as the root: the manifest beside it is read for its declared targets
         let mut t = targets(dir);
         for declared in dir.parent().map(declared_targets).unwrap_or_default() {

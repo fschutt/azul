@@ -11,8 +11,7 @@
 # All four are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
 #
 # The commit is fetched by its full id from https://github.com/fschutt/azul. The compilers: rustc of rust-toolchain.toml with
-# the two musl targets, its own rust-lld, and the clang of the host for the C code of the allocator, with the headers of the
-# two musl-dev packages of Ubuntu below (pinned by SHA-256).
+# the two musl targets, its own rust-lld, and for the C code the pinned clang and headers of libs/azci-tools/install/pinned-cc.sh.
 # WORK (default ~/warm/azproxy-release) keeps the checkout and the headers between runs, never what was compiled; JOBS (default 4) is
 # cargo's -j. Before a release is signed the same commit is built on a second host, and the "file" lines of both built.txt compared. They
 # are equal also when the user, the home folder and WORK are other ones: no path of the build host is in the programs. The compilers have to
@@ -34,28 +33,15 @@ WORK="${WORK:-$HOME/warm/azproxy-release}"
 JOBS="${JOBS:-4}"
 CARGO_FILES="${CARGO_HOME:-$HOME/.cargo}"
 case "$WORK$CARGO_FILES" in *[[:space:]=]*) die "WORK and the folder of cargo must have no space and no = in their paths" ;; esac
-mkdir -p "$WORK/deb"
+mkdir -p "$WORK"
+WORK="$(cd "$WORK" && pwd)"
 # a script over ssh has no login shell: the tools of rustup are named here
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
-for tool in cargo rustup git clang curl dpkg-deb sha256sum readelf od flock python3; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
+for tool in cargo rustup git cc curl dpkg-deb sha256sum readelf od flock python3 tar xz; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
 FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
 [ "$FREE" -ge 6000 ] || die "$FREE MiB are free; the build needs 6000"
 exec 9> "$WORK/lock"
 flock -n 9 || die "another build runs in $WORK"
-
-# the C headers of musl, one folder for each processor
-headers() { # ARCH URL SHA256
-  local file="$WORK/deb/musl-dev-$1.deb"
-  if [ ! -f "$file" ] || ! echo "$3  $file" | sha256sum -c --quiet - 2> /dev/null; then
-    curl -fsSL --retry 3 -o "$file.part" "$2"
-    echo "$3  $file.part" | sha256sum -c --quiet - || die "$2 is not the pinned package"
-    mv "$file.part" "$file"
-  fi
-  rm -rf "$WORK/musl-$1"
-  dpkg-deb -x "$file" "$WORK/musl-$1"
-}
-headers x86_64 http://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl-dev_1.2.4-2_amd64.deb 4b451ecb6a0f8469883058cf22a807f3bd9cc16d115cc08b7efc35fe8eb44db2
-headers aarch64 http://ports.ubuntu.com/ubuntu-ports/pool/universe/m/musl/musl-dev_1.2.4-2_arm64.deb 56e4fa8e6fcd2825ca9e262e8807d2038d4a0e91274bd51fce1653b219f5ae92
 
 SRC="$WORK/src"
 [ -d "$SRC/.git" ] || { git init -q "$SRC"; git -C "$SRC" remote add origin https://github.com/fschutt/azul; }
@@ -64,6 +50,9 @@ git -C "$SRC" checkout -q -f --detach "$SHA"
 git -C "$SRC" clean -q -ffdx
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$SHA" ] || die "the checkout is not $SHA"
 cd "$SRC"
+# the C compiler and the headers of musl, the same files on every host
+. libs/azci-tools/install/pinned-cc.sh
+pinned_cc_fetch
 pinned="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 [ -n "$pinned" ] && [ "$(rustc --version | cut -d' ' -f2)" = "$pinned" ] || die "the compiler is $(rustc --version), and rust-toolchain.toml names ${pinned:-none}"
 
@@ -79,18 +68,8 @@ export CARGO_PROFILE_RELEASE_PANIC=unwind CARGO_PROFILE_RELEASE_DEBUG=false CARG
 SOURCE_DATE_EPOCH="$(git -C "$SRC" log -1 --format=%ct)"
 export SOURCE_DATE_EPOCH
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/null
-for arch in x86_64 aarch64; do
-  include="$WORK/musl-$arch/usr/include/$arch-linux-musl"
-  [ -f "$include/stdio.h" ] || die "no musl headers in $include"
-  wrapper="$WORK/cc-$arch"
-  more=""
-  # the atomics of the C code are made inline: the helper functions for them are in no library of a static program
-  [ "$arch" = x86_64 ] || more="-mno-outline-atomics"
-  more="$more -ffile-prefix-map=$CARGO_FILES=/cargo -ffile-prefix-map=$WORK=/build"
-  printf '#!/bin/sh\nexec clang --target=%s-linux-musl -nostdlibinc -isystem %s %s "$@"\n' "$arch" "$include" "$more" > "$wrapper"
-  chmod 0755 "$wrapper"
-  export "CC_${arch}_unknown_linux_musl=$wrapper" "AR_${arch}_unknown_linux_musl=$(command -v llvm-ar || command -v ar)"
-done
+pinned_cc_for x86_64
+pinned_cc_for aarch64
 # The paths of sources stand in the programs (the place of a panic). The last one that fits counts.
 paths="--remap-path-prefix=$CARGO_FILES=/cargo --remap-path-prefix=$WORK=/build --remap-path-prefix=$CARGO_TARGET_DIR=/build/target"
 # The linker of rustc, not that of the host, which knows only the processor of the host.
@@ -143,7 +122,7 @@ level="$(sed -n 's/^pub const CLIENT_LEVEL: u32 = \([0-9]*\);$/\1/p' libs/azprox
   echo "version $version"
   echo "client-level $level"
   rustc --version
-  echo "clang $(clang -dumpversion)"
+  echo "clang $CC_NAME"
   for file in "$OUT"/azproxy-*; do echo "file $(basename "$file") $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file")"; done
 } > "$OUT/built.txt.part"
 mv "$OUT/built.txt.part" "$OUT/built.txt"

@@ -8,6 +8,7 @@
 
 use core::ffi::c_void;
 
+use crate::desktop::system_tool::Questions;
 use azul_css::{
     accessibility::AccessibilityPreferences,
     accessibility_raw::RawMacos,
@@ -607,13 +608,14 @@ pub(crate) fn discover_timed(
     };
 
     // ── CLI-based fallback discovery ────────────────────────────────────
-    discover_macos_cli_extras(&mut style, known_languages, native_appearance);
+    let questions = &Questions::new();
+    discover_macos_cli_extras(questions, &mut style, known_languages, native_appearance);
 
     startup.mark("style:cli_extras");
     // OS version: if native detection did not set it, try sw_vers
     if style.os_version == OsVersion::MACOS_SONOMA {
         // Native detection defaults unknown versions to `MACOS_SONOMA`; refine via CLI if needed.
-        let cli_version = detect_macos_version();
+        let cli_version = detect_macos_version(questions);
         if cli_version != OsVersion::MACOS_SONOMA {
             style.os_version = cli_version;
         }
@@ -626,10 +628,10 @@ pub(crate) fn discover_timed(
     {
         let mut preferences = style.preferences;
         preferences.reduced_motion = azul_css::accessibility::SettingState::from_bool(
-            detect_macos_reduced_motion() == BoolCondition::True,
+            detect_macos_reduced_motion(questions) == BoolCondition::True,
         );
         preferences.contrast = azul_css::accessibility_raw::contrast_of(Some(
-            detect_macos_high_contrast() == BoolCondition::True,
+            detect_macos_high_contrast(questions) == BoolCondition::True,
         ));
         style.set_preferences(preferences);
     }
@@ -649,60 +651,19 @@ pub(crate) fn discover_timed(
 
 // ── CLI fallback helpers ────────────────────────────────────────────────────
 
-/// Spawn a subprocess and return its stdout as a trimmed `String`.
-/// Returns `Err(())` if the process fails, times out, or returns non-zero.
-fn run_command_with_timeout(
-    program: &str,
-    args: &[&str],
-    timeout: core::time::Duration,
-) -> Result<String, ()> {
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new(program)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| ())?;
-
-    // Simple polling-based timeout
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return Err(());
-                }
-                let output = child.wait_with_output().map_err(|_| ())?;
-                let s = String::from_utf8(output.stdout).map_err(|_| ())?;
-                return Ok(s.trim().to_string());
-            }
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    return Err(());
-                }
-                std::thread::sleep(core::time::Duration::from_millis(5));
-            }
-            Err(_) => return Err(()),
-        }
-    }
-}
-
 /// Fill in SystemStyle fields from `defaults read` CLI commands.
 ///
 /// Only overwrites fields that have not already been set by native discovery.
 fn discover_macos_cli_extras(
+    questions: &Questions,
     style: &mut SystemStyle,
     known_languages: &[azul_css::system::SystemLanguage],
     native_appearance: bool,
 ) {
-    let timeout = core::time::Duration::from_millis(500);
 
     // Dark mode fallback when `NSApplication.effectiveAppearance` could not be read.
     if !native_appearance && style.mode == DarkLightMode::Light {
-        if let Ok(val) =
-            run_command_with_timeout("defaults", &["read", "-g", "AppleInterfaceStyle"], timeout)
+        if let Some(val) = questions.ask("defaults", &["read", "-g", "AppleInterfaceStyle"])
         {
             if val.eq_ignore_ascii_case("Dark") {
                 *style = defaults::macos_modern_dark();
@@ -713,8 +674,7 @@ fn discover_macos_cli_extras(
 
     // ── Accent color ────────────────────────────────────────────────────
     if style.colors.accent == OptionColorU::None {
-        if let Ok(val) =
-            run_command_with_timeout("defaults", &["read", "-g", "AppleAccentColor"], timeout)
+        if let Some(val) = questions.ask("defaults", &["read", "-g", "AppleAccentColor"])
         {
             if let Ok(code) = val.parse::<i32>() {
                 let (r, g, b) = match code {
@@ -735,8 +695,7 @@ fn discover_macos_cli_extras(
 
     // ── Selection / highlight color ─────────────────────────────────────
     if style.colors.selection_background == OptionColorU::None {
-        if let Ok(val) =
-            run_command_with_timeout("defaults", &["read", "-g", "AppleHighlightColor"], timeout)
+        if let Some(val) = questions.ask("defaults", &["read", "-g", "AppleHighlightColor"])
         {
             // Format: "R G B" as floats 0.0-1.0, e.g. "0.698 0.843 1.000"
             let parts: Vec<&str> = val.split_whitespace().collect();
@@ -760,18 +719,16 @@ fn discover_macos_cli_extras(
     // ── Locale / language ───────────────────────────────────────────────
     if style.language.id.as_str().is_empty() {
         style.language = azul_css::system::SystemLanguage::resolve(
-            detect_language_macos().as_str(),
+            detect_language_macos(questions).as_str(),
             known_languages,
         );
     }
 }
 
 /// Detects the macOS version via `sw_vers -productVersion`, falling back to `MACOS_SONOMA`.
-fn detect_macos_version() -> OsVersion {
-    let timeout = core::time::Duration::from_millis(500);
-    let version_str = match run_command_with_timeout("sw_vers", &["-productVersion"], timeout) {
-        Ok(s) => s,
-        Err(()) => return OsVersion::MACOS_SONOMA,
+fn detect_macos_version(questions: &Questions) -> OsVersion {
+    let Some(version_str) = questions.ask("sw_vers", &["-productVersion"]) else {
+        return OsVersion::MACOS_SONOMA;
     };
 
     // Parse "Major.Minor.Patch" or "Major.Minor"
@@ -804,27 +761,17 @@ fn detect_macos_version() -> OsVersion {
 }
 
 /// Detect whether the user has enabled "Reduce motion" via the CLI.
-fn detect_macos_reduced_motion() -> BoolCondition {
-    let timeout = core::time::Duration::from_millis(500);
-    match run_command_with_timeout(
-        "defaults",
-        &["read", "com.apple.universalaccess", "reduceMotion"],
-        timeout,
-    ) {
-        Ok(val) if val.trim() == "1" => BoolCondition::True,
+fn detect_macos_reduced_motion(questions: &Questions) -> BoolCondition {
+    match questions.ask("defaults", &["read", "com.apple.universalaccess", "reduceMotion"]) {
+        Some(val) if val.trim() == "1" => BoolCondition::True,
         _ => BoolCondition::False,
     }
 }
 
 /// Detect whether the user has enabled "Increase contrast" via the CLI.
-fn detect_macos_high_contrast() -> BoolCondition {
-    let timeout = core::time::Duration::from_millis(500);
-    match run_command_with_timeout(
-        "defaults",
-        &["read", "com.apple.universalaccess", "increaseContrast"],
-        timeout,
-    ) {
-        Ok(val) if val.trim() == "1" => BoolCondition::True,
+fn detect_macos_high_contrast(questions: &Questions) -> BoolCondition {
+    match questions.ask("defaults", &["read", "com.apple.universalaccess", "increaseContrast"]) {
+        Some(val) if val.trim() == "1" => BoolCondition::True,
         _ => BoolCondition::False,
     }
 }
@@ -832,11 +779,10 @@ fn detect_macos_high_contrast() -> BoolCondition {
 /// Detect the system language from `defaults read -g AppleLocale`,
 /// falling back to `AppleLanguages` array.  Returns a BCP 47 string
 /// (e.g. "de-DE"), or an empty string on failure.
-fn detect_language_macos() -> AzString {
-    let timeout = core::time::Duration::from_millis(500);
+fn detect_language_macos(questions: &Questions) -> AzString {
 
     // Try AppleLocale first: returns e.g. "de_DE"
-    if let Ok(val) = run_command_with_timeout("defaults", &["read", "-g", "AppleLocale"], timeout) {
+    if let Some(val) = questions.ask("defaults", &["read", "-g", "AppleLocale"]) {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
             let bcp47 = trimmed.replace('_', "-");
@@ -845,8 +791,7 @@ fn detect_language_macos() -> AzString {
     }
 
     // Fallback: AppleLanguages array, e.g. '(\n    "en-US",\n    "de-DE"\n)'
-    if let Ok(val) =
-        run_command_with_timeout("defaults", &["read", "-g", "AppleLanguages"], timeout)
+    if let Some(val) = questions.ask("defaults", &["read", "-g", "AppleLanguages"])
     {
         // Extract the first quoted language tag
         for line in val.lines() {

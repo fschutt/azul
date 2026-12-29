@@ -57,10 +57,6 @@ fn a_process_reaches_its_own_folders_and_nothing_of_another_site() {
 
 #[test]
 fn a_process_uses_the_ports_that_are_its_own() {
-    if sys::landlock_version() < 4 {
-        leave_out(Needs::Landlock, "the ports need its version 4");
-        return;
-    }
     if !Path::new("/usr/bin/python3").exists() {
         leave_out(Needs::Python, "/usr/bin/python3");
         return;
@@ -74,10 +70,11 @@ fn a_process_uses_the_ports_that_are_its_own() {
     let python = fs::canonicalize("/usr/bin/python3").unwrap();
     let shell = fs::canonicalize("/bin/sh").unwrap();
     let walls = Walls { run: vec![shell, python.clone()], read: vec!["/usr".into()], write: vec![dir.join("run")], bind: vec![free], connect: vec![ports[0]] };
-    let program = "import socket,sys\nfor kind, port in (('to', int(sys.argv[1])), ('to', int(sys.argv[2])), ('on', int(sys.argv[3])), ('on', 0)):\n    s = socket.socket()\n    try:\n        s.connect(('127.0.0.1', port)) if kind == 'to' else s.bind(('127.0.0.1', port)); print('good', end=' ')\n    except PermissionError: print('kept', end=' ')\nprint('end')";
+    let program = "import socket, sys\ndoor, closed, own = sys.argv[1:]\nfor kind, at, port in (('to', '127.0.0.1', door), ('to', '127.0.0.1', closed), ('to', '127.0.0.2', door), ('to', '0.0.0.0', door), ('on', '0.0.0.0', own), ('on', '127.0.0.1', closed), ('on', '127.0.0.1', '0'), ('on', '192.0.2.7', own)):\n    s = socket.socket()\n    try:\n        if kind == 'to': s.connect((at, int(port))); print('good', end=' ')\n        else: s.bind((at, int(port))); s.listen(); print('on', s.getsockname()[0], end=' ')\n    except PermissionError: print('kept', end=' ')\nprint('end')";
     fs::write(dir.join("run/p.py"), program).unwrap();
     let said = run(dir, walls, &format!("exec {} -I -S p.py {} {} {free}", python.display(), ports[0], ports[1]));
-    assert!(said.contains("good kept good kept end"), "{said}");
+    // `0.0.0.0` is every address of the machine: the app gets the one that only programs of the machine reach
+    assert!(said.contains("good kept kept kept on 127.0.0.1 kept kept kept end"), "{said}");
 }
 
 /// The socket of the runner belongs to the user of the apps, and Landlock lets a connection to it through: the filter does not.
@@ -148,9 +145,23 @@ fn the_engine_that_tries_calls() {
     if std::env::var(TRIES).is_err() {
         return;
     }
-    // SAFETY: two calls that are refused before they do anything.
-    let errors = unsafe { [libc::syscall(libc::SYS_ptrace, 0, 0, 0, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0)] }.map(|done| if done < 0 { "refused" } else { "OPEN" });
+    let parent = std::os::unix::process::parent_id();
+    // SAFETY: calls that are refused before they do anything; the signal 0 would only ask whether another one may be sent.
+    let errors = unsafe { [libc::syscall(libc::SYS_ptrace, 0, 0, 0, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0), libc::syscall(libc::SYS_tgkill, parent, parent, 0)] }.map(|done| if done < 0 { "refused" } else { "OPEN" });
     println!("tried {}", errors.join(" "));
+    // `listen` without a `bind` before it would take a free port on every address. A pair of datagram sockets could send to any socket of this machine.
+    let error = |done: libc::c_long| if done < 0 { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) } else { 0 };
+    // SAFETY: the calls get numbers and one array of two numbers that lives as long as they run.
+    let (v4, v6, pair) = unsafe {
+        let listen = |family: libc::c_int| {
+            let socket = libc::syscall(libc::SYS_socket, family, libc::SOCK_STREAM, 0);
+            assert!(socket >= 0, "a socket of the family {family}");
+            error(libc::syscall(libc::SYS_listen, socket, 1))
+        };
+        let mut two = [0 as libc::c_int; 2];
+        (listen(libc::AF_INET), listen(libc::AF_INET6), error(libc::syscall(libc::SYS_socketpair, libc::AF_UNIX, libc::SOCK_DGRAM, 0, two.as_mut_ptr())))
+    };
+    println!("listen {v4} {v6} pair {pair}");
 }
 
 #[test]
@@ -166,11 +177,14 @@ fn what_an_engine_never_needs_is_refused_counted_and_said() {
     let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
     let _ = child.wait_for(Duration::from_secs(20), Duration::from_secs(1));
     let said = logs.tail(100).join("\n");
-    assert!(said.contains("tried refused refused refused"), "{said}");
+    assert!(said.contains("tried refused refused refused refused"), "{said}");
+    assert!(said.contains(&format!("listen {0} {0} pair {1}", libc::EACCES, libc::EAFNOSUPPORT)), "{said}");
     assert_eq!(said.matches("a socket of the family 38").count(), 1, "each kind is said once: {said}");
     let view = logs.refusals.view();
-    assert_eq!(view["all"], 3, "{view}");
-    assert!(view["kinds"].as_array().unwrap().iter().any(|kind| kind["name"] == "ptrace" && kind["times"] == 1), "{view}");
+    // the signal is refused by Landlock or by the filter for an older kernel, and neither of them counts
+    assert_eq!(view["all"], 6, "{view}");
+    let times = |key: &str, word: &str| view["kinds"].as_array().unwrap().iter().filter(|kind| kind[key] == word).filter_map(|kind| kind["times"].as_u64()).sum::<u64>();
+    assert_eq!((times("name", "ptrace"), times("kind", "address")), (1, 2), "{view}");
 }
 
 #[test]

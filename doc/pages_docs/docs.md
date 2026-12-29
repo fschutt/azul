@@ -15,19 +15,19 @@ The program runs on your computer. It installs the proxy on a Linux server over 
 Install the program on your computer:
 
 ```
-curl -fsSL proxy.azlin.io/install.sh | bash
+curl -fsSL https://proxy.azlin.io/install.sh | bash
 ```
 
 In PowerShell, the same address gives the script for PowerShell:
 
 ```
-irm proxy.azlin.io/install.ps1 | iex
+irm https://proxy.azlin.io/install.ps1 | iex
 ```
 
 To read the script first, download it, look at it, and run it:
 
 ```
-curl -fsSLo install.sh proxy.azlin.io/install.sh
+curl -fsSLo install.sh https://proxy.azlin.io/install.sh
 less install.sh
 bash install.sh
 ```

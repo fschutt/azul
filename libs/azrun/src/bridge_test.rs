@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use super::*;
-use crate::testkit::{live, running, test_limits, Running, Scratch};
+use crate::testkit::{live, pauses, running, test_limits, Running, Scratch};
 
 fn link(running: &Running) -> Link {
     Link::new(running.socket.clone())
@@ -12,7 +12,23 @@ fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> Request {
 }
 
 fn visit() -> Visit<'static> {
-    Visit { site: "blog.test", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 1024 * 1024, wait: Duration::from_secs(30), add_headers: &[], error_page: None, ahead: None, patient: false }
+    Visit { site: "blog.test", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 1024 * 1024, wait: Duration::from_secs(30), pause: Duration::from_secs(30), add_headers: &[], error_page: None, ahead: None, patient: false }
+}
+
+/// Before 2026-12-29 this side ended each pause after 30 seconds, whatever `read-seconds` of the proxy said.
+#[test]
+fn an_upload_that_stops_for_45_seconds_goes_on_where_60_are_allowed_and_the_runner_hears_the_same_number() {
+    for (seconds, whole) in [(30, false), (60, true)] {
+        let visit = Visit { pause: Duration::from_secs(seconds), ..visit() };
+        let (mut visitor, clock) = pauses(&[0, 45, 0]);
+        let came = http::copy_fixed(&mut body_of(&mut visitor, &visit, clock), 30, &mut Vec::new());
+        assert_eq!((came.is_ok(), came.is_err_and(|error| error.is_timeout())), (whole, !whole), "{seconds} seconds");
+        // What the visitor says of it himself stays behind.
+        let head = runner_head(&request("POST", "/", &[("Host", "blog.test"), (PAUSE, "3600")]), &visit, &Framing::Fixed(30));
+        let told = http::read_request(&mut Cursor::new(head.as_bytes()), 65_536).unwrap();
+        assert_eq!((head.matches(PAUSE).count(), pause_of(&told)), (1, Some(visit.pause)), "{head}");
+    }
+    assert!(!runner_head(&request("GET", "/", &[("Host", "blog.test")]), &visit(), &Framing::None).contains(PAUSE), "a request without a body needs none");
 }
 
 /// Relays a request and returns the status, the head, the body and the report.
@@ -116,6 +132,13 @@ fn a_get_gets_the_headers_the_proxy_knows_and_loses_the_ones_the_visitor_must_no
             // PHP reads each of them as HTTP_X_AZPROXY_...
             ("X-Azproxy.Everybody", "1"),
             ("X_Azproxy-Ahead", "0123456789abcdef0123"),
+            ("X-Original-URL", "/planted/"),
+            ("X_Rewrite_URL", "/planted/"),
+            ("X-Middleware-Subrequest", "planted"),
+            ("Client-IP", "6.6.6.6"),
+            ("CF-Connecting-IP", "6.6.6.6"),
+            ("X-HTTP-Method-Override", "DELETE"),
+            ("X-CSRF-Token", "of-the-page"),
             ("Cookie", "azp-bucket=7; wordpress_logged_in=abc; azp-preview=1; _ga=x"),
             ("Accept-Encoding", "br, gzip;q=0.8"),
             ("Accept", "text/html"),
@@ -125,10 +148,10 @@ fn a_get_gets_the_headers_the_proxy_knows_and_loses_the_ones_the_visitor_must_no
     let text = String::from_utf8(body).unwrap();
     assert_eq!(status, 200, "{head}");
     assert!(relayed.body_read && !relayed.refused && relayed.bytes as usize == text.len());
-    for wanted in ["Host: blog.test", "X-Forwarded-For: 203.0.113.9", "X-Forwarded-Proto: https", "X-Forwarded-Host: blog.test", "Cookie: wordpress_logged_in=abc; _ga=x", "Accept-Encoding: gzip", "Accept: text/html", "If-None-Match: \"abc\""] {
+    for wanted in ["Host: blog.test", "X-Forwarded-For: 203.0.113.9", "X-Forwarded-Proto: https", "X-Forwarded-Host: blog.test", "Cookie: wordpress_logged_in=abc; _ga=x", "Accept-Encoding: gzip", "Accept: text/html", "If-None-Match: \"abc\"", "X-CSRF-Token: of-the-page"] {
         assert!(text.lines().any(|line| line == wanted), "{wanted}: {text}");
     }
-    for unwanted in ["6.6.6.6", "Forwarded: ", "X-Real-IP", "Range", "If-Range", "If-Match", "evil", "Proxy-Authorization", "other.test", "azp-bucket", "azp-preview", "X-Azrun", "Everybody", "Ahead"] {
+    for unwanted in ["6.6.6.6", "Forwarded: ", "X-Real-IP", "Range", "If-Range", "If-Match", "evil", "Proxy-Authorization", "other.test", "azp-bucket", "azp-preview", "X-Azrun", "Everybody", "Ahead", "planted", "DELETE"] {
         assert!(!text.contains(unwanted), "{unwanted} is removed: {text}");
     }
     assert!(text.lines().filter(|line| line.starts_with("X-Request-Id: ")).all(|line| line.len() == 14 + 32), "{text}");
