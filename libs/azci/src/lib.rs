@@ -172,6 +172,8 @@ mod job_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_ask;
 mod mac_box;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac_compiler;
 mod mac_files;
 mod mac_job;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

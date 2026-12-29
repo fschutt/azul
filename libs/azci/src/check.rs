@@ -2269,6 +2269,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let mut library: Option<apt_library::Library> = None;
     // what the workflows of a checkout without an azci.json name, read once
     let mut derived: BTreeMap<std::path::PathBuf, BTreeSet<String>> = BTreeMap::new();
+    // what is wrong with the compiler of this Mac: asked at the first file that has a job for a Mac
+    let mut compiler: Option<Option<String>> = None;
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), at.as_ref(), options.called)?;
         let reach = match (&store, &root) {
@@ -2347,6 +2349,13 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         if let Some(lines) = kvm_block(&report, store.as_ref(), crate::plan::kvm_nodes) {
             document["kvm_nodes"] = json!(lines);
             text.push_str(&format!("\n{}\n", lines.join("\n")));
+        }
+        // a job for a Mac runs with the developer tools of this one
+        if cfg!(target_os = "macos") && workflow.jobs.iter().any(|job| job.platform.os == Os::Mac) {
+            if let Some(line) = compiler.get_or_insert_with(crate::mac_compiler::fault_here) {
+                document["mac_compiler"] = json!(line);
+                text.push_str(&format!("\nnote: {line}"));
+            }
         }
         text.extend(report.wasm_line().map(|line| format!("\n{line}")));
         if let Some(line) = crate::job::Store::default_root().ok().and_then(|root| crate::own_lane::room_line(&root)).filter(|_| !options.json) {

@@ -205,11 +205,31 @@ impl Tools {
 
     /// What those in `/usr/bin` would have told the compiler.
     pub fn variables(&self) -> [(&'static str, PathBuf); 2] {
-        let sdk = match self.kind {
+        [("DEVELOPER_DIR", self.root.clone()), ("SDKROOT", self.sdk())]
+    }
+
+    /// The headers and the lists of libraries of macOS.
+    pub fn sdk(&self) -> PathBuf {
+        self.root.join(match self.kind {
             Kind::CommandLine => "SDKs/MacOSX.sdk",
             Kind::Xcode => "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
-        };
-        [("DEVELOPER_DIR", self.root.clone()), ("SDKROOT", self.root.join(sdk))]
+        })
+    }
+
+    /// Where the compiler looks for C++ headers before it looks in the SDK. In new tools this folder does not exist.
+    pub fn first_headers(&self) -> PathBuf {
+        self.root.join(match self.kind {
+            Kind::CommandLine => "usr/include/c++",
+            Kind::Xcode => "Toolchains/XcodeDefault.xctoolchain/usr/include/c++",
+        })
+    }
+
+    /// The command with which a person sets these tools up again. The old ones are kept beside the new ones.
+    pub fn made_new(&self) -> String {
+        match self.kind {
+            Kind::CommandLine => format!("sudo mv {COMMAND_LINE} {COMMAND_LINE}.old && xcode-select --install"),
+            Kind::Xcode => "sudo xcodebuild -runFirstLaunch".to_string(),
+        }
     }
 }
 
