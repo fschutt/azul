@@ -105,6 +105,7 @@ impl Why {
         Some(match code {
             Code::Portability
             | Code::DisplayRisk
+            | Code::RepositorySettings
             | Code::ServerRestored
             | Code::StateReset
             | Code::XattrsNotSynced
@@ -147,7 +148,7 @@ impl Why {
             | Code::Busy
             | Code::HeldBack => Why::Waiting,
             // A frozen file waits for the user to settle it; nobody asks him.
-            Code::LoopFrozen | Code::Other => Why::Other,
+            Code::LoopFrozen | Code::RepositoryHeld | Code::Other => Why::Other,
         })
     }
 }

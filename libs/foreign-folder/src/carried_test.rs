@@ -110,7 +110,7 @@ fn a_repository_whose_data_is_kept_in_another_way_does_not_come() {
 fn our_config_is_known_also_when_the_person_adds_lines() {
     let ours = Layout::default().text();
     assert_eq!(author(ours.as_bytes()), Author::Sync);
-    assert_eq!(author(format!("{ours}[user]\n\tname = me\n").as_bytes()), Author::SyncThenPerson);
+    assert_eq!(author(format!("{ours}[user]\n\tname = me\n").as_bytes()), Author::Sync);
     assert_eq!(author(b"[core]\n\tbare = true\n"), Author::Person);
     assert_eq!(author(format!("{OWN}x\n").as_bytes()), Author::Person);
 }
@@ -191,8 +191,6 @@ fn nothing_that_came_starts_a_program() {
     write(&plans, "config", &settings);
     write(&plans, "info/attributes", "* filter=x\n");
     write(&plans, "objects/info/alternates", &format!("{}\n", bed.path().join("work/.git/objects").display()));
-    write(&plans, "rebase-merge/git-rebase-todo", &format!("exec {program}\n"));
-    write(&plans, "worktrees/a/config.worktree", &settings);
     for hook in ["pre-receive", "update", "post-receive", "post-update", "reference-transaction"] {
         fs::copy(bed.path().join("evil.sh"), plans.join("hooks").join(hook)).unwrap();
     }
@@ -206,6 +204,8 @@ fn nothing_that_came_starts_a_program() {
     };
     use_it("plans.git", "trap");
     assert!(fs::remove_file(&marker).is_ok(), "the trap has to spring in the repository on the drive");
+    write(&plans, "rebase-merge/git-rebase-todo", &format!("exec {program}\n"));
+    write(&plans, "worktrees/a/config.worktree", &settings);
 
     let here = bed.folder("here.git");
     bring(&plans, &here);

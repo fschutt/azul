@@ -279,22 +279,16 @@ impl Layout {
 pub enum Author {
     /// git or a person: the repository was made here.
     Person,
-    /// A sync, so the repository came from a drive, and its settings and hooks are there.
+    /// A sync, so the repository came from a drive, and its settings and hooks are there. The person can have added lines.
     Sync,
-    /// A sync, and the person changed it since.
-    SyncThenPerson,
 }
 
 /// Tells it by the first line, which git keeps when it writes a setting.
 #[must_use]
 pub fn author(config: &[u8]) -> Author {
-    let begins = config.strip_prefix(OWN.as_bytes()).is_some_and(|after| after.starts_with(b"\n") || after.starts_with(b"\r\n"));
-    if !begins {
-        Author::Person
-    } else if Layout::read(config).is_ok_and(|layout| layout.text().as_bytes() == config) {
-        Author::Sync
-    } else {
-        Author::SyncThenPerson
+    match config.strip_prefix(OWN.as_bytes()) {
+        Some([b'\n', ..] | [b'\r', b'\n', ..]) => Author::Sync,
+        Some(_) | None => Author::Person,
     }
 }
 
