@@ -858,26 +858,80 @@ azctl-mapedit-discard-ask = Discard every unpublished change? This cannot be und
 azctl-mapedit-discard-sure = Discard them
 azctl-mapedit-preview = Preview the change
 azctl-mapedit-preview-tip = Works out what publishing your changes would move, how long it would take and what the cluster survives before, during and after
-azctl-mapedit-change-first = Publish the first map of cluster { $cluster }, placing by: { $rule }
+azctl-mapedit-change-first = Publish the first map of cluster { $cluster }, run by { $operator }, root key { $root }, placing by: { $rule }
 azctl-mapedit-change-rule = Placement rule: { $from } → { $to }
+azctl-mapedit-change-class = Add storage class { $name }: { $data } + { $spare } pieces, { $rule }
+azctl-mapedit-change-class-rule = Storage class { $name }: { $from } → { $to }
+azctl-mapedit-change-class-gone = Remove storage class { $name }
 azctl-mapedit-change-operator = Operator: { $from } → { $to }
 azctl-mapedit-change-voters = { $count ->
+    [0] No server votes
     [one] One server votes: { $servers }
    *[other] { $count } servers vote: { $servers }
 }
+azctl-mapedit-change-may-vote = May be chosen to vote: { $servers }
+azctl-mapedit-change-may-vote-all = Every server may be chosen to vote
 azctl-mapedit-change-seeds = Apps ask first: { $servers }
-azctl-mapedit-change-address = New name or address: server { $name }
+azctl-mapedit-change-seeds-none = Apps are told no server to ask first
 azctl-mapedit-change-dc = Add datacenter { $name }
 azctl-mapedit-change-dc-metro = Add datacenter { $name } in { $metro }
+azctl-mapedit-change-dc-gone = Remove datacenter { $name }
 azctl-mapedit-change-server = { $disks ->
     [one] Add server { $name } in { $dc } with 1 disk ({ $size })
    *[other] Add server { $name } in { $dc } with { $disks } disks ({ $size })
 }
+azctl-mapedit-change-server-ready = { $disks ->
+    [one] 1 disk takes data at once
+   *[other] { $disks } disks take data at once
+}
+azctl-mapedit-change-server-key = Key { $key }, key for links { $link }, address { $address }, for apps { $apps }
 azctl-mapedit-change-drain = Empty server { $name }: its data moves to the other servers
 azctl-mapedit-change-leave = Remove server { $name } from the map
-azctl-mapedit-change-disk = Add disk { $disk } ({ $size }) to { $server }
+azctl-mapedit-change-leave-votes = Remove server { $name } from the map. If it still runs, leave it on until the others vote without it
+azctl-mapedit-change-returns = Take removed server { $name } back
+azctl-mapedit-change-barred = List server { $name } as removed: its key { $key } is never let in
+azctl-mapedit-change-server-gone = Server { $name } is no longer listed
+azctl-mapedit-change-disk = Add disk { $disk } ({ $size }) to { $server }: { $state }
+azctl-mapedit-change-disk-gone = Disk { $disk } on { $server } is no longer listed
 azctl-mapedit-change-state = Disk { $disk } on { $server }: { $from } → { $to }
 azctl-mapedit-change-share = Disk { $disk } on { $server }: share { $from } → { $to }
+azctl-mapedit-change-key = New { $use } ({ $key }): { $time }
+azctl-mapedit-change-key-time = { $use } ({ $key }): { $from } → { $to }
+azctl-mapedit-change-key-gone = { $use } ({ $key }): no longer in the map
+azctl-mapedit-change-value = { $of }, { $field }: { $from } → { $to }
+azctl-mapedit-change-order = The same as before, in another order
+azctl-mapedit-key-identity = identity key of metadata group { $group }
+azctl-mapedit-key-payments = payments key
+azctl-mapedit-trusted-on = counts from { $from }
+azctl-mapedit-trusted-until = counts from { $from } to { $until }
+azctl-mapedit-part-map = Cluster
+azctl-mapedit-part-class = Storage class { $name }
+azctl-mapedit-part-dc = Datacenter { $name }
+azctl-mapedit-part-server = Server { $name }
+azctl-mapedit-part-disk = Disk { $disk } on { $server }
+azctl-mapedit-part-group = Metadata group { $group }
+azctl-mapedit-field-name = name
+azctl-mapedit-field-root = root key
+azctl-mapedit-field-formats = version of the formats
+azctl-mapedit-field-placement = version of the placement
+azctl-mapedit-field-group-bits = placement groups as a power of two
+azctl-mapedit-field-votes = number of votes
+azctl-mapedit-field-pieces = pieces with data + spare
+azctl-mapedit-field-every-dc = even share for each datacenter
+azctl-mapedit-field-every-server = even share for each server
+azctl-mapedit-field-metro = region
+azctl-mapedit-field-dc = datacenter
+azctl-mapedit-field-key = key
+azctl-mapedit-field-link-key = key for links
+azctl-mapedit-field-address = address
+azctl-mapedit-field-app-address = address for apps
+azctl-mapedit-field-server = server
+azctl-mapedit-field-tag = tag
+azctl-mapedit-field-capacity = size
+azctl-mapedit-field-identity-given-out = highest number of an identity key
+azctl-mapedit-field-identity-signs-from = lowest identity key that may sign
+azctl-mapedit-field-credential-given-out = highest number of a credential key
+azctl-mapedit-field-credential-signs-from = lowest credential key that may sign
 azctl-mapedit-problem-outdated = These changes build on map version { $base }, but version { $published } has been published since. Discard them and make them again.
 azctl-mapedit-problem-too-few-disks = { $have ->
     [one] Only 1 disk takes data, but a chunk needs { $need } different disks. Add disks, or take tested disks into use.

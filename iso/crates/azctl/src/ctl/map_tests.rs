@@ -254,8 +254,9 @@ fn the_plan_says_when_a_removed_server_has_to_run_on() {
     };
     let two = line(&[8]);
     assert!(
-        two.iter().any(|l| l
-            .contains("(7) is removed: if it still runs and was not replaced, leave it on until")),
+        two.iter().any(|l| l.starts_with(
+            "server ams1-s1 is removed: if it still runs and was not replaced, leave it on until"
+        )),
         "{two:?}"
     );
     // it voted with both others: they are a majority without it
@@ -263,9 +264,9 @@ fn the_plan_says_when_a_removed_server_has_to_run_on() {
     assert_eq!(
         three,
         [
-            "server 8 votes from now on, alone",
-            "apps ask first: server 8, 9",
-            "server ams1-s1 (7) is removed: the others let it in no more",
+            "server s8 votes from now on, alone",
+            "apps ask first: server s8, s9",
+            "server ams1-s1 is removed: the others let it in no more",
         ]
     );
 }
@@ -288,7 +289,7 @@ fn three_servers_vote_as_soon_as_there_are_three() {
     let (voting, plan) = join(9);
     assert_eq!(voting, [7, 8, 9]);
     assert!(
-        plan.contains(&"3 servers vote from now on: 7, 8, 9".to_string()),
+        plan.contains(&"3 servers vote from now on: ams1-s1, s8, s9".to_string()),
         "{plan:?}"
     );
     for id in [10, 11, 12] {

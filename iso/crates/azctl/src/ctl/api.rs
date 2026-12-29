@@ -35,8 +35,8 @@ pub use super::keychain::{KeyStore, Keyring, UNLOCK_FOR};
 /// `map_preview`), and what a layout survives, computed here without Turso.
 pub use super::mapedit::{
     capacity, confirmed, next_states, rule_needs, rule_options, survival, Capacity, Change, DcTile,
-    DiskTile, Edit, EditError, EditorDoc, KeyState, Mark, Preview, Problem, RuleChoice, RuleOption,
-    ServerTile, Shape, StepLine, Survives, TestGap,
+    DiskTile, Edit, EditError, EditorDoc, KeyState, KeyUse, MapField, MapPart, Mark, Preview,
+    Problem, RuleChoice, RuleOption, ServerTile, Shape, StepLine, Survives, TestGap, TrustedFor,
 };
 pub use super::ops::{
     thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds,

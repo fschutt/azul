@@ -11,9 +11,9 @@
 
 use azul::{prelude::*, widgets::Popover};
 use azctl::api::{
-    Capacity, Change, DcTile, DiskState, DiskTile, Edit, EditError, EditorDoc, KeyState, Mark,
-    MoveState, Preview, Problem, RebalanceDoc, RebalanceView, RuleChoice, RuleOption, ServerTile,
-    Shape, StepLine, Survives, TestGap, Tracker,
+    Capacity, Change, DcTile, DiskState, DiskTile, Edit, EditError, EditorDoc, KeyState, KeyUse,
+    MapField, MapPart, Mark, MoveState, Preview, Problem, RebalanceDoc, RebalanceView, RuleChoice,
+    RuleOption, ServerTile, Shape, StepLine, Survives, TestGap, Tracker, TrustedFor,
 };
 use serde_json::Value;
 
@@ -538,6 +538,85 @@ pub fn shape_words(shape: Shape, placeable: bool) -> String {
     }
 }
 
+/// What a key of the map is for.
+fn key_use_words(of: KeyUse) -> String {
+    match of {
+        KeyUse::Identity { group } => {
+            t_args("azctl-mapedit-key-identity", &[("group", Arg::from(u32::from(group)))])
+        }
+        KeyUse::Payments => t("azctl-mapedit-key-payments"),
+    }
+}
+
+/// How long a key counts.
+fn trusted_words(time: TrustedFor) -> String {
+    let from = format::utc(time.from.get());
+    match time.until {
+        None => t_args("azctl-mapedit-trusted-on", &[("from", Arg::from(from))]),
+        Some(until) => t_args(
+            "azctl-mapedit-trusted-until",
+            &[("from", Arg::from(from)), ("until", Arg::from(format::utc(until.get())))],
+        ),
+    }
+}
+
+/// What a changed value belongs to.
+fn part_words(part: &MapPart) -> String {
+    match part {
+        MapPart::Map => t("azctl-mapedit-part-map"),
+        MapPart::Class { name } => t_args("azctl-mapedit-part-class", &[("name", Arg::from(name))]),
+        MapPart::Dc { name } => t_args("azctl-mapedit-part-dc", &[("name", Arg::from(name))]),
+        MapPart::Server { name } => {
+            t_args("azctl-mapedit-part-server", &[("name", Arg::from(name))])
+        }
+        MapPart::Disk { disk, server } => t_args(
+            "azctl-mapedit-part-disk",
+            &[("disk", Arg::from(disk.to_string())), ("server", Arg::from(server))],
+        ),
+        MapPart::Group { group } => {
+            t_args("azctl-mapedit-part-group", &[("group", Arg::from(u32::from(*group)))])
+        }
+    }
+}
+
+/// Which value of the map it is.
+fn field_words(field: MapField) -> String {
+    match field {
+        MapField::Cluster | MapField::Name => t("azctl-mapedit-field-name"),
+        MapField::Root => t("azctl-mapedit-field-root"),
+        MapField::Formats => t("azctl-mapedit-field-formats"),
+        MapField::Placement => t("azctl-mapedit-field-placement"),
+        MapField::GroupBits => t("azctl-mapedit-field-group-bits"),
+        MapField::VoteCount => t("azctl-mapedit-field-votes"),
+        MapField::Pieces => t("azctl-mapedit-field-pieces"),
+        MapField::EveryDc => t("azctl-mapedit-field-every-dc"),
+        MapField::EveryServer => t("azctl-mapedit-field-every-server"),
+        MapField::Metro => t("azctl-mapedit-field-metro"),
+        MapField::Datacenter => t("azctl-mapedit-field-dc"),
+        MapField::Key => t("azctl-mapedit-field-key"),
+        MapField::LinkKey => t("azctl-mapedit-field-link-key"),
+        MapField::Address => t("azctl-mapedit-field-address"),
+        MapField::AppAddress => t("azctl-mapedit-field-app-address"),
+        MapField::Server => t("azctl-mapedit-field-server"),
+        MapField::Tag => t("azctl-mapedit-field-tag"),
+        MapField::Capacity => t("azctl-mapedit-field-capacity"),
+        MapField::IdentityGivenOut => t("azctl-mapedit-field-identity-given-out"),
+        MapField::IdentitySignsFrom => t("azctl-mapedit-field-identity-signs-from"),
+        MapField::CredentialGivenOut => t("azctl-mapedit-field-credential-given-out"),
+        MapField::CredentialSignsFrom => t("azctl-mapedit-field-credential-signs-from"),
+    }
+}
+
+/// A value of the map as it stands there; a switch in the window's own words.
+fn value_words(field: MapField, value: Option<&str>) -> String {
+    match (field, value) {
+        (_, None) => "\u{2013}".to_string(),
+        (MapField::EveryDc | MapField::EveryServer, Some("yes")) => t("azctl-word-yes"),
+        (MapField::EveryDc | MapField::EveryServer, Some("no")) => t("azctl-word-no"),
+        (_, Some(value)) => value.to_string(),
+    }
+}
+
 /// A change in a sentence.
 #[must_use]
 pub fn change_words(c: &Change) -> String {
@@ -545,14 +624,49 @@ pub fn change_words(c: &Change) -> String {
         vec![("disk", Arg::from(disk.to_string())), ("server", Arg::from(server))]
     };
     match c {
-        Change::FirstMap { cluster, rule } => t_args(
+        Change::FirstMap {
+            cluster,
+            operator,
+            root,
+            rule,
+        } => t_args(
             "azctl-mapedit-change-first",
-            &[("cluster", Arg::from(cluster)), ("rule", Arg::from(rule_words(*rule)))],
+            &[
+                ("cluster", Arg::from(cluster)),
+                ("operator", Arg::from(operator)),
+                ("root", Arg::from(root)),
+                ("rule", Arg::from(rule_words(*rule))),
+            ],
         ),
         Change::Rule { from, to } => t_args(
             "azctl-mapedit-change-rule",
             &[("from", Arg::from(rule_words(*from))), ("to", Arg::from(rule_words(*to)))],
         ),
+        Change::ClassRule { class, from, to } => t_args(
+            "azctl-mapedit-change-class-rule",
+            &[
+                ("name", Arg::from(class)),
+                ("from", Arg::from(rule_words(*from))),
+                ("to", Arg::from(rule_words(*to))),
+            ],
+        ),
+        Change::ClassJoins {
+            class,
+            data,
+            spare,
+            rule,
+        } => t_args(
+            "azctl-mapedit-change-class",
+            &[
+                ("name", Arg::from(class)),
+                ("data", Arg::from(u32::from(*data))),
+                ("spare", Arg::from(u32::from(*spare))),
+                ("rule", Arg::from(rule_words(*rule))),
+            ],
+        ),
+        Change::ClassLeaves { class } => {
+            t_args("azctl-mapedit-change-class-gone", &[("name", Arg::from(class))])
+        }
         Change::Operator { from, to } => t_args(
             "azctl-mapedit-change-operator",
             &[("from", Arg::from(from)), ("to", Arg::from(to))],
@@ -561,13 +675,16 @@ pub fn change_words(c: &Change) -> String {
             "azctl-mapedit-change-voters",
             &[("count", Arg::from(servers.len())), ("servers", Arg::from(servers.join(", ")))],
         ),
+        Change::MayVote { servers } if servers.is_empty() => t("azctl-mapedit-change-may-vote-all"),
+        Change::MayVote { servers } => t_args(
+            "azctl-mapedit-change-may-vote",
+            &[("servers", Arg::from(servers.join(", ")))],
+        ),
+        Change::Seeds { servers } if servers.is_empty() => t("azctl-mapedit-change-seeds-none"),
         Change::Seeds { servers } => t_args(
             "azctl-mapedit-change-seeds",
             &[("servers", Arg::from(servers.join(", ")))],
         ),
-        Change::ServerMoves { name } => {
-            t_args("azctl-mapedit-change-address", &[("name", Arg::from(name))])
-        }
         Change::DcJoins { name, metro } if metro.is_empty() => {
             t_args("azctl-mapedit-change-dc", &[("name", Arg::from(name))])
         }
@@ -575,34 +692,76 @@ pub fn change_words(c: &Change) -> String {
             "azctl-mapedit-change-dc-metro",
             &[("name", Arg::from(name)), ("metro", Arg::from(metro))],
         ),
+        Change::DcLeaves { name } => {
+            t_args("azctl-mapedit-change-dc-gone", &[("name", Arg::from(name))])
+        }
         Change::ServerJoins {
             name,
             dc,
             disks,
+            ready,
             bytes,
-        } => t_args(
-            "azctl-mapedit-change-server",
-            &[
-                ("name", Arg::from(name)),
-                ("dc", Arg::from(dc)),
-                ("disks", Arg::from(*disks)),
-                ("size", Arg::from(size(*bytes))),
-            ],
-        ),
+            key,
+            link,
+            address,
+            apps,
+        } => {
+            let joins = t_args(
+                "azctl-mapedit-change-server",
+                &[
+                    ("name", Arg::from(name)),
+                    ("dc", Arg::from(dc)),
+                    ("disks", Arg::from(*disks)),
+                    ("size", Arg::from(size(*bytes))),
+                ],
+            );
+            let known_by = t_args(
+                "azctl-mapedit-change-server-key",
+                &[
+                    ("key", Arg::from(key)),
+                    ("link", Arg::from(link)),
+                    ("address", Arg::from(address)),
+                    ("apps", Arg::from(apps)),
+                ],
+            );
+            let at_once = (*ready > 0)
+                .then(|| t_args("azctl-mapedit-change-server-ready", &[("disks", Arg::from(*ready))]));
+            [Some(joins), at_once, Some(known_by)].into_iter().flatten().collect::<Vec<_>>().join(". ")
+        }
         Change::ServerDrains { name } => {
             t_args("azctl-mapedit-change-drain", &[("name", Arg::from(name))])
         }
-        Change::ServerLeaves { name } => {
-            t_args("azctl-mapedit-change-leave", &[("name", Arg::from(name))])
+        Change::ServerLeaves { name, still_votes } => t_args(
+            if *still_votes {
+                "azctl-mapedit-change-leave-votes"
+            } else {
+                "azctl-mapedit-change-leave"
+            },
+            &[("name", Arg::from(name))],
+        ),
+        Change::ServerReturns { name } => {
+            t_args("azctl-mapedit-change-returns", &[("name", Arg::from(name))])
+        }
+        Change::ServerBarred { name, link } => t_args(
+            "azctl-mapedit-change-barred",
+            &[("name", Arg::from(name)), ("key", Arg::from(link))],
+        ),
+        Change::ServerDropped { name } => {
+            t_args("azctl-mapedit-change-server-gone", &[("name", Arg::from(name))])
         }
         Change::DiskJoins {
             disk,
             server,
             bytes,
+            state,
         } => {
             let mut args = disk_args(*disk, server.as_str());
             args.push(("size", Arg::from(size(*bytes))));
+            args.push(("state", Arg::from(state_words(*state))));
             t_args("azctl-mapedit-change-disk", &args)
+        }
+        Change::DiskDropped { disk, server } => {
+            t_args("azctl-mapedit-change-disk-gone", &disk_args(*disk, server.as_str()))
         }
         Change::DiskState {
             disk,
@@ -626,6 +785,47 @@ pub fn change_words(c: &Change) -> String {
             args.push(("to", Arg::from(share_words(*to))));
             t_args("azctl-mapedit-change-share", &args)
         }
+        Change::KeyJoins { of, key, trusted } => t_args(
+            "azctl-mapedit-change-key",
+            &[
+                ("use", Arg::from(key_use_words(*of))),
+                ("key", Arg::from(key)),
+                ("time", Arg::from(trusted_words(*trusted))),
+            ],
+        ),
+        Change::KeyDates {
+            of,
+            key,
+            was,
+            trusted,
+        } => t_args(
+            "azctl-mapedit-change-key-time",
+            &[
+                ("use", Arg::from(key_use_words(*of))),
+                ("key", Arg::from(key)),
+                ("from", Arg::from(trusted_words(*was))),
+                ("to", Arg::from(trusted_words(*trusted))),
+            ],
+        ),
+        Change::KeyLeaves { of, key } => t_args(
+            "azctl-mapedit-change-key-gone",
+            &[("use", Arg::from(key_use_words(*of))), ("key", Arg::from(key))],
+        ),
+        Change::Value {
+            of,
+            field,
+            from,
+            to,
+        } => t_args(
+            "azctl-mapedit-change-value",
+            &[
+                ("of", Arg::from(part_words(of))),
+                ("field", Arg::from(field_words(*field))),
+                ("from", Arg::from(value_words(*field, from.as_deref()))),
+                ("to", Arg::from(value_words(*field, to.as_deref()))),
+            ],
+        ),
+        Change::Order => t("azctl-mapedit-change-order"),
     }
 }
 

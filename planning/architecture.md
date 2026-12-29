@@ -1264,6 +1264,9 @@ servers × 12 disks is about 15 KB and always travels whole.
   text of the map, byte for byte as it travels, under the domain `azlin-map-v1`[^domain-string]. The root key vouches for each map-key
   generation itself, so a stolen map key cannot name its successor. The payments key never signs maps, so a stolen payments key cannot
   add a server.
+- **Nobody signs a change that he has not read.** Before the operator signs, `azctl map plan` and the map editor of AzCtl show the same
+  list with a line for each value that is another one than in the published map; of a new key it has the name, of a new server the keys
+  and the addresses. Only the epoch, `prev` and the time of the map, which change every time, are left out.
 - Every reader checks the signature, that the epoch is higher than the last accepted one, and that `prev` matches. A map
   that fails is ignored. An app has no chain to compare, it checks the signature and the epoch. The generation of the map key does not
   go back either: a reader that has seen a map by map key 2 takes none by map key 1, whatever its epoch and whatever the clock says.
