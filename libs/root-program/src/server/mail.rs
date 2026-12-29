@@ -11,8 +11,12 @@
 //! ```
 
 mod link;
+mod password;
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use azlin_known::Read;
 use azlin_orders::{
@@ -26,7 +30,7 @@ use zeroize::Zeroizing;
 
 pub use self::link::Posted;
 use self::link::{administration, ask_the_kernel, Link};
-use crate::mail::{Address, Done, NewPassword, No, Order, Password};
+use crate::mail::{Address, Done, DriveCopy, NewPassword, No, Order, Password};
 
 /// The account that the mail server runs as.
 const MAIL_USER: &str = "stalwart";
@@ -70,10 +74,13 @@ struct Administered<'a> {
 /// A request: some calls, each with its name, what it is asked, and a mark by which its answer is found.
 #[derive(Serialize)]
 struct Request<C> {
-    using: [&'static str; 2],
+    using: &'static [&'static str],
     #[serde(rename = "methodCalls")]
     calls: C,
 }
+
+/// The parts of the interface that the administrator uses.
+const ADMINISTRATION: &[&str] = &["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:sieve", "urn:stalwart:jmap"];
 
 #[derive(Deserialize)]
 struct Answers {
@@ -95,6 +102,10 @@ impl Answers {
         }
         serde_json::from_value(answer).map_err(|_| No::Answer)
     }
+
+    fn list<T: DeserializeOwned>(&mut self, name: &str, mark: &str) -> Result<Vec<T>, No> {
+        self.take::<List<T>>(name, mark).map(|all| all.list)
+    }
 }
 
 #[derive(Deserialize)]
@@ -111,20 +122,33 @@ struct Domain {
 /// A mailbox, a group or a list. Its address is the name and the domain together: `anna` can be there once for each domain.
 #[derive(Deserialize)]
 struct Named {
+    id: String,
     name: String,
     #[serde(rename = "domainId")]
     domain: String,
+    #[serde(rename = "@type")]
+    kind: String,
+    /// The ways to sign in, each with a number. The mail server leaves the secrets out. A group has none.
+    #[serde(default)]
+    credentials: Option<BTreeMap<String, WayIn>>,
+}
+
+#[derive(Deserialize)]
+struct WayIn {
+    #[serde(rename = "@type")]
+    kind: String,
+}
+
+/// Who has an address.
+enum Holder {
+    Nobody,
+    Has(Named),
 }
 
 /// `{"create": {"new": {"@type": "User", ...}}}`
 #[derive(Serialize)]
 struct Create<'a> {
-    create: New<'a>,
-}
-
-#[derive(Serialize)]
-struct New<'a> {
-    new: User<'a>,
+    create: BTreeMap<&'static str, User<'a>>,
 }
 
 #[derive(Serialize)]
@@ -138,6 +162,7 @@ enum User<'a> {
     },
 }
 
+/// One password, and no other way to sign in.
 #[derive(Serialize)]
 struct Credentials<'a> {
     #[serde(rename = "0")]
@@ -150,17 +175,15 @@ enum Credential<'a> {
     Password { secret: &'a str },
 }
 
-/// What the mail server says about a new object. It is in one of the two, under the name that the request gave it.
+/// What the mail server says about the objects that a request makes or changes, by their names in the request.
 #[derive(Deserialize)]
-struct Created {
-    created: Option<OneNew<Value>>,
+struct Changes {
+    created: Option<BTreeMap<String, Value>>,
+    updated: Option<BTreeMap<String, Value>>,
     #[serde(rename = "notCreated")]
-    not: Option<OneNew<Problem>>,
-}
-
-#[derive(Deserialize)]
-struct OneNew<T> {
-    new: Option<T>,
+    not_created: Option<BTreeMap<String, Problem>>,
+    #[serde(rename = "notUpdated")]
+    not_updated: Option<BTreeMap<String, Problem>>,
 }
 
 #[derive(Deserialize)]
@@ -169,16 +192,46 @@ struct Problem {
     kind: String,
 }
 
+/// What came of a change. An answer that says neither yes nor no, or both, is none.
+#[must_use]
+enum Changed {
+    Made,
+    No(No),
+    NotKnown,
+}
+
+impl Changes {
+    fn of(self, name: &str) -> Changed {
+        let made = [self.created, self.updated].into_iter().flatten().any(|all| all.contains_key(name));
+        let not = [self.not_created, self.not_updated].into_iter().flatten().find_map(|mut all| all.remove(name));
+        match (made, not) {
+            (true, None) => Changed::Made,
+            // somebody was faster, or the address is another name of a mailbox
+            (false, Some(problem)) if ["primaryKeyViolation", "alreadyExists"].contains(&problem.kind.as_str()) => Changed::No(No::AddressTaken),
+            (false, Some(_)) => Changed::No(No::Refused),
+            (true, Some(_)) | (false, None) => Changed::NotKnown,
+        }
+    }
+}
+
 /// The body of a request. It can hold a password, so no copy of it stays in the memory.
-fn body(calls: impl Serialize) -> Result<Zeroizing<Vec<u8>>, No> {
+fn body(using: &'static [&'static str], calls: impl Serialize) -> Result<Zeroizing<Vec<u8>>, No> {
     // large enough for the longest password, also when each of its characters is written as `\u0000`: a vector that grows leaves its old bytes behind
     let mut body = Zeroizing::new(Vec::with_capacity(6 * PASSWORD_MOST + 4096));
-    let request = Request { using: ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"], calls };
-    serde_json::to_writer(&mut *body, &request).map_err(|_| No::Answer)?;
+    serde_json::to_writer(&mut *body, &Request { using, calls }).map_err(|_| No::Answer)?;
     Ok(body)
 }
 
 /// `Basic ...` for the header of a request.
+fn basic(user: &str, password: &str) -> Zeroizing<String> {
+    let pair = Zeroizing::new(format!("{user}:{password}"));
+    let mut login = Zeroizing::new(String::with_capacity(6 + pair.len().div_ceil(3) * 4));
+    login.push_str("Basic ");
+    STANDARD.encode_string(pair.as_bytes(), &mut login);
+    login
+}
+
+/// The sign-in of the administrator.
 fn login(place: &Place) -> Result<Zeroizing<String>, No> {
     let file = match place.read(Path::new(ADMINISTRATOR), ADMINISTRATOR_MOST) {
         Read::Known(file) => file,
@@ -197,11 +250,7 @@ fn login(place: &Place) -> Result<Zeroizing<String>, No> {
             _ => Err(No::Administrator),
         }
     };
-    let pair = Zeroizing::new(format!("{}:{}", value("STALWART_USER=")?, value("STALWART_PASSWORD=")?));
-    let mut login = Zeroizing::new(String::with_capacity(6 + pair.len().div_ceil(3) * 4));
-    login.push_str("Basic ");
-    STANDARD.encode_string(pair.as_bytes(), &mut login);
-    Ok(login)
+    Ok(basic(value("STALWART_USER=")?, value("STALWART_PASSWORD=")?))
 }
 
 impl<'a> Administered<'a> {
@@ -214,57 +263,58 @@ impl<'a> Administered<'a> {
         }
     }
 
-    fn post(&self, body: &[u8]) -> Posted {
-        self.server.post(self.user, &self.login, body)
+    /// Asks something that changes nothing.
+    fn ask(&self, calls: &Value) -> Result<Answers, No> {
+        self.ask_as(&self.login, ADMINISTRATION, calls)
     }
 
-    /// The id of the domain of `address`, when nobody has the address yet.
-    fn free(&self, address: &Address) -> Result<String, No> {
-        let calls = json!([
+    fn ask_as(&self, login: &str, using: &'static [&'static str], calls: &Value) -> Result<Answers, No> {
+        match self.server.post(self.user, login, &body(using, calls)?) {
+            Posted::Answer(answer) => Answers::read(&answer),
+            Posted::No(no) => Err(no),
+            Posted::NotKnown => Err(No::Answer),
+        }
+    }
+
+    /// Makes or changes one account. `name` is its name in the request.
+    fn set(&self, name: &str, what: impl Serialize) -> Changed {
+        let body = match body(ADMINISTRATION, [("x:Account/set", what, "s")]) {
+            Ok(body) => body,
+            Err(no) => return Changed::No(no),
+        };
+        match self.server.post(self.user, &self.login, &body) {
+            Posted::Answer(answer) => match Answers::read(&answer).and_then(|mut answers| answers.take::<Changes>("x:Account/set", "s")) {
+                Ok(changes) => changes.of(name),
+                Err(_) => Changed::NotKnown,
+            },
+            Posted::No(no) => Changed::No(no),
+            Posted::NotKnown => Changed::NotKnown,
+        }
+    }
+
+    /// The id of the domain of `address`, and who has the address.
+    fn find(&self, address: &Address) -> Result<(String, Holder), No> {
+        let mut answers = self.ask(&json!([
             ["x:Domain/get", { "ids": null, "properties": ["name"] }, "d"],
             ["x:Account/query", { "filter": { "name": address.local() } }, "q"],
-            ["x:Account/get", { "#ids": { "resultOf": "q", "name": "x:Account/query", "path": "/ids" }, "properties": ["name", "domainId"] }, "a"],
-        ]);
-        let answer = match self.post(&body(calls)?) {
-            Posted::Answer(answer) => answer,
-            Posted::No(no) => return Err(no),
-            // it was only asked, so nothing has changed
-            Posted::NotKnown => return Err(No::Answer),
-        };
-        let mut answers = Answers::read(&answer)?;
-        let domains: List<Domain> = answers.take("x:Domain/get", "d")?;
-        let named: List<Named> = answers.take("x:Account/get", "a")?;
-        let mut domains = domains.list.into_iter().filter(|domain| domain.name.eq_ignore_ascii_case(address.domain()));
+            ["x:Account/get", {
+                "#ids": { "resultOf": "q", "name": "x:Account/query", "path": "/ids" },
+                "properties": ["name", "domainId", "credentials", "@type"],
+            }, "a"],
+        ]))?;
+        let domains: Vec<Domain> = answers.list("x:Domain/get", "d")?;
+        let named: Vec<Named> = answers.list("x:Account/get", "a")?;
+        let mut domains = domains.into_iter().filter(|domain| domain.name.eq_ignore_ascii_case(address.domain()));
         let domain = match (domains.next(), domains.next()) {
             (Some(domain), None) => domain.id,
             (None, _) => return Err(No::NoDomain),
             (Some(_), Some(_)) => return Err(No::Answer),
         };
-        if named.list.iter().any(|found| found.domain == domain && found.name.eq_ignore_ascii_case(address.local())) {
-            return Err(No::AddressTaken);
-        }
-        Ok(domain)
-    }
-
-    /// Makes the mailbox. The answer decides, and an answer that says neither yes nor no is none.
-    fn create(&self, address: &Address, domain: &str, password: &str) -> Posted {
-        let user = User::User { name: address.local(), domain, credentials: Credentials { first: Credential::Password { secret: password } } };
-        let body = match body([("x:Account/set", Create { create: New { new: user } }, "s")]) {
-            Ok(body) => body,
-            Err(no) => return Posted::No(no),
-        };
-        let answer = match self.post(&body) {
-            Posted::Answer(answer) => answer,
-            other @ (Posted::No(_) | Posted::NotKnown) => return other,
-        };
-        let Ok(mut answers) = Answers::read(&answer) else { return Posted::NotKnown };
-        let Ok(Created { created, not }) = answers.take::<Created>("x:Account/set", "s") else { return Posted::NotKnown };
-        match (created.and_then(|created| created.new), not.and_then(|not| not.new)) {
-            (Some(_), None) => Posted::Answer(answer),
-            // somebody was faster, or the address is another name of a mailbox
-            (None, Some(problem)) if ["primaryKeyViolation", "alreadyExists"].contains(&problem.kind.as_str()) => Posted::No(No::AddressTaken),
-            (None, Some(_)) => Posted::No(No::Refused),
-            (Some(_), Some(_)) | (None, None) => Posted::NotKnown,
+        let mut named = named.into_iter().filter(|found| found.domain == domain && found.name.eq_ignore_ascii_case(address.local()));
+        match (named.next(), named.next()) {
+            (None, _) => Ok((domain, Holder::Nobody)),
+            (Some(found), None) => Ok((domain, Holder::Has(found))),
+            (Some(_), Some(_)) => Err(No::Answer),
         }
     }
 }
@@ -282,24 +332,32 @@ fn made(rng: &mut dyn Rng) -> Result<SecretText, No> {
     Ok(SecretText::new(text))
 }
 
+/// The file in which the program that copies the mail into the drive finds the password.
+fn copy_file(address: &Address) -> PathBuf {
+    Path::new(SECRETS).join(format!("{address}.secret"))
+}
+
 /// Writes the password down for the program that copies the mail into the drive, when the server has it.
-fn keep(place: &Place, file: &Path, password: &str) -> Result<(), No> {
+fn write_copy(place: &Place, file: &Path, password: &str) -> DriveCopy {
     let owner = match account(place, COPY_USER) {
         Read::Known(owner) => owner,
-        Read::NotThere => return Ok(()),
-        Read::NotKnown(_) => return Err(No::NotStored),
+        Read::NotThere => return DriveCopy::NoCopy,
+        Read::NotKnown(_) => return DriveCopy::NotWritten,
     };
     let content = Content { bytes: Zeroizing::new(password.as_bytes().to_vec()), mode: 0o600 };
-    place
+    let written = place
         .make_folder(Path::new("/etc/azlin"), 0o755)
         // each account may go through this folder and none may list it
         .and_then(|()| place.make_folder(Path::new(SECRETS), 0o711))
-        .and_then(|()| place.put_for(file, &content, owner))
-        .map_err(|_| No::NotStored)
+        .and_then(|()| place.put_for(file, &content, owner));
+    match written {
+        Ok(()) => DriveCopy::Written,
+        Err(_) => DriveCopy::NotWritten,
+    }
 }
 
 fn add_mailbox(server: &dyn MailServer, place: &Place, address: &Address, password: NewPassword, rng: &mut dyn Rng) -> Carried<Done, No> {
-    let ready = || {
+    let ready = || -> Result<_, No> {
         let (password, says) = match password {
             NewPassword::FromServer => {
                 let made = made(rng)?;
@@ -314,8 +372,10 @@ fn add_mailbox(server: &dyn MailServer, place: &Place, address: &Address, passwo
             }
         };
         let mail = Administered::new(server, place)?;
-        let domain = mail.free(address)?;
-        Ok((mail, domain, password, says))
+        match mail.find(address)? {
+            (domain, Holder::Nobody) => Ok((mail, domain, password, says)),
+            (_, Holder::Has(_)) => Err(No::AddressTaken),
+        }
     };
     let (mail, domain, password, says) = match ready() {
         Ok(ready) => ready,
@@ -323,18 +383,20 @@ fn add_mailbox(server: &dyn MailServer, place: &Place, address: &Address, passwo
     };
     // The file comes first. After the mailbox a full disk would leave a password that is in force and written down nowhere. Nobody has the address, so a
     // file that is there already belongs to a mailbox that is gone.
-    let file = Path::new(SECRETS).join(format!("{address}.secret"));
-    if let Err(no) = keep(place, &file, password.expose()) {
-        return Carried::No(no);
+    let file = copy_file(address);
+    match write_copy(place, &file, password.expose()) {
+        DriveCopy::Written | DriveCopy::NoCopy => {}
+        DriveCopy::NotWritten => return Carried::No(No::NotStored),
     }
-    match mail.create(address, &domain, password.expose()) {
-        Posted::Answer(_) => Carried::Done(Done::Added(says)),
-        Posted::No(why) => match place.remove(&file) {
+    let user = User::User { name: address.local(), domain: &domain, credentials: Credentials { first: Credential::Password { secret: password.expose() } } };
+    match mail.set("new", Create { create: BTreeMap::from([("new", user)]) }) {
+        Changed::Made => Carried::Done(Done::Added(says)),
+        Changed::No(why) => match place.remove(&file) {
             Ok(()) => Carried::No(why),
             Err(_) => Carried::Stopped { why, left: Left::Changed },
         },
         // the mailbox may be there, so its file stays
-        Posted::NotKnown => Carried::NotSeen,
+        Changed::NotKnown => Carried::NotSeen,
     }
 }
 
@@ -343,7 +405,7 @@ fn add_mailbox(server: &dyn MailServer, place: &Place, address: &Address, passwo
 pub fn rights(order: &Order) -> &'static [Right] {
     match order {
         // the file with the password belongs to the program that reads it
-        Order::AddMailbox { .. } => &[Right::Files],
+        Order::AddMailbox { .. } | Order::NewPassword { .. } => &[Right::Files],
     }
 }
 
@@ -351,6 +413,7 @@ pub fn rights(order: &Order) -> &'static [Right] {
 pub fn carry_out(order: Order, server: &dyn MailServer, place: &Place, rng: &mut dyn Rng) -> Carried<Done, No> {
     match order {
         Order::AddMailbox { address, password } => add_mailbox(server, place, &address, password, rng),
+        Order::NewPassword { address, others } => password::renew(server, place, &address, others, rng),
     }
 }
 

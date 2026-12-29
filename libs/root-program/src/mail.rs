@@ -3,11 +3,23 @@
 use azlin_orders::SecretText;
 use serde::{Deserialize, Serialize};
 
+use crate::Seen;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Order {
     /// Makes a mailbox. One that is there already stays as it is, with its password.
     AddMailbox { address: Address, password: NewPassword },
+    /// Gives a mailbox a new password that the server makes, and ends what was signed in with the old one.
+    NewPassword { address: Address, others: Others },
+}
+
+/// What a new password does to the other ways into the mailbox: app passwords, API keys and passkeys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Others {
+    End,
+    Keep,
 }
 
 /// Where the password of a mailbox comes from.
@@ -93,6 +105,7 @@ impl Order {
     pub fn word(&self) -> &'static str {
         match self {
             Order::AddMailbox { .. } => "mail-add-mailbox",
+            Order::NewPassword { .. } => "mail-new-password",
         }
     }
 }
@@ -101,6 +114,43 @@ impl Order {
 #[serde(rename_all = "kebab-case")]
 pub enum Done {
     Added(Password),
+    Renewed(Renewed),
+}
+
+/// What a new password did. The password is in force in any case, also when another part could not be done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renewed {
+    #[serde(with = "azlin_orders::secret")]
+    pub password: SecretText,
+    /// Not known: an app password, an API key or a passkey may still be there.
+    pub ways_in: Seen<WaysIn>,
+    /// How many programs were signed in without a password of their own (OAuth) and are out now. Not known: one may still be in.
+    pub programs: Seen<usize>,
+    /// How many addresses were told about new mail (push subscriptions) and are not any more. Not known: one may still be told.
+    pub notices: Seen<usize>,
+    /// How many rules and scripts of the mailbox are on. They stay, and one of them can send the mail elsewhere.
+    pub rules: Seen<usize>,
+    pub copy: DriveCopy,
+}
+
+/// App passwords, API keys and passkeys: how many ended, and how many stay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaysIn {
+    pub app_passwords: usize,
+    pub api_keys: usize,
+    pub passkeys: usize,
+    pub kept: usize,
+}
+
+/// The password for the program that copies the mail into the drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DriveCopy {
+    Written,
+    /// The server does not have that program.
+    NoCopy,
+    /// It has the old password, so it copies nothing until it gets the new one.
+    NotWritten,
 }
 
 /// The password that the mailbox has now.
@@ -138,6 +188,10 @@ pub enum No {
     NoDomain,
     /// There is a mailbox, a group or a list with this address already.
     AddressTaken,
+    /// Nobody has this address.
+    NoMailbox,
+    /// The address belongs to a group or a list, which has no password.
+    NotAMailbox,
     /// It did not want to make the mailbox, for example because the password is too weak for its rules.
     Refused,
     /// The system gives no random bytes for a password.

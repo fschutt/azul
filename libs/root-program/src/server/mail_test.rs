@@ -61,7 +61,7 @@ impl MailServer for Rc<Stalwart> {
         let first = request["methodCalls"][0][0].as_str().unwrap().to_string();
         self.got.borrow_mut().push((user, login.to_string(), request));
         if first == "x:Domain/get" {
-            return self.looked.borrow_mut().take().unwrap_or_else(|| answer(&looked(&domains(), &json!([{ "id": "a", "name": "anna", "domainId": "d2" }]))));
+            return self.looked.borrow_mut().take().unwrap_or_else(|| answer(&looked(&domains(), &json!([{ "@type": "User", "id": "a", "name": "anna", "domainId": "d2" }]))));
         }
         assert_eq!(first, "x:Account/set");
         match self.takes.get() {
@@ -77,12 +77,16 @@ impl MailServer for Rc<Stalwart> {
 fn bed(name: &str) -> (Bed, Rc<Stalwart>) {
     let bed = Bed::new(name);
     let stalwart = Rc::new(Stalwart { takes: Cell::new(Takes::Well), looked: RefCell::new(None), got: RefCell::default() });
-    bed.owned.work.borrow_mut().mail = Box::new(stalwart.clone());
-    let place = bed.owned.bed.home.place();
-    place.make_folder(Path::new("/etc/stalwart"), 0o750).unwrap();
-    bed.owned.bed.put(ADMINISTRATOR, ENV);
-    accounts(&bed, true);
+    with(&bed, Box::new(stalwart.clone()));
     (bed, stalwart)
+}
+
+/// Puts a mail server on the server of the test.
+pub(super) fn with(bed: &Bed, server: Box<dyn MailServer>) {
+    bed.owned.work.borrow_mut().mail = server;
+    bed.owned.bed.home.place().make_folder(Path::new("/etc/stalwart"), 0o750).unwrap();
+    bed.owned.bed.put(ADMINISTRATOR, ENV);
+    accounts(bed, true);
 }
 
 /// The files of a test belong to the one who runs it, so the program that copies the mail has that number here.
