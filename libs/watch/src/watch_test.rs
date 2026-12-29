@@ -350,6 +350,37 @@ fn a_program_that_the_service_never_starts_is_told_and_its_own_is_not() {
 }
 
 #[test]
+fn the_evidence_has_the_process_first_then_its_parents_and_children_and_then_the_newest() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, _) = server.begin(NOW);
+    server.process(201, "sh", 200, "sh -i");
+    server.process(202, "nc", 201, "nc -l");
+    server.process(203, "cat", 202, "cat");
+    // hundreds of others after them
+    (1_000..1_300).for_each(|id| server.process(id, "true", 1, "true"));
+    let alerts = looks(&mut watch, NOW, 1);
+    let of_shell = alerts.iter().find(|alert| matches!(alert.what, What::Child { process: 201, .. })).unwrap();
+    let short: Vec<String> = of_shell.evidence.iter().map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect();
+    assert_eq!(short[..5], ["about: 201", "parent: 200", "child: 202", "child: 203", "process: 1299"]);
+    assert_eq!(short.len(), PROCESSES);
+}
+
+#[test]
+fn a_process_with_hundreds_of_children_leaves_places_for_the_newest_ones() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, _) = server.begin(NOW);
+    server.process(201, "sh", 200, "sh -i");
+    (300..600).for_each(|id| server.process(id, "ps", 201, "ps"));
+    server.process(700, "late", 1, "late");
+    let alerts = looks(&mut watch, NOW, 1);
+    let of_shell = alerts.iter().find(|alert| matches!(alert.what, What::Child { process: 201, .. })).unwrap();
+    let count = |word: &str| of_shell.evidence.iter().filter(|line| line.starts_with(word)).count();
+    assert_eq!((count("about: 201 "), count("parent: "), count("child: "), count("process: 700 ")), (1, 1, STARTED, 1));
+}
+
+#[test]
 fn a_program_that_the_owner_named_and_what_it_starts_are_not_told() {
     let server = Server::new();
     server.process(200, "azproxy", 1, "azproxy serve");

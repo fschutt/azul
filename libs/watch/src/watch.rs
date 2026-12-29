@@ -2,7 +2,7 @@
 //! ports) is asked every [`EVERY`]; the whole content of our programs and the setuid files are gone through slowly behind that.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -77,6 +77,10 @@ const AGAIN_MS: u64 = 3_600_000;
 /// The copies of changed files that are kept, by the account of the file, and the most bytes of one.
 static COPIES: Shares = Shares { root: 48, account: 8, accounts: 48 };
 const MOST_COPY: u64 = 1 << 20;
+/// The processes that come with an alert. Those that it is about, and what they started, take at most so many of the places.
+const PROCESSES: usize = 150;
+const ABOUT: usize = 8;
+const STARTED: usize = 60;
 /// A copy that is older than this gives its place to a new one.
 const COPY_MS: u64 = 7 * 24 * 3_600_000;
 static CHANGES: &str = "changes.json";
@@ -1100,13 +1104,15 @@ impl Watch {
         }
     }
 
+    /// The process that has the port open, when it is one of the account of the watch. Those of others cannot be asked, and to try it for each of their
+    /// ports would take long: they can open many.
+    fn holder(&self, item: &Item, is: Option<&Mark>) -> Option<u32> {
+        let account = is.and_then(|mark| if let Mark::Open { by } = mark { Some(*by) } else { None }).filter(|by| *by == self.setup.account)?;
+        self.proc.holder(*self.sockets.get(item)?, &self.processes, account)
+    }
+
     fn is_port_of_job(&self, item: &Item, is: Option<&Mark>) -> bool {
-        // a job has the account of the watch. To look for the holder of each port of others would take long, and they can open many
-        if !matches!(is, Some(Mark::Open { by }) if *by == self.setup.account) {
-            return false;
-        }
-        let holder = self.sockets.get(item).and_then(|socket| self.proc.holder(*socket, &self.processes, self.setup.account));
-        let mut at = holder.and_then(|id| self.processes.get(&id));
+        let mut at = self.holder(item, is).and_then(|id| self.processes.get(&id));
         for _ in 0..64 {
             match at {
                 Some(process) if process.account == self.setup.account && self.setup.host.is_job(&process.words) => return true,
@@ -1137,10 +1143,92 @@ impl Watch {
         }
         let is_here = !matches!(news.what, What::Hole { .. } | What::NotLooked { .. });
         if is_here && news.what.weight() > crate::alert::Weight::Note {
-            // the newest processes first: number, parent, account, name
-            evidence.extend(self.processes.values().rev().take(150).map(|process| format!("process: {}", process.line())));
+            evidence.extend(self.process_lines(&news.what));
         }
         Alert { server: self.setup.desk.own().to_string(), network: self.setup.desk.network().to_string(), boot: self.boot, number: self.number, at_ms: now, version: self.setup.version.clone(), what: news.what, times: news.times, evidence }.capped()
+    }
+
+    /// The processes that an alert is about, the newest first.
+    fn about(&self, what: &What) -> Vec<u32> {
+        let of_service = |service: &String| self.services.iter().filter(|(_, at)| self.setup.services[**at].program == service).map(|(id, _)| *id).collect();
+        let mut out: Vec<u32> = match what {
+            What::Child { process, .. } => vec![*process],
+            What::Connected { service, .. } => of_service(service),
+            What::NotAll { left: LeftOut { list: List::Names { of: Group::Child { service } | Group::Connected { service }, .. }, .. } } => of_service(service),
+            What::SignIn { user, .. } => {
+                let is_theirs = |process: &&Process| proc::signed_in(process, self.processes.get(&process.parent)).as_ref() == Some(user);
+                self.processes.values().filter(is_theirs).map(|process| process.id).collect()
+            }
+            What::Added { item, is, .. } | What::Changed { item, is, .. } => self.holder(item, Some(is)).into_iter().collect(),
+            What::Removed { .. }
+            | What::Back { .. }
+            | What::Refused { .. }
+            | What::Touched { .. }
+            | What::Hole { .. }
+            | What::NotLooked { .. }
+            | What::Weak { .. }
+            | What::Left { .. }
+            | What::LeftNoMore { .. }
+            | What::LeftNotRead { .. }
+            | What::BeganAgain { .. }
+            | What::Ends
+            | What::NotAll { .. }
+            | What::LeftOut { .. }
+            | What::Silent { .. }
+            | What::HeardAgain { .. }
+            | What::HearsNobody { .. }
+            | What::OtherBaseline { .. }
+            | What::AlertsMissing { .. }
+            | What::UnknownStart { .. }
+            | What::NotKnown => Vec::new(),
+        };
+        out.sort_by_key(|id| std::cmp::Reverse(*id));
+        out.truncate(ABOUT);
+        out
+    }
+
+    /// The processes for the evidence, a line for each: number, parent, account, name. First those that the alert is about, those above them and what they
+    /// started, then the newest ones. A program that starts hundreds of others does not push its own trace out.
+    fn process_lines(&self, what: &What) -> Vec<String> {
+        let about = self.about(what);
+        let (mut taken, mut out) = (BTreeSet::new(), Vec::new());
+        let mut add = |word: &str, process: &Process| {
+            let is_new = out.len() < PROCESSES && taken.insert(process.id);
+            if is_new {
+                out.push(format!("{word}: {}", process.line()));
+            }
+            is_new
+        };
+        about.iter().filter_map(|id| self.processes.get(id)).for_each(|process| {
+            add("about", process);
+        });
+        for id in &about {
+            let mut at = self.processes.get(id);
+            while let Some(above) = at.and_then(|process| self.processes.get(&process.parent)) {
+                // one that is there already has its own parents there
+                if !add("parent", above) {
+                    break;
+                }
+                at = Some(above);
+            }
+        }
+        let mut started: BTreeMap<u32, Vec<&Process>> = BTreeMap::new();
+        if !about.is_empty() {
+            self.processes.values().for_each(|process| started.entry(process.parent).or_default().push(process));
+        }
+        let (mut wait, mut count) = (VecDeque::from(about), 0);
+        while let Some(id) = wait.pop_front() {
+            for child in started.get(&id).into_iter().flatten() {
+                if count < STARTED && add("child", child) {
+                    count += 1;
+                    wait.push_back(child.id);
+                }
+            }
+        }
+        self.processes.values().rev().for_each(|process| {
+            add("process", process);
+        });
+        out
     }
 
     /// Keeps the file as it is now, before the one who changed it cleans up. Each account has places of its own for its files, and its first copies stay for
