@@ -246,8 +246,10 @@ fn the_rows_of_signed_texts_are_left_out_of_the_list_and_judged_by_their_own_sig
     let kept_sig = row(json!({"name": LIST_NAME, "version": "6", "target": "list.sig", "digest": D1}));
     let program = row(json!({"name": "azci", "version": "9", "target": "x86_64-linux", "digest": D2}));
     let released = row(json!({"name": "azproxy", "version": "9", "target": "server-x86_64-linux", "digest": D2}));
-    let rows = [manifest.clone(), manifest_sig, kept, kept_sig.clone(), program.clone(), released.clone(), tool_row("bash", D1, Value::Null)];
-    let made = build(&rows, &[], &BTreeSet::from([release_files::key(&released)]), 7, 100).unwrap();
+    let mail_server = row(json!({"name": "stalwart", "version": "9", "target": "source", "digest": D2}));
+    let covered = BTreeSet::from([release_files::key(&released), release_files::key(&mail_server)]);
+    let rows = [mail_server, manifest.clone(), manifest_sig, kept, kept_sig.clone(), program.clone(), released.clone(), tool_row("bash", D1, Value::Null)];
+    let made = build(&rows, &[], &covered, 7, 100).unwrap();
     let names: Vec<&str> = made.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["azci", "bash"], "a file that the manifest of its release covers gets no line, the other program and the tool get one");
     let release = Signing::generate().unwrap();

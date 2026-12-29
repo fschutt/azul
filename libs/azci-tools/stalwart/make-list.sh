@@ -54,7 +54,13 @@ for arch in ('x86_64', 'aarch64'):
             lines.append('file tool %s %s %d %scli/releases/download/%s/stalwart-cli-%s.tar.xz %s%s' % (triple, sha, size, upstream, tool, triple, store, name))
         shutil.copyfile(path, os.path.join(out, 'stalwart', name))
         rows.append(('%s-%s' % (kind, triple), name))
-shutil.copyfile(os.path.join(out, 'stalwart-source.tar.xz'), os.path.join(out, 'stalwart', 'stalwart-source'))
+# The source of our build has a line too, because a signed text has to name every file of the store.
+path = os.path.join(out, 'stalwart-source.tar.xz')
+sha, size = files['stalwart-source.tar.xz']
+data = open(path, 'rb').read()
+if hashlib.sha256(data).hexdigest() != sha or len(data) != size: stop(path + ' is not the file of built.txt')
+lines.append('source %s %d %sstalwart-source' % (sha, size, store))
+shutil.copyfile(path, os.path.join(out, 'stalwart', 'stalwart-source'))
 rows.append(('source', 'stalwart-source'))
 if holes:
     number = r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}'

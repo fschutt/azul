@@ -70,7 +70,7 @@ fn the_plan_of_a_draft_names_its_version_its_changes_and_the_keys_new_tiers_need
         "default",
         &draft("default"),
         &b,
-        None,
+        &MapCapacity::NoMap,
         &Sold::default(),
         &keys,
         2026,
@@ -149,7 +149,7 @@ fn a_plan_warns_about_tiers_that_lose_money_at_full_fill_and_tiers_that_do_not_f
         "default",
         &draft("default"),
         &b,
-        Some(&cap),
+        &MapCapacity::Known(cap),
         &sold,
         &keys,
         2026,
@@ -251,7 +251,7 @@ fn plan_of_decided() -> PlanDoc {
         "decided",
         &draft("decided"),
         &b,
-        None,
+        &MapCapacity::NoMap,
         &Sold::default(),
         &keys_all(),
         2026,
@@ -1023,6 +1023,128 @@ fn prices_that_cannot_be_read_are_an_error_and_never_no_price() {
                 );
                 ctl.apply_schema().await.unwrap();
             }
+        }
+    });
+}
+
+/// `prices compute` and `prices draft compute` take the seed table when no competitor table is
+/// signed. A table that this computer cannot check or read is not that: they counted with the seed
+/// and said that none is signed.
+#[test]
+fn prices_are_computed_from_the_seed_only_when_no_competitor_table_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (flags, scenario) = (ParamFlags::default(), ScenarioInput::default());
+        let computed = || compute(Some(&ctl), "trial", None, &flags, None, &scenario);
+        let drafted = || draft_compute(&ctl, "trial", "computed", None, &flags, None, true, true);
+        let doc = computed().await.expect("no table is signed");
+        assert!(!doc.competitors_signed);
+        drafted().await.expect("no table is signed");
+
+        plant(&ctl, "competitor_tables", "version", Some("a signature")).await;
+        names_the_missing_key(computed().await, "prices compute");
+        names_the_missing_key(drafted().await, "prices draft compute");
+
+        // with the key here the row is checked, and it is none of ours
+        super::map::key_init(&ctl, "trial").await.expect("the key");
+        for e in [computed().await.map(|_| ()), drafted().await.map(|_| ())] {
+            let e = e.expect_err("nobody of ours signed it");
+            assert_eq!(super::out::kind_of(&e), super::out::REFUSED, "{e:#}");
+            assert!(format!("{e:#}").contains("competitor table 7"), "{e:#}");
+        }
+        let shown = competitors_show(&ctl, "trial").await.expect("the page");
+        let text = competitors_text(&shown);
+        assert!(text.contains("REFUSED competitor_tables 7"), "{text}");
+        assert!(!text.contains("is signed"), "{text}");
+
+        ctl.client
+            .execute("drop table competitor_tables", vec![])
+            .await
+            .expect("dropped");
+        for said in [
+            computed().await.map(|_| ()).expect_err("no table"),
+            drafted().await.map(|_| ()).expect_err("no table"),
+        ] {
+            let said = format!("{said:#}");
+            assert!(said.contains("azctl schema apply"), "{said}");
+        }
+    });
+}
+
+/// Somebody spoils the newest competitor table. The one before it is still signed and is taken, and
+/// both commands say that a newer one was left out. Asked for by its number it is no surprise.
+#[test]
+fn an_older_competitor_table_is_taken_with_a_word_about_the_newer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        super::map::key_init(&ctl, "trial").await.expect("the key");
+        competitors_apply(&ctl, "trial", None, true, false)
+            .await
+            .expect("table 1 is signed");
+        let (flags, scenario) = (ParamFlags::default(), ScenarioInput::default());
+        let computed = |version| compute(Some(&ctl), "trial", None, &flags, version, &scenario);
+        let drafted = || draft_compute(&ctl, "trial", "computed", None, &flags, None, true, true);
+        assert!(computed(None).await.expect("table 1").warnings.is_empty());
+        assert!(drafted().await.expect("table 1").warnings.is_empty());
+
+        plant(&ctl, "competitor_tables", "version", Some("a signature")).await;
+        let doc = computed(None).await.expect("table 1 again");
+        assert!(doc.competitors_signed);
+        assert_eq!(doc.competitors.version, 1);
+        let text = compute_text(&doc);
+        assert!(text.contains("warning: competitor table 7"), "{text}");
+        assert!(text.contains("the older table 1 is used"), "{text}");
+        let draft = drafted().await.expect("table 1 again");
+        assert_eq!(draft.warnings, doc.warnings);
+        assert!(computed(Some(1)).await.expect("asked").warnings.is_empty());
+    });
+}
+
+/// A plan says which tiers the room of the cluster map would close. A map that this computer cannot
+/// check is not "no map", and it stops no price: the plan names the reason and goes on.
+#[test]
+fn a_plan_names_why_the_cluster_map_gives_no_capacity() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        seeded(&ctl).await;
+        let warnings = || async {
+            let p = plan(&ctl, "trial", "decided", None, None).await;
+            p.expect("a plan").warnings.join("\n")
+        };
+        let said = warnings().await;
+        assert!(said.contains("no signed cluster map"), "{said}");
+
+        let insert = "insert into cluster_maps(cluster, epoch, body, hash, key_gen, sig, created_at) values(?, 1, '{}', '', 0, '', 0)";
+        let row = azlin_proto::args![super::map::DEFAULT_CLUSTER];
+        ctl.client.execute(insert, row).await.expect("the row");
+        let said = warnings().await;
+        assert!(said.contains("no map key of trial"), "{said}");
+        assert!(said.contains("costs of stage 0"), "{said}");
+        assert!(!said.contains("no signed cluster map"), "{said}");
+    });
+}
+
+/// The plan and `prices show` name the tiers whose issuer key is not served yet. When the table of
+/// the keys cannot be read they end: every tier looked like one without a key, and `prices apply`
+/// planned to make them all.
+#[test]
+fn issuer_keys_that_cannot_be_read_are_an_error_and_never_missing_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        seeded(&ctl).await;
+        let p = plan(&ctl, "trial", "decided", None, None).await;
+        assert!(!p.expect("a plan").missing_issuer_keys.is_empty());
+        ctl.client
+            .execute("drop table issuer_keys", vec![])
+            .await
+            .expect("dropped");
+        let planned = plan(&ctl, "trial", "decided", None, None).await;
+        let shown = show(&ctl, "trial").await;
+        for e in [planned.map(|_| ()), shown.map(|_| ())] {
+            let said = format!("{:#}", e.expect_err("the table is gone"));
+            assert!(said.contains("azctl schema apply"), "{said}");
         }
     });
 }

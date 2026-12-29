@@ -35,6 +35,7 @@ fn the_confirmed_secrets_init_is_a_typed_call_and_its_plan_stays_a_command_line(
 
 #[test]
 fn a_new_identity_opens_the_step_and_its_document_holds_no_key() {
+    let _words = crate::l10n::in_english();
     let step = RecoveryStep::of_answer(Some(&Ok(answer(true)))).expect("a step for a new key");
     assert_eq!(step.key.expose(), KEY);
     assert_eq!(step.public_key, "age1recipient");

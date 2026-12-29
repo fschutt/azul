@@ -11,10 +11,6 @@ use azctl::api::{
 use super::*;
 use crate::runner::Call;
 
-/// The words in English: a test thread has no window.
-fn en() {
-}
-
 const TB: u64 = 1_000_000_000_000;
 
 /// A layout that survives a disk and a server, not a datacenter: 2 of 6 pieces per server.
@@ -35,7 +31,7 @@ fn three_servers() -> Survives {
 
 #[test]
 fn the_protection_says_the_chunks_shape_from_the_protocol_and_no_fixed_text() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         shape_words(Shape::PROTOCOL, true),
         "Each chunk is cut into 4 data pieces and 2 spare pieces, each on a different disk. \
@@ -49,7 +45,7 @@ fn the_protection_says_the_chunks_shape_from_the_protocol_and_no_fixed_text() {
 
 #[test]
 fn what_a_layout_survives_reads_as_marks_and_a_reason_for_each_level() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         survives_line(&three_servers()),
         "a disk \u{2714}, a server \u{2714}, a datacenter \u{2718}"
@@ -77,7 +73,7 @@ fn what_a_layout_survives_reads_as_marks_and_a_reason_for_each_level() {
 
 #[test]
 fn every_rule_reads_in_words_with_the_numbers_it_places_by() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         rule_words(RuleChoice::ThreeServers),
         "At least 3 servers, at most 2 pieces on each"
@@ -101,7 +97,7 @@ fn every_rule_reads_in_words_with_the_numbers_it_places_by() {
 
 #[test]
 fn every_change_reads_as_a_sentence() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         change_words(&Change::ServerJoins {
             name: "s2".into(),
@@ -165,7 +161,7 @@ fn every_change_reads_as_a_sentence() {
 
 #[test]
 fn a_step_names_who_made_it_when_and_what() {
-    en();
+    let _words = crate::l10n::in_english();
     let st = StepLine {
         at: 0,
         by: "felix".into(),
@@ -192,7 +188,7 @@ fn a_step_names_who_made_it_when_and_what() {
 
 #[test]
 fn a_rule_that_needs_more_servers_says_what_one_would_hold() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         problem_words(&Problem::RuleNeedsServers {
             need: 3,
@@ -221,7 +217,7 @@ fn a_rule_that_needs_more_servers_says_what_one_would_hold() {
 
 #[test]
 fn every_problem_and_every_refusal_has_words_of_its_own() {
-    en();
+    let _words = crate::l10n::in_english();
     let problems = [
         Problem::Outdated {
             base: 3,
@@ -301,7 +297,7 @@ fn every_problem_and_every_refusal_has_words_of_its_own() {
 
 #[test]
 fn the_space_shows_now_and_after_with_an_arrow_where_the_change_alters_it() {
-    en();
+    let _words = crate::l10n::in_english();
     let before = Capacity {
         raw: 192 * TB,
         usable: 128 * TB,
@@ -328,7 +324,7 @@ fn the_space_shows_now_and_after_with_an_arrow_where_the_change_alters_it() {
 
 #[test]
 fn a_link_speed_moves_at_eighty_percent_of_its_line_rate() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(link_of("10"), Some(1_000_000_000));
     assert_eq!(link_of(" 2.5 "), Some(250_000_000));
     assert_eq!(link_of(""), None);
@@ -342,7 +338,7 @@ fn a_link_speed_moves_at_eighty_percent_of_its_line_rate() {
 
 #[test]
 fn the_glossary_explains_every_term_in_a_full_sentence() {
-    en();
+    let _words = crate::l10n::in_english();
     let mut stems = std::collections::BTreeSet::new();
     for term in Term::ALL {
         let (word, _) = term.keys();
@@ -357,7 +353,7 @@ fn the_glossary_explains_every_term_in_a_full_sentence() {
 
 #[test]
 fn a_disk_offers_only_the_moves_its_life_allows_each_in_words() {
-    en();
+    let _words = crate::l10n::in_english();
     let labels: Vec<String> = azctl::api::next_states(DiskState::In)
         .into_iter()
         .map(|s| crate::l10n::t(state_action(s)))
@@ -381,7 +377,7 @@ fn a_disk_offers_only_the_moves_its_life_allows_each_in_words() {
 
 #[test]
 fn hovering_a_server_or_a_disk_shows_its_facts() {
-    en();
+    let _words = crate::l10n::in_english();
     let disk = |id: u32, state: DiskState| DiskTile {
         id,
         tag: format!("t{id}"),
@@ -425,7 +421,7 @@ fn hovering_a_server_or_a_disk_shows_its_facts() {
 
 #[test]
 fn the_preview_says_what_moves_how_long_and_what_holds_while_it_moves() {
-    en();
+    let _words = crate::l10n::in_english();
     let p = Preview {
         cluster: "eu1".into(),
         from_epoch: 3,
@@ -619,7 +615,7 @@ fn map_body(text: &str) -> MapBody {
 
 #[test]
 fn the_fakes_documents_read_into_the_editors_own_types() {
-    en();
+    let _words = crate::l10n::in_english();
     let MapBody::Editor(d) = map_body(fixture!("map-editor.json")) else {
         panic!("map editor reads into the editor's view");
     };

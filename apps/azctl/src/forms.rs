@@ -668,6 +668,7 @@ mod tests {
 
     #[test]
     fn the_checks_build_their_arguments() {
+        let _words = crate::l10n::in_english();
         let mut f = Forms::default();
         assert_eq!(net_args(&f), vec!["net".to_string()]);
         f.flip(Toggle::NetPing);
@@ -708,6 +709,7 @@ mod tests {
 
     #[test]
     fn an_authority_request_needs_who_asks_on_what_basis_and_for_what() {
+        let _words = crate::l10n::in_english();
         let mut f = Forms::default();
         assert!(!f.gag_order);
         assert!(authority_add_args(&f).is_err(), "nothing typed");

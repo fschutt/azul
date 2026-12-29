@@ -465,6 +465,9 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
     db.apply_schema(super::super::control::SCHEMA_SQL)
         .await
         .unwrap();
+    db.execute_many(&[super::super::schema::record_version(1_790_000_000)])
+        .await
+        .unwrap();
     let file: Vec<u8> = (0..10 * azlin_proto::release::BLOB_CHUNK)
         .map(|i| (i % 251) as u8)
         .collect();
@@ -486,7 +489,9 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
         .expect("release_blobs is exported");
     assert_eq!(blobs.rows.len(), 10);
     let restored = open("restored");
-    restore_into(&restored, &ex, false).await.unwrap();
+    // with the program's own tables, as a person restores it: those of these tests stay out
+    let whole = Restorable(loadable(ex.clone()).unwrap());
+    super::restore_into(&restored, &whole, false).await.unwrap();
     let back = azlin_proto::release::read_blob(&restored, "v9", "cloud-x86", 64 << 20)
         .await
         .unwrap();
@@ -521,6 +526,9 @@ async fn one_status(db: &Client<Direct>) {
 /// that refuses updates.
 async fn fill(db: &Client<Direct>) {
     db.apply_schema(WITH_TEST_TABLES.as_str()).await.unwrap();
+    db.execute_many(&[super::super::schema::record_version(1_790_000_000)])
+        .await
+        .unwrap();
     for sql in [
         "insert into master_generations(gen, pubkey, activated_at, created_at) values(0, 'PK', 1, 1)",
         "insert into service_status(service, reported_at, token_until) values('token-server', 1790000000, 1795000000)",
@@ -1220,9 +1228,10 @@ impl azlin_proto::hrana::HttpPost for CountsFail {
 /// export's rows by `insert or replace` without --force.
 #[tokio::test]
 async fn a_count_that_fails_refuses_the_restore() {
+    use super::super::schema::{EPOCH, VERSION};
     let sent = CountsFail::default();
     let db = Client::new(sent.clone(), "http://local", None);
-    let r = restore_into(&db, &export(), false).await;
+    let r = restore_into(&db, &export_at(EPOCH, VERSION), false).await;
     let all = sent.0.lock().unwrap().clone();
     assert!(
         all.iter().any(|b| b.contains("select count(*)")),
@@ -1500,18 +1509,25 @@ fn export_at(epoch: i64, version: i64) -> Export {
 /// refused the database with the data in it ("update azctl first"). The export's `schema_meta` row is
 /// read before the first write: a newer version, a later epoch, an earlier one (before a squash) and
 /// a row that does not read are refused in the operator's sentence, with nothing written; the same
-/// schema and an export that has no such row go in. An older version is refused too: the rows go into
-/// this program's tables, never into tables that the file describes.
+/// schema goes in. An older version is refused too: the rows go into this program's tables, never
+/// into tables that the file describes. So is an export without the row: it was restored, and every
+/// later command refused the database as one from before the versions.
 #[tokio::test]
 async fn x_delta_ops_cmd_7_an_export_of_a_schema_this_build_cannot_use_is_refused_before_it_writes()
 {
     use super::super::schema::{export_refusal, EPOCH, VERSION};
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(
-        export_refusal(&export()),
-        None,
-        "an export without the table: nothing to judge"
-    );
+    let silent = export_refusal(&export()).expect("an export without the table");
+    assert!(silent.contains("nothing was written"), "{silent}");
+    let mut emptied = export_at(EPOCH, VERSION);
+    for t in emptied
+        .tables
+        .iter_mut()
+        .filter(|t| t.name == "schema_meta")
+    {
+        t.rows.clear();
+    }
+    assert!(export_refusal(&emptied).is_some(), "without the row");
     assert_eq!(export_refusal(&export_at(EPOCH, VERSION)), None);
     let older = export_refusal(&export_at(EPOCH, VERSION - 1)).expect("an older version");
     assert!(older.contains("nothing was written"), "{older}");
@@ -1945,9 +1961,13 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
                 .await
                 .unwrap();
             // the server's own row, with the key it signs its exports with
+            let (block, _) = ctl
+                .block_create("b1", "http://b1.test", 2, 1, "local")
+                .await
+                .unwrap();
             let server = azlin_proto::control::Node {
                 id: 1,
-                block_id: 1,
+                block_id: block.id,
                 slot: 0,
                 name: "n1".into(),
                 sign_pubkey: azlin_proto::b64(servers_key().verifying_key().as_bytes()),
@@ -2194,5 +2214,81 @@ fn a_restore_asks_who_made_the_backup() {
         assert!(format!("{e:#}").contains(&maker), "{e:#}");
         assert!(opened().for_restore(Some("another key")).is_err());
         assert!(opened().for_restore(Some(&maker)).is_ok());
+    });
+}
+
+/// The table of servers with one row: n1, whose public key is `key`.
+fn one_server(key: &str) -> TableDump {
+    let cols = ["id", "name", "sign_pubkey"].map(String::from).to_vec();
+    let row = vec![
+        Value::Integer(1),
+        Value::Text("n1".into()),
+        Value::Text(key.into()),
+    ];
+    TableDump::new("nodes", cols, &[row])
+}
+
+/// What a person reads before he restores a backup of a server: the short name of the key, and the
+/// name that the backup gives the server, with the word that nothing proves it (signed_tests has the
+/// backup of a server of ours). AzCtl's window shows the text, so no command is in it. A backup of
+/// this computer asks nothing.
+#[test]
+fn the_question_before_a_restore_names_the_server_that_made_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |_ctl| async move {
+        let key = azlin_proto::b64(servers_key().verifying_key().as_bytes());
+        let mut e = export();
+        e.tables.push(one_server(&key));
+        let packed = encode(&e).unwrap();
+        let maker_of = |file: &[u8]| {
+            open(file)
+                .expect("signed")
+                .other_maker()
+                .expect("the keychain is read")
+        };
+        let other = maker_of(&azlin_proto::backup::sign(&packed, &servers_key()))
+            .expect("a server made it");
+        assert_eq!(other.key, super::super::audit::key_id(&key));
+        let said = other.to_string();
+        assert!(said.contains("to a server n1, but no token master"), "{said}");
+        assert!(said.contains(&other.key), "{said}");
+        assert!(!said.contains('`'), "{said}");
+        let own = signed(&e.env, &packed).expect("signed by this computer");
+        assert_eq!(maker_of(&own), None);
+    });
+}
+
+/// The rows of servers are checked with the token master when they are written. A computer that has
+/// none is told so before the first table is made: the restore wrote everything and ended with an
+/// error, and the next try found a database in use.
+#[test]
+fn a_restore_without_the_token_master_ends_before_the_first_write() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let mut e = export();
+        e.tables.push(one_server("a key"));
+        let e = restore_recorded(&ctl, &e, false, "x")
+            .await
+            .expect_err("no token master here");
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::NOT_CONFIGURED,
+            "{e:#}"
+        );
+        // the window leaves out quoted commands: the sentence says what to do without one
+        let said = format!("{e:#}");
+        assert!(said.contains("copy `trial/token-master`"), "{said}");
+        assert!(!said.contains("`azctl"), "{said}");
+        let tables = ctl
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table'",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"));
+        assert_eq!(tables, Some(0), "a table was made");
     });
 }

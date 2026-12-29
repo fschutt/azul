@@ -1056,17 +1056,35 @@ fn export_in(w: &World) -> String {
     use azlin_proto::hrana::Value;
     let init = w.run(&["secrets", "init", "--local"]);
     assert_eq!(init.code, 0, "{}", init.said());
-    let cols = ["at", "bucket", "ok"].map(String::from).to_vec();
-    let row = vec![
+    let cols = [
+        "at",
+        "bucket",
+        "ok",
+        "written",
+        "verified",
+        "lost",
+        "wrong",
+        "unreadable",
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut row = vec![
         Value::Integer(1),
         Value::Text("azlin-canary-a".into()),
         Value::Integer(1),
     ];
+    row.extend([5, 5, 0, 0, 0].map(Value::Integer));
+    let meta = {
+        use super::schema::{EPOCH, VERSION};
+        let cols = ["id", "epoch", "version", "applied_at"].map(String::from);
+        let row = [1, EPOCH, VERSION, 1_760_000_000].map(Value::Integer);
+        TableDump::new("schema_meta", cols.to_vec(), &[row.to_vec()])
+    };
     let export = Export {
         format: FORMAT.into(),
         env: "trial".into(),
         made_at: 1_760_000_000,
-        tables: vec![TableDump::new("canary_runs", cols, &[row])],
+        tables: vec![TableDump::new("canary_runs", cols, &[row]), meta],
     };
     let packed = super::backup::encode(&export).unwrap();
     let repo = w.dir.path().join("config").join("secrets");
@@ -1153,13 +1171,21 @@ fn c5b_a_restore_into_a_new_database_holds_no_lease_and_works() {
 /// another holds it is refused naming the holder and the end. Its plan holds none.
 #[test]
 fn c5b_the_typed_restore_takes_the_rows_lease_by_the_calls_admission() {
-    use super::api::{golive_backup_restore, kinds};
+    use super::api::{golive_backup_restore, kinds, OldMaster};
     let w = World::new(&[]);
     let file = std::path::PathBuf::from(export_in(&w));
     let typed = |dry_run: bool| {
         let (io, _out, _err) = w.io();
         w.seen.lock().unwrap().clear();
-        let answer = golive_backup_restore(io, Some("trial"), Some(&file), None, dry_run);
+        let answer = golive_backup_restore(
+            io,
+            Some("trial"),
+            Some(&file),
+            None,
+            None,
+            OldMaster::Needed,
+            dry_run,
+        );
         let glimpses = std::mem::take(&mut *w.seen.lock().unwrap());
         (answer, glimpses)
     };

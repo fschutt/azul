@@ -29,6 +29,7 @@ fn every_command_runs_with_json_and_its_environment_first() {
 
 #[test]
 fn the_server_order_checks_its_fields() {
+    let _words = crate::l10n::in_english();
     let untyped = block_order("", "3", "", false).expect("the product is the provider's choice");
     assert_eq!(untyped.args, v(&["block", "order", "--count", "3"]), "no --type without a product");
     assert!(block_order("big-12", "three", "", false).is_err());
@@ -78,6 +79,7 @@ fn c43_the_rescue_host_key_read_in_the_console_goes_along() {
 
 #[test]
 fn provisioning_takes_a_server_the_provider_has_or_creates_a_virtual_one() {
+    let _words = crate::l10n::in_english();
     let dedicated = node_provision(&ProvisionForm {
         server: "2345003",
         block: "b1",
@@ -159,6 +161,7 @@ fn provisioning_takes_a_server_the_provider_has_or_creates_a_virtual_one() {
 
 #[test]
 fn the_overflow_names_no_key_only_where_and_how() {
+    let _words = crate::l10n::in_english();
     let r = overflow_up(&OverflowForm {
         endpoint: "https://s3.example.com",
         bucket: "azlin-overflow",
@@ -188,6 +191,7 @@ fn the_overflow_names_no_key_only_where_and_how() {
 
 #[test]
 fn releases_disks_secrets_and_customers_build_their_arguments() {
+    let _words = crate::l10n::in_english();
     assert_eq!(rollout_start("v0.2.0", "").expect("valid").args, v(&["rollout", "start", "v0.2.0"]));
     assert_eq!(
         rollout_start("v0.2.0", "b1").expect("valid").args,
@@ -253,6 +257,7 @@ fn a_capacity_suggestion_becomes_the_action_it_names() {
 /// Re-key and a server's new database token are planned, then confirmed, never typed.
 #[test]
 fn a_block_rekey_and_a_servers_new_database_token_are_planned_then_run() {
+    let _words = crate::l10n::in_english();
     let rekey = block_rekey(" b1 ").expect("a block");
     assert_eq!(rekey.args, v(&["block", "rekey", "b1"]));
     assert_eq!(rekey.plan_args(), v(&["block", "rekey", "b1", "--dry-run"]));
@@ -309,6 +314,7 @@ fn every_action_has_its_command_path() {
 
 #[test]
 fn payment_actions_take_the_events_id() {
+    let _words = crate::l10n::in_english();
     let accept = payments_accept("7", "").expect("valid");
     assert_eq!(accept.kind, ActionKind::PaymentsAccept);
     assert_eq!(accept.args, v(&["payments", "accept", "7"]));
@@ -330,6 +336,7 @@ fn payment_actions_take_the_events_id() {
 
 #[test]
 fn an_authority_response_names_the_decision_and_what_was_handed_over() {
+    let _words = crate::l10n::in_english();
     let r = authority_respond("1", "partially complied", "tier and status of d_7f3a", "")
         .expect("valid");
     assert_eq!(r.kind, ActionKind::AuthorityRespond);
@@ -362,6 +369,7 @@ fn an_authority_response_names_the_decision_and_what_was_handed_over() {
 
 #[test]
 fn admin_tokens_rotate_and_nodes_anchor_one_by_one_or_all_at_once() {
+    let _words = crate::l10n::in_english();
     let one = node_admin_rotate("n1").expect("valid");
     assert_eq!(one.kind, ActionKind::NodeAdminRotate);
     assert_eq!(one.args, v(&["secrets", "rotate", "node-admin", "n1"]));
@@ -384,6 +392,7 @@ fn admin_tokens_rotate_and_nodes_anchor_one_by_one_or_all_at_once() {
 
 #[test]
 fn the_local_environments_changes_are_plans_with_their_own_labels() {
+    let _words = crate::l10n::in_english();
     let wipe = dev_down_wipe();
     assert_eq!(wipe.label(), "dev down");
     assert_eq!(wipe.plan_args(), v(&["dev", "down", "--wipe", "--dry-run"]));
@@ -400,6 +409,7 @@ fn the_local_environments_changes_are_plans_with_their_own_labels() {
 
 #[test]
 fn a_return_is_recorded_as_filed_with_its_period_and_reference() {
+    let _words = crate::l10n::in_english();
     let oss = finance_filed("oss", "2026-Q4", " BZSt-0001 ").expect("valid");
     assert_eq!(oss.kind, ActionKind::FinanceFiled);
     let want = v(&["finance", "filed", "oss", "2026-Q4", "--reference", "BZSt-0001"]);
@@ -416,6 +426,7 @@ fn a_return_is_recorded_as_filed_with_its_period_and_reference() {
 
 #[test]
 fn closing_a_year_is_planned_with_its_year() {
+    let _words = crate::l10n::in_english();
     let close = finance_yearend(" 2026 ").expect("valid");
     assert_eq!(close.kind, ActionKind::FinanceYearend);
     assert_eq!(
@@ -432,6 +443,7 @@ fn closing_a_year_is_planned_with_its_year() {
 
 #[test]
 fn cash_actions_take_the_code_what_arrived_in_euros_and_a_reason() {
+    let _words = crate::l10n::in_english();
     let code = "AZC1-AAAQ-EAYE-AUDA";
     let a = cash_activate(code, "11.88", false).expect("valid");
     assert_eq!(a.kind, ActionKind::CashActivate);
@@ -462,6 +474,7 @@ fn cash_actions_take_the_code_what_arrived_in_euros_and_a_reason() {
 
 #[test]
 fn drive_actions_ban_with_a_reason_and_hours_unban_and_delete_by_link_or_keys() {
+    let _words = crate::l10n::in_english();
     let b = drives_ban("d_7f3a", " repeated infringing uploads ", " 48 ").expect("valid");
     assert_eq!(b.kind, ActionKind::DrivesBan);
     assert_eq!(b.args, v(&["drives", "ban", "d_7f3a", "--reason", "repeated infringing uploads", "--grace", "48"]));
@@ -499,6 +512,7 @@ fn drive_actions_ban_with_a_reason_and_hours_unban_and_delete_by_link_or_keys() 
 /// terminal: the node, the bucket and the key, each required; planned, then confirmed.
 #[test]
 fn an_object_is_repaired_from_the_offsite_copy_with_its_node_bucket_and_key() {
+    let _words = crate::l10n::in_english();
     let r = offsite_repair(" n1 ", "photos", " 2026/beach.jpg ").unwrap();
     assert_eq!(r.kind, ActionKind::OffsiteRepair);
     assert_eq!(
@@ -512,6 +526,7 @@ fn an_object_is_repaired_from_the_offsite_copy_with_its_node_bucket_and_key() {
 
 #[test]
 fn an_image_is_imported_from_a_run_or_a_folder_and_activated_with_its_approval() {
+    let _words = crate::l10n::in_english();
     assert_eq!(image_import("1234", "").unwrap(), v(&["image", "import-ci", "--run", "1234"]));
     assert_eq!(image_import("", "/tmp/ci").unwrap(), v(&["image", "import-ci", "--dir", "/tmp/ci"]));
     assert!(image_import("", "").is_err() && image_import("1", "/x").is_err(), "one of the two");
@@ -530,6 +545,7 @@ fn an_image_is_imported_from_a_run_or_a_folder_and_activated_with_its_approval()
 /// off a disk, and runs after the confirm.
 #[test]
 fn evacuating_a_local_disk_is_a_plan_then_a_confirmed_run() {
+    let _words = crate::l10n::in_english();
     let r = dev_disk_evacuate(" n1 ", " azlin-data0 ").expect("valid");
     assert_eq!(r.kind, ActionKind::DevDiskEvacuate);
     assert_eq!(r.label(), "dev disk evacuate");

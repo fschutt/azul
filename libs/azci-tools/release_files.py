@@ -6,6 +6,9 @@ Each release of a program such as azci or azproxy puts a signed manifest into th
     azproxy-install  2026122401  manifest                           a text with the SHA-256 and the size of every file of the release
     azproxy-install  2026122401  manifest.sig                       the signature of that text
 
+The rows of our own build of the mail server have the name stalwart. Their signed text is the list of the mail server (stalwart/make-list.sh), which has lines
+of its own.
+
 fault_of() takes the row of a program file, checks the signature of the manifest with the same serial, downloads the file and compares its size and SHA-256
 with the line in the manifest. The store names files by SHA-384, so both sums are computed during the one download."""
 import concurrent.futures
@@ -26,7 +29,8 @@ import release_check  # noqa: E402
 STORE = "https://tools.azlin.io/v1/blobs/"
 PART = 1 << 20  # the store answers a request with at most 1 MiB
 TRIES = 4
-FORMATS = ("azlin-install-manifest 1", "azlin-install-manifest 2")
+MAIL_SERVER = "azlin-mail-server 1"  # the first line of the list of the mail server
+FORMATS = ("azlin-install-manifest 1", "azlin-install-manifest 2", MAIL_SERVER)
 
 _spec = importlib.util.spec_from_file_location("release_rows", HERE / "install" / "release_rows.py")
 rows = importlib.util.module_from_spec(_spec)
@@ -99,6 +103,28 @@ def _whole(row, read):
     return data if "sha384:" + hashlib.sha384(data).hexdigest() == row["digest"] else None
 
 
+def named_files(text, program, known):
+    """Returns (target, sha256, size) for each file of `program` that a signed text says is in our store.
+
+    A manifest names our files only. The list of the mail server names the downloads of the Stalwart project too, so a line counts when it has an address in
+    our store, and the address says which row it is:
+
+        file server x86_64-unknown-linux-musl <sha256> <size> https://tools.azlin.io/install/stalwart/stalwart-server-x86_64-linux
+        source <sha256> <size> https://tools.azlin.io/install/stalwart/stalwart-source"""
+    if text.splitlines()[0] != MAIL_SERVER:
+        return [(rows.target_of(platform, level, known), sha256, size) for platform, _, sha256, size, level in rows.manifest_files(text)]
+    ours, files = f"{rows.ADDRESS}/{program}/{program}-", []
+    for line in text.splitlines():
+        words = line.split(" ")
+        if words[0] not in ("file", "source"):
+            continue
+        words = words[3:] if words[0] == "file" else words[1:]
+        if len(words) < 3 or not words[1].isdigit():
+            raise rows.Wrong(f"the list of the mail server has a line that cannot be read: {line}")
+        files += [(rows.target_of(address.removeprefix(ours), "", known), words[0], int(words[1])) for address in words[2:] if address.startswith(ours)]
+    return files
+
+
 def fault_of(row, store, read, verify, known=None):
     """Checks one file. Returns None when a signed manifest names exactly this file, otherwise the Fault.
 
@@ -120,7 +146,7 @@ def fault_of(row, store, read, verify, known=None):
     if lines[0] not in FORMATS or f"program {row['name']}" not in lines or f"serial {row['version']}" not in lines:
         return Fault.OTHER_RELEASE
     known = known or rows.targets()
-    named = [(sha256, size) for platform, _, sha256, size, level in rows.manifest_files(text.decode("ascii")) if rows.target_of(platform, level, known) == row["target"]]
+    named = [(sha256, size) for target, sha256, size in named_files(text.decode("ascii"), row["name"], known) if target == row["target"]]
     if len(named) != 1:
         return Fault.NOT_NAMED
     if named[0][1] != row["size"]:

@@ -80,6 +80,12 @@ impl Seen {
         self.removed.insert(id);
     }
 
+    /// Whether server `id` was removed, as far as this computer knows.
+    #[must_use]
+    pub fn was_removed(&self, id: i64) -> bool {
+        self.removed.contains(&id)
+    }
+
     /// Whether a row of server `id` counted here before.
     #[must_use]
     pub fn knows(&self, id: i64) -> bool {
