@@ -26,6 +26,7 @@ members = [
     "libs/forge", # azlin-forge: the forge layer of AzDrive and AzCode (GitHub / GitLab accounts, the ApiTransport seam with the token and the gh / glab CLI doors, the neutral model, algorithm ids), no azul types
     "libs/forge-ui", # azlin-forge-ui: the views of the forge layer (repository pages, the source strip, the accounts section), Dom builders over azlin-forge
     "libs/srcgate", # azlin-srcgate: the source-gate kit (a lexer that blanks comments and test items, the files a build compiles, finders, a Budget of counted allowances) and the gates of the apps' code; dev only, nothing depends on it
+    "libs/testroom", # azlin-testroom: what a test needs for itself alone (a folder that no other test has, a port where nothing listens, a free port); for tests only, the standard library only
     "libs/crypto", # azlin-crypto: the one crypto crate (numbered suites, AZX header, hybrid seal_to/open, signature sets, AEAD, KDF, hashes, Argon2id, policy with per-peer rules, known-answer tests); callers name a role, never a primitive crate; no azul types
     "libs/trust", # azlin-trust: the `trust` section of the shared config (which certificate authorities count on this computer), for every program with a TLS client; serde_json only
     "libs/tls", # azlin-tls: the TLS client policy of the Azlin programs (the hybrid groups for every host, a classical group only through a named, logged, expiring allowance of the caller, a refusal that names the host and the groups); the one place of the libs and apps that builds the TLS provider
@@ -33,14 +34,18 @@ members = [
     "libs/qr-read", # azlin-qr-read: QR codes in the camera's picture (rqrr 0.11.0, MIT or Apache-2.0 and ISC, vendored with a bound on its work and without its panics) for AzCompanion; no dependencies
     "libs/readcode", # azlin-readcode: readable codes (abc-defg-hij): the alphabet without look-alikes, a generator with the group sizes as parameters, the reading of typed codes; AzMeet room codes and AzCI job codes; no dependencies
     "libs/dns", # azlin-dns: a question to the DNS of this computer (TXT, MX, SRV), by the system's own means and never at a public service: the key of a sender's domain, a recipient's mail server, the servers of a new account
+    "libs/local-account", # azlin-local-account: is the person of the local account there (the dialog of macOS, the password of Linux over PAM, typed at a terminal); AzCI and AzWorkspace
     "libs/lookalike", # azlin-lookalike: does a domain only look like one the person knows (Public Suffix List, Unicode TR39, typing errors, a list of often imitated companies), and where does a link really go; no dependencies, no network; AzMail and AzCI
     "libs/lan", # azlin-lan: "who is there?" on the local network (UDP 47317), asked and answered by azproxy, azci and AzWorkspace; the standard library only
     "libs/mesh", # azlin-mesh: the network between the servers of one owner (the signed list, the link between two of them, what came of a command that several got), for azproxy, AzCI and the storage server
+    "libs/watch", # azlin-watch: the watch of a server (what changed on it, signed alerts to the other servers, silence), shared by azci, azproxy and the windows
+    "libs/watch-ui", # azlin-watch-ui: the list of the alerts of the watch, for the windows of azci and AzWorkspace
     "libs/mesh-requests", # azlin-mesh-requests: the folder of the requests to join the AzCI mesh (open requests, decisions, answers), shared by AzCI and AzWorkspace
     "libs/page-approval", # azlin-page-approval: "Send to admin": the signed request and decision, the folder on the drive, the review from the verified .sdt; shared by AzDrive and AzWorkspace
     "libs/azci", # azlin-azci: shell commands as CI jobs inside Wasmer/WASIX, window and command line, a splitter for parallel steps
     "libs/service-parent", # azlin-service-parent: the process above a service (azproxy serve, azrun serve, the listener of azci): it starts the service again after a crash and passes the signals on; nothing under systemd and launchd
     "libs/start-mode", # azlin-start-mode: the one rule that decides whether a start of a program with a window and a command line opens the window, prints the short help or runs the command line (terminal, the word `gui`, a display); no dependencies besides the console call of Windows
+    "libs/run-program", # azlin-run-program: runs another program (time limit, both outputs read at once and capped, the end of everything that it started), finds programs, and says which process is which; for libs, apps, dll and doc
     "libs/app-identity", # azlin-app-identity: the id, the names and the icon of an Azlin app at run time, from the app.toml and icon.png next to its crate
     "libs/app-release", # azlin-app-release: how the Azlin apps get their updates (the signed list of the releases, the keys that lead to it, the download, the package, the swap), and the program that signs a release; no libazul
     "libs/agent-kit", # azlin-agent-kit: what every program an agent may call has the same (who calls, the hint once per session, the MCP server loop with its caps and token count, the skill verb); serde_json only, no window
@@ -53,6 +58,7 @@ members = [
     "libs/credits", # azlin-credits: prepaid credits of AzCI minutes and Azlin storage (balance in micro-units, holds before a cloud job, settle from the receipt, storage per GiB-day, monthly spend limits per account and project, 5.00 by default); a pure ledger, builds for wasm32
     "libs/contract", # azlin-contract: what the Azlin apps and services say to each other (contract version, client hello, ids and units, idempotency key, deadlines, error codes, golden fixtures); serde only
     "libs/cbor", # Strict deterministic CBOR: the one codec of the Azlin engine's wire and signed formats (W1-S14a)
+    "libs/known", # azlin-known: an answer that can say "not known" (Read<T>), the reading of a file where only "no such file" is empty, and the questions of a script with value and exit code; std only
     "libs/keyfind", # azlin-keyfind: finds private keys in bytes (OpenSSH, PEM, PKCS#8, PuTTY, PGP) and whether each is encrypted, never the key; the SSH key audit of AzWorkspace and the secret check of azproxy package
     "libs/groupkeys", # azlin-groupkeys: the key tree of nested groups: a key per group and epoch, wrapped to members and to child group keys, a removal rekeys the path; all sealing through azlin-crypto
     "libs/keys", # Azlin keys: typed ids, secrets, entropy and clock seams, key derivation, signatures, envelopes, key hierarchy, recovery (W1-S15a)

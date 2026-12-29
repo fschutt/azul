@@ -29,6 +29,7 @@ use crate::{
     job::{Job, Store},
     log_keep,
     mesh::settings::{self, WhenFull},
+    process_id::{note_down, note_in, Note, Runs},
 };
 
 /// How many failed jobs keep their work folder by default.
@@ -129,8 +130,7 @@ pub struct Hold(Job);
 
 impl Hold {
     pub fn on(job: &Job) -> Hold {
-        let pid = std::process::id();
-        let _ = crate::private::write(&job.dir.join("held"), format!("{pid} {}", crate::system::started(pid).unwrap_or_default()));
+        note_down(&job.dir.join("held"), std::process::id());
         Hold(job.clone())
     }
 }
@@ -141,11 +141,16 @@ impl Drop for Hold {
     }
 }
 
-/// Whether a process that is alive holds the files of the job.
+/// Whether a process that is alive holds the files of the job. They also stay when the system does not say whether it is alive.
 pub fn held(job: &Job) -> bool {
-    let note = fs::read_to_string(job.dir.join("held")).unwrap_or_default();
-    let Some((pid, since)) = note.split_once(' ') else { return false };
-    pid.parse().is_ok_and(|pid| !since.is_empty() && crate::system::started(pid).as_deref() == Some(since))
+    match note_in(&job.dir.join("held")) {
+        Note::Named(process) => match process.runs() {
+            Runs::Yes | Runs::NotKnown(_) => true,
+            Runs::No => false,
+        },
+        Note::NotThere => false,
+        Note::NotKnown(_) => true,
+    }
 }
 
 /// Whether a new job may start: with `[storage] when_full = "fail"` a store whose finished jobs hold more than `[jobs] max_mb` refuses

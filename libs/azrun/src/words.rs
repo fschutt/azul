@@ -311,19 +311,14 @@ impl Kept {
             Kept::NotAsked => "none: the apps run without an engine",
             Kept::EngineAgreed => "none: this server has no Landlock, and azrun was told to go without it (--without-landlock). A website that gets out of its engine reads the files of the others",
             Kept::EngineOnly => "none: this server has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on",
-            Kept::Files => "the engine keeps each app to its own connections, the kernel to its own files (from Linux 6.7 on to its own ports too)",
-            Kept::FilesAndPorts => "the engine keeps each app to its own connections, the kernel to its own files and ports",
+            Kept::Files => "the engine and azrun keep each app to its own connections, the kernel to its own files (from Linux 6.7 on to its own ports too)",
+            Kept::FilesAndPorts => "the engine and azrun keep each app to its own connections, the kernel to its own files and ports",
         }
     }
 }
 
-/// The names that PHP runs: a file with one of these extensions is never sent as bytes, neither from a persistent folder here nor from the
-/// files of a version by the proxy.
-#[must_use]
-pub fn runs_as_code(name: &str) -> bool {
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension).to_ascii_lowercase();
-    matches!(extension.as_str(), "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "pht" | "phps" | "phar" | "inc")
-}
+/// Neither a persistent folder here nor the files of a version at the proxy give such a file as bytes.
+pub use azlin_sdt::path::runs_as_code;
 
 #[cfg(test)]
 #[path = "words_test.rs"]

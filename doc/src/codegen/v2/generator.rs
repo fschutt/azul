@@ -96,7 +96,7 @@ impl CodeGenerator {
 /// from the file that is there, and the files an earlier run left that this one does not write are removed, so the folder holds exactly
 /// the files of the run. `--only rust` writes the three files the `azul-dll` crate includes and every Rust app compiles against
 /// (`dll_api_internal.rs`, `dll_api_external.rs`, `reexports.rs`: about 38 MB, of which the last two, 11 MB, are what a type-check of an
-/// app reads) and nothing else, and replaces nothing (the compressed `api.json` and the icon font a build of the dll embeds belong to
+/// app reads) with `inputs.json`, by which a build sees whether they fit its api.json, and nothing else, and replaces nothing (the compressed `api.json` and the icon font a build of the dll embeds belong to
 /// the full run). `--out <dir>` says where: one shared folder for several checkouts instead of 800 MB in each. A full run takes the
 /// default folder, a `--out` folder that is missing or empty, or a `--out` folder that holds the `outputs.json` of an earlier full run,
 /// and refuses any other: a mistyped path must not be a folder of the user's.

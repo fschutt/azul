@@ -14,7 +14,7 @@ use azul_storage::testing::TempDir;
 use crate::{
     limits::Limits,
     ssh::{
-        check_host_key, classify_ssh_failure, known_host_name, let_in, option_value, pin, pinned_fingerprints, plain_lines, valid_host, valid_user, validate,
+        check_host_key, classify_ssh_failure, known_host_name, let_in, option_value, pin, pinned_fingerprints, plain_lines, unpin, valid_host, valid_user, validate,
         HostKey, HostKeyRecord, HostTrust, LetIn, OpenSsh, Output, PolicySsh, SshTransport, Target,
     },
     ssh_keys::{fingerprint_of_line, generate},
@@ -143,7 +143,7 @@ fn a_confirmed_key_is_pinned_once_and_recognised_afterwards() {
     pin(&known, &key).unwrap();
     let text = fs::read_to_string(&known).unwrap();
     assert_eq!(text.lines().count(), 1, "pinned twice: {text}");
-    assert_eq!(pinned_fingerprints(&known, "mail.example.org", 22), vec![key.fingerprint.clone()]);
+    assert_eq!(pinned_fingerprints(&known, "mail.example.org", 22), Ok(vec![key.fingerprint.clone()]));
     let shows = Shows(Mutex::new(Some(key.clone())));
     let trust = check_host_key(&shows, &known, "mail.example.org", 22).unwrap();
     assert_eq!(trust, HostTrust::Pinned { fingerprint: key.fingerprint });
@@ -182,7 +182,23 @@ fn a_key_pinned_for_one_server_does_not_vouch_for_another() {
     let trust = check_host_key(&shows, &known, "other.example.org", 22).unwrap();
     assert_eq!(trust, HostTrust::New(other));
     // and the same name on another port is another server
-    assert!(pinned_fingerprints(&known, "mail.example.org", 2222).is_empty());
+    assert_eq!(pinned_fingerprints(&known, "mail.example.org", 2222), Ok(Vec::new()));
+}
+
+#[test]
+fn known_servers_that_cannot_be_read_are_not_forgotten() {
+    let dir = TempDir::new("ssh-unread");
+    let known = dir.path().join("known_hosts");
+    let key = host_key("mail.example.org");
+    // bytes that are not UTF-8, as after a disk error
+    let damaged = [b"mail.example.org ssh-ed25519 ".as_slice(), &[0xff, 0xfe, b'\n']].concat();
+    fs::write(&known, &damaged).unwrap();
+    let shows = Shows(Mutex::new(Some(key.clone())));
+    let unread = "azworkspace-ssh-known-hosts-unread";
+    assert_eq!(check_host_key(&shows, &known, "mail.example.org", 22).unwrap_err().key, unread, "not a new server");
+    assert_eq!(pin(&known, &key).unwrap_err().key, unread);
+    assert_eq!(unpin(&known, "mail.example.org", 22).unwrap_err().key, unread);
+    assert_eq!(fs::read(&known).unwrap(), damaged, "the file stays as it is");
 }
 
 #[test]

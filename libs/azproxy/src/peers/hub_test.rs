@@ -105,7 +105,7 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
                     return;
                 }
                 if azrun::files::is_call(request.path()) {
-                    let folder = azrun::files::Folder { path: files.clone(), old: files.with_file_name("old"), keep_free: 0 };
+                    let folder = azrun::files::Folder { path: files.clone(), old: files.with_file_name("old"), notes: azrun::notes::Notes::of(files.parent().unwrap(), HOST, "uploads"), keep_free: 0 };
                     if let Err(error) = azrun::files::answer_for(&folder, &request, &mut std::io::Cursor::new(body), &mut stream, &FILE_NUMBERS) {
                         let _ = raw::write_answer(&mut stream, error.status, &[], format!("{{\"error\":\"{}\"}}", error.text).as_bytes());
                     }
@@ -1435,7 +1435,7 @@ fn a_request_without_a_body_runs_only_when_the_one_who_asked_knows_that_it_may()
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
     let request = raw::read_request(&mut std::io::Cursor::new(format!("POST /order HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\n\r\n")), 65536).unwrap();
-    let visit = azrun::bridge::Visit { site: HOST, version: None, peer: a.addr.ip(), https: false, body_cap: 100, wait: Duration::from_secs(5), add_headers: &[], error_page: None, ahead: None, patient: false };
+    let visit = azrun::bridge::Visit { site: HOST, version: None, peer: a.addr.ip(), https: false, body_cap: 100, wait: Duration::from_secs(5), pause: Duration::from_secs(5), add_headers: &[], error_page: None, ahead: None, patient: false };
     let text = super::pass::question(HOST, super::pass::Which::OnSite(1), &request, false, &visit, true);
     let peer = Arc::clone(&a.hub().peers()[0]);
     // The `go` arrives and the asker is cut off before it could say another word: it will ask elsewhere.
@@ -1680,16 +1680,16 @@ fn a_slow_upload_reaches_the_other_server_piece_by_piece() {
     start(&mut [&mut a, &mut b]);
     let mut stream = TcpStream::connect(a.addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    stream.write_all(format!("POST /save HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 8\r\n\r\n").as_bytes()).unwrap();
-    // The limits of the listener give a visitor 10 seconds for each part, and the other server 15 for each record.
-    for _ in 0..8 {
-        stream.write_all(b"q").unwrap();
-        thread::sleep(Duration::from_millis(2200));
+    stream.write_all(format!("POST /save HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 98304\r\n\r\n").as_bytes()).unwrap();
+    // The limits of the listener give a visitor 10 seconds and one more for each 8 KiB, and the other server 15 for each record.
+    for _ in 0..12 {
+        stream.write_all(&[b'q'; 8192]).unwrap();
+        thread::sleep(Duration::from_millis(1500));
     }
     let mut out = Vec::new();
     let _ = stream.read_to_end(&mut out);
     assert!(out.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&out));
-    assert!(b.seen()[0].contains("body=8"));
+    assert!(b.seen()[0].contains("body=98304 "));
 }
 
 #[test]

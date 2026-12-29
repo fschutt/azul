@@ -1,88 +1,7 @@
-//! Windows camera capture backend behind `capture_common`:
-//!
-//! - **default** -> Media Foundation source reader decoding MJPG/NV12/YUY2 to RGB32 (`mfplat`, `mf`,
-//!   `mfreadwrite` loaded at runtime so Windows N editions without Media Feature Pack still start).
-//! - **`camera-native`** -> `nokhwa` with RGBA decode (pulls `mozjpeg-sys` / libjpeg-turbo build).
+//! The camera on Windows, behind `capture_common`: a Media Foundation source reader that decodes MJPG, NV12 and YUY2 to
+//! RGB32. `mfplat`, `mf` and `mfreadwrite` are loaded when a camera opens, so that a Windows N edition without the Media
+//! Feature Pack still starts.
 
-#[cfg(feature = "camera-native")]
-mod native {
-    use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest, DeviceClosed};
-    use nokhwa::{
-        pixel_format::RgbAFormat,
-        utils::{
-            CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType,
-            Resolution,
-        },
-        Camera,
-    };
-
-    /// Live capture state behind the seam's `u64` handle (worker-thread-local).
-    struct NokhwaCam {
-        camera: Camera,
-    }
-
-    /// Opens camera `index` near the requested size and fps (zero size requests the device's
-    /// highest frame rate). Returns a boxed handle.
-    pub fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
-        let index = request.index;
-        let wanted = if request.width > 0 && request.height > 0 {
-            RequestedFormatType::Closest(CameraFormat::new(
-                Resolution::new(request.width, request.height),
-                FrameFormat::MJPEG,
-                request.fps_or(30),
-            ))
-        } else {
-            RequestedFormatType::AbsoluteHighestFrameRate
-        };
-        let format = RequestedFormat::new::<RgbAFormat>(wanted);
-        let mut camera = match Camera::new(CameraIndex::Index(index), format) {
-            Ok(c) => c,
-            Err(e) => return Err(DeviceClosed::refused(e)),
-        };
-        if let Err(e) = camera.open_stream() {
-            return Err(DeviceClosed::refused(e));
-        }
-        Ok(Box::into_raw(Box::new(NokhwaCam { camera })) as u64)
-    }
-
-    /// Captures and decodes the next frame to tightly packed RGBA8 into `out`.
-    /// Returns `Idle` if a frame did not arrive and `Ended` if decoding fails.
-    pub fn read(handle: u64, out: &mut Vec<u8>) -> CaptureRead {
-        let cam = match unsafe { (handle as *mut NokhwaCam).as_mut() } {
-            Some(c) => c,
-            None => return CaptureRead::Ended,
-        };
-        let frame = match cam.camera.frame() {
-            Ok(f) => f,
-            Err(_) => return CaptureRead::Idle,
-        };
-        let img = match frame.decode_image::<RgbAFormat>() {
-            Ok(i) => i,
-            Err(_) => return CaptureRead::Ended,
-        };
-        let (w, h) = (img.width(), img.height());
-        out.clear();
-        out.extend_from_slice(img.as_raw());
-        CaptureRead::Frame {
-            width: w,
-            height: h,
-        }
-    }
-
-    /// Stop streaming + free the capture (drops the boxed `NokhwaCam`).
-    pub fn close(handle: u64) {
-        if handle != 0 {
-            unsafe {
-                drop(Box::from_raw(handle as *mut NokhwaCam));
-            }
-        }
-    }
-}
-
-#[cfg(feature = "camera-native")]
-pub use native::{close, open, read};
-
-#[cfg(not(feature = "camera-native"))]
 mod media_foundation {
     use core::ffi::c_void;
 
@@ -480,5 +399,4 @@ mod media_foundation {
     }
 }
 
-#[cfg(not(feature = "camera-native"))]
 pub use media_foundation::{close, open, read};

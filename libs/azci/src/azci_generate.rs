@@ -869,7 +869,7 @@ impl Found {
                 Ask::Deploy(to) => {
                     own.insert(to.secret.clone());
                 }
-                Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Without { .. } => {}
+                Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => {}
             }
         }
         named.into_iter().filter(|name| !own.contains(name) && !used.contains(&name.to_ascii_uppercase())).collect()

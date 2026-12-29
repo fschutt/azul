@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -20,6 +20,8 @@ use crate::{
     cgroup, compiled,
     end::Full,
     engine::Runtime,
+    engine_cache::{self, Prepared},
+    engine_lock::{Kept, Lock, Net, Reach, Running, Start},
     github, guest_ca,
     clock::now_ms,
     host_panic,
@@ -29,6 +31,7 @@ use crate::{
     profile::{self, Back},
     rights::{self, Asked, Origin},
     secrets::{self, Copied},
+    step_read::{self, Stands},
     tool_use::{self, Used},
 };
 
@@ -80,21 +83,24 @@ impl From<Unready> for String {
 /// [`run_tool`] for a run of the engine: a new tag goes into the environment of the engine, its error output is passed on line by
 /// line, and the line of a host panic with that tag fails the run whatever the exit code. It may hold as much memory as a step of the job
 /// (`limit_mb`), under the same limits of the kernel; `code` names their folder. `engine` makes the command, once for each try to start it.
-pub fn run_engine(engine: &dyn Fn() -> Command, code: &str, limit_mb: Option<u64>, preparing: &Preparing) -> Result<Vec<u8>, Unready> {
-    let name = engine().get_program().to_string_lossy().into_owned();
+pub fn run_engine(engine: &dyn Fn() -> Result<Start, String>, code: &str, limit_mb: Option<u64>, preparing: &Preparing) -> Result<Vec<u8>, Unready> {
+    let name = engine().map_err(Unready::Failed)?.command().get_program().to_string_lossy().into_owned();
     let failed = |why: String| Unready::Failed(format!("{name}: {why}"));
     let watch = host_panic::Watch::new().map_err(Unready::Failed)?;
     // the limits of the engine that only prepares are nothing that a job says
     let started = in_a_group(code, limit_mb, &mut |_| {}, &|group| {
-        let mut command = engine();
-        watch.give(&mut command);
-        crate::system::ends_with_us(&mut command);
+        let mut start = engine().map_err(std::io::Error::other)?;
+        let command = start.command();
+        watch.give(command);
+        crate::system::ends_with_us(command);
         if let Some(group) = group {
-            group.enter(&mut command)?;
+            group.enter(command)?;
         }
-        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        start.spawn()
     });
-    let Started { mut child, group } = started.map_err(|e| failed(e.to_string()))?;
+    let Started { child: mut running, group } = started.map_err(|e| failed(e.to_string()))?;
+    let child = &mut running.child;
     let errors = child.stderr.take().map(|err| {
         let watch = watch.clone();
         thread::spawn(move || watch.pass(err, std::io::stderr()))
@@ -148,21 +154,21 @@ pub fn run_engine(engine: &dyn Fn() -> Command, code: &str, limit_mb: Option<u64
 }
 
 /// An engine that was started, and the limits of the kernel that it is in.
-struct Started {
-    child: Child,
+struct Started<T> {
+    child: T,
     group: Option<cgroup::Group>,
 }
 
 /// Starts an engine inside a folder of its own in the cgroups of this machine, which it enters before it runs. Where there is none it starts
 /// without: the caller looks at its memory in both cases. `say` gets the lines for the log of the job, which limits hold or why there are none,
 /// each before the start that it is about: what the engine prints comes after them.
-fn in_a_group(code: &str, limit_mb: Option<u64>, say: &mut dyn FnMut(&str), start: &dyn Fn(Option<&cgroup::Group>) -> std::io::Result<Child>) -> std::io::Result<Started> {
+fn in_a_group<T>(code: &str, limit_mb: Option<u64>, say: &mut dyn FnMut(&str), start: &dyn Fn(Option<&cgroup::Group>) -> std::io::Result<T>) -> std::io::Result<Started<T>> {
     let memory = limit_mb.map_or(cgroup::Memory::NoLimit, cgroup::Memory::Megabytes);
     in_the_group(cgroup::Source::of_linux().map(|source| cgroup::make_with(&source, code, memory)), say, start)
 }
 
 /// [`in_a_group`] with the folder that was made, or why there is none; `None`: a system without cgroups.
-fn in_the_group(made: Option<Result<cgroup::Group, String>>, say: &mut dyn FnMut(&str), start: &dyn Fn(Option<&cgroup::Group>) -> std::io::Result<Child>) -> std::io::Result<Started> {
+fn in_the_group<T>(made: Option<Result<cgroup::Group, String>>, say: &mut dyn FnMut(&str), start: &dyn Fn(Option<&cgroup::Group>) -> std::io::Result<T>) -> std::io::Result<Started<T>> {
     let made = match made {
         None => return Ok(Started { child: start(None)?, group: None }),
         Some(Err(why)) => {
@@ -331,8 +337,77 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
     let limit_mb = memory_of(like).map_err(Unready::Failed)?;
     let names = like.packages.iter().map(|package| Path::new(package).file_name().filter(|_| !registry_name(package)).map_or(package.clone(), |name| name.to_string_lossy().into_owned()));
     let preparing = Preparing(crate::terminal::plain(&["bash".to_string(), "coreutils".to_string()].into_iter().chain(names).collect::<Vec<_>>().join(", ")));
-    let args = wasmer_args(None, &spec, base.as_ref());
-    run_engine(&|| engine.command(&args), &format!("prepare-{}", std::process::id()), limit_mb, &preparing).map(|_| ())
+    let lock = Lock::of(store).map_err(Unready::Failed)?;
+    let shared = engine_cache::shared(engine);
+    let run = |spec: &Spec| -> Result<Prepared, Unready> {
+        let own = Prepared::new(store).map_err(Unready::Failed)?;
+        engine_cache::open(&own.folder, shared.as_deref()).map_err(Unready::Failed)?;
+        let args = wasmer_args(None, spec, base.as_ref());
+        let reach = reach_of(store, &Asks { lock, spec, base: base.as_ref(), work: None, via: None, own: &own.folder, shared: shared.as_deref() }).map_err(Unready::Failed)?;
+        run_engine(&|| engine.command(&args, &reach), &format!("prepare-{}", std::process::id()), limit_mb, &preparing).map(|_| own)
+    };
+    // the base is signed: what the engine makes of it is for all jobs
+    let made = run(&Spec { packages: Vec::new(), ..spec.clone() })?;
+    if let (Some(shared), Some(_)) = (&shared, &base) {
+        engine_cache::adopt(&made.folder, shared).map_err(Unready::Failed)?;
+    }
+    // the packages of the job are the code of others: whether they run is seen here, and what the engine makes of them goes
+    if spec.packages.is_empty() { Ok(()) } else { run(&spec).map(|_| ()) }
+}
+
+/// What the engine is started for.
+struct Asks<'a> {
+    lock: Lock,
+    spec: &'a Spec,
+    base: Option<&'a Base>,
+    work: Option<&'a Path>,
+    via: Option<&'a crate::door_guest::Via>,
+    /// The folder of the engine for this job, and the one with the modules that all jobs share.
+    own: &'a Path,
+    shared: Option<&'a Path>,
+}
+
+/// What of this machine the engine needs for a run: the folders that [`wasmer_args`] mounts, the files that it names, and where the job may connect to.
+fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
+    let Asks { lock, spec, base, work, via, own, shared } = *asks;
+    let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store)?, ..Reach::nothing(lock) };
+    reach.read.extend(shared.filter(|shared| shared.exists()).map(Path::to_path_buf));
+    reach.read.extend(base.map(|base| base.folder.clone()));
+    let mut from_registry = base.is_none();
+    for package in &spec.packages {
+        if registry_name(package) {
+            from_registry = true;
+            continue;
+        }
+        let file = Path::new(package.strip_prefix("file:").unwrap_or(package));
+        // the engine says that there is no such package
+        let Ok(real) = file.canonicalize() else { continue };
+        reach.named.push(real);
+    }
+    if let Some(trust) = &spec.trust {
+        if trust.read_only { &mut reach.read } else { &mut reach.write }.push(trust.folder.clone());
+    }
+    reach.read.extend(spec.seed.clone());
+    reach.write.extend(work.map(Path::to_path_buf));
+    reach.write.extend(spec.shared.iter().flat_map(|shared| [shared.join("tmp"), shared.join("home")]));
+    reach.net = match via {
+        Some(via) => {
+            reach.loopback.clone_from(&via.loopback);
+            reach.services.clone_from(&via.services);
+            Net::Door(via.address.parse().map_err(|_| "the address of the door is none".to_string())?)
+        }
+        None => {
+            let hosts = work.filter(|_| crate::action_js::is_call(&spec.command)).map(crate::action_js::hosts_of).unwrap_or_default();
+            let named = hosts.iter().filter_map(|host| host.rsplit_once(':')?.1.parse().ok());
+            let ports: Vec<u16> = named.chain(from_registry.then_some(443)).collect();
+            if ports.is_empty() { Net::Closed } else { Net::Ports(ports) }
+        }
+    };
+    if from_registry && via.is_some() {
+        return Err("a job with a door takes no package of the registry of Wasmer: the engine would have to go past the door".to_string());
+    }
+    reach.check()?;
+    Ok(reach)
 }
 
 /// The top folder of the git checkout we are in.
@@ -369,10 +444,12 @@ pub fn copy_files(from: &Path, to: &Path, names: &[String]) -> Result<(), String
         if let Some(folder) = target.parent() {
             fs::create_dir_all(folder).map_err(failed)?;
         }
-        #[cfg(unix)]
         if fs::symlink_metadata(&source).map_err(failed)?.file_type().is_symlink() {
-            let points_to = fs::read_link(&source).map_err(failed)?;
-            std::os::unix::fs::symlink(points_to, &target).map_err(failed)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&source).map_err(failed)?, &target).map_err(failed)?;
+            // the copy would carry the file it leads to, which can be any file of this computer
+            #[cfg(not(unix))]
+            crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
             continue;
         }
         fs::copy(&source, &target).map_err(failed)?;
@@ -399,20 +476,23 @@ fn wrote(job: &Job, back: &Back) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Copies the files a job wrote into the folder `to`. Links are left out.
+/// Copies the files a job wrote into the folder `to`. Links are left out. Where `to` has a link and the job made a folder of that name, the folder takes the
+/// place of the link. A `.git` stays out: native steps run in this folder afterwards.
 pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
-    for name in wrote(job, back)? {
-        let from = job.work().join(&name);
-        let target = to.join(&name);
-        let failed = |e: std::io::Error| format!("copying {name}: {e}");
-        let found = fs::symlink_metadata(&from).map_err(failed)?;
-        if found.is_dir() {
-            fs::create_dir_all(&target).map_err(failed)?;
-        } else if found.is_file() {
-            if let Some(folder) = target.parent() {
-                fs::create_dir_all(folder).map_err(failed)?;
-            }
-            fs::copy(&from, &target).map_err(failed)?;
+    use crate::step_place::{git_left_out, names_git, put_open, Time, Whose};
+    let work = job.work();
+    let (of_git, names): (Vec<String>, Vec<String>) = wrote(job, back)?.into_iter().partition(|name| names_git(name));
+    match of_git.iter().filter(|name| !work.join(name).is_dir()).count() {
+        0 => {}
+        count => crate::say(&format!("job {}: {}", job.code, git_left_out(count))),
+    }
+    for name in names {
+        let failed = |why: String| format!("copying {name}: {why}");
+        // a program of the job can still run: what is looked at here is held open, and that is what is copied
+        match step_read::below(&work, &name).map_err(failed)? {
+            Stands::Link(_) | Stands::Other(_) => {}
+            Stands::Nothing => return Err(failed("it is not there".to_string())),
+            made @ (Stands::Folder(_) | Stands::File(_)) => put_open(to, &name, made, Whose::Person, Time::Now).map_err(failed)?,
         }
     }
     Ok(())
@@ -704,6 +784,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     // a command of the own lane (`azci run --native`): bash of this machine runs it in the folder of the caller
     if crate::own_lane::is_command(job) {
         let ended = crate::own_lane::supervise(store, job);
+        state.size = job.state().size;
         (state.status, state.exit, state.signal, state.full, state.printed) = (ended.status, ended.exit, ended.signal, ended.full, ended.printed);
         return end_job(job, before, state, stream);
     }
@@ -717,6 +798,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let limit_mb = memory.as_ref().ok().copied().flatten();
     // the folder of the step in the cgroups of this machine, which the engine enters before it starts
     let mut group: Option<cgroup::Group> = None;
+    // the folder of the engine: the steps of one job share it, as they share `/tmp`
+    let own = job.spec().shared.as_deref().and_then(Path::parent).map_or_else(|| job.dir.clone(), Path::to_path_buf).join("engine");
     // the engine writes into the log from here on; what azci says of the step goes before it, or after its last byte
     let begins = std::cell::Cell::new(0);
     let child = engine.and_then(|engine| {
@@ -765,6 +848,13 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             compiled::put(store, &*engine, spec.engine, used, &mut modules, &mut |line| eprintln!("tools: {line}"))?;
         }
         // the engine of the store has mounts that a guest only reads; one that AZCI_WASMER names is asked
+        let lock = Lock::of(store)?;
+        if let Some(warning) = lock.warning() {
+            eprintln!("azci: {warning}");
+        }
+        engine_cache::fill(store, &*engine, spec.engine, lock, &spec.tools, &mut |line| eprintln!("tools: {line}"));
+        let shared = engine_cache::shared(&*engine);
+        engine_cache::open(&own, shared.as_deref())?;
         let read_only = engine.patch_set(store).is_some() || engine.has("volume-ro").unwrap_or(false);
         spec.trust = Some(guest_ca::trust(store, &spec.tools, &job.dir, via.as_ref().map(|via| via.authority.as_str()), read_only)?);
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
@@ -784,14 +874,17 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         let errors = if spec.trace { fs::File::create(job.trace_path()) } else { log.try_clone() };
         let errors = errors.map_err(|e| e.to_string())?;
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
+        let work = job.work();
+        let reach = reach_of(store, &Asks { lock, spec: &spec, base: base.as_ref(), work: Some(&work), via: via.as_ref(), own: &own, shared: shared.as_deref() })?;
         // the tag of this run, in the environment of the engine only: the guest gets its variables as --env words
         let tagged = host_panic::Watch::new()?;
         watch = Some(tagged.clone());
         // Without secrets and without a trace the output goes to the log as it is; the error output always goes through a relay,
         // which looks for the host panic of this run. The trace of a step can be gigabytes: its relay stops at a cap.
         let plain = hidden.is_empty() && !of_a_workflow && !spec.trace;
-        let start = |group: Option<&cgroup::Group>| -> std::io::Result<Child> {
-            let mut command = engine.command(&args);
+        let start = |group: Option<&cgroup::Group>| -> std::io::Result<Running> {
+            let mut start = engine.command(&args, &reach).map_err(std::io::Error::other)?;
+            let command = start.command();
             if let Some(via) = &via {
                 let (name, word) = crate::door_guest::word(via);
                 command.env(name, word);
@@ -799,17 +892,19 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             if spec.trace {
                 command.env("RUST_LOG", crate::speculate::TRACE_FILTER).env("NO_COLOR", "1");
             }
-            tagged.give(&mut command);
-            crate::system::ends_with_us(&mut command);
+            tagged.give(command);
+            crate::system::ends_with_us(command);
             if let Some(group) = group {
-                group.enter(&mut command)?;
+                group.enter(command)?;
             }
             begins.set(length_of(&job.log_path())?);
             let out = if plain { Stdio::from(log.try_clone()?) } else { Stdio::piped() };
-            command.stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(out).stderr(Stdio::piped()).spawn()
+            command.stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(out).stderr(Stdio::piped());
+            start.spawn()
         };
-        let Started { mut child, group: entered } = in_a_group(&job.code.text(), limit_mb, &mut |line| eprintln!("{line}"), &start).map_err(failed)?;
+        let Started { child: mut running, group: entered } = in_a_group(&job.code.text(), limit_mb, &mut |line| eprintln!("{line}"), &start).map_err(failed)?;
         group = entered;
+        let child = &mut running.child;
         let cap = spec.trace.then_some((crate::speculate::most_trace_bytes(), crate::speculate::TRACE_CUT));
         if let Some(out) = child.stdout.take() {
             relays.push(secrets::relay(out, log, blanks.clone(), None, None));
@@ -822,7 +917,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             let exports = secrets::exports(&values);
             thread::spawn(move || stdin.write_all(exports.as_bytes()));
         }
-        Ok(child)
+        Ok(running)
     });
     let mut full = None;
     let started = child.as_ref().map(|_| ()).map_err(String::clone);
@@ -833,7 +928,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             eprintln!("AzCI: {why}");
             (Status::Failed, Some(127))
         }
-        Ok(mut child) => {
+        Ok(mut running) => {
+            let child = &mut running.child;
             let mut looked = Instant::now();
             let sampler = channel.as_ref().map(|channel| {
                 channel.event_at(Event { t_ms: now_ms(), kind: Kind::Start, value: 0, program: program.clone() });
@@ -858,6 +954,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                     if job_memory::used_mb(child.id()) > limit {
                         // drop: a process that is gone by now needs no kill, and the wait after it takes its end
                         let _ = child.kill();
+                        // drop: it is ended because of its memory, which is what the job says
                         let _ = child.wait();
                         full = Some(Full::Memory(limit));
                         break (Status::Failed, None);
@@ -917,8 +1014,11 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         channel.event(Kind::End, 0);
         channel.event(Kind::Exit, state.exit.map_or(-1, i64::from));
     }
-    for line in modules.after() {
+    for line in modules.after(&own) {
         eprintln!("tools: {line}");
+    }
+    if let Err(why) = engine_cache::note(store, &own, &job.spec().tools) {
+        eprintln!("tools: {why}");
     }
     end_job(job, before, state, stream)
 }

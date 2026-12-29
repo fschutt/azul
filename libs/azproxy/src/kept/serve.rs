@@ -94,6 +94,10 @@ impl Seat {
             self.views.insert(self.host.clone(), (turn, shared, view));
         }
         let (seen, shared, view) = self.views.get_mut(&self.host)?;
+        // After the owner's word `clean` such a request has an answer of its own ([`crate::webclient::cleared`]).
+        if ask.service_worker && shared.desk.told().clean != 0 {
+            return None;
+        }
         let turn = shared.kept.turn();
         if *seen != turn {
             *view = shared.kept.view();

@@ -30,6 +30,7 @@ use crate::{
     github_api,
     job::Store,
     secrets::{self, Values},
+    standing::KeptFor,
 };
 
 /// The option of the engine that leads every connection of the guest to one address, and the variable that has the word for it.
@@ -50,6 +51,8 @@ pub struct Via {
     pub word: String,
     /// The folder that is the loopback of the guest (`services.rs`); `None`: it has none.
     pub loopback: Option<PathBuf>,
+    /// The sockets of the services that a step finds behind the ports of its loopback ([`crate::services::sockets`]).
+    pub services: Vec<PathBuf>,
     /// The certificate of the door, as PEM: the one authority that the guest trusts (`guest_ca::trust`).
     pub authority: String,
 }
@@ -58,7 +61,7 @@ pub struct Via {
 pub fn note(work: &Path, via: Option<&Via>) -> Result<(), String> {
     let (Some(via), Some(folder)) = (via, work.parent()) else { return Ok(()) };
     let file = folder.join(FILE);
-    let told = json!({"address": via.address, "word": via.word, "loopback": via.loopback, "authority": via.authority});
+    let told = json!({"address": via.address, "word": via.word, "loopback": via.loopback, "services": via.services, "authority": via.authority});
     crate::private::write(&file, told.to_string()).map_err(|e| crate::fsio::io_error(&file, &e))
 }
 
@@ -72,7 +75,8 @@ pub fn take(work: &Path) -> Option<Via> {
     let word = value["word"].as_str()?.to_string();
     let authority = value["authority"].as_str().filter(|pem| pem.contains("-----BEGIN CERTIFICATE-----"))?.to_string();
     let loopback = value["loopback"].as_str().map(PathBuf::from);
-    (address.ip().is_loopback() && word.bytes().all(|b| (b' '..0x7f).contains(&b))).then(|| Via { address: address.to_string(), word, loopback, authority })
+    let services = value["services"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+    (address.ip().is_loopback() && word.bytes().all(|b| (b' '..0x7f).contains(&b))).then(|| Via { address: address.to_string(), word, loopback, services, authority })
 }
 
 /// Leads the guest of these arguments to the door: they are those of `wasmer run ...`.
@@ -94,26 +98,75 @@ pub fn word(via: &Via) -> (&'static str, &str) {
 
 /// Whether the engine can lead a guest to a door.
 pub fn engine_has_one(engine: &dyn crate::engine::Runtime) -> bool {
-    engine.has("net-via").unwrap_or(false)
+    engine.has(Feature::Door.option()).unwrap_or(false)
 }
 
 /// The same for the network inside of a job.
 pub fn engine_has_loopback(engine: &dyn crate::engine::Runtime) -> bool {
-    engine_has_one(engine) && engine.has("net-loopback").unwrap_or(false)
+    engine_has_one(engine) && engine.has(Feature::Loopback.option()).unwrap_or(false)
 }
 
-/// Whether the jobs of this machine have one. An engine that is not here yet is fetched with `fetch`, and else has none.
-pub fn machine_has_one(store: &Store, fetch: bool) -> bool {
-    machine_has(store, "net-via", fetch)
+/// What the engine does for the network of a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    /// Every connection of a guest leads to the door.
+    Door,
+    /// The guests of one job reach each other.
+    Loopback,
 }
 
-/// The same for any feature of the engine.
-pub fn machine_has(store: &Store, feature: &str, fetch: bool) -> bool {
+impl Feature {
+    /// The option of the engine, without its dashes.
+    fn option(self) -> &'static str {
+        match self {
+            Feature::Door => "net-via",
+            Feature::Loopback => "net-loopback",
+        }
+    }
+
+    /// The patch of the pinned engine that brings it.
+    fn patch(self) -> &'static str {
+        match self {
+            Feature::Door => "net-via.patch",
+            Feature::Loopback => "job-loopback.patch",
+        }
+    }
+}
+
+/// Whether the jobs of this machine have a feature of the engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Has {
+    /// The engine that is here has it.
+    Here,
+    /// No engine is here yet: a run fetches the pinned one, and that has it.
+    WithTheRun,
+    /// The engine that is here, or the one that a run would fetch, does not have it.
+    No,
+    /// The engine did not come, or did not answer.
+    NotKnown(String),
+}
+
+impl Has {
+    /// Whether a job has it once it runs.
+    pub fn in_a_run(&self) -> bool {
+        match self {
+            Has::Here | Has::WithTheRun => true,
+            Has::No | Has::NotKnown(_) => false,
+        }
+    }
+}
+
+/// Whether the jobs of this machine have it. An engine that is not here yet is fetched with `fetch`; without, the pinned one is judged by its patches.
+pub fn machine_has(store: &Store, feature: Feature, fetch: bool) -> Has {
     if !fetch && std::env::var_os("AZCI_WASMER").is_none() && !crate::runtime::has(store) {
-        return false;
+        return if crate::runtime::pins_patch(feature.patch()) { Has::WithTheRun } else { Has::No };
     }
     let engine = crate::runtime::find_wasmer(store).and_then(|wasmer| crate::engine::select_from_env(crate::job::Engine::default(), wasmer, store));
-    engine.is_ok_and(|engine| engine.has(feature).unwrap_or(false))
+    match engine.and_then(|engine| engine.has(feature.option())) {
+        Ok(true) => Has::Here,
+        Ok(false) => Has::No,
+        Err(why) => Has::NotKnown(why),
+    }
 }
 
 /// The secrets of a job and its door.
@@ -133,7 +186,10 @@ pub struct Keeper {
     waiting: BTreeSet<String>,
     /// The network inside of the job.
     loopback: Option<PathBuf>,
+    sockets: Vec<PathBuf>,
     has_services: bool,
+    /// How the packages come that cargo takes from git; `None` where the job has no door.
+    pub packages: Option<crate::git_packages::Way>,
 }
 
 /// The work behind a door.
@@ -238,7 +294,7 @@ impl Keeper {
     pub fn open(ask: &Opening<'_>, mut loaded: Loaded, packed: &[u8]) -> Result<(Keeper, Zeroizing<Vec<u8>>, Vec<String>), String> {
         let mut values = secrets::unpack(packed)?;
         let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
-        let pull = crate::ci_run::is_pull(Some(ask.facts.event_name()), at.as_ref());
+        let pull = loaded.kept_for.is_pull() || crate::ci_run::is_pull(Some(ask.facts.event_name()), at.as_ref());
         if loaded.takes_derived() && loaded.hosts == Hosts::NotRead && ask.has_engine {
             let derived = match ask.work {
                 Work::File(file) => azci_derive::of_run(&ask.store.root, ask.root, &[PathBuf::from(file)], pull.then_some(at.as_ref())),
@@ -284,13 +340,13 @@ impl Keeper {
             if !loaded.rules.asks.is_empty() {
                 notes.push("this engine has no way to the hosts of azci.json: every step is closed (azci update brings a newer one)".to_string());
             }
-            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting, loopback: None, has_services: false }, packed, names));
+            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting, loopback: None, sockets: Vec::new(), has_services: false, packages: None }, packed, names));
         }
         let answers = !ask.away && (!real || answer == Answer::GitHub);
         let provider: Option<Box<dyn Provider>> = match (ask.away, real) {
             (true, _) => Some(Box::new(Away)),
             (_, true) => None,
-            _ => local(ask, &token, pull).map(|local| Box::new(local) as Box<dyn Provider>),
+            _ => local(ask, &token, pull, loaded.kept_for.clone().or_side(ask.facts.field("ref"))).map(|local| Box::new(local) as Box<dyn Provider>),
         };
         let classical: Vec<String> = loaded.rules.asks.iter().filter_map(|rule| if let Ask::Allow { host, classical: true } = rule { Some(host.clone()) } else { None }).collect();
         let about = json!({
@@ -303,9 +359,10 @@ impl Keeper {
             own = Own { github: own.github, ..Own::default() };
         }
         let by = (ask.facts.field("repository").unwrap_or("").to_string(), token.clone());
+        let packages = Some(crate::git_packages::Way { store: ask.store.root.clone(), rules: loaded.rules.clone(), classical: classical.clone() });
         let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native, public_only: true };
         let door = Door::open("azci run", ask.seconds.saturating_add(3600), setup)?;
-        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting, loopback: None, has_services: false }, packed, names))
+        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting, loopback: None, sockets: Vec::new(), has_services: false, packages }, packed, names))
     }
 
     /// The door of a command of the native lane, which has no workflow and no secret.
@@ -351,14 +408,14 @@ impl Keeper {
         if let Some(loopback) = &self.loopback {
             door.on_the_loopback(loopback, &mut pass)?;
         }
-        Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone(), loopback: self.loopback.clone(), authority: door.certificate() }, pass)))
+        Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone(), loopback: self.loopback.clone(), services: self.sockets.clone(), authority: door.certificate() }, pass)))
     }
 
     /// The way of a service of the job: it knocks at the door like a step that holds a secret, so nothing outside is open to it.
     pub fn for_a_service(&self, label: &str) -> Result<Via, String> {
         let door = self.door.as_ref().ok_or("the services of a job need its door")?;
         let pass = door.step(0, label, false, true)?;
-        Ok(Via { address: door.address().to_string(), word: pass.word, loopback: None, authority: door.certificate() })
+        Ok(Via { address: door.address().to_string(), word: pass.word, loopback: None, services: Vec::new(), authority: door.certificate() })
     }
 
     /// What a step has to know of the network inside of the job, after it has ended.
@@ -370,10 +427,12 @@ impl Keeper {
         ended.or_else(|| (self.has_services && self.vault.is_sealed(names)).then(|| "it holds a secret of in_job, so it had no network and reached no service of the job".to_string()))
     }
 
-    /// Gives the steps the network inside of the job; in a container they reach the services by their names.
-    pub fn join(&mut self, loopback: PathBuf, services: BTreeMap<String, PathBuf>, has_services: bool) {
+    /// Gives the steps the network inside of the job. On a runner they reach the `sockets` of the services by its ports, in a container the services by
+    /// their names.
+    pub fn join(&mut self, loopback: PathBuf, sockets: Vec<PathBuf>, services: BTreeMap<String, PathBuf>, has_services: bool) {
         self.has_services = has_services;
         self.loopback = Some(loopback);
+        self.sockets = sockets;
         if let Some(door) = &self.door {
             door.serves(services);
         }
@@ -437,14 +496,14 @@ fn run_of_this() -> Option<String> {
 }
 
 /// azci answers for GitHub, when the job has a repository there.
-fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local> {
+fn local(ask: &Opening<'_>, token: &str, pull: bool, kept_for: KeptFor) -> Option<github_api::Local> {
     let repository = ask.facts.field("repository").filter(|name| name.split('/').filter(|part| !part.is_empty()).count() == 2 && name.matches('/').count() == 1)?.to_string();
     let (store, root) = (ask.store.clone(), ask.root.to_path_buf());
     let started = AtomicUsize::new(0);
     let depth = std::env::var(DEPTH).ok().and_then(|text| text.parse::<usize>().ok()).unwrap_or(0);
     let family = std::env::var(crate::ci_run::FAMILY).ok().filter(|name| !name.is_empty()).or_else(run_of_this);
     let dispatch = {
-        let store = store.clone();
+        let (store, by) = (store.clone(), kept_for.clone());
         // a run starts in the repository itself. One without files has none, and then in the checkout
         let from = Some(crate::ci_run::main_worktree(ask.clone)).filter(|from| from != ask.clone).unwrap_or_else(|| root.clone());
         move |file: &str, reference: &str, inputs: &[(String, String)]| {
@@ -454,11 +513,11 @@ fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local
             if started.fetch_add(1, Ordering::AcqRel) >= MOST_STARTS {
                 return Err(format!("a job starts at most {MOST_STARTS} runs"));
             }
-            crate::ci_run::start_dispatch(&store, &from, file, reference, inputs, depth + 1, family.as_deref())
+            crate::ci_run::start_dispatch(&store, &from, file, reference, inputs, &by, depth + 1, family.as_deref())
         }
     };
     let origin = crate::github::origin(ask.clone);
-    Some(github_api::Local { store, root, clone: ask.clone.to_path_buf(), repository, origin, no_login: ask.no_login, run: run_of_this(), rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, dispatch: Box::new(dispatch) })
+    Some(github_api::Local { store, root, clone: ask.clone.to_path_buf(), repository, origin, no_login: ask.no_login, run: run_of_this(), rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, kept_for, dispatch: Box::new(dispatch) })
 }
 
 #[cfg(test)]

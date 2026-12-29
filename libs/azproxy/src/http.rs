@@ -11,6 +11,7 @@
 //! Everything here is pure (text in, text out) except [`write_response`], which copies the body to a writer.
 
 use std::io::{self, Seek, SeekFrom, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 use crate::site::{Encoding, Route, Site, SiteFile};
@@ -295,6 +296,13 @@ pub fn extras(head: &[u8]) -> Extras {
     extras
 }
 
+/// Whether a request went through a balancer, a tunnel or another proxy: they add a header such as `X-Forwarded-For: 203.0.113.7` or `Via: 1.1 name`.
+#[must_use]
+pub fn is_passed_on(head: &[u8]) -> bool {
+    static STARTS: [&[u8]; 5] = [b"x-forwarded-", b"forwarded:", b"via:", b"x-real-ip:", b"cf-connecting-ip:"];
+    head.split(|byte| *byte == b'\n').skip(1).any(|line| STARTS.iter().any(|start| line.get(..start.len()).is_some_and(|name| name.eq_ignore_ascii_case(start))))
+}
+
 /// The longest query that is kept for a redirect.
 pub const MAX_QUERY: usize = 2048;
 /// The most characters of an `Accept-Encoding` header that are kept.
@@ -303,6 +311,33 @@ pub const MAX_ENCODING_CHARS: usize = 256;
 const MAX_ACCEPT_CHARS: usize = 1024;
 /// The most characters of a `Range` header that are kept.
 pub const MAX_RANGE_CHARS: usize = 128;
+
+/// What a `Host` header names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostSaid {
+    /// A name, lower case, without the port.
+    Name(String),
+    Address(IpAddr),
+}
+
+/// Reads a whole `Host` header: `site.example:8080` is a name, `192.168.1.5` and `[::1]:80` are addresses. Anything else is `None`, such as
+/// `site.example:@evil.example`. So are the unusual spellings of an IPv4 address: a browser opens 100.100.100.100 for `1684300900` and 100.0.0.1 for `0x64.1`.
+#[must_use]
+pub fn host_said(value: &str) -> Option<HostSaid> {
+    if let Some(rest) = value.trim().strip_prefix('[') {
+        let (address, after) = rest.split_once(']')?;
+        let port = after.is_empty() || after.strip_prefix(':').is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()));
+        return address.parse::<Ipv6Addr>().ok().filter(|_| port).map(|address| HostSaid::Address(IpAddr::V6(address)));
+    }
+    let name = clean_host(value)?;
+    if let Ok(address) = name.parse::<Ipv4Addr>() {
+        return Some(HostSaid::Address(IpAddr::V4(address)));
+    }
+    let whole = name.strip_suffix('.').unwrap_or(&name);
+    let last = whole.rsplit('.').next().unwrap_or("");
+    let number = last.strip_prefix("0x").map_or_else(|| !last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit()), |hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    (!number).then_some(HostSaid::Name(name))
+}
 
 /// The host of a `Host` header, or a refusal: a name (lower case, without the port), or an address in brackets (no site has
 /// that name, so the request is answered as one without a host). A header that is neither is a mistake that two readers could

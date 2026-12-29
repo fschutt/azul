@@ -3,11 +3,15 @@
 
 use std::{fs, io::Write, path::{Path, PathBuf}, time::Duration};
 
+use azlin_known::text_of;
+
 use crate::job::{Job, Store};
 
 /// The length of the hour that a ledger counts, in milliseconds.
 pub const HOUR_MS: u64 = 3_600_000;
 const BUSY_MS: u64 = 5_000;
+/// The size limit for the file that counts the API calls of one hour.
+const MOST_BYTES: u64 = 4 * 1024 * 1024;
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// The looks that were made in the last hour, in a folder: a file for each hour of the clock, a line (milliseconds) for each look. The
@@ -23,6 +27,19 @@ pub struct Full {
     pub used: u32,
     /// The ledger is unreadable or unwritable: the cap is out of reach, and the look is refused.
     pub failure: Option<String>,
+}
+
+/// The error for a new API call while the ledger cannot be read.
+fn unread(now: u64, why: String) -> Full {
+    Full { until_ms: now + BUSY_MS, used: 0, failure: Some(why) }
+}
+
+/// A count as text for people, for example `42`, or the reason why it could not be read.
+pub fn shown(count: &Result<u32, String>) -> String {
+    match count {
+        Ok(count) => count.to_string(),
+        Err(_) => "an unknown number".to_string(),
+    }
 }
 
 /// When the hour has room for one look more: at once, or the time at which enough of the looks are an hour old.
@@ -56,7 +73,8 @@ impl Ledger {
         self.dir.join(hour.to_string())
     }
 
-    fn recent(&self, now: u64) -> Vec<u64> {
+    /// The API calls of the last hour. Fails when the file cannot be read, so that the hourly limit stays in force.
+    fn recent(&self, now: u64) -> Result<Vec<u64>, String> {
         let hour = now / HOUR_MS;
         let mut hours = vec![hour];
         if hour > 0 {
@@ -64,20 +82,21 @@ impl Ledger {
         }
         let mut times = Vec::new();
         for h in hours {
-            let text = fs::read_to_string(self.file(h)).unwrap_or_default();
+            let file = self.file(h);
+            let text = text_of(&file, MOST_BYTES).or_empty(String::new()).map_err(|why| format!("{}: {why}", file.display()))?;
             times.extend(text.lines().filter_map(|l| l.trim().parse::<u64>().ok()).filter(|t| t + HOUR_MS > now));
         }
-        times
+        Ok(times)
     }
 
     /// The looks of the last hour.
-    pub fn count(&self, now: u64) -> u32 {
-        self.recent(now).len() as u32
+    pub fn count(&self, now: u64) -> Result<u32, String> {
+        Ok(self.recent(now)?.len() as u32)
     }
 
     /// Whether one look more fits into the hour, and the count stays as it is.
     pub fn room(&self, now: u64, limit: u32) -> Result<(), Full> {
-        room_in(&self.recent(now), now, limit)
+        room_in(&self.recent(now).map_err(|why| unread(now, why))?, now, limit)
     }
 
     /// The lock of the folder, waited for up to ten seconds, as every other lock of azci. The system drops it with the process, so a holder that died leaves it free.
@@ -109,7 +128,7 @@ impl Ledger {
     pub fn take_calls(&self, now: u64, limit: u32, calls: u32) -> Result<u32, Full> {
         let busy = |why: &str| Full { until_ms: now + BUSY_MS, used: 0, failure: Some(why.to_string()) };
         let Some(_lock) = self.lock() else { return Err(busy("the ledger of the hour is in use by another process, or unwritable")) };
-        let recent = self.recent(now);
+        let recent = self.recent(now).map_err(|why| unread(now, why))?;
         room_in(&recent, now, limit)?;
         for _ in 0..calls {
             self.append(now).map_err(|why| Full { until_ms: now + BUSY_MS, used: 0, failure: Some(why) })?;
@@ -130,7 +149,7 @@ impl Ledger {
     pub fn give_back(&self, now: u64, calls: u32) -> Result<(), String> {
         let Some(_lock) = self.lock() else { return Err("the ledger of the hour is in use by another process, or unwritable".to_string()) };
         let path = self.file(now / HOUR_MS);
-        let text = fs::read_to_string(&path).unwrap_or_default();
+        let text = text_of(&path, MOST_BYTES).or_empty(String::new()).map_err(|why| format!("{}: {why}", path.display()))?;
         let mut left = calls;
         let kept: String = text
             .lines()

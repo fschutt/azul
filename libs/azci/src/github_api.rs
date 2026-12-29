@@ -21,9 +21,10 @@ use crate::{
     git::Repository,
     github::Facts,
     github_releases,
-    github_rights::{self, Rights},
+    github_rights::{self, May, Rights, UNSAID},
     github_runs,
     job::Store,
+    standing::KeptFor,
 };
 
 /// The most of a request that is read into memory: a question in JSON.
@@ -79,6 +80,8 @@ pub struct Local {
     /// The run that the job belongs to.
     pub run: Option<String>,
     /// Starts a run of a workflow file: the file, the ref, the inputs.
+    /// Whose kept things the job sees without naming their run.
+    pub kept_for: KeptFor,
     pub dispatch: Box<dyn Fn(&str, &str, &[(String, String)]) -> Result<String, String> + Send + Sync>,
 }
 
@@ -903,17 +906,19 @@ impl Local {
                 let of_a_pull = matches!(rest, ["issues", "comments", _] | ["issues", "comments", _, "reactions", ..] | ["issues", _, "comments" | "labels" | "reactions", ..] | ["statuses", ..]);
                 let refused = || Err(Answer::error(403, "Resource not accessible by integration"));
                 // what a token of a person may do is known at GitHub only, and whether it is one still
-                let may = if asked.person { None } else if reads { Some(true) } else { self.rights.may_write(github_rights::scopes(rest)) };
+                let may = if asked.person { May::OfAPerson } else if reads { May::Yes } else { self.rights.may_write(github_rights::scopes(rest)) };
                 if self.pull && !reads && !of_a_pull {
                     // GitHub refuses it too when the pull request comes from somebody else
                     but(refused(), &format!("no right for {} in the run of a pull request", shape(asked.method, &parts)))
-                } else if may == Some(false) {
-                    refused()
                 } else {
-                    let said = self.about_the_repository(asked, rest, body);
-                    match (may, &said) {
-                        (None, Ok(Provided { unknown: None, .. })) => but(said, ALLOWED),
-                        _ => said,
+                    match may {
+                        May::No => refused(),
+                        May::Unsaid => but(refused(), UNSAID),
+                        May::Yes => self.about_the_repository(asked, rest, body),
+                        May::OfAPerson => {
+                            let said = self.about_the_repository(asked, rest, body);
+                            if matches!(&said, Ok(Provided { unknown: None, .. })) { but(said, ALLOWED) } else { said }
+                        }
                     }
                 }
             }

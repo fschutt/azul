@@ -52,8 +52,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     documents::{Right, DOCUMENT_LINKS_MAX},
     keys::{id16, policy, PublicKeys, SecretKeys},
+    names::{Carried, NameRule},
     people::{Device, People, PeopleOp, Rank},
-    places::{self, is_newer, Act, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended, HEAVIEST},
+    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended, HEAVIEST},
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
 };
@@ -62,11 +63,26 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ChainOp {
-    Create { manager: String, key: String, uploads: String },
+    /// `names`: what the folders of the logs and documents are named by.
+    Create {
+        manager: String,
+        key: String,
+        uploads: String,
+        #[serde(default)]
+        names: NameRule,
+    },
     Grant { member: String, role: String },
     Revoke { member: String },
-    /// `index` is the revision the index of the space had: an older one is not taken for it.
-    Rekey { epoch: u32, key: String, uploads: String, why: String, index: u64 },
+    /// `index` is the revision the index of the space had: an older one is not taken for it. `names`: the name key, sealed under this one.
+    Rekey {
+        epoch: u32,
+        key: String,
+        uploads: String,
+        why: String,
+        index: u64,
+        #[serde(default, skip_serializing_if = "Carried::is_unsaid")]
+        names: Carried,
+    },
     Sealed { epoch: u32 },
     Seen,
     /// `whose`: the member whose right to send ended, or that of a device of it. `boxes`: where each file lies,
@@ -232,6 +248,9 @@ pub(crate) struct Chain {
     sealed: u32,
     /// The revision the index had when the newest key was signed.
     index: u64,
+    /// What the folders of the logs and documents are named by, and the name key as the entry of the newest key carries it.
+    pub(crate) name_rule: NameRule,
+    pub(crate) carried: Carried,
     pub(crate) done: Vec<Done>,
     /// The files that were noted and are not in the space yet, by where they lie. A file may have several notes:
     /// two links end, or a link and the role of its maker. One that lets it in is enough.
@@ -482,6 +501,8 @@ impl Chain {
             epoch_people: 0,
             sealed: 0,
             index: 0,
+            name_rule: NameRule::Unsaid,
+            carried: Carried::Unsaid,
             done: Vec::new(),
             arrived: BTreeMap::new(),
             notes: 0,
@@ -869,6 +890,9 @@ impl Chain {
         if let ChainOp::Create { uploads, .. } | ChainOp::Rekey { uploads, .. } = what {
             unb64(key, uploads)?;
         }
+        if let ChainOp::Create { names: NameRule::NameKey(commitment), .. } = what {
+            unhex::<32>(key, commitment)?;
+        }
         let whose = match what {
             ChainOp::Arrived { whose, .. } => Some(MemberId::from_bytes(id16(key, whose)?)),
             _ => None,
@@ -902,12 +926,16 @@ impl Chain {
             self.epoch_people = view.len;
         }
         match what {
-            ChainOp::Create { .. } => {
+            ChainOp::Create { names, .. } => {
+                self.name_rule = names.clone();
                 self.first = hash;
                 self.sealed = 1;
                 self.made = view.len;
             }
-            ChainOp::Rekey { index, .. } => self.index = *index,
+            ChainOp::Rekey { index, names, .. } => {
+                self.index = *index;
+                self.carried = names.clone();
+            }
             ChainOp::Sealed { epoch } => self.sealed = *epoch,
             ChainOp::Arrived { boxes, people, before, .. } => {
                 let as_of = AsOf { people: *people, chain: *before };
@@ -1082,7 +1110,7 @@ impl Chain {
     ) -> Result<()> {
         // drop: it stays among the copies. Opening the space says it again, and tells of it (`Work::SayAgainSpace`)
         let _ = self.say_again(drive, people, keys);
-        self.add(drive, people, keys, &mut make)
+        self.add(drive, people, keys, &mut make)?.done()
     }
 
     /// Says again what this device said and was lost, because the drive had another history than it had read, and that one was right. What does not hold
@@ -1092,8 +1120,10 @@ impl Chain {
         self.refresh(drive, people)?;
         let mut waits = Ok(());
         for (key, what) in self.to_say_again(&keys.id) {
-            let said = self.add(drive, people, keys, |chain, _| Ok(chain.is_news(&what).then(|| what.clone())));
-            waits = waits.and(if places::is_settled(&said) { self.kept.forget(&key) } else { said });
+            waits = waits.and(match self.add(drive, people, keys, |chain, _| Ok(chain.is_news(&what).then(|| what.clone()))) {
+                Ok(Added::Done | Added::Refused(_)) => self.kept.forget(&key),
+                Err(why) => Err(why),
+            });
         }
         waits
     }
@@ -1104,7 +1134,7 @@ impl Chain {
         people: &mut People,
         keys: &SecretKeys,
         mut make: impl FnMut(&Chain, &People) -> Result<Option<ChainOp>>,
-    ) -> Result<()> {
+    ) -> Result<Added> {
         let mut looks = 0;
         for _ in 0..32 {
             people.refresh(drive)?;
@@ -1115,7 +1145,7 @@ impl Chain {
                 std::thread::sleep(LOOK_AGAIN);
                 continue;
             }
-            let Some(what) = make(self, people)? else { return Ok(()) };
+            let Some(what) = make(self, people)? else { return Ok(Added::Done) };
             if !ahead.is_empty() {
                 // It takes the next place of the people log: so nobody finds there what these files name.
                 people.append(drive, &PeopleOp::Never { files: ahead }, keys, None)?;
@@ -1150,7 +1180,7 @@ impl Chain {
                     // With what he adds now this history has the word of a manager, and the other one has none.
                     if let Some(left) = places::impose(self, fork.first, drive, &self.kept) {
                         (self.fork, self.unmended) = (Some(fork), Some(left));
-                        return self.is_mended();
+                        return self.is_mended().map(|()| Added::Done);
                     }
                     self.read_on(drive, people)?;
                 }
@@ -1183,8 +1213,8 @@ impl Chain {
                 return Err(invalid("the entry is too long"));
             }
             let key = Chain::key_of(&self.space, after.next);
-            if let Some(refused) = after.take(people, &bytes)? {
-                return Err(refused);
+            if let Some(refused) = Added::refused(after.take(people, &bytes))? {
+                return Ok(refused);
             }
             if places::add(drive, &key, &bytes)? {
                 // Without a copy it is not known here: then the next look reads it, and until then it is an error.
@@ -1192,7 +1222,7 @@ impl Chain {
                 behind.iter().flat_map(|behind| &behind.files).try_for_each(|(key, bytes)| self.kept.put(key, bytes))?;
                 self.kept.put(&key, &bytes)?;
                 *self = after;
-                return Ok(());
+                return Ok(Added::Done);
             }
         }
         Err(conflict("the space (it kept changing)"))

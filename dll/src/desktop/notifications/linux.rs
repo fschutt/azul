@@ -24,14 +24,11 @@ use azul_layout::managers::notification::wire::{self, FreedesktopActions, Freede
 
 use super::queue_notification_event;
 
-use crate::desktop::shell2::linux::{
-    dbus::{
-        DBusConnection, DBusError, DBusLib, DBusMessage, DBusMessageIter, DBusPendingCall,
-        DBUS_BUS_SESSION, DBUS_HANDLER_RESULT_NOT_YET_HANDLED, DBUS_MESSAGE_TYPE_ERROR,
-        DBUS_TYPE_ARRAY, DBUS_TYPE_BOOLEAN, DBUS_TYPE_DICT_ENTRY, DBUS_TYPE_INT32,
-        DBUS_TYPE_STRING, DBUS_TYPE_UINT32, DBUS_TYPE_VARIANT,
-    },
-    gnome_menu::get_shared_dbus_lib,
+use crate::desktop::shell2::linux::dbus::{
+    get_shared_dbus_lib, DBusConnection, DBusError, DBusLib, DBusMessage, DBusMessageIter,
+    DBusPendingCall, DBUS_BUS_SESSION, DBUS_HANDLER_RESULT_NOT_YET_HANDLED,
+    DBUS_MESSAGE_TYPE_ERROR, DBUS_TYPE_ARRAY, DBUS_TYPE_BOOLEAN, DBUS_TYPE_DICT_ENTRY,
+    DBUS_TYPE_INT32, DBUS_TYPE_STRING, DBUS_TYPE_UINT32, DBUS_TYPE_VARIANT,
 };
 
 const DEST: &str = wire::FREEDESKTOP_SERVER_NAME;
@@ -597,7 +594,7 @@ fn probe_uncached() -> Probe {
             }
         };
         // `dbus_bus_get` hands back the shared connection with a reference
-        // added for us - balance it, as `native_global_menu_available` does.
+        // added for us - balance it.
         (dbus.dbus_connection_unref)(conn);
         result
     }

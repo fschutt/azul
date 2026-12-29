@@ -1,0 +1,408 @@
+use std::sync::Mutex;
+
+use super::*;
+use crate::{
+    alert::Weight,
+    help::{id, Folder, Net, NET, NOW},
+    packages::NoPackages,
+    signed::{Baseline, Expected},
+};
+
+const HEAD: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+
+struct Test {
+    vouched: Option<String>,
+    refused: Arc<Mutex<Vec<(Wall, u64)>>>,
+}
+
+impl Host for Test {
+    fn vouches(&self, _: &Path, digest: &str) -> Option<String> {
+        (self.vouched.as_deref() == Some(digest)).then(|| "0.3.0".to_string())
+    }
+    fn refusals(&self) -> Vec<(Wall, u64)> {
+        self.refused.lock().unwrap().clone()
+    }
+    fn is_job(&self, words: &str) -> bool {
+        words.contains("__job")
+    }
+}
+
+/// A server made of folders.
+struct Server {
+    net: Net,
+    root: Folder,
+    proc: Folder,
+    refused: Arc<Mutex<Vec<(Wall, u64)>>>,
+    vouched: Option<String>,
+}
+
+impl Server {
+    fn new() -> Server {
+        let out = Server { net: Net::new(), root: Folder::new(), proc: Folder::new(), refused: Arc::default(), vouched: None };
+        out.root.write("usr/bin/azci", "program one");
+        out.root.write("etc/passwd", "root:x:0:0:root:/root:/bin/bash\nweb:x:33:33::/var/www:/usr/sbin/nologin\n");
+        out.root.write("home/felix/.ssh/authorized_keys", "ssh-ed25519 AAAA felix\n");
+        out.proc.write("stat", "cpu 1\nbtime 1000\n");
+        out.process(100, "azci", 1, "azci __serve");
+        out.listen(&[]);
+        out
+    }
+
+    fn process(&self, id: u32, name: &str, parent: u32, words: &str) {
+        self.proc.write(&format!("{id}/cmdline"), words.replace(' ', "\0"));
+        self.proc.write(&format!("{id}/stat"), format!("{id} ({name}) S {parent} 1"));
+    }
+
+    fn listen(&self, ports: &[u16]) {
+        let rows: String = ports.iter().map(|port| format!("   0: 00000000:{port:04X} 00000000:0000 0A 0:0 0:0 0 0 0 {port} 1\n")).collect();
+        self.proc.write("net/tcp", format!("{HEAD}{rows}"));
+    }
+
+    fn begin(&self, now: u64) -> (Watch, Vec<Alert>) {
+        let setup = Setup {
+            root: self.root.0.clone(),
+            proc: self.proc.0.clone(),
+            home: Some(self.root.0.join("home/felix")),
+            programs: vec![self.root.0.join("usr/bin/azci")],
+            key_files: Vec::new(),
+            key_folders: vec![self.root.0.join("home/felix/.ssh")],
+            left: vec![left::Place { folder: self.root.0.join("left"), owner: std::os::unix::fs::MetadataExt::uid(&fs::metadata(&self.root.0).unwrap()) }],
+            services: vec![Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here }],
+            version: "0.2.0+gabc".to_string(),
+            account: 0,
+            desk: self.net.desk_one(),
+            keys: self.net.one.clone(),
+            host: Box::new(Test { vouched: self.vouched.clone(), refused: Arc::clone(&self.refused) }),
+            packages: Box::new(NoPackages),
+            fetch: None,
+        };
+        Watch::begin(setup, now)
+    }
+}
+
+fn sentences(alerts: &[Alert]) -> Vec<String> {
+    alerts.iter().map(|alert| format!("{} {}", alert.weight().word(), alert.what.code())).collect()
+}
+
+/// Looks every half second for so many seconds.
+fn looks(watch: &mut Watch, from: u64, seconds: u64) -> Vec<Alert> {
+    (1..=seconds * 2).flat_map(|step| watch.look(from + step * 500)).collect()
+}
+
+#[test]
+fn a_server_that_stays_as_it_is_says_nothing() {
+    let server = Server::new();
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(alerts, vec![]);
+    assert_eq!(looks(&mut watch, NOW, 120), vec![]);
+    assert!(server.net.desk_one().state().unwrap().is_whole);
+}
+
+#[test]
+fn a_key_a_program_and_a_port_are_each_told_with_the_next_look() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    server.root.write("home/felix/.ssh/authorized_keys", "ssh-ed25519 AAAA felix\nssh-ed25519 EVIL x\n");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["critical added"]);
+    server.root.write("usr/bin/azci", "program evil");
+    assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical changed"]);
+    server.listen(&[4444]);
+    let alerts = looks(&mut watch, NOW + 4_000, 1);
+    assert_eq!(sentences(&alerts), ["critical added"]);
+    assert_eq!((alerts[0].number, alerts[0].server.as_str()), (3, id(&server.net.one).to_string().as_str()));
+    assert!(server.net.desk_one().own_folder().join("kept").read_dir().unwrap().count() >= 2);
+}
+
+#[test]
+fn the_kernel_saying_so_is_enough() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    server.root.write("usr/bin/azci", "program evil");
+    let at = watch.places.iter().position(|place| place.holds == Holds::Files(Kind::Program)).unwrap();
+    assert_eq!(sentences(&watch.on_notice(Heard::Changed(vec![at]), NOW + 600)), ["critical changed"]);
+}
+
+#[test]
+fn a_folder_that_was_not_there_is_seen_when_it_comes() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    server.root.write("etc/systemd/system/evil.service", "[Service]\nExecStart=/tmp/x --token abc\n");
+    let alerts = looks(&mut watch, NOW, 1);
+    assert_eq!(sentences(&alerts), ["critical added"]);
+    assert!(alerts[0].evidence.iter().any(|line| line.contains("/tmp/x")) && !alerts[0].evidence.iter().any(|line| line.contains("abc")));
+}
+
+#[test]
+fn a_release_and_an_announced_change_ring_nowhere_and_only_with_the_right_digest() {
+    let mut server = Server::new();
+    server.vouched = Some(crate::digest(b"program two"));
+    let (mut watch, _) = server.begin(NOW);
+    server.root.write("usr/bin/azci", "program two");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note changed"]);
+    let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: 1, from_ms: NOW, until_ms: NOW + 60_000, items: vec![(Item::new(Kind::Program, server.root.0.join("usr/bin/azci").to_string_lossy()), crate::digest(b"program 3"))] };
+    let signed = Signed::sign(&expected, &server.net.owner).unwrap();
+    let question = serde_json::to_vec(&crate::desk::Question::Expected { signed }).unwrap();
+    assert!(server.net.desk_one().answer_here(&question, NOW).starts_with(b"{\"t\":\"taken\""));
+    server.root.write("usr/bin/azci", "program evil");
+    assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical changed"]);
+    server.root.write("usr/bin/azci", "program 3");
+    let alerts = looks(&mut watch, NOW + 4_000, 60);
+    assert!(alerts.iter().all(|alert| alert.weight() == Weight::Note), "{:?}", sentences(&alerts));
+    drop(watch);
+    assert!(!sentences(&server.begin(NOW + 70_000).1).iter().any(|line| line.contains("changed")), "known after a new start");
+}
+
+#[test]
+fn a_program_that_the_service_never_starts_is_told_and_its_own_is_not() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    server.process(101, "azci", 100, "azci __serve");
+    server.process(102, "git", 100, "git fetch");
+    server.process(103, "sh", 102, "sh -c x");
+    assert_eq!(looks(&mut watch, NOW, 1), vec![], "what git starts is its own business");
+    // the fork was seen before it became another program
+    server.process(101, "sh", 100, "sh -i");
+    let alerts = looks(&mut watch, NOW + 1_000, 1);
+    assert_eq!(sentences(&alerts), ["critical child"]);
+}
+
+#[test]
+fn a_child_that_is_there_when_the_watch_begins_is_told() {
+    let server = Server::new();
+    server.process(101, "nc", 100, "nc -l");
+    assert_eq!(sentences(&server.begin(NOW).1), ["critical child"]);
+}
+
+#[test]
+fn a_watch_that_was_killed_is_told_by_the_next_one_unless_the_server_was_started() {
+    let server = Server::new();
+    drop(server.begin(NOW));
+    let (mut watch, alerts) = server.begin(NOW + 1_000);
+    assert!(matches!(alerts[..], [Alert { what: What::BeganAgain { ended: Ending::Killed, .. }, .. }]), "{alerts:?}");
+    assert_eq!(sentences(&watch.end(NOW + 2_000)), ["warning ends"]);
+    assert!(matches!(server.begin(NOW + 3_000).1[..], [Alert { what: What::BeganAgain { ended: Ending::Asked, .. }, .. }]));
+    server.proc.write("stat", "btime 9000\n");
+    assert_eq!(server.begin(NOW + 4_000).1, vec![]);
+}
+
+#[test]
+fn alerts_of_a_start_that_is_no_longer_known_are_told_by_this_server() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    let (desk, two) = (server.net.desk_one(), id(&server.net.two).to_string());
+    let numbers = serde_json::json!({"forgotten": NOW, "starts": [], "kept": [], "more": null, "unknown": 0});
+    server.net.folder.write(&format!("one/numbers/{two}.json"), numbers.to_string());
+    let send = |number| desk.take_alert(&Signed::sign(&crate::help::alert(&server.net.two, number, What::Ends), &server.net.two).unwrap(), NOW);
+    let mut told = |from| looks(&mut watch, from, 31).into_iter().map(|alert| alert.what).collect::<Vec<_>>();
+    assert_eq!(told(NOW), vec![]);
+    let expected = |count| vec![What::UnknownStart { server: two.clone(), count }];
+    for (number, says) in [(1, expected(1)), (2, expected(2)), (3, vec![]), (4, expected(4))] {
+        assert_eq!(send(number), Err(crate::signed::NotTaken::Old));
+        assert_eq!(told(NOW + number * 40_000), says, "{number}");
+    }
+    assert_eq!(expected(1)[0].weight(), Weight::Critical);
+}
+
+#[test]
+fn each_start_is_a_higher_number_than_the_one_before() {
+    let server = Server::new();
+    let first = server.begin(NOW).0.boot;
+    let second = server.begin(NOW).0.boot;
+    assert_eq!((first, second), (NOW, NOW + 1), "twice in the same millisecond");
+    assert_eq!(server.begin(NOW - 60_000).0.boot, NOW + 2, "the clock was set back");
+    fs::remove_file(server.net.desk_one().own_folder().join(BEGAN)).unwrap();
+    assert_eq!(server.begin(NOW + 60_000).0.boot, NOW + 60_000, "without the file the clock is higher than all before");
+}
+
+#[test]
+fn what_changed_while_no_watch_ran_is_told_at_the_start() {
+    let server = Server::new();
+    drop(server.begin(NOW));
+    server.root.write("home/felix/.bashrc", "evil");
+    assert_eq!(sentences(&server.begin(NOW + 1_000).1), ["warning began-again", "critical added"]);
+}
+
+#[test]
+fn the_state_that_the_owner_signed_counts_over_the_first_one() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(looks(&mut watch, NOW, 2), vec![]);
+    let desk = server.net.desk_one();
+    let mut items = desk.state().unwrap().items;
+    let gone = Item::new(Kind::User, "web");
+    items.0.remove(&gone);
+    let baseline = Baseline { server: id(&server.net.one).to_string(), network: NET.into(), serial: 1, at_ms: NOW, items };
+    desk.take_baseline(&Signed::sign(&baseline, &server.net.owner).unwrap()).unwrap();
+    let alerts = looks(&mut watch, NOW + 2_000, 1);
+    assert!(matches!(&alerts[..], [Alert { what: What::Added { item, .. }, .. }] if *item == gone), "{alerts:?}");
+    let (_, beat) = watch.beat(NOW + 3_000).unwrap().by_server::<Beat>().unwrap();
+    assert_eq!((beat.baseline, beat.alerts), (Some((1, baseline.items.digest())), 1));
+}
+
+#[test]
+fn a_port_that_closes_for_a_moment_is_no_news() {
+    let server = Server::new();
+    server.listen(&[80]);
+    let (mut watch, _) = server.begin(NOW);
+    server.listen(&[]);
+    assert_eq!(looks(&mut watch, NOW, 5), vec![]);
+    server.listen(&[80]);
+    assert_eq!(looks(&mut watch, NOW + 5_000, 20), vec![]);
+    server.listen(&[]);
+    assert_eq!(sentences(&looks(&mut watch, NOW + 25_000, 20)), ["note removed"]);
+}
+
+#[test]
+fn refused_calls_are_counted_from_look_to_look() {
+    let server = Server::new();
+    *server.refused.lock().unwrap() = vec![(Wall::Runner, 7)];
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(looks(&mut watch, NOW, 1), vec![]);
+    *server.refused.lock().unwrap() = vec![(Wall::Runner, 9)];
+    let alerts = looks(&mut watch, NOW + 1_000, 1);
+    assert!(matches!(alerts[..], [Alert { what: What::Refused { wall: Wall::Runner, count: 2 }, .. }]), "{alerts:?}");
+    // it was started again and counts from the start
+    *server.refused.lock().unwrap() = vec![(Wall::Runner, 1)];
+    assert!(matches!(looks(&mut watch, NOW + 2_000, 1)[..], [Alert { what: What::Refused { count: 1, .. }, .. }]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_setuid_program_is_told_and_the_old_ones_are_not() {
+    let server = Server::new();
+    crate::help::set_mode(&server.root.write("usr/bin/su", "su"), 0o4755);
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(looks(&mut watch, NOW, 5), vec![]);
+    crate::help::set_mode(&server.root.write("tmp/x", "sh"), 0o4755);
+    assert_eq!(sentences(&looks(&mut watch, NOW + 5_000, 5)), ["critical added"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn whoever_opens_the_file_that_looks_like_a_key_is_told_at_once() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    let mut notice = Notice::new().unwrap();
+    watch.listen(&mut notice);
+    assert_eq!(watch.without_canary(), Vec::<PathBuf>::new().as_slice());
+    assert_eq!(looks(&mut watch, NOW, 2), vec![], "the watch itself never opens it");
+    assert_eq!(notice.wait(Duration::ZERO), Heard::Nothing);
+    let canary = watch.canaries.files()[0].clone();
+    fs::read(&canary).unwrap();
+    let heard = notice.wait(Duration::from_secs(5));
+    let alerts = watch.on_notice(heard, NOW + 3_000);
+    assert!(matches!(&alerts[..], [Alert { what: What::Touched { canary: said }, .. }] if *said == canary.display().to_string()), "{alerts:?}");
+    drop(watch.end(NOW + 4_000));
+    assert!(!canary.exists());
+}
+
+#[cfg(all(unix, target_endian = "little"))]
+#[test]
+fn a_service_that_connects_to_nobody_is_told_when_it_does_and_its_children_are_not() {
+    let server = Server::new();
+    let socket = |process: u32, number: u32| {
+        let folder = server.proc.0.join(format!("{process}/fd"));
+        fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(format!("socket:[{number}]"), folder.join(number.to_string())).unwrap();
+    };
+    server.process(101, "git", 100, "git fetch");
+    let row = |local: &str, to: &str, number: u32| format!("   0: {local} {to} 01 0:0 0:0 0 0 0 {number} 1\n");
+    let listen = "   0: 00000000:0050 00000000:0000 0A 0:0 0:0 0 0 0 1 1\n";
+    let (here, came_in, of_the_child) = (row("0100007F:9000", "0100007F:1F90", 2), row("0900000A:0050", "08080808:9001", 3), row("0900000A:9002", "08080808:01BB", 4));
+    server.proc.write("net/tcp", format!("{HEAD}{listen}{here}{came_in}{of_the_child}"));
+    [2, 3].into_iter().for_each(|number| socket(100, number));
+    socket(101, 4);
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(sentences(&looks(&mut watch, NOW, 2)), Vec::<String>::new());
+    socket(100, 5);
+    let evil = row("0900000A:9003", "07070707:01BB", 5);
+    server.proc.write("net/tcp", format!("{HEAD}{listen}{here}{came_in}{of_the_child}{evil}"));
+    let alerts = looks(&mut watch, NOW + 2_000, 2);
+    assert!(matches!(&alerts[..], [Alert { what: What::Connected { address, port: 443, .. }, .. }] if address == "7.7.7.7"), "{alerts:?}");
+}
+
+#[test]
+fn a_kernel_that_is_too_old_is_told_once() {
+    let server = Server::new();
+    server.root.write("etc/os-release", "ID=ubuntu\nVERSION_ID=\"24.04\"\n");
+    server.proc.write("version", "Linux version 6.8.0-100-generic (b@l) #1-Ubuntu SMP");
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(sentences(&looks(&mut watch, NOW, 2)), ["warning weak"]);
+    let (mut watch, _) = server.begin(NOW + 10_000);
+    assert_eq!(sentences(&looks(&mut watch, NOW + 10_000, 2)), Vec::<String>::new());
+}
+
+#[test]
+fn an_update_that_goes_back_is_explained_once_and_not_later() {
+    let mut server = Server::new();
+    server.vouched = Some(crate::digest(b"the newer program"));
+    let (mut watch, _) = server.begin(NOW);
+    let put = |watch: &mut Watch, text: &str, at: u64| {
+        server.root.write("usr/bin/azci", text);
+        sentences(&looks(watch, NOW + at, 1))
+    };
+    assert_eq!(put(&mut watch, "the newer program", 0), ["note changed"]);
+    assert_eq!(put(&mut watch, "program one", 2_000), ["note changed"], "the way back");
+    assert_eq!(put(&mut watch, "the newer program", 4_000), ["note changed"], "the update again");
+    assert_eq!(put(&mut watch, "program one", 6_000 + WAY_BACK_MS), ["critical changed"], "too late: an old program is an attack");
+}
+
+#[test]
+fn the_way_back_is_known_to_a_watch_that_was_started_again() {
+    let mut server = Server::new();
+    server.vouched = Some(crate::digest(b"the newer program"));
+    let (mut watch, _) = server.begin(NOW);
+    server.root.write("usr/bin/azci", "the newer program");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note changed"]);
+    drop(watch);
+    server.root.write("usr/bin/azci", "program one");
+    let alerts = server.begin(NOW + 2_000).1;
+    assert_eq!(sentences(&alerts), ["warning began-again", "note changed"], "it was killed, and that is told");
+}
+
+#[test]
+fn tables_that_cost_much_are_read_less_often() {
+    assert_eq!(tables_after(Duration::from_micros(700)), 0, "with every look");
+    assert_eq!(tables_after(Duration::from_millis(5)), 1_000);
+    assert_eq!(tables_after(Duration::from_secs(9)), TABLES_MS);
+}
+
+#[test]
+fn one_opening_of_a_marker_file_is_one_alert() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    let at = watch.places.len();
+    let mut opened = |ms: u64| {
+        let mut alerts = watch.on_notice(Heard::Changed(vec![at]), NOW + ms);
+        alerts.extend(watch.look(NOW + ms + 1));
+        alerts.iter().map(|alert| (alert.what.code(), alert.times)).collect::<Vec<_>>()
+    };
+    assert_eq!(opened(3_000), [("touched", 1)]);
+    assert_eq!(opened(3_200), [], "the reading after the opening");
+    assert_eq!(opened(68_000), [("touched", 1)], "a minute later it is told at once");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_part_that_an_update_left_closed_is_told_once_and_again_when_it_changes() {
+    use crate::left::{leave, open_again, Condition, Left, PartKind};
+
+    let server = Server::new();
+    let folder = server.root.0.join("left");
+    let of = |condition, why: &str| Left { kind: PartKind::Mail, part: "stalwart".to_string(), condition, from: "1.0".to_string(), to: "1.1".to_string(), why: why.to_string() };
+    leave(&folder, &of(Condition::Closed, "one")).unwrap();
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(sentences(&looks(&mut watch, NOW, 5)), ["warning left"]);
+    leave(&folder, &of(Condition::Closed, "two")).unwrap();
+    let (mut watch, _) = server.begin(NOW + 10_000);
+    let again = looks(&mut watch, NOW + 10_000, 5);
+    assert!(again.iter().all(|alert| alert.what.code() != "left"), "the same after a new start: {again:?}");
+    assert!(watch.is_still_left(&What::Left { left: of(Condition::Closed, "one") }));
+    leave(&folder, &of(Condition::NeedsLook, "three")).unwrap();
+    assert_eq!(sentences(&looks(&mut watch, NOW + 20_000, 5)), ["warning left"]);
+    server.root.write("left/odd.json", "{}");
+    open_again(&folder, PartKind::Mail, "stalwart").unwrap();
+    assert_eq!(sentences(&looks(&mut watch, NOW + 30_000, 5)), ["warning left-not-read"], "the odd file may be about the part");
+    fs::remove_file(folder.join("odd.json")).unwrap();
+    assert_eq!(sentences(&looks(&mut watch, NOW + 40_000, 5)), ["note left-no-more"]);
+}

@@ -76,7 +76,7 @@ wait_for() { # seconds, command...
 
 step "Pebble and its DNS, from the release v2.10.3, checked against the SHA-256 of the files"
 for name in pebble pebble-challtestsrv; do
-  [ -f "$keep/$name.tar.gz" ] || curl -fsSL -o "$keep/$name.tar.gz" "https://github.com/letsencrypt/pebble/releases/download/v2.10.3/$name-linux-amd64.tar.gz"
+  [ -f "$keep/$name.tar.gz" ] || curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$keep/$name.tar.gz" "https://github.com/letsencrypt/pebble/releases/download/v2.10.3/$name-linux-amd64.tar.gz"
 done
 printf '%s  %s\n' 7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2 "$keep/pebble.tar.gz" 00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6 "$keep/pebble-challtestsrv.tar.gz" | sha256sum -c -
 tar -xzf "$keep/pebble.tar.gz" -C "$base/pebble"
@@ -123,7 +123,7 @@ pids+=("$proxy")
 wait_for 30 curl -s -o /dev/null "http://127.0.0.1:$plain/" || die "the proxy does not answer"
 for name in "$host" "$shop"; do
   leaf "$name" > "$base/self-$name.pem"
-  openssl x509 -in "$base/self-$name.pem" -noout -checkhost "$name" | grep -q 'does match' || fail "the self-signed pair is not for $name"
+  grep -q 'does match' <<< "$(openssl x509 -in "$base/self-$name.pem" -noout -checkhost "$name")" || fail "the self-signed pair is not for $name"
   [ "$(openssl x509 -in "$base/self-$name.pem" -noout -subject | cut -d= -f2-)" = "$(openssl x509 -in "$base/self-$name.pem" -noout -issuer | cut -d= -f2-)" ] || fail "$name: the pair is not self-signed"
   openssl verify -x509_strict -purpose sslserver -CAfile "$base/self-$name.pem" "$base/self-$name.pem" || fail "$name: openssl does not take the pair as it is"
   got="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$base/self-$name.pem" --resolve "$name:$https:127.0.0.1" "https://$name:$https/")"
@@ -138,7 +138,7 @@ run "$base/cert-http.log" "$azproxy" cert "$host" --acme --root "$root" --accept
 hasnt 'PRIVATE KEY' "$base/cert-http.log"
 first="$(served_after "$host" "$self" 60)" || die "no certificate of the authority after a minute"
 kill -0 "$proxy" || die "the proxy ended"
-leaf "$host" | openssl x509 -noout -issuer | grep -q Pebble || fail "the certificate is not from Pebble"
+grep -q Pebble <<< "$(leaf "$host" | openssl x509 -noout -issuer)" || fail "the certificate is not from Pebble"
 got="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$base/issuer.pem" --resolve "$host:$https:127.0.0.1" "https://$host:$https/")"
 [ "$got" = 200 ] || fail "$host answered $got to a visitor who trusts the authority"
 [ "$(served "$shop")" = "$(print_of < "$base/self-$shop.pem")" ] || fail "$shop lost its self-signed pair"
@@ -267,8 +267,8 @@ both_serve() { # name...: the two servers show one certificate of Pebble, and it
   for node in one two; do
     at "$node"
     shown+=("$(served "$host")")
-    issuer | grep -q Pebble || fail "$node: the certificate is not from Pebble: $(issuer)"
-    for name in "$@"; do leaf "$host" | openssl x509 -noout -checkhost "$name" | grep -q 'does match' || fail "$node: the certificate is not for $name"; done
+    grep -q Pebble <<< "$(issuer)" || fail "$node: the certificate is not from Pebble: $(issuer)"
+    for name in "$@"; do grep -q 'does match' <<< "$(leaf "$host" | openssl x509 -noout -checkhost "$name")" || fail "$node: the certificate is not for $name"; done
   done
   [ -n "${shown[0]}" ] && [ "${shown[0]}" = "${shown[1]}" ] || fail "the two servers do not show one certificate: ${shown[*]}"
 }
@@ -284,7 +284,7 @@ step "on the second server the site is put on ACME: the hand-made file, which is
 TOKEN=hook-secret-1 AZPROXY_HOME="$base/home" run "$base/net-root.log" "$azproxy" cert "$host" --acme --root "$two" --accept-terms --acme-directory "$long" --name "*.$apex" --dns-hook "$base/hook.sh" --dns-hook-env TOKEN --dns-wait 0
 has 'asks localhost' "$base/net-root.log"
 first="$(served_after "$host" "$hand" 60)" || fail "the hand-made file still serves after a minute"
-issuer | grep -q Pebble || fail "the certificate is not from Pebble"
+grep -q Pebble <<< "$(issuer)" || fail "the certificate is not from Pebble"
 [ "$(orders)" = 1 ] || fail "$(orders) orders for one certificate"
 
 step "a computer that never saw the host: a name of one server is taken when it is typed, the proof is kept, and the server without a token is named"
@@ -328,7 +328,7 @@ at one
 old="$(served "$host")"
 if "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$long" --wait 60 --name c.other.test > "$base/net5.out" 2> "$base/net5.err"; then fail "a request that failed ended with 0"; fi
 cat "$base/net5.err"
-tail -n 1 "$base/net5.err" | grep -q 'hook.sh present .* ended with status 3' || fail "the last line is not the reason: $(tail -n 1 "$base/net5.err")"
+grep -q 'hook.sh present .* ended with status 3' <<< "$(tail -n 1 "$base/net5.err")" || fail "the last line is not the reason: $(tail -n 1 "$base/net5.err")"
 [ "$(served "$host")" = "$old" ] || fail "the certificate changed in a try that failed"
 mv "$base/hook.away" "$base/hook.sh"
 run "$base/net6.log" "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$long" --wait 60

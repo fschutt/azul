@@ -1,3 +1,8 @@
+#[path = "../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
+
 use super::*;
 
 fn sites_of(text: &str) -> Vec<Site> {
@@ -196,12 +201,12 @@ while (($file = fgets(STDIN)) !== false) {
 "#;
 
 /// The lexer against PHP's own tokenizer: over the corpus, the files of `compat/`, and every PHP file under the folders of
-/// `AZL_PHP_TREES` (separated by `:`; the release archives on a test host). PHP has to be on the machine, or `AZL_NO_PHP=1` says it is not.
+/// `AZL_PHP_TREES` (separated by `:`; the release archives on a test host). A machine without PHP leaves it out by name.
 #[test]
 fn the_lexer_finds_what_the_tokenizer_of_php_finds() {
     use std::{io::Write, path::PathBuf, process::{Command, Stdio}};
-    if std::env::var_os("AZL_NO_PHP").is_some() {
-        eprintln!("AZL_NO_PHP is set: the lexer was NOT compared");
+    if Command::new("php").arg("-v").output().is_err() {
+        leave_out(Needs::Php, "php does not start");
         return;
     }
     let mut files: Vec<PathBuf> = Vec::new();
@@ -219,7 +224,7 @@ fn the_lexer_finds_what_the_tokenizer_of_php_finds() {
         }
     }
     files.sort();
-    let mut child = Command::new("php").args(["-d", "short_open_tag=1", "-d", "memory_limit=2G", "-d", "display_errors=stderr", "-r", TOKENS_PHP]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("php is on the machine (or AZL_NO_PHP=1 says it is not)");
+    let mut child = Command::new("php").args(["-d", "short_open_tag=1", "-d", "memory_limit=2G", "-d", "display_errors=stderr", "-r", TOKENS_PHP]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("php starts");
     let mut input = child.stdin.take().unwrap();
     let names: String = files.iter().map(|file| format!("{}\n", file.display())).collect();
     let writer = std::thread::spawn(move || input.write_all(names.as_bytes()));

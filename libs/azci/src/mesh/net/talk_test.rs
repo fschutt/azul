@@ -27,7 +27,6 @@ fn a_word_that_this_azci_does_not_know_is_no_good_end() {
     assert_eq!(from_value::<Begun>(json!("a-little")).unwrap(), Begun::NotKnown);
     assert_eq!(from_value::<ListNews>(json!("later")).unwrap(), ListNews::NotKnown);
     assert!(matches!(from_value::<Outputs>(json!({"how": "by-post", "count": 1})).unwrap(), Outputs::NotKnown));
-    assert_eq!(JobStatus::of_word("splendid"), JobStatus::NotKnown);
 }
 
 #[test]
@@ -35,8 +34,10 @@ fn every_word_goes_out_as_it_comes_in() {
     for status in [JobStatus::Running, JobStatus::Passed, JobStatus::Partly, JobStatus::Failed, JobStatus::Cancelled, JobStatus::Lost] {
         assert_eq!(to_value(status).unwrap(), json!(status.word()));
         assert_eq!(from_value::<JobStatus>(json!(status.word())).unwrap(), status);
-        assert_eq!(JobStatus::of_word(status.word()), status);
+        assert_eq!(JobStatus::of(crate::job::Status::parse(status.word()).unwrap()), status);
     }
+    assert_eq!(to_value(JobStatus::NotStarted).unwrap(), json!("not-started"));
+    assert_eq!(from_value::<JobStatus>(json!("not-started")).unwrap(), JobStatus::NotStarted);
     for news in [ListNews::Same, ListNews::Newer, ListNews::LostChange, ListNews::NewerNotKnown, ListNews::Removal, ListNews::Conflict] {
         assert_eq!(from_value::<ListNews>(to_value(news).unwrap()).unwrap(), news);
     }

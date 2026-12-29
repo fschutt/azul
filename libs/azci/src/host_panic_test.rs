@@ -85,8 +85,9 @@ fn a_watch_sees_the_tagged_line_at_the_start_of_a_line_only() {
 fn the_tag_goes_into_the_environment_of_the_engine_and_not_into_its_env_words() {
     let watch = Watch::with_tag(TAG.to_string());
     let spec = Spec { command: "true".to_string(), variables: vec![("A".to_string(), "b".to_string())], ..Spec::default() };
-    let mut command = WasmerChild::new("/opt/wasmer").command(&crate::runner::wasmer_args(None, &spec, None));
-    watch.give(&mut command);
+    let mut command = WasmerChild::new("/opt/wasmer").command(&crate::runner::wasmer_args(None, &spec, None), &crate::engine_lock::Reach::nothing(crate::engine_lock::Lock::Off)).unwrap();
+    let command = command.command();
+    watch.give(command);
     let env: Vec<_> = command.get_envs().filter(|(name, _)| *name == TAG_ENV).map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned())).collect();
     assert_eq!(env, vec![Some(TAG.to_string())]);
     let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();

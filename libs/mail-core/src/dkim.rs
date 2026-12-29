@@ -14,9 +14,9 @@
 //! - [`generate_key`]: a new RSA 2048 key (micromail's generator), the private half as PEM (a
 //!   [`Secret`]: no `Display`, never logged), the public half as base64 SubjectPublicKeyInfo -
 //!   the form OpenDKIM (`d2i_PUBKEY`), Gmail and every provider publish and verify.
-//! - [`check_published`] / [`dns_report`]: asks DNS (UDP: this run's resolvers, `--dns-servers`
-//!   or [`DNS_SERVERS_VAR`], else public ones) for the record, the
-//!   domain's DMARC and SPF records; [`txt_records`] reads the answer.
+//! - [`check_published`] / [`dns_report`]: asks DNS (UDP: the resolvers of `--dns-servers`, else
+//!   public ones) for the record, the domain's DMARC and SPF records; [`txt_records`] reads the
+//!   answer.
 //!
 //! Signing itself is micromail's (`send.rs`, `sign`); nothing here sends mail.
 
@@ -260,13 +260,9 @@ pub fn match_record(records: &[String], public_key: &str) -> Published {
 /// sees them. (Whom the person writes to and hears from is asked nowhere but at this
 /// computer's DNS: [`own_dns`].)
 ///
-/// The resolvers the DKIM / DMARC / SPF check asks, in the environment: IP addresses separated
-/// by commas (`192.168.1.1, [::1]`); `--dns-servers` wins. Unset: microdns' public resolvers
-/// (1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4), which a network that lets no DNS out but its own
-/// resolver's does not reach.
-pub const DNS_SERVERS_VAR: &str = "AZMAIL_DNS_SERVERS";
-
-/// The resolvers of this run ([`use_dns_servers`]); unset: microdns' public ones.
+/// The resolvers of this run ([`use_dns_servers`]); unset: microdns' public ones (1.1.1.1, 1.0.0.1,
+/// 8.8.8.8, 8.8.4.4). In a network that lets out only the DNS of its own resolver,
+/// `--dns-servers 192.168.1.1` names that one.
 static DNS_SERVERS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// The resolvers `value` names, as microdns asks them (`<server>:53`: an IPv6 address in
@@ -288,8 +284,8 @@ pub fn parse_dns_servers(value: &str) -> Option<Vec<String>> {
     (!servers.is_empty()).then_some(servers)
 }
 
-/// Asks `servers` instead of the public resolvers from now on (once, at the start: the switch,
-/// else [`DNS_SERVERS_VAR`]).
+/// Asks `servers` instead of the public resolvers from now on (once, at the start:
+/// `--dns-servers`).
 pub fn use_dns_servers(servers: Vec<String>) {
     let _ = DNS_SERVERS.set(servers);
 }

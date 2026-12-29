@@ -50,6 +50,12 @@ fn another_mark_is_a_new_folder_and_many_files_that_are_gone_are_not_taken_away_
     let seen = index.see("2", &there(&[("f3", 9, 700)]), A, 9_500, false);
     assert_eq!((seen.changed.as_slice(), seen.lost, index.entries.len()), (&["f3".to_string()][..], 0, 1));
     assert_eq!(index.later_in(&theirs).len(), 100, "all of them come back, the one that is new here too");
+    // The same files under another mark (0.3.3 makes the marks in another way): the server takes only the dates of the changes, and fetches,
+    // replaces and takes away no file ([`Files::take`] passes by what is the same).
+    let mut index = theirs.clone();
+    index.see("2", &there(&full), A, 9_500, true);
+    let later = index.later_in(&theirs);
+    assert_eq!((later.len(), later.iter().filter(|(path, entry)| entry.file == index.entries[path].file).count()), (100, 100));
     let mut index = theirs.clone();
     let seen = index.see("1", &there(&full[..40]), A, 9_500, false);
     assert_eq!((seen.changed.len(), seen.lost), (0, 60));

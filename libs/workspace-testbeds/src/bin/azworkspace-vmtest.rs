@@ -25,12 +25,14 @@
 //! by default; no DNS is needed for this test.
 
 use std::{
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::ExitCode,
     time::Duration,
 };
 
+use azlin_run_program::{Env, Program, Time, NETWORK, SYSTEM};
 use azworkspace_core::{
     admin_model::Install,
     checks::Level,
@@ -282,14 +284,12 @@ fn download_local(list: &[ServerBinary], triple: &str, dir: &Path) -> Result<Vec
     let mut local = Vec::new();
     for binary in chosen_binaries(list, triple).map_err(|w| format!("deliver: {w}"))? {
         let path = dir.join(&binary.name);
-        let status = Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "--max-time", "900", "-o"])
-            .arg(&path)
-            .arg(&binary.url)
-            .status()
-            .map_err(|e| format!("curl on this machine: {e}"))?;
-        if !status.success() {
-            return Err(format!("the download of {} failed ({status})", binary.url));
+        let words = ["-fsSL", "--retry", "3", "--max-time", "900", "-o"].map(OsStr::new).into_iter().chain([path.as_os_str(), OsStr::new(&binary.url)]);
+        // four tries of 15 minutes
+        let limit = Time::AtMost(Duration::from_secs(4 * 900 + 60));
+        let ran = azlin_run_program::Run::new(Program::on_path("curl"), words, Env::ours(&[SYSTEM, NETWORK]), limit).run().map_err(|e| e.to_string())?;
+        if !ran.went_well() {
+            return Err(format!("the download of {}: curl {}: {}", binary.url, ran.end, ran.err.text().trim()));
         }
         local.push(ServerBinary { url: String::new(), local_path: Some(binary.name.clone()), ..binary.clone() });
     }

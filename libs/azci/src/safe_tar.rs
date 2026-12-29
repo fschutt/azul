@@ -37,6 +37,18 @@ impl Default for Limits {
 pub struct Unpacked {
     pub entries: usize,
     pub bytes: u64,
+    /// The files of a `.git` that were left out ([`Rule::Results`]).
+    pub of_git: usize,
+}
+
+/// What a stream is, which says what of it is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule {
+    Files,
+    /// The files of a whole system.
+    System,
+    /// What a job made: its `.git` stays out.
+    Results,
 }
 
 /// Whether the link `path` with the text `target` points into the tree: the text leads with as many `..` as the folder of the
@@ -103,16 +115,22 @@ fn make_folder(to: &Path, rel: &str, mask: u32) -> Result<(), String> {
 
 /// Unpacks the stream `reader` into the folder `to`. `mask` is the umask of the files and folders that come out.
 pub fn unpack(reader: impl Read, to: &Path, mask: u32, limits: Limits) -> Result<Unpacked, String> {
-    unpacked(reader, to, mask, limits, false)
+    unpacked(reader, to, mask, limits, Rule::Files)
+}
+
+/// The same for what a job on another machine made. Its `.git` stays out: the settings of a repository can name programs, and a native step that calls git in
+/// this folder starts them.
+pub fn unpack_results(reader: impl Read, to: &Path, mask: u32) -> Result<Unpacked, String> {
+    unpacked(reader, to, mask, Limits::default(), Rule::Results)
 }
 
 /// The same for the files of a whole system that becomes the root of a box: its links may name a place from the root on (`/etc/alternatives/awk`). They
 /// are kept as they are, and nothing is written through one.
 pub fn unpack_system(reader: impl Read, to: &Path) -> Result<Unpacked, String> {
-    unpacked(reader, to, 0o022, Limits::default(), true)
+    unpacked(reader, to, 0o022, Limits::default(), Rule::System)
 }
 
-fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, system: bool) -> Result<Unpacked, String> {
+fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule) -> Result<Unpacked, String> {
     let mut archive = Archive::new(reader);
     archive.set_preserve_permissions(false);
     archive.set_preserve_ownerships(false);
@@ -140,6 +158,10 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, system: boo
         if kind != EntryType::Directory && entry.path_bytes().ends_with(b"/") {
             return Err(format!("{name}: a {kind:?} entry has the name of a folder"));
         }
+        if rule == Rule::Results && crate::step_place::names_git(&name) {
+            done.of_git += usize::from(kind != EntryType::Directory);
+            continue;
+        }
         entry.set_mask(mask);
         entry.set_unpack_xattrs(false);
         match kind {
@@ -148,7 +170,7 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, system: boo
                 if kind == EntryType::Symlink || kind == EntryType::Link {
                     let target = entry.link_name().map_err(|e| format!("{name}: {e}"))?.ok_or_else(|| format!("{name}: the target of the link is missing"))?;
                     let text = target.to_str().ok_or_else(|| format!("{name}: the target of the link has bytes outside UTF-8"))?;
-                    let from_the_root = system && kind == EntryType::Symlink && text.starts_with('/');
+                    let from_the_root = rule == Rule::System && kind == EntryType::Symlink && text.starts_with('/');
                     let inside = if kind == EntryType::Link { plain_name(&target, &name).is_ok() } else { from_the_root || link_stays_inside(&name, text) };
                     if text.is_empty() || text.len() > MAX_NAME_BYTES || (text.starts_with('/') && !from_the_root) || text.contains('\0') || !inside {
                         return Err(format!("{name}: the link points out of the folder"));

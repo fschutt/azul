@@ -21,7 +21,7 @@ use std::{
 
 use crate::{own_end::{Answer, Emptied, Left}, own_sources::{How, Mount}};
 
-use super::{Handlers, Plan, Request, Step, STEP};
+use super::{Handlers, Lack, Plan, Request, Step, Under, Without, STEP};
 
 /// The handle by which the first process gets the socket of the steps.
 const LISTENER: RawFd = 3;
@@ -518,23 +518,33 @@ pub fn has_no_namespaces() -> bool {
 type Running = Arc<Mutex<HashMap<libc::pid_t, std::sync::mpsc::Sender<i32>>>>;
 
 /// Takes steps from the socket that [`enter`] opened, until the box ends. Called by the first process, which is the parent of all that lose theirs.
-pub fn serve() -> Result<(), String> {
+///
+/// # Errors
+///
+/// Landlock is missing or was refused, and `without` asks for it. The box then ends before its first step.
+pub fn serve(without: Without) -> Result<Under, String> {
     // SAFETY: a flag of this process; no program of the job looks into it or takes one of its handles.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
     // SAFETY: `enter` has left the socket at this number, and nobody else in this process has it.
     let listener = unsafe { UnixListener::from_raw_fd(LISTENER) };
     // SAFETY: a flag of that handle: no program of a step gets it.
     unsafe { libc::fcntl(LISTENER, libc::F_SETFD, libc::FD_CLOEXEC) };
-    let under = landlock().map(Arc::new);
+    let rules = landlock();
+    let under = match (&rules, without) {
+        (Rules::Held { version, .. }, Without::Nothing | Without::Landlock) => Under::Landlock { version: *version },
+        (Rules::NotOffered(lack), Without::Landlock) => Under::Nothing(*lack),
+        (Rules::NotOffered(lack), Without::Nothing) => return Err(format!("{lack}. The owner of the machine lets jobs run without it: {}={}", Without::VARIABLE, Without::Landlock.word())),
+        (Rules::Failed(why), Without::Nothing | Without::Landlock) => return Err(format!("the kernel has Landlock and does not lay its rules: {why}")),
+    };
     let running = Running::default();
     let own = running.clone();
     std::thread::spawn(move || reap(&own));
     std::thread::spawn(move || {
         for asked in listener.incoming().flatten() {
-            let (running, under) = (running.clone(), under.clone());
+            let (running, rules) = (running.clone(), rules.clone());
             std::thread::spawn(move || {
                 let answer = match received(&asked).and_then(|(text, handles)| Ok((serde_json::from_slice(&text).map_err(|e| e.to_string())?, handles))) {
-                    Ok((Request::Step(step), handles)) => serde_json::to_vec(&serve_one(step, handles, &running, under.as_deref())),
+                    Ok((Request::Step(step), handles)) => serde_json::to_vec(&serve_one(step, handles, &running, &rules)),
                     Ok((Request::EndAll, _)) => serde_json::to_vec(&empty()),
                     Err(why) => serde_json::to_vec(&Answer::NotAsked { why }),
                 };
@@ -544,7 +554,7 @@ pub fn serve() -> Result<(), String> {
             });
         }
     });
-    Ok(())
+    Ok(under)
 }
 
 /// Collects every process that ends. The lock is held while a step starts, so nobody collects one that std still asks for.
@@ -588,13 +598,18 @@ fn empty() -> Emptied {
 }
 
 /// Starts a step and waits for its end.
-fn serve_one(step: Step, handles: Vec<OwnedFd>, running: &Running, under: Option<&OwnedFd>) -> Answer {
+fn serve_one(step: Step, handles: Vec<OwnedFd>, running: &Running, rules: &Rules) -> Answer {
     let Ok([out, errors]) = <[OwnedFd; 2]>::try_from(handles) else { return Answer::NotAsked { why: "the pipes of the step are missing".to_string() } };
     let Some((program, words)) = step.words.split_first() else { return Answer::NotAsked { why: "the step has no words".to_string() } };
     let mut command = Command::new(program);
     command.args(words).env_clear().envs(step.variables).current_dir(&step.folder);
     command.stdin(std::process::Stdio::null()).stdout(out).stderr(errors);
-    let rules = under.map(AsRawFd::as_raw_fd);
+    let rules = match rules {
+        Rules::Held { rules, .. } => Some(rules.as_raw_fd()),
+        // `serve` takes steps then only when the owner said so
+        Rules::NotOffered(_) => None,
+        Rules::Failed(why) => return Answer::NotAsked { why: why.clone() },
+    };
     // SAFETY: between the fork and the start of the program only these system calls are made.
     unsafe {
         command.pre_exec(move || {
@@ -628,9 +643,31 @@ fn serve_one(step: Step, handles: Vec<OwnedFd>, running: &Running, under: Option
     }
 }
 
+/// How the kernel answered for the rules of the steps.
+#[derive(Clone)]
+#[must_use]
+enum Rules {
+    Held { version: u32, rules: Arc<OwnedFd> },
+    NotOffered(Lack),
+    Failed(String),
+}
+
 /// The rules of Landlock for every step, where the kernel has them without breaking a move of a file into another folder (version 2): no devices are made. What
 /// counts more: a program under them cannot look into one that is not, which the first process is.
-fn landlock() -> Option<OwnedFd> {
+fn landlock() -> Rules {
+    const LEAST: u32 = 2;
+    // SAFETY: no struct and the flag that asks for the version.
+    let version = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u64>(), 0usize, 1u32) };
+    match (u32::try_from(version), io::Error::last_os_error()) {
+        (Ok(version), _) if version < LEAST => Rules::NotOffered(Lack::TooOld { version }),
+        (Ok(version), _) => made().and_then(|rules| laid(&rules).map(|()| rules)).map_or_else(Rules::Failed, |rules| Rules::Held { version, rules: Arc::new(rules) }),
+        (Err(_), e) if e.raw_os_error() == Some(libc::ENOSYS) => Rules::NotOffered(Lack::NotBuilt),
+        (Err(_), e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => Rules::NotOffered(Lack::SwitchedOff),
+        (Err(_), e) => Rules::Failed(e.to_string()),
+    }
+}
+
+fn made() -> Done<OwnedFd> {
     const REFER: u64 = 1 << 13;
     const DEVICES: u64 = 1 << 6 | 1 << 11; // MAKE_CHAR, MAKE_BLOCK
     #[repr(C, packed)]
@@ -638,23 +675,25 @@ fn landlock() -> Option<OwnedFd> {
         allowed: u64,
         folder: i32,
     }
-    // SAFETY: no struct and the flag that asks for the version.
-    let version = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u64>(), 0usize, 1u32) };
-    if version < 2 {
-        return None;
-    }
     let handled = REFER | DEVICES;
-    let root = handle(libc::AT_FDCWD, Path::new("/"), NO_LINKS).ok()?;
+    let root = handle(libc::AT_FDCWD, Path::new("/"), NO_LINKS)?;
     let rule = Below { allowed: REFER, folder: root.as_raw_fd() };
-    // SAFETY: the structs live until the calls return, and each size is that of its struct.
+    // SAFETY: the structs live until the calls return, and each size is that of its struct; the handle is owned once.
     unsafe {
-        let rules = libc::syscall(libc::SYS_landlock_create_ruleset, &raw const handled, size_of::<u64>(), 0u32);
-        if rules < 0 {
-            return None;
-        }
+        let rules = checked("the rules", libc::syscall(libc::SYS_landlock_create_ruleset, &raw const handled, size_of::<u64>(), 0u32))?;
         let rules = OwnedFd::from_raw_fd(rules as RawFd);
-        (libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 1, &raw const rule, 0u32) == 0).then_some(rules)
+        checked("the rule for the files", libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 1, &raw const rule, 0u32))?;
+        Ok(rules)
     }
+}
+
+/// Lays the rules on a thread that was started for this and ends afterwards. Rules stay with the thread that took them, so this one shows whether the
+/// kernel accepts them while the first process stays free of them.
+fn laid(rules: &OwnedFd) -> Done {
+    let rules = rules.as_raw_fd();
+    // SAFETY: the handle lives until the thread has ended, which the scope waits for.
+    let lay = move || checked("the rules round a program", unsafe { libc::syscall(libc::SYS_landlock_restrict_self, rules, 0) }).map(drop);
+    std::thread::scope(|scope| scope.spawn(lay).join()).map_err(|_| "the thread that tries the rules ended early".to_string())?
 }
 
 // ---------------------------------------------------------------------------------------------------------------

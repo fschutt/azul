@@ -1,0 +1,285 @@
+//! The processes and the listening ports of a Linux server, as every account can read them below `/proc`.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use crate::item::{Item, Items, Kind, Mark};
+
+/// The most processes and ports that are kept.
+const MOST_PROCESSES: usize = 65_536;
+const MOST_PORTS: usize = 4_096;
+const MOST_CONNECTIONS: usize = 65_536;
+/// The most bytes read of a table of connections: about 28 000 rows.
+const MOST_TABLE: u64 = 4 << 20;
+/// The most bytes read of the words of a process.
+const MOST_WORDS: u64 = 1_024;
+
+/// A process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Process {
+    pub id: u32,
+    pub parent: u32,
+    pub account: u32,
+    /// The name that the kernel has for it (at most 15 bytes).
+    pub name: String,
+    /// Its words, joined by spaces. A process can write what it likes here.
+    pub words: String,
+}
+
+impl Process {
+    /// One line of the evidence. Without its words: they may hold a secret.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!("{} {} {} {}", self.id, self.parent, self.account, self.name)
+    }
+}
+
+fn read(path: &Path, most: u64) -> Option<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(most).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The name and the parent of `ID (NAME) STATE PARENT ...`: the name may hold spaces and brackets.
+fn parse_stat(text: &str) -> Option<(String, u32)> {
+    let (begin, end) = (text.find('(')?, text.rfind(')')?);
+    let name = text.get(begin + 1..end)?.to_string();
+    let parent = text.get(end + 1..)?.split_whitespace().nth(1)?.parse().ok()?;
+    Some((name, parent))
+}
+
+#[cfg(unix)]
+fn owner(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|meta| meta.uid())
+}
+
+#[cfg(not(unix))]
+fn owner(_: &Path) -> Option<u32> {
+    None
+}
+
+/// The folder `/proc`, or one that looks like it.
+#[derive(Clone, Debug)]
+pub struct Proc(pub PathBuf);
+
+impl Proc {
+    /// The numbers of all processes.
+    #[must_use]
+    pub fn ids(&self) -> BTreeSet<u32> {
+        let entries = fs::read_dir(&self.0).into_iter().flatten().flatten();
+        entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).take(MOST_PROCESSES).collect()
+    }
+
+    /// A process; `None` when it has ended.
+    #[must_use]
+    pub fn process(&self, id: u32) -> Option<Process> {
+        let folder = self.0.join(id.to_string());
+        let (name, parent) = parse_stat(&read(&folder.join("stat"), 4_096)?)?;
+        let words = read(&folder.join("cmdline"), MOST_WORDS)?.replace('\0', " ").trim_end().to_string();
+        Some(Process { id, parent, account: owner(&folder)?, name, words })
+    }
+
+    /// The file that a process runs. Only for processes of the same account.
+    #[must_use]
+    pub fn program(&self, id: u32) -> Option<PathBuf> {
+        fs::read_link(self.0.join(id.to_string()).join("exe")).ok()
+    }
+
+    /// When the server was started, in seconds since 1970.
+    #[must_use]
+    pub fn started(&self) -> Option<u64> {
+        let text = read(&self.0.join("stat"), 1 << 20)?;
+        text.lines().find_map(|line| line.strip_prefix("btime ")?.trim().parse().ok())
+    }
+
+    /// The first port that the kernel gives to a program that asks for any.
+    #[must_use]
+    pub fn first_any_port(&self) -> u16 {
+        read(&self.0.join("sys/net/ipv4/ip_local_port_range"), 64).and_then(|text| text.split_whitespace().next()?.parse().ok()).unwrap_or(32_768)
+    }
+
+    /// The listening ports. For UDP, and for TCP that only this server reaches, only the ones that somebody chose: every program that asks a name server
+    /// has another one open for a moment, and so has every test that starts a server for itself.
+    #[must_use]
+    pub fn ports(&self, first_any: u16) -> Vec<Port> {
+        let mut out = Vec::new();
+        for (file, protocol) in [("tcp", Protocol::Tcp), ("tcp6", Protocol::Tcp), ("udp", Protocol::Udp), ("udp6", Protocol::Udp)] {
+            // `net` is a link to the calling process; it is the same for each of them
+            self.table(&self.0.join("net").join(file), protocol, first_any, &mut out);
+        }
+        out
+    }
+
+    /// Reads a table. The kernel writes the listening TCP ports first, so a server with many connections is not read to its end.
+    fn table(&self, path: &Path, protocol: Protocol, first_any: u16, out: &mut Vec<Port>) {
+        let Ok(mut file) = fs::File::open(path) else { return };
+        let (mut held, mut piece, mut is_first) = (Vec::new(), [0u8; 16 << 10], true);
+        loop {
+            let count = match file.read(&mut piece) {
+                Ok(0) | Err(_) => return,
+                Ok(count) => count,
+            };
+            held.extend_from_slice(&piece[..count]);
+            while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
+                let line = String::from_utf8_lossy(&held[..end]).into_owned();
+                held.drain(..=end);
+                if std::mem::take(&mut is_first) {
+                    continue;
+                }
+                match parse_socket(&line, protocol) {
+                    Row::Open(port) if port.port < first_any || protocol == Protocol::Tcp && !is_here(&port.address) => out.push(port),
+                    Row::Open(_) | Row::NotRead => {}
+                    Row::Connected if protocol == Protocol::Tcp => return,
+                    Row::Connected => {}
+                }
+                if out.len() >= MOST_PORTS {
+                    return;
+                }
+            }
+            if held.len() > 4_096 {
+                return;
+            }
+        }
+    }
+
+    /// The TCP connections to other servers that were made from here: not those to this server itself, and not those that came in at one of the
+    /// ports `listening`.
+    #[must_use]
+    pub fn connections(&self, listening: &BTreeSet<u16>) -> Vec<Connection> {
+        let tables = ["tcp", "tcp6"].into_iter().filter_map(|file| read(&self.0.join("net").join(file), MOST_TABLE));
+        tables.flat_map(|text| text.lines().skip(1).filter_map(parse_connection).filter(|row| !listening.contains(&row.from)).collect::<Vec<_>>()).take(MOST_CONNECTIONS).collect()
+    }
+
+    /// The sockets that a process holds. None for a process of another account.
+    #[must_use]
+    pub fn sockets_of(&self, id: u32) -> BTreeSet<u64> {
+        let handles = fs::read_dir(self.0.join(id.to_string()).join("fd")).into_iter().flatten().flatten();
+        let links = handles.take(65_536).filter_map(|handle| fs::read_link(handle.path()).ok());
+        links.filter_map(|to| to.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()).collect()
+    }
+
+    /// The process that holds the socket. Only processes of the same account can be asked.
+    #[must_use]
+    pub fn holder(&self, socket: u64, processes: &BTreeMap<u32, Process>, account: u32) -> Option<u32> {
+        let wanted = format!("socket:[{socket}]");
+        processes.values().filter(|process| process.account == account).map(|process| process.id).find(|id| {
+            let handles = fs::read_dir(self.0.join(id.to_string()).join("fd")).into_iter().flatten().flatten();
+            handles.take(4_096).any(|handle| fs::read_link(handle.path()).is_ok_and(|to| to.as_os_str() == wanted.as_str()))
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    Tcp,
+    Udp,
+}
+
+/// A listening port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Port {
+    pub protocol: Protocol,
+    pub address: String,
+    pub port: u16,
+    pub account: u32,
+    /// The number of the socket.
+    pub socket: u64,
+}
+
+impl Port {
+    #[must_use]
+    pub fn item(&self) -> Item {
+        let protocol = match self.protocol {
+            Protocol::Tcp => "tcp",
+            Protocol::Udp => "udp",
+        };
+        Item::new(Kind::Port, format!("{protocol} {}:{}", self.address, self.port))
+    }
+}
+
+/// A connection to another server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connection {
+    /// The port of this end.
+    from: u16,
+    pub address: String,
+    pub port: u16,
+    pub socket: u64,
+}
+
+/// The ports as items.
+#[must_use]
+pub fn port_items(ports: &[Port]) -> Items {
+    let mut out = Items::default();
+    ports.iter().for_each(|port| out.put(port.item(), Mark::Open { by: port.account }));
+    out
+}
+
+enum Row {
+    Open(Port),
+    /// A connection, not a listening port.
+    Connected,
+    NotRead,
+}
+
+/// `0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 12345 ...`
+fn parse_socket(line: &str, protocol: Protocol) -> Row {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let (Some(local), Some(state), Some(account), Some(socket)) = (parts.get(1), parts.get(3), parts.get(7), parts.get(9)) else { return Row::NotRead };
+    // 0A is LISTEN; a UDP socket that waits for anybody has 07
+    if *state != if protocol == Protocol::Tcp { "0A" } else { "07" } {
+        return Row::Connected;
+    }
+    let read = || {
+        let (address, port) = local.split_once(':')?;
+        Some(Port { protocol, address: parse_address(address)?, port: u16::from_str_radix(port, 16).ok()?, account: account.parse().ok()?, socket: socket.parse().ok()? })
+    };
+    read().map_or(Row::NotRead, Row::Open)
+}
+
+/// The same row for a connection that is there (01) or is being made (02).
+fn parse_connection(line: &str) -> Option<Connection> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if !matches!(*parts.get(3)?, "01" | "02") {
+        return None;
+    }
+    let (address, port) = parts.get(2)?.split_once(':')?;
+    let address = parse_address(address)?;
+    let number = |text: &str| u16::from_str_radix(text, 16).ok();
+    let from = number(parts.get(1)?.split_once(':')?.1)?;
+    (!is_here(&address)).then_some(Connection { from, address, port: number(port)?, socket: parts.get(9)?.parse().ok()? })
+}
+
+/// Whether only this server reaches the address.
+fn is_here(address: &str) -> bool {
+    ["127.", "[::1]", "[::ffff:127."].iter().any(|here| address.starts_with(here))
+}
+
+/// The kernel writes each 32 bits of an address as one number of the processor.
+fn parse_address(text: &str) -> Option<String> {
+    let bytes: Vec<u8> = crate::unhex(text)?.chunks_exact(4).flat_map(|part| u32::from_be_bytes([part[0], part[1], part[2], part[3]]).to_ne_bytes()).collect();
+    if let Ok(four) = <[u8; 4]>::try_from(bytes.as_slice()) {
+        return Some(std::net::Ipv4Addr::from(four).to_string());
+    }
+    let six = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(bytes.as_slice()).ok()?);
+    Some(format!("[{six}]"))
+}
+
+/// The account that a process of the ssh service signed in: `sshd-session: NAME@pts/0`, below a process of root. Any program can write these words, so the
+/// parent counts.
+#[must_use]
+pub fn signed_in(process: &Process, parent: Option<&Process>) -> Option<String> {
+    let rest = process.words.strip_prefix("sshd-session: ").or_else(|| process.words.strip_prefix("sshd: "))?;
+    let is_service = parent.is_some_and(|parent| parent.account == 0 && parent.name.starts_with("sshd"));
+    let (user, _) = rest.rsplit_once('@')?;
+    (is_service && !user.is_empty()).then(|| user.to_string())
+}
+
+#[cfg(test)]
+#[path = "proc_test.rs"]
+mod tests;

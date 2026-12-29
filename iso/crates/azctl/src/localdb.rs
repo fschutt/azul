@@ -522,7 +522,7 @@ impl Standin {
     /// SQLite's authorizer holds every statement of the pipeline to them. With `fail_last`, the
     /// database fails the last statement of the pipeline as a failing database does (`Cut::Fail`).
     fn pipeline(&self, grants: Option<Grants>, requests: &[Json], fail_last: bool) -> Vec<Json> {
-        let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         let held = grants.is_some();
         if let Some(g) = grants {
             let installed = conn.authorizer(Some(move |ctx: AuthContext<'_>| {

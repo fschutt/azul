@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 39] = [
+pub static ALLOWED: [Allow; 40] = [
     Allow::file("libs/crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("libs/cloud-kit/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-27: a dev-dependency, final. The tests check the signatures of the device and recovery keys with the crate itself, as an oracle. No shipped code names it."),
     Allow::exactly("libs/cloud-kit/Cargo.toml", "dep:rsa", 1, "CRYPTO-62: class D, final. RFC 9474 fixes blind RSA for the period tokens, and no post-quantum blind signature is standardised."),
@@ -45,6 +45,7 @@ pub static ALLOWED: [Allow; 39] = [
     Allow::exactly("libs/storage/src/s3.rs", "md5", 2, "CRYPTO-56: class D, final. S3 fixes the request signature (SigV4: HMAC-SHA-256 and SHA-256 of the payload) and the Content-MD5 header (RFC 1864) of some requests. The key is a secret both sides hold, and MD5 only checks the transfer. No key exchange happens here"),
     Allow::exactly("libs/storage/src/sigv4.rs", "hmac", 1, "CRYPTO-56: class D, final. S3 fixes the request signature (SigV4: HMAC-SHA-256 and SHA-256 of the payload) and the Content-MD5 header (RFC 1864) of some requests. The key is a secret both sides hold, and MD5 only checks the transfer. No key exchange happens here"),
     Allow::exactly("libs/storage/src/sigv4.rs", "sha2", 1, "CRYPTO-56: class D, final. S3 fixes the request signature (SigV4: HMAC-SHA-256 and SHA-256 of the payload) and the Content-MD5 header (RFC 1864) of some requests. The key is a secret both sides hold, and MD5 only checks the transfer. No key exchange happens here"),
+    Allow::exactly("dll/Cargo.toml", "dep:sha2", 1, "CRYPTO-76: class D, final. The build script compares api.json with the digest that the generator wrote beside the bindings. It guards against an old folder and protects no data; azlin-crypto would compile every suite for the host in each build of the toolkit"),
     Allow::exactly("layout/Cargo.toml", "dep:sha2", 1, "CRYPTO-74: class D, final. The dependency of the three rows below: the updater of the toolkit for apps of other people, and PKCE (CRYPTO-75)"),
     Allow::exactly("layout/examples/verify_update_manifest.rs", "sha2", 2, "CRYPTO-74: class D, final. The updater of the toolkit, for apps of other people that pin a minisign key: the digest of a GitHub asset, the blob digest of an OCI registry and the hash in a minisign release statement are SHA-256 by the format of others. No Azlin app uses it: azlin-app-release has suite 3 and SHA-384"),
     Allow::exactly("layout/src/auth_session.rs", "sha2", 1, "CRYPTO-75: class D, final. PKCE (RFC 7636) fixes the challenge method S256: SHA-256 of the verifier, compared by the provider of the sign-in"),

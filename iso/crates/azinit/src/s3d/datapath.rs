@@ -189,13 +189,14 @@ async fn fetch_piece(node: &Node, chunk: &ChunkRef, slot: usize) -> Result<Bytes
 /// a node other than the one holding it (TESTROUND29 corrupt-needle).
 pub fn piece_fetch_error(e: super::cluster::ClusterError) -> NodeError {
     match e {
-        super::cluster::ClusterError::Remote(status, ref what)
-            if status == super::cluster::PIECE_CORRUPT.0.as_u16()
-                && what == super::cluster::PIECE_CORRUPT.1 =>
-        {
-            NodeError::PieceCorrupt
+        super::cluster::ClusterError::Remote(status, ref what) => {
+            let (corrupt, word) = super::cluster::PIECE_CORRUPT;
+            if status == corrupt.as_u16() && what == word {
+                NodeError::PieceCorrupt
+            } else {
+                NodeError::Internal(e.to_string())
+            }
         }
-        super::cluster::ClusterError::Remote(..) => NodeError::Internal(e.to_string()),
         other => NodeError::Unavailable(other.to_string()),
     }
 }

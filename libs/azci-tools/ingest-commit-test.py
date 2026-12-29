@@ -8,6 +8,7 @@ import os, pathlib, re, subprocess, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 m = re.search(r"^def provenance\(t\):.*?(?=\n\n\n)", (HERE / "ingest.sh").read_text(), re.S | re.M)
+command = lambda args, check=False, text=False, **more: subprocess.run(args, capture_output=True, check=check, text=text, **more)  # stands for the function of ingest.sh
 assert m, "ingest.sh has no provenance"
 ROW = {"name": "t", "version": "1", "crate": "t"}
 
@@ -18,7 +19,7 @@ def said(repo, commit):
     os.environ.pop("AZCI_REPO_BRANCH", None)
     if commit is not None:
         os.environ["AZCI_REPO_COMMIT"] = commit
-    env = {"os": os, "re": re, "subprocess": subprocess, "REPO": repo, "sysroot_row": lambda t: False}
+    env = {"os": os, "re": re, "command": command, "REPO": repo, "sysroot_row": lambda t: False}
     exec(m.group(0), env)
     try:
         return env["provenance"](ROW)["base"]

@@ -4,7 +4,7 @@ use super::{
     gather::{self, Env},
     source::Part,
     source_domains::NoExpiry,
-    source_other::{NoPages, NoRunners, NoStorage},
+    source_other::{NoPages, NoRunners, NoStorage, NoWatch},
     testkit::{FakeSsh, Ports, NOW},
 };
 use crate::{
@@ -21,6 +21,7 @@ fn env() -> Env {
         expiry: Arc::new(NoExpiry),
         pages: Arc::new(NoPages),
         runners: Arc::new(NoRunners),
+        watch: Arc::new(NoWatch),
         storage: Arc::new(NoStorage),
         known_hosts: Path::new("/h").to_path_buf(),
     }
@@ -48,7 +49,7 @@ fn with_key(mut workspace: Workspace) -> Workspace {
 fn a_server_without_a_key_is_not_asked_and_no_zero_is_written_for_it() {
     let found = ids(&admin_model::sample());
     assert!(!found.iter().any(|id| id.starts_with("server:") || id.starts_with("mail:") || id.starts_with("drive:")), "{found:?}");
-    for part in ["domains", "pages", "runners", "storage", "workspace"] {
+    for part in ["domains", "pages", "runners", "watch", "storage", "workspace"] {
         assert!(found.iter().any(|id| id == part), "{part} is looked at without a server: {found:?}");
     }
 }

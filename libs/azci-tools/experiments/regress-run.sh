@@ -32,7 +32,7 @@ export AZCI_WORK="$T/work" AZCI_TOOLS_DIR="$T/tools"
 # BUILD_TOOLS="awk diff jq git": the tools that ingest.sh builds from source are built first, and the cases of them run on the files (AZCI_FILES)
 if [ -n "${BUILD_TOOLS:-}" ]; then
   echo "=================== ingest.sh $BUILD_TOOLS"
-  (cd "$HERE/../../.." && AZCI_OUT="$T/ingest" WASMER="${AZCI_ENGINE_PATCHED:-$AZCI_ENGINE_STOCK}" GH_TOKEN="$KEEP_TOKEN" bash libs/azci-tools/ingest.sh $BUILD_TOOLS 2>&1 | tail -n 30 | cut -c1-200)
+  (cd "$HERE/../../.." && AZCI_OUT="$T/ingest" WASMER="${AZCI_ENGINE_PATCHED:-$AZCI_ENGINE_STOCK}" AZCI_ENGINE_TRIAL=1 GH_TOKEN="$KEEP_TOKEN" bash libs/azci-tools/ingest.sh $BUILD_TOOLS 2>&1 | tail -n 30 | cut -c1-200)
   # the lines above are cut to 200 characters, and the reason of a failed tool (the error, or what its smoke test said) is behind the provenance: print the record of a failed tool without the provenance
   python3 -I - "$T/ingest/ingest.json" <<'PYX'
 import json, sys

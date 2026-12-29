@@ -148,14 +148,14 @@ fn a_question_that_went_out_once_is_never_called_unsent() {
 #[test]
 fn a_server_that_is_not_there_was_not_asked_and_a_silent_one_ends_in_time() {
     let (there, me) = (There::new(), me());
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let nobody = Arc::new(Peer::new("main", &Server { addresses: vec![port], ..there.server.clone() }));
+    let closed = azul_testroom::closed_address();
+    let nobody = Arc::new(Peer::new("main", &Server { addresses: vec![closed], ..there.server.clone() }));
     assert!(matches!(nobody.ask(&me, &question(b"x")), Err(Failed::Unreachable(_))));
     assert_eq!(nobody.link_counts().0, 0);
     let nowhere = Arc::new(Peer::new("main", &Server { addresses: Vec::new(), ..there.server.clone() }));
     assert!(matches!(nowhere.ask(&me, &question(b"x")), Err(Failed::NoAddress)));
     // The second address is tried after the first.
-    let second = Arc::new(Peer::new("main", &Server { addresses: vec![port, there.server.addresses[0]], ..there.server.clone() }));
+    let second = Arc::new(Peer::new("main", &Server { addresses: vec![closed, there.server.addresses[0]], ..there.server.clone() }));
     assert!(second.ask(&me, &question(b"x")).is_ok());
     // Another server than the list names is there.
     let other = Arc::new(Peer::new("main", &Server { id: id(9), ..there.server.clone() }));

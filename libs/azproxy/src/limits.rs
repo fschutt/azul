@@ -17,7 +17,9 @@ pub struct Limits {
     pub requests: usize,
     /// The requests answered at the same moment for one address (an IPv4 address, or an IPv6 /64). One more is answered with 503 and closed.
     pub per_address: usize,
-    /// The seconds a client has to send its request head.
+    /// The bodies of requests that one address may be sending at the same moment; 0: an eighth of `requests`. One more is answered with 503.
+    pub bodies_per_address: usize,
+    /// The seconds a client has to send the head of a request, and the longest pause in its body.
     pub read_seconds: u64,
     /// The seconds a connection stays open for the next request.
     pub keep_alive_seconds: u64,
@@ -83,7 +85,7 @@ pub const DEFAULT_PER_ADDRESS: usize = MOST_CONNECTIONS;
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: DEFAULT_CONNECTIONS, requests: DEFAULT_REQUESTS, per_address: DEFAULT_PER_ADDRESS, read_seconds: 10, keep_alive_seconds: 60, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, surge_headroom_mb: DEFAULT_SURGE_HEADROOM_MB, link_private: false, record_days: 30, free_disk_mb: DEFAULT_FREE_DISK_MB, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: DEFAULT_CONNECTIONS, requests: DEFAULT_REQUESTS, per_address: DEFAULT_PER_ADDRESS, bodies_per_address: 0, read_seconds: 10, keep_alive_seconds: 60, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, surge_headroom_mb: DEFAULT_SURGE_HEADROOM_MB, link_private: false, record_days: 30, free_disk_mb: DEFAULT_FREE_DISK_MB, sdt: SdtLimits::default() }
     }
 }
 
@@ -96,12 +98,13 @@ pub struct Setting {
 }
 
 /// The settings of azproxy itself, in the order the help prints them.
-pub static SETTINGS: [Setting; 21] = [
+pub static SETTINGS: [Setting; 22] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
     Setting { name: "connections", what: "visitors who are connected at the same moment, most of them waiting between two pages; one more gets a 503 that names this setting", least: 1, most: MOST_CONNECTIONS as u64 },
     Setting { name: "busy-requests", what: "requests at the same moment that an app, a disk or a body keeps waiting; one more gets a 503 that names this setting", least: 1, most: 4096 },
     Setting { name: "per-address", what: "the same for one address (an IPv6 address counts by its /64); the default, the highest value, lets one address use every place, because offices and mobile carriers share one address", least: 1, most: MOST_CONNECTIONS as u64 },
-    Setting { name: "read-seconds", what: "time a client has to send its request", least: 1, most: 300 },
+    Setting { name: "bodies-each", what: "forms and uploads that one address may be sending at the same moment, however many it may have open; one more gets a 503 that names this setting; 0, the default, is an eighth of what keeps the server busy", least: 0, most: 4096 },
+    Setting { name: "read-seconds", what: "time a client has to send the head of a request, and the longest pause in the body behind it, for an app on another server too; a body comes with 8 KiB a second at least", least: 1, most: 300 },
     Setting { name: "keep-alive-seconds", what: "time a visitor stays connected after an answer; less while most places are taken", least: 1, most: 3600 },
     Setting { name: "write-seconds", what: "time a client has to take the next piece of a response", least: 1, most: 3600 },
     Setting { name: "poll-seconds", what: "time between two looks at the place", least: 5, most: 86_400 },
@@ -189,6 +192,7 @@ impl Limits {
             "connections" => self.connections = wide,
             "busy-requests" => self.requests = wide,
             "per-address" => self.per_address = wide,
+            "bodies-each" => self.bodies_per_address = wide,
             "read-seconds" => self.read_seconds = number,
             "keep-alive-seconds" => self.keep_alive_seconds = number,
             "write-seconds" => self.write_seconds = number,
@@ -245,6 +249,18 @@ impl Limits {
     #[must_use]
     pub fn per_address_is_off(&self) -> bool {
         self.per_address >= self.connections
+    }
+
+    /// The bodies that one address may be sending at the same moment.
+    #[must_use]
+    pub fn bodies_of_one(&self) -> usize {
+        if self.bodies_per_address == 0 { (self.requests / 8).max(1) } else { self.bodies_per_address }
+    }
+
+    /// The sentence of the 503 for one body more than that.
+    #[must_use]
+    pub fn bodies_sentence(&self) -> String {
+        format!("too many uploads from your address: the server takes at most {} at the same moment from one address (its setting bodies-each); try again when one has ended", self.bodies_of_one())
     }
 
     /// The sentence of the 503 for one connection more than `connections`.
@@ -348,12 +364,13 @@ impl Limits {
 
     /// The value of every setting, in the order of [`SETTINGS`].
     #[must_use]
-    pub fn values(&self) -> [u64; 21] {
+    pub fn values(&self) -> [u64; 22] {
         [
             self.header_bytes as u64,
             self.connections as u64,
             self.requests as u64,
             self.per_address as u64,
+            self.bodies_per_address as u64,
             self.read_seconds,
             self.keep_alive_seconds,
             self.write_seconds,

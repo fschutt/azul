@@ -221,7 +221,7 @@ end;;"
       if [ -e "$WORK/pwned" ]; then pass "mariadb: control, the plain client is fooled by the forged dump"; rm "${WORK:?}/pwned"; else fail "mariadb: control, the plain client is fooled by the forged dump"; fi
     fi
     forged mariadb "evil$n" "$WORK/evil.sql" mariadb-dump
-    az backup list "evil$n" | grep -q . || fail "mariadb: forged dump $n is on the drive"
+    [ -n "$(az backup list "evil$n")" ] || fail "mariadb: forged dump $n is on the drive"
     az backup verify "evil$n" --restore-test --secret-file "$SECRET" "${T[@]}" >/dev/null 2>&1
     az restore db mariadb "evil$n" --to "into$n" --secret-file "$SECRET" "${T[@]}" >/dev/null 2>&1
   done <<EVIL

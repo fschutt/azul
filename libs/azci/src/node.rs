@@ -269,8 +269,8 @@ impl Node {
         Ok(())
     }
 
-    /// The `-o` words that say which host key ssh takes: with a pin in the store only that one, else the rule of the user's own file (a new
-    /// host is taken once).
+    /// The `-o` words that say which host key ssh takes: with a pin in the store only that one, else one that the user's own file has.
+    /// With both, ssh refuses a machine that shows another key.
     fn host_key_options(&self) -> Vec<String> {
         match &self.pins {
             Some(file) => vec![
@@ -280,7 +280,7 @@ impl Node {
                 // the line is found by the name it was written with, whatever HostName or HostKeyAlias of the user's own config make of the host
                 format!("HostKeyAlias={}", pinned_name(&self.login, self.port)),
             ],
-            None => vec!["StrictHostKeyChecking=accept-new".to_string()],
+            None => vec!["StrictHostKeyChecking=yes".to_string()],
         }
     }
 
@@ -576,13 +576,18 @@ pub fn fetch_outputs(node: &Node, job: &str, to: &Path, back: &Back) -> Result<(
     let mut stream = ssh.stdout.take().ok_or("ssh gives the files on a pipe that is missing")?;
     // the files land in the folder of the user: they come out with the umask of the user
     let mask = crate::private::user_umask(std::env::var(crate::private::UMASK_VARIABLE).ok().as_deref(), 0o077);
-    let unpacked = crate::safe_tar::unpack(&mut stream, to, mask, crate::safe_tar::Limits::default());
+    let unpacked = crate::safe_tar::unpack_results(&mut stream, to, mask);
     // what the packer wrote after the last entry is read, so that ssh ends its own way
     let _ = std::io::copy(&mut std::io::Read::take(&mut stream, 16 << 20), &mut std::io::sink());
     drop(stream);
     let sent = ssh.wait().map_err(|e| format!("ssh: {e}"))?;
     match unpacked {
-        Ok(_) if sent.success() => Ok(()),
+        Ok(done) if sent.success() => {
+            if done.of_git > 0 {
+                crate::say(&format!("job {job}: {}", crate::step_place::git_left_out(done.of_git)));
+            }
+            Ok(())
+        }
         Ok(_) => Err(format!("what job {job} wrote did not arrive from node {}", node.name)),
         Err(why) => Err(format!("what job {job} wrote from node {} is refused: {why}", node.name)),
     }
@@ -784,8 +789,9 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     new_name(&name)?;
     let kex = Kex::of_this_computer(told.allow_classical)?;
     // the key that the person read there is the one ssh takes, before it connects
-    if let Some(fingerprint) = &told.host_key {
-        host_key::confirm(&store.root, &login, port, fingerprint)?;
+    match &told.host_key {
+        Some(fingerprint) => host_key::confirm(&store.root, &login, port, fingerprint)?,
+        None => host_key::first_contact(&store.root, &login, port)?,
     }
     let pins = pins_for(&store.root, &login, port);
     let node = Node { name, login, port, key, control: control_folder(&store.root, user_home().as_deref()).ok(), pins, kex };

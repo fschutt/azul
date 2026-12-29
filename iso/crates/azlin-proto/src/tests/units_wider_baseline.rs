@@ -69,7 +69,7 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azinit/src/init/vlan.rs", 1),
     ("azinit/src/init/watchdog.rs", 4),
     ("azinit/src/s3d/burnin.rs", 3),
-    ("azinit/src/s3d/cluster/mod.rs", 3),
+    ("azinit/src/s3d/cluster/mod.rs", 2),
     ("azinit/src/s3d/cluster/shards.rs", 3),
     ("azinit/src/s3d/coldexport.rs", 6),
     ("azinit/src/s3d/control.rs", 3), // 4 -> 3: `Unsealed::age` returns an `Option<Secs>` (c8523ca60, D11)
@@ -176,4 +176,4 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/tax.rs", 3),
     ("azlin-token/src/tiers.rs", 2),
 ];
-pub const WIDER_LEFT: usize = 576;
+pub const WIDER_LEFT: usize = 575;

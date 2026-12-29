@@ -1,7 +1,5 @@
 //! Reading a process: the files of /proc as text, and a reader that works on a made-up /proc.
 
-use std::time::Instant;
-
 use super::*;
 use crate::scratch::Scratch;
 
@@ -163,51 +161,29 @@ fn a_real_process_is_read_with_ps() {
     assert!(sample.rss_peak_kb >= sample.rss_kb);
 }
 
-/// What this thread has run on the processor so far, in nanoseconds. A machine that runs many tests at once makes a read wait for a
-/// processor; the time that it ran is the cost of the sampler.
-#[cfg(unix)]
-fn thread_cpu_ns() -> u64 {
-    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: clock_gettime writes one timespec through the pointer to `at`.
-    let done = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
-    assert_eq!(done, 0, "the clock of this thread");
-    u64::try_from(at.tv_sec).unwrap_or(0) * 1_000_000_000 + u64::try_from(at.tv_nsec).unwrap_or(0)
-}
-
-#[cfg(unix)]
+/// A sample is taken once a second while a job runs, so its cost is held here. It is counted in opened files, which are the same number on a busy
+/// machine; a time in milliseconds is not. For example, a machine with 50 more processes costs 50 more opened files and no more.
 #[test]
-fn a_sample_costs_under_one_percent_of_a_core_at_one_sample_a_second() {
+fn a_sample_opens_one_file_for_each_other_process_and_a_few_for_each_of_its_own() {
+    let root = fake_proc("cost");
     let keep4 = folder("cost-work");
-    let mut reader = Reader::new(std::process::id(), &keep4, 0);
-    // every sample reads the parent number of every process to find the children: that part grows with the number of processes of the
-    // machine and with a debug build, so it is measured here, in the same run, and the rest is held to the budget
-    let scan_ns = (0..5)
-        .map(|_| {
-            let from = thread_cpu_ns();
-            let _ = reader.tree();
-            thread_cpu_ns() - from
-        })
-        .min()
-        .unwrap_or(0);
-    let began = Instant::now();
-    let (mut ran_ns, mut slow_ns) = (0u64, 0u64);
-    for round in 0..20 {
-        let from = thread_cpu_ns();
+    let mut reader = Reader::with_root(&root, 100, &keep4, 100, 0);
+    let mut sample = || {
+        let before = reader.opened.get();
         assert!(reader.read(1).is_some());
-        let ran = thread_cpu_ns() - from;
-        ran_ns += ran;
-        if round % SLOW_EVERY == 0 {
-            slow_ns += ran;
-        }
+        reader.opened.get() - before
+    };
+    // the process itself; the list of all three and a file of each; status, io, fd and task of both of the step, the two threads of the one and
+    // the state of the other; the network; azci itself
+    let plain = 1 + (1 + 3) + (4 + 2) + (4 + 1) + 1 + 1;
+    // the map of the memory is long, and only every fifth sample reads it
+    for round in 0..SLOW_EVERY * 2 {
+        assert_eq!(sample(), if round % SLOW_EVERY == 0 { plain + 1 } else { plain }, "sample {round}");
     }
-    let (each_ms, scan_ms) = (ran_ns as f64 / 20.0 / 1e6, scan_ns as f64 / 1e6);
-    eprintln!(
-        "a sample ran {each_ms:.2} ms on the processor, {:.2} ms of it in the slow samples and {scan_ms:.2} ms in the scan of the processes; 20 samples took {} ms of the clock",
-        slow_ns as f64 / 20.0 / 1e6,
-        began.elapsed().as_millis()
-    );
-    // 10 ms of 1000 ms is one percent
-    assert!(each_ms - scan_ms < 10.0, "a sample ran {each_ms:.1} ms on the processor, {scan_ms:.1} ms of it in the scan of the processes");
+    for pid in 1000..1050 {
+        write(&root.join(format!("{pid}/stat")), &stat_text(pid, "other", 'S', 1, (0, 0), (0, 0, 0, 0), 1));
+    }
+    assert_eq!(sample(), plain + 1 + 50);
 }
 
 #[test]

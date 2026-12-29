@@ -1,0 +1,63 @@
+use std::{sync::mpsc, time::Instant};
+
+use super::*;
+use crate::{
+    alert::What,
+    help::{alert, keys, NOW},
+};
+
+/// A line where the server "slow" never answers and "bad" fails the first two times.
+struct Test {
+    out: Mutex<mpsc::Sender<(String, Question)>>,
+    fails: Mutex<u32>,
+}
+
+impl Line for Test {
+    fn ask(&self, server: &str, question: &[u8], wait: Duration) -> Result<Vec<u8>, String> {
+        if server == "slow" {
+            thread::sleep(wait);
+            return Err("no answer".into());
+        }
+        if server == "bad" {
+            let mut fails = self.fails.lock().unwrap();
+            if *fails < 2 {
+                *fails += 1;
+                return Err("broken".into());
+            }
+        }
+        self.out.lock().unwrap().send((server.to_string(), serde_json::from_slice(question).unwrap())).unwrap();
+        Ok(serde_json::to_vec(&Reply::Taken).unwrap())
+    }
+}
+
+#[test]
+fn a_server_that_hangs_holds_up_no_other_and_a_failed_alert_goes_again() {
+    let (out, came) = mpsc::channel();
+    let mut tell = Tell::new(Arc::new(Test { out: Mutex::new(out), fails: Mutex::new(0) }), Arc::new(|_| {}));
+    let servers: Vec<String> = ["slow", "bad", "good"].map(String::from).into();
+    assert_eq!(tell.servers(servers.iter()).len(), 3);
+    assert!(tell.servers(servers.iter()).is_empty());
+    let keys = keys().1;
+    let begun = Instant::now();
+    tell.alert("a-1", NOW, &Signed::sign(&alert(&keys, 1, What::Ends), &keys).unwrap(), None);
+    assert_eq!(came.recv_timeout(Duration::from_secs(3)).unwrap().0, "good");
+    assert!(begun.elapsed() < Duration::from_secs(1));
+    assert_eq!(came.recv_timeout(Duration::from_secs(4)).unwrap().0, "bad");
+    assert!(!tell.is_done());
+}
+
+#[test]
+fn what_is_left_out_is_told_when_the_server_takes_again() {
+    let (out, _came) = mpsc::channel();
+    let mut tell = Tell::new(Arc::new(Test { out: Mutex::new(out), fails: Mutex::new(0) }), Arc::new(|_| {}));
+    tell.servers(["slow".to_string()].iter());
+    let keys = keys().1;
+    let signed = Signed::sign(&alert(&keys, 1, What::Ends), &keys).unwrap();
+    for number in 0..MOST_WAITING + 3 {
+        tell.alert(&number.to_string(), NOW, &signed, None);
+    }
+    assert_eq!(tell.left_out(), 0, "no word that would be left out too");
+    tell.mails["slow"].lock().alerts.pop_back();
+    assert_eq!(tell.left_out(), 3);
+    assert_eq!(tell.left_out(), 0);
+}

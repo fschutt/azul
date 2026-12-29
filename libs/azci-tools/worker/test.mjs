@@ -325,6 +325,10 @@ async function checkInstallFiles() {
       for (const [path, sha256] of ours) assert.equal(digest(await whole(await get(path)), "sha256"), sha256, `${path}: sha256`);
       // the list can point to the downloads of the Stalwart project, to our own build, or to both; the licence (AGPL) asks for the source beside our own build
       if (ours.length > 0) assert.equal(await status("/install/stalwart/stalwart-source"), 200, "the source of our build is not there");
+      assert.ok(lines.includes(`serial ${highest}`), `stalwart/manifest: the serial line is not the highest serial ${highest} of the rows`);
+      const itsSignature = await get("/install/stalwart/manifest.sig");
+      assert.equal(itsSignature.status, 200, "stalwart/manifest.sig: status");
+      assert.ok((await whole(itsSignature)).length > 0, "stalwart/manifest.sig: empty");
       continue;
     }
     assert.ok(["azlin-install-manifest 1", "azlin-install-manifest 2"].includes(lines[0]), `${program}/manifest: first line`);

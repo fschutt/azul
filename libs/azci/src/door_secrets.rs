@@ -15,7 +15,7 @@ use std::{
 use azlin_secrets::Zeroizing;
 use azul_crypto::{rng::OsRng, Rng};
 
-use crate::{azci_json, cache_goprog::{base64_decode, base64_encode}, secrets::Values};
+use crate::{azci_json, cache_goprog::{base64_decode, base64_encode}, secrets::Values, step_read::{self, Stands}};
 
 /// A stand-in has at least so many characters that nobody guesses.
 const FEWEST_RANDOM: usize = 16;
@@ -351,30 +351,40 @@ fn search_files(finder: &Finder, path: &std::path::Path) -> Result<Option<(Strin
     if finder.texts.is_empty() {
         return Ok(None);
     }
-        let failed = |e: io::Error| crate::fsio::io_error(path, &e);
-        let kind = std::fs::symlink_metadata(path).map_err(failed)?.file_type();
-        // a name says as much as a file
-        let leads = if kind.is_symlink() { std::fs::read_link(path).map_err(failed)? } else { std::path::PathBuf::new() };
-        for name in [path.file_name().unwrap_or_default(), leads.as_os_str()] {
-            if let Some(found) = finder.find(name.to_string_lossy().as_bytes()) {
-                return Ok(Some((found.to_string(), path.parent().unwrap_or(path).to_path_buf())));
-            }
+    search_in(finder, step_read::at(path)?, path, 0)
+}
+
+/// [`search_files`] in what stands at `path`, with `deep` folders above it.
+fn search_in(finder: &Finder, stands: Stands, path: &std::path::Path, deep: usize) -> Result<Option<(String, std::path::PathBuf)>, String> {
+    let failed = |e: io::Error| crate::fsio::io_error(path, &e);
+    // a name says as much as a file
+    let leads = if let Stands::Link(target) = &stands { target.as_os_str() } else { std::ffi::OsStr::new("") };
+    for name in [path.file_name().unwrap_or_default(), leads] {
+        if let Some(found) = finder.find(name.to_string_lossy().as_bytes()) {
+            return Ok(Some((found.to_string(), path.parent().unwrap_or(path).to_path_buf())));
         }
-        if kind.is_dir() {
-            for entry in std::fs::read_dir(path).map_err(failed)? {
-                if let Some(found) = search_files(finder, &entry.map_err(failed)?.path())? {
+    }
+    match stands {
+        Stands::Link(_) | Stands::Other(_) => {}
+        Stands::Nothing => return Err(format!("{} is not there", path.display())),
+        Stands::Folder(_) if deep >= step_read::MOST_DEEP => return Err(format!("{}: more than {} folders inside each other", path.display(), step_read::MOST_DEEP)),
+        Stands::Folder(folder) => {
+            for name in folder.names()? {
+                if let Some(found) = search_in(finder, folder.at(&name)?, &path.join(&name), deep + 1)? {
                     return Ok(Some(found));
                 }
             }
-        } else if kind.is_file() {
-            let mut guarded = Guarded { finder, from: std::fs::File::open(path).map_err(failed)?, buffer: Vec::new(), at: 0, clean: 0, ended: false, found: None };
+        }
+        Stands::File(open) => {
+            let mut guarded = Guarded { finder, from: open.bytes(), buffer: Vec::new(), at: 0, clean: 0, ended: false, found: None };
             let read = io::copy(&mut guarded, &mut io::sink());
             if let Some(name) = guarded.found() {
                 return Ok(Some((name.to_string(), path.to_path_buf())));
             }
             read.map_err(failed)?;
         }
-        Ok(None)
+    }
+    Ok(None)
 }
 
 /// The path of an address, with what follows it.

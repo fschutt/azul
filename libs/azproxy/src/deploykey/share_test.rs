@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     catchup::{self, CatchUp},
     deploykey::{
-        bed::{live_on, proxy_of, Bed, CLOSED, NOW, WIDER},
+        bed::{live_on, proxy_of, roomy, Bed, CLOSED, NOW, WIDER},
         list::{sign as sign_list, May},
         owner::{new_key, next, Change, Wish},
         take::{grants, Done},
@@ -80,7 +80,7 @@ impl Two {
         let text = sign_list(&keys, &self.bed.owner, NOW, &mut OsRng).unwrap();
         for store in to {
             list::accept(store, &text, NOW).unwrap();
-            take::settle(&store.site(HOST).unwrap(), &Limits::default(), NOW);
+            take::settle(&store.site(HOST).unwrap(), &roomy(), NOW);
         }
     }
 
@@ -92,11 +92,11 @@ impl Two {
 
     /// B looks at A, once.
     fn b_looks(&self) -> Vec<String> {
-        CatchUp { store: &self.b, limits: &Limits::default(), transport: &Way { two: self, from: B, to: &self.bed.proxy } }.look(NOW)
+        CatchUp { store: &self.b, limits: &roomy(), transport: &Way { two: self, from: B, to: &self.bed.proxy } }.look(NOW)
     }
 
     fn a_looks(&self) -> Vec<String> {
-        CatchUp { store: &self.bed.proxy, limits: &Limits::default(), transport: &Way { two: self, from: A, to: &self.b } }.look(NOW)
+        CatchUp { store: &self.bed.proxy, limits: &roomy(), transport: &Way { two: self, from: A, to: &self.b } }.look(NOW)
     }
 
     fn asked(&self) -> Vec<String> {
@@ -149,7 +149,7 @@ fn a_stop_is_over_on_a_server_that_did_not_hear_it() {
     let _ = two.b_looks();
     assert!(list::held(&two.site_b(), NOW).unwrap().unwrap().keys.is_empty() && grants(&two.site_b()).is_empty());
     let (path, signed) = two.bed.package(&secret, Do::Live, 3, CLOSED);
-    assert!(take::take_in(&two.site_b(), &Limits::default(), NOW, &path, &signed).is_err());
+    assert!(take::take_in(&two.site_b(), &roomy(), NOW, &path, &signed).is_err());
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn a_server_with_a_full_disk_fetches_no_version_of_a_key_and_asks_again_later() 
     // Said once, and not with each look; the keys themselves are here.
     assert!(!look(&full, NOW + 60).iter().any(|line| line.contains("too full")));
     assert_eq!(list::held(&two.site_b(), NOW).unwrap().unwrap().keys.len(), 1);
-    let lines = look(&Limits::default(), NOW + 2 * 3_600);
+    let lines = look(&roomy(), NOW + 2 * 3_600);
     assert_eq!(live_on(&two.site_b()), 2, "{lines:?}");
 }
 
@@ -225,7 +225,7 @@ fn a_stop_that_the_second_server_knows_counts_before_the_version_of_the_first() 
     // The key was taken from its owner and stopped. a, which b asks first, did not hear of it and has a version of the thief.
     assert_eq!(two.bed.upload(&secret, Do::Live, 2, CLOSED), Ok(Done::Live));
     two.give(&Change::Stop("GitHub".to_string()), &all, &[&c], NOW + 1);
-    let lines = CatchUp { store: &two.b, limits: &Limits::default(), transport: &Ways { two: &two, c: &c } }.look(NOW);
+    let lines = CatchUp { store: &two.b, limits: &roomy(), transport: &Ways { two: &two, c: &c } }.look(NOW);
     assert_eq!(live_on(&two.site_b()), 1, "{lines:?}");
     assert!(list::held(&two.site_b(), NOW).unwrap().unwrap().keys.is_empty(), "{lines:?}");
     let asked = two.asked();
@@ -244,7 +244,7 @@ fn an_old_key_that_was_replaced_is_over_on_a_server_that_was_off_and_the_new_one
     let lines = two.b_looks();
     let take = |secret: &Secret, version: u64| {
         let (path, signed) = two.bed.package(secret, Do::Live, version, CLOSED);
-        take::take_in(&two.site_b(), &Limits::default(), NOW, &path, &signed)
+        take::take_in(&two.site_b(), &roomy(), NOW, &path, &signed)
     };
     assert!(take(&old, 2).is_err(), "{lines:?}");
     assert!(matches!(take(&new, 3), Ok(Done::Live)));
@@ -263,7 +263,7 @@ fn a_server_that_is_behind_does_not_undo_a_rollback() {
     assert_eq!(live_on(&two.site_b()), 2);
     // The owner goes back on a; b was off, or hears of it a moment later.
     two.bed.site.set_current(&first).unwrap();
-    take::settle(&two.bed.site, &Limits::default(), NOW);
+    take::settle(&two.bed.site, &roomy(), NOW);
     two.asked();
     let lines = two.a_looks();
     assert_eq!(two.bed.live(), 1, "{lines:?}");
@@ -282,7 +282,7 @@ fn a_version_that_the_owner_took_back_does_not_reach_a_server_that_was_off() {
     assert_eq!(two.bed.live(), 2);
     // It is bad: the owner goes back on a while b is off. The yes is still on the list.
     two.bed.site.set_current(&first).unwrap();
-    take::settle(&two.bed.site, &Limits::default(), NOW);
+    take::settle(&two.bed.site, &roomy(), NOW);
     let _ = two.b_looks();
     assert_eq!((two.bed.live(), live_on(&two.site_b())), (1, 1));
     // And b, which has the release of the network by now, does not take it from anybody who kept it.
@@ -295,7 +295,7 @@ fn a_version_that_the_owner_took_back_does_not_reach_a_server_that_was_off() {
     let (path, _) = two.bed.package(&secret, Do::Ask, 9, WIDER);
     let bytes = std::fs::read(two.bed.site.version_dir(&waits.ticket.build).unwrap().join(catchup::SIGNED_FILE)).unwrap();
     std::fs::write(&path, bytes).unwrap();
-    let why = take::take_in(&two.site_b(), &Limits::default(), NOW, &path, &waits).unwrap_err().message;
+    let why = take::take_in(&two.site_b(), &roomy(), NOW, &path, &waits).unwrap_err().message;
     assert!(why.contains("deploy-behind"), "{why}");
 }
 
@@ -315,7 +315,7 @@ fn a_version_that_waited_on_a_server_that_was_off_and_was_taken_back_meanwhile_d
     let release = Release { network: "main".to_string(), host: HOST.to_string(), new: waits.ticket.build, old: Some(old), percent: 0, database: crate::released::Database::NotOnAFile, issued: NOW + 5 };
     released::accept(&two.bed.proxy, &released::sign(&release, &two.bed.owner, NOW, &mut OsRng).unwrap(), NOW, 30).unwrap();
     two.bed.site.set_current(&first).unwrap();
-    take::settle(&two.bed.site, &Limits::default(), NOW);
+    take::settle(&two.bed.site, &roomy(), NOW);
     let lines = two.b_looks();
     assert_eq!((live_on(&two.site_b()), take::tickets(&two.site_b()).len()), (1, 0), "{lines:?}");
 }
@@ -338,7 +338,7 @@ fn a_preview_with_the_number_of_the_owner_keeps_no_version_of_his_away() {
     let secret = two.key("GitHub", May::Preview, &[&two.bed.proxy, &two.b]);
     // The owner's next version has the number that a preview has on b, which he could not ask.
     let (path, signed) = two.bed.package(&secret, Do::Preview, 2, CLOSED);
-    take::take_in(&two.site_b(), &Limits::default(), NOW, &path, &signed).unwrap();
+    take::take_in(&two.site_b(), &roomy(), NOW, &path, &signed).unwrap();
     two.bed.owner_puts(2, CLOSED);
     let lines = two.b_looks();
     assert_eq!(live_on(&two.site_b()), 2, "{lines:?}");
@@ -386,17 +386,17 @@ fn what_another_server_makes_up_is_refused_and_not_fetched_again_and_again() {
     let broken = good.text.replace("\"version\":6", "\"version\":7");
     let text = list::held_text(&two.site_b()).unwrap().unwrap();
     let hand = |text: &str, tickets: &[&str]| json!({"v": 1, "keys": text, "over": [], "tickets": tickets}).to_string().into_bytes();
-    let wanted_at = |tickets: &[&str], now: u64| -> Vec<Signed> { take(&two.b, HOST, &hand(&text, tickets), &Limits::default(), now).unwrap().1.into_iter().filter(|signed| wants(&two.site_b(), signed, now).unwrap()).collect() };
+    let wanted_at = |tickets: &[&str], now: u64| -> Vec<Signed> { take(&two.b, HOST, &hand(&text, tickets), &roomy(), now).unwrap().1.into_iter().filter(|signed| wants(&two.site_b(), signed, now).unwrap()).collect() };
     let wanted = wanted_at(&[&may_not.text, &broken, &good.text], NOW);
     assert_eq!(wanted.iter().map(|signed| signed.ticket.version).collect::<Vec<_>>(), [6]);
     // The package that comes for it is another one: refused, and not asked for again in the next minutes.
     let (other, _) = two.bed.package(&secret, Do::Preview, 8, CLOSED);
-    assert!(take_package(&two.site_b(), &std::fs::read(other).unwrap(), &wanted[0], &Limits::default(), NOW).is_err());
+    assert!(take_package(&two.site_b(), &std::fs::read(other).unwrap(), &wanted[0], &roomy(), NOW).is_err());
     assert!(wanted_at(&[&good.text], NOW + 60).is_empty());
     assert!(wanted_at(&[&good.text], NOW + 3_700).is_empty(), "its link is over by then");
     let (stranger, _) = crate::records::generate_control_key(&mut OsRng).map(|(_, secret)| (secret, ())).unwrap();
     let keys = list::Keys { serial: u64::from(u32::MAX) * 100, ..list::held(&two.site_b(), NOW).unwrap().unwrap() };
     let forged = sign_list(&keys, &stranger, NOW, &mut OsRng).unwrap();
-    assert!(take(&two.b, HOST, &hand(&forged, &[]), &Limits::default(), NOW).is_err());
-    assert!(take(&two.b, HOST, b"{}", &Limits::default(), NOW).is_err());
+    assert!(take(&two.b, HOST, &hand(&forged, &[]), &roomy(), NOW).is_err());
+    assert!(take(&two.b, HOST, b"{}", &roomy(), NOW).is_err());
 }

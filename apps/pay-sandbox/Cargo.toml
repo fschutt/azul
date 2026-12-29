@@ -28,8 +28,8 @@ serde_json = "1"
 azlin-credits = { path = "../../libs/credits", features = ["testlist"] }
 azlin-contract = { path = "../../libs/contract" }
 hmac = "0.12"
-sha2 = { version = "0.10", features = ["oid"] }
+sha2 = "0.10"
 # EBANX's notifications are signed RSA-SHA1 and its requests RS256 (JWS): the stand-in signs and checks
 # with the test keys of fixtures/rsa
-rsa = "0.9"
-sha1 = { version = "0.10", features = ["oid"] }
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+sha1 = { version = "0.11", features = ["oid"] }

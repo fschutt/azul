@@ -37,7 +37,7 @@ fn spec(name: &str) -> StepSpec {
 }
 
 fn run_of(root: &Path, scope: Scope) -> Run {
-    Run { root: root.to_path_buf(), scope, repo: "o/r".to_string(), platform: "linux-x86_64-test".to_string(), busted: Vec::new(), secrets: Vec::new(), now_s: 0 }
+    Run { root: root.to_path_buf(), scope, repo: "o/r".to_string(), of_ref: String::new(), platform: "linux-x86_64-test".to_string(), busted: Vec::new(), secrets: Vec::new(), now_s: 0 }
 }
 
 fn busts(run: &Run, name: &str) -> bool {
@@ -224,6 +224,7 @@ fn a_restore_of_a_name_that_is_busted_misses_and_the_run_says_so() {
 fn report_of(plan: &Plan) -> Report {
     Report {
         asked: false,
+        size: Default::default(),
         job: "build".to_string(),
         place: job_run::Place::Native,
         steps: plan

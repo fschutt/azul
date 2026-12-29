@@ -18,8 +18,8 @@ EOF
 chmod +x "$azci"
 export HOME="$base/user" AZCI_HOME="$base/jobs" AZLIN_DATA="$base/azlin-data"
 export AZ_KEYRING=file AZ_KEYRING_FILE="$base/keyring.json"
-# no sheet and no password prompt: the check for the user answers "unavailable"
-export AZ_BACKEND=headless
+# no sheet and no password prompt: the person of this test says yes, but where a line below sends him away
+export AZ_BACKEND=headless AZCI_TEST_PERSON=yes
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
 source "$repo/libs/azlin-secrets/testing/servers.sh"
@@ -124,21 +124,21 @@ exercise() {
   [ "${#rotated}" = 40 ] || fail "rotate: the new value has ${#rotated} characters"
   value "$rotated" > /dev/null
 
-  echo "== $s: get asks for you; into a pipe it refuses"
-  if "$azci" secret get OTHER > "$base/out/get" 2>&1 < /dev/null; then fail "get wrote into a pipe"; fi
-  if grep -F -e "$rotated" "$base/out/get" > /dev/null; then fail "get wrote the value into a pipe"; fi
+  echo "== $s: get gives nothing without a person"
+  if AZCI_TEST_PERSON=away "$azci" secret get OTHER > "$base/out/get" 2>&1 < /dev/null; then fail "get wrote without a person"; fi
+  if AZCI_TEST_PERSON=away ci run --secret OTHER -- true; then fail "a job got a secret without a person"; fi
+  if grep -F -e "$rotated" "$base/out/get" > /dev/null; then fail "get wrote the value without a person"; fi
   in_terminal "$azci" secret get OTHER < /dev/null | tr -d '\r' > "$base/out/get"
   grep -x -F -e "$rotated" "$base/out/get" > /dev/null || fail "get in a terminal: $(cat "$base/out/get")"
 
   echo "== $s: exchange"
   new=$(value "NEW-$s-1177")
-  if printf %s "$new" | "$azci" secret exchange OTHER > "$base/out/get" 2>&1; then
+  if printf %s "$new" | AZCI_TEST_PERSON=away "$azci" secret exchange OTHER > "$base/out/get" 2>&1; then
     fail "exchange went through without asking"
   fi
   job=$(job_of --secret OTHER -- 'printf %s "$OTHER" > seen.txt')
   test "$(cat "$AZCI_HOME/jobs/$job/work/seen.txt")" = "$rotated" || fail "a refused exchange wrote"
-  # DISPLAY: on Linux this goes through the window that asks, too
-  DISPLAY=:99 in_terminal sh -c "printf %s '$new' | '$azci' secret exchange OTHER" < /dev/null |
+  in_terminal sh -c "printf %s '$new' | '$azci' secret exchange OTHER" < /dev/null |
     tr -d '\r' > "$base/out/get"
   grep -x -F -e "$rotated" "$base/out/get" > /dev/null || fail "exchange did not give the old value: $(cat "$base/out/get")"
   job=$(job_of --secret OTHER -- 'printf %s "$OTHER" > seen.txt')

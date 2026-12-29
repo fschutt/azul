@@ -9,28 +9,65 @@ use super::*;
 use crate::{
     http::Request,
     limits::Limits,
-    testkit::{plan, plan_with_toml, rig, runner, test_limits, Rig},
+    testkit::{pauses, plan, plan_with_toml, rig, runner, test_limits, Rig},
 };
 
 /// A runner with one live version of the fake app, ready.
 fn live(rig: &Rig, limits_toml: &str) -> Arc<Runner> {
     let runner = runner(rig);
     runner.add(plan(rig, 1, limits_toml, "")).unwrap();
-    let instance = runner.lookup("blog.test", Some(1)).unwrap();
-    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    wait_live(&runner, "blog.test");
+    runner
+}
+
+/// Version 1 of `site` answers its visitors.
+fn wait_live(runner: &Runner, site: &str) {
+    runner.lookup(site, Some(1)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
     for _ in 0..200 {
-        if runner.lookup("blog.test", None).is_ok() {
-            return runner;
+        if runner.lookup(site, None).is_ok() {
+            return;
         }
         thread::sleep(Duration::from_millis(25));
     }
-    panic!("the version did not become live");
+    panic!("version 1 of {site} did not become live");
 }
 
 fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> Request {
-    let mut all: Vec<(String, String)> = vec![("X-Azrun-Site".to_string(), "blog.test".to_string())];
+    let mut all: Vec<(String, String)> = vec![("X-Azrun-Site".to_string(), "blog.test".to_string()), (crate::bridge::PAUSE.to_string(), "30".to_string())];
     all.extend(headers.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())));
     Request { method: method.to_string(), target: target.to_string(), version: "HTTP/1.1".to_string(), headers: all }
+}
+
+#[test]
+fn the_runner_waits_for_a_body_as_long_as_the_proxy_says_and_its_own_time_counts_only_when_the_proxy_says_none() {
+    let of = |said: Option<&str>| Request { headers: said.map(|seconds| (crate::bridge::PAUSE.to_string(), seconds.to_string())).into_iter().collect(), ..request("POST", "/echo", &[]) };
+    // What the proxy says, the time of the runner, and whether an upload that stops for 45 seconds arrives whole.
+    for (said, own, whole) in [(Some("30"), 60, false), (Some("60"), 30, true), (None, 30, false), (None, 60, true), (Some("soon"), 60, true)] {
+        let (mut visitor, clock) = pauses(&[0, 45, 0]);
+        let came = http::copy_fixed(&mut body_of(&of(said), &mut visitor, Duration::from_secs(own), clock), 30, &mut Vec::new());
+        assert_eq!((came.is_ok(), came.is_err_and(|error| error.is_timeout())), (whole, !whole), "{said:?}, {own}");
+    }
+}
+
+/// During an update the runner is new for a moment and the proxy is not: an upload of that moment goes through.
+#[test]
+fn an_upload_from_an_older_proxy_goes_through_and_the_log_says_whose_time_counted() {
+    let rig = rig(test_limits());
+    let runner = live(&rig, "memory_mb = 64");
+    let told = |runner: &Runner| runner.lookup("blog.test", None).unwrap().logs().tail(50).iter().filter(|line| line.contains(crate::bridge::PAUSE)).count();
+    let (head, _, _) = visit(&runner, &request("POST", "/echo", &[("Content-Length", "3")]), b"abc");
+    assert_eq!((status_of(&head), told(&runner)), (200, 0), "a proxy of today says it");
+    let older = |length: &[(&str, &str)]| {
+        let mut request = request("POST", "/echo", length);
+        request.headers.retain(|(name, _)| name != crate::bridge::PAUSE);
+        request
+    };
+    let (head, body, _) = visit(&runner, &older(&[("Content-Length", "3")]), b"abc");
+    assert!(status_of(&head) == 200 && body.ends_with(b"abc"), "{head}");
+    assert_eq!(told(&runner), 1);
+    let (head, _, _) = visit(&runner, &older(&[]), b"");
+    assert_eq!((status_of(&head), told(&runner)), (200, 1), "a request without a body has no pause to speak of");
+    runner.shutdown();
 }
 
 /// Serves a request whose body is `body`; returns the head, the body of the answer and whether the request body was read.
@@ -55,14 +92,8 @@ fn live_with_files(rig: &Rig) -> Arc<Runner> {
 fn live_with_plan(rig: &Rig, plan: crate::plan::Plan) -> Arc<Runner> {
     let runner = runner(rig);
     runner.add(plan).unwrap();
-    runner.lookup("blog.test", Some(1)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
-    for _ in 0..200 {
-        if runner.lookup("blog.test", None).is_ok() {
-            return runner;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    panic!("the version did not become live");
+    wait_live(&runner, "blog.test");
+    runner
 }
 
 fn files_folder(rig: &Rig) -> PathBuf {
@@ -388,6 +419,135 @@ fn an_app_that_does_not_answer_in_time_gives_504_and_is_restarted() {
     runner.shutdown();
 }
 
+/// The process of the live version is another one than `pid` and is ready.
+fn wait_for_another(instance: &crate::instance::Instance, pid: &serde_json::Value) {
+    for _ in 0..400 {
+        if instance.state() == crate::instance::State::Ready && instance.view()["pid"] != *pid {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("{}", instance.view());
+}
+
+/// `request_seconds` counts whatever the page does with them. (`set_time_limit` of PHP ends nothing where PHP has no clock of its own.)
+#[test]
+fn a_page_that_computes_writes_or_waits_for_ever_ends_and_the_next_visitor_is_served() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 1");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    for (target, wanted) in [("/computes", 504), ("/waits", 504), ("/writes", 200), ("/writes?whoever-reads", 200), ("/begins", 200)] {
+        let (pid, began) = (instance.view()["pid"].clone(), Instant::now());
+        let (head, body, _) = visit(&runner, &request("GET", target, &[]), b"");
+        assert!(began.elapsed() >= Duration::from_secs(1) && began.elapsed() < Duration::from_secs(4), "{target}: {:?}", began.elapsed());
+        assert_eq!(status_of(&head), wanted, "{target}: {head}");
+        if wanted == 200 {
+            assert!(!body.ends_with(b"0\r\n\r\n"), "{target}: the proxy sees that the answer is not whole");
+        }
+        wait_for_another(&instance, &pid);
+        let (head, _, _) = visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b"");
+        assert_eq!(status_of(&head), 200, "after {target}: {head}");
+    }
+    runner.shutdown();
+}
+
+/// Before 2026-12-28 each of these counted as a failed start of the app: whoever opened a slow page five times in ten minutes closed the site, until
+/// a person started it again.
+#[test]
+fn a_page_over_its_time_never_closes_the_app_however_often_it_is_opened() {
+    let limits = test_limits();
+    let often = limits.failed_starts + 2;
+    let rig = rig(Limits { start_wait_seconds: 30, ..limits });
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 1");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    for turn in 1..=often {
+        let pid = instance.view()["pid"].clone();
+        let (head, _, _) = visit(&runner, &request("GET", "/hang", &[(crate::bridge::PATIENT, "1")]), b"");
+        assert_eq!(status_of(&head), 504, "{turn}: {head} {}", instance.view());
+        wait_for_another(&instance, &pid);
+    }
+    let (head, _, _) = visit(&runner, &request("GET", "/ok", &[]), b"");
+    assert_eq!(status_of(&head), 200, "{head}");
+    runner.shutdown();
+}
+
+/// A visitor who reads the first bytes of an answer and goes.
+struct Leaves(usize);
+
+impl Write for Leaves {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.checked_sub(1).ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_page_whose_visitor_has_gone_keeps_its_place_until_it_ends_or_its_time_is_over() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let leave = |runner: &Runner, target: &str, reads: usize| {
+        let began = Instant::now();
+        serve(runner, &request("GET", target, &[]), &mut Cursor::new(Vec::new()), &mut Leaves(reads));
+        began.elapsed()
+    };
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 3");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    for reads in [0, 1, 2] {
+        // It would hang for the next visitor, so it is ended first.
+        let pid = instance.view()["pid"].clone();
+        let took = leave(&runner, "/begins", reads);
+        assert!(took >= Duration::from_secs(3), "{reads}: {took:?}");
+        wait_for_another(&instance, &pid);
+        // This one notices by itself that nobody reads.
+        let pid = instance.view()["pid"].clone();
+        let took = leave(&runner, "/writes", reads);
+        assert!(took >= Duration::from_secs(1) && took < Duration::from_millis(2900), "{reads}: {took:?}");
+        // And one that comes to its end is waited for, and no longer.
+        let took = leave(&runner, "/nolen?n=100000", reads);
+        assert!(took < Duration::from_secs(1), "{reads}: {took:?}");
+        let (head, _, _) = visit(&runner, &request("GET", "/ok", &[]), b"");
+        assert!(status_of(&head) == 200 && instance.view()["pid"] == pid, "{head}: {}", instance.view());
+    }
+    runner.shutdown();
+}
+
+/// Pages without an end take the places of their own site, and no more than its share of the runner.
+#[test]
+fn pages_without_an_end_stop_their_own_site_for_a_while_and_no_other_one() {
+    let limits = Limits { connections: 12, start_waiting: 2, instances: 2, start_wait_seconds: 30, ..test_limits() };
+    let share = limits.share_of_a_site();
+    let rig = rig(limits);
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 2, queue_seconds = 1");
+    let dir = rig.scratch.path().join("shop");
+    std::fs::create_dir_all(dir.join("tree")).unwrap();
+    let text = crate::testkit::author_toml("shop.test", "memory_mb = 64", "");
+    std::fs::write(dir.join("sdt.toml"), &text).unwrap();
+    let meta = azlin_sdt::sitemeta::parse(&text, &azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
+    runner.add(crate::plan::Plan::from_meta(&crate::plan::Announce { site: "shop.test".to_string(), version: 1, dir, mode: crate::plan::Mode::Live, secrets: vec![("APP_SECRET".to_string(), "x".to_string())], relay: None, outside: None, apart: false }, &meta).unwrap()).unwrap();
+    wait_live(&runner, "shop.test");
+    let to_shop = Request { headers: vec![("X-Azrun-Site".to_string(), "shop.test".to_string()), (crate::bridge::PATIENT.to_string(), "1".to_string())], ..request("GET", "/ok", &[]) };
+    assert_eq!(status_of(&visit(&runner, &to_shop, b"").0), 200);
+    thread::scope(|scope| {
+        let many: Vec<_> = (0..12).map(|_| scope.spawn(|| visit(&runner, &request("GET", "/computes", &[]), b""))).collect();
+        thread::sleep(Duration::from_millis(300));
+        for _ in 0..5 {
+            let began = Instant::now();
+            assert_eq!(status_of(&visit(&runner, &to_shop, b"").0), 200);
+            assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        }
+        let answers: Vec<_> = many.into_iter().map(|one| one.join().unwrap()).collect();
+        assert!(answers.iter().all(|(head, _, _)| matches!(status_of(head), 503 | 504)), "{answers:?}");
+        assert!(answers.iter().filter(|(_, body, _)| String::from_utf8_lossy(body).contains("as many connections as one site gets")).count() >= 12 - share, "{answers:?}");
+    });
+    // Nobody has to do anything for it to be back.
+    let (head, _, _) = visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b"");
+    assert_eq!(status_of(&head), 200, "{head}");
+    runner.shutdown();
+}
+
 #[test]
 fn the_next_visitor_after_a_request_that_hangs_gets_the_new_process() {
     let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
@@ -677,5 +837,33 @@ fn an_app_that_failed_is_not_waited_for() {
     assert!(runner.lookup("blog.test", Some(1)).map_or(true, |instance| instance.wait_ended(Duration::from_secs(10))));
     let began = Instant::now();
     assert!(status_of(&visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b"").0) >= 500 && began.elapsed() < Duration::from_secs(20));
+    runner.shutdown();
+}
+
+/// A picture of a static route comes from a folder that the app writes, and the app swaps the folder in it for a link to the one of another site.
+#[test]
+fn a_visitor_gets_no_picture_of_another_site() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    let (own, foreign) = (files_folder(&rig).join("2026"), rig.scratch.path().join("other-site"));
+    for (folder, text) in [(&own, "of this site"), (&foreign, "of the other")] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("a.png"), text).unwrap();
+    }
+    let instance = runner.lookup("blog.test", None).unwrap();
+    let app = crate::testkit::Swapper::start(&own, &foreign);
+    let mut read = 0;
+    for number in 1..=20_000 {
+        let mut text = String::new();
+        if let Some(mut found) = mount_file(&instance, &request("GET", "/files/2026/a.png", &[])) {
+            found.file.read_to_string(&mut text).unwrap();
+            read += 1;
+        }
+        assert_ne!(text, "of the other", "request {number} got the picture of the other site");
+    }
+    assert!(app.stop() > 100 && read > 100, "{read}");
+    std::fs::remove_dir_all(&own).unwrap();
+    crate::testkit::pipe(&files_folder(&rig).join("pipe.png"));
+    assert!(crate::testkit::ends(move || assert!(mount_file(&instance, &request("GET", "/files/pipe.png", &[])).is_none())));
     runner.shutdown();
 }

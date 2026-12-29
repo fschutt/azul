@@ -501,9 +501,10 @@ impl MetaDb {
     /// `f` over one consistent state of meta.db, stopped by SQLite once it ran `budget` (its
     /// statements then fail with "interrupted", which `f` answers as any failed read). The
     /// second value says whether the budget stopped it (K7, RF9). An error, `f` not run, when
-    /// the budget cannot be set.
+    /// the budget cannot be set. The connection is held alone (`&mut`), because SQLite keeps one
+    /// progress handler per connection: a second read on it would replace this one's budget.
     pub fn read_within<T>(
-        &self,
+        &mut self,
         budget: std::time::Duration,
         f: impl FnOnce(&MetaDb) -> T,
     ) -> Result<(T, bool)> {
@@ -524,11 +525,15 @@ impl MetaDb {
         )?;
         // one state for every statement of `f`; a reader's transaction only reads, so it ends
         // in a rollback
-        let tx = self.conn.unchecked_transaction();
-        let out = f(self);
-        if let Ok(tx) = tx {
-            let _ = tx.rollback();
-        }
+        let out = {
+            let db: &MetaDb = self;
+            let tx = db.conn.unchecked_transaction();
+            let out = f(db);
+            if let Ok(tx) = tx {
+                let _ = tx.rollback();
+            }
+            out
+        };
         self.conn.progress_handler(0, None::<fn() -> bool>)?;
         Ok((out, stopped.load(Ordering::Relaxed)))
     }

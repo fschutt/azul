@@ -333,7 +333,7 @@ fn the_older_keys_stay_through_many_changes() {
     assert_eq!(list_all(space.bucket.as_ref(), "o/").unwrap().len(), 1, "one box holds all of them");
     let again = pc.connect().unwrap().space("books", false).unwrap();
     assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 5);
-    assert_eq!((again.ready().unwrap().older.len(), again.links().unwrap().len()), (4, 1));
+    assert_eq!((again.ready().unwrap().older.known().len(), again.links().unwrap().len()), (4, 1));
 
     let last = again.log("web").unwrap().read(1, 10).unwrap()[4].number;
 
@@ -345,20 +345,45 @@ fn the_older_keys_stay_through_many_changes() {
     assert_eq!(again.drive().unwrap().get("a/x.txt").unwrap(), b"x");
     // A line that nobody can read any more is not left out: whoever goes by the log would take a shorter one for all there is.
     let log = again.log("web").unwrap();
-    assert!(matches!(log.read(1, 10), Err(DriveError::Corrupt { .. })));
+    assert!(matches!(log.read(1, 10), Err(DriveError::NotArrived { key, .. }) if key == at));
     assert_eq!(log.read(last, 10).unwrap()[0].text, "line of key 5");
     end_member_entry(&owner);
     let read_only = again.drive().unwrap();
     assert_eq!(read_only.get("a/x.txt").unwrap(), b"x");
     assert!(denied(read_only.put("a/y.txt", b"y")).contains(&at), "it names the file that is missing");
+    assert!(matches!(again.log("web").unwrap().append("x"), Err(DriveError::NotArrived { key, .. }) if key == at));
     space.bucket.put(&at, &kept).unwrap();
     let again = pc.connect().unwrap().space("books", false).unwrap();
     assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 5);
     assert_eq!(again.stamp().unwrap().epoch, 6);
 }
 
+/// The file with the older keys can arrive later than the entry that names the new key. The space that is open has them as soon as the file is there: the
+/// program is not started again for it.
+#[test]
+fn older_keys_that_arrive_late_are_taken_when_they_come() {
+    let dir = folder();
+    let pc = Computer::new(dir.path(), "owner");
+    let owner = pc.connect().unwrap();
+    let space = owner.space("books", true).unwrap();
+    space.log("web").unwrap().append("line of key 1").unwrap();
+    owner.invite_device().unwrap();
+    owner.withdraw(&owner.invitations().unwrap()[0].id).unwrap();
+    space.log("web").unwrap().append("line of key 2").unwrap();
+    let at = list_all(space.bucket.as_ref(), "o/").unwrap()[0].key.clone();
+    let late = space.bucket.get(&at).unwrap();
+    space.bucket.delete(&at).unwrap();
+    let again = pc.connect().unwrap().space("books", false).unwrap();
+    // The log is found, and its second line is read. The first line waits for its key.
+    let log = again.log("web").unwrap();
+    assert_eq!(log.read(2, 10).unwrap()[0].text, "line of key 2");
+    assert!(matches!(log.read(1, 10), Err(DriveError::NotArrived { key, .. }) if key == at));
+    space.bucket.put(&at, &late).unwrap();
+    assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 2);
+}
+
 /// Something that makes a new key due, and no pass over the spaces: the program stopped.
-fn end_member_entry(owner: &Service) {
+pub(super) fn end_member_entry(owner: &Service) {
     owner.invite_device().unwrap();
     let id = owner.invitations().unwrap()[0].id.clone();
     owner.inner.append(&PeopleOp::Withdraw { invite: id }, None).unwrap();

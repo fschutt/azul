@@ -26,6 +26,8 @@ publish = false
 # The `Transport` seam, the S3 drive the credentials open, the drives-file entry and
 # the time and URL helpers (no new crates: azlin-storage is the apps' storage layer).
 azlin-storage = { path = "../storage" }
+# azsync_bench starts itself as several computers. In the tree already, through azlin-storage.
+azlin-run-program = { path = "../run-program" }
 # The shared Azlin config's `endpoints` (profile, token server) - resolve_endpoints. The part of
 # azlin-appkit without a window and without libazul: libazul contains this crate (the Sync SDK), so
 # a dependency on azlin-appkit, which depends on libazul, would be a cycle.
@@ -52,9 +54,9 @@ base64 = "0.22"
 zeroize = { version = "1.8", features = ["alloc"] }
 # A paid checkout's period tokens (period.rs): RFC 9474 blind RSA (SHA-384, PSS, randomized). The
 # protocol fixes RSA, and no post-quantum blind signature is standardised (CRYPTO-62). The issuer's
-# SPKI PEM key and the blinding arithmetic use AzMail's rsa 0.9 (+pem) and the num-bigint-dig it
-# is built on (Cargo.lock has both). The hashes go through azlin-crypto.
-rsa = { version = "0.9", features = ["pem"] }
+# SPKI PEM key is read by rsa 0.10; the blinding arithmetic is num-bigint-dig's (Cargo.lock has
+# both). The hashes go through azlin-crypto.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding"] }
 num-bigint-dig = { version = "0.8", default-features = false }
 
 # The sync's base database (feature `state-db`).

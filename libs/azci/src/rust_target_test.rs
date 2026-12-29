@@ -1,0 +1,59 @@
+use super::*;
+use crate::shell::{commands, Shell};
+
+fn platform(os: Os, arch: Arch) -> Platform {
+    Platform { os, arch, label: String::new() }
+}
+
+fn of(line: &str, env: Option<&str>, config: Option<&str>) -> Vec<Asked> {
+    asked(&commands(line, Shell::Bash)[0], env, config, &platform(Os::Linux, Arch::Unknown))
+}
+
+fn name(text: &str) -> Asked {
+    Asked::Named(text.to_string())
+}
+
+#[test]
+fn the_words_of_a_command_come_before_its_variables_and_those_before_the_settings() {
+    let (step, file) = (Some("from-step"), Some("from-file"));
+    assert_eq!(of("cargo check --target a-b --target=c-d", step, file), [name("a-b"), name("c-d")]);
+    assert_eq!(of("CARGO_BUILD_TARGET=own cargo check", step, file), [name("own")]);
+    assert_eq!(of("cargo check", step, file), [name("from-step")]);
+    assert_eq!(of("cargo check", None, file), [name("from-file")]);
+    assert_eq!(of("cargo check", None, None), [Asked::Runner("x86_64-unknown-linux-gnu".to_string())]);
+    // a word for the program of the test is none for cargo
+    assert_eq!(of("cargo test -- --target x", None, None), [Asked::Runner("x86_64-unknown-linux-gnu".to_string())]);
+    assert_eq!(of("cargo check --target $T", None, None), [Asked::InTheRun]);
+    assert_eq!(of("cargo check --target", None, None), [Asked::InTheRun]);
+}
+
+#[test]
+fn a_runner_has_the_name_that_rust_gives_it() {
+    let on = |os, arch| asked(&commands("cargo check", Shell::Bash)[0], None, None, &platform(os, arch));
+    let runner = |text: &str| vec![Asked::Runner(text.to_string())];
+    assert_eq!(on(Os::Linux, Arch::Arm64), runner("aarch64-unknown-linux-gnu"));
+    assert_eq!(on(Os::Mac, Arch::Unknown), runner("aarch64-apple-darwin"));
+    assert_eq!(on(Os::Windows, Arch::X64), runner("x86_64-pc-windows-msvc"));
+    assert_eq!(on(Os::Unknown, Arch::Unknown), [Asked::InTheRun]);
+}
+
+#[test]
+fn a_check_for_another_target_is_not_here_and_a_test_runs_as_webassembly() {
+    let linux = || Asked::Runner("x86_64-unknown-linux-gnu".to_string());
+    assert_eq!(checked(Work::Checks, linux()), Checked::NotHere { asked: "x86_64-unknown-linux-gnu".to_string() });
+    assert_eq!(checked(Work::Builds, linux()), Checked::Instead { asked: "x86_64-unknown-linux-gnu".to_string(), got: "wasm32-wasip1" });
+    for work in [Work::Checks, Work::Builds] {
+        assert_eq!(checked(work, name("aarch64-unknown-none")), Checked::NotHere { asked: "aarch64-unknown-none".to_string() });
+        assert_eq!(checked(work, name("wasm32-unknown-unknown")), Checked::AsAsked("wasm32-unknown-unknown".to_string()));
+        assert_eq!(checked(work, Asked::InTheRun), Checked::InTheRun);
+    }
+    assert_eq!((Work::of("clippy"), Work::of("test"), Work::of("fmt")), (Some(Work::Checks), Some(Work::Builds), None));
+}
+
+#[test]
+fn a_result_names_both_targets_when_they_differ() {
+    let tested = checked(Work::Builds, Asked::Runner("x86_64-unknown-linux-gnu".to_string()));
+    assert_eq!(tested.text().unwrap(), "Rust is built and tested for wasm32-wasip1, not for x86_64-unknown-linux-gnu");
+    assert_eq!(tested.json(), serde_json::json!({"asked": "x86_64-unknown-linux-gnu", "checked": "wasm32-wasip1"}));
+    assert_eq!(Checked::AsAsked("wasm32-wasip1".to_string()).text(), None);
+}

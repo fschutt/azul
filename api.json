@@ -306308,6 +306308,11 @@
                                         "Someone else changed it, or it exists and was not to be replaced."
                                     ]
                                 },
+                                "NotArrived": {
+                                    "doc": [
+                                        "A file that another one names is still on its way to the drive. Try again later."
+                                    ]
+                                },
                                 "Corrupt": {
                                     "doc": [
                                         "What came back is not what was stored."

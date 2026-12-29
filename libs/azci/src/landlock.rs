@@ -284,16 +284,22 @@ pub fn owner_of_repo(repo: Option<&str>, owners: &[String]) -> JobOwner {
 }
 
 /// The key files of the mesh in the folder of `node_key`: the key of this machine, and the owner keys of its network and of
-/// earlier ones (`owner.key`, `owner-NAME-ID.key`).
-pub fn machine_keys_beside(node_key: &Path) -> Vec<PathBuf> {
-    let Some(entries) = node_key.parent().and_then(|folder| std::fs::read_dir(folder).ok()) else { return Vec::new() };
-    let mut keys: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name == "node.key" || (name.starts_with("owner") && name.ends_with(".key"))))
-        .map(|entry| entry.path())
-        .collect();
+/// earlier ones (`owner.key`, `owner-NAME-ID.key`). A folder that is not there has none. One that cannot be listed is an error: it can have keys.
+pub fn machine_keys_beside(node_key: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let Some(folder) = node_key.parent() else { return Ok(Vec::new()) };
+    let entries = match std::fs::read_dir(folder) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut keys = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(|name| name == "node.key" || (name.starts_with("owner") && name.ends_with(".key"))) {
+            keys.push(entry.path());
+        }
+    }
     keys.sort();
-    keys
+    Ok(keys)
 }
 
 #[cfg(test)]

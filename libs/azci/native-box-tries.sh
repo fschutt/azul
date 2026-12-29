@@ -46,6 +46,36 @@ P
   try "AF_ALG and AF_VSOCK are closed, as in Docker" works 'python3 families.py docker'
   try "only unix, inet, inet6 and netlink sockets" works 'python3 families.py all'
   try "no pair of TIPC sockets" refused 'python3 -c "import socket; socket.socketpair(30, 1)"'
+  # of the internet only TCP, UDP and ping; no other protocol inside of a socket, no program for it, no byte out of band
+  cat > sockets.py <<'P'
+import errno, os, socket as s, sys
+def said(what):
+    try: what(); return 0
+    except OSError as why: return why.errno
+def of(kind, protocol): return lambda: s.socket(s.AF_INET, kind, protocol).close()
+def ends():
+    listens = s.socket(); listens.bind(("127.0.0.1", 0)); listens.listen()
+    one = s.socket(); one.connect(listens.getsockname()); return one, listens.accept()[0]
+one, other = ends()
+local, there = s.socketpair()
+out, into = os.pipe()
+file = os.open(sys.argv[0], os.O_RDONLY)
+wanted = {
+    "TCP": (0, said(of(s.SOCK_STREAM, 0))), "UDP": (0, said(of(s.SOCK_DGRAM, 0))),
+    "SCTP": (errno.EAFNOSUPPORT, said(of(s.SOCK_STREAM, 132))), "MPTCP": (errno.EAFNOSUPPORT, said(of(s.SOCK_STREAM, 262))), "UDP-Lite": (errno.EAFNOSUPPORT, said(of(s.SOCK_DGRAM, 136))),
+    "a raw socket": (errno.EPERM, said(of(s.SOCK_RAW, 1))),
+    "TCP_ULP": (errno.ENOPROTOOPT, said(lambda: one.setsockopt(s.IPPROTO_TCP, 31, b"tls"))),
+    "SO_ATTACH_FILTER": (errno.ENOPROTOOPT, said(lambda: one.setsockopt(s.SOL_SOCKET, 26, bytes(16)))),
+    "TCP_NODELAY": (0, said(lambda: one.setsockopt(s.IPPROTO_TCP, s.TCP_NODELAY, 1))),
+    "MSG_OOB over TCP": (errno.EOPNOTSUPP, said(lambda: one.send(b"x", s.MSG_OOB))), "MSG_OOB on the machine": (errno.EOPNOTSUPP, said(lambda: local.send(b"x", s.MSG_OOB))),
+    "sendfile": (errno.EINVAL, said(lambda: os.sendfile(one.fileno(), file, 0, 10))), "splice": (errno.EINVAL, said(lambda: os.splice(file, into, 10))),
+    "a file through a socket by the library": (0, said(lambda: one.sendfile(open(sys.argv[0], "rb")))),
+}
+wrong = ["%s: %s, not %s" % (name, errno.errorcode.get(got, got), errno.errorcode.get(want, want)) for name, (want, got) in wanted.items() if want != got]
+print("wrong:", "; ".join(wrong) or "none")
+sys.exit(1 if wrong else 0)
+P
+  try "TCP, UDP and no page of a file into a socket" works 'python3 sockets.py'
   try "a pair of sockets of the machine" works 'python3 -c "import socket; socket.socketpair()"'
   # a file that is reserved whole takes the disk between two looks of azci
   try "no file is reserved at once" refused 'fallocate -l 1M reserved'
@@ -98,6 +128,7 @@ P
   done
   try "core_pattern is not written" refused '[ -w /proc/sys/kernel/core_pattern ]'
   try "the cgroup is not written" refused 'mkdir /sys/fs/cgroup/azci-smoke'
+  # shell: the pipe runs in the shell of the box, which has no pipefail
   for at in /proc/kcore /proc/keys /proc/timer_list; do try "$at says nothing" refused "head -c 1 $at | grep -q ."; done
 
   # open files: of this shell and of the two first processes

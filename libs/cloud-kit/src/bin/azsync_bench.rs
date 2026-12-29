@@ -32,11 +32,11 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs,
     io::{Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, PoisonError,
@@ -44,6 +44,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_run_program::{Cap, End, Env, Output, Program, Run, Time, KEPT_BYTES};
 use azcloud_kit::sync::{
     retry::RetryingDrive,
     session::{AutoDownload, SyncSession, SyncSetup},
@@ -329,23 +330,26 @@ impl Computer {
         Ok(Computer { home: home.to_path_buf(), name: name.to_string(), folder })
     }
 
-    fn command(&self, what: &str) -> Done<Command> {
-        let mut c = Command::new(std::env::current_exe().map_err(text)?);
-        c.arg(what).arg("--home").arg(&self.home).args(["--device", &self.name]).arg("--folder").arg(&self.folder);
-        c.stdin(Stdio::null());
-        Ok(c)
+    /// This program as another computer that does `what`, with `more` words.
+    fn command(&self, what: &str, more: &[&str], time: Time) -> Done<Run> {
+        let words = [what, "--device", &self.name].into_iter().chain(more.iter().copied()).map(OsStr::new);
+        let folders = [OsStr::new("--home"), self.home.as_os_str(), OsStr::new("--folder"), self.folder.as_os_str()];
+        let env = Env::WholeOfThePerson { because: "it is this program again, and the bench is started by hand" };
+        Ok(Run::new(Program::file(std::env::current_exe().map_err(text)?), words.chain(folders), env, time))
     }
 
-    fn told(&self, mut command: Command) -> Done<Told> {
-        let out = command.output().map_err(text)?;
-        let line = String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or_default().to_string();
-        serde_json::from_str(&line)
-            .map_err(|_| format!("{} gave no answer: {} {}", self.name, out.status, String::from_utf8_lossy(&out.stderr)))
+    fn told(&self, what: &str, more: &[&str]) -> Done<Told> {
+        let because = "how long it takes is what is measured";
+        // the answer is the last line
+        let ran = self.command(what, more, Time::NoLimit { because })?.out(Output::Kept(Cap::last(KEPT_BYTES))).run().map_err(text)?;
+        let said = ran.out.text();
+        let answer = said.lines().last().and_then(|line| serde_json::from_str(line).ok());
+        answer.ok_or_else(|| format!("{} {} and gave no answer: {}", self.name, ran.end, ran.err.text()))
     }
 
     /// A pass to its end; an error when it did not do all of it.
     fn sync(&self) -> Done<Told> {
-        let told = self.told(self.command("pass")?)?;
+        let told = self.told("pass", &[])?;
         if told.error.is_some() || !told.errors.is_empty() || told.waits_for_the_user || told.conflicts + told.held > 0 {
             return Err(format!("the pass of {} did not go through: {told:?}", self.name));
         }
@@ -357,12 +361,9 @@ impl Computer {
     fn killed_after(&self, wait: Duration, story: &mut Story) -> Done<Option<String>> {
         let heard = self.home.join(format!("{}-heard.txt", self.name));
         let file = fs::File::create(&heard).map_err(at(&heard))?;
-        let mut child = self.command("pass")?.args(["--tell", "yes"]).stdout(Stdio::null()).stderr(file).spawn().map_err(text)?;
-        std::thread::sleep(wait);
-        let ended = child.try_wait().map_err(text)?.is_some();
-        // The child is not waited for yet, so the number is its own still.
-        let _ = child.kill();
-        child.wait().map_err(text)?;
+        // no grace: it ends as in a crash
+        let run = self.command("pass", &["--tell", "yes"], Time::AtMost(wait))?.grace(Duration::ZERO);
+        let ended = !matches!(run.out(Output::Dropped).err(Output::File(file)).run().map_err(text)?.end, End::OverTime(_));
         let told = fs::read_to_string(&heard).map_err(at(&heard))?;
         story.tell(&format!("{} {} after {} ms, it had told:\n{told}", self.name, if ended { "ended by itself" } else { "was killed" }, wait.as_millis()))?;
         let last = told.lines().last().map_or_else(|| String::from("before the first file"), |l| l.chars().take(100).collect());
@@ -711,9 +712,7 @@ fn speed(flags: &Flags) -> Done<()> {
     say("a pass with nothing to do, first computer", &a.sync()?);
     say("a pass with nothing to do, second computer", &b.sync()?);
     let third = Computer { folder: a.folder.clone(), ..Computer::new(&home, "c")? };
-    let mut command = third.command("read")?;
-    command.args(["--count", &reads.to_string()]);
-    say("small files read one by one on a third", &third.told(command)?);
+    say("small files read one by one on a third", &third.told("read", &["--count", &reads.to_string()])?);
     if big > 0 {
         let path = a.folder.join("big.bin");
         let mut out = std::io::BufWriter::new(fs::File::create(&path).map_err(at(&path))?);

@@ -502,6 +502,23 @@ fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_i
     assert!(matches!(uses_act("actions/download-artifact", "v4", &with, &root, &dircache::Listing::new(Path::new("."))), Act::NoRun(_)));
 }
 
+/// A pull request run has left an artifact, and a job of main asks for it by its run. An artifact of the same name in its own run does not stand in.
+#[test]
+fn a_download_names_another_run_and_gets_no_file() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: get\n        uses: actions/download-artifact@v4\n        with:\n          name: site\n          path: dl\n          run-id: 12345\n          github-token: x\n";
+    let workflow = of(flow);
+    let made = scratch("other-run");
+    fs::create_dir_all(made.join("site")).unwrap();
+    fs::write(made.join("site/index.html"), "of this run").unwrap();
+    let options = Options { assume: vec![("build".to_string(), made.to_path_buf())], ..Options::default() };
+    let mut exec = Fake::new("other-run-job", Place::Guest, Vec::new());
+    let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut exec, &options, &[]);
+    assert_eq!(state_of(&report, "get"), StepEnd::CouldNotRun);
+    assert!(report.steps[0].reason.contains("artifact site of the run 12345"), "{}", report.steps[0].reason);
+    assert!(!exec.work.join("dl").exists());
+    assert_ne!(report.verdict().exit_code(), 0);
+}
+
 #[test]
 fn patterns_with_a_star_and_the_reasons_of_failures() {
     assert!(glob_match("e2e-shard-*", "e2e-shard-3") && glob_match("*", "") && glob_match("a*c*e", "abcde"));
@@ -983,7 +1000,7 @@ fn run_with_cache(workflow: &Workflow, plan: &Plan, job: &str, work: &Path, opti
 #[test]
 fn a_cache_is_restored_by_its_key_then_by_a_restore_key_and_saved_after_the_job() {
     let root = cache_scratch("cache-flow");
-    let cache = root.join("dircache");
+    let cache = dircache::Shelf::of(&root, None, "r", &KeptFor::Main);
     fs::write(root.join("lock.txt"), "one").unwrap();
     let (workflow, first_plan) = plan_for_cache(&root);
     let options = Options { dircache: Some(cache.clone()), ..Options::default() };
@@ -1031,7 +1048,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let root = cache_scratch("cache-failed");
     fs::write(root.join("lock.txt"), "one").unwrap();
     let (workflow, plan) = plan_for_cache(&root);
-    let cache = root.join("dircache");
+    let cache = dircache::Shelf::of(&root, None, "r", &KeptFor::Main);
     let work = root.join("w");
     fs::create_dir_all(work.join("deps")).unwrap();
     fs::write(work.join("deps/a.txt"), "hello").unwrap();
@@ -1040,7 +1057,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert_eq!(report.steps[1].end, StepEnd::Failed);
     assert_eq!(report.caches[0].what, "miss", "no cache is saved after a failure");
-    assert!(!cache.exists() || fs::read_dir(&cache).unwrap().next().is_none());
+    assert!(!root.join("dircache").exists(), "no folder of a cache either");
     let report = run_with_cache(&workflow, &plan, "j", &work, &Options::default());
     assert_eq!(report.steps[0].end, StepEnd::Provided);
     assert!(report.steps[0].reason.contains("no folder for the directory cache"), "{}", report.steps[0].reason);
@@ -1335,7 +1352,7 @@ fn a_native_step_of_a_third_party_starts_nothing() {
     fs::create_dir_all(work.join(WORK)).unwrap();
     let mut exec = NativeExec::new(work.clone()).with_owner(JobOwner::ThirdParty);
     let Err(line) = exec.run("echo started > started.txt", 60) else { panic!("the step ran") };
-    assert!(line.contains(crate::native_policy::THIRD_PARTY_REFUSED), "{line}");
+    assert_eq!(line, format!("AzCI: {}", crate::native_policy::takes_others(crate::native_policy::lane_without_a_box()).unwrap_err()));
     assert!(!work.join("started.txt").exists() && fs::read_dir(work.join(WORK)).unwrap().next().is_none());
     // the same step as the owner's runs
     let mut own = NativeExec::new(work.clone()).with_owner(JobOwner::Own);
@@ -1381,56 +1398,16 @@ fn a_native_step_that_a_signal_or_the_limit_ends_says_which() {
 
 const MULTI_LINE_STEPS: &str = include_str!("../testdata/multi-line-steps.yml");
 
-const MULTI_LINE_THEN_ECHO: &str = "jobs:
-  j:
-    runs-on: ubuntu-22.04
-    steps:
-      - name: cut
-        run: |
-          python3 -c 'import sys
-          print(1)'
-      - name: after
-        run: echo after
-";
-
 #[test]
-fn a_step_cut_in_a_guest_halts_the_job_unless_it_may_fail() {
-    let halting = of(MULTI_LINE_THEN_ECHO);
-    let plan = plan_of_first(&halting);
-    let mut exec = Fake::new("multi-halts", Place::Guest, Vec::new());
-    let report = run(&plan, &halting.jobs[0], &[], &mut exec, &Options::default(), &[]);
-    assert_eq!(state_of(&report, "cut"), StepEnd::CouldNotRun);
-    assert_eq!(state_of(&report, "after"), StepEnd::NotReached);
-    assert!(exec.commands.is_empty(), "{:?}", exec.commands);
-    // with continue-on-error the step after it runs
-    let may_fail = MULTI_LINE_THEN_ECHO.replace("      - name: cut\n", "      - name: cut\n        continue-on-error: true\n");
-    let workflow = of(&may_fail);
-    let plan = plan_of_first(&workflow);
-    let mut exec = Fake::new("multi-goes-on", Place::Guest, Vec::new());
-    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
-    assert_eq!(state_of(&report, "cut"), StepEnd::CouldNotRun);
-    assert_eq!(state_of(&report, "after"), StepEnd::Passed);
-    assert_eq!(exec.commands.len(), 1, "{:?}", exec.commands);
-}
-
-#[test]
-fn a_step_with_a_multi_line_argument_stays_unrun_in_a_guest_and_runs_on_a_native_node() {
+fn a_step_with_a_multi_line_argument_runs_in_a_guest_as_on_a_native_node() {
     let workflow = of(MULTI_LINE_STEPS);
-    for (job, program) in [("test_lib_e2e_build", "python3"), ("rubygems", "ruby")] {
+    for job in ["test_lib_e2e_build", "rubygems"] {
         let plan = plan(&workflow, job_of(&workflow, job), Unknown::Skip, Path::new("/there-is-no-such-checkout")).unwrap();
-        let mut guest = Fake::new(&format!("multi-guest-{job}"), Place::Guest, Vec::new());
-        let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut guest, &Options::default(), &[]);
-        let step = &report.steps[0];
-        assert_eq!(step.end, StepEnd::CouldNotRun, "{job}");
-        let begins = format!("a multi-line argument of {program} in step 1 is cut at the first line in the WASM lane: ");
-        assert!(step.reason.starts_with(&begins) && step.reason.contains("heredoc"), "{}", step.reason);
-        assert!(guest.commands.is_empty(), "the guest was started with {:?}", guest.commands);
-        assert_eq!(report.blockers.len(), 1, "{job}");
-        assert_eq!(report.blockers[0].number, 1);
-        let mut native = Fake::new(&format!("multi-native-{job}"), Place::Native, Vec::new());
-        let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut native, &Options::default(), &[]);
-        assert_eq!(report.steps[0].end, StepEnd::Passed, "{job}");
-        assert_eq!(native.commands.len(), 1, "{job}");
+        for place in [Place::Guest, Place::Native] {
+            let mut exec = Fake::new(&format!("multi-{job}"), place, Vec::new());
+            let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut exec, &Options::default(), &[]);
+            assert_eq!((report.steps[0].end, exec.commands.len()), (StepEnd::Passed, 1), "{job}");
+        }
     }
 }
 
@@ -2041,7 +2018,7 @@ fn an_artifact_and_a_cache_with_a_secret_of_the_job_are_not_kept() {
     fs::write(work.join("clean.txt"), "nothing").unwrap();
     fs::create_dir_all(work.join("loot")).unwrap();
     fs::write(work.join("loot/x"), crate::cache_goprog::base64_encode(HELD.as_bytes())).unwrap();
-    let options = Options { collect: Some(into.to_path_buf()), dircache: Some(caches.to_path_buf()), ..Options::default() };
+    let options = Options { collect: Some(into.to_path_buf()), dircache: Some(dircache::Shelf::of(&caches, None, "r", &KeptFor::Main)), ..Options::default() };
     let report = run(&plan, &workflow.jobs[0], &[], &mut door, &options, &[]);
     assert_eq!((state_of(&report, "clean"), state_of(&report, "loot")), (StepEnd::Collected, StepEnd::NoResult), "{}", text(&report));
     assert!(into.join("clean/clean.txt").exists() && !into.join("loot").exists());
@@ -2143,4 +2120,80 @@ fn a_job_whose_steps_would_fill_the_memory_is_refused() {
     };
     assert_eq!(planned(2), Ok(4));
     assert!(planned(200).unwrap_err().contains("too large"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_changes_while_an_artifact_is_made_neither_holds_azci_nor_leads_it_out() {
+    use crate::step_read::tests::{has_the_key, while_it_changes};
+    let (work, into, outside) = (scratch("swap-art-work"), scratch("swap-art-into"), scratch("swap-art-outside"));
+    let (at, to) = (work.to_path_buf(), into.to_path_buf());
+    while_it_changes(&work, &outside, move |turn| {
+        // drop: a turn that meets the change is refused, and the next one is looked at
+        let _ = collect(&to, &at, "a", &["in".to_string()], Hidden::Taken, Seen::Here);
+        assert!(!has_the_key(&to), "turn {turn}");
+    });
+}
+
+#[test]
+fn a_command_of_another_member_gets_no_variable_that_this_machine_lets_through() {
+    let all = ["LANG", "CI", "TZ", "NPM_TOKEN", "PATH", "HOME", "USER", "AZCI_STEP_KEEP", "GITHUB_TOKEN", "GITHUB_ACTOR", "RUNNER_NAME", "XDG_RUNTIME_DIR", "RUSTC_WRAPPER", "LC_ALL"];
+    let vars = all.iter().map(|name| (name.to_string(), "x".to_string())).collect();
+    let names: Vec<String> = member_environment(vars).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["LANG", "CI"]);
+}
+
+/// The checkout can hold `out/site -> ~/Library/LaunchAgents`, and the workflow names its artifact `site`.
+#[cfg(unix)]
+#[test]
+fn an_artifact_does_not_go_through_a_link_in_the_folder_of_collect() {
+    let workflow = of("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: keep\n        uses: actions/upload-artifact@v4\n        with:\n          name: site\n          path: made\n");
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Block, Path::new("/there-is-none")).unwrap();
+    let mut fake = Fake::new("collect-through", Place::Guest, Vec::new());
+    fs::create_dir_all(fake.work.join("made")).unwrap();
+    fs::write(fake.work.join("made/new.plist"), "of the job").unwrap();
+    let (into, outside) = (scratch("collect-through-into"), scratch("collect-through-outside"));
+    for link in ["site", "alone"] {
+        std::os::unix::fs::symlink(&*outside, into.join(link)).unwrap();
+    }
+    let options = Options { collect: Some(into.to_path_buf()), ..Options::default() };
+    let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &options, &[]);
+    assert!(!outside.join("new.plist").exists(), "the file went through the link");
+    let step = report.steps.iter().find(|step| step.label == "keep").unwrap();
+    assert!(step.end == StepEnd::CouldNotRun && step.reason.contains("site") && step.reason.contains("link"), "{:?}: {}", step.end, step.reason);
+    assert_eq!(fs::read_link(into.join("alone")).unwrap(), *outside);
+    // where no link stands the artifact is kept, also a second time
+    fs::remove_file(into.join("site")).unwrap();
+    for _ in 0..2 {
+        let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &options, &[]);
+        assert_eq!(state_of(&report, "keep"), StepEnd::Collected);
+        assert_eq!(fs::read_to_string(into.join("site/new.plist")).unwrap(), "of the job");
+    }
+}
+
+/// The folder of `--collect` lies below the current one, which is a checkout of the person.
+#[test]
+fn a_git_folder_in_an_artifact_stays_out_of_the_checkout_and_comes_into_the_store() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: keep\n        uses: actions/upload-artifact@v4\n        with:\n          name: site\n          path: made\n          include-hidden-files: true\n";
+    let workflow = of(flow);
+    let plan = plan(&workflow, &workflow.jobs[0], Unknown::Block, Path::new("/there-is-none")).unwrap();
+    let mut fake = Fake::new("collect-git", Place::Guest, Vec::new());
+    fs::create_dir_all(fake.work.join("made/.git")).unwrap();
+    fs::write(fake.work.join("made/.git/config"), "of the job").unwrap();
+    fs::write(fake.work.join("made/page.html"), "of the job").unwrap();
+    let held = scratch("collect-git-into");
+    // below the current folder it is written as a relative path; the store is named by an absolute one
+    let relative = Path::new("../../target").join(held.file_name().unwrap());
+    fs::create_dir_all(relative.join("site/.git")).unwrap();
+    fs::write(relative.join("site/.git/config"), "of the person").unwrap();
+    let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &Options { collect: Some(relative.clone()), ..Options::default() }, &[]);
+    assert_eq!(fs::read_to_string(relative.join("site/.git/config")).unwrap(), "of the person");
+    assert_eq!(fs::read_to_string(relative.join("site/page.html")).unwrap(), "of the job");
+    let step = report.steps.iter().find(|step| step.label == "keep").unwrap();
+    assert!(step.end == StepEnd::Collected && step.reason.contains("1 file of a .git was left out"), "{:?}: {}", step.end, step.reason);
+    // another job of the same run gets the artifact as it is
+    let store = scratch("collect-git-store");
+    let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &Options { collect: Some(store.to_path_buf()), ..Options::default() }, &[]);
+    assert_eq!(state_of(&report, "keep"), StepEnd::Collected);
+    assert_eq!(fs::read_to_string(store.join("site/.git/config")).unwrap(), "of the job");
 }
