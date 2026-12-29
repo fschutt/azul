@@ -37,13 +37,20 @@ header! {
 
 choice! {
     /// The head as the node has it.
+    ///
+    /// `restores` counts for this space and not for the storage: it is the number of the newest restore whose signed record has a row for the space, and
+    /// 0 when there is none. Example: the storage was brought back from a copy once. A space that was in the copy says 1. A space that somebody made
+    /// afterwards says 0, because no signed record knows it, and its devices would wait for ever for a row that cannot exist.
+    ///
+    /// The number is only the server's word: a device that reads a higher one than it remembers asks for the signed record,
+    /// [`crate::verbs::Wanted::Restore`].
     #[derive(Copy)]
     HeadNow {
-        /// Nobody has written one yet.
-        1 Never,
+        /// There is no head: nobody has written one yet, or the space was still empty in the copy that a restore brought back. Then `restores` is higher
+        /// than before, and a device that knew files here learns from the record why they are gone.
+        1 Never { restores: RestoreEpoch },
         /// The body is the head, a reference to the newest entry of the space's log, and `hash` is `azlin_sync_node::HeadValue::hash` of it. What is
-        /// signed stands in the log and not here. `restores` says how often the metadata was brought back from a copy. It is only the server's word:
-        /// a device that reads a higher number than before asks for the signed record, [`crate::verbs::Wanted::Restore`].
+        /// signed stands in the log and not here.
         2 At { number: HeadNumber, hash: HeadHash, restores: RestoreEpoch },
     }
 }
@@ -52,7 +59,7 @@ impl HeadNow {
     /// The body that goes with it: the head, when there is one.
     pub const fn body(&self) -> BodyLength {
         match self {
-            HeadNow::Never => BodyLength::None,
+            HeadNow::Never { .. } => BodyLength::None,
             HeadNow::At { .. } => BodyLength::UpTo(HEAD_MOST),
         }
     }
@@ -114,6 +121,7 @@ header! {
     HeadCasAnswer {
         1 must number: HeadNumber,
         2 must hash: HeadHash,
+        /// The newest restore of this space, as in [`HeadNow`].
         3 must restores: RestoreEpoch,
         4 must time: LeaderTime,
     }
@@ -176,6 +184,7 @@ header! {
         1 must number: HeadNumber,
         2 must time: LeaderTime,
         3 must writer: Writer,
+        /// The newest restore of this space when the head was written, as in [`HeadNow`].
         4 must restores: RestoreEpoch,
         /// Until when a lock keeps it.
         5 must locked: Setting<LeaderTime>,
@@ -239,7 +248,8 @@ choice! {
     /// What became of a restore.
     #[derive(Copy)]
     Restored {
-        /// The space has a new head, with the value of the head `from`.
+        /// The space has a new head, with the value of the head `from`. `restores` is the number of this restore, whose signed record has a row for
+        /// the space.
         1 Now { number: HeadNumber, hash: HeadHash, from: HeadNumber, restores: RestoreEpoch, time: LeaderTime },
         /// The space had no head at that time.
         2 BeforeTheFirst { first: LeaderTime },

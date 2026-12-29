@@ -82,7 +82,7 @@ macro_rules! foreign_number {
 foreign_number! {
     /// The number of an entry in the log of a metadata group; 0 is "no entry yet".
     LogIndex = u64,
-    /// How often the metadata was brought back from a copy; 0 is "never".
+    /// The number of a restore; 0 is "none". Which one is meant beside the head of a space says [`crate::verbs::HeadNow`].
     RestoreEpoch = u64,
     /// The place of an entry in the team log or in the chain of a space.
     ChainSeq = u64,
@@ -197,6 +197,8 @@ id! {
     StripeId = 16,
     /// The BLAKE3 hash of a stripe or of a shard.
     ShardHash = 32,
+    /// A hash of the tree over the rows of a restore. It is SHA-384, `azlin_merkle::TreeAlg::Sha384`, and there is no field for another one.
+    TreeHash = 48,
     /// A hash over a part of the list of spaces, see [`crate::verbs::SpaceRange`].
     Fingerprint = 32,
     /// The public key of a chip on P-256 as SEC1 writes it without compression: the byte 4 and the two coordinates.
