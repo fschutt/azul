@@ -462,7 +462,8 @@ fn a_false_checkpoint_does_not_lead_past_the_good_ones() {
     });
     let false_one = world.taken(&false_one);
     assert_eq!(world.goes_on(&note, &false_one), GoesOn::Yes);
-    let ours = world.walk(&note, &false_one, Walk::remember).unwrap();
+    let ours = world.walk(&note, &false_one, |walk| walk.remember());
+    let ours = ours.unwrap();
     world.bob_is_out_and_the_new_key_names(&first);
     let part = world.part(&ours, &world.taken(&first)).unwrap();
     assert!(counts_up_to(&part, &good), "{:?}", part.ours);
