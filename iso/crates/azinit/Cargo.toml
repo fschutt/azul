@@ -104,6 +104,8 @@ azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# randomness for the credentials that the tests of the door make
+azlin-keys = { workspace = true }
 # the pins and source scans of the tests (ARCH27 RF12); the admin documents the node writes,
 # decoded strictly (azlin-proto src/admin_doc.rs)
 azlin-proto = { workspace = true, features = ["approvals", "pins", "strict-docs"] }

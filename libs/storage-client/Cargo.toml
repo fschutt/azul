@@ -31,6 +31,8 @@ azlin-mesh = { path = "../mesh" }
 azlin-regbase = { path = "../regbase" }
 # The ids of a space, of a device and of a restore, and the hash.
 azlin-seams = { path = "../seams" }
+# The signed entry that a head points to.
+azlin-space-log = { path = "../space-log" }
 # The newest head that this device has seen.
 azlin-sync-node = { path = "../sync-node" }
 azlin-wire = { path = "../wire" }
