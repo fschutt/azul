@@ -29,27 +29,29 @@ pub enum Voucher {
 }
 
 /// What signing a list gave.
-#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Signature {
     /// The text of the file [`NAME`].
+    #[cfg(feature = "mesh")]
     Made(String),
     /// This machine is in no network, so its signature would say nothing to another one.
     NoNetwork,
 }
 
-/// Why nobody vouches for a list.
-#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+/// Why nobody vouches for a list. A build without the mesh knows no machine, so it cannot tell more than the first two.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unvouched {
     NotSigned,
     /// This machine is in no network and knows nobody.
     NoNetwork,
     /// The machine that signed is not in the network of this one.
+    #[cfg(feature = "mesh")]
     Stranger,
     /// The signature is not one of this list.
+    #[cfg(feature = "mesh")]
     Changed(String),
     /// The list of the members of this machine cannot be read.
+    #[cfg(feature = "mesh")]
     Unknown(String),
 }
 
@@ -57,7 +59,10 @@ impl Unvouched {
     /// Whether a person can take the files all the same. A signature that is there and wrong says that somebody changed something.
     pub fn is_for_a_person(&self) -> bool {
         match self {
-            Unvouched::NotSigned | Unvouched::NoNetwork | Unvouched::Stranger => true,
+            Unvouched::NotSigned | Unvouched::NoNetwork => true,
+            #[cfg(feature = "mesh")]
+            Unvouched::Stranger => true,
+            #[cfg(feature = "mesh")]
             Unvouched::Changed(_) | Unvouched::Unknown(_) => false,
         }
     }
@@ -68,8 +73,11 @@ impl fmt::Display for Unvouched {
         match self {
             Unvouched::NotSigned => f.write_str("the list of its files is not signed"),
             Unvouched::NoNetwork => f.write_str("this machine is in no network, so it knows no machine that could have signed the list of its files"),
+            #[cfg(feature = "mesh")]
             Unvouched::Stranger => f.write_str("the list of its files is signed by a machine that is not in your network"),
+            #[cfg(feature = "mesh")]
             Unvouched::Changed(why) => write!(f, "the list of its files was changed after it was signed: {why}"),
+            #[cfg(feature = "mesh")]
             Unvouched::Unknown(why) => write!(f, "the machines of your network cannot be read: {why}"),
         }
     }
