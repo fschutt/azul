@@ -249,7 +249,7 @@ fn a_copy_comes_back_where_the_workspace_was_damaged() {
 /// On the second computer of a person only the list says who he is: the workspace names the account of the first one.
 #[test]
 fn a_copy_of_a_shared_workspace_is_the_one_of_the_person_who_made_it() {
-    use crate::team_file::{Place, TeamFile};
+    use crate::team_file::{Place, Standing, TeamFile};
 
     let (from, code, copies) = lab();
     let account = recovery::load(from.path()).unwrap().unwrap().account;
@@ -277,7 +277,9 @@ fn a_copy_of_a_shared_workspace_is_the_one_of_the_person_who_made_it() {
         write(&team);
         make().map(|made| made.shared).unwrap_err().key
     };
-    assert_eq!(refused(TeamFile { ended: true, ..team.clone() }), "azworkspace-team-ended");
+    for standing in [Standing::Closed, Standing::Out] {
+        assert_eq!(refused(TeamFile { standing, ..team.clone() }), "azworkspace-team-ended");
+    }
     assert_eq!(refused(TeamFile { account: "another".to_string(), ..team.clone() }), "azworkspace-team-other-account");
     assert_eq!(refused(TeamFile { member: "cc".repeat(16), ..team }), "azworkspace-copy-no-workspace");
 }

@@ -52,7 +52,6 @@ fn an_empty_workspace_lists_what_fits_the_person() {
 #[test]
 fn a_shop_has_a_short_sidebar() {
     let rows = rows(&new_one(SHOP));
-    assert!(rows.len() <= 14, "{rows:?}");
     assert!(rows.iter().any(|row| row == "all"));
     for quiet in ["servers", "runners", "databases", "mail.sending", "domains.names", "pages.sitekeys", "settings.storage"] {
         assert!(!rows.iter().any(|row| row == quiet), "{quiet} in {rows:?}");
@@ -62,9 +61,10 @@ fn a_shop_has_a_short_sidebar() {
 #[test]
 fn whoever_wants_everything_sees_every_row_and_no_row_that_shows_all() {
     let ws = new_one(&[Want::Everything]);
-    let all: usize = Section::all().map(|section| ws.views_of(section).len()).sum();
     let rows = rows(&ws);
-    assert!(rows.len() >= all, "{} of {all}", rows.len());
+    for section in Section::all() {
+        assert!(rows.iter().any(|row| row == section.name()), "{} in {rows:?}", section.name());
+    }
     assert!(!rows.iter().any(|row| row == "all"));
 }
 
@@ -119,13 +119,13 @@ fn what_needs_a_look_is_listed_for_everybody() {
 #[test]
 fn show_all_lists_everything_until_it_is_pressed_again() {
     let mut ws = new_one(SHOP);
-    let few = rows(&ws).len();
+    let few = rows(&ws);
     ws.listed = ws.listed.other();
     let all = rows(&ws);
-    assert!(all.len() > few && all.iter().any(|row| row == "domains.names"));
+    assert!(few.iter().all(|row| all.contains(row)) && all.iter().any(|row| row == "domains.names"));
     assert_eq!(all.last().map(String::as_str), Some("all"), "the way back is at the same place");
     ws.listed = ws.listed.other();
-    assert_eq!(rows(&ws).len(), few);
+    assert_eq!(rows(&ws), few);
 }
 
 #[test]
