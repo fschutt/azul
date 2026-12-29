@@ -1,0 +1,28 @@
+[package]
+name = "azlin-wire"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The fields of every question and every answer of the storage protocol azlin/1, once for both sides: the storage server
+    and the client read and write the same types. No socket, no file, no setting; builds for wasm32.
+"""
+publish = false
+
+[lib]
+name = "azlin_wire"
+path = "src/lib.rs"
+
+[dependencies]
+# The one codec of the headers.
+azlin-cbor = { path = "../cbor" }
+# The verbs, the statuses and the frame in front of a header.
+azlin-contract = { path = "../contract" }
+# The bodies of `hello` and `refresh`.
+azlin-creds = { path = "../creds" }
+# "There", "not there" and "not known" stay three answers over the wire.
+azlin-known = { path = "../known" }
+azlin-regbase = { path = "../regbase" }
+thiserror = "2"

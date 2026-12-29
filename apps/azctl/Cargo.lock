@@ -51,17 +51,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "aes"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
+dependencies = [
+ "cipher 0.5.2",
+ "cpubits",
+ "cpufeatures 0.3.1",
+]
+
+[[package]]
 name = "aes-gcm"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
 dependencies = [
  "aead 0.5.2",
- "aes",
+ "aes 0.8.4",
  "cipher 0.4.4",
- "ctr",
- "ghash",
+ "ctr 0.9.2",
+ "ghash 0.5.1",
  "subtle",
+]
+
+[[package]]
+name = "aes-gcm"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
+dependencies = [
+ "aead 0.6.1",
+ "aes 0.9.4",
+ "cipher 0.5.2",
+ "ctr 0.10.1",
+ "ctutils",
+ "ghash 0.6.0",
 ]
 
 [[package]]
@@ -508,13 +533,18 @@ dependencies = [
  "async-trait",
  "aws-lc-rs",
  "azinit",
+ "azlin-content",
+ "azlin-creds",
  "azlin-crypto",
+ "azlin-known",
  "azlin-pair",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
  "azlin-proto",
+ "azlin-run-program",
  "azlin-tax",
  "azlin-token",
+ "azlin-wire",
  "base64 0.22.1",
  "blake3",
  "brotli",
@@ -566,8 +596,14 @@ dependencies = [
  "anyhow",
  "async-trait",
  "aws-lc-rs",
+ "azlin-beneath",
+ "azlin-content",
+ "azlin-creds",
+ "azlin-known",
  "azlin-mesh",
  "azlin-proto",
+ "azlin-sync-node",
+ "azlin-wire",
  "base64 0.22.1",
  "blake3",
  "brotli",
@@ -584,6 +620,7 @@ dependencies = [
  "log",
  "mimalloc",
  "n0-dns-resolver",
+ "noq",
  "openraft",
  "postcard",
  "rcgen",
@@ -675,8 +712,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-cbor"
+version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-chain"
+version = "0.1.0"
+dependencies = [
+ "azlin-keys",
+ "azlin-seams",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-contain"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-content"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-crypto",
+ "azlin-keys",
+ "zeroize",
+]
 
 [[package]]
 name = "azlin-contract"
@@ -696,10 +760,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-creds"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-keys",
+ "azlin-regbase",
+ "azlin-seams",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-crypto"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
+ "aes-gcm 0.10.3",
  "argon2",
  "blake3",
  "blowfish",
@@ -748,6 +825,20 @@ version = "0.1.0"
 dependencies = [
  "azul-dll",
 ]
+
+[[package]]
+name = "azlin-keys"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-crypto",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-known"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-localai"
@@ -872,11 +963,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-regbase"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-seams",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-run-program"
 version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-seams"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 
@@ -917,6 +1030,15 @@ version = "0.1.0"
 dependencies = [
  "azlin-storage",
  "azul-dll",
+]
+
+[[package]]
+name = "azlin-sync-node"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-seams",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -966,6 +1088,18 @@ name = "azlin-trust"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "azlin-wire"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-contract",
+ "azlin-creds",
+ "azlin-known",
+ "azlin-regbase",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1795,6 +1929,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
 dependencies = [
  "cipher 0.4.4",
+]
+
+[[package]]
+name = "ctr"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
+dependencies = [
+ "cipher 0.5.2",
 ]
 
 [[package]]
@@ -2656,7 +2799,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
 dependencies = [
  "opaque-debug",
- "polyval",
+ "polyval 0.6.2",
+]
+
+[[package]]
+name = "ghash"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
+dependencies = [
+ "polyval 0.7.3",
 ]
 
 [[package]]
@@ -4970,9 +5122,9 @@ checksum = "9737e026353e5cd0736f98eddae28665118eb6f6600902a7f50db585621fecb6"
 
 [[package]]
 name = "noq"
-version = "1.3.0"
+version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b78be567e796cfa74bb9bdc4117790af2d505eb887019cf8803244353eb09d89"
+checksum = "89e91d0e85b20fd0d66cada5764e57c072812060005b731d4aa9513a11027753"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -4992,11 +5144,11 @@ dependencies = [
 
 [[package]]
 name = "noq-proto"
-version = "1.3.0"
+version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c1e5b6fe668491eca022f745a0a9402585626c73a7b839b3424ace15d6a9c8f"
+checksum = "554fa94a7dd9ef63d7b2dbf7d851466945d4ee6a0f76f512dba1f3a406d2a872"
 dependencies = [
- "aes-gcm",
+ "aes-gcm 0.11.1",
  "aws-lc-rs",
  "bytes",
  "derive_more 2.1.1",
@@ -5010,7 +5162,6 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "sorted-index-buffer",
  "thiserror 2.0.21",
  "tinyvec",
  "tracing",
@@ -5019,9 +5170,9 @@ dependencies = [
 
 [[package]]
 name = "noq-udp"
-version = "1.3.0"
+version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dc50afea61aff926e150a36c31f06094608848e114a3fe667d76ec233163b1c"
+checksum = "644078bb3d5ba45fcc5319a86bef2edcfbfd513affa0ac0a4d81a0d7a9079684"
 dependencies = [
  "cfg_aliases",
  "libc",
@@ -5642,6 +5793,17 @@ dependencies = [
  "cpufeatures 0.2.17",
  "opaque-debug",
  "universal-hash 0.5.1",
+]
+
+[[package]]
+name = "polyval"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
+dependencies = [
+ "cpubits",
+ "cpufeatures 0.3.1",
+ "universal-hash 0.6.1",
 ]
 
 [[package]]
@@ -6948,12 +7110,6 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "sorted-index-buffer"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea06cc588e43c632923a55450401b8f25e628131571d4e1baea1bdfdb2b5ed06"
 
 [[package]]
 name = "spez"

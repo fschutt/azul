@@ -635,14 +635,14 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs is one cfg_aliases! call (wasm_browser); no files, env or processes"
-reviewed = ["1.3.0:84adb829fa789e5f746626f7ad072207289ec32addd9027e1ab666929fb91966"]
+reviewed = ["1.7.0:84adb829fa789e5f746626f7ad072207289ec32addd9027e1ab666929fb91966"]
 
 [crate."noq-udp"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs is one cfg_aliases! call (apple, bsd, solarish, apple datapath, wasm_browser, posix_minimal); no files, env or processes"
-reviewed = ["1.3.0:61c63ceb15b8995c022f09d53e0502141bb160fedfa7bdf59522f58e1122815c"]
+reviewed = ["1.7.0:61c63ceb15b8995c022f09d53e0502141bb160fedfa7bdf59522f58e1122815c"]
 
 [crate."num-bigint-dig"]  # build-script
 allow = true

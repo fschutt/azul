@@ -1,0 +1,44 @@
+[package]
+name = "azlin-client"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The one client of an Azlin storage server over the protocol azlin/1: the connection and the proof of the server, the calls
+    with typed questions and answers, the journal of an upload, and the newest state that this device has seen. For the apps
+    and for azctl; no libazul.
+"""
+publish = false
+
+[lib]
+name = "azlin_client"
+path = "src/lib.rs"
+
+[dependencies]
+azlin-content = { path = "../content" }
+azlin-contract = { path = "../contract" }
+azlin-creds = { path = "../creds" }
+azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
+azlin-known = { path = "../known" }
+# The server proves its key for this one connection.
+azlin-mesh = { path = "../mesh" }
+azlin-regbase = { path = "../regbase" }
+# The newest head that this device has seen.
+azlin-sync-node = { path = "../sync-node" }
+azlin-wire = { path = "../wire" }
+bytes = "1"
+# QUIC, in the version that iroh brings into this workspace. Who does the cryptography is the choice of the program, so neither
+# `ring` nor `aws-lc-rs` is named here: the apps have ring (through iroh), azctl has aws-lc-rs and refuses ring.
+noq = { version = "1.7", default-features = false, features = ["rustls", "runtime-tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+# A folder and a closed port of each test alone.
+azlin-testroom = { path = "../testroom" }
+# The provider that the apps hand in.
+azlin-tls = { path = "../tls", features = ["quic"] }
+noq = { version = "1.7", default-features = false, features = ["ring"] }
