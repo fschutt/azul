@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     log::{
-        log_test::{forge, forge_as_of, forge_loose, key, put_line},
+        log_test::{forge, forge_as_of, forge_loose, key, put_line, put_line_of_another_history},
         Line,
     },
     space::Moment,
@@ -429,4 +429,85 @@ fn whoever_signs_lines_that_do_not_follow_is_taken_out_and_the_log_goes_on() {
     log.append("three").unwrap();
     assert_eq!(texts(&log.read(1, 10).unwrap()), ["one", "two", "three"]);
     assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "two", "three"]);
+}
+
+/// Anna wrote a line in a history of the space that gave way to another one, and the key of then has the same number as a key of now. The line is not passed
+/// over: the log ends before it, and it is said whose line it is. When the key is there everybody reads the line. A line whose key never comes stops the
+/// others only as long as its writer writes here.
+#[test]
+fn a_line_whose_key_is_missing_is_not_taken_for_no_text() {
+    let dir = folder();
+    let (owner, space, anna) = two(&dir);
+    let mine = space.log("web").unwrap();
+    mine.append("one").unwrap();
+    let key = azul_storage::crypto::DriveKey::from_bytes([9; 32]);
+    put_line_of_another_history(&mine, &anna, &key, "by Anna");
+    let her_id = owner.members().unwrap().into_iter().find(|one| one.name == "anna").map(|one| one.id);
+    for log in [&mine, &fresh(&dir, &owner).log("web").unwrap()] {
+        assert!(matches!(log.read(1, 10), Err(DriveError::NotArrived { .. })));
+        assert_eq!(log.held_up_by().unwrap(), her_id);
+    }
+    // Her own computer has the key, and looks into the log.
+    anna.space("books", false).unwrap().share_stray(&key).unwrap();
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "by Anna"]);
+    assert_eq!(texts(&fresh_named(&dir, &owner, "tablet").log("web").unwrap().read(1, 10).unwrap()), ["one", "by Anna"]);
+    assert_eq!(mine.append("two").unwrap(), 3);
+    put_line_of_another_history(&mine, &anna, &azul_storage::crypto::DriveKey::from_bytes([8; 32]), "under a key of nobody");
+    assert!(mine.read(1, 10).is_err());
+    space.revoke("anna").unwrap();
+    let again = owner.space("books", false).unwrap();
+    assert_eq!(texts(&again.log("web").unwrap().read(1, 10).unwrap()), ["one", "by Anna", "two"]);
+}
+
+/// Anna and Ben are managers, and neither has a network. Anna puts Cleo out, Ben puts Dora out, and each computer makes a new key with the number 2 and writes
+/// a line under it. When the folders come together one of the two keys is given up. Nobody's line is lost with it.
+fn two_change_the_key_at_the_same_time(is_ben_first: bool) {
+    let dir = folder();
+    let (annas, bens) = (Computer::new(dir.path(), "Anna"), Computer::new(dir.path(), "Ben"));
+    let anna = annas.connect().unwrap();
+    let space = anna.space("books", true).unwrap();
+    drop(bens.join(&anna.invite_member("Ben").unwrap()).unwrap());
+    space.grant("Ben", Role::Manager).unwrap();
+    for name in ["Cleo", "Dora"] {
+        drop(Computer::new(dir.path(), name).join(&anna.invite_member(name).unwrap()).unwrap());
+        space.grant(name, Role::Editor).unwrap();
+    }
+    let logs = ["a", "b"];
+    let look = |computer: &Computer| {
+        let space = computer.connect().unwrap().space("books", false).unwrap();
+        logs.map(|log| space.log(log).and_then(|log| log.read(1, 9)).map(|lines| lines.into_iter().map(|line| line.text).collect::<Vec<_>>()))
+    };
+    for log in logs {
+        space.log(log).unwrap().append("one").unwrap();
+    }
+    assert!(look(&bens).iter().all(Result::is_ok));
+    let copy = TempDir::new("space-kit-copy");
+    copy_tree(dir.path(), copy.path());
+    let bens = bens.at_copy(copy.path());
+    let his = bens.connect().unwrap().space("books", false).unwrap();
+    his.revoke("Dora").unwrap();
+    his.log("b").unwrap().append("by Ben").unwrap();
+    space.revoke("Cleo").unwrap();
+    space.log("a").unwrap().append("by Anna").unwrap();
+
+    come_together(copy.path(), dir.path(), is_ben_first);
+    let computers = [annas.at_copy(dir.path()), bens.at_copy(dir.path())];
+    // Each of them looks some times, as programs do that are open. What waits for the other computer is an error until then.
+    for _ in 0..4 {
+        computers.iter().for_each(|computer| drop(look(computer)));
+    }
+    for (computer, name) in computers.iter().zip(["Anna", "Ben"]) {
+        let [a, b] = look(computer).map(|lines| lines.unwrap_or_else(|why| panic!("{name}, Ben first: {is_ben_first}: {why}")));
+        assert_eq!((a, b), (vec!["one".to_string(), "by Anna".into()], vec!["one".to_string(), "by Ben".into()]), "{name}, Ben first: {is_ben_first}");
+    }
+}
+
+#[test]
+fn a_line_under_a_key_that_was_given_up_is_not_lost() {
+    two_change_the_key_at_the_same_time(false);
+}
+
+#[test]
+fn a_line_under_a_key_that_was_given_up_is_not_lost_when_the_other_one_arrives_first() {
+    two_change_the_key_at_the_same_time(true);
 }

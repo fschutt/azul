@@ -35,6 +35,10 @@
 //! **Lines of version 1** did not name a state. They count in a space that was made in version 1 of the account, where they lie before the first line
 //! that names one. The first manager who opens such a space with this version notes the logs that are there. From then on it has no other old ones.
 //!
+//! **The key of a line** is the one that the space had in the state which the line names. When that state is of a history that gave way to another one, the key
+//! is looked for among the keys of such histories ([`Space::strays`]), and whoever finds it puts it where all find it. A line whose key is nowhere is not
+//! passed over: the log ends before it while the device that signed it writes here.
+//!
 //! Whatever is decided by the lines of a log is decided with the ids, the role and the rank of each ([`Line`]), never with the
 //! name of the writer or the rank it has today: a name can be given again, an id cannot.
 //!
@@ -121,6 +125,27 @@ enum Text {
     Nothing,
     /// The key that it was written with is in the file `file`, which is still on its way.
     NotArrived { file: String },
+    /// It was written in a history of the space that gave way to another one, and this device has not found the key of then. Whoever signed it has that key,
+    /// or made it up.
+    KeyIsElsewhere,
+}
+
+/// Which history of the space a line was written in, by the state that it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum History {
+    /// The one that holds: the key of the line is the one that the list has under this number.
+    Holds,
+    /// Another one, or none that ever was. Example: Anna and Ben each put somebody out without a network, and each computer made a key with the number 2.
+    /// When the lists meet, the key 2 of Anna holds. The lines that Ben wrote are under the other key 2 ([`Space::strays`]).
+    GaveWay,
+}
+
+/// What reading comes to.
+enum Reading {
+    Lines(Vec<Line>),
+    /// The text of the line `number` is under a key that this device has not found, and `by`, who signed it, still writes here: that device can open it, so
+    /// the key can come. The log ends before it until then, or until that device is out.
+    Held { number: u64, by: DeviceId },
 }
 
 /// The longest line, in bytes.
@@ -738,11 +763,13 @@ impl Log<'_> {
         for (key, bytes) in lost {
             let body = parts(&bytes).and_then(|(raw, _)| serde_json::from_slice::<Body>(&raw).ok());
             let said = match body.and_then(|body| Some((body.number, body.epoch?, body.text?))) {
-                Some((number, epoch, text)) => self.space.ready().and_then(|ready| match self.text_of(number, epoch, &text, &ready) {
+                Some((number, epoch, text)) => self.space.ready().and_then(|ready| match self.text_of(number, (epoch, &text), History::GaveWay, &ready, &mut None)? {
                     Text::Is(text) => self.write(Some(&text), None).number().map(|_| any = true),
-                    // The history in which the space had this key was given up, and the key with it.
+                    // It never was a text.
                     Text::Nothing => Ok(()),
                     Text::NotArrived { file } => Err(not_arrived(&file)),
+                    // What a person wrote is not forgotten because a key is missing now.
+                    Text::KeyIsElsewhere => Err(self.key_is_elsewhere(number)),
                 }),
                 None => Ok(()),
             };
@@ -1150,8 +1177,30 @@ impl Log<'_> {
             return Ok(None);
         }
         let (_, walk) = self.to_the_end()?;
-        let Some((_, device)) = walk.loose.or(walk.cut) else { return Ok(None) };
+        let device = match walk.loose.or(walk.cut) {
+            Some((_, device)) => device,
+            None => match self.first_held()? {
+                Some(device) => device,
+                None => return Ok(None),
+            },
+        };
         self.space.facts(|_, people| Ok(people.devices.get(&device).map(|device| hex(device.member.as_bytes()))))
+    }
+
+    /// Who signed the first line whose key is not found.
+    fn first_held(&self) -> Result<Option<DeviceId>> {
+        let mut from = 1;
+        loop {
+            match self.read_or_held(from, PAGE_MAX)? {
+                Reading::Held { by, .. } => return Ok(Some(by)),
+                Reading::Lines(lines) if lines.len() < PAGE_MAX => return Ok(None),
+                Reading::Lines(lines) => from = lines.last().map_or(from, |last| last.number) + 1,
+            }
+        }
+    }
+
+    fn key_is_elsewhere(&self, number: u64) -> DriveError {
+        DriveError::NotArrived { key: self.key_of(number), what: "the key of this line" }
     }
 
     /// The mark of the place `number`: its running hash, which holds every place before it. A reader that keeps it sees when the log is another one:
@@ -1318,20 +1367,30 @@ impl Log<'_> {
     /// # Errors
     ///
     /// `Corrupt` for a line that is missing or was exchanged, and for a log that is another one than this device has read; `NotArrived` for a line whose
-    /// key is still on its way: the file with the older keys of the space is not there yet; `Denied` for a member that does not read.
+    /// key is still on its way: the file with the older keys of the space is not there yet, or the line was written in a history of the space that gave way
+    /// to another one, and the device that wrote it has not brought the key ([`Log::held_up_by`] says whose it is); `Denied` for a member that does not read.
     pub fn read(&self, from: u64, count: usize) -> Result<Vec<Line>> {
+        match self.read_or_held(from, count)? {
+            Reading::Lines(lines) => Ok(lines),
+            Reading::Held { number, .. } => Err(self.key_is_elsewhere(number)),
+        }
+    }
+
+    fn read_or_held(&self, from: u64, count: usize) -> Result<Reading> {
         let from = from.max(1);
         let count = count.min(PAGE_MAX);
         if self.name == AUDIT {
-            return Ok(self.space.audit()?.into_iter().filter(|l| l.number >= from).take(count).collect());
+            return Ok(Reading::Lines(self.space.audit()?.into_iter().filter(|l| l.number >= from).take(count).collect()));
         }
         let mut ready = self.space.ready()?;
         let mut out = Vec::new();
         if count == 0 {
-            return Ok(out);
+            return Ok(Reading::Lines(out));
         }
+        let (mut strays, mut held) = (None, None);
         let (known, walk) = self.go_over(|known| {
             out.clear();
+            held = None;
             self.walk(known, self.point(known, from - 1), u64::MAX, Leaves::Copies, &mut |line, writer, at| {
             let (Kind::New { text: Some((epoch, text)), .. } | Kind::Old { epoch, text, .. }) = &line.kind else { return Ok(true) };
             if at.lines < from {
@@ -1340,7 +1399,8 @@ impl Log<'_> {
             if *epoch > ready.epoch {
                 ready = self.space.ready()?;
             }
-            match self.text_of(at.lines, *epoch, text, &ready) {
+            let history = if matches!(line.kind, Kind::New { chain: 0, .. }) { History::GaveWay } else { History::Holds };
+            match self.text_of(at.lines, (*epoch, text), history, &ready, &mut strays)? {
                 Text::Is(text) => {
                     let Writer { name: by, role, rank } = writer;
                     let (member, device) = (hex(line.member.as_bytes()), hex(line.device.as_bytes()));
@@ -1349,25 +1409,54 @@ impl Log<'_> {
                 Text::Nothing => {}
                 // A log without its older lines looks like a shorter one, and whoever goes by it decides something else than the others.
                 Text::NotArrived { file } => return Err(not_arrived(&file)),
+                // The same. But whoever does not write here any more brings no key, and stops nobody.
+                Text::KeyIsElsewhere => {
+                    if self.space.facts_known(|chain, people| writes_now(chain, people, &line.device, &line.member)) {
+                        held = Some((at.lines, line.device));
+                        return Ok(false);
+                    }
+                }
             }
             Ok(out.len() < count)
             })
         })?;
+        if let Some((number, by)) = held {
+            return Ok(Reading::Held { number, by });
+        }
         if walk.is_end {
             self.check_end(&known, &walk)?;
         }
-        Ok(out)
+        Ok(Reading::Lines(out))
     }
 
-    fn text_of(&self, number: u64, epoch: u32, text: &str, ready: &Ready) -> Text {
-        let under = match ready.key_of(epoch) {
-            KeyOf::Is(key) => line_key(key),
-            KeyOf::NotArrived { file } => return Text::NotArrived { file: file.to_string() },
-            KeyOf::Unknown => return Text::Nothing,
+    /// What the sealed text of a line says, under the key of the epoch beside it. `strays`: the keys of histories that gave way, once they were looked for.
+    fn text_of(&self, number: u64, (epoch, text): (u32, &str), history: History, ready: &Ready, strays: &mut Option<Vec<DriveKey>>) -> Result<Text> {
+        let at = self.key_of(number);
+        let open = |key: &DriveKey| {
+            let text = unb64(&at, text).and_then(|sealed| unseal(&at, &*line_key(key), &self.context(number), &sealed)).ok()?;
+            Some(String::from_utf8(text.to_vec()).map_or(Text::Nothing, Text::Is))
         };
-        let key = self.key_of(number);
-        let text = unb64(&key, text).and_then(|sealed| unseal(&key, &*under, &self.context(number), &sealed)).ok();
-        text.and_then(|text| String::from_utf8(text.to_vec()).ok()).map_or(Text::Nothing, Text::Is)
+        let under_the_listed = match ready.key_of(epoch) {
+            KeyOf::Is(key) => open(key),
+            KeyOf::NotArrived { file } => return Ok(Text::NotArrived { file: file.to_string() }),
+            KeyOf::Unknown => None,
+        };
+        match (under_the_listed, history) {
+            (Some(text), History::Holds | History::GaveWay) => return Ok(text),
+            (None, History::Holds) => return Ok(Text::Nothing),
+            (None, History::GaveWay) => {}
+        }
+        if strays.is_none() {
+            *strays = Some(self.space.strays()?);
+        }
+        for key in strays.iter().flatten() {
+            if let Some(text) = open(key) {
+                // drop: a drive can take no file from a viewer, and then the device of somebody who writes does it
+                let _ = self.space.share_stray(key);
+                return Ok(text);
+            }
+        }
+        Ok(Text::KeyIsElsewhere)
     }
 
     /// Whether this log has a line from after the last time that somebody lost something: a role in the space or a part of it, a rank, a device, the

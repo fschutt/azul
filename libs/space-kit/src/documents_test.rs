@@ -620,19 +620,6 @@ fn a_line_stays_when_the_list_it_names_is_exchanged_for_another_one() {
     assert_eq!((texts(&mut anna).len(), texts(&mut w.doc(&services[0]))[2].clone()), (3, Some("three".into())));
 }
 
-/// The files below `from` come to lie in `to`. Where both have one, that of `from` counts, or the one that is there.
-fn come_together(from: &std::path::Path, to: &std::path::Path, is_from_first: bool) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let (path, target) = entry.map(|entry| (entry.path(), to.join(entry.file_name()))).unwrap();
-        if path.is_dir() {
-            come_together(&path, &target, is_from_first);
-        } else if is_from_first || !target.exists() {
-            std::fs::copy(path, target).unwrap();
-        }
-    }
-}
-
 /// Anna and Ben are managers, and neither has a network. Anna puts Cleo out and writes in "letter". Ben puts Dora out and writes in "plan". Each of the two
 /// computers has made a new key, and each key was sealed for somebody who is out by the list of the other computer. Then the two folders come together.
 fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
@@ -657,7 +644,7 @@ fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
     space.revoke("Cleo").unwrap();
     doc(&w.anna, "letter").add(1, b"by Anna").unwrap();
 
-    come_together(copy.path(), w.root.path(), is_ben_first);
+    crate::tests::come_together(copy.path(), w.root.path(), is_ben_first);
     let pcs = [w.computers[0].at_copy(w.root.path()), bens.at_copy(w.root.path())];
     // Each of them looks some times, as programs do that are open.
     for _ in 0..3 {
