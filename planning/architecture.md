@@ -1860,6 +1860,9 @@ against growing one box further.
     gets the record and only the rows that it may see, each with the proof that it stands in the tree. So a guest does not
     learn which other spaces there are. A row that is missing means that this restore does not cover the chain or the
     space, and the device goes on refusing what is older than its own.
+  - The head of a space carries the number of the newest restore that has a row for the log of this space, and 0 when
+    there is none. So a space that somebody makes after the restore begins with 0. The signed head of a team log or a
+    space chain carries the number of the metadata group's newest restore.
   - Devices re-anchor every one of them and send again whatever they hold beyond them (V3), so chat never reuses a
     sequence number and no fork appears.
   - The payments service submits again every entitlement it issued after the snapshot's time.
@@ -3952,9 +3955,10 @@ and a duplicate is recognized by its index.
   - Peers are found through `peer_online` and the iroh ids devices publish (`p2p_id`, 5.3).
 - **A head never goes backwards.** A device refuses a space head older than the newest it has seen. The only way back
   is an announced restore (`restore_as_of` for one space, the off-site copy for a server). The metadata group writes the
-  record of it and the operator signs it with the map key; devices heal from that announcement only. A restore from the off-site copy re-anchors every position at once through its restore
-  record (2.17), and the head of a space may then point only to the entry that the record names. An owner who sets one
-  space back to yesterday needs none of this: he writes an ordinary new entry with yesterday's files.
+  record of it and the operator signs it with the map key; devices heal from that announcement only. A restore from the
+  off-site copy re-anchors every position at once through its restore record (2.17), and the head of a space may then
+  point only to the entry that the record names. An owner who sets one space back to yesterday needs none of this: he
+  writes an ordinary new entry with yesterday's files.
 - **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
   with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
   one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has

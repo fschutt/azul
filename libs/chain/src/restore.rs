@@ -63,9 +63,7 @@ use core::num::NonZeroU64;
 use azlin_merkle::{
     verify_inclusion, Hash, InclusionProof, LeafIndex, MemStore, Tree, TreeAlg, TreeError, TreeSize,
 };
-use azlin_seams::{
-    mutant, ChainSeq, Domain, Hash48, KeyId, RestoreEpoch, SigAlg, SpaceId, Stamp, VerifyError,
-};
+use azlin_seams::{mutant, ChainSeq, Domain, Hash48, RestoreEpoch, SpaceId, Stamp, VerifyError};
 
 use crate::entry::{Alarm, ChainId, ChainKind, Head};
 use crate::link::RefusalClass;
@@ -223,11 +221,11 @@ pub enum RestoreSigner {
 pub struct RestoreSig {
     /// Which key claims to have signed.
     pub by: RestoreSigner,
-    /// The id of that key.
-    pub key: KeyId,
-    /// The algorithm of the signature.
-    pub alg: SigAlg,
-    /// The signature bytes.
+    /// The name of that key: SHA-384 over the public key. For the map key it is the name that the map
+    /// itself has for it.
+    pub key: Hash48,
+    /// The signature: the set of the two signatures of suite 3 as bytes, as `SigSet::to_bytes` of
+    /// libs/crypto writes them. The suite stands in these bytes, so it is said in no other place.
     pub sig: Vec<u8>,
 }
 
