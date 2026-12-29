@@ -712,7 +712,7 @@ const G1_ROOTS: [Root; 4] = [
 const G1_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/alerts.rs", EXECUTE_MANY, 5, "safe: a batch of one statement (silence insert, silence expire, the test page); independent on purpose: a mute is its delete and its insert, and a lost insert un-mutes, which pages (fails safe)"),
     Allow::exactly("iso/crates/azctl/src/ctl/audit.rs", EXECUTE_MANY, 1, "safe: three reads in one pipeline"),
-    Allow::exactly("iso/crates/azctl/src/ctl/control.rs", EXECUTE_MANY, 7, "safe: a batch of one (record_version, a new access key's row) and idempotent passes whose re-run finishes them (the target-column copy, sealing, signing and re-signing in chunks of 100)"),
+    Allow::exactly("iso/crates/azctl/src/ctl/control.rs", EXECUTE_MANY, 6, "safe: a batch of one (record_version, a new access key's row) and idempotent passes whose re-run finishes them (the target-column copy, sealing, signing and re-signing in chunks of 100)"),
     Allow::exactly("iso/crates/azctl/src/ctl/dbsetup.rs", EXECUTE_MANY, 1, "safe: a batch of one statement (the schema's version of a database, an idempotent upsert)"),
     Allow::exactly("iso/crates/azctl/src/ctl/drives.rs", EXECUTE_MANY, 1, "safe: a batch of one statement (the delete-objects log line)"),
     Allow::exactly("iso/crates/azctl/src/ctl/payments.rs", EXECUTE_MANY, 1, "safe: the ensure-table statement and the refund request's insert or ignore (the intent, kept on an unknown outcome)"),
