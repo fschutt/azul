@@ -311,6 +311,36 @@ fn a_server_that_leaves_before_its_list_is_stored_is_out_as_well() {
     assert!(matches!(kept.held(), Held::NoFile), "and no turn stores it afterwards");
 }
 
+/// The service holds a list that it could not store. A command of the same machine leaves the network, and there is no file that it could take away.
+#[cfg(unix)]
+#[test]
+fn a_command_that_leaves_ends_a_list_that_only_the_service_holds() {
+    let folder = Folder::new("leave-unstored");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let service = Kept::new(&path, "main", public.clone());
+    let one = Known::alone(signed(list(1, &[server("a", id(1))]), &secret));
+    for round in 0..2 {
+        rights(folder.path(), 0o755);
+        drop(service.offer(&one.text()).unwrap());
+        assert!(matches!(service.held(), Held::NotStored(..)) && service.held().member(&id(1)) == Member::Yes, "round {round}");
+
+        // act: another program leaves, and the service puts its next question
+        let command = Kept::new(&path, "main", public.clone());
+        assert_eq!(command.leave().unwrap(), Left::Before);
+        rights(folder.path(), 0o700);
+        drop(service.question());
+        assert!(!path.exists(), "round {round}: the service brought the list back");
+        assert!(matches!(service.held(), Held::NoFile) && service.member("main", &id(1)) == Member::No);
+        assert_eq!(service.offer_from_server(&one.text()).unwrap_err(), Refused::NoNetwork);
+    }
+    // the owner brings it back, and the old mark says nothing about that
+    drop(service.offer(&one.text()).unwrap());
+    assert!(matches!(service.held(), Held::List(known) if *known == one));
+    let fresh = Kept::new(&path, "main", public);
+    assert_eq!(fresh.held().member(&id(1)), Member::Yes);
+}
+
 /// A command of the owner signs number 3 while the service knows of another number 3 that it could not store.
 #[cfg(unix)]
 #[test]

@@ -7,7 +7,7 @@ use serde_json::{json, Value as Json};
 use zeroize::Zeroizing;
 
 use crate::{
-    seal, secrets::Backend, stores::private_folder, Access, HttpRequest, Keyring, Result, Scope,
+    seal, secrets::Backend, seen::{Known, Seen}, stores::private_folder, Access, HttpRequest, Keyring, Result, Scope,
     SecretInfo, SecretsError, Transport, VersionInfo,
 };
 
@@ -25,7 +25,7 @@ const CREATED: &str = "coalesce(CASE typeof(created_at) WHEN 'integer' THEN crea
 
 pub(crate) enum Database {
     File(PathBuf),
-    Server { url: String, token: Zeroizing<String> },
+    Server { url: String, token: Zeroizing<String>, seen: Seen },
 }
 
 /// An SQL string literal.
@@ -117,7 +117,7 @@ impl Sealed<'_> {
                 .transport
                 .sqlite(file, statements)
                 .map_err(SecretsError::Other),
-            Database::Server { url, token } => {
+            Database::Server { url, token, .. } => {
                 let mut requests: Vec<Json> = statements
                     .iter()
                     .map(|sql| json!({"type": "execute", "stmt": {"sql": sql}}))
@@ -141,6 +141,39 @@ impl Sealed<'_> {
                     status => Err(SecretsError::Other(format!("the server answered {status}"))),
                 }
             }
+        }
+    }
+
+    /// The row of the highest version that the database shows, opened.
+    fn newest(&self, scope: &Scope, name: &str) -> Result<Option<(u64, Zeroizing<String>)>> {
+        if !self.exists() {
+            return Ok(None);
+        }
+        let rows = self.run(&[format!(
+            "SELECT version || ' ' || hex(sealed) FROM secrets WHERE {} \
+             ORDER BY version DESC LIMIT 1",
+            which(scope, name)
+        )])?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let (version, sealed) = row.split_once(' ').ok_or(SecretsError::Damaged)?;
+        let version = number(version)?;
+        let sealed = unhex(sealed).ok_or(SecretsError::Damaged)?;
+        let key = self
+            .root_key()?
+            .ok_or_else(|| SecretsError::MissingKey(self.key_id.clone()))?;
+        let value = seal::open(&key, &context(scope, name, version), &sealed)
+            .map_err(|_| SecretsError::Damaged)?;
+        let value = std::str::from_utf8(&value).map_err(|_| SecretsError::Damaged)?;
+        Ok(Some((version, Zeroizing::new(value.to_string()))))
+    }
+
+    /// What this machine knows of a secret on a server. Nobody but the person changes a file of theirs, so nothing is remembered of one.
+    fn known(&self, scope: &Scope, name: &str) -> Result<Known> {
+        match &self.database {
+            Database::File(_) => Ok(Known::Nothing),
+            Database::Server { seen, .. } => seen.known(scope, name),
         }
     }
 
@@ -235,32 +268,17 @@ impl Backend for Sealed<'_> {
     }
 
     fn read(&self, scope: &Scope, name: &str) -> Result<Option<(u64, Zeroizing<String>)>> {
-        if !self.exists() {
-            return Ok(None);
+        let found = self.newest(scope, name)?;
+        if let Database::Server { seen, .. } = &self.database {
+            seen.judge(scope, name, found.as_ref().map(|(version, _)| *version))?;
         }
-        let rows = self.run(&[format!(
-            "SELECT version || ' ' || hex(sealed) FROM secrets WHERE {} \
-             ORDER BY version DESC LIMIT 1",
-            which(scope, name)
-        )])?;
-        let Some(row) = rows.first() else {
-            return Ok(None);
-        };
-        let (version, sealed) = row.split_once(' ').ok_or(SecretsError::Damaged)?;
-        let version = number(version)?;
-        let sealed = unhex(sealed).ok_or(SecretsError::Damaged)?;
-        let key = self
-            .root_key()?
-            .ok_or_else(|| SecretsError::MissingKey(self.key_id.clone()))?;
-        let value = seal::open(&key, &context(scope, name, version), &sealed)
-            .map_err(|_| SecretsError::Damaged)?;
-        let value = std::str::from_utf8(&value).map_err(|_| SecretsError::Damaged)?;
-        Ok(Some((version, Zeroizing::new(value.to_string()))))
+        Ok(found)
     }
 
     fn write(&self, scope: &Scope, name: &str, current: u64, value: &str) -> Result<Option<u64>> {
         let key = self.root_key_to_write()?;
-        let version = current + 1;
+        // a number that was used once is not used again, also when the server shows no row with it: an old value would fit it
+        let version = current.max(self.known(scope, name)?.version()).checked_add(1).ok_or(SecretsError::Damaged)?;
         let sealed = seal::seal(&key, &context(scope, name, version), value.as_bytes())
             .ok_or_else(|| SecretsError::Other("encrypting failed".into()))?;
         // one statement, so the check and the write are one transaction
@@ -278,7 +296,12 @@ impl Backend for Sealed<'_> {
             "SELECT changes()".to_string(),
         ])?;
         match changed.last().map(String::as_str) {
-            Some("1") => Ok(Some(version)),
+            Some("1") => {
+                if let Database::Server { seen, .. } = &self.database {
+                    seen.saw(scope, name, version)?;
+                }
+                Ok(Some(version))
+            }
             Some("0") => Ok(None),
             _ => Err(SecretsError::Other("the database did not say what it wrote".into())),
         }
@@ -286,13 +309,23 @@ impl Backend for Sealed<'_> {
 
     fn delete(&self, scope: &Scope, name: &str) -> Result<u64> {
         if !self.exists() {
-            return Ok(0);
+            return Err(SecretsError::NotFound);
         }
+        let known = self.known(scope, name)?;
+        let said = self.versions(scope, name)?.first().map_or(0, |newest| newest.version);
         let changed = self.run(&[
             format!("DELETE FROM secrets WHERE {}", which(scope, name)),
             "SELECT changes()".to_string(),
         ])?;
-        number(changed.last().map_or("", String::as_str))
+        let removed = number(changed.last().map_or("", String::as_str))?;
+        if let Database::Server { seen, .. } = &self.database {
+            seen.deleted(scope, name, said)?;
+        }
+        match (removed, known) {
+            (0, Known::Nothing | Known::Deleted(_)) => Err(SecretsError::NotFound),
+            // 0: it was deleted on another machine, and this one knows it now
+            (removed, _) => Ok(removed),
+        }
     }
 
     /// For a server, found out with writes that change nothing.

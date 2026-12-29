@@ -17,7 +17,8 @@ use crate::{
     clock::{now_ms, seconds},
     job::{Job, Spec, State, Status, Store},
     runner,
-    step_place::{put_below, remove_below, Time, Whose},
+    step_place::{put_open, remove_below, Time, Whose},
+    step_read,
 };
 
 /// The `RUST_LOG` that makes Wasmer log every WASIX call with its paths.
@@ -272,11 +273,17 @@ pub fn changes(before: &Tree, after: &Tree) -> BTreeMap<String, Change> {
     changes
 }
 
+/// Makes `path` below `to` what it is below `from`. Both ways go through open folders: a program of the step that still runs can put a link in the place of
+/// a folder of `from`, and then the copy ends instead of taking a file of this machine to the next step.
+fn put(to: &Path, path: &str, from: &Path) -> Result<(), String> {
+    put_open(to, path, step_read::below(from, path)?, Whose::Azci, Time::OfSource).map_err(|why| format!("{path}: {why}"))
+}
+
 /// Copies a folder with all that is in it into the folder `to`, links as links. A file keeps its time.
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     for path in scan(from).keys() {
-        put_below(to, path, &from.join(path), Whose::Azci, Time::OfSource)?;
+        put(to, path, from)?;
     }
     Ok(())
 }
@@ -292,7 +299,7 @@ pub fn apply(changes: &BTreeMap<String, Change>, from: &Path, to: &Path) -> Resu
     }
     for (path, change) in changes {
         if *change != Change::Removed {
-            put_below(to, path, &from.join(path), Whose::Azci, Time::OfSource)?;
+            put(to, path, from)?;
         }
     }
     Ok(())
