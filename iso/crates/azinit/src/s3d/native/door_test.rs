@@ -18,7 +18,8 @@ use azlin_wire::verbs::*;
 use bytes::Bytes;
 use tokio::sync::{mpsc, Notify, Semaphore};
 
-use super::super::between::{Body, Broke, Gone};
+// by name: `azlin_wire::verbs` has a `Link` and an `After` of its own
+use super::super::between::{After, Body, Broke, Gone, Link};
 use super::super::test_client::{answer, written, Client, Got, LABEL, SOON};
 use super::*;
 use crate::s3d::cluster::tls::hybrid_provider;
@@ -29,7 +30,7 @@ fn hello() -> Hello {
     Hello {
         client: ClientVersion::new(1, 0, 0),
         platform: Platform::Linux,
-        features: Features::default(),
+        features: Features::empty(),
         map: HasMap::Never,
         caller: Caller::Stranger,
     }

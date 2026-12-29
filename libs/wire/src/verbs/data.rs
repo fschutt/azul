@@ -270,7 +270,7 @@ header! {
 }
 
 header! {
-    /// The body of the answer to `object_get` for [`Wanted::Restore`]: the record of a restore, and those of its rows that belong to the space that was
+    /// The body of the answer to `object_get` for [`Wanted::Restore`], and of the question `restore_as_of`: the record of a restore, and those of its rows that belong to the space that was
     /// asked for. The number, the time, the count of the rows and the root are what is signed, under `azlin_chain::RESTORE_RECORD_V1`.
     ///
     /// Example: the storage burnt down on Friday, and the newest copy is of Thursday. A device has seen the entry 10 of a log that ends with 6 now. It
@@ -287,6 +287,15 @@ header! {
         5 must signed: List<RestoreSigned, 1, RESTORE_SIGNERS_MOST>,
         /// The team log of the account is among them only for a member of it.
         6 must shown: List<RestoredRow, 0, RESTORED_ROWS_MOST>,
+    }
+}
+
+impl SignedRestore {
+    /// Whether two documents are about one restore: all that is signed is the same. Who signed them and which rows they show may differ.
+    #[must_use]
+    pub fn says_the_same(&self, other: &SignedRestore) -> bool {
+        let signed = |one: &SignedRestore| (one.number, one.time, one.rows, one.root);
+        signed(self) == signed(other)
     }
 }
 

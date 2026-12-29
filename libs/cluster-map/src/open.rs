@@ -119,6 +119,8 @@ pub enum Seen {
     At {
         epoch: u64,
         hash: MapHash,
+        /// The generation of the map key that signed it.
+        key_gen: u32,
     },
 }
 
@@ -137,6 +139,9 @@ pub enum Refused {
     /// The operator signed two maps with one number. This reader has seen the other one.
     #[error("there are two different maps with number {epoch}")]
     Fork { epoch: u64 },
+    /// Signed by a map key that the operator has replaced: this reader has seen a map by a later one. A stolen key ends like this.
+    #[error("the map is signed by map key {offered}, and map key {seen} has replaced it")]
+    ReplacedKey { seen: u32, offered: u32 },
     /// Cut, broken, or against the rules of a map.
     #[error("the map cannot be read: {why}")]
     Unreadable { why: String },
@@ -150,6 +155,9 @@ pub enum Refused {
 pub struct Opened {
     pub hash: MapHash,
     pub map: ClusterMap,
+    /// The map key that signed it, with the root's word. [`key_trust`] over this one row gives the trust that
+    /// [`crate::keys::MapTrust::check_restore`] needs.
+    pub key: KeyRow,
 }
 
 /// A server that an app can dial.
@@ -184,6 +192,7 @@ impl Opened {
         Seen::At {
             epoch: self.map.epoch,
             hash: self.hash,
+            key_gen: self.key.gen,
         }
     }
 
@@ -229,12 +238,12 @@ impl Opened {
 /// # Errors
 /// Why there is none.
 pub fn open(signed: &[u8], anchors: &Anchors, seen: &Seen) -> Result<Opened, Refused> {
-    let body = signed_body(signed, anchors, Purpose::Map)?;
+    let SignedMap { key, body, .. } = checked(signed, anchors, Purpose::Map)?;
     let map = crate::sign::read(&body)?;
     let hash = MapHash::of(&body);
     belongs(anchors, &map.root, &map.cluster)?;
-    not_older(seen, map.epoch, hash)?;
-    Ok(Opened { hash, map })
+    not_older(seen, map.epoch, hash, key.gen)?;
+    Ok(Opened { hash, map, key })
 }
 
 /// The list of the seeds in `signed`, under the same conditions as a map in [`open`]. A list names the map it was made from, so `seen`
@@ -243,22 +252,22 @@ pub fn open(signed: &[u8], anchors: &Anchors, seen: &Seen) -> Result<Opened, Ref
 /// # Errors
 /// Why there is none.
 pub fn open_seeds(signed: &[u8], anchors: &Anchors, seen: &Seen) -> Result<SeedList, Refused> {
-    let body = signed_body(signed, anchors, Purpose::Seeds)?;
+    let SignedMap { key, body, .. } = checked(signed, anchors, Purpose::Seeds)?;
     let list = crate::seeds::read(&body)?;
     belongs(anchors, &list.root, &list.cluster)?;
-    not_older(seen, list.epoch, list.map)?;
+    not_older(seen, list.epoch, list.map, key.gen)?;
     Ok(list)
 }
 
-/// The text in `signed`, which the operator signed exactly like this. Nobody reads it before.
-fn signed_body(signed: &[u8], anchors: &Anchors, purpose: Purpose) -> Result<String, Refused> {
+/// What is in `signed`, whose text the operator signed exactly like this. Nobody reads the text before.
+fn checked(signed: &[u8], anchors: &Anchors, purpose: Purpose) -> Result<SignedMap, Refused> {
     let signed = SignedMap::from_bytes(signed).map_err(|e| Refused::Unreadable { why: e.0 })?;
     let trust = key_trust(Some(&anchors.root), &[], std::slice::from_ref(&signed.key));
     let pin = trust.pin(signed.key.gen).ok_or(Refused::NotSigned)?;
     pin.key
         .verify(purpose, signed.body.as_bytes(), &signed.sig)
         .map_err(|_| Refused::NotSigned)?;
-    Ok(signed.body)
+    Ok(signed)
 }
 
 fn belongs(anchors: &Anchors, root: &RootId, cluster: &str) -> Result<(), Refused> {
@@ -273,7 +282,9 @@ fn belongs(anchors: &Anchors, root: &RootId, cluster: &str) -> Result<(), Refuse
     }
 }
 
-fn not_older(seen: &Seen, offered: u64, hash: MapHash) -> Result<(), Refused> {
+/// Neither the number of the map nor the generation of its key goes back. The generation counts for itself: whoever stole map key 1
+/// before key 2 replaced it can still sign a map with the next number.
+fn not_older(seen: &Seen, offered: u64, hash: MapHash, key_gen: u32) -> Result<(), Refused> {
     match *seen {
         Seen::At { epoch, .. } if offered < epoch => Err(Refused::Older {
             seen: epoch,
@@ -282,7 +293,12 @@ fn not_older(seen: &Seen, offered: u64, hash: MapHash) -> Result<(), Refused> {
         Seen::At {
             epoch,
             hash: before,
+            ..
         } if offered == epoch && before != hash => Err(Refused::Fork { epoch }),
+        Seen::At { key_gen: seen, .. } if key_gen < seen => Err(Refused::ReplacedKey {
+            seen,
+            offered: key_gen,
+        }),
         Seen::At { .. } | Seen::Never => Ok(()),
     }
 }

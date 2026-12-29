@@ -7,8 +7,8 @@ use std::{sync::Arc, time::Duration};
 use azlin_client::{Anchors, Client, ClientSettings, Found, Limits, NoMap, NotDone};
 use azlin_cluster_map::fixture;
 use azlin_contract::native::Verb;
-use azlin_testroom::Room;
 use azlin_wire::ids::MapEpoch;
+use azul_testroom::Room;
 use common::{
     bytes_of_folder,
     device::settings,
@@ -104,7 +104,7 @@ async fn an_older_map_is_refused_also_after_a_restart() {
     client.ping().await.unwrap();
     client.stop().await;
 
-    let old = storage.signed_map(MapEpoch::new(1).unwrap());
+    let old = storage.signed_map(&fixture::map_key(0), MapEpoch::new(1).unwrap());
     storage.state().map = Some((MapEpoch::new(3).unwrap(), old));
     let client = start(&storage, settings(&storage, &folder)).await;
     let before = bytes_of_folder(folder.path());

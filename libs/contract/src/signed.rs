@@ -110,10 +110,6 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "an entry of the log of a space (5.13): the files, and who changed them",
     ),
     proposed(
-        "azlin-restore-order-v1",
-        "the operator's order to set a space back to a time, `restore_as_of` (5.13)",
-    ),
-    proposed(
         "azlin-restore-record-v1",
         "the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key",
     ),

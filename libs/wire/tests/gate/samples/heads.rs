@@ -1,18 +1,34 @@
 //! The older heads of a space, a restore, and how long it keeps what was deleted.
 
-use azlin_seams::RestoreEpoch;
-use azlin_wire::{ids::HeadNumber, values::*, verbs::*};
+use azlin_seams::{Hash48, RestoreEpoch};
+use azlin_wire::{
+    ids::{HeadNumber, TreeHash},
+    values::*,
+    verbs::*,
+};
 
 use super::{device, head_hash, list, signatures, space, time, Rows, NOW};
 
-fn order() -> RestoreOrder {
-    RestoreOrder {
-        space: space(),
-        to: time(NOW - 86_400),
-        head: Expected::Head {
-            number: HeadNumber::new(6).unwrap(),
-            hash: head_hash(),
-        },
+/// The record that sets the log of a space back to its entry 4. It is the only row, so it is the root itself and needs no proof.
+pub fn set_back() -> SignedRestore {
+    SignedRestore {
+        number: RestoreEpoch::new(2),
+        time: time(NOW),
+        rows: TreeRows::new(1).unwrap(),
+        root: TreeHash::from_bytes([0x50; 48]),
+        signed: list(vec![RestoreSigned {
+            key: Hash48::from_bytes([0x58; 48]),
+            signatures: signatures(),
+        }]),
+        shown: list(vec![RestoredRow {
+            row: Survived::SpaceLog {
+                space: space(),
+                number: HeadNumber::new(4).unwrap(),
+                hash: Hash48::from_bytes([0x57; 48]),
+            },
+            place: TreePlace::new(0).unwrap(),
+            path: list(vec![]),
+        }]),
     }
 }
 
@@ -60,28 +76,22 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.add("restore_as_of", "order", &order());
     rows.ask(RestoreAsOf {
-        order: order(),
-        signatures: signatures(),
+        space: space(),
+        what: Restoring::SetBack {
+            now: number(6),
+            hash: head_hash(),
+            from: number(4),
+        },
     });
+    rows.add("restore_as_of", "body", &set_back());
     rows.answer::<RestoreAsOf>(
         "",
         &RestoreAsOfAnswer {
-            outcome: Restored::Now {
+            outcome: Restored::SetBack {
                 number: number(7),
                 hash: head_hash(),
-                from: number(4),
-                restores: RestoreEpoch::new(2),
                 time: time(NOW),
-            },
-        },
-    );
-    rows.answer::<RestoreAsOf>(
-        " when it is too long ago",
-        &RestoreAsOfAnswer {
-            outcome: Restored::TooLongAgo {
-                oldest: time(NOW - 60),
             },
         },
     );
