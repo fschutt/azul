@@ -82,7 +82,7 @@ use crate::{
     name::System,
     random_seed,
     rel::{read, Git, Rel, WhyGit, WhyNot},
-    theirs::{self, take_away, Cleared, Folder, Refused},
+    theirs::{self, take_away, Cleared, Folder, Refused, DEEPEST},
     Kind, Stat, Tri,
 };
 
@@ -630,7 +630,7 @@ pub enum LeftOut {
     Name(WhyNot),
     /// It cannot be looked at, or the folder cannot be read.
     Unreadable(io::Error),
-    /// It lies deeper than [`theirs::DEEPEST`] folders.
+    /// It lies deeper than [`DEEPEST`] folders.
     TooDeep,
 }
 
