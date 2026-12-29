@@ -67,7 +67,7 @@ use crate::{
     actions::{self, Action},
     browse::{self, Place},
     command_line::{self, direct, git_calls, invocation, needs_terminal, resolve_cd, shell_line, CdTarget, Invocation, Platform, ShellLine},
-    git_start::{Start, Words},
+    git_start::{Hooks, Start, Words},
     look::themed,
     ui_git, with_state, DriveState, HOME_ID,
 };
@@ -292,7 +292,7 @@ pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState
     }
     let start = Start::Line(line.to_string(), words);
     if git_calls(line).is_empty() {
-        begin(info, app, s, start, cwd);
+        begin(info, app, s, start, cwd, Hooks::NoneMissed);
     } else {
         ui_git::request_start(info, app, s, cwd, start);
     }
@@ -305,7 +305,7 @@ pub(crate) fn run_git(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState,
 }
 
 /// Begins `what` in `cwd`, after [`run_line`] or [`run_git`] had no objection.
-pub(crate) fn begin(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, what: Start, cwd: PathBuf) {
+pub(crate) fn begin(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, what: Start, cwd: PathBuf, hooks: Hooks) {
     if s.command_bar.running() {
         say(s, Text::key("azdrive-cli-busy"));
         return;
@@ -331,6 +331,12 @@ pub(crate) fn begin(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, w
             let line = format!("git {}", words.join(" "));
             start(info, app, s, &line, direct(git, words, &cwd, Platform::this()));
         }
+    }
+    match hooks {
+        Hooks::LeftOut if s.command_bar.running() => {
+            s.command_bar.notice = Some(Notice { text: Text::key("azdrive-git-no-hooks"), open_terminal: true });
+        }
+        Hooks::LeftOut | Hooks::NoneMissed => {}
     }
 }
 

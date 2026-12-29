@@ -23,7 +23,8 @@
 //! | [`snippets`] | the snippets for containers that `hook print` prints |
 //! | [`proc`], [`ping`], [`status`] | starting programs, the monitoring ping, the status files of a run |
 //! | [`hook`], [`schedule`], [`units`], [`platform`] | `hook install`, `hook status`, `hook uninstall`, `hook print`: the schedule, the text of the units and cron lines, and this computer |
-//! | [`only_root`] | whether root alone can change a program that a job of root starts |
+//! | [`only_root`], [`started`] | whether root alone can change a place, and what a job of the system may start |
+//! | `around` | the commands of `--pre` and `--post`, and when old backups may go |
 //! | [`pasted`] | the names of files in the commands that are printed for a person |
 //! | [`login`] | `login`, `logout`, `whoami` |
 //!
@@ -47,6 +48,7 @@ use crate::{
 };
 
 pub mod args;
+mod around;
 pub mod backup;
 pub mod completions;
 pub mod config;
@@ -83,6 +85,7 @@ pub mod sets;
 pub mod snippets;
 pub mod spec;
 pub mod sql_dump;
+pub mod started;
 #[cfg(feature = "cloud")]
 pub mod spec_cloud;
 pub mod status;
@@ -107,6 +110,8 @@ pub struct Parts {
     pub net: Box<dyn net::Net>,
     /// This computer: its system, this program, the root of its files.
     pub platform: platform::Platform,
+    /// For whom this run starts programs. `backup run` sets it for a job of the system.
+    pub starts_for: started::StartsFor,
     /// The variables of the environment this program reads.
     pub vars: Vars,
     /// The name of this computer, for the record inside a sealed object.
@@ -134,6 +139,7 @@ impl Parts {
             .unwrap_or_else(|| "unknown".to_string());
         let runner = proc::SystemRunner {
             path: vars.get("PATH").cloned(),
+            path_of_children: None,
         };
         Parts {
             clock: Box::new(SystemClock),
@@ -143,6 +149,7 @@ impl Parts {
             pinger: Box::new(ping::UreqPinger::new()),
             net: Box::new(net::SystemNet),
             platform: platform::Platform::system(),
+            starts_for: started::StartsFor::Person,
             vars,
             host,
         }

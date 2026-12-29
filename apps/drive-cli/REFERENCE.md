@@ -206,9 +206,11 @@ Use `azdrive backup prune SET --keep-daily 7 --dry-run` to see what would go. Ad
 ```bash
 azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7
 sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop
-sudo azdrive hook install www --at 04:00 --yes -- backup dir /srv/www --keep-daily 7
+sudo azdrive hook install www --run-as root --at 04:00 --yes -- backup dir /srv/www --keep-daily 7
 azdrive hook status
 ```
+
+A job of the system says with `--run-as` which user it runs as. What it starts has to belong to root or to this user, so that nobody else can put another program in its place; every run checks it again.
 
 Times are the local time of the computer. A user hook of systemd runs only while the user is logged in, and `loginctl enable-linger USER` (run by root) keeps it running.
 
@@ -236,7 +238,7 @@ A container job of an older version goes on in the set it had, and keeps every b
 - Each run writes `<state folder>/status/<set>.json`.
 - `--prom-dir DIR` writes `azdrive-<set>.prom` for the node exporter, with the metrics `azdrive_backup_success`, `azdrive_backup_last_success_timestamp_seconds`, `azdrive_backup_duration_seconds`, `azdrive_backup_bytes` and `azdrive_backup_stored_bytes`.
 - `AZDRIVE_PING_URL` takes a URL of the kind healthchecks.io uses. Before a backup azdrive calls `URL/start`. After a good one it calls the URL. After a failed one it calls `URL/fail`. The URL is a secret: keep it in the config file with mode 0600.
-- `--pre` and `--post` run a shell command before and after the backup. `--post` sees `AZDRIVE_BACKUP_STATUS` (`ok` or `failed`) and `AZDRIVE_BACKUP_KEY`.
+- `--pre` and `--post` run a shell command before and after the backup. `--post` sees `AZDRIVE_BACKUP_STATUS` (`ok` or `failed`) and `AZDRIVE_BACKUP_KEY`. The keep rules come after `--post`, and when it fails no old backup is removed.
 
 ## Not in this version
 
@@ -403,7 +405,7 @@ Flags:
 - `--keep-monthly N`: keep the newest backup of each of the last N months
 - `--keep-yearly N`: keep the newest backup of each of the last N years
 - `--pre COMMAND`: run this shell command first; a failure stops the backup
-- `--post COMMAND`: run this shell command at the end, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set
+- `--post COMMAND`: run this shell command after the backup, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set; when it fails, no old backup is removed
 - `--prom-dir DIR`: write a Prometheus textfile azdrive-<set>.prom here, for the node exporter
 
 Examples:
@@ -446,7 +448,7 @@ Flags:
 - `--keep-monthly N`: keep the newest backup of each of the last N months
 - `--keep-yearly N`: keep the newest backup of each of the last N years
 - `--pre COMMAND`: run this shell command first; a failure stops the backup
-- `--post COMMAND`: run this shell command at the end, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set
+- `--post COMMAND`: run this shell command after the backup, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set; when it fails, no old backup is removed
 - `--prom-dir DIR`: write a Prometheus textfile azdrive-<set>.prom here, for the node exporter
 
 Examples:
@@ -454,7 +456,7 @@ Examples:
 ```bash
 azdrive backup dir /srv/www --keep-daily 7 --keep-weekly 4
 azdrive backup dir /home --set homes --exclude '.cache/' --exclude '*.tmp'
-azdrive hook install www --yes -- backup dir /srv/www --keep-daily 7
+sudo azdrive hook install www --run-as root --yes -- backup dir /srv/www --keep-daily 7
 ```
 
 ### `azdrive backup command`
@@ -481,7 +483,7 @@ Flags:
 - `--keep-monthly N`: keep the newest backup of each of the last N months
 - `--keep-yearly N`: keep the newest backup of each of the last N years
 - `--pre COMMAND`: run this shell command first; a failure stops the backup
-- `--post COMMAND`: run this shell command at the end, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set
+- `--post COMMAND`: run this shell command after the backup, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set; when it fails, no old backup is removed
 - `--prom-dir DIR`: write a Prometheus textfile azdrive-<set>.prom here, for the node exporter
 
 Examples:
@@ -646,7 +648,7 @@ Put a database backup into a new database or file.
 azdrive restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME] [--with-access-to-other-databases]
 ```
 
-Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup. When the newest one is a copy of a damaged database, the command stops with exit 65 and names it and the last good one: give the name of the one to take.
+Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup. When the newest one is a copy of a damaged database, or was made without its --pre and --post, the command stops with exit 65 and names it and the last good one: give the name of the one to take.
 
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that checks out reaches a database. The database gets it from a second read, which is compared with the first: when the storage gives something else this time, the restore stops with exit 65 before the first difference.
 
@@ -724,6 +726,8 @@ Only --yes changes the computer. A dry run (the default) prints the files and th
 
 Everything it writes carries the marker azdrive-hook v1 job=NAME. A file or a crontab block that lacks the marker belongs to somebody else and stays as it is. Running it again leaves the files as they are. azdrive hook uninstall takes it all away. Times are the local time of the computer. The job gets the PATH of the install, so the dump tools are found.
 
+A job of the system names its user with --run-as; for root write --run-as root. Only root, or that user, may be able to change what the job starts: the program after -- has its full path, and it, each argument with a / in it (a web address aside) and every folder above them belong to root or to that user. As root the job runs no text (sh -c) and no program that starts another one (env, sudo): put such a command into a script that belongs to root. The same holds for --pre and --post, and for the files of --config, --link and --recipient. Each run checks this again. When --pre or --post does not pass, neither of them runs: the backup is made, no old one is removed, and the run ends with code 1.
+
 The job runs from another folder than yours: files in the backup after -- take absolute paths. A user hook of systemd runs only while the user is logged in, unless root runs loginctl enable-linger USER.
 
 Flags:
@@ -735,7 +739,7 @@ Flags:
 - `--scheduler systemd|cron|launchd`: use this scheduler; default: launchd on macOS, else systemd if it is there, else cron
 - `--system`: for the whole computer (needs root); the default for root
 - `--user`: for the current user only; the default for everyone else
-- `--run-as USER`: system scope: the user the job runs as, for example postgres; default root
+- `--run-as USER`: system scope: the user the job runs as, for example postgres; for root write root
 - `--exe PATH`: the absolute path of azdrive that the scheduler calls; default: this program
 
 Examples:
@@ -812,7 +816,7 @@ Flags:
 - `--scheduler systemd|cron|launchd`: use this scheduler; default: launchd on macOS, else systemd if it is there, else cron
 - `--system`: for the whole computer (needs root); the default for root
 - `--user`: for the current user only; the default for everyone else
-- `--run-as USER`: system scope: the user the job runs as, for example postgres; default root
+- `--run-as USER`: system scope: the user the job runs as, for example postgres; for root write root
 - `--exe PATH`: the absolute path of azdrive that the scheduler calls; default: this program
 
 Examples:

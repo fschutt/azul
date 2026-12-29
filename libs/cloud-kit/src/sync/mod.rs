@@ -5142,18 +5142,29 @@ fn run_pass<R: SyncRemote + ?Sized>(
                     .cloned(),
             );
         }
-        // An ignore file that cannot be read may leave out any file that is new here.
-        if let rules::IgnoreFile::Unreadable(why) = root.rules.ignore_file() {
-            let listed = |p: &problems::Problem| p.code == Code::Unreadable && p.key == rules::IGNORE_FILE;
-            if !report.problems.iter().any(listed) {
-                report.tell(
-                    Code::Unreadable,
-                    rules::IGNORE_FILE,
-                    format!("cannot be read ({why}): new files and deletes wait here until it can"),
-                );
+        // An ignore file that is not known here may leave out any file that is new here.
+        let mut waits = BTreeSet::new();
+        let unknown = match root.rules.ignore_file() {
+            rules::IgnoreFile::Unreadable(why) => {
+                waits = maybe_left_out(&scan, base, base_folders);
+                Some((Code::Unreadable, format!("cannot be read ({why}): new files and deletes wait here until it can")))
             }
-            frozen.extend(maybe_left_out(&scan, base, base_folders));
+            // One way: the folder's own ignore file counts, and the drive's never comes.
+            rules::IgnoreFile::Known if !hooks.backup && is_ignore_file_to_come(&root.rules, &scan, base, &remote) => {
+                waits = maybe_left_out(&scan, base, base_folders);
+                waits.remove(rules::IGNORE_FILE);
+                let why = String::from("the drive has another version of it: new files and deletes wait here until it has come");
+                (!waits.is_empty()).then_some((Code::Settling, why))
+            }
+            rules::IgnoreFile::Known => None,
+        };
+        if let Some((code, why)) = unknown {
+            if !report.problems.iter().any(|p| p.code == code && p.key == rules::IGNORE_FILE) {
+                report.tell(code, rules::IGNORE_FILE, why);
+            }
         }
+        waits.retain(|key| !frozen.contains(key));
+        frozen.extend(waits.iter().cloned());
         // What the rules take in again and is not here: this device never had it.
         let back = taken_in_again(&root.rules, &scan, &frozen, base);
         let without_back: BTreeMap<String, BaseEntry>;
@@ -5256,7 +5267,9 @@ fn run_pass<R: SyncRemote + ?Sized>(
             date: &date,
         };
         // D5: a file the drive deleted before this device knew it is kept, not sent again.
-        kept = merge::deleted_elsewhere(&input).into_iter().collect();
+        // Also while it waits for the ignore file: the next pass knows the folder and would send it.
+        let is_out = |key: &str| excluded(key) && !waits.contains(key);
+        kept = merge::deleted_elsewhere(&merge::PlanInput { excluded: &is_out, ..input }).into_iter().collect();
         for key in &kept {
             report.tell(
                 Code::DeletedElsewhereKept,
@@ -5608,7 +5621,16 @@ fn run_pass<R: SyncRemote + ?Sized>(
     Ok(report)
 }
 
-/// What waits while the folder's ignore file cannot be read: files and folders that were not synced before
+/// Whether the drive has an ignore file that is not here: a new version of it, or one that is in the cloud only. One that was here and is
+/// edited or deleted since is the person's own change, and one that a rule leaves out never comes.
+fn is_ignore_file_to_come(rules: &Rules, scan: &Scan, base: &BTreeMap<String, BaseEntry>, remote: &RemoteIndex) -> bool {
+    let Some(there) = remote.files.get(rules::IGNORE_FILE) else { return false };
+    let was_here = base.get(rules::IGNORE_FILE).is_some_and(|known| !known.cloud_only && known.hash == there.hash);
+    let is_here = scan.files.get(rules::IGNORE_FILE).is_some_and(|file| file.hash == there.hash);
+    rules.excluded(rules::IGNORE_FILE).is_none() && !was_here && !is_here
+}
+
+/// What waits while the folder's ignore file is not known here: files and folders that were not synced before
 /// or were left out the last time, for the file may name them, and what is gone here, for it may have moved
 /// to a new name that waits. A file that is synced and still here goes on in both directions, and new
 /// files of the drive come. The ignore file itself comes from the drive and does not go there: the other
@@ -5617,7 +5639,7 @@ fn maybe_left_out(
     scan: &Scan,
     base: &BTreeMap<String, BaseEntry>,
     base_folders: &BTreeMap<String, BaseFolder>,
-) -> Vec<String> {
+) -> BTreeSet<String> {
     let new_files = scan.files.keys().filter(|key| !base.contains_key(*key));
     let new_folders = scan.dirs.iter().filter(|key| !base_folders.contains_key(*key));
     let gone_or_left_out = base

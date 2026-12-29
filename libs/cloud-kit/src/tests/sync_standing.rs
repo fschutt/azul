@@ -17,9 +17,11 @@ use crate::{
     error::{CloudError, CloudResult},
     store::{Conditional, RemoteObject, RemoteStore},
     sync::{
+        evict_file,
         remote::{index_key, RemoteIndex},
-        session::{SyncSession, SyncStates},
+        session::{AutoDownload, SyncSession, SyncStates, INDEX_FILE},
         standing::{Behind, Why},
+        LocalRoot,
     },
 };
 
@@ -239,6 +241,56 @@ fn an_ignore_file_that_cannot_be_read_sends_nothing_that_was_left_out() {
     assert_eq!(there("plan 2.txt").as_deref(), Some(b"plan".as_slice()));
     assert_eq!(there("plan.txt"), None);
     assert_eq!(there("private/diary.txt"), None);
+}
+
+/// The ignore file comes from the drive too. A computer whose folder held files already sent what it leaves out in the first pass, and one that
+/// downloads nothing by itself sent it in every pass.
+#[test]
+fn a_computer_that_is_added_sends_nothing_that_the_drives_ignore_file_leaves_out() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-rules", &store, |_| {});
+    a.write("old.txt", b"old");
+    a.write(".azcloudignore", b"private/\n");
+    a.pass();
+    fs::remove_file(a.folder.path().join("old.txt")).unwrap();
+    a.pass();
+    let there = || RemoteIndex::parse(&store.read(&index_key("Documents/")).expect("an index")).unwrap().files;
+    for (name, download) in [("standing-all", AutoDownload::Everything), ("standing-none", AutoDownload::Nothing)] {
+        let b = paired(name, &store, |setup| setup.auto_download = download);
+        let new = format!("{name}.txt");
+        b.write("private/diary.txt", b"private");
+        b.write("old.txt", b"old");
+        b.write(&new, name.as_bytes());
+        for _ in 0..2 {
+            b.pass();
+            assert!(b.folder.path().join(".azcloudignore").exists(), "{name}: it always comes");
+            assert!(!there().contains_key("private/diary.txt"), "{name}");
+            assert!(!there().contains_key("old.txt"), "{name}: deleted on the drive before");
+        }
+        assert!(there().contains_key(&new), "{name}: it waited for one pass");
+    }
+}
+
+#[test]
+fn the_ignore_file_is_not_freed_and_comes_back_when_an_older_version_did_so() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-free", &store, |setup| setup.auto_download = AutoDownload::Nothing);
+    a.write(".azcloudignore", b"private/\n");
+    a.write("open.txt", b"open");
+    a.pass();
+    let ignore = a.folder.path().join(".azcloudignore");
+    let freed = a.session.free_up(&[String::from(".azcloudignore"), String::from("open.txt")]).unwrap();
+    assert_eq!(freed.freed, ["open.txt"]);
+    assert!(ignore.exists());
+
+    evict_file(&LocalRoot::folder(a.folder.path()), &a.state.path().join(INDEX_FILE), ".azcloudignore").unwrap();
+    assert!(!ignore.exists());
+    a.write("private/diary.txt", b"private");
+    a.pass();
+    assert!(ignore.exists());
+    a.pass();
+    let index = RemoteIndex::parse(&store.read(&index_key("Documents/")).expect("an index")).unwrap();
+    assert!(index.files.contains_key(".azcloudignore") && !index.files.contains_key("private/diary.txt"));
 }
 
 #[test]

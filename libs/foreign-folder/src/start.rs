@@ -18,7 +18,7 @@ use crate::{
     person::{NoSettings, Of, Person},
     place::NoPlace,
     repository::Repository,
-    settings::Setting,
+    settings::{Setting, Settings},
 };
 
 /// A folder without hooks. git takes this name on Windows too.
@@ -147,9 +147,18 @@ impl Repository {
         self.before_git_of(&Person::here(), Words::Typed(command))
     }
 
+    /// The settings that the person has for all repositories, as git reads them for this one: a file can count for some folders only.
+    pub fn settings_of_the_person(&self) -> Result<Settings, NoStart> {
+        self.settings_of(&Person::here())
+    }
+
+    fn settings_of(&self, person: &Person<'_>) -> Result<Settings, NoStart> {
+        person.settings(&Of { folder: &self.place.folder, branch: self.head.branch(), settings: &self.settings }).map_err(NoStart::Person)
+    }
+
     fn before_git_of(&self, person: &Person<'_>, words: Words<'_>) -> Result<Before, NoStart> {
         let place = &self.place;
-        let theirs = person.settings(&Of { folder: &place.folder, branch: self.head.branch(), settings: &self.settings }).map_err(NoStart::Person)?;
+        let theirs = self.settings_of(person)?;
         let is_the_persons = |one: &Setting| theirs.all(&one.section, one.part.as_deref(), &one.name).last().is_some_and(|last| last.value == one.value);
         // `alias.st = !program` gives a typed word a meaning. A word need not be spelled like that: with `help.autocorrect` git takes the nearest alias.
         let is_typed = |one: &Setting| matches!(words, Words::Typed(_)) && one.section == "alias";

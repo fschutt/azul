@@ -61,7 +61,7 @@ fn a_restore_that_could_not_make_a_link_is_not_ok() {
     let mut lacks = Lacks::default();
     make_links(&[link], &dir.join(""), &How::default(), &mut lacks, |_, _| Err(io::ErrorKind::Unsupported.into()));
     assert_eq!(lacks.links_missing, ["home"]);
-    let said = what_is_missing(&[], &lacks.links_missing).expect("the restore ends with code 3");
+    let said = what_is_missing(Commands::Done, &[], &lacks.links_missing).expect("the restore ends with code 3");
     assert!(said.contains("1 link(s) could not be made") && said.contains("home"), "{said}");
-    assert_eq!(what_is_missing(&[], &[]), None);
+    assert_eq!(what_is_missing(Commands::Done, &[], &[]), None);
 }
