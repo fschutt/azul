@@ -1610,14 +1610,41 @@ pub fn determine_all_events(
             ));
 
             // When mouse is released during a node drag, generate a Drop event
-            // on the current drop target (the node under the cursor). A finger that lifts
-            // ends the drag without a drop: the node under the mouse cursor is not the
-            // node under the finger.
-            if manager.is_node_drag_active() && event_was_mouse_release {
+            // on the current drop target (the node under the cursor). A finger that
+            // dragged releases the mouse over nothing (its lift is no click), so its
+            // drop goes to the node under the finger. A drag that the system took
+            // away drops nothing.
+            if manager.is_node_drag_active()
+                && event_was_mouse_release
+                && !manager.drag_was_cancelled()
+            {
+                let touches = |state: &FullWindowState, point: &azul_core::window::TouchPoint| {
+                    state
+                        .touch_state
+                        .touch_points
+                        .as_ref()
+                        .iter()
+                        .any(|p| p.seat_id == point.seat_id && p.id == point.id)
+                };
+                let under_the_finger = previous_state
+                    .touch_state
+                    .touch_points
+                    .as_ref()
+                    .iter()
+                    .filter(|p| p.seat_id == azul_core::window::PRIMARY_POINTER_SEAT)
+                    .find(|p| !touches(current_state, p))
+                    .and_then(|p| {
+                        hover_manager.hover_node_full_for(
+                            &crate::managers::hover::InputPointId::Touch(
+                                azul_core::window::touch_point_key(p.seat_id, p.id),
+                            ),
+                        )
+                    });
                 events.push(SyntheticEvent::new(
                     EventType::Drop,
                     EventSource::User,
-                    mouse_target, // W3C: Drop targets the node under cursor
+                    // W3C: Drop targets the node under the pointer
+                    under_the_finger.unwrap_or(mouse_target),
                     timestamp.clone(),
                     make_mouse_data(MouseButton::Left),
                 ));
@@ -4081,7 +4108,7 @@ mod autotest_generated {
     }
 
     /// A drag that a finger began ends when the finger lifts: the touch points are not a button of the mouse state, so only the
-    /// release of a button ended a drag before. No drop follows, because the node under the mouse cursor is not the node under the finger.
+    /// release of a button ended a drag before. No drop follows where the finger is not the mouse of the window (no button goes up).
     #[test]
     fn a_finger_that_lifts_ends_the_drag_it_began() {
         use azul_core::window::{TouchPoint, TouchPointVec, TouchToolType, PRIMARY_POINTER_SEAT};
@@ -4114,6 +4141,52 @@ mod autotest_generated {
 
         let one_of_two = run(&touching(&[2]), &touching(&[1, 2]), &hover, Some(&g), None);
         assert_eq!(count(&one_of_two, EventType::DragEnd), 0, "the last finger to lift ends it");
+    }
+
+    /// The first finger is the mouse of the window, and the lift of a finger that dragged releases the button over nothing (it is
+    /// no click). What it dragged is dropped on the node under the FINGER. A drag the system took away drops nothing, and its
+    /// source still hears that it is over.
+    #[test]
+    fn what_a_finger_drags_is_dropped_on_the_node_under_the_finger() {
+        use azul_core::window::{TouchPoint, TouchPointVec, TouchToolType, PRIMARY_POINTER_SEAT};
+        let source = node(0, 1);
+        let mut hover = hover_with(hits(&[(0, 1)]), FullHitTest::empty(None));
+        hover.push_hit_test(InputPointId::Touch(3), hits(&[(0, 7)]));
+        let mut held = cursor_at(5.0, 5.0);
+        held.mouse_state.left_down = true;
+        held.touch_state.touch_points = TouchPointVec::from_vec(vec![TouchPoint {
+            id: 3,
+            seat_id: PRIMARY_POINTER_SEAT,
+            position: LogicalPosition::new(5.0, 5.0),
+            force: 0.5,
+            major: 0.0,
+            minor: 0.0,
+            orientation_rad: 0.0,
+            tool_type: TouchToolType::Unknown,
+        }]);
+        held.touch_state.num_touches = 1;
+        let mut lifted = state();
+        lifted.mouse_state.cursor_position =
+            CursorPosition::OutOfWindow(LogicalPosition::new(5.0, 5.0));
+
+        let mut g = dragging_from(source);
+        let told = run(&lifted, &held, &hover, Some(&g), None);
+        assert_eq!(only(&told, EventType::DragEnd).target, source);
+        assert_eq!(
+            only(&told, EventType::Drop).target,
+            node(0, 7),
+            "the node under the finger"
+        );
+        assert_eq!(count(&told, EventType::Click), 0, "a drag is no click");
+
+        g.cancel_drag_at_its_release();
+        let taken = run(&lifted, &held, &hover, Some(&g), None);
+        assert_eq!(
+            only(&taken, EventType::DragEnd).target,
+            source,
+            "the source hears the end"
+        );
+        assert_eq!(count(&taken, EventType::Drop), 0, "nothing is dropped");
     }
 
     /// A drag that passes the threshold with its first long step has left the node it began on. The `DragStart` still fires on the node

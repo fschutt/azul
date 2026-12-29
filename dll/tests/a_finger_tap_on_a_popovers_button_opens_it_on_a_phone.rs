@@ -3,7 +3,7 @@
 //! The overlays of a phone were proved with the debug server's `click` op, which sets the pointer by itself. A finger takes the Android shell's
 //! own touch path: the pointer comes down (the cursor in the window, the left button down, the hit test at the finger), goes up (the click; the
 //! scroller's gesture ends), and then the finger is gone - touch has no hover: the cursor leaves the window at its last position, the hover chain
-//! is cleared and a pass of its own delivers that (`dll/src/desktop/shell2/android/mod.rs`, `finger_tapped`). This test drives the SAME sequence
+//! is cleared and a pass of its own delivers that (`dll/src/desktop/shell2/common/first_finger.rs`, `deliver`). This test drives the SAME sequence
 //! through the real `process_window_events` of the headless shell on a window put on a phone display, with the two popovers an app uses:
 //!
 //! - AzWidgets' Popover: a non-modal `Dialog` (`closedby="any"`) with a button as its invoker;

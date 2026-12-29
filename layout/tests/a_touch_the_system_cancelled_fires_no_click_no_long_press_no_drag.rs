@@ -76,30 +76,38 @@ fn a_touch_cancelled_after_a_pan_is_no_drag() {
     assert!(lw.gesture_drag_manager.detect_drag().is_none());
 }
 
-/// A press owes a release that completes a click on the node it was on; a cancel forgets the press, so the
-/// release that follows is no click.
+/// The shell releases a cancelled touch over nothing, so the release is aimed at the root of the page. It is no
+/// click, and the node that was pressed still hears it: a slider that never heard its release went on with
+/// every move of the pointer.
 ///
-/// Mutation: `cancel_touch_gestures` without `clear_press_targets`: the press is still on file after it.
+/// Mutation: `cancel_touch_gestures` that forgets the press target: the pressed node hears no release.
 #[test]
-fn a_touch_cancelled_forgets_where_it_was_pressed_so_its_release_is_no_click() {
+fn the_release_of_a_cancelled_touch_is_no_click_and_the_pressed_node_hears_it() {
     let mut lw = window();
     let target = DomNodeId {
         dom: DomId::ROOT_ID,
         node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(3))),
     };
-    let mut events = vec![SyntheticEvent::new(
-        EventType::MouseDown,
-        EventSource::User,
-        target,
-        CoreInstant::Tick(SystemTick { tick_counter: 0 }),
-        EventData::Mouse(MouseEventData {
-            position: LogicalPosition::new(50.0, 50.0),
-            button: MouseButton::Left,
-            buttons: 1,
-            modifiers: KeyModifiers::default(),
-            ..Default::default()
-        }),
-    )];
+    let root = DomNodeId {
+        dom: DomId::ROOT_ID,
+        node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::ZERO)),
+    };
+    let left_button = |event_type: EventType, on: DomNodeId, buttons: u8| {
+        SyntheticEvent::new(
+            event_type,
+            EventSource::User,
+            on,
+            CoreInstant::Tick(SystemTick { tick_counter: 0 }),
+            EventData::Mouse(MouseEventData {
+                position: LogicalPosition::new(50.0, 50.0),
+                button: MouseButton::Left,
+                buttons,
+                modifiers: KeyModifiers::default(),
+                ..Default::default()
+            }),
+        )
+    };
+    let mut events = vec![left_button(EventType::MouseDown, target, 1)];
     lw.hover_manager.apply_press_target_capture(&mut events, &|_, _| true);
     assert_eq!(
         lw.hover_manager.press_target(MouseButton::Left),
@@ -108,8 +116,29 @@ fn a_touch_cancelled_forgets_where_it_was_pressed_so_its_release_is_no_click() {
     );
 
     lw.cancel_touch_gestures();
+    let mut events = vec![left_button(EventType::MouseUp, root, 0)];
+    lw.hover_manager
+        .apply_press_target_capture(&mut events, &|_, _| false);
 
-    assert_eq!(lw.hover_manager.press_target(MouseButton::Left), None);
+    let of = |event_type: EventType| {
+        events
+            .iter()
+            .filter(|e| e.event_type == event_type)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        of(EventType::Click).is_empty(),
+        "a cancelled touch clicks nothing"
+    );
+    assert!(
+        of(EventType::MouseUp).iter().any(|e| e.target == target),
+        "the pressed node hears its release"
+    );
+    assert_eq!(
+        lw.hover_manager.press_target(MouseButton::Left),
+        None,
+        "the press is over"
+    );
 }
 
 /// A press on selectable text latches the anchor of a selection drag; a cancel lets go of it, so no later
