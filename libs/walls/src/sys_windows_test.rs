@@ -522,6 +522,18 @@ fn variables_stand_in_the_order_of_their_names() {
     assert_eq!(block(&Variables::none()), [0, 0]);
 }
 
+/// The next caller of a socket that listens. The standard library does the same, but takes the address of a caller without a port for a wrong one.
+fn next_caller(listener: &TcpListener) -> io::Result<TcpStream> {
+    use std::os::windows::io::AsRawSocket;
+    // SAFETY: the socket is open; null says that the address of the caller is not wanted.
+    let raw = unsafe { windows_sys::Win32::Networking::WinSock::accept(listener.as_raw_socket() as usize, std::ptr::null_mut(), std::ptr::null_mut()) };
+    if raw == usize::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the system gave the socket out just now, and nobody else has it.
+    Ok(unsafe { TcpStream::from_raw_socket(raw as u64) })
+}
+
 /// What a program does with one socket that it was given: takes a caller or answers on the connection.
 fn uses(kind: &str, raw: u64) -> io::Result<()> {
     // SAFETY: the socket was made for this process and is used once.
@@ -530,8 +542,8 @@ fn uses(kind: &str, raw: u64) -> io::Result<()> {
         let listener = TcpListener::from(socket);
         listener.set_nonblocking(true)?;
         let until = Instant::now() + Duration::from_secs(3);
-        let (stream, _) = loop {
-            match listener.accept() {
+        let stream = loop {
+            match next_caller(&listener) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
                 other => break other?,
             }
@@ -582,11 +594,11 @@ fn a_socket_can_be_lent_to_a_program_in_a_container() {
         let path_caller = TcpStream::from(local(&path, false).unwrap());
         let other = TcpListener::bind("127.0.0.1:0").unwrap();
         let connection = TcpStream::connect(other.local_addr().unwrap()).unwrap();
-        let answers = other.accept().unwrap().0;
+        let answers = next_caller(&other).unwrap();
         let path = bed.folder.join("outside").join(format!("{way}2"));
         let other = TcpListener::from(local(&path, true).unwrap());
         let path_connection = local(&path, false).unwrap();
-        let path_answers = other.accept().unwrap().0;
+        let path_answers = next_caller(&other).unwrap();
         (vec![port.into(), path_listens, connection.into(), path_connection], vec![caller, path_caller, answers, path_answers])
     };
     let ((inherited, callers), (duplicated, more)) = (make("a"), make("b"));
