@@ -1572,12 +1572,21 @@ mod autotest_generated {
     }
 
     #[test]
-    fn sizing_parser_deeply_nested_calc_does_not_stack_overflow() {
-        const DEPTH: usize = 5_000;
-        let input = format!("calc({}1px{})", "(".repeat(DEPTH), ")".repeat(DEPTH));
-        let parsed = parse_layout_width(&input).unwrap();
+    fn sizing_parser_reads_calc_nested_up_to_the_limit_and_refuses_deeper() {
+        const DEPTH: usize = crate::limits::ContentLimits::standard().calc_depth;
+        let nested = |depth: usize| format!("calc({}1px{})", "(".repeat(depth), ")".repeat(depth));
+        for deeper in [DEPTH + 1, 5_000] {
+            let input = nested(deeper);
+            assert_eq!(
+                parse_layout_width(&input),
+                Err(LayoutWidthParseError::InvalidKeyword(&input)),
+                "{deeper} brackets"
+            );
+        }
+
+        let parsed = parse_layout_width(&nested(DEPTH)).unwrap();
         assert_eq!(calc_items(&parsed).len(), DEPTH * 2 + 1);
-        // Printing must survive it too (this is what the CSS serialiser calls).
+        // What was read is printed whole (this is what the CSS serialiser calls).
         let printed = parsed.print_as_css_value();
         assert_eq!(printed.matches('(').count(), DEPTH + 1);
         assert_eq!(printed.matches(')').count(), DEPTH + 1);
