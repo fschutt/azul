@@ -39,9 +39,13 @@ fn the_files_are_those_that_git_writes() {
     // `text=auto` made one kind of line end of it when it was added, and `eol=crlf` makes no other one of it here
     assert_eq!(fs::read(to.join("a.txt")).unwrap(), b"one\ntwo\n");
     assert!(to.join("sub/module").is_dir());
-    // git sees no change, with its own index and the files of here
-    git(&bed.0, &["--git-dir", from.join(".git").to_str().unwrap(), "--work-tree", to.to_str().unwrap(), "-c", "core.autocrlf=false", "reset", "-q"], b"");
-    let said = git(&bed.0, &["--git-dir", from.join(".git").to_str().unwrap(), "--work-tree", to.to_str().unwrap(), "diff-files", "--raw"], b"");
+    // git sees no change. Its index is a new one: the old one has the sizes of the files in `from`, and git takes another size for a change without
+    // a look at the content (`a.txt` has 9 bytes there and 8 here)
+    fs::rename(from.join(".git/index"), bed.0.join("old-index")).unwrap();
+    let there = |words: &[&str]| git(&bed.0, &[&["--git-dir", from.join(".git").to_str().unwrap(), "--work-tree", to.to_str().unwrap(), "-c", "core.autocrlf=false"], words].concat(), b"");
+    there(&["read-tree", "HEAD"]);
+    there(&["update-index", "-q", "--refresh"]);
+    let said = there(&["diff-files", "--raw"]);
     #[cfg(unix)]
     assert!(said.is_empty(), "{}", String::from_utf8_lossy(&said));
     let _ = said;
