@@ -1,0 +1,368 @@
+//! Packs and the objects of a space's repository: `pack_put`, `pack_commit`, `object_get`, `delete`, `cancel`, `object_list`.
+
+use azlin_content::{pack::pack_id, PackId, PackName};
+use azlin_regbase::{LeaderTime, SpaceId};
+
+use crate::{
+    bad::Bad,
+    body::BodyLength,
+    head::Header,
+    ids::{MapEpoch, ObjectName, ObjectVersion, UploadId},
+    limits::NAMES_MOST,
+    question::{Answer, Ask},
+    values::{Count, List, ObjectBytes, ObjectLength, WhyNotKnown},
+};
+
+// ---- pack_put ----
+
+header! {
+    /// Sends the bytes of a pack. Nobody sees it before its `pack_commit`.
+    PackPut {
+        1 must space: SpaceId,
+        /// The first 16 bytes of `hash`.
+        2 must pack: PackId,
+        /// The length of the body.
+        3 must length: ObjectLength,
+        /// The BLAKE3 hash of the body.
+        4 must hash: PackName,
+        /// The map by which the client chose this node.
+        5 must map: MapEpoch,
+    }
+}
+
+words! {
+    /// How much of a pack was written before the node answered.
+    Kept {
+        /// So many shards that the pack outlives the failures that its layout promises. The rest follows without the client.
+        1 Enough,
+        2 All,
+    }
+}
+
+header! {
+    PackPutAnswer {
+        1 must upload: UploadId,
+        2 must kept: Kept,
+    }
+}
+
+impl Ask for PackPut {
+    type Answer = PackPutAnswer;
+
+    fn body(&self) -> BodyLength {
+        BodyLength::Exactly(self.length.get())
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        if pack_id(&self.hash) == self.pack {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "pack" })
+        }
+    }
+}
+
+impl Answer for PackPutAnswer {}
+
+// ---- pack_commit ----
+
+choice! {
+    /// What has to be true for a new version to count.
+    #[derive(Copy)]
+    Condition {
+        /// There is no object of this name.
+        1 New,
+        /// The object has this version.
+        2 Replaces { version: ObjectVersion },
+        /// Nothing: whatever is there, this one is the next version.
+        3 Any,
+    }
+}
+
+header! {
+    /// Gives an upload its name. From the answer on it is there for every device.
+    PackCommit {
+        1 must space: SpaceId,
+        2 must upload: UploadId,
+        3 must name: ObjectName,
+        4 must condition: Condition,
+    }
+}
+
+header! {
+    PackCommitAnswer {
+        1 must version: ObjectVersion,
+        2 must time: LeaderTime,
+    }
+}
+
+impl Ask for PackCommit {
+    type Answer = PackCommitAnswer;
+}
+
+impl Answer for PackCommitAnswer {}
+
+// ---- object_get ----
+
+choice! {
+    /// How much of an object, from a place on.
+    #[derive(Copy)]
+    HowMuch {
+        1 ToTheEnd,
+        /// So many bytes, or fewer when the object ends before.
+        2 Bytes { count: ObjectLength },
+    }
+}
+
+header! {
+    /// Reads an object or a part of it.
+    ObjectGet {
+        1 must space: SpaceId,
+        2 must object: ObjectName,
+        3 must from: ObjectBytes,
+        4 must much: HowMuch,
+    }
+}
+
+header! {
+    /// The body is the part. When it breaks off, the stream ends with a reset.
+    ObjectGetAnswer {
+        /// The length of the whole object.
+        1 must whole: ObjectLength,
+        /// The BLAKE3 hash of the whole object. A part cannot be checked with it.
+        2 must hash: PackName,
+        3 must version: ObjectVersion,
+        /// The length of the body.
+        4 must length: ObjectBytes,
+    }
+}
+
+impl Ask for ObjectGet {
+    type Answer = ObjectGetAnswer;
+}
+
+impl Answer for ObjectGetAnswer {
+    fn body(&self) -> BodyLength {
+        match self.length.get() {
+            0 => BodyLength::None,
+            length => BodyLength::Exactly(length),
+        }
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        if self.length.get() <= self.whole.get() {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "length" })
+        }
+    }
+}
+
+// ---- delete ----
+
+header! {
+    /// Deletes objects. The names are in the body, a [`DeleteBody`]: 1,000 of them do not fit into a header.
+    Delete {
+        1 must space: SpaceId,
+    }
+}
+
+header! {
+    /// The body of `delete`.
+    DeleteBody {
+        1 must names: List<ObjectName, 1, NAMES_MOST>,
+    }
+}
+
+header! {
+    /// The body is a [`Deletions`].
+    DeleteAnswer {}
+}
+
+choice! {
+    /// Until when an object cannot be deleted.
+    #[derive(Copy)]
+    Held {
+        1 Until { time: LeaderTime },
+        /// Until somebody lifts a legal hold.
+        2 LegalHold,
+    }
+}
+
+choice! {
+    /// What became of one object of a `delete`.
+    #[derive(Copy)]
+    Deleted {
+        /// It was there, and it is gone.
+        1 Gone,
+        2 NotThere,
+        3 Locked { held: Held },
+        /// The node could not read whether it is there or locked, so it deleted nothing.
+        4 NotKnown { why: WhyNotKnown },
+    }
+}
+
+header! {
+    /// The body of the answer to `delete`: one outcome for each name, in the order of the question.
+    Deletions {
+        1 must outcomes: List<Deleted, 1, NAMES_MOST>,
+    }
+}
+
+impl Deletions {
+    /// Each name with its outcome.
+    ///
+    /// # Errors
+    ///
+    /// Another number of outcomes than names. Which outcome belongs to which name is not known then, so there are no pairs at all.
+    pub fn pairs<'a>(
+        &'a self,
+        asked: &'a DeleteBody,
+    ) -> Result<Vec<(&'a ObjectName, &'a Deleted)>, Bad> {
+        let (names, outcomes) = (asked.names.as_slice(), self.outcomes.as_slice());
+        if names.len() == outcomes.len() {
+            Ok(names.iter().zip(outcomes).collect())
+        } else {
+            Err(Bad::NotAllowed { field: "outcomes" })
+        }
+    }
+}
+
+impl Ask for Delete {
+    type Answer = DeleteAnswer;
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(DeleteBody::MOST)
+    }
+}
+
+impl Answer for DeleteAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(Deletions::MOST)
+    }
+}
+
+// ---- cancel ----
+
+header! {
+    /// Ends an upload. What was sent of it is garbage from now on and was never visible.
+    Cancel {
+        1 must upload: UploadId,
+    }
+}
+
+words! {
+    /// What became of an upload that somebody cancelled.
+    Cancelled {
+        /// It was open, and it is gone.
+        1 Now,
+        /// There is none with this id: it ended before, or it never was.
+        2 NotThere,
+        /// Its `pack_commit` was faster. The object is there and stays.
+        3 Committed,
+    }
+}
+
+header! {
+    CancelAnswer {
+        1 must outcome: Cancelled,
+    }
+}
+
+impl Ask for Cancel {
+    type Answer = CancelAnswer;
+}
+
+impl Answer for CancelAnswer {}
+
+// ---- object_list ----
+
+words! {
+    /// The two kinds of objects of a space.
+    ObjectClass {
+        1 Pack,
+        2 Repository,
+    }
+}
+
+impl ObjectName {
+    #[must_use]
+    pub const fn class(&self) -> ObjectClass {
+        match self {
+            ObjectName::Pack { .. } => ObjectClass::Pack,
+            ObjectName::Repository { .. } => ObjectClass::Repository,
+        }
+    }
+}
+
+choice! {
+    /// Where a part of a list begins.
+    After {
+        1 Start,
+        /// After this name, whether an object still has it or not.
+        2 Name { name: ObjectName },
+    }
+}
+
+header! {
+    /// The objects of a space in the order of their names. With it a device finds the packs that a broken upload left, and builds a lost index
+    /// of its chunks again.
+    ObjectList {
+        1 must space: SpaceId,
+        2 must class: ObjectClass,
+        3 must after: After,
+        4 must most: Count,
+    }
+}
+
+words! {
+    /// Whether a list goes on.
+    Rest {
+        1 End,
+        /// The next question names the last object of this answer.
+        2 More,
+    }
+}
+
+header! {
+    /// The body is a [`Objects`].
+    ObjectListAnswer {
+        1 must rest: Rest,
+    }
+}
+
+header! {
+    /// One object of a list.
+    Listed {
+        1 must name: ObjectName,
+        2 must length: ObjectLength,
+        3 must version: ObjectVersion,
+        4 must time: LeaderTime,
+    }
+}
+
+header! {
+    /// The body of the answer to `object_list`.
+    Objects {
+        1 must objects: List<Listed, 0, NAMES_MOST>,
+    }
+}
+
+impl Ask for ObjectList {
+    type Answer = ObjectListAnswer;
+
+    fn check(&self) -> Result<(), Bad> {
+        match &self.after {
+            After::Name { name } if name.class() != self.class => {
+                Err(Bad::NotAllowed { field: "after" })
+            }
+            After::Name { .. } | After::Start => Ok(()),
+        }
+    }
+}
+
+impl Answer for ObjectListAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(Objects::MOST)
+    }
+}

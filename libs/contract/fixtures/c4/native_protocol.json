@@ -27,6 +27,7 @@
         ["0x0106", "locate", "0x01 data", "6"],
         ["0x0107", "delete", "0x01 data", "7"],
         ["0x0108", "cancel", "0x01 data", "8"],
+        ["0x0109", "object_list", "0x01 data", "9"],
         ["0x0201", "head_get", "0x02 space", "1"],
         ["0x0202", "head_cas", "0x02 space", "2"],
         ["0x0203", "head_history", "0x02 space", "3"],
@@ -116,13 +117,6 @@
       "rows": [
         ["request", "u16 verb | u16 flags | u32 header length | header (deterministic CBOR) | body", "big-endian", "8"],
         ["response", "u16 status | u32 header length | header | body", "big-endian", "6"]
-      ]
-    },
-    {
-      "name": "crit",
-      "header": ["key", "meaning"],
-      "rows": [
-        ["0", "crit: the header keys the receiver must understand, or refuse"]
       ]
     },
     {

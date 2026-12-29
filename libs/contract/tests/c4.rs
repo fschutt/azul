@@ -20,8 +20,8 @@ use azlin_contract::links::{
 use azlin_contract::native::{
     FrameError, LimitId, LimitValue, RequestFrame, RequestPrefix, ResponseFrame, ResponsePrefix,
     Status, StatusClass, Verb, VerbRange, FEATURES_KNOWN, FLAGS_KNOWN, FLAG_IDEMPOTENT,
-    FLAG_ZERO_RTT, KEY_CRIT, REQUEST_HEADER_MAX_BYTES, REQUEST_LAYOUT, REQUEST_PREFIX_BYTES,
-    RESERVED_RANGE, RESPONSE_LAYOUT, RESPONSE_PREFIX_BYTES, RETRY_ATTEMPTS,
+    FLAG_ZERO_RTT, REQUEST_HEADER_MAX_BYTES, REQUEST_LAYOUT, REQUEST_PREFIX_BYTES, RESERVED_RANGE,
+    RESPONSE_LAYOUT, RESPONSE_PREFIX_BYTES, RETRY_ATTEMPTS,
 };
 use azlin_contract::signed::{DomainSource, SIGNED_DOMAINS};
 use azlin_contract::{digest_of, fixture, fixtures_digest, CONTRACT_VERSION, FIXTURES};
@@ -146,7 +146,7 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_name() {
-    assert_eq!(Verb::ALL.len(), 54);
+    assert_eq!(Verb::ALL.len(), 55);
     let mut per_range: Vec<(u8, u16)> = Vec::new();
     for v in Verb::ALL {
         assert_eq!(Verb::from_number(v.number()), Some(*v), "{}", v.name());
@@ -191,7 +191,7 @@ fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_nam
         "the verbs are in the plan's order"
     );
     for n in [
-        0x0000u16, 0x000d, 0x0109, 0x020b, 0x030d, 0x0406, 0x0505, 0x0600, 0x0601, 0x0704, 0x0801,
+        0x0000u16, 0x000d, 0x010a, 0x020b, 0x030d, 0x0406, 0x0505, 0x0600, 0x0601, 0x0704, 0x0801,
         0xffff,
     ] {
         assert_eq!(Verb::from_number(n), None, "{n:#06x}");
@@ -280,7 +280,6 @@ fn the_frame_constants_are_the_plans_layouts() {
     assert_eq!(RESPONSE_PREFIX_BYTES, 2 + 4);
     assert_eq!(FLAGS_KNOWN, FLAG_IDEMPOTENT | FLAG_ZERO_RTT);
     assert_eq!(FLAG_IDEMPOTENT & FLAG_ZERO_RTT, 0);
-    assert_eq!(KEY_CRIT, 0);
     assert!(REQUEST_LAYOUT.starts_with("u16 verb | u16 flags | u32 header length"));
     assert!(RESPONSE_LAYOUT.starts_with("u16 status | u32 header length"));
 }
@@ -359,14 +358,6 @@ fn native_tables() -> Vec<J> {
                     RESPONSE_PREFIX_BYTES.to_string(),
                 ],
             ],
-        ),
-        table(
-            "crit",
-            &["key", "meaning"],
-            vec![vec![
-                KEY_CRIT.to_string(),
-                "crit: the header keys the receiver must understand, or refuse".into(),
-            ]],
         ),
         table(
             "features",
