@@ -114,6 +114,10 @@ fn the_path_in_an_argument_starts_at_the_top() {
         ("./a", PathIn::Relative),
         ("--file=../a", PathIn::Relative),
         ("host:/srv/a", PathIn::Relative),
+        // the usual command of --post
+        ("https://hc.example/x", PathIn::NoPath),
+        ("--url=http://hc.example/x", PathIn::NoPath),
+        ("https:/srv/a", PathIn::Relative),
     ] {
         assert_eq!(path_in(arg), path, "{arg}");
     }

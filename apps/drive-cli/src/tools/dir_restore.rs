@@ -33,7 +33,7 @@ use serde_json::json;
 use super::{
     backup,
     dir_backup::KIND,
-    dir_list::{check, Entry, Kind, ListParser, Listing, Name},
+    dir_list::{check, Commands, Entry, Kind, ListParser, Listing, Name},
     dir_pack::{replay, Nothing, Replayed, Take},
     dir_scan::{accounts, identity, os_path, path_of},
     exit::{self, from_ops, Failure},
@@ -505,10 +505,10 @@ fn back(old: &Path, target: &Path, failure: Failure) -> Failure {
     }
 }
 
-/// How a restore ends that did what it could: 3 for a backup that was made without some of the files, as the backup itself ended, and for
-/// links that this disk does not take.
-fn whole(cx: &Ctx<'_, '_>, left_out: &[String], links_missing: &[String]) -> Result<(), Failure> {
-    match what_is_missing(left_out, links_missing) {
+/// How a restore ends that did what it could: 3 for a backup that was made without some of the files, as the backup itself ended, or without its
+/// commands, and for links that this disk does not take.
+fn whole(cx: &Ctx<'_, '_>, commands: Commands, left_out: &[String], links_missing: &[String]) -> Result<(), Failure> {
+    match what_is_missing(commands, left_out, links_missing) {
         None => Ok(()),
         Some(_) if cx.settings.json => Err(Failure::new(exit::INCOMPLETE, exit::REPORTED, "")),
         Some(said) => Err(Failure::new(exit::INCOMPLETE, "incomplete", format!("restore dir: {said}"))),
@@ -516,13 +516,21 @@ fn whole(cx: &Ctx<'_, '_>, left_out: &[String], links_missing: &[String]) -> Res
 }
 
 /// What the restored folder lacks, in a sentence for each kind. `None` when it is whole.
-fn what_is_missing(left_out: &[String], links_missing: &[String]) -> Option<String> {
+fn what_is_missing(commands: Commands, left_out: &[String], links_missing: &[String]) -> Option<String> {
+    let without = match commands {
+        Commands::Done => None,
+        Commands::Refused => Some(
+            "the backup was made without its --pre and --post, so the folder can have been empty or an older one. azdrive backup list SET names the whole ones"
+                .to_string(),
+        ),
+    };
     let named = |names: &[String], why: &str| {
         let more = if names.len() > 20 { format!(" and {} more", names.len() - 20) } else { String::new() };
         let first = names.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
         (!names.is_empty()).then(|| format!("{} {why}: {first}{more}", names.len()))
     };
     let said: Vec<String> = [
+        without,
         named(left_out, "thing(s) could not be read when the backup was made, so they are missing"),
         named(links_missing, "link(s) could not be made on this disk, so they are missing"),
     ]
@@ -578,16 +586,17 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         }
     };
     let there = look_at(&target, force)?;
+    let commands = opened.list.head.commands;
     let files = opened.list.entries.iter().filter(|e| matches!(e.kind, Kind::File | Kind::Same)).count();
     let bytes: u64 = opened.list.entries.iter().map(|e| e.size).fold(0, u64::saturating_add);
     let left_out: Vec<String> = opened.list.entries.iter().filter(|e| !e.error.is_empty()).map(|e| e.path.shown()).collect();
     if cx.parsed.has("dry-run") {
         if cx.settings.json {
             cx.print_json(&json!({
-                "ok": left_out.is_empty(), "command": WHAT, "dry_run": true, "backup": session::shown(cx.settings, &key), "target": target.display().to_string(),
-                "exists": there, "files": files, "bytes": bytes, "made": opened.created, "missing": left_out,
+                "ok": what_is_missing(commands, &left_out, &[]).is_none(), "command": WHAT, "dry_run": true, "backup": session::shown(cx.settings, &key), "target": target.display().to_string(),
+                "exists": there, "files": files, "bytes": bytes, "made": opened.created, "missing": left_out, "commands": commands,
             }))?;
-            return whole(cx, &left_out, &[]);
+            return whole(cx, commands, &left_out, &[]);
         }
         cx.print(&format!(
             "azdrive restore dir: dry run, nothing is changed.\nbackup     {}\ninto       {}\nholds      {files} files, {}\n",
@@ -595,7 +604,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             shown_path(&target),
             timefmt::size(bytes)
         ))?;
-        return whole(cx, &left_out, &[]);
+        return whole(cx, commands, &left_out, &[]);
     }
 
     let now = cx.parts.clock.now();
@@ -639,7 +648,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let old = old.map(|p| p.display().to_string());
     if cx.settings.json {
         cx.print_json(&json!({
-            "ok": what_is_missing(&left_out, &lacks.links_missing).is_none(),
+            "ok": what_is_missing(commands, &left_out, &lacks.links_missing).is_none(),
             "command": WHAT,
             "backup": session::shown(cx.settings, &key),
             "made": opened.created,
@@ -648,6 +657,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "files": files,
             "bytes": report.bytes,
             "missing": left_out,
+            "commands": commands,
             "other_owner": lacks.owners,
             "without_setuid": lacks.setuid,
             "unknown_accounts": strangers,
@@ -655,7 +665,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "links_missing": lacks.links_missing,
             "links_out": lacks.links_out,
         }))?;
-        return whole(cx, &left_out, &lacks.links_missing);
+        return whole(cx, commands, &left_out, &lacks.links_missing);
     }
     cx.note(&format!(
         "restore dir: {} into {} ({files} files, {}, from the backup of {} UTC on {})",
@@ -673,7 +683,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let _ = writeln!(cx.io.stderr, "azdrive: warning: this computer has no user or group {names}. Their files keep the number of the other computer");
     }
     say_lacks(cx, &lacks);
-    whole(cx, &left_out, &lacks.links_missing)
+    whole(cx, commands, &left_out, &lacks.links_missing)
 }
 
 fn say_lacks(cx: &mut Ctx<'_, '_>, lacks: &Lacks) {

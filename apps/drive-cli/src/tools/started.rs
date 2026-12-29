@@ -7,7 +7,7 @@
 //! ada writes `dump.sh`, and tonight root runs what she wrote. So the rule for every job of the system is:
 //!
 //! * The program has its full path, and only root (or the user that the job runs as) can change it and each folder above it.
-//! * The same holds for every argument with a `/`, whether a file is there, can be started, or is only read. A name that is not
+//! * The same holds for every argument with a `/` that is no web address, whether a file is there, can be started, or is only read. A name that is not
 //!   there is refused: ada could make it later.
 //! * Root starts no text (`sh -c`, `perl -e`) and no program that starts another one (`env`, `sudo`). Nobody can tell from the
 //!   words what these run.
@@ -203,6 +203,10 @@ fn path_in(arg: &str) -> PathIn<'_> {
     let Some((before, path)) = arg.find('/').map(|at| arg.split_at(at)) else {
         return PathIn::NoPath;
     };
+    // `https://hc.example/x` is an address, and names no file of this computer
+    if path.starts_with("//") && (before.ends_with("https:") || before.ends_with("http:")) {
+        return PathIn::NoPath;
+    }
     let short_flag = before.len() == 2 && before.starts_with('-');
     if before.is_empty() || before.ends_with('=') || short_flag {
         PathIn::FromTheTop(path)

@@ -1217,7 +1217,7 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let size = size_of(&item.key);
         let shown = session::shown(cx.settings, &item.key);
         if cx.settings.json {
-            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by, "disputed": item.disputed, "damaged": item.by.as_deref() == Some(retention::DAMAGED) });
+            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by, "disputed": item.disputed, "damaged": item.by.as_deref() == Some(retention::DAMAGED), "whole": item.whole });
             text.push_str(&format!("{line}\n"));
         } else {
             // The mark tells the servers apart; their names are sealed in the backups.
@@ -1228,7 +1228,8 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
                 None if several => "  no server".to_string(),
                 _ => String::new(),
             };
-            text.push_str(&format!("{:>10}  {}  {shown}{server}\n", timefmt::size(size), timefmt::utc(item.created)));
+            let part = if item.whole { "" } else { "  lacks files, or made without --pre and --post" };
+            text.push_str(&format!("{:>10}  {}  {shown}{server}{part}\n", timefmt::size(size), timefmt::utc(item.created)));
         }
     }
     cx.print(&text)

@@ -859,9 +859,16 @@ fn a_backup_without_its_commands_takes_the_place_of_no_other() {
     assert!(out.stderr.contains("--pre: the program \"freeze.sh\" needs its full path"), "{}", out.stderr);
     let count = |w: &mut World| w.run(&["backup", "list", "www", "--json"], b"").json_lines().len();
     assert_eq!(count(&mut w), 3, "both old ones are still there");
+    // `--pre` can be what mounts the disk: whoever gets this folder back has to know
+    let back = restore_to(&mut w, "back", &[]);
+    assert_eq!(back.code, 3, "{}", back.stderr);
+    assert!(back.stderr.contains("made without its --pre and --post"), "{}", back.stderr);
+    let list = w.run(&["backup", "list", "www"], b"").out();
+    assert_eq!(list.matches("made without --pre and --post").count(), 1, "{list}");
     w.clock.advance(DAY);
     good_backup(&mut w, &www, &["--keep-last", "1"]);
     assert_eq!(count(&mut w), 2, "the whole one, and the one that nobody counts with it");
+    assert_eq!(restore_to(&mut w, "back-2", &[]).code, 0);
 }
 
 #[test]

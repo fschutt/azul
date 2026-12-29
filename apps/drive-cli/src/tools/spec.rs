@@ -856,7 +856,7 @@ that lacks the marker belongs to somebody else and stays as it is. Running it ag
 files as they are. azdrive hook uninstall takes it all away. Times are the local time of the computer. \
 The job gets the PATH of the install, so the dump tools are found.\n\n\
 A job of the system names its user with --run-as; for root write --run-as root. Only root, or that user, may be able to \
-change what the job starts: the program after -- has its full path, and it, each argument with a / in it and every folder above \
+change what the job starts: the program after -- has its full path, and it, each argument with a / in it (a web address aside) and every folder above \
 them belong to root or to that user. As root the job runs no text (sh -c) and no program that starts another one (env, sudo): \
 put such a command into a script that belongs to root. The same holds for --pre and --post, and for the files of --config, --link and --recipient. Each run checks this \
 again. When --pre or --post does not pass, neither of them runs: the backup is made, no old one is removed, and the run ends with code 1.\n\n\

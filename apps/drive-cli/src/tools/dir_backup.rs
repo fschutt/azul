@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 use super::{
     around::{self, After, Around, Stored},
     backup::{self, Common},
-    dir_list::{self, Entry, Head, Kind, ListParser, ListText, Listing, Name, Pack},
+    dir_list::{self, Commands, Entry, Head, Kind, ListParser, ListText, Listing, Name, Pack},
     dir_pack::{hash_file, pack_key, settled, unchanged, PackSource, PACK_BYTES},
     dir_scan::{self, path_name, path_of, Pattern, PATTERNS_MAX},
     exit::{self, from_drive, from_ops, Failure},
@@ -630,6 +630,10 @@ fn pipeline(cx: &mut Ctx<'_, '_>, common: &Common, server: Option<&Server>, inpu
         root: path_name(&input.root),
         key_id: public.key_id_hex(),
         base: base.clone(),
+        commands: match common.around {
+            Around::NoneGiven | Around::Allowed { .. } => Commands::Done,
+            Around::Refused(_) => Commands::Refused,
+        },
         ..Head::default()
     };
     // Without an id nobody can say later whose backup it is, and no run removes it.
@@ -712,7 +716,7 @@ fn pipeline(cx: &mut Ctx<'_, '_>, common: &Common, server: Option<&Server>, inpu
         tries += 1;
         let key = retention::object_key(&base, created, KIND);
         // without its `--pre` a backup can lack what that command writes, so no other one gives way to it
-        let whole = done.unread.is_empty() && !matches!(common.around, Around::Refused(_));
+        let whole = done.unread.is_empty() && list.head.commands == Commands::Done;
         let refs_at = refs_key(&base, created, &mark, whole);
         put_bytes(drive, &refs_at, refs.as_bytes(), &create).map_err(|e| from_ops(&e, WHAT))?;
         let mut meta = list_meta.clone();
