@@ -7,15 +7,19 @@ fn at(boot: u64, number: u64) -> At {
     At { boot, number }
 }
 
+/// The room of the tests, and its places.
+const ROOM: Room = Room::Service;
+const PLACES: u64 = ROOM.places() as u64;
+
 fn short(number: u64, weight: Weight, came_ms: u64) -> Short {
-    Short { at: at(1, number), weight, came_ms }
+    Short { at: at(1, number), room: ROOM, weight, came_ms }
 }
 
-/// As many alerts as there is room for, one each second.
+/// As many alerts as the room has places, one each second.
 fn full(weight: Weight) -> Numbers {
     let mut numbers = Numbers::default();
-    for number in 1..=MOST_ALERTS as u64 {
-        assert_eq!(numbers.take(short(number, weight, NOW + number * 1_000), &|_| false), (How::Kept, vec![]));
+    for number in 1..=PLACES {
+        assert_eq!(numbers.take(short(number, weight, NOW + number * 1_000), &|_| false), (How::Kept, None));
     }
     numbers
 }
@@ -81,31 +85,41 @@ fn starts_of_the_far_future_do_not_push_the_real_watch_out() {
 #[test]
 fn the_first_critical_alerts_stay_and_the_later_ones_are_counted() {
     let mut numbers = full(Weight::Critical);
-    for number in 501..=812 {
-        assert_eq!(numbers.take(short(number, Weight::Critical, NOW + number * 1_000), &|_| false), (How::Counted, vec![]));
+    for number in PLACES + 1..=600 {
+        assert_eq!(numbers.take(short(number, Weight::Critical, NOW + number * 1_000), &|_| false), (How::Counted, None));
     }
-    assert!((1..=500).all(|number| is_kept(&numbers, number)));
-    assert_eq!(numbers.more(), Some(More { count: 312, since_ms: NOW + 501_000, weight: Weight::Critical }));
-    assert_eq!(numbers.turn(at(1, 812)), Turn::Before, "one that was only counted is known too");
-    assert_eq!(numbers.were_here(1, 812), 812);
+    assert!((1..=PLACES).all(|number| is_kept(&numbers, number)));
+    assert_eq!(numbers.more(), Some(More { count: 600 - PLACES, since_ms: NOW + (PLACES + 1) * 1_000, weight: Weight::Critical }));
+    assert_eq!(numbers.turn(at(1, 600)), Turn::Before, "one that was only counted is known too");
+    assert_eq!(numbers.were_here(1, 600), 600);
     assert!(numbers.see_more() && !numbers.see_more());
 }
 
 #[test]
-fn a_critical_alert_takes_the_place_of_the_newest_warnings_and_they_are_counted() {
-    let mut numbers = full(Weight::Warning);
-    assert_eq!(numbers.take(short(501, Weight::Warning, NOW + DAY), &|_| false).0, How::Counted);
-    let (how, out) = numbers.take(short(502, Weight::Critical, NOW + DAY), &|_| false);
-    assert_eq!((how, out), (How::Kept, (491..=500).rev().map(|number| at(1, number)).collect()));
-    assert!(is_kept(&numbers, 1) && is_kept(&numbers, 502));
-    assert_eq!(numbers.more(), Some(More { count: 11, since_ms: NOW + 491_000, weight: Weight::Warning }));
+fn a_full_room_leaves_the_places_of_the_others_free() {
+    let mut numbers = full(Weight::Critical);
+    for (number, room) in (601..).zip([Room::SignIn, Room::Program, Room::Child, Room::Ends]) {
+        assert_eq!(numbers.take(Short { room, ..short(number, Weight::Note, NOW + DAY) }, &|_| true), (How::Kept, None), "{room:?}");
+    }
+    assert_eq!(numbers.more(), None);
+    // and a critical alert of the full room takes no place of the lighter ones in the others
+    assert_eq!(numbers.take(short(700, Weight::Critical, NOW + DAY), &|_| false), (How::Counted, None));
 }
 
 #[test]
-fn old_notes_make_room_without_a_count_and_a_note_moves_nothing_heavier() {
+fn a_critical_alert_takes_the_place_of_the_newest_warning_and_it_is_counted() {
+    let mut numbers = full(Weight::Warning);
+    assert_eq!(numbers.take(short(501, Weight::Warning, NOW + DAY), &|_| false).0, How::Counted);
+    assert_eq!(numbers.take(short(502, Weight::Critical, NOW + DAY), &|_| false), (How::Kept, Some(at(1, PLACES))));
+    assert!(is_kept(&numbers, 1) && is_kept(&numbers, 502));
+    assert_eq!(numbers.more(), Some(More { count: 2, since_ms: NOW + PLACES * 1_000, weight: Weight::Warning }));
+}
+
+#[test]
+fn the_oldest_note_makes_room_without_a_count_and_a_note_moves_nothing_heavier() {
     let mut numbers = full(Weight::Note);
-    let (how, out) = numbers.take(short(501, Weight::Note, NOW + DAY), &|_| false);
-    assert_eq!((how, out.len(), out[0], numbers.more()), (How::Kept, NOTES_AT_ONCE, at(1, 1), None));
+    assert_eq!(numbers.take(short(501, Weight::Note, NOW + DAY), &|_| false), (How::Kept, Some(at(1, 1))));
+    assert_eq!(numbers.more(), None);
     let mut numbers = full(Weight::Warning);
     assert_eq!(numbers.take(short(501, Weight::Note, NOW + DAY), &|_| true).0, How::Counted);
 }
@@ -113,14 +127,10 @@ fn old_notes_make_room_without_a_count_and_a_note_moves_nothing_heavier() {
 #[test]
 fn what_a_person_has_seen_makes_room_but_the_first_ones_stay_for_a_week() {
     let mut numbers = full(Weight::Critical);
-    let (how, out) = numbers.take(short(501, Weight::Critical, NOW + DAY), &|_| true);
-    assert_eq!((how, out), (How::Kept, (101..=110).map(|number| at(1, number)).collect()));
-    assert_eq!(numbers.more(), None, "a person has seen them");
-    for number in 502..=510 {
-        assert_eq!(numbers.take(short(number, Weight::Critical, NOW + DAY), &|_| true), (How::Kept, vec![]));
-    }
-    let (_, out) = numbers.take(short(511, Weight::Critical, NOW + 8 * DAY), &|_| true);
-    assert_eq!(out[0], at(1, 1), "after a week the oldest go first");
+    // the first half stays
+    assert_eq!(numbers.take(short(501, Weight::Critical, NOW + DAY), &|_| true), (How::Kept, Some(at(1, PLACES / 2 + 1))));
+    assert_eq!(numbers.more(), None, "a person has seen it");
+    assert_eq!(numbers.take(short(502, Weight::Critical, NOW + 8 * DAY), &|_| true), (How::Kept, Some(at(1, 1))), "after a week the oldest goes first");
 }
 
 #[test]

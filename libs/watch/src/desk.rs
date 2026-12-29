@@ -28,6 +28,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::{
     alert::{Alert, Weight, What},
     numbers::{At, How, More, Numbers, Order, Short, Turn},
+    room::Room,
     signed::{Ask, Baseline, Beat, Expected, NotTaken, Signed, MOST_AHEAD_MS},
 };
 
@@ -369,7 +370,7 @@ impl Desk {
                 return Err(NotTaken::Old);
             }
         };
-        let (how, out) = numbers.take(Short { at, weight: alert.weight(), came_ms: now_ms }, &|at| self.is_seen(&name_at(&id, at)));
+        let (how, out) = numbers.take(Short { at, room: Room::of(&alert.what), weight: alert.weight(), came_ms: now_ms }, &|at| self.is_seen(&name_at(&id, at)));
         // the number is written last: a program that ends in between takes the alert once more, and loses none
         if how == How::Kept {
             write_json(&self.alert_file(&name), &Came { came_ms: now_ms, order, signed: signed.clone() }).map_err(|_| NotTaken::Disk)?;
@@ -424,7 +425,7 @@ impl Desk {
                 let at = At { boot: kept.alert.boot, number: kept.alert.number };
                 if matches!(numbers.turn(at), Turn::New | Turn::Late) {
                     // drop: there are never more files than there is room for
-                    let _ = numbers.take(Short { at, weight: kept.alert.weight(), came_ms: kept.came_ms }, &|_| false);
+                    let _ = numbers.take(Short { at, room: Room::of(&kept.alert.what), weight: kept.alert.weight(), came_ms: kept.came_ms }, &|_| false);
                 }
             }
             numbers

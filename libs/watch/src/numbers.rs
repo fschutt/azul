@@ -5,21 +5,17 @@
 //! again a week later: it is known, and rings no second time.
 //!
 //! A server that was taken over can send alerts without end. Its first ones are the evidence of the break-in, so they stay, and the later ones are
-//! counted: "and 312 more since 2026-12-28 02:14 UTC".
+//! counted: "and 312 more since 2026-12-28 02:14 UTC". Each kind of alert has places of its own ([`crate::room`]), so a program that can cause one
+//! kind only leaves the places of the others free.
 
 use serde::{Deserialize, Serialize};
 
-use crate::alert::Weight;
+use crate::{alert::Weight, room::Room};
 
 /// The alerts that are kept of one server. Each server has its own count, so a flood of one leaves the alerts of the others where they are.
 pub const MOST_ALERTS: usize = 500;
-/// The notes that go at once when there is no room.
-const NOTES_AT_ONCE: usize = 100;
-/// The other alerts that go at once.
-const AT_ONCE: usize = 10;
-/// How long the first alerts stay that a person has seen, and how many of them: somebody who works on a break-in still needs them.
+/// How long the first half of a room stays after a person has seen it: somebody who works on a break-in still needs these alerts.
 const SEEN_STAY_MS: u64 = 7 * 86_400_000;
-const FIRST_SEEN: usize = 100;
 /// The starts of a watch that are written down.
 const MOST_STARTS: usize = 256;
 /// A start that is further ahead of the clock here is not a real one.
@@ -63,7 +59,7 @@ pub enum How {
     Kept,
     /// It was here before.
     Before,
-    /// There is no room: the ones that are kept weigh more, or came first.
+    /// Its room is full: the ones that are kept there weigh more, or came first.
     Counted,
 }
 
@@ -71,6 +67,7 @@ pub enum How {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Short {
     pub at: At,
+    pub room: Room,
     pub weight: Weight,
     pub came_ms: u64,
 }
@@ -191,36 +188,37 @@ impl Numbers {
         *more = More { count: more.count.saturating_add(1), since_ms: more.since_ms.min(short.came_ms), weight: more.weight.max(short.weight) };
     }
 
-    /// Writes down an alert that has not been here. What becomes of it, and which kept ones go to make room.
-    pub fn take(&mut self, new: Short, is_seen: &dyn Fn(At) -> bool) -> (How, Vec<At>) {
+    /// Writes down an alert that has not been here. What becomes of it, and which kept one of the same room goes to make a place.
+    pub fn take(&mut self, new: Short, is_seen: &dyn Fn(At) -> bool) -> (How, Option<At>) {
         self.write_down(new.at, new.came_ms);
-        if self.kept.len() < MOST_ALERTS {
+        let room: Vec<Short> = self.kept.iter().filter(|kept| kept.room == new.room).copied().collect();
+        if room.len() < new.room.places() {
             self.kept.push(new);
-            return (How::Kept, Vec::new());
+            return (How::Kept, None);
         }
-        let mut out: Vec<Short> = self.kept.iter().filter(|kept| kept.weight == Weight::Note).take(NOTES_AT_ONCE).copied().collect();
+        let mut out = room.iter().find(|kept| kept.weight == Weight::Note);
         // a note never takes the place of something that weighs more
-        if out.is_empty() && new.weight > Weight::Note {
+        if out.is_none() && new.weight > Weight::Note {
             let mut first = 0;
             let may_go = |kept: &&Short| {
-                let stays = first < FIRST_SEEN && new.came_ms.saturating_sub(kept.came_ms) < SEEN_STAY_MS;
+                let stays = first < new.room.places() / 2 && new.came_ms.saturating_sub(kept.came_ms) < SEEN_STAY_MS;
                 first += usize::from(stays);
                 !stays
             };
-            out = self.kept.iter().filter(|kept| is_seen(kept.at)).filter(may_go).take(AT_ONCE).copied().collect();
+            out = room.iter().filter(|kept| is_seen(kept.at)).find(may_go);
         }
-        if out.is_empty() {
+        if out.is_none() {
             // the newest of the lighter ones: also of these the first ones stay longest
-            out = self.kept.iter().rev().filter(|kept| kept.weight < new.weight).take(AT_ONCE).copied().collect();
+            out = room.iter().rev().find(|kept| kept.weight < new.weight);
             out.iter().for_each(|kept| self.count(kept));
         }
-        if out.is_empty() {
+        let Some(out) = out else {
             self.count(&new);
-            return (How::Counted, Vec::new());
-        }
-        self.kept.retain(|kept| !out.contains(kept));
+            return (How::Counted, None);
+        };
+        self.kept.retain(|kept| kept != out);
         self.kept.push(new);
-        (How::Kept, out.into_iter().map(|kept| kept.at).collect())
+        (How::Kept, Some(out.at))
     }
 }
 

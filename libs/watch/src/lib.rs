@@ -48,6 +48,7 @@ pub mod numbers;
 pub mod packages;
 pub mod proc;
 pub mod prompt;
+pub mod room;
 pub mod setuid;
 pub mod signed;
 pub mod silence;
