@@ -392,7 +392,9 @@ fn a_mailbox_with_no_password_given_gets_one_that_the_server_makes_and_prints_on
     assert!(plan.contains(PASSWORD_PLACEHOLDER));
     let script = mailbox_script(&plan).unwrap();
     assert!(script.contains("PASSWORD=$(make_secret)"));
-    assert!(script.contains("sed \"s/@@PASSWORD@@/$PASSWORD/g\""));
+    // the shell puts the password in: the arguments of a program such as `sed` are read by every user of the server
+    let with_password: Vec<&str> = script.lines().map(str::trim).filter(|line| line.contains("\"$PASSWORD\"")).collect();
+    assert!(with_password.len() == 1 && with_password[0].starts_with("case \"$L\" in *@@PASSWORD@@*) printf "), "{with_password:?}");
     let apply = script.find("cli apply --file").unwrap();
     let print = script.find("echo \"AZ-SECRET=$PASSWORD\"").unwrap();
     assert!(print > apply, "the password is printed only after the tool took the plan");
