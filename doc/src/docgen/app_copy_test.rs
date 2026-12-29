@@ -728,7 +728,7 @@ fn a_scene_the_job_has_not_made_falls_back_to_a_properly_sized_placeholder() {
     c.sections = vec![pair];
     let screens = [screen("desktop-1.webp", "desktop", Some("document"), 1280, 800)];
     let html = sections_html(Some(&c), "docs", &screens);
-    assert!(html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\""), "{html}");
+    assert!(html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"915\""), "{html}");
     assert!(html.contains("src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\""), "{html}");
     assert!(html.contains("app-feature-shots-pair") && html.contains("<h2>Pages</h2>"), "{html}");
 }

@@ -2,7 +2,7 @@
 
 ## What it is
 
-A page can go to an admin before it goes live. In AzDrive you choose Send to admin. The admin reads one screen in AzWorkspace, What this page asks for, and approves or refuses. Nothing goes on the servers before the admin approves.
+A page can go to an admin before it goes live. In AzDrive you choose Send to admin. The admin reads one screen in AzWorkspace, Requested rights, and approves or refuses. Nothing goes on the servers before the admin approves.
 
 ## How it works
 
@@ -11,7 +11,7 @@ You and the admin share a drive, for example a synced team folder. The admin tak
 AzWorkspace copies the file, compares it with the hash in the request, checks the signature and every file in it, and reads what the page asks for from the checked file:
 
 - Addresses: the hosts the page answers on.
-- App runner: the program, its command, its memory, its port and its jobs.
+- App service: the program, its command, its memory, its port and its jobs.
 - Secrets and storage.
 - Database: whether the page writes, and each statement with its text, its tables, its columns, and which values are fixed, come from the sign-in or are chosen by the visitor.
 - Outgoing hosts: where the page loads from, sends to, runs scripts from and sends forms to. A page without a `Content-Security-Policy` for `/*` asks for any host, and so does a page with an app: the servers put these rules on files, not on what an app answers.
@@ -29,8 +29,8 @@ A new sender shows a code of 20 digits. The admin compares it with you once. AzD
 
 ## Set up
 
-1. The admin opens Pages, then Requests in AzWorkspace, types the folder of the shared drive and a name, and chooses Take requests.
-2. In AzDrive select the folder of the page, or a `.sdt` file that you packaged, and choose Send to admin (menu, or the ribbon group Pages).
+1. The admin opens Websites, then Requests in AzWorkspace, types the folder of the shared drive and a name, and chooses Take requests.
+2. In AzDrive select the folder of the page, or a `.sdt` file that you packaged, and choose Send to admin (menu, or the ribbon group Websites).
 3. Pick the admin, type your name and a note, and choose when the request expires: after 1, 7, 14 or 30 days.
 4. The admin opens the request with Review, compares the code of a new sender, and chooses Approve, or Refuse with a reason.
 5. In AzDrive open Sent websites. It says whether the website waits, is approved, or is refused and why.
@@ -41,8 +41,8 @@ A new sender shows a code of 20 digits. The admin compares it with you once. AzD
 
 - Send the next version the same way. A newer request for the same address replaces the one that waits.
 - Take a request back with Withdraw in Sent websites. The website goes away from the drive.
-- Let later versions follow: the admin turns on Later versions that ask for nothing new go live too. A newer version of the same sender then goes live without a question, as long as it asks for nothing that the approved version did not ask for. Anything new asks again. Ask again under Later versions go live by themselves ends it. It also ends on every server when the sender is removed under People, loses the device with the key, or becomes a guest: what is live stays, and an open request says From a removed person or From a lost device. AzWorkspace looks once a minute while it is open.
-- Approve a page that no server serves yet. It stays under Approved, not on every server, until you choose Put on the servers. A server that was off is brought up to date the same way. A version that followed by itself also gets there by itself.
+- Let later versions follow: the admin turns on Later versions without new rights go live too. A newer version of the same sender then goes live without a question, as long as it asks for nothing that the approved version did not ask for. Anything new asks again. Ask before publishing, under Later versions go live automatically, ends it. It also ends on every server when the sender is removed under People, loses the device with the key, or becomes a guest: what is live stays, and an open request says From a removed person or From a lost device. AzWorkspace looks once a minute while it is open.
+- Approve a page that no server serves yet. It stays under Approved, not on every server, until you choose Publish. A server that was off is brought up to date the same way. A version that followed by itself also gets there by itself.
 
 ## Reference
 

@@ -2,7 +2,7 @@
 
 ## What it is
 
-A template is a folder to start a site from. It holds an `azproxy.json` and the sample files that its kind needs. `azproxy template init` writes the folder on the command line. In AzDrive, New website writes the same folder from the same table.
+A template is a folder to start a site from. It holds an `azproxy.json` and the sample files that its kind needs. `azproxy template init` writes the folder on the command line. In AzDrive, New from template makes such a folder with the starter files of the framework that you pick.
 
 ## How it works
 
@@ -32,7 +32,7 @@ The answer lists the files it wrote and ends with a `Next:` line that says what 
 
 5. [Package the folder](/pages/proxy/docs/package) and put it on a server.
 
-In AzDrive, right-click in a folder, choose New website, pick a template, type a name and press Create. Open `azproxy.json` in the new folder, write the host of your site there, and choose Package as website.
+In AzDrive, right-click in a folder and choose New from template. The menu lists the templates that are used most, and More templates lists all of them. Pick one, type a name and press Create. Open `azproxy.json` in the new folder, write the host of your site there, and choose Package as website.
 
 <!-- scene: pages-new-folder-from-template -->
 
@@ -53,7 +53,7 @@ The templates of `azproxy template`:
 - `wordpress`: php, a WordPress site, started by the app runner. For trying out it has its database in a SQLite file; a site that goes live gets a database address (`azproxy relay bind`).
 - `laravel`: php, a Laravel app, started by the app runner. For trying out it has its database in a SQLite file; a site that goes live gets a database address (`azproxy relay bind`).
 
-AzDrive offers the first nine in New folder from template: Static site, Single-page app (Vite, React, Vue), Astro site, SvelteKit site, Next.js export, Remix export, Gatsby site, Angular app and Azul app in the browser. The three `php` templates are written with `azproxy template init`.
+AzDrive lists its templates by the name of the framework, in four groups: Websites (HTML, Astro, Next.js, React, SvelteKit, Vue and others), Documentation (Docusaurus, MkDocs, Sphinx, VitePress), Blogs (Hexo, Hugo, Jekyll, Pelican, Zola) and Apps with server (PHP, WordPress). `az-app` and `laravel` are written with `azproxy template init`.
 
 The text of a template file may hold `@NAME@` (the title of the site), `@HOST@` (a placeholder host under example.org) and `@DIR@` (the folder the template is written to). They are filled in from the name of the folder.
 
@@ -61,7 +61,7 @@ The text of a template file may hold `@NAME@` (the title of the site), `@HOST@` 
 
 - [Package a page](/pages/proxy/docs/package): the next step.
 - [Sites that run an app](/pages/proxy/docs/app-sites): the `php`, `wordpress` and `laravel` templates.
-- [AzDrive](/apps): New folder from template.
+- [AzDrive](/apps): New from template.
 
 ## More
 

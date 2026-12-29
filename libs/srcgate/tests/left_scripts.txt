@@ -64,7 +64,6 @@
 1 scripts/debugger-ui/builder-dnd-indicator-smoke.mjs
 1 scripts/debugger-ui/builder-dnd-live.mjs
 1 scripts/debugger-ui/builder-mode-smoke.mjs
-1 scripts/debugger-ui/guide-pictures.mjs | makes pictures of the guide
 1 scripts/debugging/azinput-portal.py | for a real session of Linux, by hand
 1 scripts/debugging/azul-a11y-probe.py | for a real session of Linux, by hand
 1 scripts/gh_runs_cached.sh

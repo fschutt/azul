@@ -1739,6 +1739,11 @@ mod page_shell_test;
 #[path = "shot_fixtures_test.rs"]
 mod shot_fixtures_test;
 
+/// The buttons and pages of the apps that the site quotes, against the words that the apps have today.
+#[cfg(test)]
+#[path = "program_labels_test.rs"]
+mod program_labels_test;
+
 /// The tiles of the bands: the cross of the front page, and the damask, rosette and lattice of three products.
 #[cfg(test)]
 #[path = "band_tiles_test.rs"]

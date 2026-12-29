@@ -6,22 +6,23 @@ Every write and every refusal of a page goes into a log. AzWorkspace shows it. T
 
 ## How it works
 
-Each line is chained to the line before it. The header of the screen says `chain intact up to N` when the chain is whole. Verify checks the chain again. A line has a time, the statement, the decision (`allowed` or `refused`), the reason and the number of rows.
+Each line is chained to the line before it. The screen says `The log is complete and unchanged up to entry N.` when the chain is whole. Verify log checks the chain again. A line has a time, the statement, the decision (`allowed` or `refused`), the reason and the number of rows.
 
 ## Set up
 
 1. In AzWorkspace open Databases and choose Audit at the site.
-2. Read the lines. Choose Verify to check the chain.
+2. Read the lines. Choose Verify log to check the chain.
 3. Choose Export JSON or Export CSV to keep a copy.
 
 ```text
-Audit                          shop     chain intact up to 4,212
+Audit                          shop
+The log is complete and unchanged up to entry 4212.
 
   time    statement     decision   reason                   rows
   14:02   add_order     allowed                             1
   14:03   drop_orders   refused    AZ_DENIED_UNREGISTERED   0
 
-  [ Verify ]   [ Export JSON ]   [ Export CSV ]
+  [ Verify log ]   [ Export JSON ]   [ Export CSV ]
 ```
 
 <!-- scene: pages-audit-log -->
@@ -35,7 +36,7 @@ Audit                          shop     chain intact up to 4,212
 
 - Columns: time, statement, decision, reason, rows.
 - Decisions: `allowed`, `refused`. Reason example: `AZ_DENIED_UNREGISTERED`.
-- Buttons: Verify, Export JSON, Export CSV.
+- Buttons: Verify log, Export JSON, Export CSV.
 - Filter: a word, All, Ran or Stopped, and Any time, Last hour, Last 24 hours or Last 7 days. The screen reads the newest 1,000 entries.
 
 ## Limits
