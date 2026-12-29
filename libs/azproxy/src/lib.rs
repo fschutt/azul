@@ -48,6 +48,7 @@ pub mod adopt;
 pub mod answers;
 #[cfg(feature = "server")]
 pub mod alert;
+#[cfg(feature = "server")]
 pub mod app;
 pub mod app_database;
 pub mod app_jobs;
