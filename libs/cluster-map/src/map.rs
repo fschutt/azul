@@ -1005,11 +1005,14 @@ impl ClusterMap {
 
     /// Each metadata group has its numbers, once, and they fit together. A missing entry is never read as
     /// "no key yet": a server would begin with zeros and take every key that the group ever had.
+    ///
+    /// Zeros beside an identity key that `groups` names are right: the map names the key first, and only
+    /// then does the group take it and give it a number.
     fn key_numbers_ok(&self) -> Result<(), MapError> {
         if self.key_numbers.len() > MAX_KEYS {
             return invalid(format!("at most {MAX_KEYS} metadata groups"));
         }
-        let mut counted = BTreeMap::new();
+        let mut counted = BTreeSet::new();
         for n in &self.key_numbers {
             let group = n.group;
             for (what, kind) in [("identity", n.identity), ("credential", n.credential)] {
@@ -1020,28 +1023,20 @@ impl ClusterMap {
                     ));
                 }
             }
-            if counted.insert(group, n).is_some() {
+            if !counted.insert(group) {
                 return invalid(format!(
                     "the numbers of the keys of metadata group {group} are listed twice"
                 ));
             }
         }
-        if !counted.contains_key(&0) {
+        if !counted.contains(&0) {
             return invalid("the numbers of the keys of metadata group 0 are missing");
         }
         for GroupKey { group, .. } in &self.groups {
-            match counted.get(group) {
-                None => {
-                    return invalid(format!(
-                        "the numbers of the keys of metadata group {group} are missing"
-                    ));
-                }
-                Some(n) if n.identity.given_out == 0 => {
-                    return invalid(format!(
-                        "metadata group {group} has an identity key, and by its numbers none was given out"
-                    ));
-                }
-                Some(_) => {}
+            if !counted.contains(group) {
+                return invalid(format!(
+                    "the numbers of the keys of metadata group {group} are missing"
+                ));
             }
         }
         Ok(())
