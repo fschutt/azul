@@ -22,6 +22,7 @@ every driver to its Kconfig symbols. The profiles today:
 | Slug | What | State |
 |---|---|---|
 | `qemu-arm64-v80-virtio` | the arm64 dev VM on the Mac | confirmed |
+| `kvm-arm64-v82-virtio` | a rented ARM64 virtual server (KVM, virtio, Neoverse N1), read on the running server | confirmed |
 | `qemu-x86-v1-virtio` | the x86 test VM on Linux | confirmed |
 | `kvm-x86-v3-virtio` | the overflow block's virtual servers (KVM, virtio, x86-64-v3) | draft |
 | `t640-x86-v4-xfs12disk` | the stage-0 rented Dell T640 | draft |
@@ -64,9 +65,18 @@ carries the drivers of every profile of its arch (the merged fragments: `common.
 `arm64.config`, then each profile's). A node refuses an image whose manifest lacks a driver bound to its own
 disk or network controllers, so a wrong image never boots a machine it cannot drive.
 
+Both lines have the same files: the kernel that a running node takes as its update, and the disk image and the
+ISO for a new server. An x86 server starts them by BIOS or by UEFI, an ARM64 server by UEFI. The build stops when
+one of the files is missing. Everything is cross-compiled, so one computer builds both lines.
+
+A person never chooses between them. For a new server azctl takes the processor that the server's rescue system
+names, and the newest active image for it (`for_processor` in `ctl/image.rs`); without one it says so before it
+sends anything to the server. A node takes the image for its own processor and refuses the other, by the name
+in the signed manifest.
+
 ```sh
 azctl build fetch                                           # pinned inputs: kernel, Limine, Zig, intel-ucode, xfsprogs, ...
-azctl build --image-binaries --kernels --images --image generic-x86-v1
+azctl build --image-binaries --kernels --images              # both lines; --image generic-arm64-v80 for one
 ls iso/out/images/generic-x86-v1/                           # kernel iso disk.img.zst manifest.json SHA256SUMS
 azctl build check-inputs                                    # every pin against the newest upstream; red when behind
 ```
@@ -82,8 +92,9 @@ almost nothing.
 azctl release prepare v1.2.0 --floor v1.1.0 --min-from v1.0.0 --approvers-min 1   # commits iso/releases/v1.2.0/release.toml, tags
 git push origin v1.2.0
 gh workflow run iso-image.yml -f tag=v1.2.0 -f profile="all non-draft"             # CI: unsigned images, one per line
-git checkout v1.2.0 && azctl build --image-binaries --kernels --images --image generic-x86-v1   # the owner's own build
+git checkout v1.2.0 && azctl build --image-binaries --kernels --images             # the owner's own build, both lines
 
+# the steps from here to `activate` once for generic-x86-v1 and once for generic-arm64-v80
 azctl image import-ci generic-x86-v1 v1.2.0 --run <run id>   # the artifact into staging, checked
 azctl image reproduce generic-x86-v1 v1.2.0                  # the local build against CI's bytes
 azctl image sign generic-x86-v1 v1.2.0                       # every check again, then the fingerprint (--signature <file>: the offline signer's)

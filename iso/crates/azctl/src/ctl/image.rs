@@ -12,8 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use azlin_proto::args;
-use azlin_proto::image::{Artifact, Channel, ImageManifest};
+use azlin_proto::image::{Artifact, Channel, ImageManifest, ARTIFACTS};
 use azlin_proto::outcome::MayHaveApplied;
+use azlin_proto::profile::{image_line, Arch};
 use azlin_proto::scrub::visible;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1340,8 +1341,9 @@ pub enum Wanted {
 
 /// An image of the control database after its check: a release key signed exactly this manifest, the
 /// manifest names the image and the version that were asked for, no lowest version forbids it, and
-/// for a server it is approved. [`checked`] and [`for_profile`] alone make one, so whatever is
-/// written onto a disk or shown in a plan is what was signed, never what a row says about itself.
+/// for a server it is approved. [`checked`], [`for_profile`] and [`for_processor`] alone make one, so
+/// whatever is written onto a disk or shown in a plan is what was signed, never what a row says about
+/// itself.
 ///
 /// Example: somebody writes the manifest of last year's image, with its good signature, into the
 /// row of today's version. The signature holds, the version in the manifest is another one than the
@@ -1422,6 +1424,103 @@ pub async fn for_profile(ctl: &Ctl, profile: &str) -> anyhow::Result<CheckedImag
             args![profile],
         )
         .await?;
+    let covers = |m: &ImageManifest| match m.profiles.iter().any(|p| p.slug == profile) {
+        true => Ok(()),
+        false => Err(format!("does not cover {profile} in its signed manifest")),
+    };
+    newest_for_a_server(ctl, &rows, covers)
+        .await
+        .map_err(|refused| {
+            let mut why = super::fleet::no_image(profile);
+            if !refused.is_empty() {
+                why.push_str(&format!(" (left out: {})", refused.join("; ")));
+            }
+            out::err(out::REFUSED, why)
+        })
+}
+
+/// Why there is no image for a new server.
+#[derive(Debug)]
+pub enum NoImage {
+    /// The set-up can never work on this server, whatever the person does there.
+    NoneLive(Arch),
+    /// There are images for this processor, and each of them failed its check.
+    Refused { arch: Arch, why: Vec<String> },
+    /// The control database gave no answer, so nobody knows whether there is one.
+    NotAsked(azlin_proto::hrana::HranaError),
+}
+
+impl std::fmt::Display for NoImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoImage::NoneLive(arch) => write!(
+                f,
+                "there is no storage image for a server with {} processor yet",
+                spoken(*arch)
+            ),
+            NoImage::Refused { arch, why } => write!(
+                f,
+                "no storage image for a server with {} processor passes its check: {}",
+                spoken(*arch),
+                why.join("; ")
+            ),
+            NoImage::NotAsked(why) => {
+                write!(
+                    f,
+                    "the control database did not say which storage images there are: {why}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for NoImage {}
+
+/// The processor with its article, as a sentence says it.
+fn spoken(arch: Arch) -> &'static str {
+    match arch {
+        Arch::X86 => "an x86-64",
+        Arch::Arm64 => "an ARM64",
+    }
+}
+
+/// The image that a new server is set up with: of the live images for its processor the newest that a
+/// release key signed, that is approved, and that has all its files. The server itself names its processor
+/// (the rescue system's `uname`), before anything is sent to it; a person never chooses. What an image is
+/// for is read from its signed name (`generic-arm64-v80`), never from a column of its row.
+///
+/// # Errors
+/// [`NoImage`]. Asked before the first write, so the person hears it before the server is changed.
+pub async fn for_processor(ctl: &Ctl, arch: Arch) -> Result<CheckedImage, NoImage> {
+    let line = image_line(arch, arch.baseline());
+    let rows = ctl
+        .client
+        .query(
+            "select id, image_slug, version, manifest from images \
+             where image_slug = ? and state = 'active'",
+            args![line],
+        )
+        .await
+        .map_err(NoImage::NotAsked)?;
+    if rows.is_empty() {
+        return Err(NoImage::NoneLive(arch));
+    }
+    let whole = |m: &ImageManifest| match ARTIFACTS.iter().find(|a| m.artifact(a).is_none()) {
+        None => Ok(()),
+        Some(missing) => Err(format!("has no {missing}")),
+    };
+    newest_for_a_server(ctl, &rows, whole)
+        .await
+        .map_err(|why| NoImage::Refused { arch, why })
+}
+
+/// Of the images in `rows` the one with the highest signed version that a server of ours may be set up with
+/// and that `fits`; else why each of them was left out.
+async fn newest_for_a_server(
+    ctl: &Ctl,
+    rows: &azlin_proto::hrana::Rows,
+    fits: impl Fn(&ImageManifest) -> Result<(), String>,
+) -> Result<CheckedImage, Vec<String>> {
     let mut newest: Option<CheckedImage> = None;
     let mut refused = Vec::new();
     for row in rows.iter() {
@@ -1432,12 +1531,8 @@ pub async fn for_profile(ctl: &Ctl, profile: &str) -> anyhow::Result<CheckedImag
                 continue;
             }
         };
-        if !image.manifest.profiles.iter().any(|p| p.slug == profile) {
-            refused.push(format!(
-                "{} {} does not cover {profile} in its signed manifest",
-                image.slug(),
-                image.version()
-            ));
+        if let Err(why) = fits(&image.manifest) {
+            refused.push(format!("{} {} {why}", image.slug(), image.version()));
             continue;
         }
         let key = |i: &CheckedImage| azlin_proto::release::version_key(i.version());
@@ -1445,13 +1540,7 @@ pub async fn for_profile(ctl: &Ctl, profile: &str) -> anyhow::Result<CheckedImag
             newest = Some(image);
         }
     }
-    newest.ok_or_else(|| {
-        let mut why = super::fleet::no_image(profile);
-        if !refused.is_empty() {
-            why.push_str(&format!(" (left out: {})", refused.join("; ")));
-        }
-        out::err(out::REFUSED, why)
-    })
+    newest.ok_or(refused)
 }
 
 /// The one check of an image row.
@@ -2163,6 +2252,85 @@ mod tests {
             newest_staged(&root.path().join("nothing")).is_none(),
             "no staging folder: nothing prepared"
         );
+    }
+
+    // ---- the image of a new server ------------------------------------------------------------
+
+    /// An image `version` for `arch` with the files `has`, signed by the key of this run.
+    #[cfg(feature = "dev")]
+    fn dev_image(dir: &Path, arch: Arch, version: &str, has: &[&str]) -> (ImageManifest, String) {
+        let mut m = fixture_manifest(version);
+        m.image_slug = image_line(arch, arch.baseline());
+        m.arch = arch.as_str().into();
+        m.cpu_baseline = arch.baseline().as_str().into();
+        m.channel = Channel::Dev;
+        m.artifacts = has.iter().map(|n| Artifact::of(n, b"bytes")).collect();
+        let key = super::super::relkey::run_key(dir).unwrap();
+        let sig = azlin_proto::image::sign_image(&key, &m.to_bytes());
+        (m, sig)
+    }
+
+    /// Puts the signed manifest `m` live in the row of the image that `row` names.
+    #[cfg(feature = "dev")]
+    async fn live(ctl: &Ctl, row: &ImageManifest, m: &ImageManifest, sig: &str) {
+        let mut stmts = upload_rows(row, &m.to_bytes(), sig, "kid", 1);
+        for change in [
+            "state = 'verified', verified_at = 1",
+            "state = 'active', activated_at = 1",
+        ] {
+            stmts.push(azlin_proto::hrana::Stmt::new(
+                format!("update images set {change} where image_slug = ? and version = ?"),
+                args![row.image_slug.clone(), row.version.clone()],
+            ));
+        }
+        ctl.client.transaction(&stmts).await.unwrap();
+    }
+
+    /// A new server gets the newest image for its own processor that is signed and whole, and is told in
+    /// the first step when there is none. Whoever can write into the control database cannot give an ARM64
+    /// server the image for x86, which would leave it dead: the signed name counts, not the row's.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_new_server_gets_the_newest_signed_image_for_its_own_processor() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().to_path_buf();
+        super::super::schema::tests::with_db_vars(dir.path(), "dev", &[], |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            let (m, sig) = dev_image(&state, Arch::X86, "v1.12.0", &ARTIFACTS);
+            live(&ctl, &m, &m, &sig).await;
+            let none = for_processor(&ctl, Arch::Arm64).await.unwrap_err();
+            assert!(matches!(none, NoImage::NoneLive(Arch::Arm64)), "{none:?}");
+            assert_eq!(
+                none.to_string(),
+                "there is no storage image for a server with an ARM64 processor yet"
+            );
+
+            // the image for x86 in a row that says it is for ARM64
+            let (x86, sig) = dev_image(&state, Arch::X86, "v1.11.0", &ARTIFACTS);
+            let (row, _) = dev_image(&state, Arch::Arm64, "v1.11.0", &ARTIFACTS);
+            live(&ctl, &row, &x86, &sig).await;
+            let refused = for_processor(&ctl, Arch::Arm64).await.unwrap_err();
+            assert!(
+                matches!(&refused, NoImage::Refused { arch: Arch::Arm64, why } if why.len() == 1),
+                "{refused:?}"
+            );
+            assert!(refused.to_string().contains("generic-x86-v1"), "{refused}");
+
+            for version in ["v1.9.0", "v1.10.0"] {
+                let (m, sig) = dev_image(&state, Arch::Arm64, version, &ARTIFACTS);
+                live(&ctl, &m, &m, &sig).await;
+            }
+            // newer, but nothing to write onto a disk
+            let (m, sig) = dev_image(&state, Arch::Arm64, "v1.13.0", &["kernel"]);
+            live(&ctl, &m, &m, &sig).await;
+            for (arch, slug, version) in [
+                (Arch::Arm64, "generic-arm64-v80", "v1.10.0"),
+                (Arch::X86, "generic-x86-v1", "v1.12.0"),
+            ] {
+                let got = for_processor(&ctl, arch).await.unwrap();
+                assert_eq!((got.slug(), got.version()), (slug, version));
+            }
+        });
     }
 
     // ---- the upload as one transaction (REVIEW28 C2-8) ----------------------------------------
