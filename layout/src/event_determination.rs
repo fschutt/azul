@@ -1539,9 +1539,9 @@ pub fn determine_all_events(
     if let Some(manager) = gesture_manager {
         let event_was_mouse_release = !current_mouse_down && previous_mouse_down;
         // A finger that lifts ends a drag as the release of the button does. `mouse_down()` never says it: the touch points are the
-        // pointer of the primary seat while no button is held. Several fingers: the last one to lift is the release. While a button
-        // is held, its release is the end: Windows makes a mouse of the finger and tells the lift first and the button after it, and
-        // an end told with the lift would leave the button no drag to drop.
+        // pointer of the primary seat while no button is held. Several fingers: the last one to lift is the release. While the left
+        // button is held, its release is the end: Windows makes a mouse of the finger and tells the lift first and the button after
+        // it, and an end told with the lift would leave the button no drag to drop.
         let primary_touches = |state: &FullWindowState| {
             state
                 .touch_state
@@ -1551,7 +1551,7 @@ pub fn determine_all_events(
                 .filter(|point| point.seat_id == azul_core::window::PRIMARY_POINTER_SEAT)
                 .count()
         };
-        let event_was_touch_release = !current_mouse_down
+        let event_was_touch_release = !current_state.mouse_state.left_down
             && primary_touches(previous_state) > 0
             && primary_touches(current_state) == 0;
         let event_was_release = event_was_mouse_release || event_was_touch_release;
@@ -4179,6 +4179,15 @@ mod autotest_generated {
             "the button is still held"
         );
         assert_eq!(count(&lifted, EventType::Drop), 0);
+
+        // The right button of a real mouse is no button of the finger: that drag ends with the lift.
+        let mut other_button = touching.clone();
+        other_button.mouse_state.left_down = false;
+        other_button.mouse_state.right_down = true;
+        let mut other_button_lifted = held.clone();
+        other_button_lifted.mouse_state = other_button.mouse_state;
+        let lifted = run(&other_button_lifted, &other_button, &hover, Some(&g), None);
+        assert_eq!(count(&lifted, EventType::DragEnd), 1);
 
         let released = run(&cursor_at(5.0, 5.0), &held, &hover, Some(&g), None);
         assert_eq!(only(&released, EventType::DragEnd).target, source);

@@ -39,7 +39,7 @@ fn finger_down(lw: &mut LayoutWindow, base: Instant, p: LogicalPosition) {
 
 /// Held 600 ms without moving, a touch is a long press; cancelled, it was never one.
 ///
-/// Mutation: `cancel_touch_gestures` without `end_current_session` (the session stays live): the premise's
+/// Mutation: `cancel_touch_gestures` without `cancel_current_session` (the session stays live): the premise's
 /// answer stays after the cancel.
 #[test]
 fn a_touch_cancelled_while_held_is_no_long_press() {

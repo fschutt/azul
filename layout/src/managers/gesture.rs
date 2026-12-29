@@ -1561,6 +1561,18 @@ impl GestureAndDragManager {
         }
     }
 
+    /// The system took the pointer away that is down: its session ends and was no gesture. One that has ended is an earlier click
+    /// and stays one.
+    pub fn cancel_current_session(&mut self) {
+        let live = self
+            .last_primary_session()
+            .filter(|session| !session.ended)
+            .map(|session| session.session_id);
+        if let Some(session_id) = live {
+            self.cancel_session(session_id);
+        }
+    }
+
     /// Ends a session that was no gesture: the release that follows it tells no swipe and completes no double click.
     fn cancel_session(&mut self, session_id: u64) {
         if let Some(session) = self
@@ -4188,6 +4200,42 @@ mod autotest_generated {
         taken.touch_cancel(1);
         assert!(taken.touch_sessions.is_empty());
         assert_eq!(taken.swipe_to_tell(true), None);
+    }
+
+    /// The session of a mouse has no finger's name. When its button is lost, the release over nothing is no swipe. A session that
+    /// has ended is a click from before, and stays one.
+    ///
+    /// Mutation: `end_current_session` in its place: a fast drag whose button is lost is a swipe.
+    #[test]
+    fn a_mouse_that_the_system_takes_away_is_no_swipe() {
+        let flick = |m: &mut GestureAndDragManager| {
+            m.start_input_session(
+                pos(0.0, 0.0),
+                ts(0),
+                TOUCH_CONTACT_BUTTON_STATE,
+                WindowPosition::Uninitialized,
+                pos(0.0, 0.0),
+            );
+            for (x, at) in [(100.0, 20), (200.0, 40)] {
+                assert!(m.record_input_sample(
+                    pos(x, 0.0),
+                    ts(at),
+                    TOUCH_CONTACT_BUTTON_STATE,
+                    pos(x, 0.0)
+                ));
+            }
+        };
+        let mut taken = GestureAndDragManager::new();
+        flick(&mut taken);
+        taken.cancel_current_session();
+        assert!(taken.input_sessions[0].ended);
+        assert_eq!(taken.swipe_to_tell(true), None);
+
+        let mut released = GestureAndDragManager::new();
+        flick(&mut released);
+        released.end_current_session();
+        released.cancel_current_session();
+        assert_eq!(released.swipe_to_tell(true), Some(GestureDirection::Right));
     }
 
     /// Two taps are a double click. A finger the system took away is neither the second one of them nor the first.

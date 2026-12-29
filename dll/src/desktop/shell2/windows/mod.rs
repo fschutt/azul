@@ -4519,15 +4519,20 @@ unsafe extern "system" fn window_proc(
             def_window_proc_w(hwnd, msg, wparam, lparam)
         }
         WM_POINTERUP => {
+            const POINTER_MESSAGE_FLAG_PRIMARY: usize = 0x2000;
             const POINTER_MESSAGE_FLAG_CANCELED: usize = 0x8000;
+            const CALLED_OFF: usize = POINTER_MESSAGE_FLAG_PRIMARY | POINTER_MESSAGE_FLAG_CANCELED;
             let pointer_id = (wparam & 0xFFFF) as u32;
             window.feed_pointer_and_dispatch(hwnd, pointer_id, true);
-            // The system called the touch off (a palm, a gesture of its own). The mouse it made of the last finger clicks and
-            // drops nothing, whether `WM_LBUTTONUP` still comes or not.
-            let state = window.common.current_window_state();
-            if (wparam >> 16) & POINTER_MESSAGE_FLAG_CANCELED != 0
-                && state.touch_state.num_touches == 0
-                && state.mouse_state.pointer_source == azul_core::events::PointerSource::Touchscreen
+            // The system called the touch off (a palm, a gesture of its own). The mouse it makes is of the primary finger: it
+            // clicks and drops nothing, whether `WM_LBUTTONUP` still comes or not.
+            let source = window
+                .common
+                .current_window_state()
+                .mouse_state
+                .pointer_source;
+            if (wparam >> 16) & CALLED_OFF == CALLED_OFF
+                && source == azul_core::events::PointerSource::Touchscreen
             {
                 window.let_go_of_the_lost_button(hwnd, "windows.wm_pointerup.called_off");
             }

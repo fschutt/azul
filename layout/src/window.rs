@@ -26375,7 +26375,7 @@ impl LayoutWindow {
     /// drag.
     pub fn cancel_touch_gestures(&mut self) {
         self.gesture_drag_manager.touch_cancel_all();
-        self.gesture_drag_manager.end_current_session();
+        self.gesture_drag_manager.cancel_current_session();
         self.gesture_drag_manager.cancel_drag_at_its_release();
         self.text_selection_drag_anchor = None;
         let _ = self.end_selection_handle_drag();
