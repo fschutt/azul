@@ -204,13 +204,17 @@ pub struct Session {
     vain: BTreeSet<(u64, Digest)>,
     /// The snapshots that lines named, as far as they were read: the last ones.
     named: Vec<(u64, Digest)>,
-    /// The snapshot this copy goes back to was rejected.
+    /// The log is to be read again: the lines count by another list, or the snapshot this copy goes back to was rejected.
     start_over: bool,
+    /// Then it begins with its first line. A snapshot was made by whoever read the lines with the list of before.
+    from_first: bool,
     /// How far the log is read again, and the snapshot that began with: it may take many ticks until all lines are here.
     anew: Option<(State, Option<Digest>)>,
     /// The document there at the last line this copy had read, and why it does not go on for now.
     anew_there: Option<Node>,
     anew_stop: Option<Stop>,
+    /// The snapshots that lines name and that are not what the log says, as it is read now.
+    anew_differs: Vec<Digest>,
     reread: Option<Reread>,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
     barred: Option<u64>,
@@ -278,9 +282,11 @@ impl Session {
             vain: BTreeSet::new(),
             named: Vec::new(),
             start_over: false,
+            from_first: false,
             anew: None,
             anew_there: None,
             anew_stop: None,
+            anew_differs: Vec::new(),
             reread: None,
             barred: None,
             rejects: Vec::new(),
@@ -299,6 +305,7 @@ impl Session {
     /// The members' list is another one than the lines were read with: the log is read again from its beginning.
     pub fn read_anew(&mut self) {
         (self.start_over, self.anew, self.anew_there, self.anew_stop) = (true, None, None, None);
+        self.from_first = true;
         self.vain.clear();
         self.barred = None;
     }
@@ -449,14 +456,18 @@ impl Session {
         })
     }
 
-    /// The snapshot this copy goes back to is not what the log says: the lines are read again, from another
-    /// one or from the first. The own steps are done again on what comes out.
+    /// The snapshot this copy goes back to is not what the log says, or the lines count by another list: the lines are read again, from another
+    /// snapshot or from the first one. The own steps are done again on what comes out.
+    ///
+    /// Example: a line of Ben counts no more by the list of now. The snapshots that were made before have his text. This device reads all lines, finds
+    /// that these snapshots say something else, and writes so into the log. Whoever opens the document after that does not take them.
     fn read_again(&mut self, links: &mut Links<'_>) -> Result<(), LinkError> {
         let (mut state, origin) = match self.anew.take() {
             Some(begun) => begun,
             None => {
                 self.anew_there = None;
-                match self.snapshot_after(links, 0)? {
+                self.anew_differs.clear();
+                match if self.from_first { None } else { self.snapshot_after(links, 0)? } {
                     Some((state, digest)) => (state, Some(digest)),
                     None => (State::new(), None),
                 }
@@ -477,8 +488,16 @@ impl Session {
             };
             for entry in &page {
                 match state.fold(entry, links.rights) {
-                    Ok(_) if state.line == line => self.anew_there = Some(read(&state, Owner::Root)),
-                    Ok(_) => {}
+                    Ok(folded) => {
+                        self.anew_differs.extend(folded.differs);
+                        if let (Ok(Line::Reject { digest }), None) = (Line::decode(&entry.body), folded.why) {
+                            // Somebody has said so.
+                            self.anew_differs.retain(|differs| *differs != digest);
+                        }
+                        if state.line == line {
+                            self.anew_there = Some(read(&state, Owner::Root));
+                        }
+                    }
                     Err(Stop::Order) => return Err(LinkError("the log left a line out".to_string())),
                     // It goes on from here when the list of members or the program is a newer one.
                     Err(stop @ (Stop::Newer(_) | Stop::Members(_))) => {
@@ -492,9 +511,11 @@ impl Session {
                 break;
             }
         }
-        // What this copy said of other snapshots it said as a wrong one.
-        self.rejects.clear();
-        self.start_over = false;
+        // What this copy said of other snapshots it said as a wrong one. (Of those that are gone from the store nothing is said: nobody opens them.)
+        let there: BTreeSet<Digest> = links.store.list()?.iter().filter_map(|name| read_name(name)).map(|(_, digest)| digest).collect();
+        self.rejects = std::mem::take(&mut self.anew_differs);
+        self.rejects.retain(|digest| there.contains(digest));
+        (self.start_over, self.from_first) = (false, false);
         let was = read(self.replica.settled(), Owner::Root);
         let is = self.anew_there.take().unwrap_or_else(|| read(&state, Owner::Root));
         if !was.same(&is) {
