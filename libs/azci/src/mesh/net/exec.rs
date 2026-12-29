@@ -16,8 +16,8 @@ use std::{
 use crate::{
     ci_ask, ci_box,
     job::{Code, Job, Printed, Spec, Status, Store},
-    native_sent,
-    refusal::Fault,
+    native_sent, own_lane,
+    refusal::{Fault, Refusal},
     runner,
     step_read::{self, Stands},
 };
@@ -55,6 +55,11 @@ pub trait Running: Send {
 
 /// Starts jobs.
 pub trait Executor: Send + Sync {
+    /// Whether the disk has room for the job. It is asked before the files of the job are fetched. Blocks while it counts.
+    fn room(&self, spec: &Spec) -> Result<(), Refusal> {
+        let _ = spec;
+        Ok(())
+    }
     /// Makes the job's folder, lets `fill` put the files in it and starts the command. Blocks while it does.
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String>;
     /// [`start`](Executor::start) with the packed secrets of the job and the id of the machine that sent it. A runner that cannot keep them out of its files refuses.
@@ -72,6 +77,11 @@ pub struct RunnerExecutor {
 }
 
 impl Executor for RunnerExecutor {
+    fn room(&self, spec: &Spec) -> Result<(), Refusal> {
+        // the other kinds of jobs make room when they start (`disk_guard.rs`)
+        if native_sent::is_ask(&spec.command) { own_lane::room_for_a_member(&self.store.root) } else { Ok(()) }
+    }
+
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
         self.start_with(spec, &[], "", fill)
     }

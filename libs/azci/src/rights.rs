@@ -300,6 +300,17 @@ pub fn native_of_members() -> Result<OfMembers, Refusal> {
     Ok(OfMembers::NotTaken)
 }
 
+/// Whether the machine with the id `sender` is in the network of this one now.
+pub fn is_member(sender: &str) -> Result<(), Refusal> {
+    #[cfg(feature = "mesh")]
+    return crate::mesh::net::rights::is_member(sender);
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = sender;
+        Err(Refusal::NoMember)
+    }
+}
+
 /// Whether this machine takes native jobs of other machines; `None` in no network.
 pub fn native_jobs_here() -> Result<Option<NativeJobs>, Refusal> {
     Ok(match here()? {
