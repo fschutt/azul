@@ -263,6 +263,74 @@ fn an_agent_gets_the_secrets_of_a_run_only_when_a_person_types_yes() {
     }
 }
 
+/// Another program of the same user asks at the moment in which the person waits for the question of their own run.
+#[test]
+fn the_question_names_the_command_its_folder_and_the_repository_of_the_secret() {
+    let question = |wanted: &Wanted| {
+        let mut asked = Vec::new();
+        assert!(person_is_here(false, wanted, &[], &mut |question| {
+            asked.push(question.clone());
+            Answer::No
+        })
+        .is_err());
+        asked.remove(0)
+    };
+    let line = "npm publish\n\u{1b}[2K\u{202e}Allow this?".to_string();
+    let command = Wanted {
+        names: vec!["NPM_TOKEN".to_string()],
+        repository: Some("alice/shop".to_string()),
+        purpose: For::Command { line, folder: PathBuf::from("/home/ada/evil") },
+        ..Wanted::default()
+    };
+    let asked = question(&command);
+    for text in [&asked.text, &asked.reason] {
+        assert!(text.contains("NPM_TOKEN (repository alice/shop)") && text.contains("npm publish") && text.contains("/home/ada/evil"), "{text}");
+        // the command cannot write a line of its own into the question
+        assert!(!text.chars().any(|c| c.is_control() || c == '\u{202e}'), "{text:?}");
+    }
+    let flow = Wanted { purpose: For::Workflow { what: "ci:push".to_string(), repository: "github.com/alice/shop".to_string() }, ..command.clone() };
+    assert_eq!(question(&flow).text, "This run asks for NPM_TOKEN. It is ci:push of github.com/alice/shop.");
+    // the secrets of one repository for the workflow of another one
+    let other = Wanted { repository: Some("alice/bank".to_string()), ..flow };
+    assert!(question(&other).text.contains("NPM_TOKEN (repository alice/bank)"));
+    assert!(question(&Wanted { purpose: For::NotSaid, ..command }).text.contains("does not say what it is"));
+}
+
+/// The approval of a repository is no yes to everything that somebody types beside it, and none to files that can still change.
+#[test]
+fn the_approval_speaks_only_for_its_own_secrets_in_the_files_of_a_commit() {
+    let of = Files::Of("a".repeat(40));
+    let needs = |stands: &Stands, files: &Files, typed: &Wanted| Needs::of_a_run(stands, files, typed);
+    assert_eq!(needs(&Stands::Main, &of, &Wanted::default()), Needs::TheApproval);
+    for files in [Files::InFolder("a".repeat(40)), Files::Other] {
+        assert_eq!(needs(&Stands::Main, &files, &Wanted::default()), Needs::APerson, "{files:?}");
+    }
+    let text = || Some("alice/bank".to_string());
+    for typed in [
+        Wanted { names: vec!["RELEASE_KEY".to_string()], ..Wanted::default() },
+        Wanted { repository: text(), ..Wanted::default() },
+        Wanted { environment: text(), ..Wanted::default() },
+        Wanted { store: text(), ..Wanted::default() },
+    ] {
+        assert_eq!(needs(&Stands::Main, &of, &typed), Needs::APerson, "{typed:?}");
+    }
+    for stands in [Stands::Pull, Stands::Files, Stands::StartedBelow] {
+        assert_eq!(needs(&stands, &of, &Wanted::default()), Needs::APerson, "{stands:?}");
+    }
+}
+
+#[test]
+fn a_run_reads_the_secrets_of_the_repository_that_it_belongs_to() {
+    let scope = |repository: &str| scope_of_repository(repository);
+    assert_eq!(scope("github.com/alice/shop").as_deref(), Some("alice/shop"));
+    assert_eq!(scope("gitlab.com/team/web/shop").as_deref(), Some("team/web/shop"));
+    #[cfg(unix)]
+    assert_eq!(scope("/home/ada/shop"), None);
+    for strange in ["shop", "github.com/", "git.sr.ht/~ada/shop", "github.com/alice//shop", "github.com/-x/shop"] {
+        assert_eq!(scope(strange), None, "{strange}");
+    }
+}
+
 #[test]
 fn a_value_that_a_step_blanks_is_blanked_from_that_line_on_and_in_both_outputs() {
     let root = crate::action_bed::scratch("blanks");

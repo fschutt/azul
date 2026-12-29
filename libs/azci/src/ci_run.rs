@@ -2029,7 +2029,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let site_key = opened.rules.deploy().map(|to| to.secret.clone()).filter(|_| !pull && options.pages_to.is_none());
     let from_names: Vec<String> = if pull { Vec::new() } else { opened.rules.from_stores().into_iter().map(|(name, ..)| name).collect() };
     let given = crate::azci_approve::give(&mut opened, &stands, &options.wanted.names, by_person, &from_names);
-    let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), needs: if stands.gives_secrets() { crate::secrets::Needs::TheApproval } else { crate::secrets::Needs::APerson }, ..options.wanted.clone() };
+    let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), needs: crate::secrets::Needs::of_a_run(&stands, &files_are, &options.wanted), repository: options.wanted.repository.clone().or_else(|| crate::secrets::scope_of_repository(&opened.repository)), purpose: crate::secrets::For::Workflow { what: label.clone(), repository: opened.repository.clone() }, ..options.wanted.clone() };
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
     if native.is_some() {
         own_lane::in_its_box(&repo_of_lane, &opened.rules)?;

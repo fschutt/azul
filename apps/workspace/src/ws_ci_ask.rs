@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azci::keeper::For;
 use azul::{
     biometric::BiometricResult,
     prelude::*,
@@ -73,8 +74,28 @@ impl End {
 /// What is done after the yes.
 pub(crate) type Then = Box<dyn FnOnce() -> End>;
 
+/// What the person reads before the yes. Another program of the same account can ask at the same moment, so the names alone are not enough.
+#[derive(Clone, Debug)]
+pub(crate) struct Asked {
+    /// The names of the secrets, with the repository, the environment and the store that they are of.
+    pub(crate) names: String,
+    pub(crate) purpose: For,
+}
+
+impl Asked {
+    fn words(&self) -> Words {
+        let words = match &self.purpose {
+            For::NotSaid => Words::new("azworkspace-ci-secrets-reason"),
+            // in quotes, with every sign that is not shown written out
+            For::Command { line, folder } => Words::new("azworkspace-ci-secrets-command").arg("command", format!("{line:?}")).arg("folder", folder.display().to_string()),
+            For::Workflow { what, repository } => Words::new("azworkspace-ci-secrets-workflow").arg("what", what.clone()).arg("repository", repository.clone()),
+        };
+        words.arg("names", self.names.clone())
+    }
+}
+
 /// Does `then` once the person has shown himself. Where the system opens the dialog, the program ends with the answer.
-pub(crate) fn first(terminal: Option<Terminal>, names: &[String], then: Then) -> End {
+pub(crate) fn first(terminal: Option<Terminal>, asked: &Asked, then: Then) -> End {
     #[cfg(feature = "test-hooks")]
     if let Some(person) = Stand::of_the_test() {
         return match person {
@@ -84,13 +105,13 @@ pub(crate) fn first(terminal: Option<Terminal>, names: &[String], then: Then) ->
     }
     let Some(mut terminal) = terminal else { return End::Nobody };
     match OfTheSystem.way() {
-        Way::Pam => match by_password(&mut terminal, names, &OfTheSystem) {
+        Way::Pam => match by_password(&mut terminal, asked, &OfTheSystem) {
             End::Given => then(),
             no => no,
         },
         // a dialog of the system is on every other one
         Way::None if cfg!(target_os = "linux") => End::CannotAsk,
-        Way::None => by_system(names, then),
+        Way::None => by_system(asked, then),
     }
 }
 
@@ -112,8 +133,8 @@ impl Stand {
 }
 
 /// [`End::Given`]: the password of the local account was right.
-fn by_password(terminal: &mut Terminal, names: &[String], passwords: &dyn Passwords) -> End {
-    let question = format!("{}a CI job asks for {}. Password of this computer: ", azci::keeper::SAYS, names.join(", "));
+fn by_password(terminal: &mut Terminal, asked: &Asked, passwords: &dyn Passwords) -> End {
+    let question = format!("{}{} asks for {}. Password of this computer: ", azci::keeper::SAYS, asked.purpose, asked.names);
     for _ in 0..MOST_TRIES {
         let password = match terminal.ask_hidden(&question, PATIENCE) {
             Typed::Password(password) => password,
@@ -139,8 +160,8 @@ struct Asking {
     then: Option<Then>,
 }
 
-fn by_system(names: &[String], then: Then) -> End {
-    let asking = Asking { why: Words::new("azworkspace-ci-secrets-reason").arg("names", names.join(", ")), since: Instant::now(), then: Some(then) };
+fn by_system(asked: &Asked, then: Then) -> End {
+    let asking = Asking { why: asked.words(), since: Instant::now(), then: Some(then) };
     let mut config = AppConfig::create().with_theme("flora");
     let _words = crate::l10n::register(&mut config);
     let mut window = WindowCreateOptions::create(layout);

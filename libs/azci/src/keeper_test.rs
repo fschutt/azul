@@ -27,11 +27,30 @@ fn a_question_goes_over_and_comes_back_whole() {
     let mut asked = wanted(&["GH_TOKEN"]);
     asked.store = Some("team".to_string());
     asked.read_by_tools = vec![("NPM_TOKEN".to_string(), "npm".to_string())];
-    let (back, runner) = wanted_of(&request_of(&asked, "build-1")).unwrap();
-    assert_eq!((back, runner.as_str()), (asked, "build-1"));
-    assert!(wanted_of(&json!({"v": 2})).is_err());
+    let command = For::Command { line: "npm publish".to_string(), folder: PathBuf::from("/home/ada/shop") };
+    let flow = For::Workflow { what: "ci:push".to_string(), repository: "github.com/alice/shop".to_string() };
+    for purpose in [For::NotSaid, command, flow] {
+        asked.purpose = purpose;
+        let (back, runner) = wanted_of(&request_of(&asked, "build-1")).unwrap();
+        assert_eq!((back, runner.as_str()), (asked.clone(), "build-1"));
+    }
+    for other in [1, 3] {
+        assert!(wanted_of(&json!({"v": other})).unwrap_err().contains("update AzWorkspace"));
+    }
     let many: Vec<String> = (0..=MOST_NAMES).map(|i| format!("N{i}")).collect();
-    assert!(wanted_of(&json!({"v": 1, "names": many})).is_err());
+    assert!(wanted_of(&json!({"v": VERSION, "names": many})).is_err());
+    // half of a purpose, or two of them
+    for purpose in [json!({"command": "npm publish"}), json!({}), json!({"command": "a", "folder": "/b", "workflow": "c", "repository": "d"}), json!("npm")] {
+        assert!(wanted_of(&json!({"v": VERSION, "names": ["GH_TOKEN"], "for": purpose})).is_err(), "{purpose}");
+    }
+}
+
+#[test]
+fn azworkspace_can_say_what_the_secrets_are_for() {
+    let asked = Wanted { purpose: For::Command { line: "npm publish".to_string(), folder: PathBuf::from("/home/ada/shop") }, ..wanted(&["GH_TOKEN"]) };
+    let question = Question::read(request_of(&asked, "local").to_string().as_bytes()).unwrap();
+    assert_eq!(question.asked(), "GH_TOKEN (repository me/ci)");
+    assert_eq!(question.purpose().to_string(), "the command \"npm publish\" in /home/ada/shop");
 }
 
 #[test]

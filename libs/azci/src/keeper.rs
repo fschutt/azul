@@ -3,7 +3,7 @@
 //!
 //! 1. AzWorkspace writes the path of its program into `keeper` in the node folder ([`note`]), each time a secret is saved there.
 //! 2. `azci run --secret NAME` starts that program with [`VERB`], and gives it the names and the scopes on its stdin ([`ask`]).
-//! 3. AzWorkspace makes the same checks AzCI makes (an agent needs a person at the terminal), reads the values and writes them to
+//! 3. AzWorkspace asks the person at the computer, with the names and what they are for, reads the values and writes them to
 //!    its stdout, which is a pipe to AzCI ([`serve`]). They are on no command line, in no variable and in no file.
 //!
 //! A computer with a workspace gives no secret to a machine outside its network. So an AzCI with a window, which reads its own keyring for
@@ -25,6 +25,8 @@ use crate::{
     secrets::{self, Values, Wanted},
 };
 
+pub use crate::secrets::For;
+
 /// The verb of AzWorkspace that answers [`ask`].
 pub const VERB: &str = "ci-secrets";
 /// The note with the path of the program, in the node folder.
@@ -34,6 +36,8 @@ const NOTE_FILE: &str = "keeper";
 pub static WORKSPACE_FILES: [&str; 3] = ["workspace.json", "workspace.json.broken", "team.json"];
 /// How AzWorkspace begins the line that says why it gave nothing.
 pub const SAYS: &str = "AzWorkspace: ";
+/// The version of the question. AzCI and AzWorkspace of one release speak the same one.
+const VERSION: u64 = 2;
 /// The most of what AzWorkspace says that is kept.
 const MOST_SAID_BYTES: u64 = 64 * 1024;
 /// The most of the note and of a request that is read, and the most entries of one list of a request.
@@ -99,8 +103,14 @@ fn program_in(root: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 fn request_of(wanted: &Wanted, runner: &str) -> Value {
+    let purpose = match &wanted.purpose {
+        For::NotSaid => Value::Null,
+        For::Command { line, folder } => json!({"command": line, "folder": folder.display().to_string()}),
+        For::Workflow { what, repository } => json!({"workflow": what, "repository": repository}),
+    };
     json!({
-        "v": 1,
+        "v": VERSION,
+        "for": purpose,
         "runner": runner,
         "names": wanted.names,
         "repository": wanted.repository,
@@ -111,7 +121,7 @@ fn request_of(wanted: &Wanted, runner: &str) -> Value {
 }
 
 fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
-    if request["v"] != 1 {
+    if request["v"] != VERSION {
         return Err("this question about secrets is not one this version answers: update AzWorkspace".to_string());
     }
     let list = |key: &str| request[key].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -119,6 +129,14 @@ fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
         return Err(format!("a job names at most {MOST_NAMES} secrets"));
     }
     let text = |key: &str| request[key].as_str().map(str::to_string);
+    let said = |key: &str| request["for"][key].as_str().map(str::to_string);
+    let purpose = match (said("command"), said("folder"), said("workflow"), said("repository")) {
+        (Some(line), Some(folder), None, None) => For::Command { line, folder: PathBuf::from(folder) },
+        (None, None, Some(what), Some(repository)) => For::Workflow { what, repository },
+        (None, None, None, None) if request["for"].is_null() => For::NotSaid,
+        // half of it, or two of them at once
+        _ => return Err("this question about secrets does not say what they are for".to_string()),
+    };
     let pair = |entry: &Value| Some((entry[0].as_str()?.to_string(), entry[1].as_str()?.to_string()));
     let wanted = Wanted {
         names: list("names").iter().filter_map(Value::as_str).map(str::to_string).collect(),
@@ -126,6 +144,7 @@ fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
         environment: text("environment"),
         store: text("store"),
         read_by_tools: list("read_by_tools").iter().filter_map(pair).collect(),
+        purpose,
         ..Wanted::default()
     };
     Ok((wanted, text("runner").unwrap_or_default()))
@@ -196,6 +215,17 @@ impl Question {
     pub fn told(&self) -> Vec<String> {
         let tools = self.wanted.read_by_tools.iter().map(|(name, _)| name).filter(|_| self.wanted.store.is_some());
         self.wanted.names.iter().chain(tools).map(|name| crate::terminal::plain(name)).collect()
+    }
+
+    /// The names with the repository, the environment and the store that they are looked for in, on one line.
+    pub fn asked(&self) -> String {
+        let tools: Vec<String> = self.wanted.read_by_tools.iter().filter(|_| self.wanted.store.is_some()).map(|(name, _)| name.clone()).collect();
+        secrets::asked_for(&self.wanted, &tools)
+    }
+
+    /// What the secrets are for.
+    pub fn purpose(&self) -> &For {
+        &self.wanted.purpose
     }
 }
 

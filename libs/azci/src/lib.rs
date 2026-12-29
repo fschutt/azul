@@ -803,8 +803,10 @@ fn hidden_in(packs: &[Zeroizing<Vec<u8>>]) -> Vec<String> {
     hidden
 }
 
-/// The secrets of a job on this machine, or on the `machine` it goes to, ready to be handed to it.
-fn secrets_of(wanted: &secrets::Wanted, machine: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
+/// The secrets of a job on this machine, or on the `machine` it goes to, ready to be handed to it. `line` is the command that gets them, as a person reads it.
+fn secrets_of(wanted: &secrets::Wanted, line: &str, machine: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
+    let folder = std::env::current_dir().map_err(|e| format!("the folder of this run: {e}"))?;
+    let wanted = &secrets::Wanted { purpose: secrets::For::Command { line: line.to_string(), folder }, ..wanted.clone() };
     let values = machine.map_or_else(|| secrets::for_here(wanted), |machine| secrets::for_machine(wanted, machine))?;
     Ok(Zeroizing::new(secrets::pack(&values)))
 }
@@ -897,7 +899,7 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
         run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
     }
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
-    let secrets = secrets_of(&run.wanted, node)?;
+    let secrets = secrets_of(&run.wanted, &run.spec.command, node)?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
     let job = match goes {
         None if run.native => {
@@ -1146,7 +1148,7 @@ fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::G
             }
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
             // unsealed here: the node needs no key. Before anything is sent: a node that may not see them gets no job
-            let secrets = secrets_of(&run.wanted, Some(&node.name))?;
+            let secrets = secrets_of(&run.wanted, &run.spec.command, Some(&node.name))?;
             update::refresh(store, node);
             tool_use::give(node, store, &run.spec.tools)?;
             let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
@@ -1373,10 +1375,10 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
     // the secrets of each runner are asked for once; the numbers of the run must not hold any of them
     let mut packs = Vec::new();
     if names.is_empty() {
-        packs.push(secrets_of(&wanted, None)?);
+        packs.push(secrets_of(&wanted, &format!("azci split {file}"), None)?);
     }
     for node in &nodes {
-        packs.push(secrets_of(&wanted, Some(&node.name))?);
+        packs.push(secrets_of(&wanted, &format!("azci split {file}"), Some(&node.name))?);
     }
     let recorder = metrics_cmd::start(store, Some(&checkout), metrics_to.as_deref(), hidden_in(&packs))?;
     // the number of a step is its place in the file; the native steps are not measured
@@ -1632,7 +1634,7 @@ fn split_steps(store: &Store, args: &[String], given: &secrets::Given) -> Result
         let passed = speculate::run(store, &checkout, &steps, &like, at_once)?;
         return Ok(u8::from(!passed));
     }
-    let secrets = secrets_of(&wanted, None)?;
+    let secrets = secrets_of(&wanted, &format!("azci split {file}"), None)?;
     let recorder = metrics_cmd::start(store, Some(&checkout), metrics_to.as_deref(), hidden_in(std::slice::from_ref(&secrets)))?;
     if let Some(recorder) = &recorder {
         recorder.queued(steps.len());

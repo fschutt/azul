@@ -26,6 +26,8 @@ use azlin_secrets::{
 };
 
 use crate::{
+    azci_approve::Files,
+    branches::Stands,
     keychain::{self, Dialogs},
     refusal::Refusal,
     rights::Standing,
@@ -311,6 +313,33 @@ pub struct Wanted {
     pub given: Given,
     /// Whose yes the values need.
     pub needs: Needs,
+    /// What the values are for. The person reads it before the yes.
+    pub purpose: For,
+}
+
+/// What a run is, as a question to a person says it. Every program of this user can ask for a secret at the moment in which the person waits for the
+/// question of another run: with the name of the secret alone the two look the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum For {
+    /// Nobody said it, and the question says so.
+    #[default]
+    NotSaid,
+    /// A command, in this folder.
+    Command { line: String, folder: PathBuf },
+    /// The workflow files of a repository, as they were asked for: `ci:push`, or their names.
+    Workflow { what: String, repository: String },
+}
+
+impl std::fmt::Display for For {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let line = |text: &str| crate::textfmt::one_line(text, usize::MAX);
+        match self {
+            For::NotSaid => f.write_str("a run that does not say what it is"),
+            // in quotes, and what a terminal would obey or not show is written out
+            For::Command { line: command, folder } => write!(f, "the command {command:?} in {}", line(&folder.display().to_string())),
+            For::Workflow { what, repository } => write!(f, "{} of {}", line(what), line(repository)),
+        }
+    }
 }
 
 /// Whose yes comes before the secrets of a job are read.
@@ -323,6 +352,28 @@ pub enum Needs {
     TheApproval,
     /// The service of the watcher reads its own token.
     Nobody,
+}
+
+impl Needs {
+    /// For a run of workflow files. The approval speaks for the secrets that the approved azci.json names, in files that azci took out of their commit
+    /// itself. Every program of this user can start such a run, and it gets nothing out of it that the workflow does not do anyway. A secret, a store, a
+    /// repository or an environment that is typed is more than the owner approved. And into the files of a folder another program can write while the run
+    /// goes on: a script of a job there could send the secret away. Both need a person.
+    pub fn of_a_run(stands: &Stands, files: &Files, typed: &Wanted) -> Needs {
+        let types_none = typed.names.is_empty() && typed.store.is_none() && typed.repository.is_none() && typed.environment.is_none();
+        match files {
+            Files::Of(_) if stands.gives_secrets() && types_none => Needs::TheApproval,
+            Files::Of(_) | Files::InFolder(_) | Files::Other => Needs::APerson,
+        }
+    }
+}
+
+/// The repository whose secrets a run of `repository` (`github.com/alice/shop`) reads, as the stores name it: `alice/shop`. One that lies only on this
+/// computer has none, and so has one with a sign that no store takes.
+pub fn scope_of_repository(repository: &str) -> Option<String> {
+    let is_word = |word: &str| !word.is_empty() && !word.starts_with('-') && word.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    let has_a_server = !Path::new(repository).is_absolute();
+    repository.split_once('/').map(|(_, path)| path).filter(|path| has_a_server && path.split('/').all(is_word)).map(str::to_string)
 }
 
 impl Wanted {
@@ -622,16 +673,29 @@ pub fn for_job_with(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, run
     for_job_in(root, keyring, wanted, runner)
 }
 
+/// The names that a run asks for, and where they are looked for: `GH_TOKEN, NPM_TOKEN (repository alice/shop)`.
+pub(crate) fn asked_for(wanted: &Wanted, more: &[String]) -> String {
+    let names: Vec<&str> = wanted.names.iter().chain(more).map(String::as_str).collect();
+    let names = if names.is_empty() { "the secrets its tools read".to_string() } else { names.join(", ") };
+    // a workflow says its repository itself
+    let is_said = |name: &str| matches!(&wanted.purpose, For::Workflow { repository, .. } if scope_of_repository(repository).as_deref() == Some(name));
+    let repository = wanted.repository.as_ref().filter(|name| !is_said(name));
+    let places: Vec<String> = [("repository", repository), ("environment", wanted.environment.as_ref()), ("store", wanted.store.as_ref())]
+        .into_iter()
+        .filter_map(|(kind, name)| name.map(|name| format!("{kind} {name}")))
+        .collect();
+    crate::textfmt::one_line(&if places.is_empty() { names } else { format!("{names} ({})", places.join(", ")) }, usize::MAX)
+}
+
 /// The check before a job takes secrets from the keyring: a person confirms it, whoever started the run (`person.rs`).
 fn person_is_here(agent: bool, wanted: &Wanted, more: &[String], ask: crate::person::Ask) -> Result<(), String> {
     use crate::person::{Answer, Question};
     if names_none(wanted) && more.is_empty() {
         return Ok(());
     }
-    let names: Vec<&str> = wanted.names.iter().chain(more).map(String::as_str).collect();
-    let names = if names.is_empty() { "the secrets its tools read".to_string() } else { names.join(", ") };
+    let asked = asked_for(wanted, more);
     let who = if agent { "An agent started this run. It" } else { "This run" };
-    match ask(&Question::new(format!("{who} asks for {names}."), &format!("give a job {names}"))) {
+    match ask(&Question::new(format!("{who} asks for {asked}. It is {}.", wanted.purpose), &format!("give {asked} to {}", wanted.purpose))) {
         Answer::Yes => Ok(()),
         Answer::No => Err("secrets: the answer was not yes, the job gets none".to_string()),
         Answer::Nobody(why) => Err(format!("secrets: {why}: the job gets none until a person says yes")),
