@@ -32,7 +32,7 @@ use std::{
 use azul_crypto::{rng::OsRng, Rng};
 use serde::{Deserialize, Serialize};
 
-use crate::{end::{self, Full, Left}, guest_ca::Trust, package::Package, tool_use::Used};
+use crate::{end::{self, Full, Left}, guest_ca::Trust, own_size::Size, package::Package, tool_use::Used};
 
 /// The group sizes of a code: `abc-defg-hij`.
 pub static CODE_GROUPS: [usize; 3] = [3, 4, 3];
@@ -217,6 +217,8 @@ pub struct State {
     pub signal: Option<i32>,
     /// What of this machine was used up, when that ended the command.
     pub full: Option<Full>,
+    /// Whether a native job got what its line in azci.json asks for.
+    pub size: Size,
     /// Where in the log its program wrote.
     pub printed: Printed,
     pub started_ms: u64,
@@ -225,7 +227,7 @@ pub struct State {
 
 impl State {
     pub fn new(status: Status) -> State {
-        State { status, exit: None, signal: None, full: None, printed: Printed::NotKnown, started_ms: 0, ended_ms: 0 }
+        State { status, exit: None, signal: None, full: None, size: Size::AsAsked, printed: Printed::NotKnown, started_ms: 0, ended_ms: 0 }
     }
 
     pub fn to_text(&self) -> String {
@@ -233,8 +235,9 @@ impl State {
         let signal = self.signal.map_or(String::new(), |s| s.to_string());
         let full = self.full.map_or(String::new(), Full::tag);
         format!(
-            "status={}\nexit={exit}\nsignal={signal}\nfull={full}\nprinted={}\nstarted={}\nended={}\n",
+            "status={}\nexit={exit}\nsignal={signal}\nfull={full}\nsize={}\nprinted={}\nstarted={}\nended={}\n",
             self.status.name(),
+            self.size.tag(),
             self.printed.tag(),
             self.started_ms,
             self.ended_ms
@@ -250,6 +253,7 @@ impl State {
                 "exit" => state.exit = value.parse().ok(),
                 "signal" => state.signal = value.parse().ok(),
                 "full" => state.full = Full::of_tag(value),
+                "size" => state.size = Size::of_tag(value),
                 "printed" => state.printed = Printed::of_tag(value),
                 "started" => state.started_ms = value.parse().unwrap_or(0),
                 "ended" => state.ended_ms = value.parse().unwrap_or(0),
@@ -277,7 +281,11 @@ impl State {
             (Status::Failed, None, None, Some(signal)) => format!(" (signal {})", crate::system::signal_text(signal)),
             _ => String::new(),
         };
-        format!("{}{exit}, {}", self.status.name(), seconds(self.duration_ms()))
+        let less = match self.status {
+            Status::Failed => self.size.at_a_failure().map_or(String::new(), |less| format!(", {less}")),
+            Status::Preparing | Status::Running | Status::Passed | Status::Partly | Status::Cancelled | Status::Lost => String::new(),
+        };
+        format!("{}{exit}, {}{less}", self.status.name(), seconds(self.duration_ms()))
     }
 }
 

@@ -677,6 +677,7 @@ fn part_code(metric: &str) -> &'static str {
         "domain" => "domains",
         "pages" => "pages",
         "runner" => "runners",
+        "watch" => "watch",
         "storage" => "storage",
         _ => "workspace",
     }

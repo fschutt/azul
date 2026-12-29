@@ -23,8 +23,9 @@ echo "== run, wait, log"
 job=$("$azci" run -- 'cat input.txt; echo made inside wasmer > out.txt; ls; ls /Users /home/runner 2>&1; true')
 "$azci" wait "$job"
 "$azci" log "$job"
-"$azci" log "$job" | grep -q 'tracked file'
-if "$azci" files "$job" | grep -q secret.txt; then echo "an untracked file was copied"; exit 1; fi
+grep -q 'tracked file' <<< "$("$azci" log "$job")"
+files="$("$azci" files "$job")"
+if grep -q secret.txt <<< "$files"; then echo "an untracked file was copied"; exit 1; fi
 
 echo "== files, get"
 "$azci" files "$job"
@@ -46,7 +47,7 @@ for engine in cranelift singlepass llvm v8; do
     echo "ENGINE $engine: does not run here"; "$azci" log "$job" -n 3
     case $engine in cranelift | singlepass) exit 1 ;; esac
   fi
-  "$azci" status "$job" | grep -q "engine: wasmer:$engine"
+  grep -q "engine: wasmer:$engine" <<< "$("$azci" status "$job")"
 done
 if "$azci" run --engine wasmer:magic -- true; then echo "an unknown engine was taken"; exit 1; fi
 
@@ -58,16 +59,16 @@ job=$(env -u GITHUB_SHA -u GITHUB_REF -u GITHUB_REPOSITORY "$azci" run -- \
   'echo "CI=$CI $GITHUB_REPOSITORY $GITHUB_SHA $GITHUB_REF"; echo a=1 >> "$GITHUB_OUTPUT"; cat "$GITHUB_OUTPUT" "$GITHUB_ENV"')
 "$azci" wait "$job" || { "$azci" log "$job"; exit 1; }
 "$azci" log "$job"
-"$azci" log "$job" | grep -q "CI=true someone/thing $(git rev-parse HEAD) refs/heads/"
-"$azci" log "$job" | grep -qx 'a=1'
+grep -q "CI=true someone/thing $(git rev-parse HEAD) refs/heads/" <<< "$("$azci" log "$job")"
+grep -qx 'a=1' <<< "$("$azci" log "$job")"
 
 echo "== files and cancel while running"
 job=$("$azci" run -- 'echo started > early.txt; echo hello from a running job; sleep 600')
-for _ in $(seq 60); do "$azci" files "$job" | grep -q early.txt && break; sleep 1; done
+for _ in $(seq 60); do grep -q early.txt <<< "$("$azci" files "$job")" && break; sleep 1; done
 "$azci" files "$job" | grep early.txt
 "$azci" status "$job"
 "$azci" cancel "$job"
-"$azci" status "$job" | grep -q cancelled
+grep -q cancelled <<< "$("$azci" status "$job")"
 
 echo "== split"
 "$azci" split steps.txt -j 4

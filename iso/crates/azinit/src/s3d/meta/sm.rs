@@ -342,7 +342,7 @@ fn quick_check_file_every(path: &Path, every_ops: std::ffi::c_int) -> Vec<String
     let run = || -> rusqlite::Result<Vec<String>> {
         // read and write, as the node opens it: a read-only open cannot read a WAL database
         // without its WAL index
-        let c = crate::util::sqlite::open(path)?;
+        let mut c = crate::util::sqlite::open(path)?;
         // never interrupts (returns false): it only says the check is getting somewhere
         c.progress_handler(
             every_ops,
@@ -567,7 +567,7 @@ impl StateMachine {
                 Err(e) => return T::unread(format!("meta.db did not open to read: {e}")),
             }
         }
-        let Some(db) = conn.as_ref() else {
+        let Some(db) = conn.as_mut() else {
             return T::unread("no reader connection".into());
         };
         match db.read_within(budget, f) {

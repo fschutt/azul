@@ -24,13 +24,15 @@ ssh-keygen -q -t ed25519 -N '' -f "$base/key"
 cat "$base/key.pub" >> ~/.ssh/authorized_keys
 chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
 sudo systemctl start ssh
+# what a person reads on the machine before the first contact
+hostkey=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')
 
 # a tool store of our own, with the Wasmer this machine got
 "$azci" setup
 bash "$here/make-test-tools.sh" "$base/toolstore" "$(find "$AZCI_HOME" -type f -name wasmer | head -n 1)"
 
 echo "== node add, node ls: the node gets its Wasmer from this machine"
-AZCI_TOOLS="$base/toolstore" "$azci" node add "$(id -un)@127.0.0.1" --key "$base/key" --name here \
+AZCI_TOOLS="$base/toolstore" "$azci" node add "$(id -un)@127.0.0.1" --key "$base/key" --host-key "$hostkey" --name here \
   --binary "$binary" 2>&1 | tee "$base/add.log"
 grep -F 'warning: wasmer 7.6.0 is patched (test.patch): only a test' "$base/add.log"
 grep -F 'sending Wasmer 7.6.0 to here' "$base/add.log"
@@ -96,6 +98,6 @@ job=$("$azci" run --node here -- 'sleep 600')
 sleep 2
 "$azci" status --node here "$job"
 "$azci" cancel --node here "$job"
-"$azci" status --node here "$job" | grep -q cancelled
+grep -q cancelled <<< "$("$azci" status --node here "$job")"
 "$azci" status --node here
 echo "NODE SMOKE OK"

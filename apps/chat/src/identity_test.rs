@@ -74,3 +74,32 @@ fn a_message_writes_no_list_and_the_next_start_knows_when_it_was() {
     assert_eq!(started().index.find(&room).expect("the conversation").active, active);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The app that people install takes no key from a file that a variable names: the variable could stand in a shell profile, and the
+/// chat would sign as somebody else without the keyring being asked.
+#[test]
+fn a_shipped_build_does_not_read_the_name_of_a_key_file() {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let var = |name: &str| {
+        asked.borrow_mut().push(name.to_string());
+        Some(String::from("/tmp/somebody.identity"))
+    };
+    assert_eq!(identity_file_in(false, &var), None);
+    assert!(asked.borrow().is_empty(), "read: {:?}", asked.borrow());
+}
+
+#[test]
+fn a_test_build_takes_the_key_file_and_an_empty_name_is_none() {
+    assert_eq!(identity_file_in(true, &|_| Some(String::from("/tmp/ada.identity"))).as_deref(), Some("/tmp/ada.identity"));
+    assert_eq!(identity_file_in(true, &|_| Some(String::new())), None);
+    assert_eq!(identity_file_in(true, &|_| None), None);
+}
+
+/// The same with the variable really set in this process: what the function that the app calls answers in this build.
+#[test]
+fn this_process_answers_as_its_build_does() {
+    std::env::set_var("AZCHAT_IDENTITY_FILE", "/tmp/ada.identity");
+    let file = identity_file();
+    std::env::remove_var("AZCHAT_IDENTITY_FILE");
+    assert_eq!(file.is_some(), cfg!(feature = "test-hooks"));
+}

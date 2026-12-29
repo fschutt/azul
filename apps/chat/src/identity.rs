@@ -1,6 +1,6 @@
-//! This device's identity (azlin-room-core's `identity`, AzMeet's CRYPTO.md section 3): its key from the keyring or the identity
-//! file (`AZCHAT_IDENTITY_FILE`), made on the first start. With it the store opens and the conversations are read. The key is the
-//! device's own: AzChat does not share one with AzMeet.
+//! This device's identity (azlin-room-core's `identity`, AzMeet's CRYPTO.md section 3): its key from the keyring, made on the first
+//! start. With it the store opens and the conversations are read. The key is the device's own: AzChat does not share one with AzMeet.
+//! A test build (cargo feature `test-hooks`) can keep the key in a file instead ([`identity_file`]).
 
 use azul::{error::KeyringResult, option::OptionKeyringResult, prelude::*};
 use azul_appkit::l10n::{t, t_args, Arg};
@@ -38,7 +38,22 @@ const HISTORY_PURPOSE: &str = "azchat/history-file/v1";
 /// The purpose label of the key the store is sealed under.
 pub(crate) const STORE_PURPOSE: &str = "azchat/store/v1";
 
-/// This device's identity at the start: from the identity file at once. The keyring is NOT asked here (the start does no keyring
+/// The file that keeps this device's key in a test, e.g. `AZCHAT_IDENTITY_FILE=/tmp/ada.identity`: the keyring of a headless run
+/// lives in memory, so only with a file is a second start the same device. The variable counts in a test build only (cargo feature
+/// `test-hooks`). In the app that people install the key comes from the keyring, after Unlock, whatever stands in a shell profile.
+fn identity_file() -> Option<String> {
+    identity_file_in(cfg!(feature = "test-hooks"), &|name| std::env::var(name).ok())
+}
+
+/// [`identity_file`] for a build that has the test hooks (`hooks`) or not, in the environment that `var` reads.
+fn identity_file_in(hooks: bool, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if !hooks {
+        return None;
+    }
+    var("AZCHAT_IDENTITY_FILE").filter(|path| !path.is_empty())
+}
+
+/// This device's identity at the start: from the identity file of a test build at once. The keyring is NOT asked here (the start does no keyring
 /// operation): the key waits for the person's Unlock ([`unlock`]).
 pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
     let Some(mut guard) = data.downcast_mut::<ChatApp>() else { return };
@@ -55,7 +70,7 @@ fn load_identity_in(s: &mut ChatApp, info: &mut CallbackInfo, asked: bool) {
     if s.identity.is_some() || s.keyring_step.is_some() {
         return;
     }
-    match std::env::var("AZCHAT_IDENTITY_FILE").ok().filter(|p| !p.is_empty()) {
+    match identity_file() {
         Some(path) => match load_or_create(std::path::Path::new(&path)) {
             Ok((me, _created)) => {
                 ready(s, me, Source::File(path));

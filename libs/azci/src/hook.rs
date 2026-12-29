@@ -114,11 +114,11 @@ fn shell_command(text: &str) -> Command {
     command
 }
 
-/// Runs the command with the message on its stdin and returns what it wrote to stdout.
-pub fn ask(command_text: &str, message: &str, job: Code, event: &str, timeout: Duration) -> Result<String, String> {
+/// Runs the command with the message `about` a job or an alert on its stdin and returns what it wrote to stdout.
+pub fn ask(command_text: &str, message: &str, about: &str, event: &str, timeout: Duration) -> Result<String, String> {
     let mut command = shell_command(command_text);
     command
-        .env("AZCI_WATCH_JOB", job.to_string())
+        .env("AZCI_WATCH_JOB", about)
         .env("AZCI_WATCH_EVENT", event)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -211,7 +211,7 @@ pub fn on_event(store: &Store, hook: &Hook, job: &Job, event: &Event, seq: &mut 
         return Vec::new();
     };
     *seq += 1;
-    let answer = ask(&hook.command, &message, job.code, name, Duration::from_secs(HOOK_SECONDS)).and_then(|text| parse_answer(&text));
+    let answer = ask(&hook.command, &message, &job.code.to_string(), name, Duration::from_secs(HOOK_SECONDS)).and_then(|text| parse_answer(&text));
     let answer = match answer {
         Ok(answer) => answer,
         Err(why) => {

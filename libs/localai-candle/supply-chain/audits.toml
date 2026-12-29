@@ -1,4 +1,14 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.inout]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "0.2.6"
+notes = "Read in full. Pairs of an input and an output pointer for ciphers that work in place or from one buffer to another. The unsafe code is pointer arithmetic on these pairs: lengths are compared or asserted before each step (get, split_at, into_chunks, into_padded_blocks), and the constructors from raw pointers are unsafe fn with a stated contract. No build script, I/O or environment access."
+
+[[audits.md-5]]
+who = "Claude Opus 5.6 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "0.10.6"
+notes = "Read in full. MD5 in plain Rust. Two unsafe places: the cast of a slice of 64-byte blocks to a slice of [u8; 64] (same size and alignment), and the LoongArch assembly behind the feature loongarch64_asm, whose instructions I did not check. No build script, I/O or environment access."

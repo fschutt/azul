@@ -487,6 +487,8 @@ def planned(out):
     spec = policy()
     items = []
     ingest = json.loads((out / "ingest.json").read_text())
+    if (ingest.get("engine") or {}).get("engine") == "trial":  # engine_pin.py: AZCI_ENGINE_TRIAL=1 let another engine build and try these tools
+        sys.exit("ingest.json: these tools were made and tried with a trial engine, not with the one that tools.json pins. Run ingest.sh without WASMER. Nothing was uploaded.")
     for s in ingest.get("skipped", []):
         print(f"skip {s['name']} {s['version']}: {s['why']}")
     for t in ingest["tools"]:

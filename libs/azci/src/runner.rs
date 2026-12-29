@@ -32,6 +32,7 @@ use crate::{
     profile::{self, Back},
     rights::{self, Asked, Origin},
     secrets::{self, Copied},
+    step_read::{self, Stands},
     tool_use::{self, Used},
 };
 
@@ -469,7 +470,7 @@ fn wrote(job: &Job, back: &Back) -> Result<Vec<String>, String> {
 /// Copies the files a job wrote into the folder `to`. Links are left out. Where `to` has a link and the job made a folder of that name, the folder takes the
 /// place of the link. A `.git` stays out: native steps run in this folder afterwards.
 pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
-    use crate::step_place::{git_left_out, link_on_the_way, names_git, put_below, Time, Whose};
+    use crate::step_place::{git_left_out, names_git, put_open, Time, Whose};
     let work = job.work();
     let (of_git, names): (Vec<String>, Vec<String>) = wrote(job, back)?.into_iter().partition(|name| names_git(name));
     match of_git.iter().filter(|name| !work.join(name).is_dir()).count() {
@@ -477,15 +478,12 @@ pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
         count => crate::say(&format!("job {}: {}", job.code, git_left_out(count))),
     }
     for name in names {
-        let from = work.join(&name);
-        match link_on_the_way(&work, &name) {
-            Some(link) if link == from => continue,
-            Some(link) => return Err(format!("copying {name}: {} is a link now, and it was a folder when the job ended", link.display())),
-            None => {}
-        }
-        let found = fs::symlink_metadata(&from).map_err(|e| format!("copying {name}: {e}"))?;
-        if found.is_dir() || found.is_file() {
-            put_below(to, &name, &from, Whose::Person, Time::Now).map_err(|why| format!("copying {name}: {why}"))?;
+        let failed = |why: String| format!("copying {name}: {why}");
+        // a program of the job can still run: what is looked at here is held open, and that is what is copied
+        match step_read::below(&work, &name).map_err(failed)? {
+            Stands::Link(_) | Stands::Other(_) => {}
+            Stands::Nothing => return Err(failed("it is not there".to_string())),
+            made @ (Stands::Folder(_) | Stands::File(_)) => put_open(to, &name, made, Whose::Person, Time::Now).map_err(failed)?,
         }
     }
     Ok(())
@@ -777,6 +775,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     // a command of the own lane (`azci run --native`): bash of this machine runs it in the folder of the caller
     if crate::own_lane::is_command(job) {
         let ended = crate::own_lane::supervise(store, job);
+        state.size = job.state().size;
         (state.status, state.exit, state.signal, state.full, state.printed) = (ended.status, ended.exit, ended.signal, ended.full, ended.printed);
         return end_job(job, before, state, stream);
     }

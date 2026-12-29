@@ -1135,8 +1135,8 @@ mod autotest_generated {
     fn an_out_of_range_height_saturates_instead_of_wrapping() {
         let mut pb = ProgressBar::create(0.0);
 
-        // A height past the longest length the engine takes (2^25 px) is held at it, with its sign.
-        const LONGEST: isize = 33_554_432_000;
+        // A height past the longest length the engine takes is held at it, with its sign.
+        const LONGEST: isize = azul_css::props::basic::pixel::MAX_LENGTH_PX as isize * 1000;
         pb.set_height(PixelValue::px(f32::MAX));
         assert_eq!(
             raw(pb.height),

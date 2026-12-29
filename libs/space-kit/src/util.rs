@@ -44,8 +44,25 @@ pub(crate) fn crypto(what: &str) -> impl Fn(azul_crypto::CryptoError) -> DriveEr
 
 /// Whether an error is about the drive and not about the one record that was read: it may be gone the
 /// next time, and what it stopped has to be said.
+///
+/// `NotArrived` is about one record. Example: a held file is sealed under the first key of the space, and the file
+/// with the older keys is still on its way. The other held files are shown, and this one follows when its key is there.
 pub(crate) fn of_the_drive(e: &DriveError) -> bool {
-    matches!(e, DriveError::Transport(_) | DriveError::Io(_) | DriveError::Service(_) | DriveError::Cancelled)
+    match e {
+        DriveError::Transport(_) | DriveError::Io(_) | DriveError::Service(_) | DriveError::Cancelled => true,
+        DriveError::InvalidKey { .. }
+        | DriveError::NotFound { .. }
+        | DriveError::InvalidRange { .. }
+        | DriveError::Denied { .. }
+        | DriveError::Locked { .. }
+        | DriveError::KeyRefused { .. }
+        | DriveError::Protocol(_)
+        | DriveError::Unsupported(_)
+        | DriveError::InvalidConfig(_)
+        | DriveError::Conflict { .. }
+        | DriveError::NotArrived { .. }
+        | DriveError::Corrupt { .. } => false,
+    }
 }
 
 /// Seconds since 1970.

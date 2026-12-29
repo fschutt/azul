@@ -18,7 +18,7 @@ use serde::{
 use azul_crypto::{hash::{HashAlg, Hasher}, vectors::encode_hex as hex};
 use serde_json::{Map, Value};
 
-use crate::{docker_image::{self, Row}, own_limits::Limits};
+use crate::{docker_image::{self, Row}, own_limits::Limits, workflow::Environment};
 
 /// The name of the file, at the top of the repository.
 pub static NAME: &str = "azci.json";
@@ -129,6 +129,8 @@ pub enum Ask {
     Native(Limits),
     /// The result of each run beside its commit, on the server of the repository.
     CommitStatus,
+    /// The jobs with this `environment:` run, although nobody asks its reviewers at GitHub.
+    Environment(String),
     /// A job passes although azci leaves this step of it out.
     Without { step: String, job: Option<String>, file: Option<String> },
 }
@@ -156,6 +158,7 @@ impl fmt::Display for Ask {
             }
             Ask::Branch(name) => write!(f, "give the secrets to the commits of the branch {name} too"),
             Ask::Native(limits) => write!(f, "run native jobs on the machine itself, with {} processors, {} MB of memory, {} MB of disk and {} minutes for each", limits.cpus, limits.memory, limits.disk, limits.minutes),
+            Ask::Environment(name) => write!(f, "run the jobs of the environment {name} without its reviewers"),
             Ask::CommitStatus => write!(f, "write the result of each run beside its commit, on the server of the repository"),
             Ask::Without { step, job, file } => {
                 let job = job.as_ref().map_or_else(|| "of any job".to_string(), |job| format!("of the job {job}"));
@@ -233,7 +236,7 @@ fn opens<'a>(mut lines: impl Iterator<Item = &'a Ask>, name: &str) -> bool {
     lines.any(|ask| match ask {
         Ask::Open => true,
         Ask::Allow { host, .. } | Ask::MayGo { host, .. } => fits(host, name),
-        Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Without { .. } => false,
+        Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => false,
     })
 }
 
@@ -302,7 +305,7 @@ impl Once {
             match ask {
                 Ask::InJob(name) | Ask::MayGo { secret: name, .. } => drop(self.secrets.insert(name.clone())),
                 Ask::Deploy(to) => drop(self.keys.insert(to.secret.clone())),
-                Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Without { .. } => {}
+                Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => {}
             }
         }
     }
@@ -677,7 +680,7 @@ fn pass_without(value: &Value, file: &mut File) -> Result<(), String> {
 }
 
 fn read_value(value: &Value) -> Result<File, String> {
-    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks", "native", "emulate", "pass_without", "commit_status"])?;
+    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks", "native", "emulate", "pass_without", "commit_status", "environments"])?;
     match map.get("version") {
         Some(version) if version.as_u64() == Some(1) => {}
         Some(_) => return Err("this azci reads version 1".to_string()),
@@ -696,6 +699,13 @@ fn read_value(value: &Value) -> Result<File, String> {
         for entry in list(value, "emulate")? {
             file.emulate.insert(crate::plan::arch_of(text(entry, "emulate")?).ok_or("emulate is a list of processors: x64, arm64")?);
         }
+    }
+    for entry in map.get("environments").map(|value| list(value, "environments")).transpose()?.into_iter().flatten() {
+        let name = text(entry, "environments")?;
+        if name.trim().is_empty() || name.len() > 255 || name.contains("${{") || name.contains(char::is_control) {
+            return Err("environments: each is the name of an environment, as the job writes it".to_string());
+        }
+        file.asks.insert(Ask::Environment(name.to_string()));
     }
     if let Some(value) = map.get("commit_status") {
         if value.as_bool().ok_or("commit_status is true or false")? {
@@ -812,7 +822,7 @@ impl Rules {
             Ask::MayGo { secret, .. } | Ask::From { secret, .. } | Ask::InJob(secret) => given.contains(secret),
             Ask::Deploy(to) => given.contains(&to.secret),
             Ask::Github(Answer::GitHub) => given.contains(crate::action_context::TOKEN),
-            Ask::Github(Answer::Local) | Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Without { .. } => true,
+            Ask::Github(Answer::Local) | Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => true,
         });
         self.stand_ins.iter_mut().filter(|(name, _)| !given.contains(*name)).for_each(|(_, hosts)| hosts.clear());
     }
@@ -845,6 +855,17 @@ impl Rules {
     /// Where the pages go, when the owner of this machine approved it.
     pub fn deploy(&self) -> Option<&Deploy> {
         self.asks.iter().find_map(|ask| if let Ask::Deploy(to) = ask { Some(to) } else { None })
+    }
+
+    /// Whether a job with this `environment:` runs, or why not. Its reviewers and its waiting time are settings of GitHub, and nobody asks them here: only
+    /// a line that the owner approved lets it run.
+    pub fn may_enter(&self, environment: &Environment) -> Result<(), String> {
+        match environment {
+            Environment::None => Ok(()),
+            Environment::Named(name) if self.asks.iter().any(|ask| matches!(ask, Ask::Environment(open) if open.eq_ignore_ascii_case(name))) => Ok(()),
+            Environment::Named(name) => Err(format!("its environment {name} can have reviewers at GitHub, whom azci cannot ask: \"environments\": [{name:?}] in azci.json, approved on the main branch, runs it here")),
+            Environment::Open(text) => Err(format!("its environment {text} is not known before the run, and it can have reviewers at GitHub")),
+        }
     }
 
     /// Whether the results of the runs go beside the commits, when the owner of this machine approved it.

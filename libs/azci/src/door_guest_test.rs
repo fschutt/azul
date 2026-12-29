@@ -174,3 +174,17 @@ fn a_job_without_a_line_about_github_has_the_door_that_it_had() {
     assert!(plain.0 && plain.1);
     assert_eq!((of(r#"{"version": 1, "network": {"allow": []}}"#), of(r#"{"version": 1, "network": {"github": "local"}}"#), of(r#"{"version": 1, "network": {"github": {"comments": "local"}}}"#)), (plain.clone(), plain.clone(), plain));
 }
+
+#[test]
+fn a_computer_without_an_engine_is_judged_by_the_one_that_a_run_fetches() {
+    let root = scratch("no-engine");
+    let store = Store { root: root.join("no-store") };
+    let pinned = std::env::var_os("AZCI_WASMER").is_none() && crate::runtime::target(std::env::consts::OS, std::env::consts::ARCH).is_some();
+    if pinned {
+        for feature in [Feature::Door, Feature::Loopback] {
+            assert_eq!(machine_has(&store, feature, false), Has::WithTheRun, "{feature:?}");
+        }
+    }
+    assert!(!store.root.exists(), "a look makes no store");
+    assert!([Has::Here, Has::WithTheRun].iter().all(Has::in_a_run) && ![Has::No, Has::NotKnown(String::new())].iter().any(Has::in_a_run));
+}

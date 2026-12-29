@@ -100,6 +100,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         | WsJob::Ci(_)
         | WsJob::Monitor(_)
         | WsJob::Times(_)
+        | WsJob::Watch(_)
         // the copies of the keys are made with every sign-in
         | WsJob::Recovery(_)
         // a step that takes access away is in the workspace, and starts again with the next sign-in
@@ -117,7 +118,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::Programs(_) => Dropped(Left::Install),
         WsJob::Mail(job) => next(job.kind(), Left::MailServer),
         WsJob::Vm(job) => match &**job {
-            VmJob::Look { .. } => Resumes,
+            VmJob::Look { .. } | VmJob::Names { .. } => Resumes,
             // the note about the key that waits: a file beside the workspace
             VmJob::KeepKey { .. } | VmJob::Leave { .. } | VmJob::ForgetKey { .. } => Goes,
             VmJob::Key { .. } => Dropped(Left::Keys),
@@ -230,6 +231,7 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::Site(_)
         | WsJob::Access(_)
         | WsJob::Times(_)
+        | WsJob::Watch(_)
         | WsJob::Recovery(_)
         | WsJob::Account(_)
         | WsJob::Password(_)

@@ -22,7 +22,7 @@ else
 fi
 "$W" --version
 echo "cpu flags (a subset of /proc/cpuinfo): $(grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(sse4_1|sse4_2|avx|avx2|fma|bmi1|bmi2|avx512[a-z0-9_]*|amx[a-z_]*|avx_vnni|erms|fsrm|vaes|sha_ni|cet|ibt|shstk|user_shstk|movdir64b|waitpkg)$' | sort -u | tr '\n' ' ')"
-HAS512="$(grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -qx avx512f && echo avx512 || echo no-avx512)"
+HAS512="$(grep -qw avx512f <<< "$(grep '^flags' /proc/cpuinfo)" && echo avx512 || echo no-avx512)"
 echo "AVX-512 on this runner: $HAS512"
 unset GH_TOKEN GITHUB_TOKEN # the token is not for foreign code
 
@@ -450,9 +450,9 @@ CGF=(-Zroot-dir=/azci-none -Zhost-config -Ztarget-applies-to-host --config targe
 out="$(cgrun --version 2>&1 | head -n 2 | tr '\n' ' ')"
 echo "RESULT | cargo of the store | --version | info | $out"
 out="$(cgrun "${CGF[@]}" check --target x86_64-unknown-linux-gnu --manifest-path /work/Cargo.toml --target-dir /work/target 2>&1 | tail -n 8 | cut -c1-300)"
-echo "RESULT | cargo of the store + higan rustc | cargo check --target x86_64-unknown-linux-gnu | $(echo "$out" | grep -q Finished && echo ok || echo FAIL) | $(echo "$out" | tr '\n' ' ' | cut -c1-600)"
+echo "RESULT | cargo of the store + higan rustc | cargo check --target x86_64-unknown-linux-gnu | $(grep -q Finished <<< "$out" && echo ok || echo FAIL) | $(echo "$out" | tr '\n' ' ' | cut -c1-600)"
 out="$(cgrun "${CGF[@]}" check --target wasm32-wasip1 --manifest-path /work/Cargo.toml --target-dir /work/target-w 2>&1 | tail -n 6 | cut -c1-300)"
-echo "RESULT | cargo of the store + higan rustc | cargo check --target wasm32-wasip1 | $(echo "$out" | grep -q Finished && echo ok || echo FAIL) | $(echo "$out" | tr '\n' ' ' | cut -c1-600)"
+echo "RESULT | cargo of the store + higan rustc | cargo check --target wasm32-wasip1 | $(grep -q Finished <<< "$out" && echo ok || echo FAIL) | $(echo "$out" | tr '\n' ' ' | cut -c1-600)"
 # a build for x86_64 with the settings that worked for rustc alone (cranelift, lld.wasm as the linker, the bundle of the page)
 LINKFLAGS='"-Zunstable-options","-Zcodegen-backend=cranelift","-C","linker=/linkx/lld.wasm","-C","linker-flavor=ld","-C","link-self-contained=no","-Zpre-link-arg=-flavor","-Zpre-link-arg=gnu","-Zpre-link-arg=-static","-Zpre-link-arg=/linkx/crt1.o","-Zpre-link-arg=/linkx/crti.o","-C","link-arg=-L/linkx","-C","link-arg=/linkx/crtn.o"'
 out="$(cgrun "${CGF[@]}" --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--sysroot\",\"/sysroot\",$LINKFLAGS]" build --target x86_64-unknown-linux-gnu --manifest-path /work/Cargo.toml --target-dir /work/target-b 2>&1 | tail -n 8 | cut -c1-300)"

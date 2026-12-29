@@ -75,7 +75,6 @@
     clippy::too_many_arguments,
     // churny / 3rd-party, low value to scope:
     clippy::legacy_numeric_constants,
-    unexpected_cfgs,                        // web-lift diagnostic cfgs
     deprecated,                             // image crate tiff encoder (only under `tiff`)
     // transitive dependency-version dups not resolvable in azul's source —
     // syn 1↔2 (proc-macro migration), heck/jni-sys/rustc-hash/rustls-webpki;

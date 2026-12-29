@@ -881,6 +881,7 @@ fn not_done<T>(said: &Said, wanted: &str) -> Row<T> {
         | Said::RelaySeen { .. }
         | Said::RelayAccepted { .. }
         | Said::Stats { .. }
+        | Said::Alert
         | Said::SealKey { .. }
         | Said::Accepted
         | Said::Started { .. }

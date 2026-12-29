@@ -9,11 +9,13 @@
 //!   is of another kind: a folder is not replaced by a file.
 //! - [`put_below`] makes the place what the source is. For a folder that must become what a job made of it: where the job replaced a link by a folder, the
 //!   link goes and the folder comes.
+//! - [`put_open`] does the same with a source that `step_read` holds open: what was looked at is what is copied, also while a program of the job runs.
 //! - [`remove_below`] removes a file, a link or an empty folder.
 //!
 //! A folder of the person ([`Whose::Person`]) takes no `.git`: the settings of a repository can name programs, and the next `git status` starts them.
 //! On Windows azci writes results only into a new folder that it makes itself ([`results_folder`]), because there is no link of somebody else in it.
 
+use crate::step_read::{no_file, Stands};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -87,6 +89,19 @@ enum Kind {
     Link,
     /// A file, or something like a pipe.
     File,
+}
+
+/// Opens the name in an open folder. No program that azci starts gets the handle.
+#[cfg(unix)]
+pub(crate) fn open_in(folder: &std::fs::File, name: &std::ffi::CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    // SAFETY: an open folder and a C string that lives through the call.
+    let raw = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC, mode) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a new descriptor that nothing else owns.
+    Ok(unsafe { std::fs::File::from_raw_fd(raw) })
 }
 
 /// An open folder, closed when it goes.
@@ -377,10 +392,10 @@ fn write_new<R: io::Read + ?Sized>(held: &Dir, part: &std::ffi::CStr, input: &mu
     out.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
-/// Copies an open file as the new file `part` in the open folder. On a disk of macOS both share their blocks until one of them changes, so a big work
+/// Copies the first `size` bytes of an open file as the new file `part` in the open folder: a file that grows while it is read has an end. On a disk of macOS both share their blocks until one of them changes, so a big work
 /// folder is copied at once.
 #[cfg(unix)]
-fn copy_new(held: &Dir, part: &std::ffi::CStr, mut source: &std::fs::File, mode: u32, time: Option<std::time::SystemTime>) -> io::Result<()> {
+fn copy_new(held: &Dir, part: &std::ffi::CStr, mut source: &std::fs::File, size: u64, mode: u32, time: Option<std::time::SystemTime>) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
@@ -396,7 +411,7 @@ fn copy_new(held: &Dir, part: &std::ffi::CStr, mut source: &std::fs::File, mode:
         // a disk that shares no blocks made no file: the bytes are copied. A name that is taken is an error there as well.
     }
     io::Seek::rewind(&mut source)?;
-    write_new(held, part, &mut source, mode, time)
+    write_new(held, part, &mut io::Read::take(source, size), mode, time)
 }
 
 /// Moves the file `from` to `rel` below the folder `root`, making the folders of `rel` that are missing. Where `rel` names a link, the
@@ -455,8 +470,28 @@ fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time:
                 return Err(io::Error::other(format!("{} is no file, no folder and no link", from.display())));
             }
             let modified = if time == Time::OfSource { meta.modified().ok() } else { None };
-            way.file(|held, part| copy_new(held, part, &source, meta.permissions().mode() & 0o777, modified))
+            way.file(|held, part| copy_new(held, part, &source, meta.len(), meta.permissions().mode() & 0o777, modified))
         }
+    }
+}
+
+/// [`put_below`] for what `step_read` holds open. A pipe, a socket or a device is refused.
+#[cfg(unix)]
+pub(crate) fn put_open(root: &Path, rel: &str, what: Stands, whose: Whose, time: Time) -> Result<(), String> {
+    let told = |e: io::Error| e.to_string();
+    let place = |kind| way_to(root, rel, whose).and_then(|way| way.make_room(kind, whose).map(|()| way)).map_err(told);
+    match what {
+        Stands::Folder(_) => {
+            let way = place(Kind::Folder)?;
+            way.held.step(&way.last, Missing::Made, whose, &way.shown).map(|_| ()).map_err(told)
+        }
+        Stands::Link(target) => place(Kind::Link)?.link(&target).map_err(told),
+        Stands::File(open) => {
+            let modified = if time == Time::OfSource { open.modified } else { None };
+            place(Kind::File)?.file(|held, part| copy_new(held, part, open.held(), open.size, open.mode, modified)).map_err(told)
+        }
+        Stands::Other(shown) => Err(no_file(&shown)),
+        Stands::Nothing => Err("it is not there".to_string()),
     }
 }
 
@@ -516,42 +551,88 @@ fn remove_link(path: &Path) -> Result<(), String> {
     std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Makes room at `rel` for a thing of the kind `coming`, and gives its path.
 #[cfg(not(unix))]
-fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time: Time) -> io::Result<()> {
+fn ready(root: &Path, rel: &str, coming: Kind, whose: Whose, other: Other) -> io::Result<PathBuf> {
     let told = |why: String| io::Error::other(why);
     real_way(root, rel, whose).map_err(told)?;
     let target = root.join(rel);
     let failed = |e: io::Error| at(&target, e);
-    let kind = kind_at(from).map_err(told)?.ok_or_else(|| told(format!("{}: not there", from.display())))?;
     match (kind_at(&target).map_err(told)?, other) {
         // a file in the place of a link is a new file, never one written through it
         (Some(Kind::Link), Other::Goes) => remove_link(&target).map_err(told)?,
-        (Some(Kind::Link), Other::Stays) if kind != Kind::Folder => remove_link(&target).map_err(told)?,
+        (Some(Kind::Link), Other::Stays) if coming != Kind::Folder => remove_link(&target).map_err(told)?,
         (Some(Kind::Link), Other::Stays) => return Err(told(format!("{}: a symbolic link is where a folder belongs", target.display()))),
-        (Some(there @ Kind::Folder), Other::Goes) if kind != Kind::Folder => match whose {
+        (Some(there @ Kind::Folder), Other::Goes) if coming != Kind::Folder => match whose {
             Whose::Azci => std::fs::remove_dir_all(&target).map_err(failed)?,
             Whose::Person => std::fs::remove_dir(&target).map_err(|e| if e.kind() == io::ErrorKind::DirectoryNotEmpty { told(is_theirs(&target, there)) } else { failed(e) })?,
         },
-        (Some(there @ Kind::File), Other::Goes) if kind == Kind::Folder => match whose {
+        (Some(there @ Kind::File), Other::Goes) if coming == Kind::Folder => match whose {
             Whose::Azci => std::fs::remove_file(&target).map_err(failed)?,
             Whose::Person => return Err(told(is_theirs(&target, there))),
         },
         _ => {}
     }
+    if let Some(parent) = target.parent().filter(|_| coming == Kind::File) {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
+    Ok(target)
+}
+
+/// Gives the copy of a file the time of its source.
+#[cfg(not(unix))]
+fn of_source(target: &Path, modified: Option<std::time::SystemTime>) {
+    if let Some(modified) = modified {
+        // drop: git and cargo read a file with another time once more, and that is all
+        let _ = std::fs::File::options().write(true).open(target).and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(modified)));
+    }
+}
+
+#[cfg(not(unix))]
+fn no_link(rel: &str) -> String {
+    format!("{rel}: a link is not copied on this system")
+}
+
+#[cfg(not(unix))]
+fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time: Time) -> io::Result<()> {
+    let told = |why: String| io::Error::other(why);
+    let kind = kind_at(from).map_err(told)?.ok_or_else(|| told(format!("{}: not there", from.display())))?;
+    let target = ready(root, rel, kind, whose, other)?;
+    let failed = |e: io::Error| at(&target, e);
     match kind {
         Kind::Folder => std::fs::create_dir_all(&target).map_err(failed),
-        Kind::Link => Err(told(format!("{}: a link is not copied on this system", from.display()))),
+        Kind::Link => Err(told(no_link(rel))),
         Kind::File => {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(failed)?;
-            }
             std::fs::copy(from, &target).map_err(failed)?;
-            if let (Time::OfSource, Ok(modified)) = (time, std::fs::metadata(from).and_then(|meta| meta.modified())) {
-                // drop: git and cargo read a file with another time once more, and that is all
-                let _ = std::fs::File::options().write(true).open(&target).and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(modified)));
+            if time == Time::OfSource {
+                of_source(&target, std::fs::metadata(from).and_then(|meta| meta.modified()).ok());
             }
             Ok(())
         }
+    }
+}
+
+/// [`put_below`] for what `step_read` holds open. A link, a pipe, a socket or a device is refused.
+#[cfg(not(unix))]
+pub(crate) fn put_open(root: &Path, rel: &str, what: Stands, whose: Whose, time: Time) -> Result<(), String> {
+    let place = |kind| ready(root, rel, kind, whose, Other::Goes).map_err(|e| e.to_string());
+    match what {
+        Stands::Folder(_) => {
+            let target = place(Kind::Folder)?;
+            std::fs::create_dir_all(&target).map_err(|e| at(&target, e).to_string())
+        }
+        Stands::Link(_) => Err(no_link(rel)),
+        Stands::File(open) => {
+            let (target, modified) = (place(Kind::File)?, open.modified);
+            let mut room = u64::MAX;
+            open.copy_to(&target, &mut room)?;
+            if time == Time::OfSource {
+                of_source(&target, modified);
+            }
+            Ok(())
+        }
+        Stands::Other(shown) => Err(no_file(&shown)),
+        Stands::Nothing => Err("it is not there".to_string()),
     }
 }
 
@@ -606,7 +687,7 @@ pub fn joined(folder: &str, path: &str) -> String {
 }
 
 /// The first link on the way from `root` to `rel` (the path itself or a folder before it), when there is one. A step can leave a link
-/// that names any place of this machine: whatever the host reads below a work folder is read after this look, while no guest runs.
+/// that names any place of this machine. For a message before anything is done: what is read there is read through `step_read`.
 pub fn link_on_the_way(root: &Path, rel: &str) -> Option<PathBuf> {
     let mut at = root.to_path_buf();
     for part in rel.split('/').filter(|p| !p.is_empty() && *p != ".") {

@@ -31,6 +31,9 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{Allow, Budget, Gate, Located, Orphans, Root, Rule};
 
+#[path = "scratch_gate/every_file.rs"]
+mod every_file;
+
 /// The rule's name.
 const TEMP: &str = "temp-dir";
 

@@ -3,11 +3,14 @@
 #
 #   AZCI_TARGET    x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu or aarch64-apple-darwin; without it: this computer
 #   AZCI_SYSROOTS  the folder that sysroot.py made: the engine for Linux then runs with glibc 2.35 or newer, and one computer of
-#                  either processor builds it for both. Without it the compiler and the libraries of this computer are used, and only its own processor is built.
+#                  either processor builds it for both. Without it the compiler and the libraries of this computer are used, and only its own processor is built:
+#                  that is for tries, because the engine then runs only on systems as new as this one. upload.py takes only the engine
+#                  that tools.json pins, and that one is built with AZCI_SYSROOTS.
 #
 # The program comes to $CARGO_TARGET_DIR/release/wasmer. N-API (node) is in it on Linux for both processors: V8 is the library that Wasmer
 # publishes, fetched here by its SHA-256 (the build script of wasmer-napi would take what the address gives, and knows none for ARM Linux).
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../fetch.sh"
 die() { printf 'engine/build.sh: %s\n' "$*" >&2; exit 2; }
 [ -n "${CARGO_TARGET_DIR:-}" ] && [ -f lib/cli/Cargo.toml ] || die "ingest.sh wasmer calls this in the source of the engine"
 own="$(rustc -vV | sed -n 's/^host: //p')"
@@ -20,15 +23,13 @@ case "$target" in
   aarch64-apple-darwin) v8="11.9.7/v8-darwin-aarch64.tar.xz 564d32b3a3231d26bc1a377b5cdd098f8832c4e454d323fb84499893510d7aae" ;;
   *) die "no engine is made for $target" ;;
 esac
-sha256_of() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
 read -r asset want <<< "$v8"
 folder="$CARGO_TARGET_DIR/v8/${want:0:16}"
 if [ ! -d "$folder" ]; then
   mkdir -p "$CARGO_TARGET_DIR/v8"
   archive="$folder.tar.xz"
-  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$archive" "https://github.com/wasmerio/v8-custom-builds/releases/download/$asset"
-  [ "$(sha256_of "$archive")" = "$want" ] || die "$asset is not the pinned file"
+  fetch "https://github.com/wasmerio/v8-custom-builds/releases/download/$asset" "$want" "$archive" || die "no V8 for $target"
   part="$(mktemp -d "$CARGO_TARGET_DIR/v8/part.XXXXXX")"
   tar -xf "$archive" -C "$part"
   mv "$part" "$folder"
@@ -48,6 +49,8 @@ if [ -n "${AZCI_SYSROOTS:-}" ]; then
   command -v llvm-ar > /dev/null || export "AR_$under=ar"
 elif [ "$target" != "$own" ]; then
   die "$target on $own needs AZCI_SYSROOTS"
+elif [ "$target" != aarch64-apple-darwin ]; then
+  echo "engine/build.sh: no AZCI_SYSROOTS: this engine is for tries, and runs only on systems as new as this one" >&2
 fi
 # V8 for ARM calls the atomics library of gcc; taken into the program, so no server needs a package for it
 if [ "$target" = aarch64-unknown-linux-gnu ]; then

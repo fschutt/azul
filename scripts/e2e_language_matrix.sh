@@ -729,7 +729,7 @@ _choco_install() {
   local spec pkg ver
   for spec in "$@"; do
     pkg="${spec%%=*}"; ver=""; [ "$spec" != "$pkg" ] && ver="${spec#*=}"
-    if choco list --exact --limit-output "$pkg" 2>/dev/null | grep -qi "^$pkg|"; then _pkg_mark_preinstalled "$pkg"; continue; fi
+    if grep -qi "^$pkg|" <<< "$(choco list --exact --limit-output "$pkg" 2>/dev/null)"; then _pkg_mark_preinstalled "$pkg"; continue; fi
     if [ -n "$ver" ]; then choco install "$pkg" --version "$ver" -y 2>/dev/null || true
     else choco install "$pkg" -y 2>/dev/null || true; fi
   done
@@ -781,7 +781,7 @@ lang_deps_install() {
       _choco_install sbcl=2.6.8
       # Bootstrap quicklisp if needed
       if command -v sbcl >/dev/null 2>&1 && [ ! -f "$HOME/quicklisp/setup.lisp" ]; then
-        curl -sO https://beta.quicklisp.org/quicklisp.lisp \
+        curl -sfO --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://beta.quicklisp.org/quicklisp.lisp \
           && sbcl --non-interactive \
                --load quicklisp.lisp \
                --eval '(quicklisp-quickstart:install)' 2>/dev/null || true
@@ -809,7 +809,7 @@ lang_deps_install() {
       # Install FFI::Platypus module
       cpanm --notest FFI::Platypus 2>/dev/null \
         || sudo cpanm --notest FFI::Platypus 2>/dev/null \
-        || curl -sL https://cpanmin.us | perl - --notest FFI::Platypus 2>/dev/null || true
+        || { curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o cpanm.pl https://cpanmin.us && perl cpanm.pl --notest FFI::Platypus 2>/dev/null; } || echo "FFI::Platypus could not be installed"
       ;;
     ruby)
       # Ruby FFI gem (ruby itself is preinstalled)
@@ -2064,7 +2064,7 @@ lang_php() {
   # zend_module_entry that PHP rejects with "Invalid library". If a valid
   # extension already exists (php loads it), skip the rebuild; a from-scratch
   # target dir (fresh CI, or `rm -rf target/phpext`) always builds correctly.
-  if [ -f "$EXT_LIB" ] && php -d extension="$EXT_LIB" -m 2>/dev/null | grep -qi 'azul-dll'; then
+  if [ -f "$EXT_LIB" ] && grep -qi 'azul-dll' <<< "$(php -d extension="$EXT_LIB" -m 2>/dev/null)"; then
     echo "[php] reusing already-loadable extension at $EXT_LIB" >"$f"
   else
   # Build the extension (debug-server so the AZ_E2E runner is compiled in).

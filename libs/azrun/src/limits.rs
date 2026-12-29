@@ -19,7 +19,7 @@ pub struct Limits {
     pub connections: usize,
     /// The bytes of a request head from the proxy.
     pub head_bytes: usize,
-    /// The seconds the proxy has to send its request head.
+    /// The seconds the proxy has to send its request head. They are also the longest pause in a body when the proxy does not say one.
     pub read_seconds: u64,
     /// The bytes of a request body that are kept in memory; a larger body goes to a file in the spool folder.
     pub memory_body_bytes: usize,

@@ -581,22 +581,18 @@ pub fn generate_all_v2(api_data: &ApiData, project_root: &Path) -> Result<()> {
 /// [`generate_all_v2`] with the options of the command line (`codegen [all] [--only rust] [--out <dir>]`): the folder the files go
 /// into, and whether it is the Rust group alone. A folder a full run must not replace is refused before the IR is built.
 ///
-/// A full run reads `api.json` from the project root through the [`inputs::InputLog`] of the run and hashes it, with the azul-doc
-/// binary, into the key it leaves in the folder. `api_data` is the parsed form of the same file.
+/// A run reads `api.json` from the project root through the [`inputs::InputLog`] of the run and lists it with its hash in the folder; a
+/// full run hashes it, with the azul-doc binary, into the key it leaves there. `api_data` is the parsed form of the same file.
 pub fn generate_all_v2_with(api_data: &ApiData, project_root: &Path, options: &CodegenOptions) -> Result<()> {
     options.check_folder(&options.dir(project_root)).map_err(anyhow::Error::msg)?;
     let mut inputs = inputs::InputLog::new(project_root);
     let api_path = project_root.join("api.json");
-    let raw = if options.rust_only {
-        None
-    } else {
-        if !api_path.exists() {
-            anyhow::bail!("api.json not found at {}", api_path.display());
-        }
-        inputs.fingerprint_binary()?;
-        Some(inputs.read(&api_path)?)
-    };
-    run::generate(api_data, raw.as_deref(), project_root, options, &inputs, std::time::Instant::now())?;
+    if !api_path.exists() {
+        anyhow::bail!("api.json not found at {}", api_path.display());
+    }
+    inputs.fingerprint_binary()?;
+    let raw = inputs.read(&api_path)?;
+    run::generate(api_data, Some(&raw), project_root, options, &inputs, std::time::Instant::now())?;
     Ok(())
 }
 

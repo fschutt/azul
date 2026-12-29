@@ -32,11 +32,11 @@ setup_s3() {
   local arch="Darwin_arm64"; [ "$(uname -m)" = x86_64 ] && arch="Darwin_x86_64"
   local url="${VERSITYGW_URL:-https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_$arch.tar.gz}"
   note "s3: $url"
-  curl -sfL "$url" | tar -xz --strip-components=1 -C "$WORK" || { fail "download of versitygw"; return 1; }
+  curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 "$url" | tar -xz --strip-components=1 -C "$WORK" || { fail "download of versitygw"; return 1; }
   mkdir -p "$WORK/s3data"
   ROOT_ACCESS_KEY=$S3_USER ROOT_SECRET_KEY=$S3_PASS nohup "$WORK/versitygw" --port 127.0.0.1:9000 posix "$WORK/s3data" >"$WORK/s3.log" 2>&1 &
-  for _ in $(seq 1 60); do curl -s -o /dev/null "$S3_URL/" 2>/dev/null && break; sleep 0.5; done
-  check "the S3 server answers" curl -s -o /dev/null "$S3_URL/"
+  for _ in $(seq 1 60); do curl -s -m 5 -o /dev/null "$S3_URL/" 2>/dev/null && break; sleep 0.5; done
+  check "the S3 server answers" curl -s -m 5 -o /dev/null "$S3_URL/"
   command -v aws >/dev/null || python3 -m pip install --quiet --user awscli >/dev/null 2>&1
   export AWS_ACCESS_KEY_ID=$S3_USER AWS_SECRET_ACCESS_KEY=$S3_PASS AWS_DEFAULT_REGION=us-east-1
   aws --endpoint-url "$S3_URL" s3 mb s3://azdrive >/dev/null 2>&1 || true
@@ -72,7 +72,7 @@ check "launchd: hook status sees the job" bash -c "'$AZDRIVE' hook status nightl
 check "launchd: hook install again ends well" az hook install nightly --yes --at 04:30 -- backup db sqlite "$db" --set mac
 launchctl kickstart "gui/$uid/$label" >/dev/null 2>&1
 # launchd starts the job with the environment of its plist only. The backup is on the drive when it worked.
-for _ in $(seq 1 60); do az backup list mac 2>/dev/null | grep -q 'mac' && break; sleep 1; done
+for _ in $(seq 1 60); do grep -q 'mac' <<< "$(az backup list mac 2>/dev/null)" && break; sleep 1; done
 check "launchd: launchd ran the job and the backup is on the drive" bash -c "'$AZDRIVE' backup list mac | grep -q 'mac'"
 note "launchd: the log of the job: $(head -3 "$WORK/state/azdrive-nightly.log" 2>/dev/null | tr '\n' ' ')"
 check "launchd: backup verify opens every chunk of what launchd made" az backup verify mac --secret-file "$SECRET"

@@ -17,8 +17,8 @@ description = """
 publish = false
 
 [dependencies]
-# No console window opens for the programs it starts (`no_console_window`; Windows).
-azlin-start-mode = { path = "../start-mode" }
+# Runs `ssh`, `scp`, `ssh-agent`: a time limit, caps, and the end of what they started.
+azlin-run-program = { path = "../run-program" }
 # The transport the app sends its HTTPS calls through (the trait only: no libazul).
 azlin-storage = { path = "../storage" }
 # The company directory the other apps read: the workspace's people and groups implement it.
@@ -27,8 +27,12 @@ azlin-directory = { path = "../directory" }
 azlin-metrics = { path = "../metrics" }
 # The secret stores (a local file, libsql, Vault) and their keys: the library AzCI uses too. The window reaches it through `secret_stores_library` only.
 azlin-secrets = { path = "../azlin-secrets" }
+# Is the person of the local account there: the question for its password, which AzCI asks too.
+azlin-local-account = { path = "../local-account" }
 # The names of the frameworks a site is made with: the one list, which azproxy reads too.
 azlin-sdt = { path = "../sdt" }
+# What the watch of the servers found: the one model that azci, azproxy and the window show.
+azlin-watch = { path = "../watch" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
@@ -39,6 +43,8 @@ microdns = "0.2.1"
 azlin-crypto = { path = "../crypto", features = ["serde"] }
 # Finds private keys in bytes without keeping them: the audit of ~/.ssh (`ssh_audit`); azproxy package shares it.
 azlin-keyfind = { path = "../keyfind" }
+# Read<T>: known, not there, or not known; also for the answers of shell scripts.
+azlin-known = { path = "../known" }
 # A secret (a pasted key, a password) is zeroed when it is dropped.
 zeroize = "1"
 

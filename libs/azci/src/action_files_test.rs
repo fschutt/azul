@@ -94,3 +94,15 @@ fn a_log_is_read_for_its_commands() {
     assert_eq!(commands_in(&log), [Said::Output("a".to_string(), "1".to_string()), Said::Mask("xyz".to_string())]);
     assert_eq!(commands_in(&folder.join("none")), []);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_changes_while_it_is_taken_neither_holds_azci_nor_leads_it_out() {
+    use crate::step_read::tests::{while_it_changes, OF_THE_PERSON};
+    let (work, outside) = (scratch("swap"), scratch("swap-outside"));
+    let (at, key) = (work.to_path_buf(), outside.join("file"));
+    while_it_changes(&work, &outside, move |turn| {
+        assert!(!take(&at, "in/file").is_ok_and(|text| text.contains(OF_THE_PERSON)), "turn {turn}");
+        assert!(key.exists(), "turn {turn}: a file out of the job's folder is gone");
+    });
+}

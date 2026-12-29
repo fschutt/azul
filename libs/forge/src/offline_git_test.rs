@@ -4,7 +4,9 @@
 mod leave_out;
 
 use leave_out::{leave_out, Needs};
-use std::{path::PathBuf, process::Command, sync::Arc};
+use std::{process::Command, sync::Arc};
+
+use azul_testroom::Room;
 
 use super::*;
 use crate::cli::ProcessSpawner;
@@ -32,13 +34,11 @@ fn ctx() -> DrainContext {
 }
 
 /// An empty bare repository of this test's own; `None` when git is not installed.
-fn bare(name: &str) -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join(format!("azforge-offline-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).ok()?;
+fn bare(name: &str) -> Option<Room> {
+    let dir = Room::new(name);
     let made = Command::new("git")
         .args(["init", "--quiet", "--bare"])
-        .arg(&dir)
+        .arg(dir.path())
         .status();
     match made {
         Ok(made) => made.success().then_some(dir),
@@ -127,5 +127,4 @@ fn a_copy_written_to_git_reads_back_through_a_second_handle() {
         n
     };
     assert_eq!(numbers(&copied), numbers(&live));
-    let _ = std::fs::remove_dir_all(&dir);
 }

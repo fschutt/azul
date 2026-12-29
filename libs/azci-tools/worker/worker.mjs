@@ -129,7 +129,8 @@ function counted(answer, seen) {
 }
 
 async function handle(request, env, ctx) {
-  const { pathname } = new URL(request.url);
+  const { pathname, protocol } = new URL(request.url);
+  if (protocol === "http:") return overHttp(request.url);
   const host = hostOf(request);
   const onInstallHost = Object.hasOwn(scripts, host);
   // Read-only routes that also answer HEAD (headers only, no body).
@@ -162,6 +163,16 @@ async function handle(request, env, ctx) {
     return plain(502, "The tool store cannot be reached. Try again later.");
   }
   return plain(404, NOT_FOUND);
+}
+
+// Over http, whoever is on the way can answer in our place, for example the owner of a Wi-Fi: a line that pipes our install script into bash then runs what
+// they send. This Worker cannot stop them. But an install line without https:// ends with an error here, so nobody writes one down, sees it work and passes
+// it on. A page goes to https by itself. The text begins with `#`: bash and PowerShell read it as a comment.
+function overHttp(url) {
+  const safe = new URL(url);
+  safe.protocol = "https:";
+  if (safe.pathname === "/") return new Response(null, { status: 301, headers: { location: safe.href } });
+  return plain(403, `# This address answers over https only: ${safe.href}`);
 }
 
 // The host the request is for, as a key of the table: lower case, without the port of https.

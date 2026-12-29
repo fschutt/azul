@@ -3,7 +3,7 @@
 //! Platform paths (`DISPLAY`, `HOME`, ...) live in `PlatformEnv`, and shared shell switches
 //! (`AZ_BACKEND`, `AZ_WINDOW`, `AZ_HIT_DEBUG`, `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER`) live in
 //! `ShellSettings`. `Default` matches an empty environment (no tracing, frame pacing on,
-//! MIT-SHM enabled, GNOME menus enabled).
+//! MIT-SHM enabled).
 
 use azul_css::env::{EnvSource, NoEnv};
 
@@ -26,10 +26,6 @@ pub struct LinuxSettings {
     pub no_pace: bool,
     /// `AZ_X11_SHM` is not `0`: the X11 CPU present may upload through MIT-SHM (the default).
     pub x11_shm: bool,
-    /// `AZ_DISABLE_GNOME_MENUS=1`: client-side menus instead of the GNOME shell's.
-    pub disable_gnome_menus: bool,
-    /// `AZ_GNOME_MENU_DEBUG=1`: log the steps of the GNOME menu integration.
-    pub gnome_menu_debug: bool,
     /// `AZ_MAP_DEBUG` is set: X11 also traces the accessibility actions it polls (the one switch
     /// of the map trace that reaches the window code).
     pub a11y_debug: bool,
@@ -39,22 +35,19 @@ impl LinuxSettings {
     /// Reads the switches from `env`: the process at the start of the app, a `MapEnv` in a test.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
-        let is_one = |name: &str| env.var(name).is_some_and(|v| v == "1");
         Self {
             wl_trace: env.is_set("AZ_WL_TRACE"),
             bb_debug: env.var("AZ_BB_DEBUG").is_some(),
             bb_probe: env.var("AZ_BB_PROBE"),
             present_verify: env.is_set("AZ_PRESENT_VERIFY"),
-            no_pace: is_one("AZ_NO_PACE"),
+            no_pace: env.var("AZ_NO_PACE").is_some_and(|v| v == "1"),
             x11_shm: !env.var("AZ_X11_SHM").is_some_and(|v| v == "0"),
-            disable_gnome_menus: is_one("AZ_DISABLE_GNOME_MENUS"),
-            gnome_menu_debug: is_one("AZ_GNOME_MENU_DEBUG"),
             a11y_debug: env.var("AZ_MAP_DEBUG").is_some(),
         }
     }
 }
 
-/// Default settings for an empty environment (tracing off, frame pacing on, MIT-SHM on, GNOME menus on).
+/// Default settings for an empty environment (tracing off, frame pacing on, MIT-SHM on).
 impl Default for LinuxSettings {
     fn default() -> Self {
         Self::from_lookup(&NoEnv)

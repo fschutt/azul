@@ -377,7 +377,7 @@ pub fn approval_key_from_seed(seed: [u8; 32]) -> Result<p256::ecdsa::SigningKey,
 
 /// The SEC1 public key of an approval key, in base64 (an approver line's key).
 pub fn approver_public_key(key: &p256::ecdsa::SigningKey) -> String {
-    crate::b64(key.verifying_key().to_encoded_point(false).as_bytes())
+    crate::b64(key.verifying_key().to_sec1_point(false).as_bytes())
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 # pin_wasixcc.sh: the toolchain of wasixcc 0.4.7 (its clang, binaryen and wasix-libc sysroots) from release assets pinned by sha256, in place of
 # `wasixccenv download-all`, which asks the GitHub API for the newest release of each.
 #   . libs/azci-tools/pin_wasixcc.sh; azci_pin_wasixcc <dir>
-# It needs pins.sh (azci_platform, azci_check_sha). The layout under <dir> equals what `wasixccenv download-all` makes under ~/.wasixcc
+# It needs pins.sh (azci_platform, azci_check_sha, fetch). The layout under <dir> equals what `wasixccenv download-all` makes under ~/.wasixcc
 # (src/download.rs of wasixcc 0.4.7): llvm (the archive root), binaryen (the archive minus its top folder), sysroot/<name> (the archive minus
 # wasix-sysroot/sysroot). It exports WASIXCC_LLVM_LOCATION, WASIXCC_BINARYEN_LOCATION and WASIXCC_SYSROOT_PREFIX, so wasixcc uses this tree and
 # leaves ~/.wasixcc alone. The asset names per machine are the ones wasixcc 0.4.7 picks. Digests: the GitHub release asset digests.
@@ -26,25 +26,19 @@ _azci_wasixcc_assets() {
   esac
 }
 
-# _azci_wasixcc_get <url> <sha256> <file>: download once, check the sha256 (a wrong file stops the run)
-_azci_wasixcc_get() {
-  [ -f "$3" ] || curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$3" "$1"
-  azci_check_sha "$2" "$3" >/dev/null || { echo "pin_wasixcc: $1 does not match its pinned sha256 $2" >&2; return 1; }
-}
-
 azci_pin_wasixcc() {
   local dir=$1 assets llvm llvm_sha bin bin_sha name sha
   assets="$(_azci_wasixcc_assets)"
   [ -n "$assets" ] || { echo "pin_wasixcc: no wasixcc toolchain is pinned for $(uname -sm)" >&2; return 2; }
   read -r llvm llvm_sha bin bin_sha <<< "$assets"
   mkdir -p "$dir/dl" "$dir/llvm" "$dir/binaryen" "$dir/sysroot"
-  _azci_wasixcc_get "$AZCI_WASIXCC_LLVM_BASE/$llvm" "$llvm_sha" "$dir/dl/$llvm" || return 1
+  fetch "$AZCI_WASIXCC_LLVM_BASE/$llvm" "$llvm_sha" "$dir/dl/$llvm" || return 1
   tar -xzf "$dir/dl/$llvm" -C "$dir/llvm" || return 1
-  _azci_wasixcc_get "$AZCI_WASIXCC_BINARYEN_BASE/$bin" "$bin_sha" "$dir/dl/$bin" || return 1
+  fetch "$AZCI_WASIXCC_BINARYEN_BASE/$bin" "$bin_sha" "$dir/dl/$bin" || return 1
   tar -xzf "$dir/dl/$bin" -C "$dir/binaryen" --strip-components=1 || return 1
   while read -r name sha; do
     mkdir -p "$dir/sysroot/$name"
-    _azci_wasixcc_get "$AZCI_WASIXCC_SYSROOT_BASE/$name.tar.gz" "$sha" "$dir/dl/$name.tar.gz" || return 1
+    fetch "$AZCI_WASIXCC_SYSROOT_BASE/$name.tar.gz" "$sha" "$dir/dl/$name.tar.gz" || return 1
     tar -xzf "$dir/dl/$name.tar.gz" -C "$dir/sysroot/$name" --strip-components=2 || return 1
   done <<< "$AZCI_WASIXCC_SYSROOTS"
   [ -x "$dir/llvm/bin/clang" ] && [ -x "$dir/binaryen/bin/wasm-opt" ] && [ -f "$dir/sysroot/sysroot/lib/wasm32-wasi/crt1.o" ] \
@@ -152,8 +146,7 @@ azci_pin_wasixcc_line() {
     : > "$tar.part"
     for ((first = 0; first < size; first += 1048576)); do
       last=$((first + 1048575 < size - 1 ? first + 1048575 : size - 1))
-      curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -r "$first-$last" "$blob" >> "$tar.part" \
-        || { echo "pin_wasixcc: the tools store did not give bytes $first-$last of $top" >&2; return 1; }
+      fetch_part "$blob" "$first" "$last" "$tar.part" || { echo "pin_wasixcc: no $top from the tools store" >&2; return 1; }
     done
     mv "$tar.part" "$tar"
   fi

@@ -100,8 +100,10 @@ pub(crate) enum WsJob {
     PinHostKey { server: String, known_hosts: PathBuf, key: HostKey },
     /// Look at the server: system, space, ports.
     HostCheck { server: String, target: Target, services: Services },
-    /// Put the mail program on the server: what is not there yet is done, what is there is left.
-    Install { server: String, target: Target, domain: String, install: Box<Install>, services: Services },
+    /// Installs the mail server. Steps that an earlier run finished are kept, the others are done now. First the job downloads the signed
+    /// list that names the approved version (for example 1.4.0) and saves it in the folder `lists`. A run with sample data has `None` there
+    /// and uses the version built into the app.
+    Install { server: String, target: Target, domain: String, install: Box<Install>, lists: Option<PathBuf>, services: Services },
     /// Look at the running mail server: from inside (service, ports, disk, certificate) and from here
     /// (whether the mail ports answer). It changes nothing.
     Health { server: String, target: Target, domain: String, services: Services },
@@ -176,6 +178,8 @@ pub(crate) enum WsJob {
     Access(Box<crate::ws_access::Job>),
     /// What the jobs of the runners cost.
     Times(Box<crate::ws_times::Job>),
+    /// A word about an alert of the watch, for the server that has it.
+    Watch(Box<crate::ws_watch::Job>),
     Recovery(Box<crate::ws_recovery::Job>),
     Account(Box<crate::ws_accounts::Job>),
     /// The check of the password of the local account. The question it was typed for has the answer.
@@ -241,6 +245,7 @@ impl WsJob {
             WsJob::Site(_) => "site",
             WsJob::Access(_) => "access",
             WsJob::Times(_) => "times",
+            WsJob::Watch(_) => "watch",
             WsJob::Recovery(_) => "recovery",
             WsJob::Account(_) => "account",
             WsJob::Password(_) => "password",
@@ -301,6 +306,8 @@ pub(crate) enum WsResult {
     MailTested { address: String, check: Check },
     /// The answer about the newest published version, or the reason there is none.
     Released { refresh: Box<Refresh>, list: Option<Box<Approved>> },
+    /// The signed list that names the approved version, downloaded at the start of an installation.
+    MailList(Box<Approved>),
     /// What a server said about its versions and its system.
     Facts { server: String, result: Result<Box<ServerFacts>, Words>, at: u64 },
     /// What the work of the Sync tab found.
@@ -350,6 +357,7 @@ pub(crate) enum WsResult {
     Site(Box<crate::ws_site::Answer>),
     Access(Box<crate::ws_access::Answer>),
     Times(Box<crate::ws_times::Answer>),
+    Watch(Box<crate::ws_watch::Answer>),
     Recovery(crate::ws_recovery::Answer),
     Account(Box<crate::ws_accounts::Answer>),
     /// The question has its answer: the window is drawn anew.
@@ -493,6 +501,7 @@ pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
         target: target_of(ws, server)?,
         domain: mail_domain_of(ws, server)?,
         install: Box::new(entry.install.clone()),
+        lists: ws.services.sample_dns.is_none().then(|| ws.dir.clone()),
         services: ws.services_for(server),
     })
 }
@@ -711,9 +720,14 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits);
             WsResult::HostChecked { server, result, at: now() }
         }
-        WsJob::Install { server, target, domain, mut install, services } => {
+        WsJob::Install { server, target, domain, mut install, lists, mut services } => {
             let result: Result<Box<(HostCheck, Resumed)>, Words> = (|| {
                 let host = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits)?;
+                let time = i64::try_from(now()).unwrap_or(i64::MAX);
+                if let Some(list) = lists.zip(services.azlin.as_deref()).and_then(|(dir, azlin)| crate::ws_mail_release::fetch(azlin, &dir, services.approved.serial, time)) {
+                    services.approved = Arc::new(Approved::default().with_list(Some(list.clone())));
+                    emit(WsResult::MailList(Box::new(list)));
+                }
                 // the version Azlin checked last, not the one a first try wrote down: its files may be gone. A server that has
                 // a version keeps it (the Download step)
                 let spec = Spec::approved(&domain, &services.approved, limits)?;
@@ -792,6 +806,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Zone(job) => WsResult::Zone { flow: job.flow, answer: Box::new(crate::ws_zone::run(*job)) },
         WsJob::Requests(job) => WsResult::Requests(Box::new(crate::ws_host_requests::run(*job))),
         WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
+        WsJob::Watch(job) => WsResult::Watch(Box::new(crate::ws_watch::run(*job))),
         WsJob::Recovery(job) => WsResult::Recovery(crate::ws_recovery::run(*job)),
         WsJob::Account(job) => WsResult::Account(Box::new(crate::ws_accounts::run(&job, limits))),
         WsJob::Password(job) => {
@@ -1102,6 +1117,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             }
             Next::nothing()
         }
+        WsResult::MailList(list) => {
+            ws.services.approved = Arc::new(Approved::default().with_list(Some(*list)));
+            Next::nothing()
+        }
         WsResult::Released { refresh, list } => {
             let Refresh { cache, state } = *refresh;
             ws.releases = Releases { cache: (cache != ReleaseCache::default()).then_some(cache), last: Some(state), asked_at: ws.releases.asked_at };
@@ -1153,6 +1172,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Zone { flow, answer } => crate::ws_host_zone::apply(ws, flow, *answer),
         WsResult::Requests(answer) => crate::ws_host_requests::apply(ws, *answer),
         WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
+        WsResult::Watch(answer) => crate::ws_watch::apply(ws, *answer),
         WsResult::Recovery(answer) => crate::ws_recovery::apply(ws, answer),
         WsResult::Account(answer) => crate::ws_accounts::apply(ws, *answer),
         WsResult::PasswordChecked => Next::nothing(),

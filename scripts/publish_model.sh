@@ -48,7 +48,7 @@ PY
 mkdir -p "$OUT"
 [ "$FILE" -ef "$OUT/$NAME" ] || cp "$FILE" "$OUT/$NAME"
 # The text of the licence travels with the weights (section 4a).
-curl -fsS --proto '=https' -o "$OUT/LICENSE" https://www.apache.org/licenses/LICENSE-2.0.txt
+curl -fsS --proto '=https' --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$OUT/LICENSE" https://www.apache.org/licenses/LICENSE-2.0.txt
 python3 -I - "$OUT/LICENSE" "$LICENCE_SHA256" <<'PY'
 import hashlib, sys
 path, want = sys.argv[1:3]

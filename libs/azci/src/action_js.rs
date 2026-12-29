@@ -89,9 +89,7 @@ pub fn unpack(work: &Path, home: &Home, number: usize) -> Result<String, String>
                 return Err(format!("{} is a link", link.display()));
             }
             let folder = work.join(&relative);
-            if fs::symlink_metadata(&folder).is_ok() {
-                fs::remove_dir_all(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
-            }
+            crate::step_read::remove_below(work, &relative)?;
             fs::create_dir_all(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
             kept.unpack(&folder)?;
             Ok(relative)
@@ -102,8 +100,9 @@ pub fn unpack(work: &Path, home: &Home, number: usize) -> Result<String, String>
 /// Takes the files of a kept action away again: the steps after it do not carry them along.
 pub fn pack_away(work: &Path, home: &Home, number: usize) {
     let relative = format!("{FOLDER}/{number}");
-    if matches!(home, Home::Kept(_)) && step_place::link_on_the_way(work, &relative).is_none() {
-        let _ = fs::remove_dir_all(work.join(relative));
+    if matches!(home, Home::Kept(_)) {
+        // drop: the next action that needs the place says why it cannot have it
+        let _ = crate::step_read::remove_below(work, &relative);
     }
 }
 

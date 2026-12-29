@@ -240,8 +240,7 @@ fn a_busy_or_unwilling_greeting_and_a_closed_port_each_have_their_verdict() {
     sim.greeting(554);
     assert_eq!(look(sim.port(), Some((USER, PASS))), RelayVerdict::NotSmtp);
     assert!(sim.logins().is_empty(), "no login is sent to a relay that did not greet");
-    let closed = SmtpRelaySim::closed_port();
-    assert_eq!(look(closed.port(), Some((USER, PASS))), RelayVerdict::PortBlocked);
+    assert_eq!(look(azul_testroom::CLOSED_PORT, Some((USER, PASS))), RelayVerdict::PortBlocked);
 }
 
 #[cfg(target_os = "linux")]

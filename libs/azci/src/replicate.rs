@@ -26,6 +26,7 @@ use crate::{
     bundled::Bundled,
     encoding::{self, Encoding, Tee},
     location::{self, Folder, Location},
+    release_files,
     tools::{self, Database, Tool},
     tools_list::{self, Guard},
 };
@@ -134,6 +135,12 @@ impl Stored {
     fn key(&self, digest: &str) -> String {
         self.encoding.chunk_key(digest)
     }
+}
+
+/// Writes the plain bytes of the file `digest` to `out`. A packed file is unpacked on the way.
+pub(crate) fn write_plain(store: &dyn ToolSource, digest: &str, stored: &Stored, out: impl Write) -> Result<(), String> {
+    let get = |number| bytes(&store.chunk(digest, stored, number)?);
+    encoding::decode_into(stored.encoding, Chunks::new(stored.chunks, &get), out).map(drop)
 }
 
 /// The chunks of a blob, one after the other, as a stream of bytes.
@@ -292,12 +299,12 @@ pub(crate) fn sha384(feed: impl FnOnce(&mut dyn Write) -> Result<(), String>) ->
 }
 
 pub fn sha384_of(file: &Path) -> Result<String, String> {
-    sha384(|input| {
-        let failed = |e: std::io::Error| format!("{}: {e}", file.display());
-        let mut file = fs::File::open(file).map_err(failed)?;
-        std::io::copy(&mut file, input).map_err(failed)?;
-        Ok(())
-    })
+    sha384_of_reader(fs::File::open(file).map_err(|e| crate::fsio::io_error(file, &e))?).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The sha384 of what a reader gives, as [`sha384_of`] has it.
+pub fn sha384_of_reader(mut from: impl io::Read) -> Result<String, String> {
+    sha384(|input| std::io::copy(&mut from, input).map(|_| ()).map_err(|e| e.to_string()))
 }
 
 /// The sha384 of the plain bytes that the stored stream in `file` decodes to.
@@ -1630,7 +1637,15 @@ pub fn list_text_command(args: &[String]) -> Result<(), String> {
     let source = place(from.as_deref().unwrap_or("master"), "AZCI_FROM_TOKEN")?;
     let setup = Setup::from_env()?;
     let store = open(&source, &Bundled, setup.scratch.join("from"));
-    let mut list = tools_list::build(&store.tools()?, &artifact_rows(store.as_ref())?, serial, issued)?;
+    let rows = store.tools()?;
+    let released = release_files::signed_by_their_release(store.as_ref(), &rows, &crate::cache_trust::release_key()?)?;
+    for (name, version, target) in &released.files {
+        crate::say(&format!("signed by the manifest of its release, so it gets no line: {name} {version} ({target})"));
+    }
+    for (name, version, target) in &released.without_manifest {
+        crate::say(&format!("{name} {version} has no manifest and is listed as a tool ({target})"));
+    }
+    let mut list = tools_list::build(&rows, &artifact_rows(store.as_ref())?, &released.files, serial, issued)?;
     if let Some(file) = withdrawn {
         let gone = withdraw(&mut list, &crate::fsio::read_text_capped(Path::new(&file), MOST_WITHDRAWN_BYTES)?)?;
         crate::say(&format!("withdrawn: {gone} tools, each with its reason"));

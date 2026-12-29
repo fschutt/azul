@@ -54,27 +54,39 @@ pub fn holds(repository: &str) -> Result<Holds, String> {
 
 /// What was approved for the repository, as it counts on this machine; `None`: nothing.
 pub fn find(repository: &str) -> Result<Option<Approval>, Shut> {
-    let shut = |fault: Fault| Shut::Record { fault };
-    let dir = Home::dir_in(&|name| std::env::var(name).ok()).map_err(|why| shut(Fault::System(why)))?;
-    // in a checkout a job writes: it could put the record and the number of before back together
-    if dir.exists() && Private::of(&dir).store(&dir).is_err() {
-        return Err(shut(Fault::System(format!("{} is in a checkout, or a link in one leads there", dir.display()))));
-    }
-    let home = Home::without_keyring(dir);
-    // a machine that approved nothing is not asked for its key
-    if is_of_the_network(&home, repository).map_err(shut)? || (!home.approvals_file().exists() && !home.approvals_floor_file().exists()) {
-        return find_in(&home, repository);
-    }
-    find_in(&Home::open_quietly().map_err(|why| shut(Fault::System(why)))?, repository)
+    let dir = Home::dir_in(&|name| std::env::var(name).ok()).map_err(|why| Shut::Record { fault: Fault::System(why) })?;
+    find_at(&Home::without_keyring(dir), &Home::open_quietly, repository)
 }
 
-pub fn find_in(home: &Home, repository: &str) -> Result<Option<Approval>, Shut> {
+/// The one reader of approvals: [`find`] is this one too. The service of the network has its home open already and gives it here, so it can never let a job
+/// in for which the process that runs the job finds no approval. `with_key` opens the home with the key of this machine: it is asked for only when this
+/// machine signed the approval itself.
+pub fn find_at(home: &Home, with_key: &dyn Fn() -> Result<Home, String>, repository: &str) -> Result<Option<Approval>, Shut> {
+    let shut = |fault: Fault| Shut::Record { fault };
+    // in a checkout a job writes: it could put the record and the number of before back together
+    if home.dir.exists() && Private::of(&home.dir).store(&home.dir).is_err() {
+        return Err(shut(Fault::System(format!("{} is in a checkout, or a link in one leads there", home.dir.display()))));
+    }
+    // a machine that approved nothing is not asked for its key
+    if is_of_the_network(home, repository).map_err(shut)? || (!home.approvals_file().exists() && !home.approvals_floor_file().exists()) {
+        return read_in(home, repository);
+    }
+    read_in(&with_key().map_err(|why| shut(Fault::System(why)))?, repository)
+}
+
+fn read_in(home: &Home, repository: &str) -> Result<Option<Approval>, Shut> {
     let found = if is_of_the_network(home, repository).map_err(|fault| Shut::Record { fault })? {
         rights::load(home).map(|signed| signed.map_or_else(Vec::new, |signed| signed.record.repositories))
     } else {
         own(home).map(|own| own.repositories)
     };
     found.map(|list| list.into_iter().find(|one| one.repository == repository)).map_err(|fault| Shut::Record { fault })
+}
+
+/// Tests keep their homes in the folder `target` of a checkout, where [`find_at`] reads none.
+#[cfg(test)]
+pub fn find_in(home: &Home, repository: &str) -> Result<Option<Approval>, Shut> {
+    read_in(home, repository)
 }
 
 /// The approvals of this machine alone.

@@ -30,6 +30,8 @@ mod gles_gpu_host_test;
 mod gles_host_test;
 /// The shared WebRender bring-up of the phone shells' GPU paths and the steps of a GPU frame.
 pub mod gpu_renderer;
+/// The framebuffer a window is drawn into, kept while the image callbacks of a frame run.
+pub(crate) mod window_target;
 /// How often a window presents while it is drawn continuously and how long the draw takes, measured inside the
 /// engine: the lines the phone QA reads for the frame times of a scroll.
 pub mod frame_stats;

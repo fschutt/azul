@@ -42,6 +42,13 @@ review = "audited"
 reason = "build.rs reads CARGO_CFG_TARGET_OS/ARCH and the rustc channel (version_check) and emits feature cfgs (runtime-rng, folded_multiply, specialize on nightly); no files, no processes besides rustc"
 reviewed = ["0.7.8:f147b0f818adbab3c4cc6881837f3235152ba738a2fe49d92c8068039d4ed530"]
 
+[crate."aho-corasick"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["1.1.5:464e7df9f7e8ff61529a0573e59b79c548f5d71aba4e942957ac94d1e3f6b404"]
+
 [crate."anyhow"]  # build-script
 allow = true
 risk = "low"
@@ -76,13 +83,6 @@ risk = "low"
 review = "audited"
 reason = "build.rs asks rustc_version for the channel and emits one stable/beta/nightly cfg; nothing else; only built for other targets (not Linux or macOS) (wasm)"
 reviewed = ["0.3.3:7a768539ac50180e9ad20c39ce9add855057847d1e6ab0378b6193a83f40eba3"]
-
-[crate."atomic-polyfill"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "build.rs matches TARGET against a table of embedded targets and emits polyfill_* cfgs; no files, no processes; only built for other targets (not Linux or macOS) (embedded)"
-reviewed = ["1.0.3:36aee49e066fe78c35a0284b0b780a77f0aba90c009301a984a40de82994474b"]
 
 [crate."autocfg"]  # build-dependency
 allow = true
@@ -125,6 +125,13 @@ risk = "low"
 review = "audited"
 reason = "proc macro deriving BorshSerialize/BorshDeserialize/BorshSchema; proc-macro-crate reads the caller's Cargo.toml to find the borsh alias; no env, network or processes"
 reviewed = ["1.8.1:6b08a94dd9ca1be67c0ee29c89a4a0364b185408b02db35e38bb07f34c32717d"]
+
+[crate."bstr"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["1.13.1:958ce7b11039550c5f1cb6b53a7571ef9694c990ce04a234ed008334a08a1f84"]
 
 [crate."bumpalo"]  # build-dependency
 allow = true
@@ -194,7 +201,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs picks 32/64-bit limbs and the serial/simd/avx512 backend from CARGO_CFG_* (target arch, pointer width, target features, curve25519_dalek_* cfgs) and probes the rustc version via rustc_version; no files"
-reviewed = ["4.1.3:c9b37d3dd0d36957eec457733ef5190b7bf18d43bd9c5ee83bcbdacf3a2cdb5d", "5.0.0:96e6bbf5f6233803a1dbf734ec1a2b086082a2b16b547ba60843c44a3bcb2b90"]
+reviewed = ["4.1.3:c9b37d3dd0d36957eec457733ef5190b7bf18d43bd9c5ee83bcbdacf3a2cdb5d", "5.1.0:96e6bbf5f6233803a1dbf734ec1a2b086082a2b16b547ba60843c44a3bcb2b90"]
 
 [crate."curve25519-dalek-derive"]  # proc-macro
 allow = true
@@ -214,7 +221,7 @@ reviewed = ["0.1.19:a9645f2fa679b8483b8f47a560c710a309dfcfd03861432b7250f2c0f9c9
 allow = true
 risk = "low"
 review = "audited"
-reason = "derive(DefaultBoxed) for azlin-preflate (vendored preflate-rs): syn 1 / quote over the struct, no I/O, no environment, no processes (read 0.2.0)"
+reason = "derive(DefaultBoxed) for azlin-preflate (vendored preflate-rs): syn 1 / quote over the struct, no I/O, no environment, no processes (read 0.2.0; 0.2.2 is the digest azul's policy has as read)"
 reviewed = ["0.2.0:09ccde9cb1c7b986f5276504da03b49575fc744bd4bb99737412f2f81f09e6b2"]
 
 [crate."defmt"]  # build-script
@@ -371,19 +378,40 @@ review = "audited"
 reason = "git_version! for lepton_jpeg: runs `git -C $CARGO_MANIFEST_DIR describe --abbrev=40 --always --dirty=M` with fallback '0' (no shell). lepton_jpeg parses the result as a u32, which a 40-digit hash never is, so nothing of it reaches the Lepton header. git_submodule_versions! (git submodule foreach through a shell) is not used by anything in the tree (read 0.3.9)"
 reviewed = ["0.3.9:0195e991d2ee1851c1290b16cdf98d03b0ff8e8081073282fa38aa0f7468b6d0"]
 
+[crate."gix-encoding"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs reads src/tables/*.bin and writes them zlib-compressed into OUT_DIR; no network, no process, no environment beyond OUT_DIR"
+reviewed = ["0.1.0:97ec4dae669a9b8a04d7d6605c4a102fa94a7344b034e0f2bc56f701c13fab0f"]
+
+[crate."gix-error"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["0.5.3:a9c9af1f764b25b821762766084fdab5e32501544d683a62de7b47b4fc76e15a"]
+
 [crate."gix-macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "gix's #[momo] (splits a generic fn into a generic shim and a concrete inner fn) and its #[bisync] / #[maybe_async] attributes; pure syn/quote token rewriting, no file, env or process access (read 0.2.0)"
-reviewed = ["0.2.0:d59804ac360570245c225aa41ba9ea5a5910e5e0631e0f57e0c3c18ba6f3eaf4"]
+reason = "gix's #[momo] (splits a generic fn into a generic shim and a concrete inner fn) and its #[bisync] / #[maybe_async] attributes; pure syn/quote token rewriting, no file, env or process access (read 0.2.0; 0.2.2 is the digest azul's policy has as read)"
+reviewed = ["0.2.2:2db91df63cd8933e0c2dffa2e70f4b24c836aa2018163769b7c3693c5fe8b1c9"]
+
+[crate."gix-zlib"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["0.4.1:da7c6edd77bb93997973e78357e22b21f0772e3fb97e2c674734e75bce226c05"]
 
 [crate."heapless"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "0.7 build.rs maps TARGET prefixes (thumbv*, armv7*, avr, riscv32...) to arch and atomic cfgs and asks rustc_version for the channel; no files, no other processes. 0.8 (faster-hex's, for gix) sets has_atomic_load_store for a fixed list of embedded TARGETs and, off aarch64, compiles a no_std `clrex` probe in OUT_DIR with $RUSTC (behind $RUSTC_WRAPPER when set) to emit arm_llsc; nothing else (read 0.8.0)"
-reviewed = ["0.7.17:ccec70fcead425a4254f5132d4bc66edfd51986ea2f9aba3706e1e9d96ca12bc", "0.8.0:d55ee39c13f36dcab7c7aec8ad44944cf1e1b97de0f539c64356cf78a8cd05d7"]
+reason = "0.8 (faster-hex's, for gix) sets has_atomic_load_store for a fixed list of embedded TARGETs and, off aarch64, compiles a no_std `clrex` probe in OUT_DIR with $RUSTC (behind $RUSTC_WRAPPER when set) to emit arm_llsc; nothing else (read 0.8.0)"
+reviewed = ["0.8.0:d55ee39c13f36dcab7c7aec8ad44944cf1e1b97de0f539c64356cf78a8cd05d7"]
 
 [crate."httparse"]  # build-script
 allow = true
@@ -467,7 +495,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro: tz::include!(path) reads the TZif file the caller names, tz::get!(id) the bundled jiff-tzdb, and quotes it into a static TimeZone; no env, network or processes"
-reviewed = ["0.2.37:147b68f71a078e9534c5f95704ff3f612a6e84bacfbf7ed73fc22c56f4f44956"]
+reviewed = ["0.2.37:147b68f71a078e9534c5f95704ff3f612a6e84bacfbf7ed73fc22c56f4f44956", "1.0.3:b8ffe3abbcd6764667330e92b6b3dc3a3744aecb963de9b1ff6aced3537c3b9d"]
 
 [crate."jni"]  # build-script
 allow = true
@@ -516,7 +544,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs runs $RUSTC --version (through RUSTC_WRAPPER), reads target cfgs and its RUST_LIBC_UNSTABLE_* knobs to emit platform cfgs; runs freebsd-version / emcc only for FreeBSD / emscripten targets"
-reviewed = ["0.2.190:5922785c192348fcdcdc37336bd489a4adf5f494d25b2727477c7a4fd4e841a9"]
+reviewed = ["0.2.191:a94a89ede0aae5629e485a50b38a47ef80a6d1c6c4bad3c756e899f0dae8cb97"]
 
 [crate."libm"]  # build-script
 allow = true
@@ -537,7 +565,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "bundled: cc-compiles the shipped sqlite3.c and copies the shipped bindgen bindings into OUT_DIR (bindgen runs only under buildtime_bindgen); without bundled it finds a system sqlite via pkg-config/vcpkg; reads SQLITE_MAX_*, LIBSQLITE3_* knobs; no network"
-reviewed = ["0.38.2:43403a6333e1abb9e07690fa0741a6e88924bc3270c0dc1a17239772590f0ede"]
+reviewed = ["0.39.1:b2a1af723685d347314b0cb588378d4bec62d1728704ff4d8f47834dc1fa66cf"]
 
 [crate."memchr"]  # build-dependency
 allow = true
@@ -620,7 +648,7 @@ reviewed = ["1.3.0:61c63ceb15b8995c022f09d53e0502141bb160fedfa7bdf59522f58e11228
 allow = true
 risk = "low"
 review = "audited"
-reason = "build.rs unconditionally prints cfg has_i128; nothing else (only via rsa)"
+reason = "build.rs unconditionally prints cfg has_i128; nothing else (only via azlin-cloud-kit's blind signatures)"
 reviewed = ["0.8.6:d616ca59ee325bb56bb19cd9b1925ed8032827182c7d4adcc7bdaf5cb05ebf9a"]
 
 [crate."num-traits"]  # build-script
@@ -798,6 +826,20 @@ review = "audited"
 reason = "proc macro deriving RefCast (#[repr(transparent)] reference casts); pure syn/quote"
 reviewed = ["1.0.27:4a5c0520e01d5236677ddc8030a635f6249a20c12316ac62373a5dba4cea9250"]
 
+[crate."regex-automata"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["0.4.18:10721d34334c62b09c668c74d9ddb7d6477122a9387b328336da47fc0714461f"]
+
+[crate."regex-syntax"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["0.8.11:7d8c94c5cd90da02c5e4dcf198cceea649fb1aece4ff0d33d5e7f5658e97b83b"]
+
 [crate."ring"]  # build-script
 allow = true
 risk = "low"
@@ -831,7 +873,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs reads target cfgs and its own rustix_* cfgs, runs $RUSTC (through RUSTC_WRAPPER) to trial-compile feature probes into OUT_DIR (probe file deleted after), and picks the linux_raw or libc backend"
-reviewed = ["1.1.5:974e6be7580d01170645953137be35a60d445c4f605859b5de2be2663742a2bb"]
+reviewed = ["1.1.6:974e6be7580d01170645953137be35a60d445c4f605859b5de2be2663742a2bb"]
 
 [crate."rustls"]  # build-script
 allow = true
@@ -886,8 +928,8 @@ reviewed = ["1.0.228:ecbc1eff129d431cb54b9b120d0bd7cbf675283ea4236f5c7c4a4cf5435
 allow = true
 risk = "low"
 review = "audited"
-reason = "build.rs picks the 32- or 64-bit limb width cfg for the float parser from CARGO_CFG_TARGET_ARCH/POINTER_WIDTH; nothing else"
-reviewed = ["1.0.151:299064d15d127affcd8d2452afe1fa77462ed8183207b6b6fbe4c390be305066"]
+reason = "build.rs picks the 32- or 64-bit limb width cfg for the float parser from CARGO_CFG_TARGET_ARCH/POINTER_WIDTH and writes two small generated modules (private.rs, private_test.rs) into OUT_DIR, named after CARGO_PKG_VERSION_PATCH; nothing else"
+reviewed = ["1.0.157:370d8875a6e6b18e1d868f5620d69a83214013f2c45da8a6dc87dc2027fb4d32"]
 
 [crate."shlex"]  # build-dependency
 allow = true
@@ -922,7 +964,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "1.0.109 (through default-boxed-derive) has a build.rs that runs $RUSTC --version and sets syn_* cfgs by the minor version and nightly; 2.x and 3.x have none and run only as the library of proc macros (read 1.0.109)"
-reviewed = ["2.0.119:9b3c41ebfc9c758a8bc04e96fc927980d0aaa5940722189a62201ab7ea9ebb9e", "3.0.6:a2cbab4f2a0ee232aa71a24316509c388e196d6a9efc8c3c8237d8e1c9d71505", "1.0.109:b46c8b60b3087ce87dcf923fd0f282690b868740eb20e5a11663581bdc1ea550"]
+reviewed = ["2.0.119:9b3c41ebfc9c758a8bc04e96fc927980d0aaa5940722189a62201ab7ea9ebb9e", "3.0.10:f7c18f1c4d9b7fa609806c260f2506dc3a95e10ee690f4125d048e526c079f22"]
 
 [crate."system-configuration-sys"]  # build-script
 allow = true
@@ -1203,6 +1245,13 @@ risk = "low"
 review = "audited"
 reason = "derives ICU4X ULE/VarULE zero-copy layout impls and their packed companion types; pure syn/quote"
 reviewed = ["0.11.6:c166c041bac0af6852eea4f7a0665ae22035fe6d071b2d7557ab215d632a97f4"]
+
+[crate."zlib-rs"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["0.6.8:18603e7866962841242e7ddfc47181171fa4eedfb0b8790f3ebd7321f25a7cf5"]
 
 [crate."zmij"]  # build-script
 allow = true

@@ -11,6 +11,36 @@ fn folder(name: &str) -> Scratch {
     Scratch::new(folder.canonicalize().unwrap())
 }
 
+/// A program of the job that still runs puts a link in the place of the folder `out` after azci looked at the file in it.
+#[cfg(unix)]
+#[test]
+fn what_was_looked_at_is_what_is_put_there() {
+    use crate::step_read::below;
+    let base = folder("open");
+    let (work, outside, root) = (base.join("work"), base.join("outside"), base.join("root"));
+    for (dir, text) in [(&work.join("out"), "of the job"), (&outside, "of the person")] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("page"), text).unwrap();
+    }
+    fs::create_dir_all(&root).unwrap();
+    let page = below(&work, "out/page").unwrap();
+    fs::rename(work.join("out"), work.join("aside")).unwrap();
+    std::os::unix::fs::symlink(&outside, work.join("out")).unwrap();
+    put_open(&root, "page", page, Whose::Person, Time::Now).unwrap();
+    assert_eq!(fs::read_to_string(root.join("page")).unwrap(), "of the job");
+    // the place is as strict as for the other copies: no link on the way, no `.git` of the person, and a name without a file is told
+    std::os::unix::fs::symlink(&outside, root.join("way")).unwrap();
+    for (place, what) in [("way/page", "aside/page"), (".git/config", "aside/page"), ("none", "aside/none")] {
+        assert!(put_open(&root, place, below(&work, what).unwrap(), Whose::Person, Time::Now).is_err(), "{place}");
+    }
+    assert_eq!(fs::read_to_string(outside.join("page")).unwrap(), "of the person");
+    // a link at the end makes room for the file, and what it leads to stays
+    std::os::unix::fs::symlink(outside.join("page"), root.join("last")).unwrap();
+    put_open(&root, "last", below(&work, "aside/page").unwrap(), Whose::Person, Time::Now).unwrap();
+    assert!(!fs::symlink_metadata(root.join("last")).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(outside.join("page")).unwrap(), "of the person");
+}
+
 #[test]
 fn a_file_goes_into_new_and_old_folders_and_replaces_the_file_that_was_there() {
     let base = folder("plain");

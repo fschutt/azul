@@ -1,6 +1,7 @@
 //! The directory cache of `actions/cache`: the folders a job names are kept under a key and put back by the next job that asks for
-//! the same key, or for a key that starts like one of its restore keys. It is kept on this machine, in one folder, for every job and
-//! every run: the jobs of one run find what an earlier job of the run saved, and the next run finds what this one saved.
+//! the same key, or for a key that starts like one of its restore keys. It is kept on this machine: the jobs of one run find what an earlier
+//! job of the run saved, and the next run finds what this one saved. Each repository has folders of its own, one for the main branch and one for
+//! each other ref ([`Shelf`]): a run reads its own and the one of the main branch, and writes its own only.
 //!
 //! An entry is a folder named by the SHA-256 of the key, with the key, the list of paths and a copy of each path. Only a key that has
 //! no entry yet is saved, as on GitHub, and an entry is made whole before it gets its name.
@@ -15,11 +16,11 @@ use std::{
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use crate::job_run::glob_match;
+use crate::{job_run::glob_match, standing::KeptFor, step_read::{self, Stands}};
 
-/// The most bytes of one entry, and of the whole folder: the oldest entries go when the folder is larger.
+/// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
-pub const MOST_TOTAL_BYTES: u64 = 20 << 30;
+const MOST_TOTAL_BYTES: u64 = 20 << 30;
 /// The most letters of a cache key on a job line.
 const SHOWN_KEY: usize = 24;
 /// The most files read to work out a `hashFiles`, and the most in one entry.
@@ -98,8 +99,7 @@ fn matches_pattern(pattern: &str, name: &str) -> bool {
 }
 
 /// The digest of a file, read in pieces: a file of any size goes through a small buffer.
-fn hex_of_file(path: &Path) -> std::io::Result<String> {
-    let mut file = fs::File::open(path)?;
+fn hex_of_file(mut file: impl std::io::Read) -> std::io::Result<String> {
     let mut hasher = Hasher::new(HashAlg::Sha256);
     let mut piece = vec![0; 64 << 10];
     loop {
@@ -170,7 +170,7 @@ impl Listing {
         let mut hasher = Hasher::new(HashAlg::Sha256);
         let mut any = false;
         for name in all.iter().filter(|name| patterns.iter().any(|p| matches_pattern(p, name))) {
-            let Ok(digest) = hex_of_file(&self.root.join(name)) else { continue };
+            let Some(digest) = step_read::file_inside(&self.root, name).and_then(|open| hex_of_file(open.bytes()).ok()) else { continue };
             any = true;
             hasher.update(name.as_bytes());
             hasher.update(&[0]);
@@ -252,51 +252,106 @@ fn size_of(path: &Path) -> u64 {
     }
 }
 
-/// Copies a file or a folder, links as links. The bytes copied; an error when more than `room` would be.
-fn copy_into(from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
-    let meta = fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    if meta.is_dir() {
-        fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-        for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
-            if !crate::step_place::is_ours(&entry.file_name().to_string_lossy()) {
-                copy_into(&entry.path(), &to.join(entry.file_name()), room)?;
+/// Copies what stands in the folder of a job to a place of azci's own that is not there yet, a folder with everything in it, links as links. An
+/// error when it is more than `room`. `deep`: how many folders are above it.
+fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(), String> {
+    let failed = |e: std::io::Error| crate::fsio::io_error(to, &e);
+    match from {
+        // it went while its folder was read
+        Stands::Nothing => Ok(()),
+        Stands::File(open) => open.copy_to(to, room),
+        Stands::Other(shown) => Err(step_read::no_file(&shown)),
+        Stands::Folder(_) if deep >= step_read::MOST_DEEP => Err(format!("more than {} folders inside each other", step_read::MOST_DEEP)),
+        Stands::Folder(folder) => {
+            fs::create_dir_all(to).map_err(failed)?;
+            for name in folder.names()? {
+                if !crate::step_place::is_ours(&name.to_string_lossy()) {
+                    copy_into(folder.at(&name)?, &to.join(&name), room, deep + 1)?;
+                }
             }
+            Ok(())
         }
-        return Ok(());
-    }
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    if meta.file_type().is_symlink() {
         #[cfg(unix)]
-        {
-            let target = fs::read_link(from).map_err(|e| format!("{}: {e}", from.display()))?;
-            let _ = fs::remove_file(to);
-            std::os::unix::fs::symlink(target, to).map_err(|e| format!("{}: {e}", to.display()))?;
-        }
-        return Ok(());
+        Stands::Link(target) => std::os::unix::fs::symlink(target, to).map_err(failed),
+        #[cfg(not(unix))]
+        Stands::Link(_) => Ok(()),
     }
-    // a pipe or a device would hold azci for ever
-    if !meta.is_file() {
-        return Err(format!("{} is no file, no folder and no link", from.display()));
-    }
-    *room = room.checked_sub(meta.len()).ok_or_else(|| format!("{}: {} bytes are too big for the {room} bytes of room that are left", from.display(), meta.len()))?;
-    fs::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))?;
-    Ok(())
 }
 
 /// The folder below the folder of a node that holds the caches of the jobs from other machines, one for each sender and repository.
-pub const FROM: &str = "dircache-from";
+const FROM: &str = "dircache-from";
 /// The most bytes such a cache keeps.
-pub const MOST_FROM_BYTES: u64 = 4 << 30;
+const MOST_FROM_BYTES: u64 = 4 << 30;
 
-/// Where the directory cache of a job is: the one of this machine for its own jobs. A job that another machine sent has a cache of its own,
-/// so that it neither reads what the jobs here kept nor leaves something under a key they will ask for. `sender` is what
-/// `ci_box` says of it.
-pub fn place(node: &Path, sender: Option<&str>) -> PathBuf {
-    match sender {
-        None => node.join("dircache"),
-        Some(sender) => node.join(FROM).join(&hex_of(sender.as_bytes())[..32]),
+/// The caches that a run reaches: its own, which it writes, and the one of the main branch of its repository, which it reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shelf {
+    /// The folder of every cache that shares the room.
+    all: PathBuf,
+    most: u64,
+    own: PathBuf,
+    /// `None` for a run of the main branch.
+    main: Option<PathBuf>,
+}
+
+impl Shelf {
+    /// The caches of a run of `repository` below the folder of a node. A job that another machine sent has caches of its own, so that it neither reads
+    /// what the jobs here kept nor leaves something under a key they will ask for: `sender` is what `ci_box` says of it.
+    pub fn of(node: &Path, sender: Option<&str>, repository: &str, kept_for: &KeptFor) -> Shelf {
+        let (all, most) = match sender {
+            None => (node.join("dircache"), MOST_TOTAL_BYTES),
+            Some(sender) => (node.join(FROM).join(&hex_of(sender.as_bytes())[..32]), MOST_FROM_BYTES),
+        };
+        let folder = all.join(&hex_of(repository.as_bytes())[..32]);
+        let main = (!kept_for.is_main()).then(|| folder.join(KeptFor::Main.folder()));
+        Shelf { most, own: folder.join(kept_for.folder()), main, all }
+    }
+
+    /// What a restore finds, and in which cache: its own one is asked first for the key and for each restore key, then the one of the main branch, as on
+    /// GitHub.
+    pub fn lookup(&self, key: &str, restore_keys: &[String], paths: &[String]) -> (Hit, DirCache) {
+        let own = DirCache { root: self.own.clone() };
+        match (own.lookup(key, restore_keys, paths), &self.main) {
+            (Hit::Miss, Some(main)) => {
+                let main = DirCache { root: main.clone() };
+                (main.lookup(key, restore_keys, paths), main)
+            }
+            (hit, _) => (hit, own),
+        }
+    }
+
+    /// Keeps the paths under `key` in the own cache ([`DirCache::save`]), and makes room for them.
+    pub fn save(&self, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
+        let saved = (DirCache { root: self.own.clone() }).save(key, paths, work, most);
+        if matches!(saved, Ok(Saved::Stored(_))) {
+            self.trim(self.most);
+        }
+        saved
+    }
+
+    /// Removes entries until all caches together are not larger than `most`: the ones that were used longest ago, those of the main branches last, so
+    /// that nobody drives them out by filling a cache of his own. How many went.
+    fn trim(&self, most: u64) -> usize {
+        let folders = |of: &Path| fs::read_dir(of).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).map(|e| e.path()).collect::<Vec<_>>();
+        let mut entries: Vec<(bool, SystemTime, u64, PathBuf)> = Vec::new();
+        for cache in folders(&self.all).iter().flat_map(|repository| folders(repository)) {
+            let is_main = cache.ends_with(KeptFor::Main.folder());
+            let kept = folders(&cache).into_iter().filter(|entry| !entry.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')));
+            entries.extend(kept.map(|entry| (is_main, mtime(&DirCache::key_file(&entry)), size_of(&entry), entry)));
+        }
+        let mut total: u64 = entries.iter().map(|(_, _, size, _)| size).sum();
+        entries.sort();
+        let mut gone = 0;
+        for (_, _, size, path) in entries {
+            if total <= most {
+                break;
+            }
+            if fs::remove_dir_all(&path).is_ok() {
+                total = total.saturating_sub(size);
+                gone += 1;
+            }
+        }
+        gone
     }
 }
 
@@ -320,10 +375,6 @@ fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64) -> Result<(), 
 }
 
 impl DirCache {
-    fn most_total(&self) -> u64 {
-        if self.root.parent().is_some_and(|parent| parent.ends_with(FROM)) { MOST_FROM_BYTES } else { MOST_TOTAL_BYTES }
-    }
-
     fn entry(&self, key: &str) -> PathBuf {
         self.root.join(hex_of(key.as_bytes()))
     }
@@ -382,15 +433,17 @@ impl DirCache {
             return Ok(Saved::Exists);
         }
         // a path that leads through a link names files of this machine, not of the job
-        // without the slash at its end, which would make the system follow a link that the path itself is
-        let plain: Vec<String> = paths.iter().map(|p| crate::step_place::joined("", p)).collect();
-        if let Some(link) = plain.iter().filter_map(|p| p.rsplit_once('/')).find_map(|(folder, _)| crate::step_place::link_on_the_way(work, folder)) {
-            return Err(format!("cache: a path goes through the link {}", link.display()));
+        let mut present: Vec<(usize, String)> = Vec::new();
+        for (i, path) in paths.iter().map(|path| crate::step_place::joined("", path)).enumerate() {
+            match step_read::below(work, &path).map_err(|why| format!("cache: {path}: {why}"))? {
+                Stands::Nothing => {}
+                Stands::Folder(_) | Stands::File(_) | Stands::Link(_) | Stands::Other(_) => present.push((i, path)),
+            }
         }
-        let present: Vec<(usize, &String)> = plain.iter().enumerate().filter(|(_, p)| fs::symlink_metadata(work.join(p)).is_ok()).collect();
         if present.is_empty() {
             return Ok(Saved::Absent);
         }
+        // by name: it only says early what the copy would find out as well
         let total: u64 = present.iter().map(|(_, p)| size_of(&work.join(p))).sum();
         if total > most {
             return Ok(Saved::TooBig(total));
@@ -400,47 +453,24 @@ impl DirCache {
         let _ = fs::remove_dir_all(&tmp);
         let made = (|| -> Result<(), String> {
             let mut room = most;
+            let data = tmp.join("data");
+            fs::create_dir_all(&data).map_err(|e| crate::fsio::io_error(&data, &e))?;
             for (i, path) in &present {
-                copy_into(&work.join(path), &tmp.join("data").join(i.to_string()), &mut room)?;
+                copy_into(step_read::below(work, path)?, &data.join(i.to_string()), &mut room, 0)?;
             }
             fs::write(tmp.join("paths"), paths.join("\n")).map_err(|e| crate::fsio::io_error(&tmp.join("paths"), &e))?;
             fs::write(Self::key_file(&tmp), key).map_err(|e| crate::fsio::io_error(&Self::key_file(&tmp), &e))
         })();
         if let Err(why) = made {
             let _ = fs::remove_dir_all(&tmp);
-            return if why == "too big" { Ok(Saved::TooBig(total)) } else { Err(format!("cache: {why}")) };
+            return Err(format!("cache: {why}"));
         }
         if fs::rename(&tmp, &entry).is_err() {
             // another job saved the same key in the meantime
             let _ = fs::remove_dir_all(&tmp);
             return Ok(Saved::Exists);
         }
-        self.trim(self.most_total());
         Ok(Saved::Stored(total))
-    }
-
-    /// Removes the entries that were used longest ago until the folder is not larger than `most`. How many went.
-    pub fn trim(&self, most: u64) -> usize {
-        let mut entries: Vec<(SystemTime, u64, PathBuf)> = fs::read_dir(&self.root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
-            .map(|e| (mtime(&Self::key_file(&e.path())), size_of(&e.path()), e.path()))
-            .collect();
-        let mut total: u64 = entries.iter().map(|(_, size, _)| size).sum();
-        entries.sort();
-        let mut gone = 0;
-        for (_, size, path) in entries {
-            if total <= most {
-                break;
-            }
-            if fs::remove_dir_all(&path).is_ok() {
-                total = total.saturating_sub(size);
-                gone += 1;
-            }
-        }
-        gone
     }
 }
 

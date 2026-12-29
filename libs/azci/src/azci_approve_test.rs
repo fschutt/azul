@@ -334,13 +334,14 @@ fn a_machine_that_cannot_fetch_takes_no_job_with_a_secret() {
 fn only_a_person_says_yes() {
     let desk = Desk::new("who", Some(&json(&["a.example"])));
     let proposal = desk.propose();
-    let asked = |answer: Option<bool>| answered(&proposal, false, &mut |sheet| {
-        assert!(sheet.contains("reach a.example"));
-        answer
+    let asked = |answer: Answer| answered(&proposal, false, &mut |question| {
+        assert!(question.text.contains("reach a.example") && question.reason.starts_with("approve ") && question.reason.contains("reach a.example"), "{question:?}");
+        answer.clone()
     });
-    assert_eq!((asked(Some(true)), asked(Some(false)), asked(None)), (Answered::Yes, Answered::No, Answered::Nobody));
+    let nobody = || Answer::Nobody("nobody is there".to_string());
+    assert_eq!((asked(Answer::Yes), asked(Answer::No), asked(nobody())), (Answer::Yes, Answer::No, nobody()));
     let typed = answered(&proposal, true, &mut |_| panic!("an agent can type into a terminal that it made"));
-    assert_eq!(typed, Answered::Nobody);
+    assert!(matches!(typed, Answer::Nobody(_)));
     // no word on the command line says yes
     let store = Store { root: desk.bed.store() };
     for words in [["approve", "--yes"], ["approve", "--at"], ["approve", "yes"], ["forget", "--yes"]] {
