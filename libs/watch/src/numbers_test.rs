@@ -96,6 +96,25 @@ fn the_first_critical_alerts_stay_and_the_later_ones_are_counted() {
 }
 
 #[test]
+fn of_600_sign_ins_that_ring_the_first_ones_stay_and_of_ordinary_ones_the_last() {
+    let places = Room::SignIn.places() as u64;
+    let after = |weight: Weight| {
+        let mut numbers = Numbers::default();
+        for number in 1..=600 {
+            numbers.take(Short { room: Room::SignIn, ..short(number, weight, NOW + number * 1_000) }, &|_| false);
+        }
+        numbers
+    };
+    let critical = after(Weight::Critical);
+    assert!((1..=600).all(|number| is_kept(&critical, number) == (number <= places)));
+    assert_eq!(critical.more(), Some(More { count: 600 - places, since_ms: NOW + (places + 1) * 1_000, weight: Weight::Critical }));
+    let mut ordinary = after(Weight::Note);
+    assert!((1..=600).all(|number| is_kept(&ordinary, number) == (number > 600 - places)));
+    // one that rings takes the place of an ordinary one
+    assert_eq!(ordinary.take(Short { room: Room::SignIn, ..short(601, Weight::Critical, NOW + DAY) }, &|_| false).0, How::Kept);
+}
+
+#[test]
 fn a_full_room_leaves_the_places_of_the_others_free() {
     let mut numbers = full(Weight::Critical);
     for (number, room) in (601..).zip([Room::SignIn, Room::Program, Room::Child, Room::Ends]) {
