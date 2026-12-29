@@ -20,6 +20,9 @@ use crate::{
     approval::Shut,
     azci_json::{self, File},
     git::{self, Reached, Repository, Trouble},
+    git_checkout::{Compared, Others},
+    git_read::{At, Change, Content, Head, Held, History, Last, Leads, Named, NotRead, Order},
+    git_wire::Id,
 };
 
 /// Where the fetched branches are, each in one part: `refs/azci/branches/release%2F1`.
@@ -168,8 +171,36 @@ fn name_of(full: &str) -> Option<String> {
     full.strip_prefix(FOLDER).map(|name| name.replace("%2F", "/").replace("%25", "%")).or_else(|| full.strip_prefix("refs/heads/").map(str::to_string))
 }
 
-fn is_nothing(id: &str) -> bool {
-    id.bytes().all(|b| b == b'0')
+/// The azci.json at a place of a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Settings {
+    /// The commit has none.
+    None,
+    There(Id),
+    /// Something of that name that is no file: a link, a folder.
+    NoFile,
+}
+
+impl Settings {
+    fn of(at: At) -> Settings {
+        match at {
+            At::Absent => Settings::None,
+            At::File(id) | At::Program(id) => Settings::There(id),
+            At::Link(_) | At::Folder(_) | At::Module(_) | At::Other(_) => Settings::NoFile,
+        }
+    }
+
+    fn id(self) -> Option<Id> {
+        match self {
+            Settings::There(id) => Some(id),
+            Settings::None | Settings::NoFile => None,
+        }
+    }
+}
+
+/// The name of an object in what this machine wrote down or a server said.
+fn id_in(text: &str) -> Result<Id, String> {
+    Id::read(text).map_err(|why| why.to_string())
 }
 
 impl Branches {
@@ -199,7 +230,7 @@ impl Branches {
     /// without the folders of its commits. `more` is set where they are to be fetched.
     pub fn beside(&self, store: &Path, commit: &str, main: &str, more: Option<&[String]>) -> Result<Option<Branches>, Unseen> {
         let way = Unseen::NoWay;
-        let knows = || self.tip(main)?.map_or(Ok(true), |tip| self.is_before(commit, &tip));
+        let knows = || self.tip(main)?.map_or(Ok(true), |tip| self.knows_since(commit, &tip));
         let is_cut = self.kept == Kept::InClone && (self.repository.lacks_folders() || (self.repository.is_shallow() && !knows().map_err(way)?));
         if !is_cut {
             return Ok(None);
@@ -228,7 +259,13 @@ impl Branches {
         if self.kept == Kept::Own {
             let held = self.held()?;
             let usual = ["main", "master"].into_iter().find(|name| held.iter().any(|(there, _)| there == name));
-            return usual.map_or_else(|| Ok(self.repository.line(&["symbolic-ref", "--short", "HEAD"])?), |name| Ok(name.to_string()));
+            if let Some(name) = usual {
+                return Ok(name.to_string());
+            }
+            return match self.repository.reader()?.head()? {
+                Head::Branch { name, .. } | Head::Unborn(name) => Ok(name.strip_prefix("refs/heads/").unwrap_or(&name).to_string()),
+                Head::Commit(_) => Err("the repository is on no branch".to_string()),
+            };
         }
         let reached = self.reached(None).map_err(|why| why.to_string())?;
         self.list(&reached).map_err(|why| why.to_string())?.head.ok_or_else(|| "the server names no main branch".to_string())
@@ -280,30 +317,37 @@ impl Branches {
             Kept::Own => "refs/heads/",
             Kept::Alone => return None,
         };
-        let id = |name: &str| self.repository.line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{there}{name}^{{commit}}")]).ok();
-        let named = self.repository.line(&["symbolic-ref", "-q", &format!("{there}HEAD")]).ok().and_then(|full| full.strip_prefix(there).map(str::to_string));
+        let reader = self.repository.reader().ok()?;
+        let id = |name: &str| match (reader.leads(&format!("{there}{name}")), reader.commit(&format!("{there}{name}"))) {
+            (Ok(Leads::To(_) | Leads::At(_)), Ok(Named::Commit(id))) => Some(id.to_string()),
+            _ => None,
+        };
+        let named = match reader.leads(&format!("{there}HEAD")) {
+            Ok(Leads::To(full)) => full.strip_prefix(there).map(str::to_string),
+            Ok(Leads::At(_) | Leads::Absent) | Err(_) => None,
+        };
         named.into_iter().chain(["main", "master"].map(str::to_string)).find_map(|name| Some((name.clone(), id(&name)?)))
     }
 
     /// Whether the main branch has an azci.json, by what this clone knows. Without an answer it has one: the hosts of the workflows stay closed then.
     pub fn main_has_file(&self) -> bool {
-        self.main_here().is_some_and(|(_, commit)| self.id_at(&commit).map_or(true, |id| id.is_some()))
+        self.main_here().is_some_and(|(_, commit)| self.settings_at(&commit).map_or(true, |at| at != Settings::None))
     }
 
     /// Whether the main branch had an azci.json at `to` or at some time since `from`.
     pub fn had_file(&self, from: &str, to: &str) -> Result<bool, String> {
-        Ok(self.id_at(to)?.is_some() || !self.ids_of_changes(from, to)?.is_empty())
+        Ok(self.settings_at(to)? != Settings::None || !self.settings_changes(from, to)?.is_empty())
     }
 
     /// The commits that the main branch lost in this second or later, as far as this machine has seen it.
     pub fn left(&self, main: &str, since: u64) -> Result<Vec<String>, String> {
-        let text = self.repository.line(&["for-each-ref", "--format=%(refname)", LEFT])?;
+        let refs = self.repository.reader()?.refs(LEFT)?;
         let of = format!("{LEFT}{}.", in_one(main));
         let one = |full: &str| {
             let (at, id) = full.strip_prefix(&of)?.split_once('.')?;
             (at.parse::<u64>().ok()? >= since && crate::approval::is_id(id)).then(|| id.to_string())
         };
-        Ok(text.lines().filter_map(one).collect())
+        Ok(refs.iter().filter_map(|(full, _)| one(full)).collect())
     }
 
     /// Fetches those of the branches that are not here yet, and looks whether the commits came that the server named.
@@ -320,8 +364,9 @@ impl Branches {
         self.run(&mut command, FETCH, "git fetch", reached)?;
         for (name, id) in news {
             // another commit can be there by now, and the next look has it
-            let is_here = self.repository.line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{id}^{{commit}}")]).is_ok_and(|found| found == *id);
-            if !is_here {
+            let way = |why: String| Unseen::NoWay(why);
+            let found = self.repository.reader().map_err(|why| way(why.into()))?.held(id_in(id).map_err(way)?).map_err(|why| way(why.into()))?;
+            if !matches!(found, Held::Here { kind: crate::git_read::Kind::Commit, .. }) {
                 return Err(Unseen::NoWay(format!("{name} changed while it was fetched")));
             }
         }
@@ -363,8 +408,7 @@ impl Branches {
     /// The branches that are kept here, with the commit of each.
     fn held(&self) -> Result<BTreeSet<(String, String)>, Trouble> {
         let folder = if self.kept == Kept::Own { "refs/heads/" } else { FOLDER };
-        let text = self.repository.line(&["for-each-ref", "--format=%(objectname) %(refname)", folder])?;
-        Ok(text.lines().filter_map(|line| line.split_once(' ')).filter_map(|(id, full)| Some((name_of(full)?, id.to_string()))).collect())
+        Ok(self.repository.reader()?.refs(folder)?.into_iter().filter_map(|(full, id)| Some((name_of(&full)?, id.to_string()))).collect())
     }
 
     fn lacks_files(&self) -> bool {
@@ -378,11 +422,17 @@ impl Branches {
 
     /// Whether `commit` is `later` or one of those before it. A commit that is not here is none of them.
     pub fn is_before(&self, commit: &str, later: &str) -> Result<bool, String> {
-        match self.repository.out(&["merge-base", "--is-ancestor", commit, later]) {
-            Ok(_) => Ok(true),
-            Err(Trouble::Ended { .. } | Trouble::EndedInPartialClone { .. }) => Ok(false),
-            Err(other) => Err(other.into()),
+        let (Ok(commit), Ok(later)) = (Id::read(commit), Id::read(later)) else { return Ok(false) };
+        match self.repository.reader()?.order(commit, later)? {
+            Order::Before => Ok(true),
+            // a clone that was made without its history does not know it, and then the commit counts as one that is not on the branch
+            Order::NotBefore | Order::NotKnown(_) => Ok(false),
         }
+    }
+
+    /// Whether this clone has each commit from `commit` to `later`. One with `--depth` can have both and lack the beginning of a branch that was merged between.
+    fn knows_since(&self, commit: &str, later: &str) -> Result<bool, String> {
+        Ok(self.is_before(commit, later)? && matches!(self.repository.reader()?.since(id_in(commit)?, id_in(later)?)?, History::All(_)))
     }
 
     /// On which of the branches the commit is. `more` are the approved lines for other branches than the main one.
@@ -406,11 +456,17 @@ impl Branches {
     }
 
     /// Fetches objects by their names where this repository was fetched without the files.
-    fn need(&self, address: Option<&str>, ids: &BTreeSet<String>) -> Result<(), String> {
+    fn need(&self, address: Option<&str>, ids: &BTreeSet<Id>) -> Result<(), String> {
         if !self.lacks_files() {
             return Ok(());
         }
-        let missing: Vec<&String> = ids.iter().filter(|id| self.repository.out(&["cat-file", "-e", id]).is_err()).collect();
+        let reader = self.repository.reader()?;
+        let mut missing: Vec<String> = Vec::new();
+        for id in ids {
+            if reader.held(*id)? == Held::Missing {
+                missing.push(id.to_string());
+            }
+        }
         if missing.is_empty() {
             return Ok(());
         }
@@ -423,52 +479,40 @@ impl Branches {
         Ok(())
     }
 
-    /// The ids of the azci.json before and after each change of it from one commit to a later one, the oldest first. A merge has one for each side.
-    fn ids_of_changes(&self, from: &str, to: &str) -> Result<Vec<(String, String)>, String> {
-        // with `--parents` every merge is there, also one that took one side as it was
-        let words = ["log", "-m", "--full-history", "--parents", "--raw", "--no-abbrev", "--no-renames", "--topo-order", "--reverse", "--format="];
-        let mut command = self.repository.command();
-        command.args(words).arg(format!("{from}..{to}")).args(["--", &format!(":(top){}", azci_json::NAME)]);
-        let text = String::from_utf8_lossy(&git::out(&mut command)?).into_owned();
-        let mut out = Vec::new();
-        for line in text.lines().filter_map(|line| line.strip_prefix(':')) {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let [mode_before, mode, before, after, ..] = parts[..] else { return Err("git names a change of azci.json in a form that azci does not know".to_string()) };
-            // a link or a folder of that name is no file that could be read
-            let one = |mode: &str, id: &str| if is_nothing(id) || mode.starts_with("100") { id.to_string() } else { String::new() };
-            out.push((one(mode_before, before), one(mode, after)));
-        }
-        if out.len() > MOST_CHANGES {
+    /// The azci.json before and after each change of it from one commit to a later one, the oldest first. A merge has one for each side, also one that took
+    /// one side as it was.
+    fn settings_changes(&self, from: &str, to: &str) -> Result<Vec<(Settings, Settings)>, String> {
+        let changes = match self.repository.reader()?.changes(id_in(from)?, id_in(to)?, azci_json::NAME)? {
+            History::All(changes) => changes,
+            History::NotKnown(why) => return Err(why.to_string()),
+        };
+        if changes.len() > MOST_CHANGES {
             return Err(format!("azci.json changed over {MOST_CHANGES} times since it was approved: azci config approve"));
         }
-        Ok(out)
+        Ok(changes.into_iter().map(|Change { before, after }| (Settings::of(before), Settings::of(after))).collect())
     }
 
     /// The azci.json before and after each change of it. `None`: one that cannot be read.
     pub fn changes(&self, from: &str, to: &str) -> Result<Vec<(Option<File>, Option<File>)>, String> {
-        let ids = self.ids_of_changes(from, to)?;
-        let read = |id: &str| if is_nothing(id) && !id.is_empty() { Ok(Some(File::default())) } else { self.read(id) };
-        ids.iter().map(|(before, after)| Ok((read(before)?, read(after)?))).collect()
+        self.settings_changes(from, to)?.into_iter().map(|(before, after)| Ok((self.read(before)?, self.read(after)?))).collect()
     }
 
-    fn read(&self, id: &str) -> Result<Option<File>, String> {
-        if id.is_empty() {
-            return Ok(None);
+    fn read(&self, at: Settings) -> Result<Option<File>, String> {
+        let id = match at {
+            Settings::None => return Ok(Some(File::default())),
+            Settings::NoFile => return Ok(None),
+            Settings::There(id) => id,
+        };
+        match self.repository.reader()?.content(id, azci_json::LARGEST)? {
+            Content::Here(text) => Ok(std::str::from_utf8(&text).ok().and_then(|text| azci_json::read(text).ok())),
+            Content::TooLarge(_) => Ok(None),
+            Content::Missing => Err(NotRead::Missing(id).into()),
         }
-        let size = self.repository.line(&["cat-file", "-s", id])?;
-        if size.parse::<u64>().map_or(true, |size| size > azci_json::LARGEST) {
-            return Ok(None);
-        }
-        let text = self.repository.out(&["cat-file", "blob", id])?;
-        Ok(std::str::from_utf8(&text).ok().and_then(|text| azci_json::read(text).ok()))
     }
 
     /// The azci.json of a commit: an empty one when the commit has none, `None` when it cannot be read.
     pub fn file_at(&self, commit: &str) -> Result<Option<File>, String> {
-        match self.id_at(commit)? {
-            Some(id) => self.read(&id),
-            None => Ok(Some(File::default())),
-        }
+        self.read(self.settings_at(commit)?)
     }
 
     /// The text of the azci.json of a commit, for the approval of it.
@@ -478,23 +522,20 @@ impl Branches {
 
     /// The last commit that changed azci.json, short, and who made it.
     pub fn changed_by(&self, commit: &str) -> Result<Option<(String, String)>, String> {
-        let text = self.repository.line(&["log", "-1", "--format=%h%x09%an", commit, "--", &format!(":(top){}", azci_json::NAME)])?;
-        Ok(text.split_once('\t').map(|(id, who)| (id.to_string(), crate::textfmt::one_line(who, 100))))
+        let reader = self.repository.reader()?;
+        Ok(match reader.last_change(id_in(commit)?, azci_json::NAME)? {
+            Last::By(id) => Some((reader.short(id), crate::textfmt::one_line(&reader.author(id)?, 100))),
+            Last::Never | Last::NotKnown(_) => None,
+        })
     }
 
-    fn id_at(&self, commit: &str) -> Result<Option<String>, String> {
-        let text = self.repository.line(&["ls-tree", "--full-tree", commit, "--", azci_json::NAME])?;
-        let Some((about, _)) = text.split_once('\t') else { return Ok(None) };
-        let parts: Vec<&str> = about.split(' ').collect();
-        Ok(Some(match parts[..] {
-            [mode, "blob", id] if mode.starts_with("100") => id.to_string(),
-            _ => String::new(),
-        }))
+    fn settings_at(&self, commit: &str) -> Result<Settings, String> {
+        Ok(Settings::of(self.repository.reader()?.at(id_in(commit)?, azci_json::NAME)?))
     }
 
     /// Fetches the azci.json of a commit, for a repository without the files.
     pub fn ready_to_read(&self, address: Option<&str>, commit: &str) -> Result<(), String> {
-        self.need(address, &self.id_at(commit)?.into_iter().filter(|id| !id.is_empty()).collect())
+        self.need(address, &self.settings_at(commit)?.id().into_iter().collect())
     }
 
     /// Fetches what [`crate::approval::count`] reads, for a repository without the files.
@@ -503,72 +544,26 @@ impl Branches {
         if !self.lacks_files() || !self.is_before(from, &tip)? {
             return Ok(());
         }
-        let ids = self.ids_of_changes(from, &tip)?.into_iter().flat_map(|(before, after)| [before, after]).chain(self.id_at(&tip)?);
-        self.need(address, &ids.filter(|id| !id.is_empty() && !is_nothing(id)).collect())
+        let all = self.settings_changes(from, &tip)?.into_iter().flat_map(|(before, after)| [before, after]).chain([self.settings_at(&tip)?]);
+        self.need(address, &all.filter_map(Settings::id).collect())
     }
 
     /// Whether the files of `folder`, all of them, are those of the commit. Every one is read. A submodule has no files there.
-    pub fn has_files_of(&self, address: Option<&str>, folder: &Path, commit: &str) -> Result<bool, String> {
-        self.compare(address, folder, commit, Others::Count)
+    pub fn has_files_of(&self, folder: &Path, commit: &str) -> Result<bool, String> {
+        self.compare(folder, commit, Others::Count)
     }
 
     /// Whether `folder` has every file of the commit as the commit has it; what else lies there is not asked. Every one is read: the index of the folder
     /// can say that a file is unchanged when it is another one (`git update-index --assume-unchanged`).
     pub fn keeps_files_of(&self, folder: &Path, commit: &str) -> Result<bool, String> {
-        self.compare(None, folder, commit, Others::Overlook)
+        self.compare(folder, commit, Others::Overlook)
     }
 
-    fn compare(&self, address: Option<&str>, folder: &Path, commit: &str, others: Others) -> Result<bool, String> {
-        let links = self.repository.out(&["ls-tree", "-r", "-z", "--full-tree", commit])?;
-        let links = links.split(|b| *b == 0).filter_map(|line| std::str::from_utf8(line).ok()?.strip_prefix("120000 blob ")?.split('\t').next().map(str::to_string)).collect();
-        self.need(address, &links)?;
-        let scratch = Scratch::new(&self.scratch)?;
-        let git = |words: &[&str]| {
-            let mut command = self.repository.command();
-            command.env("GIT_WORK_TREE", folder).env("GIT_INDEX_FILE", scratch.0.join("index")).arg("-C").arg(folder).args(words);
-            command
-        };
-        git::out(&mut git(&["read-tree", commit]))?;
-        // drop: it ends with an error when a file is another one, and the next two say which
-        let _ = git::out(&mut git(&["update-index", "-q", "--refresh"]));
-        let changed = git::out(&mut git(&["diff-files", "--raw", "-z", "--no-renames"]))?;
-        let mut parts = changed.split(|b| *b == 0);
-        while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
-            let is_empty_submodule = about.starts_with(b":160000") && std::str::from_utf8(path).is_ok_and(|path| !path.is_empty() && std::fs::symlink_metadata(folder.join(path)).is_err());
-            if !about.is_empty() && !is_empty_submodule {
-                return Ok(false);
-            }
-        }
-        match others {
-            Others::Count => Ok(git::out(&mut git(&["ls-files", "--others", "-z"]))?.is_empty()),
-            Others::Overlook => Ok(true),
-        }
-    }
-}
-
-/// Whether a file that the commit does not have makes a folder another one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Others {
-    Count,
-    Overlook,
-}
-
-/// A folder that goes with this value.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(below: &Path) -> Result<Scratch, String> {
-        crate::private::make_folder(below).map_err(|e| crate::fsio::io_error(below, &e))?;
-        let folder = below.join(format!("index-{}-{}", std::process::id(), crate::clock::now_ms()));
-        std::fs::create_dir(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
-        Ok(Scratch(folder))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // drop: what is left of it is an index that nobody reads
-        let _ = std::fs::remove_dir_all(&self.0);
+    fn compare(&self, folder: &Path, commit: &str, others: Others) -> Result<bool, String> {
+        Ok(match self.repository.compared(folder, id_in(commit)?, others)? {
+            Compared::Same => true,
+            Compared::Other(_) => false,
+        })
     }
 }
 

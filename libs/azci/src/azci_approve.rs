@@ -483,7 +483,7 @@ fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], fin
         // every file is read for it, so only when a secret hangs on it
         let files = match (&seen.branches, secrets.iter().all(is_named), &seen.fetched) {
             (Some(branches), false, Some(Ok(()))) if matches!(branches.stands(&sent.commit, seen.main.as_deref().unwrap_or(""), &loaded.rules.branches())?, Stands::Main | Stands::Named(_)) => {
-                if branches.has_files_of(address.as_deref(), root, &sent.commit)? { Files::Of(sent.commit.clone()) } else { Files::Other }
+                if branches.has_files_of(root, &sent.commit)? { Files::Of(sent.commit.clone()) } else { Files::Other }
             }
             _ => Files::Of(sent.commit.clone()),
         };

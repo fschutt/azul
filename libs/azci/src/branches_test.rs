@@ -237,9 +237,9 @@ fn a_machine_without_a_clone_fetches_the_same_and_knows_the_files_of_a_commit() 
 
     let job = bed.root.join("job");
     bed.in_work(&["checkout-index", "-a", &format!("--prefix={}/", job.display())]);
-    let is_whole = || alone.has_files_of(Some(&address), &job, &tip).unwrap();
+    let is_whole = || alone.has_files_of(&job, &tip).unwrap();
     assert!(is_whole());
-    assert!(!alone.has_files_of(Some(&address), &job, &first).unwrap(), "the files of another commit");
+    assert!(!alone.has_files_of(&job, &first).unwrap(), "the files of another commit");
     fs::write(job.join("more"), "x").unwrap();
     assert!(!is_whole(), "one file too many");
     fs::remove_file(job.join("more")).unwrap();
