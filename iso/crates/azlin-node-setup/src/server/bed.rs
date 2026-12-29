@@ -221,8 +221,8 @@ impl System for Shared {
     fn end_volume(&self, name: &str) -> io::Result<()> {
         self.0.end(name)?;
         for entry in fs::read_dir(self.0.at("sys/block"))?.map(Result::unwrap) {
-            let its = fs::read_to_string(entry.path().join("dm/name")).unwrap_or_default();
-            if its.trim() == name {
+            let its = entry.path().join("dm/name");
+            if its.exists() && fs::read_to_string(its)?.trim() == name {
                 return self.0.remove(entry.file_name().to_str().unwrap());
             }
         }
