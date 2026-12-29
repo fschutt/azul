@@ -627,6 +627,27 @@ fn a_new_setuid_program_is_told_and_the_old_ones_are_not() {
     assert_eq!(sentences(&looks(&mut watch, NOW + 5_000, 5)), ["critical added"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_list_of_programs_that_is_too_short_is_not_told_again_after_a_new_start() {
+    let server = Server::new();
+    let whose = Whose::of(crate::help::owner_of(&server.root.0));
+    let too_many = crate::setuid::PROGRAMS.of(whose) + 1;
+    (0..too_many).for_each(|number| crate::help::set_mode(&server.root.write(&format!("opt/{number}"), "x"), 0o4755));
+    let left = |alerts: &[Alert]| alerts.iter().filter(|alert| matches!(&alert.what, What::NotAll { left: LeftOut { list: List::Setuid, count: 1, .. } })).count();
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!((left(&alerts), left(&looks(&mut watch, NOW, 5))), (0, 1));
+    drop(watch);
+    // the first round through the folders is not over when the watch begins
+    let (mut watch, alerts) = server.begin(NOW + 100_000);
+    assert_eq!((left(&alerts), left(&looks(&mut watch, NOW + 100_000, 5))), (0, 0));
+    // the list is in order for longer than a minute, and too short once more
+    std::fs::remove_file(server.root.0.join("opt/0")).unwrap();
+    assert_eq!(left(&looks(&mut watch, NOW + 110_000, 90)), 0);
+    crate::help::set_mode(&server.root.write("opt/0", "x"), 0o4755);
+    assert_eq!(left(&looks(&mut watch, NOW + 210_000, 5)), 1);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn whoever_opens_the_file_that_looks_like_a_key_is_told_at_once() {

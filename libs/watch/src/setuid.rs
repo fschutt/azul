@@ -15,7 +15,7 @@ use crate::{
 /// The folders where one can be; the others hold no files of the disk, or cannot be written by a program.
 static FOLDERS: [&str; 11] = ["usr", "opt", "home", "tmp", "var/tmp", "dev/shm", "var/lib", "var/www", "srv", "root", "etc"];
 /// The programs that are kept, and the most folders that wait.
-static PROGRAMS: Shares = Shares { root: 1_000, account: 100, accounts: 1_000 };
+pub(crate) static PROGRAMS: Shares = Shares { root: 1_000, account: 100, accounts: 1_000 };
 const MOST_WAITING: usize = 1_000_000;
 
 /// What a step found.

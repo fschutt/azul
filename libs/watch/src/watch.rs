@@ -693,6 +693,15 @@ impl Watch {
         }
     }
 
+    /// Whether the list was read since the start. Before that, nobody knows what finds no place in it: the first round through the folders takes a while.
+    fn was_read(&self, list: &List) -> bool {
+        match list {
+            List::Setuid => self.is_whole,
+            List::Connections => self.last.tables != 0,
+            List::Ports | List::Processes | List::Entries { .. } | List::Changes { .. } | List::Names { .. } | List::NotKnown => true,
+        }
+    }
+
     /// Tells of each list that is too short, once for each account: again when twice as much found no place, and at most once in the quiet time.
     fn look_at_limits(&mut self, now: u64) -> Vec<News> {
         if self.not_all.is_empty() && self.short.is_empty() {
@@ -700,7 +709,9 @@ impl Watch {
         }
         let (left_out, held) = (self.left_out(), self.not_all.len());
         // one that is in order again is forgotten after the quiet time: an account that goes to and fro is told once a minute
-        self.not_all.retain(|key, told| left_out.contains_key(key) || now.saturating_sub(told.at_ms) < QUIET_MS);
+        let mut not_all = std::mem::take(&mut self.not_all);
+        not_all.retain(|key, told| left_out.contains_key(key) || !self.was_read(&key.0) || now.saturating_sub(told.at_ms) < QUIET_MS);
+        self.not_all = not_all;
         let has_less = held != self.not_all.len();
         let mut out = Vec::new();
         for (key, count) in left_out {
