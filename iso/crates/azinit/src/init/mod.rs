@@ -135,7 +135,9 @@ const ROOTS_DIRS: [&str; 5] = [
     disks::DATA_ROOT,
 ];
 
-fn prepare_run_dirs() {
+/// Makes the folders of [`ROOTS_DIRS`], [`S3D_DIRS`] and logship, each with its owner. A folder that
+/// cannot be made is said: the program that names it in its locks does not start then.
+pub fn prepare_run_dirs() {
     let roots = ROOTS_DIRS.map(|d| (d, 0, 0o755));
     let s3ds = S3D_DIRS.map(|d| (d, supervisor::S3D_UID, 0o700));
     let logships = [(LOGSHIP_DIR, supervisor::LOGSHIP_UID, 0o700)];

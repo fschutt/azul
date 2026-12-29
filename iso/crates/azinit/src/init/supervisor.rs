@@ -387,13 +387,18 @@ impl Supervisor {
         )
     }
 
-    /// The same, for a test that is not root and is not the image's program: it runs `exe` as the user of
-    /// the test.
+    /// The same with the program `exe`, for a test. Only root can start a program as another user: a test
+    /// that is not root runs it as its own.
     #[must_use]
     pub fn for_a_test(self, exe: impl Into<PathBuf>) -> Supervisor {
+        let run_as = if rustix::process::getuid().is_root() {
+            self.run_as
+        } else {
+            RunAs::WhoStartsIt
+        };
         Supervisor {
             exe: exe.into(),
-            run_as: RunAs::WhoStartsIt,
+            run_as,
             ..self
         }
     }

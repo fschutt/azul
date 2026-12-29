@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "azinit"
 path = "src/main.rs"
 
+# A lock can only be closed while a process has one thread, so this test has a `main` of its own.
+[[test]]
+name = "locks"
+harness = false
+
 [features]
 # Needed for "S3 over iroh" feature: S3 HTTP/1.1 requests, but on iroh streams, ALPN azlin/s3/1.
 iroh = ["dep:iroh", "dep:n0-error"]
