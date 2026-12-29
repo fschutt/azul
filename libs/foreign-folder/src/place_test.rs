@@ -118,12 +118,21 @@ fn a_way_to_another_computer_is_known_by_its_text() {
 
 #[test]
 fn a_sync_knows_a_repository_by_its_content() {
-    for names in [&["HEAD", "objects", "refs"][..], &["config", "head", "Objects", "REFS"], &["HEAD", "commondir"], &["x", "HEAD", "refs", "hooks", "objects"]] {
-        assert!(is_repository_by_content(names.iter().copied()), "{names:?}");
+    for names in [
+        &["HEAD", "objects", "refs"][..],
+        &["config", "head", "Objects", "REFS"],
+        &["HEAD", "commondir"],
+        &["x", "HEAD", "refs", "hooks", "objects"],
+        // a disk of a Mac takes the long s for an s, and leaves out a sign without a width
+        &["HEAD", "ob\u{200d}jects", "ref\u{17f}"],
+    ] {
+        assert_eq!(repositories_by_content(names.iter().copied()), BTreeSet::from([""]), "{names:?}");
     }
-    for names in [&[][..], &["HEAD"], &["objects", "refs"], &["HEAD", "refs"], &["HEAD", "objects"], &["HEAD.txt", "objects", "refs"], &["commondir"]] {
-        assert!(!is_repository_by_content(names.iter().copied()), "{names:?}");
+    for names in [&[][..], &["HEAD"], &["objects", "refs"], &["HEAD", "refs"], &["HEAD", "objects"], &["HEAD.txt", "objects", "refs"], &["commondir"], &["a/HEAD", "objects", "refs"]] {
+        assert!(repositories_by_content(names.iter().copied()).is_empty(), "{names:?}");
     }
+    let ways = ["a/HEAD", "a/objects/x", "a/refs/heads/HEAD", "b/c/HEAD", "b/c/commondir", "b/refs"];
+    assert_eq!(repositories_by_content(ways), BTreeSet::from(["a", "b/c"]));
 }
 
 /// What a sync knows by the names is what git takes for a repository.
@@ -137,6 +146,6 @@ fn git_agrees_about_the_content() {
             write(&folder, part, "ref: refs/heads/main\n");
         }
         let names: Vec<String> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
-        assert_eq!(is_repository_by_content(names.iter().map(String::as_str)), is_one(&folder), "{name}");
+        assert_eq!(!repositories_by_content(names.iter().map(String::as_str)).is_empty(), is_one(&folder), "{name}");
     }
 }

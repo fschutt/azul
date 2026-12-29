@@ -9,6 +9,7 @@
 //! a shared drive that names the repository of somebody else shows none of it.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -222,28 +223,57 @@ pub fn named(folder: &Path) -> Result<Place, NoPlace> {
     Ok(Place { top: None, common: folder.clone(), folder, kind: Kind::Bare, shared: own.clone(), own })
 }
 
-/// Whether the names in a folder make git take it for a repository, whatever the folder is called. For a sync, which knows the names of files that are not on
-/// this disk yet: such a folder is left out, since git in a terminal would obey its settings.
+/// What a folder needs so that git takes it for a repository, whatever the folder is called.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Parts {
+    head: bool,
+    objects: bool,
+    refs: bool,
+    /// The file that says in which other folder the objects and refs are.
+    common: bool,
+}
+
+impl Parts {
+    fn add(&mut self, name: &str) {
+        // The disks of a Mac and of Windows take `Head` for `HEAD`, a Mac also `ref\u{17f}` for `refs`. Older disks of a Mac leave out the signs without a width.
+        let is = |part: &str| name.chars().filter(|c| !has_no_width(*c)).flat_map(char::to_uppercase).eq(part.chars());
+        self.head |= is("HEAD");
+        self.objects |= is("OBJECTS");
+        self.refs |= is("REFS");
+        self.common |= is("COMMONDIR");
+    }
+
+    fn is_repository(self) -> bool {
+        self.head && (self.common || (self.objects && self.refs))
+    }
+}
+
+fn has_no_width(c: char) -> bool {
+    matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+}
+
+/// The folders among these files and folders that git takes for a repository by what they hold. For a sync, which knows the names of files that are not on
+/// this disk yet. A way has `/` between its names; the folder that all of them are in is `""`.
 ///
 /// ```
-/// use azlin_foreign_folder::is_repository_by_content;
-/// assert!(is_repository_by_content(["HEAD", "config", "objects", "refs"]));
-/// assert!(!is_repository_by_content(["HEAD", "notes.txt"]));
+/// use azlin_foreign_folder::repositories_by_content;
+/// let found = repositories_by_content(["team/HEAD", "team/objects/pack/a", "team/refs/heads/main", "team/a.txt", "HEAD"]);
+/// assert_eq!(found, ["team"].into());
 /// ```
-pub fn is_repository_by_content<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
-    let (mut head, mut objects, mut refs, mut common) = (false, false, false, false);
-    for name in names {
-        // the disks of a Mac and of Windows take `Head` for `HEAD`
-        match name.to_ascii_lowercase().as_str() {
-            "head" => head = true,
-            "objects" => objects = true,
-            "refs" => refs = true,
-            // it says in which other folder the objects and refs are
-            "commondir" => common = true,
-            _ => {}
+pub fn repositories_by_content<'a>(ways: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
+    let mut folders: BTreeMap<&str, Parts> = BTreeMap::new();
+    for way in ways {
+        let mut start = 0;
+        for name in way.split('/') {
+            let mut one = Parts::default();
+            one.add(name);
+            if one != Parts::default() {
+                folders.entry(way[..start].trim_end_matches('/')).or_default().add(name);
+            }
+            start += name.len() + 1;
         }
     }
-    head && (common || (objects && refs))
+    folders.into_iter().filter(|(_, parts)| parts.is_repository()).map(|(folder, _)| folder).collect()
 }
 
 #[cfg(test)]

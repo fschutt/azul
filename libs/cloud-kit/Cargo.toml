@@ -28,6 +28,8 @@ publish = false
 azlin-storage = { path = "../storage" }
 # azsync_bench starts itself as several computers. In the tree already, through azlin-storage.
 azlin-run-program = { path = "../run-program" }
+# Whether git takes a folder for a repository (sync/repositories.rs).
+azlin-foreign-folder = { path = "../foreign-folder" }
 # The shared Azlin config's `endpoints` (profile, token server) - resolve_endpoints. The part of
 # azlin-appkit without a window and without libazul: libazul contains this crate (the Sync SDK), so
 # a dependency on azlin-appkit, which depends on libazul, would be a cycle.

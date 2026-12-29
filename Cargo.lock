@@ -1315,6 +1315,7 @@ dependencies = [
  "azlin-appkit-config",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-foreign-folder",
  "azlin-linkkit",
  "azlin-run-program",
  "azlin-srcgate",
