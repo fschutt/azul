@@ -48,6 +48,8 @@ azlin-known = { workspace = true }
 azlin-beneath = { workspace = true }
 # The ids of accounts, spaces and devices.
 azlin-regbase = { workspace = true }
+# The number of restores in a head's answer.
+azlin-seams = { workspace = true }
 tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

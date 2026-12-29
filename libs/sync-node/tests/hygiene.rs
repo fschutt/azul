@@ -624,6 +624,14 @@ const MUTANTS: &[(&str, &str)] = &[
         "sync_judge_equivocation_unchecked",
         "same_version_other_value_is_equivocation",
     ),
+    (
+        "sync_judge_none_vanished_is_new",
+        "no_head_where_there_was_one_is_vanished_and_not_new",
+    ),
+    (
+        "sync_judge_none_coverage_ignored",
+        "only_an_announced_restore_of_this_space_explains_that_the_head_is_gone",
+    ),
     // the logs
     ("sync_log_size_unchecked", "record_over_64_kib_is_too_large"),
     (
@@ -781,6 +789,9 @@ fn every_named_check_of_the_brief_is_a_test() {
         "an_unverified_announcement_excuses_nothing",
         "same_version_other_value_is_equivocation",
         "a_served_epoch_above_seen_without_a_notice_is_unannounced_epoch",
+        "a_higher_epoch_without_an_announcement_is_refused_at_the_first_look",
+        "no_head_where_there_was_one_is_vanished_and_not_new",
+        "only_an_announced_restore_of_this_space_explains_that_the_head_is_gone",
         "baseline_of_a_new_pairing_is_the_current_epoch",
         "the_seen_version_never_decreases_over_10000_seeded_sequences",
         // 6 append log

@@ -77,6 +77,8 @@ azlin-creds = { path = "../libs/creds" }
 azlin-wire = { path = "../libs/wire" }
 azlin-client = { path = "../libs/storage-client" }
 azlin-content = { path = "../libs/content" }
+# The signed map of a cluster, which the servers, azctl, the Workers and the apps read.
+azlin-cluster-map = { path = "../libs/cluster-map" }
 azlin-sync-node = { path = "../libs/sync-node" }
 azlin-known = { path = "../libs/known" }
 # A file whose name comes from somebody else, a program that is started, the filter of system calls.
