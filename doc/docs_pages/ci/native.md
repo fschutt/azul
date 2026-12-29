@@ -30,7 +30,13 @@ A box is small: 2 processors, 4 GB of memory, 10 GB of disk, 500,000 files, 512 
 sudo ~/.local/bin/azci native box
 ```
 
-It says each change: a profile of AppArmor for this azci (Ubuntu 24.04 and newer need one), and services that go on when nobody is logged in.
+It says each change before it makes it. The services of your account go on when nobody is logged in. Ubuntu 24.04 and newer let a program make boxes only with a profile of AppArmor: there azci copies itself to `/usr/lib/azci/azci`, where only root writes, and the profile names that copy. The first line shows the version, the SHA-384 and whether our release key signed the program. An azci that you built yourself is taken with `--unsigned`.
+
+After an update of azci, give the copy the new program. The old copy checks it, and root starts nothing from your home folder:
+
+```bash
+sudo /usr/lib/azci/azci native box --for ~/.local/bin/azci
+```
 
 `sudo ~/.local/bin/azci native box --undo` takes the same changes back. What was there before, and what somebody changed since, stays and is named.
 
@@ -85,7 +91,8 @@ A job that needs more than a small box gets it from the line `native`. A larger 
 
 - Boxes are made on Linux for x86-64, with a kernel from 5.12 on and cgroups of version 2.
 - `azci run --native -- COMMAND` works in your checkout itself. A repository inside of it that is no submodule and no worktree of it runs nothing natively, and azci names each one that a command made or changed. A checkout that holds azci's own folder runs nothing natively.
-- The profile of AppArmor counts for the path of azci: keep that folder writable for yourself only.
+- Every user of the machine can start the copy in `/usr/lib/azci` and make namespaces with it.
+- The copy makes boxes for the same build of azci only. After an update native jobs wait for the new copy, and the message has the line for it.
 - A box has one user. A program that changes the owner of a file hears yes, and the file stays as it is.
 - Pull requests from other repositories run in WASM.
 
