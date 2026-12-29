@@ -426,7 +426,8 @@ fn object_of(entry: &EntryRef) -> Result<RepositoryName, String> {
 fn unsure<T>(why: &Unsure) -> Try<T> {
     match why {
         // too few of its pieces are there now, or no node answered. It is the newest entry: a device that only
-        // reads begins with an empty folder, and the one that writes has all of its own at hand
+        // reads has taken no head before, and the one that writes has all of its own at hand. When a new
+        // device cannot read an older entry, the library says nothing of it
         Unsure::Entry {
             number,
             why: Unknown::NotRead(Why::NoAnswer | Why::Refused),

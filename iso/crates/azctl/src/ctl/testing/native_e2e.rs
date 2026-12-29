@@ -96,8 +96,9 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(2);
 /// How long a node that does not lead its group may show an earlier head.
 const LATE: Duration = Duration::from_secs(20);
-/// How long the process of a client may live longer than its patience: it seals packs and says goodbye.
-const TO_END: Duration = Duration::from_secs(60);
+/// How long the process of a client may live longer than its patience: the last try of a step begins within it,
+/// a new device reads the log back for up to 30 seconds, and the process seals packs and says goodbye.
+const TO_END: Duration = Duration::from_secs(120);
 /// About how long the pack of the first and the third test is.
 const PACK_BYTES: u64 = 2_500_000;
 
@@ -319,6 +320,7 @@ impl Bench<'_> {
             said.err().unwrap_or(why)
         };
         let mut late_since = None;
+        let mut looks = 1_u32;
         let (told, end) = loop {
             let mut told = Vec::new();
             let hear = |line: &Line| {
@@ -342,6 +344,10 @@ impl Bench<'_> {
                 HeadIs::Late if late_since.get_or_insert_with(Instant::now).elapsed() < LATE => {
                     self.files.say(&Event::HeadLate { client: name, head })?;
                     tokio::time::sleep(Duration::from_millis(500)).await;
+                    // as a new device: one that has taken a head reads every entry after it, and while a node
+                    // is down it may be an older one that cannot be read, not the one that the head names
+                    looks += 1;
+                    orders.folder = self.files.device(&format!("{name}-look-{looks}"))?;
                 }
                 HeadIs::Late => {
                     let secs = LATE.as_secs();
