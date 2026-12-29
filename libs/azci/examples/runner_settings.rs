@@ -5,7 +5,7 @@
 //!   on `BASE + 1`, `agent` sends (`BASE` is the variable of that name, 7611 without it). `AZCI_HOME=DIR/box azci mesh serve --port 7612`
 //!   starts one. With `HOSTS=ADDRESS,ADDRESS,ADDRESS` the three are on
 //!   machines of their own and each listens on UDP port `BASE`: the folder of a name goes to the machine of its address.
-//! - `runner_settings save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [secrets=A,B] [senders=NAME,NAME]`, with the
+//! - `runner_settings save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [native=on] [secrets=A,B] [senders=NAME,NAME]`, with the
 //!   `AZCI_HOME` of the machine that has the owner key: what is not named is the default.
 //! - `runner_settings show`: what each machine follows.
 //! - `runner_settings forge FROM TO`: the record in the file `FROM` once more with the key of this machine, which is not the owner. No machine takes it.
@@ -17,10 +17,9 @@ use azci::{
     mesh::net::{
         client, keys,
         members::{self, Member, Role},
-        rights_net::{self, Follows, Overview},
+        rights_net::{self, Decided, Follows, Overview},
         util::{hex, unhex, Home},
     },
-    rights::Rule,
 };
 
 fn main() -> ExitCode {
@@ -31,7 +30,7 @@ fn main() -> ExitCode {
         ["show"] => overview().map(|(_, _, seen)| print(&seen)),
         ["save", machine, changes @ ..] => save(machine, changes),
         ["forge", from, to] => forge(Path::new(from), Path::new(to)),
-        _ => Err("usage: runner_settings found DIR | show | forge FROM TO | save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [secrets=A,B] [senders=NAME,NAME]".to_string()),
+        _ => Err("usage: runner_settings found DIR | show | forge FROM TO | save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [native=on] [secrets=A,B] [senders=NAME,NAME]".to_string()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -95,8 +94,8 @@ fn save(machine: &str, changes: &[&str]) -> Result<(), String> {
     let (store, home, seen) = overview()?;
     let id = |name: &str| seen.rows.iter().find(|row| row.name == name).map(|row| row.id.clone()).ok_or_else(|| format!("no machine {name} in the network"));
     let to = id(machine)?;
-    let was = seen.rows.iter().find(|row| row.id == to).map(|row| row.rule.clone()).unwrap_or_default();
-    let mut rule = Rule::default();
+    let was = seen.rows.iter().find(|row| row.id == to).map(|row| Decided { rule: row.rule.clone(), native: row.native }).unwrap_or_default();
+    let Decided { mut rule, mut native } = Decided::default();
     for change in changes {
         let (key, value) = change.split_once('=').ok_or_else(|| format!("{change:?} is no NAME=VALUE"))?;
         let on = || match value {
@@ -110,12 +109,13 @@ fn save(machine: &str, changes: &[&str]) -> Result<(), String> {
             "tests" => rule.tests = on()?,
             "heavy" => rule.heavy = Some(on()?),
             "compute" => rule.compute = on()?,
+            "native" => native = on()?,
             "secrets" => rule.secrets = Some(names().map(String::from).collect()),
             "senders" => rule.senders = Some(names().map(id).collect::<Result<BTreeSet<String>, String>>()?),
             _ => return Err(format!("no setting {key:?}")),
         }
     }
-    print(&rights_net::save(&store, &home, &to, &was, rule)?);
+    print(&rights_net::save(&store, &home, &to, &was, Decided { rule, native })?);
     Ok(())
 }
 
