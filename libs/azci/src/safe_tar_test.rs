@@ -175,7 +175,7 @@ fn the_counts_of_entries_and_bytes_are_capped_with_a_named_error() {
     assert_eq!(error, "the stream carries more bytes of files than its cap of 35");
     let keep4 = scratch("cap-ok");
     let done = unpack(&bytes[..], &keep4, 0o022, Limits { entries: 5, bytes: 50 }).unwrap();
-    assert_eq!(done, Unpacked { entries: 5, bytes: 50 });
+    assert_eq!(done, Unpacked { entries: 5, bytes: 50, of_git: 0 });
 }
 
 #[cfg(unix)]
@@ -249,4 +249,25 @@ fn the_text_of_a_link_is_judged_against_the_folder_of_the_link() {
     for (path, target) in [("l", "a"), ("l", "./a"), ("a/l", "../a"), ("a/b/l", "../../x/y"), ("a/b/l", ".."), ("l", "a/b/c"), ("a/l", "b//c")] {
         assert!(link_stays_inside(path, target), "{path} -> {target}");
     }
+}
+
+#[test]
+fn the_git_folder_in_the_results_of_a_job_stays_out_and_is_counted() {
+    let bytes = stream(|b| {
+        entry(b, ".git/", EntryType::Directory, None, 0o755, b"");
+        entry(b, ".git/config", EntryType::Regular, None, 0o644, b"of the job");
+        entry(b, "sub/.GIT/config", EntryType::Regular, None, 0o644, b"of the job");
+        entry(b, "sub/new.txt", EntryType::Regular, None, 0o644, b"of the job");
+    });
+    let to = scratch("results-git");
+    fs::create_dir_all(to.join(".git")).unwrap();
+    fs::write(to.join(".git/config"), "of the person").unwrap();
+    let done = unpack_results(bytes.as_slice(), &to, 0o077).unwrap();
+    assert_eq!(done.of_git, 2);
+    assert_eq!(fs::read_to_string(to.join(".git/config")).unwrap(), "of the person");
+    assert_eq!(fs::read_to_string(to.join("sub/new.txt")).unwrap(), "of the job");
+    assert!(!to.join("sub/.GIT").exists());
+    // the files of a job on their way to a machine come as they are
+    unpack(bytes.as_slice(), &to, 0o077, Limits::default()).unwrap();
+    assert_eq!(fs::read_to_string(to.join(".git/config")).unwrap(), "of the job");
 }

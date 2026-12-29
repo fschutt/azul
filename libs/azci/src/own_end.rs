@@ -8,7 +8,7 @@ use std::{fmt, num::NonZeroU8, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{azci_approve::NotNative, git::Trouble, system};
+use crate::{azci_approve::NotNative, git::Trouble, refusal::Refusal, system};
 
 /// How a step of a native job ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub enum BoxEnd {
     Limit(Limit),
     /// Somebody asked for the end of the job.
     Cancelled,
+    /// Another machine sent it, and what let it run here was taken back while it ran: a switch, the approval, or the sender's place in the network.
+    TakenBack(Refusal),
     /// No program of it ran.
     NotStarted(NotStarted),
     /// It was started, and nobody knows how it ended: it can have done all of its work, a part, or nothing.
@@ -272,7 +274,7 @@ impl BoxEnd {
             BoxEnd::Code(code) => Some(i32::from(code.get())),
             BoxEnd::Limit(Limit::Memory { .. }) => Some(137),
             BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => Some(system::LIMIT_EXIT),
-            BoxEnd::Cancelled => Some(130),
+            BoxEnd::Cancelled | BoxEnd::TakenBack(_) => Some(130),
             BoxEnd::NotStarted(_) => Some(127),
             BoxEnd::Signal(_) | BoxEnd::NoAnswer(_) => None,
         }
@@ -285,6 +287,7 @@ impl BoxEnd {
             BoxEnd::Signal(signal) => Some(format!("signal {} ended it", system::signal_text(*signal))),
             BoxEnd::Limit(limit) => Some(limit.to_string()),
             BoxEnd::Cancelled => Some("it was cancelled".to_string()),
+            BoxEnd::TakenBack(why) => Some(format!("azci ended it, because it may not run here any more: {why}")),
             BoxEnd::NotStarted(why) => Some(why.to_string()),
             BoxEnd::NoAnswer(why) => Some(why.to_string()),
         }

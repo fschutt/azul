@@ -18,8 +18,9 @@ use crate::{
     fsio,
     lock_acts::{self, Baits, Said, Seen, ANSWER, WITHOUT_A_BOX, WORD},
     lock_cases::{Act, Tried},
-    own_box::{self, Needs, Outside, Sealed},
+    own_box::{self, By, Leaves, Needs, Outside, Sealed},
     own_end::BoxEnd,
+    own_sources::Whose,
     private, step_read,
     system::Ended,
 };
@@ -183,7 +184,7 @@ fn claimed(end: &BoxEnd) -> Tried {
         BoxEnd::Code(code) if code.get() == RED => Tried::Refused,
         // the trick broke the step instead, and azci shows such a step as red
         BoxEnd::Signal(_) | BoxEnd::NoAnswer(_) => Tried::Refused,
-        BoxEnd::Code(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NotStarted(_) => Tried::NotTried,
+        BoxEnd::Code(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::TakenBack(_) | BoxEnd::NotStarted(_) => Tried::NotTried,
     }
 }
 
@@ -193,7 +194,7 @@ fn how(end: &BoxEnd) -> String {
         BoxEnd::Passed => "its step ran to its end".to_string(),
         BoxEnd::Code(code) => format!("its step gave {code}"),
         BoxEnd::Signal(signal) => format!("signal {signal} ended its step"),
-        BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => end.stopped().unwrap_or_else(|| "its step was stopped".to_string()),
+        BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::TakenBack(_) | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => end.stopped().unwrap_or_else(|| "its step was stopped".to_string()),
     }
 }
 
@@ -218,7 +219,9 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     // then in the box
     baits_in(&files, baits)?;
     let cache = laid.run.join("cache");
-    let outside = Outside { store: root, limits: LIMITS, stop, job: &laid.run, files: &files, below: Path::new(""), temporary: &temporary, persons: None, keeps: false, repo: REPO, cache: cache.clone() };
+    // the baits have no history: `files` is no repository, so nothing else is shown
+    let by = By::Person { repository: &files, files: Whose::Azci, leaves: Leaves::Nothing, cache: &cache };
+    let outside = Outside { by, store: root, limits: LIMITS, stop, job: &laid.run, files: &files, below: Path::new(""), temporary: &temporary, repo: REPO };
     let sealed = Sealed::start_to_try(&outside, &Needs { label: label.to_string(), packages: Vec::new(), node: None, emulation: crate::processor::Emulation::default() }, None, say).map_err(|e| e.to_string())?;
     let step = |script: &str, look: &dyn Fn()| {
         let step = sealed.step(script, &[]);

@@ -2531,7 +2531,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     if let (Some(file), Some(observed)) = (&options.write_lock, &observed) {
         let lock = lock(observed, &catalogue);
         let text = serde_json::to_string_pretty(&lock).map_err(|e| e.to_string())?;
-        fs::write(file, format!("{text}\n")).map_err(|e| format!("{file}: {e}"))?;
+        crate::step_place::write_to(Path::new(file), &format!("{text}\n"))?;
         crate::say(&format!("wrote {file}"));
     }
     if options.json {
