@@ -101,6 +101,6 @@ fn is_setuid(_: &fs::Metadata) -> bool {
     false
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "setuid_test.rs"]
 mod tests;
