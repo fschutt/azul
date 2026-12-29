@@ -4,7 +4,7 @@ pub mod esp;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     os::unix::fs::{symlink, MetadataExt as _},
@@ -57,8 +57,12 @@ pub const START: &str = "proc/sys/kernel/random/boot_id";
 #[derive(Default)]
 pub struct Kernel {
     pub top: RefCell<PathBuf>,
-    /// Disks that something uses, although no list says so.
+    /// Disks and partitions that something uses, although no list says so.
     pub busy: RefCell<BTreeSet<String>>,
+    /// The numbers of each file that stands for a disk. They belong to the file and not to its name, as the kernel has it.
+    pub numbers: RefCell<BTreeMap<u64, String>>,
+    /// The first bytes of a disk after a RAID on it has ended.
+    pub notes: RefCell<Option<(PathBuf, Vec<u8>)>>,
     /// Is done right before a disk is opened for writing.
     pub before: RefCell<Option<Box<dyn FnOnce()>>>,
     /// The disk opens, and takes nothing.
@@ -137,18 +141,23 @@ impl System for Shared {
             .open(disk)
     }
 
-    fn device(&self, disk: &File) -> io::Result<String> {
-        let mine = disk.metadata()?.ino();
-        for entry in fs::read_dir(self.0.at("dev"))? {
-            let entry = entry?;
-            if entry.metadata()?.ino() == mine {
-                return fs::read_to_string(
-                    self.0.at("sys/block").join(entry.file_name()).join("dev"),
-                )
-                .map(|text| text.trim().to_string());
-            }
+    fn is_free(&self, device: &Path) -> io::Result<()> {
+        if self
+            .0
+            .busy
+            .borrow()
+            .contains(device.file_name().unwrap().to_str().unwrap())
+        {
+            Err(io::ErrorKind::ResourceBusy.into())
+        } else {
+            Ok(())
         }
-        Err(io::ErrorKind::InvalidInput.into())
+    }
+
+    fn device(&self, disk: &File) -> io::Result<String> {
+        let numbers = self.0.numbers.borrow();
+        let mine = numbers.get(&disk.metadata()?.ino()).cloned();
+        mine.ok_or(io::ErrorKind::InvalidInput.into())
     }
 
     fn read_from(&self, mut disk: &File, from: Source) -> io::Result<()> {
@@ -215,6 +224,12 @@ impl System for Shared {
         let array = state.parent().and_then(Path::parent).unwrap();
         let name = array.file_name().unwrap().to_str().unwrap().to_string();
         self.0.end(&name)?;
+        if let Some((disk, bytes)) = self.0.notes.borrow_mut().take() {
+            OpenOptions::new()
+                .write(true)
+                .open(disk)?
+                .write_all(&bytes)?;
+        }
         self.0.remove(&name)
     }
 
@@ -396,10 +411,12 @@ impl Bed {
 
     /// A blank disk. `number` is the first one of its device. With an empty `serial` it has none, as a disk of a rented server.
     pub fn disk(&self, name: &str, number: u32, serial: &str, bytes: u64) {
-        File::create(self.at("dev").join(name))
-            .unwrap()
-            .set_len(bytes)
-            .unwrap();
+        let file = File::create(self.at("dev").join(name)).unwrap();
+        file.set_len(bytes).unwrap();
+        self.kernel
+            .numbers
+            .borrow_mut()
+            .insert(file.metadata().unwrap().ino(), format!("{number}:0"));
         let slot = self.slot(number, "01", "ahci");
         fs::create_dir_all(self.at("sys/block").join(name)).unwrap();
         symlink(slot, self.at("sys/block").join(name).join("device")).unwrap();
@@ -494,7 +511,7 @@ impl Bed {
     pub fn list(&self) -> Vec<Disk> {
         let disk = |listed| match listed {
             Listed::Disk(disk) => disk,
-            Listed::NotRead { name } => panic!("{name} was not read"),
+            Listed::NotRead { name } => panic!("{name:?} was not read"),
         };
         self.listed().into_iter().map(disk).collect()
     }

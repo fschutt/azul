@@ -12,6 +12,7 @@ use azul_crypto::hash::{HashAlg, Hasher};
 
 use super::{
     content::END,
+    disks::read_at,
     image::{Image, FIRST},
     settings::Settings,
     system::{Source, System},
@@ -24,15 +25,15 @@ const PIECE: usize = 1 << 20;
 /// The disk itself reads only into memory that begins at such a number.
 const EVEN: usize = 4096;
 
-/// Memory that a disk can read into.
+/// Memory that a disk can read into. It is wiped at its end, because it can have held the settings of a server.
 struct Buffer {
-    bytes: Vec<u8>,
+    bytes: Zeroizing<Vec<u8>>,
     from: usize,
 }
 
 impl Buffer {
     fn new() -> Buffer {
-        let bytes = vec![0; PIECE + EVEN];
+        let bytes = Zeroizing::new(vec![0; PIECE + EVEN]);
         let from = bytes.as_ptr().align_offset(EVEN).min(EVEN);
         Buffer { bytes, from }
     }
@@ -101,9 +102,11 @@ fn write_all(system: &dyn System, disk: &File, pieces: &[(u64, &[u8])]) -> Resul
         .try_for_each(|(at, bytes)| has(system, disk, *at, bytes))
 }
 
-fn pieces_of(image: &Image<'_>, disk: &File) -> io::Result<()> {
-    // a server that loses its power in the middle finds no partition table, and does not start half an image
+fn pieces_of(image: &Image<'_>, made: &Made, disk: &File) -> io::Result<()> {
+    // a server that loses its power in the middle finds no partition table, and does not start half an image. Many firmwares take the copy at the end of
+    // the disk when the first one is gone, so it goes too
     write_at(disk, 0, &vec![0; FIRST])?;
+    write_at(disk, made.last_at, &vec![0; made.last.len()])?;
     disk.sync_all()?;
     let mut unpacked = image.unpacked()?;
     unpacked.read_exact(&mut vec![0; FIRST])?;
@@ -121,13 +124,18 @@ fn pieces_of(image: &Image<'_>, disk: &File) -> io::Result<()> {
     disk.sync_all()
 }
 
-/// Writes the image, and compares what the disk has then with what was checked.
+/// Writes the image, and compares what the disk has then with what was checked. `made` is the table that comes afterwards.
 ///
 /// # Errors
 ///
 /// [`Unusable`].
-pub fn image(system: &dyn System, disk: &File, image: &Image<'_>) -> Result<(), Unusable> {
-    pieces_of(image, disk).map_err(|_| Unusable::NotWritten)?;
+pub fn image(
+    system: &dyn System,
+    disk: &File,
+    image: &Image<'_>,
+    made: &Made,
+) -> Result<(), Unusable> {
+    pieces_of(image, made, disk).map_err(|_| Unusable::NotWritten)?;
     let mut hasher = Hasher::new(HashAlg::Sha384);
     each_piece(system, disk, 0, image.bytes, |piece| hasher.update(piece))
         .map_err(|_| Unusable::NotReadBack)?;
@@ -172,6 +180,37 @@ pub fn table(
             )
         })
         .map_err(|_| Unusable::NoTable)
+}
+
+/// Makes all between the two places zeros, and compares. What is zero already is not written again: that is most of it on most disks, and an SSD wears out
+/// by writing.
+///
+/// # Errors
+///
+/// [`Unusable`].
+pub fn all_zeros(system: &dyn System, disk: &File, from: u64, to: u64) -> Result<(), Unusable> {
+    let zeros = vec![0; PIECE];
+    let is_zero = |bytes: &[u8]| *bytes == zeros[..bytes.len()];
+    let mut at = from;
+    while at < to {
+        let length = usize::try_from(to - at).unwrap_or(PIECE).min(PIECE);
+        // a place that does not read is written too, and many disks give it another one then
+        if !read_at(disk, at, length as u64).is_ok_and(|found| is_zero(&found)) {
+            write_at(disk, at, &zeros[..length]).map_err(|_| Unusable::NotWritten)?;
+        }
+        at += length as u64;
+    }
+    disk.sync_all().map_err(|_| Unusable::NotWritten)?;
+    let mut all_is_zero = true;
+    each_piece(system, disk, from, to.saturating_sub(from), |piece| {
+        all_is_zero &= is_zero(piece);
+    })
+    .map_err(|_| Unusable::NotReadBack)?;
+    if all_is_zero {
+        Ok(())
+    } else {
+        Err(Unusable::Differs)
+    }
 }
 
 /// Makes the first and the last MiB of each of these places zeros. A place is `(start, bytes)`.

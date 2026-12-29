@@ -12,7 +12,7 @@ use std::{
 
 use azlin_known::{text_of, Read, Why};
 use azlin_orders::Digest;
-use azlin_proto::{node_toml::labels::DATA_START_SECTOR, scrub::visible};
+use azlin_proto::node_toml::labels::{DataLabel, DATA_START_SECTOR, META};
 
 use super::{
     content::{content, Ends, END},
@@ -20,14 +20,16 @@ use super::{
     Least,
 };
 use crate::{
-    Array, Content, Disk, DiskId, Holds, Identity, Kind, Partition, Place, Room, Seen, Starts,
-    Unfit, Use, Volume,
+    Array, Content, Disk, DiskId, Holds, Identity, Kind, NodePart, Partition, Place, Room, Seen,
+    Shown, Starts, Unfit, Use, Volume,
 };
 
 /// No attribute of a device is longer.
 const ATTRIBUTE_MOST: u64 = 64 << 10;
 /// `/sys` counts in these, also for a disk with longer sectors.
 pub const SECTOR: u64 = 512;
+/// Where a storage node has its data, in bytes from the start of the disk. Before it lie the system, the settings and the keys.
+pub const DATA_START: u64 = DATA_START_SECTOR * SECTOR;
 /// How deep one device can lie on another: an encrypted volume of a volume group on a RAID has three.
 const DEEPEST: usize = 8;
 
@@ -54,7 +56,16 @@ pub struct Found {
 pub enum Item {
     Found(Box<Found>),
     /// The kernel names it, and does not say what it is.
-    NotRead(String),
+    NotRead(Shown),
+}
+
+/// Who has the disk while this program looks at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder {
+    /// Perhaps somebody. The kernel is asked.
+    Unknown,
+    /// This program opened it for itself, so nobody else has it, and the kernel would say so to everybody who asks.
+    ThisProgram,
 }
 
 /// How something that uses a disk is ended. Each has the name that the kernel has for it at this moment.
@@ -80,6 +91,13 @@ impl Used {
     fn ends(&mut self, how: End, by: &Use) {
         if !self.ends.iter().any(|(_, other)| other == by) {
             self.ends.push((how, by.clone()));
+        }
+    }
+
+    fn add(&mut self, other: Used) {
+        self.by.extend(other.by);
+        for (how, by) in other.ends {
+            self.ends(how, &by);
         }
     }
 }
@@ -128,7 +146,7 @@ pub fn look(file: &File, start: u64, bytes: u64) -> Content {
 pub fn attribute(path: &Path) -> Read<String> {
     text_of(path, ATTRIBUTE_MOST).and_then(|text| match text.trim() {
         "" => Read::NotThere,
-        text => Read::Known(visible(text)),
+        text => Read::Known(text.to_string()),
     })
 }
 
@@ -182,7 +200,7 @@ fn page(path: &Path) -> Read<String> {
             .map(|text| text.trim_matches(|letter: char| letter.is_whitespace() || letter == '\0'))
         {
             Some("") => Read::NotThere,
-            Some(text) => Read::Known(visible(text)),
+            Some(text) => Read::Known(text.to_string()),
             None => Read::NotKnown(Why::Unreadable),
         }
     })
@@ -252,6 +270,39 @@ pub fn blank_table() -> Seen<Digest> {
     Seen::Known(Digest::of(&vec![0; both]))
 }
 
+/// What a storage node left on a disk. `file` is the open disk, and `bytes` its length.
+fn node_parts(file: &io::Result<File>, bytes: u64, holds: &Holds) -> Seen<Vec<NodePart>> {
+    let mut places: Vec<(u64, Content)> = match holds {
+        Holds::Whole(content) => vec![(0, content.clone())],
+        Holds::Partitions(partitions) => partitions
+            .iter()
+            .map(|partition| (partition.start, partition.holds.clone()))
+            .collect(),
+    };
+    // a run that was cut leaves the data there without a table that names it
+    if bytes > DATA_START && !places.iter().any(|(start, _)| *start == DATA_START) {
+        let content = file.as_ref().map_or(Content::NotRead, |file| {
+            look(file, DATA_START, bytes - DATA_START)
+        });
+        places.push((DATA_START, content));
+    }
+    let mut parts = Vec::new();
+    for (start, content) in places {
+        let (kind, label, id) = match content {
+            Content::FileSystem { kind, label, id } => (kind, label, id),
+            Content::Blank | Content::Other => continue,
+            Content::NotRead => return Seen::NotKnown,
+        };
+        let is_data = DataLabel::parse(label.as_str()).is_some();
+        if is_data && kind == Kind::Xfs && start == DATA_START {
+            parts.push(NodePart::Data { label, id });
+        } else if is_data || label.as_str() == META {
+            parts.push(NodePart::Elsewhere { start, label, id });
+        }
+    }
+    Seen::Known(parts)
+}
+
 /// The number of a disk.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Own {
@@ -286,13 +337,13 @@ fn own_number(of: &Path) -> Own {
 }
 
 /// The name of a partition stands in a list of `KEY=value` lines.
-fn partition_name(folder: &Path) -> Option<String> {
+fn partition_name(folder: &Path) -> Option<Shown> {
     match text_of(&folder.join("uevent"), ATTRIBUTE_MOST) {
         Read::Known(text) => Some(
             text.lines()
                 .find_map(|line| line.strip_prefix("PARTNAME="))
-                .map(visible)
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into(),
         ),
         Read::NotThere | Read::NotKnown(_) => None,
     }
@@ -324,8 +375,8 @@ impl Machine<'_> {
     }
 
     /// The id that the kernel drew when this system started.
-    pub fn start(&self) -> Read<String> {
-        attribute(&self.at("proc/sys/kernel/random/boot_id"))
+    pub fn start(&self) -> Read<Shown> {
+        attribute(&self.at("proc/sys/kernel/random/boot_id")).map(Shown::from)
     }
 
     /// Where a disk is plugged in. `None` when the kernel does not say it.
@@ -333,7 +384,7 @@ impl Machine<'_> {
         let top = fs::canonicalize(self.at("sys")).ok()?;
         let bus = fs::canonicalize(of.join("device")).ok()?;
         Some(Place {
-            bus: visible(bus.strip_prefix(top).ok()?.to_str()?),
+            bus: bus.strip_prefix(top).ok()?.to_str()?.into(),
             start: known(self.start())?,
             count: known(number(&of.join("diskseq"))).map_or(Seen::NotKnown, Seen::Known),
         })
@@ -345,11 +396,12 @@ impl Machine<'_> {
         let is_shared = shared.contains(&own);
         let place = self.place(of);
         let identity = match own {
-            Own::Serial(number) if !is_shared => Some(Identity::Serial(number)),
-            Own::WorldWide(number) if !is_shared => Some(Identity::WorldWide(number)),
-            Own::Serial(number) | Own::WorldWide(number) => {
-                place.map(|place| Identity::Shared { number, place })
-            }
+            Own::Serial(number) if !is_shared => Some(Identity::Serial(number.into())),
+            Own::WorldWide(number) if !is_shared => Some(Identity::WorldWide(number.into())),
+            Own::Serial(number) | Own::WorldWide(number) => place.map(|place| Identity::Shared {
+                number: number.into(),
+                place,
+            }),
             Own::None => place.map(Identity::Place),
             Own::NotRead => place.map(Identity::Unread),
         };
@@ -375,7 +427,11 @@ impl Machine<'_> {
     }
 
     fn around(&self) -> Read<(Vec<String>, Around)> {
-        names(&self.at("sys/block")).map(|names| {
+        names(&self.at("sys/block")).map(|mut names| {
+            // an NVMe disk that can have two ways to it is there once more for each way, with the same number. Those entries only belong to the kernel
+            names.retain(|name| {
+                known(attribute(&self.block(name).join("hidden"))).as_deref() != Some("1")
+            });
             let around = Around {
                 users: self.users(),
                 shared: self.shared(&names),
@@ -422,14 +478,14 @@ impl Machine<'_> {
                     .flatten()
                 {
                     Some((_, device)) => device,
-                    // a file system without a disk, for example one in the memory
+                    // one in the memory, or one that does not say here which disks it has. [`Machine::ask`] finds out about those
                     None => continue,
                 }
             } else {
                 numbers.to_string()
             };
             let used = users.of.entry(device).or_default();
-            used.insert(Use::Mounted { at: visible(at) });
+            used.insert(Use::Mounted { at: at.into() });
             if at == "/" {
                 used.insert(Use::System);
             }
@@ -448,7 +504,9 @@ impl Machine<'_> {
                 .then(|| self.device_of(path))
                 .flatten()
             {
-                let swap = Use::Swap { device: name };
+                let swap = Use::Swap {
+                    device: name.into(),
+                };
                 users.of.entry(device).or_default().insert(swap);
             }
         }
@@ -524,15 +582,19 @@ impl Machine<'_> {
             {
                 let own = known(text_of(&device.join("dm/name"), ATTRIBUTE_MOST))?;
                 let volume = Volume {
-                    name: known(attribute(&device.join("dm/name")))?,
-                    id: known(attribute(&device.join("dm/uuid"))).unwrap_or_default(),
+                    name: known(attribute(&device.join("dm/name")))?.into(),
+                    id: match attribute(&device.join("dm/uuid")) {
+                        Read::Known(id) => id.into(),
+                        Read::NotThere => "".into(),
+                        Read::NotKnown(_) => return None,
+                    },
                     disks: self.identities_below(name, shared)?,
                 };
                 let end = End::Volume(own.trim_end_matches('\n').to_string());
                 Some((Use::Volume(volume), Some(end)))
             }
             Content::FileSystem { .. } | Content::Blank | Content::Other | Content::NotRead => {
-                let device = visible(name);
+                let device = name.into();
                 Some((Use::PartOf { device }, None))
             }
         }
@@ -553,7 +615,7 @@ impl Machine<'_> {
         let device = known(attribute(&folder.join("dev")))?;
         for by in users.of.get(&device).into_iter().flatten() {
             if let Use::Swap { device } = by {
-                into.ends(End::Swap(device.clone()), by);
+                into.ends(End::Swap(device.clone().into()), by);
             }
             into.by.insert(by.clone());
         }
@@ -580,12 +642,28 @@ impl Machine<'_> {
         Some(())
     }
 
+    /// Asks the kernel whether something has a device for itself that is named nowhere until here. A ZFS pool says in no file of the kernel which disks
+    /// it has, and a btrfs on two disks names only the first one. `None` when the device does not open for another reason.
+    fn ask(&self, name: &str, used: &mut Used) -> Option<()> {
+        if used.by.is_empty() {
+            match self.system.is_free(&self.path(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+                    used.by.insert(Use::NotNamed);
+                }
+                Err(_) => return None,
+            }
+        }
+        Some(())
+    }
+
     /// One disk. `file` is the open disk. `None` when it is no disk that an image can go to, for example a DVD drive.
     fn describe(
         &self,
         name: &str,
         file: &io::Result<File>,
         around: &Around,
+        holder: Holder,
     ) -> Option<Read<Found>> {
         let folder = self.block(name);
         let failed = || Some(Read::NotKnown(Why::Unreadable));
@@ -611,8 +689,11 @@ impl Machine<'_> {
             return failed();
         };
         if sectors == 0 {
-            // a reader without a card
-            return None;
+            // a reader without a card. A fixed disk that says so is broken
+            return match attribute(&folder.join("removable")) {
+                Read::Known(yes) if yes == "1" => None,
+                Read::Known(_) | Read::NotThere | Read::NotKnown(_) => failed(),
+            };
         }
         let bytes = sectors.saturating_mul(SECTOR);
         let holds = |start, bytes| {
@@ -621,8 +702,8 @@ impl Machine<'_> {
         };
         let mut partitions = Vec::new();
         // the folder of a partition has the name of the disk with a number behind it
-        for part in folders.iter().filter(|part| part.starts_with(name)) {
-            let part = folder.join(part);
+        for device in folders.iter().filter(|part| part.starts_with(name)) {
+            let part = folder.join(device);
             let Read::Known(number) = (match self::number(&part.join("partition")) {
                 Read::NotThere => continue,
                 read => read,
@@ -639,7 +720,7 @@ impl Machine<'_> {
             };
             let (start, bytes) = (start.saturating_mul(SECTOR), length.saturating_mul(SECTOR));
             partitions.push((
-                part,
+                (device, part),
                 Partition {
                     number,
                     start,
@@ -654,8 +735,18 @@ impl Machine<'_> {
         let used = around.users.as_ref().and_then(|users| {
             let (mut used, of) = (Used::default(), (users, &around.shared));
             self.uses(of, &folder, &whole, 0, &mut used)?;
-            for (part, partition) in &partitions {
-                self.uses(of, part, &partition.holds, 0, &mut used)?;
+            // who has the whole disk has its partitions too, and the kernel then says of each that it is taken
+            let asks = holder == Holder::Unknown && used.by.is_empty();
+            for ((device, part), partition) in &partitions {
+                let mut its = Used::default();
+                self.uses(of, part, &partition.holds, 0, &mut its)?;
+                if asks {
+                    self.ask(device, &mut its)?;
+                }
+                used.add(its);
+            }
+            if asks {
+                self.ask(name, &mut used)?;
             }
             Some(used)
         });
@@ -672,12 +763,12 @@ impl Machine<'_> {
                     .collect(),
             )
         };
-        let model =
-            known(attribute(&folder.join("device/model"))).map_or(Seen::NotKnown, Seen::Known);
+        let model = known(attribute(&folder.join("device/model")))
+            .map_or(Seen::NotKnown, |model| Seen::Known(model.into()));
         let starts = file
             .as_ref()
             .map_or(Seen::NotKnown, |file| starts(file, &holds));
-        let room = match bytes.checked_sub(DATA_START_SECTOR * SECTOR) {
+        let room = match bytes.checked_sub(DATA_START) {
             Some(rest) if rest >= self.least.data => Room::ImageAndData,
             Some(_) | None => Room::ImageOnly,
         };
@@ -689,6 +780,7 @@ impl Machine<'_> {
                     table: file
                         .as_ref()
                         .map_or(Seen::NotKnown, |file| table(file, bytes)),
+                    node: node_parts(file, bytes, &holds),
                     holds,
                 },
                 model,
@@ -736,10 +828,12 @@ impl Machine<'_> {
                 .filter_map(|name| {
                     // one that does not open is still a disk of the list, and its content is not known
                     let file = self.system.open(&self.path(&name));
-                    self.describe(&name, &file, &around)
+                    self.describe(&name, &file, &around, Holder::Unknown)
                         .map(|found| match found {
                             Read::Known(found) => Item::Found(Box::new(found)),
-                            Read::NotThere | Read::NotKnown(_) => Item::NotRead(visible(&name)),
+                            Read::NotThere | Read::NotKnown(_) => {
+                                Item::NotRead(name.as_str().into())
+                            }
                         })
                 })
                 .collect()
@@ -756,7 +850,7 @@ impl Machine<'_> {
         let device = self.system.device(&file)?;
         let again = file.try_clone();
         let found = self.around().and_then(|(_, around)| {
-            match self.describe(name, &again, &around) {
+            match self.describe(name, &again, &around, Holder::ThisProgram) {
                 // another disk has the name now, or the open file is none of the disks
                 Some(Read::Known(found)) if found.device != device => Read::NotThere,
                 Some(found) => found,

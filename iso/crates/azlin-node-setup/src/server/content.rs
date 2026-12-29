@@ -2,9 +2,7 @@
 //!
 //! Only fixed places are read, and nothing in a label or an id steers the program: they are shown to the person, and compared with what an order names.
 
-use azlin_proto::scrub::visible;
-
-use crate::{Content, Kind};
+use crate::{Content, Kind, Shown};
 
 /// How much is read at each end. The node calls a disk blank by the same number of bytes.
 pub const END: u64 = azlin_proto::node_toml::labels::BLANK_HEAD.get();
@@ -25,18 +23,18 @@ fn is(from: &[u8], at: usize, magic: &[u8]) -> bool {
 }
 
 /// A label has a fixed length and ends with zeros or spaces.
-fn label(from: &[u8], at: usize, length: usize) -> String {
+fn label(from: &[u8], at: usize, length: usize) -> Shown {
     let text = part(from, at, length)
         .split(|byte| *byte == 0)
         .next()
         .unwrap_or(&[]);
-    visible(String::from_utf8_lossy(text).trim())
+    Shown::from(String::from_utf8_lossy(text).trim())
 }
 
 /// 16 bytes as people write them: `8f3c1a2e-....`.
-fn uuid(from: &[u8], at: usize) -> String {
+fn uuid(from: &[u8], at: usize) -> Shown {
     let hex = azlin_proto::hex(part(from, at, 16));
-    match (
+    let text = match (
         hex.get(..8),
         hex.get(8..12),
         hex.get(12..16),
@@ -45,10 +43,11 @@ fn uuid(from: &[u8], at: usize) -> String {
     ) {
         (Some(a), Some(b), Some(c), Some(d), Some(e)) => format!("{a}-{b}-{c}-{d}-{e}"),
         _ => hex,
-    }
+    };
+    Shown::from(text)
 }
 
-fn system(kind: Kind, label: String, id: String) -> Content {
+fn system(kind: Kind, label: Shown, id: Shown) -> Content {
     Content::FileSystem { kind, label, id }
 }
 
@@ -88,7 +87,7 @@ fn raid(ends: &Ends) -> Option<Content> {
             part(&ends.last, old + 52, 12),
         ]
         .concat();
-        system(Kind::Raid, String::new(), uuid(&id, 0))
+        system(Kind::Raid, Shown::from(""), uuid(&id, 0))
     })
 }
 
@@ -98,7 +97,7 @@ fn luks(first: &[u8]) -> Option<Content> {
         let label = if is(first, 6, &[0, 2]) {
             label(first, 24, 48)
         } else {
-            String::new()
+            Shown::from("")
         };
         system(Kind::Luks, label, self::label(first, 168, 40))
     })
@@ -108,7 +107,7 @@ fn lvm(first: &[u8]) -> Option<Content> {
     (0..4)
         .map(|sector| sector * 512)
         .find(|at| is(first, *at, b"LABELONE") && is(first, at + 24, b"LVM2 001"))
-        .map(|at| system(Kind::Lvm, String::new(), label(first, at + 32, 32)))
+        .map(|at| system(Kind::Lvm, Shown::from(""), label(first, at + 32, 32)))
 }
 
 fn fat(first: &[u8]) -> Option<Content> {
@@ -123,7 +122,7 @@ fn fat(first: &[u8]) -> Option<Content> {
         system(
             Kind::Fat,
             label(first, at, 11),
-            azlin_proto::hex(part(first, at - 4, 4)),
+            Shown::from(azlin_proto::hex(part(first, at - 4, 4))),
         )
     })
 }
