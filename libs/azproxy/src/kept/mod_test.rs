@@ -517,6 +517,27 @@ fn a_name_that_a_page_links_to_makes_pages_of_that_path() {
     assert_eq!(kept.new_loads(&site.root, false), None, "nothing new");
 }
 
+/// `/like/17` counts and the key in the link of a mail works once: the request that asks for a page for everybody comes without the visitor's cookies and has
+/// that effect before his own.
+#[test]
+fn an_address_that_does_something_is_asked_by_its_visitor_alone() {
+    let dir = dir();
+    let site = app_version(&dir, 1);
+    let kept = kept(&site, rules(Again::Every(100)));
+    let app = told(|request, _| if request.target == "/" { html("<a href='/item/7f3a9b1c2d4e5f60718293a4b5c6d7e8'>chair</a><a href='/like/18'>like</a>") } else { html("done") });
+    let one_time = ["/like/17", "/item/5/Delete", "/item/5/%64elete", "/newsletter/confirm/abc", "/n/Xk29dQ7vLp3TzR8w", "/for/anna@example.org", "/chair/7f3a9b1c2d4e5f60718293a4b5c6d7e8"];
+    for page in one_time {
+        assert!(matches!(make(&kept, &app, &id(&site, page), T), End::Private(Why::NoLook)), "{page}");
+    }
+    assert_eq!(app.count(), 0, "nobody but the visitor asks for them");
+    for page in ["/", "/join", "/2026/12/hello-world/", "/phone-15-pro-max", "/item/7f3a9b1c2d4e5f60718293a4b5c6d7e8"] {
+        assert!(matches!(make(&kept, &app, &id(&site, page), T), End::Kept(_)), "{page}");
+    }
+    assert!(kept.keeps(&site.root, "/like/18", "").is_err(), "the button of a deed is a link too");
+    kept.learn_links(&site.root, &[(pick::By::Sitemap, "/docs/list/add".to_string())]);
+    assert!(kept.keeps(&site.root, "/docs/list/add", "").is_ok() && kept.keeps(&site.root, "/docs/list/remove", "").is_err(), "a list of pages says it");
+}
+
 #[test]
 fn while_a_share_is_on_the_pages_of_both_versions_are_made_again() {
     let dir = dir();
