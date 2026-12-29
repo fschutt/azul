@@ -40,16 +40,19 @@ pub fn background<W: PlatformWindow + ?Sized>(window: &mut W, holds: bool) -> Pr
 
 /// Android stopped the app's activity: something covers all of it. The file picker is an activity of the system, so the app
 /// is also stopped while the person looks for a file for it. The request that waits for its answer tells the two apart.
+/// The same goes for the browser with a sign-in that the app began.
 ///
 /// Not for iOS: its picker is a sheet inside the app, and an app that goes to the background there was left, picker or not.
 pub fn stopped<W: PlatformWindow + ?Sized>(window: &mut W) -> ProcessEventResult {
     let Some(services) = window.get_layout_window().map(|lw| lw.app_services.clone()) else {
         return ProcessEventResult::DoNothing;
     };
-    let cover = if services.pickers.is_empty() {
-        Cover::AnythingElse
-    } else {
+    let cover = if !services.pickers.is_empty() {
         Cover::OwnPicker
+    } else if services.session.is_signing_in() {
+        Cover::OwnSignIn
+    } else {
+        Cover::AnythingElse
     };
     services.session.left_the_screen(cover);
     window.hear_session_changes()

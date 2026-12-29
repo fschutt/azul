@@ -202,3 +202,73 @@ fn a_sleep_counts() {
     let woke = Moment { wall: clock.at(3600).wall, steady: clock.at(2).steady };
     assert_eq!(watch.length(woke), Duration::from_secs(3599));
 }
+
+/// The browser is in front with a sign-in that the app began: at the app, until the answer is there.
+#[test]
+fn a_sign_in_in_the_browser_is_no_absence_until_its_answer_comes() {
+    let clock = Clock::new();
+    for (away, here) in [
+        (InFront::AnotherProgram, InFront::ThisProgram),
+        (InFront::NotSaid, InFront::NotSaid),
+    ] {
+        let mut watch = at_work(&clock, here);
+        watch.sign_in_begins(clock.at(1));
+        watch.look(look(PAGE, false, away), clock.at(1));
+        watch.look(look(PAGE, false, away), clock.at(31));
+        assert_eq!(watch.length(clock.at(31)), Duration::ZERO);
+        watch.sign_in_ends(clock.at(40));
+        assert_eq!(
+            watch.length(clock.at(46)),
+            Duration::from_secs(6),
+            "the person stayed in the browser"
+        );
+        watch.look(look(PAGE, true, here), clock.at(47));
+
+        watch.look(look(PAGE, false, away), clock.at(50));
+        assert_eq!(
+            watch.length(clock.at(56)),
+            Duration::from_secs(6),
+            "a link that is only opened"
+        );
+    }
+}
+
+/// A tab that was closed on a computer: nobody tells, and the app waits for minutes. That holds nothing after two of them.
+#[test]
+fn a_sign_in_that_takes_too_long_holds_nothing_any_more() {
+    let clock = Clock::new();
+    let mut watch = at_work(&clock, InFront::ThisProgram);
+    watch.sign_in_begins(clock.at(0));
+    watch.look(look(PAGE, false, InFront::AnotherProgram), clock.at(2));
+    watch.look(look(PAGE, false, InFront::AnotherProgram), clock.at(120));
+    assert_eq!(watch.length(clock.at(120)), Duration::ZERO);
+    watch.look(look(PAGE, false, InFront::AnotherProgram), clock.at(121));
+    assert_eq!(
+        watch.length(clock.at(121)),
+        Duration::from_secs(119),
+        "from where it would have begun"
+    );
+
+    watch.look(look(PAGE, true, InFront::ThisProgram), clock.at(130));
+    watch.look(look(PAGE, false, InFront::AnotherProgram), clock.at(140));
+    watch.look(look(PAGE, false, InFront::AnotherProgram), clock.at(146));
+    assert_eq!(
+        watch.length(clock.at(146)),
+        Duration::from_secs(6),
+        "still waited for, and held no more"
+    );
+}
+
+/// The fingerprint, while the app still waits for a sign-in that nobody finished: that question ends as every other one.
+#[test]
+fn a_forgotten_sign_in_makes_no_absence_of_a_question() {
+    let clock = Clock::new();
+    let mut watch = at_work(&clock, InFront::ThisProgram);
+    watch.sign_in_begins(clock.at(0));
+    watch.look(look(PAGE, true, InFront::ThisProgram), clock.at(200));
+    watch.question_opens();
+    watch.look(look(PAGE, false, InFront::AnotherProgram), clock.at(201));
+    watch.question_closes(clock.at(220));
+    watch.look(look(PAGE, true, InFront::ThisProgram), clock.at(220));
+    assert_eq!(watch.length(clock.at(230)), Duration::ZERO);
+}

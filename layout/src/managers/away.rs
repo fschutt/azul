@@ -7,6 +7,9 @@
 //! What belongs to the app is not something else: its other windows, its popups and menus, a file
 //! dialog, and the question the system asks for it (a fingerprint, the password of the computer, the
 //! keyring). The last two can be windows of another program; the shell says that one is open.
+//!
+//! Neither is the browser while the app waits for the answer of a sign-in that it began there itself, for [`MOST_HELD`] from its
+//! beginning. A link that the app only opens is something else.
 
 use std::time::Duration;
 
@@ -55,6 +58,10 @@ pub struct AwayWatch {
     dialog: ForeignDialog,
     /// The questions of the system for this app that nobody answered yet.
     questions: u32,
+    /// The sign-ins in the browser that the app began and waits for.
+    sign_ins: u32,
+    /// When the last of them began.
+    sign_in_began: Option<Moment>,
     /// The person was at the app at least once. A program that starts behind another one is not left.
     was_here: bool,
     /// Since when he is at something else.
@@ -103,6 +110,29 @@ impl AwayWatch {
         self.settle(now);
     }
 
+    /// The app opens the browser for a sign-in and waits for its answer.
+    pub fn sign_in_begins(&mut self, now: Moment) {
+        self.sign_ins = self.sign_ins.saturating_add(1);
+        self.sign_in_began = Some(now);
+    }
+
+    /// The answer came back, or the app waits no longer. The browser may still be in front: that is an absence from here on.
+    pub fn sign_in_ends(&mut self, now: Moment) {
+        self.settle(now);
+        self.sign_ins = self.sign_ins.saturating_sub(1);
+        if self.sign_ins == 0 {
+            self.sign_in_began = None;
+        }
+        self.settle(now);
+    }
+
+    /// Whether the app waits for a sign-in that began no longer than [`MOST_HELD`] ago. One that nobody finishes is waited for longer.
+    #[must_use]
+    pub fn is_signing_in(&self, now: Moment) -> bool {
+        self.sign_in_began
+            .is_some_and(|began| began.until(&now) <= MOST_HELD)
+    }
+
     fn is_at_the_app(&self) -> bool {
         match self.in_front {
             InFront::ThisProgram => true,
@@ -122,7 +152,8 @@ impl AwayWatch {
             }
             return;
         }
-        let is_held = self.questions > 0 || self.dialog == ForeignDialog::Open;
+        let is_held =
+            self.questions > 0 || self.dialog == ForeignDialog::Open || self.is_signing_in(now);
         if !self.was_here || self.since.is_some() {
             return;
         }
@@ -133,7 +164,10 @@ impl AwayWatch {
             }
             held
         } else {
-            now
+            // a sign-in that took too long, or the end of a question
+            self.held
+                .filter(|held| self.is_signing_in(*held))
+                .unwrap_or(now)
         };
         self.held = None;
         self.since = Some(began);

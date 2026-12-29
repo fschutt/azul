@@ -233,3 +233,31 @@ fn the_screen_that_goes_off_behind_the_file_picker_is_an_absence() {
     assert!(include_str!("../../android/bridge.rs")
         .contains("fn Java_com_azul_app_AzulActivity_nativeOnScreenOff("));
 }
+
+/// Android's browser covers the app for a sign-in that the app began. The dark screen ends that hold too.
+#[test]
+fn an_app_that_waits_for_a_sign_in_in_the_browser_was_not_left() {
+    let (state, mut window) = window();
+    let log = session(&window);
+    let sign_in = azul_layout::managers::device_events::BrowserSignIn::new(&log);
+    let _ = crate::desktop::lifecycle::stopped(&mut window);
+    let _ = crate::desktop::lifecycle::background(&mut window, false);
+    assert!(heard(&state).is_empty(), "the person signed in");
+
+    let _ = crate::desktop::lifecycle::stopped(&mut window);
+    log.screen_went_off();
+    let _ = crate::desktop::lifecycle::background(&mut window, false);
+    assert_eq!(
+        heard(&state),
+        [SessionChange::Suspended, SessionChange::Resumed],
+        "put away"
+    );
+
+    drop(sign_in);
+    let _ = crate::desktop::lifecycle::stopped(&mut window);
+    assert_eq!(
+        heard(&state).len(),
+        3,
+        "nothing waits: the person is at another app"
+    );
+}

@@ -371,7 +371,7 @@ impl SessionLog {
     /// [`Self::left_the_screen`] at a moment of the caller's clocks.
     pub fn left_the_screen_at(&self, cover: Cover, now: Moment) {
         self.with(|log| match cover {
-            Cover::OwnPicker => {
+            Cover::OwnPicker | Cover::OwnSignIn => {
                 if log.watch.own_picker_covers(now) {
                     log.add(SessionChange::Suspended, None);
                 }
@@ -467,6 +467,12 @@ impl SessionLog {
         self.with(|log| log.away.question_closes(Moment::now()));
     }
 
+    /// Whether the app waits for a sign-in in the browser ([`AwayWatch::is_signing_in`]).
+    #[must_use]
+    pub fn is_signing_in(&self) -> bool {
+        self.with(|log| log.away.is_signing_in(Moment::now()))
+    }
+
     /// How long the person has been at another program, in ms; when he is back, how long he was the last time.
     #[must_use]
     pub fn away_for_ms(&self) -> u64 {
@@ -530,6 +536,28 @@ impl OpenQuestion {
 impl Drop for OpenQuestion {
     fn drop(&mut self) {
         self.log.question_closes();
+    }
+}
+
+/// A sign-in in the browser that the app began and waits for: over when this goes.
+#[derive(Debug)]
+pub struct BrowserSignIn {
+    log: SessionLog,
+}
+
+impl BrowserSignIn {
+    /// The browser was just opened for it.
+    #[must_use]
+    pub fn new(log: &SessionLog) -> Self {
+        log.with(|entries| entries.away.sign_in_begins(Moment::now()));
+        Self { log: log.clone() }
+    }
+}
+
+impl Drop for BrowserSignIn {
+    fn drop(&mut self) {
+        self.log
+            .with(|entries| entries.away.sign_in_ends(Moment::now()));
     }
 }
 

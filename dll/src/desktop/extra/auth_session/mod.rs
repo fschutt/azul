@@ -23,6 +23,7 @@ use azul_layout::{
         PKCE_ENTROPY_LEN,
     },
     callbacks::{CallbackInfo, ResumeCallback},
+    managers::device_events::BrowserSignIn,
     request::{self, PollFn},
 };
 
@@ -88,9 +89,26 @@ impl AuthSession {
         let window = info.get_current_window_handle();
         match begin(&request, window) {
             Begun::Now(result) => request::complete(data, on_result, result),
-            Begun::Later(poll) => request::defer(data, on_result, poll),
+            Begun::Later(poll) => {
+                let session = &info.get_layout_window().app_services.session;
+                request::defer(
+                    data,
+                    on_result,
+                    until_answered(poll, BrowserSignIn::new(session)),
+                )
+            }
         }
     }
+}
+
+/// `poll`, and `sign_in` is over with its answer: the person in the browser is at this app until then.
+fn until_answered(mut poll: PollFn, sign_in: BrowserSignIn) -> PollFn {
+    let mut open = Some(sign_in);
+    Box::new(move || {
+        let answer = poll()?;
+        drop(open.take());
+        Some(answer)
+    })
 }
 
 /// A fresh PKCE pair and state for one sign-in, from the OS's random source.
@@ -543,5 +561,26 @@ mod tests {
     fn a_log_line_names_the_host_only() {
         assert_eq!(host_of(AUTH), "accounts.example");
         assert_eq!(host_of("http://127.0.0.1:5000/cb"), "127.0.0.1:5000");
+    }
+
+    /// The hold of the absence goes with the answer, and with a request that is dropped unanswered.
+    #[test]
+    fn a_sign_in_is_open_until_its_answer_is_there() {
+        let log = azul_layout::managers::device_events::SessionLog::new();
+        let (tx, rx) = channel::<u8>();
+        let mut poll = until_answered(
+            Box::new(move || rx.try_recv().ok().map(RefAny::new)),
+            BrowserSignIn::new(&log),
+        );
+        assert!(poll().is_none());
+        assert!(log.is_signing_in());
+        tx.send(1).expect("the poll waits");
+        assert!(poll().is_some());
+        assert!(!log.is_signing_in(), "answered");
+
+        let unanswered = until_answered(Box::new(|| None), BrowserSignIn::new(&log));
+        assert!(log.is_signing_in());
+        drop(unanswered);
+        assert!(!log.is_signing_in());
     }
 }

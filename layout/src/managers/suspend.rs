@@ -10,6 +10,7 @@
 //! A window that lost the focus, or is minimised, is not suspended.
 //!
 //! Neither is a phone's app while the file picker that it opened itself covers it ([`Cover::OwnPicker`]),
+//! or the browser with a sign-in that it began ([`Cover::OwnSignIn`]),
 //! for [`MOST_HELD`] at most and while the screen is on: a person who looks for a file is at the app.
 
 #[cfg(not(target_family = "wasm"))]
@@ -47,6 +48,8 @@ impl SuspendCause {
 pub enum Cover {
     /// The system's file picker, which the app opened and which has not answered yet.
     OwnPicker,
+    /// The browser, where the app began a sign-in whose answer it waits for.
+    OwnSignIn,
     /// Another app, the home screen, the lock screen.
     AnythingElse,
 }
