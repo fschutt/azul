@@ -59,6 +59,7 @@ fn an_empty_page_saves_nothing_and_every_default_stays_open() {
 
 #[test]
 fn a_number_that_does_not_read_is_a_problem_of_its_field() {
+    let _words = crate::l10n::in_english();
     let mut f = Forms::default();
     fill(&mut f, &LocalConfig::default());
     f.set(port_field(Role::TokenServer), "eighty");

@@ -116,6 +116,7 @@ fn the_control_database_is_done_once_it_answers_with_a_token() {
 
 #[test]
 fn the_tables_wait_for_the_database_and_are_done_when_nothing_is_missing() {
+    let _words = crate::l10n::in_english();
     let none = status(|_| {});
     assert_eq!(tables_status(Some(&none)).state, StepState::Waits);
     let empty = status(|d| {
@@ -132,6 +133,7 @@ fn the_tables_wait_for_the_database_and_are_done_when_nothing_is_missing() {
 
 #[test]
 fn the_secrets_store_is_done_only_with_a_key_here_and_the_recovery_key_kept() {
+    let _words = crate::l10n::in_english();
     let none = status(|_| {});
     assert_eq!(store_status(Some(&none), None).state, StepState::ToDo);
     let made = status(|d| {
@@ -220,6 +222,7 @@ fn the_local_test_environment_lists_only_the_steps_it_sets_up_itself() {
 
 #[test]
 fn the_local_environments_store_needs_no_recovery_key_kept() {
+    let _words = crate::l10n::in_english();
     // its own test identity opens it: there is nothing for a person to keep
     let local = azctl::api::SetupDoc {
         env: "dev".to_string(),

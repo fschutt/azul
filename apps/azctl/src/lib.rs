@@ -3999,6 +3999,7 @@ mod tests {
     /// it was not done. Before, only the GUI E2E looked, and it ran in no job.
     #[test]
     fn declining_a_plan_starts_no_job() {
+        let _words = crate::l10n::in_english();
         let mut s = windowless();
         s.confirm = Some(Confirm {
             request: ActionRequest {
@@ -4066,7 +4067,7 @@ mod tests {
     /// asked nothing and the Cloudflare form's three saves ran side by side on one file.
     #[test]
     fn a1_3_a_second_save_of_the_secrets_store_starts_no_job_and_says_what_runs() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let mut s = windowless();
         let first = Purpose::Submit { label: "golive secret-set".into() };
         s.jobs.push(in_flight(1, first, &["golive", "secret-set", "cloudflare.token"], "dev"));
@@ -4085,7 +4086,7 @@ mod tests {
     /// A1-19: a paid action in flight keeps its Plan and its Run from starting again.
     #[test]
     fn a1_19_the_plan_of_an_order_waits_while_the_order_runs() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let mut s = windowless();
         let order = ActionRequest { kind: ActionKind::BlockOrder, args: words(&["block", "order", "--count", "2"]) };
         s.jobs.push(in_flight(3, Purpose::Run(order.clone()), &["block", "order", "--count", "2", "--yes"], "dev"));
@@ -4121,7 +4122,7 @@ mod tests {
     /// second click while it runs starts nothing.
     #[test]
     fn a1_6_use_api_is_a_change_with_an_outcome_not_a_check() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let spec = provider_set_spec("dns1", "api", "cloud");
         assert_eq!(spec.purpose, Purpose::Submit { label: "providers set".into() });
         assert_eq!(spec.purpose.effect(), jobs::Effect::Change);
@@ -4147,7 +4148,7 @@ mod tests {
     /// card shows, and a click while a detail loads waits.
     #[test]
     fn a1_9_an_action_acts_on_the_document_the_card_shows_not_the_row_last_clicked() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let mut s = windowless();
         s.forms.set(Field::Decision, "copyright: confirmed");
         // nothing shown yet: nothing to act on, whatever was clicked
@@ -4175,7 +4176,7 @@ mod tests {
     /// environment. The plan of another environment is dropped with a word.
     #[test]
     fn a1_8_a_plan_asked_on_another_environment_is_dropped() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let mut s = windowless();
         s.env = Some("live".into());
         let plan = ActionDoc { action: "block order".into(), dry_run: true, ..ActionDoc::default() };
@@ -4206,7 +4207,7 @@ mod tests {
     /// A1-8: an outcome of a run that started before a switch names the environment it ran on.
     #[test]
     fn a1_8_a_run_started_before_the_switch_names_its_environment() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let mut s = windowless();
         s.env = Some("trial".into());
         let mut outcome = Outcome::form(Page::Capacity, "x");
@@ -4284,7 +4285,7 @@ mod tests {
     /// read (the 5 s status poll is one), a plan and a stream cost nothing.
     #[test]
     fn a1_1_quitting_costs_a_running_change_not_a_read_a_plan_or_a_stream() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let mut s = windowless();
         s.jobs.push(in_flight(1, Purpose::Fetch { key: "dev-quick".into() }, &["dev", "status", "--quick"], "dev"));
         s.jobs.push(in_flight(2, Purpose::Plan(order_request()), &["block", "order", "--dry-run"], "dev"));
@@ -4353,6 +4354,7 @@ mod tests {
     /// stops at once; a change that is stopping already asks nothing again.
     #[test]
     fn a1_2_cancel_on_a_change_asks_first_and_a_read_stops_at_once() {
+        let _words = crate::l10n::in_english();
         let mut s = windowless();
         s.jobs.push(in_flight(1, Purpose::Fetch { key: "speed".into() }, &["speed"], "dev"));
         s.jobs.push(in_flight(2, Purpose::Run(order_request()), &["block", "order", "--yes"], "dev"));
@@ -4414,7 +4416,7 @@ mod tests {
     /// (for a provisioning, the steps it had done); a read that was stopped has nothing to say.
     #[test]
     fn a1_2_a_stopped_change_says_it_may_have_run_in_part_and_what_it_said_last() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let said: Vec<String> = (1..=7).map(|i| format!("step {i}")).collect();
         let o = Outcome::stopped(Page::Capacity, "Install a server", &said, true);
         assert!(!o.ok);
@@ -4428,7 +4430,7 @@ mod tests {
     /// A1-2 and A1-19: a change that was asked to stop is shown as stopping, not as running.
     #[test]
     fn a1_2_a_stopping_change_says_stopping_in_its_panel() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let app = RefAny::new(());
         let job = in_flight(2, Purpose::Run(order_request()), &["block", "order", "--yes"], "dev");
         let running = texts_of(&ui::progress_panel(&job, &app));
@@ -4521,7 +4523,7 @@ mod tests {
 
     #[test]
     fn a_local_changes_outcome_lists_its_plain_values_not_the_whole_environment() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let up = action(include_str!("../fixtures/dev-up-done.json"));
         let o = Outcome::brief(Page::Local, &up, true);
         assert_eq!(o.title, "Done: Started the local environment: 3 of 3 nodes up");
@@ -4534,7 +4536,7 @@ mod tests {
 
     #[test]
     fn a_failed_change_keeps_azctls_message_under_details_and_says_one_fact_at_most() {
-        l10n::in_english();
+        let _words = l10n::in_english();
         let raw = Failure {
             kind: azctl::api::kinds::FAILED.to_string(),
             message: "drives ban: SQLite error: something deep in the library".to_string(),
