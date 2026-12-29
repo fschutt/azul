@@ -219,6 +219,7 @@ mod python_reads;
 mod ready;
 mod regress;
 mod remote;
+mod release_files;
 pub mod replicate;
 mod repo_steps;
 mod replicate_schema;

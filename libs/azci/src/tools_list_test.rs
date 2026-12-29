@@ -40,6 +40,7 @@ fn list(serial: u64, issued_s: u64) -> List {
     build(
         &[tool_row("bash", D1, json!("[\"TOKEN\",\"HOST\"]")), tool_row("curl", D2, Value::Null)],
         &[module_row(MODULE, "x86-64-v3", D3), module_row(MODULE, "x86-64-v2", D1)],
+        &BTreeSet::new(),
         serial,
         issued_s,
     )
@@ -68,12 +69,12 @@ fn a_list_is_written_in_order_and_read_back_line_for_line() {
 
 #[test]
 fn a_field_beyond_what_a_line_carries_is_refused_when_the_list_is_made() {
-    let spaced = build(&[tool_row("a b", D1, Value::Null)], &[], 1, 1).unwrap_err();
+    let spaced = build(&[tool_row("a b", D1, Value::Null)], &[], &BTreeSet::new(), 1, 1).unwrap_err();
     assert!(spaced.contains("tool a b 1.2 (wasm32-wasix)") && spaced.contains("character"), "{spaced}");
-    let dash = build(&[tool_row("-", D1, Value::Null)], &[], 1, 1).unwrap_err();
+    let dash = build(&[tool_row("-", D1, Value::Null)], &[], &BTreeSet::new(), 1, 1).unwrap_err();
     assert!(dash.contains("single -"), "{dash}");
-    assert!(build(&[], &[], 0, 1).unwrap_err().contains("starts at 1"));
-    let twice = build(&[tool_row("bash", D1, Value::Null), tool_row("bash", D1, Value::Null)], &[], 1, 1).unwrap_err();
+    assert!(build(&[], &[], &BTreeSet::new(), 0, 1).unwrap_err().contains("starts at 1"));
+    let twice = build(&[tool_row("bash", D1, Value::Null), tool_row("bash", D1, Value::Null)], &[], &BTreeSet::new(), 1, 1).unwrap_err();
     assert!(twice.contains("stands twice"), "{twice}");
 }
 
@@ -244,17 +245,16 @@ fn the_rows_of_signed_texts_are_left_out_of_the_list_and_judged_by_their_own_sig
     let kept = row(json!({"name": LIST_NAME, "version": "6", "target": "list", "digest": D3}));
     let kept_sig = row(json!({"name": LIST_NAME, "version": "6", "target": "list.sig", "digest": D1}));
     let program = row(json!({"name": "azci", "version": "9", "target": "x86_64-linux", "digest": D2}));
-    let own_manifest = row(json!({"name": "azproxy", "version": "9", "target": "server-x86_64-linux", "digest": D2}));
-    let mail_server = row(json!({"name": "stalwart", "version": "9", "target": "source", "digest": D2}));
-    let rows = [mail_server, manifest.clone(), manifest_sig, kept, kept_sig.clone(), program.clone(), own_manifest.clone(), tool_row("bash", D1, Value::Null)];
-    let made = build(&rows, &[], 7, 100).unwrap();
+    let released = row(json!({"name": "azproxy", "version": "9", "target": "server-x86_64-linux", "digest": D2}));
+    let rows = [manifest.clone(), manifest_sig, kept, kept_sig.clone(), program.clone(), released.clone(), tool_row("bash", D1, Value::Null)];
+    let made = build(&rows, &[], &BTreeSet::from([release_files::key(&released)]), 7, 100).unwrap();
     let names: Vec<&str> = made.tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["azci", "bash"], "the program files and the tools have lines, the signed texts are left out, and so are azproxy and the mail server");
+    assert_eq!(names, ["azci", "bash"], "a file that the manifest of its release covers gets no line, the other program and the tool get one");
     let release = Signing::generate().unwrap();
     let (_, guard) = kept_guard("signed-text", &release, &made, 200, 30);
     assert!(guard.tool(&manifest).is_ok() && guard.tool(&kept_sig).is_ok());
     assert!(guard.tool(&program).is_ok());
-    assert!(guard.tool(&own_manifest).is_err(), "no azci takes azproxy from the store");
+    assert!(guard.tool(&released).is_err(), "azci takes files by the list, and azproxy has no line there");
     let odd = row(json!({"name": "azci-install", "version": "9", "target": "x86_64-linux", "digest": D2}));
     assert!(guard.tool(&odd).is_err(), "a row of a name with -install and another target is a tool like the others");
 }
