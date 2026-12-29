@@ -9,8 +9,6 @@
 
 use azul_storage::{crypto::DriveKey, DriveError};
 
-use crate::util::corrupt;
-
 /// Which of the older keys this device has found.
 #[derive(Clone)]
 pub(crate) enum Older {
@@ -36,9 +34,31 @@ impl Older {
             Older::NotArrived { file } => Some(file),
         }
     }
+
+    /// The key of `epoch`, in a space whose newest epoch and key are `newest` and `key`.
+    pub(crate) fn key_of<'a>(&'a self, (newest, key): (u32, &'a DriveKey), epoch: u32) -> KeyOf<'a> {
+        if epoch == 0 {
+            return KeyOf::Unknown;
+        }
+        match (newest.checked_sub(epoch), self) {
+            (None, Older::All(_) | Older::NotArrived { .. }) => KeyOf::Unknown,
+            (Some(0), Older::All(_) | Older::NotArrived { .. }) => KeyOf::Is(key),
+            (Some(back), Older::All(keys)) => keys.get(back as usize - 1).map_or(KeyOf::Unknown, KeyOf::Is),
+            (Some(_), Older::NotArrived { file }) => KeyOf::NotArrived { file },
+        }
+    }
 }
 
-/// What a caller hears who needs a key from `file`. It is no refusal: the same call can work a moment later.
+/// The key of one epoch, for something that was sealed then.
+pub(crate) enum KeyOf<'a> {
+    Is(&'a DriveKey),
+    /// It is in the file `file`, which is still on its way.
+    NotArrived { file: &'a str },
+    /// The space has no key with this number, or none yet.
+    Unknown,
+}
+
+/// What a caller hears who needs a key from `file`. The same call works when the file is there.
 pub(crate) fn not_arrived(file: &str) -> DriveError {
-    corrupt(file, "the older keys of this space have not arrived yet: they are in this file, and its logs and documents are found with the first of them")
+    DriveError::NotArrived { key: file.to_string(), what: "the older keys of this space" }
 }

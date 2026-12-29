@@ -67,9 +67,9 @@ use crate::{
     keys::{id16, PublicKeys, SecretKeys},
     log::Reached,
     names::{Carried, NameKey, NameRule, Names},
-    older::{not_arrived, Older},
+    older::{not_arrived, KeyOf, Older},
     people::{People, PeopleOp},
-    places::Kept,
+    places::{Added, Kept},
     service::{check_pin, Host, Inner, Service, Work},
     uploads,
     util::{b64, conflict, corrupt, denied, hex, key32, missing, of_the_drive, random, read, seal, unb64, unhex, unseal, Result},
@@ -202,7 +202,7 @@ pub(crate) enum Waits {
     Outside(Outside),
     /// The new key is signed and the index is not sealed under it yet.
     Unfinished,
-    /// The file with the older keys is gone. A new key would lose them for good.
+    /// The file with the older keys is still on its way. The space needs a new key, and the box of the new key has to hold the older ones, too.
     OlderKeys(String),
 }
 
@@ -217,12 +217,7 @@ pub(crate) fn waiting(name: &str, why: &Waits) -> DriveError {
             "the recovery code that opened it was replaced, and it gets a new key when a manager opens it"
         }
         Waits::Unfinished => "its new key is not finished, which a manager does by opening it",
-        Waits::OlderKeys(file) => {
-            return denied(format!(
-                "the space \"{name}\" takes no changes: its file {file} with the older keys is missing, and the new key it \
-                 needs would lose them for good. Put the file back"
-            ))
-        }
+        Waits::OlderKeys(file) => return not_arrived(file),
     };
     denied(format!("the space \"{name}\" waits for one of its managers: {why}"))
 }
@@ -288,6 +283,13 @@ pub(crate) struct Moment {
     pub(crate) people: u64,
     pub(crate) people_head: Hash32,
     pub(crate) people_loss: u64,
+}
+
+/// Whether a member writes lines in the logs of a space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Writer {
+    Yes,
+    No,
 }
 
 /// Asked before each write of a drive that was handed out: whether what it was made for still holds.
@@ -428,11 +430,27 @@ pub(crate) struct Ready {
 }
 
 impl Ready {
-    /// The key of `epoch`, if this device has it.
-    pub(crate) fn key_of(&self, epoch: u32) -> Option<&DriveKey> {
-        match self.epoch.checked_sub(epoch)? {
-            0 => Some(&self.key),
-            back => self.older.known().get(back as usize - 1),
+    pub(crate) fn key_of(&self, epoch: u32) -> KeyOf<'_> {
+        self.older.key_of((self.epoch, &self.key), epoch)
+    }
+}
+
+/// Why a space was not made. The entry in the people log is written last, and it is what makes the folder a space.
+#[derive(Debug)]
+pub(crate) enum NotMade {
+    /// The entry is not there, and does not come: it was not sent, or the rules of the account refused it. The folder can be deleted.
+    Unnamed(DriveError),
+    /// The drive did not say what became of the entry, or refused it. A drive that is slow can show it a minute later, and then the space needs its
+    /// folder. So the folder stays.
+    Unclear(DriveError),
+}
+
+/// An error from before the entry is sent. (A drive that does not answer now deletes no folder now, either.)
+impl From<DriveError> for NotMade {
+    fn from(why: DriveError) -> NotMade {
+        match why {
+            DriveError::Conflict { .. } | DriveError::Denied { .. } => NotMade::Unnamed(why),
+            _ => NotMade::Unclear(why),
         }
     }
 }
@@ -500,17 +518,17 @@ impl Space {
     /// the account. `Conflict` when another device was first; what was written for this one goes.
     pub(crate) fn create(service: &Service, name: &str) -> Result<Space> {
         let id = SpaceId::from_bytes(random::<16>()?);
-        let made = Space::create_as(service, id, name);
-        // Files that no entry names are no space. After an error of the drive the entry may be there, or
-        // come yet: the files stay. After a refusal the log, read anew, says that it is not.
-        let refused = matches!(made, Err(DriveError::Conflict { .. } | DriveError::Denied { .. }));
-        if refused && service.inner.people_now().is_ok_and(|people| !people.spaces.contains_key(&id)) {
-            let _ = service.inner.host.drive.delete_folder(&format!("s/{}/", hex(id.as_bytes())));
-        }
-        made
+        Space::create_as(service, id, name).map_err(|not_made| match not_made {
+            NotMade::Unnamed(why) => {
+                // drop: files that no entry names are no space, and a folder that stays is in nobody's list
+                let _ = service.inner.host.drive.delete_folder(&format!("s/{}/", hex(id.as_bytes())));
+                why
+            }
+            NotMade::Unclear(why) => why,
+        })
     }
 
-    pub(crate) fn create_as(service: &Service, id: SpaceId, name: &str) -> Result<Space> {
+    pub(crate) fn create_as(service: &Service, id: SpaceId, name: &str) -> std::result::Result<Space, NotMade> {
         let inner = &service.inner;
         let drive = inner.host.drive.as_ref();
         let bucket = bucket_of(&inner.host.drive, &id)?;
@@ -518,10 +536,10 @@ impl Space {
         let chain = {
             let mut people = inner.people()?;
             if people.space_tagged(&inner.space_tag(name)).is_some() {
-                return Err(conflict(format!("the space \"{name}\"")));
+                return Err(conflict(format!("the space \"{name}\"")).into());
             }
             if !people.members.get(&inner.me.member).is_some_and(crate::people::Member::is_owner) {
-                return Err(denied("only an owner of the account makes a space"));
+                return Err(denied("only an owner of the account makes a space").into());
             }
             for (device, keys) in people.active_devices(&inner.me.member) {
                 put_key(&bucket, &id, 1, &key, &hex(device.as_bytes()), &keys)?;
@@ -547,11 +565,15 @@ impl Space {
             name: inner.seal_space_name(&id, name)?,
             first: hex(first.as_bytes()),
         };
-        match inner.append(&what, None) {
-            // The entry is this one's when an earlier answer was lost.
-            Err(e) if !inner.people_now()?.spaces.contains_key(&id) => Err(e),
-            _ => Ok(space),
-        }
+        let not_made = match inner.say(&what, None) {
+            Ok((Added::Done, _)) => return Ok(space),
+            Ok((Added::Refused(why), _)) => NotMade::Unnamed(why),
+            // Each place that was tried has an entry of somebody else.
+            Err(why @ DriveError::Conflict { .. }) => NotMade::Unnamed(why),
+            Err(why) => NotMade::Unclear(why),
+        };
+        // The entry is this one's when an earlier answer was lost.
+        if inner.people_now().map_err(NotMade::Unclear)?.spaces.contains_key(&id) { Ok(space) } else { Err(not_made) }
     }
 
     /// The name of the space.
@@ -584,6 +606,14 @@ impl Space {
     /// `Denied` when it has none any more.
     pub fn role(&self) -> Result<Role> {
         self.current(&mut self.lock())
+    }
+
+    /// Whether the role of this member lets it write lines. A member that was taken out of the space has no role.
+    pub(crate) fn writer(&self) -> Result<Writer> {
+        Ok(match self.look(&mut self.lock())? {
+            Some(Role::Manager | Role::Editor) => Writer::Yes,
+            Some(Role::Viewer | Role::Uploader) | None => Writer::No,
+        })
     }
 
     /// The state of the space and of the account, read from the drive now, however short ago that was.
@@ -1273,6 +1303,9 @@ impl Space {
     /// Opens the space for a member that waits for a manager to finish a key change: the index as it was
     /// left, under the key before.
     fn open_behind(&self, epoch: u32, key: DriveKey, older: Older, names: Names) -> Result<Open> {
+        if let Older::NotArrived { file } = &older {
+            return Err(not_arrived(file));
+        }
         let Some((previous, before)) = older.known().split_first() else { return Err(waiting(&self.name, &Waits::Unfinished)) };
         let index = self.provider.open_index(&self.id_text(), Arc::clone(&self.bucket), previous)?;
         let files = EncryptedDrive::new(Arc::clone(&self.bucket), previous.clone(), index).with_older_keys(before.to_vec());
@@ -1343,7 +1376,7 @@ impl Space {
         self.bucket.put(&older_at(next, &commitment(&key)), &sealed)?;
         let names = match &old.names {
             Names::NameKey(names) => names.carried(&self.id, next, &key)?,
-            Names::FirstKey(_) => Carried::Unsaid,
+            Names::OlderVersion => Carried::Unsaid,
             Names::NotArrived { file } => return Err(not_arrived(file)),
         };
         let what = ChainOp::Rekey {

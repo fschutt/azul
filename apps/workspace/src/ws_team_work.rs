@@ -408,6 +408,7 @@ fn short(error: &DriveError) -> String {
 fn drive_words(error: &DriveError) -> Words {
     let key = match error {
         DriveError::Transport(_) | DriveError::Io(_) => "azworkspace-team-place-down",
+        DriveError::NotArrived { .. } => "azworkspace-team-on-the-way",
         DriveError::Locked { .. } => "azworkspace-team-no-key-yet",
         DriveError::Unsupported(_) => "azworkspace-team-place-unfit",
         DriveError::InvalidKey { .. } | DriveError::NotFound { .. } | DriveError::InvalidRange { .. } | DriveError::Denied { .. } | DriveError::KeyRefused { .. } | DriveError::Service(_) => "azworkspace-team-failed",

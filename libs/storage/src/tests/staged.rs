@@ -134,6 +134,7 @@ fn x_ar5a_15_certainty_names_what_is_known_of_a_change_by_its_error() {
         },
         DriveError::Locked { drive: "d".into() },
         DriveError::Unsupported("x".into()),
+        DriveError::NotArrived { key: "a".into(), what: "x" },
         DriveError::Cancelled,
     ];
     for e in &never_made {
