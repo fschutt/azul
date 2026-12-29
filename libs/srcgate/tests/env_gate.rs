@@ -464,13 +464,13 @@ static W4: &[Allow] = &[
     Allow::exactly(
         "dll/src/desktop/shell2/windows/webview.rs",
         NAME,
-        2,
+        1,
         "dll app start and shells: wired by cluster W4",
     ),
     Allow::exactly(
         "dll/src/desktop/shell2/windows/webview.rs",
         READ,
-        2,
+        1,
         "dll app start and shells: wired by cluster W4",
     ),
     Allow::exactly(
