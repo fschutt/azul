@@ -186,6 +186,24 @@ fn a_watch_that_was_killed_is_told_by_the_next_one_unless_the_server_was_started
 }
 
 #[test]
+fn alerts_of_a_start_that_is_no_longer_known_are_told_by_this_server() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    let (desk, two) = (server.net.desk_one(), id(&server.net.two).to_string());
+    let numbers = serde_json::json!({"forgotten": NOW, "starts": [], "kept": [], "more": null, "unknown": 0});
+    server.net.folder.write(&format!("one/numbers/{two}.json"), numbers.to_string());
+    let send = |number| desk.take_alert(&Signed::sign(&crate::help::alert(&server.net.two, number, What::Ends), &server.net.two).unwrap(), NOW);
+    let mut told = |from| looks(&mut watch, from, 31).into_iter().map(|alert| alert.what).collect::<Vec<_>>();
+    assert_eq!(told(NOW), vec![]);
+    let expected = |count| vec![What::UnknownStart { server: two.clone(), count }];
+    for (number, says) in [(1, expected(1)), (2, expected(2)), (3, vec![]), (4, expected(4))] {
+        assert_eq!(send(number), Err(crate::signed::NotTaken::Old));
+        assert_eq!(told(NOW + number * 40_000), says, "{number}");
+    }
+    assert_eq!(expected(1)[0].weight(), Weight::Critical);
+}
+
+#[test]
 fn each_start_is_a_higher_number_than_the_one_before() {
     let server = Server::new();
     let first = server.begin(NOW).0.boot;

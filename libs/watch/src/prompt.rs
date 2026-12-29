@@ -61,7 +61,8 @@ const fn task(what: &What) -> &'static str {
         What::NotLooked { .. } => "Nobody broke in: a list of advisories does not answer. Find out whether its address or its form changed, and mend our side.",
         What::Left { .. } | What::LeftNoMore { .. } | What::LeftNotRead { .. } => "Nobody broke in: an update did not end well. Find out why neither way worked, mend our update, and write down for the owner how the part comes back.",
         What::Weak { .. } => "Nobody broke in: the server itself is not in order. Write down for the owner which update and which restart it needs, and what stops working meanwhile.",
-        What::Added { .. }
+        What::UnknownStart { .. }
+        | What::Added { .. }
         | What::Changed { .. }
         | What::Removed { .. }
         | What::Back { .. }
@@ -118,6 +119,7 @@ pub(crate) fn text(kept: &Kept, others: &[Kept], mark: Option<&str>) -> String {
         | What::HearsNobody { .. }
         | What::OtherBaseline { .. }
         | What::AlertsMissing { .. }
+        | What::UnknownStart { .. }
         | What::NotKnown => {}
     }
     data.extend(others.iter().map(|other| format!("{} s before: {}", kept.came_ms.saturating_sub(other.came_ms) / 1_000, other.alert.what.sentence())));

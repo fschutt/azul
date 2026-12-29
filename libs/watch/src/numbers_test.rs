@@ -29,21 +29,21 @@ fn a_number_is_new_once_and_a_lower_one_that_was_never_here_is_late() {
     let mut numbers = Numbers::default();
     assert_eq!(numbers.turn(at(5, 1)), Turn::New);
     for number in [1, 2, 4] {
-        numbers.write_down(at(5, number));
+        numbers.write_down(at(5, number), NOW);
     }
     assert_eq!([1, 2, 3, 4, 5].map(|number| numbers.turn(at(5, number))), [Turn::Before, Turn::Before, Turn::Late, Turn::Before, Turn::New]);
     assert_eq!((numbers.turn(at(6, 1)), numbers.turn(at(4, 9))), (Turn::New, Turn::Late), "a later start is higher, whatever its numbers");
-    numbers.write_down(at(5, 3));
+    numbers.write_down(at(5, 3), NOW);
     assert_eq!(numbers.starts[0].seen, [(1, 4)]);
 }
 
 #[test]
 fn one_very_high_number_does_not_make_the_real_watch_unheard() {
     let mut numbers = Numbers::default();
-    numbers.write_down(at(5, 1));
-    numbers.write_down(at(u64::MAX, u64::MAX));
+    numbers.write_down(at(5, 1), NOW);
+    numbers.write_down(at(u64::MAX, u64::MAX), NOW);
     assert_eq!(numbers.turn(at(5, 2)), Turn::Late);
-    numbers.write_down(at(5, u64::MAX));
+    numbers.write_down(at(5, u64::MAX), NOW);
     assert_eq!((numbers.turn(at(5, 2)), numbers.were_here(5, 2)), (Turn::Late, 1));
 }
 
@@ -51,15 +51,31 @@ fn one_very_high_number_does_not_make_the_real_watch_unheard() {
 fn the_numbers_take_a_limited_room_and_what_is_forgotten_stays_known() {
     let mut numbers = Numbers::default();
     for boot in 1..=MOST_STARTS as u64 + 3 {
-        numbers.write_down(at(boot, 1));
+        numbers.write_down(at(boot, 1), NOW);
     }
     assert_eq!((numbers.starts.len(), numbers.turn(at(3, 1)), numbers.turn(at(3, 2)), numbers.turn(at(4, 1))), (MOST_STARTS, Turn::Forgotten, Turn::Forgotten, Turn::Before));
     let mut gaps = Numbers::default();
     for number in 1..=MOST_RANGES as u64 + 1 {
-        gaps.write_down(at(1, number * 2));
+        gaps.write_down(at(1, number * 2), NOW);
     }
     assert_eq!(gaps.starts[0].seen.len(), MOST_RANGES);
     assert_eq!((gaps.turn(at(1, 3)), gaps.turn(at(1, 5))), (Turn::Before, Turn::Late), "the oldest gap is given up");
+}
+
+#[test]
+fn starts_of_the_far_future_do_not_push_the_real_watch_out() {
+    let mut numbers = Numbers::default();
+    numbers.write_down(at(NOW, 1), NOW);
+    for boot in 0..2 * MOST_STARTS as u64 {
+        numbers.write_down(at(u64::MAX - boot, 1), NOW);
+    }
+    assert_eq!((numbers.turn(at(NOW, 2)), numbers.turn(at(NOW, 1)), numbers.starts.len()), (Turn::Late, Turn::Before, MOST_STARTS));
+    // near the clock they do, and that is for as long as they are ahead of it
+    for boot in 1..=MOST_STARTS as u64 {
+        numbers.write_down(at(NOW + boot, 1), NOW);
+    }
+    assert_eq!(numbers.turn(at(NOW, 2)), Turn::Forgotten);
+    assert_eq!(numbers.turn(at(NOW + AHEAD_MS + 1, 1)), Turn::New);
 }
 
 #[test]
@@ -110,9 +126,9 @@ fn what_a_person_has_seen_makes_room_but_the_first_ones_stay_for_a_week() {
 #[test]
 fn numbers_that_no_watch_gives_are_counted_without_a_fault() {
     let mut numbers = Numbers::default();
-    numbers.write_down(at(1, 0));
+    numbers.write_down(at(1, 0), NOW);
     assert_eq!((numbers.were_here(1, 0), numbers.were_here(1, 5), numbers.were_here(1, u64::MAX)), (0, 0, 0));
-    numbers.write_down(at(1, u64::MAX));
+    numbers.write_down(at(1, u64::MAX), NOW);
     assert_eq!((numbers.were_here(1, 5), numbers.were_here(1, u64::MAX), numbers.were_here(2, 5)), (0, 1, 0));
 }
 

@@ -22,6 +22,8 @@ const SEEN_STAY_MS: u64 = 7 * 86_400_000;
 const FIRST_SEEN: usize = 100;
 /// The starts of a watch that are written down.
 const MOST_STARTS: usize = 256;
+/// A start that is further ahead of the clock here is not a real one.
+const AHEAD_MS: u64 = 86_400_000;
 /// The ranges of numbers for one start. More than one range means that a number in between has not come yet.
 const MOST_RANGES: usize = 64;
 
@@ -42,7 +44,7 @@ pub enum Turn {
     Late,
     /// It was here, and may have gone since.
     Before,
-    /// Of a start so long ago that its numbers are no longer written down.
+    /// Of a start so long ago that its numbers are no longer written down. It is counted, and the watch of this server tells it.
     Forgotten,
 }
 
@@ -99,6 +101,8 @@ pub struct Numbers {
     /// In the order in which they came.
     kept: Vec<Short>,
     more: Option<More>,
+    /// How many alerts came from a start that is forgotten. It only rises.
+    unknown: u64,
 }
 
 impl Numbers {
@@ -118,7 +122,7 @@ impl Numbers {
         }
     }
 
-    fn write_down(&mut self, at: At) {
+    fn write_down(&mut self, at: At, now_ms: u64) {
         let place = self.starts.binary_search_by_key(&at.boot, |start| start.boot).unwrap_or_else(|place| {
             self.starts.insert(place, Start { boot: at.boot, seen: Vec::new() });
             place
@@ -140,7 +144,11 @@ impl Numbers {
         }
         *seen = joined;
         if self.starts.len() > MOST_STARTS {
-            self.forgotten = self.starts.remove(0).boot;
+            // Somebody with the key of the server can sign starts of the year 3000. They go first: otherwise the real watch would be unknown until then.
+            match self.starts.last() {
+                Some(last) if last.boot > now_ms.saturating_add(AHEAD_MS) => self.starts.truncate(MOST_STARTS),
+                Some(_) | None => self.forgotten = self.starts.remove(0).boot,
+            }
         }
     }
 
@@ -150,6 +158,16 @@ impl Numbers {
         let of_start = self.starts.iter().filter(|start| start.boot == boot).flat_map(|start| &start.seen);
         // both come from another server: any number is possible
         of_start.map(|(from, to)| (*to).min(count).saturating_add(1).saturating_sub((*from).max(1))).fold(0, u64::saturating_add)
+    }
+
+    /// An alert of a forgotten start came.
+    pub fn count_unknown(&mut self) {
+        self.unknown = self.unknown.saturating_add(1);
+    }
+
+    #[must_use]
+    pub fn unknown(&self) -> u64 {
+        self.unknown
     }
 
     #[must_use]
@@ -175,7 +193,7 @@ impl Numbers {
 
     /// Writes down an alert that has not been here. What becomes of it, and which kept ones go to make room.
     pub fn take(&mut self, new: Short, is_seen: &dyn Fn(At) -> bool) -> (How, Vec<At>) {
-        self.write_down(new.at);
+        self.write_down(new.at, new.came_ms);
         if self.kept.len() < MOST_ALERTS {
             self.kept.push(new);
             return (How::Kept, Vec::new());

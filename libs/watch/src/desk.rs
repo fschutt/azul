@@ -363,7 +363,11 @@ impl Desk {
             Turn::New => Order::InTurn,
             Turn::Late => Order::Late,
             Turn::Before => return Ok(Took { name, how: How::Before }),
-            Turn::Forgotten => return Err(NotTaken::Old),
+            Turn::Forgotten => {
+                numbers.count_unknown();
+                write_json(&self.numbers_file(&id), &numbers).map_err(|_| NotTaken::Disk)?;
+                return Err(NotTaken::Old);
+            }
         };
         let (how, out) = numbers.take(Short { at, weight: alert.weight(), came_ms: now_ms }, &|at| self.is_seen(&name_at(&id, at)));
         // the number is written last: a program that ends in between takes the alert once more, and loses none
@@ -425,6 +429,12 @@ impl Desk {
             }
             numbers
         })
+    }
+
+    /// How many alerts of a server came from a start of its watch that is no longer known here.
+    #[must_use]
+    pub fn of_unknown_start(&self, server: &str) -> u64 {
+        self.numbers(server).unknown()
     }
 
     /// The alerts that were only counted, by the id of their server.
