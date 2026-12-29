@@ -18,7 +18,7 @@ use std::{
 use azul_crypto::hash::{HashAlg, Hasher};
 
 use crate::{
-    fsio, git,
+    fsio, git, git_made,
     safe_tar,
     system::{self, Ended},
 };
@@ -192,7 +192,7 @@ impl Source for GitHub {
         let bench = Bench::new()?;
         let folder = bench.0.join("store.git");
         fs::create_dir(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
-        git::init(&folder, git::Made::Bare, git::Format::of(commit))?;
+        git_made::init(&folder, git_made::Made::Bare, git::Format::of(commit))?;
         let source = git::Source::public(&self.address(repository))?;
         let mut fetch = git::own_from(&folder, None, &source);
         fetch.args(["-c", "fetch.fsckObjects=true", "-c", "fetch.fsck.zeroPaddedFilemode=ignore"]).args(git::FETCH).args(["--no-tags", "--depth=1", "--", &source.address(), commit]);

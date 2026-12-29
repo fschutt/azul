@@ -74,15 +74,14 @@ fn another_host_is_not_github() {
 }
 
 fn facts(variables: &[(&str, &str)]) -> Facts {
-    let git = |args: &[&str]| match args[0] {
-        "remote" => Some("git@github.com:me/thing.git".to_string()),
-        "rev-parse" => Some("a".repeat(40)),
-        "symbolic-ref" => Some("refs/heads/main".to_string()),
-        "log" => Some("fix: it\n\nbody [skip ci]".to_string()),
-        _ => None,
+    let checkout = Checkout {
+        origin: Some("git@github.com:me/thing.git".to_string()),
+        commit: Some("a".repeat(40)),
+        branch: Some("refs/heads/main".to_string()),
+        message: Some("fix: it\n\nbody [skip ci]".to_string()),
     };
     let variables: Vec<(String, String)> = variables.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
-    Facts::read(&git, &|name| variables.iter().find(|(there, _)| there == name).map(|(_, value)| value.clone()))
+    Facts::read(checkout, &|name| variables.iter().find(|(there, _)| there == name).map(|(_, value)| value.clone()))
 }
 
 #[test]
@@ -129,9 +128,9 @@ fn an_event_that_is_not_in_the_table_has_no_part_that_is_said_to_be_missing() {
     queue.put(&mut context);
     assert!(context.get("github.event.action").is_unknown() && context.get("github.event.comment.body").is_unknown());
     // the message of a commit cannot name a secret
-    let git = |args: &[&str]| (args[0] == "log").then(|| "fix \u{1}KEY\u{2}".to_string());
+    let checkout = Checkout { message: Some("fix \u{1}KEY\u{2}".to_string()), ..Checkout::default() };
     let mut context = Context::new();
-    Facts::read(&git, &|_| None).put(&mut context);
+    Facts::read(checkout, &|_| None).put(&mut context);
     let message = context.get("github.event.head_commit.message").text().unwrap();
     assert!(!crate::expr::holds_secret(&message) && message.contains("KEY"), "{message:?}");
 }

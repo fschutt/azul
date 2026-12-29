@@ -1086,26 +1086,6 @@ impl Format {
     }
 }
 
-/// What a new repository is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Made {
-    /// For the files of the folder: it is the `.git` in it.
-    ForFiles,
-    /// The folder itself is the repository.
-    Bare,
-}
-
-/// Makes a repository of azci's own in `folder`, which has none.
-pub fn init(folder: &Path, made: Made, format: Format) -> Result<(), Trouble> {
-    let mut command = started(Reach::Nothing);
-    command.env("GIT_DEFAULT_REF_FORMAT", "files").env("GIT_DEFAULT_HASH", if format == Format::Sha256 { "sha256" } else { "sha1" });
-    command.arg("-C").arg(folder).args(["init", "-q", "--template="]);
-    if made == Made::Bare {
-        command.arg("--bare");
-    }
-    out(&mut command).map(|_| ())
-}
-
 /// git in a repository that azci has made itself, before anybody else could write to it. `folder` is the repository, `files` where its files are.
 pub fn own(folder: &Path, files: Option<&Path>) -> Command {
     in_own(Reach::Nothing, folder, files)

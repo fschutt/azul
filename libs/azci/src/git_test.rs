@@ -177,7 +177,7 @@ fn no_setting_of_a_repository_starts_a_program() {
     // what is fetched from it, and what it fetches from a repository like it
     let to = bench.0.join("to");
     fs::create_dir(&to).unwrap();
-    init(&to, Made::ForFiles, Format::Sha1).unwrap();
+    git_made::init(&to, git_made::Made::ForFiles, Format::Sha1).unwrap();
     let source = Source::here(&repo).unwrap();
     out(own_from(&to.join(".git"), Some(&to), &source).args(FETCH).args(["--", &source.address(), "HEAD"])).unwrap();
     out(own(&to.join(".git"), Some(&to)).args(["checkout", "-q", "--detach", &id])).unwrap();
@@ -642,7 +642,7 @@ fn the_version_of_git_is_known_or_it_is_too_old() {
 #[cfg(unix)]
 fn a_held_git_keeps_its_words_and_its_variables() {
     let bench = Bench::new("held");
-    init(&bench.0, Made::Bare, Format::Sha1).unwrap();
+    git_made::init(&bench.0, git_made::Made::Bare, Format::Sha1).unwrap();
     let words = |command: &Command| command.get_envs().map(|(name, value)| (name.to_owned(), value.map(OsStr::to_owned))).collect::<Vec<_>>();
     let mut open = own(&bench.0, None);
     open.args(["rev-parse", "--is-bare-repository"]);

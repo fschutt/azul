@@ -413,25 +413,41 @@ impl Keeper {
     }
 }
 
-/// The secrets whose value is an ordinary word that stands in the files of the repository or in its name: the name of an account, of a region. The
-/// values go to git over a pipe.
+/// The largest file that is looked through for a word.
+const LARGEST_READ: u64 = 64 << 20;
+
+/// The secrets whose value is an ordinary word that stands in the files of the repository or in its name: the name of an account, of a region. Example:
+/// `REGION=eu-central-1` stands in a script, so covering it in the log would only hide what everybody can read.
 fn words_of_the_repository(root: &Path, repository: &str, values: &Values) -> BTreeSet<String> {
     let is_word = |value: &str| value.len() <= 40 && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._/:@-".contains(&b));
-    values
-        .iter()
-        .map(|(name, value)| (name, value.trim()))
-        .filter(|(_, value)| !value.is_empty() && is_word(value) && (repository.contains(value) || stands_in_files(root, value)))
-        .map(|(name, _)| name.clone())
-        .collect()
+    let words: Vec<(&String, &str)> = values.iter().map(|(name, value)| (name, value.trim())).filter(|(_, value)| !value.is_empty() && is_word(value)).collect();
+    let (named, open): (Vec<_>, Vec<_>) = words.into_iter().partition(|(_, value)| repository.contains(value));
+    let in_files = standing_in_files(root, &open.iter().map(|(_, value)| *value).collect());
+    named.into_iter().chain(open.into_iter().filter(|(_, value)| in_files.contains(value))).map(|(name, _)| name.clone()).collect()
 }
 
-fn stands_in_files(root: &Path, value: &str) -> bool {
-    use std::{io::Write, process::Stdio};
-    let Ok(repository) = crate::git::Repository::at(root) else { return false };
-    let child = repository.command().args(["grep", "-F", "-q", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    let Ok(mut child) = child else { return false };
-    let sent = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(format!("{value}\n").as_bytes()).is_ok());
-    child.wait().is_ok_and(|status| status.success()) && sent
+/// Those of the words that a file has which git tracks in the checkout. A file that cannot be read, or that is larger than 64 MB, has none: a word that is
+/// not found stays a secret.
+fn standing_in_files<'a>(root: &Path, words: &BTreeSet<&'a str>) -> BTreeSet<&'a str> {
+    let mut open: Vec<(&str, gix::bstr::Finder<'_>)> = words.iter().map(|word| (*word, gix::bstr::Finder::new(*word))).collect();
+    let mut found = BTreeSet::new();
+    if open.is_empty() {
+        return found;
+    }
+    let files = crate::git::Repository::at(root).and_then(|repository| repository.files(crate::git_checkout::Which::Tracked)).unwrap_or_default();
+    for path in files {
+        let at = root.join(path);
+        // what a link leads to is not a file of the repository
+        if !std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST_READ) {
+            continue;
+        }
+        let Ok(content) = std::fs::read(&at) else { continue };
+        open.retain(|(word, finder)| finder.find(&content).is_none() || !found.insert(*word));
+        if open.is_empty() {
+            break;
+        }
+    }
+    found
 }
 
 /// The code of the run that this job belongs to.

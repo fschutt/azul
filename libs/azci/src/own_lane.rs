@@ -35,7 +35,7 @@ use crate::{
     end::{Cause, Full},
     export::Unknown,
     follow::{self, StepLine},
-    git,
+    git, git_made,
     git_read::{At, Order},
     job::{Job, Printed, Spec, State, Status, Store},
     job_run::{self, StepReport},
@@ -558,7 +558,7 @@ fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) ->
         remove_tree(&own)?;
     }
     private::make_folder(dir).map_err(|e| e.to_string())?;
-    git::init(dir, git::Made::ForFiles, git::Format::of(sha))?;
+    git_made::init(dir, git_made::Made::ForFiles, git::Format::of(sha))?;
     settle(&own, url, sha.len() == 64)?;
     if let Some(index) = &index {
         crate::fsio::write_whole(&own.join("index"), index)?;

@@ -128,6 +128,11 @@ impl Objects {
         gix::odb::at_opts(folder, KIND, None, options).map(Objects)
     }
 
+    /// The same objects for a function that wants to give them to other threads.
+    pub(crate) fn shared(&self) -> std::io::Result<gix::odb::Cache<gix::odb::store::Handle<std::sync::Arc<gix::odb::Store>>>> {
+        self.0.clone().into_arc()
+    }
+
     /// The content of an object that is a `kind` of at most `most` bytes. `path` is for the message.
     pub fn read(&self, id: Id, kind: ObjectKind, most: u64, path: &str) -> Result<Vec<u8>, Refused> {
         let (found, size) = self.about(id, path)?;

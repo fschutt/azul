@@ -35,8 +35,10 @@ use crate::{
 const LARGEST_OBJECT: u64 = 512 << 20;
 const LARGEST_COMMIT: u64 = 4 << 20;
 const LARGEST_FOLDER: u64 = 64 << 20;
-/// The most commits that are looked at for one question. Linux had 1.4 million in 2026.
+/// The most commits that are looked at for one question. Linux has more than a million.
 const MOST_COMMITS: usize = 20_000_000;
+/// The most objects that are taken along into another repository.
+const MOST_OBJECTS: usize = 40_000_000;
 /// How many tags lie on each other: git makes one.
 const MOST_TAGS: usize = 16;
 /// The most files and folders of one commit, the most bytes of all their paths, and the most folders in each other. The first two are for a commit that
@@ -66,6 +68,7 @@ pub enum NotRead {
     Refused(Refused),
     /// The commit has more files than are read, or longer paths.
     TooManyFiles(Id),
+    TooManyObjects(usize),
     /// Something on the disk cannot be read.
     Disk { at: PathBuf, why: String },
 }
@@ -83,6 +86,7 @@ impl fmt::Display for NotRead {
             NotRead::NotUtf8(name) => write!(to, "the name of a file is not UTF-8: {}", plain_text(name.as_bytes(), 300)),
             NotRead::Refused(why) => why.fmt(to),
             NotRead::TooManyFiles(id) => write!(to, "the commit {id} has more files than azci reads, or longer paths"),
+            NotRead::TooManyObjects(most) => write!(to, "the history has more than {most} objects"),
             NotRead::Disk { at, why } => write!(to, "{}: {why}", at.display()),
         }
     }
@@ -246,7 +250,7 @@ pub enum At {
 }
 
 impl At {
-    fn of(mode: u16, id: Id) -> At {
+    pub(crate) fn of(mode: u16, id: Id) -> At {
         match mode {
             0o100_644 | 0o100_664 => At::File(id),
             0o100_755 => At::Program(id),
@@ -300,7 +304,7 @@ pub enum Loose {
 /// A repository, open for questions.
 pub struct Reader {
     pub(crate) repository: gix::Repository,
-    objects: Objects,
+    pub(crate) objects: Objects,
     /// The commits whose history the clone was made without.
     cut: HashSet<Id>,
     /// What was read of the history already.
@@ -311,6 +315,14 @@ impl fmt::Debug for Reader {
     fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
         to.debug_struct("Reader").field("folder", &self.repository.git_dir()).field("files", &self.repository.workdir()).finish_non_exhaustive()
     }
+}
+
+/// Commits with all those before them ([`Reader::past`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Past {
+    pub commits: Vec<Id>,
+    /// Those of them whose own past the clone was made without.
+    pub cut: Vec<Id>,
 }
 
 /// The commits before one.
@@ -387,7 +399,7 @@ impl Reader {
     }
 
     /// The commit that an object is or that a tag is on.
-    fn commit_at(&self, start: Id) -> Result<Named, NotRead> {
+    pub(crate) fn commit_at(&self, start: Id) -> Result<Named, NotRead> {
         let mut id = start;
         for _ in 0..MOST_TAGS {
             match self.held(id)? {
@@ -521,6 +533,82 @@ impl Reader {
             }
         }
         Ok(walked)
+    }
+
+    /// Whether a commit names others before it, also when the clone lacks them.
+    pub fn has_past(&self, commit: Id) -> Result<bool, NotRead> {
+        match self.parents(commit)? {
+            Parents::Of(ids) => Ok(!ids.is_empty()),
+            Parents::Unknown(Unknown::Cut(_)) => Ok(true),
+            Parents::Unknown(Unknown::Missing(id)) => Err(NotRead::Missing(id)),
+        }
+    }
+
+    /// The commits that these ones have before them, and they themselves; and those among them whose own past the clone was made without.
+    pub fn past(&self, starts: &[Id]) -> Result<Past, NotRead> {
+        let (mut seen, mut past) = (HashSet::new(), Past::default());
+        let mut open: VecDeque<Id> = starts.iter().copied().collect();
+        while let Some(at) = open.pop_front() {
+            if !seen.insert(at) {
+                continue;
+            }
+            match self.parents(at)? {
+                Parents::Of(ids) => open.extend(ids),
+                Parents::Unknown(Unknown::Cut(_)) => past.cut.push(at),
+                Parents::Unknown(Unknown::Missing(id)) => return Err(NotRead::Missing(id)),
+            }
+            past.commits.push(at);
+        }
+        Ok(past)
+    }
+
+    /// All objects that belong to these ones, each once: of a tag what it is on, of a commit its folders and files, but not the commits before it. Each one
+    /// is there.
+    pub fn parts(&self, of: &[Id]) -> Result<Vec<Id>, NotRead> {
+        let mut seen: HashSet<Id> = HashSet::new();
+        let mut out: Vec<Id> = of.iter().copied().filter(|id| seen.insert(*id)).collect();
+        // the list grows while it is gone through
+        let mut next = 0;
+        while let Some(id) = out.get(next).copied() {
+            next += 1;
+            if out.len() > MOST_OBJECTS {
+                return Err(NotRead::TooManyObjects(MOST_OBJECTS));
+            }
+            match self.held(id)? {
+                Held::Missing => return Err(NotRead::Missing(id)),
+                Held::Here { kind: Kind::File, .. } => {}
+                Held::Here { kind: Kind::Commit, .. } => {
+                    let folder = self.folder_of(id)?;
+                    if seen.insert(folder) {
+                        out.push(folder);
+                    }
+                }
+                Held::Here { kind: Kind::Tag, .. } => {
+                    let text = self.bytes(id, ObjectKind::Tag, LARGEST_COMMIT)?;
+                    let on = gix::objs::TagRefIter::from_bytes(&text, KIND).target_id().map(Id::of).map_err(broken("a tag"))?;
+                    if seen.insert(on) {
+                        out.push(on);
+                    }
+                }
+                Held::Here { kind: Kind::Folder, .. } => {
+                    let data = self.bytes(id, ObjectKind::Tree, LARGEST_FOLDER)?;
+                    for entry in gix::objs::TreeRefIter::from_bytes(&data, KIND) {
+                        let entry = entry.map_err(broken("a folder"))?;
+                        let part = Id::of(entry.oid.to_owned());
+                        match At::of(entry.mode.value(), part) {
+                            // the commit of another repository
+                            At::Module(_) => {}
+                            _ => {
+                                if seen.insert(part) {
+                                    out.push(part);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Whether `old` is `later` or one of the commits before it.

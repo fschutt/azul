@@ -15,7 +15,10 @@ use std::{
 
 use gix::{
     bstr::{BStr, BString, ByteSlice},
-    filter::plumbing::pipeline::convert::ToGitOutcome,
+    filter::plumbing::{
+        driver::apply::Delay,
+        pipeline::convert::{to_worktree, ToGitOutcome, ToWorktreeOutcome},
+    },
     objs::Kind as ObjectKind,
     worktree::stack::state::attributes::Source,
 };
@@ -133,38 +136,15 @@ impl Repository {
         let reader = self.reader_of(Some(folder.as_path()))?;
         let files = reader.files_of(commit)?;
         let rules = Rules { starts: cfg!(unix) && self.settings.is_on("core", None, "filemode") != Some(false), links: cfg!(unix) && self.settings.is_on("core", None, "symlinks") != Some(false) };
-        let (mut folders, mut lines) = (Folders { top: folder, known: HashMap::new() }, None);
+        let mut looking = Looking::at(&reader, folder, commit, rules);
         for (path, at) in &files {
-            let is_same = match folders.at(path)? {
-                Lies::Nowhere => matches!(at, At::Module(_)),
-                Lies::BehindALink => false,
-                Lies::At(place, meta) => match at {
-                    At::Module(id) if meta.is_dir() => match others {
-                        Others::Count => fs::read_dir(&place).map_err(disk(&place))?.next().is_none(),
-                        Others::Overlook => module_at(&place, *id)? == Module::AsSaid,
-                    },
-                    At::Link(id) if meta.is_symlink() => {
-                        let to = fs::read_link(&place).map_err(disk(&place))?;
-                        let to = gix::path::to_unix_separators_on_windows(gix::path::into_bstr(to).map_err(broken("a link"))?);
-                        id_of(&to)? == *id
-                    }
-                    At::Link(id) if meta.is_file() && !rules.links => read(&place, meta.len())? == *id,
-                    At::File(id) | At::Program(id) if meta.is_file() && (!rules.starts || is_program(&meta) == matches!(at, At::Program(_))) => {
-                        read(&place, meta.len())? == *id || {
-                            if lines.is_none() {
-                                lines = Some(Lines::of(&reader, commit)?);
-                            }
-                            match &mut lines {
-                                Some(lines) => lines.make_it(path.as_ref(), &place, meta.len(), *id)?,
-                                None => false,
-                            }
-                        }
-                    }
-                    At::Module(_) | At::Link(_) | At::File(_) | At::Program(_) => false,
-                    At::Other(mode) => return Err(NotRead::Broken { what: path.to_string(), why: format!("it is no file, no folder and no link (mode {mode:o})") }.into()),
-                    // a path that is absent is in no list, and a folder is a part of others
-                    At::Absent | At::Folder(_) => false,
+            let is_same = match (at, looking.folders.at(path)?) {
+                (At::Module(_), Lies::Nowhere) => true,
+                (At::Module(id), Lies::At(place, meta)) if meta.is_dir() => match others {
+                    Others::Count => fs::read_dir(&place).map_err(disk(&place))?.next().is_none(),
+                    Others::Overlook => module_at(&place, *id)? == Module::AsSaid,
                 },
+                (_, lies) => looking.is_same(path, *at, lies)?,
             };
             if !is_same {
                 return Ok(Compared::Other(path.to_str_lossy().into_owned()));
@@ -178,26 +158,68 @@ impl Repository {
 }
 
 /// What the settings of a repository say about the disk that it lies on.
-struct Rules {
+pub(crate) struct Rules {
     /// A file is marked when it can be started.
-    starts: bool,
+    pub(crate) starts: bool,
     /// A link is a link. Else it is a file with the way as its text.
-    links: bool,
+    pub(crate) links: bool,
+}
+
+/// A folder that is compared with a commit, file by file.
+pub(crate) struct Looking<'a> {
+    reader: &'a Reader,
+    commit: Id,
+    rules: Rules,
+    pub(crate) folders: Folders<'a>,
+    /// Read when the first file has other bytes than the commit.
+    lines: Option<Lines<'a>>,
+}
+
+impl<'a> Looking<'a> {
+    pub(crate) fn at(reader: &'a Reader, folder: &'a Path, commit: Id, rules: Rules) -> Looking<'a> {
+        Looking { reader, commit, rules, folders: Folders { top: folder, known: HashMap::new() }, lines: None }
+    }
+
+    /// Whether the file or the link that lies there is the one of the commit. A submodule is never one.
+    pub(crate) fn is_same(&mut self, path: &BString, at: At, lies: Lies) -> Result<bool, NotRead> {
+        let Lies::At(place, meta) = lies else { return Ok(false) };
+        Ok(match at {
+            At::Link(id) if meta.is_symlink() => {
+                let to = fs::read_link(&place).map_err(disk(&place))?;
+                let to = gix::path::to_unix_separators_on_windows(gix::path::into_bstr(to).map_err(broken("a link"))?);
+                id_of(&to)? == id
+            }
+            At::Link(id) if meta.is_file() && !self.rules.links => read(&place, meta.len())? == id,
+            At::File(id) | At::Program(id) if meta.is_file() && (!self.rules.starts || is_program(&meta) == matches!(at, At::Program(_))) => {
+                read(&place, meta.len())? == id || {
+                    let lines = match self.lines.take() {
+                        Some(lines) => lines,
+                        None => Lines::of(self.reader, self.commit, Source::WorktreeThenIdMapping)?,
+                    };
+                    self.lines.insert(lines).make_it(path.as_ref(), &place, meta.len(), id)?
+                }
+            }
+            At::Module(_) | At::Link(_) | At::File(_) | At::Program(_) => false,
+            At::Other(mode) => return Err(NotRead::Broken { what: path.to_string(), why: format!("it is no file, no folder and no link (mode {mode:o})") }),
+            // a path that is absent is in no list, and a folder is a part of others
+            At::Absent | At::Folder(_) => false,
+        })
+    }
 }
 
 #[cfg(unix)]
-fn is_program(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_program(meta: &fs::Metadata) -> bool {
     // git looks at the right of the owner
     std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o100 != 0
 }
 
 #[cfg(not(unix))]
-fn is_program(_meta: &fs::Metadata) -> bool {
+pub(crate) fn is_program(_meta: &fs::Metadata) -> bool {
     false
 }
 
 /// Where a path of a commit lies on the disk.
-enum Lies {
+pub(crate) enum Lies {
     Nowhere,
     /// A folder on the way is a link: what lies there is not in this checkout.
     BehindALink,
@@ -205,7 +227,7 @@ enum Lies {
 }
 
 /// The folders of a checkout that were looked at.
-struct Folders<'a> {
+pub(crate) struct Folders<'a> {
     top: &'a Path,
     known: HashMap<BString, Is>,
 }
@@ -231,7 +253,7 @@ fn on_disk(top: &Path, path: &BStr) -> Result<PathBuf, NotRead> {
 }
 
 impl Folders<'_> {
-    fn at(&mut self, path: &BString) -> Result<Lies, NotRead> {
+    pub(crate) fn at(&mut self, path: &BString) -> Result<Lies, NotRead> {
         for (end, _) in path.iter().enumerate().filter(|(_, sign)| **sign == b'/') {
             let above = path[..end].as_bstr();
             let is = match self.known.get(above) {
@@ -283,17 +305,32 @@ fn read(at: &Path, size: u64) -> Result<Id, NotRead> {
 }
 
 /// What `.gitattributes` and the settings say about the lines of files.
-struct Lines<'a> {
+pub(crate) struct Lines<'a> {
     pipeline: gix::filter::Pipeline<'a>,
     index: gix::index::File,
 }
 
 impl<'a> Lines<'a> {
-    fn of(reader: &'a Reader, commit: Id) -> Result<Lines<'a>, NotRead> {
+    /// `from`: whether the `.gitattributes` of the folder count, or those of the commit alone.
+    pub(crate) fn of(reader: &'a Reader, commit: Id, from: Source) -> Result<Lines<'a>, NotRead> {
         let what = "the attributes of the files";
         let index = reader.repository.index_from_tree(reader.folder_of(commit)?.raw()).map_err(broken("the files of the commit"))?;
-        let stack = reader.repository.attributes_only(&index, Source::WorktreeThenIdMapping).map_err(broken(what))?.detach();
+        let stack = reader.repository.attributes_only(&index, from).map_err(broken(what))?.detach();
         Ok(Lines { pipeline: gix::filter::Pipeline::new(&reader.repository, stack).map_err(broken(what))?, index })
+    }
+
+    /// The bytes that a file of the commit has on this disk.
+    pub(crate) fn on_disk(&mut self, path: &str, content: Vec<u8>) -> Result<Vec<u8>, String> {
+        if content.len() as u64 > LARGEST_TEXT {
+            return Ok(content);
+        }
+        let options = to_worktree::Options { can_delay: Delay::Forbid, unknown_encoding: to_worktree::UnknownEncoding::Ignore };
+        let made = match self.pipeline.convert_to_worktree(&content, path.into(), options).map_err(|e| e.to_string())? {
+            ToWorktreeOutcome::Buffer(made) => Some(made.to_vec()),
+            // the settings here name no program
+            ToWorktreeOutcome::Unchanged(_) | ToWorktreeOutcome::Process(_) => None,
+        };
+        Ok(made.unwrap_or(content))
     }
 
     /// Whether git would make `id` of the file at `place`.

@@ -21,6 +21,7 @@ use crate::{
     azci_json::{self, File},
     git::{self, Reached, Repository, Trouble},
     git_checkout::{Compared, Others},
+    git_made,
     git_read::{At, Change, Content, Head, Held, History, Last, Leads, Named, NotRead, Order},
     git_wire::Id,
 };
@@ -221,7 +222,7 @@ impl Branches {
         let folder = crate::approval::own_folder(store, repository);
         if std::fs::symlink_metadata(folder.join("HEAD")).is_err() {
             crate::private::make_folder(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
-            git::init(&folder, git::Made::Bare, git::Format::of(commit))?;
+            git_made::init(&folder, git_made::Made::Bare, git::Format::of(commit))?;
         }
         Ok(Branches { repository: Repository::at(&folder)?, folder, kept: Kept::Alone, address, others: None, scratch: store.join("branches").join("scratch") })
     }

@@ -81,10 +81,11 @@ fn a_command_opens_its_own_hosts_and_those_of_the_lock_files() {
 
 #[test]
 fn only_small_files_that_say_something_are_written_down() {
-    for (mode, path, size, wanted) in [
-        ("100644", ".github/workflows/a.yml", 9, true), ("100755", "tools/get", 9, true), ("100644", "tools/get", 9, false), ("120000", "a.sh", 9, false), ("100644", "a.sh", 2 << 20, false),
-        ("100644", "x/package-lock.json", 9 << 20, true), ("100644", "photo.png", 9, false),
+    let (file, program, link) = (What::File(crate::git_wire::Id::NONE), What::Program(crate::git_wire::Id::NONE), What::Link("b.sh".to_string()));
+    for (what, path, size, wanted) in [
+        (&file, ".github/workflows/a.yml", 9, true), (&program, "tools/get", 9, true), (&file, "tools/get", 9, false), (&link, "a.sh", 9, false), (&file, "a.sh", 2 << 20, false),
+        (&file, "x/package-lock.json", 9 << 20, true), (&file, "photo.png", 9, false),
     ] {
-        assert_eq!(says_something(mode, path, size), wanted, "{path}");
+        assert_eq!(says_something(what, path, size), wanted, "{path}");
     }
 }

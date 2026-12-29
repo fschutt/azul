@@ -4,7 +4,7 @@
 //! made here and opened once, every folder below it is opened from the one above it, and none is opened through a link. Example: a commit has the link
 //! `a -> /home/me` and the file `a/.bashrc`. Even if both got as far as this file, `a` is made as a folder, and the link finds its name taken.
 //!
-//! The files are as the commit has them: no filter of `.gitattributes` runs, and no line gets another end. Links are written last. On Windows a link is a
+//! No filter of `.gitattributes` runs, and a line gets another end only where the caller says so ([`Ends`]). Links are written last. On Windows a link is a
 //! file with the target as its text, as git writes it there without the right to make links.
 
 use std::{
@@ -49,10 +49,18 @@ impl fmt::Display for NotWritten {
 /// The largest file that is written.
 const LARGEST_FILE: u64 = 512 << 20;
 
+/// What the content of a file becomes on this disk: `* text eol=crlf` in a `.gitattributes` gives its lines another end.
+pub type Ends<'a> = dyn FnMut(&str, Vec<u8>) -> Result<Vec<u8>, String> + 'a;
+
+/// The files as the commit has them.
+pub fn as_they_are(_path: &str, content: Vec<u8>) -> Result<Vec<u8>, String> {
+    Ok(content)
+}
+
 /// Writes the files of `tree` into the folder `to`, which is made here. A submodule is an empty folder. After an error the folder is gone.
 pub fn write(objects: &Objects, tree: &Tree, to: &Path, time: Duration) -> Result<(), NotWritten> {
     place::make(to).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { NotWritten::Taken(to.to_path_buf()) } else { NotWritten::Disk { at: to.to_path_buf(), why: e.to_string() } })?;
-    written(objects, tree, to, time).inspect_err(|_| {
+    write_into(objects, tree, to, time, &mut as_they_are).inspect_err(|_| {
         // drop: the caller hears of the first error, and the folder was made here
         let _ = std::fs::remove_dir_all(to);
     })
@@ -67,7 +75,8 @@ enum Pass {
     LinksAndModules,
 }
 
-fn written(objects: &Objects, tree: &Tree, to: &Path, time: Duration) -> Result<(), NotWritten> {
+/// The same into a folder that is there. What lies in it stays, and none of it is written over or gone into: a name that is taken is an error.
+pub fn write_into(objects: &Objects, tree: &Tree, to: &Path, time: Duration, ends: &mut Ends<'_>) -> Result<(), NotWritten> {
     let until = Instant::now() + time;
     let top = place::Folder::open(to).map_err(|e| NotWritten::Disk { at: to.to_path_buf(), why: e.to_string() })?;
     for pass in [Pass::Files, Pass::LinksAndModules] {
@@ -102,7 +111,10 @@ fn written(objects: &Objects, tree: &Tree, to: &Path, time: Duration) -> Result<
                 way.push((folder, next));
             }
             let folder = way.last().map_or(&top, |(_, folder)| folder);
-            let content = |id: &Id| objects.read(*id, ObjectKind::Blob, LARGEST_FILE, path).map_err(NotWritten::Object);
+            let mut content = |id: &Id| {
+                let bytes = objects.read(*id, ObjectKind::Blob, LARGEST_FILE, path).map_err(NotWritten::Object)?;
+                ends(path, bytes).map_err(|why| NotWritten::Disk { at: to.join(path), why })
+            };
             match what {
                 What::File(id) => folder.file(name, &content(id)?, place::Starts::No),
                 What::Program(id) => folder.file(name, &content(id)?, place::Starts::Yes),

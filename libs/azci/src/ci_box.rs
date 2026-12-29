@@ -147,11 +147,10 @@ fn link_inside(root: &Path) -> Result<Option<PathBuf>, String> {
 /// Makes the checkout a git folder whose index names every file: a job copies the files that git knows. The settings of the user of this
 /// machine are left out, and no content goes into the git folder.
 fn make_checkout(src: &Path) -> Result<(), String> {
-    crate::git::init(src, crate::git::Made::ForFiles, crate::git::Format::Sha1)?;
-    // git: files without a repository among them, which are looked for before
-    crate::git::out(crate::git::own(&src.join(".git"), Some(src)).args(["add", "-f", "-N", "."]))?;
-    // on no branch: the name of the branch that `git init` picks would pass for the ref of a run whose ref is not known
-    fs::write(src.join(".git/HEAD"), format!("{}\n", "0".repeat(40))).map_err(|e| format!("the checkout of the job: {e}"))
+    let new = crate::git_made::init(src, crate::git_made::Made::ForFiles, crate::git::Format::Sha1)?;
+    new.name_all(src)?;
+    // on no branch: the name of the one that a new repository is on would pass for the ref of a run whose ref is not known
+    Ok(new.on_commit(crate::git_wire::Id::NONE)?)
 }
 
 /// Makes the folder of the job from the files that `fill` writes and starts the process that watches it. `secrets` are the packed

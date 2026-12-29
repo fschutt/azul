@@ -11,6 +11,7 @@ use crate::{
     expr::{Context, Value as Expr},
     forge_source::place_of,
     git::Repository,
+    git_read::Head,
 };
 
 /// Where `$GITHUB_ENV`, `$GITHUB_OUTPUT` and `$GITHUB_STEP_SUMMARY` point: in the job's sandbox, outside its
@@ -71,23 +72,46 @@ pub struct Facts {
     host: Option<String>,
 }
 
+/// What the git of a checkout says about it. A part that it does not say is not there: a folder without git has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Checkout {
+    /// The address of the remote `origin`.
+    pub origin: Option<String>,
+    pub commit: Option<String>,
+    /// The whole name of the branch: `refs/heads/main`.
+    pub branch: Option<String>,
+    /// The message of the commit.
+    pub message: Option<String>,
+}
+
+impl Checkout {
+    pub fn of(folder: &Path) -> Checkout {
+        let Ok(repository) = Repository::at(folder) else { return Checkout::default() };
+        let origin = repository.address("origin").ok();
+        let Ok(reader) = repository.reader() else { return Checkout { origin, ..Checkout::default() } };
+        let (branch, commit) = match reader.head() {
+            Ok(Head::Branch { name, commit }) => (Some(name), Some(commit)),
+            Ok(Head::Commit(commit)) => (None, Some(commit)),
+            Ok(Head::Unborn(name)) => (Some(name), None),
+            Err(_) => (None, None),
+        };
+        Checkout { origin, commit: commit.map(|id| id.to_string()), branch, message: commit.and_then(|id| reader.message(id).ok()) }
+    }
+}
+
 impl Facts {
     /// Reads the checkout and the variables of this process. Inside a run on GitHub its variables know better than the checkout.
     pub fn of(checkout: &Path) -> Facts {
-        let repository = Repository::at(checkout).ok();
-        let git = |args: &[&str]| repository.as_ref()?.line(args).ok();
-        Facts::read(&git, &|name| std::env::var(name).ok())
+        Facts::read(Checkout::of(checkout), &|name| std::env::var(name).ok())
     }
 
     /// [`Facts::of`] for a job of a workflow: the event and the ref are those that `azci run` says. A runner of GitHub that carries this one job
     /// (`azci job --forge`) has an event and a branch of its own, which say nothing of the file.
     pub fn of_job(checkout: &Path) -> Facts {
-        let repository = Repository::at(checkout).ok();
-        let git = |args: &[&str]| repository.as_ref()?.line(args).ok();
-        Facts::read(&git, &|name| of_a_run(name, &|name| std::env::var(name).ok()))
+        Facts::read(Checkout::of(checkout), &|name| of_a_run(name, &|name| std::env::var(name).ok()))
     }
 
-    pub fn read(git: &dyn Fn(&[&str]) -> Option<String>, variable: &dyn Fn(&str) -> Option<String>) -> Facts {
+    pub fn read(checkout: Checkout, variable: &dyn Fn(&str) -> Option<String>) -> Facts {
         let mut facts = Facts::default();
         let given = |name: &str| variable(name).filter(|value| !value.is_empty() && !value.contains(char::is_control));
         for name in ["repository", "sha", "ref", "ref_name", "event_name", "head_ref", "base_ref", "actor", "triggering_actor", "server_url", "api_url", "graphql_url", "run_id", "run_number", "run_attempt"] {
@@ -95,7 +119,7 @@ impl Facts {
                 facts.set(name, value);
             }
         }
-        let origin = git(&["remote", "get-url", "origin"]).and_then(|url| place_of(&url));
+        let origin = checkout.origin.as_deref().and_then(place_of);
         if let Some((host, path)) = &origin {
             facts.host = Some(host.clone());
             facts.fill("repository", || Some(path.clone()));
@@ -105,8 +129,8 @@ impl Facts {
                 facts.fill("graphql_url", || Some("https://api.github.com/graphql".to_string()));
             }
         }
-        facts.fill("sha", || git(&["rev-parse", "--verify", "-q", "HEAD"]));
-        facts.fill("ref", || git(&["symbolic-ref", "-q", "HEAD"]));
+        facts.fill("sha", || checkout.commit);
+        facts.fill("ref", || checkout.branch);
         let reference = facts.field("ref").map(str::to_string);
         facts.fill("ref_name", || reference.as_deref().map(ref_name));
         facts.fill("ref_type", || {
@@ -121,7 +145,7 @@ impl Facts {
             crate::job::Code::parse(&folder).map(|code| code.value().to_string())
         });
         facts.fill("run_attempt", || Some("1".to_string()));
-        facts.message = git(&["log", "-1", "--format=%B"]).filter(|text| !text.is_empty()).map(|text| crate::ci_secrets::foreign(&text));
+        facts.message = checkout.message.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()).map(|text| crate::ci_secrets::foreign(&text));
         facts.event = given(EVENT_FILE).and_then(|file| crate::fsio::read_text_capped(Path::new(&file), LARGEST_EVENT).ok()).and_then(|text| serde_json::from_str(&text).ok()).filter(Value::is_object);
         if let Some(event) = facts.event.clone() {
             let pull = &event["pull_request"];

@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::{
     door::{Asked, Provided, Reply},
     door_http::Answer,
-    git,
+    git, git_made,
     github_api::{broken, Local, Said},
     github_kept::REFS,
 };
@@ -234,7 +234,7 @@ impl Local {
         let format = self.git_line(&["rev-parse", "--show-object-format"]).unwrap_or_else(|| "sha1".to_string());
         if !depot.join("HEAD").is_file() {
             crate::private::make_folder(&depot).map_err(|e| failed(&depot, &e))?;
-            git::init(&depot, git::Made::Bare, if format == "sha256" { git::Format::Sha256 } else { git::Format::Sha1 }).map_err(|why| broken(why.to_string()))?;
+            git_made::init(&depot, git_made::Made::Bare, if format == "sha256" { git::Format::Sha256 } else { git::Format::Sha1 }).map_err(|why| broken(why.to_string()))?;
         }
         // written each time: what stands there is never what a job has put there
         let (version, extension) = if format == "sha256" { (1, "[extensions]\n\tobjectformat = sha256\n") } else { (0, "") };

@@ -46,6 +46,9 @@ impl fmt::Display for NoId {
 }
 
 impl Id {
+    /// 40 zeros: no object has this name.
+    pub const NONE: Id = Id(gix::ObjectId::null(KIND));
+
     pub fn read(text: &str) -> Result<Id, NoId> {
         let is_hex = text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
         match text.len() {
@@ -558,13 +561,20 @@ impl<'a> Server<'a> {
         }
     }
 
+    /// The commit or the tag that a name means there: a whole one (`refs/pull/7/head`), a tag before a branch of the same name, or `HEAD`.
+    pub fn find(&self, name: &str) -> Result<Option<Named>, Fault> {
+        let places = [name.to_string(), format!("refs/{name}"), format!("refs/tags/{name}"), format!("refs/heads/{name}")];
+        let there = self.names(&places.each_ref().map(String::as_str))?;
+        Ok(places.iter().find_map(|place| there.iter().find(|named| named.name == *place)).cloned())
+    }
+
     /// Fetches into the repository `into` (the folder with `objects`). Its refs stay as they are: whoever asked sets one when what came is judged.
     pub fn fetch(&self, ask: &Ask, into: &Path) -> Result<Got, Fault> {
         let incoming = Incoming::below(&into.join("objects"))?;
         let pack = incoming.0.join("sent");
         let (shallow, whole) = self.pack(ask, &pack)?;
         measured(&pack, &self.limits, self.until)?;
-        let made = self.indexed(&pack, &incoming.0)?;
+        let made = indexed(&pack, &incoming.0, &self.limits, self.until)?;
         let index = gix_pack::index::File::at(&made.1, KIND).map_err(garbled)?;
         if let Some(id) = ask.wants.iter().find(|id| index.lookup(id.raw()).is_none()) {
             return Err(Fault::Lacks(*id));
@@ -573,21 +583,7 @@ impl<'a> Server<'a> {
         drop(index);
         // the list of commits without their history first: a reader that sees the new commits has to know where they end
         shallow_with(into, &shallow, &whole)?;
-        let place = into.join("objects/pack");
-        fs::create_dir_all(&place).map_err(disk(&place))?;
-        let name = made.0.file_stem().unwrap_or_default().to_os_string();
-        let to = |ending: &str| place.join(&name).with_extension(ending);
-        if ask.files == Files::None {
-            // git leaves this mark at a pack from which files were left out: without it `git fsck` calls the repository damaged
-            fs::write(to("promisor"), "").map_err(disk(&place))?;
-        }
-        // the pack before its index: git looks for the index and then opens the pack
-        for (from, ending) in [(&made.0, "pack"), (&made.1, "idx")] {
-            let to = to(ending);
-            if !to.is_file() {
-                fs::rename(from, &to).map_err(disk(&to))?;
-            }
-        }
+        placed(&made, into, ask.files)?;
         Ok(Got { objects })
     }
 
@@ -669,27 +665,51 @@ impl<'a> Server<'a> {
         }
     }
 
-    /// Writes the index of the pack: the pack and its index, in `folder`.
-    fn indexed(&self, pack: &Path, folder: &Path) -> Result<(PathBuf, PathBuf), Fault> {
-        let mut from = BufReader::new(fs::File::open(pack).map_err(disk(pack))?);
-        let stop = AtomicBool::new(false);
-        let options = gix_pack::bundle::write::Options { alloc_limit_bytes: Some(usize::try_from(self.limits.object).unwrap_or(usize::MAX)), ..Default::default() };
-        let left = self.left()?;
-        let done = std::thread::scope(|scope| {
-            let (ended, waits) = std::sync::mpsc::channel::<()>();
-            let stop = &stop;
-            scope.spawn(move || {
-                if waits.recv_timeout(left) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                    stop.store(true, Ordering::Relaxed);
-                }
-            });
-            // the thread above ends with this closure, because `ended` goes with it
-            let _ended = ended;
-            gix_pack::Bundle::write_to_directory(&mut from, Some(folder), &mut gix::progress::Discard, stop, None::<gix::odb::Handle>, KIND, options)
-        });
-        let done = done.map_err(|e| if stop.load(Ordering::Relaxed) { Fault::TooLate(self.limits.time) } else { garbled(e) })?;
-        done.data_path.zip(done.index_path).ok_or_else(|| garbled("the pack is empty"))
+}
+
+/// Reads the pack to its end, checks each object of it and writes its index: the pack and its index, in `folder`.
+pub(crate) fn indexed(pack: &Path, folder: &Path, limits: &Limits, until: Instant) -> Result<(PathBuf, PathBuf), Fault> {
+    let mut from = BufReader::new(fs::File::open(pack).map_err(disk(pack))?);
+    let stop = AtomicBool::new(false);
+    let options = gix_pack::bundle::write::Options { alloc_limit_bytes: Some(usize::try_from(limits.object).unwrap_or(usize::MAX)), ..Default::default() };
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Fault::TooLate(limits.time));
     }
+    let done = std::thread::scope(|scope| {
+        let (ended, waits) = std::sync::mpsc::channel::<()>();
+        let stop = &stop;
+        scope.spawn(move || {
+            if waits.recv_timeout(left) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        // the thread above ends with this closure, because `ended` goes with it
+        let _ended = ended;
+        gix_pack::Bundle::write_to_directory(&mut from, Some(folder), &mut gix::progress::Discard, stop, None::<gix::odb::Handle>, KIND, options)
+    });
+    let done = done.map_err(|e| if stop.load(Ordering::Relaxed) { Fault::TooLate(limits.time) } else { garbled(e) })?;
+    done.data_path.zip(done.index_path).ok_or_else(|| garbled("the pack is empty"))
+}
+
+/// Gives a pack and its index their place in the repository `into`.
+pub(crate) fn placed(made: &(PathBuf, PathBuf), into: &Path, files: Files) -> Result<(), Fault> {
+    let place = into.join("objects/pack");
+    fs::create_dir_all(&place).map_err(disk(&place))?;
+    let name = made.0.file_stem().unwrap_or_default().to_os_string();
+    let to = |ending: &str| place.join(&name).with_extension(ending);
+    if files == Files::None {
+        // git leaves this mark at a pack from which files were left out: without it `git fsck` calls the repository damaged
+        fs::write(to("promisor"), "").map_err(disk(&place))?;
+    }
+    // the pack before its index: git looks for the index and then opens the pack
+    for (from, ending) in [(&made.0, "pack"), (&made.1, "idx")] {
+        let to = to(ending);
+        if !to.is_file() {
+            fs::rename(from, &to).map_err(disk(&to))?;
+        }
+    }
+    Ok(())
 }
 
 /// How much of the history comes.
@@ -731,10 +751,10 @@ pub struct Got {
 // what came, before it counts
 
 /// A folder beside the objects for what is not judged yet. It goes with this value.
-struct Incoming(PathBuf);
+pub(crate) struct Incoming(pub(crate) PathBuf);
 
 impl Incoming {
-    fn below(objects: &Path) -> Result<Incoming, Fault> {
+    pub(crate) fn below(objects: &Path) -> Result<Incoming, Fault> {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_nanos());
         for number in 0..100 {
             // git takes a folder of this name away when it is old (`git gc`)
@@ -820,7 +840,7 @@ pub fn shallow_of(repository: &Path) -> Result<Vec<Id>, Fault> {
 }
 
 /// Adds the commits `more` to that list and takes `whole` from it.
-fn shallow_with(repository: &Path, more: &[Id], whole: &[Id]) -> Result<(), Fault> {
+pub(crate) fn shallow_with(repository: &Path, more: &[Id], whole: &[Id]) -> Result<(), Fault> {
     if more.is_empty() && whole.is_empty() {
         return Ok(());
     }

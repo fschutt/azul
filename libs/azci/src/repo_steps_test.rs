@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fs, process::Command};
 
 use super::*;
 use crate::scratch::Scratch;
@@ -17,7 +17,9 @@ fn at(folder: &Path) -> Command {
 }
 
 fn git(command: &mut Command) -> Result<String, String> {
-    run(command)
+    let out = command.output().map_err(|e| e.to_string())?;
+    let said = String::from_utf8_lossy(if out.status.success() { &out.stdout } else { &out.stderr }).trim().to_string();
+    if out.status.success() { Ok(said) } else { Err(said) }
 }
 
 fn with(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -130,7 +132,7 @@ fn the_history_comes_when_it_is_asked_for_and_a_folder_below_gets_the_files() {
 }
 
 #[test]
-fn a_checkout_that_git_cannot_read_is_an_error_with_the_words_of_git() {
+fn a_checkout_without_a_repository_is_an_error_that_names_it() {
     let work = scratch("no-root");
     let why = give(Path::new("/there-is-no-such-checkout"), &work, false).unwrap_err();
     assert!(why.contains("/there-is-no-such-checkout"), "{why}");
@@ -161,4 +163,68 @@ fn a_repository_or_a_link_that_a_step_left_there_is_never_used() {
     std::os::unix::fs::symlink(&*outside, work.join(".git")).unwrap();
     give(&root, &work, false).unwrap();
     assert_eq!(fs::read_dir(&*outside).unwrap().count(), 0);
+}
+
+#[test]
+fn a_job_with_the_history_has_the_tags_and_git_finds_no_fault_in_it() {
+    let (root, work) = (scratch("tags-root"), scratch("tags-work"));
+    checkout(&root);
+    let run = |args: &[&str]| git(at(&root).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "tag.gpgsign=false"]).args(args)).unwrap();
+    run(&["tag", "light", "HEAD~1"]);
+    run(&["tag", "-a", "-m", "a tag with a text", "v/1", "HEAD"]);
+    // one on a branch that the commit of the run does not have
+    run(&["checkout", "-q", "--orphan", "side"]);
+    run(&["commit", "-q", "-m", "side"]);
+    run(&["tag", "side-1"]);
+    run(&["checkout", "-q", "main"]);
+    run(&["gc", "-q"]);
+    fs::copy(root.join("a.txt"), work.join("a.txt")).unwrap();
+    give(&root, &work, true).unwrap();
+    let ask = |args: &[&str]| git(at(&work).args(args)).unwrap();
+    assert_eq!(ask(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/tags"]), run(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/tags"]));
+    assert_eq!(ask(&["describe"]), "v/1");
+    assert_eq!(ask(&["log", "--format=%s", "side-1"]), "side");
+    assert_eq!(ask(&["for-each-ref", "refs/remotes", "refs/heads"]).lines().count(), 1, "no other branch of the clone is told");
+    assert_eq!(ask(&["fsck", "--full", "--strict"]), "");
+    assert_eq!(ask(&["status", "--porcelain"]), "");
+    // the login of the clone is in no file of it
+    let config = fs::read_to_string(work.join(".git/config")).unwrap();
+    assert!(!config.contains("pass") && config.contains("https://github.com/acme/widgets"), "{config}");
+}
+
+#[test]
+fn the_end_of_a_history_that_was_cut_is_told() {
+    let (root, work, whole) = (scratch("cut-root"), scratch("cut-work"), scratch("cut-whole"));
+    checkout(&whole);
+    git(Command::new("git").args(["clone", "-q", "--depth=1"]).arg(format!("file://{}", whole.display())).arg(root.join("c"))).unwrap();
+    let root = root.join("c");
+    for history in [false, true] {
+        fs::copy(root.join("a.txt"), work.join("a.txt")).unwrap();
+        give(&root, &work, history).unwrap();
+        assert_eq!(git(at(&work).args(["rev-list", "--count", "HEAD"])).unwrap(), "1");
+        assert_eq!(git(at(&work).args(["rev-parse", "--is-shallow-repository"])).unwrap(), "true");
+        assert_eq!(git(at(&work).args(["fsck", "--full"])).unwrap(), "");
+    }
+}
+
+#[test]
+fn another_checkout_takes_the_place_of_what_lay_in_its_folder() {
+    let (root, work) = (scratch("over-root"), scratch("over-work"));
+    checkout(&root);
+    fs::write(root.join(".gitattributes"), "*.bat text eol=crlf\n").unwrap();
+    fs::write(root.join("run.bat"), "a\nb\n").unwrap();
+    git(at(&root).args(["add", "."])).unwrap();
+    git(at(&root).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "three"])).unwrap();
+    fs::create_dir_all(work.join("sub/old")).unwrap();
+    fs::write(work.join("sub/old/file"), "x").unwrap();
+    fs::write(work.join("beside"), "x").unwrap();
+    let other = Other { repository: "this repository".to_string(), local: Some(root.to_path_buf()), reference: "main".to_string(), path: "sub".to_string(), whole: false };
+    let commit = fetch(&other, &work).unwrap();
+    assert_eq!(commit, git(at(&root).args(["rev-parse", "HEAD"])).unwrap());
+    assert!(!work.join("sub/old").exists() && work.join("beside").is_file());
+    // the ends of the lines are those that git gives them
+    assert_eq!(fs::read(work.join("sub/run.bat")).unwrap(), b"a\r\nb\r\n");
+    assert_eq!(git(at(&work.join("sub")).args(["status", "--porcelain"])).unwrap(), "");
+    // the index knows the files, so git needs not read them again
+    assert!(git(at(&work.join("sub")).args(["ls-files", "--debug", "a.txt"])).unwrap().contains("size: 4"));
 }

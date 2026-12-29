@@ -5,11 +5,20 @@
 //! read, never the ones that it brings.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
-use crate::{azci_generate, ci_ref::RunRef, workflow};
+use gix::bstr::ByteSlice;
+
+use crate::{
+    azci_generate,
+    ci_ref::RunRef,
+    git_files, git_made,
+    git_read::{At, Held},
+    git_tree::{Tree, What},
+    workflow,
+};
 
 /// The files of another commit that are written down to be read, together and each.
 const MOST_FILES: usize = 50_000;
@@ -17,6 +26,8 @@ const LARGEST_SCRIPT: u64 = 1 << 20;
 const LARGEST_LOCK: u64 = 64 << 20;
 const MOST_BYTES: u64 = 512 << 20;
 const LEFT: std::time::Duration = std::time::Duration::from_secs(3600);
+/// How long the writing of them may take.
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Derived {
@@ -92,28 +103,30 @@ impl Commit {
 
     fn write(store: &Path, root: &Path, commit: &str) -> Result<Commit, String> {
         let repository = crate::git::Repository::at(root)?;
-        let list = repository.out(&["ls-tree", "-r", "-l", "-z", commit])?;
-        let (mut names, mut bytes) = (String::new(), 0);
-        for line in list.split(|b| *b == 0) {
+        let reader = repository.reader()?;
+        let (mut files, mut bytes) = (BTreeMap::new(), 0);
+        for (path, at) in reader.files_of(repository.commit(commit)?)? {
             // a name that is no text is none of a script that a workflow starts
-            let Ok(line) = std::str::from_utf8(line) else { continue };
-            let Some((about, path)) = line.split_once('\t') else { continue };
-            let about: Vec<&str> = about.split_whitespace().collect();
-            let [mode, "blob", _, size] = about[..] else { continue };
-            let Ok(size) = size.parse::<u64>() else {
-                // git writes no number for a file that the clone lacks
-                if says_something(mode, path, 0) {
+            let Ok(path) = path.to_str() else { continue };
+            let what = match at {
+                At::File(id) => What::File(id),
+                At::Program(id) => What::Program(id),
+                At::Link(_) | At::Module(_) | At::Folder(_) | At::Absent | At::Other(_) => continue,
+            };
+            let (What::File(id) | What::Program(id)) = &what else { continue };
+            let size = match reader.held(*id)? {
+                Held::Here { size, .. } => size,
+                Held::Missing if says_something(&what, path, 0) => {
                     return Err(format!("{path} of the branch that the change goes to is not in this clone, which was made without all of its files: `git fetch --refetch --no-filter` gets them"));
                 }
-                continue;
+                Held::Missing => continue,
             };
-            if says_something(mode, path, size) {
+            if says_something(&what, path, size) {
                 bytes += size;
-                names.push_str(path);
-                names.push('\0');
+                files.insert(path.to_string(), what);
             }
         }
-        if bytes > MOST_BYTES || names.matches('\0').count() > MOST_FILES {
+        if bytes > MOST_BYTES || files.len() > MOST_FILES {
             return Err("the branch that the change goes to has too many scripts".to_string());
         }
         let place = store.join("ci-door");
@@ -126,16 +139,10 @@ impl Commit {
             }
         }
         let there = Commit(place.join(crate::door_secrets::word("base-")?));
-        crate::private::make_folder(&there.files()).map_err(|e| crate::fsio::io_error(&there.0, &e))?;
-        let git = |words: &[&str], input: &str| {
-            let mut command = repository.command();
-            // the folder of the new files is the work tree: the .gitattributes of the change say nothing about them
-            command.env("GIT_INDEX_FILE", there.0.join("index")).env("GIT_WORK_TREE", there.files()).args(words);
-            crate::github_git::fed(&mut command, input).map_err(|e| format!("git: {e}"))?.ok_or_else(|| format!("git {} of the branch that the change goes to", words.join(" ")))
-        };
-        git(&["read-tree", commit], "")?;
-        git(&["checkout-index", "--force", "-z", "--stdin"], &names)?;
-        crate::git::init(&there.files(), crate::git::Made::ForFiles, crate::git::Format::Sha1)?;
+        crate::private::make_folder(&there.0).map_err(|e| crate::fsio::io_error(&there.0, &e))?;
+        // the bytes as the commit has them: the .gitattributes of the change say nothing about them
+        git_files::write(&reader.objects, &Tree(files), &there.files(), LONGEST).map_err(|why| why.to_string())?;
+        git_made::init(&there.files(), git_made::Made::ForFiles, crate::git::Format::Sha1)?;
         Ok(there)
     }
 }
@@ -147,16 +154,18 @@ impl Drop for Commit {
 }
 
 /// Whether a file of a commit is one of those that the reading looks at: the workflows and actions, scripts, and what names a registry.
-fn says_something(mode: &str, path: &str, size: u64) -> bool {
+fn says_something(what: &What, path: &str, size: u64) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    if !matches!(mode, "100644" | "100755") {
-        return false;
-    }
+    let is_program = match what {
+        What::File(_) => false,
+        What::Program(_) => true,
+        What::Link(_) | What::Module(_) => return false,
+    };
     if azci_generate::names_packages(name) {
         return size <= LARGEST_LOCK;
     }
     let ends = [".sh", ".bash", ".py", ".ps1", ".js", ".mjs", ".cjs", ".ts", ".yml", ".yaml", ".rb", ".pl", "package.json"];
-    size <= LARGEST_SCRIPT && (mode == "100755" || ends.iter().any(|end| name.ends_with(end)))
+    size <= LARGEST_SCRIPT && (is_program || ends.iter().any(|end| name.ends_with(end)))
 }
 
 #[cfg(test)]
