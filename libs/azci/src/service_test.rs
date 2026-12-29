@@ -79,13 +79,29 @@ fn xml_in_a_path_is_escaped() {
     assert!(unit_text(Manager::Launchd, &u).contains("<string>/a&amp;b/&lt;c&gt;</string>"));
 }
 
+/// The folder of a repository, a branch and a variable are values: `cmd.exe` read `&` and `%NAME%` in them.
 #[test]
-fn a_scheduled_task_changes_to_the_folder_and_runs_the_program() {
-    let text = unit_text(Manager::Schtasks, &unit());
-    assert_eq!(
-        text,
-        "cmd /c cd /d \"/home/me/my repo\" && set \"AZCI_HOME=/home/me/azci home\" && \"/home/me/.local/bin/azci\" \"__ci-watch\" \"ci:push\" \"--remote\" \"origin\""
-    );
+fn a_scheduled_task_has_no_shell_and_its_values_stay_as_they_are() {
+    let home = home("task");
+    let mut u = unit();
+    u.folder = home.join("a & echo HOSTILE & %PATH%");
+    u.args.push("x\" & echo HOSTILE".to_string());
+    u.env.push(("A".to_string(), "1\" && echo HOSTILE".to_string()));
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    let mut run = |words: &[String]| {
+        seen.push(words.to_vec());
+        Ok(())
+    };
+    let file = install(Manager::Schtasks, &home, &u, &mut run).unwrap().unwrap();
+    assert_eq!(seen[0].last(), Some(&format!("\"/home/me/.local/bin/azci\" __task \"{}\"", file.display())), "the line of the task holds two paths and our own word");
+
+    let command = of_the_task(&u.program, &[file.display().to_string()]).unwrap();
+    assert_eq!(command.get_program(), u.program.as_os_str());
+    assert_eq!(command.get_args().map(|word| word.to_string_lossy().into_owned()).collect::<Vec<_>>(), u.args);
+    assert_eq!(command.get_current_dir(), Some(u.folder.as_path()));
+    let env: Vec<(String, String)> = command.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.unwrap_or_default().to_string_lossy().into_owned())).collect();
+    assert_eq!(env, [u.env[1].clone(), u.env[0].clone()], "in the order of the names");
+    assert!(of_the_task(&u.program, &[]).is_err());
 }
 
 #[test]
@@ -93,7 +109,7 @@ fn each_manager_has_its_own_file_or_none() {
     let h = Path::new("/home/me");
     assert_eq!(unit_path(Manager::Systemd, h, &unit()), Some(PathBuf::from("/home/me/.config/systemd/user/azci-watch-origin-push.service")));
     assert_eq!(unit_path(Manager::Launchd, h, &unit()), Some(PathBuf::from("/home/me/Library/LaunchAgents/io.azlin.azci-watch-origin-push.plist")));
-    assert_eq!(unit_path(Manager::Schtasks, h, &unit()), None);
+    assert_eq!(unit_path(Manager::Schtasks, h, &unit()), Some(PathBuf::from("/home/me/AppData/Local/azci/tasks/azci-watch-origin-push.json")));
 }
 
 #[test]
