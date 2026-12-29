@@ -10,6 +10,7 @@ use std::{
 use crate::{
     alert::Origin,
     item::{Item, Kind},
+    sessions::{self, Session},
     share::{Found, Shared, Shares, Whose},
 };
 
@@ -336,14 +337,6 @@ pub enum Door {
     Other,
 }
 
-/// A session, as systemd wrote it down when somebody signed in.
-struct Session {
-    /// The process that opened it.
-    leader: u32,
-    account: u32,
-    from: Origin,
-}
-
 impl Proc {
     /// What a process of the ssh service says. Any program can write such words, so the parent counts: it is the ssh service of root, or systemd, which
     /// starts one for each connection on some servers ([`Proc::is_of_systemd`]).
@@ -391,19 +384,11 @@ impl Proc {
         process.parent == 1 && process.account == 0 && groups().is_some_and(|groups| groups.lines().filter_map(|line| line.splitn(3, ':').nth(2)).any(is_there))
     }
 
-    /// The session of a process: `/proc/ID/cgroup` has its number, `/run/systemd/sessions/NUMBER` the rest. Both can be read without rights, and only root
-    /// can write them.
+    /// The session of a process: `/proc/ID/cgroup` has its number.
     fn session(&self, root: &Path, id: u32) -> Option<Session> {
         let groups = read(&self.0.join(id.to_string()).join("cgroup"), 4_096)?;
         let number = groups.lines().flat_map(|line| line.split('/')).find_map(|part| part.strip_prefix("session-")?.strip_suffix(".scope"))?;
-        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-            return None;
-        }
-        let text = read(&root.join("run/systemd/sessions").join(number), 4_096)?;
-        let field = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
-        let is_address = |text: &&str| (1..=255).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".:-_%".contains(&byte));
-        let from = field("REMOTE_HOST").filter(is_address).map_or(Origin::NotKnown, |address| Origin::Address { address: address.to_string() });
-        Some(Session { leader: field("LEADER")?.parse().ok()?, account: field("UID")?.parse().ok()?, from })
+        sessions::read(root, number)
     }
 }
 

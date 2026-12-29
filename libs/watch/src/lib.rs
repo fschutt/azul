@@ -14,6 +14,7 @@
 //!
 //! What looks and keeps:
 //! - [`files`], [`proc`], [`setuid`]: the files, the processes and the ports of a Linux server.
+//! - [`sessions`]: who signed in, as systemd has written it down. A sign-in that no process told is an alert of its own.
 //! - [`notice`]: the kernel says that a file changed, or that somebody opened one.
 //! - [`canary`]: files that look like keys and that only an intruder opens.
 //! - [`machine`]: whether the server itself is in order: its kernel, updates, settings.
@@ -52,6 +53,7 @@ pub mod packages;
 pub mod proc;
 pub mod prompt;
 pub mod room;
+pub mod sessions;
 pub mod setuid;
 pub mod share;
 pub mod signed;

@@ -166,6 +166,31 @@ fn one_account_from_two_addresses_in_the_same_minute_is_told_twice() {
     assert_eq!(later.iter().map(|alert| (alert.what.sentence(), alert.times)).collect::<Vec<_>>(), [("sign-in: felix from 203.0.113.5".to_string(), 1)]);
 }
 
+#[test]
+fn a_sign_in_that_no_process_of_ssh_tells_is_an_alert_of_its_own() {
+    let server = Server::new();
+    server.process_of(0, 800, "sshd", 1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
+    let (mut watch, _) = server.begin(NOW);
+    let session = |leader: u32, user: &str, by: &str| server.root.write(&format!("run/systemd/sessions/{leader}"), format!("UID=1000\nUSER={user}\nREMOTE=1\nREMOTE_HOST=203.0.113.5\nSERVICE={by}\nLEADER={leader}\n"));
+    // the words of today: one line, and no second one from the record of systemd
+    server.process_of(0, 801, "sshd-session", 800, "sshd-session: felix [priv]");
+    server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix@pts/0");
+    session(801, "felix", "sshd");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 20)), ["note sign-in"]);
+    // an ssh of a later year with other words, and a console in the browser
+    server.process_of(0, 811, "sshd-session", 800, "ssh connection of felix");
+    server.process_of(1_000, 812, "sshd-session", 811, "ssh connection of felix, inside");
+    session(811, "felix", "sshd");
+    server.process_of(0, 821, "cockpit-session", 1, "/usr/lib/cockpit/cockpit-session 203.0.113.5");
+    session(821, "web", "cockpit");
+    assert_eq!(looks(&mut watch, NOW + 100_000, 10), vec![]);
+    let alerts = looks(&mut watch, NOW + 110_000, 60);
+    let told: Vec<(Weight, String)> = alerts.iter().map(|alert| (alert.weight(), alert.what.sentence())).collect();
+    let words = |user: &str, by: &str| format!("{user} is signed in from 203.0.113.5 through {by}, and no process of ssh said so: other sign-ins may be missed");
+    assert_eq!(told, [(Weight::Warning, words("felix", "sshd")), (Weight::Critical, words("web", "cockpit"))]);
+    assert!(alerts[0].evidence.contains(&"about: 811 800 0 sshd-session".to_string()), "{:?}", alerts[0].evidence);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_ports_of_a_job_are_one_alert_under_the_name_of_the_outermost_job() {

@@ -61,6 +61,9 @@ const fn task(what: &What) -> &'static str {
         What::NotLooked { .. } => "Nobody broke in: a list of advisories does not answer. Find out whether its address or its form changed, and fix our side.",
         What::Left { .. } | What::LeftNoMore { .. } | What::LeftNotRead { .. } => "Nobody broke in: an update did not end well. Find out why neither way worked, fix our update, and write down for the owner how the part comes back.",
         What::Weak { .. } => "Nobody broke in: the server itself is not in order. Write down for the owner which update and which restart it needs, and what stops working meanwhile.",
+        What::SignInNotRead { .. } => {
+            "Somebody signed in, and the watch did not know the processes of the session. Find out which words that version of ssh, or that other service, gives its processes, and teach them to our side. Ask the owner whether he knows the sign-in."
+        }
         What::UnknownStart { .. }
         | What::Added { .. }
         | What::Changed { .. }
@@ -114,6 +117,7 @@ pub(crate) fn text(kept: &Kept, others: &[Kept], mark: Option<&str>) -> String {
         | What::Touched { .. }
         | What::Connected { .. }
         | What::SignIn { .. }
+        | What::SignInNotRead { .. }
         | What::BeganAgain { .. }
         | What::Ends
         | What::NotAll { .. }
