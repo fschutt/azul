@@ -325,6 +325,18 @@ fn the_false_copy_of_one_editor_is_shown_as_theirs_and_found_out() {
     assert!(w.shared.borrow().log.iter().any(|e| matches!(Line::decode(&e.body), Ok(Line::Reject { .. }))));
 }
 
+/// Somebody who may only read adds no line, and so never says that the copy is false. Their own window still comes to what the log says.
+#[test]
+fn the_false_copy_is_found_out_too_by_somebody_who_may_only_read() {
+    let mut w = opened_from_a_copy("FORGED ");
+    set_role(&w, 2, Role::View);
+    let honest = text(w.replica(0));
+    rounds(&mut w, &[0, 1], 1, 100);
+    assert_eq!(text(w.replica(2)), format!("FORGED {honest}"));
+    rounds(&mut w, &[0, 1], 60, 1_000);
+    assert_eq!((text(w.replica(2)), w.sites[2].session.basis()), (honest, Basis::Log));
+}
+
 #[test]
 fn an_honest_copy_is_compared_once_and_nothing_moves() {
     let mut w = opened_from_a_copy("");
