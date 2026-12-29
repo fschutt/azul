@@ -36,8 +36,8 @@
 2 doc/src/mobile/device.rs
 5 doc/src/mobile/toolchain.rs
 1 doc/src/patch/locatesource.rs
-23 doc/src/reftest/apply_midlevel.rs
-3 doc/src/reftest/autodebug.rs
+22 doc/src/reftest/apply_midlevel.rs
+1 doc/src/reftest/autodebug.rs
 3 doc/src/reftest/autodoc.rs
 9 doc/src/reftest/autoreview.rs
 1 doc/src/reftest/comment_context.rs
@@ -46,7 +46,7 @@
 10 doc/src/reftest/regression.rs
 5 doc/src/reftest/rewrite_source.rs
 1 doc/src/spec/downloader.rs
-35 doc/src/spec/executor.rs
+34 doc/src/spec/executor.rs
 2 iso/crates/azctl/src/ctl/inputs.rs
 1 iso/crates/azctl/src/ctx.rs
 1 iso/crates/azinit/src/init/format.rs
