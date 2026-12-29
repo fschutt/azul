@@ -780,8 +780,8 @@ mod forged {
             (2, format!(".shell touch {at}")),
             (2, format!(".system touch {at}")),
             (2, format!(".output {at}\nSELECT 1;\n.output")),
-            (2, format!("SELECT writefile('{at}', 'x');")),
             // SQLite does not know this function of the program.
+            (10, format!("SELECT writefile('{at}', 'x');")),
             (10, format!("INSERT INTO t VALUES(writefile('{at}', 'x'));")),
             (2, "INSERT INTO t WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n;".to_string()),
             (2, format!("ATTACH '{at}' AS a; CREATE TABLE a.t(x);")),

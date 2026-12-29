@@ -146,6 +146,70 @@ fn a_dump_of_a_newer_sqlite3_program_goes_back() {
     }
 }
 
+/// Two real dumps of one ordinary database, by sqlite3 3.43 and by 3.55 with several rows in one `INSERT`.
+fn ordinary(name: &str, then: impl Fn(&Path)) {
+    let dir = TestDir::new(name);
+    let old = include_bytes!("../../testdata/ordinary-3.43.sql").as_slice();
+    let new = include_bytes!("../../testdata/ordinary-3.55-several-rows.sql").as_slice();
+    for (n, sql) in [old, new].into_iter().enumerate() {
+        let back = dir.join(&format!("{n}.db"));
+        restore(&back, sql, 4096).unwrap();
+        assert_eq!(check(&back, Depth::Full), Health::Whole);
+        then(&back);
+    }
+}
+
+#[test]
+fn a_view_and_a_trigger_with_a_select_come_back_and_work() {
+    ordinary("sqlite-views", |back| {
+        assert_eq!(in_sqlite_file(back, "SELECT name || n FROM open_items ORDER BY id"), ["apple5", "fig5"]);
+        assert_eq!(in_sqlite_file(back, "SELECT i FROM counted"), ["1", "2", "3", "4", "5"]);
+        // The restore itself set off no trigger.
+        assert!(in_sqlite_file(back, "SELECT what FROM log").is_empty());
+        sqlite_file(back, "INSERT INTO open_items(name) VALUES('kiwi');");
+        assert_eq!(in_sqlite_file(back, "SELECT what FROM log"), ["added kiwi"]);
+    });
+}
+
+#[test]
+fn text_that_looks_like_sql_comes_back() {
+    ordinary("sqlite-text", |back| {
+        assert_eq!(
+            in_sqlite_file(back, "SELECT body FROM letters ORDER BY id"),
+            [
+                "Greetings from Vienna; select one",
+                "SELECT * FROM letters; -- all of them",
+                "it's \"quoted\"; from\nselect\r\n;end;",
+                "/* from */ ' ; ' select",
+                "INSERT INTO letters VALUES(9,'x');",
+            ]
+        );
+    });
+}
+
+#[test]
+fn tables_and_columns_named_like_words_of_sql_come_back() {
+    ordinary("sqlite-names", |back| {
+        let rows = "SELECT \"select\" || \"from\" || [where;] || \"a\"\"b\" FROM \"from\" ORDER BY \"from\"";
+        assert_eq!(in_sqlite_file(back, rows), ["select1fromx", "from2;selecty"]);
+        assert_eq!(in_sqlite_file(back, "SELECT id || \"from\" FROM \"select\" ORDER BY id"), ["1from", "2select"]);
+    });
+}
+
+#[test]
+fn computed_columns_rules_and_partial_indexes_come_back() {
+    ordinary("sqlite-rules", |back| {
+        assert_eq!(in_sqlite_file(back, "SELECT name || total || shout FROM items ORDER BY id"), ["apple6APPLE", "Pear10PEAR", "fig14FIG"]);
+        assert_eq!(in_sqlite_file(back, "SELECT name FROM items INDEXED BY items_open WHERE open = 1 ORDER BY name"), ["apple", "fig"]);
+        assert_eq!(in_sqlite_file(back, "SELECT name FROM items INDEXED BY items_lower WHERE lower(name) = 'pear'"), ["Pear"]);
+        let db = Connection::open(back).unwrap();
+        for (row, rule) in [("'plum', -1, 1", "CHECK"), ("'plum', 1, 2", "CHECK"), ("'PEAR', 5, 0", "UNIQUE")] {
+            let why = db.execute_batch(&format!("INSERT INTO items(name, price, open) VALUES({row});")).unwrap_err().to_string();
+            assert!(why.contains(rule), "{row}: {why}");
+        }
+    });
+}
+
 /// The last table that counts was removed before the backup: sqlite3 3.43 wrote the line that clears the
 /// counters all the same.
 #[test]
@@ -222,7 +286,7 @@ fn a_dump_reaches_no_other_file() {
         (format!("ATTACH '{at}' AS a;"), Refusal::OtherFile),
         ("DETACH main;".to_string(), Refusal::OtherFile),
         (format!("VACUUM INTO '{at}';"), Refusal::OtherFile),
-        (format!("SELECT load_extension('{at}');"), Refusal::Question),
+        (format!("SELECT load_extension('{at}');"), Refusal::Function("load_extension".to_string())),
         (format!("CREATE TABLE t(a); INSERT INTO t VALUES(load_extension('{at}'));"), Refusal::Function("load_extension".to_string())),
         ("PRAGMA trusted_schema=1;".to_string(), Refusal::Setting("trusted_schema".to_string())),
         ("PRAGMA writable_schema = 1;".to_string(), Refusal::Setting("writable_schema".to_string())),
@@ -247,7 +311,12 @@ fn a_dump_that_makes_rows_for_ever_does_not_begin() {
         format!("{endless};"),
         format!("CREATE TABLE t(a); CREATE TABLE u(a);\nCREATE TRIGGER g AFTER INSERT ON u BEGIN INSERT INTO t {endless}; END;\nINSERT INTO u VALUES(1);"),
         "CREATE TABLE t(a);\nINSERT INTO t SELECT a.a FROM t a, t b, t c;".to_string(),
-        "ANALYZE sqlite_schema; SELECT 1;".to_string(),
+        "CREATE TABLE t(a); INSERT INTO t VALUES(1); INSERT INTO t SELECT a FROM t;".to_string(),
+        "CREATE TABLE t(a); INSERT INTO t SELECT 1 FROM (VALUES(1),(2)) a, (VALUES(1),(2)) b;".to_string(),
+        "CREATE TABLE t(a); INSERT INTO t SELECT 1 FROM json_each('[1,2]') a, json_each('[1,2]') b;".to_string(),
+        "CREATE TABLE t(a); INSERT INTO t VALUES((SELECT max(a) FROM t));".to_string(),
+        // Making the view is fine, reading it in the restore is not.
+        "CREATE TABLE t(a); CREATE VIEW v AS SELECT a FROM t; INSERT INTO t SELECT 1 FROM v;".to_string(),
         // Several rows in one VALUES are fine, and what hides among them is not.
         "CREATE TABLE t(a); INSERT INTO t VALUES(1),(2); INSERT INTO t VALUES(3),((SELECT 1));".to_string(),
         "CREATE TABLE t(a); UPDATE t SET a = x.a FROM t x, t y;".to_string(),

@@ -5,8 +5,9 @@
 //! * A database that is backed up is opened read-only.
 //! * SQL text can come from anybody who has the public key of the backups. Each statement of it runs
 //!   with an [`allowed`] list: what is not on the list ends the restore. `ATTACH`, `VACUUM INTO` and
-//!   `load_extension` would reach another file, and they are not on it. A `SELECT` is not either: a dump
-//!   writes rows and asks for none, and `WITH RECURSIVE` could make rows for ever. What is left has
+//!   `load_extension` would reach another file, and they are not on it. A `SELECT` that reads a
+//!   table does not run either: a dump writes rows and asks for none, and `WITH RECURSIVE` could make rows
+//!   for ever. SQLite itself says what a statement does; its words are not looked at. What is left has
 //!   [`Limits`]: a size, a time and the room on the disk.
 //! * A database file can come from anybody, too. It is opened with `trusted_schema` off and in
 //!   SQLite's defensive mode, where no statement writes to the schema itself.
@@ -131,7 +132,8 @@ pub enum Refusal {
     Setting(String),
     /// `ROLLBACK`: the program that wrote the dump broke it off.
     Rollback,
-    /// `SELECT`: a dump writes rows and asks for none.
+    /// A `SELECT` that would run in the restore: a dump writes rows and asks for none. A view or a trigger
+    /// with one is made, as making it runs nothing.
     Question,
     /// A row for the schema in another form than the one of a virtual table.
     SchemaRow,
@@ -642,8 +644,6 @@ enum Token {
 struct Splitter {
     place: Place,
     part: Part,
-    /// The statement has the word `SELECT` or `FROM`, outside of quotes and comments.
-    asks: bool,
 }
 
 impl Splitter {
@@ -675,7 +675,6 @@ impl Splitter {
             (b"trigger", Token::Trigger),
             (b"end", Token::End),
         ];
-        self.asks |= matches!(word, b"select" | b"from");
         let token = known.iter().find(|(name, _)| word == *name).map_or(Token::Other, |(_, token)| *token);
         self.token(token);
     }
@@ -813,6 +812,23 @@ fn allowed(action: &AuthAction<'_>) -> Result<(), Refusal> {
 static COUNTERS: &str = "CREATE TABLE IF NOT EXISTS sqlite_sequence(name,seq);";
 static NO_COUNTERS: &str = "DELETE FROM sqlite_sequence;";
 
+/// The statement that sqlite3 writes before the rows of the statistics, by the newer and the older name. To
+/// run it, SQLite itself reads the statistics.
+static STATISTICS: [&str; 2] = ["ANALYZE sqlite_schema;", "ANALYZE sqlite_master;"];
+
+/// What the statement that runs has asked SQLite for. A `SELECT` that reads a table, or a second one, could
+/// make more rows than the dump has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    Nothing,
+    /// It reads a table, as a `DELETE` with a condition does.
+    Reads,
+    /// One `SELECT` that reads no table. For several rows in one `VALUES` SQLite asks for exactly this.
+    Rows,
+    /// One of [`STATISTICS`], which may read.
+    Statistics,
+}
+
 /// A folder that a restore writes to, and how much stays free there.
 #[derive(Debug)]
 struct Room {
@@ -841,9 +857,7 @@ impl Room {
 /// authorized" or "interrupted", so the reason is kept here.
 struct Watch {
     why: Option<Problem>,
-    /// The statement has no `SELECT` in its text. SQLite asks for one all the same when it adds several
-    /// rows at once (`VALUES(1),(2)`), or reads the statistics (`ANALYZE`).
-    asks_nothing: bool,
+    asked: Asked,
     /// When the time of the restore is over. `None`: no statement runs.
     ends: Option<Instant>,
     time: Duration,
@@ -854,11 +868,21 @@ struct Watch {
 impl Watch {
     /// Whether the statement may do this.
     fn allows(&mut self, asked: &AuthContext<'_>) -> Authorization {
-        // `accessor` is the trigger or the view that asks: its text is another one.
-        if self.asks_nothing && asked.accessor.is_none() && matches!(asked.action, AuthAction::Select) {
-            return Authorization::Allow;
-        }
-        match allowed(&asked.action) {
+        // `accessor` is the trigger or the view that asks. The statement of a dump asks by itself.
+        let answer = match (&asked.action, asked.accessor, self.asked) {
+            (AuthAction::Select | AuthAction::Read { .. }, None, Asked::Statistics) => Ok(()),
+            (AuthAction::Select, None, Asked::Nothing) => {
+                self.asked = Asked::Rows;
+                Ok(())
+            }
+            (AuthAction::Read { .. }, None, Asked::Nothing) => {
+                self.asked = Asked::Reads;
+                Ok(())
+            }
+            (AuthAction::Read { .. }, None, Asked::Rows) => Err(Refusal::Question),
+            (action, _, _) => allowed(action),
+        };
+        match answer {
             Ok(()) => Authorization::Allow,
             Err(why) => {
                 self.why.get_or_insert(Problem::Refused(why));
@@ -931,7 +955,7 @@ impl Restore {
         let folder = spelled(file).parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         let watch = Shared(Arc::new(Mutex::new(Watch {
             why: None,
-            asks_nothing: false,
+            asked: Asked::Nothing,
             ends: None,
             time: limits.time,
             rooms: [folder, std::env::temp_dir()].into_iter().filter_map(Room::of).collect(),
@@ -986,8 +1010,7 @@ impl Restore {
             self.statement.push(*byte);
             if self.splitter.step(*byte) {
                 let statement = std::mem::take(&mut self.statement);
-                let asks = std::mem::take(&mut self.splitter.asks);
-                self.run(&statement, asks)?;
+                self.run(&statement)?;
                 self.statement = statement;
                 self.statement.clear();
             } else if self.statement.len() >= STATEMENT_BYTES_MAX {
@@ -997,7 +1020,7 @@ impl Restore {
         Ok(())
     }
 
-    fn run(&mut self, statement: &[u8], asks: bool) -> Result<(), Problem> {
+    fn run(&mut self, statement: &[u8]) -> Result<(), Problem> {
         let text = as_text(statement)?;
         let text = text.trim();
         command_of_the_shell(text)?;
@@ -1020,7 +1043,7 @@ impl Restore {
         {
             let mut watch = self.watch.get();
             watch.ends = started.checked_add(self.left);
-            watch.asks_nothing = !asks;
+            watch.asked = if STATISTICS.contains(&text) { Asked::Statistics } else { Asked::Nothing };
             // SQLite asks only after some steps, and a dump can have a million short statements.
             if watch.is_over() {
                 return Err(watch.why.take().unwrap_or(Problem::TooLong(watch.time)));
@@ -1028,9 +1051,10 @@ impl Restore {
         }
         let ran = self.db.execute_batch(text);
         {
+            // The statements of ours that open the schema begin fresh, too.
             let mut watch = self.watch.get();
-            watch.asks_nothing = false;
             watch.ends = None;
+            watch.asked = Asked::Nothing;
         }
         self.left = self.left.saturating_sub(started.elapsed());
         ran.map_err(|error| self.reason(error))?;
