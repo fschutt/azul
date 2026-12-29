@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::keys::PublicKeys;
-use crate::names::{LinkId, MapHash, RootId};
+use crate::names::{ClusterName, LinkId, MapHash, RootId};
 use crate::{DATA_SHARDS, PARITY_SHARDS, PG_BITS, SHARDS};
 
 pub type DcId = u32;
@@ -741,12 +741,9 @@ fn text_ok(what: &str, s: &str) -> Result<(), MapError> {
     Ok(())
 }
 
-/// A cluster name: 1 to 32 of `a-z`, `0-9`, `-`.
-pub fn cluster_name_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 32
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+/// Whether `s` is a [`ClusterName`]. The names of storage classes keep the same rule.
+fn cluster_name_ok(s: &str) -> bool {
+    ClusterName::parse(s).is_ok()
 }
 
 /// Where a UDP packet to a server can go to: a real address and a port. IPv4 and IPv6 one each.

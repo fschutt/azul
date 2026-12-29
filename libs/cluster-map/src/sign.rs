@@ -13,9 +13,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::keys::NotSigned;
 pub use crate::keys::{
-    key_trust, KeyFault, KeyRefusal, KeyRow, MapKey, MapKeyCard, MapPin, MapTrust, PublicKeys,
-    Purpose, RestoreSigRefusal, RootKey, KEY_OVERLAP_SECS,
+    key_trust, Issuer, KeyFault, KeyRefusal, KeyRow, MapKey, MapKeyCard, MapPin, MapTrust,
+    PublicKeys, Purpose, RestoreSigRefusal, RootKey, Use, Uses, KEY_OVERLAP_SECS,
 };
 use crate::map::{
     ClusterMap, DiskId, DiskState, GroupNumbers, LaterRelease, MapError, ServerId, ServerState,
@@ -142,16 +143,23 @@ impl MapRow {
 
 impl MapKey {
     /// The signed row of `map`. The map is checked first: a key never signs a map a node would
-    /// refuse, and none of a cluster with another root.
+    /// refuse, and none of another cluster than its own.
     ///
     /// # Errors
-    /// The map must not be used, names another root key, or is too long; or the random source fails.
+    /// The map must not be used, names another root key or another cluster, or is too long; or the random source fails.
     pub fn sign(&self, map: &ClusterMap) -> Result<MapRow, MapError> {
         map.validate()?;
         if map.root != self.root() {
             return Err(MapError::Invalid(
                 "it names another root key than the one that vouches for this map key".to_string(),
             ));
+        }
+        let ours = self.issuer().cluster;
+        if map.cluster != ours.as_str() {
+            return Err(MapError::Invalid(format!(
+                "it is a map of the cluster {}, and this map key signs for {ours} alone",
+                map.cluster
+            )));
         }
         let body = text_of(map);
         if body.len() > MAX_BODY {
@@ -193,6 +201,10 @@ pub enum Refusal {
     RetiredKey {
         key_gen: u32,
     },
+    /// The root key does not let this map key sign such a thing: a key for prices alone has signed a map.
+    NotItsUse {
+        key_gen: u32,
+    },
     /// Signed by the operator, and of a release later than this program: it has to be updated.
     NewerRelease {
         raised: LaterRelease,
@@ -208,6 +220,8 @@ pub enum Refusal {
     },
     /// The map names another root key than the one that vouched for its signature.
     OtherRoot,
+    /// The map names another cluster than the one that its key signs for.
+    OtherCluster,
     /// Lower than the epoch this node holds: the newer rows are gone from Turso, or a replay.
     Older {
         held: u64,
@@ -280,6 +294,8 @@ impl Refusal {
             Refusal::Fork { .. }
             | Refusal::BrokenChain { .. }
             | Refusal::BadSignature { .. }
+            | Refusal::NotItsUse { .. }
+            | Refusal::OtherCluster
             | Refusal::Older { .. }
             | Refusal::AllGone { .. }
             | Refusal::OtherRoot
@@ -327,11 +343,15 @@ impl std::fmt::Display for Refusal {
                 )
             }
             Refusal::RetiredKey { key_gen } => write!(f, "map key generation {key_gen} is retired"),
+            Refusal::NotItsUse { key_gen } => {
+                write!(f, "the root key does not let map key {key_gen} sign this")
+            }
             Refusal::NewerRelease { raised } => write!(f, "{raised}: it needs an update"),
             Refusal::BadBody { why } => write!(f, "{why}"),
             Refusal::HashMismatch => write!(f, "the row's hash is not its body's"),
             Refusal::WrongRow { why } => write!(f, "{why}"),
             Refusal::OtherRoot => write!(f, "the map names another root key"),
+            Refusal::OtherCluster => write!(f, "the map names another cluster than its key signs for"),
             Refusal::Older { held } => write!(f, "older than epoch {held}, which this node holds"),
             Refusal::AllGone { held } => write!(
                 f,
@@ -460,8 +480,8 @@ impl MapMemory {
     }
 }
 
-/// Whether `sig` is the signature of `bytes` by the map key `key_gen`, and that key is trusted and
-/// still signs at `now`. For a map and for the operator's other documents.
+/// Whether `sig` is the signature of `bytes` by the map key `key_gen`, and that key is trusted, may sign such a thing and
+/// still signs at `now`. For a map and for the operator's price lists.
 ///
 /// # Errors
 /// Why it does not count.
@@ -482,9 +502,10 @@ pub fn check_signature(
     let Some(pin) = trust.pin(key_gen) else {
         return Err(Refusal::UntrustedKey { key_gen });
     };
-    if pin.key.verify(purpose, bytes, sig).is_err() {
-        return Err(Refusal::BadSignature { key_gen });
-    }
+    pin.verify(purpose, bytes, sig).map_err(|why| match why {
+        NotSigned::NotItsUse => Refusal::NotItsUse { key_gen },
+        NotSigned::BadSignature => Refusal::BadSignature { key_gen },
+    })?;
     if !trust.accepts(key_gen, now) {
         return Err(Refusal::RetiredKey { key_gen });
     }
@@ -522,8 +543,14 @@ pub fn verify_row(trust: &MapTrust, row: &MapRow, now: i64) -> Result<ClusterMap
     if row.hash_of_body().to_string() != row.hash.trim() {
         return Err(Refusal::HashMismatch);
     }
-    if trust.root() != Some(&map.root) {
+    let Some(issuer) = trust.issuer() else {
+        return Err(Refusal::NoTrustedKey);
+    };
+    if map.root != issuer.root {
         return Err(Refusal::OtherRoot);
+    }
+    if map.cluster != issuer.cluster.as_str() {
+        return Err(Refusal::OtherCluster);
     }
     Ok(map)
 }
