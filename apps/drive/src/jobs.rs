@@ -308,6 +308,8 @@ pub(crate) enum Job {
     },
     /// "New folder from template", "Package as website" and `/deploy` ([`crate::page_deploy`]).
     Page(crate::page_deploy::PageJob),
+    /// Share > Print: these files to the default printer ([`crate::starts::print`]).
+    Print(Vec<PathBuf>),
     /// A file handed to the OS's app: where it is on this computer, else a read-only copy made
     /// in `copies` ([`opened_copy`]).
     Open {
@@ -650,6 +652,7 @@ impl Job {
             | Job::Create { .. }
             | Job::Undo { .. }
             | Job::Zip { .. }
+            | Job::Print(_)
             | Job::Rescue { .. }
             | Job::RestoreDrive { .. }
             | Job::SaveSettings { .. }
@@ -785,6 +788,7 @@ impl Job {
             | Job::Measure { .. }
             | Job::Metadata { .. }
             | Job::Zip { .. }
+            | Job::Print(_)
             | Job::Open { .. }
             | Job::Test { .. }
             | Job::OAuthExchange { .. }
@@ -926,6 +930,8 @@ pub(crate) enum Outcome {
     },
     /// The folder of a template, or a page made of a folder.
     Page(crate::page_deploy::PageDone),
+    /// How many files the printing system has taken, or its words.
+    Printed(Result<usize, String>),
     Opened {
         key: String,
         result: Result<PathBuf, DriveError>,
@@ -4406,6 +4412,7 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             }
         }
         Job::Page(job) => Outcome::Page(job.run(keyrings.owner())),
+        Job::Print(files) => Outcome::Printed(crate::starts::print(&files)),
         Job::Open { drive, key, copies } => {
             let (result, kept_edit) = match drive.local_path(&key) {
                 // A local file opens where it is.

@@ -385,6 +385,7 @@ mod ui_panes;
 mod follow;
 mod pane;
 mod share;
+mod starts;
 mod ui_frame;
 mod ui_location;
 mod ui_preview;
@@ -3889,6 +3890,13 @@ pub(crate) extern "C" fn on_job_done(
                 changed_here(&mut info, &handle, s);
             }
             Err(e) => s.error(failed("azdrive-zip-failed", &e)),
+        },
+        Outcome::Printed(taken) => match taken {
+            Ok(count) => {
+                println!("AZDRIVE_DONE printed {count}");
+                s.success(Phrase::new("azdrive-printed").arg("count", count));
+            }
+            Err(why) => s.error(Phrase::new("azdrive-print-failed").arg("detail", why)),
         },
         Outcome::Page(done) => match done {
             PageDone::Website(made) => {

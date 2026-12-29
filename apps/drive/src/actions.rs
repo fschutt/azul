@@ -22,6 +22,7 @@ use azul::{
     vec::StyledTextRunVec,
 };
 use azcloud_kit::azlin_contract::BucketOp;
+use azlin_run_program::Program;
 use azlin_sdt::starters::MadeWith;
 use azul_appkit::l10n::{label, t, Phrase, Text};
 use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, key, Drive, DriveError, LocalDrive, S3Drive};
@@ -38,7 +39,9 @@ use crate::{
     listing,
     model::{self, GroupBy, PaneShows, PaneWhen, ViewLayout},
     new_website::{self, NewIn},
-    open_current, open_drive, open_slot, place_up, preview, refresh, save_settings, spawn, transfer_actions,
+    open_current, open_drive, open_slot, place_up, preview, refresh, save_settings, spawn,
+    starts::{self, NoTerminal},
+    transfer_actions,
     ui_preview, ui_view,
     website_folder::{self, Offer},
     with_state, ClipboardItems, DriveState, Popup, PreviewState, PropertiesState,
@@ -798,7 +801,7 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             ];
             open_menu_below(info, items);
         }
-        Action::Print => print_selected(s),
+        Action::Print => print_selected(info, app, s),
         Action::HideSelected => hide_selected(info, app, s),
         Action::CloseSearch => close_search(info, app, s),
         Action::SearchSubfolders(yes) => {
@@ -1127,7 +1130,7 @@ fn open_new_window(s: &mut DriveState) {
         place => browse::path_text(place, Some(&s.drive_name(place))),
     };
     let args = crate::args::new_window_args(std::env::args().skip(1), &path);
-    match std::process::Command::new(me).args(&args).spawn() {
+    match starts::opens(Program::File(me), &args, None) {
         Ok(_) => {
             println!("AZDRIVE_NEW_WINDOW {path}");
             s.info(Phrase::new("azdrive-new-window-opens").arg("path", path.as_str()));
@@ -1144,89 +1147,29 @@ fn open_terminal(s: &mut DriveState, azterm: bool) {
     else {
         return;
     };
-    let spawned = if azterm {
+    let opened = if azterm {
         match sibling_app("AzTerm") {
-            Some(program) => std::process::Command::new(program)
-                .current_dir(&dir)
-                .spawn()
-                .map(|_| ()),
+            Some(program) => starts::opens(Program::File(program), [""; 0], Some(&dir)).map(drop).map_err(NoTerminal::Failed),
             None => {
                 s.error(Text::key("azdrive-why-no-azterm"));
                 return;
             }
         }
     } else {
-        system_terminal(&dir)
+        starts::terminal(&dir)
     };
-    match spawned {
+    match opened {
         Ok(()) => {
             println!("AZDRIVE_DONE terminal {}", dir.display());
             s.info(Phrase::new("azdrive-terminal-opens").arg("folder", dir.display().to_string()));
         }
-        Err(e) => s.error(Phrase::new("azdrive-terminal-failed").arg("detail", e.to_string())),
+        Err(NoTerminal::NotFound) => s.error(Text::key("azdrive-no-terminal")),
+        Err(NoTerminal::Failed(why)) => s.error(Phrase::new("azdrive-terminal-failed").arg("detail", why.to_string())),
     }
 }
 
-/// The system's terminal in `dir`: Terminal on macOS, a new console on Windows, the desktop's
-/// terminal emulator elsewhere (the Debian alternative first, then the common ones).
-fn system_terminal(dir: &std::path::Path) -> std::io::Result<()> {
-    use std::process::Command;
-    if cfg!(target_os = "macos") {
-        return Command::new("open")
-            .arg("-a")
-            .arg("Terminal")
-            .arg(dir)
-            .spawn()
-            .map(|_| ());
-    }
-    if cfg!(windows) {
-        return Command::new("cmd")
-            .args(["/C", "start", "cmd"])
-            .current_dir(dir)
-            .spawn()
-            .map(|_| ());
-    }
-    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no terminal emulator");
-    for program in [
-        "x-terminal-emulator",
-        "gnome-terminal",
-        "konsole",
-        "xfce4-terminal",
-        "xterm",
-    ] {
-        match Command::new(program).current_dir(dir).spawn() {
-            Ok(_) => return Ok(()),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
-}
-
-/// The variable [`windows_print_command`] hands the file's path to PowerShell in.
-pub(crate) const PRINT_FILE_VAR: &str = "AZDRIVE_PRINT_FILE";
-
-/// The command that prints `path` through its app's print verb on Windows: a FIXED script, and the
-/// file's path in the environment. PowerShell's `-Command` joins every argument after it into one
-/// script text, so `-Command Start-Process ... -FilePath <path>` ran a file named `x;calc.exe` or
-/// `$(calc)x.txt` (legal on NTFS; synced from a shared drive) as code (X-DELTA-AZDRIVE-FILES-11).
-/// A path is never put into a command string.
-pub(crate) fn windows_print_command(path: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new("powershell");
-    command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Start-Process -Verb Print -FilePath $env:AZDRIVE_PRINT_FILE",
-        ])
-        .env(PRINT_FILE_VAR, path);
-    azlin_start_mode::no_console_window(&mut command);
-    command
-}
-
-/// Share > Print: the selected files to this computer's default printer (`lp`, the printing
-/// system's own command on macOS and Linux; the file's app's print verb on Windows).
-fn print_selected(s: &mut DriveState) {
+/// Share > Print: the selected files to this computer's default printer.
+fn print_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     let Some(index) = s.current_drive() else {
         return;
     };
@@ -1239,25 +1182,8 @@ fn print_selected(s: &mut DriveState) {
         .filter(|e| !e.is_folder)
         .map(|e| crate::jobs::path_in(&root, &e.key))
         .collect();
-    if paths.is_empty() {
-        return;
-    }
-    let result = if cfg!(windows) {
-        paths
-            .iter()
-            .try_for_each(|path| windows_print_command(path).spawn().map(|_| ()))
-    } else {
-        std::process::Command::new("lp")
-            .args(&paths)
-            .spawn()
-            .map(|_| ())
-    };
-    match result {
-        Ok(()) => {
-            println!("AZDRIVE_DONE printed {}", paths.len());
-            s.success(Phrase::new("azdrive-printed").arg("count", paths.len()));
-        }
-        Err(e) => s.error(Phrase::new("azdrive-print-failed").arg("detail", e.to_string())),
+    if !paths.is_empty() {
+        spawn(info, app, s, Job::Print(paths));
     }
 }
 

@@ -13,12 +13,13 @@
 //! when AzWorkspace was started with the folder.
 
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
     sync::mpsc::{channel, Receiver, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
+use azlin_run_program::{End as Ended, Program};
 use azlin_sdt::{
     framework::Framework,
     recognise::{recognise, Recognised},
@@ -37,7 +38,7 @@ use crate::{
     jobs::Job,
     offers,
     page_deploy::PageJob,
-    spawn, ui_git, DriveState,
+    spawn, starts, ui_git, DriveState,
 };
 
 /// How long the window waits for the look at the selected folder: its menu may open at once.
@@ -407,7 +408,7 @@ pub(crate) fn why_not(s: &DriveState) -> Option<NoDeploy> {
 /// AzWorkspace that was started with a folder. A worker waits for its end.
 #[derive(Debug)]
 pub(crate) struct Started {
-    child: Child,
+    ended: Receiver<Ended>,
     folder: PathBuf,
     since: Instant,
 }
@@ -430,24 +431,25 @@ pub(crate) enum End {
 
 impl Started {
     /// Waits until AzWorkspace ends: at once when its window was open already, else when that window is closed.
-    pub(crate) fn wait(mut self) -> End {
-        match self.child.wait() {
-            Ok(status) => end_of(status, self.since.elapsed(), &self.folder),
+    pub(crate) fn wait(self) -> End {
+        match self.ended.recv() {
+            Ok(ended) => end_of(ended, self.since.elapsed(), &self.folder),
             Err(_) => End::Failed(None),
         }
     }
 }
 
-fn end_of(status: ExitStatus, ran: Duration, folder: &Path) -> End {
+fn end_of(ended: Ended, ran: Duration, folder: &Path) -> End {
     if ran > AT_ONCE {
         return End::Closed;
     }
-    match status.code() {
-        Some(0) => End::Took,
+    match ended {
+        Ended::Code(0) => End::Took,
         // `azul_appkit::one_program`: the window does not answer
-        Some(1) => End::NoAnswer,
-        Some(_) if !folder.is_dir() => End::FolderGone,
-        code => End::Failed(code),
+        Ended::Code(1) => End::NoAnswer,
+        Ended::Code(_) if !folder.is_dir() => End::FolderGone,
+        Ended::Code(code) => End::Failed(Some(code)),
+        Ended::Signal(_) | Ended::OverTime(_) | Ended::Quiet(_) | Ended::TooMuch | Ended::Stopped | Ended::NotKnown(_) => End::Failed(None),
     }
 }
 
@@ -490,11 +492,11 @@ pub(crate) fn hand_over(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveStat
 }
 
 fn start(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, task: Task, folder: PathBuf, program: PathBuf) {
-    match Command::new(program).arg(task.switch()).arg(&folder).stdin(Stdio::null()).spawn() {
-        Ok(child) => {
+    match starts::opens(Program::File(program), [OsStr::new(task.switch()), folder.as_os_str()], None) {
+        Ok(ended) => {
             println!("AZDRIVE_ASKED {} {}", task.switch().trim_start_matches('-'), folder.display());
             s.info(Text::key("azdrive-azworkspace-opens"));
-            spawn(info, app, s, Job::Page(PageJob::AzWorkspace(Started { child, folder, since: Instant::now() })));
+            spawn(info, app, s, Job::Page(PageJob::AzWorkspace(Started { ended, folder, since: Instant::now() })));
         }
         Err(error) => s.error(Phrase::new("azdrive-azworkspace-failed").arg("detail", error.to_string())),
     }
