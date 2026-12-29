@@ -322,6 +322,10 @@ fn mysql_like(o: &RestoreOptions, runner: &dyn Runner) -> Result<RestorePlan, Fa
         secret_files.push(file);
     }
     args.extend(connection(o, "--user")?);
+    // The statement `LOAD DATA LOCAL INFILE '/home/me/backups.key' INTO TABLE t` is answered by the client: it reads the file with
+    // the rights of the person who restores and sends it to the server. A dump can hold that line, and a server can ask for a file
+    // in answer to any question. So every start of the client says no, whatever its version and its own settings say.
+    args.push("--local-infile=0".to_string());
     let with = |extra: Vec<String>| {
         let mut all = args.clone();
         all.extend(extra);
@@ -377,7 +381,8 @@ fn file_target(what: &str, target: &str) -> Result<PathBuf, Failure> {
 fn sqlite(o: &RestoreOptions) -> Result<RestorePlan, Failure> {
     let path = file_target("--to (a sqlite file)", &o.target)?;
     let count = Count::Sql {
-        ask: ProcSpec::new("sqlite3", &["-readonly", "-bail", &path_text(&path)]),
+        // -safe here too: the file comes out of the backup, so its tables and views are the work of whoever made that.
+        ask: ProcSpec::new("sqlite3", &["-readonly", "-safe", "-bail", &path_text(&path)]),
         flag: "",
         tables: SQLITE_TABLES,
     };

@@ -30,7 +30,7 @@ use azul_storage::{
         self,
         retention::{self, KeepPolicy, Own, PruneReport, Whose},
         stream::{put_stream, StreamOptions, StreamPutReport},
-        verify::verify as verify_backup,
+        verify::{verify as verify_backup, Verified},
         Control, OpsError, OpsErrorKind,
     },
     Drive,
@@ -1344,12 +1344,15 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
     let key = find_backup(cx, drive, &target, "backup verify")?;
-    let mut report = verify_backup(drive, &key, &secret, &Control::none()).map_err(|e| from_ops(&e, "backup verify"))?;
+    let (mut report, checked) = match verify_backup(drive, &key, &secret, &Control::none()).map_err(|e| from_ops(&e, "backup verify"))? {
+        Verified::Sound { report, checked } => (report, Some(checked)),
+        Verified::WrongName { report } => (report, None),
+    };
     let mut files = None;
     // What was unreadable when a folder was backed up. The backup is sound and lacks it.
     let mut missing: Vec<String> = Vec::new();
-    if report.ok && report.meta.kind == dir_backup::KIND {
-        let (opened, content) = dir_restore::verify_content(drive, &key, &secret, "backup verify")?;
+    if let Some(checked) = checked.as_ref().filter(|_| report.meta.kind == dir_backup::KIND) {
+        let (opened, content) = dir_restore::verify_content(drive, checked, &secret, "backup verify")?;
         let more = content.bad_count - content.bad.len() as u64;
         report.problems.extend(content.bad);
         if more > 0 {
@@ -1359,11 +1362,9 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         files = Some((content.files, content.bytes, opened.list.packs.len()));
         missing = opened.list.entries.iter().filter(|e| !e.error.is_empty()).map(|e| e.path.shown()).collect();
     }
-    let proof = if report.ok && cx.parsed.has("restore-test") {
-        let meta = report.meta.clone();
-        Some(proof::run(cx, drive, &key, &secret, &meta)?)
-    } else {
-        None
+    let proof = match &checked {
+        Some(checked) if report.ok && cx.parsed.has("restore-test") => Some(proof::run(cx, drive, checked, &secret)?),
+        _ => None,
     };
     if cx.settings.json {
         let mut value = json!({ "ok": report.ok && missing.is_empty(), "command": "backup verify", "report": report });

@@ -22,7 +22,7 @@ use azul_storage::{
     key::last_segment,
     verbs::{
         retention::{self, parse_name},
-        stream::get_stream,
+        stream::{open_stream, Checked},
         Control,
     },
     Drive,
@@ -50,23 +50,33 @@ pub(super) struct Opened {
     pub host: String,
 }
 
+/// Which read of the list this is.
+pub(super) enum ListFrom<'a> {
+    /// The only one, of the object with this name.
+    Only(&'a str),
+    /// One after a check: only the list that was checked is taken.
+    Again(&'a Checked),
+}
+
 /// Reads and checks the list of a folder backup.
 ///
 /// # Errors
 ///
 /// 65 for a list that is damaged or not of the name it is under, 64 for another kind of backup, and
 /// what the drive answers.
-pub(super) fn open_list(drive: &dyn Drive, key: &str, secret: &DropSecret, what: &str) -> Result<Opened, Failure> {
+pub(super) fn open_list(drive: &dyn Drive, from: &ListFrom<'_>, secret: &DropSecret, what: &str) -> Result<Opened, Failure> {
     let broken = |why: &str| Failure::new(exit::INTEGRITY, "integrity", format!("{what}: the list of the backup is not usable: {why}"));
     let mut parser = ListParser::default();
-    let report = get_stream(drive, key, &mut parser, Some(secret), false, &[], &Control::none()).map_err(|e| from_ops(&e, what))?;
-    let Some(meta) = report.meta else {
-        return Err(broken("it is not sealed"));
-    };
+    let got = match from {
+        ListFrom::Only(key) => open_stream(drive, key, &mut parser, secret, &Control::none()),
+        ListFrom::Again(checked) => checked.read(drive, &mut parser, secret, &Control::none()),
+    }
+    .map_err(|e| from_ops(&e, what))?;
+    let (path, meta) = (got.path, got.meta);
     if meta.kind != KIND {
         return Err(Failure::usage(format!("{what}: this is a \"{}\" backup of {}, not a folder. Try: azdrive restore db", meta.kind, meta.engine)));
     }
-    let Some(name) = parse_name(key) else {
+    let Some(name) = parse_name(&path) else {
         return Err(Failure::usage(format!("{what}: a backup is named <set>/<UTC time>.dir.azb")));
     };
     if last_segment(&name.set) != meta.set || name.created != meta.created {
@@ -87,8 +97,8 @@ pub(super) fn open_list(drive: &dyn Drive, key: &str, secret: &DropSecret, what:
 /// # Errors
 ///
 /// What [`open_list`] and [`replay`] say; content that does not check out is in the report.
-pub(super) fn verify_content(drive: &dyn Drive, key: &str, secret: &DropSecret, what: &str) -> Result<(Opened, Replayed), Failure> {
-    let opened = open_list(drive, key, secret, what)?;
+pub(super) fn verify_content(drive: &dyn Drive, checked: &Checked, secret: &DropSecret, what: &str) -> Result<(Opened, Replayed), Failure> {
+    let opened = open_list(drive, &ListFrom::Again(checked), secret, what)?;
     let report = replay(drive, &opened.base, secret, &opened.list, &mut Nothing, false, what)?;
     Ok((opened, report))
 }
@@ -411,8 +421,8 @@ pub(super) fn build(drive: &dyn Drive, opened: &Opened, secret: &DropSecret, roo
 /// # Errors
 ///
 /// As [`build`].
-pub(super) fn try_out(drive: &dyn Drive, key: &str, secret: &DropSecret, path: &Path, what: &str) -> Result<u64, Failure> {
-    let opened = open_list(drive, key, secret, what)?;
+pub(super) fn try_out(drive: &dyn Drive, checked: &Checked, secret: &DropSecret, path: &Path, what: &str) -> Result<u64, Failure> {
+    let opened = open_list(drive, &ListFrom::Again(checked), secret, what)?;
     let work = Beside::make(path.to_path_buf(), what)?;
     build(drive, &opened, secret, &work.base, &How::default(), what).map(|(report, _)| report.files)
 }
@@ -521,7 +531,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
     let key = find(cx, drive, word, at)?;
-    let opened = open_list(drive, &key, &secret, WHAT)?;
+    let opened = open_list(drive, &ListFrom::Only(&key), &secret, WHAT)?;
     let target = match cx.parsed.value("to") {
         Some("") => return Err(Failure::usage("restore dir: --to takes a path")),
         Some(path) => std::path::absolute(path).map_err(|e| Failure::io(path, &e))?,

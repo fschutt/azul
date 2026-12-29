@@ -263,6 +263,8 @@ which start the program themselves and see how it ends.",
 key and checked chunk by chunk. A cut, changed or reordered stream is refused with code 65 and the \
 partial file is removed. With - the data goes to standard output. The path is written under a \
 temporary name and renamed when everything checked out.\n\n\
+With a secret key (--secret-file or AZDRIVE_SECRET_FILE) only a sealed object is taken. One that is not sealed is \
+refused with code 65, because everybody who writes to the storage can have put it there. --raw writes it as it is.\n\n\
 When the path is left out, the file is named by the last part of the object name and lands in the \
 current folder. An existing file is replaced only with --force.",
         flags: &[
@@ -656,7 +658,8 @@ sqlite file and a redis dump.rdb are written as files. <backup> is an object nam
 a set name for its newest backup. When the newest one is a copy of a damaged database, the command stops \
 with exit 65 and names it and the last good one: give the name of the one to take.\n\n\
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
-checks out reaches a database.\n\n\
+checks out reaches a database. The database gets it from a second read, which is compared with the first: when the storage \
+gives something else this time, the restore stops with exit 65 before the first difference.\n\n\
 An existing target stays as it is: a database or file that is there is refused with exit 73. To \
 restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes \
 into a new database or new file only. A log beside a sqlite target that holds something (-wal, -journal) is refused with 73 as well: \
