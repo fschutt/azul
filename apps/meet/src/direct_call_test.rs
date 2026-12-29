@@ -114,6 +114,36 @@ fn an_address_that_names_nobody_or_this_computer_is_not_called() {
     }
 }
 
+/// Without a relay the address is the bare id, and the note says that it is for the same network.
+#[test]
+fn the_screen_says_how_far_the_address_reaches() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.endpoint = Some(quiet_endpoint());
+    s.direct.form = direct::AddressForm::WithoutAddresses;
+    assert_eq!(view(&s).address, direct::OwnAddress { text: own_id(&s), reach: direct::Reach::SameNetwork });
+    s.direct.form = direct::AddressForm::WithAddresses;
+    // (which addresses the ticket holds may change from one moment to the next)
+    let shown = view(&s).address;
+    assert!(shown.reach == direct::Reach::Direct && !direct::is_bare_id(&shown.text), "{shown:?}");
+}
+
+/// The relay is known only after the screen opened: the address on it is the one without the relay until the window changes.
+#[test]
+fn an_address_that_changes_while_the_screen_shows_it_is_shown_anew() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    let mut room = RoomSession::new(String::new(), Relay::Default);
+    room.ticket = "the ticket from before the relay was known".to_string();
+    s.room = Some(room);
+    s.endpoint = Some(quiet_endpoint());
+    (s.direct.open, s.direct.copied) = (true, true);
+    let ticket = refresh_ticket(&mut s);
+    assert_eq!(ticket, OwnTicket::Changed);
+    assert!(on_own_ticket(&mut s, ticket) && !s.direct.copied);
+    assert!(!on_own_ticket(&mut s, OwnTicket::AsBefore));
+}
+
 /// Ada is in a call with Ben, on connection 2.
 fn in_a_call_with_ben() -> MeetState {
     let mut s = MeetState::new("Ada", make_kit());

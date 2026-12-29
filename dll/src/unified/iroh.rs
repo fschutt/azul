@@ -72,6 +72,9 @@ mod wasm_stub {
         pub fn ticket(&self) -> AzString {
             AzString::from_const_str("")
         }
+        pub fn relay_ticket(&self) -> AzString {
+            AzString::from_const_str("")
+        }
         pub fn id_in_ticket(&self, _ticket: AzString) -> AzString {
             AzString::from_const_str("")
         }

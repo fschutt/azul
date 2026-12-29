@@ -622,24 +622,33 @@ pub(crate) fn call_signer_ts(s: &MeetState) -> Option<u64> {
         .map(|c| c.server_now(wall_ms()))
 }
 
+/// What [`refresh_ticket`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnTicket {
+    AsBefore,
+    Changed,
+}
+
 /// The ticket this endpoint announces names its addresses as they are now: the `Ready` event's
 /// may predate its home relay (or a new network), and without the relay in the ticket a peer
 /// behind NAT cannot be reached where no address lookup runs (azcloud's lesson, 10267afec). A
 /// changed ticket is announced at once; a peer not connected yet dials the new one.
-pub(crate) fn refresh_ticket(s: &mut MeetState) {
+pub(crate) fn refresh_ticket(s: &mut MeetState) -> OwnTicket {
     let (Some(endpoint), Some(room)) = (s.endpoint.as_ref(), s.room.as_mut()) else {
-        return;
+        return OwnTicket::AsBefore;
     };
     if room.ticket.is_empty() {
         // Not ready yet: the `Ready` event brings the first one.
-        return;
+        return OwnTicket::AsBefore;
     }
     let now = endpoint.ticket().as_str().to_string();
-    if !now.is_empty() && now != room.ticket {
-        eprintln!("[azmeet] {}: this endpoint's addresses changed: announcing them", s.name);
-        room.ticket = now;
-        room.announced_at = None;
+    if now.is_empty() || now == room.ticket {
+        return OwnTicket::AsBefore;
     }
+    eprintln!("[azmeet] {}: this endpoint's addresses changed: announcing them", s.name);
+    room.ticket = now;
+    room.announced_at = None;
+    OwnTicket::Changed
 }
 
 /// Every 2 seconds: in a room, announce when due (once this device is a member there), else read
@@ -653,7 +662,8 @@ pub(crate) extern "C" fn room_tick(mut data: RefAny, mut info: TimerCallbackInfo
             let direct_changed = direct_call::tick(s);
             // A bind that failed because the platform was not ready yet is tried again.
             retry_bind(s);
-            refresh_ticket(s);
+            let ticket = refresh_ticket(s);
+            let address_changed = direct_call::on_own_ticket(s, ticket);
             // The one request for all rooms (`watch`, `chat_tick`) lists this endpoint and says who is there; a service that does not
             // know it is asked here.
             let covered = s.room.as_ref().is_some_and(|room| s.watch.covers(&room.worker, wall_ms()));
@@ -665,7 +675,7 @@ pub(crate) extern "C" fn room_tick(mut data: RefAny, mut info: TimerCallbackInfo
             let chat_jobs = chat_link::next_jobs(s);
             // The battery of the statistics: asked now and then, the window changes when it did.
             let battery_changed = refresh_battery(s);
-            (job.or_else(|| server_retry(s)), chat_jobs, direct_changed || battery_changed || peers_changed)
+            (job.or_else(|| server_retry(s)), chat_jobs, direct_changed || address_changed || battery_changed || peers_changed)
         }
         None => (None, Vec::new(), false),
     };

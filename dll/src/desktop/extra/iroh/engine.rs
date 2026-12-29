@@ -113,6 +113,15 @@ pub(super) fn id_in_ticket(ticket: &str) -> String {
     address_in(ticket).map_or_else(|_| String::new(), |addr| addr.id.to_string())
 }
 
+/// The ticket of `addr` with its relay and without its IP addresses. Empty when it has no relay: nobody would be found by it.
+fn relay_ticket_of(addr: &EndpointAddr) -> String {
+    let relayed = addr.relay_urls().cloned().fold(EndpointAddr::new(addr.id), EndpointAddr::with_relay_url);
+    if relayed.is_empty() {
+        return String::new();
+    }
+    EndpointTicket::new(relayed).to_string()
+}
+
 /// An advertised text (already cleaned and cut by [`advertised_text`]) as iroh's user data;
 /// `None` for no text.
 fn user_data_of(text: &str) -> Option<UserData> {
@@ -493,6 +502,10 @@ impl Engine {
 
     pub(super) fn ticket(&self) -> String {
         EndpointTicket::new(self.endpoint.addr()).to_string()
+    }
+
+    pub(super) fn relay_ticket(&self) -> String {
+        relay_ticket_of(&self.endpoint.addr())
     }
 
     pub(super) fn connect(&self, ticket: &str) -> Result<(), String> {

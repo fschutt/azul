@@ -40,9 +40,29 @@ fn own_ticket(s: &MeetState) -> String {
     })
 }
 
+/// This endpoint's ticket without its IP addresses, empty while it has no relay.
+fn own_relay_ticket(s: &MeetState) -> String {
+    s.endpoint
+        .as_ref()
+        .map(|endpoint| endpoint.relay_ticket().as_str().to_string())
+        .unwrap_or_default()
+}
+
 /// This computer's address in the form the direct-call screen shows.
-pub(crate) fn own_address(s: &MeetState) -> String {
-    direct::address(s.direct.form, &own_ticket(s), &own_id(s))
+pub(crate) fn own_address(s: &MeetState) -> direct::OwnAddress {
+    direct::address(s.direct.form, &own_ticket(s), &own_relay_ticket(s), &own_id(s))
+}
+
+/// The room tick looked at this endpoint's ticket. A computer knows its relay only some time after it is on the network: the
+/// direct-call screen shows the new address then, which nobody has copied yet. True when the window changes.
+pub(crate) fn on_own_ticket(s: &mut MeetState, ticket: OwnTicket) -> bool {
+    match ticket {
+        OwnTicket::AsBefore => false,
+        OwnTicket::Changed => {
+            s.direct.copied = false;
+            s.direct.open
+        }
+    }
 }
 
 /// Sends `msg` on connection `handle`.
@@ -480,7 +500,6 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
 
 /// The direct-call screen's facts.
 pub(crate) fn view(s: &MeetState) -> ui::DirectView {
-    let address = own_address(s);
     let status = match (&s.direct.outgoing, s.direct.note.is_empty()) {
         (Some(out), _) if out.handle.is_some() => ringing_text(out),
         (Some(_), _) => t("azmeet-direct-dialing"),
@@ -499,8 +518,7 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
         })
         .collect();
     ui::DirectView {
-        address,
-        id_only: s.direct.form == direct::AddressForm::IdOnly,
+        address: own_address(s),
         copied: s.direct.copied,
         call_text: s.direct.call_text.clone(),
         calling: s.direct.outgoing.is_some(),
@@ -576,13 +594,13 @@ pub(crate) extern "C" fn on_back(mut data: RefAny, _info: CallbackInfo) -> Updat
     Update::RefreshDom
 }
 
-/// "With direct addresses" / "Id only".
+/// "With direct addresses" / "Without IP addresses".
 pub(crate) extern "C" fn on_form(mut data: RefAny, _info: CallbackInfo, state: SegmentedState) -> Update {
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
     guard.direct.form = if state.selected_index == 1 {
-        direct::AddressForm::IdOnly
+        direct::AddressForm::WithoutAddresses
     } else {
         direct::AddressForm::WithAddresses
     };
@@ -597,7 +615,7 @@ pub(crate) extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Up
             return Update::DoNothing;
         };
         guard.direct.copied = true;
-        own_address(&guard)
+        own_address(&guard).text
     };
     if address.is_empty() {
         return Update::DoNothing;

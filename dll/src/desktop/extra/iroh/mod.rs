@@ -211,6 +211,19 @@ impl IrohEndpoint {
         AzString::from_const_str("")
     }
 
+    /// Dialing string with this endpoint's id and its relay, without its IP addresses. Empty when not bound, and while the endpoint has no relay. Who connects can still see the IP addresses, unless the endpoint is `relay_only`.
+    ///
+    /// # Returns
+    ///
+    /// The ticket string, or an empty string.
+    pub fn relay_ticket(&self) -> AzString {
+        #[cfg(az_iroh_engine)]
+        if let Some(engine) = self.engine() {
+            return AzString::from_string(engine.relay_ticket());
+        }
+        AzString::from_const_str("")
+    }
+
     /// Endpoint ID that `ticket` names, as lowercase hex; an endpoint ID names itself. Empty when `ticket` is neither. The connection that `connect` makes comes from this ID.
     ///
     /// # Arguments

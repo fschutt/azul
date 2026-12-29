@@ -154,18 +154,41 @@ pub enum AddressForm {
     /// but it shows this computer's IP addresses to whoever has it.
     #[default]
     WithAddresses,
-    /// The bare endpoint id: it holds no IP address and no relay, so the other side finds this computer by
-    /// looking on the local network, and only there.
-    IdOnly,
+    /// The endpoint id and the relay: no IP address in it.
+    WithoutAddresses,
 }
 
-/// This computer's address in `form`, from its `ticket` and its endpoint `id`.
+/// How a caller gets to this computer by the address shown, which the dialog says under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reach {
+    /// By its IP addresses, and from elsewhere through the relay.
+    #[default]
+    Direct,
+    /// Through the relay, from anywhere.
+    ThroughRelay,
+    /// The address is the bare endpoint id, as this computer has no relay: the other side finds it by looking on the local network,
+    /// and only there.
+    SameNetwork,
+}
+
+/// This computer's address as the dialog shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OwnAddress {
+    pub text: String,
+    pub reach: Reach,
+}
+
+/// This computer's address in `form`, from its `ticket`, its ticket without IP addresses (`relay_ticket`, empty without a relay)
+/// and its endpoint `id`.
 #[must_use]
-pub fn address(form: AddressForm, ticket: &str, id: &str) -> String {
-    match form {
-        AddressForm::WithAddresses if !ticket.is_empty() => ticket.to_string(),
-        _ => id.to_string(),
-    }
+pub fn address(form: AddressForm, ticket: &str, relay_ticket: &str, id: &str) -> OwnAddress {
+    let (text, reach) = match form {
+        AddressForm::WithAddresses if ticket.is_empty() => (id, Reach::Direct),
+        AddressForm::WithAddresses => (ticket, Reach::Direct),
+        AddressForm::WithoutAddresses if relay_ticket.is_empty() => (id, Reach::SameNetwork),
+        AddressForm::WithoutAddresses => (relay_ticket, Reach::ThroughRelay),
+    };
+    OwnAddress { text: text.to_string(), reach }
 }
 
 /// Whether `text` is a bare endpoint id (64 hex digits), which names the endpoint a connection
@@ -477,10 +500,15 @@ mod tests {
     }
 
     #[test]
-    fn the_id_only_address_shows_no_ip_address() {
-        assert_eq!(address(AddressForm::WithAddresses, "endpointxyz", ADA), "endpointxyz");
-        assert_eq!(address(AddressForm::IdOnly, "endpointxyz", ADA), ADA);
-        assert_eq!(address(AddressForm::WithAddresses, "", ADA), ADA, "no ticket yet: the id");
+    fn the_address_without_ip_addresses_has_the_relay_or_says_that_it_is_for_the_same_network() {
+        let shown = |form, ticket: &str, relay_ticket: &str| {
+            let own = address(form, ticket, relay_ticket, ADA);
+            (own.text, own.reach)
+        };
+        assert_eq!(shown(AddressForm::WithAddresses, "endpointxyz", "endpointrelay"), ("endpointxyz".into(), Reach::Direct));
+        assert_eq!(shown(AddressForm::WithoutAddresses, "endpointxyz", "endpointrelay"), ("endpointrelay".into(), Reach::ThroughRelay));
+        assert_eq!(shown(AddressForm::WithoutAddresses, "endpointxyz", ""), (ADA.into(), Reach::SameNetwork));
+        assert_eq!(shown(AddressForm::WithAddresses, "", ""), (ADA.into(), Reach::Direct), "no ticket yet: the id");
         assert!(is_bare_id(ADA) && !is_bare_id("endpointxyz"));
     }
 

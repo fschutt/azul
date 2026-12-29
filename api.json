@@ -290793,6 +290793,23 @@
                                 },
                                 "fn_body": "object.ticket()"
                             },
+                            "relay_ticket": {
+                                "doc": [
+                                    "Dialing string with this endpoint's id and its relay, without its IP addresses. Empty when not bound, and while the endpoint has no relay. Who connects can still see the IP addresses, unless the endpoint is `relay_only`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The ticket string, or an empty string."
+                                    ]
+                                },
+                                "fn_body": "object.relay_ticket()"
+                            },
                             "id_in_ticket": {
                                 "doc": [
                                     "Endpoint ID that `ticket` names, as lowercase hex; an endpoint ID names itself. Empty when `ticket` is neither. The connection that `connect` makes comes from this ID."
