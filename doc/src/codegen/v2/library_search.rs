@@ -382,6 +382,72 @@ const RACKET: &str = r#";; The library is taken from the folder that AZ_LIB_DIR 
             (system-ffi-lib file)))))
 "#;
 
+/// `azulLibrary()` of `azul.nim`, which the `dynlib` pragmas of its functions call.
+pub fn nim_library(b: &mut CodeBuilder) {
+    emit(b, &NIM.replace("{MACOS}", &quoted(&MACOS_LIB_DIRS, '"', ", ")));
+}
+
+const NIM: &str = r#"from std/os import absolutePath, fileExists, getAppDir, getEnv, isAbsolute, `/`
+from std/strutils import split
+
+# The library is taken from the folder that AZ_LIB_DIR names, from the one of
+# the program, or from those of the system. The current folder is not looked
+# into: a file that lies there by chance would run with the rights of the
+# person. Windows and macOS would look there for a name without a folder, so
+# only the other systems get one.
+proc azulLibrary*(): string =
+  const file =
+    when defined(windows): "azul.dll"
+    elif defined(macosx): "libazul.dylib"
+    else: "libazul.so"
+  var dirs = @[getEnv("AZ_LIB_DIR"), getAppDir()]
+  when defined(macosx):
+    dirs.add getEnv("DYLD_LIBRARY_PATH").split(':')
+    dirs.add [{MACOS}]
+  elif defined(windows):
+    for dir in getEnv("PATH").split(';'):
+      if dir.isAbsolute: dirs.add dir
+  for dir in dirs:
+    if dir.len > 0 and fileExists(dir / file):
+      return absolutePath(dir / file)
+  when defined(macosx) or defined(windows):
+    quit("azul: " & file & " was not found. Put it next to the program, or name its folder in AZ_LIB_DIR.")
+  else:
+    return file
+"#;
+
+/// The lines of `azul.lisp` that find and load the library.
+pub fn lisp_load(b: &mut CodeBuilder) {
+    emit(b, &LISP.replace("{MACOS}", &quoted(&MACOS_LIB_DIRS, '"', " ")));
+}
+
+const LISP: &str = r#";; The library is taken from the folder that AZ_LIB_DIR names, from the one of
+;; this azul.lisp, or from those of the system. The current folder is not looked
+;; into: a file that lies there by chance would run with the rights of the
+;; person. Windows and macOS would look there for a name without a folder (CFFI
+;; does it itself on macOS), so only the other systems get one.
+(defun %azul-library (sources)
+  (let* ((windows (uiop:os-windows-p))
+         (macos (uiop:os-macosx-p))
+         (file (cond (windows "azul.dll") (macos "libazul.dylib") (t "libazul.so")))
+         (listed (lambda (name separator)
+                   (uiop:split-string (or (uiop:getenv name) "") :separator separator)))
+         (dirs (append (list (or (uiop:getenv "AZ_LIB_DIR") ""))
+                       (mapcar #'uiop:pathname-directory-pathname (remove nil sources))
+                       (cond (macos (append (funcall listed "DYLD_LIBRARY_PATH" ":") (list {MACOS})))
+                             (windows (remove-if-not #'uiop:absolute-pathname-p (funcall listed "PATH" ";")))))))
+    (or (loop for dir in (remove "" dirs :test #'equal)
+              for path = (uiop:file-exists-p
+                          (uiop:merge-pathnames* file (uiop:ensure-directory-pathname dir)))
+              when path return (truename path))
+        (if (or windows macos)
+            (error "azul: ~a was not found. Put it next to azul.lisp, or name its folder in AZ_LIB_DIR." file)
+            file))))
+;; A compiled file lies in a cache; the first path is the one of its source.
+(load-foreign-library
+ (%azul-library (list #.(or *compile-file-truename* *load-truename*) *load-truename*)))
+"#;
+
 #[cfg(test)]
 #[path = "library_search_test.rs"]
 mod library_search_test;

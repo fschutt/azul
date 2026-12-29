@@ -90,6 +90,8 @@ fn macos_and_windows_get_no_bare_name() {
         ("azul.lua", "if windows or macos then", "error('azul: '", "ffi.load('azul')"),
         ("Azul.php", "if (\\PHP_OS_FAMILY === 'Darwin' || \\PHP_OS_FAMILY === 'Windows') {", "throw new", "return $file;"),
         ("azul.rb", "if windows || macos", "raise LoadError,", "found << file"),
+        ("azul.lisp", "(if (or windows macos)", "(error \"azul: ", "\n            file))))"),
+        ("azul.nim", "when defined(macosx) or defined(windows):", "quit(\"azul: ", "return file\n"),
         ("azul.rkt", "(if (memq system '(macosx windows))", "(error 'azul", "(system-ffi-lib file)"),
     ] {
         let text = generated(file);
