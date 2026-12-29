@@ -21,6 +21,10 @@ use azworkspace_core::{
     port25_probe::{parse_port25, port25_script_timed, HostResult, Port25Verdict},
 };
 
+/// This computer by two names. The script asks first whether a host has a name (`getent hosts`), and the hosts file of a Linux system names these two.
+/// 127.0.0.2 has a name on some systems only; on the others the script says "noname" and never tries the port.
+static TWO_HOSTS: [&str; 2] = ["127.0.0.1", "localhost"];
+
 fn tools() -> bool {
     let missing: Vec<&str> = ["bash", "timeout", "getent"].into_iter().filter(|t| !Command::new("sh").arg("-c").arg(format!("command -v {t} >/dev/null")).status().is_ok_and(|s| s.success())).collect();
     if !missing.is_empty() {
@@ -38,8 +42,7 @@ fn run_script(script: &str) -> String {
 /// A listener that answers `connections` connections with `greeting` (nothing when `None`), and
 /// keeps what the client sent.
 fn listener(greeting: Option<&'static str>, connections: usize) -> (u16, Arc<Mutex<Vec<u8>>>) {
-    // on every address, so that 127.0.0.2 and 127.0.0.3 (the loopback too) reach it
-    let socket = TcpListener::bind("0.0.0.0:0").unwrap();
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     let received = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&received);
@@ -96,7 +99,7 @@ fn a_closed_port_is_refused_and_two_of_them_are_shut() {
     if !tools() {
         return;
     }
-    let answer = probe(&["127.0.0.1", "127.0.0.2"], azul_testroom::CLOSED_PORT, 2);
+    let answer = probe(&TWO_HOSTS, azul_testroom::CLOSED_PORT, 2);
     assert!(answer.hosts.iter().all(|(_, r)| *r == HostResult::Refused), "{answer:?}");
     assert_eq!(answer.verdict(), Port25Verdict::Shut);
 }
@@ -107,7 +110,7 @@ fn a_connection_that_opens_and_never_greets_is_silent() {
         return;
     }
     let (port, _received) = listener(None, 2);
-    let answer = probe(&["127.0.0.1", "127.0.0.2"], port, 1);
+    let answer = probe(&TWO_HOSTS, port, 1);
     assert!(answer.hosts.iter().all(|(_, r)| *r == HostResult::Silent), "{answer:?}");
     assert_eq!(answer.verdict(), Port25Verdict::Shut);
 }
