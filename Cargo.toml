@@ -148,6 +148,7 @@ members = [
     "libs/sdt", # azlin-sdt: the .sdt container of Azlin Pages (writer and reader of version 1 in the cut of libs/sdt/CUT.md); every primitive through azlin-crypto
     "libs/azproxy", # azlin-azproxy: the mini PageProxy (install over ssh, connect to a drive, serve the newest verified .sdt as static HTTP); the server side builds without the ssh layer
     "libs/tls-server", # azlin-tls-server: the HTTPS server side of azproxy and of azul's web backend (certificate files checked before use, TLS 1.3, the hybrid groups first)
+    "libs/rdp-setup", # azlin-rdp-setup: sets up a Windows server with the address, the user and the password of its provider: signs in over remote desktop, starts one line there, reads its answer, signs out (ironrdp, MIT or Apache-2.0)
     "libs/azrun", # azlin-azrun: the app runner of azproxy (starts the app of a wasix site under Wasmer on a loopback port, keeps it healthy, passes the requests of the proxy to it over a unix socket)
     "dll", # dll module with auto-gen C functions (optional pyO3 support), depends on layout, core and css
     "doc", # doc / test generator, depends on layout, core and css
