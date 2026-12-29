@@ -171,14 +171,14 @@
       }
     },
     "server_functions": {
-      "description": "PHP functions that a page in the browser calls and that run on the server.",
+      "description": "Functions that a page in the browser calls and that run on the server, in PHP or in a WebAssembly program of the site.",
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
           "name": { "description": "The name a page calls.", "type": "string", "examples": ["checkout.begin"] },
           "code": {
-            "description": "The PHP that runs: a method (Shop\\Checkout::begin) or a function (begin_checkout).",
+            "description": "What runs: a method (Shop\\Checkout::begin) or a function (begin_checkout) of the site's PHP, or a function of a WebAssembly program among the files of the site (files/server/pay.wasm::checkout_begin). All functions of a site are in one program.",
             "type": "string",
             "examples": ["Shop\\Checkout::begin"]
           },
@@ -211,6 +211,11 @@
             "description": "A webhook: the names of the request headers the function gets besides the raw body. It has no input, bind and output.",
             "type": "array",
             "items": { "type": "string", "examples": ["Stripe-Signature"] }
+          },
+          "env": {
+            "description": "The variables of this function, for a WebAssembly program only: PHP functions have the ones of run.env. A secret is written ${secret:NAME}. Default: none.",
+            "type": "object",
+            "additionalProperties": { "type": "string" }
           },
           "proposed": {
             "description": "Why azproxy package proposes this entry. The site is packaged when you have read the entry and removed this line.",

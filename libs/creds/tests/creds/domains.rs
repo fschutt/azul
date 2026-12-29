@@ -5,8 +5,7 @@ use azlin_creds::{
     signing_preimage, AssertionClaims, Canonical, Certificate, CredentialClaims, Signer,
     ALL_DOMAINS, CREDENTIAL_CERT_V1, CREDENTIAL_V2, ENTITLEMENT_V2, MEMBER_ASSERT_V1,
 };
-use azlin_keys::sign::{signing_input, verify};
-use azlin_regbase::Domain;
+use azlin_regbase::{signing_input, Domain};
 
 use crate::support::*;
 
@@ -36,20 +35,21 @@ fn s9e_08_the_four_domains_are_distinct_well_formed_and_listed_literally() {
 
 #[test]
 fn s9e_08_each_structure_is_signed_under_its_own_domain_and_no_other() {
-    let (_f, credential) = issue_fixture();
+    let (f, credential) = issue_fixture();
+    let identity = f.identity.public();
     let cert: &Certificate = credential.certificate();
     let body = cert.canonical_bytes().expect("the body");
     let payload = credential.payload();
     for domain in ALL_DOMAINS {
         // The certificate's signature verifies under the certificate's domain only.
-        let cert_ok = verify(domain, &body, &cert.identity_pub, &cert.identity_sig).is_ok();
+        let cert_ok = holds(domain, &body, &identity, &cert.identity_sig);
         assert_eq!(
             cert_ok,
             *domain == CREDENTIAL_CERT_V1,
             "certificate under {domain:?}"
         );
         // The credential's signature under the credential's domain only.
-        let cred_ok = verify(domain, payload, &cert.cred_pub, credential.signature()).is_ok();
+        let cred_ok = holds(domain, payload, &cert.cred_pub, credential.signature());
         assert_eq!(
             cred_ok,
             *domain == CREDENTIAL_V2,
@@ -59,7 +59,12 @@ fn s9e_08_each_structure_is_signed_under_its_own_domain_and_no_other() {
     // Re-labelling: the credential's signed bytes offered as a certificate body, an assertion or an
     // entitlement under the credential's own signature: nothing verifies.
     for other in [CREDENTIAL_CERT_V1, MEMBER_ASSERT_V1, ENTITLEMENT_V2] {
-        assert!(verify(&other, payload, &cert.cred_pub, credential.signature()).is_err());
+        assert!(!holds(
+            &other,
+            payload,
+            &cert.cred_pub,
+            credential.signature()
+        ));
     }
     // The associated constants name the same domains.
     assert_eq!(<CredentialClaims as Canonical>::DOMAIN, CREDENTIAL_V2);
@@ -87,9 +92,9 @@ fn s9e_08_one_signature_does_not_serve_two_domains_whatever_the_bytes() {
     // A key signs under a domain it has no business with, and the other domains refuse it.
     let s = signer(6);
     let weird: Domain = Domain::new("azlin-credential-v2x");
-    let sig = s.sign(&weird, b"payload").expect("signs");
+    let sig = s.over(&weird, b"payload");
     for d in ALL_DOMAINS {
-        assert!(verify(d, b"payload", &s.public(), &sig).is_err());
+        assert!(!holds(d, b"payload", &s.public(), &sig));
     }
 }
 
@@ -114,7 +119,7 @@ fn s9e_14_the_preimage_is_the_domain_a_nul_and_the_canonical_bytes() {
     assert_eq!(claims.canonical_bytes().expect("again"), payload);
     assert_eq!(
         payload.first(),
-        Some(&0xa9),
-        "a map of nine entries: keys 1 to 5 and 7 to 10"
+        Some(&0xab),
+        "a map of eleven entries: the list of what must be understood, keys 1 to 5, 7 to 10 and 13"
     );
 }

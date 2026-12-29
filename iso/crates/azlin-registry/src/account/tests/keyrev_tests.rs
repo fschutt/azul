@@ -1,7 +1,7 @@
 //! S9D-23: the operator's key revocation row (coordinator, 2026-11-14, answer to X-DELTA-W1S9D-5): the
 //! stored anchors are the revocation record, and a signed row sets `revoked_from` in them.
 
-use azlin_regbase::{AnchorSet, KeyWindow, LeaderTime, PublicKey32};
+use azlin_regbase::{AnchorSet, KeyWindow, LeaderTime, SignerPublic};
 
 use super::support::{account_id, at, ctx_at, day, facts, signed, FakeDefaults, FnVerifier, World};
 use crate::account::{
@@ -11,16 +11,17 @@ use crate::account::{
 };
 use crate::digest::registry_digest;
 use crate::store::{Change, RegistryRead, RegistryStore};
+use crate::testkit::filler_signer;
 
 /// The payments (or operator) key of this number.
-fn key(n: u8) -> PublicKey32 {
-    PublicKey32::from_bytes([n; 32])
+fn key(n: u8) -> SignerPublic {
+    filler_signer(n)
 }
 
 /// A window of a key, in service from the first day, not revoked unless `revoked_from` says so.
-fn window(public: PublicKey32, revoked_from: Option<LeaderTime>) -> KeyWindow {
+fn window(public: &SignerPublic, revoked_from: Option<LeaderTime>) -> KeyWindow {
     KeyWindow {
-        public,
+        public: public.clone(),
         not_before: at(0, 0),
         not_after: None,
         revoked_from,
@@ -31,16 +32,16 @@ fn window(public: PublicKey32, revoked_from: Option<LeaderTime>) -> KeyWindow {
 fn anchors_of(payments: Vec<KeyWindow>) -> AnchorSet {
     AnchorSet {
         payments,
-        operator: vec![window(key(0x01), None)],
+        operator: vec![window(&key(0x01), None)],
         map_epoch: 5,
         ..AnchorSet::default()
     }
 }
 
 /// The facts of a row that revokes `key` from `from`.
-fn row(key: PublicKey32, from: LeaderTime) -> KeyRevocationFacts {
+fn row(key: &SignerPublic, from: LeaderTime) -> KeyRevocationFacts {
     KeyRevocationFacts {
-        key,
+        key: key.id(),
         from,
         signed_at: day(10),
     }
@@ -52,13 +53,13 @@ fn row(key: PublicKey32, from: LeaderTime) -> KeyRevocationFacts {
 fn s9d_23_a_signed_row_sets_revoked_from_in_the_stored_window() {
     let (a, b) = (key(0x61), key(0x62));
     let mut world = World::new();
-    let stored = anchors_of(vec![window(a, None), window(b, None)]);
+    let stored = anchors_of(vec![window(&a, None), window(&b, None)]);
     world.reg.seed(&[Change::PutAnchors(stored.clone())]);
-    let applied = world.revoke_applied("revoke a", row(a, at(10, 0)), at(11, 0));
+    let applied = world.revoke_applied("revoke a", row(&a, at(10, 0)), at(11, 0));
     assert_eq!(
         applied.reply,
         KeyRevocationOutcome::Done(KeyRevocationReply {
-            key: a,
+            key: a.id(),
             write: AccountWrite::Updated
         })
     );
@@ -76,16 +77,16 @@ fn s9d_23_a_revocation_only_moves_earlier() {
     let a = key(0x61);
     let mut world = World::new();
     world.reg.seed(&[Change::PutAnchors(anchors_of(vec![window(
-        a,
+        &a,
         Some(at(10, 0)),
     )]))]);
     let before = registry_digest(&world.reg).unwrap();
     for (tag, from) in [("later", at(20, 0)), ("same", at(10, 0))] {
-        let applied = world.revoke_applied(tag, row(a, from), at(30, 0));
+        let applied = world.revoke_applied(tag, row(&a, from), at(30, 0));
         assert_eq!(
             applied.reply,
             KeyRevocationOutcome::Done(KeyRevocationReply {
-                key: a,
+                key: a.id(),
                 write: AccountWrite::Unchanged
             }),
             "{tag}"
@@ -93,7 +94,7 @@ fn s9d_23_a_revocation_only_moves_earlier() {
         assert!(applied.changes.is_empty(), "{tag}");
     }
     assert_eq!(registry_digest(&world.reg).unwrap(), before);
-    let earlier = world.revoke_applied("earlier", row(a, at(5, 0)), at(30, 0));
+    let earlier = world.revoke_applied("earlier", row(&a, at(5, 0)), at(30, 0));
     assert!(matches!(
         earlier.reply,
         KeyRevocationOutcome::Done(reply) if reply.write == AccountWrite::Updated
@@ -112,11 +113,11 @@ fn s9d_23_every_window_of_the_key_and_no_other() {
     let mut world = World::new();
     let second = KeyWindow {
         not_before: at(40, 0),
-        ..window(a, Some(at(50, 0)))
+        ..window(&a, Some(at(50, 0)))
     };
-    let stored = anchors_of(vec![window(a, None), window(b, None), second]);
+    let stored = anchors_of(vec![window(&a, None), window(&b, None), second]);
     world.reg.seed(&[Change::PutAnchors(stored.clone())]);
-    world.revoke("revoke a", row(a, at(10, 0)), at(11, 0));
+    world.revoke("revoke a", row(&a, at(10, 0)), at(11, 0));
     let after = world.reg.anchors().unwrap();
     assert_eq!(after.payments[0].revoked_from, Some(at(10, 0)));
     assert_eq!(after.payments[1].revoked_from, None, "another key");
@@ -138,7 +139,7 @@ fn s9d_23_a_row_that_does_not_verify_or_names_no_key_changes_nothing() {
     let mut world = World::new();
     world
         .reg
-        .seed(&[Change::PutAnchors(anchors_of(vec![window(a, None)]))]);
+        .seed(&[Change::PutAnchors(anchors_of(vec![window(&a, None)]))]);
     let before = registry_digest(&world.reg).unwrap();
     for error in [
         OperatorError::BadSignature,
@@ -162,13 +163,13 @@ fn s9d_23_a_row_that_does_not_verify_or_names_no_key_changes_nothing() {
         KeyRevocationOutcome::Refused(AccountRefusal::BadOperatorRow)
     );
     // a key that no payments window names (an operator key is no payments key)
-    let nobody = world.revoke_applied("nobody", row(key(0x01), at(10, 0)), at(11, 0));
+    let nobody = world.revoke_applied("nobody", row(&key(0x01), at(10, 0)), at(11, 0));
     assert_eq!(
         nobody.reply,
         KeyRevocationOutcome::Refused(AccountRefusal::NoSuchKey)
     );
     assert!(nobody.changes.is_empty());
-    let stranger = world.revoke_applied("stranger", row(key(0x77), at(10, 0)), at(11, 0));
+    let stranger = world.revoke_applied("stranger", row(&key(0x77), at(10, 0)), at(11, 0));
     assert_eq!(
         stranger.reply,
         KeyRevocationOutcome::Refused(AccountRefusal::NoSuchKey)
@@ -183,10 +184,11 @@ fn s9d_23_a_row_that_does_not_verify_or_names_no_key_changes_nothing() {
 fn s9d_23_a_revocation_reaches_the_entitlements_that_follow() {
     let account = account_id(1);
     let payments = key(0x61);
+    let named = payments.id();
     let mut world = World::new();
-    world
-        .reg
-        .seed(&[Change::PutAnchors(anchors_of(vec![window(payments, None)]))]);
+    world.reg.seed(&[Change::PutAnchors(anchors_of(vec![window(
+        &payments, None,
+    )]))]);
     let verifier = FnVerifier(
         move |signed: &azlin_regbase::SignedBytes,
               anchors: &AnchorSet,
@@ -201,7 +203,7 @@ fn s9d_23_a_revocation_reaches_the_entitlements_that_follow() {
             let hit = anchors
                 .payments
                 .iter()
-                .filter(|w| w.public == payments)
+                .filter(|w| w.id() == named)
                 .any(|w| {
                     w.revoked_from
                         .is_some_and(|from| f.issued_at.start() >= from)
@@ -235,7 +237,7 @@ fn s9d_23_a_revocation_reaches_the_entitlements_that_follow() {
         AccountOutcome::Done(_)
     ));
     // the operator revokes it from the 10th day
-    world.revoke("revoke", row(payments, at(10, 0)), at(20, 0));
+    world.revoke("revoke", row(&payments, at(10, 0)), at(20, 0));
     // dated on the 12th: refused, with the alarm word, and nothing changes
     let late = put(&mut world, "late", 3);
     assert_eq!(
@@ -256,9 +258,9 @@ fn s9d_23_a_revocation_reaches_the_entitlements_that_follow() {
 fn s9d_23_the_verifier_gets_the_anchors_and_the_stamp() {
     let a = key(0x61);
     let mut world = World::new();
-    let stored = anchors_of(vec![window(a, None)]);
+    let stored = anchors_of(vec![window(&a, None)]);
     world.reg.seed(&[Change::PutAnchors(stored.clone())]);
-    world.revoke("revoke", row(a, at(1, 0)), at(2, 0));
+    world.revoke("revoke", row(&a, at(1, 0)), at(2, 0));
     assert_eq!(world.keys.calls(), vec![(stored, at(2, 0))]);
 }
 
@@ -269,18 +271,18 @@ fn s9d_23_the_verifier_gets_the_anchors_and_the_stamp() {
 fn s9d_23_carry_revocations_keeps_what_a_new_map_forgets() {
     let (a, b, c) = (key(0x61), key(0x62), key(0x63));
     let stored = anchors_of(vec![
-        window(a, Some(at(10, 0))),
-        window(b, None),
-        window(c, Some(at(30, 0))),
+        window(&a, Some(at(10, 0))),
+        window(&b, None),
+        window(&c, Some(at(30, 0))),
     ]);
     let incoming = AnchorSet {
         payments: vec![
-            window(a, None),
-            window(b, None),
-            window(c, Some(at(5, 0))),
-            window(key(0x64), None),
+            window(&a, None),
+            window(&b, None),
+            window(&c, Some(at(5, 0))),
+            window(&key(0x64), None),
         ],
-        operator: vec![window(key(0x09), None)],
+        operator: vec![window(&key(0x09), None)],
         map_epoch: 6,
         ..AnchorSet::default()
     };
@@ -301,7 +303,7 @@ fn s9d_23_carry_revocations_keeps_what_a_new_map_forgets() {
     assert_eq!(carried.map_epoch, 6);
     // a stored revocation is carried onto every incoming window of its key
     let two_windows = AnchorSet {
-        payments: vec![window(a, None), window(a, None)],
+        payments: vec![window(&a, None), window(&a, None)],
         ..AnchorSet::default()
     };
     let carried = carry_revocations(&stored, two_windows);
@@ -323,8 +325,8 @@ fn s9d_23_a_row_writes_only_the_anchors() {
     let mut world = World::new();
     world
         .reg
-        .seed(&[Change::PutAnchors(anchors_of(vec![window(a, None)]))]);
-    let applied = world.revoke_applied("revoke", row(a, at(1, 0)), at(2, 0));
+        .seed(&[Change::PutAnchors(anchors_of(vec![window(&a, None)]))]);
+    let applied = world.revoke_applied("revoke", row(&a, at(1, 0)), at(2, 0));
     assert!(applied.events.is_empty() && applied.effects.is_empty());
     for change in &applied.changes {
         match change {

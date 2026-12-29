@@ -1,5 +1,6 @@
 //! S9E-22 `costs` (planning/architecture.md section 1.4 rule 4): a node can check every connection, so
-//! verifying one credential costs two signature verifications and nothing else that grows; S9E-13
+//! verifying one credential costs two signature sets (and a third for the holder's proof, which is no
+//! part of the chain) and nothing else that grows; S9E-13
 //! `verification_does_not_consult_revocations`; S9E-12 `secrets_never_print` (QUALITY rule 26).
 
 use std::cell::RefCell;
@@ -7,10 +8,13 @@ use std::cell::RefCell;
 use azlin_creds::{
     verify_credential, verify_credential_with, AccountGroups, AssertError, CanonicalError,
     CertError, CredError, Credential, CredentialClaims, EntitlementError, IssueError, IssuerError,
-    ProbeFailure, SignError, VerifiedCredential, VerifierNow, VerifyRules, WireError,
+    ProbeFailure, SeedSigner, Shown, SignError, VerifiedCredential, VerifierNow, VerifyRules,
+    WireError,
 };
-use azlin_regbase::AnchorSet;
-use azlin_seams::{Ed25519Verifier, SigAlg, SignatureVerifier, VerifyError};
+use azlin_regbase::{
+    document_verifier, AnchorSet, HardwareRefusal, KeyFault, ProofError, SetError,
+};
+use azlin_seams::{SigAlg, SignatureVerifier, VerifyError};
 
 use crate::support::*;
 
@@ -30,12 +34,12 @@ impl SignatureVerifier for Counting {
         self.preimages
             .borrow_mut()
             .push(preimage.iter().copied().take(40).collect());
-        Ed25519Verifier.verify(alg, public_key, preimage, sig)
+        document_verifier().verify(alg, public_key, preimage, sig)
     }
 }
 
 #[test]
-fn s9e_22_verifying_one_credential_costs_two_signature_checks() {
+fn s9e_22_verifying_one_credential_costs_two_signature_sets() {
     let (f, credential) = issue_fixture();
     let counting = Counting {
         preimages: RefCell::new(Vec::new()),
@@ -43,6 +47,7 @@ fn s9e_22_verifying_one_credential_costs_two_signature_checks() {
     let verified = verify_credential_with(
         &counting,
         &credential,
+        &shown(),
         &f.anchors,
         &placement(),
         now(ISSUED),
@@ -87,6 +92,7 @@ fn s9e_22_a_refusal_before_the_chain_costs_no_signature_check() {
         assert!(verify_credential_with(
             &counting,
             &credential,
+            &shown(),
             &f.anchors,
             &placement(),
             now,
@@ -98,6 +104,7 @@ fn s9e_22_a_refusal_before_the_chain_costs_no_signature_check() {
     assert!(verify_credential_with(
         &counting,
         &credential,
+        &shown(),
         &AnchorSet::empty(),
         &placement(),
         now(ISSUED),
@@ -114,6 +121,7 @@ fn s9e_13_verification_does_not_consult_revocations() {
     // D-W1S9E3), and that is a placement, not a revocation list.
     type VerifyCredential = fn(
         &Credential,
+        &Shown<'_>,
         &AnchorSet,
         &dyn AccountGroups,
         VerifierNow,
@@ -123,9 +131,15 @@ fn s9e_13_verification_does_not_consult_revocations() {
     // A credential whose nonce, family, device and member the registry has revoked still verifies here:
     // there is nothing in this crate to ask.
     let (f, credential) = issue_fixture();
-    assert!(
-        verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules).is_ok()
-    );
+    assert!(verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules
+    )
+    .is_ok());
     // And the documentation says so in its first line.
     let source = include_str!("../../src/credential.rs");
     let marker = "pub fn verify_credential(";
@@ -147,11 +161,12 @@ fn s9e_13_verification_does_not_consult_revocations() {
 
 #[test]
 fn s9e_12_nothing_secret_prints() {
-    let s = signer(4);
-    let text = format!("{s:?}");
-    assert_eq!(text, "SeedSigner(<redacted>)");
-    let public = format!("{}", azlin_creds::Signer::public(&s));
-    assert!(!text.contains(&public[..8]), "not even the public key");
+    let s = SeedSigner::from_secret(&secret_of(4)).expect("a key");
+    assert_eq!(
+        format!("{s:?}"),
+        "SeedSigner(<redacted>)",
+        "a fixed word, not even the public key"
+    );
 
     // A credential shows its ids as four bytes and `..`, its certificate without a signature.
     let (_, credential) = issue_fixture();
@@ -183,8 +198,15 @@ fn s9e_12_nothing_secret_prints() {
     assert!(!format!("{claims:?}").contains(&g.account.to_string()));
     assert!(!format!("{g:?}").contains(&g.member.to_string()));
     let (f, c) = issue_fixture();
-    let verified =
-        verify_credential(&c, &f.anchors, &placement(), now(ISSUED), &f.rules).expect("verifies");
+    let verified = verify_credential(
+        &c,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules,
+    )
+    .expect("verifies");
     assert!(!format!("{verified:?}").contains(&g.account.to_string()));
 }
 
@@ -223,6 +245,13 @@ fn s9e_12_no_error_text_carries_a_byte_of_a_key_or_a_signature() {
         CredError::BadSignature,
         CredError::UnknownAccount,
         CredError::GroupMismatch,
+        CredError::Proof(ProofError::Bad),
+        CredError::Proof(ProofError::OtherKey),
+        CredError::Proof(ProofError::Missing),
+        CredError::Proof(ProofError::NotNamed),
+        CredError::Proof(ProofError::Hardware(HardwareRefusal::Missing)),
+        CredError::Proof(ProofError::Hardware(HardwareRefusal::Wrong)),
+        CredError::Proof(ProofError::Hardware(HardwareRefusal::NotNamed)),
         CredError::UnknownScope,
     ] {
         add(format!("{e} / {e:?}"));
@@ -279,7 +308,7 @@ fn s9e_12_no_error_text_carries_a_byte_of_a_key_or_a_signature() {
     for e in [
         IssuerError::ProbeFailed(ProbeFailure::Credential(CredError::BadSignature)),
         IssuerError::ProbeFailed(ProbeFailure::SignerFault),
-        IssuerError::ProbeFailed(ProbeFailure::Sign(SignError::BadDomain)),
+        IssuerError::ProbeFailed(ProbeFailure::Sign(SignError::Key(KeyFault::BadDomain))),
     ] {
         add(format!("{e} / {e:?}"));
     }
@@ -290,6 +319,7 @@ fn s9e_12_no_error_text_carries_a_byte_of_a_key_or_a_signature() {
         WireError::NotCanonical,
         WireError::TooMany,
         WireError::UnknownField(7),
+        WireError::Signature(SetError::Missing),
         WireError::Malformed,
     ] {
         add(format!("{e} / {e:?}"));

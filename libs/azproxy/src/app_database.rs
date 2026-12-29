@@ -8,7 +8,7 @@ use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::{
     sitemeta::SiteMeta,
     sitemeta_run::{Mount, MountSource},
-    sitemeta_web::DatabaseKind,
+    sitemeta_web::{DatabaseKind, ServerFunction},
 };
 
 use crate::{
@@ -73,10 +73,12 @@ impl Need {
     }
 
     /// What the file `meta` says. An app that has its database in a file writes to it. The table `[relay]` speaks for the pages in the
-    /// browser alone, so beside an app or a server function "only reads" is not the word of the whole site.
+    /// browser alone, so beside an app or a server function "only reads" is not the word of the whole site. A server function counts unless the runner
+    /// gives its calls no connection to any place, as one of the site's own program without a variable for a database and without `reach`: the
+    /// runner refuses a sandbox by the same rule ([`azlin_sdt::sitemeta_web::names_a_database`]).
     #[must_use]
     pub fn of(meta: &SiteMeta) -> Need {
-        let on_the_server = meta.run.is_some() || !meta.web.functions.is_empty();
+        let on_the_server = meta.run.is_some() || meta.web.functions.iter().any(ServerFunction::has_a_way_out);
         match &meta.relay {
             _ if is_in_a_file(meta) => Need::Writes,
             Some(relay) if relay.allow_write => Need::Writes,

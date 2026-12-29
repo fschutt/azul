@@ -1,0 +1,12 @@
+{
+  "format": 3,
+  "min_azproxy": "0.3.0",
+  "site": { "name": "Shop", "hosts": ["shop.example"], "kind": "static" },
+  "server_functions": [
+    { "name": "checkout.begin", "code": "files/server/pay.wasm::checkout_begin", "who": ["user"], "input": { "cart_id": "int" }, "bind": { "user_id": "token.sub" },
+      "output": { "redirect": "url(https://checkout.stripe.com/*)" }, "reach": ["https://api.stripe.com"], "env": { "STRIPE_KEY": "${secret:STRIPE_KEY}", "CURRENCY": "eur" },
+      "limits": { "rate": "10/min", "time": "5s", "memory": "64MB" } },
+    { "name": "checkout.paid", "code": "files/server/pay.wasm::checkout_paid", "hook": ["Stripe-Signature"], "env": { "STRIPE_HOOK": "${secret:STRIPE_HOOK}" } }
+  ],
+  "routes": {}, "redirects": [], "rewrites": [], "headers": [], "limits": [], "cache": []
+}

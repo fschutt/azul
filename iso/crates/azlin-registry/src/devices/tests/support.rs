@@ -8,10 +8,8 @@ use std::env::VarError;
 use std::fs;
 use std::path::PathBuf;
 
-use azlin_keys::{ChainSeq, Secret, SignKeypair, UnixTime};
-use azlin_regbase::{
-    sign_key_proof, AccountId, Challenge, DayStart, DeviceId, KeyProof, MemberId, ProofPurpose,
-};
+use azlin_keys::{ChainSeq, UnixTime};
+use azlin_regbase::{AccountId, DayStart, DeviceId, DocumentKey, KeyProof, MemberId, ProofPurpose};
 
 use crate::apply::Applied;
 use crate::devices::{
@@ -20,7 +18,7 @@ use crate::devices::{
 };
 use crate::rows::{DeviceRow, DeviceState, EnrolledBy, FamilyRow, MemberRow};
 use crate::store::{Change, PageLimit, RegistryRead};
-use crate::testkit::Fixture;
+use crate::testkit::{key_proof, keys_with, signing_key, Fixture};
 
 /// A leader stamp inside the fixture's day (eight hours into 2027-01-15): not a day start.
 pub const NOW: u64 = 1_800_000_000;
@@ -46,20 +44,19 @@ pub struct NewDevice {
     /// The device id.
     pub id: DeviceId,
     /// The device's key pair.
-    pub pair: SignKeypair,
+    pub pair: DocumentKey,
     /// The keys it registers.
     pub keys: DeviceKeys,
 }
 
 /// The new device of this seed (ids and keys are functions of the seed, so a test names them).
 pub fn new_device(seed: u8) -> NewDevice {
-    let pair = SignKeypair::from_seed(&Secret::from_bytes([seed; 32]));
+    let pair = signing_key(seed);
     NewDevice {
         id: DeviceId::from_bytes([seed; 16]),
         keys: DeviceKeys {
-            sign_pub: pair.verify_key(),
-            kx_pub: [seed ^ 0x55; 32],
-            pq_pub: None,
+            bundles: keys_with(&pair),
+            hardware: None,
         },
         pair,
     }
@@ -68,11 +65,11 @@ pub fn new_device(seed: u8) -> NewDevice {
 impl NewDevice {
     /// This device's proof for `device_enroll_finish` over the challenge of `challenge` bytes.
     pub fn proof(&self, account: &AccountId, challenge: u8) -> KeyProof {
-        sign_key_proof(
+        key_proof(
             ProofPurpose::EnrollFinish,
             account,
             self.id.as_bytes(),
-            &Challenge::from_bytes([challenge; 16]),
+            challenge,
             &self.pair,
         )
     }

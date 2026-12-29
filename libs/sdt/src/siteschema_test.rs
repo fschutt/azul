@@ -6,6 +6,8 @@ use crate::{
 
 const NOW: &str = crate::pack::AZPROXY_VERSION;
 const EXAMPLE: &str = include_str!("../testdata/contract.json");
+/// A site of files only whose functions are in a program that it brings.
+const MODULE: &str = include_str!("../testdata/contract-module.json");
 /// An app of the kind `app`, and a PHP site with every key that the example of the contract does not have.
 const APP: &str = include_str!("../testdata/app.json");
 const FULL: &str = include_str!("../testdata/full.json");
@@ -60,7 +62,7 @@ fn the_schema_in_the_repository_is_the_one_of_the_table() {
 #[test]
 fn every_example_is_right_by_the_schema_and_by_the_reader() {
     let schema = schema();
-    let mut all: Vec<(String, String)> = vec![("contract".to_string(), EXAMPLE.to_string()), ("app".to_string(), APP.to_string()), ("full".to_string(), FULL.to_string())];
+    let mut all: Vec<(String, String)> = vec![("contract".to_string(), EXAMPLE.to_string()), ("contract-module".to_string(), MODULE.to_string()), ("app".to_string(), APP.to_string()), ("full".to_string(), FULL.to_string())];
     for template in &TEMPLATES {
         let file = template.files.iter().find(|file| file.path == FILE).unwrap();
         all.push((template.name.to_string(), crate::templates::fill(file.text, "x", "x")));

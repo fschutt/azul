@@ -15,13 +15,16 @@
 //!   and [`Directory::verify`], which is the only way to a [`Vouched`] (a witness: no `Clone`, no `Default`).
 //! - [`MapKeys`]: what the directory needs of the map key chain (implemented in S42-INT over
 //!   `azlin_proto::placement::sign`).
-//! - [`KeySigner`] and [`MemorySigner`]: whoever holds a private half, and the in-memory one; [`signing_input`]:
-//!   the one signing rule, a signature covers `domain || 0x00 || message` (COMMON-W1R R4).
-//! - [`KeyId`], [`MapKeyId`], [`PublicKey`], [`Signature`]: the value types. This crate's 8-byte `KeyId` is not
-//!   `azlin_keys::KeyId`: import it by its qualified path (COMMON-W1R R3 g).
+//! - [`KeySigner`] and [`MemorySigner`]: whoever holds a private half, and the in-memory one.
+//! - [`SignerPublic`], [`SignatureSet`], [`SignerId`]: a public key, the signatures of one message and the id of
+//!   a key, the types every signed document of the registry uses. A key is a pair (a classical and a
+//!   post-quantum one) and so is a signature: one signature of two is refused. They come from azlin-regbase and
+//!   are handed on here with [`Domain`], [`signing_input`] and [`document_verifier`], which an implementation of
+//!   [`MapKeys`] needs; their text forms are [`key_text`], [`signature_text`] and [`key_id_text`].
+//! - [`MapKeyId`]: the name of a map key generation.
 //!
 //! Every public item is a seam of a later unit and says which in its `Seam:` line; nothing in this crate reads a
-//! clock, draws randomness or touches a file or a socket.
+//! clock, opens a random source or touches a file or a socket (a [`MemorySigner`] is given its source).
 
 #![forbid(unsafe_code)]
 // no panic in production code (the services and AzCtl run it); tests may unwrap
@@ -45,12 +48,18 @@ mod statement;
 #[cfg(test)]
 mod tests;
 
+pub use azlin_regbase::{
+    document_verifier, signing_input, DocumentKey, Domain, SignatureSet, SignerId, SignerPublic,
+};
 pub use directory::{
     CertRefusal, Directory, KeyRefusal, MapKeyRefusal, MapKeys, Vouched, Window,
     MAX_CERTS_PER_ROLE, MAX_REVOCATIONS,
 };
-pub use ids::{IdError, KeyId, MapKeyId, PublicKey, Signature, MAX_MAP_KEY_ID};
-pub use signer::{signing_input, BadDomain, KeySigner, MemorySigner, SignError, MAX_DOMAIN};
+pub use ids::{
+    key_from_text, key_id_from_text, key_id_text, key_text, signature_from_text, signature_text,
+    IdError, MapKeyId, MAX_MAP_KEY_ID,
+};
+pub use signer::{KeySigner, MemorySigner, SignError};
 pub use statement::{
     Cert, IssueError, Name, NameError, Revocation, Role, Statement, TextError, CERT_DOMAIN,
     MAX_NAME, MAX_TEXT, REVOKE_DOMAIN,

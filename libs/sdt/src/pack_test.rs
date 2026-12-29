@@ -1179,6 +1179,54 @@ fn a_packed_app_has_the_page_script_once_and_no_second_service_worker() {
     run_with(dir.path(), &out, &allowed).unwrap();
 }
 
+/// A static site whose functions are in a program that it brings: `azproxy.json`, a page, and the program at `/server/pay.wasm`.
+fn site_with_a_program(dir: &Path, program: &[u8]) {
+    put(dir, sitefile::FILE, include_str!("../testdata/contract-module.json"));
+    put(dir, "index.html", "<!doctype html><title>Shop</title>");
+    put_bytes(dir, "server/pay.wasm", program);
+}
+
+/// The smallest WebAssembly program: its letters and its version.
+const PROGRAM: &[u8] = b"\0asm\x01\0\0\0";
+
+/// The files of a site of files are for everybody. The program of its functions is not: it lies where the proxy gives nobody a file.
+#[test]
+fn the_program_of_the_functions_leaves_the_files_that_everybody_gets() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    site_with_a_program(dir.path(), PROGRAM);
+    let out = out_dir.path().join("x.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    let (source, opened) = open(&out, &made);
+    let mut programs = Vec::new();
+    opened.verify_all(&source, |entry, bytes| {
+        if bytes == PROGRAM {
+            programs.push(entry.name.clone());
+        }
+        Ok(())
+    }).unwrap();
+    assert_eq!(programs, [format!("files{FUNCTIONS_MODULE}")]);
+    assert!(opened.index.find("files/server/pay.wasm").is_none() && opened.index.find("files/index.html").is_some());
+    assert_eq!(opened.meta.web.program(), Some(CodeProgram::Module("files/server/pay.wasm")), "the signed text says what azproxy.json says");
+}
+
+#[test]
+fn a_program_of_the_functions_that_the_server_could_not_start_is_refused_when_it_is_packed() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    let out = out_dir.path().join("x.sdt");
+    let code = "sdt-pack-functions";
+    // A component has the letters of a module and another version.
+    for wrong in [&b"<?php"[..], b"", b"\0asm\x0d\0\x01\0"] {
+        site_with_a_program(dir.path(), wrong);
+        fails(run(dir.path(), &out), code, "files/server/pay.wasm, is no WebAssembly program that the server can start");
+    }
+    let file = dir.path().join("server/pay.wasm");
+    fs::File::create(&file).unwrap().set_len(MODULE_MOST_BYTES + 1).unwrap();
+    fails(run(dir.path(), &out), code, "and the most is 16");
+    fs::remove_file(&file).unwrap();
+    fails(run(dir.path(), &out), code, "is not in the folder: build it first");
+    assert!(!out.exists());
+}
+
 #[test]
 fn a_folder_with_the_paths_of_the_proxy_is_refused() {
     let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));

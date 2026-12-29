@@ -1,13 +1,14 @@
 //! The golden vectors of the credential family (the brief's S9E-14, the credential and certificate
 //! half): `tests/vectors/credential_cert_v1.json` and `tests/vectors/credential_v2.json`. They pin the
-//! CANONICAL BYTES (the integer keys, the order, the shortest forms), the signing keys' seeds and the
-//! signatures, so that a change of the wire form is a red test and not a silent fork. INT-WIRE copies
-//! them to azlin-contract's `fixtures/c4_*.json`.
+//! CANONICAL BYTES (the integer keys, the order, the shortest forms), the signing keys' secrets and the
+//! signature sets, so that a change of the wire form is a red test and not a silent fork. INT-WIRE copies
+//! them to azlin-contract's `fixtures/c4_*.json`. A post-quantum signature takes random bytes: the tests
+//! take them from a seeded generator, so the same sets come out on every machine.
 //!
 //! The files are written only under `UPDATE_VECTORS=1` and never when `CI` is set; otherwise the test
 //! compares the rows it computes with the file and fails with the first difference. A second test reads
-//! the FILE alone, decodes every row through the crate's decoders and verifies every signature with
-//! azlin-keys, so a vector is checked by something that did not compute it.
+//! the FILE alone, decodes every row through the crate's decoders and verifies every signature set with
+//! the verifier of azlin-regbase, so a vector is checked by something that did not compute it.
 
 use std::path::PathBuf;
 
@@ -16,9 +17,7 @@ use azlin_creds::{
     verify_credential_bytes, AppPerms, AppScope, Certificate, Credential, CredentialClaims,
     LinkRef, Scope, Scopes, SsoClaim, CREDENTIAL_CERT_V1, CREDENTIAL_V2,
 };
-use azlin_keys::sign::verify;
-use azlin_keys::{Secret, SignKeypair, Signature};
-use azlin_regbase::{SmallText, SpaceId};
+use azlin_regbase::{DocumentKey, SignatureSet, SmallText, SpaceId};
 
 use crate::support::*;
 
@@ -226,8 +225,9 @@ pub fn check_or_update(file: &str, computed: &[Row]) {
     }
 }
 
-pub fn seed_text(n: u8) -> String {
-    format!("seed={}", to_hex(&[n; 32]))
+/// The secret of key `n` as a row carries it: the suite, then the seeds of its algorithms.
+pub fn secret_text(n: u8) -> String {
+    format!("secret={}", to_hex(&secret_of(n)))
 }
 
 fn cert_rows() -> Vec<Row> {
@@ -239,7 +239,7 @@ fn cert_rows() -> Vec<Row> {
             "cert_body",
             "azlin-credential-cert-v1",
             &to_hex(&body),
-            &seed_text(1),
+            &secret_text(1),
             &to_hex(f.cert.identity_sig.as_bytes()),
         ),
         Row::new(
@@ -247,7 +247,7 @@ fn cert_rows() -> Vec<Row> {
             "cert_wire",
             "",
             &to_hex(&f.cert.encode().expect("wire")),
-            &seed_text(1),
+            &secret_text(1),
             "ok",
         ),
     ]
@@ -255,21 +255,17 @@ fn cert_rows() -> Vec<Row> {
 
 /// The claims of an app principal's credential: scopes and an sso fact, no device, no family.
 fn app_claims() -> CredentialClaims {
-    let mut c = claims_of(grant());
-    c.device = None;
-    c.family = None;
-    c.scopes = Some(
-        Scopes::new(vec![
-            Scope::App(AppScope {
-                space: SpaceId::from_bytes([9; 16]),
-                perms: AppPerms::READ.union(AppPerms::WRITE),
-            }),
-            Scope::LinkRead {
-                link: LinkRef::from_bytes([1; 16]),
-            },
-        ])
-        .expect("two scopes"),
-    );
+    let scopes = Scopes::new(vec![
+        Scope::App(AppScope {
+            space: SpaceId::from_bytes([9; 16]),
+            perms: AppPerms::READ.union(AppPerms::WRITE),
+        }),
+        Scope::LinkRead {
+            link: LinkRef::from_bytes([1; 16]),
+        },
+    ])
+    .expect("two scopes");
+    let mut c = as_app(claims_of(grant()), scopes);
     c.sso = Some(SsoClaim {
         provider: SmallText::new("entra-contoso").expect("a provider"),
         auth_time: at(ISSUED - 60),
@@ -284,13 +280,13 @@ fn credential_rows() -> Vec<Row> {
         ("credential_device", claims_of(grant())),
         ("credential_app", app_claims()),
     ] {
-        let credential = signed_credential(&f.cred, f.cert, claims);
+        let credential = signed_credential(&f.cred, &f.cert, claims);
         rows.push(Row::new(
             &format!("{name}_payload"),
             "credential_payload",
             "azlin-credential-v2",
             &to_hex(credential.payload()),
-            &seed_text(2),
+            &secret_text(2),
             &to_hex(credential.signature().as_bytes()),
         ));
         rows.push(Row::new(
@@ -298,7 +294,7 @@ fn credential_rows() -> Vec<Row> {
             "credential_wire",
             "",
             &to_hex(&credential.encode().expect("wire")),
-            &format!("{} group=1 now={ISSUED}", seed_text(1)),
+            &format!("{} group=1 now={ISSUED}", secret_text(1)),
             "ok",
         ));
     }
@@ -315,12 +311,16 @@ fn s9e_14_the_credential_vectors_are_what_the_crate_computes() {
     check_or_update("credential_v2.json", &credential_rows());
 }
 
-pub fn seed_of(extra: &str) -> [u8; 32] {
-    let hex = extra
+/// Whether `expect` holds the signature set of the row's key over the row's bytes under `domain`.
+pub fn row_holds(row: &Row, domain: &azlin_regbase::Domain) -> bool {
+    let secret = row
+        .extra
         .split_whitespace()
-        .find_map(|part| part.strip_prefix("seed="))
-        .expect("a seed in the row");
-    <[u8; 32]>::try_from(from_hex(hex).as_slice()).expect("32 bytes")
+        .find_map(|part| part.strip_prefix("secret="))
+        .expect("a secret in the row");
+    let key = DocumentKey::from_secret(&from_hex(secret)).expect("a key");
+    let set = SignatureSet::from_bytes(&from_hex(&row.expect)).expect("a signature set");
+    holds(domain, &from_hex(&row.hex), key.public(), &set)
 }
 
 #[test]
@@ -340,14 +340,9 @@ fn s9e_14_the_vector_files_verify_without_the_code_that_wrote_them() {
                         "azlin-credential-v2" => CREDENTIAL_V2,
                         other => panic!("{}: an unknown domain {other}", row.name),
                     };
-                    let key = SignKeypair::from_seed(&Secret::from_bytes(seed_of(&row.extra)))
-                        .verify_key();
-                    let sig = Signature::from_bytes(
-                        <[u8; 64]>::try_from(from_hex(&row.expect).as_slice()).expect("64 bytes"),
-                    );
                     assert!(
-                        verify(&domain, &bytes, &key, &sig).is_ok(),
-                        "{}: the signature over domain || 0x00 || bytes",
+                        row_holds(&row, &domain),
+                        "{}: the signature set over domain || 0x00 || bytes",
                         row.name
                     );
                     if row.kind == "credential_payload" {
@@ -370,8 +365,13 @@ fn s9e_14_the_vector_files_verify_without_the_code_that_wrote_them() {
                     let credential = Credential::decode(&bytes).expect("a credential");
                     assert_eq!(credential.encode().expect("again"), bytes, "{}", row.name);
                     let anchors = fixture_anchors(GROUP, 1, &[(0, None)]);
+                    let shown = match credential.claims().device {
+                        Some(_) => shown(),
+                        None => shown_app(),
+                    };
                     verify_credential_bytes(
                         &bytes,
+                        &shown,
                         &anchors,
                         &placement(),
                         now(ISSUED),

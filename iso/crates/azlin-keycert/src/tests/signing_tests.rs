@@ -2,12 +2,14 @@
 
 use std::cell::RefCell;
 
+use azlin_keys::{Entropy, EntropyError};
 use azlin_proto::hex;
 
-use super::{at, cert, map_id, signer, statement, MapDouble};
+use super::{at, cert, document_key, map_id, signer, statement, with_flipped, MapDouble};
 use crate::{
-    signing_input, BadDomain, Cert, CertRefusal, Directory, IssueError, KeyId, KeyRefusal,
-    KeySigner, MemorySigner, Role, SignError, Signature, CERT_DOMAIN, MAX_DOMAIN, REVOKE_DOMAIN,
+    key_id_text, key_text, signing_input, Cert, CertRefusal, Directory, Domain, IssueError,
+    KeyRefusal, KeySigner, MemorySigner, Role, SignError, SignatureSet, SignerId, CERT_DOMAIN,
+    REVOKE_DOMAIN,
 };
 
 // K15: `Vouched` has no `Clone`, no `Default` and no `From<&str>`. This registration is a compile error (E0283)
@@ -17,47 +19,34 @@ azlin_proto::witness!(crate::Vouched);
 
 const MAP: u8 = 0x6d;
 
+/// A domain of this test.
+fn domain(text: &'static str) -> Domain {
+    Domain::new(text)
+}
+
 /// K11: a signature over (domain A, m) fails under domain B and under a moved boundary between the domain and the
-/// message; the two domains differ; the framed bytes and two signatures are pinned against the independent
-/// Ed25519 of `scratch/W1-S45a/golden.py`.
+/// message; the two domains differ; the framed bytes are written by hand.
 #[test]
 fn k11_signature_domain_separation() {
     assert_ne!(CERT_DOMAIN, REVOKE_DOMAIN);
-    assert_eq!(CERT_DOMAIN, "azlin-key-v1");
-    assert_eq!(REVOKE_DOMAIN, "azlin-key-revoke-v1");
+    assert_eq!(CERT_DOMAIN.as_str(), "azlin-key-v1");
+    assert_eq!(REVOKE_DOMAIN.as_str(), "azlin-key-revoke-v1");
 
     // the one rule, by hand: domain, one NUL, message
     assert_eq!(
-        hex(&signing_input("azlin-key-v1", b"hello").unwrap()),
+        hex(&signing_input(&CERT_DOMAIN, b"hello")),
         "617a6c696e2d6b65792d76310068656c6c6f"
     );
-    assert_eq!(signing_input("d", b"").unwrap(), b"d\0");
     // two (domain, message) pairs never frame to the same bytes: moving the boundary changes the bytes
     assert_ne!(
-        signing_input("ab", b"c").unwrap(),
-        signing_input("a", b"bc").unwrap()
+        signing_input(&CERT_DOMAIN, b"\0hello"),
+        signing_input(&CERT_DOMAIN, b"hello")
     );
     assert_ne!(
-        signing_input("azlin-key-v1", b"\0hello").unwrap(),
-        signing_input("azlin-key-v1", b"hello").unwrap()
+        signing_input(&domain("azlin-key-v"), b"1\0hello"),
+        signing_input(&CERT_DOMAIN, b"hello")
     );
-    assert_ne!(
-        signing_input("azlin-key-v", b"1\0hello").unwrap(),
-        signing_input("azlin-key-v1", b"hello").unwrap()
-    );
-
-    // the signatures, computed by the independent Ed25519 over the same bytes
     let map = signer(MAP);
-    let under_cert = map.sign("azlin-key-v1", b"hello").unwrap();
-    let under_revoke = map.sign("azlin-key-revoke-v1", b"hello").unwrap();
-    assert_eq!(
-        under_cert.to_b64(),
-        "p4lldS91IZEkw0mplcSWxe65EymZ45863MSpv1GmWYddRBe13939dptljLd0Ad3tTU8qzMHxH/iu8is5oNq4DA=="
-    );
-    assert_eq!(
-        under_revoke.to_b64(),
-        "u0b1TAukkXlAGAyLEHgUsgKeSDtU5pb9e9s1vHq0zat2pK8RyYksIvATLs0Fp8g/IqosNheREKJH6ZPR5PucCA=="
-    );
 
     // through the directory: verifies under A, fails under B and under every moved boundary
     let double = MapDouble::new().with("g1", &map);
@@ -70,13 +59,13 @@ fn k11_signature_domain_separation() {
     )
     .unwrap();
     let id = key.key_id();
-    let sig = key.sign("azlin-key-v1", b"hello").unwrap();
-    let check = |domain: &str, message: &[u8]| {
-        d.verify(Role::Payments, &id, at(1_000), domain, message, &sig)
+    let sig = key.sign(&CERT_DOMAIN, b"hello").unwrap();
+    let check = |text: &'static str, message: &[u8]| {
+        d.verify(Role::Payments, &id, at(1_000), &domain(text), message, &sig)
             .map(|_| ())
     };
     assert_eq!(check("azlin-key-v1", b"hello"), Ok(()));
-    let moved: [(&str, &[u8], &str); 6] = [
+    let moved: [(&'static str, &[u8], &str); 6] = [
         ("azlin-key-revoke-v1", b"hello", "another domain"),
         (
             "azlin-key-v",
@@ -88,22 +77,25 @@ fn k11_signature_domain_separation() {
         ("azlin-key-v1", b"hellO", "another message"),
         ("azlin-key-v1", b"", "no message"),
     ];
-    for (domain, message, label) in moved {
+    for (text, message, label) in moved {
         assert_eq!(
-            check(domain, message),
+            check(text, message),
             Err(KeyRefusal::BadSignature),
             "{label}"
         );
     }
 
-    // a domain a signature may not carry
-    let long = "d".repeat(MAX_DOMAIN + 1);
-    for bad in ["", "a b", "a\0b", "a\nb", "é", long.as_str()] {
-        assert_eq!(signing_input(bad, b"m"), Err(BadDomain), "{bad:?}");
-        assert_eq!(key.sign(bad, b"m"), Err(SignError::BadDomain), "{bad:?}");
+    // a domain a signature may not carry: it signs nothing and nothing verifies under it
+    const TOO_LONG: &str = "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    assert_eq!(TOO_LONG.len(), Domain::MAX_LEN + 1);
+    for bad in ["", "a b", "a\0b", "a\nb", "é", TOO_LONG] {
+        assert_eq!(
+            key.sign(&domain(bad), b"m"),
+            Err(SignError::BadDomain),
+            "{bad:?}"
+        );
         assert_eq!(check(bad, b"m"), Err(KeyRefusal::BadDomain), "{bad:?}");
     }
-    assert!(signing_input(&"d".repeat(MAX_DOMAIN), b"m").is_ok());
 
     // a certificate signed under the revocation's domain is not a certificate
     let mut tampered = cert(
@@ -112,7 +104,7 @@ fn k11_signature_domain_separation() {
         &map,
     );
     let text = tampered.signed_text().unwrap();
-    tampered.sig = map.sign(REVOKE_DOMAIN, text.as_bytes()).unwrap();
+    tampered.sig = map.sign(&REVOKE_DOMAIN, text.as_bytes()).unwrap();
     assert_eq!(
         Directory::new().add_cert(&double, at(100), tampered),
         Err(CertRefusal::BadVoucherSignature)
@@ -120,7 +112,7 @@ fn k11_signature_domain_separation() {
 }
 
 /// K12: a `MemorySigner` signs, `Directory::verify` returns a `Vouched` with the right role, id and generation; a
-/// wrong key id is `NoSuchKey`, a flipped bit in the signature `BadSignature`.
+/// wrong key id is `NoSuchKey`, a flipped bit in either signature `BadSignature`.
 #[test]
 fn k12_signer_round_trip() {
     let map = signer(MAP);
@@ -138,10 +130,10 @@ fn k12_signer_round_trip() {
     )
     .unwrap();
     let message = b"entitlement bytes";
-    let domain = "azlin-entitlement-v2";
+    let domain = &domain("azlin-entitlement-v2");
     let sig = pay.sign(domain, message).unwrap();
     let id = pay.key_id();
-    let verify = |id: &KeyId, domain: &str, message: &[u8], sig: &Signature| {
+    let verify = |id: &SignerId, domain: &Domain, message: &[u8], sig: &SignatureSet| {
         d.verify(Role::Payments, id, at(1_000), domain, message, sig)
     };
 
@@ -152,17 +144,20 @@ fn k12_signer_round_trip() {
 
     // a wrong key id
     assert_eq!(
-        verify(&KeyId::from_bytes([0; 8]), domain, message, &sig).unwrap_err(),
+        verify(&SignerId::from_bytes([0; 48]), domain, message, &sig).unwrap_err(),
         KeyRefusal::NoSuchKey
     );
-    // a flipped bit anywhere in the signature
-    for bit in (0..512).step_by(37).chain([0, 511]) {
-        let mut bytes = *sig.as_bytes();
-        bytes[bit / 8] ^= 1 << (bit % 8);
+    // a flipped bit anywhere in the classical signature (bytes 50 to 113) or in the post-quantum one (from 138)
+    let last = sig.as_bytes().len() - 1;
+    for byte in (50..114)
+        .step_by(9)
+        .chain((138..last).step_by(401))
+        .chain([last])
+    {
         assert_eq!(
-            verify(&id, domain, message, &Signature::from_bytes(bytes)).unwrap_err(),
+            verify(&id, domain, message, &with_flipped(&sig, byte)).unwrap_err(),
             KeyRefusal::BadSignature,
-            "bit {bit}"
+            "byte {byte}"
         );
     }
     // a flipped bit of the message, another domain
@@ -171,7 +166,7 @@ fn k12_signer_round_trip() {
         KeyRefusal::BadSignature
     );
     assert_eq!(
-        verify(&id, "azlin-other-v1", message, &sig).unwrap_err(),
+        verify(&id, &Domain::new("azlin-other-v1"), message, &sig).unwrap_err(),
         KeyRefusal::BadSignature
     );
     // another key's signature under this key's id: the directory checks with ITS key, never the signer's claim
@@ -182,15 +177,35 @@ fn k12_signer_round_trip() {
         KeyRefusal::BadSignature
     );
 
-    // the signer: its id is its key's id, it is deterministic, it works behind a trait object, and its Debug
-    // shows no seed
+    // the signer: its id is its key's id, it works behind a trait object, and its Debug shows no key
     assert_eq!(pay.key_id(), pay.public_key().id());
     let dynamic: &dyn KeySigner = &pay;
     assert_eq!(dynamic.key_id(), id);
-    assert_eq!(dynamic.sign(domain, message).unwrap(), sig);
+    // the post-quantum signature is randomised: a second signature of the same message is another one, and both
+    // verify
+    let again = dynamic.sign(domain, message).unwrap();
+    assert_ne!(again, sig);
+    verify(&id, domain, message, &again).unwrap();
     let shown = format!("{pay:?}");
-    assert!(shown.contains(&id.to_hex()), "{shown}");
+    assert!(shown.contains(&key_id_text(&id)[..8]), "{shown}");
     assert!(!shown.contains("7070"), "{shown}");
+    assert!(!shown.contains(&key_text(pay.public_key())), "{shown}");
+}
+
+/// Without random bytes there is no signature: the signer says that it cannot sign, it does not sign with zeros.
+#[test]
+fn x6_a_random_source_that_fails_gives_no_signature() {
+    struct Dry;
+    impl Entropy for Dry {
+        fn fill(&mut self, _: &mut [u8]) -> Result<(), EntropyError> {
+            Err(EntropyError::Exhausted)
+        }
+    }
+    let dry = MemorySigner::new(document_key(0x70), Box::new(Dry));
+    assert_eq!(
+        dry.sign(&CERT_DOMAIN, b"hello"),
+        Err(SignError::Unavailable)
+    );
 }
 
 /// K15: a `Vouched` comes from a successful `verify` and from nothing else; a failed check makes none. (The
@@ -211,20 +226,41 @@ fn k15_vouched_is_a_witness() {
         ),
     )
     .unwrap();
-    let sig = key.sign("azlin-test-v1", b"m").unwrap();
+    let sig = key.sign(&domain("azlin-test-v1"), b"m").unwrap();
     let id = key.key_id();
     for time in [9, 20, 21] {
         assert!(
-            d.verify(Role::Operator, &id, at(time), "azlin-test-v1", b"m", &sig)
-                .is_err(),
+            d.verify(
+                Role::Operator,
+                &id,
+                at(time),
+                &domain("azlin-test-v1"),
+                b"m",
+                &sig
+            )
+            .is_err(),
             "outside the window at {time}: no Vouched"
         );
     }
     assert!(d
-        .verify(Role::Operator, &id, at(10), "azlin-test-v1", b"x", &sig)
+        .verify(
+            Role::Operator,
+            &id,
+            at(10),
+            &domain("azlin-test-v1"),
+            b"x",
+            &sig
+        )
         .is_err());
     let vouched = d
-        .verify(Role::Operator, &id, at(10), "azlin-test-v1", b"m", &sig)
+        .verify(
+            Role::Operator,
+            &id,
+            at(10),
+            &domain("azlin-test-v1"),
+            b"m",
+            &sig,
+        )
         .unwrap();
     assert_eq!(
         (
@@ -241,17 +277,15 @@ fn k15_vouched_is_a_witness() {
 #[test]
 fn x3_the_signer_is_given_the_domain_and_the_unframed_message() {
     struct Recording {
-        seen: RefCell<Vec<(String, Vec<u8>)>>,
+        seen: RefCell<Vec<(Domain, Vec<u8>)>>,
         inner: MemorySigner,
     }
     impl KeySigner for Recording {
-        fn key_id(&self) -> KeyId {
+        fn key_id(&self) -> SignerId {
             self.inner.key_id()
         }
-        fn sign(&self, domain: &str, message: &[u8]) -> Result<Signature, SignError> {
-            self.seen
-                .borrow_mut()
-                .push((domain.to_owned(), message.to_vec()));
+        fn sign(&self, domain: &Domain, message: &[u8]) -> Result<SignatureSet, SignError> {
+            self.seen.borrow_mut().push((*domain, message.to_vec()));
             self.inner.sign(domain, message)
         }
     }
@@ -282,10 +316,10 @@ fn x3_the_signer_is_given_the_domain_and_the_unframed_message() {
 fn x4_a_signer_that_cannot_sign_issues_nothing() {
     struct Refusing(SignError);
     impl KeySigner for Refusing {
-        fn key_id(&self) -> KeyId {
-            KeyId::from_bytes([0; 8])
+        fn key_id(&self) -> SignerId {
+            SignerId::from_bytes([0; 48])
         }
-        fn sign(&self, _domain: &str, _message: &[u8]) -> Result<Signature, SignError> {
+        fn sign(&self, _domain: &Domain, _message: &[u8]) -> Result<SignatureSet, SignError> {
             Err(self.0)
         }
     }

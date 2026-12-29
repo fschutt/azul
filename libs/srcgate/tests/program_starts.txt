@@ -4,7 +4,6 @@
 1 apps/bridge/src/cli.rs
 1 apps/bridge/src/single.rs
 2 apps/bridge/src/tray_main.rs
-1 apps/calendar/src/lib.rs
 1 apps/drive-cli/src/monitor/mod.rs
 1 apps/drive-cli/src/tools/proc.rs
 7 apps/drive/src/actions.rs
@@ -47,7 +46,6 @@
 1 iso/crates/azinit/src/util/sys_raw.rs | it becomes the other program (exec), which keeps the number of the process
 1 iso/crates/azlin-proto/src/pins/gate/kit/committed.rs
 2 layout/examples/telemetry_grafana.rs | a published crate cannot use libs/run-program, which is not on crates.io
-1 layout/src/desktop/dialogs.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/desktop/file_picker.rs | a published crate cannot use libs/run-program, which is not on crates.io
 2 layout/src/probe.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/telemetry/mod.rs | a published crate cannot use libs/run-program, which is not on crates.io
@@ -56,7 +54,6 @@
 1 libs/azci/src/apt_index.rs
 2 libs/azci/src/bench.rs
 2 libs/azci/src/cache_helper.rs
-3 libs/azci/src/cache_pull.rs
 1 libs/azci/src/ci_box.rs
 2 libs/azci/src/ci_pages.rs
 1 libs/azci/src/ci_run.rs
@@ -70,7 +67,7 @@
 2 libs/azci/src/hook.rs
 3 libs/azci/src/host_key.rs
 1 libs/azci/src/job_run.rs
-6 libs/azci/src/jobhook.rs
+5 libs/azci/src/jobhook.rs
 1 libs/azci/src/keeper.rs
 1 libs/azci/src/kvm.rs
 1 libs/azci/src/location.rs

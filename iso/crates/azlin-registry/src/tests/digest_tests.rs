@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use azlin_keys::UnixTime;
-use azlin_regbase::{AccountId, DayStart, MemberId, PublicKey32, SmallText, VoterId};
+use azlin_regbase::{AccountId, DayStart, MemberId, SmallText, VoterId};
 
 use crate::digest::{
     account_digest, registry_digest, registry_message, ACCOUNT_STATE_DOMAIN, DIGEST_VERSION,
@@ -17,7 +17,7 @@ use crate::rows::{
     RevocationRow, VoterSet,
 };
 use crate::testkit::{
-    for_each_field_mutation, golden_changes, golden_registry, Fixture, SeededRng,
+    filler_signer, for_each_field_mutation, golden_changes, golden_registry, Fixture, SeededRng,
 };
 use crate::{Change, MemRegistry, PageLimit, RegistryRead, RegistryStore};
 
@@ -232,7 +232,7 @@ fn s9a_09_digest_is_field_sensitive() {
     assert_ne!(registry_digest(&registry).unwrap(), base);
     let edits: [fn(&mut crate::base::AnchorSet); 7] = [
         |a| a.map_epoch += 1,
-        |a| a.payments[0].public = PublicKey32::from_bytes([0; 32]),
+        |a| a.payments[0].public = filler_signer(0),
         |a| a.operator[0].not_after = None,
         |a| a.identity[0].0 = crate::base::MetaGroupId::new(4),
         |a| a.identity[0].1.not_before = UnixTime::from_secs(5),

@@ -189,6 +189,9 @@ header! {
 
 header! {
     /// Makes a link. The body is [`LinkParts`].
+    ///
+    /// The node draws the id, so the same question twice makes two links. When the answer is lost, the device asks `link_list` for the space and looks
+    /// for the `manifest`: each link has a sealed list of its own, and a device never uses one for two links.
     LinkCreate {
         1 must space: SpaceId,
         2 must kind: LinkKind,

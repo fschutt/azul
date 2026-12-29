@@ -43,6 +43,7 @@ fn listed(name: &str, class: &str, method: &str) -> ServerFunction {
         reach: Vec::new(),
         hook: None,
         proposed: None,
+        env: Vec::new(),
         limits: azlin_sdt::sitemeta_web::FunctionLimits::default(),
     }
 }

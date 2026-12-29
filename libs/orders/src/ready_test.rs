@@ -108,16 +108,16 @@ fn an_older_version_with_the_same_orders_is_replaced_too() {
     let none = |_| Err::<Vec<u8>, NoFile>("no network");
     let (known, came) = takes(ready::<Toy, _, _>(&sender, Some(known), &none, &mut OsRng));
     assert_eq!(came, Came::Older { version: older });
-    // with other orders it cannot go on
-    wire.version.set(Toy::VERSION - 1);
-    assert_eq!(ready::<Toy, _, _>(&sender, Some(known), &none, &mut OsRng), Ready::NoFile("no network"));
 
     // a newer one stays as it is
-    wire.version.set(Toy::VERSION);
     wire.release.set(Release::read("0.1.0").unwrap());
     wire.used();
-    assert_eq!(takes(run(&wire, &keys, Some(known))).1, Came::WasThere);
-    assert_eq!(wire.used(), ["order"]);
+    let (known, came) = takes(run(&wire, &keys, Some(known)));
+    assert_eq!((came, wire.used()), (Came::WasThere, vec!["order".to_string()]));
+
+    // with other orders the old one cannot go on
+    wire.version.set(Toy::VERSION - 1);
+    assert_eq!(ready::<Toy, _, _>(&sender, Some(known), &none, &mut OsRng), Ready::NoFile("no network"));
 }
 
 /// Somebody who signs in as another user than root starts the program through `sudo`, and `sudo` ends with 1 when there is none.
