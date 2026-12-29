@@ -1,7 +1,7 @@
 //! The vocabulary of a signed hash chain: which chain, the entry as the chain machinery sees it, the
 //! head of a chain and its signed form, the verifier of a signed head, and the alarms a device
 //! raises (planning/architecture.md section 5.9 "The team log and the space chains", section
-//! 5.13 "A head never goes backwards", section 6.10 V3 "a restore epoch the metadata group signs";
+//! 5.13 "A head never goes backwards", section 6.10 V3 "a restore is announced";
 //! build unit S17, lane W1-S17a).
 //!
 //! The chain checks take the entry's hash AS THE ENTRY SAYS IT (`ChainEntry::hash`): the byte-exact
@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use azlin_seams::{AccountId, ChainSeq, Hash48, KeyId, RestoreEpoch, SpaceId, Stamp, VerifyError};
+use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch, SpaceId, Stamp, VerifyError};
 
 /// The two kinds of chain: the account's team log and a space's membership chain.
 ///
@@ -112,8 +112,8 @@ impl fmt::Debug for ChainId {
 /// method, yet its `ChainRefusal::Corrupt` is raised by `admit`; this is the provisional reading.
 ///
 /// Implements planning/architecture.md section 5.9 ("an entry that fails its hash or signature
-/// check is fetched again from another voter") and section 6.10 V3 (a restore epoch the metadata
-/// group signs).
+/// check is fetched again from another voter") and section 6.10 V3 (a restore is
+/// announced).
 ///
 /// Seam: CHAIN-GLUE implements it for the team-log entry (S17c `RawEntry`) and the space-chain
 /// entry (S16b); the tests of this crate use a small entry that hashes its fields with SHA-384.
@@ -169,7 +169,7 @@ pub struct Head {
 ///
 /// Implements planning/architecture.md section 5.9 ("a device wraps a key only after it holds a head
 /// the metadata group signed at most 10 minutes before"), section 5.13 (a head never goes
-/// backwards) and section 6.10 V3 (a restore epoch the metadata group signs).
+/// backwards) and section 6.10 V3 (a restore is announced).
 ///
 /// Caller: `HeadPin::offer`, `compare_peer`, `Checkpoint`; CHAIN-GLUE (`HeadSource` of S15c2).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,8 +180,9 @@ pub struct SignedHead {
     pub epoch: RestoreEpoch,
     /// The leader's stamp at which the group signed it.
     pub signed_at: Stamp,
-    /// The key that signed it (the group's credential key, certified by the identity key).
-    pub signer: KeyId,
+    /// The name of the key that signed it, SHA-384 over the public key (the group's credential key,
+    /// certified by the identity key).
+    pub signer: Hash48,
     /// The signature bytes.
     pub sig: Vec<u8>,
 }
@@ -207,8 +208,8 @@ pub trait HeadVerifier {
 ///
 /// Implements planning/architecture.md section 5.9 ("two different entries at the same position
 /// are a fork, refused and alarmed"; "devices of one account exchange the heads they have seen"),
-/// section 5.13 ("a head never goes backwards") and section 6.10 V3 (a restore epoch the metadata
-/// group signs; an older head is refused).
+/// section 5.13 ("a head never goes backwards") and section 6.10 V3 (a restore is
+/// announced; an older head is refused).
 ///
 /// Caller: `PinVerdict::{Fork, Refused}`, `PeerVerdict::{PeerAhead, Fork}`, `ChainRefusal::alarm`,
 /// `HeadRefusal::alarm`, `rollback_alarm`, `require_signed`; S16a's head guard (`Alarm`).

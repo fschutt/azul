@@ -219,7 +219,7 @@ fn an_unverified_announcement_excuses_nothing() {
     let unsigned = restore_record(1, 500, &[S]);
     assert!(verify_record(&unsigned, &trust).is_err());
     let mut forged = map_signed(restore_record(1, 500, &[S]));
-    forged.epoch = epoch(9);
+    forged.record.epoch = epoch(9);
     assert!(verify_record(&forged, &trust).is_err());
     // So the caller has no witness to pass (`judge` takes `Option<&VerifiedRestore>` and nothing
     // else), and the head of an epoch nobody announced is refused.

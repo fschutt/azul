@@ -1,10 +1,11 @@
 //! One space, three people and the restores that were announced.
 
 use azlin_chain::{
-    verify_record, ChainId, Head, RestoreRecord, RestoreRefusal, RestoreTrust, VerifiedRestore,
+    verify_record, LogEnd, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows,
+    RestoreTrust, VerifiedRestore,
 };
 use azlin_known::Read;
-use azlin_seams::{ChainSeq, Hash48, RestoreEpoch, SpaceId, Stamp};
+use azlin_seams::{RestoreEpoch, SpaceId, Stamp};
 use azlin_space_log::testkit::{at, Log, People, Person};
 use azlin_space_log::{
     check, Body, Checked, Entries as _, EntryNumber, EntryRef, KeyChange, NotTaken, Place, Refusal,
@@ -34,19 +35,29 @@ impl RestoreTrust for Announced {
     }
 }
 
-/// An announced restore of the space with this number.
-pub fn restore(space: u8, epoch: u64) -> VerifiedRestore {
-    let record = RestoreRecord {
-        epoch: RestoreEpoch::new(epoch),
-        at: Stamp::from_secs(1_800_000_000),
-        positions: vec![Head {
-            chain: ChainId::space(SpaceId::from_bytes([space; 16])),
-            seq: ChainSeq::new(3),
-            hash: Hash48::from_bytes([1; 48]),
-        }],
-        signatures: Vec::new(),
+/// An announced restore that set the space with this number back to an entry.
+pub fn restored_to(space: u8, epoch: u64, entry: &EntryRef) -> VerifiedRestore {
+    let end = LogEnd::Entry {
+        number: entry.number().get().try_into().unwrap(),
+        hash: entry.hash(),
     };
-    verify_record(&record, &Announced).unwrap()
+    restore(space, epoch, end)
+}
+
+/// An announced restore that set the space with this number back to the time before its first entry.
+pub fn restored_to_the_beginning(space: u8, epoch: u64) -> VerifiedRestore {
+    restore(space, epoch, LogEnd::Empty)
+}
+
+fn restore(space: u8, epoch: u64, end: LogEnd) -> VerifiedRestore {
+    let space = SpaceId::from_bytes([space; 16]);
+    let rows = RestoreRows::new([RestoreRow::Log { space, end }]).unwrap();
+    let at = Stamp::from_secs(1_800_000_000);
+    let notice = RestoreNotice {
+        record: rows.record(RestoreEpoch::new(epoch), at).unwrap(),
+        rows: rows.show(|_| true).unwrap(),
+    };
+    verify_record(&notice, &Announced).unwrap()
 }
 
 pub fn number(number: u64) -> EntryNumber {

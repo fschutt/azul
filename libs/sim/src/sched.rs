@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use azlin_chain::{
-    ChainId, ChainRefusal, Checkpoint, Head, PeerVerdict, PinVerdict, RestoreRecord,
+    ChainId, ChainRefusal, Checkpoint, Head, PeerVerdict, PinVerdict, RestoreNotice,
     RestoreRefusal, SignedHead,
 };
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
@@ -296,9 +296,9 @@ pub(crate) struct Job {
     /// Heads carried (`L.head`, `D.meet`).
     pub heads: Vec<SignedHead>,
     /// Restore records carried.
-    pub records: Vec<RestoreRecord>,
+    pub records: Vec<RestoreNotice>,
     /// The restore record being followed or built.
-    pub record: Option<RestoreRecord>,
+    pub record: Option<RestoreNotice>,
     /// The WAL the restore will replace the disk with.
     pub staged: Vec<LRec>,
     /// Which off-site copy.

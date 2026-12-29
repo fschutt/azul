@@ -14,8 +14,8 @@
 //!    exactly the floor (section 5.13, section 6.10 V3).
 
 use azlin_chain::{
-    verify_record, ChainRefusal, RefusalClass, RestoreRecord, RestoreRefusal, RestoreTrust,
-    VerifiedRestore,
+    verify_record, ChainRefusal, RefusalClass, RestoreNotice, RestoreRecord, RestoreRefusal,
+    RestoreRows, RestoreTrust, VerifiedRestore,
 };
 use azlin_policy::{ExternalSharing, PolicyPatch};
 use azlin_seams::{
@@ -496,15 +496,16 @@ impl RestoreTrust for AcceptAll {
     }
 }
 
-/// The witness of a restore of this epoch (a record that lists no position: only the epoch matters here).
+/// The witness of a restore of this epoch (a record without a row: only the epoch matters here).
 fn restore(epoch: u64) -> VerifiedRestore {
-    let record = RestoreRecord {
-        epoch: RestoreEpoch::new(epoch),
-        at: at(5_000),
-        positions: Vec::new(),
-        signatures: Vec::new(),
+    let rows = RestoreRows::new([]).expect("a tree without a row");
+    let notice = RestoreNotice {
+        record: rows
+            .record(RestoreEpoch::new(epoch), at(5_000))
+            .expect("the root of a tree without a row"),
+        rows: Vec::new(),
     };
-    verify_record(&record, &AcceptAll).expect("a record that lists nothing is sound")
+    verify_record(&notice, &AcceptAll).expect("a record that lists nothing is sound")
 }
 
 #[test]

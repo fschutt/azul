@@ -871,13 +871,14 @@ fn c_restore_path(w: &World) -> Option<String> {
         if e.accepted && !e.oracle_valid {
             return Some(format!(
                 "device {} followed a restore record of epoch {} that the operator did not sign with the map key, or that is not above its floor",
-                e.dev, e.record.epoch
+                e.dev, e.record.epoch()
             ));
         }
         if !e.accepted && (e.pins_before != e.pins_after || e.floor_before != e.floor_after) {
             return Some(format!(
                 "device {} refused a restore record of epoch {} and still changed",
-                e.dev, e.record.epoch
+                e.dev,
+                e.record.epoch()
             ));
         }
     }
@@ -956,11 +957,11 @@ fn c_late_record(w: &World) -> Option<String> {
         .iter()
         .filter(|e| e.accepted && e.oracle_valid)
     {
-        for head in &e.record.positions {
+        for head in e.record.heads() {
             let progressed = e
                 .pins_before
                 .get(&head.chain)
-                .is_some_and(|view| view.epoch.is_some_and(|epoch| epoch >= e.record.epoch));
+                .is_some_and(|view| view.epoch.is_some_and(|epoch| epoch >= e.record.epoch()));
             if !progressed {
                 continue;
             }
@@ -973,7 +974,7 @@ fn c_late_record(w: &World) -> Option<String> {
                 .get(&head.chain)
                 .copied()
                 .flatten()
-                .is_some_and(|epoch| epoch < e.record.epoch);
+                .is_some_and(|epoch| epoch < e.record.epoch());
             let cut_to_survivor = e.copies_after.get(&head.chain).copied().flatten() == Some(*head);
             // A copy that held nothing has nothing to be taken back: it starts at the survivor.
             let held_nothing = e
@@ -987,7 +988,7 @@ fn c_late_record(w: &World) -> Option<String> {
             if e.pins_after.get(&head.chain) != e.pins_before.get(&head.chain) || copy_took_back {
                 return Some(format!(
                     "device {}: a record of epoch {} reached it after it pinned a signed head of the restored timeline on {}, and took the chain back",
-                    e.dev, e.record.epoch, head.chain
+                    e.dev, e.record.epoch(), head.chain
                 ));
             }
         }
@@ -1002,11 +1003,11 @@ fn c_listed_chains(w: &World) -> Option<String> {
         .iter()
         .filter(|e| e.accepted && e.oracle_valid)
     {
-        for head in &e.record.positions {
+        for head in e.record.heads() {
             let progressed = e
                 .pins_before
                 .get(&head.chain)
-                .is_some_and(|view| view.epoch.is_some_and(|epoch| epoch >= e.record.epoch));
+                .is_some_and(|view| view.epoch.is_some_and(|epoch| epoch >= e.record.epoch()));
             if progressed {
                 continue;
             }
@@ -1015,7 +1016,7 @@ fn c_listed_chains(w: &World) -> Option<String> {
                 return Some(format!(
                     "device {}: after the record of epoch {} the pin of {} stands at {:?}, the survivor is position {}",
                     e.dev,
-                    e.record.epoch,
+                    e.record.epoch(),
                     head.chain,
                     pinned.map(|h| h.seq),
                     head.seq
@@ -1024,11 +1025,11 @@ fn c_listed_chains(w: &World) -> Option<String> {
             if e.copies_after.get(&head.chain).copied().flatten() != Some(*head) {
                 return Some(format!(
                     "device {}: after the record of epoch {} its copy of {} was not rebuilt at the survivor (position {})",
-                    e.dev, e.record.epoch, head.chain, head.seq
+                    e.dev, e.record.epoch(), head.chain, head.seq
                 ));
             }
         }
-        let listed: BTreeSet<ChainId> = e.record.positions.iter().map(|h| h.chain).collect();
+        let listed: BTreeSet<ChainId> = e.record.heads().map(|h| h.chain).collect();
         for (chain, before) in &e.pins_before {
             if !listed.contains(chain) && e.pins_after.get(chain) != Some(before) {
                 return Some(format!(
@@ -1037,10 +1038,12 @@ fn c_listed_chains(w: &World) -> Option<String> {
                 ));
             }
         }
-        if e.floor_after != e.record.epoch {
+        if e.floor_after != e.record.epoch() {
             return Some(format!(
                 "device {}: its floor is {} after the record of epoch {}",
-                e.dev, e.floor_after, e.record.epoch
+                e.dev,
+                e.floor_after,
+                e.record.epoch()
             ));
         }
     }

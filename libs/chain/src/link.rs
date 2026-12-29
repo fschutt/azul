@@ -2,8 +2,8 @@
 //! gap or a corrupt copy (planning/architecture.md section 5.9 "The team log and the space
 //! chains": "the metadata group rejects an entry with a reason for a wrong `prev`", "two different
 //! entries at the same position are a fork, refused and alarmed", "an entry that fails its hash or
-//! signature check is fetched again from another voter"; section 6.10 V3 "a restore epoch the
-//! metadata group signs"; build unit S17, lane W1-S17a).
+//! signature check is fetched again from another voter"; section 6.10 V3 "a restore is
+//! announced"; build unit S17, lane W1-S17a).
 //!
 //! - [`Tip`] is the small state of a chain that the checks need: the chain id, the head, the stamp
 //!   of the newest entry, and the restore epoch the next entry must have at least. It stores no
@@ -55,7 +55,7 @@ pub enum RefusalClass {
 /// Why an entry is not accepted into a chain.
 ///
 /// Implements planning/architecture.md section 5.9 (the reasons the group gives for a wrong
-/// `prev`, a bad signature, a fork) and section 6.10 V3 (a restore epoch the metadata group signs).
+/// `prev`, a bad signature, a fork) and section 6.10 V3 (a restore is announced).
 ///
 /// Caller: `Tip::check`, `Chain::admit`, `verify_from_checkpoint`; S17c `Refusal::Chain`, S16b.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
@@ -315,7 +315,7 @@ fn place<E: ChainEntry>(
 /// at any position it holds.
 ///
 /// Implements planning/architecture.md section 5.9 (link checks; "the head a device pins") and
-/// section 6.10 V3 (a restore epoch the metadata group signs).
+/// section 6.10 V3 (a restore is announced).
 ///
 /// Caller: `Chain`, `verify_from_genesis`, `verify_from_checkpoint`; S17c (`TeamState`'s chain
 /// head, a seam of its `admit` and `apply`).

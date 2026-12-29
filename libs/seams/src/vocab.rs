@@ -239,7 +239,7 @@ impl FromStr for PolicyEpoch {
 /// that was never restored; the epoch of a restore starts at 1. A plain `u64` with a CHECKED
 /// successor: a counter never wraps. Its text is plain decimal.
 ///
-/// Implements planning/architecture.md section 6.10 V3 (a restore epoch the metadata group signs),
+/// Implements planning/architecture.md section 6.10 V3 (a restore is announced),
 /// section 5.13 (a head never goes backwards; the only way back is a restore) and section 2.17
 /// (what a restore re-anchors).
 ///
