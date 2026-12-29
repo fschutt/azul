@@ -163,7 +163,7 @@ answers when it ended. `drive_sync_bg` starts a pass and answers at once.
 (`SyncSession::problems`, `problems.json` in the state folder), with the engine's codes:
 `symlink-skipped`, `special-file`, `bad-name`, `bad-remote-name`, `invalid-here`,
 `portability`, `display-risk`, `name-collision`, `type-conflict`, `through-link`,
-`link-refused`, `mount-point`, `hardlink`, `unreadable`, `changed-during-sync`, `settling`,
+`link-refused`, `repository-settings`, `repository-held`, `mount-point`, `hardlink`, `unreadable`, `changed-during-sync`, `settling`,
 `save-in-progress`, `locked`, `too-large`, `disk-reserve`, `disk-full`, `quota-exceeded`,
 `transient`, `rate-limited`, `remote-offline`, `sign-in-needed`, `update-needed`,
 `remote-entry-unreadable`, `remote-index-unreadable`, `remote-rollback`, `server-restored`,

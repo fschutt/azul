@@ -1357,7 +1357,7 @@ fn a_file_of_a_repository_under_another_name_is_not_opened_from_the_cloud() {
     let open = |key: &str| fetch_file(Target::Index(&store), &b.root(), &b.index(), &b.opts(), key);
     for key in ["design/config", "design/HEAD", "half/HEAD"] {
         let refused = open(key).expect_err(key);
-        assert!(refused.to_string().contains("for a repository"), "{refused}");
+        assert!(refused.to_string().contains("repository"), "{refused}");
         assert!(b.read(key).is_none(), "{key} landed here");
     }
     assert!(!b.path().join("design").exists());

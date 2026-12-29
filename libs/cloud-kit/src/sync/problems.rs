@@ -57,6 +57,10 @@ pub enum Code {
     ThroughLink,
     /// A link from another device that is not created.
     LinkRefused,
+    /// A git repository of the drive whose data is here: what can start a program stays on the drive (a warning).
+    RepositorySettings,
+    /// A git repository of the drive that is not complete here, or a file of it.
+    RepositoryHeld,
     /// Another disk mounted inside the folder: never walked into.
     MountPoint,
     /// A hard link to a file outside the folder.
@@ -152,7 +156,7 @@ impl Code {
     pub const ALL: &'static [Code] = &[
         Code::SymlinkSkipped, Code::SpecialFile, Code::BadName, Code::BadRemoteName, Code::InvalidHere,
         Code::Portability, Code::DisplayRisk, Code::NameCollision, Code::TypeConflict, Code::ThroughLink,
-        Code::LinkRefused, Code::MountPoint, Code::Hardlink, Code::Unreadable, Code::ChangedDuringSync,
+        Code::LinkRefused, Code::RepositorySettings, Code::RepositoryHeld, Code::MountPoint, Code::Hardlink, Code::Unreadable, Code::ChangedDuringSync,
         Code::Settling, Code::SaveInProgress, Code::Locked, Code::TooLarge, Code::DiskReserve, Code::DiskFull,
         Code::QuotaExceeded, Code::Transient, Code::RateLimited, Code::RemoteOffline, Code::SignInNeeded,
         Code::UpdateNeeded, Code::RemoteEntryUnreadable, Code::RemoteIndexUnreadable, Code::RemoteRollback,
@@ -178,6 +182,7 @@ impl Code {
         match self {
             Code::Portability
             | Code::DisplayRisk
+            | Code::RepositorySettings
             | Code::Settling
             | Code::RemoteOffline
             | Code::Transient
@@ -202,6 +207,7 @@ impl Code {
             self,
             Code::Portability
                 | Code::DisplayRisk
+                | Code::RepositorySettings
                 | Code::Hardlink
                 | Code::Settling
                 | Code::ChangedDuringSync
