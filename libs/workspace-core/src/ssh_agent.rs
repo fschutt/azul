@@ -14,12 +14,14 @@
 //! transport of its own (`ssh_russh`), which takes the key in memory as well.
 
 use std::{
+    ffi::OsStr,
     fmt, fs,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
+
+use azlin_run_program::{self as run, Env, Program, Run, Running, Time, SYSTEM};
 
 use crate::{
     policy::{choose_kex, KexList, PeerRule},
@@ -33,13 +35,12 @@ struct PrivateAgent {
     dir: PathBuf,
     socket: PathBuf,
     public_file: PathBuf,
-    child: Child,
+    /// Dropping it ends the agent.
+    _agent: Running,
 }
 
 impl Drop for PrivateAgent {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
         let _ = fs::remove_file(&self.socket);
         let _ = fs::remove_file(&self.public_file);
         let _ = fs::remove_dir(&self.dir);
@@ -69,15 +70,18 @@ impl PrivateAgent {
         let dir = parent.join(format!("azl-{name}"));
         make_private_dir(&dir).map_err(|_| unavailable())?;
         let socket = dir.join("agent");
-        let child = match Command::new(agent_program).arg("-D").arg("-a").arg(&socket).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-            Ok(child) => child,
+        let words = [OsStr::new("-D"), OsStr::new("-a"), socket.as_os_str()];
+        let because = "it holds the key as long as the transport is there";
+        let started = Run::new(Program::named(agent_program), words, Env::ours(&[SYSTEM]), Time::NoLimit { because });
+        let running = match started.out(run::Output::Dropped).err(run::Output::Dropped).start() {
+            Ok(running) => running,
             Err(_) => {
                 let _ = fs::remove_dir(&dir);
                 return Err(unavailable());
             }
         };
         // from here on dropping the value stops the agent and removes the folder
-        let agent = PrivateAgent { public_file: dir.join("key.pub"), dir, socket, child };
+        let agent = PrivateAgent { public_file: dir.join("key.pub"), dir, socket, _agent: running };
         let deadline = Instant::now() + Duration::from_secs(5);
         while !agent.socket.exists() {
             if Instant::now() >= deadline {

@@ -127,6 +127,8 @@ pub struct NodeReport {
     pub speed: u32,
     pub link_mbps: u32,
     pub state: State,
+    /// Why it takes no further command of one job now, empty when it does. The jobs of a workflow have places of their own.
+    pub full: String,
     /// The owner allows steps that run natively here (`brew`, `codesign`).
     pub native: bool,
     /// The steps that run natively here run in the lockdown.
@@ -135,6 +137,8 @@ pub struct NodeReport {
     pub kvm: bool,
     /// What the node answered about `/dev/kvm`: the sentence of its probe, or the file that the flag was read from. Empty: no answer.
     pub kvm_why: String,
+    /// The handlers by which it runs programs of other processors ([`crate::processor::emulators`]).
+    pub emulators: Vec<String>,
     /// The programs on the list of the node (`azci native allow linux PROGRAM`): it can take a job whose steps are `@linux PROGRAM ...`.
     pub native_linux: BTreeSet<String>,
     /// How a step runs here. Only a plan with a lane model (`--lanes`) looks at it: a `Wasm` node takes the wasm speed
@@ -180,10 +184,12 @@ impl NodeReport {
             speed: 1000,
             link_mbps: 1000,
             state: State::Open,
+            full: String::new(),
             native: false,
             lockdown: false,
             kvm: false,
             kvm_why: String::new(),
+            emulators: Vec::new(),
             native_linux: BTreeSet::new(),
             lane: Lane::Wasm,
             tools: BTreeSet::new(),
@@ -650,6 +656,7 @@ pub fn local_report() -> NodeReport {
     let probe = crate::kvm::probe();
     report.kvm = probe.usable;
     report.kvm_why = probe.why;
+    report.emulators = crate::processor::emulators();
     report.native_linux = crate::native_linux::names_here();
     report
 }
@@ -658,12 +665,13 @@ pub fn local_report() -> NodeReport {
 pub fn facts_text() -> String {
     let report = local_report();
     format!(
-        "cores={}\nmemory_mb={}\nos={}\narch={}\ntools={}\n{}{}",
+        "cores={}\nmemory_mb={}\nos={}\narch={}\ntools={}\nemulators={}\n{}{}",
         report.cores,
         report.memory_mb,
         os_name(report.os),
         arch_name(report.arch),
         report.tools.iter().cloned().collect::<Vec<_>>().join(","),
+        report.emulators.join(","),
         crate::kvm::facts_lines(&crate::kvm::probe()),
         crate::update::facts_lines() + &crate::native_linux::facts_line(&report.native_linux)
     )
@@ -686,6 +694,7 @@ pub fn parse_facts(name: &str, text: &str) -> Option<NodeReport> {
         .filter(|t| !t.is_empty())
         .map(String::from)
         .collect();
+    report.emulators = crate::processor::named_well(value("emulators").unwrap_or("").split(',').map(String::from));
     report.kvm = value("kvm") == Some("yes");
     report.kvm_why = value("kvm_why").map_or_else(|| "the node sent no line about /dev/kvm (an older build of azci)".to_string(), str::to_string);
     report.native_linux = value("native_linux").map(crate::native_linux::names_of_facts).unwrap_or_default();

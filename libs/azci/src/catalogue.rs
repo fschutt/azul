@@ -82,9 +82,9 @@ static PROVIDES: [(&str, &[&str]); 66] = [
     ("jq", &["jq"]),
     ("diffutils", &["diff", "cmp", "diff3", "sdiff"]),
     ("gzip", &["gzip", "gunzip", "zcat"]),
-    ("python", &["python", "python3", "pip"]),
+    ("python", &["python", "python3", "python3.13", "pip"]),
     ("perl", &["perl", "cpanm", "shasum", "prove", "json_pp"]),
-    ("node", &["node", "pnpm"]),
+    ("node", &["node", "pnpm", "edge", "edgejs", "edge-npm-internal"]),
     ("php", &["php", "composer"]),
     // git: the programs of a tool, which run inside of the guest
     ("git", &["git", "git-remote-http", "git-remote-https"]),

@@ -16,7 +16,9 @@
 //!   output. The azdrive command line holds the account's credentials and the drive key, signs
 //!   the S3 requests and sends them through its HTTPS transport. This binary links no HTTP client.
 
-use std::{io, process::Command};
+use std::io;
+
+use azlin_run_program::{Env, Input, Output, Program, Run, Time};
 
 use azul_storage::{
     crypto::DriveKey,
@@ -66,14 +68,17 @@ fn serve_folder(path: &str) -> Result<(), String> {
 
 /// An Azlin drive: `azdrive cloud git-remote` serves it, on this process's input and output.
 fn hand_to_azdrive(remote: &str, url: &str, drive: &str) -> Result<(), String> {
-    let mut command = Command::new("azdrive");
-    command.arg("cloud");
+    let mut words = vec!["cloud"];
     if !drive.is_empty() {
-        command.args(["--drive", drive]);
+        words.extend(["--drive", drive]);
     }
-    let status = command
-        .args(["git-remote", remote, url])
-        .status()
+    words.extend(["git-remote", remote, url]);
+    let env = Env::WholeOfThePerson { because: "it takes the place of this program, which git started for the person" };
+    let ran = Run::new(Program::on_path("azdrive"), words, env, Time::NoLimit { because: "git talks with it, and closes the pipe at the end" })
+        .input(Input::Ours)
+        .out(Output::Ours)
+        .err(Output::Ours)
+        .run()
         .map_err(|e| {
             format!(
                 "an Azlin drive is reached through the azdrive command line (azdrive cloud \
@@ -81,9 +86,9 @@ fn hand_to_azdrive(remote: &str, url: &str, drive: &str) -> Result<(), String> {
                  start: {e}"
             )
         })?;
-    if status.success() {
+    if ran.went_well() {
         Ok(())
     } else {
-        Err(format!("azdrive cloud git-remote: {status}"))
+        Err(format!("azdrive cloud git-remote {}", ran.end))
     }
 }

@@ -76,7 +76,7 @@ fn packages() -> BTreeMap<String, Option<Vec<String>>> {
 #[test]
 fn a_program_that_a_package_of_the_store_has_is_never_reported_as_missing() {
     // names that no script calls: a second name of the package, its version, its inner programs
-    let inner = ["[", "coreutils", "edge", "edge-npm-internal", "edgejs", "clang-16", "python3.13"];
+    let inner = ["[", "coreutils", "edge", "edge-npm-internal", "edgejs", "clang-16"];
     for (tool, commands) in packages() {
         for command in commands.unwrap_or_default() {
             assert!(command == tool || inner.contains(&command.as_str()) || Catalogue::name_for(&command).is_some(), "{command} of {tool} is not in PROVIDES");

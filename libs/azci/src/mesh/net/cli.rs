@@ -496,7 +496,7 @@ pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
             "kind": "mesh", "name": own.name, "id": own.id_text(), "role": own.role.word(), "this_machine": true, "online": true, "listener": listening,
             "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "azci": env!("CARGO_PKG_VERSION"),
             "target": release::target(), "releases": release::summary(home, &list.owner),
-            "epoch": list.serial, "why": Value::Null, "kvm": here.usable, "kvm_why": here.why,
+            "epoch": list.serial, "why": Value::Null, "kvm": here.usable, "kvm_why": here.why, "emulators": crate::processor::emulators(),
             "settings": super::rights::pong_part(home, &own.id_text()),
         }));
     }
@@ -547,7 +547,7 @@ pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
                         "os": word("os"), "arch": word("arch"), "cores": number("cores"), "disk_max_mb": number("disk_max_mb"),
                         "free_mb": number("free_mb"), "jobs": number("jobs"), "azci": word("azci"), "epoch": number("epoch"),
                         "target": pong.get("target").cloned().unwrap_or(Value::Null), "releases": pong.get("releases").cloned().unwrap_or(Value::Null),
-                        "kvm": pong.get("kvm").cloned().unwrap_or(Value::Null), "kvm_why": pong.get("kvm_why").cloned().unwrap_or(Value::Null),
+                        "kvm": pong.get("kvm").cloned().unwrap_or(Value::Null), "kvm_why": pong.get("kvm_why").cloned().unwrap_or(Value::Null), "emulators": emulators_of(&pong),
                         "settings": pong.get("rights").cloned().unwrap_or(Value::Null), "list_moved": moved, "why": Value::Null,
                     }));
                 }
@@ -603,7 +603,16 @@ fn print_machines(machines: &[Value]) {
         } else {
             crate::say(&format!("{name:<16} {role:<9} offline  ({})", text(m, "why")));
         }
+        if let Some(line) = crate::processor::emulates_line(&emulators_of(m)) {
+            crate::say(&format!("  {line}"));
+        }
     }
+}
+
+/// The emulators that a machine names. It is another one: only names that can stand in a command line count.
+pub(super) fn emulators_of(machine: &Value) -> Vec<String> {
+    let names = machine.get("emulators").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string);
+    crate::processor::named_well(names)
 }
 
 /// What a machine of a view answered about /dev/kvm: `kvm yes`, `kvm no (why)`, or that its azci is too old to say.

@@ -26,6 +26,7 @@ fn ends() -> Vec<BoxEnd> {
         BoxEnd::NotStarted(NotStarted::NoProgram { program: "bash".to_string(), why: "none".to_string() }),
         BoxEnd::NotStarted(NotStarted::NotAsked("x".to_string())),
         BoxEnd::NotStarted(NotStarted::NotReady("the programs are not there".to_string())),
+        BoxEnd::NotStarted(NotStarted::Processor { foreign: crate::processor::Foreign { program: "./tool".to_string(), cpu: crate::processor::Cpu::Arm64, here: crate::workflow::Arch::X64 }, who: "The machine pi of the network is arm64".to_string() }),
         BoxEnd::NoAnswer(NoAnswer::Box(Lost::Gone)),
         BoxEnd::NoAnswer(NoAnswer::Asker(9)),
         BoxEnd::NoAnswer(NoAnswer::NotKnown),
@@ -34,7 +35,7 @@ fn ends() -> Vec<BoxEnd> {
         match end {
             BoxEnd::Passed | BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::Cancelled => {}
             BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Memory { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => {}
-            BoxEnd::NotStarted(NotStarted::Refused(_) | NotStarted::NoBox(_) | NotStarted::NoProgram { .. } | NotStarted::NotAsked(_) | NotStarted::NotReady(_)) => {}
+            BoxEnd::NotStarted(NotStarted::Refused(_) | NotStarted::NoBox(_) | NotStarted::NoProgram { .. } | NotStarted::NotAsked(_) | NotStarted::NotReady(_) | NotStarted::Processor { .. }) => {}
             BoxEnd::NoAnswer(NoAnswer::Box(_) | NoAnswer::Asker(_) | NoAnswer::NotKnown) => {}
         }
     }

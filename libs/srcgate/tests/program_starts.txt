@@ -1,0 +1,126 @@
+# The files that start programs by themselves: `NUMBER FILE`, or `NUMBER FILE | why it stays`. program_gate.rs reads this list.
+# The number only falls. New code starts programs with libs/run-program.
+1 apps/azctl/src/runner.rs
+1 apps/bridge/src/cli.rs
+1 apps/bridge/src/single.rs
+2 apps/bridge/src/tray_main.rs
+1 apps/calendar/src/lib.rs
+1 apps/code/src/filter.rs
+1 apps/code/src/git.rs
+2 apps/code/src/procrun.rs
+1 apps/drive-cli/src/monitor/mod.rs
+1 apps/drive-cli/src/tools/proc.rs
+7 apps/drive/src/actions.rs
+2 apps/drive/src/e2e/a_files.rs
+13 apps/drive/src/e2e/a_volume.rs
+1 apps/drive/src/e2e/files.rs
+1 apps/drive/src/website_folder.rs
+2 apps/meet/src/lib.rs
+1 apps/review/build.rs
+2 apps/review/src/agent_process.rs
+1 apps/review/src/recorder_app.rs
+2 apps/review/src/recorder_export.rs
+1 apps/review/src/whiteboard_git.rs
+1 apps/selftest/src/lib.rs
+1 apps/selftest/src/probes/render.rs
+5 apps/workspace/src/model.rs
+1 core/src/url.rs | a published crate cannot use libs/run-program, which is not on crates.io
+2 dll/build.rs
+2 dll/src/web_package/restart.rs | it becomes the other program (exec), which keeps the number of the process
+1 doc/src/assemble_context.rs
+7 doc/src/bundle.rs
+2 doc/src/dllgen/build.rs
+3 doc/src/gene2e.rs
+1 doc/src/lint_examples.rs
+8 doc/src/main.rs
+2 doc/src/mobile/device.rs
+5 doc/src/mobile/toolchain.rs
+1 doc/src/patch/locatesource.rs
+23 doc/src/reftest/apply_midlevel.rs
+3 doc/src/reftest/autodebug.rs
+3 doc/src/reftest/autodoc.rs
+9 doc/src/reftest/autoreview.rs
+1 doc/src/reftest/comment_context.rs
+1 doc/src/reftest/debug.rs
+5 doc/src/reftest/mod.rs
+10 doc/src/reftest/regression.rs
+5 doc/src/reftest/rewrite_source.rs
+1 doc/src/spec/downloader.rs
+35 doc/src/spec/executor.rs
+2 iso/crates/azctl/src/ctl/inputs.rs
+1 iso/crates/azctl/src/ctx.rs
+1 iso/crates/azinit/src/init/format.rs
+1 iso/crates/azinit/src/init/supervisor.rs | the first process of a machine: its services live for as long as the machine runs
+1 iso/crates/azinit/src/s3d/upgrade.rs | it becomes the other program (exec), which keeps the number of the process
+1 iso/crates/azinit/src/util/sys_raw.rs | it becomes the other program (exec), which keeps the number of the process
+1 iso/crates/azlin-proto/src/pins/gate/kit/committed.rs
+2 layout/examples/telemetry_grafana.rs | a published crate cannot use libs/run-program, which is not on crates.io
+1 layout/src/desktop/dialogs.rs | a published crate cannot use libs/run-program, which is not on crates.io
+1 layout/src/desktop/file_picker.rs | a published crate cannot use libs/run-program, which is not on crates.io
+3 layout/src/e2e/full.rs | a published crate cannot use libs/run-program, which is not on crates.io
+2 layout/src/probe.rs | a published crate cannot use libs/run-program, which is not on crates.io
+1 layout/src/telemetry/mod.rs | a published crate cannot use libs/run-program, which is not on crates.io
+1 layout/src/updater.rs | a published crate cannot use libs/run-program, which is not on crates.io
+4 libs/appkit/src/files.rs
+1 libs/azci/build.rs
+1 libs/azci/src/apt_index.rs
+2 libs/azci/src/bench.rs
+2 libs/azci/src/cache_helper.rs
+3 libs/azci/src/cache_pull.rs
+1 libs/azci/src/ci_box.rs
+2 libs/azci/src/ci_pages.rs
+1 libs/azci/src/ci_run.rs
+2 libs/azci/src/ci_watch.rs
+1 libs/azci/src/engine_embedded.rs | it becomes the other program (exec), which keeps the number of the process
+1 libs/azci/src/engine_lock.rs
+1 libs/azci/src/engine_lock_mac.rs
+1 libs/azci/src/forge.rs
+1 libs/azci/src/ghwatch.rs
+2 libs/azci/src/git.rs
+2 libs/azci/src/hook.rs
+3 libs/azci/src/host_key.rs
+1 libs/azci/src/job_run.rs
+6 libs/azci/src/jobhook.rs
+1 libs/azci/src/keeper.rs
+1 libs/azci/src/kvm.rs
+1 libs/azci/src/location.rs
+2 libs/azci/src/lock_try_linux.rs
+2 libs/azci/src/mcp.rs
+1 libs/azci/src/mesh/firewall.rs
+1 libs/azci/src/mesh/net/release.rs
+1 libs/azci/src/metrics_proc.rs
+2 libs/azci/src/native.rs
+1 libs/azci/src/native_linux.rs
+1 libs/azci/src/native_policy.rs
+2 libs/azci/src/node.rs
+3 libs/azci/src/nodejs.rs
+3 libs/azci/src/own_box.rs
+1 libs/azci/src/own_box_setup.rs
+2 libs/azci/src/own_jail_linux.rs
+3 libs/azci/src/own_lane.rs
+1 libs/azci/src/own_limits.rs
+1 libs/azci/src/person.rs
+1 libs/azci/src/private.rs
+1 libs/azci/src/processor.rs
+1 libs/azci/src/regress.rs
+2 libs/azci/src/runner.rs
+5 libs/azci/src/rustc_cache.rs
+2 libs/azci/src/rustc_measure.rs
+2 libs/azci/src/rustc_test_bin.rs
+1 libs/azci/src/service.rs
+1 libs/azci/src/ssh_kex.rs
+1 libs/azci/src/system.rs
+2 libs/azproxy/src/acme.rs
+2 libs/azproxy/src/lock.rs
+1 libs/azproxy/src/package/history.rs
+1 libs/azrun/src/child.rs
+1 libs/azrun/src/functions/direct.rs
+1 libs/azrun/src/functions/host.rs
+2 libs/azrun/src/functions/inside.rs
+1 libs/local-account/src/lib.rs
+1 libs/run-program/src/lib.rs | this is the crate that starts programs
+1 libs/run-program/tests/child/main.rs | the program that its tests start
+1 libs/service-parent/src/keep.rs | the parent of a service: the service lives for as long as the computer runs
+1 libs/storage/src/umask_child.rs | a helper of tests that other crates compile by its path, with the standard library only
+1 libs/watch/src/machine.rs
+1 libs/watch/src/packages.rs
