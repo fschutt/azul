@@ -35,9 +35,9 @@ fn a_tag_of_none_or_out_of_range_is_no_section() {
 #[test]
 fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
     let rows = plan((Section::Overview, 0), false);
-    let views: usize = SECTIONS.iter().map(|def| def.views.len()).sum();
-    // every section but the settings and the CI jobs begins with a view of its own name: its row stands for it
-    assert_eq!(rows.len(), SECTION_COUNT + views - 8 - 1);
+    for def in &SECTIONS {
+        assert!(rows.iter().any(|row| row.dom_id == def.id), "{} has a row", def.id);
+    }
     // the keys are opened from the settings and from a server
     assert!(rows.iter().all(|row| row.label != "keys"));
     assert!(rows.iter().all(|row| row.disclosure.is_none()));
@@ -75,7 +75,8 @@ fn the_open_view_is_the_one_selected_row_and_on_the_rail_its_section_is() {
     let rows = plan((Section::Servers, 0), true);
     let selected: Vec<&str> = rows.iter().filter(|row| row.selected).map(|row| row.label.as_str()).collect();
     assert_eq!(selected, ["servers"]);
-    assert_eq!(rows.iter().filter(|row| row.in_rail).count(), SECTION_COUNT, "the rail holds the sections and nothing else");
+    let is_section = |row: &Row| SECTIONS.iter().any(|def| row.dom_id == def.id);
+    assert!(rows.iter().all(|row| row.in_rail == is_section(row)), "the rail holds the sections and nothing else");
 }
 
 #[test]

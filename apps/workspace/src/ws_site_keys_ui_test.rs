@@ -59,7 +59,7 @@ fn each_key_is_a_row_with_its_stop_and_an_ended_one_says_so() {
     let dom = page(part(&looked(&site.host, |_| {}), &site, &model, &stage.facts(), &app));
     assert_ids(&dom, &["workspace-site-key-new", "workspace-site-key-0", "workspace-site-key-stop-2"], &["workspace-site-keys-missed", "workspace-site-keys-none"]);
     let said = said_on(&dom);
-    for text in ["GitHub previews", "Previews", "74 days", "Version 44, 1f2e3d4c5b, 203.0.113.24", "Ended", "Never used"] {
+    for text in ["GitHub previews", "Previews", "74 days", "Version 44, 1f2e3d4c5b, 203.0.113.24", "Expired", "Never used"] {
         assert!(said.contains(text), "{text}: {said}");
     }
     let empty = |seen: &mut Seen| {
@@ -84,7 +84,7 @@ fn a_row_says_who_made_the_key_and_a_stopped_one_asks_for_another() {
     };
     let dom = page(part(&looked(&site.host, made), &site, &model, &stage.facts(), &app));
     let said = said_on(&dom);
-    for text in [format!("Created by {}", model.people[0].name), "Created by Ben Example, who left".to_string(), "Created by somebody else".to_string(), "“Nightly” was revoked".to_string()] {
+    for text in [format!("Created by {}", model.people[0].name), "Created by Ben Example, who has left".to_string(), "Created by somebody else".to_string(), "“Nightly” was revoked".to_string()] {
         assert!(said.contains(&text), "{text}: {said}");
     }
     assert_ids(&dom, &["workspace-site-key-renew-0", "workspace-site-key-enough-0"], &[]);
