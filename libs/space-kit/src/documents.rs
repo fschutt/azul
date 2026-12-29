@@ -15,7 +15,8 @@
 //! There is one list: the signed chain of the space. A member has its role there. A **permission link** is an
 //! entry of the same chain (`link`): a public key, this one document, and a right: read, comment or edit. Who
 //! has the secret of the link reads the document's key and signs with the link's key. A link counts as long as
-//! its maker shares in the space without a break, and until a `link_end` says that it is over. Its end date is
+//! its maker shares in the space without a break, while a device that signed it is one of the maker's (whoever stole it could have made links on
+//! it), and until a `link_end` says that it is over. Its end date is
 //! kept by the programs that are open and by the next one that opens the document as somebody who shares:
 //! it writes the `link_end`. (A date alone closes nothing, because the clock of a guest says what the guest wants.)
 //!
@@ -874,7 +875,7 @@ impl Document {
             }
             Writer::Link { link, .. } => {
                 let door = self.chain.doors.get(&hex(link)).filter(|door| door.doc == hex(&self.folder))?;
-                let stands = door.seq < state.chain
+                let stands = door.is_vouched(&self.people, (state.people, state.chain))
                     && self.chain.shared_all_along(&door.by, door.seq, state.chain)
                     && !self.chain.door_ended(&hex(link), state.chain)
                     && self.people.is_member(&door.by, state.people);
