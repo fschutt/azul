@@ -21,7 +21,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::names::{digest, RootId};
+use crate::names::{digest, MapKeyId, RootId};
 
 /// The bytes of a public key pair of suite 3: 32 of Ed25519 and 2,592 of ML-DSA-87.
 pub const PUBLIC_BYTES: usize = 2_624;
@@ -101,6 +101,12 @@ impl PublicKeys {
     #[must_use]
     pub fn root_id(&self) -> RootId {
         RootId::from_bytes(digest("azlin-root-id-1", &self.to_bytes()))
+    }
+
+    /// The name of this key when it is a map key.
+    #[must_use]
+    pub fn map_key_id(&self) -> MapKeyId {
+        MapKeyId::from_bytes(digest("azlin-map-key-id-1", &self.to_bytes()))
     }
 
     /// Whether both keys signed `message` for `purpose`.
@@ -334,6 +340,16 @@ impl MapKey {
         self.root
     }
 
+    /// What may be shown of it.
+    #[must_use]
+    pub fn card(&self) -> MapKeyCard {
+        MapKeyCard {
+            gen: self.gen,
+            root: self.root,
+            key: self.public().map_key_id(),
+        }
+    }
+
     #[must_use]
     pub const fn public(&self) -> &PublicKeys {
         &self.secret.public
@@ -356,6 +372,43 @@ impl MapKey {
     }
 }
 
+/// What a map key may tell everybody: its generation, its root and its own name. The operator's computer keeps it beside the key, so
+/// that a look at the map asks for no fingerprint. Written `g<N>:<name of the root key>:<name of the map key>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapKeyCard {
+    pub gen: u32,
+    pub root: RootId,
+    pub key: MapKeyId,
+}
+
+/// A text that is no [`MapKeyCard`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the public half of a map key is written as g<N>:<name of the root key>:<name of the map key>"
+)]
+pub struct NotACard;
+
+impl MapKeyCard {
+    /// # Errors
+    /// Any other text.
+    pub fn parse(text: &str) -> Result<MapKeyCard, NotACard> {
+        let rest = text.trim().strip_prefix('g').ok_or(NotACard)?;
+        let (gen, rest) = rest.split_once(':').ok_or(NotACard)?;
+        let (root, key) = rest.split_once(':').ok_or(NotACard)?;
+        Ok(MapKeyCard {
+            gen: gen.parse().map_err(|_| NotACard)?,
+            root: RootId::parse(root).map_err(|_| NotACard)?,
+            key: MapKeyId::parse(key).map_err(|_| NotACard)?,
+        })
+    }
+}
+
+impl fmt::Display for MapKeyCard {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "g{}:{}:{}", self.gen, self.root, self.key)
+    }
+}
+
 /// A row of `map_keys`: a generation and the root's word for it. Nothing in it is believed before [`key_trust`] has checked it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -370,6 +423,13 @@ pub struct KeyRow {
 }
 
 impl KeyRow {
+    /// Whether it is the row of the key that `card` names.
+    #[must_use]
+    pub fn is_of(&self, card: &MapKeyCard) -> bool {
+        self.gen == card.gen
+            && PublicKeys::parse(&self.pubkey).is_ok_and(|k| k.map_key_id() == card.key)
+    }
+
     /// The name of the root key that this row claims to come from, unchecked. A program for development takes the first one it sees.
     #[must_use]
     pub fn claimed_root(&self) -> Option<RootId> {
