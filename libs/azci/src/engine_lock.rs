@@ -35,8 +35,7 @@
 //! system calls. The network inside of a job is held to its folder by its path. Apple calls the program deprecated and ships it; where it is gone, no
 //! WASM job runs without the switch.
 //!
-//! What stays open: by the number of a process everybody reads the command line and the environment of the other programs of the same user, and no
-//! profile closes that. So a program that got out of the engine can read a token that the person has in the environment of a program. The engine also
+//! What stays open: the engine is a program of the same user, so the profile alone keeps it from the files and the other programs of that user. It
 //! reads the libraries of macOS and of Homebrew and the names and certificates that a connection needs (`/etc/hosts`, `/etc/resolv.conf`, `/etc/ssl`).
 //! Of other folders it learns only that those above its own are there.
 //!

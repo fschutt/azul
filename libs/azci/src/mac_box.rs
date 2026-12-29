@@ -108,13 +108,14 @@ pub enum Yes {
 /// What a job on this Mac does not have. It is told with each job, in the check and in the list of the node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gap {
-    /// It runs as the person: the sandbox keeps it from the files of the person. But it can read the command line and the variables of the person's other
-    /// programs. Example: a token that a terminal has in its environment.
+    /// It runs as the person, so the sandbox alone keeps it from the files and the programs of the person. Example: a token that a terminal has in its
+    /// environment is told to every program of that user, and only two rules that the profile does not have close it.
     NoUser(mac_user::Lack),
     /// It runs on the kernel of this Mac.
     NoMachine,
-    /// The kernel tells it the numbers and names of all processes, and the sandbox does not look at that call.
-    SeesNumbers,
+    /// Some programs of macOS do not start in a sandbox, or end at once. Those that become the administrator when they start: `ps`, `top`, `crontab`. And
+    /// `nohup`, which says "can't detach from console": the right that it wants shows the environment of all other programs too.
+    NoPs,
     /// Its share of the processors is not limited: it only gives way to others.
     NoShare,
 }
@@ -122,9 +123,9 @@ pub enum Gap {
 impl fmt::Display for Gap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Gap::NoUser(lack) => write!(f, "no user of its own, only the sandbox, so it can read passwords in the environment of your other programs: {lack}"),
+            Gap::NoUser(lack) => write!(f, "no user of its own, so only the sandbox keeps it from your files and from the passwords in your other programs: {lack}"),
             Gap::NoMachine => f.write_str("no virtual machine of its own: it shares the kernel of this Mac"),
-            Gap::SeesNumbers => f.write_str("no list of processes of its own: it sees the names and numbers of other programs"),
+            Gap::NoPs => f.write_str("no `ps`, `top`, `crontab` and `nohup`: these programs of macOS do not work in a sandbox"),
             Gap::NoShare => f.write_str("no limit of the processors: it only gives way to others"),
         }
     }
@@ -179,7 +180,7 @@ impl User {
 
 /// As whom a job of this sender runs, and what it lacks. Without a user of their own the jobs of others do not run.
 pub fn user_for(sender: Sender, found: Result<JobUser, mac_user::Lack>, me: u32) -> Result<(User, Vec<Gap>), NoBox> {
-    let gaps = vec![Gap::NoShare, Gap::SeesNumbers, Gap::NoMachine];
+    let gaps = vec![Gap::NoShare, Gap::NoMachine, Gap::NoPs];
     match (found, sender) {
         (Ok(user), Sender::Own(Yes::Said | Yes::NotSaid) | Sender::Member) => Ok((User::Separate(user), gaps)),
         (Err(lack), Sender::Own(Yes::NotSaid)) => Err(NoBox::NoYes(lack)),

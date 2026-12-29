@@ -22,7 +22,8 @@
 (allow file-read* file-test-existence (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-read* file-write-data file-test-existence (literal "/dev/null") (literal "/dev/zero"))
 
-; about itself only
+; about itself only. The command line and the environment of every other program of the same user are told to whoever has ONE of two rights: this one for
+; other programs, or `sysctl-read` for the name `kern.procargs2`. So no profile opens either of them (tried on macOS 15.5: each alone was enough)
 (allow process-info* (target self))
 (allow signal (target self))
 ; numbers of the machine: its processor, its memory, the version of macOS. No list of processes

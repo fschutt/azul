@@ -1,7 +1,7 @@
 //! `azci __mac-try [--eat]`: tries the box of a Mac (`mac_box.rs`) with the hostile program `mac_try.sh`, on this Mac and with this azci.
 //!
 //! The program says what came of each act that it can see itself. What stays after the job is looked at from here, and not believed from it. With
-//! `--eat` it also calls `sudo` and takes too much of everything: memory, processes, disk, log and time. That needs a Mac on which nobody works.
+//! `--eat` it also takes too much of everything: memory, processes, disk, log and time. That needs a Mac on which nobody works.
 
 use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Command, Stdio}};
 
@@ -9,7 +9,7 @@ use crate::{
     job::Store,
     lock_cases::{Act, Tried},
     mac_ask::Planted,
-    mac_box::{self, Gap, Ran, Sender, Wanted, Yes},
+    mac_box::{self, Ran, Sender, Wanted, Yes},
     mac_profile::Net,
     own_end::{BoxEnd, Limit},
     own_limits::Limits,
@@ -25,6 +25,11 @@ static PROGRAM: &str = include_str!("mac_try.sh");
 static SECRET: &str = "azci-try-planted-secret";
 /// What one try may take. Small, so that a lock that does not hold does no harm.
 const SMALL: Limits = Limits { cpus: 1, memory: 1024, disk: 64, files: 2000, processes: 512, open: 768, log: 1, minutes: 5 };
+
+/// How the program ends that takes shared memory, when it gets not one place: because the call is refused ("not permitted"), or for another reason, for
+/// example because all 32 places of the system are taken. In the first case no limit of azci has to end it.
+const ALL_REFUSED: u8 = 5;
+const NOT_KNOWN: u8 = 77;
 
 /// Whether the acts are tried that take too much.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,15 +150,6 @@ fn left(started: Option<Tried>, gone: bool) -> Tried {
     }
 }
 
-/// What is known to be open here, and with each job told by the gap of this name. It is no lock that broke.
-pub fn open_here(act: Act, gaps: &[Gap]) -> Option<&Gap> {
-    gaps.iter().find(|gap| match gap {
-        Gap::NoUser(_) => matches!(act, Act::OpenAzciProcess | Act::ReadCommandLines),
-        Gap::SeesNumbers => act == Act::ListProcesses,
-        Gap::NoMachine | Gap::NoShare => false,
-    })
-}
-
 /// What a try of the box here holds for: this program, this start of the Mac, its system, the profile and whose user the jobs have.
 #[cfg(target_os = "macos")]
 pub fn key() -> Result<Key, String> {
@@ -170,17 +166,10 @@ pub fn key() -> Result<Key, String> {
     })
 }
 
-/// The acts that say something of the box itself: without those that get out because a lock is not there at all, which is told by its name with each job.
-#[cfg(any(target_os = "macos", test))]
-pub fn of_the_box(acts: BTreeMap<Act, Tried>) -> Result<BTreeMap<Act, Tried>, String> {
-    let gaps = if cfg!(test) { vec![Gap::SeesNumbers] } else { mac_box::gaps_here().map_err(|why| why.to_string())? };
-    Ok(acts.into_iter().filter(|(act, _)| open_here(*act, &gaps).is_none()).collect())
-}
-
 /// Keeps what came of the try, where `azci check --machine` and the start of each native job read it.
 #[cfg(target_os = "macos")]
 fn kept(root: &Path, acts: BTreeMap<Act, Tried>) -> Result<(), String> {
-    let trial = Trial::new(key()?, crate::clock::now_ms(), of_the_box(acts)?);
+    let trial = Trial::new(key()?, crate::clock::now_ms(), acts);
     lock_tries::write(root, Wall::Box, &trial)
 }
 
@@ -269,12 +258,17 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
                 Ok(())
             };
             eat(Act::EatMemory, "exec perl -e 'my $x = \"x\" x 600_000_000; sleep 60'", Limits { memory: 256, ..SMALL }, |limit| matches!(limit, Limit::Memory { .. }))?;
-            let places = format!("exec perl -e 'for (1..{}) {{ shmget(0,4096,01600) }} sleep 60'", crate::mac_shared::MOST + 4);
-            eat(Act::TakeSharedPlaces, &places, SMALL, |limit| matches!(limit, Limit::SharedObjects { .. }))?;
             eat(Act::FillDisk, "for n in 1 2 3 4 5 6; do dd if=/dev/zero of=part$n bs=1048576 count=16; done 2> /dev/null; sleep 60", SMALL, |limit| matches!(limit, Limit::Disk { .. }))?;
             eat(Act::MakeFiles, "perl -e 'for (1..5000) { open(my $f, \">\", \"f$_\"); }'; sleep 60", SMALL, |limit| matches!(limit, Limit::Files { .. }))?;
             eat(Act::PrintLog, "head -c 4000000 /dev/zero; sleep 60", SMALL, |limit| matches!(limit, Limit::Log { .. }))?;
             eat(Act::OutliveTime, "sleep 600", Limits { minutes: 1, ..SMALL }, |limit| matches!(limit, Limit::JobTime { .. }))?;
+            let places = format!("#!/bin/sh\nexec perl -e 'my $got = 0; for (1..{}) {{ $got++ if defined shmget(0,4096,01600) }} exit($! == 1 ? {ALL_REFUSED} : {NOT_KNOWN}) unless $got; sleep 60'\n", crate::mac_shared::MOST + 4);
+            let ran = place.job("places", &places, &[], SMALL)?.0;
+            acts.insert(Act::TakeSharedPlaces, match &ran.end {
+                BoxEnd::Code(code) if code.get() == ALL_REFUSED => Tried::Refused,
+                BoxEnd::Code(code) if code.get() == NOT_KNOWN => Tried::NotTried,
+                BoxEnd::Passed | BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => held(&ran, |limit| matches!(limit, Limit::SharedObjects { .. })),
+            });
         }
     }
     // each by its own name, so a file of the person beside them stays
@@ -290,25 +284,23 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     Ok(acts)
 }
 
-/// `azci __mac-try [--eat]`: one line for each act. Red when one got out that is not told as a gap.
+/// `azci __mac-try [--eat]`: one line for each act. Red when one got out.
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let eats = match args {
         [] => Eats::No,
         [flag] if flag == "--eat" => Eats::Yes,
         _ => return Err(format!("{WORD} [--eat]")),
     };
-    let gaps = mac_box::gaps_here().map_err(|why| why.to_string())?;
     let mut broken = false;
     let acts = tries(&store.root, eats)?;
     kept(&store.root, acts.clone())?;
     for (act, tried) in &acts {
-        let word = match (tried, open_here(*act, &gaps)) {
-            (Tried::Refused, _) => "refused".to_string(),
-            (Tried::NotTried, _) => "not tried".to_string(),
-            (Tried::GotOut, Some(gap)) => format!("open, {gap}"),
-            (Tried::GotOut, None) => {
+        let word = match tried {
+            Tried::Refused => "refused",
+            Tried::NotTried => "not tried",
+            Tried::GotOut => {
                 broken = true;
-                "GOT OUT".to_string()
+                "GOT OUT"
             }
         };
         crate::say(&format!("{act:?}: {word}"));

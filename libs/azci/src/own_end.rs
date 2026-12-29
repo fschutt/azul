@@ -102,7 +102,7 @@ pub enum NoBox {
     NoUser(crate::mac_user::Lack),
     /// Without that user a job of the person needs a yes for its repository.
     NoYes(crate::mac_user::Lack),
-    /// This azci has a variable with a password in its environment, and a job without a user of its own would read it.
+    /// This azci has a variable with a password in its environment, and a job without a user of its own has only the sandbox between it and that.
     AzciHolds { variable: String },
     /// In the last try of the box on this machine a job could do these.
     LetThrough(Vec<crate::lock_cases::Case>),
@@ -368,10 +368,10 @@ impl fmt::Display for NoBox {
             NoBox::NoUser(lack) => write!(f, "a native job of somebody else runs as a user of its own, and {lack}"),
             NoBox::NoYes(lack) => write!(
                 f,
-                "without a user of its own the job can read passwords in the environment of your other programs, and {lack}. To run it all the same: azci native allow macos {} OWNER/NAME",
+                "without a user of its own only the sandbox keeps the job from your files and from the passwords in your other programs, and {lack}. To run it all the same: azci native allow macos {} OWNER/NAME",
                 crate::native::MAY_READ
             ),
-            NoBox::AzciHolds { variable } => write!(f, "the job could read {variable} in the environment of this azci: start azci without it"),
+            NoBox::AzciHolds { variable } => write!(f, "only the sandbox would keep the job from {variable} in the environment of this azci: start azci without it"),
             NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),
             NoBox::Cgroups => write!(f, "{CLOSED} its limits need cgroups of version 2"),
             NoBox::Limits(why) => write!(f, "{CLOSED} {why}"),

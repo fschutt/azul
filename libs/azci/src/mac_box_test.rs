@@ -20,7 +20,7 @@ fn a_job_of_somebody_else_needs_a_user_of_its_own() {
     assert_eq!(user_for(Sender::Member, Err(lack.clone()), 501), Err(NoBox::NoUser(lack)));
     for sender in [Sender::Own(Yes::Said), Sender::Own(Yes::NotSaid), Sender::Member] {
         let (user, gaps) = user_for(sender, Ok(account()), 501).unwrap();
-        assert_eq!((user, gaps), (User::Separate(account()), vec![Gap::NoShare, Gap::SeesNumbers, Gap::NoMachine]), "what is missing is always told");
+        assert_eq!((user, gaps), (User::Separate(account()), vec![Gap::NoShare, Gap::NoMachine, Gap::NoPs]), "what is missing is always told");
     }
 }
 

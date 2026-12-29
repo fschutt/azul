@@ -11,8 +11,10 @@ fn the_beginning_names_all_that_it_opens_but_these() {
 
 #[test]
 fn the_beginning_opens_no_service_no_folder_of_a_person_and_no_list_of_processes() {
+    let rules: String = START.lines().filter(|line| !line.starts_with(';')).map(|line| format!("{line}\n")).collect();
+    assert_eq!(rules.matches("process-info*").count(), rules.matches("(allow process-info* (target self))").count());
     for word in ["mach-lookup", "mach-register", "/Users", "/private", "kern.proc", "network", "file-write*", "process-exec", "process-fork", "dynamic-code-generation"] {
-        assert!(!START.contains(word), "{word}");
+        assert!(!rules.contains(word), "{word}");
     }
 }
 

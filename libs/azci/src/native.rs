@@ -176,7 +176,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             let repo = native_linux::repo_name(repo).ok_or("a repository is named OWNER/NAME")?;
             list.may_read.insert(repo.clone());
             native_linux::write(&store.root, &list)?;
-            crate::say(&format!("@macos steps of {repo} run without a user of their own: they can read passwords in the environment of your other programs"));
+            crate::say(&format!("@macos steps of {repo} run without a user of their own: only the sandbox keeps them from your files and from the passwords in your other programs"));
             if list.macos.is_none() {
                 crate::say("this machine runs no @macos steps yet: azci native allow macos");
             }
@@ -385,10 +385,10 @@ fn ending(end: &BoxEnd) -> String {
 pub fn lines_of_lane(list: &native_linux::List) -> Vec<String> {
     match mac_box::gaps_here() {
         Ok(gaps) => {
-            let mut lines: Vec<String> = gaps.iter().map(|gap| format!("  weaker than on Linux: {gap}")).collect();
+            let mut lines: Vec<String> = gaps.iter().map(|gap| format!("  less than on Linux: {gap}")).collect();
             if gaps.iter().any(|gap| matches!(gap, mac_box::Gap::NoUser(_))) {
                 let said = if list.may_read.is_empty() { "none".to_string() } else { list.may_read.iter().cloned().collect::<Vec<_>>().join(", ") };
-                lines.push(format!("  so it runs only the steps of these repositories, which may read your passwords: {said}"));
+                lines.push(format!("  so it runs only the steps of these repositories: {said}"));
             }
             lines
         }

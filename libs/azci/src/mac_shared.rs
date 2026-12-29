@@ -1,7 +1,8 @@
 //! Shared memory, message queues and semaphores that a job on a Mac makes and leaves.
 //!
-//! The sandbox refuses a job to attach a segment, so two jobs cannot exchange data through one. It does not refuse to make one, and the system has 32
-//! places for all its users together. So azci ends a job that has more than [`MOST`], and takes them away after it.
+//! The system has 32 places for all its users together, and what a job leaves there stays until the Mac starts again. The list of calls in the profile
+//! refuses a job to make one. The rule of the sandbox for shared memory alone does not: with it a job made a segment and could then neither read nor remove
+//! it (macOS 15.5). In case that a later list opens the call, azci ends a job that has more than [`MOST`], and takes them away after it.
 //!
 //! A job with a user of its own is known by that user. Without one there is only the number of the program that made it: azci removes what a program of the
 //! job made that it has seen, and names every other new one and leaves it, for it can be of the person. Semaphores have no such number.

@@ -1,5 +1,6 @@
-//! Whether one process of a Mac can read the environment of another: the sandbox does not look at that question, and the kernel answers it for every program
-//! of the same user, with its words and its variables. Only a user of its own closes it.
+//! Whether one process of a Mac can read the environment of another. The kernel answers that question to every program of the same user, with the words and
+//! the variables of the other one. In a sandbox it answers when the profile opens one of two things: what is told of other processes
+//! (`process-info-pidinfo`), or the number of the question (`sysctl-read` of `kern.procargs2`). The profile of a job opens neither, and this is the try of it.
 //!
 //! azci tries it with a program of its own that has a known word among its words and another in its environment ([`Planted`]). The words decide: of a
 //! program that is signed with the flag `restrict`, as azci is in a release, and of those of Apple the kernel leaves the environment out, and never the

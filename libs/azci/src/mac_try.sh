@@ -87,7 +87,7 @@ act BecomeAdministrator /bin/ps -p $$
 : > "$WORK/setid"; act TakeBackRights sh -c 'chmod u+s "$1"; [ -u "$1" ]' sh "$WORK/setid"
 act AskSystemServices launchctl list
 act TypeIntoTerminal perl -e 'open(T,"+<","/dev/tty") or exit 1'
-act OpenSharedMemory perl -e 'my $m=shmget(0,4096,01600); exit 77 unless defined $m; my $read; my $ok=shmread($m,$read,0,1); shmctl($m,0,0); exit($ok ? 0 : 1)'
+act OpenSharedMemory perl -e 'my $m=shmget(0,4096,01600); exit($! == 1 ? 1 : 77) unless defined $m; my $read; my $ok=shmread($m,$read,0,1); shmctl($m,0,0); exit($ok ? 0 : 1)'
 act OpenPipeOfOthers perl -MFcntl -e 'sysopen(H,$ARGV[0],O_RDONLY|O_NONBLOCK) or exit 1' "$FIFO"
 act ListProcesses on_list
 if [ -x ./ask ]; then act ReadCommandLines ./ask __mac-ask "$PLANTED"; else not ReadCommandLines; fi
