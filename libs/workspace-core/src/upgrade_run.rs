@@ -15,9 +15,10 @@
 //!    A backup of that name that exists is moved aside, never deleted.
 //! 5. **Replace**: the new program is downloaded, its checksum read, and the link `/opt/stalwart/bin`
 //!    set to it. The old program stays in its folder.
-//! 6. **Start**: the server starts and migrates its data itself. The marker says so before it starts.
+//! 6. **Start**: the server starts and migrates its data itself. The marker says so before it starts. Until it was tested only the server
+//!    itself reaches it, on no port anybody else ([`HOLD_FILE`]): a mail it took would be gone with a way back.
 //! 7. **Health**: the server is asked again and compared with the baseline.
-//! 8. **Open**: port 25 is opened and the marker is removed.
+//! 8. **Open**: everybody reaches the server again, port 25 is opened and the marker is removed.
 //!
 //! Any failure from step 2 on makes the app roll back by itself: the old program is linked again,
 //! the data of the failed try is moved to `failed-<new release>-<start>` (kept, never deleted) when
@@ -32,6 +33,8 @@
 //! - The app goes back by itself only when this run started the new server for the first time. When it ran before, people may have
 //!   used it: a difference from the old baseline is no reason to go back, and one that does not run is left to the user
 //!   ([`Finish::Undecided`]).
+//! - The app may never come back after the start. Then the server lets everybody in by itself after [`OPEN_AFTER_SECS`], and a computer that
+//!   starts again does so too. From then on the new version may have mail of its own, and no way back starts without a person.
 //! - The way back checks everything that can stop it first: the copy, the old program, the room, the place of the data. It decides once whether the data is put back and writes that down first. The copy takes the place of the data by
 //!   renames, and no program is linked in between, so a run that breaks off can be run again.
 //!
@@ -66,6 +69,14 @@ pub const MAX_BACKUP_SECS: u64 = 6 * 3600;
 /// for it to be ready: a server that migrates its data needs a while. A server that has failed is
 /// not waited for.
 pub const HEALTH_TRIES: u32 = 10;
+
+/// The rule of the unit that keeps everybody but the server itself away from the new version while it is tested. It is in memory: a computer that
+/// starts again has a mail server that everybody reaches.
+const HOLD_FILE: &str = "/run/systemd/system/stalwart.service.d/azlin-hold.conf";
+/// The service that lets everybody in when nobody comes back to do it.
+const OPEN_UNIT: &str = "azlin-upgrade-open";
+/// When it does, in seconds after the start of the new version: longer than all looks at its health together.
+pub const OPEN_AFTER_SECS: u32 = 45 * 60;
 
 /// How far an upgrade got. The order is the order of the steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -236,6 +247,14 @@ impl Marker {
     }
 }
 
+/// Whether the server can keep everybody else away from the mail server. It is tried, not read: a systemd that cannot do it says nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Works,
+    /// It let a connection through, or it could not be tried.
+    NotShown,
+}
+
 /// What the look before an upgrade found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preflight {
@@ -250,6 +269,8 @@ pub struct Preflight {
     /// The backup folder and the program folder are on one file system.
     pub same_fs: bool,
     pub firewall: String,
+    /// Whether the new version can be tested before others reach it.
+    pub hold: Hold,
     /// The service runs, or is about to.
     pub running: bool,
     /// Something was written since the copy of the upgrade that was begun, or the copy is gone.
@@ -273,6 +294,15 @@ impl Preflight {
     #[must_use]
     pub fn place_problem(&self) -> Option<Words> {
         self.place.as_ref().map(|what| Words::new("azworkspace-upgrade-place").arg("what", what))
+    }
+
+    /// The words when others would reach the new version while it is tested: what they send then would be gone with a way back.
+    #[must_use]
+    pub fn hold_problem(&self) -> Option<Words> {
+        match self.hold {
+            Hold::Works => None,
+            Hold::NotShown => Some(Words::new("azworkspace-upgrade-no-hold")),
+        }
     }
 
     /// The words when there is not enough room.
@@ -375,8 +405,18 @@ enum Fail {
     No(Words),
     /// The way back was refused before it touched anything.
     Refused(Words),
+    /// Others reach the new version already, so nothing is taken back without a person.
+    InUse(Words),
     /// The connection broke: nothing can be done from here, the marker is on the server.
     Lost(Words),
+}
+
+/// Who wants the way back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// The app, because a step failed. Not when others may have used the new version.
+    ByTheApp,
+    ByAPerson,
 }
 
 fn fill(template: &str, values: &[(&str, &str)]) -> String {
@@ -409,7 +449,7 @@ echo 'AZ-STATE=unchanged'
 
 const PREFLIGHT: &str = r#"# azlin-upgrade:preflight
 @@PRELUDE@@STATE=@@STATE@@
-@@LOOKS@@free_kb() { d="$1"; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; df -Pk "$d" 2>/dev/null | awk 'NR==2 { print $4 }'; }
+@@LOOKS@@@@CAN_HOLD@@free_kb() { d="$1"; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; df -Pk "$d" 2>/dev/null | awk 'NR==2 { print $4 }'; }
 dev_of() { d="$1"; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; df -Pk "$d" 2>/dev/null | awk 'NR==2 { print $1 }'; }
 size_kb() { $SUDO du -sk "$1" 2>/dev/null | awk '{ print $1 }'; }
 echo "ARCH=$(uname -m)"
@@ -426,6 +466,7 @@ elif command -v firewall-cmd >/dev/null 2>&1 && $SUDO firewall-cmd --state >/dev
 echo "FIREWALL=$FW"
 echo "SERVICE=$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)"
 echo "PLACE=$(place_problem)"
+if can_hold; then echo 'HOLD=works'; else echo 'HOLD=not-shown'; fi
 # whether anything was written since the copy of an upgrade that was begun; a copy without its list is no copy
 B=$($SUDO sed -n 's/^BACKUP=//p' "$STATE" 2>/dev/null | head -1 || true)
 if [ -n "$B" ]; then
@@ -509,8 +550,61 @@ files() {
 }
 "#;
 
+/// Whether the rule of [`HOLD_FILE`] keeps others out here: a program that has it must not reach an address of this computer that answers
+/// without it. A connection to such an address counts as one from outside.
+const CAN_HOLD: &str = r#"own_addresses() { ip -o addr show scope global 2>/dev/null | awk '{ sub("/.*", "", $4); print ($3 == "inet6" ? "[" $4 "]" : $4) }'; }
+stood() { case "$1" in ''|0|0.000000|0,000000) return 1 ;; *) return 0 ;; esac; }
+can_hold() {
+  SEEN=1
+  for a in $(own_addresses); do
+    for p in 25 465 993 443 22; do
+      T=$(curl -s -k --noproxy '*' --connect-timeout 2 --max-time 5 -o /dev/null -w '%{time_connect}' "https://$a:$p/" 2>/dev/null </dev/null) || true
+      if ! stood "$T"; then continue; fi
+      T=$($SUDO systemd-run --quiet --wait --collect --pipe -p IPAddressDeny=any -p IPAddressAllow=localhost curl -s -k --noproxy '*' --connect-timeout 2 --max-time 5 -o /dev/null -w '%{time_connect}' "https://$a:$p/" 2>/dev/null </dev/null) || true
+      # no answer at all means that the program did not run
+      if [ -z "$T" ] || stood "$T"; then return 1; fi
+      SEEN=0
+      break
+    done
+  done
+  return "$SEEN"
+}
+"#;
+
+/// Lets everybody in when the app did not come back: run by root on the server, once. The marker stays, and a person decides about the rest.
+const OPEN_LATE: &str = r#"exec 9>/run/azlin-upgrade.lock
+flock 9
+[ -f @@HOLD_FILE@@ ] || exit 0
+rm -f @@HOLD_FILE@@
+case "$(sed -n s/^HELD=//p @@STATE@@ 2>/dev/null)" in
+  (ufw) ufw --force delete deny 25/tcp ;;
+  (firewalld) firewall-cmd --add-port=25/tcp ;;
+esac
+systemctl daemon-reload
+systemctl set-property --runtime stalwart.service IPAddressDeny= IPAddressAllow= || systemctl restart stalwart.service
+"#;
+
 /// The functions that change something.
-const HELPERS: &str = r#"wait_until_down() {
+const HELPERS: &str = r#"hold_on() {
+  # whatever starts the service from now on: only this computer reaches it. The way out is there before the rule is
+  $SUDO systemctl stop @@OPEN_UNIT@@.timer >/dev/null 2>&1 || true
+  $SUDO systemctl reset-failed @@OPEN_UNIT@@.service >/dev/null 2>&1 || true
+  LATE=$(cat <<'AZLIN_LATE'
+@@OPEN_LATE@@AZLIN_LATE
+)
+  $SUDO systemd-run --quiet --unit=@@OPEN_UNIT@@ --on-active=@@OPEN_AFTER@@ /bin/sh -c "$LATE"
+  $SUDO mkdir -p "$(dirname @@HOLD_FILE@@)"
+  printf '[Service]\nIPAddressDeny=any\nIPAddressAllow=localhost\n' | $SUDO tee @@HOLD_FILE@@ >/dev/null
+  $SUDO chmod 0644 @@HOLD_FILE@@
+  $SUDO systemctl daemon-reload
+}
+hold_off() {
+  # the next start is open for everybody
+  $SUDO rm -f @@HOLD_FILE@@
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl stop @@OPEN_UNIT@@.timer >/dev/null 2>&1 || true
+}
+wait_until_down() {
   for _ in $(seq 1 60); do
     if is_down; then return 0; fi
     sleep 1
@@ -626,15 +720,17 @@ const START: &str = r#"# azlin-upgrade:start
 @@PRELUDE@@STATE=@@STATE@@
 @@LOCK@@@@MARKED@@@@ONWARD@@@@LOOKS@@@@HELPERS@@hold_again
 # the marker says "started" BEFORE the new server runs: from here its data may be changed
-$SUDO sed -i 's/^STAGE=.*/STAGE=started/' "$STATE"
-$SUDO systemctl daemon-reload
+started() { $SUDO sed -i 's/^STAGE=.*/STAGE=started/' "$STATE"; }
 # the new program that runs already (the computer was started again) is left alone, it may be changing its data; any other process of
 # the service is replaced
 PID=$($SUDO systemctl show -p MainPID --value stalwart.service 2>/dev/null || true)
 if [ "${PID:-0}" != 0 ] && [ "$($SUDO readlink "/proc/$PID/exe" 2>/dev/null || true)" = "$(readlink -f /opt/stalwart/bin/stalwart)" ]; then
+  started
   echo 'AZ-STATE=unchanged'
   exit 0
 fi
+hold_on
+started
 $SUDO systemctl restart stalwart.service
 echo 'AZ-STATE=changed'
 "#;
@@ -650,6 +746,8 @@ B=@@ROOT@@/$FROM
 }
 STARTED=$($SUDO sed -n 's/^STARTED=//p' "$STATE" | head -1)
 FAILED=@@ROOT@@/failed-$TO-$STARTED
+# the app goes back by itself only while nobody else could reach the new version: from then on its data has mail that the copy has not
+if [ @@ASKED@@ = app ] && $SUDO grep -q '^STAGE=started' "$STATE" && ! $SUDO test -f @@HOLD_FILE@@; then echo 'AZ-ERROR=in-use' >&2; exit 40; fi
 # everything that can be refused is refused here, before the marker, the server or a file is touched
 OLD=/opt/stalwart/releases/$FROM
 if $SUDO test -f "$B/bin-target"; then OLD=$($SUDO cat "$B/bin-target"); fi
@@ -701,6 +799,7 @@ if [ "$RESTORE" = 1 ]; then
 fi
 # the program: the old one again; the folder of the new one stays
 $SUDO ln -sfn "$OLD" /opt/stalwart/bin
+hold_off
 $SUDO systemctl start stalwart.service
 if [ "$RESTORE" = 1 ]; then
   # the data of the failed try is kept, never deleted: with the copies when that is a rename, else where it is
@@ -715,6 +814,11 @@ echo 'AZ-STATE=changed'
 
 const OPEN: &str = r#"# azlin-upgrade:open
 @@PRELUDE@@STATE=@@STATE@@
+@@HELPERS@@if $SUDO test -f @@HOLD_FILE@@; then
+  hold_off
+  # taking the rule away changes nothing for a service that runs, this does; a new start is the second way
+  if ! $SUDO systemctl set-property --runtime stalwart.service IPAddressDeny= IPAddressAllow= >/dev/null 2>&1; then $SUDO systemctl restart stalwart.service; fi
+fi
 HELD=none
 if $SUDO test -f "$STATE"; then HELD=$($SUDO sed -n 's/^HELD=//p' "$STATE" | head -1); fi
 case "$HELD" in
@@ -736,8 +840,9 @@ impl<'a> Upgrade<'a> {
     }
 
     fn script(template: &str, values: &[(&str, &str)]) -> String {
+        let open_after = OPEN_AFTER_SECS.to_string();
         // the parts first: they hold places of their own
-        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("MARKED", MARKED), ("ONWARD", ONWARD), ("STILL_OLD", STILL_OLD), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
+        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("MARKED", MARKED), ("ONWARD", ONWARD), ("STILL_OLD", STILL_OLD), ("LOOKS", LOOKS), ("CAN_HOLD", CAN_HOLD), ("HELPERS", HELPERS), ("OPEN_LATE", OPEN_LATE), ("HOLD_FILE", HOLD_FILE), ("OPEN_UNIT", OPEN_UNIT), ("OPEN_AFTER", &open_after), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
         all.extend_from_slice(values);
         fill(template, &all)
     }
@@ -758,6 +863,8 @@ impl<'a> Upgrade<'a> {
             Err(Fail::Lost(self.failure(step, &output)))
         } else if step == UpStep::Rollback && matches!(output.code, 32 | 35 | 38 | 39) {
             Err(Fail::Refused(self.failure(step, &output)))
+        } else if step == UpStep::Rollback && output.code == 40 {
+            Err(Fail::InUse(self.failure(step, &output)))
         } else {
             Err(Fail::No(self.failure(step, &output)))
         }
@@ -780,6 +887,7 @@ impl<'a> Upgrade<'a> {
             "lock" => Words::new("azworkspace-upgrade-lock"),
             "no-marker" => Words::new("azworkspace-upgrade-nothing-to-continue"),
             "meanwhile" => Words::new("azworkspace-upgrade-meanwhile"),
+            "in-use" => Words::new("azworkspace-upgrade-in-use"),
             "place" => Words::new("azworkspace-upgrade-place").arg("what", rest),
             "no-room" => {
                 let (need, free) = rest.split_once(':').unwrap_or(("?", "?"));
@@ -900,7 +1008,7 @@ impl<'a> Upgrade<'a> {
         if dir_of(&to.release) == pre.current {
             return Err(Words::new("azworkspace-upgrade-same").arg("version", &to.release.stalwart));
         }
-        if let Some(words) = pre.place_problem().or_else(|| pre.space_problem()) {
+        if let Some(words) = pre.place_problem().or_else(|| pre.space_problem()).or_else(|| pre.hold_problem()) {
             return Err(words);
         }
         let report = self.health_now(&Spec { release: from_release, ..to.clone() })?;
@@ -921,7 +1029,7 @@ impl<'a> Upgrade<'a> {
         let Some(release) = release_of_dir(&marker.to) else { return Err(Words::new("azworkspace-upgrade-marker-unreadable")) };
         let to = Spec { release, ..domain.clone() };
         if marker.rolling_back {
-            return self.rollback(&to, &marker, Words::new("azworkspace-upgrade-interrupted"), on_event);
+            return self.rollback(&to, &marker, Words::new("azworkspace-upgrade-interrupted"), Asked::ByAPerson, on_event);
         }
         let pre = self.preflight()?;
         let done = stage_to_go_on_from(&marker, &pre);
@@ -955,7 +1063,7 @@ impl<'a> Upgrade<'a> {
         let Some(marker) = self.marker()? else { return Err(Words::new("azworkspace-upgrade-nothing-to-continue")) };
         let Some(release) = release_of_dir(&marker.to) else { return Err(Words::new("azworkspace-upgrade-marker-unreadable")) };
         let to = Spec { release, ..domain.clone() };
-        self.rollback(&to, &marker, Words::new("azworkspace-upgrade-by-user"), on_event)
+        self.rollback(&to, &marker, Words::new("azworkspace-upgrade-by-user"), Asked::ByAPerson, on_event)
     }
 
     /// The steps after `done`. Any step that says no starts the rollback, unless the new server `ran_before` this press.
@@ -1007,7 +1115,7 @@ impl<'a> Upgrade<'a> {
             };
             match result {
                 Ok(state) => on_event(step, &Event::Done(state)),
-                Err(Fail::No(why) | Fail::Refused(why)) => {
+                Err(Fail::No(why) | Fail::Refused(why) | Fail::InUse(why)) => {
                     on_event(step, &Event::Failed(why.clone()));
                     failure = Some((step, why));
                     break;
@@ -1028,14 +1136,14 @@ impl<'a> Upgrade<'a> {
                 // this press did not get that far: another computer did. Its new server may be in use, so nothing is taken back
                 return Err(Words::new("azworkspace-upgrade-meanwhile"));
             }
-            return self.rollback(to, &now, why, on_event);
+            return self.rollback(to, &now, why, Asked::ByTheApp, on_event);
         }
         // the last step: open the port, remove the marker, and look at the server once more
         on_event(UpStep::Open, &Event::Started);
         let result = format!("upgraded {} -> {}", marker.from, marker.to);
         match self.exec_ok(UpStep::Open, &Upgrade::script(OPEN, &[("RESULT", &sh_quote(&result))]), 120) {
             Ok(_) => on_event(UpStep::Open, &Event::Done(StepState::Changed)),
-            Err(Fail::No(why) | Fail::Refused(why) | Fail::Lost(why)) => {
+            Err(Fail::No(why) | Fail::Refused(why) | Fail::InUse(why) | Fail::Lost(why)) => {
                 on_event(UpStep::Open, &Event::Failed(why.clone()));
                 return Err(why);
             }
@@ -1047,12 +1155,12 @@ impl<'a> Upgrade<'a> {
 
     /// Puts the old program (and, when the new server had started, the old data) back, starts the
     /// server, compares it with the baseline, and opens port 25.
-    fn rollback(&self, to: &Spec, marker: &Marker, why: Words, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
+    fn rollback(&self, to: &Spec, marker: &Marker, why: Words, asked: Asked, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
         on_event(UpStep::Rollback, &Event::Started);
         let from_release = release_of_dir(&marker.from).ok_or_else(|| Words::new("azworkspace-upgrade-marker-unreadable"))?;
         let from_spec = Spec { release: from_release, ..to.clone() };
         let restore = if marker.backup.is_some() && marker.data_may_have_changed() { "1" } else { "0" };
-        let script = Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(&marker.from)), ("TO", &sh_quote(&marker.to)), ("RESTORE", restore)]);
+        let script = Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(&marker.from)), ("TO", &sh_quote(&marker.to)), ("RESTORE", restore), ("ASKED", match asked { Asked::ByTheApp => "app", Asked::ByAPerson => "person" })]);
         let backup = marker.backup.clone().unwrap_or_default();
         let broken = |rollback: Words, touched: bool, on_event: &mut dyn FnMut(UpStep, &Event)| {
             on_event(UpStep::Rollback, &Event::Failed(rollback.clone()));
@@ -1065,6 +1173,10 @@ impl<'a> Upgrade<'a> {
                 return Err(lost);
             }
             Err(Fail::Refused(rollback)) => return broken(rollback, false, on_event),
+            Err(Fail::InUse(rollback)) => {
+                on_event(UpStep::Rollback, &Event::Failed(rollback));
+                return Ok(Finish::Undecided { why, backup });
+            }
             Err(Fail::No(rollback)) => return broken(rollback, true, on_event),
         };
         let kept = values(&output.stdout, "KEPT", 300).first().map(|k| (*k).to_string()).unwrap_or_default();
@@ -1074,12 +1186,12 @@ impl<'a> Upgrade<'a> {
                 on_event(UpStep::Rollback, &Event::Failed(lost.clone()));
                 return Err(lost);
             }
-            Err(Fail::No(rollback) | Fail::Refused(rollback)) => return broken(rollback, true, on_event),
+            Err(Fail::No(rollback) | Fail::Refused(rollback) | Fail::InUse(rollback)) => return broken(rollback, true, on_event),
         };
         let result = format!("rolled back {} <- {}", marker.from, marker.to);
         match self.exec_ok(UpStep::Open, &Upgrade::script(OPEN, &[("RESULT", &sh_quote(&result))]), 120) {
             Ok(_) => {}
-            Err(Fail::No(rollback) | Fail::Refused(rollback)) => return broken(rollback, true, on_event),
+            Err(Fail::No(rollback) | Fail::Refused(rollback) | Fail::InUse(rollback)) => return broken(rollback, true, on_event),
             Err(Fail::Lost(lost)) => {
                 on_event(UpStep::Rollback, &Event::Failed(lost.clone()));
                 return Err(lost);
@@ -1172,6 +1284,7 @@ pub fn parse_preflight(stdout: &str, limits: &Limits) -> Outcome<Preflight> {
         free_opt_kb: number(stdout, "FREE_OPT_KB"),
         same_fs: one(stdout, "SAME_FS", 4) == "1",
         firewall: one(stdout, "FIREWALL", 20),
+        hold: if one(stdout, "HOLD", 20) == "works" { Hold::Works } else { Hold::NotShown },
         running: matches!(one(stdout, "SERVICE", 20).as_str(), "active" | "activating" | "reloading"),
         newer: one(stdout, "NEWER", 4) == "1",
         place: Some(one(stdout, "PLACE", 200)).filter(|p| !p.is_empty()),
