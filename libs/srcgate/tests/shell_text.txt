@@ -68,6 +68,7 @@
 1 libs/foreign-folder/src/hostile.rs | SH074
 2 libs/mail-core/src/rules.rs | SH080: stays
 1 libs/metrics/src/host.rs | SH048
+1 libs/orders/src/send.rs | SH061: stays, the one value is the name of our program, a constant of letters, digits and `-` that is checked when it is compiled
 1 libs/php-client/runtime/build.sh | SH057
 1 libs/sdt/src/browser_check.rs | SH071: stays
 6 libs/workspace-core/src/access/mail.rs | SH005, SH006

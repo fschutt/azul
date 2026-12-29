@@ -25,6 +25,14 @@ fn named(name: &str) -> Sent<ToyDone, crate::testkit::ToyNo, ()> {
 }
 
 #[test]
+fn the_name_of_a_program_is_one_plain_word_for_a_shell() {
+    assert!(is_plain_name("azlin-root") && is_plain_name("door2"));
+    for name in ["", "a b", "a;b", "$(a)", "a/b", "a'b", "ä"] {
+        assert!(!is_plain_name(name), "{name:?}");
+    }
+}
+
+#[test]
 fn a_new_machine_gets_the_program_and_an_owner_and_no_value_is_in_a_command() {
     let (wire, keys) = (wire("send-all"), keys());
     let mut known = claimed(&wire, &keys);
