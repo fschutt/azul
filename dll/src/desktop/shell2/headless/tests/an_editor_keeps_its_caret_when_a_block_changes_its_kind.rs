@@ -8,6 +8,7 @@
 use azul_core::{
     callbacks::Update,
     dom::{DomId, DomNodeId, NodeId},
+    events::{FocusMovedBy, SystemChange},
     selection::{CursorAffinity, GraphemeClusterId, TextCursor},
     styled_dom::NodeHierarchyItemId,
     window::VirtualKeyCode,
@@ -381,10 +382,32 @@ fn a_caret_left_in_one_document_is_none_in_the_next() {
     assert_eq!(kinds, [RichBlockKind::Bullet(0), RichBlockKind::Paragraph, RichBlockKind::Paragraph]);
 }
 
-/// A plain field starts at the end of its text when it gets the focus back: a word selected in it before is
-/// not selected again, or the next letter would replace it.
+/// A word selected in a plain field is not selected again when the field gets the focus back: the next letter would
+/// replace that word. An app that puts the focus there finds a caret and no selection. Tab selects the whole value,
+/// so that data is entered as Tab, type, Tab, type.
 #[test]
-fn a_field_that_gets_the_focus_back_has_nothing_selected() {
+fn a_field_that_gets_the_focus_back_does_not_select_the_old_word_again() {
+    let by_the_app = selected_after_coming_back(|window, field| {
+        let old_focus = window.common.layout_window.as_ref().and_then(|lw| lw.focus_manager.get_focused_node().copied());
+        let _ = window.apply_system_change(&SystemChange::SetFocus {
+            new_focus: Some(field),
+            old_focus,
+            moved_by: FocusMovedBy::PressOrApp,
+        });
+        window.regenerate_layout().expect("the frame after it");
+    });
+    assert_eq!(by_the_app, [], "a caret, and no selection");
+
+    let by_tab = selected_after_coming_back(|window, _field| {
+        step(window, HeadlessEvent::KeyDown { virtual_keycode: VirtualKeyCode::Tab });
+        step(window, HeadlessEvent::KeyUp { virtual_keycode: VirtualKeyCode::Tab });
+    });
+    assert_eq!(by_tab, [(0, 7)], "\"One two\", not only \"One\"");
+}
+
+/// What is selected in a field with the text "One two" when `come_back` has brought the focus back to it. Before that,
+/// "One" was selected in it, and a button next to it was clicked.
+fn selected_after_coming_back(come_back: impl FnOnce(&mut HeadlessWindow, DomNodeId)) -> Vec<(u32, u32)> {
     let state = Arc::new(RefCell::new(RefAny::new(())));
     let mut window = make_window_with(&state, a_button_and_a_field);
     window.regenerate_layout().expect("the first layout");
@@ -397,15 +420,17 @@ fn a_field_that_gets_the_focus_back_has_nothing_selected() {
     click_at(&mut window, x, y);
     let lw = window.common.layout_window.as_mut().expect("laid out");
     assert!(lw.set_focused_selection_from_byte_range(0, 3), "premise: the first word is selected");
+    let field = lw.focus_manager.get_focused_node().copied().expect("premise: the field has the focus");
     let (x, y) = middle(&window, "__azul-native-button");
     click_at(&mut window, x, y);
-    step(&mut window, HeadlessEvent::KeyDown { virtual_keycode: VirtualKeyCode::Tab });
-    step(&mut window, HeadlessEvent::KeyUp { virtual_keycode: VirtualKeyCode::Tab });
     let lw = window.common.layout_window.as_ref().expect("laid out");
-    assert!(lw.focus_is_editable(), "premise: Tab goes from the button to the field");
-    let selected: Vec<(u32, u32)> =
-        lw.document_selection_spans().iter().map(|span| (span.start_byte, span.end_byte)).collect();
-    assert_eq!(selected, [], "nothing is selected");
+    assert!(!lw.focus_is_editable(), "premise: the button took the focus");
+
+    come_back(&mut window, field);
+
+    let lw = window.common.layout_window.as_ref().expect("laid out");
+    assert!(lw.focus_is_editable() && lw.text_edit_manager.has_active_editing(), "premise: the field takes letters");
+    lw.document_selection_spans().iter().map(|span| (span.start_byte, span.end_byte)).collect()
 }
 
 extern "C" fn a_button_and_a_field(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
