@@ -437,6 +437,26 @@ fn two_with_the_same_name_are_shown_with_a_part_of_their_id() {
     assert_eq!(incoming_view(&s).map(|view| view.name), Some(with_id("Ben", CARL)));
 }
 
+/// Ada is asked about nobody who is in the call already: a second yes put them in it twice, or left a row that waits for ever.
+#[test]
+fn whoever_is_in_the_call_is_not_asked_about_again() {
+    let _words = crate::l10n::in_english();
+    // Ben says hello once more
+    let mut s = in_a_call_with_ben();
+    assert!(!on_message(&mut s, 2, hello()));
+    assert!(incoming_view(&s).is_none() && s.direct.in_call_with(2));
+    // Carl calls Ada while Ben brings him in, on the connection that waits or on another one, and she takes the call
+    for handle in [5, 6] {
+        let mut s = in_a_call_with_ben();
+        on_message(&mut s, 2, DirectMsg::Expect { peer: carl() });
+        on_connected(&mut s, 5, CARL);
+        start_call(&mut s, handle, Person { who: at(CARL), name: "Carl".into() }, String::new());
+        assert!(incoming_view(&s).is_none() && awaited(&s).is_empty() && s.pending.is_empty());
+        assert_eq!(s.direct.people.iter().map(|(handle, _)| *handle).collect::<Vec<_>>(), [2, handle]);
+        assert!(!on_message(&mut s, 2, DirectMsg::Expect { peer: carl() }), "he is in the call");
+    }
+}
+
 /// What this AzMeet does not understand is a word it was sent for a reason: it does not go on as if nothing was said.
 #[test]
 fn whoever_is_not_understood_is_in_no_call() {

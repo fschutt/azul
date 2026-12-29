@@ -362,6 +362,10 @@ pub(crate) fn on_not_understood(s: &mut MeetState, handle: u64) -> bool {
 
 /// A caller said hello: the prompt, unless this side is busy.
 fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: &str) -> bool {
+    // Whoever is in the call on this connection calls nobody: a yes would put them in it twice.
+    if s.direct.in_call_with(handle) {
+        return false;
+    }
     let name = chatroom::clean_name(name);
     let id = match s.direct.knocks.iter().position(|k| k.handle == handle) {
         Some(pos) => s.direct.knocks.remove(pos).id,
@@ -521,6 +525,15 @@ fn start_call(s: &mut MeetState, handle: u64, person: Person, words: String) -> 
         // (it can have asked on the connection of this very call: `DirectState::accepted_here`)
         if asked.handle != handle {
             disconnect(s, asked.handle);
+        }
+    }
+    // Somebody in the call brought them in too: the person here is not asked about them again.
+    if let Some(pos) = s.direct.newcomers.iter().position(|n| person.who.is(n.who.id())) {
+        if let Some(waiting) = s.direct.newcomers.remove(pos).connection {
+            s.pending.retain(|p| p.handle != waiting);
+            if waiting != handle {
+                disconnect(s, waiting);
+            }
         }
     }
     println!("AZMEET_DIRECT_CALL {words} {}", person.name);
