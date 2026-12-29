@@ -210,8 +210,7 @@ impl Sandboxes {
             let mut command = Command::new(&azrun);
             command.arg(HOST_COMMAND_WORD).arg("--package").arg(&package).arg("--program").arg(&program).arg("--cache").arg(&cache).arg("--socket").arg(&socket);
             match without {
-                // a sandbox has no sockets for the internet, so it does not need the rules for ports
-                Landlock::Needed | Landlock::WithoutPorts => {}
+                Landlock::Needed => {}
                 Landlock::GoWithout => {
                     command.arg("--landlock").arg("without");
                 }

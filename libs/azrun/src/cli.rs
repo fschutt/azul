@@ -29,7 +29,7 @@ use crate::{
 };
 
 const SERVE_FLAGS: &[&str] = &["--home", "--socket", "--engine", "--tools", "--compiler", "--cache", "--set"];
-const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files", "--without-port-rules", "--without-landlock"];
+const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files", "--without-landlock"];
 
 /// What `main` does before anything else. `azrun serve` that no service manager started gets a process above it, which starts it again after a
 /// crash; in that process this returns the exit code when the runner has ended for good. In the runner itself, and in the host of the
@@ -131,8 +131,6 @@ flags
                         function-queue-seconds
   --exit-when-stdin-closes  ends the runner when its standard input closes, for a proxy that starts it as a child
   --no-sandbox-for-tests    starts the commands as programs of this machine, without Wasmer; for tests only
-  --without-port-rules  starts apps also on Linux 5.13 to 6.6, which cannot keep a website away from the ports of the
-                        others: only for a machine whose websites are all your own. The state says so
   --without-landlock    starts apps also on a kernel that cannot keep a website out of the files of the others (it has no
                         Landlock): only for a machine whose websites are all your own. The state says so
   --author-files        reads the azproxy.json of a folder that is not packaged
@@ -283,11 +281,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             program,
             tools: flags.one("--tools").map_or_else(|| home.join("tools"), PathBuf::from),
             compiler,
-            landlock: match (flags.switch("--without-landlock"), flags.switch("--without-port-rules")) {
-                (true, _) => Landlock::GoWithout,
-                (false, true) => Landlock::WithoutPorts,
-                (false, false) => Landlock::Needed,
-            },
+            landlock: if flags.switch("--without-landlock") { Landlock::GoWithout } else { Landlock::Needed },
             cache: flags.one("--cache").map_or_else(|| home.join("engine-cache"), PathBuf::from).join(std::env::consts::ARCH),
         }
     };
