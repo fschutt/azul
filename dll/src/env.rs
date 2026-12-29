@@ -51,16 +51,21 @@ impl ProcessEnv {
 
     fn with(properties: AndroidProperties, build: Build) -> Self {
         let mut env = Self { properties, switches: Switches::Dev(DevSwitches::default()) };
-        env.switches = Switches::Dev(DevSwitches::parse(&env.var(dev_switches::DEV).unwrap_or_default(), build));
+        env.switches = Switches::Dev(DevSwitches::parse(&env.dev(), build));
         env
     }
 
     /// Says on stderr which switches in the environment have no effect ([`dev_switches::without_effect`]). Once, at the start of an app.
     pub fn tell_without_effect(&self) {
-        let text = self.var(dev_switches::DEV).unwrap_or_default();
-        for line in dev_switches::without_effect(&text, |name| self.asked(name).is_some(), Build::THIS) {
+        for line in dev_switches::without_effect(&self.dev(), |name| self.asked(name).is_some(), Build::THIS) {
             eprintln!("[azul] {line}");
         }
+    }
+
+    /// The text of `AZ_DEV`, empty when it is not set. Bytes that are no text become `\u{FFFD}`: such a word is no switch, and the
+    /// start of the app names it.
+    fn dev(&self) -> String {
+        self.asked(dev_switches::DEV).map_or_else(String::new, |text| text.to_string_lossy().into_owned())
     }
 
     /// The value of `name` in the environment and the properties, whoever may read it.
