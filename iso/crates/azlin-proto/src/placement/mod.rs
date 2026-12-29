@@ -14,6 +14,7 @@
 //! - [`liveness`]: up, down, out and maintenance, and the out set a placement can leave out.
 //! - [`balance`]: the fill thresholds.
 //! - [`sign`]: the signature, the hash chain, the operator's map key and what a node accepts.
+//! - [`open`], [`seeds`]: the signed map as an app reads it, and the list that somebody without a credential gets.
 //! - [`rows`]: the tables `cluster_maps` and `map_keys` as a database answers them.
 //! - [`gate`]: the burn-in gate a disk passes before it becomes `In`.
 //!
@@ -32,7 +33,7 @@ pub mod rows;
 #[cfg(any(test, feature = "pins"))]
 pub use azlin_cluster_map::fixture;
 pub use azlin_cluster_map::{
-    map, names, open, sign, DATA_SHARDS, PARITY_SHARDS, PG_BITS, PG_COUNT, SHARDS,
+    map, names, open, seeds, sign, DATA_SHARDS, PARITY_SHARDS, PG_BITS, PG_COUNT, SHARDS,
 };
 pub use map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, MapError, Rule, Server, ServerId, ServerState,

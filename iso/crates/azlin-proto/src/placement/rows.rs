@@ -1,7 +1,21 @@
 //! The tables `cluster_maps` and `map_keys` as a database answers them. What stands in a row is a claim: [`super::sign`] checks it.
 
-use super::sign::{KeyRow, MapRow};
+use super::sign::{KeyRow, MapRow, MAX_BODY};
 use crate::hrana::Row;
+use crate::units::ByteSize;
+
+/// How many rows of `cluster_maps` one poll reads, the newest ones.
+pub const POLL_ROWS: usize = 16;
+
+/// The most bytes of map bodies that one poll asks for; the newest row comes whatever its size. 16 rows of a megabyte each would be more
+/// than the database answers at once, and a poll that is refused for its size would keep a server on its old map for good. The bodies
+/// travel as JSON strings, which makes them longer: a quarter more still fits.
+pub const POLL_BUDGET: ByteSize = ByteSize::mib(6);
+
+const _: () = assert!(
+    POLL_BUDGET.get() / 4 * 5 < crate::release::SQLD_MAX_RESPONSE_BYTES.get()
+        && MAX_BODY as u64 <= POLL_BUDGET.get()
+);
 
 /// A row of `cluster_maps`. A number that is none becomes one that no map has, so the row is refused with the rest.
 #[must_use]

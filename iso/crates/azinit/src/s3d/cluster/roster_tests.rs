@@ -4,8 +4,8 @@ use std::time::Duration;
 use azlin_mesh::Member;
 use azlin_proto::control::Block;
 use azlin_proto::keys::Seed;
+use azlin_proto::placement::fixture::{self, map_key, root, vouched};
 use azlin_proto::placement::map::{Dc, Rule, Server, ServerState};
-use azlin_proto::placement::sign::MapKey;
 use azlin_proto::raft::Locator;
 
 use super::super::links_tests::{stored, three, Does};
@@ -13,6 +13,7 @@ use super::super::net::id_of;
 use super::super::Wrote;
 use super::*;
 use crate::s3d::map::MapState;
+use crate::s3d::BuildKind;
 
 const T: i64 = 1_760_000_000;
 
@@ -39,7 +40,7 @@ fn row(id: i64, mesh_id: String) -> Node {
 
 /// A map of the servers with these ids and states. None of them has a disk.
 fn map(servers: &[(u32, ServerState)]) -> ClusterMap {
-    let mut map = ClusterMap::first("test", Rule::ONE_SERVER, T);
+    let mut map = fixture::first("test", Rule::ONE_SERVER, T);
     map.dcs.push(Dc {
         id: 1,
         name: "d1".into(),
@@ -51,10 +52,9 @@ fn map(servers: &[(u32, ServerState)]) -> ClusterMap {
             id: *id,
             dc: 1,
             name: format!("s{id}"),
-            sign_pubkey: String::new(),
             state: *state,
             cluster_addr: format!("10.0.0.{id}:7000"),
-            public_url: String::new(),
+            ..fixture::server(*id, 1)
         })
         .collect();
     map
@@ -196,12 +196,13 @@ fn a_removed_server_goes_when_the_ones_that_stay_can_change_the_voters() {
 #[tokio::test]
 async fn a_removal_in_the_rows_or_in_the_map_stops_the_next_request_on_an_open_link() {
     let [one, two, _three] = three(Does::Stores).await;
-    let key = MapKey::generate(0);
-    let state = Arc::new(MapState::load("test", vec![key.pin(0)], false, None));
+    let key = map_key(0);
+    let state = MapState::load("test", Some(root().id()), BuildKind::Release, None);
+    let state = Arc::new(state);
     let control = control(2, &Seed::generate()).with_map(Arc::clone(&state));
     let publish = |map: &ClusterMap| {
         let row = key.sign(map).unwrap();
-        let took = state.judge(&[key.root_row(T)], &[row], T).took;
+        let took = state.judge(&[vouched(&key, T)], &[row], T).took;
         assert_eq!(took, Some(map.epoch));
     };
     let block = Block {

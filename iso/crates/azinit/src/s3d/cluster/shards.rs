@@ -14,6 +14,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use azlin_proto::placement::names::MapHash;
 use azlin_proto::receipt::Receipt;
 use azlin_proto::rpc;
 use azlin_proto::shard::{
@@ -37,9 +38,9 @@ const SMALL_SECS: u64 = 5;
 /// What the shard RPCs need to know about the cluster map. The node implements it over its newest
 /// verified map; the tests over a fixed one.
 pub trait MapView: Send + Sync {
-    /// The newest map epoch this server accepted, and the BLAKE3 of that map's bytes; none before
+    /// The newest map epoch this server accepted, and the hash of that map's text; none before
     /// the first map.
-    fn current(&self) -> Option<(u64, [u8; 32])>;
+    fn current(&self) -> Option<(u64, MapHash)>;
     /// The chunk's placement group under the current map.
     fn pg_of(&self, chunk: &[u8; 16]) -> u32;
     /// Whether this server's disk `disk` may take shard `pos` of placement group `pg` now: it is
