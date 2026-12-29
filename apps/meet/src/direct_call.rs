@@ -16,7 +16,7 @@
 
 use super::*;
 use crate::direct::{
-    self, AddressForm, Answer, DirectMsg, Held, Incoming, Knock, Mark, Named, Outgoing, Person, Question, Recent, RelayWord, RosterPeer, Way,
+    self, AddressForm, Answer, DirectMsg, Held, Incoming, Introduction, Knock, Mark, Named, Outgoing, Person, Question, Recent, RelayWord, RosterPeer, Way,
 };
 use crate::reachable::{Claim, Reachable};
 use crate::relays::{self, Dial, Leave, UnknownRelay};
@@ -226,23 +226,28 @@ fn hold(s: &mut MeetState, handle: u64, node_id: &str) {
 /// The person at this computer lets the newcomer `node_id` in, whose connection `handle` stands: they
 /// hear this side's name. They are in the call once theirs is here.
 fn greet(s: &mut MeetState, handle: u64, node_id: &str) {
-    send(s, handle, &DirectMsg::Joins { name: s.name.clone() });
+    send(s, handle, &DirectMsg::Joins { name: s.name.clone(), ticket: own_ticket(s) });
     join(s, node_id);
 }
 
-/// The person at the other end of connection `handle` lets this side in and says their name.
-fn on_joins(s: &mut MeetState, handle: u64, name: &str) -> bool {
-    let name = chatroom::clean_name(name);
+/// Whether the ticket that the endpoint `id` says for itself leads to it. Without an endpoint nothing reads it.
+fn own_claim(reader: Option<&IrohEndpoint>, id: &str, ticket: &str) -> Claim {
+    reader.map_or(Claim::NamesNobody, |reader| Reachable::claimed(reader, id, ticket))
+}
+
+/// The person at the other end of connection `handle` lets this side in and says their name and their ticket.
+fn on_joins(s: &mut MeetState, handle: u64, said: Introduction) -> bool {
+    let said = Introduction { name: chatroom::clean_name(&said.name), ..said };
     // Faster than the word of the one who brings them.
     if let Some(knock) = s.direct.knocks.iter_mut().find(|k| k.handle == handle) {
-        knock.joins_as = Some(name);
+        knock.joins_as = Some(said);
         return false;
     }
     let Some(newcomer) = s.direct.newcomers.iter_mut().find(|n| n.connection == Some(handle)) else {
         return false;
     };
-    newcomer.says(name);
     let id = newcomer.who.id().to_string();
+    newcomer.says(said.name, own_claim(s.endpoint.as_ref(), &id, &said.ticket));
     // (not in yet: the question about them has their own name in it now, also when the yes was for another one)
     join(s, &id);
     true
@@ -377,7 +382,7 @@ pub(crate) fn on_message(s: &mut MeetState, handle: u64, msg: DirectMsg) -> bool
         DirectMsg::Decline { busy } => on_declined(s, handle, busy),
         DirectMsg::Roster { peers } => on_roster(s, handle, peers),
         DirectMsg::Expect { peer } => on_expect(s, handle, peer),
-        DirectMsg::Joins { name } => on_joins(s, handle, &name),
+        DirectMsg::Joins { name, ticket } => on_joins(s, handle, Introduction { name, ticket }),
     }
 }
 
@@ -517,8 +522,8 @@ fn on_expect(s: &mut MeetState, handle: u64, peer: RosterPeer) -> bool {
     if let Some(pos) = s.direct.knocks.iter().position(|k| who.is(&k.id)) {
         let knock = s.direct.knocks.remove(pos);
         hold(s, knock.handle, &knock.id);
-        if let Some((newcomer, name)) = s.direct.newcomer_mut(who.id()).zip(knock.joins_as) {
-            newcomer.says(name);
+        if let Some((newcomer, said)) = s.direct.newcomer_mut(who.id()).zip(knock.joins_as) {
+            newcomer.says(said.name, own_claim(s.endpoint.as_ref(), who.id(), &said.ticket));
         }
     }
     true

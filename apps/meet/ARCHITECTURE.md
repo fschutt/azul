@@ -218,8 +218,10 @@ window).
   wants to bring in Carl" with the safety words, Admit and Decline, and the newcomer is asked the
   same about each person of the roster. Nothing is dialed before the yes, and a connection that
   comes earlier waits without hearing anything. Once the person at a computer said yes, it says so
-  on the connection between the two, with the name of its person (`joins`). The two are in the call
-  with each other when both said it. A call has at most eight others, and the people
+  on the connection between the two, with the name of its person and its own ticket (`joins`). The
+  two are in the call with each other when both said it. From then on that ticket is the person's
+  address, and not the one in the roster, which can lead through a relay of whoever wrote it: who
+  comes into the call later gets the person's own. A call has at most eight others, and the people
   in it can ask about eight newcomers at most, so no program in a call can have this computer
   dial address after address. The id and the address of a person come from somebody else, so
   nobody is asked about, called or kept in the list before the address was read and names that id
@@ -247,7 +249,7 @@ window).
 On the wire every direct-call message is a reliable iroh message of kind `9` (next to the media
 kinds; `8` is kept for chat records): the kind byte, a version byte, then JSON - `hello {name,
 ticket}`, `accept {name, ticket}`, `decline {busy}`, `roster {peers}`, `expect {peer}`, `joins
-{name}`. A message of another version, or one that does not read, ends the connection it came on,
+{name, ticket}`. A message of another version, or one that does not read, ends the connection it came on,
 and the window says that the other AzMeet is a different version. A taken
 call puts the room session into the call stage with no room behind it: the call screen, the
 routing and the media run per connection as they do in a meeting, and nothing is announced,

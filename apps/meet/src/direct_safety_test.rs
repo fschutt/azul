@@ -69,7 +69,7 @@ fn what_is_sent_reads_back() {
         DirectMsg::Decline { busy: true },
         DirectMsg::Roster { peers: vec![person(1)] },
         DirectMsg::Expect { peer: person(2) },
-        DirectMsg::Joins { name: "Carl".into() },
+        DirectMsg::Joins { name: "Carl".into(), ticket: "endpointcarl".into() },
     ];
     for msg in messages {
         let bytes = encode(&msg);

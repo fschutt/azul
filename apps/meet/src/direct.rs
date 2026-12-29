@@ -14,7 +14,8 @@
 //! somebody else brings in ([`Newcomer`]): the newcomer dials nobody, and nobody lets the newcomer
 //! in, before the person at that computer said yes. The two say to each other who they are, on their
 //! own connection, once their person said yes ([`DirectMsg::Joins`]): the name in the roster is a
-//! hint of the one who brings them, and nobody is in the call by it.
+//! hint of the one who brings them, and nobody is in the call by it. The address in the roster is what
+//! the first connection is made with; from then on the one that they say themselves counts.
 //!
 //! A name is what a person claims, wherever it comes from. The safety words belong to two people: this
 //! side has other words with each person in the call. The same words on both screens show that nobody
@@ -27,7 +28,7 @@
 use azul_appkit::l10n::Text;
 use serde::{Deserialize, Serialize};
 
-use crate::reachable::Reachable;
+use crate::reachable::{Claim, Reachable};
 use crate::relays::UnknownRelay;
 
 /// Kind byte of a direct-call message (1 is the audio state, 2 to 5 video, 6 the sync, 7 the
@@ -96,8 +97,8 @@ pub enum DirectMsg {
     /// To everyone else: a newcomer to expect. Its connection waits until the person said yes.
     Expect { peer: RosterPeer },
     /// Between two people whom a third one brought together, on their own connection: the person here lets you in, and this is
-    /// their name. Both say it, and the two are in the call with each other once both did.
-    Joins { name: String },
+    /// their name and their ticket. Both say it, and the two are in the call with each other once both did.
+    Joins { name: String, ticket: String },
 }
 
 /// The bytes of `msg` on the wire.
@@ -461,15 +462,17 @@ pub struct Held {
 }
 
 impl Newcomer {
-    /// They say their own name. The first one counts: it does not change any more while the person here reads it. A yes was for the
-    /// name in the question. If this is another one, the dialog asks again.
-    pub fn says(&mut self, name: String) {
+    /// They say their own name and address. The first name counts: it does not change any more while the person here reads it. A yes was
+    /// for the name in the question. If this is another one, the dialog asks again. Their own address takes the place of the one that
+    /// the person who brings them gave, which can have a relay of that person in it: whoever comes into the call later gets this one.
+    pub fn says(&mut self, name: String, address: Claim) {
         let GoesBy::Hint(hint) = &self.name else {
             return;
         };
         if self.answer == Answer::LetIn && *hint != name {
             self.answer = Answer::Open;
         }
+        self.who = address.or(self.who.clone());
         self.name = GoesBy::Own(name);
     }
 
@@ -537,8 +540,16 @@ pub struct Knock {
     pub handle: u64,
     pub id: String,
     pub since_ms: u64,
-    /// The name that a newcomer to the call said ([`DirectMsg::Joins`]) before the word of the one who brings them was here.
-    pub joins_as: Option<String>,
+    /// What a newcomer to the call said ([`DirectMsg::Joins`]) before the word of the one who brings them was here.
+    pub joins_as: Option<Introduction>,
+}
+
+/// What somebody whom a third one brings in says about themselves ([`DirectMsg::Joins`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Introduction {
+    pub name: String,
+    /// Their ticket, as they say it.
+    pub ticket: String,
 }
 
 /// This device's direct calls.

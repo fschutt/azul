@@ -286,9 +286,9 @@ fn carl() -> RosterPeer {
     RosterPeer { id: CARL.to_string(), name: "Carl".into(), ticket: CARL.into() }
 }
 
-/// The person over there lets Ada in, and this is their name.
+/// The person over there lets Ada in, and this is their name. (Their ticket is not in the tests that are about the name.)
 fn joins(name: &str) -> DirectMsg {
-    DirectMsg::Joins { name: name.into() }
+    DirectMsg::Joins { name: name.into(), ticket: String::new() }
 }
 
 /// Carl is in the call too, on connection 5, and calls himself `name`.
@@ -621,6 +621,41 @@ fn whom_ben_brings_in_with_a_relay_of_his_own_is_not_dialed_before_connect_once(
     connect_once(&mut s, CARL, &asked);
     assert!(incoming_view(&s).is_none());
     until_reached(&bens);
+}
+
+/// Ben brings Carl in with Carl's id and a relay of Ben's own. What Carl says himself counts: whoever comes into the call later is sent to
+/// his relay, and Ben's learns nobody's IP address by it.
+#[test]
+fn the_address_that_somebody_says_counts_and_not_the_one_ben_gives_them() {
+    let bens = address(CARL, &["https://bens-relay.example.com"]);
+    let carls = address(CARL, &["https://relay.example.com"]);
+    let doras = address(DORA, &["https://relay.example.com"]);
+    let brought = |way: Way| {
+        let peer = RosterPeer { ticket: bens.clone(), ..carl() };
+        match way {
+            Way::TheyDial => DirectMsg::Expect { peer },
+            Way::WeDial => DirectMsg::Roster { peers: vec![peer] },
+        }
+    };
+    let passed_on = |s: &MeetState| s.direct.people.last().map(|(_, person)| RosterPeer::from(person).ticket);
+    for way in [Way::TheyDial, Way::WeDial] {
+        // (an address of somebody else is not his)
+        for (says, counts) in [(&carls, &carls), (&doras, &bens)] {
+            let mut s = in_a_call_with_ben();
+            on_message(&mut s, 2, brought(way));
+            on_connected(&mut s, 5, CARL);
+            on_message(&mut s, 5, DirectMsg::Joins { name: "Carl".into(), ticket: says.clone() });
+            let_in(&mut s, CARL);
+            assert_eq!(passed_on(&s).as_ref(), Some(counts), "{way:?}");
+        }
+    }
+    // his connection was faster than Ben's word about him
+    let mut s = in_a_call_with_ben();
+    on_connected(&mut s, 5, CARL);
+    on_message(&mut s, 5, DirectMsg::Joins { name: "Carl".into(), ticket: carls.clone() });
+    on_message(&mut s, 2, brought(Way::TheyDial));
+    let_in(&mut s, CARL);
+    assert_eq!(passed_on(&s), Some(carls));
 }
 
 /// What this AzMeet does not understand is a word it was sent for a reason: it does not go on as if nothing was said.
