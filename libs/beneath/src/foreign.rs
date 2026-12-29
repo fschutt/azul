@@ -82,7 +82,7 @@ use crate::{
     name::System,
     random_seed,
     rel::{read, Git, Rel, WhyGit, WhyNot},
-    theirs::{self, Folder, Refused, DEEPEST},
+    theirs::{self, take_away, Cleared, Folder, Refused, DEEPEST},
     Kind, Stat, Tri,
 };
 
@@ -402,15 +402,25 @@ impl Foreign {
         take_away(&place.folder, place.name, stat.kind).map_err(|why| self.stopped(at, why))
     }
 
-    /// Takes away what is at `at` with everything in it.
+    /// Takes away what is at `at` with everything in it, with `most` steps at the most ([`Folder::clear`]).
     ///
     /// # Errors
     ///
     /// The first step that the system refused; what was taken away until then is gone.
-    pub fn clear(&self, at: &Rel) -> Result<(), Stopped> {
+    pub fn clear(&self, at: &Rel, most: usize) -> Result<Cleared, Stopped> {
         let place = self.place(at, Missing::Ends)?;
-        let stat = place.look(at.git()).map_err(|why| self.stopped(at, why))?;
-        clear(&place.folder, place.name, stat.kind, 0).map_err(|why| self.stopped(at, why))
+        place.look(at.git()).map_err(|why| self.stopped(at, why))?;
+        place.folder.clear(place.name, most).map_err(|why| self.stopped(at, why))
+    }
+
+    /// Takes away everything in the folder, with `most` steps at the most; the folder stays. A name that is no [`Rel`] goes too, for example `end.`
+    /// on Windows, and so does a `.git`.
+    ///
+    /// # Errors
+    ///
+    /// The first step that the system refused; what was taken away until then is gone.
+    pub fn empty(&self, most: usize) -> Result<Cleared, Stopped> {
+        self.held.empty(most).map_err(|why| Stopped { at: String::new(), who: self.who, why })
     }
 
     /// Copies one entry to the place `to` in the folder `target`: a file with its rights, a link as a link, a folder without what is in it.
@@ -500,31 +510,6 @@ fn is_git_of(above: &Folder, stat: &Stat) -> Result<bool, Refused> {
     })
 }
 
-fn take_away(folder: &Folder, name: &OsStr, kind: Kind) -> Result<(), Refused> {
-    match kind {
-        Kind::Dir => folder.remove_folder(name),
-        Kind::File | Kind::Link | Kind::Fifo | Kind::Socket | Kind::Device | Kind::Other => folder.remove_file(name),
-    }
-}
-
-/// Takes `name` away with everything in it, `deep` folders below the place where it began.
-fn clear(folder: &Folder, name: &OsStr, kind: Kind, deep: usize) -> Result<(), Refused> {
-    if kind == Kind::Dir {
-        if deep == DEEPEST {
-            return Err(Refused::Io(io::Error::other(format!("more than {DEEPEST} folders in each other"))));
-        }
-        let inner = folder.folder(name)?;
-        for name in inner.names(usize::MAX)?.names {
-            match inner.look(&name) {
-                Ok(stat) => clear(&inner, &name, stat.kind, deep + 1)?,
-                Err(Refused::Missing) => {}
-                Err(refused) => return Err(refused),
-            }
-        }
-    }
-    take_away(folder, name, kind)
-}
-
 impl Place<'_> {
     fn look(&self, git: Git) -> Result<Stat, Refused> {
         let stat = self.folder.look(self.name)?;
@@ -555,7 +540,10 @@ impl Place<'_> {
     fn free(&self, over: Over, git: Git) -> Result<(), Refused> {
         match (self.not_git(git)?, over) {
             (Some(Kind::Dir), Over::Stays) => Err(Refused::Taken),
-            (Some(Kind::Dir), Over::Goes) => clear(&self.folder, self.name, Kind::Dir, 0),
+            (Some(Kind::Dir), Over::Goes) => match self.folder.clear(self.name, usize::MAX)? {
+                Cleared::All => Ok(()),
+                Cleared::Rest => Err(Refused::Taken),
+            },
             (None | Some(Kind::File | Kind::Link | Kind::Fifo | Kind::Socket | Kind::Device | Kind::Other), _) => Ok(()),
         }
     }

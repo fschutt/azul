@@ -39,6 +39,8 @@ pub use foreign::{Copied, Copying, Foreign, LeftOut, Modes, NotWalked, Over, Sto
 #[cfg(any(unix, windows))]
 pub use rel::{NoRel, Rel, WhyGit, WhyNot, MOST_NAMES};
 pub use root::*;
+#[cfg(any(unix, windows))]
+pub use theirs::Cleared;
 
 #[cfg(all(test, unix))]
 mod root_test;
