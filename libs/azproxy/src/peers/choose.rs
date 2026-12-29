@@ -5,8 +5,9 @@
 //! 1. The best [`Fit`] wins, whatever the load: a server that has the same version ready, then one with another version. A server that
 //!    cannot run the app is no offer at all.
 //! 2. Of these, one that missed its last answer comes after the ones that did not.
-//! 3. The server that has the visitor keeps the request while it has a free place: passing it on costs a round trip.
-//! 4. When it has none, the request goes to the least loaded server. Another server has to be less loaded by [`MARGIN`], because what is
+//! 3. A visitor who has a cookie of the app goes to the server that set it, whatever the load: the app may know him there only ([`super::stay`]).
+//! 4. The server that has the visitor keeps the request while it has a free place: passing it on costs a round trip.
+//! 5. When it has none, the request goes to the least loaded server. Another server has to be less loaded by [`MARGIN`], because what is
 //!    known about it is up to two seconds old.
 //!
 //! The load of a server is the greater of two shares: the requests of this site against the places of its app, and the requests of all
@@ -29,6 +30,8 @@ pub struct Offer {
     pub fit: Fit,
     /// It missed the last answer: a server that hangs takes connections still, so it gets no request while another one can run it.
     pub doubtful: bool,
+    /// The app set the cookies of this visitor there.
+    pub knows: bool,
     /// The requests of this site that run there, and the places of its app.
     pub running: u32,
     pub places: u32,
@@ -66,7 +69,7 @@ pub fn order(offers: &[Offer], turn: usize) -> Vec<usize> {
             (true, false) => load,
             (false, _) => load + MARGIN,
         };
-        (offer.fit, offer.doubtful, weight, !offer.local, (at + turn) % count)
+        (offer.fit, offer.doubtful, !offer.knows, weight, !offer.local, (at + turn) % count)
     });
     ranked
 }

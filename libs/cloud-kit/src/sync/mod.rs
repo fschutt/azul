@@ -122,6 +122,7 @@ use azul_storage::{
     ctl::Quiet,
     durable::{self, Expect, Mode, Publish, PublishError},
     restore::{self, Standing},
+    shortcuts::{self, FileServers, Leads},
     LocalDrive,
 };
 use serde::{Deserialize, Serialize};
@@ -274,6 +275,8 @@ pub struct LocalRoot {
     /// Keys synced as JSON objects without their machine-local keys.
     pub json_merge: Vec<String>,
     pub rules: Rules,
+    /// The file servers of the team: a shortcut to one of them comes here also when somebody else made it.
+    pub file_servers: FileServers,
 }
 
 impl LocalRoot {
@@ -285,6 +288,7 @@ impl LocalRoot {
             data_tree: false,
             json_merge: Vec::new(),
             rules: Rules::base(),
+            file_servers: FileServers::default(),
         }
         .with_ignore_file()
     }
@@ -318,6 +322,7 @@ pub fn azlin_roots(data_root: &Path, azlin_home: &Path) -> Vec<(LocalRoot, &'sta
         data_tree: true,
         json_merge: Vec::new(),
         rules: Rules::azlin_data(),
+        file_servers: FileServers::default(),
     }
     .with_ignore_file();
     let mut home = LocalRoot {
@@ -325,6 +330,7 @@ pub fn azlin_roots(data_root: &Path, azlin_home: &Path) -> Vec<(LocalRoot, &'sta
         data_tree: false,
         json_merge: vec![azul_appkit_config::azlin_config::CONFIG_FILE.to_string()],
         rules: Rules::azlin_home(),
+        file_servers: FileServers::default(),
     }
     .with_ignore_file();
     if let Some(inner) = relative_key(data_root, azlin_home) {
@@ -3191,6 +3197,14 @@ fn apply_local<R: SyncRemote + ?Sized>(
     }
 }
 
+/// Why the file `key` that somebody else put into the drive is not written here: Windows would sign in at another computer as soon as somebody opens the
+/// folder ([`shortcuts`]). `bytes` are those that would be written; `None` for a file that is too large to be in memory, which no shortcut is.
+fn shortcut_refused(key: &str, bytes: Option<&[u8]>, ours: &FileServers) -> Option<String> {
+    let kind = shortcuts::Kind::of(key)?;
+    let leads = bytes.map_or(Leads::Unclear, |bytes| shortcuts::leads(kind, bytes, ours));
+    leads.refusal().map(|why| format!("{why}. It stays on the drive"))
+}
+
 /// Writes one fetched blob to its file (a JSON-merge file with this computer's machine-local
 /// keys put back) through a new file renamed in ([`replace_checked`]), unless the file changed
 /// since the scan.
@@ -3241,6 +3255,17 @@ fn write_download(
         }
         other => other,
     };
+    if made_here.origin(&hash) == Origin::Elsewhere {
+        let bytes = match &blob {
+            Blob::Bytes(bytes) => Some(bytes.as_slice()),
+            Blob::File { .. } => None,
+        };
+        if let Some(why) = shortcut_refused(&d.key, bytes, &root.file_servers) {
+            finished(Some(why.clone()));
+            report.tell(problems::Code::LinkRefused, &d.key, why);
+            return;
+        }
+    }
     // The folder of the file, made where missing, never through a link or into another disk - for a
     // name that passed the rows of a name from the drive (X-DELTA-AZDRIVE-FILES-1).
     let (dir, name) = match names::make_parent_of(tree, policy, &here) {
@@ -4454,6 +4479,12 @@ fn check_remote(
                 frozen.insert(key.clone());
                 continue;
             }
+        }
+        // Nobody looks into a shortcut of this size, so it is not fetched either.
+        if file.size > shortcuts::LOOK_BYTES && shortcuts::Kind::of(key).is_some() && !scan.files.contains_key(key) {
+            report.tell(Code::LinkRefused, key, "it is too large for a shortcut; it stays on the drive");
+            frozen.insert(key.clone());
+            continue;
         }
         for risk in names::display_risks(key) {
             report.tell(Code::DisplayRisk, key, format!("its name has {risk}"));
@@ -5717,6 +5748,14 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         .ok_or_else(|| CloudError::failed(format!("{key} is not on the drive (any more)")))?;
     // The file's folder, made where missing, never through a link or into another disk.
     let tree = beneath::Root::open(&root.path)?;
+    // A pass writes nothing into a folder that git takes for a repository, and neither does a click. What this computer made itself comes back.
+    let origin = MadeHere::beside(index_path).origin(&file.hash);
+    if origin == Origin::Elsewhere {
+        let here = repositories::names_around(&tree, std::iter::once(key))?;
+        if let Some(folder) = repositories::Repositories::of(&here, &remote).around(key) {
+            fail!("git takes the folder \"{folder}\" for a repository, and its settings can start programs; {key} stays on the drive");
+        }
+    }
     let policy = names::Policy::here(index.volume.unwrap_or_else(root::unprobed_volume));
     let (dir, name) = names::make_parent_of(&tree, &policy, key)?;
     let name = name.as_str();
@@ -5726,7 +5765,14 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         ))
     };
     faults::check_write(&root.path)?;
+    let refused = |bytes: Option<&[u8]>| match origin {
+        Origin::ThisDevice => None,
+        Origin::Elsewhere => shortcut_refused(key, bytes, &root.file_servers).map(|why| CloudError::failed(format!("{key}: {why}"))),
+    };
     let hash = if file.size > BIG_BLOB {
+        if let Some(error) = refused(None) {
+            return Err(error);
+        }
         // Into the folder's spool first, never whole in memory.
         let blob = TempBlob::for_download(&root.path, key, &file.hash)?;
         let hash = remote_side.fetch_to(key, &file.hash, file.size, blob.path())?;
@@ -5745,6 +5791,9 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         }
     } else {
         let bytes = remote_side.fetch(key, &file.hash, file.size)?;
+        if let Some(error) = refused(Some(bytes.as_slice())) {
+            return Err(error);
+        }
         match replace_checked(
             &dir,
             name,

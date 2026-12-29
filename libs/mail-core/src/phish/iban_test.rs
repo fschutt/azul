@@ -122,6 +122,19 @@ fn the_old_number_beside_a_new_one_hides_nothing() {
     assert_eq!(look(&Named { shown: list(&[DE]), hidden: list(&[DE]), ..Named::default() }), Accounts::Known);
 }
 
+/// The mail of a sender for whom there is no room says that nothing was compared ("not checked yet").
+#[test]
+fn a_full_memory_says_that_it_keeps_nothing_of_a_new_sender() {
+    let mut memory = Memory::default();
+    for n in 0..MOST_SENDERS {
+        assert_eq!(memory.room_for(&KEY, &format!("a@firm{n}.example")), Room::Free, "{n}");
+        memory.keep(&KEY, &format!("a@firm{n}.example"), &list(&[DE]));
+    }
+    assert_eq!(memory.room_for(&KEY, "a@new.example"), Room::Full);
+    assert!(!memory.keep(&KEY, "a@new.example", &list(&[DE])));
+    assert_eq!(memory.room_for(&KEY, "a@firm7.example"), Room::Free, "a known one has its place");
+}
+
 #[test]
 fn a_sender_with_many_accounts_is_compared_too() {
     let mut memory = Memory::default();

@@ -93,10 +93,11 @@ fn only_a_folder_of_objects_is_read_beside_the_checkout() {
     fs::write(base.join("place/.git/HEAD"), "ref: refs/heads/master\n").unwrap();
     let list = [base.join("clone/.git/objects"), base.join("keys"), base.join("keys/objects"), base.join("clone/.git")].map(|path| path.display().to_string()).join("\n");
     fs::write(base.join("place/.git/objects/info/alternates"), list + "\n../relative/objects\n").unwrap();
-    // a clone that takes its objects from another one: a checkout has the clone itself in its box, and a place of azci reads it from outside
+    // a clone that takes its objects from another one: a checkout has the clone itself in its box
     assert_eq!(objects_of(&base.join("place/.git"), Whose::Persons), [base.join("clone/.git/objects")]);
     fs::create_dir_all(base.join("place/.git/objects/pack")).unwrap();
-    assert_eq!(objects_of(&base.join("place/.git"), Whose::Azci), [base.join("place/.git/objects"), base.join("clone/.git/objects")]);
+    // a place gets the objects of its own commit, and none of a clone that something names there
+    assert_eq!(objects_of(&base.join("place/.git"), Whose::Azci), [base.join("place/.git/objects")]);
     fs::remove_dir_all(&base).unwrap();
 }
 

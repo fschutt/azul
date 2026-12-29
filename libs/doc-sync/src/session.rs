@@ -521,8 +521,13 @@ impl Session {
                 }
             }
         };
-        // Only while nothing else is to be done.
-        if standing == Standing::Saved && !self.start_over {
+        // Only while nothing else is to be done. (Whoever may only read, or whose lines the others do not count, has the same copy on the screen, and
+        // nobody else compares it for them.)
+        let is_idle = match standing {
+            Standing::Saved | Standing::ReadOnly | Standing::NotTaken => true,
+            Standing::Saving | Standing::Offline(_) | Standing::NotSaved(_) | Standing::NeedsNewerApp(_) | Standing::WaitsForMembers => false,
+        };
+        if is_idle && !self.start_over {
             self.compare_origin(links);
         }
         Report { changed, standing }

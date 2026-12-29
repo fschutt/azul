@@ -255,6 +255,8 @@ pub enum Why {
     Trashed,
     /// It has no date or no title an app could keep.
     Empty,
+    /// The event lasts longer than one in AzCalendar can.
+    TooLong,
     /// A list of what macOS or Windows leave in archives.
     SystemFile,
     /// The free space does not hold it.
@@ -310,6 +312,12 @@ pub enum Why {
     ZoneUnknown,
     /// Only the first date of a series.
     FirstDateOnly,
+    /// The title, the location or the notes were too long: the end is missing.
+    TextCut,
+    /// It has more attendees than an event holds: the last ones are missing.
+    GuestsLeft,
+    /// Its reminder is too long before it: it has none here.
+    NoReminder,
     /// These fields (their names) are in the notes, as text.
     InNotes(String),
     /// Its title is shortened; it stands in full in the text.
@@ -335,6 +343,9 @@ impl Why {
                 | Why::PastMidnight
                 | Why::ZoneUnknown
                 | Why::FirstDateOnly
+                | Why::TextCut
+                | Why::GuestsLeft
+                | Why::NoReminder
                 | Why::LinksKept
                 | Why::InNotes(_)
                 | Why::Shortened
@@ -392,6 +403,10 @@ impl Why {
             Why::PastMidnight => Phrase::new("azimport-why-past-midnight"),
             Why::ZoneUnknown => Phrase::new("azimport-why-zone-unknown"),
             Why::FirstDateOnly => Phrase::new("azimport-why-first-date-only"),
+            Why::TooLong => Phrase::new("azimport-why-too-long"),
+            Why::TextCut => Phrase::new("azimport-why-text-cut"),
+            Why::GuestsLeft => Phrase::new("azimport-why-guests-left"),
+            Why::NoReminder => Phrase::new("azimport-why-no-reminder"),
             Why::LinksKept => Phrase::new("azimport-why-links-kept"),
             Why::ServiceLeavesOut(key) => Phrase::new(key),
         }

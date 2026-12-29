@@ -32,15 +32,24 @@ pub enum Looks {
     Deed,
 }
 
-/// What `path` looks like. A deed alone (`/join`) is the page with the form for it.
+/// What `path` looks like. A deed alone (`/join`) is the page with the form for it, and a file with a hash in its name (`/chunks/4f9a21c07be3.js`) is one
+/// for everybody.
 #[must_use]
 pub fn looks(path: &str) -> Looks {
     let parts = || path.split('/').filter(|part| !part.is_empty());
-    if parts().nth(1).is_some() && parts().any(|part| DEEDS.iter().any(|deed| part.eq_ignore_ascii_case(deed))) {
-        return Looks::Deed;
-    }
+    let is_file = || {
+        let path = path.to_ascii_lowercase();
+        FILES.iter().any(|end| path.ends_with(end))
+    };
+    let is_deed = parts().nth(1).is_some() && parts().any(|part| DEEDS.iter().any(|deed| part.eq_ignore_ascii_case(deed)));
     // Every page that is asked for comes by here, and nothing shorter is a key or a number of a person.
-    if parts().any(|part| (part.len() >= 9 || part.contains('@')) && people::is_personal(part)) { Looks::OfOne } else { Looks::Page }
+    let is_of_one = || parts().any(|part| (part.len() >= 9 || part.contains('@')) && people::is_personal(part));
+    match (is_deed, is_deed || is_of_one()) {
+        (_, false) => Looks::Page,
+        (_, true) if is_file() => Looks::Page,
+        (true, true) => Looks::Deed,
+        (false, true) => Looks::OfOne,
+    }
 }
 
 /// Where a page was found.

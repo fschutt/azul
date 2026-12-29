@@ -84,6 +84,32 @@ fn a_ref_of_a_name_that_only_this_clone_has_is_read_again() {
     assert_eq!((bed.get("/git/ref/heads/change")["object"]["sha"].clone(), bed.local.branch("change")), (json!(change.clone()), Some((change, true))));
 }
 
+/// The clone of the person holds branches that nobody else has seen. A job that knows or guesses a name, or tries the first letters of ids one after the
+/// other, gets the answer of GitHub: it is not there.
+#[test]
+fn a_job_is_told_of_no_branch_that_the_person_never_published() {
+    let bed = bed("unpublished");
+    let work = bed.local.root.clone();
+    let run = git(&work, &["rev-parse", "change"]);
+    git(&work, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git(&work, &["checkout", "-q", "-b", "offer", "main"]);
+    std::fs::write(work.join("offer.txt"), "the price for acme").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "an offer"]);
+    let offer = git(&work, &["rev-parse", "offer"]);
+    let paths = ["offer", "refs/heads/offer", &offer, &offer[..7]].map(|name| [format!("/commits/{name}"), format!("/contents/offer.txt?ref={name}"), format!("/compare/main...{name}")]).concat();
+    let answers = |bed: &Bed| paths.iter().map(|path| status(bed, "GET", path, Value::Null)).collect::<Vec<_>>();
+    assert!(answers(&bed).iter().all(|status| *status == 404), "{:?}", paths.iter().zip(answers(&bed)).collect::<Vec<_>>());
+    assert_eq!(status(&bed, "GET", &format!("/git/commits/{offer}"), Value::Null), 404);
+    // no name for it can be made here either
+    assert_eq!(status(&bed, "POST", "/git/refs", json!({"ref": "refs/heads/mine", "sha": offer})), 422);
+    // the commit of the run and the history of the origin are told, by name and by id
+    assert_eq!(["change", "main", &run, &run[..7]].map(|name| status(&bed, "GET", &format!("/commits/{name}"), Value::Null)), [200; 4]);
+    // it was published since
+    git(&work, &["update-ref", "refs/remotes/origin/offer", "offer"]);
+    assert_eq!((status(&bed, "GET", "/commits/offer", Value::Null), status(&bed, "GET", &format!("/commits/{offer}"), Value::Null)), (200, 200));
+}
+
 #[test]
 fn a_commit_is_told_whatever_is_in_its_names() {
     let bed = bed("odd-commit");

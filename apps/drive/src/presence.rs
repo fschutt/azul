@@ -26,7 +26,7 @@ use azul::{
     str::String as AzString,
     widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
 };
-use azul_appkit::l10n::{t, t_args, Arg, Text};
+use azul_appkit::l10n::{for_system_dialog, t, t_args, Arg, Text};
 
 use crate::{
     ids,
@@ -149,13 +149,20 @@ pub(crate) fn test_stand_in_in(hooks: bool, var: &dyn Fn(&str) -> Option<String>
     hooks && (var("AZ_BACKEND").as_deref() == Some("headless") || var("AZ_E2E_TEST").is_some())
 }
 
+/// Why the dialog of the system asks before `action`, in the language `system` of the system, as
+/// the rest of that dialog is.
+pub(crate) fn reason_for_system(system: &str, action: &Gated) -> String {
+    let _system = for_system_dialog(system);
+    t(action.reason())
+}
+
 /// Asks for the user's presence before `action` (one at a time: a second action while the
 /// system asks is not started).
 pub(crate) fn ask(info: &mut CallbackInfo, s: &mut DriveState, action: Gated) {
     if s.presence.is_some() {
         return;
     }
-    let reason = t(action.reason());
+    let reason = reason_for_system(info.get_system_style().language.id.as_str(), &action);
     s.presence = Some(action);
     info.request_biometric_auth(BiometricPrompt {
         reason: AzString::from(reason),

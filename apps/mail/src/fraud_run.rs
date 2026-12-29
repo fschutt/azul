@@ -20,7 +20,10 @@ use std::{
     time::Duration,
 };
 
-use azul_storage::{keyring::KeyringStore, lock::LockDir};
+use azul_storage::{
+    keyring::KeyringStore,
+    lock::{HeldLock, LockDir, LockError},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -45,6 +48,8 @@ pub const FILES: [&str; 3] = [ANSWERS, MARKS, iban::FILE];
 /// The folder of the locks in an account's folder, and how long a writer waits for another.
 const LOCKS: &str = ".locks";
 const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// How long a pass waits for the pass of another AzMail: that one reads the same mail.
+const PASS_WAIT: Duration = Duration::from_secs(2);
 /// The most marks that are kept.
 const MOST: usize = 5_000;
 /// The most mails one pass reads: the first one finds years of them.
@@ -95,7 +100,7 @@ impl Answers {
     /// The file cannot be read (it is left as it is) or written, or somebody else holds it for longer than [`LOCK_WAIT`].
     pub fn save(root: &DriveFolder, account_id: &str, answer: Answer) -> Result<(), String> {
         let folder = account::account_dir(root, account_id);
-        let _held = LockDir::new(folder.path().join(LOCKS)).lock_best_effort(ANSWERS, LOCK_WAIT).map_err(|e| e.to_string())?;
+        let _held = lock(&folder, ANSWERS, LOCK_WAIT).map_err(|e| e.to_string())?;
         let store = MailStore::new(folder);
         let mut answers: Answers = kept::read(&store).or_empty()?;
         answers.add(answer);
@@ -282,6 +287,8 @@ pub enum NotRun {
     KeyringClosed(String),
     /// Accounts are remembered, and the key they were written with is not in the keyring. A new key would know none of them.
     KeyLost,
+    /// Another AzMail compares the mail of this account now.
+    Another,
     /// A list of mail cannot be read, one of the files is there and cannot be used, or one cannot be written: the sentence.
     Failed(String),
 }
@@ -290,6 +297,7 @@ impl std::fmt::Display for NotRun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NotRun::KeyringClosed(why) => write!(f, "the keyring did not give the key: {why}"),
+            NotRun::Another => f.write_str("another AzMail looks at the mail of this account"),
             NotRun::KeyLost => f.write_str("the key of the known accounts is not in the keyring"),
             NotRun::Failed(why) => f.write_str(why),
         }
@@ -317,11 +325,21 @@ pub fn is_broken(why: &Unusable) -> bool {
 /// The person starts a new list. The old files keep their contents under a name with the time in it. The marks that can be read
 /// stay: what is not answered yet is not the past.
 pub fn put_aside(root: &DriveFolder, account_id: &str, now: i64) -> Aside {
-    let own = MailStore::new(account::account_dir(root, account_id));
-    match aside(&own, now) {
+    let folder = account::account_dir(root, account_id);
+    // a pass that runs now would write the old list back
+    let _held = match lock(&folder, MARKS, LOCK_WAIT) {
+        Ok(held) => held,
+        Err(why) => return Aside::Failed(why.to_string()),
+    };
+    match aside(&MailStore::new(folder), now) {
         Ok(()) => Aside::Done,
         Err(why) => Aside::Failed(why),
     }
+}
+
+/// Holds the lock `name` of an account's folder, for the windows of this AzMail and for other AzMails.
+fn lock(folder: &DriveFolder, name: &str, wait: Duration) -> Result<HeldLock, LockError> {
+    LockDir::new(folder.path().join(LOCKS)).lock_best_effort(name, wait)
 }
 
 fn aside(own: &MailStore, now: i64) -> Result<(), String> {
@@ -375,7 +393,10 @@ pub fn after_sync(root: &DriveFolder, account_id: &str, store: &MailStore, conta
 }
 
 fn pass(root: &DriveFolder, account_id: &str, store: &MailStore, contacts: Option<&[String]>, ring: &dyn KeyringStore, now: i64) -> Result<Passed, NotRun> {
-    let own = MailStore::new(account::account_dir(root, account_id));
+    let folder = account::account_dir(root, account_id);
+    // from the reading of the list to its writing: two passes at once would each write what it learned over that of the other
+    let _held = lock(&folder, MARKS, PASS_WAIT).map_err(|why| if why.is_busy() { NotRun::Another } else { NotRun::Failed(why.to_string()) })?;
+    let own = MailStore::new(folder);
     let mut marks = Marks::read(root, account_id).or_empty()?;
     let mut memory: Memory = kept::read(&own).or_empty()?;
     let answers = Answers::read(root, account_id).or_empty()?;
@@ -460,10 +481,14 @@ fn pass(root: &DriveFolder, account_id: &str, store: &MailStore, contacts: Optio
                 }
                 // the older mail may know another one
                 Accounts::First if has_more_history && !teaches => leave_out(&at, NotLooked::TooMany),
-                Accounts::First => {
-                    memory.keep(&key, &sender, &named.shown);
-                    memory.keep_beside(&key, &sender, &named);
-                }
+                Accounts::First => match memory.room_for(&key, &sender) {
+                    iban::Room::Free => {
+                        memory.keep(&key, &sender, &named.shown);
+                        memory.keep_beside(&key, &sender, &named);
+                    }
+                    // nothing is remembered, so the next one would be a first one again: the mail says that nothing was compared
+                    iban::Room::Full => leave_out(&at, NotLooked::TooMany),
+                },
                 Accounts::Beside | Accounts::New if teaches => {
                     memory.keep(&key, &sender, &named.shown);
                     memory.keep_beside(&key, &sender, &named);

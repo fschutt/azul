@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use azul_storage::testing::TempDir;
+use azul_storage::{shortcuts::FileServers, testing::TempDir};
 
 use super::fake_s3::S3Bucket;
 use crate::{
@@ -58,6 +58,7 @@ impl Device {
             data_tree: self.data_tree,
             json_merge: self.json_merge.clone(),
             rules: self.rules.clone(),
+            file_servers: FileServers::default(),
         }
     }
 

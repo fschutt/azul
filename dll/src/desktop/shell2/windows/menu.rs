@@ -7,7 +7,7 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
 };
 
-use azul_core::menu::{CoreMenuCallback, Menu, MenuItem};
+use azul_core::menu::{CoreMenuCallback, Menu, MenuItem, MenuItemIcon, MenuItemState, StringMenuItem};
 
 use super::dlopen::{Win32Libraries, HMENU};
 
@@ -111,7 +111,7 @@ impl WindowsMenuBar {
                         unsafe {
                             (win32.user32.AppendMenuW)(
                                 *menu,
-                                MF_STRING,
+                                MF_STRING | item_flags(mi),
                                 command,
                                 encode_wide(mi.label.as_str()).as_ptr(),
                             )
@@ -129,7 +129,7 @@ impl WindowsMenuBar {
                         unsafe {
                             (win32.user32.AppendMenuW)(
                                 *menu,
-                                MF_POPUP,
+                                MF_POPUP | item_flags(mi),
                                 submenu as usize,
                                 encode_wide(mi.label.as_str()).as_ptr(),
                             )
@@ -145,6 +145,22 @@ impl WindowsMenuBar {
             }
         }
     }
+}
+
+/// The flags for an item's check mark and for whether it can be chosen.
+fn item_flags(item: &StringMenuItem) -> u32 {
+    use super::dlopen::constants::{MF_CHECKED, MF_DISABLED, MF_GRAYED};
+
+    let state = match item.menu_item_state {
+        MenuItemState::Normal => 0,
+        MenuItemState::Greyed => MF_GRAYED,
+        MenuItemState::Disabled => MF_DISABLED,
+    };
+    let mark = match item.icon.as_option() {
+        Some(MenuItemIcon::Checkbox(true)) => MF_CHECKED,
+        Some(MenuItemIcon::Checkbox(false) | MenuItemIcon::Image(_)) | None => 0,
+    };
+    state | mark
 }
 
 impl Drop for WindowsMenuBar {
@@ -191,3 +207,7 @@ pub fn set_menu_bar(
         (None, None) => {}
     }
 }
+
+#[cfg(test)]
+#[path = "menu_test.rs"]
+mod menu_test;

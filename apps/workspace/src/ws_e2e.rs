@@ -621,7 +621,7 @@ fn account_scene(ws: &mut Ws, name: &str) {
                 let _named = ws.login.accounts.call(&other.key_id, &crate::ws_sample_de::said("Garden club"));
             }
             if name == "login-forget-refused" {
-                let _gone = ws.services.keyring.delete(azworkspace_core::account::ACCOUNT_KEY_NAME);
+                let _damaged = ws.services.keyring.set(azworkspace_core::account::ACCOUNT_KEY_NAME, "no key");
             }
             if name != "login-several" {
                 press(ws, Act::Login(LoginAct::Forget(id)));

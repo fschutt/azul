@@ -2549,7 +2549,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-search",
  "mail-parser",
- "roxmltree 0.21.2",
  "tantivy",
  "zip 9.8.2",
 ]
