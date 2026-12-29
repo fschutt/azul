@@ -9,7 +9,7 @@ use azlin_known::{Read, Why};
 use azlin_regbase::DocumentKey;
 use azlin_seams::{
     signing_input, AccountId, AccountKind, ChainSeq, DeviceId, Entropy, EntropyError, Epoch,
-    FakeScheme, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, Stamp, UnixTime,
+    FakeScheme, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, UnixTime,
 };
 use azlin_space_log::{
     check, Author, Before, Body, EntryName, EntryNumber, EntryRef, FilesRoot, Home, Kind, Members,

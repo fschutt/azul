@@ -226,7 +226,7 @@ fn three_floors() -> Kit {
 fn a_loss_names_exactly_what_was_lost() {
     let mut kit = three_floors();
     let before = newest(&kit.state);
-    assert_eq!(losses(&kit, place(0)), []);
+    assert!(losses(&kit, place(0)).is_empty());
     let steps = [
         // Out of one group, and in the two above it only through that one.
         (
