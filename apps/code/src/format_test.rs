@@ -99,7 +99,7 @@ fn a_formatters_text_is_split_into_lines_without_the_carriage_return() {
     assert_eq!(lines_of(""), vec![String::new()]);
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("azcode-format-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch folder");
     dir

@@ -28,7 +28,7 @@ fn nothing_and_too_much_are_refused() {
 #[test]
 fn an_attachment_is_the_file_it_is_with_its_own_name_and_type() {
     let offer = attachment_offer(WITH_ATTACHMENT, 0).unwrap();
-    assert_eq!(offer.name, "note.txt");
+    assert_eq!(offer.name.as_str(), "note.txt");
     assert_eq!(offer.mime, "text/plain");
     assert_eq!(offer.title, "note.txt");
     assert_eq!(offer.bytes, b"hello".to_vec());

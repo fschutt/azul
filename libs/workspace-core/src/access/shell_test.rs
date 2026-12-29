@@ -92,7 +92,7 @@ impl LocalSh {
         program(
             &bin.join("systemctl"),
             &format!(
-                "if [ -e '{home}/no-systemctl' ]; then exit 127; fi\ncase \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;;\n\
+                "if [ -e '{home}/no-systemctl' ]; then exit 127; fi\ncase \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; if [ -e '{home}/services' ]; then cat '{home}/services'; fi ;;\n\
                  is-enabled) if [ -e '{home}/no-enabled' ]; then exit 124; fi; if grep -qx \"$2\" '{home}/enabled' 2>/dev/null; then echo enabled; else echo disabled; fi ;;\n\
                  is-active) if [ -e '{home}/no-state' ]; then exit 1; fi; if grep -qx \"$2\" '{home}/active' 2>/dev/null; then echo active; else echo inactive; fi ;;\n\
                  disable) if [ -e '{home}/no-disable' ]; then exit 1; fi; grep -vx \"$2\" '{home}/enabled' > '{home}/enabled.new'; cat '{home}/enabled.new' > '{home}/enabled' ;;\n\
