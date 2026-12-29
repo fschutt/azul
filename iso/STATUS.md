@@ -158,8 +158,9 @@ round (section 3.1) runs everything again.
 ### 2.2 The block store
 
 The first layout, before storage v1: blocks of 3 or 6 servers, one piece per server. Proven on the process
-stack; **not the production layout**. It is still the default of `azctl dev up` without a preset or a
-one-node 4+2 layout, and of `local/up.sh` without `--stage0`. It goes once the suites run on the map (ST-09).
+stack; **not the production layout**. `azctl dev up` starts the cluster map unless the preset `single` or a
+layout such as `--layout 2+1` asks for this one; some suites and `local/up.sh` without `--stage0` still do. It goes
+once the suites run on the map (ST-09).
 
 ### 2.3 Node image, kernel, init
 
@@ -220,8 +221,8 @@ focus is a system that works, is secure and keeps its backups.
 3. **The VM drills on the Linux PC** (ST-12, [VM-DRILLS.md](docs/VM-DRILLS.md)): `local/vm-drills.sh` runs the
    pulled disk, EIO, throttle, latency, stage 1' with three VMs, netem, datacenter loss, the upgrade gate, the
    restore as of a time, and the x86 image booted as the T640.
-4. **Delete the block store** (ST-09): make stage 0 the default of `azctl dev up` and `local/up.sh`, move the
-   remaining suites onto the map, then remove the block code (architecture.md §9.1).
+4. **Delete the block store** (ST-09): make the cluster map the default of `local/up.sh` (it is that of
+   `azctl dev up`), move the remaining suites onto the map, then remove the block code (architecture.md §9.1).
 5. **Payments:** each adapter, and the pay site's Stripe card page (`crates/azlin-token/pages/`), against its
    provider's test mode once the accounts exist ([PRICES.md](docs/PRICES.md) §13); renewal in
    AzDrive (azul).

@@ -79,7 +79,7 @@ kernel CVEs. Every suite runs locally.
 ```
 
 `azctl dev up --processes --preset stage0` starts the storage and its services alone (`--vms` boots the image in
-QEMU from `out/`). Without a preset or a one-node 4+2 layout, `dev up` still starts the older block store. The
+QEMU from `out/`). Without a preset it starts three servers on the cluster map, and one of them may fail. The
 control database is azctl's built-in stand-in for Turso unless `AZLIN_DEV_DB=sqld`. State lives in `dev/state/`.
 AzCtl's Local page does the same with buttons. More: [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md),
 [../local/README.md](../local/README.md), the whole product with AzDrive: [docs/FULLSIM.md](docs/FULLSIM.md).
