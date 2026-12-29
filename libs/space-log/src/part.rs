@@ -22,7 +22,7 @@ use crate::check::{
     Refusal, Unknown,
 };
 use crate::names::{EntryNumber, EntryRef, LogPoint};
-use crate::space::Space;
+use crate::space::{Cut, Space};
 use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, MOST_OPENED};
 
 /// Where two histories part.
@@ -42,9 +42,9 @@ pub enum Ours {
     Count,
     /// One of them does not count any more, for this reason.
     Fell(Refusal),
-    /// The storage lost them with a restore that was announced with the signature that counts. The program offers again what this device
-    /// has. Among it can be a change of somebody who may not write any more: the lists that would say so were set back too, so the person
-    /// gets to see what is offered.
+    /// The storage lost them with a restore that was announced with the signature that counts, and its history goes on from the entry that
+    /// the restore names. The program offers again what this device has. Among it can be a change of somebody who may not write any more:
+    /// the lists that would say so were set back too, so the person gets to see what is offered.
     Lost {
         /// The number of the restore.
         epoch: RestoreEpoch,
@@ -94,10 +94,12 @@ pub struct Parting<'a> {
     asked: Option<Wanted>,
     /// Every entry of the storage's history that was read or stands in the list of one of its checkpoints.
     theirs: BTreeSet<Hash48>,
-    /// The last entry of this device.
-    newest_of_ours: LogPoint,
-    /// The restores that may have taken it away, and the entries that they name.
-    set_back: BTreeMap<RestoreEpoch, Option<LogPoint>>,
+    /// The last entry of this device, and its restore epoch.
+    newest_of_ours: (LogPoint, RestoreEpoch),
+    /// The restores that may have taken it away.
+    set_back: Vec<Cut>,
+    /// The last entry of this device while it is not known whether one of them has.
+    aside: Option<Wanted>,
     /// The restore that has.
     lost: Option<RestoreEpoch>,
     /// The lowest number that was read of the entries that only this device has.
@@ -117,10 +119,11 @@ impl<'a> Parting<'a> {
             open: BTreeMap::new(),
             asked: None,
             theirs: BTreeSet::new(),
-            newest_of_ours: ours.entry().point,
+            newest_of_ours: (ours.entry().point, ours.restore_epoch),
             set_back: space
                 .set_back_behind(&ours.entry().point, ours.restore_epoch)
                 .collect(),
+            aside: None,
             lost: None,
             only_ours: None,
             ours_fell: None,
@@ -159,23 +162,57 @@ impl<'a> Parting<'a> {
 
     /// The entry with the highest number of those that are still to be read.
     ///
-    /// Everything of the storage's history with a higher number was read before the last entry of this device has its turn. So when that
-    /// one is not in there, and a restore may have taken it away, it has.
+    /// Everything of the storage's history with a higher number was read before the last entry of this device has its turn. When that one is
+    /// not in there, and a restore may have taken it away, it waits: the history has to show first that it goes on from the copy.
     fn next_to_read(&mut self) -> Option<Wanted> {
-        let (point, wanted) = self.open.pop_last()?;
-        let in_their_history = wanted.theirs || self.theirs.contains(&point.hash);
-        if point != self.newest_of_ours || in_their_history || self.set_back.is_empty() {
+        let mut next = self.open.pop_last();
+        if let Some((_, ours)) = next.take_if(|(point, wanted)| self.may_be_lost(point, wanted)) {
+            self.aside = Some(ours);
+            next = self.open.pop_last();
+        }
+        if let Some((_, wanted)) = next {
             return Some(wanted);
         }
-        self.lost = self.set_back.keys().next_back().copied();
-        self.open.pop_last().map(|(_, wanted)| wanted)
+        let ours = self.aside.take()?;
+        if self.set_back.iter().any(|cut| self.goes_on_from(cut)) {
+            self.lost = self.newest_restore();
+            return None;
+        }
+        // It is another history, and no restore is a reason for that. So ours is read like any other.
+        self.set_back.clear();
+        Some(ours)
     }
 
-    /// Whether an entry of the storage's history is the one to which the storage was set back, or lies before it.
-    fn is_in_the_copy(&self, entry: &LogPoint) -> bool {
-        let mut named = self.set_back.values().flatten();
-        self.lost.is_some()
-            && named.any(|named| named == entry || self.theirs.contains(&named.hash))
+    /// Whether this is the last entry of this device, it is not in the storage's history, and a restore can be the reason.
+    fn may_be_lost(&self, point: &LogPoint, wanted: &Wanted) -> bool {
+        let in_their_history = wanted.theirs || self.theirs.contains(&point.hash);
+        *point == self.newest_of_ours.0 && !in_their_history && !self.set_back.is_empty()
+    }
+
+    /// Whether the storage's history, as far as it was read, has the last entry of this copy. Of a copy without an entry nothing can be
+    /// seen.
+    fn goes_on_from(&self, cut: &Cut) -> bool {
+        cut.last().is_none_or(|end| self.theirs.contains(&end.hash))
+    }
+
+    fn newest_restore(&self) -> Option<RestoreEpoch> {
+        self.set_back.iter().map(|cut| cut.epoch).max()
+    }
+
+    /// Whether an entry of the storage's history was in the history of this device before ours was lost.
+    ///
+    /// It is the one to which the storage was set back, or lies before it, and it was there when ours was made. Those are two questions.
+    /// Restore 1 goes back to entry 90, this device writes 98 on top of that, and restore 2 brings a better copy with 95 entries. Then the
+    /// newest one that both have is 90. A program that took 95 would not find on this device what 91 to 95 had added, would take that for
+    /// deleted, and would delete it.
+    fn both_had(&self, entry: &Checked) -> bool {
+        let point = &entry.entry().point;
+        let in_the_copy = self.set_back.iter().filter_map(Cut::last).any(|end| {
+            // The entries come with falling numbers, so what is read after the last one of the copy lies before it.
+            end == point || self.theirs.contains(&end.hash)
+        });
+        let (_, then) = self.newest_of_ours;
+        self.aside.is_some() && in_the_copy && self.space.was_there(point, entry.body(), then)
     }
 
     /// The entry that [`Parting::step`] asked for, fetched and opened. Without a question before it nothing happens.
@@ -202,7 +239,11 @@ impl<'a> Parting<'a> {
         for link in &wanted.links {
             link.fits(&Facts::of(entry.body()))?;
         }
-        if wanted.ours || self.is_in_the_copy(&wanted.entry.point) {
+        if wanted.ours {
+            return Ok(Some(entry));
+        }
+        if self.both_had(&entry) {
+            self.lost = self.newest_restore();
             return Ok(Some(entry));
         }
         self.theirs.insert(hash);

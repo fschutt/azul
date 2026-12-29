@@ -235,6 +235,9 @@ pub enum Kind {
     /// each of them.
     Checkpoint {
         /// The checkpoint before this one. For the first checkpoint of a space it is the entry at which its list begins.
+        ///
+        /// That is the first entry of the space when the checkpoint is made in time, with at most [`MOST_LISTED`] entries before it. When
+        /// it comes later, the entries before `start` stand in no list, and a prune keeps them ([`crate::Origins::in_use`]).
         start: EntryRef,
         /// The hashes of all entries after `start` and before this one.
         listed: Vec<Hash48>,

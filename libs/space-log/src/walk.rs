@@ -20,7 +20,7 @@ use crate::check::{
 };
 use crate::codec;
 use crate::names::{EntryNumber, EntryRef, LogPoint};
-use crate::space::{Place, Space};
+use crate::space::{Cut, Place, Space};
 
 /// The most entries that one walk opens. With checkpoints that is a history of many millions of entries.
 pub const MOST_OPENED: usize = 16_384;
@@ -122,8 +122,8 @@ pub enum GoesOn {
     /// device goes on from the entry that [`crate::part()`] finds.
     OursFell(Refusal),
     /// The storage was set back to a copy, and the last entry of this device is not in there. The restore was announced with the signature
-    /// that counts, so nobody has shown two histories. [`crate::part()`] says from which entry on this device has something that the
-    /// storage has lost, and the program offers it again.
+    /// that counts, and the history goes on from the entry that it names, so nobody has shown two histories. [`crate::part()`] says from
+    /// which entry on this device has something that the storage has lost, and the program offers it again.
     ///
     /// Whether that entry still counts is not asked. After a restore of a whole server the signed lists are shorter too: at the place that
     /// the entry names stands nothing now, and later something else.
@@ -267,6 +267,9 @@ pub struct Walk<'a> {
     way: Vec<Checked>,
     /// The newest restore that may have taken away the last entry of this device. When the way ends without that entry, it has.
     set_back: Option<RestoreEpoch>,
+    /// All of those restores, until the history has shown that it goes on from one of the copies. A history that shows none of them is
+    /// another one than this device knows, and no restore is a reason for that.
+    unseen: Vec<Cut>,
     /// What is still to be read. The one with the highest number comes first, so an entry that two later ones name is read once.
     open: BTreeMap<LogPoint, Wanted>,
     /// The one that was asked for last.
@@ -281,14 +284,15 @@ impl<'a> Walk<'a> {
     /// The way from `to` back to `from`.
     #[must_use]
     pub fn new(space: Space<'a>, from: &Remembered, to: &Checked) -> Walk<'a> {
+        let unseen: Vec<Cut> = space
+            .set_back_behind(&from.entry.point, from.restore_epoch)
+            .collect();
         let mut walk = Walk {
             space,
             from: from.clone(),
             way: Vec::new(),
-            set_back: space
-                .set_back_behind(&from.entry.point, from.restore_epoch)
-                .map(|(epoch, _)| epoch)
-                .max(),
+            set_back: unseen.iter().map(|cut| cut.epoch).max(),
+            unseen,
             open: BTreeMap::new(),
             asked: None,
             guests: BTreeMap::new(),
@@ -331,8 +335,8 @@ impl<'a> Walk<'a> {
                 }
                 continue;
             }
-            // The numbers fall on the way back, so ours cannot lie behind this one.
-            if wanted.entry.number() <= self.from.entry.number() {
+            // The numbers fall on the way back, so what is looked for cannot lie behind this one.
+            if wanted.entry.number() <= self.reads_down_to() {
                 continue;
             }
             if self.way.len() > MOST_OPENED {
@@ -346,8 +350,8 @@ impl<'a> Walk<'a> {
             (true, None) => GoesOn::Yes,
             // It is in the copy, and so are the lists as far as it names them.
             (true, Some(_)) => self.ours_falls().unwrap_or(GoesOn::Yes),
-            (false, Some(epoch)) => GoesOn::SetBack { epoch },
-            (false, None) => self.not_met(),
+            (false, Some(epoch)) if self.unseen.is_empty() => GoesOn::SetBack { epoch },
+            (false, Some(_) | None) => self.not_met(),
         };
         self.end(answer)
     }
@@ -402,6 +406,16 @@ impl<'a> Walk<'a> {
         Some(last)
     }
 
+    /// The number at which the way ends: that of ours, or that of the last entry of a copy that was not seen yet. After a restore the
+    /// numbers go on above every one that the storage knows of, and it may not know how far this device had come.
+    fn reads_down_to(&self) -> EntryNumber {
+        let ends = self.unseen.iter().filter_map(Cut::last);
+        match ends.map(|end| end.number).min() {
+            Some(lowest) if !self.met => lowest,
+            Some(_) | None => self.from.entry.number(),
+        }
+    }
+
     fn end(&mut self, answer: GoesOn) -> Step<GoesOn> {
         self.answer = Some(answer);
         Step::Done(answer)
@@ -436,6 +450,9 @@ impl<'a> Walk<'a> {
     /// Notes what a checked entry names.
     fn enter(&mut self, entry: Checked) -> Result<(), Refusal> {
         self.guest(entry.body())?;
+        if self.unseen.iter().any(|cut| cut.is_seen_in(&entry)) {
+            self.unseen.clear();
+        }
         let ours = self.from.entry.point;
         if entry.entry().point == ours {
             self.met = true;
@@ -467,7 +484,8 @@ impl<'a> Walk<'a> {
         if self.space.place == Place::AtTheSameTime {
             return Ok(());
         }
-        // The places that this device has seen say nothing after a restore: the logs of the guests' accounts were set back too.
+        // The places that this device has seen say nothing after a restore. The entry that named the later place can be lost, and then all
+        // others take an earlier one. That goes for the restore of this one space too, where the logs of the guests' accounts stay.
         let is_new = body.number > self.from.entry.number() && self.set_back.is_none();
         let known = self.from.guests.get(&account);
         if let Some(known) = known.filter(|known| is_new && log < **known) {

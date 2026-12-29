@@ -5,7 +5,8 @@ use azlin_known::Read;
 use azlin_regbase::SignerPublic;
 use azlin_seams::{Epoch, RestoreEpoch, SpaceId, UnixTime};
 
-use crate::body::{Author, Position};
+use crate::body::{Author, Body, Position};
+use crate::check::Checked;
 use crate::names::{LogPoint, UpTo};
 
 /// The space, as far as this device knows it.
@@ -19,6 +20,9 @@ pub struct Space<'a> {
     pub members: &'a dyn Members,
     /// The announced restores that this device holds, each with the signature that counts. The check looks for those that have a row for
     /// the log of this space ([`VerifiedRestore::log`]).
+    ///
+    /// The newest one is enough to judge a head. Whether an entry was lost, and what two histories have in common, needs every restore
+    /// since the entry on which this device stands.
     pub restores: &'a [&'a VerifiedRestore],
 }
 
@@ -32,8 +36,16 @@ impl Space<'_> {
             .max_by_key(|(epoch, _)| *epoch)
     }
 
+    /// The entry to which the restore with this number set the log back; `None` when this device does not hold it, or it does not cover the
+    /// log of this space.
+    pub(crate) fn set_back_by(&self, epoch: RestoreEpoch) -> Option<UpTo> {
+        let mut held = self.restores.iter().filter(|it| it.epoch() == epoch);
+        held.find_map(|restore| restore.log(&self.id))
+            .map(UpTo::from)
+    }
+
     /// The announced restores that may have taken away an entry of this restore epoch: they came later and set the log back to an entry
-    /// before it. Each with the entry that it names; `None` for the time before the first one.
+    /// before it.
     ///
     /// Such an entry can be in the storage all the same. Example: restore 1 set the log back to entry 90, and restore 2 brought a better
     /// copy with 95 entries. Then entry 93 was lost once and is there again.
@@ -41,24 +53,63 @@ impl Space<'_> {
         &self,
         point: &LogPoint,
         epoch: RestoreEpoch,
-    ) -> impl Iterator<Item = (RestoreEpoch, Option<LogPoint>)> + '_ {
+    ) -> impl Iterator<Item = Cut> + '_ {
         let number = point.number;
         self.restores.iter().filter_map(move |restore| {
-            let set_back_to: UpTo = restore.log(&self.id)?.into();
-            let end = match set_back_to {
-                UpTo::Entry(end) => Some(end),
-                UpTo::Nothing => None,
+            let cut = Cut {
+                epoch: restore.epoch(),
+                end: restore.log(&self.id)?.into(),
             };
-            let is_later = restore.epoch() > epoch;
-            let is_before = end.is_none_or(|end| end.number < number);
-            (is_later && is_before).then_some((restore.epoch(), end))
+            let is_before = cut.last().is_none_or(|end| end.number < number);
+            (cut.epoch > epoch && is_before).then_some(cut)
         })
+    }
+
+    /// Whether an entry was in the log at the time of restore epoch `then`: it was made by then, and no restore up to then had taken it
+    /// away.
+    ///
+    /// Example: restore 1 set the log back to entry 90, and restore 2 brought a better copy with 95 entries. The devices that wrote in
+    /// between stand on 90 and never had 91 to 95. Without the notice of restore 1 nobody can say so, and then the answer is no.
+    pub(crate) fn was_there(&self, point: &LogPoint, body: &Body, then: RestoreEpoch) -> bool {
+        let made = body.restore_epoch;
+        let is_known = made == then || self.set_back_by(then).is_some();
+        made <= then
+            && is_known
+            && !self
+                .set_back_behind(point, made)
+                .any(|cut| cut.epoch <= then)
     }
 
     /// The epoch of that restore; 0 when there is none.
     pub(crate) fn newest_restore(&self) -> RestoreEpoch {
         self.set_back()
             .map_or(RestoreEpoch::ZERO, |(epoch, _)| epoch)
+    }
+}
+
+/// A restore, and the entry to which it set the log back.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cut {
+    pub(crate) epoch: RestoreEpoch,
+    pub(crate) end: UpTo,
+}
+
+impl Cut {
+    /// The last entry of the copy; `None` when it had none.
+    pub(crate) const fn last(&self) -> Option<&LogPoint> {
+        match &self.end {
+            UpTo::Entry(end) => Some(end),
+            UpTo::Nothing => None,
+        }
+    }
+
+    /// Whether an entry shows that its history goes on from this copy: it is the last one of the copy, stands directly on it, or has it in
+    /// its list. Of a copy without an entry nothing can be seen.
+    pub(crate) fn is_seen_in(&self, entry: &Checked) -> bool {
+        self.last().is_none_or(|end| {
+            let mut before = entry.body().before.entries();
+            entry.entry().point == *end || entry.lists(end) || before.any(|at| at.point == *end)
+        })
     }
 }
 
