@@ -216,6 +216,28 @@ fn a_folder_above_that_group_or_others_can_write_in_is_refused_with_its_own_chmo
 }
 
 #[test]
+fn a_folder_of_ones_own_is_new_and_lies_where_nobody_can_swap_it() {
+    let bed = folder("own");
+    make_folder(&bed).unwrap();
+    let above = bed.canonicalize().unwrap();
+    let made = make_own_folder(&above, "net").unwrap();
+    assert_eq!(mode_of(&made), 0o700);
+    assert!(check_own(&made).is_ok());
+    // somebody was faster, with a folder or with a link
+    assert!(make_own_folder(&above, "net").is_err());
+    std::os::unix::fs::symlink(&made, above.join("link")).unwrap();
+    assert!(make_own_folder(&above, "link").is_err() && check_own(&above.join("link")).is_err());
+    set_mode(&above, 0o770);
+    assert!(make_own_folder(&above, "other").unwrap_err().contains("0770") && !above.join("other").exists());
+    let judged = |owner, mode| swap_verdict(Path::new("/tmp"), owner, mode, 1000);
+    assert!(judged(0, 0o1777).is_ok() && judged(0, 0o755).is_ok() && judged(1000, 0o700).is_ok() && judged(1000, 0o1777).is_ok());
+    assert!(judged(1001, 0o700).unwrap_err().contains("1001") && judged(1001, 0o1777).is_err());
+    assert!(judged(0, 0o777).is_err() && judged(1000, 0o775).is_err());
+    // root trusts no folder of another account here
+    assert!(swap_verdict(Path::new("/home/ada"), 1000, 0o700, 0).is_err());
+}
+
+#[test]
 fn a_folder_above_that_only_the_user_writes_in_is_accepted_whoever_can_read_it() {
     for mode in [0o700, 0o750, 0o755, 0o711, 0o500] {
         let above = above_with(&format!("above-good{mode:o}"), mode);

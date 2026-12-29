@@ -275,17 +275,24 @@ pub struct Loopback {
 }
 
 impl Loopback {
+    /// In the folder of the login, else in the one for temporary files. After `su` the first one is that of somebody else.
     pub fn new() -> Result<Loopback, String> {
-        // the folder of the login of somebody else (`su`) is there and takes nothing
         let above = [std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), Some(std::env::temp_dir()), Some(PathBuf::from("/tmp"))];
-        let mut last = "no folder for the network inside of the job".to_string();
-        for above in above.into_iter().flatten().filter(|above| above.is_absolute()) {
+        Loopback::in_one_of(above.into_iter().flatten())
+    }
+
+    /// In the first of these folders in which azci can make one that only this user writes in. Without one the job does not start: whoever writes there
+    /// answers in the place of its services.
+    fn in_one_of(all: impl Iterator<Item = PathBuf>) -> Result<Loopback, String> {
+        let mut whys: Vec<String> = Vec::new();
+        for above in all.filter(|above| above.is_absolute()) {
             match Loopback::below(&above) {
                 Ok(loopback) => return Ok(loopback),
-                Err(why) => last = why,
+                Err(why) if whys.contains(&why) => {}
+                Err(why) => whys.push(why),
             }
         }
-        Err(last)
+        Err(format!("the job has no folder for its network in which only this user writes: {}", whys.join("; ")))
     }
 
     fn below(above: &Path) -> Result<Loopback, String> {
@@ -295,10 +302,9 @@ impl Loopback {
             return Err(format!("{}: the path is too long for the network inside of a job", above.display()));
         }
         sweep(&above);
-        let folder = above.join(crate::door_secrets::word("azci-")?.chars().take(17).collect::<String>());
-        for inner in [folder.clone(), folder.join("job")] {
-            crate::private::make_folder(&inner).map_err(|e| crate::fsio::io_error(&inner, &e))?;
-        }
+        let folder = crate::private::make_own_folder(&above, &crate::door_secrets::word("azci-")?.chars().take(17).collect::<String>())?;
+        let job = folder.join("job");
+        crate::private::make_folder(&job).map_err(|e| crate::fsio::io_error(&job, &e))?;
         let alive = crate::fsio::lock_file(&folder.join("alive"))?.ok_or("the lock of the services is taken")?;
         Ok(Loopback { folder, _alive: alive })
     }
@@ -313,9 +319,11 @@ impl Loopback {
     }
 }
 
-/// Removes what jobs left that were killed: nobody holds their lock. A server that is still there ends when its folder goes.
+/// Removes what jobs of this user left that were killed: nobody holds their lock. A server that is still there ends when its folder goes. A folder of another
+/// account is not looked into, whatever its name is.
 fn sweep(above: &Path) {
-    for entry in std::fs::read_dir(above).into_iter().flatten().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("azci-")) {
+    let is_ours = |entry: &std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with("azci-") && crate::private::check_own(&entry.path()).is_ok();
+    for entry in std::fs::read_dir(above).into_iter().flatten().flatten().filter(is_ours) {
         let alive = entry.path().join("alive");
         let is_old = alive.symlink_metadata().and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > LEFT);
         if is_old && matches!(crate::fsio::lock_file(&alive), Ok(Some(_))) {

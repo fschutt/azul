@@ -92,6 +92,51 @@ fn the_network_of_a_job_is_a_folder_of_its_user_and_goes_with_the_job() {
     assert!(!lock.exists() && job.cancel_requested() && job.is_for_another());
 }
 
+/// Whoever writes in the folder of the network answers in the place of the database of the job.
+#[cfg(unix)]
+#[test]
+fn a_job_makes_its_network_only_where_no_other_account_can_put_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+    let bed = Scratch::new(std::env::temp_dir().join(format!("n{}", std::process::id())));
+    std::fs::create_dir_all(&*bed).unwrap();
+    let folder = |name: &str, mode: u32| {
+        let folder = bed.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        folder
+    };
+    let (open, own) = (folder("o", 0o777), folder("p", 0o700));
+    let why = Loopback::in_one_of([open.clone(), PathBuf::from("relative")].into_iter()).err().unwrap();
+    assert!(why.contains("only this user writes") && why.contains("0777"), "{why}");
+    let below = open.join("q");
+    std::fs::create_dir(&below).unwrap();
+    assert!(Loopback::in_one_of([below].into_iter()).is_err(), "the folder above can be swapped");
+    let loopback = Loopback::in_one_of([open.clone(), own.clone()].into_iter()).unwrap();
+    assert!(loopback.of_the_job().starts_with(own.canonicalize().unwrap()));
+    assert_eq!(std::fs::read_dir(&open).unwrap().count(), 1, "the refused folder got nothing");
+}
+
+/// What lies under the names of azci in `/tmp` may belong to anybody.
+#[cfg(unix)]
+#[test]
+fn only_the_folders_that_this_user_alone_wrote_are_cleared_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let bed = Scratch::new(std::env::temp_dir().join(format!("s{}", std::process::id())));
+    std::fs::create_dir_all(&*bed).unwrap();
+    let old = |name: &str, mode: u32| {
+        let folder = bed.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let alive = std::fs::File::create(folder.join("alive")).unwrap();
+        alive.set_modified(std::time::SystemTime::now() - LEFT - Duration::from_secs(60)).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        folder
+    };
+    let (ours, open) = (old("azci-ours", 0o700), old("azci-open", 0o777));
+    std::os::unix::fs::symlink(&open, bed.join("azci-link")).unwrap();
+    sweep(&bed);
+    assert!(!ours.exists() && open.join("alive").exists() && bed.join("azci-link").exists());
+}
+
 /// The lock of the engine opens exactly these: a port that the service has and the job does not name stays closed.
 #[cfg(unix)]
 #[test]
