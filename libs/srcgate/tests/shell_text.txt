@@ -20,7 +20,7 @@
 1 libs/azci/build-release.sh | SH057
 1 libs/azci/native-box-smoke.sh | SH057: stays, the line is the test itself
 1 libs/azci/native-box-tries.sh | SH057: stays, the line is the test itself
-1 libs/azci/src/action_context.rs | SH073
+1 libs/azci/src/action_context.rs | SH073: stays, a workflow runs unchanged, and GitHub pastes a secret into a run line as well
 1 libs/azci/src/cache_cmd.rs | SH049
 5 libs/azci/src/export.rs | SH066
 2 libs/azci/src/hook.rs | SH068: stays
