@@ -84,20 +84,25 @@ pub fn decided(state: &Path) -> Result<Decided, String> {
     text.lines().map(|line| line.split_once('\t').map(|(name, commit)| (name.to_string(), commit.to_string())).ok_or_else(wrong)).collect()
 }
 
-/// Adds decisions. The ones about tags that wait no more are dropped, so the file stays short.
-fn decide(state: &Path, waiting: &Waiting, new: Decided) -> Result<(), String> {
+/// Adds decisions. `in_state` are the tags that the state file shows, also the ones that a person has decided about since the last look of the
+/// watcher: it has not read those decisions yet, so they stay. A decision about any other tag is dropped, and the file stays short.
+fn decide(state: &Path, in_state: &Waiting, new: Decided) -> Result<(), String> {
     let file = decided_file(state);
     let _lock = crate::fsio::lock_file_for(&file.with_extension("decided-lock"), Duration::from_secs(5))?.ok_or_else(|| format!("{}: another command writes it now, try again", file.display()))?;
     let mut all = decided(state)?;
-    all.retain(|(name, commit)| waiting.get(name).is_some_and(|tag| tag.commit == *commit));
+    all.retain(|(name, commit)| in_state.get(name).is_some_and(|tag| tag.commit == *commit));
     all.extend(new);
     crate::fsio::write_whole(&file, all.iter().map(|(name, commit)| format!("{name}\t{commit}\n")).collect::<String>())
 }
 
-/// The tags of one watcher that still wait: those in its state without the ones that were decided since its last look.
-fn waiting_in(state: &Path) -> Result<Waiting, String> {
+/// The tags that wait in the state of one watcher, as it was at its last look.
+fn in_state(state: &Path) -> Result<Waiting, String> {
     let bytes = crate::fsio::read_capped(state, MOST_BYTES)?;
-    let mut waiting = ci_watch::waiting_tags(&String::from_utf8_lossy(&bytes)).map_err(|why| format!("{}: {why}. The watcher says at its next look which tags wait for a decision", state.display()))?;
+    ci_watch::waiting_tags(&String::from_utf8_lossy(&bytes)).map_err(|why| format!("{}: {why}. The watcher says at its next look which tags wait for a decision", state.display()))
+}
+
+/// The ones among them that nobody has decided about since then.
+fn undecided(state: &Path, mut waiting: Waiting) -> Result<Waiting, String> {
     let done = decided(state)?;
     waiting.retain(|name, tag| !done.contains(&(name.clone(), tag.commit.clone())));
     Ok(waiting)
@@ -108,8 +113,8 @@ fn waiting_in(state: &Path) -> Result<Waiting, String> {
 fn settle(store: &Store, repo: &Path, choose: impl Fn(&Waiting) -> Decided) -> Result<BTreeSet<String>, String> {
     let (mut names, mut faults) = (BTreeSet::new(), Vec::new());
     for state in ci_watch::state_files(store, repo)? {
-        let waiting = match waiting_in(&state) {
-            Ok(waiting) => waiting,
+        let (shown, waiting) = match in_state(&state).and_then(|shown| Ok((shown.clone(), undecided(&state, shown)?))) {
+            Ok(both) => both,
             Err(why) => {
                 faults.push(why);
                 continue;
@@ -120,7 +125,7 @@ fn settle(store: &Store, repo: &Path, choose: impl Fn(&Waiting) -> Decided) -> R
             continue;
         }
         let settled: Vec<String> = these.iter().map(|(name, _)| name.clone()).collect();
-        match decide(&state, &waiting, these) {
+        match decide(&state, &shown, these) {
             Ok(()) => names.extend(settled),
             Err(why) => faults.push(why),
         }
@@ -161,7 +166,7 @@ impl Open {
         match ci_watch::state_files(store, repo) {
             Ok(files) => {
                 for state in files {
-                    match waiting_in(&state) {
+                    match in_state(&state).and_then(|shown| undecided(&state, shown)) {
                         Ok(tags) => open.tags.extend(tags),
                         Err(why) => open.faults.push(why),
                     }
