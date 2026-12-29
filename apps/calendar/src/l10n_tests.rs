@@ -55,7 +55,7 @@ fn the_language_is_a_switch() {
 /// calendar, in the window's language.
 #[test]
 fn an_imports_notes_are_said_in_the_windows_language() {
-    use crate::{chrome::import_note, ics::ImportNote};
+    use crate::{chrome::import_note, ics::ImportNote, limits::Limit};
 
     let _words = crate::l10n::in_english();
     let party = || String::from("Party");
@@ -71,7 +71,17 @@ fn an_imports_notes_are_said_in_the_windows_language() {
         import_note(&ImportNote::ZoneWithoutRules(String::from("Mars/Olympus"))),
         "Time zone “Mars/Olympus” has no rules in the file; times are kept as written."
     );
+    let over = |limit| import_note(&ImportNote::OverLimit { title: party(), limit });
+    assert_eq!(over(Limit::Days), "“Party” was skipped: the event lasts too long.");
+    assert_eq!(over(Limit::Repeat), "\"Party\": the event repeats too often; only its first date is imported.");
+    assert_eq!(over(Limit::Guests), "“Party” was shortened: too many attendees.");
+    // a title of eight megabytes does not fill the window
+    assert!(import_note(&ImportNote::NoStart("\u{fc}".repeat(5_000))).chars().count() < 200);
     let _language = set_locale("de-DE");
+    assert_eq!(
+        import_note(&ImportNote::OverLimit { title: party(), limit: Limit::Days }),
+        "„Party“ wurde übersprungen: Der Termin dauert zu lange."
+    );
     assert_eq!(
         import_note(&ImportNote::Cancelled(party())),
         "„Party“ ist abgesagt und wird ausgelassen."
