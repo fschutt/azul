@@ -37,4 +37,4 @@ lock-file | cargo metadata --locked --format-version 1 > /dev/null
 test-targets | python3 scripts/test_test_targets_gate.py && python3 scripts/ci/test_targets_gate.py
 outcomes | python3 scripts/test_outcome_gate.py && python3 scripts/ci/outcome_gate.py --since target/own-ci/outcomes-green-at.txt
 stand-ins | python3 scripts/test_azchaos.py && python3 scripts/test_azlin_contract.py && python3 scripts/test_azmeet_call_proof.py && python3 scripts/test_meet_standin.py && python3 scripts/test_meet_standin_v2.py
-ci-scripts | python3 scripts/test_rustup_components.py && python3 scripts/supply-chain/vendor_test.py && bash scripts/remote_switch_test.sh
+ci-scripts | python3 scripts/test_rustup_components.py && python3 scripts/supply-chain/vendor_test.py && bash scripts/remote_switch_test.sh && bash scripts/ydotool_start_test.sh
