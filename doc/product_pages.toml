@@ -125,7 +125,7 @@ text = "In AzDrive, right-click and choose New folder from template. Pick a stat
 
 [[page.feature]]
 name = "Put it online"
-text = "Right-click your folder in AzDrive and choose Package as page. One command sets up your server, and a second one puts your site on it. Then visitors open it at your own address."
+text = "Right-click your folder in AzDrive and choose Package as website. One command sets up your server, and a second one puts your site on it. Then visitors open it at your own address."
 
 [page.feature.image_pair]
 mobile = { src = "/pages/img/workspace-pages-mobile.webp", alt = "AzWorkspace on a phone: the pages of a company, each with how it is served and its live version.", width = 412, height = 915 }
