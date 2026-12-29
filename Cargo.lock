@@ -1601,6 +1601,7 @@ dependencies = [
  "azlin-deliver",
  "azlin-drop",
  "azlin-metrics",
+ "azlin-run-program",
  "azlin-storage",
  "azlin-tls",
  "azlin-trust",

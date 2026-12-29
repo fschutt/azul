@@ -5,20 +5,23 @@
 //! Rules for every child: no password on its command line (the engines put it in a file the tool
 //! reads, or in a variable of the child only), standard input is closed, standard error is kept
 //! (the last [`STDERR_TAIL_MAX`] bytes) so that a failure can say why, and a child that is still
-//! running when the reader is dropped is stopped.
+//! running when the reader is dropped is stopped, together with what it started.
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex},
-    thread::JoinHandle,
+    time::Duration,
 };
+
+use azlin_run_program::{self as run, Cap, End, Env, Input, Output, Program, Ran, Rest, Run, Time};
 
 /// How much of the standard error of a child is kept for the message of a failure.
 pub const STDERR_TAIL_MAX: usize = 4096;
 /// How much of the standard output of a probe ([`Runner::capture`]) is kept.
 pub const CAPTURE_MAX: usize = 64 * 1024;
+
+/// The longest that a hook, a check or a question may take. The next backup of the night would wait for a program that hangs.
+pub const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What to start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -196,16 +199,6 @@ fn clean(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn keep_tail(tail: &Mutex<Vec<u8>>, chunk: &[u8]) {
-    if let Ok(mut held) = tail.lock() {
-        held.extend_from_slice(chunk);
-        if held.len() > STDERR_TAIL_MAX {
-            let cut = held.len() - STDERR_TAIL_MAX;
-            held.drain(..cut);
-        }
-    }
-}
-
 /// The real runner: child processes of this operating system.
 #[derive(Clone, Debug, Default)]
 pub struct SystemRunner {
@@ -214,155 +207,83 @@ pub struct SystemRunner {
 }
 
 struct SystemChild {
-    child: Child,
-    stdout: Option<Box<dyn Read + Send>>,
-    tail: Arc<Mutex<Vec<u8>>>,
-    drain: Option<JoinHandle<()>>,
+    /// `None` after the wait. Dropping it ends the child.
+    child: Option<run::Running>,
+}
+
+/// How a child ended. One that was stopped has no exit status, and its text says why.
+fn ended(ran: &Ran) -> ExitInfo {
+    let said = clean(&ran.err.bytes);
+    match ran.end {
+        End::Code(code) => ExitInfo { code: Some(code), stderr_tail: said },
+        End::Signal(_) => ExitInfo { code: None, stderr_tail: said },
+        End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => ExitInfo { code: None, stderr_tail: format!("it {}\n{said}", ran.end) },
+    }
+}
+
+fn wait(child: &mut Option<run::Running>) -> io::Result<ExitInfo> {
+    let child = child.take().ok_or_else(|| io::Error::other("the program was waited for twice"))?;
+    Ok(ended(&child.wait()))
 }
 
 impl Running for SystemChild {
     fn take_stdout(&mut self) -> Box<dyn Read + Send> {
-        self.stdout.take().unwrap_or_else(|| Box::new(io::empty()))
+        match self.child.as_mut().and_then(|child| child.output().take()) {
+            Some(stdout) => Box::new(stdout),
+            None => Box::new(io::empty()),
+        }
     }
 
     fn wait(&mut self) -> io::Result<ExitInfo> {
-        let status = self.child.wait()?;
-        if let Some(drain) = self.drain.take() {
-            let _ = drain.join();
-        }
-        let tail = self.tail.lock().map(|t| clean(&t)).unwrap_or_default();
-        Ok(ExitInfo {
-            code: status.code(),
-            stderr_tail: tail,
-        })
-    }
-}
-
-impl Drop for SystemChild {
-    fn drop(&mut self) {
-        // A child that is still running when its reader is dropped is stopped, never left behind.
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        wait(&mut self.child)
     }
 }
 
 struct SystemFeeding {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    tail: Arc<Mutex<Vec<u8>>>,
-    drain: Option<JoinHandle<()>>,
+    child: Option<run::Running>,
 }
 
 impl Feeding for SystemFeeding {
     fn take_stdin(&mut self) -> Box<dyn Write + Send> {
-        match self.stdin.take() {
+        match self.child.as_mut().and_then(|child| child.input().take()) {
             Some(stdin) => Box::new(stdin),
             None => Box::new(io::sink()),
         }
     }
 
     fn wait(&mut self) -> io::Result<ExitInfo> {
-        // The input is closed here too, so a tool that waits for the end of it can end.
-        self.stdin = None;
-        let status = self.child.wait()?;
-        if let Some(drain) = self.drain.take() {
-            let _ = drain.join();
-        }
-        let tail = self.tail.lock().map(|t| clean(&t)).unwrap_or_default();
-        Ok(ExitInfo {
-            code: status.code(),
-            stderr_tail: tail,
-        })
+        wait(&mut self.child)
     }
-}
-
-impl Drop for SystemFeeding {
-    fn drop(&mut self) {
-        self.stdin = None;
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-}
-
-/// Keeps the tail of a standard error in the background, so a full pipe never stops the child.
-fn drain_stderr(child: &mut Child, tail: &Arc<Mutex<Vec<u8>>>) -> Option<JoinHandle<()>> {
-    child.stderr.take().map(|mut stderr| {
-        let tail = Arc::clone(tail);
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = stderr.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                keep_tail(&tail, buf.get(..n).unwrap_or(&[]));
-            }
-        })
-    })
 }
 
 impl SystemRunner {
-    fn command(&self, spec: &ProcSpec) -> Command {
-        let mut command = Command::new(&spec.program);
-        command.args(&spec.args);
-        for (name, value) in &spec.env {
-            command.env(name, value);
-        }
-        command.stdin(Stdio::null());
-        command
+    fn run(&self, spec: &ProcSpec, time: Time) -> Run {
+        let env = Env::WholeOfThePerson { because: "the person's own hooks and the tools of a database read their settings there, for example PGSERVICEFILE" };
+        let run = Run::new(Program::named(&spec.program), &spec.args, env, time).err(Output::Kept(Cap::last(STDERR_TAIL_MAX)));
+        let run = spec.env.iter().fold(run, |run, (name, value)| run.variable(name, value));
+        // `sudo` in a hook asks for the password at the terminal, when a person is there
+        if io::stdin().is_terminal() { run.may_ask_at_the_terminal() } else { run }
     }
 }
 
 impl Runner for SystemRunner {
     fn start(&self, spec: &ProcSpec) -> io::Result<Box<dyn Running>> {
-        let mut command = self.command(spec);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn()?;
-        let stdout: Option<Box<dyn Read + Send>> = child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
-        let tail = Arc::new(Mutex::new(Vec::new()));
-        let drain = drain_stderr(&mut child, &tail);
-        Ok(Box::new(SystemChild {
-            child,
-            stdout,
-            tail,
-            drain,
-        }))
+        let time = Time::NoLimit { because: "a dump takes as long as the database is large" };
+        let child = self.run(spec, time).out(Output::Read).start()?;
+        Ok(Box::new(SystemChild { child: Some(child) }))
     }
 
     fn start_feeding(&self, spec: &ProcSpec) -> io::Result<Box<dyn Feeding>> {
-        let mut command = self.command(spec);
-        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = command.spawn()?;
-        let stdin = child.stdin.take();
-        let tail = Arc::new(Mutex::new(Vec::new()));
-        let drain = drain_stderr(&mut child, &tail);
-        Ok(Box::new(SystemFeeding {
-            child,
-            stdin,
-            tail,
-            drain,
-        }))
+        let time = Time::NoLimit { because: "a restore takes as long as the database is large" };
+        let child = self.run(spec, time).input(Input::Written).out(Output::Dropped).start()?;
+        Ok(Box::new(SystemFeeding { child: Some(child) }))
     }
 
     fn capture(&self, spec: &ProcSpec) -> io::Result<Captured> {
-        let mut command = self.command(spec);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let output = command.output()?;
-        let mut stdout = output.stdout;
-        let cut = stdout.len() > CAPTURE_MAX;
-        stdout.truncate(CAPTURE_MAX);
-        let tail_from = output.stderr.len().saturating_sub(STDERR_TAIL_MAX);
-        Ok(Captured {
-            exit: ExitInfo {
-                code: output.status.code(),
-                stderr_tail: clean(output.stderr.get(tail_from..).unwrap_or(&[])),
-            },
-            stdout,
-            cut,
-        })
+        // a hook may start a service that goes on
+        let ran = self.run(spec, Time::AtMost(LONGEST)).out(Output::Kept(Cap::first(CAPTURE_MAX))).what_it_leaves_may_stay().run()?;
+        let cut = !matches!(ran.out.rest, Rest::Complete | Rest::StillOpen { dropped: 0 });
+        Ok(Captured { exit: ended(&ran), stdout: ran.out.bytes, cut })
     }
 
     fn find(&self, program: &str) -> Option<PathBuf> {
