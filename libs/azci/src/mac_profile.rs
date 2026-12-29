@@ -1,14 +1,16 @@
 //! The sandbox profile of a native job on a Mac: a text for `sandbox-exec`, which every Mac has. The kernel holds the first program of the job to it and
 //! everything that this one starts, and nobody can put it off again.
 //!
-//! All is closed but what stands here: the programs of the system to be run, the folder of the job to be written, and one port of this machine when
-//! the job has a door. Paths go in as parameters and not into the text, so no name of a folder can write a rule. The last rule that fits counts, so
-//! what the base profile of Apple opens and a job must not have is closed below it.
+//! It begins with what every program on a Mac needs (`azlin_walls::profile_mac`), and adds what a job is for: the programs of the system and of the
+//! developer tools to be run, the folder of the job to be written, and one port of this machine when the job has a door. Each line names a path, a name or
+//! a number. Paths go in as parameters and not into the text, so no name of a folder can write a rule. The last rule that fits counts.
 //!
 //! Apple calls `sandbox-exec` deprecated and has no written promise for the language of these profiles. So azci never trusts that a profile holds: each
 //! job begins with a try of it (`mac_box.rs`).
 
 use std::{ffi::OsString, path::{Path, PathBuf}, process::Command};
+
+use azlin_walls::profile_mac::{SOCKETS, START};
 
 pub static PROGRAM: &str = "/usr/bin/sandbox-exec";
 
@@ -34,52 +36,56 @@ pub struct Reach {
     pub net: Net,
 }
 
-static START: &str = r#"(version 1)
-(deny default)
-(import "system.sb")
-
-; what the base opens and a job does not get: a service that fetches certificates from the network, settings of the person, crash files,
-; the list of all processes and their words
-(deny mach-lookup (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
-(deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon") (local-name "com.apple.cfprefsd.agent"))
-(deny mach-lookup (global-name "com.apple.analyticsd") (global-name "com.apple.runningboard") (global-name "com.apple.dt.automationmode.reader"))
-(deny file-write* (prefix "/cores/"))
-(deny file-read* (literal "/private/etc/master.passwd"))
-(deny sysctl-read (sysctl-name-prefix "kern.proc"))
-
-(allow process-fork)
-(allow process-info* (target same-sandbox))
-(allow signal (target same-sandbox))
-(allow file-read-metadata)
-
+/// What a job gets after the common beginning. A service of macOS that a tool turns out to need goes into [`SERVICES`].
+static JOB: &str = r#"
 ; the programs of the system and of the developer tools. A set-id program does not start in a sandbox
-(allow process-exec* file-read* file-map-executable
+(allow process-fork)
+(allow process-exec* file-read* file-test-existence file-map-executable
   (subpath "/bin") (subpath "/sbin") (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/libexec")
   (subpath "/Library/Developer/CommandLineTools") (subpath (param "TOOLS")))
-(allow file-read* file-map-executable
-  (subpath "/Library/Developer") (subpath "/private/etc/ssl")
+; what these programs read: texts of all languages and time zones, the library of perl, the settings of the shells, which shell is `sh`,
+; which developer tools are chosen, the version of macOS
+(allow file-read* file-test-existence
+  (subpath "/usr/share") (subpath "/System/Library/Perl") (subpath "/private/etc/ssl") (subpath "/private/var/select")
+  (subpath "/private/var/db/timezone") (literal "/private/etc/localtime")
   (literal "/private/etc/hosts") (literal "/private/etc/shells") (literal "/private/etc/bashrc") (literal "/private/etc/profile")
   (literal "/private/etc/zshenv") (literal "/private/etc/zprofile") (literal "/private/etc/zshrc") (literal "/private/etc/paths") (subpath "/private/etc/paths.d")
-  (subpath "/private/var/select") (literal "/private/var/db/xcode_select_link") (literal "/dev/fd"))
+  (literal "/private/var/db/xcode_select_link") (literal "/dev/fd")
+  (literal "/System/Library/CoreServices/SystemVersion.plist") (literal "/System/Library/CoreServices/SystemVersionCompat.plist"))
+; that the folders above these are there. What else lies in them is not told
+(allow file-read-metadata file-test-existence
+  (path-ancestors (param "JOB")) (path-ancestors (param "TOOLS")) (path-ancestors "/Library/Developer/CommandLineTools")
+  (path-ancestors "/usr/bin") (path-ancestors "/private/etc/ssl") (path-ancestors "/private/var/select") (path-ancestors "/private/var/db/timezone") (path-ancestors "/dev/fd"))
+; the programs of the job, and no other one
+(allow process-info* signal (target same-sandbox))
+; node and java write code and run it
 (allow dynamic-code-generation)
-
-; the folder of the job, and nothing beside it
-(allow process-exec* file-read* file-write* file-map-executable (subpath (param "JOB")))
-; sockets that are files in that folder
-(allow network-bind network-inbound network-outbound (subpath (param "JOB")))
-; what azci puts there between two steps
-(deny file-write* (subpath (param "SEEN")))
 "#;
+
+/// What a job may do in a folder of its own.
+static OWN: &str = "process-exec* file-read* file-write* file-test-existence file-map-executable file-lock file-link file-clone";
+
+/// The services of macOS that a job may ask, each with the message that showed the need. All others are closed. The list is empty until a tool has shown
+/// one: the tools of a job run once in a form of this profile that allows all and reports what no line names (`(allow (with report) default)`).
+/// The first text is the name of the service, the second says which tool needs it and what the system said without it.
+static SERVICES: &[(&str, &str)] = &[];
 
 /// What no rule before it opens again.
 static LAST: &str = "(deny file-write-setugid)\n";
 
 /// The text of the profile.
 pub fn text(reach: &Reach) -> String {
-    let mut text = START.to_string();
-    for number in 0..reach.temporary.len() {
-        text.push_str(&format!("(allow process-exec* file-read* file-write* file-map-executable (subpath (param \"TEMPORARY{number}\")))\n"));
+    let mut text = format!("{START}{JOB}");
+    for (name, needed) in SERVICES {
+        text.push_str(&format!("; {needed}\n(allow mach-lookup (global-name \"{name}\"))\n"));
     }
+    // the folder of the job and the ones for its temporary files. A socket can be a file in the first
+    let folders = std::iter::once("JOB".to_string()).chain((0..reach.temporary.len()).map(|number| format!("TEMPORARY{number}")));
+    folders.for_each(|name| text.push_str(&format!("(allow {OWN} (subpath (param \"{name}\")))\n")));
+    text.push_str("(allow network-bind network-inbound network-outbound (subpath (param \"JOB\")))\n");
+    text.push_str(SOCKETS);
+    // what azci puts there between two steps
+    text.push_str("(deny file-write* (subpath (param \"SEEN\")))\n");
     match reach.net {
         Net::Closed => {}
         // a rule for an address knows the names `localhost` and `*` only

@@ -23,6 +23,7 @@ mod lock_linux;
 mod may;
 pub mod offers;
 pub mod process;
+pub mod profile_mac;
 mod sys_process;
 #[cfg(target_os = "linux")]
 mod sys_linux;
