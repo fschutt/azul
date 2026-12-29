@@ -603,18 +603,7 @@ fn scannable(path: &Path) -> bool {
 /// (examples/c/azul.h, examples/lua/azul.lua). Those are outputs, not written
 /// examples. Git already knows which files a human wrote, so ask it.
 fn tracked_files(project_root: &Path) -> Result<HashSet<String>, String> {
-    let out = std::process::Command::new("git")
-        .args(["ls-files", "-z"])
-        .current_dir(project_root)
-        .output()
-        .map_err(|e| format!("could not run `git ls-files`: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "`git ls-files` failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
+    Ok(crate::tool::git(project_root, ["ls-files", "-z"])?
         .split('\0')
         .filter(|s| !s.is_empty())
         .map(str::to_string)

@@ -54,7 +54,15 @@
 //!
 //! These need credentials this command does not have, so it stops at the ad-hoc signature.
 
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
+
+use crate::tool;
 
 /// What goes into the bundle's `Info.plist` and its directory name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -773,28 +781,21 @@ fn user_path(project_root: &Path, p: &Path) -> PathBuf {
     project_root.join(p)
 }
 
-fn run(cmd: &mut std::process::Command) -> anyhow::Result<()> {
-    let shown = format!("{cmd:?}");
-    let status = cmd
-        .status()
-        .map_err(|e| anyhow::anyhow!("could not start {shown}: {e}"))?;
-    if !status.success() {
-        anyhow::bail!("{shown} failed ({status})");
-    }
-    Ok(())
+/// Runs a tool of Apple or a script of the repository. What it prints appears at the terminal.
+fn run(program: &str, words: &[&OsStr]) -> anyhow::Result<()> {
+    tool::done(program, tool::step(Program::named(program), words)).map_err(anyhow::Error::msg)
+}
+
+/// An ad-hoc signature: it names nobody, and macOS starts the program on this computer.
+fn sign(file: &Path) -> anyhow::Result<()> {
+    run("codesign", &["--force".as_ref(), "--sign".as_ref(), "-".as_ref(), file.as_os_str()])
 }
 
 /// `otool -L <file>`.
 fn otool_l(file: &Path) -> anyhow::Result<String> {
-    let listing = std::process::Command::new("otool")
-        .arg("-L")
-        .arg(file)
-        .output()
-        .map_err(|e| anyhow::anyhow!("otool (Xcode command line tools) could not run: {e}"))?;
-    if !listing.status.success() {
-        anyhow::bail!("otool -L {} failed", file.display());
-    }
-    Ok(String::from_utf8_lossy(&listing.stdout).into_owned())
+    let words = [OsStr::new("-L"), file.as_os_str()];
+    let otool = Run::new(Program::on_path("otool"), words, Env::ours(&[SYSTEM, &["DEVELOPER_DIR"]]), Time::AtMost(Duration::from_secs(60)));
+    tool::text("otool", otool).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))
 }
 
 /// The file a planned dylib is copied from: its absolute reference, or - for
@@ -883,7 +884,7 @@ fn bundle_macos(
     settings: &crate::settings::ToolSettings,
     args: &[&str],
 ) -> anyhow::Result<()> {
-    use std::{fs, process::Command};
+    use std::fs;
 
     let a = parse_args(args)?;
     let Some(spec_arg) = a.spec.as_deref() else {
@@ -1039,11 +1040,9 @@ fn bundle_macos(
     fs::copy(&exe_src, &paths.executable)?;
     if identity.is_some() {
         // The writer of the release builds: one list of what a permission is called on macOS, one way an icon is drawn.
-        run(Command::new("python3")
-            .arg(target.workspace_root.join("scripts").join("app_bundle.py"))
-            .arg("macos-files")
-            .arg(&target.manifest_dir)
-            .arg(&paths.contents))?;
+        let script = target.workspace_root.join("scripts").join("app_bundle.py");
+        let words = [script.as_os_str(), "macos-files".as_ref(), target.manifest_dir.as_os_str(), paths.contents.as_os_str()];
+        run("python3", &words)?;
     } else {
         fs::write(&paths.info_plist, info_plist(&spec))?;
         fs::write(paths.contents.join("PkgInfo"), "APPL????")?;
@@ -1068,11 +1067,8 @@ fn bundle_macos(
         let dest = paths.frameworks.join(&dylib.name);
         fs::copy(&source, &dest)?;
         make_writable(&dest)?;
-        if let Err(e) = run(Command::new("install_name_tool")
-            .arg("-id")
-            .arg(relinked_reference(&dylib.name))
-            .arg(&dest))
-        {
+        let id = relinked_reference(&dylib.name);
+        if let Err(e) = run("install_name_tool", &["-id".as_ref(), id.as_ref(), dest.as_os_str()]) {
             println!("[bundle] WARN could not set the install name of {} ({e})", dylib.name);
         }
         bundled.push(dylib.name.clone());
@@ -1092,12 +1088,8 @@ fn bundle_macos(
             RelinkFile::Dylib(name) if bundled.contains(name) => paths.frameworks.join(name),
             RelinkFile::Dylib(_) => continue,
         };
-        if let Err(e) = run(Command::new("install_name_tool")
-            .arg("-change")
-            .arg(&relink.from)
-            .arg(&relink.to)
-            .arg(&file))
-        {
+        let words = ["-change".as_ref(), relink.from.as_ref(), relink.to.as_ref(), file.as_os_str()];
+        if let Err(e) = run("install_name_tool", &words) {
             println!(
                 "[bundle] WARN could not point {} at the bundled {target_name} ({e}); it keeps \
                  loading {}",
@@ -1110,17 +1102,13 @@ fn bundle_macos(
     // Ad-hoc signatures, inside out: every dylib, then the bundle (which
     // signs the main executable). Never --deep (deprecated for signing).
     for name in &bundled {
-        run(Command::new("codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(paths.frameworks.join(name)))?;
+        sign(&paths.frameworks.join(name))?;
     }
-    run(Command::new("codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&paths.app))?;
+    sign(&paths.app)?;
 
     if a.no_register {
         println!("[bundle] not registered (--no-register): open it once from Finder first");
-    } else if let Err(e) = run(Command::new(LSREGISTER).arg("-f").arg(&paths.app)) {
+    } else if let Err(e) = run(LSREGISTER, &["-f".as_ref(), paths.app.as_os_str()]) {
         println!(
             "[bundle] WARN LaunchServices registration failed ({e}); opening the app once \
              from Finder registers it too"

@@ -6,13 +6,16 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    ffi::OsStr,
     fs,
     io::{BufRead, Write},
     path::{Path, PathBuf},
-    process::Command,
 };
 
+use azlin_run_program::{Cap, Output, Program};
 use image::GenericImageView;
+
+use crate::tool;
 
 /// Persistent temp directory for git worktree
 const TEMP_DIR_NAME: &str = "azul-regression-worktree";
@@ -220,33 +223,13 @@ fn get_or_create_temp_dir(config: &RegressionConfig) -> anyhow::Result<PathBuf> 
     // Clone the repository
     println!("  Cloning repository to temp directory (this may take a while)...");
 
-    let output = Command::new("git")
-        .args([
-            "clone",
-            "--no-checkout",
-            "--shared",
-            config.azul_root.to_str().unwrap(),
-            temp_base.to_str().unwrap(),
-        ])
-        .output()?;
-
-    if !output.status.success() {
-        // Try without --shared for compatibility
-        let output = Command::new("git")
-            .args([
-                "clone",
-                "--no-checkout",
-                config.azul_root.to_str().unwrap(),
-                temp_base.to_str().unwrap(),
-            ])
-            .output()?;
-
-        if !output.status.success() {
-            return Err(anyhow::anyhow!(
-                "Failed to clone repository: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
+    let (from, to) = (config.azul_root.as_os_str(), temp_base.as_os_str());
+    let clone = [OsStr::new("clone"), OsStr::new("--no-checkout")];
+    let shared = clone.into_iter().chain([OsStr::new("--shared"), from, to]);
+    if tool::git(&config.azul_root, shared).is_err() {
+        // a git that cannot share the objects copies them
+        tool::git(&config.azul_root, clone.into_iter().chain([from, to]))
+            .map_err(|e| anyhow::anyhow!("Failed to clone repository: {e}"))?;
     }
 
     println!("  Clone complete.");
@@ -258,31 +241,24 @@ fn resolve_refs(config: &RegressionConfig) -> anyhow::Result<Vec<CommitInfo>> {
     let mut commits = Vec::new();
 
     for git_ref in &config.refs {
-        // Use %x00 as delimiter to handle multi-line body
-        let output = Command::new("git")
-            .current_dir(&config.azul_root)
-            .args([
-                "log",
-                "-1",
-                "--format=%H%x00%h%x00%s%x00%b%x00%ci%x00%an",
-                git_ref,
-            ])
-            .output()?;
-
-        if !output.status.success() {
-            println!("  Warning: Could not resolve ref '{}', skipping", git_ref);
-            continue;
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let line = stdout.trim();
-
-        if let Some(commit) = parse_commit_line(line) {
+        let line = match commit_line(git_ref, &config.azul_root) {
+            Ok(line) => line,
+            Err(e) => {
+                println!("  Warning: Could not resolve ref '{git_ref}', skipping ({e})");
+                continue;
+            }
+        };
+        if let Some(commit) = parse_commit_line(line.trim()) {
             commits.push(commit);
         }
     }
 
     Ok(commits)
+}
+
+/// The commit in one line, its parts separated by zero bytes, because its message can have several lines.
+fn commit_line(commit_ref: &str, azul_root: &Path) -> Result<String, String> {
+    tool::git(azul_root, ["log", "-1", "--format=%H%x00%h%x00%s%x00%b%x00%ci%x00%an", commit_ref])
 }
 
 /// Parse a git log line into CommitInfo
@@ -403,24 +379,7 @@ fn collect_processed_commits(
 
 /// Fetch commit info directly from git
 fn fetch_commit_info_from_git(commit_ref: &str, azul_root: &Path) -> Option<CommitInfo> {
-    let output = Command::new("git")
-        .current_dir(azul_root)
-        .args([
-            "log",
-            "-1",
-            "--format=%H%x00%h%x00%s%x00%b%x00%ci%x00%an",
-            commit_ref,
-        ])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let line = stdout.trim();
-    parse_commit_line(line)
+    parse_commit_line(commit_line(commit_ref, azul_root).ok()?.trim())
 }
 
 /// Process a single commit
@@ -458,16 +417,8 @@ fn process_commit(
     print!("│  [checkout] ");
     std::io::stdout().flush()?;
 
-    let output = Command::new("git")
-        .current_dir(temp_dir)
-        .args(["checkout", "--force", &commit.hash])
-        .output()?;
-
-    if !output.status.success() {
-        let err = format!(
-            "Checkout failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if let Err(e) = tool::git(temp_dir, ["checkout", "--force", &commit.hash]) {
+        let err = format!("Checkout failed: {e}");
         println!("failed");
         fs::write(commit_dir.join("BUILD_ERROR.txt"), &err)?;
         println!("└─ Skipped (checkout error)\n");
@@ -483,17 +434,17 @@ fn process_commit(
 
     // Run: cargo run --release -p azul-doc -- reftest
     // This builds azul-doc and runs all reftests in /doc/working
-    let output = Command::new("cargo")
-        .current_dir(temp_dir)
-        .args(["run", "--release", "-p", "azul-doc", "--", "reftest"])
-        .env("CARGO_TERM_COLOR", "never")
-        .output()?;
+    let words = ["run", "--release", "-p", "azul-doc", "--", "reftest"];
+    let ran = tool::step(Program::on_path("cargo"), words)
+        .folder(temp_dir)
+        .variable("CARGO_TERM_COLOR", "never")
+        .out(Output::Kept(Cap::last(16 << 20)))
+        .err(Output::Kept(Cap::last(16 << 20)))
+        .run()?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+    if !ran.went_well() {
         // Combine stderr and stdout for error info
-        let combined = format!("{}\n{}", stderr, stdout);
+        let combined = format!("{}\n{}", ran.err.text(), ran.out.text());
         let error_summary: String = combined
             .lines()
             .filter(|l| l.contains("error[") || l.contains("error:") || l.contains("FAILED"))
@@ -1180,45 +1131,21 @@ fn generate_diff_report(
             // Show git diff for layout directory
             println!("GIT diff (layout/):");
             println!("```diff");
-            let git_diff = std::process::Command::new("git")
-                .args([
-                    "diff",
-                    "--stat",
-                    &format!("{}..{}", prev_c.short_hash, curr_c.short_hash),
-                    "--",
-                    "layout/",
-                ])
-                .current_dir(azul_root)
-                .output();
-
-            if let Ok(output) = git_diff {
-                let diff_stat = String::from_utf8_lossy(&output.stdout);
-                if !diff_stat.trim().is_empty() {
-                    println!("{}", diff_stat.trim());
-                }
-            }
-
-            // Get full git diff
-            let git_diff_full = std::process::Command::new("git")
-                .args([
-                    "diff",
-                    &format!("{}..{}", prev_c.short_hash, curr_c.short_hash),
-                    "--",
-                    "layout/",
-                ])
-                .current_dir(azul_root)
-                .output();
-
-            if let Ok(output) = git_diff_full {
-                let diff_content = String::from_utf8_lossy(&output.stdout);
-                print!("{}", diff_content);
-            }
+            print!("{}", diff_of_layout(azul_root, &prev_c.short_hash, &curr_c.short_hash));
             println!("```");
             println!();
         }
     }
 
     Ok(())
+}
+
+/// What changed in `layout/` between two commits: first how much in which file, then the changes themselves.
+fn diff_of_layout(azul_root: &Path, from: &str, to: &str) -> String {
+    let range = format!("{from}..{to}");
+    let changes = tool::git(azul_root, ["diff", "--stat", &range, "--", "layout/"])
+        .and_then(|stat| Ok(format!("{}\n{}", stat.trim(), tool::git(azul_root, ["diff", &range, "--", "layout/"])?)));
+    changes.unwrap_or_else(|e| format!("the changes are not known: {e}\n"))
 }
 
 /// Diff two results.json files and return a list of changes
@@ -1979,39 +1906,7 @@ fn generate_diff_report_string(
             // Show git diff for layout directory
             output.push_str("GIT DIFF (layout/):\n");
             output.push_str("```diff\n");
-            let git_diff = std::process::Command::new("git")
-                .args([
-                    "diff",
-                    "--stat",
-                    &format!("{}..{}", prev_c.short_hash, curr_c.short_hash),
-                    "--",
-                    "layout/",
-                ])
-                .current_dir(azul_root)
-                .output();
-
-            if let Ok(git_output) = git_diff {
-                let diff_stat = String::from_utf8_lossy(&git_output.stdout);
-                if !diff_stat.trim().is_empty() {
-                    output.push_str(&format!("{}\n", diff_stat.trim()));
-                }
-            }
-
-            // Get full git diff
-            let git_diff_full = std::process::Command::new("git")
-                .args([
-                    "diff",
-                    &format!("{}..{}", prev_c.short_hash, curr_c.short_hash),
-                    "--",
-                    "layout/",
-                ])
-                .current_dir(azul_root)
-                .output();
-
-            if let Ok(git_output) = git_diff_full {
-                let diff_content = String::from_utf8_lossy(&git_output.stdout);
-                output.push_str(&diff_content);
-            }
+            output.push_str(&diff_of_layout(azul_root, &prev_c.short_hash, &curr_c.short_hash));
             output.push_str("```\n\n");
         }
     }

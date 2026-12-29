@@ -14,13 +14,15 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::Path,
-    process::Command,
 };
 
 use rayon::prelude::*;
 
 use super::style_guard::{self, Tok, TokKind};
-use crate::autofix::type_index::{TypeDefKind, TypeDefinition, TypeIndex};
+use crate::{
+    autofix::type_index::{TypeDefKind, TypeDefinition, TypeIndex},
+    tool,
+};
 
 /// Upper bound for one file's context section; past it, lists are cut short.
 const MAX_CONTEXT_BYTES: usize = 12_000;
@@ -159,12 +161,7 @@ impl RepoContext {
             None => None,
         };
         let index = TypeIndex::build(project_root, false).map_err(|e| format!("type index: {e}"))?;
-        let out = Command::new("git")
-            .args(["ls-files", "-z", "--", "*.rs"])
-            .current_dir(project_root)
-            .output()
-            .map_err(|e| format!("git ls-files: {e}"))?;
-        let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        let mut files: Vec<String> = tool::git(project_root, ["ls-files", "-z", "--", "*.rs"])?
             .split('\0')
             .filter(|p| !p.is_empty())
             .map(str::to_string)

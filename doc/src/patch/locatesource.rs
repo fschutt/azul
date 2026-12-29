@@ -1,14 +1,18 @@
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
-    process::Command,
+    time::Duration,
 };
 
+use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
 use quote::ToTokens;
 use syn::File;
 
 // Import from the patch module
-use crate::patch::parser::{self, SymbolInfo, SymbolType};
+use crate::{
+    patch::parser::{self, SymbolInfo, SymbolType},
+    tool,
+};
 
 // --- Error Type ---
 #[derive(Debug)]
@@ -128,23 +132,13 @@ pub fn get_cargo_metadata(project_root: &Path) -> Result<CargoMetadata> {
     }
 
     // Normal execution - no need for cargo check, metadata works fine without it
-    let output = Command::new("cargo")
-        .arg("metadata")
-        .arg("--no-deps")
-        .arg("--format-version=1")
-        .current_dir(project_root)
-        .output()
-        .map_err(|e| SourceRetrieverError::Io(e, Some(PathBuf::from("cargo metadata command"))))?;
+    let words = ["metadata", "--no-deps", "--format-version=1"];
+    let toolchain: &[&str] = &["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_TARGET_DIR"];
+    let limit = Time::AtMost(Duration::from_secs(120));
+    let run = Run::new(Program::on_path("cargo"), words, Env::ours(&[SYSTEM, toolchain]), limit).folder(project_root);
+    let output = tool::text("cargo metadata", run).map_err(SourceRetrieverError::CargoMetadataError)?;
 
-    if !output.status.success() {
-        return Err(SourceRetrieverError::CargoMetadataError(format!(
-            "status: {}, stderr: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-
-    serde_json::from_slice(&output.stdout)
+    serde_json::from_str(&output)
         .map_err(|e| SourceRetrieverError::CargoMetadataError(format!("JSON parse error: {}", e)))
 }
 

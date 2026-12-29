@@ -97,17 +97,20 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::Mutex,
+    time::Duration,
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
+use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
 use azul_layout::e2e::{
     closed_param_values, load_e2e_tests, mounted_nodes_with, parse_debug_event, render_report,
     DebugEvent, E2eTest, E2eTestResult, MountedKind, MountedNode, CLOSED_STRING_PARAMS,
     DEAD_CONTROL_MARKER, STALE_SCREEN_MARKER,
 };
 use azul_layout::e2e::CALLBACK_API_OPS;
+
+use crate::tool;
 
 /// Relative path of the file that DEFINES the e2e schema. Single source of truth.
 // MUST be the copy that `azul-doc e2e` actually EXECUTES (azul_layout::e2e), not
@@ -3051,15 +3054,8 @@ const CORPUS_TXT: &str = "scripts/E2E_TESTS.txt";
 /// Makes the corpus from the engine's sources: `scripts/gen_e2e_cases.py`.
 fn write_corpus(project_root: &Path) -> Result<()> {
     println!("gen-e2e: {CORPUS_TXT} is not there: scripts/gen_e2e_cases.py writes it");
-    let status = std::process::Command::new("python3")
-        .arg(project_root.join("scripts/gen_e2e_cases.py"))
-        .current_dir(project_root)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .context("gen-e2e: python3 did not start")?;
-    if !status.success() {
-        bail!("gen-e2e: scripts/gen_e2e_cases.py ended with {status}");
-    }
+    let script = tool::python(project_root, ["scripts/gen_e2e_cases.py"], Duration::from_secs(600));
+    tool::text("scripts/gen_e2e_cases.py", script).map_err(|e| anyhow!("gen-e2e: {e}"))?;
     Ok(())
 }
 
@@ -4965,42 +4961,25 @@ fn claude_http(
     unreachable!("retry loop always returns or bails")
 }
 
+/// A scenario is written or reviewed in some minutes.
+const LONGEST_ANSWER: Duration = Duration::from_secs(3600);
+
 /// The one place `claude -p` is spawned. Both the generator fleet and the single
 /// reviewer go through it, so the flags (and the rate-limit hazard) cannot drift
 /// apart.
 fn claude(prompt: &str, model: &str, effort: &str) -> Result<String> {
-    let out = Command::new("claude")
-        .arg("-p")
-        .arg(prompt)
-        .arg("--model")
-        .arg(model)
-        .arg("--effort")
-        .arg(effort)
-        .arg("--permission-mode")
-        .arg("bypassPermissions")
-        .arg("--output-format")
-        .arg("text")
-        .stdin(Stdio::null())
-        .output()
-        .context("failed to spawn `claude`")?;
-
-    if !out.status.success() {
-        bail!("claude exited with {}", out.status);
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let words = [
+        "-p", prompt, "--model", model, "--effort", effort, "--permission-mode", "bypassPermissions", "--output-format", "text",
+    ];
+    let person = Env::WholeOfThePerson { because: "the agent works with the login and the tools of the person" };
+    // it stays in the session of the terminal, so that Ctrl+C ends it too
+    let agent = Run::new(Program::on_path("claude"), words, person, Time::AtMost(LONGEST_ANSWER)).may_ask_at_the_terminal();
+    tool::text("claude", agent).map_err(|e| anyhow!(e))
 }
 
 fn which_claude() -> Result<()> {
-    let ok = Command::new("claude")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
-        bail!("gen-e2e: the `claude` CLI is not on PATH");
-    }
+    let version = Run::new(Program::on_path("claude"), ["--version"], Env::ours(&[SYSTEM]), Time::AtMost(Duration::from_secs(30)));
+    tool::text("claude", version).map_err(|e| anyhow!("gen-e2e: {e}"))?;
     Ok(())
 }
 

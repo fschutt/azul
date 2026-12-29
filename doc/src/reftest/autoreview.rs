@@ -9,13 +9,20 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{atomic::Ordering, Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use super::{comment_context, rewrite_source};
-use crate::spec::executor::{self, AgentResult, SHUTDOWN_REQUESTED};
+use azlin_run_program::{End, Env, Program, Run, Time, SYSTEM};
+
+use super::{
+    agent::{self, Job, OnError},
+    comment_context, rewrite_source,
+};
+use crate::{
+    spec::executor::{self, AgentResult, SHUTDOWN_REQUESTED},
+    tool,
+};
 
 // ── Configuration ──────────────────────────────────────────────────────
 
@@ -643,45 +650,8 @@ fn run_smallfixes_agent(
     model: Option<&str>,
     on_progress: &dyn Fn(&str),
 ) -> AgentResult {
-    let taken_path = prompt_path.with_extension("md.taken");
-    let result_path = prompt_path.with_extension("md.result");
-    let done_path = prompt_path.with_extension("md.done");
-    let failed_path = prompt_path.with_extension("md.failed");
-
-    let prompt_text = match fs::read_to_string(prompt_path) {
-        Ok(c) => c,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to read prompt: {}", e)),
-            }
-        }
-    };
-
-    let result_file = match fs::File::create(&result_path) {
-        Ok(f) => f,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to create .result file: {}", e)),
-            }
-        }
-    };
-    let result_file_err = match result_file.try_clone() {
-        Ok(f) => f,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to clone file handle: {}", e)),
-            }
-        }
-    };
-
     // Allow Edit (for source + report), but block compilation and MCP.
-    let mut cmd_args: Vec<&str> = vec![
+    let mut words: Vec<String> = [
         "-p",
         "--dangerously-skip-permissions",
         "--verbose",
@@ -705,159 +675,22 @@ fn run_smallfixes_agent(
         "mcp__*",
         "--disallowedTools",
         "rust-analyzer-lsp",
-    ];
+    ]
+    .map(String::from)
+    .to_vec();
     if let Some(m) = model {
-        cmd_args.push("--model");
-        cmd_args.push(m);
+        words.extend(["--model".to_string(), m.to_string()]);
     }
-
-    let mut child = match Command::new("claude")
-        .args(&cmd_args)
-        .env_remove(crate::settings::CLAUDECODE)
-        .current_dir(project_root)
-        .stdin(Stdio::piped())
-        .stdout(result_file)
-        .stderr(result_file_err)
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to spawn claude: {}", e)),
-            }
-        }
+    let job = Job {
+        folder: project_root,
+        slot: slot_index,
+        prompt: prompt_path,
+        timeout,
+        words: &words,
+        action: "SMALL_FIXES",
+        on_error: OnError::ResultCounts,
     };
-
-    let pid = child.id();
-    if let Err(e) = executor::write_taken_file(&taken_path, slot_index, pid) {
-        let _ = child.kill();
-        return AgentResult {
-            success: false,
-            patches: 0,
-            error: Some(e),
-        };
-    }
-
-    // Send prompt via stdin then close
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt_text.as_bytes());
-    }
-
-    let progress_path = prompt_path.with_extension("md.progress");
-
-    // Poll loop
-    let start = Instant::now();
-    let exit_status = loop {
-        if SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&taken_path);
-            let _ = fs::remove_file(&progress_path);
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some("Shutdown requested".into()),
-            };
-        }
-
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = fs::remove_file(&taken_path);
-                    let _ = fs::remove_file(&progress_path);
-                    let partial = fs::read_to_string(&result_path).unwrap_or_default();
-                    let _ = fs::write(
-                        &failed_path,
-                        format!(
-                            "Agent timed out after {}s\nslot={}\n\n--- PARTIAL OUTPUT ---\n{}",
-                            timeout.as_secs(),
-                            slot_index,
-                            partial,
-                        ),
-                    );
-                    return AgentResult {
-                        success: false,
-                        patches: 0,
-                        error: Some("Timeout".into()),
-                    };
-                }
-                let elapsed = start.elapsed().as_secs();
-                let activity = executor::read_stream_json_activity(&result_path);
-                let status_line = format!(
-                    "{}:{:02} | {}",
-                    elapsed / 60,
-                    elapsed % 60,
-                    if activity.is_empty() {
-                        "working..."
-                    } else {
-                        &activity
-                    },
-                );
-                on_progress(&status_line);
-                let _ = fs::write(&progress_path, &status_line);
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&taken_path);
-                let _ = fs::remove_file(&progress_path);
-                let _ = fs::write(&failed_path, format!("Wait error: {}\n", e));
-                return AgentResult {
-                    success: false,
-                    patches: 0,
-                    error: Some(format!("Wait error: {}", e)),
-                };
-            }
-        }
-    };
-
-    let _ = fs::remove_file(&progress_path);
-    let _ = fs::remove_file(&taken_path);
-
-    // Check result — treat exit code 1 as success if the agent produced output
-    // (claude CLI often exits 1 after context compression).
-    let result_content = executor::extract_result_text(&result_path);
-    let elapsed = start.elapsed();
-
-    if !exit_status.success() && result_content.trim().is_empty() {
-        let code = exit_status.code().unwrap_or(-1);
-        let _ = fs::write(
-            &failed_path,
-            format!(
-                "Agent exited with code {}\nelapsed_secs={}\nslot={}\n\n--- AGENT OUTPUT ---\n{}",
-                code,
-                elapsed.as_secs(),
-                slot_index,
-                result_content,
-            ),
-        );
-        return AgentResult {
-            success: false,
-            patches: 0,
-            error: Some(format!("Exit code {}", code)),
-        };
-    }
-
-    // Success (or exit-1-with-output, which we treat as success)
-    let _ = fs::write(
-        &done_path,
-        format!(
-            "action=SMALL_FIXES\nslot={}\nelapsed_secs={}\n\n--- AGENT OUTPUT ---\n{}",
-            slot_index,
-            elapsed.as_secs(),
-            result_content,
-        ),
-    );
-
-    AgentResult {
-        success: true,
-        patches: 0,
-        error: None,
-    }
+    agent::run(&job, &|| Ok(String::new()), on_progress)
 }
 
 // ── Review-agent runner (no worktree) ──────────────────────────────────
@@ -920,212 +753,16 @@ fn run_review_agent(
     accept: &dyn Fn() -> Result<String, String>,
     on_progress: &dyn Fn(&str),
 ) -> AgentResult {
-    let taken_path = prompt_path.with_extension("md.taken");
-    let result_path = prompt_path.with_extension("md.result");
-    let done_path = prompt_path.with_extension("md.done");
-    let failed_path = prompt_path.with_extension("md.failed");
-
-    // Read prompt text
-    let prompt_text = match fs::read_to_string(prompt_path) {
-        Ok(c) => c,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to read prompt: {}", e)),
-            }
-        }
+    let job = Job {
+        folder: project_root,
+        slot: slot_index,
+        prompt: prompt_path,
+        timeout,
+        words: cli_args,
+        action,
+        on_error: OnError::Failed,
     };
-
-    // Open result file
-    let result_file = match fs::File::create(&result_path) {
-        Ok(f) => f,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to create .result file: {}", e)),
-            }
-        }
-    };
-    let result_file_err = match result_file.try_clone() {
-        Ok(f) => f,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to clone file handle: {}", e)),
-            }
-        }
-    };
-
-    let mut child = match Command::new("claude")
-        .args(cli_args)
-        .env_remove(crate::settings::CLAUDECODE)
-        .current_dir(project_root)
-        .stdin(Stdio::piped())
-        .stdout(result_file)
-        .stderr(result_file_err)
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to spawn claude: {}", e)),
-            }
-        }
-    };
-
-    let pid = child.id();
-    if let Err(e) = executor::write_taken_file(&taken_path, slot_index, pid) {
-        let _ = child.kill();
-        return AgentResult {
-            success: false,
-            patches: 0,
-            error: Some(e),
-        };
-    }
-
-    // Send prompt via stdin then close
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt_text.as_bytes());
-    }
-
-    let progress_path = prompt_path.with_extension("md.progress");
-
-    // Poll loop
-    let start = Instant::now();
-    let exit_status = loop {
-        if SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&taken_path);
-            let _ = fs::remove_file(&progress_path);
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some("Shutdown requested".into()),
-            };
-        }
-
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = fs::remove_file(&taken_path);
-                    let _ = fs::remove_file(&progress_path);
-                    let partial = fs::read_to_string(&result_path).unwrap_or_default();
-                    let _ = fs::write(
-                        &failed_path,
-                        format!(
-                            "Agent timed out after {}s\nslot={}\n\n--- PARTIAL OUTPUT ---\n{}",
-                            timeout.as_secs(),
-                            slot_index,
-                            partial,
-                        ),
-                    );
-                    return AgentResult {
-                        success: false,
-                        patches: 0,
-                        error: Some("Timeout".into()),
-                    };
-                }
-                let elapsed = start.elapsed().as_secs();
-                let activity = executor::read_stream_json_activity(&result_path);
-                let status_line = format!(
-                    "{}:{:02} | {}",
-                    elapsed / 60,
-                    elapsed % 60,
-                    if activity.is_empty() {
-                        "working..."
-                    } else {
-                        &activity
-                    },
-                );
-                on_progress(&status_line);
-                let _ = fs::write(&progress_path, &status_line);
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&taken_path);
-                let _ = fs::remove_file(&progress_path);
-                let _ = fs::write(&failed_path, format!("Wait error: {}\n", e));
-                return AgentResult {
-                    success: false,
-                    patches: 0,
-                    error: Some(format!("Wait error: {}", e)),
-                };
-            }
-        }
-    };
-
-    let _ = fs::remove_file(&progress_path);
-    let _ = fs::remove_file(&taken_path);
-
-    if !exit_status.success() {
-        let code = exit_status.code().unwrap_or(-1);
-        let result_content = executor::extract_result_text(&result_path);
-        let elapsed = start.elapsed();
-        let _ = fs::write(
-            &failed_path,
-            format!(
-                "Agent exited with code {}\nelapsed_secs={}\nslot={}\n\n--- AGENT OUTPUT ---\n{}",
-                code,
-                elapsed.as_secs(),
-                slot_index,
-                result_content,
-            ),
-        );
-        return AgentResult {
-            success: false,
-            patches: 0,
-            error: Some(format!("Exit code {}", code)),
-        };
-    }
-
-    let result_content = executor::extract_result_text(&result_path);
-    let elapsed = start.elapsed();
-    let note = match accept() {
-        Ok(note) => note,
-        Err(why) => {
-            let _ = fs::write(
-                &failed_path,
-                format!(
-                    "{}\nelapsed_secs={}\nslot={}\n\n--- AGENT OUTPUT ---\n{}",
-                    why,
-                    elapsed.as_secs(),
-                    slot_index,
-                    result_content,
-                ),
-            );
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(why),
-            };
-        }
-    };
-    let _ = fs::write(
-        &done_path,
-        format!(
-            "action={}\nslot={}\nelapsed_secs={}\n{}\n\n--- AGENT OUTPUT ---\n{}",
-            action,
-            slot_index,
-            elapsed.as_secs(),
-            note,
-            result_content,
-        ),
-    );
-
-    AgentResult {
-        success: true,
-        patches: 0,
-        error: None,
-    }
+    agent::run(&job, accept, on_progress)
 }
 
 // ── Cargo / rust-analyzer kill loop ───────────────────────────────────
@@ -1152,7 +789,8 @@ fn spawn_cargo_kill_loop() -> std::thread::JoinHandle<()> {
                 "ra-multiplex",
                 "ra_multiplex",
             ] {
-                let _ = Command::new("pkill").arg("-9").arg(proc).output();
+                let pkill = Run::new(Program::on_path("pkill"), ["-9", *proc], Env::ours(&[SYSTEM]), Time::AtMost(Duration::from_secs(5)));
+                let _ = pkill.run(); // drop: it is tried again in five seconds
             }
             std::thread::sleep(Duration::from_secs(5));
         }
@@ -2119,46 +1757,9 @@ fn run_midlevel_agent(
     model: Option<&str>,
     on_progress: &dyn Fn(&str),
 ) -> AgentResult {
-    let taken_path = prompt_path.with_extension("md.taken");
-    let result_path = prompt_path.with_extension("md.result");
-    let done_path = prompt_path.with_extension("md.done");
-    let failed_path = prompt_path.with_extension("md.failed");
-
-    let prompt_text = match fs::read_to_string(prompt_path) {
-        Ok(c) => c,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to read prompt: {}", e)),
-            }
-        }
-    };
-
-    let result_file = match fs::File::create(&result_path) {
-        Ok(f) => f,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to create .result file: {}", e)),
-            }
-        }
-    };
-    let result_file_err = match result_file.try_clone() {
-        Ok(f) => f,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to clone file handle: {}", e)),
-            }
-        }
-    };
-
     // Compilation is ALLOWED for midlevel-fixes.
     // Only block MCP / LSP leaks.
-    let mut cmd_args: Vec<&str> = vec![
+    let mut words: Vec<String> = [
         "-p",
         "--dangerously-skip-permissions",
         "--verbose",
@@ -2169,154 +1770,22 @@ fn run_midlevel_agent(
         "mcp__*",
         "--disallowedTools",
         "rust-analyzer-lsp",
-    ];
+    ]
+    .map(String::from)
+    .to_vec();
     if let Some(m) = model {
-        cmd_args.push("--model");
-        cmd_args.push(m);
+        words.extend(["--model".to_string(), m.to_string()]);
     }
-
-    let mut child = match Command::new("claude")
-        .args(&cmd_args)
-        .env_remove(crate::settings::CLAUDECODE)
-        .current_dir(project_root)
-        .stdin(Stdio::piped())
-        .stdout(result_file)
-        .stderr(result_file_err)
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("Failed to spawn claude: {}", e)),
-            }
-        }
+    let job = Job {
+        folder: project_root,
+        slot: slot_index,
+        prompt: prompt_path,
+        timeout,
+        words: &words,
+        action: "MIDLEVEL_FIXES",
+        on_error: OnError::ResultCounts,
     };
-
-    let pid = child.id();
-    if let Err(e) = executor::write_taken_file(&taken_path, slot_index, pid) {
-        let _ = child.kill();
-        return AgentResult {
-            success: false,
-            patches: 0,
-            error: Some(e),
-        };
-    }
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt_text.as_bytes());
-    }
-
-    let progress_path = prompt_path.with_extension("md.progress");
-
-    let start = Instant::now();
-    let exit_status = loop {
-        if SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&taken_path);
-            let _ = fs::remove_file(&progress_path);
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some("Shutdown requested".into()),
-            };
-        }
-
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = fs::remove_file(&taken_path);
-                    let _ = fs::remove_file(&progress_path);
-                    let partial = fs::read_to_string(&result_path).unwrap_or_default();
-                    let _ = fs::write(
-                        &failed_path,
-                        format!(
-                            "Agent timed out after {}s\nslot={}\n\n--- PARTIAL OUTPUT ---\n{}",
-                            timeout.as_secs(),
-                            slot_index,
-                            partial,
-                        ),
-                    );
-                    return AgentResult {
-                        success: false,
-                        patches: 0,
-                        error: Some("Timeout".into()),
-                    };
-                }
-                let elapsed = start.elapsed().as_secs();
-                let activity = executor::read_stream_json_activity(&result_path);
-                let status_line = format!(
-                    "{}:{:02} | {}",
-                    elapsed / 60,
-                    elapsed % 60,
-                    if activity.is_empty() {
-                        "working..."
-                    } else {
-                        &activity
-                    },
-                );
-                on_progress(&status_line);
-                let _ = fs::write(&progress_path, &status_line);
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&taken_path);
-                let _ = fs::remove_file(&progress_path);
-                let _ = fs::write(&failed_path, format!("Wait error: {}\n", e));
-                return AgentResult {
-                    success: false,
-                    patches: 0,
-                    error: Some(format!("Wait error: {}", e)),
-                };
-            }
-        }
-    };
-
-    let _ = fs::remove_file(&progress_path);
-    let _ = fs::remove_file(&taken_path);
-
-    let result_content = executor::extract_result_text(&result_path);
-    let elapsed = start.elapsed();
-
-    if !exit_status.success() && result_content.trim().is_empty() {
-        let code = exit_status.code().unwrap_or(-1);
-        let _ = fs::write(
-            &failed_path,
-            format!(
-                "Agent exited with code {}\nelapsed_secs={}\nslot={}\n\n--- AGENT OUTPUT ---\n{}",
-                code,
-                elapsed.as_secs(),
-                slot_index,
-                result_content,
-            ),
-        );
-        return AgentResult {
-            success: false,
-            patches: 0,
-            error: Some(format!("Exit code {}", code)),
-        };
-    }
-
-    let _ = fs::write(
-        &done_path,
-        format!(
-            "action=MIDLEVEL_FIXES\nslot={}\nelapsed_secs={}\n\n--- AGENT OUTPUT ---\n{}",
-            slot_index,
-            elapsed.as_secs(),
-            result_content,
-        ),
-    );
-
-    AgentResult {
-        success: true,
-        patches: 0,
-        error: None,
-    }
+    agent::run(&job, &|| Ok(String::new()), on_progress)
 }
 
 // ── Subcommand: midlevel-fixes ────────────────────────────────────────
@@ -2558,13 +2027,8 @@ fn preflight_checks(
         }
         println!("  [OK] No ANTHROPIC_API_KEY set");
 
-        match Command::new("claude").arg("--version").output() {
-            Ok(o) if o.status.success() => {
-                let v = String::from_utf8_lossy(&o.stdout);
-                println!("  [OK] claude CLI: {}", v.trim());
-            }
-            _ => return Err("claude CLI not found.".into()),
-        }
+        let claude = Run::new(Program::on_path("claude"), ["--version"], Env::ours(&[SYSTEM]), Time::AtMost(Duration::from_secs(30)));
+        println!("  [OK] claude CLI: {}", tool::text("claude", claude)?.trim());
     } else {
         println!("  [skip] Agent checks skipped (--dry-run)");
     }
@@ -2877,14 +2341,8 @@ fn run_highlevel_agent(
     let safe = report_name.replace(['/', '.'], "_");
     let result_path = work_dir.join(format!("{}.result", safe));
 
-    let result_file =
-        fs::File::create(&result_path).map_err(|e| format!("create result file: {}", e))?;
-    let result_file_err = result_file
-        .try_clone()
-        .map_err(|e| format!("clone file handle: {}", e))?;
-
     // Read-only: block all edits, MCP/LSP leaks, and any git/cargo mutation.
-    let cmd_args: Vec<&str> = vec![
+    let words = [
         "-p",
         "--dangerously-skip-permissions",
         "--verbose",
@@ -2912,61 +2370,22 @@ fn run_highlevel_agent(
         "Bash(cargo*)",
     ];
 
-    let mut child = Command::new("claude")
-        .args(&cmd_args)
-        .env_remove(crate::settings::CLAUDECODE)
-        .current_dir(project_root)
-        .stdin(Stdio::piped())
-        .stdout(result_file)
-        .stderr(result_file_err)
-        .spawn()
-        .map_err(|e| format!("spawn claude: {}", e))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt_text.as_bytes());
-        // drop stdin to send EOF
-    }
-
-    let start = Instant::now();
-    loop {
-        if SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("shutdown requested".into());
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let text = executor::extract_result_text(&result_path);
-                if !status.success() && text.trim().is_empty() {
-                    return Err(format!(
-                        "claude exited with code {}",
-                        status.code().unwrap_or(-1)
-                    ));
-                }
-                return Ok(text);
+    let progress = |line: &str| {
+        print!("\r  {line}\x1b[K");
+        let _ = std::io::stdout().flush(); // drop: a line of progress that is not shown harms nobody
+    };
+    let (end, _) = agent::claude(project_root, words, prompt_text, &result_path, timeout, |_| Ok(()), &progress)?;
+    let text = executor::extract_result_text(&result_path);
+    match end {
+        End::Code(0) => Ok(text),
+        End::Stopped => Err("shutdown requested".to_string()),
+        End::OverTime(_) => Err(format!("claude {end}")),
+        End::Code(_) | End::Signal(_) | End::NotKnown(_) | End::Quiet(_) | End::TooMuch => {
+            if text.trim().is_empty() {
+                Err(format!("claude {end}"))
+            } else {
+                Ok(text)
             }
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("timed out after {}s", timeout.as_secs()));
-                }
-                let elapsed = start.elapsed().as_secs();
-                let activity = executor::read_stream_json_activity(&result_path);
-                print!(
-                    "\r  {:02}:{:02} | {}\x1b[K",
-                    elapsed / 60,
-                    elapsed % 60,
-                    if activity.is_empty() {
-                        "working..."
-                    } else {
-                        &activity
-                    }
-                );
-                let _ = std::io::stdout().flush();
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Err(e) => return Err(format!("wait error: {}", e)),
         }
     }
 }
@@ -2985,19 +2404,8 @@ fn append_superplan_line(path: &Path, line: &str) -> Result<(), String> {
 // ── small git helpers (summarize-highlevel) ──────────────────────────────
 
 fn git_rev_parse(project_root: &Path, refname: &str) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(["rev-parse", refname])
-        .current_dir(project_root)
-        .output()
-        .map_err(|e| format!("git rev-parse: {}", e))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git rev-parse {}: {}",
-            refname,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let sha = tool::git(project_root, ["rev-parse", refname]).map_err(|e| format!("{refname}: {e}"))?;
+    Ok(sha.trim().to_string())
 }
 
 fn git_list_tree_files(
@@ -3005,40 +2413,14 @@ fn git_list_tree_files(
     refname: &str,
     prefix: &str,
 ) -> Result<Vec<String>, String> {
-    let out = Command::new("git")
-        .args(["ls-tree", "-r", "--name-only", refname, "--", prefix])
-        .current_dir(project_root)
-        .output()
-        .map_err(|e| format!("git ls-tree: {}", e))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git ls-tree {}: {}",
-            refname,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect())
+    let listing = tool::git(project_root, ["ls-tree", "-r", "--name-only", refname, "--", prefix])
+        .map_err(|e| format!("{refname}: {e}"))?;
+    Ok(listing.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
 }
 
 fn git_show_file(project_root: &Path, refname: &str, path: &str) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(["show", &format!("{}:{}", refname, path)])
-        .current_dir(project_root)
-        .output()
-        .map_err(|e| format!("git show: {}", e))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git show {}:{}: {}",
-            refname,
-            path,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    let place = format!("{refname}:{path}");
+    tool::git(project_root, ["show", &place]).map_err(|e| format!("{place}: {e}"))
 }
 
 // ── CLI ────────────────────────────────────────────────────────────────

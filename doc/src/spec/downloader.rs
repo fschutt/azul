@@ -4,8 +4,12 @@
 
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+use azlin_run_program::{Env, Program, Run, Time, NETWORK, SYSTEM};
 
 /// Known W3C specifications with their download URLs
 pub struct SpecRegistry {
@@ -217,19 +221,10 @@ pub fn download_spec(url: &str, output_dir: &Path, filename: &str) -> Result<Pat
     println!("  [download] {} -> {}", url, filename);
 
     // Use curl command (available on macOS/Linux)
-    let output = std::process::Command::new("curl")
-        .args(["-L", "-s", "-o"])
-        .arg(&output_path)
-        .arg(url)
-        .output()
-        .map_err(|e| format!("Failed to run curl: {}", e))?;
-
-    if !output.status.success() {
-        return Err(format!(
-            "curl failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
+    // `--fail`: the page "404 Not Found" of a server is an error and no specification
+    let words = ["--fail", "-L", "-s", "-S", "-o"].map(OsStr::new).into_iter().chain([output_path.as_os_str(), OsStr::new(url)]);
+    let curl = Run::new(Program::on_path("curl"), words, Env::ours(&[SYSTEM, NETWORK]), Time::AtMost(Duration::from_secs(300)));
+    crate::tool::text("curl", curl)?;
 
     // Verify file was created and has content
     let metadata = std::fs::metadata(&output_path)

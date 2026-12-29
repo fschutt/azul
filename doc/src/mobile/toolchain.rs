@@ -14,12 +14,16 @@
 
 use std::{
     ffi::OsStr,
-    io::Write as _,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    time::Duration,
 };
 
-use crate::settings::{self, ToolSettings};
+use azlin_run_program::{Env, Input, Program, Run, Time, Zeroizing, SYSTEM};
+
+use crate::{
+    settings::{self, ToolSettings},
+    tool,
+};
 
 /// Android API level the whole toolchain pins to. Matches
 /// `scripts/build-android.sh` (`platforms/android-34`) and the manifest
@@ -339,44 +343,36 @@ fn resolve_android_home(settings: &ToolSettings, brew_prefix: Option<&Path>) -> 
         .unwrap_or_else(|| PathBuf::from("/opt/homebrew/share/android-commandlinetools"))
 }
 
-/// Run a command and return trimmed stdout, or `None` if it is missing or fails.
+/// What the tools of Android, Apple and Rust read from the environment.
+static TOOLS: &[&str] = &[
+    "ADB_SERVER_SOCKET",
+    "ANDROID_ADB_SERVER_ADDRESS",
+    "ANDROID_ADB_SERVER_PORT",
+    "ANDROID_AVD_HOME",
+    "ANDROID_EMULATOR_HOME",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "ANDROID_USER_HOME",
+    "CARGO_HOME",
+    "DEVELOPER_DIR",
+    "HOMEBREW_PREFIX",
+    "JAVA_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "SDKROOT",
+];
+
+/// A question to a tool. `simctl` takes a minute for its first answer after a start of the computer, and `adb push` sends a whole file.
+const LONGEST_ANSWER: Duration = Duration::from_secs(600);
+
+/// What a tool answers, or `None` when it is missing or fails.
 pub fn capture(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    Cmd::new(program).args(args.iter().copied()).output().ok()
 }
 
 /// Same, but with an explicit environment (Android tools need `JAVA_HOME`).
 pub fn capture_env(program: &Path, args: &[&str], env: &[(String, String)]) -> Option<String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-pub fn on_path(path: Option<&OsStr>, program: &str) -> bool {
-    Command::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-        || which(path, program).is_some()
+    Cmd::new(program.display().to_string()).args(args.iter().copied()).envs(env.to_vec()).output().ok()
 }
 
 /// `program` in one of the directories of `path` (the `PATH` of [`ToolSettings`]).
@@ -464,57 +460,34 @@ impl Cmd {
 
     /// Run it, streaming child output straight through to our own stdio.
     pub fn run(&self) -> anyhow::Result<()> {
-        let mut cmd = Command::new(&self.program);
-        cmd.args(&self.args);
-        for (k, v) in &self.env {
-            cmd.env(k, v);
-        }
-        if let Some(dir) = &self.cwd {
-            cmd.current_dir(dir);
-        }
-        cmd.stdin(if self.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        });
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| anyhow::anyhow!("cannot start `{}`: {e}", self.program))?;
-        if let Some(feed) = &self.stdin {
-            if let Some(mut sink) = child.stdin.take() {
-                let _ = sink.write_all(feed.as_bytes());
-            }
-        }
-        let status = child.wait()?;
-        if !status.success() {
-            anyhow::bail!("`{}` exited with {status}", self.program);
-        }
-        Ok(())
+        let step = self.with_settings(tool::step(Program::named(&self.program), &self.args));
+        tool::done(&self.program, step).map_err(anyhow::Error::msg)
     }
 
     /// Run it and capture stdout instead of streaming it.
     pub fn output(&self) -> anyhow::Result<String> {
-        let mut cmd = Command::new(&self.program);
-        cmd.args(&self.args);
-        for (k, v) in &self.env {
-            cmd.env(k, v);
+        Ok(String::from_utf8_lossy(&self.bytes()?).into_owned())
+    }
+
+    /// As [`Cmd::output`], for a program that prints a picture.
+    pub fn bytes(&self) -> anyhow::Result<Vec<u8>> {
+        let question = Run::new(Program::named(&self.program), &self.args, Env::ours(&[SYSTEM, TOOLS]), Time::AtMost(LONGEST_ANSWER))
+            // the first `adb` starts a server, which goes on for the next ones
+            .what_it_leaves_may_stay();
+        tool::bytes(&self.program, self.with_settings(question)).map_err(anyhow::Error::msg)
+    }
+
+    fn with_settings(&self, mut run: Run) -> Run {
+        for (name, value) in &self.env {
+            run = run.variable(name, value);
         }
-        if let Some(dir) = &self.cwd {
-            cmd.current_dir(dir);
+        if let Some(folder) = &self.cwd {
+            run = run.folder(folder);
         }
-        cmd.stdin(Stdio::null());
-        let out = cmd
-            .output()
-            .map_err(|e| anyhow::anyhow!("cannot start `{}`: {e}", self.program))?;
-        if !out.status.success() {
-            anyhow::bail!(
-                "`{}` exited with {}: {}",
-                self.program,
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
+        match &self.stdin {
+            Some(text) => run.input(Input::Bytes(Zeroizing::new(text.clone().into_bytes()))),
+            None => run,
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
 

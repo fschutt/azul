@@ -10,11 +10,9 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{atomic::Ordering, Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use azul_crypto::hash::{hash, HashAlg};
@@ -22,8 +20,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     docgen::example_block::esc,
-    reftest::autoreview::AutoreviewConfig,
+    reftest::{
+        agent::{self, Job, OnError},
+        autoreview::AutoreviewConfig,
+    },
     spec::executor::{self, AgentResult, SHUTDOWN_REQUESTED},
+    tool,
 };
 
 // ── Manifest types ─────────────────────────────────────────────────────
@@ -776,18 +778,7 @@ pub fn parse_frontmatter(content: &str) -> Option<(Frontmatter, String)> {
 // ── Git helpers ────────────────────────────────────────────────────────
 
 pub fn head_sha(project_root: &Path) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(project_root)
-        .output()
-        .map_err(|e| format!("git rev-parse: {}", e))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git rev-parse failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(tool::git(project_root, ["rev-parse", "HEAD"])?.trim().to_string())
 }
 
 /// List commits that touched `file` since `since_sha`. Empty if file is
@@ -798,23 +789,8 @@ pub fn commits_since(
     file: &str,
 ) -> Result<Vec<String>, String> {
     let range = format!("{}..HEAD", since_sha);
-    let out = Command::new("git")
-        .args(["log", &range, "--format=%H", "--", file])
-        .current_dir(project_root)
-        .output()
-        .map_err(|e| format!("git log: {}", e))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git log failed for {}: {}",
-            file,
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
-        .collect())
+    let log = tool::git(project_root, ["log", &range, "--format=%H", "--", file]).map_err(|e| format!("{file}: {e}"))?;
+    Ok(log.lines().filter(|sha| !sha.is_empty()).map(str::to_string).collect())
 }
 
 // ── Subcommand: autodoc ───────────────────────────────────────────────
@@ -996,44 +972,7 @@ pub(crate) fn run_autodoc_agent(
     model: Option<&str>,
     on_progress: &dyn Fn(&str),
 ) -> AgentResult {
-    let taken_path = prompt_path.with_extension("md.taken");
-    let result_path = prompt_path.with_extension("md.result");
-    let done_path = prompt_path.with_extension("md.done");
-    let failed_path = prompt_path.with_extension("md.failed");
-
-    let prompt_text = match fs::read_to_string(prompt_path) {
-        Ok(c) => c,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("read prompt: {}", e)),
-            }
-        }
-    };
-
-    let result_file = match fs::File::create(&result_path) {
-        Ok(f) => f,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("create result: {}", e)),
-            }
-        }
-    };
-    let result_file_err = match result_file.try_clone() {
-        Ok(f) => f,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("clone fd: {}", e)),
-            }
-        }
-    };
-
-    let mut cmd_args: Vec<&str> = vec![
+    let mut words: Vec<String> = [
         "-p",
         "--dangerously-skip-permissions",
         "--verbose",
@@ -1043,150 +982,22 @@ pub(crate) fn run_autodoc_agent(
         "mcp__*",
         "--disallowedTools",
         "rust-analyzer-lsp",
-    ];
+    ]
+    .map(String::from)
+    .to_vec();
     if let Some(m) = model {
-        cmd_args.push("--model");
-        cmd_args.push(m);
+        words.extend(["--model".to_string(), m.to_string()]);
     }
-
-    let mut child = match Command::new("claude")
-        .args(&cmd_args)
-        .env_remove(crate::settings::CLAUDECODE)
-        .current_dir(project_root)
-        .stdin(Stdio::piped())
-        .stdout(result_file)
-        .stderr(result_file_err)
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some(format!("spawn claude: {}", e)),
-            }
-        }
+    let job = Job {
+        folder: project_root,
+        slot: slot_index,
+        prompt: prompt_path,
+        timeout,
+        words: &words,
+        action: "AUTODOC",
+        on_error: OnError::ResultCounts,
     };
-
-    let pid = child.id();
-    if let Err(e) = executor::write_taken_file(&taken_path, slot_index, pid) {
-        let _ = child.kill();
-        return AgentResult {
-            success: false,
-            patches: 0,
-            error: Some(e),
-        };
-    }
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt_text.as_bytes());
-    }
-
-    let progress_path = prompt_path.with_extension("md.progress");
-    let start = Instant::now();
-    let exit_status = loop {
-        if SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&taken_path);
-            let _ = fs::remove_file(&progress_path);
-            return AgentResult {
-                success: false,
-                patches: 0,
-                error: Some("shutdown".into()),
-            };
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = fs::remove_file(&taken_path);
-                    let _ = fs::remove_file(&progress_path);
-                    let partial = fs::read_to_string(&result_path).unwrap_or_default();
-                    let _ = fs::write(
-                        &failed_path,
-                        format!(
-                            "Agent timed out after {}s\nslot={}\n\n--- PARTIAL OUTPUT ---\n{}",
-                            timeout.as_secs(),
-                            slot_index,
-                            partial,
-                        ),
-                    );
-                    return AgentResult {
-                        success: false,
-                        patches: 0,
-                        error: Some("timeout".into()),
-                    };
-                }
-                let elapsed = start.elapsed().as_secs();
-                let activity = executor::read_stream_json_activity(&result_path);
-                let status_line = format!(
-                    "{}:{:02} | {}",
-                    elapsed / 60,
-                    elapsed % 60,
-                    if activity.is_empty() {
-                        "working..."
-                    } else {
-                        &activity
-                    },
-                );
-                on_progress(&status_line);
-                let _ = fs::write(&progress_path, &status_line);
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&taken_path);
-                let _ = fs::remove_file(&progress_path);
-                let _ = fs::write(&failed_path, format!("wait: {}\n", e));
-                return AgentResult {
-                    success: false,
-                    patches: 0,
-                    error: Some(format!("wait: {}", e)),
-                };
-            }
-        }
-    };
-
-    let _ = fs::remove_file(&progress_path);
-    let _ = fs::remove_file(&taken_path);
-    let result_content = executor::extract_result_text(&result_path);
-    let elapsed = start.elapsed();
-
-    if !exit_status.success() && result_content.trim().is_empty() {
-        let code = exit_status.code().unwrap_or(-1);
-        let _ = fs::write(
-            &failed_path,
-            format!(
-                "Agent exited with code {}\nelapsed_secs={}\nslot={}\n\n--- AGENT OUTPUT ---\n{}",
-                code,
-                elapsed.as_secs(),
-                slot_index,
-                result_content,
-            ),
-        );
-        return AgentResult {
-            success: false,
-            patches: 0,
-            error: Some(format!("exit {}", code)),
-        };
-    }
-
-    let _ = fs::write(
-        &done_path,
-        format!(
-            "action=AUTODOC\nslot={}\nelapsed_secs={}\n\n--- AGENT OUTPUT ---\n{}",
-            slot_index,
-            elapsed.as_secs(),
-            result_content,
-        ),
-    );
-
-    AgentResult {
-        success: true,
-        patches: 0,
-        error: None,
-    }
+    agent::run(&job, &|| Ok(String::new()), on_progress)
 }
 
 // ── Subcommand: autodoc-check (outdated detection) ────────────────────

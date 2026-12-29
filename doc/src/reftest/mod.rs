@@ -2,11 +2,11 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
+use azlin_run_program::{Program, Run, Time};
 use azul_core::{
     dom::DomId,
     geom::LogicalSize,
@@ -30,8 +30,9 @@ use base64::Engine;
 use image::{self, GenericImageView};
 use serde_derive::{Deserialize, Serialize};
 
-use crate::settings::ToolSettings;
+use crate::{settings::ToolSettings, tool};
 
+pub mod agent;
 pub mod apply_midlevel;
 pub mod autodebug;
 pub mod autodoc;
@@ -758,27 +759,24 @@ pub fn get_chrome_path(settings: &ToolSettings) -> String {
     "chrome".to_string()
 }
 
+/// Chrome draws a page of the tests in some seconds; the first start on a machine takes longer.
+const CHROME_LIMIT: Duration = Duration::from_secs(120);
+
+fn chrome(chrome_path: &str, words: &[String]) -> Run {
+    Run::new(Program::named(chrome_path), words, autodebug::cdp::variables(), Time::AtMost(CHROME_LIMIT))
+}
+
 fn get_chrome_version(chrome_path: &str) -> String {
-    match Command::new(chrome_path).arg("--version").output() {
-        Ok(output) if output.status.success() => {
-            String::from_utf8_lossy(&output.stdout).trim().to_string()
-        }
-        _ => "Unknown".to_string(),
+    match tool::text("Chrome", chrome(chrome_path, &["--version".to_string()])) {
+        Ok(version) => version.trim().to_string(),
+        Err(_) => "Unknown".to_string(),
     }
 }
 
 fn get_git_hash() -> String {
     // Try using git command first
-    let git_result = Command::new("git").args(["rev-parse", "HEAD"]).output();
-    if let Ok(output) = git_result {
-        if output.status.success() {
-            return String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .to_string()
-                .chars()
-                .take(8)
-                .collect();
-        }
+    if let Ok(sha) = tool::git(Path::new("."), ["rev-parse", "HEAD"]) {
+        return sha.trim().chars().take(8).collect();
     }
 
     // Fall back to reading .git/HEAD
@@ -806,12 +804,12 @@ pub fn generate_chrome_screenshot(
 ) -> anyhow::Result<()> {
     let canonical_path = test_file.canonicalize()?;
 
-    let status = Command::new(chrome_path)
-        .arg("--headless")
+    let words = [
+        "--headless".to_string(),
         // A page taller than the window grows a scrollbar in the shot
         // otherwise — a 15px x full-height strip azul never paints
         // (16,200 diff px on grid-alignment-001, the whole margin).
-        .arg("--hide-scrollbars")
+        "--hide-scrollbars".to_string(),
         // Pin the RASTERISER, not just the engine version and the fonts.
         // Left to itself Chrome picks a text backend from what the machine
         // offers, so a box with a GPU draws LCD-subpixel glyphs while a bare
@@ -821,16 +819,13 @@ pub fn generate_chrome_screenshot(
         // is the whole "regression": the oracle rendered differently, and the
         // marginal text tests tipped over. Both flags must stay for the
         // recorded baseline to mean anything on another machine.
-        .arg("--disable-gpu")
-        .arg("--disable-lcd-text")
-        .arg(format!("--screenshot={}", output_file.display()))
-        .arg(format!("--window-size={},{}", width, height))
-        .arg(format!("file://{}", canonical_path.display()))
-        .status()?;
-
-    if !status.success() {
-        return Err(anyhow::anyhow!("Chrome exited with status {}", status));
-    }
+        "--disable-gpu".to_string(),
+        "--disable-lcd-text".to_string(),
+        format!("--screenshot={}", output_file.display()),
+        format!("--window-size={},{}", width, height),
+        format!("file://{}", canonical_path.display()),
+    ];
+    tool::text("Chrome", chrome(chrome_path, &words)).map_err(anyhow::Error::msg)?;
 
     Ok(())
 }
@@ -848,16 +843,16 @@ pub fn generate_chrome_screenshot_with_debug(
     let canonical_path = test_file.canonicalize()?;
 
     // First, take the screenshot
-    let status = Command::new(chrome_path)
-        .arg("--headless")
-        .arg("--no-sandbox")
-        .arg("--disable-dev-shm-usage")
-        .arg("--disable-dbus")
-        .arg("--disable-features=dbus")
+    let words = [
+        "--headless".to_string(),
+        "--no-sandbox".to_string(),
+        "--disable-dev-shm-usage".to_string(),
+        "--disable-dbus".to_string(),
+        "--disable-features=dbus".to_string(),
         // A page taller than the window grows a scrollbar in the shot
         // otherwise — a 15px x full-height strip azul never paints
         // (16,200 diff px on grid-alignment-001, the whole margin).
-        .arg("--hide-scrollbars")
+        "--hide-scrollbars".to_string(),
         // Pin the RASTERISER, not just the engine version and the fonts.
         // Left to itself Chrome picks a text backend from what the machine
         // offers, so a box with a GPU draws LCD-subpixel glyphs while a bare
@@ -867,19 +862,13 @@ pub fn generate_chrome_screenshot_with_debug(
         // is the whole "regression": the oracle rendered differently, and the
         // marginal text tests tipped over. Both flags must stay for the
         // recorded baseline to mean anything on another machine.
-        .arg("--disable-gpu")
-        .arg("--disable-lcd-text")
-        .arg(format!("--screenshot={}", output_file.display()))
-        .arg(format!("--window-size={},{}", width, height))
-        .arg(format!("file://{}", canonical_path.display()))
-        .status()?;
-
-    if !status.success() {
-        return Err(anyhow::anyhow!(
-            "Chrome screenshot exited with status {}",
-            status
-        ));
-    }
+        "--disable-gpu".to_string(),
+        "--disable-lcd-text".to_string(),
+        format!("--screenshot={}", output_file.display()),
+        format!("--window-size={},{}", width, height),
+        format!("file://{}", canonical_path.display()),
+    ];
+    tool::text("Chrome", chrome(chrome_path, &words)).map_err(anyhow::Error::msg)?;
 
     // Extract layout information using dump-dom with inline script
     // The script must execute synchronously during HTML parsing
@@ -961,27 +950,21 @@ fn generate_simple_layout_info(
     fs::write(&temp_html, &extraction_html)?;
 
     // Use dump-dom - the script runs synchronously during parsing
-    let output = Command::new(chrome_path)
-        .arg("--headless")
-        .arg("--no-sandbox")
-        .arg("--disable-dev-shm-usage")
-        .arg("--disable-dbus")
-        .arg("--disable-features=dbus")
-        .arg("--hide-scrollbars")
-        .arg("--disable-gpu")
-        .arg("--dump-dom")
-        .arg(format!("--window-size={},{}", width, height))
-        .arg(format!("file://{}", temp_html.display()))
-        .output()?;
-
-    let _ = fs::remove_file(&temp_html);
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(anyhow::anyhow!("Chrome dump-dom failed: {}", stderr));
-    }
-
-    let dom_output = String::from_utf8_lossy(&output.stdout);
+    let words = [
+        "--headless".to_string(),
+        "--no-sandbox".to_string(),
+        "--disable-dev-shm-usage".to_string(),
+        "--disable-dbus".to_string(),
+        "--disable-features=dbus".to_string(),
+        "--hide-scrollbars".to_string(),
+        "--disable-gpu".to_string(),
+        "--dump-dom".to_string(),
+        format!("--window-size={},{}", width, height),
+        format!("file://{}", temp_html.display()),
+    ];
+    let page = tool::text("Chrome", chrome(chrome_path, &words));
+    let _ = fs::remove_file(&temp_html); // drop: a page that stays in the temporary folder harms nobody
+    let dom_output = page.map_err(anyhow::Error::msg)?;
 
     // Extract from pre element
     if let Some(start) = dom_output.find("<pre id=\"azul-layout-data\"") {

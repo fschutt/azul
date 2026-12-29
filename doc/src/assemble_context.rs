@@ -42,7 +42,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
@@ -123,15 +122,14 @@ struct Head {
 }
 
 fn read_head(project_root: &Path) -> Head {
-    let git = |args: &[&str]| -> String {
-        Command::new("git")
-            .args(args)
-            .current_dir(project_root)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default()
+    let git = |words: &[&str]| -> String {
+        match crate::tool::git(project_root, words) {
+            Ok(text) => text.trim().to_string(),
+            Err(e) => {
+                eprintln!("  [WARN] {e}");
+                String::new()
+            }
+        }
     };
     Head {
         sha: git(&["rev-parse", "HEAD"]),

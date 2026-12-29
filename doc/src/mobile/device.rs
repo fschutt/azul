@@ -6,9 +6,12 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::mpsc,
     thread::sleep,
     time::{Duration, Instant},
 };
+
+use azlin_run_program::{End, Env, Output, Program, Run, Time};
 
 use super::toolchain::{Cmd, Toolchain};
 
@@ -139,20 +142,30 @@ pub fn boot_emulator(
         "  booting AVD '{avd}'{}",
         if headless { " (headless)" } else { "" }
     );
-    let mut cmd = std::process::Command::new(&emulator);
-    cmd.args(&args)
-        .current_dir(emulator.parent().unwrap_or(Path::new(".")))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    for (k, v) in tc.android_env() {
-        cmd.env(k, v);
+    let person = Env::WholeOfThePerson {
+        because: "the emulator is a program of the person: it opens a window and lives on after this one",
+    };
+    let forever = Time::NoLimit { because: "it runs until the person closes it" };
+    let mut run = Run::new(Program::file(&emulator), &args, person, forever)
+        .folder(emulator.parent().unwrap_or(Path::new(".")))
+        .out(Output::Dropped)
+        .err(Output::Dropped);
+    for (name, value) in tc.android_env() {
+        run = run.variable(name, value);
     }
-    let _child = cmd.spawn()?;
+    let (tell, ended) = mpsc::channel();
+    run.leave(move |end| {
+        let _ = tell.send(end); // drop: after the start nobody waits for its end
+    })?;
 
     let started = Instant::now();
     let mut serial = None;
     while started.elapsed() < timeout {
+        match ended.try_recv() {
+            // on some systems it hands over to another process and ends well
+            Ok(End::Code(0)) | Err(_) => {}
+            Ok(end) => anyhow::bail!("{} {end}", emulator.display()),
+        }
         if serial.is_none() {
             serial = adb_devices(tc).into_iter().next();
         }
@@ -502,14 +515,7 @@ impl Device {
                 // exec-out, not shell: `adb shell` mangles binary output by
                 // translating LF, which corrupts every PNG past the first
                 // newline byte.
-                let png = std::process::Command::new(&self.adb)
-                    .args(["-s", &self.id, "exec-out", "screencap", "-p"])
-                    .envs(self.env.clone())
-                    .output()?;
-                if !png.status.success() {
-                    anyhow::bail!("screencap failed: {}", String::from_utf8_lossy(&png.stderr));
-                }
-                std::fs::write(out, png.stdout)?;
+                std::fs::write(out, self.adb_cmd(&["exec-out", "screencap", "-p"]).bytes()?)?;
                 Ok(())
             }
             Platform::Ios => match self.driver {

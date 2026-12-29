@@ -33,6 +33,7 @@ pub mod process_env;
 pub mod reftest;
 pub mod settings;
 pub mod spec;
+pub mod tool;
 pub mod utils;
 
 /// Locate the azul checkout.
@@ -668,18 +669,19 @@ fn main() -> anyhow::Result<()> {
                 let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .parent()
                     .unwrap_or(std::path::Path::new("."));
-                match std::process::Command::new("python3")
-                    .arg("scripts/docs_lock.py")
-                    .arg("check")
-                    .current_dir(root)
-                    .output()
-                {
-                    Ok(out) if out.status.success() => {
-                        println!("[ok] {}", String::from_utf8_lossy(&out.stdout).trim());
+                let lock = ["scripts/docs_lock.py", "check"];
+                match tool::python(root, lock, std::time::Duration::from_secs(300)).run() {
+                    Ok(ran) if ran.went_well() => {
+                        println!("[ok] {}", ran.out.text().trim());
                     }
-                    Ok(out) => {
+                    Ok(ran) if ran.end == azlin_run_program::End::Code(1) => {
                         eprintln!("[FAIL] the owner's wording changed:");
-                        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+                        eprint!("{}", ran.err.text());
+                        problems += 1;
+                    }
+                    Ok(ran) => {
+                        eprintln!("[FAIL] the docs lock gave no answer: python3 {}", ran.end);
+                        eprint!("{}", ran.err.text());
                         problems += 1;
                     }
                     Err(e) => {
@@ -1714,17 +1716,7 @@ fn main() -> anyhow::Result<()> {
             // Open in browser
             let report_path = PathBuf::from("target/reftest/regression/visual.html");
             if report_path.exists() {
-                println!("Opening report in browser...");
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("open").arg(&report_path).spawn();
-                #[cfg(target_os = "linux")]
-                let _ = std::process::Command::new("xdg-open")
-                    .arg(&report_path)
-                    .spawn();
-                #[cfg(target_os = "windows")]
-                let _ = std::process::Command::new("cmd")
-                    .args(["/C", "start", report_path.to_str().unwrap()])
-                    .spawn();
+                tool::show(&report_path);
             }
             return Ok(());
         }
@@ -1851,9 +1843,7 @@ fn main() -> anyhow::Result<()> {
             );
 
             if report_path.exists() {
-                println!("Opening report in browser...");
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("open").arg(&report_path).spawn();
+                tool::show(&report_path);
             }
 
             return Ok(());
@@ -2027,17 +2017,7 @@ fn main() -> anyhow::Result<()> {
             );
 
             if open_report && report_path.exists() {
-                println!("Opening report in browser...");
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("open").arg(&report_path).spawn();
-                #[cfg(target_os = "linux")]
-                let _ = std::process::Command::new("xdg-open")
-                    .arg(&report_path)
-                    .spawn();
-                #[cfg(target_os = "windows")]
-                let _ = std::process::Command::new("start")
-                    .arg(&report_path)
-                    .spawn();
+                tool::show(&report_path);
             }
 
             return Ok(());

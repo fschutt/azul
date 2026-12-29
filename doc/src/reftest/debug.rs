@@ -548,21 +548,13 @@ fn generate_azul_with_debug(
 
 /// Collect git diff of current working changes
 fn collect_git_diff(azul_root: &Path) -> Option<String> {
-    use std::process::Command;
-
-    // Run git diff to get all unstaged changes
-    let output = Command::new("git")
-        .args(["diff", "HEAD"])
-        .current_dir(azul_root)
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        eprintln!("[DEBUG] git diff failed");
-        return None;
-    }
-
-    let diff = String::from_utf8_lossy(&output.stdout).to_string();
+    let diff = match crate::tool::git(azul_root, ["diff", "HEAD"]) {
+        Ok(diff) => diff,
+        Err(e) => {
+            eprintln!("[DEBUG] {e}");
+            return None;
+        }
+    };
 
     if diff.is_empty() {
         println!("[DEBUG] No working changes found");

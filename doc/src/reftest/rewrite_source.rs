@@ -23,13 +23,16 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    time::Duration,
 };
 
+use azlin_run_program::{Cap, Env, Input, Output, Program, Run, Time, Zeroizing, SYSTEM};
+
 use super::style_guard::{self, LineMap};
+use crate::tool;
 
 /// The model for this pass unless `--model` names another.
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
@@ -207,27 +210,14 @@ pub struct Scope {
 /// The tracked `.rs` files in scope, read from `git ls-files` so build output
 /// and scratch files never count. `filter` keeps paths containing it.
 pub fn discover(project_root: &Path, filter: Option<&str>, max_bytes: u64) -> Result<Scope, String> {
-    let out = Command::new("git")
-        .arg("ls-files")
-        .arg("-z")
-        .arg("--")
-        .args(SCOPE_ROOTS)
-        .current_dir(project_root)
-        .output()
-        .map_err(|e| format!("git ls-files: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git ls-files failed (the comment pass needs a git checkout): {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
+    let words = ["ls-files", "-z", "--"].iter().chain(SCOPE_ROOTS);
+    let listing = tool::git(project_root, words).map_err(|e| format!("the comment pass needs a git checkout: {e}"))?;
     let mut scope = Scope {
         files: Vec::new(),
         generated: Vec::new(),
         fixtures: 0,
         too_big: Vec::new(),
     };
-    let listing = String::from_utf8_lossy(&out.stdout);
     let mut paths: Vec<&str> = listing.split('\0').filter(|p| p.ends_with(".rs")).collect();
     paths.sort_unstable();
     for rel in paths {
@@ -592,6 +582,13 @@ pub fn agent_cli_args(model: &str, effort: Option<&str>) -> Vec<String> {
     args
 }
 
+/// rustfmt and rustup, with the variables that say which toolchain they use. A file takes a moment.
+fn rust_tool(name: &'static str, words: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Run {
+    let toolchain: &[&str] = &["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"];
+    Run::new(Program::on_path(name), words, Env::ours(&[SYSTEM, toolchain]), Time::AtMost(Duration::from_secs(120)))
+        .out(Output::Kept(Cap::first(64 << 20)))
+}
+
 /// rustfmt with the repository's rustfmt.toml, run on one file at a time
 /// through stdin so it never follows `mod` declarations into other files.
 /// rustfmt.toml sets unstable options that only nightly rustfmt applies; the
@@ -608,20 +605,11 @@ pub struct Formatter {
 impl Formatter {
     /// The formatter to use, or None when rustfmt is not installed.
     pub fn detect(project_root: &Path) -> Option<Formatter> {
-        let works = |args: &[&str]| {
-            Command::new("rustfmt")
-                .args(args)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        };
+        let works = |words: &[&str]| tool::text("rustfmt", rust_tool("rustfmt", words)).is_ok();
         // Ask rustup which toolchains exist before naming one: `rustfmt +nightly`
         // on a machine without nightly makes rustup download all of it.
-        let nightly_installed = Command::new("rustup")
-            .args(["toolchain", "list"])
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.starts_with("nightly")));
+        let nightly_installed = tool::text("rustup", rust_tool("rustup", ["toolchain", "list"]))
+            .is_ok_and(|list| list.lines().any(|l| l.starts_with("nightly")));
         let nightly = nightly_installed && works(&["+nightly", "--version"]);
         if !nightly && !works(&["--version"]) {
             return None;
@@ -642,30 +630,20 @@ impl Formatter {
 
     /// `src` formatted, or None when rustfmt refuses it.
     pub fn format(&self, src: &str, edition: &str) -> Option<String> {
-        let mut cmd = Command::new("rustfmt");
+        let mut words: Vec<&OsStr> = Vec::new();
         if self.nightly {
-            cmd.arg("+nightly");
+            words.push(OsStr::new("+nightly"));
         }
-        cmd.args(["--edition", edition]);
+        words.extend([OsStr::new("--edition"), OsStr::new(edition)]);
         if let Some(config) = &self.config {
-            cmd.arg("--config-path").arg(config);
+            words.extend([OsStr::new("--config-path"), config.as_os_str()]);
         }
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        // rustfmt reads all of stdin before it writes, so writing first cannot block.
-        let wrote = child
-            .stdin
-            .take()
-            .is_some_and(|mut stdin| stdin.write_all(src.as_bytes()).is_ok());
-        let out = child.wait_with_output().ok()?;
-        if !wrote || !out.status.success() {
+        let input = Input::Bytes(Zeroizing::new(src.as_bytes().to_vec()));
+        let formatted = rust_tool("rustfmt", words).input(input).run().ok()?;
+        if !formatted.went_well() {
             return None;
         }
-        String::from_utf8(out.stdout).ok()
+        String::from_utf8(formatted.out.whole().ok()?.to_vec()).ok()
     }
 }
 
@@ -1112,19 +1090,13 @@ pub fn print_estimate(files: &[(u64, u64)], model: &str) {
 /// Tracked files with uncommitted changes, to spot an agent that wrote
 /// outside its own file.
 pub fn changed_files(project_root: &Path) -> BTreeSet<String> {
-    Command::new("git")
-        .args(["diff", "--name-only", "HEAD"])
-        .current_dir(project_root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+    match tool::git(project_root, ["diff", "--name-only", "HEAD"]) {
+        Ok(names) => names.lines().map(str::to_string).collect(),
+        Err(e) => {
+            eprintln!("  which files changed is not known: {e}");
+            BTreeSet::new()
+        }
+    }
 }
 
 /// The dry-run test of the guard on every queued file; see
