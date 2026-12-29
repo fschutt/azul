@@ -32,3 +32,23 @@ fn a_program_is_old_as_soon_as_one_of_its_secrets_is_another() {
     let note = std::fs::read_to_string(root.join("secrets/.given").join(APP)).unwrap();
     assert!(!note.contains("one") && !note.contains("three"), "{note}");
 }
+
+/// The owner sets a secret while a program is started, after its value was read: the program runs with the one before, so it is old at the next look.
+#[test]
+fn a_secret_that_is_set_while_the_program_starts_reaches_it_with_another_start() {
+    let dir = TempDir::new("given");
+    let root = dir.path().join("r");
+    let set = |value: &str| secret_write(&root.join("secrets"), APP, "TOKEN", value.as_bytes()).map(drop).unwrap();
+    let token = "TOKEN".to_string();
+    let in_the_files = || Mark::of(&root, APP, &[&token]);
+    for spelled in ["one", "one\n", " one\u{a0}"] {
+        set(spelled);
+        assert_eq!(in_the_files(), Some(Mark::of_values([("TOKEN", "one")].into_iter())), "{spelled:?}: the program gets it without what is around it");
+    }
+    let got = Mark::of_values([("TOKEN", "one")].into_iter());
+    set("two");
+    note(&root, APP, 1, Some(&got));
+    assert_eq!(look(&root, APP, 1, in_the_files().as_ref()), Given::Old);
+    note(&root, APP, 1, Some(&Mark::of_values([("TOKEN", "two")].into_iter())));
+    assert_eq!(look(&root, APP, 1, in_the_files().as_ref()), Given::Same);
+}
