@@ -386,7 +386,7 @@ const DYNAMIC_ALLOWS: &[Allow] = &[
         "iso/crates/azctl/src/ctl/backup.rs",
         DYNAMIC,
         2,
-        "(1) load_sqlite: a restore drill's load of an export into a scratch SQLite connection \
+        "(1) loaded: a restore drill's load of an export into a scratch SQLite connection \
          it was handed - no control database; (2) restore_into_with: the disaster restore writes \
          EVERY table of the export - the money and the token tables too - `insert or replace` \
          (`insert or ignore` for the append-only audit table) into the LIVE control database, \
