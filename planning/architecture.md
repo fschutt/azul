@@ -3612,6 +3612,16 @@ that entry (`azlin-space-entry-v1`, suite 3).
 - Example: Bob left on Monday and still has the old key. On Tuesday he and a server put up a head without the file
   `contract.pdf`. Every device asks who signed the entry, and keeps the file.
 - A device that was away reads the checkpoints. Each names all entries since the one before it.
+- An entry names, by length and sum, a sealed list of the versions of files that it brought. A version is the SHA-384
+  hash of its pointer (5.7).
+- Compactions and checkpoints name a sealed table. It says for every version that the space keeps which entry brought
+  it, so a new device need not read all the lists. The table consists of pages, and a new table names the old pages
+  again when nothing in them has changed.
+- **Who wrote a version** is said by the entry that brought it. The device opens that entry, checks it, and looks whether
+  the version is in its list and whether the device named in the pointer has signed it. The table is only a hint where to
+  look: a table that names an entry of somebody else is refused, with a sentence that says so.
+- An entry and its list stay in the storage as long as one version that it brought is kept, over all compactions and
+  checkpoints.
 
 ### 5.10 The account policy (set by `policy_set`; groups inherit and may only tighten)
 

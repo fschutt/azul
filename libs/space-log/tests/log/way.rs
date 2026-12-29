@@ -21,7 +21,7 @@ impl World {
     }
 
     /// A walk to its end, for what it has read.
-    fn walk<T>(&self, from: &Remembered, to: &Checked, with: impl FnOnce(&Walk<'_>) -> T) -> T {
+    pub fn walk<T>(&self, from: &Remembered, to: &Checked, with: impl FnOnce(&Walk<'_>) -> T) -> T {
         self.in_space(|space| {
             let mut walk = Walk::new(space, from, to);
             while let Step::Open(entry) = walk.step() {
