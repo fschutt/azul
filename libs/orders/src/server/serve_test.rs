@@ -125,6 +125,25 @@ fn an_order_of_somebody_else_or_for_another_machine_is_refused() {
     assert_eq!(owned.own(name("a")), Ended::Refused(Refusal::NotRoot));
 }
 
+/// Otherwise anybody who can start the program could use up all numbers and lock the owner out.
+#[test]
+fn only_an_order_of_the_owner_uses_up_a_number() {
+    let owned = Owned::new("serve-numbers");
+    let highest = Number::new(u64::MAX);
+    let foreign = seal::<Toy>(&keys(), owned.server, highest, &Act::Own(name("a")), &mut OsRng).unwrap();
+    assert_eq!(read::<Own>(&owned.take(&foreign)), Ended::Refused(Refusal::NotSigned));
+    let mut changed = seal::<Toy>(&owned.keys, owned.server, highest, &Act::Own(name("a")), &mut OsRng).unwrap().to_vec();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    assert!(matches!(read::<Own>(&owned.take(&changed)), Ended::Refused(Refusal::NotSigned | Refusal::Unreadable(_))));
+    // signed by the owner, for another machine
+    let elsewhere = seal::<Toy>(&owned.keys, ServerId([0; 32]), highest, &Act::Own(name("a")), &mut OsRng).unwrap();
+    assert_eq!(read::<Own>(&owned.take(&elsewhere)), Ended::Refused(Refusal::OtherServer));
+    assert_eq!(owned.bed.home.record().unwrap(), Record { number: Number::NONE, last: LastOrder::None });
+    assert_eq!(owned.own(name("first")), Ended::Done(ToyDone::Named("first".into())));
+    assert_eq!(owned.bed.home.record().unwrap().number, Number::new(1));
+}
+
 #[test]
 fn a_file_is_taken_only_when_it_is_the_signed_one() {
     let owned = Owned::new("serve-file");
@@ -192,6 +211,21 @@ fn a_file_that_was_not_there_goes_again_and_a_restart_does_not_wait() {
     // the order that comes first finds it, also before the timer
     assert_eq!(owned.look().undo, Undo::CameBack { of });
     assert!(!owned.bed.at(RULE).exists());
+}
+
+#[test]
+fn after_a_restart_inside_the_time_the_timer_puts_it_back_and_a_yes_comes_too_late() {
+    let owned = Owned::new("serve-restart-timer");
+    assert_eq!(owned.rule("new rule", Way::Made), Ended::Done(ToyDone::Ruled));
+    let of = owned.now();
+    // the machine starts again. Its clock begins at nothing, so the moments from before say nothing any more
+    *owned.bed.machine.boot.borrow_mut() = Read::Known(super::super::Boot("second".into()));
+    owned.bed.machine.now.set(Read::Known(super::super::Moment(60_000)));
+    owned.bed.machine.connected.set(Read::Known(super::super::Moment(50_000)));
+    assert_eq!(owned.timer(), Ok(Undo::CameBack { of }));
+    assert_eq!((owned.bed.text(RULE).as_str(), owned.work.borrow().reloaded), ("old rule", 1));
+    assert_eq!(owned.frame(frame::Order::Keep { of }), Ended::No(frame::No::NothingWaits));
+    assert_eq!(owned.bed.text(RULE), "old rule");
 }
 
 #[test]

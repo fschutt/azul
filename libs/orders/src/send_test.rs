@@ -87,12 +87,37 @@ fn a_new_machine_gets_the_program_and_an_owner_and_no_value_is_in_a_command() {
     assert_eq!(
         commands,
         [
-            "sh -c 'umask 077 && cat > /usr/local/bin/toy.new && chmod 700 /usr/local/bin/toy.new'",
-            "/usr/local/bin/toy.new claim",
+            "sh -c 'umask 077 && mkdir -p /var/lib/toy && rm -f /var/lib/toy/copied && set -C && cat > /var/lib/toy/copied && chmod 700 /var/lib/toy/copied'",
+            "/var/lib/toy/copied claim",
             "/usr/local/bin/toy order",
         ]
     );
     assert_eq!(Command::order::<Toy>(Login::of("ubuntu")).text(), "sudo -n /usr/local/bin/toy order");
+}
+
+/// The one command with a shell in it, run by a shell. `/var/lib` is a folder of the test here.
+#[test]
+fn the_copy_is_a_new_file_for_root_alone_also_after_one_that_broke_off() {
+    use std::{fs, io::Write as _, os::unix::fs::PermissionsExt as _, process::{self, Stdio}};
+
+    let room = azlin_testroom::Room::new("send-copy");
+    let top = room.path().display().to_string();
+    let text = Command::place::<Toy>(Login::Root).text().replace("/var/lib", &top);
+    let run = |input: &[u8]| {
+        let mut shell = process::Command::new("sh").args(["-c", &text]).stdin(Stdio::piped()).spawn().unwrap();
+        shell.stdin.take().unwrap().write_all(input).unwrap();
+        assert!(shell.wait().unwrap().success());
+    };
+    let mode = |path: &str| fs::symlink_metadata(room.join(path)).unwrap().permissions().mode() & 0o777;
+    fs::write(room.join("victim"), "kept").unwrap();
+    run(b"half");
+    assert_eq!((mode("toy"), mode("toy/copied")), (0o700, 0o700));
+    fs::remove_file(room.join("toy/copied")).unwrap();
+    std::os::unix::fs::symlink(room.join("victim"), room.join("toy/copied")).unwrap();
+    run(b"the program");
+    assert!(fs::symlink_metadata(room.join("toy/copied")).unwrap().is_file());
+    assert_eq!(fs::read(room.join("toy/copied")).unwrap(), b"the program");
+    assert_eq!(fs::read(room.join("victim")).unwrap(), b"kept", "nothing is written through a link");
 }
 
 #[test]

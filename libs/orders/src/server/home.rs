@@ -5,6 +5,7 @@
 //! /var/lib/azlin-root/last    the highest number, and the last order that was more than a look
 //! /var/lib/azlin-root/undo    the old settings, while a change waits for a yes
 //! /var/lib/azlin-root/lock    held while an order is carried out
+//! /var/lib/azlin-root/copied  the program as the app copied it, until its first start has put it into its place
 //! ```
 //!
 //! A file that is missing and one that cannot be read are two things. Without an owner the program takes a claim. With one that cannot be read it does
@@ -26,7 +27,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::place::{Content, Place};
-use crate::{frame::LastOrder, program_path, Digest, Number, OwnerKey, Part, Refusal, ServerId, StatePart};
+use crate::{copied_path, frame::LastOrder, home_path, program_path, Digest, Number, OwnerKey, Part, Refusal, ServerId, StatePart};
 
 /// More than a file of the record ever has. The old settings can hold a few files of the system.
 const RECORD_MOST: u64 = 16 << 20;
@@ -104,7 +105,7 @@ impl Home {
 
     #[must_use]
     pub fn folder(&self) -> PathBuf {
-        PathBuf::from("/var/lib").join(self.name)
+        PathBuf::from(home_path(self.name))
     }
 
     /// The program itself.
@@ -117,6 +118,12 @@ impl Home {
     #[must_use]
     pub fn new_program(&self) -> PathBuf {
         PathBuf::from(format!("{}.new", program_path(self.name)))
+    }
+
+    /// The file that the app copied, which a claim starts from.
+    #[must_use]
+    pub fn copied(&self) -> PathBuf {
+        PathBuf::from(copied_path(self.name))
     }
 
     fn file(&self, name: &str) -> PathBuf {

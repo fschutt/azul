@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     claim::{Claim, ClaimEnded},
-    frame, program_path, read_answer, seal, Act, Digest, Ended, NoAnswer, NotSealed, Number, OrderSet, OwnerKey, Refusal, ServerId, Unsure,
+    copied_path, frame, home_path, program_path, read_answer, seal, Act, Digest, Ended, NoAnswer, NotSealed, Number, OrderSet, OwnerKey, Refusal, ServerId, Unsure,
 };
 
 /// How the app signs in on the machine.
@@ -43,13 +43,16 @@ enum Door {
 }
 
 impl Command {
-    /// Writes the file of the program from the standard input to a place that only root can write in.
+    /// Writes the file of the program from the standard input into a folder that only root can open.
+    ///
+    /// It is a new file each time: `set -C` lets the shell write only where nothing is, so two copies at once never mix.
     #[must_use]
     pub fn place<S: OrderSet>(login: Login) -> Command {
         Command { name: S::NAME, login, door: Door::Place }
     }
 
-    /// Starts that file, which takes the owner of the machine.
+    /// Starts that file, which takes the owner of the machine. The file compares itself with the digest in the claim while it runs, so there is no
+    /// moment between the look and the start in which it could become another one.
     #[must_use]
     pub fn claim<S: OrderSet>(login: Login) -> Command {
         Command { name: S::NAME, login, door: Door::Claim }
@@ -64,14 +67,17 @@ impl Command {
     /// The words for the shell of the machine.
     #[must_use]
     pub fn text(&self) -> String {
-        let program = program_path(self.name);
+        let (program, copied) = (program_path(self.name), copied_path(self.name));
         let sudo = match self.login {
             Login::Root => "",
             Login::Sudo => "sudo -n ",
         };
         match self.door {
-            Door::Place => format!("{sudo}sh -c 'umask 077 && cat > {program}.new && chmod 700 {program}.new'"),
-            Door::Claim => format!("{sudo}{program}.new claim"),
+            Door::Place => {
+                let home = home_path(self.name);
+                format!("{sudo}sh -c 'umask 077 && mkdir -p {home} && rm -f {copied} && set -C && cat > {copied} && chmod 700 {copied}'")
+            }
+            Door::Claim => format!("{sudo}{copied} claim"),
             Door::Order => format!("{sudo}{program} order"),
         }
     }

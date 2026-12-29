@@ -415,7 +415,7 @@ fn take_claim(home: &Home, machine: &dyn Machine, rng: &mut dyn Rng, input: &mut
 /// Takes the file away that the app copied. The program has a place of its own now.
 fn forget_copy(home: &Home) {
     // drop: a second copy of the program does no harm, and the next one replaces it
-    let _ = home.place().remove(&home.new_program());
+    let _ = home.place().remove(&home.copied());
 }
 
 /// What the timer starts: puts old settings back when their time has come.

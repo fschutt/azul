@@ -81,6 +81,18 @@ fn another_key_and_a_signature_for_something_else_are_none() {
 }
 
 #[test]
+fn the_signature_of_an_order_is_none_for_something_else() {
+    let owner = keys();
+    let sealed = Sealed::read(&mut &sealed(&owner, name("clara"))[..]).unwrap();
+    let (text, set) = (signed_bytes(&sealed.head, &sealed.act), SigSet::from_bytes(&sealed.signature, &Limits::default()).unwrap());
+    let good = |domain| matches!(sig::verify(&Policy::strongest(), &owner.verify_keys(), domain, &text, &set), sig::Verdict::Verified(_));
+    assert!(good(DOMAIN));
+    for other in ["azlin-servers/1", "azlin-orders-new-owner/1", "azlin-orders", ""] {
+        assert!(!good(other), "{other:?}");
+    }
+}
+
+#[test]
 fn an_order_that_ends_too_early_or_is_too_long_is_not_read() {
     let whole = sealed(&keys(), name("clara"));
     for end in [0, 7, 8, 19, 20, 50, whole.len() - 1] {

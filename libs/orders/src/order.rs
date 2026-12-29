@@ -121,3 +121,16 @@ impl<S: OrderSet> Act<S> {
 pub fn program_path(name: &str) -> String {
     format!("/usr/local/bin/{name}")
 }
+
+/// The folder of a program on every machine. Only root can look into it.
+#[must_use]
+pub(crate) fn home_path(name: &str) -> String {
+    format!("/var/lib/{name}")
+}
+
+/// Where the app puts the program for its first start. It is not beside the program itself: on an older Debian the group `staff` may write in
+/// `/usr/local/bin`, and could change the file before it starts.
+#[must_use]
+pub(crate) fn copied_path(name: &str) -> String {
+    format!("{}/copied", home_path(name))
+}
