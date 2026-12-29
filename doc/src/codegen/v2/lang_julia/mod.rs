@@ -43,8 +43,8 @@
 //! # Build / link requirements
 //!
 //! `ccall((:AzApp_create, LIBAZUL), …)` `dlopen`s `libazul` at call time;
-//! the user drops `libazul.{so,dylib}` / `azul.dll` on the loader path
-//! (or points `AZUL_LIB` at its absolute path). The generated `azul.jl`
+//! the user puts `libazul.{so,dylib}` / `azul.dll` next to `azul.jl`, or names the
+//! file in `AZUL_LIB` or its folder in `AZ_LIB_DIR`. The generated `azul.jl`
 //! is `include`d and `using .Azul`'d by the driver.
 
 pub mod fields;
@@ -98,8 +98,8 @@ fn emit_header(b: &mut CodeBuilder) {
     b.line("# function pointer passed straight to AzButton_setOnClick /");
     b.line("# AzWindowCreateOptions_create — no host-invoker, like the Odin / C bindings.");
     b.line("#");
-    b.line("# Load: `include(\"azul/azul.jl\"); using .Azul` with libazul on the loader");
-    b.line("# path (or point AZUL_LIB at its absolute path).");
+    b.line("# Load: `include(\"azul/azul.jl\"); using .Azul` with libazul next to it");
+    b.line("# (or AZUL_LIB names the file, AZ_LIB_DIR its folder).");
     b.line("# ============================================================================");
     b.blank();
 }
@@ -107,10 +107,7 @@ fn emit_header(b: &mut CodeBuilder) {
 /// Module prelude: the shared C-library handle and the runtime helpers the
 /// generated types / examples rely on.
 fn emit_prelude(b: &mut CodeBuilder) {
-    b.line("# The libazul shared library. `ccall` dlopen's it at call time; set the");
-    b.line("# AZUL_LIB env var to an absolute path, or keep the library on the loader");
-    b.line("# path (LD_LIBRARY_PATH / DYLD_LIBRARY_PATH / PATH).");
-    b.line("const LIBAZUL = get(ENV, \"AZUL_LIB\", Sys.iswindows() ? \"azul\" : \"libazul\")");
+    super::library_search::julia_library(b);
     b.blank();
     b.line("# --- tagged-union blob helpers (used by @eval'd union structs) --------------");
     b.line("# Element type giving a Julia value the requested C alignment.");

@@ -40,6 +40,7 @@ fn loaders() -> Vec<(&'static str, String)> {
         ("Racket", "azul.rkt"),
         ("Lisp", "azul.lisp"),
         ("Nim", "azul.nim"),
+        ("Julia", "azul.jl"),
         ("Kotlin", "kotlin/Azul.kt"),
     ]
     .into_iter()
@@ -92,6 +93,7 @@ fn macos_and_windows_get_no_bare_name() {
         ("azul.rb", "if windows || macos", "raise LoadError,", "found << file"),
         ("azul.lisp", "(if (or windows macos)", "(error \"azul: ", "\n            file))))"),
         ("azul.nim", "when defined(macosx) or defined(windows):", "quit(\"azul: ", "return file\n"),
+        ("azul.jl", "(Sys.iswindows() || Sys.isapple())", "&& return joinpath(@__DIR__, file)", "return file\n"),
         ("azul.rkt", "(if (memq system '(macosx windows))", "(error 'azul", "(system-ffi-lib file)"),
     ] {
         let text = generated(file);
