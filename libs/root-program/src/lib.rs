@@ -23,14 +23,12 @@ pub mod app;
 pub mod mail;
 #[cfg(unix)]
 pub mod server;
-mod shown;
 
 use std::collections::BTreeSet;
 
 use azlin_orders::{OrderSet, Release};
-pub use azlin_orders::Seen;
+pub use azlin_orders::{Seen, Shown};
 use serde::{Deserialize, Serialize};
-pub use shown::Shown;
 
 /// The orders of this program. The ones that every program has (look, keep, another version, another owner) are in [`azlin_orders::frame`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
