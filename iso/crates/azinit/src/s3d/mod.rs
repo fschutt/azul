@@ -3286,13 +3286,6 @@ async fn membership_loop(node: Arc<Node>) {
             continue;
         }
         let want = members_of(&node.control);
-        let have: BTreeMap<u64, BasicNode> = node
-            .raft
-            .metrics()
-            .membership_config
-            .nodes()
-            .map(|(id, n)| (*id, n.clone()))
-            .collect();
         if want.is_empty() {
             // A slot without a node: the voters stay as they are until the layout is full.
             let st = node.control.get();
@@ -3303,10 +3296,11 @@ async fn membership_loop(node: Arc<Node>) {
                 .iter()
                 .map(|n| format!("{} in slot {}", n.name, n.slot))
                 .collect();
+            let vote: std::collections::BTreeSet<u64> =
+                node.raft.metrics().membership_config.voter_ids().collect();
             let why = format!(
-                "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {:?}",
+                "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {vote:?}",
                 rows.join(", "),
-                have.keys().collect::<Vec<_>>()
             );
             if waiting.as_deref() != Some(why.as_str()) {
                 status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
@@ -3314,25 +3308,27 @@ async fn membership_loop(node: Arc<Node>) {
             }
             continue;
         }
-        waiting = None;
-        if want == have {
+        // a new server is a member before it votes, so the members alone do not say that it is done
+        if node.raft.is_made_of(&want) {
+            waiting = None;
             continue;
         }
-        let (from, to) = (
-            have.keys().copied().collect::<Vec<_>>(),
-            want.keys().copied().collect::<Vec<_>>(),
-        );
-        status::status_event(
-            azlin_proto::events::EventKind::Membership,
-            format!("changing the Raft voters {from:?} -> {to:?}"),
-        );
-        match node.raft.change_membership(want.clone()).await {
-            Ok(()) => status::status_event(
-                azlin_proto::events::EventKind::Membership,
-                format!("the Raft voters are {to:?}"),
-            ),
+        let to: Vec<u64> = want.keys().copied().collect();
+        match node.raft.change_membership(want).await {
+            Ok(()) => {
+                waiting = None;
+                status::status_event(
+                    azlin_proto::events::EventKind::Membership,
+                    format!("the Raft voters are {to:?}"),
+                );
+            }
             Err(e) => {
-                log::warn!(target: "azlin::membership", "changing the Raft voters {from:?} -> {to:?}: {e}")
+                // Said once for each reason and not in every round: a server that is being installed can take an hour.
+                let why = format!("the Raft voters do not become {to:?} yet: {e}");
+                if waiting.as_deref() != Some(why.as_str()) {
+                    status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
+                    waiting = Some(why);
+                }
             }
         }
     }
