@@ -62,6 +62,32 @@ fn a_change_by_hand_in_the_file_that_does_not_count_is_said() {
     put(root, INSTALLED, "gateway = 2\n");
     let said = passed_over(root, "b").unwrap();
     assert!(said.starts_with("azlin/slot-b/node.toml counts"), "{said}");
+    assert!(said.contains("something else for gateway:"), "{said}");
+    // a name that a person adds there does not count either
+    put(root, INSTALLED, "gateway = 1\ndns = 3\n");
+    let said = passed_over(root, "b").unwrap();
+    assert!(said.contains("something else for dns:"), "{said}");
+    put(root, INSTALLED, "gateway 1\n");
+    let said = passed_over(root, "b").unwrap();
+    assert!(said.contains("cannot be compared"), "{said}");
+}
+
+/// After an update the operator narrows the firewall. The old node.toml has no `[firewall]`, so only the one
+/// that counts gets it, and the two differ from then on. Each boot blamed a person for that.
+#[test]
+fn a_change_of_the_store_that_only_one_file_can_take_is_no_change_by_hand() {
+    use azlin_proto::node_toml::carry_over;
+    let root = volume();
+    let root = root.path();
+    let before = "control_token = \"old\"\n";
+    put(root, INSTALLED, before);
+    copy(root, "a", "b").unwrap();
+    let after = "control_token = \"new\"\n[firewall]\nadmin_from = [\"10.0.0.0/8\"]\n";
+    put(root, "azlin/slot-b/node.toml", after);
+    let installed = carry_over(before, before, after).unwrap();
+    assert_eq!(installed.left_out, ["firewall"]);
+    put(root, INSTALLED, &installed.text);
+    assert_eq!(passed_over(root, "b"), None);
 }
 
 #[test]

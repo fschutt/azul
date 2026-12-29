@@ -17,13 +17,14 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use azlin_proto::node_toml::names_that_differ;
+
+use crate::contract::files::NODE_TOML_MAX as CAP;
 use crate::util::durable::DurableFile;
 use crate::util::safe_fs::read_regular_string;
 
 /// The node.toml from the installation, below the mount point.
 const INSTALLED: &str = "azlin/node.toml";
-/// A node.toml is small.
-const CAP: u64 = 1 << 20;
 const SLOTS: [&str; 2] = ["a", "b"];
 
 fn of_slot(slot: &str) -> String {
@@ -48,8 +49,11 @@ pub fn look(root: &Path, slot: &str) -> (PathBuf, io::Result<String>) {
 }
 
 /// What to say when the release in `slot` starts with settings of its own and `azlin/node.toml` beside
-/// them says something else. The store writes its changes into both, so a person has changed that one by
-/// hand. Example: a new gateway in `azlin/node.toml`, and the node still uses the old one.
+/// them says something else. Example: a person writes a new gateway into `azlin/node.toml`, and the node
+/// still uses the old one.
+///
+/// The store writes its changes into both files. A name that `azlin/node.toml` lacks it writes only into
+/// the file that counts, so a name that stands only there is no change by hand.
 pub fn passed_over(root: &Path, slot: &str) -> Option<String> {
     let (own, text) = look(root, slot);
     let installed = root.join(INSTALLED);
@@ -57,9 +61,15 @@ pub fn passed_over(root: &Path, slot: &str) -> Option<String> {
         return None;
     }
     let other = read_regular_string(&installed, CAP).ok()?;
-    (other != text.ok()?).then(|| {
-        format!("{} counts, and {INSTALLED} beside it says something else: a change by hand belongs into the first", of_slot(slot))
-    })
+    let differs = match names_that_differ(&other, &text.ok()?) {
+        Ok(names) if names.is_empty() => return None,
+        Ok(names) => format!("has something else for {}", names.join(", ")),
+        Err(why) => format!("cannot be compared with it ({why})"),
+    };
+    Some(format!(
+        "{} counts. {INSTALLED} beside it {differs}: a change by hand belongs into the first",
+        of_slot(slot)
+    ))
 }
 
 /// The other node.toml files of the volume at `root`: those the release in `slot` does not start with.
