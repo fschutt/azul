@@ -285,6 +285,7 @@ dependencies = [
  "aws-lc-rs",
  "azlin-mesh",
  "azlin-proto",
+ "azlin-syscalls",
  "base64 0.22.1",
  "blake3",
  "brotli",
@@ -490,6 +491,13 @@ dependencies = [
  "x25519-dalek 2.0.1",
  "x25519-dalek 3.0.0",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-syscalls"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
