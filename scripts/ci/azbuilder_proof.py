@@ -189,7 +189,7 @@ def guard_checks(app, label):
           f"{status} {headers.get('location')} {flags[:20]}")
     status, headers, body = request(port, "GET", f"/?enter={word}", own)
     check(f"{label}: the same link lets nobody else in, and the page says what to do",
-          status == 403 and "set-cookie" not in headers and b"Open it again from AzBuilder" in body, f"{status} {body[:160]!r}")
+          status == 403 and "set-cookie" not in headers and b"This link does not work any more" in body, f"{status} {body[:160]!r}")
     check(f"{label}: the key stands in no output of the app", bool(key) and key not in app.text())
     status, _, _ = request(port, "POST", "/", dict(own, **{"X-Azul-Key": key, "Origin": "https://evil.example"}), b'{"op":"get_state"}')
     check(f"{label}: a POST from another web page is refused even with the key", status == 403, status)

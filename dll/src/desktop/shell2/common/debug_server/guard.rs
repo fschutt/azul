@@ -56,7 +56,7 @@ pub struct Guard {
 /// Who opens the page of the server in a browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opener {
-    /// The app itself, for the person who uses it (`RemoteControlConfig::require_key`): `AzBuilder`, whose Copy button makes a new link.
+    /// The app itself, for the person who uses it (`RemoteControlConfig::require_key`): `AzBuilder`, which opens a link when it starts.
     App,
     /// The developer who started the app with `AZ_DEBUG=<port>`: the one link of the run stands in their terminal.
     Terminal,
@@ -78,12 +78,13 @@ pub const REFUSED_HOST: &str = "Refused: the request names a web site, not this 
 /// The words of a refusal for a request that comes from another web page.
 pub const REFUSED_ORIGIN: &str = "Refused: the request comes from another web page.";
 /// The words of a refusal for a request without the key of this run.
-pub const REFUSED_KEY: &str = "Refused: this address opens only from the app. Open it again from there. A script starts the app with a key \
-                               of its own in AZ_DEBUG_KEY (32 digits 0-9 a-f) and sends it as the header X-Azul-Key.";
+pub const REFUSED_KEY: &str = "Refused: this address opens only with a link of the app, which shows one when it starts. A script starts the \
+                               app with a key of its own in AZ_DEBUG_KEY (32 digits 0-9 a-f) and sends it as the header X-Azul-Key.";
 /// [`Opener::App`]'s page.
 pub const OPEN_AGAIN: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>AzBuilder</title></head>\n\
-                              <body style=\"font-family: sans-serif; margin: 40px;\"><h1>Open it again from AzBuilder</h1>\n\
-                              <p>A link works once, and for one minute.</p></body></html>\n";
+                              <body style=\"font-family: sans-serif; margin: 40px;\"><h1>This link does not work any more</h1>\n\
+                              <p>A link works once, and for one minute. The browser that used it still opens the editor, from its history. \
+                              For another browser, start AzBuilder again.</p></body></html>\n";
 /// [`Opener::Terminal`]'s page.
 pub const START_AGAIN: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Debug server</title></head>\n\
                                <body style=\"font-family: sans-serif; margin: 40px;\"><h1>Start the app again for a new link</h1>\n\
@@ -103,10 +104,12 @@ impl Guard {
         format!("azul_key_{}", self.port)
     }
 
-    /// The header line that sets the cookie (the key is hex, nothing to escape).
+    /// The header line that sets the cookie (the key is hex, nothing to escape). It outlives the browser: a person who closed the whole
+    /// browser comes back to the design from its history. The key is worth nothing once the app has ended, and a day later the cookie is
+    /// gone, so a browser does not collect one for every run.
     #[must_use]
     pub fn set_cookie(&self) -> String {
-        format!("{}={}; Path=/; HttpOnly; SameSite=Strict", self.cookie_name(), self.key.digits())
+        format!("{}={}; Path=/; Max-Age=86400; HttpOnly; SameSite=Strict", self.cookie_name(), self.key.digits())
     }
 
     /// What to do with a request: `method` and `target` from its first line, `request` the whole text

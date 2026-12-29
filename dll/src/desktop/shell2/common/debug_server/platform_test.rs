@@ -108,7 +108,7 @@ fn the_second_visit_with_a_link_gets_a_page_and_no_key() {
     assert!(first.contains(&format!("\r\nSet-Cookie: azul_key_41000={};", "ab".repeat(16))), "{first}");
     let second = answer_to(&guard, &head);
     assert!(second.starts_with("HTTP/1.0 403 Forbidden\r\n"), "{second}");
-    assert!(second.contains("Open it again from AzBuilder"), "{second}");
+    assert!(second.contains("This link does not work any more"), "{second}");
     assert!(!second.contains(&"ab".repeat(16)), "{second}");
 }
 

@@ -165,7 +165,7 @@ fn a_link_that_is_a_minute_old_lets_nobody_in() {
     assert_eq!(guard.judge("GET", &target, &text, Instant::now() + LINK_LIFE), Access::OpenAgain(OPEN_AGAIN));
 }
 
-/// Where a new link comes from: AzBuilder has a button for it, and a terminal gets one with the next start of the app.
+/// Where a new link comes from: the next start of the app, which is AzBuilder or the program of a developer.
 #[test]
 fn a_used_link_says_where_a_new_one_comes_from() {
     for (opener, page) in [(Opener::App, OPEN_AGAIN), (Opener::Terminal, START_AGAIN)] {
@@ -203,7 +203,18 @@ fn a_rebound_name_does_not_spend_a_link() {
 #[test]
 fn the_cookie_is_for_this_port_only_and_cannot_be_read_by_a_script() {
     assert_eq!(guarded().cookie_name(), "azul_key_41000");
-    assert_eq!(guarded().set_cookie(), format!("azul_key_41000={KEY}; Path=/; HttpOnly; SameSite=Strict"));
+    assert_eq!(guarded().set_cookie(), format!("azul_key_41000={KEY}; Path=/; Max-Age=86400; HttpOnly; SameSite=Strict"));
+}
+
+/// The person closes the whole browser and opens the editor again from its history. A cookie without a time of its own ends with the
+/// browser, and the design in the window had no editor any more.
+#[test]
+fn a_browser_that_was_closed_is_let_in_again() {
+    let guard = guarded();
+    let line = guard.set_cookie();
+    assert!(line.split("; ").any(|part| part.starts_with("Max-Age=")), "{line}");
+    let cookie = format!("Cookie: {}", line.split(';').next().expect("the pair"));
+    assert_eq!(visit(&guard, "/", &[&cookie]), Access::Open);
 }
 
 #[test]
