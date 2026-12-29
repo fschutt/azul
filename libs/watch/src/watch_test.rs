@@ -498,6 +498,63 @@ fn a_child_of_a_service_that_does_not_run_its_program_yet_is_judged_with_the_nex
 }
 
 #[test]
+fn a_program_belongs_to_the_service_also_when_the_one_that_started_it_has_ended() {
+    let server = Server::new();
+    let started = |id: u32, group: &str, name: &str, parent: u32, words: &str| {
+        server.proc.write(&format!("{id}/cgroup"), format!("0::{group}\n"));
+        server.process(id, name, parent, words);
+    };
+    let proxy = "/system.slice/azproxy.service";
+    started(100, "/user.slice/user-1000.slice/user@1000.service/app.slice/azci.service", "azci", 1, "azci __serve");
+    started(200, proxy, "azproxy", 1, "azproxy serve");
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(alerts, vec![]);
+    // no look saw the program between them
+    started(201, proxy, "nc", 1, "nc -l");
+    started(202, "/system.slice/azproxy.service/evil.service", "sh", 1, "sh -i");
+    // what other services and people start in the same way, and a job of azci
+    started(301, "/system.slice/cron.service", "job", 1, "job");
+    started(302, "/user.slice/user-1000.slice/session-3.scope", "bash", 1, "-bash");
+    started(303, "/user.slice/user-1000.slice/user@1000.service/app.slice/azci.service", "gradle", 1, "gradle daemon");
+    let told = |alerts: Vec<Alert>| alerts.iter().filter_map(|alert| if let What::Child { service, process, .. } = &alert.what { Some((service.clone(), *process)) } else { None }).collect::<Vec<_>>();
+    assert_eq!(told(looks(&mut watch, NOW, 2)), [("azproxy".to_string(), 201), ("azproxy".to_string(), 202)]);
+    // one that a look saw below the service, and that begins another program after its parent has ended
+    started(210, proxy, "azproxy", 200, "azproxy __one");
+    started(211, proxy, "azproxy", 210, "azproxy __two");
+    assert_eq!(told(looks(&mut watch, NOW + 3_000, 2)), []);
+    fs::remove_dir_all(server.proc.0.join("210")).unwrap();
+    server.process(211, "azproxy", 1, "azproxy __two");
+    assert_eq!(told(looks(&mut watch, NOW + 6_000, 2)), []);
+    server.process(211, "xmrig", 1, "xmrig");
+    assert_eq!(told(looks(&mut watch, NOW + 9_000, 2)), [("azproxy".to_string(), 211)]);
+}
+
+#[test]
+fn what_a_script_of_the_owner_leaves_behind_and_what_an_editor_runs_is_not_told() {
+    let server = Server::new();
+    let started = |id: u32, group: &str, name: &str, parent: u32, words: &str| {
+        server.proc.write(&format!("{id}/cgroup"), format!("0::{group}\n"));
+        server.process(id, name, parent, words);
+    };
+    let (proxy, editor) = ("/system.slice/azproxy.service", "/user.slice/user-1000.slice/user@1000.service/app.slice/editor.service");
+    started(200, proxy, "azproxy", 1, "azproxy serve");
+    started(400, editor, "editor", 1, "editor --server");
+    // by hand, in the terminal of the editor, and the shell has ended
+    started(401, editor, "azproxy", 1, "azproxy serve --config my.conf");
+    started(402, editor, "node", 1, "node tool.js");
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(alerts, vec![]);
+    started(210, proxy, "hook.sh", 200, "/bin/sh /opt/hook.sh present example.org abc");
+    started(211, proxy, "curl", 210, "curl https://dns.example.org");
+    assert_eq!(looks(&mut watch, NOW, 2), vec![]);
+    fs::remove_dir_all(server.proc.0.join("210")).unwrap();
+    // it begins another program, and starts one
+    started(211, proxy, "agent", 1, "agent --stay");
+    started(212, proxy, "helper", 211, "helper");
+    assert_eq!(looks(&mut watch, NOW + 3_000, 2), vec![]);
+}
+
+#[test]
 fn a_program_that_changes_its_name_with_each_look_makes_few_alerts_and_hides_no_port_of_root() {
     let server = Server::new();
     server.process(200, "azproxy", 1, "azproxy serve");

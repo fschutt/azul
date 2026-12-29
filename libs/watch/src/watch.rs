@@ -348,6 +348,9 @@ pub struct Watch {
     is_whole: bool,
     processes: BTreeMap<u32, Process>,
     services: BTreeMap<u32, usize>,
+    /// The unit of systemd of each service that counts all programs below it.
+    units: BTreeMap<u32, String>,
+    belongs: BTreeMap<u32, Belongs>,
     /// The processes that were new in the last look, or had another name than before. They are read again until two looks read the same.
     young: BTreeSet<u32>,
     /// The processes that the next look judges once more: those of the ssh service where nobody is in yet, and those that may not run their own program yet.
@@ -404,6 +407,16 @@ impl Costs {
     fn pause(&self) -> u64 {
         tables_after(self.0.iter().min().copied().unwrap_or(Duration::MAX))
     }
+}
+
+/// To which service a process belongs. It is kept for the time when the program between the two has ended: then the process hangs below process 1 and nothing
+/// leads up to the service any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Belongs {
+    /// To the service with this place in the list.
+    To { at: usize },
+    /// The owner named it for this service, or a program above it.
+    Named,
 }
 
 /// When something was done last, in milliseconds.
@@ -466,6 +479,8 @@ impl Watch {
             is_whole: false,
             processes: BTreeMap::new(),
             services: BTreeMap::new(),
+            units: BTreeMap::new(),
+            belongs: BTreeMap::new(),
             young: BTreeSet::new(),
             undecided: BTreeSet::new(),
             first: first.unwrap_or_default(),
@@ -877,31 +892,42 @@ impl Watch {
         self.set_short(List::Processes, left);
         self.processes.retain(|id, _| ids.contains_key(id));
         self.services.retain(|id, _| ids.contains_key(id));
+        self.units.retain(|id, _| ids.contains_key(id));
+        self.belongs.retain(|id, _| ids.contains_key(id));
         // One that was just made does not run its own program yet: it has the words of its parent, and one that systemd starts is called `(NAME)` for up to
         // a tenth of a second. So a new process is read again, and those of our services with each look.
-        let of_ours: Vec<u32> = self.processes.keys().copied().filter(|id| self.service_above(*id).is_some()).collect();
+        let of_ours: Vec<u32> = self.processes.keys().copied().filter(|id| self.service_of(*id).is_some()).collect();
         let (young, undecided) = (std::mem::take(&mut self.young), std::mem::take(&mut self.undecided));
         let new: BTreeSet<u32> = ids.into_keys().filter(|id| !self.processes.contains_key(id) || young.contains(id) || undecided.contains(id)).chain(of_ours).collect();
         let mut fresh = Vec::new();
         for id in new {
             let Some(process) = self.proc.process(id) else { continue };
-            let is_same = self.processes.get(&id) == Some(&process);
+            // that its parent ended is no reason to judge it again
+            let is_same = self.processes.get(&id).is_some_and(|known| (&known.name, &known.words) == (&process.name, &process.words));
             if !is_same || process.name.starts_with('(') {
                 self.young.insert(id);
             }
+            let at = self.setup.services.iter().position(|service| service.is(&process.name, &process.words));
+            self.processes.insert(id, process);
             if is_same && !undecided.contains(&id) {
                 continue;
             }
-            match self.setup.services.iter().position(|service| service.is(&process.name, &process.words)) {
-                Some(at) => self.services.insert(id, at),
+            match at {
+                Some(at) => {
+                    self.services.insert(id, at);
+                    self.keep_unit(id, at);
+                }
                 // what looked like the service was a child of it that had not begun its own program
-                None => self.services.remove(&id),
-            };
-            self.processes.insert(id, process);
+                None => {
+                    self.services.remove(&id);
+                    self.units.remove(&id);
+                }
+            }
             fresh.push(id);
         }
         let mut news = Vec::new();
         for id in fresh {
+            self.keep_service(id);
             let Some(process) = self.processes.get(&id) else { continue };
             match self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) {
                 Door::In { user, from } => {
@@ -943,10 +969,44 @@ impl Watch {
         !matches!(account, Some(Mark::Account { shell, .. }) if shell.ends_with("nologin") || shell.ends_with("/false"))
     }
 
-    /// The program of the process, when it is one that the service above it never starts.
+    /// Keeps the unit of a service that systemd started. The unit has the name of the program: somebody can start `azproxy serve` by hand in the terminal of an
+    /// editor, and then all that the editor runs is in the same unit.
+    fn keep_unit(&mut self, id: u32, at: usize) {
+        let service = &self.setup.services[at];
+        if service.depth != Depth::All {
+            return;
+        }
+        let is_of = |unit: &String| unit.rsplit('/').next().is_some_and(|name| name.starts_with(service.program));
+        if let Some(unit) = self.proc.unit(id).filter(is_of).filter(|unit| !self.units.values().any(|known| known == unit)) {
+            self.units.insert(id, unit);
+        }
+    }
+
+    /// Keeps which service a process belongs to: the one above it, or the one in whose unit it was started. A program that starts another one twice, so that
+    /// the one in the middle ends, is found by the unit.
+    fn keep_service(&mut self, id: u32) {
+        let at = self.service_above(id).filter(|at| self.counts_all(*at)).or_else(|| {
+            // a service itself is below none
+            if self.units.is_empty() || self.units.contains_key(&id) {
+                return None;
+            }
+            let unit = self.proc.unit(id)?;
+            let (main, _) = self.units.iter().find(|(_, known)| **known == unit)?;
+            self.services.get(main).copied()
+        });
+        let Some(at) = at else { return };
+        let is_named = self.is_named(id, &self.setup.services[at]);
+        self.belongs.insert(id, if is_named { Belongs::Named } else { Belongs::To { at } });
+    }
+
+    fn counts_all(&self, at: usize) -> bool {
+        self.setup.services[at].depth == Depth::All
+    }
+
+    /// The program of the process, when it is one that its service never starts.
     fn stranger(&self, id: u32) -> Option<(&Service, String)> {
         let process = self.processes.get(&id)?;
-        let service = self.service_above(id)?;
+        let service = &self.setup.services[self.service_of(id)?];
         // the name of the file, where this account may see it: a process can give itself another name
         let file = self.proc.program(id).and_then(|path| Some(path.file_name()?.to_string_lossy().trim_end_matches(" (deleted)").to_string()));
         let name = file.unwrap_or_else(|| process.name.clone());
@@ -958,7 +1018,7 @@ impl Watch {
         let mut at = id;
         for _ in 0..64 {
             let Some(process) = self.processes.get(&at).filter(|_| !self.services.contains_key(&at)) else { return false };
-            if self.setup.host.is_named(service, &process.words) {
+            if self.belongs.get(&at) == Some(&Belongs::Named) || self.setup.host.is_named(service, &process.words) {
                 return true;
             }
             at = process.parent;
@@ -966,18 +1026,27 @@ impl Watch {
         false
     }
 
-    /// The service that a process belongs to: the outermost one above it that counts all below it, or else its parent.
+    /// The service that a process belongs to, also when nothing leads up to it any more.
+    fn service_of(&self, id: u32) -> Option<usize> {
+        let above = self.service_above(id);
+        let kept = || match self.belongs.get(&id)? {
+            Belongs::To { at } => Some(*at),
+            Belongs::Named => None,
+        };
+        above.filter(|at| self.counts_all(*at)).or_else(kept).or(above)
+    }
+
+    /// The service above a process: the outermost one that counts all below it, or else its parent.
     ///
     /// A program chooses its own name and words. An app below `azproxy serve` can call itself `azproxy alert serve`, and what it starts is still looked at
     /// as a part of `azproxy serve`.
-    fn service_above(&self, id: u32) -> Option<&Service> {
+    fn service_above(&self, id: u32) -> Option<usize> {
         let mut above = self.processes.get(&id)?.parent;
         let mut found = None;
         for level in 0..64 {
             if let Some(at) = self.services.get(&above) {
-                let service = &self.setup.services[*at];
-                if level == 0 || service.depth == Depth::All {
-                    found = Some(service);
+                if level == 0 || self.counts_all(*at) {
+                    found = Some(*at);
                 }
             }
             let Some(process) = self.processes.get(&above) else { break };

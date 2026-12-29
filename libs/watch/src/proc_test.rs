@@ -100,6 +100,25 @@ fn a_sign_in_counts_only_below_the_ssh_service_of_root() {
 }
 
 #[test]
+fn the_service_of_a_process_is_read_from_its_control_group() {
+    let is = |groups: &str| {
+        let folder = Folder::new();
+        folder.write("9/cgroup", groups);
+        Proc(folder.0.clone()).unit(9)
+    };
+    let service = Some("/system.slice/azrun.service".to_string());
+    assert_eq!(is("0::/system.slice/azrun.service\n"), service);
+    assert_eq!(is("0::/system.slice/azrun.service/runner\n"), service);
+    assert_eq!(is("0::/system.slice/azrun.service/evil.service/x.scope\n"), service, "a service can make groups with any name below its own");
+    assert_eq!(is("12:pids:/user.slice\n1:name=systemd:/system.slice/azrun.service\n0::/\n"), service, "an older system");
+    let of_user = "/user.slice/user-1000.slice/user@1000.service/app.slice/azproxy.service";
+    assert_eq!(is(&format!("0::{of_user}\n")), Some(of_user.to_string()));
+    for none in ["0::/user.slice/user-1000.slice/session-3.scope\n", "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n", "0::/init.scope\n", "0::/\n", "", "x"] {
+        assert_eq!(is(none), None, "{none:?}");
+    }
+}
+
+#[test]
 fn a_connection_without_a_terminal_is_a_sign_in_and_one_that_only_asks_is_none() {
     let folder = Folder::new();
     let service = Process { id: 8, parent: 1, account: 0, name: "sshd".into(), words: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups".into() };

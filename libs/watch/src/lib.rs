@@ -23,8 +23,9 @@
 //! - [`watch`]: one look after the other. [`tell`]: what it sees goes to the other servers.
 //!
 //! **What it does not see.** It finds changes. Somebody who changes no file that is looked at, opens no port and lives in a process that was there
-//! before is not seen; neither is a process that lives for less than [`watch::EVERY`]. Whoever is root on a server can stop the watch or
-//! make it lie: the others notice the silence, not the lie. Of a sign-in it knows the account and the address, not the key: only root can read which key it
+//! before is not seen; neither is a process that lives for less than [`watch::EVERY`]. A program below `azproxy serve` or `azrun serve` is known by the unit
+//! of systemd when its parent has ended, if the unit has the name of the program. For azci there is no such rule: a job may leave programs behind in the same
+//! way. Whoever is root on a server can stop the watch or make it lie: the others notice the silence, not the lie. Of a sign-in it knows the account and the address, not the key: only root can read which key it
 //! was. A stolen key that is used from the address of its owner makes the number of the line higher and no new line.
 //!
 //! **Whom to believe after a break-in.** A server signs its alerts with its own key. If a server is taken over, its own alerts can no longer be

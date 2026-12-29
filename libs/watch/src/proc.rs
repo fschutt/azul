@@ -54,6 +54,20 @@ fn parse_stat(text: &str) -> Option<(String, u32)> {
     Some((name, parent))
 }
 
+/// The part of the path of a control group that names the service. Slices only group the services, and below `user@1000.service` a user has services of his
+/// own. What stands behind the service was made by the service itself, for example a group for each app.
+fn unit_of(path: &str) -> Option<String> {
+    let mut unit = String::new();
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        unit = format!("{unit}/{part}");
+        if part.ends_with(".slice") || (part.starts_with("user@") && part.ends_with(".service")) {
+            continue;
+        }
+        return part.ends_with(".service").then_some(unit);
+    }
+    None
+}
+
 #[cfg(unix)]
 fn owner(path: &Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
@@ -132,6 +146,14 @@ impl Proc {
         let (name, parent) = parse_stat(&read(&folder.join("stat"), 4_096)?)?;
         let words = read(&folder.join("cmdline"), MOST_WORDS)?.replace('\0', " ").trim_end().to_string();
         Some(Process { id, parent, account: account_of(&folder)?, name, words })
+    }
+
+    /// The service of systemd that a process was started in, as the folder of its control group: `/system.slice/azproxy.service`. A process stays in it
+    /// when the one that started it has ended, and only root can take it out; from a service of a user, that user can. `None` for what a person started
+    /// in a sign-in.
+    #[must_use]
+    pub fn unit(&self, id: u32) -> Option<String> {
+        read(&self.0.join(id.to_string()).join("cgroup"), 4_096)?.lines().find_map(|line| unit_of(line.splitn(3, ':').nth(2)?))
     }
 
     /// The file that a process runs. Only for processes of the same account.
