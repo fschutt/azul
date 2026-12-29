@@ -48,7 +48,8 @@ pub fn workflow(text: &str) -> Vec<Line> {
         let entry = line.trim_start();
         let entry_depth = if entry.starts_with("- ") { depth + 2 } else { depth };
         let body = match entry.strip_prefix("- ").unwrap_or(entry).strip_prefix("run:") {
-            Some(body) if block.is_none() => {
+            // `run:` below `jobs:` can also be the name of a job, and then no text stands behind it
+            Some(body) if block.is_none() && (entry_depth > 2 || !body.trim().is_empty()) => {
                 block = Some(entry_depth);
                 body
             }
@@ -152,7 +153,7 @@ fn gives_a_shell_a_value(line: &str) -> bool {
         let mut words = rest.trim_start();
         while let Some((word, more)) = words.split_once(' ').filter(|(word, _)| word.starts_with('-')) {
             words = more.trim_start();
-            if word.ends_with('c') && words.starts_with('"') {
+            if word.ends_with('c') && !word.starts_with("--") && words.starts_with('"') {
                 if texts_with_a_variable(words).first().is_some_and(|(text, _)| words[1..].starts_with(text)) {
                     return true;
                 }
@@ -197,7 +198,9 @@ pub fn php(text: &str) -> Vec<Line> {
     lines(text, &["//", "*", "#"], |line| {
         let is_the_function = |c: Option<char>| !c.is_some_and(|c| is_word_sign(c) || ">:$\\'\"".contains(c));
         let functions = ["eval(", "shell_exec(", "passthru(", "system(", "popen(", "proc_open(", "exec(", "create_function("];
-        !line.contains("function ") && functions.into_iter().any(|name| stands(line, name, is_the_function))
+        // `function exec($x) {` gives a function of ours that name
+        let calls = line.replace("function exec(", "").replace("function system(", "");
+        functions.into_iter().any(|name| stands(&calls, name, is_the_function))
     })
 }
 

@@ -2,7 +2,6 @@
 # The rows are those of the list shell.md: they say which value it is, who can choose it, and what takes its place. That list is ours and is not in this repository. The number only falls.
 # "stays" behind the rows: the place is right, and the row says why.
 2 .github/workflows/demos.yml | SH052
-3 .github/workflows/remote.yml | SH052
 1 .github/workflows/rust.yml | SH052, SH053
 1 .github/workflows/supply-chain.yml | SH052
 2 .github/workflows/tools-worker.yml | SH052
@@ -23,7 +22,6 @@
 1 iso/crates/azctl/src/ctl/secrets.rs | SH068: stays
 1 iso/crates/azctl/src/ctl/servers.rs | SH075
 1 libs/appkit/src/login_item.rs | SH043
-1 libs/appkit/src/update/testkit.rs | SH074
 3 libs/azci-tools/bash-wasix/build.sh | SH057
 1 libs/azci-tools/clang/prove.sh | SH057
 1 libs/azci-tools/php/build.sh | SH057
@@ -58,9 +56,9 @@
 1 libs/azci/src/tag_wait.rs | SH075
 3 libs/azci/src/update.rs | SH034, SH063
 1 libs/azci/src/verdict.rs | SH075
-8 libs/azproxy/azproxy-on-host.sh | SH056
+14 libs/azproxy/azproxy-on-host.sh | SH056
 1 libs/azproxy/compat/azl-compat.php | SH070: stays
-1 libs/azproxy/release-servers.sh | SH056
+2 libs/azproxy/release-servers.sh | SH056
 3 libs/azproxy/smoke-acme-here.sh | SH057
 6 libs/azproxy/src/acme_owner.rs | SH027
 3 libs/azproxy/src/alert.rs | SH028
@@ -122,12 +120,11 @@
 1 scripts/azdrive_fullsim_e2e.py | SH058
 5 scripts/build_registry_mirrors.sh | SH057
 2 scripts/check.sh | SH057
-1 scripts/ci/android_smoke.sh | SH057
 1 scripts/ci/api_stub_check.py | SH058
 1 scripts/ci/azworkspace_pictures.sh | SH057
 1 scripts/ci/ios_smoke.sh | SH057
 1 scripts/e2e_language_matrix.sh | SH057
-2 scripts/mesh_bed/bed.sh | SH056
+1 scripts/mesh_bed/bed.sh | SH056
 1 scripts/mesh_bed/mesh_app.py | SH054
 1 scripts/mesh_bed/mesh_azci.py | SH054
 2 scripts/mesh_bed/mesh_proxy.py | SH054

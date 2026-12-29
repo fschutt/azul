@@ -392,7 +392,7 @@ set_desktop_theme() {
         macos)
             local v=false
             [ "$theme" = "dark" ] && v=true
-            osascript -e "tell app \"System Events\" to tell appearance preferences to set dark mode to $v" >/dev/null 2>&1
+            osascript -e 'on run argv' -e 'tell app "System Events" to tell appearance preferences to set dark mode to (item 1 of argv is "true")' -e 'end run' "$v" >/dev/null 2>&1
             ;;
         windows)
             local v=1

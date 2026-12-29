@@ -165,6 +165,7 @@ fn the_other_languages_have_their_cases() {
                 "      - run: echo \"$TITLE\"\n        env:\n          TITLE: ${{ github.event.issue.title }}\n",
                 "      - run: cargo test --target ${{ matrix.target }}",
                 "        if: ${{ inputs.all }}",
+                "jobs:\n  run:\n    name: ${{ inputs.os }}\n    runs-on: ${{ inputs.os }}\n",
             ],
         ),
         (
@@ -180,11 +181,11 @@ fn the_other_languages_have_their_cases() {
             ],
             &[
                 "bash -c 'cd \"$1\" && make' x \"$folder\"", "ssh \"$host\" uptime", "ssh host 'bash -s' <<'END'", "cat > \"$W/page.html\" <<END", "echo \"retrieval of $x\"",
-                "bash -c \"echo \\$HOME\"",
+                "bash -c \"echo \\$HOME\"", "wasmer run bash --include-webc \"$FILE\" --offline",
             ],
         ),
         ("a.mjs", &["execSync(`git switch ${name}`)", "spawn(name, { shell: true })", "new Function(text)"], &["spawn(\"git\", [\"switch\", name])", "page.eval(text)"]),
-        ("a.php", &["eval($code);", "echo shell_exec($line);"], &["$this->exec($x);", "function exec($x) {"]),
+        ("a.php", &["eval($code);", "echo shell_exec($line);", "eval(\"function $name() { $code }\");"], &["$this->exec($x);", "function exec($x) {"]),
         ("a.ps1", &["Invoke-Expression $line", "irm $address | iex"], &["& $program $argument", "# irm x | iex"]),
     ];
     for (file, planted, clean) in cases {
