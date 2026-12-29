@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     access::{
-        model::{AccountUse, Book, Cause, Entry, Hand, Place, Ref, RefKind, Seen, Work, MAX_STEPS},
+        model::{AccountUse, Book, Cause, Entry, Hand, Passwords, Place, Ref, RefKind, Seen, Work, MAX_STEPS},
         seam::Off,
     },
     admin_model::{Action, Mailbox, Person, Role, ServerRole, Who, Workspace},
@@ -192,8 +192,10 @@ pub fn at_place(ws: &Workspace, book: &Book, place: &Place, seen: &Seen, leaver:
         Place::Site { host, .. } => out.extend(seen.open_mode.iter().map(|mode| Work::Hand(Hand::SiteSignIn { host: host.clone(), mode: mode.clone() }))),
         Place::Mail { server } if admin => out.push(Work::Hand(Hand::MailForwarding { server: server.clone(), found: seen.outside.clone() })),
         Place::Shell { server } if admin => {
-            if seen.passwords {
-                out.push(Work::Hand(Hand::ServerPassword { server: server.clone() }));
+            match seen.passwords {
+                Passwords::Taken => out.push(Work::Hand(Hand::ServerPassword { server: server.clone() })),
+                Passwords::NotKnown => out.push(Work::Hand(Hand::ServerSettings { server: server.clone() })),
+                Passwords::KeysOnly | Passwords::NotAsked => {}
             }
             if seen.partial {
                 out.push(Work::Hand(Hand::ServerPartial { server: server.clone() }));

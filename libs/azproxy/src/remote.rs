@@ -45,6 +45,7 @@ pub fn describe(words: &Words) -> String {
         "azworkspace-ssh-user-invalid" => "the user is not a name that ssh takes".to_string(),
         "azworkspace-ssh-port-invalid" => "the ssh port is not from 1 to 65535".to_string(),
         "azworkspace-ssh-key-write-failed" => format!("the known_hosts file in {} cannot be written", get("folder")),
+        "azworkspace-ssh-known-hosts-unread" => format!("the known servers in {} cannot be read: {}", get("file"), get("why")),
         "azworkspace-ssh-failed" => format!("ssh to {} as {} failed", get("host"), get("user")),
         "azproxy-key-in-store" => "the key of this server is kept in the key store of AzWorkspace, and this program reads a key from a file. Use AzWorkspace for this server, or install it again with --key FILE".to_string(),
         _ => words.to_string(),

@@ -159,16 +159,16 @@ fn calls_are_counted_for_an_hour_and_the_limit_refuses_the_next() {
     let mut node = node();
     node.calls_per_hour = 3;
     let budget = Budget::of(&store, &node);
-    assert_eq!(budget.used(1000), 0);
+    assert_eq!(budget.used(1000), Ok(0));
     budget.room(1000).unwrap();
     budget.spend_if_room(1000, 2).unwrap();
     budget.spend_if_room(1100, 1).unwrap();
-    assert_eq!(budget.used(1200), 3);
+    assert_eq!(budget.used(1200), Ok(3));
     let why = budget.room(1200).unwrap_err();
     assert!(why.contains("3 calls") && why.contains("limit is 3") && why.contains("calls_per_hour"), "{why}");
     // the two calls of second 1000 leave the hour at 4600
     assert!(why.contains("in 3400 s"), "{why}");
-    assert_eq!(budget.used(4601), 1);
+    assert_eq!(budget.used(4601), Ok(1));
     budget.room(4601).unwrap();
 }
 
@@ -192,8 +192,8 @@ fn two_threads_that_spend_calls_and_add_runs_at_once_lose_none_of_them() {
             });
         }
     });
-    assert_eq!(Budget::of(&store, &node).used(1001), 300, "every call is counted once");
-    assert_eq!(Running::of(&store, &node).count(1001), 300, "every run is in the list");
+    assert_eq!(Budget::of(&store, &node).used(1001), Ok(300), "every call is counted once");
+    assert_eq!(Running::of(&store, &node).count(1001), Ok(300), "every run is in the list");
     let folder = dir_of(&store, &node.name);
     let names: Vec<String> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert!(names.iter().all(|n| !n.ends_with(".part")), "{names:?}");
@@ -221,8 +221,8 @@ fn two_threads_that_look_at_the_last_calls_at_once_take_each_call_once() {
         workers.into_iter().map(|w| w.join().unwrap()).fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1))
     });
     assert_eq!(taken, (5, 3), "the hour holds five calls and the node three runs, whoever asks");
-    assert_eq!(Budget::of(&store, &node).used(1001), 5);
-    assert_eq!(Running::of(&store, &node).count(1001), 3);
+    assert_eq!(Budget::of(&store, &node).used(1001), Ok(5));
+    assert_eq!(Running::of(&store, &node).count(1001), Ok(3));
 }
 
 #[test]
@@ -235,12 +235,12 @@ fn a_held_place_becomes_the_run_and_a_dispatch_that_fails_gives_it_back() {
     github.running.hold(9, fixed_clock()).unwrap();
     assert!(github.running.hold(10, fixed_clock()).unwrap_err().contains("`parallel` is 1"));
     github.running.settle(Some(9), 77, fixed_clock()).unwrap();
-    assert_eq!(github.running.count(fixed_clock()), 1);
+    assert_eq!(github.running.count(fixed_clock()), Ok(1));
     github.running.remove(77, fixed_clock());
     *gh.dispatch_fails.borrow_mut() = Some("GitHub answered 422".to_string());
     assert_eq!(github.dispatch(&request()).unwrap_err(), "GitHub answered 422");
-    assert_eq!(github.running.count(fixed_clock()), 0, "the place of the failed dispatch is free");
-    assert_eq!(github.budget.used(fixed_clock()), 1, "the call that GitHub answered counts");
+    assert_eq!(github.running.count(fixed_clock()), Ok(0), "the place of the failed dispatch is free");
+    assert_eq!(github.budget.used(fixed_clock()), Ok(1), "the call that GitHub answered counts");
 }
 
 #[test]
@@ -256,10 +256,10 @@ fn runs_in_flight_are_counted_and_an_old_one_is_forgotten() {
     let why = running.room(101).unwrap_err();
     assert!(why.contains("2 runs") && why.contains("`parallel` is 2"), "{why}");
     running.remove(11, 101);
-    assert_eq!(running.count(101), 1);
+    assert_eq!(running.count(101), Ok(1));
     running.room(101).unwrap();
     // a run nobody asked about for four hours is over or its wait is gone
-    assert_eq!(running.count(100 + MOST_WAIT_S + 1), 0);
+    assert_eq!(running.count(100 + MOST_WAIT_S + 1), Ok(0));
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn a_read_that_nothing_changed_costs_no_call() {
     let asked = gh.asked.borrow();
     assert_eq!(asked[0].1, None);
     assert_eq!(asked[1].1.as_deref(), Some("\"e1\""), "the second read says what it has");
-    assert_eq!(github.budget.used(fixed_clock()), 1, "only the first answer counts");
+    assert_eq!(github.budget.used(fixed_clock()), Ok(1), "only the first answer counts");
 }
 
 #[test]
@@ -379,8 +379,8 @@ fn a_dispatch_sends_its_inputs_and_finds_the_run_by_its_tag() {
     assert_eq!(input("codegen"), Some("false"));
     assert_eq!(input("tag"), Some(tag().as_str()));
     assert_eq!(input("lineage"), None, "an input that is not asked for is not sent");
-    assert_eq!(github.budget.used(fixed_clock()), 3, "the dispatch and two looks at the list");
-    assert_eq!(github.running.count(fixed_clock()), 1);
+    assert_eq!(github.budget.used(fixed_clock()), Ok(3), "the dispatch and two looks at the list");
+    assert_eq!(github.running.count(fixed_clock()), Ok(1));
 }
 
 #[test]
@@ -418,7 +418,7 @@ fn a_run_that_does_not_appear_says_its_tag() {
     let github = github(&dir, &node, &gh);
     let why = github.dispatch(&request()).unwrap_err();
     assert!(why.contains(&tag()) && why.contains("did not appear"), "{why}");
-    assert_eq!(github.running.count(fixed_clock()), 0, "the place that was held for the run is free again");
+    assert_eq!(github.running.count(fixed_clock()), Ok(0), "the place that was held for the run is free again");
 }
 
 #[test]
@@ -429,7 +429,7 @@ fn a_run_that_could_not_be_looked_for_says_its_tag_and_gives_its_place_back() {
     let github = github(&dir, &node, &gh);
     let why = github.dispatch(&request()).unwrap_err();
     assert!(why.contains(&tag()) && why.contains("could not be looked for") && why.contains("gh timed out"), "{why}");
-    assert_eq!(github.running.count(fixed_clock()), 0);
+    assert_eq!(github.running.count(fixed_clock()), Ok(0));
     // the next dispatch finds the place free
     let again = github.dispatch(&request()).unwrap_err();
     assert!(again.contains("could not be looked for"), "{again}");
@@ -446,7 +446,7 @@ fn a_wait_ends_when_the_command_and_its_upload_are_done() {
     assert!(outcome.passed);
     assert_eq!(outcome.conclusion, "success");
     assert_eq!(gh.asked.borrow().len(), 3);
-    assert_eq!(github.running.count(fixed_clock()), 0, "a run that ended is not in flight");
+    assert_eq!(github.running.count(fixed_clock()), Ok(0), "a run that ended is not in flight");
 }
 
 #[test]
@@ -491,7 +491,7 @@ fn an_answer_that_is_not_200_is_an_error_that_says_what_to_do() {
     assert!(why.contains("403") && why.contains("renewed in 90 s") && why.contains("rate_limit"), "{why}");
     let why = github.state(&Handle { id: 2, url: String::new() }).unwrap_err();
     assert!(why.contains("404") && why.contains("cannot see it"), "{why}");
-    assert_eq!(github.budget.used(fixed_clock()), 2, "an answer that is an error counts too");
+    assert_eq!(github.budget.used(fixed_clock()), Ok(2), "an answer that is an error counts too");
 }
 
 #[test]
@@ -504,7 +504,7 @@ fn a_log_costs_the_list_of_the_jobs_and_two_calls() {
     let text = github.log(&Handle { id: 7, url: String::new() }, 10).unwrap();
     assert_eq!(text, "=== remote: begins ===\nhello");
     assert!(gh.asked.borrow().iter().any(|(endpoint, _)| endpoint == "repos/fschutt/azul/actions/jobs/99/logs"));
-    assert_eq!(github.budget.used(fixed_clock()), 3);
+    assert_eq!(github.budget.used(fixed_clock()), Ok(3));
 }
 
 #[test]
@@ -517,7 +517,7 @@ fn a_download_counts_its_calls_and_goes_to_the_folder() {
     github.fetch(&Handle { id: 7, url: String::new() }, &to).unwrap();
     assert!(to.is_dir());
     assert_eq!(gh.downloaded.borrow().as_slice(), &[("fschutt/azul".to_string(), 7)]);
-    assert_eq!(github.budget.used(fixed_clock()), 3);
+    assert_eq!(github.budget.used(fixed_clock()), Ok(3));
 }
 
 #[test]
@@ -533,7 +533,7 @@ fn only_a_branch_or_a_run_can_be_deleted_and_a_branch_name_cannot_leave_its_path
         gh.deleted.borrow().as_slice(),
         &["repos/fschutt/azul/git/refs/heads/ci-wip/azci-forge-x-1".to_string(), "repos/fschutt/azul/actions/runs/7".to_string()]
     );
-    assert_eq!(github.running.count(fixed_clock()), 0);
+    assert_eq!(github.running.count(fixed_clock()), Ok(0));
     for bad in ["", "../x", "a//b", "-x", "a b", "x?y=1", "/x", "x/"] {
         assert!(github.delete(&Target::Ref(bad.to_string())).is_err(), "{bad:?}");
     }
@@ -604,4 +604,18 @@ fn a_poll_is_never_faster_than_a_minute() {
     let gh = FakeGh::default();
     assert_eq!(github(&dir, &node, &gh).polling_every(5).poll, Duration::from_secs(LEAST_POLL_S));
     assert_eq!(github(&dir, &node, &gh).polling_every(300).poll, Duration::from_secs(300));
+}
+
+#[test]
+fn a_list_of_runs_that_cannot_be_read_lets_no_run_start() {
+    let dir = scratch("running-unread");
+    let store = Store { root: dir.to_path_buf() };
+    let running = Running::of(&store, &node());
+    running.hold(1, 100).unwrap();
+    let list = running.file.clone();
+    fs::write(&list, [0xff, 0xfe]).unwrap();
+    assert!(running.count(100).is_err() && running.room(100).is_err());
+    assert!(running.hold(2, 100).is_err());
+    running.remove(1, 100);
+    assert_eq!(fs::read(&list).unwrap(), [0xff, 0xfe], "the list is not written over");
 }

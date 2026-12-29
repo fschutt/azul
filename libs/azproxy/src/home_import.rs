@@ -17,6 +17,7 @@ use azdrive_cli::tools::{
 };
 use azlin_sdt::network::Network;
 use azworkspace_core::{
+    known::bytes_of,
     ssh::{known_host_name, pin, pinned_fingerprints, HostKey},
     ssh_keys::fingerprint_of_line,
 };
@@ -102,12 +103,14 @@ struct Planned {
 
 /// The host keys that `from` confirmed for the servers of `records` and `to` has none for: one line for each key, with the name of that
 /// one server. Any other line stays where it is, so that no pattern, no second name and no certificate authority comes over.
-fn host_keys(from: &Home, to: &Home, records: &[ProxyRecord]) -> Vec<HostKey> {
-    let text = perm::read_capped(&from.known_hosts(), FILE_MAX).map(|bytes| String::from_utf8_lossy(&bytes).to_string()).unwrap_or_default();
+fn host_keys(from: &Home, to: &Home, records: &[ProxyRecord]) -> Result<Vec<HostKey>, Failure> {
+    let file = from.known_hosts();
+    let bytes = bytes_of(&file, FILE_MAX).or_empty(Vec::new()).map_err(|why| Failure::new(exit::CONFIG, "known-hosts", format!("{}: {why}", file.display())))?;
+    let text = String::from_utf8_lossy(&bytes);
     let mut keys: Vec<HostKey> = Vec::new();
     for record in records {
         let Some((_, host)) = record.login.split_once('@') else { continue };
-        if !pinned_fingerprints(&to.known_hosts(), host, record.ssh_port).is_empty() {
+        if !pinned_fingerprints(&to.known_hosts(), host, record.ssh_port).map_err(|words| crate::remote::failure_of(&words))?.is_empty() {
             continue;
         }
         let name = known_host_name(host, record.ssh_port);
@@ -214,7 +217,7 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
             found.push(Write { folder: "lists", name, bytes });
         }
     }
-    let hosts = host_keys(&from, to, &done.proxies);
+    let hosts = host_keys(&from, to, &done.proxies)?;
     Ok(Planned { done, owner, control, files: found, counters, hosts, renamed })
 }
 
