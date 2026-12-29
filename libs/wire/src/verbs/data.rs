@@ -32,6 +32,9 @@ header! {
         4 must hash: PackName,
         /// The map by which the client chose this node.
         5 must map: MapEpoch,
+        /// The class of the name that `pack_commit` will give it. An account that is full can still delete: the deletion is an entry of the repository,
+        /// and the node takes that a little beyond the quota. With the class it refuses a file before the body comes.
+        6 must class: ObjectClass,
     }
 }
 
@@ -96,7 +99,8 @@ choice! {
 }
 
 header! {
-    /// Gives an upload its name. From the answer on it is there for every device.
+    /// Gives an upload its name. From the answer on it is there for every device. A name of another class than the `pack_put` said is refused with
+    /// `bad_request`, field `name`; only the node can compare the two.
     PackCommit {
         1 must space: SpaceId,
         2 must upload: UploadId,
