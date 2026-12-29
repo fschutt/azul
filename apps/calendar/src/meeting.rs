@@ -310,6 +310,14 @@ pub fn sibling_program(
     Some(dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
 }
 
+/// The app link of the room that `input` names, with its invite secret and without anything else: it has no
+/// host, so it leads to AzMeet and never to a web page. `None` when `input` names no room.
+pub(crate) fn app_link(input: &str) -> Option<String> {
+    let link = meet_rooms::read_room_link(input)?;
+    let room = format!("{}{}", meet_rooms::APP_LINK_PREFIX, link.key.as_str());
+    Some(meet_rooms::link_with_secret(&room, link.secret.as_deref()))
+}
+
 /// The meeting server that AzMeet is started with. The server an event names is the choice of whoever
 /// sent the event: `join_server::check` looks at it and gives the address AzMeet may go to.
 #[derive(Debug, Clone, PartialEq, Eq)]

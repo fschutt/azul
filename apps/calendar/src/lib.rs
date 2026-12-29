@@ -1562,7 +1562,7 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
     // azlin://meet links) opens the room on the person's own server. The event can name a web page as its link
     // (`https://<any host>/rooms/<id>`): that one is never opened, only the room it names.
     if ui_frame::phone_now(s) {
-        let opened = meet_rooms::app_link(&meet.link).is_some_and(|link| azul_appkit::files::open_link(&link).is_ok());
+        let opened = meeting::app_link(&meet.link).is_some_and(|link| azul_appkit::files::open_link(&link).is_ok());
         if opened {
             eprintln!("[azcalendar] the system opens {}", said::link(&meet.link));
             s.notice = l10n::say(

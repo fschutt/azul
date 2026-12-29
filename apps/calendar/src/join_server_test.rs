@@ -61,11 +61,11 @@ fn the_link_a_phone_opens_names_no_web_page() {
     const ROOM: &str = "a2h859hyqkfaa11nhzxfh3gd7f";
     let app = format!("azlin://meet/{ROOM}");
     for link in [app.clone(), format!("https://evil.example/rooms/{ROOM}"), format!("http://evil.example/x/rooms/{ROOM}?mic=on"), format!("{app}?as=x")] {
-        assert_eq!(meet_rooms::app_link(&link).as_ref(), Some(&app), "{link}");
+        assert_eq!(crate::meeting::app_link(&link).as_ref(), Some(&app), "{link}");
     }
     let secret = "a".repeat(52);
-    assert_eq!(meet_rooms::app_link(&format!("https://evil.example/rooms/{ROOM}#{secret}")), Some(format!("{app}#{secret}")));
-    assert_eq!(meet_rooms::app_link("https://evil.example/"), None);
+    assert_eq!(crate::meeting::app_link(&format!("https://evil.example/rooms/{ROOM}#{secret}")), Some(format!("{app}#{secret}")));
+    assert_eq!(crate::meeting::app_link("https://evil.example/"), None);
 }
 
 #[test]
