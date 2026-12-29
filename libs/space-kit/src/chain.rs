@@ -1311,6 +1311,12 @@ impl Chain {
         self.accepted.get(log).cloned()
     }
 
+    /// The entries before `seq` that let the log in the folder `log` go on.
+    pub(crate) fn accepted_before(&self, log: &str, seq: u64) -> Vec<u64> {
+        let of_this = |done: &&Done| done.seq < seq && matches!(&done.what, ChainOp::Accept { log: of, .. } if of == log);
+        self.done.iter().filter(of_this).map(|done| done.seq).collect()
+    }
+
     /// Whether a signed entry says that the file with these bytes names a state of this chain, with `named` entries, that never was.
     pub(crate) fn never_was(&self, bytes: &[u8], named: u64) -> bool {
         !self.never.is_empty() && self.never.get(&places::file_hash(bytes)).is_some_and(|there_were| named > *there_were)

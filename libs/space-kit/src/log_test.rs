@@ -67,6 +67,17 @@ pub(crate) fn forge_loose(log: &Log<'_>, by: &Service, epoch: u32) -> u64 {
     end.lines + 1
 }
 
+/// Says as an owner that the lines from `from` to `to` are gone, as a changed program does: whether or not they lie there.
+pub(crate) fn call_gone(log: &Log<'_>, (from, to): (u64, u64)) {
+    let (mut at, end) = (Reached::START, ending(log).lines);
+    while at.lines < end {
+        let number = at.lines + 1;
+        at = if number == from { at.after_hole(to) } else { at.after(&log.space.bucket.get(&log.key_of(number)).unwrap()) };
+    }
+    let what = ChainOp::Accept { log: log.folder.clone(), number: end, hash: hex(at.hash.as_bytes()), gone: vec![(from, to)] };
+    log.space.sign_by_right(&what).unwrap();
+}
+
 /// Writes the next line of `log` as somebody did whose history of the space gave way: it names a state that this space does not have, and its text is under
 /// `key`, which had the number 1 there.
 pub(crate) fn put_line_of_another_history(log: &Log<'_>, by: &Service, key: &DriveKey, text: &str) -> u64 {

@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     log::{
-        log_test::{forge, forge_as_of, forge_loose, key, put_line, put_line_of_another_history},
+        log_test::{call_gone, forge, forge_as_of, forge_loose, key, put_line, put_line_of_another_history},
         Line,
     },
     space::Moment,
@@ -368,7 +368,8 @@ fn a_device_that_only_writes_puts_back_what_it_wrote() {
     assert_eq!(texts(&again.log("web").unwrap().read(1, 10).unwrap()), ["one", "two", "three"]);
 }
 
-/// Nobody has the line any more. An owner lets the log go on without it, for everybody.
+/// A line is gone from the drive. An owner lets the log go on without it, for everybody, and the audit names it. The computer that wrote it still has it, and
+/// writes it once more.
 #[test]
 fn an_owner_lets_a_log_go_on_that_has_lost_a_line_for_good() {
     let dir = folder();
@@ -384,17 +385,40 @@ fn an_owner_lets_a_log_go_on_that_has_lost_a_line_for_good() {
     let log = space.log("web").unwrap();
     space.bucket.delete(&key(&log, 2)).unwrap();
     damaged(log.read(1, 10));
-    // Her computer is lost, and with it the only copy.
     denied(hers.log("web").unwrap().accept());
     assert_eq!(log.accept().unwrap(), 4);
     assert_eq!(texts(&log.read(1, 10).unwrap()), ["one", "three", "four"]);
     assert_eq!(log.append("five").unwrap(), 5);
-    // She has read the lost line. She goes on like the others, and puts nothing back.
-    assert_eq!(texts(&anna.space("books", false).unwrap().log("web").unwrap().read(1, 10).unwrap()), ["one", "three", "four", "five"]);
+    let audit = space.audit().unwrap();
+    assert!(audit.iter().any(|line| line.text == "let a log go on up to the line 4, without these lines: 2"), "{audit:?}");
     assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "three", "four", "five"]);
+    let all = ["one", "three", "four", "five", "two"];
+    for _ in 0..2 {
+        assert_eq!(texts(&anna.space("books", false).unwrap().log("web").unwrap().read(1, 10).unwrap()), all, "once, and not again");
+    }
     // Whatever comes to lie there later does not count, and stops nobody.
     space.bucket.put(&key(&log, 2), b"x").unwrap();
-    assert_eq!(texts(&fresh_named(&dir, &owner, "tablet").log("web").unwrap().read(1, 10).unwrap()), ["one", "three", "four", "five"]);
+    assert_eq!(texts(&fresh_named(&dir, &owner, "tablet").log("web").unwrap().read(1, 10).unwrap()), all);
+}
+
+/// A changed program of an owner says that a line is gone which lies there and which everybody has read. The audit names the line, and its writer says it again.
+#[test]
+fn a_line_that_an_owner_calls_gone_is_named_and_written_again() {
+    let dir = folder();
+    let (_, space, anna) = two(&dir);
+    let (mine, books) = (space.log("web").unwrap(), anna.space("books", false).unwrap());
+    let hers = books.log("web").unwrap();
+    mine.append("one").unwrap();
+    for text in ["two", "three"] {
+        hers.append(text).unwrap();
+    }
+    mine.append("four").unwrap();
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "two", "three", "four"]);
+    call_gone(&mine, (2, 3));
+    assert!(space.audit().unwrap().iter().any(|line| line.text == "let a log go on up to the line 4, without these lines: 2 to 3"));
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "four"]);
+    assert_eq!(texts(&hers.read(1, 10).unwrap()), ["one", "four", "two", "three"]);
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "four", "two", "three"]);
 }
 
 fn fresh_named(dir: &TempDir, owner: &Service, name: &'static str) -> Space {

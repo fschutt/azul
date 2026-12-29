@@ -148,6 +148,23 @@ enum Reading {
     Held { number: u64, by: DeviceId },
 }
 
+/// The most places that the audit names one by one.
+const NAMED_MAX: usize = 20;
+
+/// The places of a log that an owner gave up, as the audit says them: each from and to.
+fn given_up(gone: &[(u64, u64)]) -> String {
+    let place = |(from, to): &(u64, u64)| if from == to { from.to_string() } else { format!("{from} to {to}") };
+    let named: Vec<String> = gone.iter().take(NAMED_MAX).map(place).collect();
+    match gone.len() {
+        0 => String::from("with the lines as they are there"),
+        all if all > NAMED_MAX => {
+            let lines: u64 = gone.iter().map(|(from, to)| to - from + 1).sum();
+            format!("without these lines: {} and others, {lines} in all", named.join(", "))
+        }
+        _ => format!("without these lines: {}", named.join(", ")),
+    }
+}
+
 /// The longest line, in bytes.
 pub const LINE_MAX: usize = 64 * 1024;
 /// The most lines one read answers.
@@ -469,7 +486,7 @@ impl Space {
                         ChainOp::Revoke { member } => format!("removed {}", name(member)?),
                         ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
                         ChainOp::LinkEnd { link, .. } => format!("ended the link {link}"),
-                        ChainOp::Accept { number, .. } => format!("let a log go on that has lost lines, up to the line {number}"),
+                        ChainOp::Accept { number, gone, .. } => format!("let a log go on up to the line {number}, {}", given_up(gone)),
                         ChainOp::Link { right, .. } => format!("made a link to a document ({right})"),
                         ChainOp::Sealed { .. }
                         | ChainOp::Seen
@@ -540,12 +557,17 @@ impl Log<'_> {
             };
             Ok((start, chain.accepted(&self.folder)))
         })?;
-        let id = accepted.as_ref().map_or_else(|| self.folder.clone(), |accepted| format!("{}-{}", self.folder, accepted.seq));
+        let id = accepted.as_ref().map_or_else(|| self.folder.clone(), |accepted| self.id_since(accepted.seq));
         let begun = start.unwrap_or(Reached::START);
         // It may have been begun since: then what this device has read of it is from version 1.
         let (seen, heads) = match self.space.seen_log(&id)? {
             Some(seen) => (seen.reached()?, seen.heads),
-            None => (begun, String::new()),
+            None => {
+                if let Some(accepted) = &accepted {
+                    self.lose_given_up(accepted)?;
+                }
+                (begun, String::new())
+            }
         };
         let is_of_this_history = seen.lines == 0 || heads == self.heads(&seen);
         let seen = Reached { chain: seen.chain.max(begun.chain), people: seen.people.max(begun.people), ..seen };
@@ -742,6 +764,32 @@ impl Log<'_> {
             }
             (is_late, is_left)
         })
+    }
+
+    /// What this device calls the log since the entry `seq` let it go on.
+    fn id_since(&self, seq: u64) -> String {
+        format!("{}-{seq}", self.folder)
+    }
+
+    /// An owner let the log go on ([`Log::accept`]), and this device had read it before. The lines of its own that do not count since then are lost lines like
+    /// others, and it writes them once more ([`Log::say_again`]). Example: Anna's line 2 is gone from the drive, and the owner gives it up. Her computer still
+    /// has the line, and writes it behind the last one.
+    fn lose_given_up(&self, accepted: &Accepted) -> Result<()> {
+        let (kept, space) = (self.space.kept(), hex(self.space.id.as_bytes()));
+        let before = self.space.facts_known(|chain, _| chain.accepted_before(&self.folder, accepted.seq));
+        for id in std::iter::once(self.folder.clone()).chain(before.into_iter().map(|seq| self.id_since(seq))) {
+            let Some(seen) = self.space.seen_log(&id)? else { continue };
+            for number in 1..=seen.number {
+                let copy = kept.get(&format!("s/{space}/l/{id}/{number:012}.rec")).filter(|bytes| self.is_signed_here(number, bytes));
+                let Some(copy) = copy else { continue };
+                let is_given_up = accepted.gone.iter().any(|(from, to)| (*from..=*to).contains(&number));
+                if is_given_up || place(self.space.bucket.as_ref(), &self.key_of(number), LINE_LIMIT)?.as_ref() != Some(&copy) {
+                    kept.lose(&self.lost_as(), number, &copy)?;
+                }
+            }
+            self.space.forget_log(&id)?;
+        }
+        Ok(())
     }
 
     /// What the lines are called among the copies that this device wrote and that were lost.
@@ -1215,8 +1263,9 @@ impl Log<'_> {
         Ok((walk.at.lines == number).then(|| hex(walk.at.hash.as_bytes())))
     }
 
-    /// Lets the log go on with the lines that are there, for everybody, when some are gone or were exchanged and no device has them any more. What is
-    /// lost stays lost, and what lies there now counts as it is: look at it first. Answers the number of the last line.
+    /// Lets the log go on with the lines that are there, for everybody, when some are gone or were exchanged and no device puts them back. What lies there now
+    /// counts as it is: look at it first. A device that still has a line of its own which is given up here writes it once more, behind the others. The audit
+    /// says which lines were given up. Answers the number of the last line.
     ///
     /// # Errors
     ///
