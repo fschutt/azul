@@ -98,8 +98,10 @@ fn the_keys_of_the_mesh_are_found_beside_the_key_of_the_machine() {
     for name in ["node.key", "owner.key", "owner-home-ab12.key", "members.list", "ownership"] {
         std::fs::write(base.join(name), "x").unwrap();
     }
-    let names: Vec<String> = machine_keys_beside(&base.join("node.key")).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    let names: Vec<String> = machine_keys_beside(&base.join("node.key")).unwrap().iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["node.key", "owner-home-ab12.key", "owner.key"]);
-    assert!(machine_keys_beside(&base.join("missing/node.key")).is_empty());
+    assert!(machine_keys_beside(&base.join("missing/node.key")).unwrap().is_empty());
+    // a file in the place of the folder: whether there are keys is not known
+    assert!(machine_keys_beside(&base.join("members.list/node.key")).is_err());
     std::fs::remove_dir_all(&base).unwrap();
 }

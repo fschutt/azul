@@ -193,6 +193,9 @@ pub enum Refusal {
     Processor { wanted: Arch, here: Arch },
     /// The machine makes no closed box for a native job.
     NoBox(String),
+    /// A native job of another machine has no room on the disk: so many bytes and files are missing. What the jobs of members left could go for it, the
+    /// files of the person do not.
+    NoRoom { bytes: u64, files: u64 },
     /// The sender is no member of the network any more.
     NoMember,
     /// The machine has the files of a network and is none of its members: it was taken out, or its key is another one.
@@ -225,6 +228,7 @@ impl Refusal {
             Refusal::NativeBrings { what } => json!({"no": "native-brings", "what": what.tag()}),
             Refusal::Processor { wanted, here } => json!({"no": "processor", "wanted": arch_name(*wanted), "here": arch_name(*here)}),
             Refusal::NoBox(why) => json!({"no": "no-box", "detail": why}),
+            Refusal::NoRoom { bytes, files } => json!({"no": "no-room", "bytes": bytes, "files": files}),
             Refusal::NoMember => json!({"no": "no-member"}),
             Refusal::Outside => json!({"no": "outside"}),
             Refusal::Unknown => json!({"no": "unknown"}),
@@ -262,6 +266,7 @@ impl Refusal {
                 Refusal::Processor { wanted: arch("wanted"), here: arch("here") }
             }
             Some("no-box") => Refusal::NoBox(text("detail")),
+            Some("no-room") => Refusal::NoRoom { bytes: value["bytes"].as_u64().unwrap_or(0), files: value["files"].as_u64().unwrap_or(0) },
             Some("no-member") => Refusal::NoMember,
             Some("outside") => Refusal::Outside,
             Some(_) | None => Refusal::Unknown,
@@ -306,6 +311,14 @@ impl fmt::Display for Refusal {
             Refusal::NativeBrings { what: Brings::Tools } => write!(f, "a native job of another machine brings no tools: it has the programs of its box"),
             Refusal::Processor { wanted, here } => write!(f, "the job is for {}, and the machine is {}", arch_name(*wanted), arch_name(*here)),
             Refusal::NoBox(why) => write!(f, "{why}"),
+            Refusal::NoRoom { bytes, files } => {
+                let missing = match (bytes, files) {
+                    (bytes, 0) => crate::textfmt::size(*bytes),
+                    (0, files) => format!("room for {files} more files"),
+                    (bytes, files) => format!("{} and room for {files} more files", crate::textfmt::size(*bytes)),
+                };
+                write!(f, "the disk of the machine lacks {missing} for a job of another machine, and what the person has there does not go for one")
+            }
             Refusal::NoMember => write!(f, "its sender was taken out of the network"),
             Refusal::Outside => write!(f, "the machine is no member of its network any more (azci leave takes it out here too)"),
             Refusal::Unknown => write!(f, "it does not say why in a way that this azci knows (azci update)"),

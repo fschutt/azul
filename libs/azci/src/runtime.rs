@@ -263,14 +263,19 @@ struct Build {
 /// The manifest of the tools. Its `engines` pin the Wasmer of each target by digest.
 pub(crate) static MANIFEST: &str = include_str!("../../azci-tools/tools.json");
 
-/// What `manifest` says of the Wasmer engine of `target`.
-fn engine_in(manifest: &str, target: &str) -> Option<serde_json::Value> {
+/// The row of the Wasmer engine in `manifest`.
+fn wasmer_in(manifest: &str) -> Option<serde_json::Value> {
     let manifest: serde_json::Value = serde_json::from_str(manifest).ok()?;
     let wasmer = manifest.get("tools")?.as_array()?.iter().find(|tool| {
         tool.get("name").and_then(|v| v.as_str()) == Some("wasmer")
             && tool.get("version").and_then(|v| v.as_str()) == Some(WASMER_VERSION)
     })?;
-    wasmer.get("engines")?.get(target).cloned()
+    Some(wasmer.clone())
+}
+
+/// What `manifest` says of the Wasmer engine of `target`.
+fn engine_in(manifest: &str, target: &str) -> Option<serde_json::Value> {
+    wasmer_in(manifest)?.get("engines")?.get(target).cloned()
 }
 
 /// The digest (`sha384:<hex>`) that `manifest` pins for the Wasmer engine of `target`.
@@ -308,13 +313,10 @@ pub(crate) fn pins_patch(file: &str) -> bool {
 
 /// The version of the engine counts its patches (`7.6.0-p64`): one further down the list is not in the pinned build yet.
 fn has_patch(manifest: &str, target: &str, file: &str) -> bool {
-    if pinned_in(manifest, target).is_none() {
-        return false;
-    }
-    let list: serde_json::Value = serde_json::from_str(manifest).unwrap_or_default();
+    // a list that cannot be read pins no engine either
+    let (Some(_), Some(wasmer)) = (pinned_in(manifest, target), wasmer_in(manifest)) else { return false };
     let built = usize::try_from(patches_in(manifest, target)).unwrap_or(0);
-    let rows = list["tools"].as_array().into_iter().flatten().filter(|row| row["name"] == "wasmer" && row["version"] == WASMER_VERSION);
-    let mut patches = rows.flat_map(|row| row["patches"].as_array().into_iter().flatten()).take(built);
+    let mut patches = wasmer["patches"].as_array().into_iter().flatten().take(built);
     patches.any(|patch| patch["file"].as_str().and_then(|path| path.rsplit('/').next()) == Some(file))
 }
 

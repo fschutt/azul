@@ -573,6 +573,10 @@ const OTHERS: &[(&str, &str)] = &[
         "a drive in memory (the bridge's tests and demos): a place of its own",
     ),
     (
+        "FarFolder",
+        "the folder of one document on somebody else's device: it holds no drive and asks that device question by question",
+    ),
+    (
         "MemoryBucket",
         "a bucket in memory (the drive index's tests and tools): a place of its own",
     ),

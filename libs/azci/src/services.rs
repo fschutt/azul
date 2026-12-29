@@ -336,6 +336,17 @@ pub fn by_name(services: &[Service], loopback: &Loopback) -> BTreeMap<String, Pa
     services.iter().enumerate().map(|(at, service)| (service.key.to_ascii_lowercase(), loopback.of_a_service(at))).collect()
 }
 
+/// The two names of a port in a folder of sockets: a server listens on one family of addresses or on both.
+fn names_of(port: u16) -> [String; 2] {
+    ["", ".6"].map(|end| format!("{port}{end}"))
+}
+
+/// The sockets of the services that a step on a runner finds at `localhost:PORT`. The steps have links to them in their own folder.
+pub fn sockets(services: &[Service], loopback: &Loopback) -> Vec<PathBuf> {
+    let of = |(at, service): (usize, &Service)| service.ports().iter().flat_map(|(_, own)| names_of(*own)).map(|name| loopback.of_a_service(at).join(name)).collect::<Vec<_>>();
+    services.iter().enumerate().flat_map(of).collect()
+}
+
 /// Starts the services and waits until each one answers. `like`: what every guest of the job has. `via`: the way of a service to the door, which
 /// is closed to it.
 #[cfg(unix)]
@@ -347,10 +358,9 @@ pub fn start(store: &Store, like: &Spec, services: &[Service], in_container: boo
         crate::private::make_folder(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
         if !in_container {
             for (at_job, own) in service.ports() {
-                // a server listens on one family of addresses or on both
-                for end in ["", ".6"] {
-                    let link = loopback.of_the_job().join(format!("{at_job}{end}"));
-                    std::os::unix::fs::symlink(folder.join(format!("{own}{end}")), &link).map_err(|_| format!("the service {}: the port {at_job} of the job is taken by another service", service.key))?;
+                for (at_job_name, own_name) in names_of(*at_job).into_iter().zip(names_of(*own)) {
+                    let link = loopback.of_the_job().join(at_job_name);
+                    std::os::unix::fs::symlink(folder.join(own_name), &link).map_err(|_| format!("the service {}: the port {at_job} of the job is taken by another service", service.key))?;
                 }
             }
         }

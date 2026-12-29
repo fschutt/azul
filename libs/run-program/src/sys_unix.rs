@@ -22,7 +22,7 @@ pub enum Life {
 pub enum Tree {
     /// Its group, which has its number.
     Group,
-    /// Only the program: it is in our group, and we would end too.
+    /// Only the program: its group is ours, and a signal to the group would end us too.
     OnlyIt,
 }
 
@@ -96,15 +96,15 @@ impl Tree {
         unsafe { libc::kill(to, signal) };
     }
 
-    /// The word to end. Whether this system has one.
+    /// Sends SIGTERM, so that the program can end by itself. `true`: this system has such a signal.
     pub fn ask(self, child: &Child) -> bool {
         self.signal(child, libc::SIGTERM);
-        // a stopped process hears it only when it goes on
+        // a program that was stopped with Ctrl+Z gets the signal only after SIGCONT
         self.signal(child, libc::SIGCONT);
         true
     }
 
-    /// The others live on: a group has no end of its own.
+    /// The programs that it started live on. A group stays as long as a process is in it.
     pub fn let_go(self) {}
 
     /// The end by force.

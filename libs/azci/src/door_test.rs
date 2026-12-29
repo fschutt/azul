@@ -268,6 +268,28 @@ fn a_native_job_reaches_public_addresses_only() {
 }
 
 #[test]
+fn an_approved_line_that_names_a_host_of_this_machine_opens_it_for_no_native_job() {
+    let mut rules = unapproved(None);
+    rules.asks.insert(Ask::Allow { host: "localhost".to_string(), classical: false });
+    let (vault, _) = Vault::new(&Values::default(), &rules.stand_ins, BTreeSet::new()).unwrap();
+    let world = Box::new(Fake(Sent::default(), Box::new(|_: &str| (200, Vec::new(), String::new()))));
+    let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: true, public_only: true }).unwrap();
+    let bed = Bed { door, sent: Sent::default(), job: Values::default() };
+    let pass = bed.step();
+    let far = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = far.local_addr().unwrap().port();
+    // the reason tells the two apart: the line lets the name through, and its address is not public
+    for (target, why) in [(format!("localhost:{port}"), "only a public address is reached"), (format!("other.invalid:{port}"), "this host is not open for the job")] {
+        let (mut stream, status) = bed.greet(&pass.word, &target);
+        let mut said = String::new();
+        let _ = stream.read_to_string(&mut said);
+        assert!(status == 403 && said.contains(why), "{target}: {status} {said}");
+    }
+    far.set_nonblocking(true).unwrap();
+    assert!(far.accept().is_err(), "nobody called");
+}
+
+#[test]
 fn a_question_without_tls_becomes_the_one_of_the_host() {
     let head = |method: &str, target: &str| Head { method: method.to_string(), target: target.to_string(), headers: vec![("Host".to_string(), "x".to_string()), ("Proxy-Authorization".to_string(), "word".to_string()), ("Range".to_string(), "bytes=1-".to_string()), ("Connection".to_string(), "keep-alive".to_string())], length: Length::None, keep: true };
     let (host, asks) = plain(&head("GET", "http://Archive.ubuntu.com/ubuntu/dists/noble/InRelease")).unwrap();

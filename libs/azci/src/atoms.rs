@@ -30,7 +30,8 @@ use crate::{
     tool_use::{self, Used},
 };
 
-const MAGIC: &[u8] = b"\0webc";
+/// How every package of Wasmer begins.
+pub(crate) const MAGIC: &[u8] = b"\0webc";
 const VERSION: &[u8] = b"003";
 const MANIFEST: u8 = 1;
 const INDEX: u8 = 2;

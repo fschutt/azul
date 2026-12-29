@@ -17,7 +17,7 @@ use crate::{
     clock::{now_ms, seconds},
     job::{Job, Spec, State, Status, Store},
     runner,
-    step_read::{self, Stands},
+    step_place::{put_below, remove_below, Time, Whose},
 };
 
 /// The `RUST_LOG` that makes Wasmer log every WASIX call with its paths.
@@ -272,60 +272,27 @@ pub fn changes(before: &Tree, after: &Tree) -> BTreeMap<String, Change> {
     changes
 }
 
-/// Makes `to` what `from` is: a folder, a link or a file.
-fn copy_entry(from: &Path, to: &Path) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("copying {}: {e}", from.display());
-    let meta = fs::symlink_metadata(from).map_err(failed)?;
-    let there = fs::symlink_metadata(to).ok();
-    if meta.is_dir() {
-        if there.is_some_and(|t| !t.is_dir()) {
-            fs::remove_file(to).map_err(failed)?;
-        }
-        return fs::create_dir_all(to).map_err(failed);
-    }
-    match there {
-        Some(t) if t.is_dir() => fs::remove_dir_all(to).map_err(failed)?,
-        Some(_) => fs::remove_file(to).map_err(failed)?,
-        None => {}
-    }
-    #[cfg(unix)]
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(from).map_err(failed)?;
-        return std::os::unix::fs::symlink(target, to).map_err(failed);
-    }
-    let Stands::File(open) = step_read::at(from)? else { return Err(format!("copying {}: it is no file any more", from.display())) };
-    let modified = open.modified;
-    let mut room = u64::MAX;
-    open.copy_to(to, &mut room)?;
-    // the copy keeps the time of the file: git and cargo take a file with another time for a changed one and read all of it again
-    if let Some(modified) = modified {
-        let _ = fs::File::options().write(true).open(to).and_then(|file| file.set_times(fs::FileTimes::new().set_modified(modified)));
-    }
-    Ok(())
-}
-
+/// Copies a folder with all that is in it into the folder `to`, links as links. A file keeps its time.
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     for path in scan(from).keys() {
-        copy_entry(&from.join(path), &to.join(path))?;
+        put_below(to, path, &from.join(path), Whose::Azci, Time::OfSource)?;
     }
     Ok(())
 }
 
-/// Does to `to` what a step did to its copy `from`.
+/// Does to `to` what a step did to its copy `from`. A link that stands on the way in `to` ends it: an earlier step put it there, and the files of this step
+/// would go to where it leads.
 pub fn apply(changes: &BTreeMap<String, Change>, from: &Path, to: &Path) -> Result<(), String> {
     // what is gone first, the contents before their folder
     for (path, change) in changes.iter().rev() {
         if *change == Change::Removed {
-            let target = to.join(path);
-            let _ = match fs::symlink_metadata(&target) {
-                Ok(meta) if meta.is_dir() => fs::remove_dir(&target),
-                _ => fs::remove_file(&target),
-            };
+            remove_below(to, path)?;
         }
     }
     for (path, change) in changes {
         if *change != Change::Removed {
-            copy_entry(&from.join(path), &to.join(path))?;
+            put_below(to, path, &from.join(path), Whose::Azci, Time::OfSource)?;
         }
     }
     Ok(())

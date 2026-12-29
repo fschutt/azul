@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use azul_testroom::Room;
+
 use super::*;
 use crate::variables::{looks, Looks};
 
@@ -13,9 +15,9 @@ fn only_those_of_ours_that_a_list_names_are_taken() {
 
 #[test]
 fn a_relative_folder_of_the_path_is_not_passed_on() {
-    let whole = std::env::temp_dir();
-    let given = std::env::join_paths([Path::new("bin"), whole.as_path(), Path::new("")]).unwrap();
-    assert_eq!(full_paths(&given), Some(whole.into_os_string()));
+    let whole = Room::new("env");
+    let given = std::env::join_paths([Path::new("bin"), whole.path(), Path::new("")]).unwrap();
+    assert_eq!(full_paths(&given).as_deref(), Some(whole.as_os_str()));
     // an empty PATH would mean the current folder again
     assert_eq!(full_paths("bin".as_ref()), None);
 }

@@ -416,6 +416,17 @@ pub fn here() -> Result<Option<Applied>, Refusal> {
     applied(&home, &me)
 }
 
+/// Whether the machine with this id is in the network of this one now.
+pub fn is_member(id: &str) -> Result<(), Refusal> {
+    let home = home_in_network()?.ok_or(Refusal::Unreadable(Fault::NoNetwork))?;
+    is_member_in(&home, id)
+}
+
+fn is_member_in(home: &Home, id: &str) -> Result<(), Refusal> {
+    let view = view_of(home)?;
+    Id::parse(id).and_then(|id| view.find(&id).map(|_| ())).ok_or(Refusal::NoMember)
+}
+
 /// The machine called `name` as this one knows it: what a sender asks before it sends.
 pub fn of_named(name: &str) -> Result<Standing, Refusal> {
     home_in_network()?.map_or(Ok(Standing::NoNetwork), |home| of_named_in(&home, name))

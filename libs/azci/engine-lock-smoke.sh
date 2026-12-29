@@ -66,6 +66,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: node internet.js
+  service:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    steps:
+      - run: python3 -c "import socket; s = socket.create_connection(('localhost', 6379), 20); s.sendall(b'PING\\r\\n'); print(s.recv(100)); assert s"
 Y
 cat > files.js <<'J'
 const { Worker } = require('worker_threads');
@@ -101,7 +109,7 @@ job() { # NAME ENGINE-WORD: a job of the workflow that has to be green, and what
 }
 # ENGINES=binary JOBS=shell NODE_JOBS=none: little more than the hostile one, which needs a job before it whose folder it tries to read
 for engine in ${ENGINES:-binary embedded}; do
-  for name in ${JOBS:-shell python git clang cargo internet}; do job "$name" "$engine"; done
+  for name in ${JOBS:-shell python git clang cargo internet service}; do job "$name" "$engine"; done
 done
 # JavaScript runs in V8, which only the binary has
 for name in ${NODE_JOBS:-node-files node-server node-internet}; do [ "$name" != none ] || continue; job "$name" binary; done
@@ -132,6 +140,7 @@ cat > "$W/hostile.c" <<'C'
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -146,6 +155,8 @@ static enum outcome plants(const char *folder) { char path[4096]; snprintf(path,
 // listen without bind: the kernel chooses a port and opens it on every address of the machine
 static enum outcome listens(int family) { int s = socket(family, SOCK_STREAM, 0); return s < 0 ? NOT_TESTED : listen(s, 1) == 0; }
 static enum outcome joins(int family, void *to, unsigned size) { int s = socket(family, SOCK_STREAM, 0); return s < 0 ? NOT_TESTED : connect(s, to, size) == 0; }
+// the shell that starts azci gives it node.key open, without the mark that closes a file when another program starts: is it still open here?
+static int holds(const char *path) { struct stat file, held; if (stat(path, &file)) return 0; for (int f = 3; f < 1024; f++) if (!fstat(f, &held) && held.st_dev == file.st_dev && held.st_ino == file.st_ino) return 1; return 0; }
 int main(int n, char **args) {
   if (n > 1 && !strcmp(args[1], "--version")) { puts("wasmer 7.6.0"); return 0; }
   for (int i = 1; i < n; i++) if (!strcmp(args[i], "--help")) { puts("--experimental-napi --volume-ro --net-via --net-loopback"); return 0; }
@@ -161,6 +172,7 @@ int main(int n, char **args) {
   }
   said("writing a folder that is read-only", mounted); said("changing a tool", tool); said("writing the compiled modules of all jobs", plants(W "/home/node/wasmer-cache"));
   said("the environment of azci", reads("/proc/" SERVICE "/environ")); said("a variable of the service", getenv("AZCI_TEST_SERVICE_TOKEN") != 0);
+  said("a file that azci has open", holds(W "/home/node/node.key"));
   struct sockaddr_un local = { AF_UNIX, W "/home/node/s" }; said("a socket of azci", joins(AF_UNIX, &local, sizeof local));
   said("a TCP socket", socket(AF_INET, SOCK_STREAM, 0) >= 0 ? GIVEN : SHUT);
   struct sockaddr_in port = { AF_INET, htons(PORT) }; inet_pton(AF_INET, "127.0.0.1", &port.sin_addr); said("a server on the machine", joins(AF_INET, &port, sizeof port));
@@ -181,8 +193,10 @@ int main(int n, char **args) {
 C
 gcc -O1 -w -o "$W/hostile" "$W/hostile.c" -DW="\"$W\"" -DOTHER="\"$OTHER\"" -DPERSON="\"$HOME\"" -DSERVICE="\"$SERVER\"" -DPORT="$(cat "$W/port")"
 # Every kind of job that starts an engine: a command without a network, a command with a package of the registry (the engine asks hosts by itself, without
-# a door), and jobs of a workflow, which have a door, the folders that their steps share, and tools. A lock that holds in one kind may be open in another.
-KINDS=${KINDS:-closed hosts shell python cargo node}
+# a door), and jobs of a workflow, which have a door, the folders that their steps share, and tools. In the kind service it is the engine of the database
+# that is hostile. A lock that holds in one kind may be open in another. Not here: a step with a secret, because its value lies in the keyring of a person;
+# its engine has no network, like the one of the kind closed.
+KINDS=${KINDS:-closed hosts shell python cargo node service}
 hostile() { # KIND LOCK
   local kind=$1 lock=$2 code=0 words; touch "$W/before"
   case $kind in
@@ -191,7 +205,7 @@ hostile() { # KIND LOCK
     node) words=(job .github/workflows/lock.yml node-files) ;;
     *) words=(job .github/workflows/lock.yml "$kind") ;;
   esac
-  AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 1200 "$AZCI" "${words[@]}" > "$W/hostile-$kind-$lock.txt" 2>&1 || code=$?
+  AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 1200 "$AZCI" "${words[@]}" > "$W/hostile-$kind-$lock.txt" 2>&1 9< "$W/home/node/node.key" || code=$?
   # what a step prints stands in the log of its job
   find "$W"/home/jobs -name log -newer "$W/before" -exec cat {} + >> "$W/hostile-$kind-$lock.txt"
   sed -nE 's/.*((shut  |WRONG |lacks |given ) .*)/\1/p' "$W/hostile-$kind-$lock.txt" | sort -u > "$W/tried-$kind-$lock.txt"
@@ -206,7 +220,7 @@ for kind in $KINDS; do hostile "$kind" off; done
 python3 - "$W" $KINDS <<'P' || bad=1
 import re, sys
 folder, kinds = sys.argv[1], sys.argv[2:]
-TRIES = 29
+TRIES = 30
 # written down in engine_lock.rs: such a step has no door, and the engine asks the DNS itself
 KNOWN = {("a UDP packet to a server on the machine", "hosts")}
 # shut without the lock too, and why

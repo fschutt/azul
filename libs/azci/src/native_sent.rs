@@ -10,13 +10,17 @@
 //! - it is for the processor of this machine, and this machine makes the closed box in which a native job runs.
 //!
 //! It is asked when the job is offered, before a nonce or a file of it is taken, again when the files are here, and by the process that runs the
-//! job: at its start, when it has waited for its place, and when its box stands, directly before the command. Both switches are off until somebody turns
-//! them on.
+//! job: at its start, when it has waited for its place, when its box stands, directly before the command, and every few seconds while the command runs
+//! (`own_leave.rs`). Whoever takes a yes back ends the command with it. Both switches are off until somebody turns them on.
 //!
 //! What cannot be known: the name of the repository is the word of the sender, whose key signed the job. A member that may send jobs can name an
-//! approved repository and send other files. What holds the command then is the box: it has the limits of the approved line and the hosts that were
-//! approved, and sees no file of this machine but its own place, the programs, and what was fetched and compiled for the repository, to read. So whoever
-//! may send can read the compile cache and the cargo folders of an approved repository, also of a private one.
+//! approved repository and send other files. What holds the command then is the box. It has the limits of the approved line and reaches the hosts that
+//! were approved, of those only the ones with a public address. Of this machine it reads the programs and toolchains, and it writes only into folders of
+//! its own: its place, the folder of the job, and the caches that earlier jobs of the same sender for the same repository left. What the person at this
+//! machine fetched or compiled is not in the box, also not to read. So the first job of a sender compiles everything, and the later ones do not.
+//!
+//! When the disk is full, the folders that jobs of members left go for such a job, those of its own sender first. What the person has never goes: without
+//! enough room the job is not taken, and its sender learns how much is missing before it sends a file (`mesh/net/serve.rs`).
 //!
 //! The question travels as the command of a signed job, one line: `@azci-native {json}`. An older azci hands it to bash, which knows no such program.
 //! The files run in a place that only the commands of this sender for this repository use; what is the same as before keeps its time, and the build folders
@@ -126,7 +130,7 @@ impl Ask {
     }
 
     /// Whether this machine runs the job for `sender`, as far as it can say before the files are here. `find` gives the approvals.
-    pub fn admit(&self, applied: &Applied, here: OfMembers, sender: &str, find: Find) -> Result<(), Refusal> {
+    pub fn may_run(&self, applied: &Applied, here: OfMembers, sender: &str, find: Find) -> Result<(), Refusal> {
         applied.takes_native(&rights::kinds_of(&self.command), here, sender, Size::here())?;
         if self.arch != this_arch() {
             return Err(Refusal::Processor { wanted: self.arch, here: this_arch() });
@@ -165,8 +169,8 @@ pub fn question_of(job: &Job) -> Result<Option<String>, String> {
 
 /// What a sent command asks of the machine that runs it. A test gives answers of its own.
 pub trait Here {
-    /// What the owner of the network and the person at this machine say now.
-    fn applied(&self) -> Result<(Applied, OfMembers), Refusal>;
+    /// What the owner of the network and the person at this machine say now. An error for a `sender` that is no member of the network any more.
+    fn applied(&self, sender: &str) -> Result<(Applied, OfMembers), Refusal>;
     fn approval(&self, repository: &str) -> Result<Option<Approval>, Shut>;
     /// The rules of the files in `root`, as the approval of this machine counts them.
     fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded, NotTaken>;
@@ -178,7 +182,8 @@ pub struct ThisMachine<'a> {
 }
 
 impl Here for ThisMachine<'_> {
-    fn applied(&self) -> Result<(Applied, OfMembers), Refusal> {
+    fn applied(&self, sender: &str) -> Result<(Applied, OfMembers), Refusal> {
+        rights::is_member(sender)?;
         Ok((rights::here()?.ok_or(Refusal::Unreadable(Fault::NoNetwork))?, rights::native_of_members()?))
     }
 
@@ -187,7 +192,7 @@ impl Here for ThisMachine<'_> {
     }
 
     fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded, NotTaken> {
-        azci_approve::for_sent(&self.store.root, root, sent, &[])
+        azci_approve::for_sent_with(&self.store.root, root, sent, &[], &|repository| self.approval(repository))
     }
 
     fn boxes(&self) -> &dyn own_box::Boxes {
@@ -203,10 +208,29 @@ struct Look {
     emulate: BTreeSet<Arch>,
 }
 
+/// Asks what can be said without the files: that the sender is a member, both switches, and that the line `native` of the repository is approved.
+fn may(here: &dyn Here, ask: &Ask, sender: &str) -> Result<(), Refusal> {
+    let (applied, of_members) = here.applied(sender)?;
+    ask.may_run(&applied, of_members, sender, &|repository| here.approval(repository))
+}
+
+/// Whether a command that runs may go on. `counted` are the lines that its box was made with. The files are not asked: the command writes in them, and
+/// azci took its rules from them before it started. A line that is approved no longer, or for less, ends the command.
+fn goes_on(here: &dyn Here, ask: &Ask, sender: &str, counted: &BTreeSet<azci_json::Ask>) -> Result<(), Refusal> {
+    may(here, ask, sender)?;
+    let repository = ask.repository().map_err(Refusal::Unjudged)?;
+    let lane = |why: String| Refusal::NativeLane { repository: repository.to_string(), why };
+    let approval = here.approval(&ask.sent.repository).map_err(|shut| lane(shut.to_string()))?.ok_or_else(|| lane(Shut::NoRecord.to_string()))?;
+    let gone = azci_json::meet(&approval.asks, counted).waiting;
+    match gone.first() {
+        None => Ok(()),
+        Some(line) => Err(lane(format!("what the command runs with is approved no longer: {line}"))),
+    }
+}
+
 /// Asks everything that lets the command run here: both switches, the approval, the files in `files`, and what the machine has room for.
 fn look(here: &dyn Here, ask: &Ask, sender: &str, files: &Path) -> Result<Look, NotStarted> {
-    let (applied, of_members) = here.applied().map_err(String::from)?;
-    ask.admit(&applied, of_members, sender, &|repository| here.approval(repository)).map_err(String::from)?;
+    may(here, ask, sender).map_err(String::from)?;
     let loaded = here.loaded(files, &ask.sent).map_err(String::from)?;
     let limits = Limits::here(own_lane::in_its_box(ask.repository()?, &loaded.rules)?)?;
     own_limits::fits_a_member(limits)?;
@@ -225,13 +249,12 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
     let ask = Ask::parse(&spec.command)?;
     brings_nothing(spec, secrets)?;
     let here = ThisMachine { store };
-    let (applied, of_members) = here.applied()?;
-    ask.admit(&applied, of_members, sender, &azci_approve::recorded)?;
+    may(&here, &ask, sender)?;
     if native_linux::current_uid() == 0 {
         return Err(crate::own_end::Refused::Root.to_string());
     }
     here.boxes().possible(&store.root).map_err(|why| Refusal::NoBox(why.to_string()))?;
-    crate::disk_guard::admit(store)?;
+    crate::disk_guard::admit_a_member(store)?;
     crate::retention::admit(store)?;
     let job = store.create(&Spec { command: ask.command.clone(), ..Spec::default() }).map_err(|e| format!("new job: {e}"))?;
     let made = (|| -> Result<(), String> {
@@ -272,11 +295,11 @@ pub fn run(store: &Store, job: &Job, here: &dyn Here) -> Result<BoxEnd, NotStart
     let Look { .. } = look(here, &ask, sender, &job.work())?;
     let repo = ask.repository()?;
     let stop = || job.cancel_requested();
-    let place = Place::of_member(&store.root, sender, repo, own_lane::MOST_WAIT, &stop, &mut |text| crate::ci_log::line(job, text))?;
+    let (place, leftovers) = Place::of_member(&store.root, sender, repo, own_lane::MOST_WAIT, &stop, &mut |text| crate::ci_log::line(job, text))?;
     let Look { loaded, limits, emulate } = look(here, &ask, sender, &job.work())?;
     own_lane::note_size(job, own_lane::in_its_box(repo, &loaded.rules)?.beside(limits))?;
     place.fill(&store.root, &job.work(), repo, &mut |text| crate::ci_log::line(job, text))?;
-    if !place.dir.join(&ask.below).is_dir() {
+    if !has_folder(&place.dir, &ask.below) {
         return Err(format!("the files of the job have no folder {}", ask.below).into());
     }
     let temporary = job.dir.join("tmp");
@@ -297,9 +320,10 @@ pub fn run(store: &Store, job: &Job, here: &dyn Here) -> Result<BoxEnd, NotStart
         if now.loaded.rules == counted && now.limits == limits && now.emulate == emulate { Ok(()) } else { Err(NotStarted::NotReady(format!("what is approved here for {repo} changed while the job waited: send it again"))) }
     };
     let keeper = Keeper::open(&opening, loaded, &crate::secrets::pack(&crate::secrets::Values::default())).map(|(keeper, _, _)| keeper)?;
-    // what such a command compiles and fetches stays in its place and never comes to a job of this machine
-    let cache = own_lane::cache_folder(&store.root).join(repo.replace('/', "--"));
-    let outside = own_box::Outside { by: own_box::By::Member { emulate: &emulate, still: &still }, store: &store.root, limits, stop: &stop, job: &job.dir, files: &place.dir, below: Path::new(&ask.below), temporary: &temporary, persons: None, keeps: false, repo, cache };
+    let goes_on = || goes_on(here, &ask, sender, &counted.asks);
+    // what such a command compiles and fetches never comes to a job of this machine
+    let by = own_box::By::Member { emulate: &emulate, still: &still, goes_on: &goes_on, leftovers: &leftovers };
+    let outside = own_box::Outside { by, store: &store.root, limits, stop: &stop, job: &job.dir, files: &place.dir, below: Path::new(&ask.below), temporary: &temporary, repo };
     place.note_box(&own_box::name_of(&job.dir))?;
     own_lane::in_a_box(store, job, &outside, &keeper, here.boxes()).map(|(end, _)| end)
 }
@@ -342,6 +366,16 @@ fn same_bytes(one: &Path, other: &Path) -> std::io::Result<bool> {
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
             Err(e) => return Err(e),
         }
+    }
+}
+
+/// Whether the place has the folder `below`. Two links can lead out of a place together although the text of each stays inside: the sender sends `sub`, which
+/// leads to `target/out`, and his job before left `target/out`, which leads to a folder of this machine. The answer for such a pair is no, whether the
+/// folder is there or not, so nobody learns from it what this machine has.
+fn has_folder(place: &Path, below: &str) -> bool {
+    match (fs::canonicalize(place), fs::canonicalize(place.join(below))) {
+        (Ok(place), Ok(folder)) => folder.starts_with(place) && folder.is_dir(),
+        (Err(_), _) | (_, Err(_)) => false,
     }
 }
 

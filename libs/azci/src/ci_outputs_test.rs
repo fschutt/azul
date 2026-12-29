@@ -255,3 +255,31 @@ fn old_runs_lose_their_files_and_keep_their_summary() {
     assert_eq!(sweep(&store, 14, u64::MAX, now_ms() + 15 * 86_400_000).count, 1);
     assert!(!files(2) && files(3), "the newest run keeps its files");
 }
+
+/// `azci artifacts RUN --to out` in a checkout that holds the link `out/build -> ~/Library/LaunchAgents`, for a workflow whose job is called `build`.
+#[cfg(unix)]
+#[test]
+fn the_artifacts_of_a_run_go_through_no_link_and_bring_no_git_folder() {
+    let store = store_in("links");
+    let (dir, _) = a_run(&store);
+    let art = dir.join("art/build");
+    for name in ["repo/.git/config", "repo/page.html"] {
+        fs::create_dir_all(art.join(name).parent().unwrap()).unwrap();
+        fs::write(art.join(name), "of the job").unwrap();
+    }
+    let done = Done { node: "box".to_string(), art: Some(art), ..Done::without_running(Final::Passed) };
+    write_list(&dir, run_code(), "ci:push", &[entry("build")], &[done], &[]).unwrap();
+    let (out, outside) = (store.root.join("out"), store.root.join("outside"));
+    for folder in [&out, &outside] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(&outside, out.join("build")).unwrap();
+    let to = out.display().to_string();
+    let code = fetch(&store, &["--name", "app", "--to", &to]);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "the files went through the link");
+    assert_eq!(code.unwrap(), 1);
+    fs::remove_file(out.join("build")).unwrap();
+    assert_eq!(fetch(&store, &["--name", "repo", "--to", &to]).unwrap(), 0);
+    assert_eq!(fs::read_to_string(out.join("build/repo/page.html")).unwrap(), "of the job");
+    assert!(!out.join("build/repo/.git").exists());
+}

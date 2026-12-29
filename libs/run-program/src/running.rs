@@ -143,7 +143,7 @@ impl Running {
         &mut self.error_output
     }
 
-    /// Whether it runs still. Its limits count only in [`Running::wait`].
+    /// Whether it still runs. Its time limit ends it only while [`Running::wait`] is called.
     #[must_use]
     pub fn runs(&mut self) -> bool {
         self.child.as_mut().is_some_and(|child| matches!(sys::has_ended(child), Ok(false)))
@@ -190,7 +190,7 @@ impl Running {
         self.finish(end)
     }
 
-    /// Ends it now: first with the word of the system, then by force.
+    /// Ends it now: with SIGTERM, and with SIGKILL after [`Limits::grace`](crate::Limits::grace). On Windows by force at once.
     #[must_use]
     pub fn stop(self) -> Ran {
         self.wait_until(&|| Stop::Now)
@@ -215,7 +215,7 @@ impl Running {
         let take = |reader: Option<Reader>| reader.map_or_else(Printed::default, |reader| reader.take(until));
         let ends = [&self.out, &self.err].map(|reader| reader.as_ref().is_some_and(Reader::ends_over));
         let (out, err) = (take(self.out.take()), take(self.err.take()));
-        // one that was quicker than we were has printed too much all the same
+        // it can end by itself just before we stop it, and its output is over the cap all the same
         let too_much = ends[0] && out.is_cut() || ends[1] && err.is_cut();
         Ran { end: end.unwrap_or(if too_much { End::TooMuch } else { status }), out, err }
     }
