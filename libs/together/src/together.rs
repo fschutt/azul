@@ -11,7 +11,7 @@ use std::{
 };
 
 use azlin_doc_sync::{
-    Actor, Added, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Reread, Rights, Role,
+    Actor, Added, Basis, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Reread, Rights, Role,
     Session, Spot, Standing, Store,
 };
 use azlin_space_kit::{
@@ -260,6 +260,24 @@ struct Window {
     became: Added,
     /// The last line the newest snapshot covers.
     newest: u64,
+    old: Old,
+}
+
+/// Lines far back, which the session reads to compare the copy that it began with ([`Log::read_old`]).
+#[derive(Default)]
+struct Old {
+    from: u64,
+    page: OldPage,
+    look_at: u64,
+}
+
+#[derive(Default)]
+enum OldPage {
+    #[default]
+    Unasked,
+    Wanted,
+    Asked,
+    Here(Vec<Entry>),
 }
 
 /// The snapshots, as far as they were fetched.
@@ -351,6 +369,17 @@ impl Log for LogSide<'_> {
 
     fn added(&mut self) -> Added {
         std::mem::take(&mut self.window.became)
+    }
+
+    fn read_old(&mut self, from: u64, _most: usize) -> Result<Vec<Entry>, LinkError> {
+        let old = &mut self.window.old;
+        if old.from != from {
+            (old.from, old.page) = (from, OldPage::Wanted);
+        }
+        match &old.page {
+            OldPage::Here(lines) => Ok(lines.clone()),
+            OldPage::Unasked | OldPage::Wanted | OldPage::Asked => Err(LinkError(String::from("these lines are on their way"))),
+        }
     }
 
     fn is_far(&mut self, from: u64) -> bool {
@@ -834,6 +863,12 @@ impl Together {
         self.session.as_mut().and_then(Session::take_reread)
     }
 
+    /// Whether the text on the screen is what the log of the document says, or only a copy that somebody made and that was not compared yet. A window says so.
+    #[must_use]
+    pub fn basis(&self) -> Basis {
+        self.session.as_ref().map_or(Basis::Log, Session::basis)
+    }
+
     /// Whether the document is here as it is in its folder: nothing is on the way.
     #[must_use]
     pub fn is_read(&self) -> bool {
@@ -1287,6 +1322,16 @@ impl Together {
                         self.window.look_at = now + 2_000;
                     }
                 }
+                News::Old { from, lines } => {
+                    if self.window.old.from == from {
+                        self.window.old = if lines.is_empty() {
+                            Old { from, page: OldPage::Wanted, look_at: now + limits::OLD_AGAIN_MS }
+                        } else {
+                            let lines = lines.into_iter().map(|line| Window::entry(line, &mut self.roles.then)).collect();
+                            Old { from, page: OldPage::Here(lines), look_at: now }
+                        };
+                    }
+                }
                 News::Added(added) => {
                     // It is there, or it is not known: only a look from now on tells. (The jobs are done in order.)
                     (self.window.adding, self.window.whole, self.window.look_at) = (false, false, 0);
@@ -1399,6 +1444,7 @@ impl Together {
             self.roles.then.clear();
             self.window.lines.clear();
             (self.window.first, self.window.next, self.window.whole, self.window.look_at) = (1, 1, false, 0);
+            self.window.old = Old::default();
             match &mut self.session {
                 Some(session) if table.exchanges != self.table.exchanges => session.read_exchanged(),
                 Some(session) => session.read_anew(),
@@ -1501,6 +1547,10 @@ impl Together {
             }
             self.jobs.give(Job::Look { from: w.next, all });
             w.look_at = now + if alone { LOOK_ALONE_MS } else { LOOK_WITH_MS };
+        }
+        if matches!(w.old.page, OldPage::Wanted) && now >= w.old.look_at {
+            w.old.page = OldPage::Asked;
+            self.jobs.give(Job::Old { from: w.old.from });
         }
     }
 
