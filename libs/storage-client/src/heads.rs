@@ -240,7 +240,9 @@ impl Client {
 
     /// Asks for the head and accepts it or not. The caller has the turn of the space.
     ///
-    /// Before a person is alarmed, the leading node is asked: another one may be late.
+    /// Before a person hears of a refusal, the leading node is asked: another one may be late. It is
+    /// asked once. The caller has read the member list before it looks, so the leading node has
+    /// every entry that the list names, and a second question would get the same answer.
     async fn look_at<H: History>(
         &self,
         beside: Beside<'_, H>,
@@ -251,28 +253,19 @@ impl Client {
             Ok(memory) => memory,
             Err(halt) => return Ok(Err(halt)),
         };
-        let mut attempts = Attempts::new(&self.limits);
-        let mut whom = first;
-        let mut was_leader = false;
-        loop {
-            let (shown, seen) = self.head_get(beside.space, &memory, whom).await?;
-            let looked = self.accept(beside, &memory, shown, ours).await?;
-            let Err(Halt::Refused(why)) = &looked else {
-                return Ok(looked);
-            };
-            if let Refusal::Entry(log::Refusal::Behind { shown, named }) = *why {
-                // The member list was read after the head, or the node is late. Neither is a reason
-                // for an alarm, and in a moment the answer is another one.
-                let Some(wait) = attempts.once_more(&mut OsRng) else {
-                    return Ok(Err(Halt::Unsure(Unsure::Behind { shown, named })));
-                };
-                tokio::time::sleep(wait).await;
-            } else if was_leader || seen == Seen::Leader {
-                return Ok(looked);
-            }
-            whom = Whom::Leader;
-            was_leader = true;
+        let (shown, seen) = self.head_get(beside.space, &memory, first).await?;
+        let mut looked = self.accept(beside, &memory, shown, ours).await?;
+        if matches!(looked, Err(Halt::Refused(_))) && seen != Seen::Leader {
+            let (shown, _) = self.head_get(beside.space, &memory, Whom::Leader).await?;
+            looked = self.accept(beside, &memory, shown, ours).await?;
         }
+        Ok(looked.map_err(|halt| match halt {
+            // The entry that it names is missing. Nothing that was shown is false.
+            Halt::Refused(Refusal::Entry(log::Refusal::Behind { shown, named })) => {
+                Halt::Unsure(Unsure::Behind { shown, named })
+            }
+            halt => halt,
+        }))
     }
 
     /// Goes the five steps of this file, and writes nothing down before all of them are good.

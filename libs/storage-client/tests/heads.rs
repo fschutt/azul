@@ -1294,8 +1294,8 @@ async fn a_late_node_is_no_alarm() {
     assert!(matches!(anna.look(None).await, HeadStep::Same(_)));
 }
 
-/// The member list of the space names entry 2, and the storage shows entry 1. That may be a matter
-/// of a moment, so it is asked a few times. It is never "there is nothing new".
+/// The member list of the space names entry 2, and the storage shows entry 1. Bob hears that, and not
+/// "there is nothing new". The leading node has said it, so it is not asked a second time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_head_behind_the_member_list_is_not_known() {
     let (storage, shared) = (Storage::start(1), Shared::default());
@@ -1311,7 +1311,7 @@ async fn a_head_behind_the_member_list_is_not_known() {
     };
     hears(&bob, None, HeadStep::NotKnown(behind)).await;
     let asked = storage.state().count(Verb::HeadGet) - before;
-    assert_eq!(asked, LIMITS.attempts as usize);
+    assert_eq!(asked, 1);
     storage.state().heads.insert(SPACE, heads[1].clone());
     assert!(matches!(bob.look(None).await, HeadStep::Forward { .. }));
 }

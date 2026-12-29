@@ -316,8 +316,8 @@ pub enum Unsure {
     Ours(Why),
     /// The entry with this number: the newest one, or one on the way back.
     Entry { number: EntryNumber, why: Unknown },
-    /// The member list of the space names an entry that the storage does not show, also after
-    /// several questions: a node is late, or it holds something back.
+    /// The member list of the space names an entry that the storage does not show, and the leading
+    /// node does not show it either: it holds something back, or it has lost it.
     Behind {
         shown: EntryNumber,
         named: EntryNumber,
