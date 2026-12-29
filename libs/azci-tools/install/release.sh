@@ -5,7 +5,7 @@
 #       Makes OUT_DIR (it must not exist): PROGRAM/manifest (format 2, with its issued line), the program files, the text of the record of each
 #       program for Linux and macOS (FILE.release, what `azci node add` checks), and rows.json. Signs nothing, needs no key and no network.
 #       It stops before it writes anything when a file is missing for one of the two processors of Linux, or is built for the other one
-#       (release_rows.py: a release of azproxy has server, runner and engine for both, the PHP package and the licences).
+#       (release_rows.py: a release of azproxy has server, runner, root and engine for both, the PHP package and the licences).
 #   release.sh finish OUT_DIR RELEASE_SIGN
 #       For the holder of the release key: RELEASE_SIGN FILE SIG signs the manifest and each record. Then every signature is checked with
 #       azlin-verify and the release key (release_check.py), and the folder of the upload is made (OUT_DIR/upload). It uploads nothing and prints the commands.

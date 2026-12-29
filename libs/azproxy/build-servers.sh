@@ -6,9 +6,11 @@
 #   OUT_DIR/azproxy-server-aarch64-linux
 #   OUT_DIR/azproxy-runner-x86_64-linux    azrun, the app runner of the same commit, with the engine for server functions
 #   OUT_DIR/azproxy-runner-aarch64-linux
+#   OUT_DIR/azproxy-root-x86_64-linux      azlin-root, which carries out the signed orders of the owner of a server as root
+#   OUT_DIR/azproxy-root-aarch64-linux
 #   OUT_DIR/azproxy-licences               the notice for these programs, the engine and the PHP package: what is inside, and each licence
 #   OUT_DIR/built.txt                      the commit, the version, the client level, the compilers, and the SHA-256 and size of each file
-# All four are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
+# All six are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
 #
 # The commit is fetched by its full id from https://github.com/fschutt/azul. The compilers: rustc of rust-toolchain.toml with
 # the two musl targets, its own rust-lld, and for the C code the pinned clang and headers of libs/azci-tools/install/pinned-cc.sh.
@@ -82,10 +84,12 @@ machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
 for arch in x86_64 aarch64; do
   nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azproxy --no-default-features --features server --bin azproxy < /dev/null
   nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azrun --features sandbox --bin azrun < /dev/null
+  nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-root --bin azlin-root < /dev/null
   cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/azproxy" "$OUT/azproxy-server-$arch-linux"
   cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/azrun" "$OUT/azproxy-runner-$arch-linux"
+  cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/azlin-root" "$OUT/azproxy-root-$arch-linux"
   want=62; [ "$arch" = x86_64 ] || want=183
-  for file in "$OUT/azproxy-server-$arch-linux" "$OUT/azproxy-runner-$arch-linux"; do
+  for file in "$OUT/azproxy-server-$arch-linux" "$OUT/azproxy-runner-$arch-linux" "$OUT/azproxy-root-$arch-linux"; do
     [ "$(machine_of "$file")" = "$want" ] || die "$file is not a program for $arch"
     # read whole first: a readelf that fails, or that grep does not wait for, must not count as a program without a loader
     parts="$(readelf -lW "$file")" || die "$file cannot be read"
@@ -102,7 +106,7 @@ for arch in x86_64 aarch64; do
   if grep -aqF /cargo/git/checkouts/wasmer- "$OUT/azproxy-server-$arch-linux"; then die "the server program for $arch is not azproxy"; fi
 done
 
-# the notice: cargo names the crates of the two programs and of the engine, the rest stands in libs/azci-tools/install/licences
+# the notice: cargo names the crates of the three programs and of the engine, the rest stands in libs/azci-tools/install/licences
 read -r engine features < <(grep -v '^#' "$SRC/libs/azci-tools/install/licences/engine-commit")
 [ "${#engine}" = 40 ] && [ -n "$features" ] || die "licences/engine-commit names no commit and features"
 WASMER="$WORK/wasmer"
@@ -111,10 +115,12 @@ git -C "$WASMER" fetch -q --depth 1 origin "$engine" < /dev/null || die "the eng
 git -C "$WASMER" checkout -q -f --detach "$engine"
 git -C "$WASMER" submodule update -q --init --depth 1 lib/napi < /dev/null || die "the engine has no lib/napi"
 RUSTUP_TOOLCHAIN="$pinned" python3 "$SRC/libs/azci-tools/install/licences/make.py" engine php "crates:$SRC/Cargo.toml:azlin-azproxy:x86_64-unknown-linux-musl:server" \
-  "crates:$SRC/Cargo.toml:azlin-azrun:x86_64-unknown-linux-musl:sandbox" "crates:$WASMER/lib/cli/Cargo.toml:wasmer-cli:x86_64-unknown-linux-gnu:$features" \
+  "crates:$SRC/Cargo.toml:azlin-azrun:x86_64-unknown-linux-musl:sandbox" "crates:$SRC/Cargo.toml:azlin-root:x86_64-unknown-linux-musl:" "crates:$WASMER/lib/cli/Cargo.toml:wasmer-cli:x86_64-unknown-linux-gnu:$features" \
   > "$OUT/azproxy-licences" < /dev/null || die "the notice of the licences cannot be made"
 version="$("$OUT/azproxy-server-$HOST-linux" version | awk '$1 == "azproxy" { print $2 }')"
 case "$("$OUT/azproxy-runner-$HOST-linux" version)" in "azrun "*) ;; *) die "azrun does not run" ;; esac
+# without a word it only says its name and its words, and ends with 2
+case "$("$OUT/azproxy-root-$HOST-linux" 2>&1 || true)" in "azlin-root "*) ;; *) die "azlin-root does not run" ;; esac
 level="$(sed -n 's/^pub const CLIENT_LEVEL: u32 = \([0-9]*\);$/\1/p' libs/azproxy/src/server_program.rs)"
 [ -n "$version" ] && [ -n "$level" ] || die "the build says no version or no client level"
 {

@@ -303,6 +303,7 @@ async function checkInstallFiles() {
     ["stalwart-source", "source"],
     ["stalwart-source-x86-64-v2", null],
   ]) assert.equal(rowTarget("stalwart", name), want, `the row of ${name}`);
+  assert.equal(rowTarget("azproxy", "azproxy-root-aarch64-linux"), "root-aarch64-unknown-linux-musl", "the row of the program for the orders of an owner");
   assert.equal(await status("/install/azci/azci-aarch64-linux-x86-64-v2"), 404, "a level on an arm64 name: status");
   const programs = new Set(index.tools.filter((row) => row.name.endsWith("-install")).map((row) => row.name.slice(0, -"-install".length)));
   for (const program of programs) {

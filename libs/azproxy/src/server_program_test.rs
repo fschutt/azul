@@ -220,6 +220,30 @@ fn php_for_browsers_comes_from_the_signed_release_and_from_nowhere_else() {
 }
 
 #[test]
+fn the_root_program_comes_from_the_signed_release_for_the_processor_of_the_server() {
+    let dir = TempDir::new("azproxy-root-program");
+    let keys = release();
+    let program = b"\x7fELF for the orders of the owner".to_vec();
+    let text = format!("{}file root-x86_64-linux azproxy-root-x86_64-linux {} {}\n", manifest(b"p", NOW), sha(&program), program.len());
+    let from = source(&dir, &keys, &text, b"p");
+    let there = dir.path().join("source/azproxy/azproxy-root-x86_64-linux");
+    let mut other = program.clone();
+    other[8] ^= 1;
+    std::fs::write(&there, &other).unwrap();
+    assert!(root_program(&from, TRIPLES[0]).unwrap_err().message.contains("the manifest says"));
+    std::fs::write(&there, &program).unwrap();
+    assert_eq!(root_program(&from, TRIPLES[0]).unwrap(), program);
+    // a kept file that something changed is not brought to a server: it is fetched again
+    std::fs::write(from.cache.join("azlin-root-x86_64-unknown-linux-musl"), &other).unwrap();
+    assert_eq!(root_program(&from, TRIPLES[0]).unwrap(), program);
+    let none = root_program(&from, TRIPLES[1]).unwrap_err();
+    assert_eq!(none.code, "no-server-build");
+    assert!(none.message.contains("root-aarch64-linux"), "{}", none.message);
+    // it is no part of what an update of azproxy brings
+    assert!(newest(&from).unwrap().files.iter().all(|(part, _, _)| *part == Part::Proxy));
+}
+
+#[test]
 fn a_kept_file_that_changes_before_it_is_read_again_is_refused() {
     let dir = TempDir::new("azproxy-php-browser-again");
     let kept = dir.path().join("php-browser");

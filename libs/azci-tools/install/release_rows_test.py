@@ -14,7 +14,7 @@ import unittest
 import release_rows as mod
 
 COMMIT = "a" * 40
-AZPROXY = [f"{part}-{cpu}-linux" for part in ("server", "runner", "engine") for cpu in ("x86_64", "aarch64")] + ["package-php", "package-php-browser", "licences"]
+AZPROXY = [f"{part}-{cpu}-linux" for part in ("server", "runner", "root", "engine") for cpu in ("x86_64", "aarch64")] + ["package-php", "package-php-browser", "licences"]
 
 
 def program(machine, filler=b""):
