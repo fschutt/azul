@@ -2,7 +2,7 @@ use super::*;
 use crate::fixture::{
     even, grid, link, map_key, map_key_of, root, root_of, vouched, vouched_by, PORT,
 };
-use crate::keys::MapKey;
+use crate::keys::{MapKey, RestoreSigRefusal};
 use crate::map::{ClusterMap, Rule, ServerState};
 use crate::seeds::Seed;
 
@@ -79,6 +79,42 @@ fn an_older_map_is_refused_after_a_restart() {
         Refused::Fork { epoch: 4 }
     );
     assert!(open(&bytes(&map(5)), &anchors(), &seen).is_ok());
+}
+
+/// Map key 0 was stolen, and the operator replaced it: map 5 is signed by key 1. The thief signs a map 6 with a server of his own, and
+/// the root did vouch for his key once. An app that has seen map 5 takes neither his map nor his list of the seeds, also after a
+/// restart, when it has nothing but the copy of map 5.
+#[test]
+fn a_map_by_a_replaced_key_is_refused() {
+    let (stolen, new) = (map_key(0), map_key(1));
+    let kept = signed(&new, &map(5)).to_bytes().expect("bytes");
+    let before = open(&bytes(&map(4)), &anchors(), &Seen::Never).expect("a map");
+    let taken = open(&kept, &anchors(), &before.seen()).expect("the next map");
+    let copy = open(&kept, &anchors(), &Seen::Never).expect("the copy");
+    let refused = Refused::ReplacedKey {
+        seen: 1,
+        offered: 0,
+    };
+    for seen in [taken.seen(), copy.seen()] {
+        assert_eq!(why(&bytes(&map(6)), &anchors(), &seen), refused);
+        assert_eq!(
+            open_seeds(&seeds_of(&map(6)), &anchors(), &seen),
+            Err(refused.clone())
+        );
+        let next = signed(&new, &map(6)).to_bytes().expect("bytes");
+        assert!(open(&next, &anchors(), &seen).is_ok());
+    }
+
+    // the key that signed the map of the app is the one whose restore it follows
+    let trust = key_trust(Some(&anchors().root), &[], &[taken.key]);
+    let check = |key: &MapKey| {
+        let signature = key.sign_restore(b"restore 1").expect("signs");
+        let name = key.public().map_key_id();
+        trust.check_restore(&name, b"restore 1", &signature, T0)
+    };
+    assert_eq!(check(&new), Ok(()));
+    let key = stolen.public().map_key_id();
+    assert_eq!(check(&stolen), Err(RestoreSigRefusal::UnknownKey { key }));
 }
 
 #[test]
