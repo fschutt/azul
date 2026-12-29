@@ -586,7 +586,7 @@ pub struct WaylandWindow {
     /// Live outgoing clipboard `wl_data_source` (null when another client owns
     /// the selection), replaced on every copy.
     clipboard_source: *mut defines::wl_data_source,
-    /// Most recent pointer button or key press serial, required by `wl_data_device.set_selection`.
+    /// Most recent serial of a key, a button, the pen or a finger, required by `wl_data_device.set_selection`.
     last_input_serial: u32,
     // zwp_primary_selection_v1 — the Wayland select-to-copy / middle-click
     // paste idiom. Null when the compositor does not implement the protocol,

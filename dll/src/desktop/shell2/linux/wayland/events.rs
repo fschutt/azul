@@ -1048,7 +1048,7 @@ pub(super) extern "C" fn registry_global_remove_handler(
 pub(super) extern "C" fn touch_down_handler(
     data: *mut c_void,
     touch: *mut wl_touch,
-    _serial: u32,
+    serial: u32,
     _time: u32,
     _surface: *mut wl_surface,
     id: i32,
@@ -1058,6 +1058,10 @@ pub(super) extern "C" fn touch_down_handler(
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     // Touch IDs are scoped per seat.
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
+    if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+        // A finger on a "Copy" button is user input like a key: `set_selection` and the grab of a menu ask for its serial.
+        window.last_input_serial = serial;
+    }
     window.handle_touch_point_for_seat(seat_id, id, x as f64 / 256.0, y as f64 / 256.0);
 }
 pub(super) extern "C" fn touch_up_handler(
@@ -4242,6 +4246,26 @@ mod tests {
             "PASTE_UI_DEADLINE = {PASTE_UI_DEADLINE:?}"
         );
         assert!(PASTE_UI_DEADLINE < OFFER_READ_TIMEOUT);
+    }
+
+    /// On a tablet the first thing a person does may be a tap on "Copy". Without the serial of that tap the compositor gets no
+    /// selection, and without XWayland the copy is refused.
+    #[test]
+    fn a_finger_gives_the_serial_that_a_copy_needs() {
+        let (_, down) = top_level_items(include_str!("events.rs"))
+            .into_iter()
+            .find(|(header, _)| header.contains("fn touch_down_handler("))
+            .expect("the handler of a finger that comes down");
+        let serial = down
+            .find("window.last_input_serial = serial;")
+            .expect("the serial is stored");
+        let dispatch = down
+            .find("handle_touch_point_for_seat(")
+            .expect("the touch is handled");
+        assert!(
+            serial < dispatch,
+            "a copy in the callback of this touch comes before the serial"
+        );
     }
 
     /// Sanity-checks that the baseline audit finds the event passes in this file.
