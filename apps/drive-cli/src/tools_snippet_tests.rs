@@ -134,8 +134,8 @@ fn a_compose_sidecar_runs_the_backup_in_a_loop_and_keeps_dollar_signs_for_the_sh
       AZDRIVE_SERVER: \"nightly-3f9a2c71\"
     volumes:
       - \"./azdrive:/etc/azdrive:ro\"
-    entrypoint: [\"sh\", \"-c\"]
-    command: [\"while true; do azdrive backup db postgres shop --host db --set shop || echo \\\"azdrive: the backup failed, the next try is in 86400 s\\\" >&2; sleep 86400; done\"]
+    entrypoint: [\"sh\", \"-c\", \"seconds=$$1; shift; while true; do azdrive \\\"$$@\\\" || echo \\\"azdrive: the backup failed, the next try is in $$seconds s\\\" >&2; sleep \\\"$$seconds\\\"; done\", \"sh\"]
+    command: [\"86400\", \"backup\", \"db\", \"postgres\", \"shop\", \"--host\", \"db\", \"--set\", \"shop\"]
 "
     );
     assert_eq!(out.out(), want);
@@ -143,8 +143,17 @@ fn a_compose_sidecar_runs_the_backup_in_a_loop_and_keeps_dollar_signs_for_the_sh
     let with_dollar = print(&mut w, &["--compose-sidecar", "--every", "hour"], &["backup", "command", "--set", "x", "--", "sh", "-c", "echo $HOME"]);
     assert_eq!(with_dollar.code, 0, "{}", with_dollar.stderr);
     let text = with_dollar.out();
-    assert!(text.contains("azdrive backup command --set x -- sh -c 'echo $$HOME' ||"), "compose reads $: {text}");
-    assert!(text.contains("sleep 3600; done"), "{text}");
+    assert!(text.contains("    command: [\"3600\", \"backup\", \"command\", \"--set\", \"x\", \"--\", \"sh\", \"-c\", \"echo $$HOME\"]\n"), "compose reads $: {text}");
+}
+
+#[test]
+fn a_word_of_a_sidecar_is_no_part_of_its_script() {
+    let mut w = world("snippet-compose-words");
+    let entrypoint = |text: &str| text.lines().find(|line| line.contains("entrypoint:")).map(str::to_string);
+    let plain = print(&mut w, &["--compose-sidecar"], &BACKUP).out();
+    let hostile = print(&mut w, &["--compose-sidecar"], &["backup", "command", "--set", "x", "--", "echo", "it's; touch marker"]).out();
+    assert!(hostile.contains("\"it's; touch marker\""), "{hostile}");
+    assert!(entrypoint(&plain).is_some() && entrypoint(&plain) == entrypoint(&hostile), "{hostile}");
 }
 
 #[test]
