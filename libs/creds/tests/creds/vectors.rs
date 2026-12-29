@@ -20,7 +20,17 @@
 //! ```text
 //! env -u CI UPDATE_VECTORS=1 cargo test -p azlin-creds
 //! python3 -I libs/creds/tests/vectors/by_hand.py --openssl /path/to/openssl
+//! cargo test -p azlin-creds
 //! ```
+//!
+//! The first command may report the two tests that only read the files as failed: the tests run side by
+//! side, and these two can come before the others have written. The third command has to be green.
+//!
+//! Done for the files of 2026-12-29: written on an Arm server at commit f9fb3e19ba, then checked on another
+//! machine with OpenSSL 3.5.10. All eight documents of `by_hand.py` held: the certificate, the credential
+//! of a device and of an app, the assertion, the entitlement, the probe of a key, and the refresh request
+//! of a device and of an app. With one bit of the message changed, each of the sixteen signatures was
+//! refused.
 
 use std::path::PathBuf;
 
