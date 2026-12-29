@@ -6,7 +6,10 @@ use std::{
     collections::VecDeque,
     io::{Read, Write},
     mem,
+    net::TcpListener,
     sync::Arc,
+    thread,
+    time::Duration,
 };
 
 use azlin_tls::run_ca::RunCa;
@@ -41,6 +44,7 @@ use rustls::{ServerConfig, ServerConnection};
 
 use crate::{
     folder::DEVICE,
+    net::Server,
     script::typed_line,
     tls::{self, Certificate, Good},
 };
@@ -245,6 +249,8 @@ pub(crate) struct Plan {
     pub(crate) is_old: bool,
     /// Somebody stands between: the TLS is his, the sign-in goes on to a server with another key.
     pub(crate) is_between: bool,
+    /// The password of its account.
+    pub(crate) password: String,
     pub(crate) acts: Vec<Act>,
 }
 
@@ -260,6 +266,7 @@ impl Default for Plan {
             takes_characters: true,
             is_old: false,
             is_between: false,
+            password: PASSWORD.to_string(),
             acts: script(&["AZ-RDP=started", "AZ-RDP=running", "| hello", "AZ-RDP=end 0"]).into_iter().chain([Act::SignOut]).collect(),
         }
     }
@@ -312,6 +319,26 @@ pub(crate) struct Machine {
     pub(crate) is_over: bool,
 }
 
+/// Puts the servers behind a real connection of this computer: each takes one connection, one after the other.
+pub(crate) fn listen(machines: Vec<Machine>) -> (Server, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server { host: "127.0.0.1".to_string(), port: listener.local_addr().unwrap().port() };
+    let thread = thread::spawn(move || {
+        for mut machine in machines {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            let mut buffer = [0; 16384];
+            while let Ok(count @ 1..) = stream.read(&mut buffer) {
+                machine.feed(&buffer[..count]);
+                if stream.write_all(&machine.take()).is_err() || machine.is_over {
+                    break;
+                }
+            }
+        }
+    });
+    (server, thread)
+}
+
 /// The certificate that `config` shows, fetched as a client fetches it.
 fn certificate_of(config: &Arc<ServerConfig>) -> Certificate {
     let (mut client, witness) = tls::connection(HOST, Good::Any).unwrap();
@@ -356,7 +383,15 @@ fn capabilities(plan: &Plan) -> Vec<CapabilitySet> {
 
 impl Machine {
     pub(crate) fn new(plan: Plan) -> Machine {
-        let config = RunCa::new("a test", azlin_tls::unix_now(), 3600).unwrap().server(HOST).unwrap();
+        Machine::with(plan, RunCa::new("a test", azlin_tls::unix_now(), 3600).unwrap().server(HOST).unwrap())
+    }
+
+    /// The same server at the next connection: it shows the same certificate.
+    pub(crate) fn again(&self, plan: Plan) -> Machine {
+        Machine::with(plan, Arc::clone(&self.config))
+    }
+
+    fn with(plan: Plan, config: Arc<ServerConfig>) -> Machine {
         let mut acceptor = Acceptor::new(plan.offers, DesktopSize { width: plan.size.0, height: plan.size.1 }, capabilities(&plan), None);
         acceptor.attach_static_channel(RdpdrServer::new(Box::new(Wire { refuses: !plan.takes_folder, ..Wire::default() })));
         Machine {
@@ -498,7 +533,7 @@ impl Machine {
         }
         let key = if self.plan.is_between { Machine::new(Plan::default()).certificate } else { self.certificate.clone() };
         // the sequence borrows the account, and a test may keep it until its end
-        let account: &'static AuthIdentity = Box::leak(Box::new(AuthIdentity { username: Username::new(USER, None).unwrap(), password: PASSWORD.to_string().into() }));
+        let account: &'static AuthIdentity = Box::leak(Box::new(AuthIdentity { username: Username::new(USER, None).unwrap(), password: self.plan.password.clone().into() }));
         let sequence = CredsspSequence::init(account, ServerName::new("azci"), key.public_key().to_vec(), None).unwrap();
         self.stage = Stage::SignIn(acceptor, Box::new(sequence));
         true

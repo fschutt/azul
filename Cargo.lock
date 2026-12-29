@@ -2364,8 +2364,11 @@ version = "0.1.0"
 dependencies = [
  "azlin-contain",
  "azlin-crypto",
+ "azlin-mesh-requests",
+ "azlin-storage",
  "azlin-tls",
  "azlin-tls-server",
+ "azlin-workspace-core",
  "ironrdp-acceptor",
  "ironrdp-connector",
  "ironrdp-core",

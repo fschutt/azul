@@ -20,6 +20,11 @@ azlin-tls = { path = "../tls", default-features = false }
 azlin-tls-server = { path = "../tls-server" }
 # A panic in a decoder of the protocol ends this one piece of work and not the program.
 azlin-contain = { path = "../contain" }
+# The six digits of a request to join, in the text that azci prints.
+azlin-mesh-requests = { path = "../mesh-requests" }
+# The confirmed certificates and the passwords that the app makes are kept as AzWorkspace keeps those of ssh. This crate stands above the shared one, so that
+# azci, azproxy and the mail server, which use it too, do not get the remote desktop client.
+azlin-workspace-core = { path = "../workspace-core" }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 zeroize = "1"
 # Only to keep the messages of the protocol crates out of the log: they print what the server sent.
@@ -38,6 +43,8 @@ ironrdp-svc = { version = "=0.10.1", default-features = false }
 # The server half of the handshake, for the test server that lives in the memory of the test.
 ironrdp-acceptor = "=0.13.0"
 azlin-tls = { path = "../tls", default-features = false, features = ["run-ca"] }
+# The one temporary folder for tests.
+azlin-storage = { path = "../storage", features = ["testing"] }
 
 [lib]
 name = "azlin_rdp_setup"

@@ -15,7 +15,7 @@ use std::{
 
 use crate::{
     limits::Limits,
-    outcome::{At, End, Event, Stop, Why},
+    outcome::{At, End, Event, Look, Stop, Why},
     script::Job,
     session::{Account, Session},
 };
@@ -90,16 +90,33 @@ fn stopped(at: At, why: Why) -> End {
     End::Stopped(Stop { at, why, picture: None })
 }
 
-/// The certificate of the server, without a sign-in: [`End::Looked`].
-pub fn look(server: &Server, limits: &Limits, cancel: &Cancel) -> End {
+/// Fetches the certificate of the server, without a sign-in.
+///
+/// # Errors
+///
+/// Why there is none.
+pub fn look(server: &Server, limits: &Limits, cancel: &Cancel) -> Result<Look, Stop> {
     let session = { let (host, limits) = (server.host.clone(), limits.clone()); move || Session::look(&host, limits) };
-    contained(server, session, cancel, |_| {})
+    match contained(server, session, cancel, |_| {}) {
+        End::Looked(look) => Ok(look),
+        End::Stopped(stop) => Err(stop),
+        End::Ran(_) => Err(Stop { at: At::Certificate, why: Why::Damaged("session"), picture: None }),
+    }
 }
 
-/// Signs in, runs the job and passes on what happens. `certificate` is the SHA-256 of the one that the person said yes to.
-pub fn run(server: &Server, certificate: [u8; 32], account: Account, job: Job, limits: &Limits, cancel: &Cancel, tell: impl FnMut(Event)) -> End {
+/// Signs in, runs the job and passes on what happens. `certificate` is the SHA-256 of the one that the person said yes to. The answer is the exit code of
+/// the line; 101: no program of it ran.
+///
+/// # Errors
+///
+/// Why the line did not run to its end.
+pub fn run(server: &Server, certificate: [u8; 32], account: Account, job: Job, limits: &Limits, cancel: &Cancel, tell: impl FnMut(Event)) -> Result<i32, Stop> {
     let session = { let (host, limits) = (server.host.clone(), limits.clone()); move || Session::run(&host, certificate, &account, job, limits) };
-    contained(server, session, cancel, tell)
+    match contained(server, session, cancel, tell) {
+        End::Ran(code) => Ok(code),
+        End::Stopped(stop) => Err(stop),
+        End::Looked(_) => Err(Stop { at: At::Certificate, why: Why::Damaged("session"), picture: None }),
+    }
 }
 
 fn contained(server: &Server, session: impl FnOnce() -> Session + Send + 'static, cancel: &Cancel, mut tell: impl FnMut(Event)) -> End {
