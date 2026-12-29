@@ -14,8 +14,8 @@
         every release asset of a run in <dir> (scripts/demo_publish.py assemble writes it), against scripts/demo_apps.toml: the assets
         of an app with `local_ai = true` hold the library, the others hold none. Exit 1 when one does not
 
-The apps look for the library as azul_localai::local::runtime_file_name says (libs/localai/src/local.rs): next to the program,
-in `Frameworks/` of an iOS app, and by its name in the library folder of an Android app. This file names the places a bundle keeps it
+The apps look for the library as azul_localai::local::runtime_file_name says (libs/localai/src/local.rs): in `runtime/` next to
+the program (inside a macOS `.app` next to the program), in `Frameworks/` of an iOS app, and by its name in the library folder of an Android app. This file names the places a bundle keeps it
 and the tests in scripts/test_check_localai_bundle.py pin both sides to the Rust source.
 
 Standard library only. The `assets` command reads the manifest, which needs Python 3.11 (tomllib).
@@ -75,7 +75,7 @@ def path_in_bundle(column, package):
         import app_meta  # noqa: E402  (needs tomllib: Python 3.11)
         return f"{app_meta.of(package).name()}.app/Contents/MacOS/{SHIPPED_NAME[column]}"      # next to the program, inside the .app
     if column in DESKTOP:
-        return SHIPPED_NAME[column]                                      # next to the program, in the .tar.gz
+        return f"runtime/{SHIPPED_NAME[column]}"                          # a folder next to the program, in the .tar.gz
     if column in ANDROID_ABI:
         return f"lib/{ANDROID_ABI[column]}/{SHIPPED_NAME[column]}"        # the library folder of the app, in the .apk
     return f"{package}.app/Frameworks/{SHIPPED_NAME[column]}"             # Frameworks/ of the .app, in the .app.zip

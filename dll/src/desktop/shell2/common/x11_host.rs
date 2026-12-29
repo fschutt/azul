@@ -62,8 +62,9 @@ impl LibHost {
 
 /// Returns `dlopen` candidate names in priority order for `lib` on `host`.
 ///
-/// On macOS, searches XQuartz full paths before leaf names (allowing `DYLD_LIBRARY_PATH`
-/// overrides). Libraries taking an Xlib `Display*` must never load from Homebrew (to avoid two
+/// On macOS every name is a full path, XQuartz first. A bare name is looked for in the current
+/// folder too, where a stranger's file can lie; `DYLD_LIBRARY_PATH` also works with a full path.
+/// Libraries taking an Xlib `Display*` must never load from Homebrew (to avoid two
 /// incompatible `libX11` copies in one process); `libxkbcommon` is the sole exception since
 /// XQuartz omits it and it never touches `Display*`. Returns empty when unsupported (e.g., GTK
 /// on macOS uses Quartz).
@@ -328,35 +329,29 @@ mod tests {
         assert_eq!(linux(X11Lib::Gtk3), ["libgtk-3.so.0", "libgtk-3.so"]);
     }
 
-    /// XQuartz first, by full path, then the leaf name for a `DYLD_*` path.
+    /// XQuartz first, and full paths only: a bare name is looked for in the current folder too.
     /// A Linux soname can never load on macOS, so none may leak into the list.
     #[test]
-    fn macos_asks_for_xquartz_first_then_the_leaf_name() {
+    fn macos_asks_for_full_paths_and_for_xquartz_first() {
         let x11 = library_candidates(X11Lib::X11, LibHost::MacOs);
-        assert_eq!(x11, ["/opt/X11/lib/libX11.6.dylib", "libX11.6.dylib"]);
+        assert_eq!(x11, ["/opt/X11/lib/libX11.6.dylib"]);
 
         for lib in ALL {
             let names = library_candidates(lib, LibHost::MacOs);
             assert!(
-                names.iter().all(|n| n.ends_with(".dylib")),
-                "{lib:?}: {names:?} carries a non-dylib name"
+                names.iter().all(|n| n.starts_with('/') && n.ends_with(".dylib")),
+                "{lib:?}: {names:?} has a name that is no full path to a .dylib"
             );
             if let Some(first) = names.first() {
                 assert!(
                     first.starts_with("/opt/X11/lib/"),
                     "{lib:?}: XQuartz's copy must be tried first, got {first}"
                 );
-                let leaf = first.rsplit('/').next().unwrap_or_default();
-                assert_eq!(
-                    names.get(1).copied(),
-                    Some(leaf),
-                    "{lib:?}: the leaf name must follow the path, for DYLD_LIBRARY_PATH"
-                );
             }
         }
     }
 
-    /// Libraries accepting a `Display*` must load from XQuartz (or `DYLD_*`), never Homebrew,
+    /// Libraries accepting a `Display*` must load from XQuartz, never Homebrew,
     /// to avoid mixing two copies of Xlib (`libxkbcommon` has no `Display*` and is exempt).
     #[test]
     fn nothing_that_takes_a_display_is_taken_from_homebrew() {
@@ -365,12 +360,7 @@ mod tests {
                 continue;
             }
             let names = library_candidates(lib, LibHost::MacOs);
-            assert!(
-                names
-                    .iter()
-                    .all(|n| !n.starts_with('/') || n.starts_with("/opt/X11/lib/")),
-                "{lib:?}: {names:?}"
-            );
+            assert!(names.iter().all(|n| n.starts_with("/opt/X11/lib/")), "{lib:?}: {names:?}");
         }
         let xkb = library_candidates(X11Lib::XkbCommon, LibHost::MacOs);
         assert!(xkb.contains(&"/opt/homebrew/lib/libxkbcommon.0.dylib"));

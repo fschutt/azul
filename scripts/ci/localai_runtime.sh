@@ -9,7 +9,7 @@
 #
 # The library is the cdylib of libs/localai-candle (pure Rust on candle, its own workspace). The apps open it by name when the
 # person asks a downloaded model (azul-localai's local.rs); it is NOT linked into them. The bundles carry it (demos.yml, the steps of
-# the apps_* jobs: next to the program in the .tar.gz of a desktop app, lib/<abi>/ of an APK, Frameworks/ of an iOS .app).
+# the apps_* jobs: runtime/ in the .tar.gz of a desktop app, lib/<abi>/ of an APK, Frameworks/ of an iOS .app).
 #
 # The x86-64 builds need AVX2 and FMA (libs/localai-candle/.cargo/config.toml: target-cpu=x86-64-v3): candle picks its kernels at
 # compile time. The library tells a CPU without them (azl_cpu_ok), the app says so.

@@ -163,9 +163,9 @@ class NamesTest(unittest.TestCase):
             self.assertEqual(clb.RUST_TARGET[column], target, column)
 
     def test_where_each_bundle_keeps_the_library(self):
-        self.assertEqual(clb.path_in_bundle("linux", "AzMail"), "libazul_localai_candle.so")
+        self.assertEqual(clb.path_in_bundle("linux", "AzMail"), "runtime/libazul_localai_candle.so")
         self.assertEqual(clb.path_in_bundle("macos-intel", "AzMail"), "Azlin Mail.app/Contents/MacOS/libazul_localai_candle.dylib")
-        self.assertEqual(clb.path_in_bundle("windows", "AzMail"), "azul_localai_candle.dll")
+        self.assertEqual(clb.path_in_bundle("windows", "AzMail"), "runtime/azul_localai_candle.dll")
         self.assertEqual(clb.path_in_bundle("android-arm64", "AzMail"), "lib/arm64-v8a/libazul_localai_candle.so")
         self.assertEqual(clb.path_in_bundle("android-x86_64", "AzMail"), "lib/x86_64/libazul_localai_candle.so")
         self.assertEqual(clb.path_in_bundle("ios-sim", "AzMeet"), "AzMeet.app/Frameworks/libazul_localai_candle.dylib")
@@ -195,12 +195,14 @@ class BundleTest(unittest.TestCase):
             self.assertIn(f"has no {clb.path_in_bundle(column, 'AzMail')}", problems[0])
             self.assertIn("runtime was not found", problems[0])
 
-    def test_a_library_in_a_folder_of_the_archive_is_not_next_to_the_program(self):
-        archive = tar_gz({"AzMail-linux": b"program", "lib/libazul_localai_candle.so": library("linux")})
-        self.assertIn("has no libazul_localai_candle.so", clb.check_bundle(archive, "AzMail", "linux")[0])
+    def test_a_library_in_another_place_of_the_archive_is_not_the_one_of_the_app(self):
+        # loose beside the program it would be taken from the Downloads folder too, where a web page can save a file
+        for place in ("libazul_localai_candle.so", "lib/libazul_localai_candle.so"):
+            archive = tar_gz({"AzMail-linux": b"program", place: library("linux")})
+            self.assertIn("has no runtime/libazul_localai_candle.so", clb.check_bundle(archive, "AzMail", "linux")[0])
 
     def test_a_dot_slash_in_the_name_of_a_member_is_the_same_file(self):
-        archive = tar_gz({"./AzMail-linux": b"program", "./libazul_localai_candle.so": library("linux")})
+        archive = tar_gz({"./AzMail-linux": b"program", "./runtime/libazul_localai_candle.so": library("linux")})
         self.assertEqual(clb.check_bundle(archive, "AzMail", "linux"), [])
 
     def test_the_library_must_be_the_one_of_the_column(self):
@@ -208,7 +210,7 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(len(clb.check_bundle(archive, "AzMail", "macos-arm64")), 1)
 
     def test_an_app_that_offers_no_on_device_ai_must_not_carry_the_library(self):
-        archive = tar_gz({"AzWidgets-linux": b"program", clb.SO: library("linux")})
+        archive = tar_gz({"AzWidgets-linux": b"program", clb.path_in_bundle("linux", "AzWidgets"): library("linux")})
         problems = clb.check_bundle(archive, "AzWidgets", "linux", offers_ai=False)
         self.assertEqual(len(problems), 1)
         self.assertIn("does not offer on-device AI", problems[0])
@@ -472,7 +474,7 @@ class RuntimeLockTest(unittest.TestCase):
 
 
 class PublishTest(unittest.TestCase):
-    """The archives of the desktop apps: the runtime library next to the program for the apps that offer on-device AI, in none other."""
+    """The archives of the desktop apps: the runtime library in `runtime/` next to the program for the apps that offer on-device AI, in none other."""
 
     def run_dir(self, root, names):
         out = root / "demoapps-x" / "demos-out"
@@ -500,16 +502,16 @@ class PublishTest(unittest.TestCase):
             out = root / "release"
             demo_publish.assemble(run, out, "0.2.0", "abc", runtime_dir=self.runtime_dir(root))
             with tarfile.open(out / "AzMail-linux.tar.gz") as t:
-                self.assertEqual(sorted(n for n in t.getnames() if not n.startswith("share/")), sorted(["AzMail-linux", clb.SO]))
-                self.assertEqual(t.getmember(clb.SO).mode, 0o755)
-                self.assertEqual(t.extractfile(clb.SO).read(), library("linux"))
+                self.assertEqual(sorted(n for n in t.getnames() if not n.startswith("share/")), sorted(["AzMail-linux", f"runtime/{clb.SO}"]))
+                self.assertEqual(t.getmember(f"runtime/{clb.SO}").mode, 0o755)
+                self.assertEqual(t.extractfile(f"runtime/{clb.SO}").read(), library("linux"))
             with tarfile.open(out / "AzMail-macos.tar.gz") as t:
                 self.assertEqual({n.split("/")[0] for n in t.getnames()}, {"Azlin Mail.app", "README-macOS.txt", "unquarantine.sh"})
                 self.assertEqual(t.extractfile(clb.path_in_bundle("macos-arm64", "AzMail")).read(), library("macos-arm64"))
             with tarfile.open(out / "AzMail-macos-intel.tar.gz") as t:
                 self.assertEqual(t.extractfile(clb.path_in_bundle("macos-intel", "AzMail")).read(), library("macos-intel"))
             with tarfile.open(out / "AzMail-windows.exe.tar.gz") as t:
-                self.assertEqual(sorted(t.getnames()), sorted([clb.DLL, "AzMail-windows.exe"]))
+                self.assertEqual(sorted(t.getnames()), sorted([f"runtime/{clb.DLL}", "AzMail-windows.exe"]))
             with tarfile.open(out / "AzWidgets-linux.tar.gz") as t:
                 self.assertEqual([n for n in t.getnames() if not n.startswith("share/")], ["AzWidgets-linux"])
             with contextlib.redirect_stdout(io.StringIO()) as printed:
@@ -541,7 +543,7 @@ class PublishTest(unittest.TestCase):
             out = root / "release"
             out.mkdir()
             (out / "AzMail-linux.tar.gz").write_bytes(tar_gz({"AzMail-linux": b"program"}))
-            (out / "AzWidgets-linux.tar.gz").write_bytes(tar_gz({"AzWidgets-linux": b"program", clb.SO: library("linux")}))
+            (out / "AzWidgets-linux.tar.gz").write_bytes(tar_gz({"AzWidgets-linux": b"program", f"runtime/{clb.SO}": library("linux")}))
             with contextlib.redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(clb.main(["assets", str(out)]), 1)
             text = printed.getvalue()
