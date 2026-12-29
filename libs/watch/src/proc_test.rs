@@ -137,16 +137,18 @@ fn root_signs_in_where_systemd_starts_one_ssh_service_for_each_connection() {
         Proc(folder.0.join("proc")).door(&folder.0, &process, Some(&of_parent))
     };
     let root = |from: Origin| Door::In { user: "root".to_string(), from };
-    let (asks, is_in) = ("sshd-session: [accepted]", "sshd-session: root@pts/0");
-    for unit in ["system-sshd.slice/sshd@2-3450203-1000.service", "system-ssh.slice/ssh@7-10.0.0.1:22-203.0.113.5:50122.service", "openssh@1.service"] {
+    // the words of OpenSSH up to 9.7. Later ones start a second process, and its parent is called sshd-session
+    let (asks, is_in) = ("sshd: [accepted]", "sshd: root@pts/0");
+    for unit in ["system-sshd.slice/sshd@2-3450203-1000.service", "system-ssh.slice/ssh@7-10.0.0.1:22-203.0.113.5:50122.service", "sshd-vsock@1.service"] {
         folder.write("proc/9/cgroup", format!("0::/system.slice/{unit}\n"));
-        assert_eq!((door(0, 1, asks), door(0, 1, "sshd-session: root [priv]"), door(0, 1, is_in)), (Door::NotYet, Door::NotYet, root(Origin::NotKnown)), "{unit}");
+        assert_eq!((door(0, 1, asks), door(0, 1, "sshd: root [priv]"), door(0, 1, is_in)), (Door::NotYet, Door::NotYet, root(Origin::NotKnown)), "{unit}");
         assert_eq!((door(1_000, 1, is_in), door(0, 7, is_in)), (Door::Other, Door::Other), "another account, and another parent");
     }
     // `passwd`, started by somebody who chose these words: a process of root, and no sign-in
     for group in [
         "/system.slice/azproxy.service/ssh@1.service",
         "/system.slice/azproxy.service",
+        "/system.slice/system-postgresql.slice/postgresql@17-main.service",
         "/user.slice/user-1000.slice/user@1000.service/app.slice/sshd@1.service",
         "/user.slice/user-1000.slice/session-c12.scope",
     ] {
@@ -156,10 +158,10 @@ fn root_signs_in_where_systemd_starts_one_ssh_service_for_each_connection() {
 
     // behind the sign-in it is in the session of root, a moment before systemd has written down who opened it
     folder.write("proc/9/cgroup", "0::/user.slice/user-0.slice/session-c12.scope\n");
-    assert_eq!((door(0, 1, "sshd-session: root [priv]"), door(0, 1, is_in)), (Door::NotYet, root(Origin::NotKnown)));
+    assert_eq!((door(0, 1, "sshd: root [priv]"), door(0, 1, "sshd: root"), door(0, 1, is_in)), (Door::NotYet, Door::NotYet, root(Origin::NotKnown)));
     folder.write("run/systemd/sessions/c12", "UID=0\nUSER=root\nREMOTE_HOST=203.0.113.5\nLEADER=9\n");
     let elsewhere = Origin::Address { address: "203.0.113.5".to_string() };
-    assert_eq!((door(0, 1, "sshd-session: root [priv]"), door(0, 1, is_in)), (root(elsewhere.clone()), root(elsewhere)));
+    assert_eq!((door(0, 1, "sshd: root [priv]"), door(0, 1, "sshd: root"), door(0, 1, is_in)), (Door::NotYet, root(elsewhere.clone()), root(elsewhere)));
 }
 
 #[test]
@@ -198,10 +200,14 @@ fn a_connection_without_a_terminal_is_a_sign_in_and_one_that_only_asks_is_none()
     }
     assert_eq!((door(990, "sshd: felix [net]"), door(1_000, "sshd-session: felix [priv]")), (Door::NotYet, Door::NotYet));
 
-    // the session that systemd wrote down says that root is in, also without a terminal
+    // root is in, also without a terminal. Up to OpenSSH 9.7 the first process says so itself
+    assert_eq!(door(0, "sshd: root"), Door::NotYet);
     folder.write("proc/9/cgroup", "0::/user.slice/user-0.slice/session-c12.scope\n");
     folder.write("run/systemd/sessions/c12", "UID=0\nUSER=root\nREMOTE_HOST=203.0.113.5\nLEADER=9\n");
-    assert_eq!(door(0, "sshd-session: root [priv]"), is_in("root", &elsewhere));
+    assert_eq!((door(0, "sshd: root [priv]"), door(0, "sshd: root"), door(0, "sshd: root@pts/0")), (Door::NotYet, is_in("root", &elsewhere), is_in("root", &elsewhere)));
+    // since 9.8 a second one does, below the one that opened the session
+    folder.write("run/systemd/sessions/c12", "UID=0\nUSER=root\nREMOTE_HOST=203.0.113.5\nLEADER=8\n");
+    assert_eq!((door(0, "sshd-session: root"), door(0, "sshd-session: root@pts/0")), (is_in("root", &elsewhere), is_in("root", &elsewhere)));
     folder.write("run/systemd/sessions/c12", "UID=1000\nUSER=felix\nREMOTE_HOST=203.0.113.5\nLEADER=9\n");
     assert_eq!(door(0, "sshd-session: felix [priv]"), Door::Other, "the process of the account tells it");
     folder.write("run/systemd/sessions/c12", "UID=1000\nUSER=felix\nREMOTE_HOST=203.0.113.5\nLEADER=8\n");

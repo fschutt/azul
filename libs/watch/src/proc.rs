@@ -343,7 +343,10 @@ impl Proc {
     ///
     /// For each connection there is a process of root, `sshd-session: NAME [priv]`, already before the password or the key was checked. Behind the sign-in
     /// it starts one with the rights of the account: `sshd-session: NAME`, and `sshd-session: NAME@pts/0` as soon as there is a terminal or a command. With
-    /// `ssh -N`, which only forwards ports, it stays `NAME`. For root itself there is only the first process.
+    /// `ssh -N`, which only forwards ports, it stays `NAME`. The second process tells the sign-in, never the first one.
+    ///
+    /// Up to OpenSSH 9.7 there is no second process for root: the first one gets the name `sshd: root` itself. The words `NAME` of a process of root count
+    /// only when systemd has a session of root for it: for a moment, a process that somebody only asks can have other words without brackets.
     #[must_use]
     pub fn door(&self, root: &Path, process: &Process, parent: Option<&Process>) -> Door {
         let rest = process.words.strip_prefix("sshd-session: ").or_else(|| process.words.strip_prefix("sshd: "));
@@ -353,11 +356,10 @@ impl Proc {
         let session = || self.session(root, process.id).filter(|session| [process.id, process.parent].contains(&session.leader));
         let of = |user: &str, from: Origin| if user.is_empty() { Door::NotYet } else { Door::In { user: user.to_string(), from } };
         let is_in = |user: &str| of(user, session().map_or(Origin::NotKnown, |session| session.from));
-        if let Some(user) = rest.strip_suffix(" [priv]").filter(|_| process.account == 0) {
+        if process.account == 0 && rest.ends_with(" [priv]") {
             return match session().filter(|session| session.leader == process.id) {
-                Some(Session { account: 0, from, .. }) => of(user, from),
-                Some(_) => Door::Other,
-                None => Door::NotYet,
+                Some(session) if session.account != 0 => Door::Other,
+                Some(_) | None => Door::NotYet,
             };
         }
         // `[accepted]`, `NAME [net]`: somebody is only asking
@@ -366,29 +368,35 @@ impl Proc {
         }
         match rest.rsplit_once('@') {
             Some((user, _)) => is_in(user),
-            None if process.account != 0 => is_in(rest),
+            None if process.account != 0 || session().is_some_and(|session| session.account == 0) => is_in(rest),
             None => Door::NotYet,
         }
     }
 
     /// Whether systemd started this process of root for one connection, from a socket with `Accept=yes`. Its parent is process 1 then, and it is in a service
-    /// of its own that has an `@` in its name, whatever the system calls it: `sshd@2-3450203-1000.service`. When root is in, it leaves the service for the
-    /// session of root. Debian 13 has such a socket for connections from the server itself, `sshd-unix-local.socket`.
+    /// of its own: `sshd@2-3450203-1000.service`, `ssh@...`, `sshd-vsock@...`. When root is in, it leaves the service for the session of root. Debian 13 has
+    /// such a socket for connections from the server itself, `sshd-unix-local.socket`.
     ///
-    /// That it belongs to root is not enough: whoever starts `passwd` or `su` chooses the words, and the process is one of root. The control group counts
-    /// too, because only root puts a process into a service below `/system.slice` or into a session of root.
+    /// That it belongs to root is not enough: whoever starts `passwd` or `su` chooses the words, and the process is one of root. So the control group counts
+    /// too. Only root puts a service below `/system.slice`, but what the service starts stays in it, for example in `postgresql@17-main.service`: the name
+    /// has to say ssh. A sign-in through a service with another name is told by [`crate::sessions`].
     fn is_of_systemd(&self, process: &Process) -> bool {
-        let is_for_one = |unit: String| unit.starts_with("/system.slice/") && unit.rsplit('/').next().is_some_and(|name| name.contains('@'));
+        let is_for_one = |unit: String| unit.starts_with("/system.slice/") && unit.rsplit('/').next().is_some_and(|name| name.contains("ssh") && name.contains('@'));
         let is_there = |path: &str| path.starts_with("/user.slice/user-0.slice/session-") || unit_of(path).is_some_and(is_for_one);
         let groups = || read(&self.0.join(process.id.to_string()).join("cgroup"), 4_096);
         process.parent == 1 && process.account == 0 && groups().is_some_and(|groups| groups.lines().filter_map(|line| line.splitn(3, ':').nth(2)).any(is_there))
     }
 
-    /// The session of a process: `/proc/ID/cgroup` has its number.
-    fn session(&self, root: &Path, id: u32) -> Option<Session> {
+    /// The number of the session that a process is in.
+    #[must_use]
+    pub fn session_number(&self, id: u32) -> Option<String> {
         let groups = read(&self.0.join(id.to_string()).join("cgroup"), 4_096)?;
         let number = groups.lines().flat_map(|line| line.split('/')).find_map(|part| part.strip_prefix("session-")?.strip_suffix(".scope"))?;
-        sessions::read(root, number)
+        Some(number.to_string())
+    }
+
+    fn session(&self, root: &Path, id: u32) -> Option<Session> {
+        sessions::read(root, &self.session_number(id)?)
     }
 }
 
