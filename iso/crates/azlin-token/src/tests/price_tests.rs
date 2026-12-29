@@ -3,7 +3,8 @@
 //! full quota no longer fits is closed with a waitlist, and the growth alert reaches the
 //! capacity status.
 
-use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
+use azlin_proto::placement::fixture;
+use azlin_proto::placement::map::{ClusterMap, Dc, Rule, Server};
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::prices::{self, Ladder, TierPrice};
 use serde_json::{json, Value};
@@ -17,13 +18,13 @@ const TB: u64 = 1_000_000_000_000;
 
 /// The operator's key of these tests (a fixed seed: every helper signs with the same one).
 pub(crate) fn operator_key() -> MapKey {
-    MapKey::from_seed(0, [9; 32])
+    fixture::map_key(0)
 }
 
-/// What the server is told: the operator key's anchor and the cluster.
+/// What the server is told: the operator's root key and the cluster.
 pub(crate) fn prices_cfg() -> PriceConfig {
     PriceConfig {
-        map_keys: vec![operator_key().anchor()],
+        map_root: tiers::MapRoot::Named(fixture::root().id()),
         cluster: "eu1".into(),
     }
 }
@@ -68,47 +69,36 @@ fn ladder_row(l: &Ladder, signed: bool) -> Row {
 
 /// One server of 12 x 16 TB disks: 128 TB usable.
 fn one_server() -> ClusterMap {
-    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+    let mut m = fixture::first("eu1", Rule::ONE_SERVER, 0);
     m.dcs.push(Dc {
         id: 1,
         name: "ams1".into(),
         metro: "ams".into(),
     });
     m.servers.push(Server {
-        id: 1,
-        dc: 1,
         name: "ams1-s1".into(),
-        sign_pubkey: "c2lnbg==".into(),
-        state: Default::default(),
-        cluster_addr: "10.0.0.1:7000".into(),
-        public_url: "https://b1.example".into(),
+        ..fixture::server(1, 1)
     });
-    for id in 1..=12 {
-        m.disks.push(Disk {
-            id,
-            server: 1,
-            tag: format!("t{id}"),
-            capacity_gb: 16_000,
-            state: DiskState::In,
-            weight_milli: 1000,
-        });
-    }
+    m.disks.extend((1..=12).map(|id| fixture::disk(id, 1)));
     m
+}
+
+/// The row of `map_keys` for the operator's key: vouched for by its root.
+fn key_row() -> Row {
+    let row = fixture::vouched(&operator_key(), 0);
+    vec![
+        ("gen", json!(row.gen)),
+        ("pubkey", json!(row.pubkey)),
+        ("vouched_by", Value::Null),
+        ("vouch", json!(row.vouch)),
+        ("activated_at", json!(row.activated_at)),
+        ("created_at", json!(0)),
+    ]
 }
 
 /// The database answers of a server with these ladders (signed or not) and a signed map.
 pub(crate) fn priced_answers(ladders: &[(Ladder, bool)]) -> Vec<(&'static str, Vec<Row>)> {
-    let key = operator_key();
-    let root = key.root_row(0);
-    let keys: Row = vec![
-        ("gen", json!(root.gen)),
-        ("pubkey", json!(root.pubkey)),
-        ("vouched_by", Value::Null),
-        ("vouch", Value::Null),
-        ("activated_at", json!(0)),
-        ("created_at", json!(0)),
-    ];
-    let map = key.sign(&one_server()).expect("a valid map");
+    let map = operator_key().sign(&one_server()).expect("a valid map");
     let maps: Row = vec![
         ("cluster", json!(map.cluster)),
         ("epoch", json!(map.epoch)),
@@ -123,7 +113,7 @@ pub(crate) fn priced_answers(ladders: &[(Ladder, bool)]) -> Vec<(&'static str, V
             "from price_ladders",
             ladders.iter().map(|(l, s)| ladder_row(l, *s)).collect(),
         ),
-        ("from map_keys", vec![keys]),
+        ("from map_keys", vec![key_row()]),
         ("from cluster_maps", vec![maps]),
     ]
 }
@@ -227,6 +217,46 @@ fn an_unsigned_ladder_row_sells_nothing() {
     let body = body_of(&r);
     assert_eq!(r.status, 503, "{body}");
     assert_eq!(body["error"], "no_price_ladder", "{body}");
+}
+
+/// Whose word counts is the setting's, not the database's: with another root key, and with one that does not read, a signed ladder and
+/// a signed map are worth nothing. A dev server without the setting believes the first key it sees; with a wrong one it does not.
+#[test]
+fn only_what_the_named_root_key_vouches_for_is_sold() {
+    let sells = |map_root: tiers::MapRoot, dev: bool| {
+        let (svc, _) = priced(priced_answers(&[(decided(1, 0), true)]));
+        svc.cfg.lock().unwrap().dev = dev;
+        let svc = svc.with_prices(PriceConfig {
+            map_root,
+            cluster: "eu1".into(),
+        });
+        let view = ready(tiers::view(&svc, T0));
+        assert_eq!(
+            view.map.is_some(),
+            view.trusted,
+            "the map counts with the prices"
+        );
+        assert_eq!(view.book.newest().is_some(), view.trusted);
+        view.trusted
+    };
+    let (own, other) = (fixture::root().id(), fixture::root_of(2).id());
+    assert_eq!(
+        tiers::MapRoot::read(&format!(" {own}\n")),
+        tiers::MapRoot::Named(own)
+    );
+    assert_eq!(tiers::MapRoot::read(" "), tiers::MapRoot::NotNamed);
+    let typo = tiers::MapRoot::read(&own.to_string()[1..]);
+    assert_eq!(typo, tiers::MapRoot::Unreadable);
+    assert!(sells(tiers::MapRoot::Named(own), false) && sells(tiers::MapRoot::NotNamed, true));
+    for (root, dev) in [
+        (tiers::MapRoot::Named(other), false),
+        (tiers::MapRoot::Named(other), true),
+        (tiers::MapRoot::NotNamed, false),
+        (typo, false),
+        (typo, true),
+    ] {
+        assert!(!sells(root, dev), "{root:?} on a dev server: {dev}");
+    }
 }
 
 #[test]

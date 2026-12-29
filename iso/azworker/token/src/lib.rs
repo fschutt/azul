@@ -8,9 +8,9 @@
 //! `x-provider-signature` is the HMAC-SHA256 of the raw body under it; without it every webhook is
 //! refused). Vars: `BASE_URL`, `DEV`, `LONG_LIVED`, `MONEY_SEAL_REQUIRED` and `DRIVE_MAC_REQUIRED` (`0`, `false`, `1` or `true`, and set: without a
 //! clear value the Worker does not start - `azlin_token::Config::from_settings`, X-DELTA-MONEY11-2; wrangler.toml ships `1`),
-//! `ISSUER_YEAR`, `MAP_KEYS` (the operator's map key
-//! anchors, `g<N>:<base64 public key>` comma-separated, as node.toml's `[map] keys`: the price ladders
-//! and the cluster map count only when that key signed them; without it nothing is sold), `CLUSTER`
+//! `ISSUER_YEAR`, `MAP_ROOT` (the name of the
+//! operator's root key, as node.toml's `[map] root`: the price ladders and the cluster map count only
+//! when a map key signed them for which that key vouches; without it nothing is sold), `CLUSTER`
 //! (the map's cluster, `eu1`).
 //!
 //! Optional secrets for the upkeep (`azlin_token::upkeep`, run by the cron): `TURSO_API_TOKEN` (a
@@ -546,14 +546,7 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         _ => None,
     };
     let prices = azlin_token::PriceConfig {
-        map_keys: var(env, "MAP_KEYS")
-            .map(|v| {
-                v.split(',')
-                    .map(|k| k.trim().to_string())
-                    .filter(|k| !k.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default(),
+        map_root: azlin_token::MapRoot::read(&var(env, "MAP_ROOT").unwrap_or_default()),
         cluster: var(env, "CLUSTER").unwrap_or_default(),
     };
     let svc = Rc::new(
