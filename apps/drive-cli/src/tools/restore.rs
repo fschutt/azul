@@ -590,7 +590,13 @@ pub(super) fn run_sql(
     let failed = |why: &sqlite::Problem| {
         let (exit, code) = match why {
             sqlite::Problem::Refused(_) => (exit::REFUSED, DUMP_REFUSED),
-            _ => (exit::TOOL_FAILED, "restore-failed"),
+            sqlite::Problem::Locked
+            | sqlite::Problem::CannotOpen(_)
+            | sqlite::Problem::Damaged(_)
+            | sqlite::Problem::RowTooLong(_)
+            | sqlite::Problem::NotWhole
+            | sqlite::Problem::Said(_)
+            | sqlite::Problem::Stopped => (exit::TOOL_FAILED, "restore-failed"),
         };
         Failure::new(exit, code, format!("{what}: {why}. No file was made"))
     };

@@ -202,6 +202,7 @@ fn open(path: &Path, how: OpenFlags) -> Result<Connection, Problem> {
 #[must_use]
 pub fn check(path: &Path, depth: Depth) -> Health {
     match answer(path, depth) {
+        // drop: SQLite has only this word for a whole file, and it is read here once, into Health
         Ok(said) if said == "ok" => Health::Whole,
         Ok(said) if only_rows_break_rules(&said) => Health::RowsBreakRules(said),
         Ok(said) => Health::Damaged(said),
