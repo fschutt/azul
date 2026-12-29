@@ -665,24 +665,35 @@ fn load_params(file: Option<&Path>) -> anyhow::Result<LadderParams> {
 /// the seed table (unsigned: the answer says so).
 ///
 /// # Errors
-/// There is no signed `version`, or the tables could not be read or checked: that is not "none is
-/// signed", and prices computed from the seed would follow it.
+/// There is no signed `version`, or the tables could not be read or checked, or none of them passes
+/// the check: that is not "none is signed", and prices computed from the seed would follow it.
 async fn pick_competitors(
     ctl: &Ctl,
     env: &str,
     version: Option<u64>,
 ) -> anyhow::Result<(Competitors, bool)> {
-    let (tables, _) = competitor_tables(ctl, env).await?;
-    match version {
-        Some(v) => tables
-            .into_iter()
-            .find(|c| c.version == v)
-            .map(|c| (c, true))
-            .ok_or_else(|| out::err(out::REFUSED, format!("no signed competitor table {v}"))),
-        None => Ok(match tables.into_iter().next() {
-            Some(c) => (c, true),
-            None => (ladder::seed_competitors(), false),
-        }),
+    let (tables, refused) = competitor_tables(ctl, env).await?;
+    let good = match version {
+        Some(v) => tables.into_iter().find(|c| c.version == v),
+        None => tables.into_iter().next(),
+    };
+    if let Some(c) = good {
+        return Ok((c, true));
+    }
+    let asked = |r: &&RowRefusal| version.is_none_or(|v| r.id == v);
+    match (refused.iter().filter(asked).max_by_key(|r| r.id), version) {
+        (Some(row), _) => Err(out::err(
+            out::REFUSED,
+            format!(
+                "competitor table {} does not verify with this environment's key chain: {}. No prices are computed from the seed table instead: check the operator key chain of {env}",
+                row.id, row.refusal
+            ),
+        )),
+        (None, Some(v)) => Err(out::err(
+            out::REFUSED,
+            format!("no signed competitor table {v}"),
+        )),
+        (None, None) => Ok((ladder::seed_competitors(), false)),
     }
 }
 
@@ -1671,13 +1682,23 @@ pub async fn competitors_show(ctl: &Ctl, env: &str) -> anyhow::Result<Competitor
 }
 
 pub fn competitors_text(d: &CompetitorsDoc) -> String {
+    let mut out: String = d
+        .refused
+        .iter()
+        .map(|r| format!("REFUSED {} {}: {}\n", r.table, r.id, r.refusal))
+        .collect();
     let Some(c) = d.newest.as_ref() else {
-        return "no competitor table is signed (`azctl prices competitors seed`)\n".to_string();
+        out.push_str(if d.refused.is_empty() {
+            "no competitor table is signed (`azctl prices competitors seed`)\n"
+        } else {
+            "no competitor table passes the check: look at the operator key chain\n"
+        });
+        return out;
     };
-    let mut out = format!(
+    out.push_str(&format!(
         "competitor table version {} (read {})\n",
         c.version, c.read_on
-    );
+    ));
     for p in &c.plans {
         out.push_str(&format!(
             "  {:<13} {:<20} {:>6} GB  {:>9} a month  {:>9} a year\n",

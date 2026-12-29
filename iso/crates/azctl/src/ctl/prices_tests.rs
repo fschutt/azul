@@ -1046,6 +1046,18 @@ fn prices_are_computed_from_the_seed_only_when_no_competitor_table_is_there() {
         names_the_missing_key(computed().await, "prices compute");
         names_the_missing_key(drafted().await, "prices draft compute");
 
+        // with the key here the row is checked, and it is none of ours
+        super::map::key_init(&ctl, "trial").await.expect("the key");
+        for e in [computed().await.map(|_| ()), drafted().await.map(|_| ())] {
+            let e = e.expect_err("nobody of ours signed it");
+            assert_eq!(super::out::kind_of(&e), super::out::REFUSED, "{e:#}");
+            assert!(format!("{e:#}").contains("competitor table 7"), "{e:#}");
+        }
+        let shown = competitors_show(&ctl, "trial").await.expect("the page");
+        let text = competitors_text(&shown);
+        assert!(text.contains("REFUSED competitor_tables 7"), "{text}");
+        assert!(!text.contains("is signed"), "{text}");
+
         ctl.client
             .execute("drop table competitor_tables", vec![])
             .await
