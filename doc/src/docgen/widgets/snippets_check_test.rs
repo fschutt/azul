@@ -1,8 +1,9 @@
-//! The snippets against the toolchains of the machine.
+//! The snippets against the toolchains of their languages.
 //!
 //! Every snippet of every widget is written to a file and handed to the syntax check of its
-//! language, where the machine has that language. A snippet that does not parse fails the test;
-//! a language without a tool on the machine is listed as skipped, never as passed.
+//! language. A snippet that does not parse fails the test. So does a language whose tool this
+//! computer does not have: without `luac` the test ends red and says `lua`. For one run,
+//! `AZ_MAY_LEAVE_OUT=lua,go` lets languages out; the others are still checked.
 //!
 //! `AZ_WIDGET_SNIPPETS_DIR=<dir>` also keeps the files, for a look at what the printers print.
 
@@ -14,6 +15,10 @@ use std::{
 use super::{catalog, snippets};
 use crate::docgen::test_support::{api, catalog, on_a_big_stack};
 
+#[path = "../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+use leave_out::{leave_out, Needs};
+
 /// `true` if `tool` starts here (whatever its exit status says of the probe).
 fn has(tool: &str, arg: &str) -> bool {
     Command::new(tool).arg(arg).output().is_ok()
@@ -22,12 +27,14 @@ fn has(tool: &str, arg: &str) -> bool {
 /// How one language is checked: the file extension and the command; `{file}` is the path.
 struct Check {
     lang: &'static str,
+    /// What the test asks for when `tool` does not start.
+    need: Needs,
     extension: &'static str,
     tool: &'static str,
     probe: &'static str,
     args: &'static [&'static str],
     /// A generated file of `target/codegen` the check needs (`{codegen}` in `args` is that
-    /// directory); without it the language is skipped.
+    /// directory).
     needs: Option<&'static str>,
     /// Compile all the snippets of the language as one file: a header with a thousand
     /// declarations is parsed once, not once per widget.
@@ -36,6 +43,7 @@ struct Check {
 
 const fn check(
     lang: &'static str,
+    need: Needs,
     extension: &'static str,
     tool: &'static str,
     probe: &'static str,
@@ -44,6 +52,7 @@ const fn check(
 ) -> Check {
     Check {
         lang,
+        need,
         extension,
         tool,
         probe,
@@ -56,6 +65,7 @@ const fn check(
 const CHECKS: &[Check] = &[
     check(
         "rust",
+        Needs::Rustfmt,
         "rs",
         "rustfmt",
         "--version",
@@ -64,6 +74,7 @@ const CHECKS: &[Check] = &[
     ),
     check(
         "python",
+        Needs::Python,
         "py",
         "python3",
         "--version",
@@ -72,18 +83,20 @@ const CHECKS: &[Check] = &[
     ),
     check(
         "node",
+        Needs::Node,
         "js",
         "node",
         "--version",
         &["--check", "{file}"],
         None,
     ),
-    check("ruby", "rb", "ruby", "--version", &["-c", "{file}"], None),
-    check("php", "php", "php", "--version", &["-l", "{file}"], None),
-    check("lua", "lua", "luac", "-v", &["-p", "{file}"], None),
-    check("go", "go", "gofmt", "-h", &["-e", "{file}"], None),
+    check("ruby", Needs::Ruby, "rb", "ruby", "--version", &["-c", "{file}"], None),
+    check("php", Needs::Php, "php", "php", "--version", &["-l", "{file}"], None),
+    check("lua", Needs::Lua, "lua", "luac", "-v", &["-p", "{file}"], None),
+    check("go", Needs::Go, "go", "gofmt", "-h", &["-e", "{file}"], None),
     check(
         "c",
+        Needs::CCompiler,
         "h",
         "gcc",
         "--version",
@@ -100,6 +113,7 @@ const CHECKS: &[Check] = &[
     ),
     check(
         "cpp",
+        Needs::CCompiler,
         "hpp",
         "g++",
         "--version",
@@ -123,7 +137,7 @@ fn file_of(dir: &Path, lang: &str, class: &str, extension: &str) -> PathBuf {
 }
 
 #[test]
-fn every_snippet_parses_where_the_language_has_a_tool_here() {
+fn every_snippet_parses_with_the_tool_of_its_language() {
     let catalog = catalog();
     let keep = std::env::var_os("AZ_WIDGET_SNIPPETS_DIR").map(PathBuf::from);
     let scratch = keep.clone().unwrap_or_else(|| {
@@ -132,6 +146,7 @@ fn every_snippet_parses_where_the_language_has_a_tool_here() {
     let backends = snippets::backends();
     let mut report = Vec::new();
     let mut failures = Vec::new();
+    let mut missing: Vec<(Needs, String)> = Vec::new();
 
     // Write everything once.
     for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
@@ -151,19 +166,13 @@ fn every_snippet_parses_where_the_language_has_a_tool_here() {
         .join("codegen");
     for check in CHECKS {
         if !has(check.tool, check.probe) {
-            report.push(format!(
-                "{}: skipped, no `{}` on this machine",
-                check.lang, check.tool
-            ));
+            missing.push((check.need, format!("no `{}` for the snippets in {}", check.tool, check.lang)));
             continue;
         }
         if let Some(needed) = check.needs {
             if !codegen.join(needed).is_file() {
-                report.push(format!(
-                    "{}: skipped, no {needed} in {} (run `azul-doc codegen all`)",
-                    check.lang,
-                    codegen.display()
-                ));
+                let why = format!("no {needed} in {} for the snippets in {} (run `azul-doc codegen all`)", codegen.display(), check.lang);
+                missing.push((Needs::Bindings, why));
                 continue;
             }
         }
@@ -258,6 +267,13 @@ fn every_snippet_parses_where_the_language_has_a_tool_here() {
         failures.len(),
         failures.join("\n---\n")
     );
+    // The first one ends the test, so all of them are printed before.
+    for (_, why) in &missing {
+        println!("[snippets] {why}");
+    }
+    for (need, why) in &missing {
+        leave_out(*need, why);
+    }
 }
 
 #[test]
