@@ -142,8 +142,8 @@ unsafe fn options_of_a_secret() -> *mut Object {
     if options.is_null() || local_only.is_null() || end.is_null() {
         return core::ptr::null_mut();
     }
-    let _: () = msg_send![options, setObject: local_only forKey: UIPasteboardOptionLocalOnly];
-    let _: () = msg_send![options, setObject: end forKey: UIPasteboardOptionExpirationDate];
+    let () = msg_send![options, setObject: local_only forKey: UIPasteboardOptionLocalOnly];
+    let () = msg_send![options, setObject: end forKey: UIPasteboardOptionExpirationDate];
     options
 }
 
@@ -187,13 +187,13 @@ pub fn write_copy(copy: &ClipboardCopy) -> Published {
                     continue;
                 }
                 let key = ns_string(&entry.native);
-                let _: () = msg_send![dict, setObject: data forKey: key];
+                let () = msg_send![dict, setObject: data forKey: key];
                 wrote_any = true;
             }
 
             // Skip items with no representable flavors to avoid advertising empty dictionaries.
             if wrote_any {
-                let _: () = msg_send![items, addObject: dict];
+                let () = msg_send![items, addObject: dict];
             }
         }
 
@@ -203,16 +203,16 @@ pub fn write_copy(copy: &ClipboardCopy) -> Published {
         }
         match copy.secrecy() {
             Secrecy::Ordinary => {
-                let _: () = msg_send![pb, setItems: items];
+                let () = msg_send![pb, setItems: items];
                 Published::Done
             }
             Secrecy::Secret => {
                 let options = options_of_a_secret();
                 if options.is_null() {
-                    let _: () = msg_send![pb, setItems: items];
+                    let () = msg_send![pb, setItems: items];
                     return Published::Unmarked;
                 }
-                let _: () = msg_send![pb, setItems: items options: options];
+                let () = msg_send![pb, setItems: items options: options];
                 Published::Done
             }
         }

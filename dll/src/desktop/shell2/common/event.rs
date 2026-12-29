@@ -3185,8 +3185,9 @@ pub trait PlatformWindow {
         set_system_clipboard(self.registry_window_id(), copy)
     }
 
-    /// Every copy and every cut of the engine: puts `content` on the clipboard and says in the log when it is not there, or
-    /// when it is a secret that a clipboard history of this system may keep.
+    /// Every copy and every cut of the engine: puts `content` on the clipboard, and tells the person when it is not there,
+    /// with the system's sound for a refused action: whoever pastes next would get what they copied before. The answer is for
+    /// a cut, which keeps its text then.
     fn publish_copy(
         &mut self,
         content: &azul_layout::managers::selection::ClipboardContent,
@@ -3195,14 +3196,20 @@ pub trait PlatformWindow {
             .map_or(Published::Refused, |copy| self.write_clipboard_copy(&copy));
         match published {
             Published::Done => {}
+            // Only the log: the copy is where the person wants it, and a sound would say that it is not.
             Published::Unmarked => log_warn!(
                 super::debug_server::LogCategory::Resources,
                 "[copy] a secret is on the clipboard without a mark: a clipboard history on this system may keep it"
             ),
-            Published::Refused => log_warn!(
-                super::debug_server::LogCategory::Resources,
-                "[copy] the clipboard did not take the copy"
-            ),
+            Published::Refused => {
+                log_warn!(
+                    super::debug_server::LogCategory::Resources,
+                    "[copy] the clipboard did not take the copy"
+                );
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.sound_manager.play(azul_core::sound::SystemSound::Error);
+                }
+            }
         }
         published
     }
@@ -3980,7 +3987,10 @@ pub trait PlatformWindow {
         } else {
             self.apply_system_change(action)
         };
-        self.finish_text_input(result)
+        let result = self.finish_text_input(result);
+        // A copy that was refused is heard now, not with whatever the person does next.
+        self.drain_system_sounds();
+        result
     }
 
     /// The end of a text that came in beside the event pass (an input method's commit on macOS): the app
@@ -6537,6 +6547,7 @@ pub trait PlatformWindow {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.clipboard_manager.set_copy_content(content.clone());
                 }
+                // drop: publish_copy has told the person, and no step of a copy waits for the answer
                 let _ = self.publish_copy(content);
                 ProcessEventResult::DoNothing
             }
@@ -6548,6 +6559,7 @@ pub trait PlatformWindow {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.clipboard_manager.set_copy_content(content.clone());
                 }
+                // drop: publish_copy has told the person, and no step of a copy waits for the answer
                 let _ = self.publish_copy(content);
                 ProcessEventResult::DoNothing
             }
@@ -7474,6 +7486,7 @@ pub trait PlatformWindow {
                         clipboard_content.is_some()
                     );
                     if let Some(clipboard_content) = clipboard_content {
+                        // drop: publish_copy has told the person, and no step of a copy waits for the answer
                         let _ = self.publish_copy(&clipboard_content);
                     }
                 }

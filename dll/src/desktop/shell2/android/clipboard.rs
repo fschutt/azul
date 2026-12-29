@@ -193,6 +193,7 @@ fn set_clip(text: &str, html: Option<&str>, secrecy: Secrecy) -> Published {
         )
         .and_then(|v| v.i())
         .map_err(|e| {
+            // drop: the call has failed already, and its own error is what goes on
             let _ = env.exception_clear();
             format!("call setClipboard: {e:?}")
         })
