@@ -427,6 +427,9 @@ azworkspace-install-program-newer = azdrive { $version } on the server is newer 
 azworkspace-install-other-release = The files of version { $version } on the server were changed. Azlin did not overwrite them.
 azworkspace-install-tools-missing = These programs are missing on the server, and could not be installed: { $tools }.
 azworkspace-install-recovery = The mail server did not start in setup mode. Check the server's log.
+azworkspace-mail-admin-port = Another program listens on port 8080 of the server, where the mail server is administered. No password was sent there.
+azworkspace-mail-admin-unknown = It is not known which program listens on port 8080 of the server. No password was sent there.
+azworkspace-mail-admin-nobody = The mail server does not answer on port 8080 of the server. Check whether it runs.
 azworkspace-install-archive = The downloaded file did not hold the mail server.
 azworkspace-install-not-running = { $state ->
     [failed] The mail server stopped with an error after the install.

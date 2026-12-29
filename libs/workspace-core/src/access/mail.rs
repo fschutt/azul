@@ -37,8 +37,9 @@ use crate::{
         seam::{Off, Taken},
     },
     limits::Limits,
+    mail_admin::{place_of_password, why, Place, LISTENS, PUT_PASSWORD},
     ssh::{SshTransport, Target},
-    stalwart_plan::{sh_quote, Secret, ADMIN_LINE, ADMIN_URL, PRELUDE},
+    stalwart_plan::{sh_quote, Secret, ADMIN_LINE, ADMIN_URL, PASSWORD_PLACEHOLDER, PRELUDE},
     stalwart_ssh::last_line,
     timing::unix_from_iso,
     words::Words,
@@ -57,33 +58,40 @@ const REQUESTS: usize = 20;
 /// What a locked account's description starts with, before some random digits.
 pub const MARK: &str = "azlin-locked-";
 /// What stands where the server puts the password it makes.
-const PASSWORD: &str = "@@PASSWORD@@";
+const PASSWORD: &str = PASSWORD_PLACEHOLDER;
 
 /// The script that sends JMAP requests one after the other and prints each answer on a line. With a
 /// password in the request the server makes it, and `after` runs with it in `$PASSWORD` once the request
-/// was answered with 200.
+/// was answered with 200. `None`: a request has several places for the password.
 fn jmap_script(bodies: &[Value], after: &str) -> Option<String> {
     let mut files = String::new();
-    let mut make = String::new();
+    let mut puts = String::new();
     for (n, body) in bodies.iter().enumerate() {
-        let body = body.to_string();
+        let body = match place_of_password(std::slice::from_ref(body)) {
+            Place::Nowhere => format!("{body}\n"),
+            Place::Once { text, mark } => {
+                puts.push_str(&format!("put_password '{mark}' \"$TMP/body.{n:03}\"\n"));
+                text
+            }
+            Place::Several => return None,
+        };
         if body.lines().count() != 1 {
             return None;
         }
-        files.push_str(&format!("cat > \"$TMP/body.{n:03}\" <<'AZBODY'\n{body}\nAZBODY\n"));
-        if body.contains(PASSWORD) {
-            make = format!(
-                "PASSWORD=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n')\nif [ \"${{#PASSWORD}}\" -lt 48 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi\nsed \"s/{PASSWORD}/$PASSWORD/g\" \"$TMP/body.{n:03}\" > \"$TMP/new\"\nmv \"$TMP/new\" \"$TMP/body.{n:03}\"\n"
-            );
-        }
+        files.push_str(&format!("cat > \"$TMP/body.{n:03}\" <<'AZBODY'\n{body}AZBODY\n"));
     }
+    let make = if puts.is_empty() {
+        String::new()
+    } else {
+        format!("PASSWORD=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n')\nif [ \"${{#PASSWORD}}\" -lt 48 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi\n{PUT_PASSWORD}{puts}")
+    };
     Some(format!(
-        r#"{PRELUDE}umask 077
-TMP=$(mktemp -d)
+        r#"{PRELUDE}{LISTENS}TMP=$(mktemp -d)
 trap 'rm -rf "${{TMP:?}}"' EXIT
 {files}{make}$SUDO sh -c '. /etc/stalwart/cli.env && printf "user = \"%s:%s\"\n" "$STALWART_USER" "$STALWART_PASSWORD"' > "$TMP/auth"
 for BODY in "$TMP"/body.*; do
-  CODE=$(curl -sS --max-time 90 -K "$TMP/auth" -H 'Content-Type: application/json' --data-binary @"$BODY" -o "$TMP/out" -w '%{{http_code}}' {ADMIN_URL}/jmap)
+  mail_server_listens
+  CODE=$(curl -sS --noproxy '*' --max-time 90 -K "$TMP/auth" -H 'Content-Type: application/json' --data-binary @"$BODY" -o "$TMP/out" -w '%{{http_code}}' {ADMIN_URL}/jmap)
   echo "AZ-HTTP=$CODE"
   printf 'AZ-JMAP='
   tr -d '\r\n' < "$TMP/out"
@@ -114,7 +122,7 @@ fn push_snippet(address: &str) -> String {
         ],
     });
     format!(
-        "printf 'user = \"%s:%s\"\n' {who} \"$PASSWORD\" > \"$TMP/own\"\nprintf '%s' {body} > \"$TMP/push\"\nprintf 'AZ-PUSH='\ncurl -sS --max-time 60 -K \"$TMP/own\" -H 'Content-Type: application/json' --data-binary @\"$TMP/push\" {ADMIN_URL}/jmap | tr -d '\\r\\n'\necho\n",
+        "printf 'user = \"%s:%s\"\\n' {who} \"$PASSWORD\" > \"$TMP/own\"\nprintf '%s' {body} > \"$TMP/push\"\nprintf 'AZ-PUSH='\nif mail_server_listens; then curl -sS --noproxy '*' --max-time 60 -K \"$TMP/own\" -H 'Content-Type: application/json' --data-binary @\"$TMP/push\" {ADMIN_URL}/jmap | tr -d '\\r\\n'; fi\necho\n",
         who = sh_quote(address),
         body = sh_quote(&body.to_string()),
     )
@@ -219,7 +227,7 @@ impl MailAccess<'_> {
         let codes = lines("AZ-HTTP=");
         if output.code != 0 || codes.len() != count || codes.iter().any(|c| *c != "200") {
             let detail = codes.iter().find(|c| **c != "200").map_or_else(|| last_line(&output.stderr, &[]), |code| format!("HTTP {code}"));
-            return Err(no_answer(&detail));
+            return Err(Off::unreachable(why(&output, || no_answer(&detail).why)));
         }
         let push: Option<Value> = lines("AZ-PUSH=").first().and_then(|text| serde_json::from_str(text).ok());
         let said = if after.is_empty() { "" } else { output.stdout.as_str() };
@@ -588,10 +596,9 @@ fn seen_of(accounts: &[Account], apps: &[Value], grants: &[(String, Value)], cut
 #[must_use]
 pub fn rotate_admin_script() -> String {
     format!(
-        r#"{PRELUDE}umask 077
-D=/etc/stalwart
-NEW=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
-if [ "${{#NEW}}" -lt 48 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi
+        r#"{PRELUDE}{LISTENS}D=/etc/stalwart
+SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+if [ "${{#SECRET}}" -lt 48 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi
 TMP=$(mktemp -d)
 trap 'rm -rf "${{TMP:?}}"' EXIT
 $SUDO cat $D/stalwart.env > "$TMP/env.old"
@@ -599,9 +606,10 @@ $SUDO cat $D/cli.env > "$TMP/cli.old"
 grep -q '^STALWART_RECOVERY_ADMIN=admin:' "$TMP/env.old"
 grep -q '^STALWART_PASSWORD=' "$TMP/cli.old"
 {ADMIN_LINE}
-admin_line "$NEW" > "$TMP/env.new"
+admin_line "$SECRET" > "$TMP/env.new"
 sed '/^STALWART_RECOVERY_ADMIN=/d' "$TMP/env.old" >> "$TMP/env.new"
-sed "s/^STALWART_PASSWORD=.*/STALWART_PASSWORD=$NEW/" "$TMP/cli.old" > "$TMP/cli.new"
+sed '/^STALWART_PASSWORD=/d' "$TMP/cli.old" > "$TMP/cli.new"
+printf 'STALWART_PASSWORD=%s\n' "$SECRET" >> "$TMP/cli.new"
 swap() {{
   for pair in env:stalwart.env cli:cli.env; do
     F="$D/${{pair#*:}}"
@@ -615,7 +623,8 @@ auth() {{ $SUDO sh -c '. /etc/stalwart/cli.env && printf "user = \"%s:%s\"\n" "$
 answers() {{
   auth
   for _ in $(seq 1 60); do
-    [ "$(curl -s --max-time 5 -K "$TMP/auth" -o /dev/null -w '%{{http_code}}' {ADMIN_URL}/jmap/session)" = 200 ] && return 0
+    # the server starts again: until it listens itself, anybody can listen in its place
+    [ "$(admin_port)" = own ] && [ "$(curl -s --noproxy '*' --max-time 5 -K "$TMP/auth" -o /dev/null -w '%{{http_code}}' {ADMIN_URL}/jmap/session)" = 200 ] && return 0
     sleep 1
   done
   return 1
@@ -623,17 +632,19 @@ answers() {{
 swap new
 if ! answers; then
   swap old
-  if answers; then echo 'the new password was not taken' >&2; else echo 'the server does not answer' >&2; fi
+  if answers; then echo 'the new password was not taken' >&2; else mail_server_listens || true; echo 'the server does not answer' >&2; fi
   exit 1
 fi
 KEY=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
 if [ "${{#KEY}}" -lt 43 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi
 auth
 printf '{{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],"methodCalls":[["x:OidcProvider/set",{{"update":{{"singleton":{{"encryptionKey":{{"@type":"Value","secret":"%s"}}}}}}}},"k"]]}}' "$KEY" > "$TMP/key"
-curl -sS --max-time 60 -K "$TMP/auth" -H 'Content-Type: application/json' --data-binary @"$TMP/key" -o "$TMP/keyed" {ADMIN_URL}/jmap
+mail_server_listens
+curl -sS --noproxy '*' --max-time 60 -K "$TMP/auth" -H 'Content-Type: application/json' --data-binary @"$TMP/key" -o "$TMP/keyed" {ADMIN_URL}/jmap
 if ! grep -q '"updated":{{"singleton"' "$TMP/keyed"; then echo 'the server took no new key for its tokens' >&2; exit 1; fi
 $SUDO systemctl restart stalwart.service
 if answers; then echo 'AZ-ADMIN=new'; exit 0; fi
+mail_server_listens || true
 echo 'the server does not answer' >&2
 exit 1
 "#
@@ -650,7 +661,7 @@ pub fn rotate_admin(ssh: &dyn SshTransport, target: &Target, limits: &Limits) ->
     if output.code == 0 && output.stdout.lines().any(|l| l == "AZ-ADMIN=new") {
         Ok(Taken { gone: vec![Ref::new(RefKind::AdminPassword, "", "")], ..Taken::default() })
     } else {
-        Err(Off::unreachable(Words::new("azworkspace-access-mail-admin").arg("detail", last_line(&output.stderr, &[]))))
+        Err(Off::unreachable(why(&output, || Words::new("azworkspace-access-mail-admin").arg("detail", last_line(&output.stderr, &[])))))
     }
 }
 

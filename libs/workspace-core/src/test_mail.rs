@@ -8,12 +8,14 @@
 //! the mailbox's own login, for a message with the subject of this test, for up to 30 seconds. It
 //! prints the nonce of the test back when it found the mail; the answer is believed only when the
 //! nonce is the one this call made. The mail is deleted again after it was found. The password is
-//! in the script text (which goes to the standard input of the shell, never into an argument) and
-//! in no problem, no line shown and no result.
+//! in the script text (which goes to the standard input of the shell) and in a file that `curl`
+//! reads. It is in no argument, no problem, no line shown and no result, and it is sent only while
+//! the mail server itself listens.
 
 use crate::{
     checks::{Check, Level},
     limits::Limits,
+    mail_admin::{curl_login, LISTENS},
     ssh::{SshTransport, Target},
     stalwart_plan::{sh_quote, values, Secret, StepId, ADMIN_URL},
     stalwart_ssh::run_step,
@@ -47,11 +49,12 @@ fn address_ok(address: &str, limits: &Limits) -> bool {
 
 fn script(address: &str, password: &Secret, nonce: &str) -> String {
     format!(
-        r#"NONCE={nonce_q}
+        r#"umask 077
+{LISTENS}NONCE={nonce_q}
 ADDRESS={address_q}
-PASS={pass_q}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+printf '%s\n' {login_q} > "$TMP/auth"
 printf 'From: probe@example.net\r\nTo: %s\r\nSubject: Azlin test mail %s\r\nMessage-ID: <%s@azlin.invalid>\r\n\r\nThis mail was sent by Azlin Workspace to try the mailbox. It is deleted again.\r\n' "$ADDRESS" "$NONCE" "$NONCE" > "$TMP/mail.eml"
 if curl -s --max-time 30 --url smtp://127.0.0.1:25 --mail-from probe@example.net --mail-rcpt "$ADDRESS" -T "$TMP/mail.eml" >/dev/null 2>&1; then
   echo 'AZ-TEST-SENT=1'
@@ -60,19 +63,24 @@ else
   exit 0
 fi
 JMAP='{admin}/jmap/'
-USERPASS="$ADDRESS:$PASS"
-SESSION=$(curl -s --max-time 15 -u "$USERPASS" "{admin}/jmap/session")
+ask() {{
+  # ask <arguments of curl>: signs in as the mailbox
+  mail_server_listens || return 1
+  curl -s --noproxy '*' --max-time 15 -K "$TMP/auth" "$@"
+}}
+mail_server_listens || exit 1
+SESSION=$(ask "{admin}/jmap/session")
 ACCOUNT=$(printf '%s' "$SESSION" | grep -o '"urn:ietf:params:jmap:mail":"[^"]*"' | head -1 | sed 's/.*:"\([^"]*\)"$/\1/')
 i=0
 while [ "$i" -lt {tries} ]; do
-  REPLY=$(curl -s --max-time 15 -u "$USERPASS" -H 'Content-Type: application/json' -d '{{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[["Email/query",{{"accountId":"'"$ACCOUNT"'","filter":{{"subject":"'"$NONCE"'"}},"calculateTotal":true}},"c"]]}}' "$JMAP")
+  REPLY=$(ask -H 'Content-Type: application/json' -d '{{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[["Email/query",{{"accountId":"'"$ACCOUNT"'","filter":{{"subject":"'"$NONCE"'"}},"calculateTotal":true}},"c"]]}}' "$JMAP")
   TOTAL=$(printf '%s' "$REPLY" | grep -o '"total":[0-9]*' | head -1 | cut -d: -f2)
   if [ "${{TOTAL:-0}}" -ge 1 ] 2>/dev/null; then
     ID=$(printf '%s' "$REPLY" | grep -o '"ids":\["[^"]*"' | head -1 | sed 's/.*\["\([^"]*\)"$/\1/')
     echo "AZ-TEST-ARRIVED=$NONCE"
     echo "AZ-TEST-WAITED=$((i * 2))"
     if [ -n "$ID" ]; then
-      curl -s --max-time 15 -u "$USERPASS" -H 'Content-Type: application/json' -d '{{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{{"accountId":"'"$ACCOUNT"'","destroy":["'"$ID"'"]}},"d"]]}}' "$JMAP" >/dev/null 2>&1 || true
+      ask -H 'Content-Type: application/json' -d '{{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{{"accountId":"'"$ACCOUNT"'","destroy":["'"$ID"'"]}},"d"]]}}' "$JMAP" >/dev/null 2>&1 || true
     fi
     exit 0
   fi
@@ -84,7 +92,7 @@ echo "AZ-TEST-WAITED=$((i * 2))"
 "#,
         nonce_q = sh_quote(nonce),
         address_q = sh_quote(address),
-        pass_q = sh_quote(password.expose()),
+        login_q = sh_quote(&curl_login(address, password.expose())),
         admin = ADMIN_URL,
         tries = WAIT_SECONDS / 2,
     )
