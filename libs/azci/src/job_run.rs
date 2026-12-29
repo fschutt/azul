@@ -3088,7 +3088,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             let loopback = crate::services::Loopback::new()?;
             let running = crate::services::start(store, &like, &job.services, job.container, &loopback, &mut |label| keeper.for_a_service(label), &|text| crate::ci_log::line(&workspace.job, text))?;
             let names = if job.container { crate::services::by_name(&job.services, &loopback) } else { Default::default() };
-            keeper.join(loopback.of_the_job(), names, !job.services.is_empty());
+            let sockets = if job.container { Vec::new() } else { crate::services::sockets(&job.services, &loopback) };
+            keeper.join(loopback.of_the_job(), sockets, names, !job.services.is_empty());
             // in this order: the servers end, and then their network goes
             Ok((running, loopback))
         };

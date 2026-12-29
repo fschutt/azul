@@ -225,5 +225,5 @@ pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -
             calls.enter()
         });
     }
-    Ok(Watch { ear, ways: Ways { internet, listen: Vec::new(), local: reach.loopback.clone() } })
+    Ok(Watch { ear, ways: Ways { internet, listen: Vec::new(), local: reach.loopback.clone(), sockets: reach.services.clone() } })
 }

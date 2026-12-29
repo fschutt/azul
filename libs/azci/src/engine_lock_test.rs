@@ -286,6 +286,7 @@ mod inside {
             net: Net::Door(bed.door.local_addr().unwrap()),
             // as `services.rs` gives them: the folder of the steps, and beside it the socket of a service
             loopback: Some(at("loop/job")),
+            services: vec![at("loop/0/5432")],
             cache: Some(at("job/own")),
         };
         let args = ["engine_lock::tests::inside::the_program_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);

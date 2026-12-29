@@ -392,6 +392,7 @@ fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
     reach.net = match via {
         Some(via) => {
             reach.loopback.clone_from(&via.loopback);
+            reach.services.clone_from(&via.services);
             Net::Door(via.address.parse().map_err(|_| "the address of the door is none".to_string())?)
         }
         None => {
