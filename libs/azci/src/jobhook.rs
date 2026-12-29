@@ -683,12 +683,12 @@ end run";
 
 /// The program that shows `text` to the person. The text is an argument of its own, after the `--` that ends the options.
 fn notification(text: &str, on_a_mac: bool) -> Command {
-    let mut command = Command::new(if on_a_mac { "/usr/bin/osascript" } else { "notify-send" });
-    if on_a_mac {
-        command.args(["-e", SHOW, "--", text]);
-    } else {
-        command.args(["--", "AzCI", text]);
-    }
+    if on_a_mac { shown_by("/usr/bin/osascript", &["-e", SHOW, "--", text]) } else { shown_by("notify-send", &["--", "AzCI", text]) }
+}
+
+fn shown_by(program: &str, words: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(words);
     command
 }
 
