@@ -6,11 +6,12 @@ use azcloud_kit::sync::session::SyncSetup;
 use azlin_foreign_folder::{
     changes::Limits,
     hostile::{self, Bed},
+    settings::Settings,
     start::{NoStart, IN_A_TERMINAL},
 };
 use azul_forge::model::ForgeKind;
 
-use super::{hooks_of, may_start, synced_folders, Hooks, NoGit, Start, Words};
+use super::{hooks_of, hooks_with, may_start, synced_folders, Hooks, NoGit, Start, Words};
 use crate::{
     bar_commands::{action_of, outcome, Outcome, COMMANDS},
     command_line::{invocation, Platform},
@@ -83,9 +84,24 @@ fn a_hook_of_the_folder_does_not_run() {
 fn a_command_whose_hooks_do_not_run_says_so() {
     let bed = Bed::new();
     let top = bed.repository("hooks", &[("a.txt", "one\n")]);
-    let typed = |line: &str| hooks_of(&top, &Start::Line(line.to_string(), Words::Typed));
+    let with = |settings: &'static str, line: &str| {
+        hooks_with(&top, &Start::Line(line.to_string(), Words::Typed), |_| Ok(Settings::read(settings).expect("settings of the test")))
+    };
+    let typed = |line: &str| with("", line);
     hostile::write(&top, ".git/hooks/pre-commit.sample", "");
     assert_eq!(typed("git commit -m x"), Hooks::NoneMissed, "a sample never runs");
+    // the person has one folder of hooks for all repositories
+    let for_all = "[core]\n\thooksPath = /home/ada/hooks\n[alias]\n\tci = commit -v\n\tst = status\n\tsave = ci\n";
+    for (line, hooks) in [
+        ("git commit -m x", Hooks::LeftOut),
+        ("git ci -m x", Hooks::LeftOut),
+        ("git CI -m x", Hooks::LeftOut),
+        ("git save", Hooks::LeftOut),
+        ("git st", Hooks::NoneMissed),
+    ] {
+        assert_eq!(with(for_all, line), hooks, "{line}");
+    }
+    assert_eq!(with("[core]\n\thooksPath = /dev/null\n", "git commit -m x"), Hooks::NoneMissed);
 
     hostile::write(&top, ".git/hooks/pre-commit", "#!/bin/sh\n");
     assert_eq!(typed("git commit -m x"), Hooks::LeftOut);

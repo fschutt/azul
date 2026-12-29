@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use azcloud_kit::sync::session::SyncSetup;
 use azlin_foreign_folder::{
+    settings::Settings,
     start::{NoStart, IN_A_TERMINAL},
     NoPlace, Repository,
 };
@@ -125,10 +126,11 @@ pub(crate) fn may_start(dir: &Path, synced: &[PathBuf], line: &str, words: Words
 static WITH_HOOKS: &[&str] =
     &["am", "checkout", "cherry-pick", "commit", "merge", "pull", "push", "rebase", "revert", "switch", "worktree"];
 
-/// What becomes of the hooks of a repository. git in the command bar starts none, because another member can have written them.
+/// What becomes of the hooks, those of the repository and those that the person has for all repositories. git in the command bar starts none, because
+/// another member can have written them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hooks {
-    /// The line starts git without a command that has hooks, or the repository has none.
+    /// The line starts git without a command that has hooks, or there are none.
     NoneMissed,
     /// There can be some, and they do not run. A commit without its `pre-commit` is a surprise, so the bar says it.
     LeftOut,
@@ -136,18 +138,30 @@ pub(crate) enum Hooks {
 
 /// Whether `start` in `dir` leaves hooks out that the person has. It reads files, so it is asked on a worker thread, after [`may_start`].
 pub(crate) fn hooks_of(dir: &Path, start: &Start) -> Hooks {
+    hooks_with(dir, start, Repository::settings_of_the_person)
+}
+
+/// [`hooks_of`] with the settings that `of_the_person` reads.
+fn hooks_with(dir: &Path, start: &Start, of_the_person: impl FnOnce(&Repository) -> Result<Settings, NoStart>) -> Hooks {
     let commands = match start {
         Start::Line(line, Words::Typed) => typed_commands(line),
         Start::Line(_, Words::Ours) | Start::Git(_) => return Hooks::NoneMissed,
     };
-    if !commands.iter().any(|command| WITH_HOOKS.contains(command)) {
+    if commands.is_empty() {
         return Hooks::NoneMissed;
     }
     let Ok(repository) = Repository::around(dir) else {
         return Hooks::NoneMissed;
     };
-    // husky and the like name a folder of their own in the settings of the repository
-    if repository.settings.last("core", None, "hookspath").is_some() {
+    let Ok(theirs) = of_the_person(&repository) else {
+        return Hooks::LeftOut;
+    };
+    if !commands.iter().any(|command| has_hooks(&theirs, command)) {
+        return Hooks::NoneMissed;
+    }
+    // husky and the like name a folder of their own in the settings of the repository, and some people have one for all repositories
+    let folder = |settings: &Settings| settings.last("core", None, "hookspath").is_some_and(|folder| folder != "/dev/null");
+    if folder(&repository.settings) || folder(&theirs) {
         return Hooks::LeftOut;
     }
     match std::fs::read_dir(repository.place.common.join("hooks")) {
@@ -160,6 +174,29 @@ pub(crate) fn hooks_of(dir: &Path, start: &Start) -> Hooks {
         Err(_) => Hooks::LeftOut,
     }
 }
+
+/// Whether git can start a hook for the typed word `command`. With `alias.ci = commit -v` in the settings of the person, `git ci` is a commit.
+fn has_hooks(theirs: &Settings, command: &str) -> bool {
+    let mut word = command.to_string();
+    // an alias can name another one, and a circle of them ends somewhere
+    for _ in 0..ALIASES_MAX {
+        if WITH_HOOKS.contains(&word.as_str()) {
+            return true;
+        }
+        let Some(meaning) = theirs.last("alias", None, &word.to_lowercase()) else {
+            return false;
+        };
+        // `!make release` is a line for a shell, and nobody knows what it does
+        if meaning.starts_with('!') {
+            return true;
+        }
+        word = meaning.split_whitespace().next().unwrap_or("").to_string();
+    }
+    true
+}
+
+/// The most aliases that lead from one to the next.
+const ALIASES_MAX: usize = 10;
 
 /// The first word that the person typed behind each `git` of a line. `/git fetch` puts words of ours in between.
 fn typed_commands(line: &str) -> Vec<&str> {
