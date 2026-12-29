@@ -643,7 +643,7 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
     let checkout = runner::checkout_root()?;
     crate::github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;
-    runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer, store)?, &like)?;
+    runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer)?, &like)?;
     steps.iter().try_for_each(|step| crate::rights::admit(crate::rights::Asked::By(crate::rights::Origin::Here), step))?;
     let work = stepwise::Workspace::new(store, &checkout, &like, "trace record")?;
     let records = record_steps(store, &work, &steps, &like, overhead)?;

@@ -2945,7 +2945,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut keeper = None;
     let native_door = own_at.is_some() && crate::door_guest::native_has_one();
     if forge.is_none() && (!native || native_door) {
-        let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?);
+        let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?)?);
         let workflow = options.facts.field("workflow").unwrap_or(&file).to_string();
         let opening = crate::door_guest::Opening { store, root: &root, clone: &root, facts: &options.facts, workflow: &workflow, job: &job_name, work: crate::door_guest::Work::File(&file), permissions: crate::github_rights::Rights::of(&file, &job_name), no_login: crate::github_rights::keeps_no_login(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
         match crate::door_guest::Keeper::open(&opening, loaded.clone(), &secrets) {
@@ -3081,7 +3081,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             tool_files
         };
-        options.unready = match runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer, store)?, &like) {
+        options.unready = match runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer)?, &like) {
             Ok(()) => None,
             Err(runner::Unready::Full(full, preparing)) => Some((full, preparing)),
             Err(runner::Unready::Failed(why)) => return Err(why),
@@ -3091,7 +3091,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
-        let engine = crate::engine::select_for(like.engine, &like.tools, runner::announced(store)?, store)?;
+        let engine = crate::engine::select_for(like.engine, &like.tools, runner::announced(store)?)?;
         let join = |keeper: &mut crate::door_guest::Keeper| -> Result<(crate::services::Running, crate::services::Loopback), String> {
             // the programs of a step reach each other on localhost, and the services
             let loopback = crate::services::Loopback::new()?;
