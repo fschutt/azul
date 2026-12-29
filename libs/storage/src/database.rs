@@ -12,7 +12,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    ffi::OsStr,
     fmt,
     net::IpAddr,
     path::PathBuf,
@@ -53,7 +52,7 @@ pub(crate) const PG_READ_ONLY: &str = "SET SESSION CHARACTERISTICS AS TRANSACTIO
 pub(crate) const MYSQL_READ_ONLY: &str = "SET SESSION TRANSACTION READ ONLY";
 
 /// How to connect, per engine.
-enum Connect {
+pub(crate) enum Connect {
     Sqlite(SqliteConnectOptions),
     Postgres(PgConnectOptions),
     Mysql(MySqlConnectOptions),
@@ -245,19 +244,30 @@ fn sqlite_connect(options: &BTreeMap<String, String>) -> Result<(Connect, String
     Ok((Connect::Sqlite(connect), label))
 }
 
-/// Refuses to connect when PGHOSTADDR is set (`found`): sqlx takes the address of the server from that
-/// variable and not from the host of the drive, so the password would go to another computer.
-pub(crate) fn no_other_address(found: Option<&OsStr>, host: &str) -> Result<(), DriveError> {
-    match found {
-        Some(address) if !address.is_empty() => Err(DriveError::InvalidConfig(format!(
-            "the environment variable PGHOSTADDR sends every PostgreSQL connection to {}, and this drive is on {host}. Remove the variable, then start the program again",
-            address.to_string_lossy()
-        ))),
-        _ => Ok(()),
+/// The variables from which sqlx fills settings that cannot be emptied again afterwards: another address
+/// for every host, certificates and a key, options for the session.
+static PG_VARIABLES: [&str; 5] = ["PGHOSTADDR", "PGOPTIONS", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY"];
+
+/// Refuses to connect when the environment (`is_set`) has a word in the connection: a drive uses its own
+/// settings alone. A PGHOSTADDR, for example, would send its password to another computer. `host` as an
+/// address is safe from that one: [`postgres_connect`] sets it over the variable.
+pub(crate) fn only_the_drives_settings(is_set: &dyn Fn(&str) -> bool, host: &str) -> Result<(), DriveError> {
+    let has_an_address = host.parse::<IpAddr>().is_ok();
+    let found: Vec<&str> = PG_VARIABLES
+        .iter()
+        .copied()
+        .filter(|name| is_set(name) && !(has_an_address && *name == "PGHOSTADDR"))
+        .collect();
+    if found.is_empty() {
+        return Ok(());
     }
+    Err(DriveError::InvalidConfig(format!(
+        "the environment of this program sets {}, which would change the connection to {host}. A drive uses its own settings alone. Remove that from the environment, then start the program again",
+        found.join(", ")
+    )))
 }
 
-fn postgres_connect(
+pub(crate) fn postgres_connect(
     options: &BTreeMap<String, String>,
     secrets: &SecretOptions,
 ) -> Result<(Connect, String), DriveError> {
@@ -279,20 +289,20 @@ fn postgres_connect(
             )))
         }
     };
-    let mut connect = PgConnectOptions::new()
+    only_the_drives_settings(&|name| std::env::var_os(name).is_some(), host)?;
+    // sqlx starts with what PGHOST, PGUSER, PGPASSWORD and the others say, so each of them is set here.
+    // Without a password an empty one is set, which is what sqlx sends for none: the one in PGPASSWORD or
+    // in ~/.pgpass is for another server.
+    let mut connect = PgConnectOptions::new_without_pgpass()
         .host(host)
         .port(port)
         .database(database)
         .username(user)
         .ssl_mode(ssl)
-        .application_name("azul-storage");
-    // An address in the settings wins over the variable, and a name has no such way.
-    match host.parse::<IpAddr>() {
-        Ok(address) => connect = connect.hostaddr(address),
-        Err(_) => no_other_address(std::env::var_os("PGHOSTADDR").as_deref(), host)?,
-    }
-    if let Some(password) = password(secrets) {
-        connect = connect.password(password);
+        .application_name("azul-storage")
+        .password(password(secrets).unwrap_or(""));
+    if let Ok(address) = host.parse::<IpAddr>() {
+        connect = connect.hostaddr(address);
     }
     Ok((Connect::Postgres(connect), format!("{database} on {host}")))
 }
@@ -315,6 +325,7 @@ fn mysql_connect(
             )))
         }
     };
+    // sqlx reads no variable and no file for MySQL.
     let mut connect = MySqlConnectOptions::new()
         .host(host)
         .port(port)

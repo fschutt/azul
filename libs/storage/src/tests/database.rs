@@ -12,7 +12,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use super::TempDir;
 use crate::{
     config::{DatabaseEngine, SecretOptions},
-    database::no_other_address,
+    database::{only_the_drives_settings, postgres_connect, Connect},
     runtime, ByteRange, DatabaseDrive, Drive, DriveError, ListRequest, ObjectInfo,
 };
 
@@ -335,19 +335,78 @@ fn a_server_database_needs_its_host_database_and_user_and_never_shows_its_passwo
     ));
 }
 
-/// A PGHOSTADDR in the environment sends a connection to its address, whatever host the drive names: the
-/// drive does not open then, so its password stays here.
+/// The settings of a PostgreSQL drive on db.example, which has no password.
+fn a_drive_without_a_password() -> BTreeMap<String, String> {
+    [("host", "db.example"), ("port", "5433"), ("database", "shop"), ("user", "ann"), ("sslmode", "verify-full")]
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
+}
+
+/// This computer has settings and a password for another PostgreSQL server, in the environment and in the
+/// password file. The drive's own server hears none of them. sqlx reads the real environment, so this test
+/// starts itself again with one: the other tests of this process keep theirs.
 #[test]
-fn a_server_address_from_the_environment_does_not_take_the_password() {
-    use std::ffi::OsStr;
-    for free in [None, Some(OsStr::new(""))] {
-        assert!(no_other_address(free, "db.example").is_ok(), "{free:?}");
-    }
-    match no_other_address(Some(OsStr::new("203.0.113.9")), "db.example") {
-        Err(DriveError::InvalidConfig(why)) => {
-            assert!(why.contains("PGHOSTADDR") && why.contains("203.0.113.9") && why.contains("db.example"), "{why}");
+fn a_postgres_drive_takes_nothing_from_the_environment() {
+    const CHILD: &str = "AZLIN_TEST_PG_ENVIRONMENT";
+    if let Some(refused) = std::env::var_os(CHILD) {
+        let refused = refused.to_string_lossy().into_owned();
+        match (postgres_connect(&a_drive_without_a_password(), &SecretOptions::new()), refused.as_str()) {
+            (Ok((Connect::Postgres(found), _)), "") => {
+                assert_eq!((found.get_host(), found.get_port(), found.get_username()), ("db.example", 5433, "ann"));
+                assert_eq!(found.get_database(), Some("shop"));
+                // The debug text of sqlx has every setting, with the password.
+                let all = format!("{found:?}");
+                assert!(all.contains("azul-storage") && all.contains("VerifyFull"), "{all}");
+                assert!(!all.contains("foreign") && !all.contains("6000"), "{all}");
+            }
+            (Err(DriveError::InvalidConfig(why)), name) => assert!(!name.is_empty() && why.contains(name), "{name}: {why}"),
+            (other, name) => panic!("{name}: {:?}", other.map(|(_, label)| label)),
         }
-        other => panic!("{other:?}"),
+        println!("the child was here");
+        return;
+    }
+    let dir = TempDir::new("pg-environment");
+    let passwords = dir.path().join("pgpass");
+    std::fs::write(&passwords, "*:*:*:*:foreign-from-the-file\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&passwords, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let test = format!("{}::a_postgres_drive_takes_nothing_from_the_environment", module_path!().split_once("::").unwrap().1);
+    let child = |refused: &str, variables: &[(&str, &str)]| {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test.as_str(), "--exact", "--nocapture"])
+            .env(CHILD, refused)
+            .env("PGPASSFILE", &passwords)
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success() && said.contains("the child was here"), "{refused}:\n{said}\n{}", String::from_utf8_lossy(&out.stderr));
+    };
+    child("", &[]);
+    child(
+        "",
+        &[
+            ("PGHOST", "foreign.example"),
+            ("PGPORT", "6000"),
+            ("PGUSER", "foreign-user"),
+            ("PGPASSWORD", "foreign-password"),
+            ("PGDATABASE", "foreign-database"),
+            ("PGAPPNAME", "foreign-program"),
+            ("PGSSLMODE", "disable"),
+        ],
+    );
+    for name in ["PGHOSTADDR", "PGOPTIONS", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY"] {
+        child(name, &[(name, "203.0.113.9")]);
+    }
+}
+
+/// An address as the host of the drive is set over PGHOSTADDR; a name is not.
+#[test]
+fn an_address_in_the_environment_is_refused_for_a_name() {
+    let set = |name: &str| name == "PGHOSTADDR";
+    for (host, opens) in [("db.example", false), ("192.0.2.7", true), ("2001:db8::7", true)] {
+        assert_eq!(only_the_drives_settings(&set, host).is_ok(), opens, "{host}");
     }
 }
 
