@@ -80,6 +80,7 @@ fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, question: Question,
         recover: None,
         copy: None,
         going: going(ws),
+        pages: services.timer_owner,
         unnamed: services.unnamed,
         stop,
     }

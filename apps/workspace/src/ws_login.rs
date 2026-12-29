@@ -557,6 +557,8 @@ pub(crate) struct Job {
     pub(crate) keyring: Arc<dyn KeyringStore>,
     /// The same, asking the person nothing.
     pub(crate) quiet: Arc<dyn KeyringStore>,
+    /// The keyring with the keys that sign pages and control servers, asking the person nothing. All accounts of this computer use the same ones.
+    pub(crate) pages: Arc<dyn KeyringStore>,
     /// How the person is asked before the key is used.
     pub(crate) question: Question,
     /// The entry of the account's key.
@@ -685,14 +687,20 @@ impl Proven {
     }
 }
 
-/// Whether somebody was here before: an account in the list, a key without its file, or the note of an earlier sign-in ([`SOMEBODY`]). Example: Anna
-/// signs out and leaves her computer unlocked. Ben deletes `~/.azlin` and presses "Create new account". The list is gone, the note is not, and the
-/// computer asks Ben for Anna's fingerprint or password before it opens the keyring, in which the SSH keys of Anna's servers still are.
+/// Whether there is something here that a new account must not get without a question: an account in the list, a key without its file, the note of an
+/// earlier sign-in ([`SOMEBODY`]), or a key that every account of this computer uses. Example: Anna signs out and leaves her computer unlocked. Ben
+/// deletes `~/.azlin` and presses "Create new account". The computer asks Ben for Anna's fingerprint or password before it opens the keyring.
+///
+/// The note is no lock: the system lets anybody at the computer delete an entry, without the question that it asks before it shows one. So the keys
+/// themselves count too. Those that control the servers belong to the whole computer: when Ben deletes them he does not have them, and when he leaves
+/// them there he is asked. The SSH keys of Anna's servers say that they are hers, and no other account finds them ([`crate::ws_keystore::OfAccount`]).
 fn knows_somebody(job: &Job) -> bool {
     if job.file.is_some() || AccountsHere::load(&job.home).all().next().is_some() {
         return true;
     }
-    [SOMEBODY, account::ACCOUNT_KEY_NAME].into_iter().any(|entry| match job.quiet.get(entry).map(|held| held.map(azworkspace_core::secret_stores::Zeroizing::new)) {
+    let traces = [SOMEBODY, account::ACCOUNT_KEY_NAME].map(|entry| (&job.quiet, entry));
+    let of_the_computer = [azproxy::keychain::OWNER_ITEM, azproxy::keychain::CONTROL_ITEM].map(|entry| (&job.pages, entry));
+    traces.into_iter().chain(of_the_computer).any(|(keyring, entry)| match keyring.get(entry).map(|held| held.map(azworkspace_core::secret_stores::Zeroizing::new)) {
         // without a keyring there is no key of anybody in it
         Ok(None) | Err(KeyringError::Unavailable) => false,
         Ok(Some(_))

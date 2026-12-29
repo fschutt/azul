@@ -610,6 +610,32 @@ fn after_the_last_account_the_page_is_a_first_start() {
     assert_eq!(mac.dialogs(), before + 1);
 }
 
+/// Ben deletes the folder `~/.azlin`, and from the keychain the note that somebody was here and the keys of the accounts: the system asks nobody before
+/// an entry is deleted. The key that controls the servers is still there, and he wants to use it: so the computer asks who sits there.
+#[test]
+fn whoever_deletes_the_notes_too_is_asked_as_long_as_there_is_a_key_to_get() {
+    let mut two = two("accounts-notes-gone");
+    login(&mut two.ws, LoginAct::SignOut);
+    let pages = two.mac.of(azproxy::keychain::OWNER_SERVICE);
+    pages.put(azproxy::keychain::CONTROL_ITEM, "controls the servers");
+    for entry in [SOMEBODY.to_string(), ACCOUNT_KEY_NAME.to_string(), own_entry(&two.anna), own_entry(&two.berta)] {
+        two.mac.drop_entry(&entry);
+    }
+    let empty = TempDir::new("accounts-notes-gone-2");
+    let mut ws = two.mac.start(&empty);
+    two.mac.at_dialog(AtDialog::IsAnother);
+    login(&mut ws, LoginAct::Create);
+    assert!(ws.login.shown() && ws.login.refusal().is_some(), "{:?}", ws.login.step);
+    assert_eq!(ws.services.owner_keyring.get(azproxy::keychain::CONTROL_ITEM), Err(KeyringError::Deferred));
+    assert!(two.mac.peek(ACCOUNT_KEY_NAME).is_none(), "no account was made");
+
+    // without that key there is nothing left to get, and the first account of a computer is made without a question
+    pages.drop_entry(azproxy::keychain::CONTROL_ITEM);
+    let before = two.mac.dialogs();
+    login(&mut ws, LoginAct::Create);
+    assert!(ws.login.signed_in() && two.mac.dialogs() == before);
+}
+
 /// Anna took her account off the computer and Berta signed out, and the computer is not locked. Ben deletes the folder `~/.azlin`, so that the program
 /// finds no account, and presses "Create new account". The login of Berta's server is still in the keychain. The computer asks who sits there, and
 /// Ben has neither her finger nor her password: no account is made, and the keychain stays closed.
