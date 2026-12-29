@@ -1,6 +1,7 @@
-use std::{os::unix::net::UnixListener, thread};
+use std::thread;
 
 use super::*;
+use crate::os::net::UnixListener;
 use crate::testkit::Scratch;
 
 fn function(name: &str, reach: &[(&str, u16)]) -> Function {

@@ -39,6 +39,7 @@ fn the_direct_engine_runs_the_command_as_it_is_with_the_port_and_the_secret_in_i
     assert_eq!(line.cwd.as_deref(), Some(plan.tree.as_path()));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     let scratch = Scratch::new("engine2");
@@ -209,6 +210,7 @@ fn a_job_and_the_server_have_a_file_each() {
     assert_eq!(std::fs::read_dir(&run).unwrap().count(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn what_an_app_puts_in_the_place_of_its_compiled_code_goes_and_nothing_else() {
     let scratch = Scratch::new("engine-clear");
@@ -229,6 +231,7 @@ fn what_an_app_puts_in_the_place_of_its_compiled_code_goes_and_nothing_else() {
     assert_eq!(std::fs::read_to_string(other.join("AB.bin")).unwrap(), "of another site");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_version() {
     use std::os::unix::fs::MetadataExt;
@@ -254,7 +257,7 @@ fn an_app_needs_the_walls_of_the_kernel() {
         assert_eq!(may_start(kept).is_err(), matches!(kept, Kept::EngineOnly | Kept::Files), "{kept:?}");
     }
     // Each system names what it lacks, and no other one.
-    for (system, names) in [(System::Linux, "Linux 5.13"), (System::Mac, "the sandbox of macOS"), (System::Other, "no walls yet")] {
+    for (system, names) in [(System::Linux, "Linux 5.13"), (System::Mac, "the sandbox of macOS"), (System::Windows, "the container of Windows"), (System::Other, "no walls yet")] {
         let why = system.refusal();
         assert!(why.contains(names) && why.contains("--without-walls") && why.contains("Linux") == (system == System::Linux), "{why}");
     }
@@ -332,7 +335,7 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
 /// On a Mac an app that got out of its engine reads the lines of the others.
 #[test]
 fn a_variable_stands_on_the_line_only_where_no_other_app_reads_it() {
-    assert_eq!([System::Linux, System::Mac, System::Other].map(System::on_the_line), [true, false, false]);
+    assert_eq!([System::Linux, System::Windows, System::Mac, System::Other].map(System::on_the_line), [true, true, false, false]);
 }
 
 /// Two websites side by side, as the runner lays them out: the first one has its variables in its file, and what gets out of the engine of the second one

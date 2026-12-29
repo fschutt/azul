@@ -178,6 +178,7 @@ fn a_picture_goes_out_in_the_form_that_the_browser_names_unless_it_is_of_another
     runner.shutdown();
 }
 
+#[cfg(unix)]
 #[test]
 fn what_the_runner_will_not_serve_goes_to_the_app_as_it_came() {
     let rig = rig(test_limits());

@@ -24,6 +24,7 @@ fn pass(running: &Running, request: &Request, body: &[u8], visit: &Visit<'_>) ->
     (head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0), head, out[at..].to_vec(), relayed)
 }
 
+#[cfg(unix)]
 #[test]
 fn the_files_of_a_version_become_a_tree_of_hard_links_in_the_order_of_the_table() {
     let scratch = Scratch::new("tree");
@@ -46,6 +47,7 @@ fn the_files_of_a_version_become_a_tree_of_hard_links_in_the_order_of_the_table(
     assert_eq!(materialize(dir, &names, None).unwrap(), 3, "a second call finds the tree finished");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_tree_that_lost_its_modes_is_healed_when_it_is_asked_for_again() {
     use std::os::unix::fs::MetadataExt;

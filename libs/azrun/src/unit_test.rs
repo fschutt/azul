@@ -16,6 +16,7 @@ fn a_name_that_could_change_a_path_is_refused_with_the_rule() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_needs() {
     let text = unit_text(&Names::new(None).unwrap(), BINARY_PATH, "/var/lib/azrun/engine/wasmer", 60, Some(16_000)).unwrap();

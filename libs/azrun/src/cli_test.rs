@@ -71,6 +71,7 @@ fn help_flag_prints_the_help_of_the_command_and_nothing_else_happens() {
     assert!(String::from_utf8(out).unwrap().contains("usage\n  azrun state --socket PATH"));
 }
 
+#[cfg(unix)]
 #[test]
 fn print_unit_prints_the_unit_of_the_default_runner_or_of_an_instance_and_refuses_a_bad_path() {
     let mut out = Vec::new();

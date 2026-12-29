@@ -482,6 +482,6 @@ impl Cell for Sandbox {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "host_test.rs"]
 mod tests;

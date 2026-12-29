@@ -108,6 +108,7 @@ fn a_file_that_is_another_one_by_now_is_neither_replaced_nor_taken_away() {
 }
 
 /// Files that cannot be read must never look like files that are gone: the other servers would take theirs away.
+#[cfg(unix)]
 #[test]
 fn a_part_that_cannot_be_read_is_an_error_and_another_folder_has_another_mark() {
     use std::os::unix::fs::PermissionsExt;
@@ -128,6 +129,7 @@ fn a_part_that_cannot_be_read_is_an_error_and_another_folder_has_another_mark() 
     assert_ne!(list(&folder.path).unwrap().lines().next(), first.lines().next(), "an empty folder in the place of the disk that is not mounted");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_path_that_leaves_the_folder_or_goes_through_a_link_is_refused() {
     let scratch = Scratch::new("files");

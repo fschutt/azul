@@ -1,7 +1,5 @@
-use std::os::unix::net::UnixListener;
-
 use super::*;
-use crate::testkit::Scratch;
+use crate::{os::net::UnixListener, testkit::Scratch};
 
 #[test]
 fn a_connection_of_the_app_reaches_the_socket_of_the_relay_and_ends_with_it() {

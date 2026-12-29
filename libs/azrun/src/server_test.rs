@@ -94,6 +94,7 @@ fn a_runner_full_of_visitors_refuses_the_next_with_its_mark_and_still_answers_th
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_socket_nobody_listens_on_is_replaced_and_one_that_is_in_use_is_left_alone() {
     let scratch = Scratch::new("bind");

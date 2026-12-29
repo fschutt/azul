@@ -4,6 +4,7 @@ use super::*;
 use crate::testkit::Scratch;
 
 /// Every way to change a file through its open handle, which is the way the engine takes for a file that a program has open.
+#[cfg(unix)]
 #[test]
 fn an_open_file_cannot_be_changed_either() {
     let tasks = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();

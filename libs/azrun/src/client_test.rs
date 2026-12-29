@@ -1,11 +1,10 @@
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::net::UnixListener,
     thread,
 };
 
 use super::*;
-use crate::testkit::Scratch;
+use crate::{os::net::UnixListener, testkit::Scratch};
 
 /// A server that reads one request head and answers with `answer`.
 fn answering(scratch: &Scratch, answer: &'static [u8]) -> std::path::PathBuf {

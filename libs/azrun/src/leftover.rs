@@ -98,6 +98,7 @@ pub fn sweep(home: &Path) -> usize {
     ended
 }
 
-#[cfg(test)]
+// Its processes are lines of `/bin/sh`.
+#[cfg(all(test, unix))]
 #[path = "leftover_test.rs"]
 mod tests;

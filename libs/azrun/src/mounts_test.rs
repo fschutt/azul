@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use azlin_sdt::{
@@ -30,6 +31,7 @@ fn home(scratch: &Scratch) -> PathBuf {
     scratch.path().join("home")
 }
 
+#[cfg(unix)]
 #[test]
 fn the_live_version_gets_the_tree_and_the_live_folder_of_each_persistent_mount() {
     let scratch = Scratch::new("mounts");
@@ -102,6 +104,7 @@ fn a_copy_over_its_cap_stops_with_a_sentence() {
     assert_eq!(fs::read(scratch.path().join("to3/small")).unwrap(), b"x");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_secrets_are_files_of_mode_0400_in_a_folder_of_mode_0700() {
     let scratch = Scratch::new("mounts6");
@@ -153,6 +156,7 @@ fn a_lock_folder_that_an_ended_process_left_next_to_a_sqlite_file_is_the_only_th
     assert_eq!(clear_stale_locks(&paths[..1]), 0, "the tree of the version is not looked at");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_holds_files_when_one_lies_anywhere_in_it_and_nobody_takes_an_unreadable_one_for_empty() {
     use std::os::unix::fs::PermissionsExt;

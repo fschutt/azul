@@ -322,6 +322,7 @@ pub fn describe(status: Option<ExitStatus>) -> String {
     }
 }
 
-#[cfg(test)]
+// Its processes are lines of `/bin/sh`.
+#[cfg(all(test, unix))]
 #[path = "child_test.rs"]
 mod tests;
