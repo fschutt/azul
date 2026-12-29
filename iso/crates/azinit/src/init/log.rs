@@ -2,14 +2,13 @@
 //! sends to Turso: init's own lines, the kernel's from `/dev/kmsg`, and what s3d and logship print
 //! on stdout and stderr. Each line is scrubbed of secrets and customer data first (`scrub.rs`).
 //!
-//! init's and the children's lines also go to the console (the serial line, or a provider's
-//! remote console). init's own lines go to `/dev/kmsg` too, so they show in dmesg and in s3d's
+//! init's and the children's lines also go to every console the kernel uses: the screen and the serial
+//! ports (`consoles.rs`). init's own lines go to `/dev/kmsg` too, so they show in dmesg and in s3d's
 //! `/admin/logs`. They use kmsg levels 5 and 6, below the console level (`loglevel=5`), so the
-//! kernel does not print them on the console a second time.
+//! kernel does not print them on the consoles a second time.
 //!
-//! Nothing here may block init. The console is opened non-blocking with XON/XOFF off. A line the
-//! console cannot take waits at most 50 ms, once; while the console stays full, lines are dropped
-//! from the console only. The ring still has them.
+//! Nothing here may block init. A line that a console cannot take waits at most 50 ms, once; while that
+//! console stays full, lines are dropped from it and from no other. The ring still has them.
 
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
@@ -19,6 +18,8 @@ use std::sync::Mutex;
 
 use rustix::fs::OFlags;
 
+use super::consoles::{self, Consoles};
+use super::page::Facts;
 use super::ring::{self, Level, Source};
 use crate::util::safe_fs::open_flags;
 
@@ -27,18 +28,13 @@ struct Out {
     /// `/dev/kmsg`, opened by [`open`]. None before that, or when it cannot be opened. init's lines
     /// go here so they show in dmesg and in s3d's `/admin/logs`.
     kmsg: Option<std::fs::File>,
-    /// `/dev/console`, opened non-blocking by [`open`]. None before that, or when it cannot be
-    /// opened. [`to_console`] writes init's and the children's lines here.
-    console: Option<std::fs::File>,
-    /// Set when the last console write was dropped. The next write then does not wait, so a stuck
-    /// console costs at most one 50 ms wait.
-    console_full: bool,
+    /// The screen and the serial ports, opened by [`open`] and looked after by [`follow_consoles`].
+    consoles: Consoles,
 }
 
 static OUT: Mutex<Out> = Mutex::new(Out {
     kmsg: None,
-    console: None,
-    console_full: false,
+    consoles: Consoles::none(),
 });
 
 fn out() -> std::sync::MutexGuard<'static, Out> {
@@ -74,77 +70,45 @@ pub fn clean(msg: &str) -> String {
     s
 }
 
-/// Opens the console, or another terminal or pipe at `path`, for writing. It is opened non-blocking
-/// and does not become init's controlling terminal. XON/XOFF is turned off, so a Ctrl-S on the
-/// console cannot stop init.
-pub fn open_console(path: &std::path::Path) -> Option<std::fs::File> {
-    let f = OpenOptions::new()
-        .write(true)
-        .custom_flags(open_flags(OFlags::NONBLOCK | OFlags::NOCTTY))
-        .open(path)
-        .ok()?;
-    // A pipe or a file is not a terminal (ENOTTY) and has no flow control to turn off.
-    let _ = super::sys::console_no_flow_control(&f);
-    Some(f)
-}
-
-/// Writes `line` to the console without blocking. When the console is full it waits at most 50 ms,
-/// once, or not at all with `hurry`. Returns false if the console did not take the whole line.
-pub fn console_write_hurry(f: &mut std::fs::File, line: &[u8], hurry: bool) -> bool {
-    let mut rest = line;
-    let mut waited = hurry;
-    while !rest.is_empty() {
-        match f.write(rest) {
-            Ok(0) => return false,
-            Ok(n) => rest = rest.get(n..).unwrap_or(&[]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !waited => {
-                waited = true;
-                if !super::sys::wait_writable(f, Some(azlin_proto::units::Millis::new(50))) {
-                    return false;
-                }
-            }
-            Err(_) => return false,
-        }
-    }
-    true
-}
-
-/// [`console_write_hurry`] without any wait.
-pub fn console_write(f: &mut std::fs::File, line: &[u8]) -> bool {
-    console_write_hurry(f, line, true)
-}
-
-/// Writes a line to the console. After a dropped line the next one does not wait (see
-/// `Out::console_full`).
-fn to_console(o: &mut Out, line: &str) {
-    let hurry = o.console_full;
-    let Some(c) = o.console.as_mut() else {
-        return;
-    };
-    let ok = console_write_hurry(c, line.as_bytes(), hurry);
-    o.console_full = !ok;
-}
-
+/// Opens `/dev/kmsg` and the consoles.
 pub fn open() {
     let kmsg = OpenOptions::new()
         .write(true)
         .custom_flags(open_flags(OFlags::NONBLOCK))
         .open("/dev/kmsg")
         .ok();
-    let console = open_console(std::path::Path::new("/dev/console"));
-    let (no_kmsg, no_console) = (kmsg.is_none(), console.is_none());
-    {
-        let mut o = out();
-        o.kmsg = kmsg;
-        o.console = console;
-    }
+    let no_kmsg = kmsg.is_none();
+    out().kmsg = kmsg;
+    follow_consoles();
     if no_kmsg {
         warn("/dev/kmsg cannot be written: init's lines are not in dmesg (the ring has them)");
     }
-    if no_console {
-        warn("/dev/console cannot be opened: init's lines are not on the console (the ring has them)");
+}
+
+/// Opens the consoles that the kernel has taken since the last look, and gives up those it has no more.
+/// A port can come late (a USB serial adapter), or go away and come back, so `screen.rs` calls this
+/// every few seconds.
+pub fn follow_consoles() {
+    let listed = consoles::listed(std::path::Path::new(consoles::ACTIVE));
+    let missing = out().consoles.missing(&listed);
+    let opened = consoles::open_in(std::path::Path::new(consoles::DEV), missing);
+    let changed = out().consoles.follow(&listed, opened);
+    if !changed.closed.is_empty() {
+        // On a thread of its own, as closing a port can take half a minute. Without one it is closed
+        // here, when the closure is dropped.
+        let closed = changed.closed;
+        let _ = std::thread::Builder::new()
+            .name("console-close".into())
+            .spawn(move || drop(closed));
     }
+    for warning in changed.warnings {
+        warn(&warning);
+    }
+}
+
+/// Shows the page of `facts` on every screen, above init's lines.
+pub fn show_page(facts: &Facts) {
+    out().consoles.page(facts);
 }
 
 fn init_line(level: Level, msg: &str) {
@@ -161,7 +125,7 @@ fn init_line(level: Level, msg: &str) {
         let kmsg_level = if warn { 5 } else { 6 };
         let _ = k.write_all(format!("<{kmsg_level}>azlin-init: {prefix}{clean}\n").as_bytes());
     }
-    to_console(&mut o, &format!("azlin-init: {prefix}{clean}\r\n"));
+    o.consoles.line(&format!("azlin-init: {prefix}{clean}"));
 }
 
 pub fn line(msg: &str) {
@@ -178,7 +142,7 @@ pub fn sync() {
     ring::sync();
 }
 
-/// Stores one line a child printed, in the ring and on the console. The level is read from the
+/// Stores one line a child printed, in the ring and on the consoles. The level is read from the
 /// child's own log format.
 fn child_line(source: Source, bytes: &[u8], cut: bool) {
     let text = String::from_utf8_lossy(bytes);
@@ -188,10 +152,10 @@ fn child_line(source: Source, bytes: &[u8], cut: bool) {
         clean.push_str(" [cut]");
     }
     ring::push(source, level, clean.clone(), None);
-    to_console(&mut out(), &format!("{clean}\r\n"));
+    out().consoles.line(&clean);
 }
 
-/// Reads a child's stdout or stderr line by line into the ring and onto the console. It runs on a
+/// Reads a child's stdout or stderr line by line into the ring and onto the consoles. It runs on a
 /// thread of its own that ends with the stream. A line longer than a ring line is cut, and the rest
 /// of it is skipped.
 pub fn forward(
@@ -335,48 +299,6 @@ macro_rules! initwarn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    fn within_5s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(f());
-        });
-        rx.recv_timeout(Duration::from_secs(5)).ok()
-    }
-
-    /// A console that takes nothing, like a remote KVM console after a Ctrl-S or a slow serial
-    /// line after a burst, must not stop init, nor s3d, whose lines init forwards.
-    #[test]
-    fn a_console_that_does_not_drain_never_blocks_a_writer() {
-        let d = tempfile::tempdir().unwrap();
-        let fifo = d.path().join("console");
-        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
-        if !made.map(|s| s.success()).unwrap_or(false) {
-            return;
-        }
-        // A reader that never reads.
-        let _reader = {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(open_flags(OFlags::NONBLOCK))
-                .open(&fifo)
-                .unwrap()
-        };
-        let path = fifo.clone();
-        let done = within_5s(move || {
-            let mut c = open_console(&path)?;
-            let line = vec![b'x'; 1024];
-            let taken = (0..2000).filter(|_| console_write(&mut c, &line)).count();
-            Some(taken)
-        });
-        let taken = done.expect("a full console blocked the writer");
-        assert!(
-            taken.is_some_and(|t| t < 2000),
-            "a full pipe took every line"
-        );
-    }
 
     #[test]
     fn s3ds_lines_reach_the_ring_with_their_level_and_long_ones_are_cut() {

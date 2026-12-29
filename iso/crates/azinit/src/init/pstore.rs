@@ -61,6 +61,26 @@ pub fn records(dir: &Path) -> Vec<Record> {
         .collect()
 }
 
+/// What a crash record says happened, for the server's screen: `Kernel panic - not syncing: Attempted to
+/// kill init!` out of `<0>[   12.345678] Kernel panic - not syncing: ...`. None when no line of it has one
+/// of the kernel's words for a crash: the kernel cuts a long log into several records.
+fn reason(text: &str) -> Option<&str> {
+    const WORDS: [&str; 5] = [
+        "Kernel panic",
+        "BUG:",
+        "Oops",
+        "Unable to handle",
+        "watchdog:",
+    ];
+    text.lines()
+        .find_map(|l| {
+            WORDS
+                .iter()
+                .find_map(|w| l.find(w).and_then(|at| l.get(at..)))
+        })
+        .map(str::trim)
+}
+
 /// At boot: mount pstore when the kernel has it, say each record of the last crash in the log,
 /// then remove it. A kernel without pstore (an older image) says nothing.
 pub fn harvest() {
@@ -81,7 +101,15 @@ pub fn harvest() {
             return;
         }
     }
-    for r in records(Path::new(MOUNT)) {
+    let records = records(Path::new(MOUNT));
+    if !records.is_empty() {
+        let why = records.iter().rev().find_map(|r| reason(&r.text));
+        super::status::note_fault(&format!(
+            "the kernel of this server crashed before this start: {}",
+            why.unwrap_or("the end of its log is in this server's log")
+        ));
+    }
+    for r in records {
         crate::initwarn!(
             "the kernel crashed before this boot; its last words ({}): {}",
             r.name,
@@ -129,6 +157,22 @@ mod tests {
             "a boot reports a bounded number"
         );
         assert!(records(&dir.path().join("none")).is_empty());
+    }
+
+    /// The screen has room for one sentence: the line with the kernel's word for the crash, without the
+    /// level and the time in front of it.
+    #[test]
+    fn the_screen_gets_the_line_that_says_what_happened() {
+        let record = "Panic#1 Part1\n<6>[    9.100000] eth0: up\n<0>[   12.345678] Kernel panic - not syncing: Attempted to kill init!\n<0>[   12.4] CPU: 0\n";
+        assert_eq!(
+            reason(record),
+            Some("Kernel panic - not syncing: Attempted to kill init!")
+        );
+        assert_eq!(
+            reason("Panic#1 Part2\n<6>[    1.0] Linux version 7.2\n"),
+            None
+        );
+        assert_eq!(reason(""), None);
     }
 
     #[test]

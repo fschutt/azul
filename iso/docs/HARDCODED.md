@@ -184,7 +184,7 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | file:line | value | what it is | risk | config key | status |
 |---|---|---|---|---|---|
 | iso/.cargo/config.toml:5, 8 | `target-cpu=x86-64-v3`, `target-cpu=neoverse-n1` | ISA baseline of the image binaries | high under TCG: `azctl` runs arm64 VMs as `-cpu cortex-a72` (Armv8.0, no LSE); x86-64-v3 needs AVX2 / BMI2 | `AZLIN_TARGET_CPU` read by `azctl build` | OPEN (LEAD owns build.rs) |
-| iso/image/build.sh:121-123; limine.conf:11-16 | `console=ttyAMA0` / `ttyS0,115200`, `panic=10`, `loglevel=5`, `mitigations=off` (the removed provider-named target) | built-in kernel command line | med: other consoles need a rebuild | `AZLIN_KERNEL_CMDLINE_EXTRA` | LEAD (build.sh) |
+| iso/image/build.sh:121-123; limine.conf:11-16 | every console (`ttyS1`, `ttyS0`, `ttyAMA0`, `tty0`), `panic=10`, `loglevel=5` | built-in kernel command line | med: other consoles need a rebuild | `AZLIN_KERNEL_CMDLINE_EXTRA` | LEAD (build.sh) |
 | iso/image/mkdata.sh:7-12; mkdisk.sh:13-26 | 2 x 8 GiB data disks, ESP 256 MiB, 300 MiB image | image geometry | low | `DATA_DISKS`, `DATA_DISK_SIZE` | OPEN |
 | .github/workflows/iso-release.yml:140-141 | `npx wrangler deploy` without a version | the Workers' deploy | high: whatever npm serves; wrangler 4.15's workerd silently falls back from compatibility_date 2026-09-01 to 2025-05-08 | `wrangler@4.148.0`, pinned | FIXED: `npx --yes wrangler@4.148.0` |
 | iso/azworker/*/wrangler.toml `[build]` | `cargo install -q worker-build` (unpinned) | the Worker build | med: a new worker-build changes the build | `worker-build 0.8.7` | FIXED: `cargo install worker-build --version 0.8.7 --locked` |
