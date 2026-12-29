@@ -180,6 +180,23 @@ impl Root {
     }
 }
 
+/// The rows of the map keys this node has trusted, and whether [`MAP_KEYS_FILE`] has them too.
+struct KeptKeys {
+    rows: Vec<KeyRow>,
+    file: KeysFile,
+}
+
+/// How the file of the map keys stands to the rows in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeysFile {
+    /// It has the same rows, or this node keeps no files.
+    Same,
+    /// The last write failed (a full disk): the next poll writes again. Were it left at that, this node would
+    /// not know generation 2 after a restart, and with its row gone from the database generation 1 would
+    /// count again.
+    Behind,
+}
+
 /// What the last poll found, for `/admin/status` and the heartbeat: the admin document's type.
 pub type PollReport = azlin_proto::admin_doc::MapPoll;
 
@@ -192,7 +209,7 @@ pub struct MapState {
     dir: Option<PathBuf>,
     held: RwLock<Held>,
     /// The map-key rows trusted before ([`MAP_KEYS_FILE`]).
-    remembered: RwLock<Vec<KeyRow>>,
+    remembered: RwLock<KeptKeys>,
     /// Refusals already logged, so a bad row in Turso is one event, not one per poll.
     logged: Mutex<HashSet<String>>,
     /// The last poll, for `/admin/status`; none before the first one.
@@ -263,7 +280,10 @@ impl MapState {
             root: RwLock::new(root),
             dir,
             held: RwLock::new(held),
-            remembered: RwLock::new(remembered),
+            remembered: RwLock::new(KeptKeys {
+                rows: remembered,
+                file: KeysFile::Same,
+            }),
             logged: Mutex::new(HashSet::new()),
             last: RwLock::new(None),
             unreadable,
@@ -350,22 +370,17 @@ impl MapState {
 
     /// The map keys this node trusts, given Turso's `map_keys` rows; remembers what it trusted.
     pub fn trust(&self, rows: &[KeyRow]) -> MapTrust {
-        let remembered = self
-            .remembered
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
         let root = self.root(rows);
-        let trust = key_trust(root.as_ref(), &remembered, rows);
+        let mut kept = self.remembered.write().unwrap_or_else(|p| p.into_inner());
+        let trust = key_trust(root.as_ref(), &kept.rows, rows);
         let keep = trust.rows();
-        if !keep.is_empty() && *keep != *remembered {
-            if let Some(d) = &self.dir {
-                if let Err(e) = write_json(&d.join(MAP_KEYS_FILE), &keep) {
-                    log::error!(target: "azlin::map", "{e}");
-                }
-            }
-            *self.remembered.write().unwrap_or_else(|p| p.into_inner()) = keep.to_vec();
+        if !keep.is_empty() && (*keep != *kept.rows || kept.file == KeysFile::Behind) {
+            *kept = KeptKeys {
+                rows: keep.to_vec(),
+                file: self.write_keys(keep),
+            };
         }
+        drop(kept);
         for refused in trust.refused() {
             if self.first_time(format!("key {refused:?}")) {
                 crate::event!(
@@ -378,6 +393,19 @@ impl MapState {
             }
         }
         trust
+    }
+
+    fn write_keys(&self, rows: &[KeyRow]) -> KeysFile {
+        let Some(dir) = &self.dir else {
+            return KeysFile::Same;
+        };
+        match write_json(&dir.join(MAP_KEYS_FILE), &rows) {
+            Ok(()) => KeysFile::Same,
+            Err(e) => {
+                log::error!(target: "azlin::map", "{e}; the next poll writes it again");
+                KeysFile::Behind
+            }
+        }
     }
 
     /// Judges one poll's rows: refusals become events (each once), a good newer map is saved

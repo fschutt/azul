@@ -970,7 +970,11 @@ impl Space {
         if role == Role::Uploader {
             return Err(denied("an uploader adds files and reads none"));
         }
-        let (open, missing) = self.keep_key(&mut live, role)?;
+        let kept = self.keep_key(&mut live, role);
+        if matches!(kept, Err(DriveError::Locked { .. })) {
+            self.has_no_damage(&live.chain)?;
+        }
+        let (open, missing) = kept?;
         self.note_seen(&mut live, role)?;
         let people = self.svc.people()?;
         self.look_again((people.next, live.chain.judging()));
@@ -978,6 +982,17 @@ impl Space {
         let waits = missing.map(Waits::OlderKeys).or(outside).or(open.behind.then_some(Waits::Unfinished));
         let index_key = if open.behind { open.older.known().first().unwrap_or(&open.key) } else { &open.key }.clone();
         Ok(Ready { role, epoch: open.epoch, key: open.key, older: open.older, names: open.names, files: open.files, index_key, waits })
+    }
+
+    /// The damage as an error, when one of the two lists has one. It can be the reason why this device finds no key.
+    ///
+    /// Example: Ben becomes a viewer, so the space gets a new key and the boxes of the old one go. Somebody deletes the entry before that. A
+    /// computer that has not read it yet knows only of the old key, and its box is gone. No other device can give it one until the list is whole.
+    fn has_no_damage(&self, chain: &Chain) -> Result<()> {
+        let drive = self.svc.host.drive.as_ref();
+        let people = self.svc.people()?;
+        people.has_no_damage(drive)?;
+        chain.has_no_damage(drive, &people)
     }
 
     /// What a removal leaves to do in the chain, as far as this member may do it: the roles of those
@@ -1096,7 +1111,8 @@ impl Space {
     ///
     /// # Errors
     ///
-    /// `Denied` without a role, `Locked` when no device has sealed the key to this one yet.
+    /// `Denied` without a role, `Locked` when no device has sealed the key to this one yet, `Corrupt` when one of the two lists is damaged and this
+    /// device has no key for that reason.
     pub fn drive(&self) -> Result<Arc<dyn Drive>> {
         if self.role()? == Role::Uploader {
             return Ok(Arc::new(uploads::UploadDrive::of_member(self)?));

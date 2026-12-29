@@ -73,6 +73,7 @@ fn the_plan_of_a_draft_names_its_version_its_changes_and_the_keys_new_tiers_need
         "default",
         &draft("default"),
         &b,
+        &[],
         None,
         &Sold::default(),
         &keys,
@@ -147,6 +148,7 @@ fn a_plan_warns_about_tiers_that_lose_money_at_full_fill_and_tiers_that_do_not_f
         "default",
         &draft("default"),
         &b,
+        &[],
         Some(&cap),
         &sold,
         &keys,
@@ -205,10 +207,11 @@ fn a_change_that_costs_customers_more_needs_its_notice() {
         l
     };
     let b = book(&[decided(1, 0), v2]);
-    let short = schedule_plan(&b, 1, 2, &[], T0, T0 + 30 * DAY, "", T0);
+    let short = schedule_plan(&b, &[], 1, 2, &[], T0, T0 + 30 * DAY, "", T0);
     assert!(short.is_err(), "30 days is too short");
     let ok = schedule_plan(
         &b,
+        &[],
         1,
         2,
         &[],
@@ -221,11 +224,11 @@ fn a_change_that_costs_customers_more_needs_its_notice() {
     assert_eq!(ok.id, 1);
     assert_eq!((ok.from_version, ok.to_version), (1, 2));
     assert!(
-        schedule_plan(&b, 1, 9, &[], T0, T0 + 90 * DAY, "", T0).is_err(),
+        schedule_plan(&b, &[], 1, 9, &[], T0, T0 + 90 * DAY, "", T0).is_err(),
         "no version 9"
     );
     assert!(
-        schedule_plan(&b, 1, 2, &[], T0 - DAY, T0 + 90 * DAY, "", T0).is_err(),
+        schedule_plan(&b, &[], 1, 2, &[], T0 - DAY, T0 + 90 * DAY, "", T0).is_err(),
         "an announcement is not dated back"
     );
 }
@@ -249,6 +252,7 @@ fn plan_of_decided() -> PlanDoc {
         "decided",
         &draft("decided"),
         &b,
+        &[],
         None,
         &Sold::default(),
         &keys_all(),
@@ -496,6 +500,38 @@ async fn seeded(ctl: &super::control::Ctl) -> (Draft, String) {
     let d = super::prices::draft(ctl, "decided").await.unwrap();
     let hash = draft_hash(&d);
     (d, hash)
+}
+
+/// Somebody had stolen the map key and left price list 2 in the database. The key is replaced, and nobody takes the list any more, but it
+/// holds the number 2. The operator's next list gets 3, and the plan says why.
+#[test]
+fn the_next_list_passes_over_a_number_that_a_bad_row_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "dev", |ctl| async move {
+        let (_, hash) = seeded(&ctl).await;
+        let cfg = super::config::CtlConfig::default();
+        let sell = |dry_run: bool| {
+            let planned = Some(hash.as_str());
+            apply(
+                &cfg, &ctl, "dev", "decided", None, None, None, true, dry_run, planned,
+            )
+        };
+        sell(false).await.expect("list 1");
+        let his = fixture::map_key_of(&fixture::root_of(2), 0, 5);
+        let his = prices::sign_ladder(&his, &decided(2, 0), 0).unwrap();
+        ctl.client
+            .execute(
+                "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(2, ?, ?, 0, ?, 0)",
+                azlin_proto::args![his.body, his.hash, his.sig],
+            )
+            .await
+            .unwrap();
+        let plan = sell(true).await.expect("a plan");
+        let said = plan.text();
+        assert!(said.contains("price_ladders:2 does not count"), "{said}");
+        let done = sell(false).await.expect("list 3");
+        assert_eq!(done.result["version"], 3);
+    });
 }
 
 /// REVIEW28 C6-TS3: the positive path of `prices apply`, which the refusal test never ran: the

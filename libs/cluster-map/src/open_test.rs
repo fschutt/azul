@@ -41,7 +41,8 @@ fn an_app_reads_the_servers_out_of_a_signed_map() {
     m.servers[1].state = ServerState::Removed;
     m.disks[1].state = DiskState::Out;
     m.disks[2].state = DiskState::Draining;
-    let opened = open(&bytes(&m), &anchors(), &Seen::Never).expect("a map");
+    let sent = bytes(&m);
+    let opened = open(&sent, &anchors(), &Seen::Never).expect("a map");
     assert_eq!(opened.epoch(), 4);
     let dial = |server: ServerId, standing| Dial {
         server,
@@ -54,8 +55,11 @@ fn an_app_reads_the_servers_out_of_a_signed_map() {
         [dial(1, Standing::Serving), dial(3, Standing::Leaving)]
     );
     // the same bytes again are the same map
-    let again = open(&bytes(&m), &anchors(), &opened.seen()).expect("the same map");
+    let again = open(&sent, &anchors(), &opened.seen()).expect("the same map");
     assert_eq!(again, opened);
+    // and so is the same map with a new signature, which has other bytes each time
+    let again = open(&bytes(&m), &anchors(), &opened.seen()).expect("the same map");
+    assert_eq!((again.hash, again.map), (opened.hash, opened.map));
 }
 
 /// The app starts again, reads the copy it kept, and asks a server that gives it an older map: signed, whole, and refused. A second map
@@ -183,7 +187,9 @@ fn a_later_form_asks_for_an_update_only_when_it_is_signed() {
     let judge = |s: SignedMap| why(&s.to_bytes().expect("bytes"), &anchors(), &Seen::Never);
     assert_eq!(
         judge(of(&map_key(0))),
-        Refused::NewerThanThisProgram { form: 2 }
+        Refused::NewerThanThisProgram {
+            raised: LaterRelease::Form(2)
+        }
     );
     assert_eq!(judge(of(&map_key_of(&root(), 0, 9))), Refused::NotSigned);
 }

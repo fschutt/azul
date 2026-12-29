@@ -9,7 +9,7 @@
 //! three lanes that need it: S13a (entitlements), S13c (the payments service's admin requests) and S45d
 //! (operator rows).
 //!
-//! - [`Cert`] and [`Revocation`]: the two statements a map key signs, as strict canonical text
+//! - [`Cert`] and [`SignerRevocation`]: the two statements a map key signs, as strict canonical text
 //!   ([`Statement`], [`Role`], [`Name`], [`TextError`]); domains [`CERT_DOMAIN`] and [`REVOKE_DOMAIN`].
 //! - [`Directory`]: the bounded, pure set of verified statements; [`Directory::check`], [`Directory::windows`]
 //!   and [`Directory::verify`], which is the only way to a [`Vouched`] (a witness: no `Clone`, no `Default`).
@@ -61,6 +61,6 @@ pub use ids::{
 };
 pub use signer::{KeySigner, MemorySigner, SignError};
 pub use statement::{
-    Cert, IssueError, Name, NameError, Revocation, Role, Statement, TextError, CERT_DOMAIN,
+    Cert, IssueError, Name, NameError, Role, SignerRevocation, Statement, TextError, CERT_DOMAIN,
     MAX_NAME, MAX_TEXT, REVOKE_DOMAIN,
 };

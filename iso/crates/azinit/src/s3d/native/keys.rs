@@ -6,7 +6,7 @@ use std::sync::Arc;
 use azlin_mesh::Me;
 use tokio::sync::Semaphore;
 
-use super::between::{NotProved, Prove, EXPORTER_BYTES};
+use super::between::{ExporterValue, NotProved, Prove};
 
 /// How many proofs are made at the same time. One takes a processor about a millisecond, and each
 /// stranger can ask for one.
@@ -34,7 +34,7 @@ impl OwnKeys {
 }
 
 impl Prove for OwnKeys {
-    async fn prove(&self, exporter: [u8; EXPORTER_BYTES]) -> Result<Vec<u8>, NotProved> {
+    async fn prove(&self, exporter: ExporterValue) -> Result<Vec<u8>, NotProved> {
         let _place = self.line.try_acquire().map_err(|_| NotProved::Busy)?;
         let turn = Arc::clone(&self.turns).acquire_owned().await;
         let turn = turn.map_err(|_| NotProved::Busy)?;

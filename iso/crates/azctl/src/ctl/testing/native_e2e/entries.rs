@@ -215,12 +215,12 @@ impl Newest {
         Ok(())
     }
 
-    /// Keeps an entry that this device has made.
+    /// Keeps an entry that this device has made, as it was `written`.
     ///
     /// # Errors
     /// The disk.
-    pub fn keep(&self, entry: Named, bytes: &[u8]) -> Result<(), String> {
-        write_private(&self.file_of(entry), bytes).map_err(|e| format!("{e:#}"))
+    pub fn keep(&self, entry: Named, written: &[u8]) -> Result<(), String> {
+        write_private(&self.file_of(entry), written).map_err(|e| format!("{e:#}"))
     }
 
     /// An entry that this device has made; [`Read::NotThere`] for one of another device.

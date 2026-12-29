@@ -510,7 +510,7 @@ fn frames() -> J {
         ),
         (
             "past_the_end_of_a_row",
-            "0109000000000001a0",
+            "01ff000000000001a0",
             "unknown_verb",
             Status::UnsupportedVerb,
         ),
@@ -1474,7 +1474,7 @@ fn old_names_in(path: &str, text: &str) -> Vec<String> {
     }
     if SPEAKERS.iter().any(|place| path.starts_with(place)) {
         for (word, kind) in WORDS {
-            for of in ["Verb", "Question"] {
+            for of in ["Verb", "Question", "verbs"] {
                 let named = format!("{of}::{kind}");
                 if has_word(text, &named) {
                     old.push(named);
@@ -1510,6 +1510,7 @@ fn an_old_name_of_a_message_is_found() {
     assert_eq!(one("libs/teamlog/src/a.rs", "`is_member`"), "");
     assert_eq!(one(client, "after a `delete`"), "`delete`");
     assert_eq!(one(client, "Question::Map(ask)"), "Question::Map");
+    assert_eq!(one(client, "//! use a::verbs::Cancel;"), "verbs::Cancel");
     assert_eq!(one(client, "Question::MapGet(ask), map, cancel()"), "");
     assert_eq!(one("libs/storage-client/src/disk.rs", "\"map\""), "");
     assert_eq!(one("libs/storage-client/src/disk.rs", "`map`"), "`map`");

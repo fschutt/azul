@@ -156,6 +156,9 @@ pub enum Lost {
     /// The node answered that it cannot say now whether it was done, for example because its group
     /// chooses a new leader.
     NotSaid,
+    /// The same was sent before, by an earlier call or before a restart of the program, and nobody
+    /// heard what became of it.
+    Earlier,
 }
 
 impl fmt::Display for Lost {
@@ -167,6 +170,7 @@ impl fmt::Display for Lost {
             Lost::Odd => "the storage server sent something that is no answer",
             Lost::TooLong => "the answer of the storage server is too long",
             Lost::NotSaid => "the storage server cannot say now what became of it",
+            Lost::Earlier => "it was sent before, and no answer came",
         })
     }
 }

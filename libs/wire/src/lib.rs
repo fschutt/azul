@@ -19,7 +19,7 @@
 //!
 //! ```
 //! use azlin_contract::native::Verb;
-//! use azlin_wire::{ids::UploadId, question::Question, verbs::Cancel};
+//! use azlin_wire::{ids::UploadId, question::Question, verbs::PackCancel};
 //!
 //! let question = Question::from(PackCancel { upload: UploadId::from_bytes([7; 16]) });
 //! let header = question.encode()?;

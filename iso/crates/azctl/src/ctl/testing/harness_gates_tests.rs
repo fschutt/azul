@@ -890,7 +890,7 @@ const DEFAULT_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/testing/s3tests.rs", LITERAL_DEFAULT, 3, OTHER_DEBT),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/sim.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/sim_store.rs", UNWRAP_OR_DEFAULT, 3, "input: the simulation's own setup: a server's key (the key map, the strays of a disk the simulation holds), and a slice from at most its length"),
-    Allow::exactly("iso/crates/azctl/src/ctl/testing/sim_store.rs", LITERAL_DEFAULT, 21, "input: the simulation's own state: a model lookup (a server with no writes yet, a chunk nobody holds, a try count) and a slice of its own hashes read 0, empty or the neutral value by construction"),
+    Allow::exactly("iso/crates/azctl/src/ctl/testing/sim_store.rs", LITERAL_DEFAULT, 20, "input: the simulation's own state: a model lookup (a server with no writes yet, a chunk nobody holds, a try count) and a slice of its own hashes read 0, empty or the neutral value by construction"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/soak.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/soak.rs", WRITTEN_DEFAULT, 1, "input: the disk a soak fault names when the node's disk list could not be read (the failure is printed just before)"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/soak.rs", ANY_ERROR, 1, "input: a node may be down right now; the final pass decides whether the object is lost (said in the code)"),

@@ -15,7 +15,7 @@ use azul_crypto::kdf::{kdf, Context};
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::rng::OsRng;
 use azul_crypto::sig::{self, SigSet, SigningKeys, VerifyKeys};
-use azul_crypto::{CryptoError, Policy, Rng};
+use azul_crypto::{CryptoError, Policy, Rng, Secret};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -197,29 +197,32 @@ impl From<PublicKeys> for String {
 
 /// The secret half of a root key or a map key. Wiped when it goes, never printed.
 #[derive(Clone)]
-struct Secret {
-    seed: Zeroizing<[u8; SEED_BYTES]>,
+struct SecretKeys {
+    seed: Arc<Secret<SEED_BYTES>>,
     keys: Arc<SigningKeys>,
     public: PublicKeys,
 }
 
-impl Secret {
+impl SecretKeys {
     /// The keys of `seed` for one use: the same seed gives other keys for another `context`.
-    fn from_seed(context: &'static str, seed: &[u8; SEED_BYTES]) -> Result<Secret, CryptoError> {
+    fn from_seed(
+        context: &'static str,
+        seed: &[u8; SEED_BYTES],
+    ) -> Result<SecretKeys, CryptoError> {
         let mut both = Zeroizing::new([0u8; 64]);
         kdf(&Context(context), &[seed.as_slice()], both.as_mut_slice())?;
         let keys = SigningKeys::from_bytes(SUITE_STRONG_1024, both.as_slice())?;
-        Ok(Secret {
-            seed: Zeroizing::new(*seed),
+        Ok(SecretKeys {
+            seed: Arc::new(Secret::new(*seed)),
             public: PublicKeys(keys.verify_keys()),
             keys: Arc::new(keys),
         })
     }
 
-    fn generate(context: &'static str) -> Result<Secret, CryptoError> {
+    fn generate(context: &'static str) -> Result<SecretKeys, CryptoError> {
         let mut seed = Zeroizing::new([0u8; SEED_BYTES]);
         OsRng.fill(seed.as_mut_slice())?;
-        Secret::from_seed(context, &seed)
+        SecretKeys::from_seed(context, &seed)
     }
 
     fn sign(&self, purpose: Purpose, message: &[u8]) -> Result<String, CryptoError> {
@@ -243,7 +246,7 @@ const MAP_CONTEXT: &str = "azlin cluster map key 1";
 
 /// The key that a cluster begins with. It vouches for the map keys and is needed for nothing else.
 #[derive(Clone)]
-pub struct RootKey(Secret);
+pub struct RootKey(SecretKeys);
 
 impl fmt::Debug for RootKey {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -257,19 +260,19 @@ impl RootKey {
     /// # Errors
     /// The random source fails.
     pub fn generate() -> Result<RootKey, CryptoError> {
-        Secret::generate(ROOT_CONTEXT).map(RootKey)
+        SecretKeys::generate(ROOT_CONTEXT).map(RootKey)
     }
 
     /// # Errors
     /// The crypto library does not take the setup (a test of every build would show it).
     pub fn from_seed(seed: &[u8; SEED_BYTES]) -> Result<RootKey, CryptoError> {
-        Secret::from_seed(ROOT_CONTEXT, seed).map(RootKey)
+        SecretKeys::from_seed(ROOT_CONTEXT, seed).map(RootKey)
     }
 
     /// The secret itself. Its only place is a file sealed with a passphrase, away from this machine.
     #[must_use]
     pub fn seed(&self) -> &[u8; SEED_BYTES] {
-        &self.0.seed
+        self.0.seed.expose()
     }
 
     #[must_use]
@@ -309,7 +312,7 @@ pub struct MapKey {
     /// The generation: rows name it (`key_gen`).
     pub gen: u32,
     root: RootId,
-    secret: Secret,
+    secret: SecretKeys,
 }
 
 impl fmt::Debug for MapKey {
@@ -329,7 +332,7 @@ impl MapKey {
     /// # Errors
     /// The random source fails.
     pub fn generate(gen: u32, root: RootId) -> Result<MapKey, CryptoError> {
-        let secret = Secret::generate(MAP_CONTEXT)?;
+        let secret = SecretKeys::generate(MAP_CONTEXT)?;
         Ok(MapKey { gen, root, secret })
     }
 
@@ -340,7 +343,7 @@ impl MapKey {
         root: RootId,
         seed: &[u8; SEED_BYTES],
     ) -> Result<MapKey, CryptoError> {
-        let secret = Secret::from_seed(MAP_CONTEXT, seed)?;
+        let secret = SecretKeys::from_seed(MAP_CONTEXT, seed)?;
         Ok(MapKey { gen, root, secret })
     }
 
@@ -363,7 +366,7 @@ impl MapKey {
     /// of the operator that gets the map key knows which root to believe.
     #[must_use]
     pub fn entry(&self) -> Zeroizing<String> {
-        let seed = Zeroizing::new(STANDARD.encode(self.secret.seed.as_slice()));
+        let seed = Zeroizing::new(STANDARD.encode(self.secret.seed.expose()));
         Zeroizing::new(format!("g{}:{}:{}", self.gen, seed.as_str(), self.root))
     }
 

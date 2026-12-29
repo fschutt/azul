@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use azlin_policy::PolicyPatch;
-use azlin_seams::{AccountKind, FakeScheme, Stamp};
+use azlin_seams::{AccountKind, FakeScheme, MemberId, Stamp};
 
 use super::kit::{account, at, device, group, member};
 use super::signed::{trusted, SignedKit};
@@ -208,10 +208,7 @@ fn the_state_hash_reads_the_facts_only_when_there_are_any() {
         .get(&group(2))
         .map(|found| found.log_seq)
         .expect("group 2");
-    let team = GroupFacts {
-        kind: GroupKind::Team,
-        ..GroupFacts::default()
-    };
+    let team = GroupFacts::new(GroupKind::Team, GroupState::Active, None);
     assert!(kit.state.groups.set_facts(&group(2), team, seq));
     assert_ne!(kit.state.state_hash(), plain);
     // The default is not stored: the state is the old state again, byte for byte.
@@ -222,10 +219,7 @@ fn the_state_hash_reads_the_facts_only_when_there_are_any() {
     assert_eq!(kit.state.state_hash(), plain);
     assert_eq!(kit.state.canonical_bytes(), bytes);
     // The same for a role.
-    let admin = MemberFacts {
-        role: GroupRole::Admin,
-        ends: None,
-    };
+    let admin = MemberFacts::new(GroupRole::Admin, None);
     assert!(kit
         .state
         .groups
@@ -247,11 +241,7 @@ fn the_ends_of_a_group_and_of_a_membership_are_in_the_hash() {
         .get(&group(5))
         .map(|found| found.log_seq)
         .expect("group 5");
-    let project = |ends| GroupFacts {
-        kind: GroupKind::Project,
-        state: GroupState::Active,
-        ends,
-    };
+    let project = |ends| GroupFacts::new(GroupKind::Project, GroupState::Active, ends);
     assert!(kit.state.groups.set_facts(&group(5), project(None), seq));
     let none = kit.state.state_hash();
     assert!(kit
@@ -260,10 +250,7 @@ fn the_ends_of_a_group_and_of_a_membership_are_in_the_hash() {
         .set_facts(&group(5), project(Some(at(5_000))), seq));
     let some = kit.state.state_hash();
     assert_ne!(none, some);
-    let facts = |ends| MemberFacts {
-        role: GroupRole::Member,
-        ends,
-    };
+    let facts = |ends| MemberFacts::new(GroupRole::Member, ends);
     assert!(kit
         .state
         .groups
@@ -577,10 +564,123 @@ fn only_a_project_has_an_end_and_it_lies_ahead() {
         }
         other => panic!("one GroupFacts delta, got {other:?}"),
     }
-    // A group that is no project any more has no end.
-    kit.must(1, kind_op(5, GroupKind::Department));
-    assert_eq!(kit.state.groups().facts_of(&group(5)).ends, None);
+    // The day is taken away first. Then the project can become something else.
+    let department = kind_op(5, GroupKind::Department);
+    assert!(is_args(&refusal(&mut kit, 1, department.clone())));
+    kit.must(1, state_op(5, GroupState::Active, None));
+    kit.must(1, department);
     assert!(!kit.state.groups().has_facts());
+}
+
+/// Group 5 is a project. Member 5 owns it, member 8 is an admin of it, and guest 7 and member 6 are in it.
+fn project() -> SignedKit {
+    let mut kit = setup();
+    kit.must(1, kind_op(5, GroupKind::Project));
+    for m in [5, 6, 8] {
+        kit.must(1, add_op(5, m));
+    }
+    kit.must(1, role_op(5, 5, GroupRole::Owner, None));
+    kit.must(1, role_op(5, 8, GroupRole::Admin, None));
+    kit
+}
+
+/// Everybody who is in the project (group 5) at the leader's next stamp.
+fn in_the_project(kit: &SignedKit) -> Vec<MemberId> {
+    kit.state.expand_group(&group(5), kit.stamp())
+}
+
+/// The owner stays, because somebody has to be able to put the files away or to give the project more time.
+#[test]
+fn from_its_end_day_a_project_gives_access_to_its_owner_only() {
+    let mut kit = project();
+    let everybody = [5, 6, 7, 8].map(member);
+    let day = later(&kit, 1_000);
+    kit.must(5, state_op(5, GroupState::Active, Some(day)));
+    assert_eq!(in_the_project(&kit), everybody);
+    kit.advance(2_000);
+    let now = kit.stamp();
+    assert_eq!(in_the_project(&kit), [member(5)]);
+    for n in [6, 7, 8] {
+        let role = kit.state.groups().role_in(&group(5), &member(n), now);
+        assert_eq!(role, None, "member {n}");
+        let is_in = kit.state.is_effective_member(&member(n), &group(5), now);
+        assert!(!is_in, "member {n}");
+    }
+    // What somebody has without the project stays.
+    assert!(kit.state.is_effective_member(&member(6), &group(3), now));
+    // An admin of the project is none any more. The memberships themselves stay in the log.
+    assert_eq!(
+        refusal(&mut kit, 8, remove_op(5, 6)),
+        Refusal::RoleMaySignNo {
+            op: OpName::GroupMember,
+            role: Some(Role::Member)
+        }
+    );
+    let there = kit.state.groups().members_of(&group(5));
+    assert_eq!(there.map(BTreeSet::len), Some(everybody.len()));
+}
+
+#[test]
+fn a_later_day_gives_the_access_back() {
+    let mut kit = project();
+    let before = in_the_project(&kit);
+    let day = later(&kit, 1_000);
+    kit.must(5, state_op(5, GroupState::Active, Some(day)));
+    kit.advance(2_000);
+    assert_eq!(in_the_project(&kit).len(), 1);
+    let new_day = later(&kit, 1_000);
+    kit.must(5, state_op(5, GroupState::Active, Some(new_day)));
+    assert_eq!(in_the_project(&kit), before);
+    // The end that a membership was given for itself is not moved with it.
+    let own_end = later(&kit, 100);
+    kit.must(5, role_op(5, 6, GroupRole::Member, Some(own_end)));
+    kit.must(5, state_op(5, GroupState::Active, None));
+    kit.advance(2_000);
+    assert_eq!(in_the_project(&kit), [5, 7, 8].map(member));
+}
+
+/// The day needs an owner. An admin of the project may set its kind, and with another kind it would have no
+/// day.
+#[test]
+fn an_admin_of_a_project_cannot_take_its_day_away() {
+    let mut kit = project();
+    let day = later(&kit, 100_000);
+    kit.must(5, state_op(5, GroupState::Active, Some(day)));
+    assert_eq!(
+        refusal(&mut kit, 8, state_op(5, GroupState::Active, None)),
+        Refusal::RoleMaySignNo {
+            op: OpName::GroupState,
+            role: Some(Role::Member)
+        }
+    );
+    for kind in [GroupKind::Team, GroupKind::Department, GroupKind::Everyone] {
+        for signer in [8, 5, 1] {
+            let why = refusal(&mut kit, signer, kind_op(5, kind));
+            assert!(is_args(&why), "{kind:?} by {signer}: {why:?}");
+        }
+    }
+    let facts = kit.state.groups().facts_of(&group(5));
+    assert_eq!(facts.end_to_show(), Some(day));
+    // To say once more that it is a project changes nothing.
+    kit.must(8, kind_op(5, GroupKind::Project));
+    assert_eq!(kit.state.groups().facts_of(&group(5)), facts);
+}
+
+/// To archive a project that is over, the entry says its day once more. With a new day in between everybody
+/// would have the access back.
+#[test]
+fn a_project_that_has_ended_can_be_archived_and_stays_ended() {
+    let mut kit = project();
+    let day = later(&kit, 1_000);
+    kit.must(5, state_op(5, GroupState::Active, Some(day)));
+    kit.advance(2_000);
+    let another = at(day.as_secs() + 1);
+    let with_another = state_op(5, GroupState::Archived, Some(another));
+    assert!(is_args(&refusal(&mut kit, 5, with_another)));
+    kit.must(5, state_op(5, GroupState::Archived, Some(day)));
+    let facts = GroupFacts::new(GroupKind::Project, GroupState::Archived, Some(day));
+    assert_eq!(kit.state.groups().facts_of(&group(5)), facts);
+    assert_eq!(in_the_project(&kit), [member(5)]);
 }
 
 // ---- group_role ----------------------------------------------------------------------------------
@@ -617,8 +717,8 @@ fn a_role_goes_to_a_direct_member_who_is_a_person_and_no_guest() {
     let end = later(&kit, 500);
     kit.must(1, role_op(2, 5, GroupRole::Member, Some(end)));
     assert_eq!(
-        kit.state.groups().member_facts(&group(2), &member(5)).ends,
-        Some(end)
+        kit.state.groups().member_facts(&group(2), &member(5)),
+        MemberFacts::new(GroupRole::Member, Some(end))
     );
 }
 

@@ -7,6 +7,7 @@ use azlin_content::pack::{check_new_pack, PackHeader, SAMPLE_LEN};
 use azlin_content::units::PackLen;
 use azlin_content::PackName;
 use azlin_proto::placement::SHARDS;
+use azlin_proto::units::ByteSize;
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{ObjectName, UploadId};
 use azlin_wire::refuse::Missing;
@@ -52,7 +53,8 @@ impl<S: Store> Inner<S> {
         let seat = seat.ok_or(Refused::TooManyUploads)?;
         // it has no name yet, but the client says of which class that will be, and the commit holds it to that
         let room = entered.account.room(Writes::of(ask.class))?;
-        self.fits(&entered.bucket, room, length).await?;
+        let size = ByteSize::new(length);
+        self.fits(&entered.bucket, room, size).await?;
         let first = beginning(body, length).await?;
         sealed(&first, length)?;
         let turn = self.store.turn(&entered.bucket, Way::In).await;
@@ -90,7 +92,7 @@ impl<S: Store> Inner<S> {
         &self,
         bucket: &Bucket,
         room: Room,
-        bytes: u64,
+        bytes: ByteSize,
     ) -> Result<(), Refused> {
         let used = self.store.used(bucket).await;
         let used = used.map_err(|why| Refused::by_store(&why, "reading what an account has"))?;
@@ -261,7 +263,11 @@ impl<S: Store> Inner<S> {
         }
     }
 
-    pub(super) async fn cancel(&self, guest: &Guest, ask: PackCancel) -> Result<Reply<S>, Refused> {
+    pub(super) async fn pack_cancel(
+        &self,
+        guest: &Guest,
+        ask: PackCancel,
+    ) -> Result<Reply<S>, Refused> {
         let session = self.caller(guest)?;
         let outcome = match self.uploads.find(&ask.upload, &session.who) {
             None => Cancelled::NotThere,
@@ -342,7 +348,8 @@ impl<'a, S: Store, B: Body> Coming<'a, S, B> {
             },
         };
         self.hasher.update(&piece);
-        self.store.charge(self.bucket, piece.len());
+        let size = ByteSize::of_len(piece.len());
+        self.store.charge(self.bucket, size);
         Some(Ok(piece))
     }
 }

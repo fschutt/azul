@@ -1254,7 +1254,7 @@ fn m9_node_rescue_plans_under_dry_run_and_names_its_result() {
 }
 
 /// REVIEW28 WO-9, the class: the command layer publishes an epoch through `map::publish_keeping`
-/// (or `map apply`, or `rotate_and_resign`), never by `map::publish`, which keeps nothing. Read
+/// (or `map apply`, or `map::rotate`), never by `map::publish`, which keeps nothing. Read
 /// through the lexer, tests and comments out. The dev stack's own state (`dev.rs`, `devsim.rs`)
 /// is the one place that publishes without keeping, on purpose, and is not read here.
 #[test]

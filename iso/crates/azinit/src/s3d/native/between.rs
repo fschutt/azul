@@ -15,14 +15,14 @@ use azlin_wire::refuse::Refusal;
 use azlin_wire::verbs::PingAnswer;
 use bytes::Bytes;
 
-/// How many bytes both ends of a connection derive from its TLS session, and nobody else can: the
-/// exporter of TLS 1.3. A proof over them holds on this connection alone.
-pub const EXPORTER_BYTES: usize = 64;
+/// What both ends of a connection derive from its TLS session, and nobody else can: the exporter of
+/// TLS 1.3. A proof over it holds on this connection alone.
+pub type ExporterValue = [u8; 64];
 
 /// One connection, before it said who it is.
 #[derive(Debug, Clone, Copy)]
 pub struct Link {
-    pub exporter: [u8; EXPORTER_BYTES],
+    pub exporter: ExporterValue,
 }
 
 /// The first bytes of an answer: the status and the header, as they go over the wire. The status stands
@@ -140,6 +140,6 @@ pub enum NotProved {
 pub trait Prove: Send + Sync + 'static {
     fn prove(
         &self,
-        exporter: [u8; EXPORTER_BYTES],
+        exporter: ExporterValue,
     ) -> impl Future<Output = Result<Vec<u8>, NotProved>> + Send;
 }

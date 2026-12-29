@@ -730,16 +730,14 @@ fn leave_next_release(node_toml: &Path, version: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Takes away the version that an earlier run of the node at `node_toml` left for the keeper.
+/// Takes away the version that an earlier run of the node at `node_toml` left for the keeper, for good: after a
+/// power cut the file would otherwise be back, and the keeper would start a release that was asked for long ago.
 ///
 /// # Errors
 /// The file is there and cannot be removed.
 #[cfg(feature = "local")]
 pub(super) fn forget_next_release(node_toml: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(node_toml.with_file_name(NEXT_RELEASE)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
+    DurableFile::new(node_toml.with_file_name(NEXT_RELEASE)).remove()
 }
 
 /// Under init: leave `ready` and wait to be stopped. As a process: leave the version for the keeper and

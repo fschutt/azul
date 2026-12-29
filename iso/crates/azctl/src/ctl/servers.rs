@@ -523,18 +523,21 @@ pub async fn add(
     )?;
     progress.did("sealed the provider details and the costs");
     let (mut d, published) = map::draft(ctl, env, &spec.cluster).await?;
-    if let Some((old, p)) = &replacing {
-        // the lost server is removed: its disks go out, and the others let it in no more
-        let id = ServerId::try_from(p.old_id).unwrap_or(ServerId::MAX);
-        if d.map.server(id).is_some() {
-            map::remove_server(published.as_ref(), &mut d.map, id, true)?;
-            d.pending.retain(|s| s.id != id);
-            progress.did(format!("removed {} in the map draft", old.name));
-        }
-    }
     let dc = map::ensure_dc(&mut d.map, &spec.dc, &spec.metro);
     let server = map::server_from_node(&node, dc, map::udp_of(&node))?;
-    map::put_server(&mut d.map, server)?;
+    let lost = replacing.as_ref().and_then(|(old, p)| {
+        let id = ServerId::try_from(p.old_id).ok()?;
+        d.map.server(id).is_some().then_some((old, id))
+    });
+    match lost {
+        // the lost server is removed: its disks go out, and the others let it in no more
+        Some((old, lost)) => {
+            map::replace_server(published.as_ref(), &mut d.map, lost, server)?;
+            d.pending.retain(|s| s.id != lost);
+            progress.did(format!("removed {} in the map draft", old.name));
+        }
+        None => map::put_server(&mut d.map, server)?,
+    }
     let id = u32::try_from(sid).unwrap_or(u32::MAX);
     if !d.pending.iter().any(|p| p.id == id) {
         d.pending.push(PendingServer {

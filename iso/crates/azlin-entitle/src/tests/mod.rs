@@ -8,7 +8,7 @@
 
 use azlin_keycert::{
     document_verifier, signing_input, Cert, Directory, DocumentKey, Domain, KeySigner, MapKeyId,
-    MapKeyRefusal, MapKeys, MemorySigner, Name, Revocation, Role, SignatureSet, SignerPublic,
+    MapKeyRefusal, MapKeys, MemorySigner, Name, Role, SignatureSet, SignerPublic, SignerRevocation,
     Statement,
 };
 use azlin_keys::{Entropy, EntropyError};
@@ -262,7 +262,8 @@ pub(super) fn directory(
         dir.add_cert(&maps, at(1), cert).unwrap();
     }
     for (role, key, from) in revocations {
-        let rev = Revocation::issue(role, key.key_id(), at(from), voucher.clone(), map).unwrap();
+        let rev =
+            SignerRevocation::issue(role, key.key_id(), at(from), voucher.clone(), map).unwrap();
         dir.add_revocation(&maps, at(1), rev).unwrap();
     }
     dir

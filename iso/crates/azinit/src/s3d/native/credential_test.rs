@@ -16,7 +16,7 @@ fn anchor(bytes: Vec<u8>) -> KeyAnchor {
 fn a_key_that_is_none_is_named() {
     let good = Authority::new().anchors();
     assert!(Judge::new(&good).is_ok());
-    let key = good.identity[0].key.as_bytes().to_vec();
+    let key = good.identity[0].key.raw().to_vec();
     let cut = key[..key.len() - 1].to_vec();
     let anchors = AnchorsToml {
         payments: vec![anchor(key), anchor(cut)],

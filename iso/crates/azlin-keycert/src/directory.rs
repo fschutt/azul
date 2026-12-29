@@ -40,7 +40,9 @@ use azlin_regbase::{
 };
 
 use crate::ids::MapKeyId;
-use crate::statement::{Cert, Revocation, Role, Statement, TextError, CERT_DOMAIN, REVOKE_DOMAIN};
+use crate::statement::{
+    Cert, Role, SignerRevocation, Statement, TextError, CERT_DOMAIN, REVOKE_DOMAIN,
+};
 
 /// The most certificates of one role a [`Directory`] holds (a quarantined one counts): a role has a handful
 /// of generations, 64 is every rotation for years. The 65th is refused with [`CertRefusal::Full`]; nothing is
@@ -211,7 +213,7 @@ struct Entry {
 #[derive(Clone, Debug, Default)]
 pub struct Directory {
     certs: BTreeMap<Role, Vec<Entry>>,
-    revocations: Vec<Revocation>,
+    revocations: Vec<SignerRevocation>,
 }
 
 impl Directory {
@@ -315,7 +317,7 @@ impl Directory {
         &mut self,
         maps: &dyn MapKeys,
         now: UnixSecs<AnyClock>,
-        rev: Revocation,
+        rev: SignerRevocation,
     ) -> Result<(), CertRefusal> {
         let text = rev.signed_text()?;
         maps.verify(&rev.voucher, &REVOKE_DOMAIN, text.as_bytes(), &rev.sig, now)?;

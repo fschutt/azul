@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use azlin_proto::pins::gate::code;
+use azlin_proto::pins::source::{lex_spans, Tok};
 
 /// The files of the door: whatever a stranger sends is read in one of them.
 const DOOR: &[&str] = &[
@@ -61,10 +62,23 @@ fn words(text: &str) -> Vec<(&str, &str, &str)> {
     found
 }
 
+/// `text` with spaces in place of its strings. `target: "azlin::native"` is a word for the log and names
+/// nothing in the code.
+fn without_strings(text: &str) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    for (token, place) in lex_spans(text).0 {
+        if matches!(token, Tok::Str(_)) {
+            bytes[place].fill(b' ');
+        }
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
 /// The paths of `text` that begin at a crate, each up to its fourth name:
 /// `azlin_proto::contract4::native::Status`, `crate::s3d::native::settings`.
 fn paths(text: &str) -> Vec<String> {
-    let begins = words(text)
+    let text = without_strings(text);
+    let begins = words(&text)
         .into_iter()
         .filter(|(before, word, after)| {
             after.starts_with("::")
@@ -98,6 +112,8 @@ fn the_door_may(path: &str) -> bool {
         // the bytes of questions and answers, and nothing that acts on them
         "azlin_wire",
     ];
+    // the numbers of the language: `u64::from`, `u32::MAX`
+    let numbers = ["u16", "u32", "u64", "usize"];
     // its own files, and what they import by one name (`use std::io`)
     let own = ["places", "stream", "window", "io", "watch"];
     let shared = [
@@ -125,6 +141,7 @@ fn the_door_may(path: &str) -> bool {
         }
         _ => {
             libraries.contains(&first)
+                || numbers.contains(&first)
                 || own.contains(&first)
                 || shared
                     .iter()
@@ -221,6 +238,8 @@ fn the_gates_find_what_they_look_for() {
     let found =
         paths("use crate::s3d::{Node}; let x = azlin_proto::keys::Seed::generate(); a.b();");
     assert_eq!(found, ["crate::s3d::", "azlin_proto::keys::Seed::generate"]);
+    let found = paths("log::info!(target: \"azlin::native\", \"{}\", crate::s3d::name());");
+    assert_eq!(found, ["log::info", "crate::s3d::name"]);
     for closed in [
         "crate::s3d::",
         "crate::s3d::Node",

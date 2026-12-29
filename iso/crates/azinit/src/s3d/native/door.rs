@@ -47,7 +47,7 @@ use tokio::time::{sleep_until, timeout, Instant};
 use self::places::{Address, Entry, Full, Place, Places};
 use self::stream::{code, read_question, Answer, NoQuestion, Rest};
 use self::window::{Budget, Windows};
-use super::between::{After, Behind, Link, NotProved, Out, Prove, Start, EXPORTER_BYTES};
+use super::between::{After, Behind, ExporterValue, Link, NotProved, Out, Prove, Start};
 use super::settings::{Limits, Settings};
 
 /// The key exchanges that a computer of the future does not open: P-256 and X25519 with ML-KEM-768, P-384
@@ -333,7 +333,7 @@ async fn prove<B: Behind, P: Prove>(
     inside: &Inside<B, P>,
     connection: &Connection,
 ) -> Result<Link, NotProved> {
-    let mut exporter = [0; EXPORTER_BYTES];
+    let mut exporter: ExporterValue = [0; 64];
     connection
         .export_keying_material(&mut exporter, inside.exporter, b"")
         .map_err(|_| NotProved::Failed("TLS gives no value to sign".to_string()))?;
@@ -348,6 +348,7 @@ async fn prove<B: Behind, P: Prove>(
     };
     timeout(inside.limits.proof, told)
         .await
+        // policy: without a proof within the time the connection ends, and no question is read on it
         .unwrap_or(Err(NotProved::Busy))
 }
 
@@ -444,7 +445,10 @@ async fn question<B: Behind, P: Prove>(
             let _ = receive.stop(code(answer.status()));
             return After::Same;
         }
-        Err(NoQuestion::Gone(_)) => return After::Same,
+        Err(NoQuestion::Gone(why)) => {
+            log::debug!(target: "azlin::native", "a stream ended without a question: {why:?}");
+            return After::Same;
+        }
     };
     let mut body = Rest::new(receive, limits, windows, question.body());
     let after = inside

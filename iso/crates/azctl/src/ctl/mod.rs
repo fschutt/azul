@@ -113,6 +113,7 @@ pub mod servers;
 pub mod settlement;
 pub mod setup;
 pub mod signed;
+pub mod signed_lists;
 pub mod sites;
 pub mod speed;
 // the whole local stack from one call (`dev stack`, the GUI's Local stack card)
@@ -157,6 +158,8 @@ mod prices_tests;
 mod provider_names_tests;
 #[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod rotate_tests;
 #[cfg(test)]
 mod secret_sinks_tests;
 // what a real sqld does with the tokens azctl mints (AZLIN_SQLD; ARCH31-4a, X-DELTA-ARCH31-1)
@@ -2947,12 +2950,18 @@ pub enum MapKeyCmd {
     },
     /// The current key's generation and the name of the root key (`[map] root` in node.toml).
     Show,
-    /// The next map key, for which the root key vouches; the current map is signed again with it as the next epoch.
+    /// The next map key, for which the root key vouches. It signs the map of every cluster and every price list again.
     Rotate {
-        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
-        cluster: String,
         #[command(flatten)]
         root: map::RootArgs,
+        #[arg(long)]
+        dry_run: bool,
+        /// The `plan_hash` of the plan that you have read: what it shows as not signed on this computer is right
+        #[arg(long, conflicts_with = "leave_unread")]
+        plan_hash: Option<String>,
+        /// Do not sign what was not signed on this computer. It ends in a day, with the old key
+        #[arg(long)]
+        leave_unread: bool,
     },
 }
 
@@ -8384,6 +8393,11 @@ async fn run(
                         link(link_mbps),
                     );
                     p.warnings.extend(waits);
+                    if let Some(map) = &published {
+                        let unread = map::unread(&ctl, &e, map)?;
+                        p.warnings
+                            .extend(unread.iter().flat_map(map::UnreadMap::lines));
+                    }
                     let ok = p.ok;
                     out::emit(&p, map::plan_text)?;
                     return Ok(finding(ok));
@@ -8465,35 +8479,21 @@ async fn run(
                         let doc = map::key_doc(&k, &map::own_trust(&ctl, &e).await?);
                         out::emit(&doc, map::key_text)?;
                     }
-                    MapKeyCmd::Rotate { cluster, root } => {
-                        live_guard(&cfg, &e, yes).await?;
-                        if !config::confirm(
-                            "rotate the map key and re-sign the current map with it?",
-                            yes,
-                        )? {
-                            return Ok(1);
-                        }
+                    MapKeyCmd::Rotate {
+                        root,
+                        dry_run,
+                        plan_hash,
+                        leave_unread,
+                    } => {
+                        let not_signed_here = match &plan_hash {
+                            Some(hash) => map::NotSignedHere::Read(hash),
+                            None if leave_unread => map::NotSignedHere::LeaveOut,
+                            None => map::NotSignedHere::Ask,
+                        };
                         let file = root.file();
-                        let r = map::rotate_and_resign(
-                            &ctl,
-                            &e,
-                            &cluster,
-                            map::Root::of(file.as_ref()),
-                        )
-                        .await?;
-                        if let Some(w) = &r.warning {
-                            say!("warning: {w}");
-                        }
-                        let (k, epoch) = (&r.key, r.epoch);
-                        out::emit(
-                            &serde_json::json!({ "gen": k.gen, "root": k.root(), "resigned_epoch": epoch }),
-                            |_| {
-                                format!(
-                                    "map key g{} active; epoch {:?} re-signed with it\n",
-                                    k.gen, epoch
-                                )
-                            },
-                        )?;
+                        let root = map::Root::of(file.as_ref());
+                        let a = map::rotate(&ctl, &e, root, not_signed_here, yes, dry_run).await?;
+                        out::emit(&a, |a| action_text(a, map::rotate::rotate_text))?;
                     }
                 },
             }

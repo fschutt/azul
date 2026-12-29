@@ -339,7 +339,7 @@ GUI: **Keys**.
 | `edit` | `<file>` | decrypts a file into `$EDITOR` and encrypts it again on save; plaintext never stays on disk |
 | `recipients` | `list`, `add <age public key>`, `remove <key>` | who can open the secrets repo |
 | `push` | `<service> --host <ssh target>` | installs a service's secrets onto its machine as root-readable files: `prober`, `payments`, `push-relay` |
-| `rotate` | `map` | the map key's next generation, vouched for by the current one; the current map is re-signed with it as the next epoch (Touch ID) |
+| `rotate` | `map` | the map key's next generation, which the root key vouches for; it signs the newest maps and all price lists again (Touch ID) |
 | | `operator` | the operator key; every signed config row is re-signed |
 | | `release` | the release key, with its 2-of-3 shares |
 | | `payments` | the payments key: the new public half goes into `ctl` signed with the map key; the service switches; entitlements signed by the old key stay valid until they expire |

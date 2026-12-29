@@ -3007,10 +3007,16 @@ fn a_failed_push_to_the_token_server_activates_nothing() {
 #[test]
 fn a_server_add_that_stopped_after_its_row_is_finished_by_the_same_add_again() {
     use super::super::servers::{add, AddSpec};
+    use azlin_proto::placement::fixture;
     with_flaky_db(|ctl, _store| async move {
         ctl.apply_schema().await.unwrap();
         let slug = super::super::profiles::slugs()[0].to_string();
         super::super::profiles::register(&ctl, std::slice::from_ref(&slug), false)
+            .await
+            .unwrap();
+        // a cluster has its map key before its first server: the node.toml names the root key
+        let root = fixture::root();
+        super::super::map::key_init_with(&ctl, "trial", super::super::map::Root::Open(&root))
             .await
             .unwrap();
         let cfg = super::super::config::CtlConfig::default();

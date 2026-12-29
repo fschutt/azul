@@ -360,7 +360,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("map draft").on(MAP),
     change("map key init").on(MAP),
     read("map key show"),
-    change("map key rotate").on(MAP),
+    change("map key rotate").on(MAP).plan(),
     change("server add").on(SERVER).plan(),
     read("server status"),
     change("server confirm").on(MAP).plan(),

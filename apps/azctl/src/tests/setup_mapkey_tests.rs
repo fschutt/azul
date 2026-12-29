@@ -21,7 +21,7 @@ fn the_key_is_done_when_this_computer_holds_the_newest_generation() {
 fn making_and_replacing_the_key_are_planned() {
     let make = SetupCall::MapKeyInit { dry_run: true };
     assert_eq!(crate::setup::change_args(&make), ["setup", "map-key-init"]);
-    let replace = SetupCall::MapKeyRotate { cluster: "eu1".to_string(), dry_run: false };
+    let replace = SetupCall::MapKeyRotate { dry_run: false };
     let words = replace.args();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     assert_eq!(SetupCall::of_args(&words[1..]), Some(replace));

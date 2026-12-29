@@ -37,8 +37,8 @@ pub enum SetupCall {
     Encryption,
     /// The environment's first cluster-map key.
     MapKeyInit { dry_run: bool },
-    /// The cluster-map key's next generation, `cluster`'s published map signed again.
-    MapKeyRotate { cluster: String, dry_run: bool },
+    /// The cluster-map key's next generation; the published maps and the price lists are signed again.
+    MapKeyRotate { dry_run: bool },
     /// A setting of azctl's configuration.
     ConfigSet { key: String, value: String },
     /// This computer's GitHub token for the image build (in the secret).
@@ -204,13 +204,7 @@ impl SetupCall {
             "secrets-set" if rest.is_empty() => SetupCall::SecretsSet,
             "encryption" if rest.is_empty() => SetupCall::Encryption,
             "map-key-init" => SetupCall::MapKeyInit { dry_run: f(&[], &PLANNED)?.dry_run()? },
-            "map-key-rotate" => {
-                let f = f(&["--cluster"], &PLANNED)?;
-                SetupCall::MapKeyRotate {
-                    cluster: f.value("--cluster").unwrap_or_default().to_string(),
-                    dry_run: f.dry_run()?,
-                }
-            }
+            "map-key-rotate" => SetupCall::MapKeyRotate { dry_run: f(&[], &PLANNED)?.dry_run()? },
             "config-set" => {
                 let f = f(&["--key", "--value"], &[])?;
                 SetupCall::ConfigSet {
@@ -333,12 +327,7 @@ impl SetupCall {
                 return planned(w, *dry_run);
             }
             SetupCall::SecretSet { key } => add(&mut w, "--key", key),
-            SetupCall::MapKeyRotate { cluster, dry_run } => {
-                if !cluster.is_empty() {
-                    add(&mut w, "--cluster", cluster);
-                }
-                return planned(w, *dry_run);
-            }
+            SetupCall::MapKeyRotate { dry_run } => return planned(w, *dry_run),
             SetupCall::ConfigSet { key, value } => {
                 add(&mut w, "--key", key);
                 add(&mut w, "--value", value);
@@ -514,9 +503,7 @@ impl SetupCall {
             SetupCall::SecretsSet => api::setup_secrets_set(io, env).map(Answer::Action),
             SetupCall::Encryption => api::setup_encryption(io, env).map(|d| body(SetupBody::Encryption(d))),
             SetupCall::MapKeyInit { dry_run } => api::setup_map_key_init(io, env, *dry_run).map(Answer::Action),
-            SetupCall::MapKeyRotate { cluster, dry_run } => {
-                api::setup_map_key_rotate(io, env, cluster, *dry_run).map(Answer::Action)
-            }
+            SetupCall::MapKeyRotate { dry_run } => api::setup_map_key_rotate(io, env, *dry_run).map(Answer::Action),
             SetupCall::ConfigSet { key, value } => api::setup_config_set(io, key, value).map(Answer::Action),
             SetupCall::CiToken => api::setup_ci_token(io).map(Answer::Action),
             SetupCall::CiBuild { tag, profile, dry_run } => {

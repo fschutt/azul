@@ -84,8 +84,15 @@ Every secret once, after the change to P-384 with ML-KEM-1024: [CHANGE-SECRETS.m
 
 **Ceremonies** (after unit S12):
 - **Map key**: `azctl map key rotate --root-file <file>`. The cluster's root key vouches for the new key, and AzCtl signs
-  the current map again with it. The old key signs for one more day. Nodes and apps know the root key by its name, so
-  they take the new key without an update. The same command helps when the map key was stolen or lost.
+  the current map of every cluster and every price list again with it. The old key signs for one more day. Nodes and apps
+  know the root key by its name, so they take the new key without an update. The same command helps when the map key was
+  stolen or lost.
+  - When the key was stolen, the thief may have published a map or a price list. `--dry-run` shows everything that was not
+    signed on your computer. If it is right, add the `--plan-hash` that the plan prints. If it is not, use
+    `--leave-unread`: AzCtl signs the rest. Then correct the map and publish it within a day (`azctl map plan`,
+    `azctl map apply`).
+  - A run that was cut off is started again with the same command. It goes on with the key it has made. It says that it makes
+    no new key: if that key was stolen too, run the command once more.
 - **Payments key**: `azctl keys rotate payments`. The new public half goes into `ctl` signed with the map key; the
   metadata groups accept entitlements under both keys for a week, then only the new one.
 - **Release key**: as RELEASES.md says.

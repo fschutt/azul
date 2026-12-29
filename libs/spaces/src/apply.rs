@@ -43,7 +43,7 @@ use crate::kind::{HistoryMode, SpaceKind};
 use crate::ops::{RekeyReason, SpaceOp, SpaceOpName};
 use crate::proposal::SpaceProposal;
 use crate::role::{role_caps, SpaceRole};
-use crate::state::{Authority, Core, EntryRecord, SpaceRow, SpaceState, Window};
+use crate::state::{Authority, Core, EntryRecord, Raised, SpaceRow, SpaceState, Window};
 
 /// An entry the permission check admitted: the witness `apply` takes. Only `admit` makes one (the
 /// constructor is crate-private; there is no `Clone`, `Default` or `From`).
@@ -433,19 +433,16 @@ fn close_window(state: &mut SpaceState, grantee: &Grantee, until: ChainSeq) {
     }
 }
 
-/// Makes a rekey due for `reason` unless it is already due for that reason or a worse one.
-fn raise_due(state: &mut SpaceState, reason: RekeyReason, out: &mut SpaceEffects) {
-    let raised = match state.rekey_due {
-        Some(old) => reason > old,
-        None => true,
-    };
-    if raised {
-        state.rekey_due = Some(reason);
+/// Makes a rekey due. The obligation says so unless it was due already for that reason or a worse one.
+fn raise_due(state: &mut SpaceState, raised: Raised, out: &mut SpaceEffects) {
+    let reason = raised.reason;
+    if state.rekey_due().is_none_or(|old| reason > old) {
         out.obligations.push(Obligation::RekeyDue {
             space: state.id,
             reason,
         });
     }
+    state.due.push(raised);
 }
 
 /// Applies an admitted entry to the state, once, in order.
@@ -531,6 +528,11 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             mode,
             current,
         } => {
+            let due = |reason| Raised {
+                since: now,
+                grantee,
+                reason,
+            };
             let was_active = before.filter(Grant::is_active);
             let old_reads = was_active.as_ref().is_some_and(Grant::reads);
             let old_manager = was_active
@@ -564,7 +566,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                 match mode {
                     HistoryMode::Full => {
                         if mutant!("spaces_forward_style_grant_in_full") {
-                            raise_due(state, RekeyReason::Joiner, &mut out);
+                            raise_due(state, due(RekeyReason::Joiner), &mut out);
                         } else if !mutant!("spaces_grant_wrap_missing") {
                             out.wraps.push(WrapNeed {
                                 to: grantee,
@@ -574,7 +576,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                     }
                     HistoryMode::Forward => {
                         if !mutant!("spaces_forward_grant_no_rekey_due") {
-                            raise_due(state, RekeyReason::Joiner, &mut out);
+                            raise_due(state, due(RekeyReason::Joiner), &mut out);
                         }
                     }
                 }
@@ -591,7 +593,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             // it does not (section 5.6).
             let stops_writing = old_writes && !new_writes;
             if (stops_reading || stops_writing) && !mutant!("spaces_revoke_no_rekey_due") {
-                raise_due(state, RekeyReason::Removal, &mut out);
+                raise_due(state, due(RekeyReason::Removal), &mut out);
             }
         }
         Plan::Revoke {
@@ -616,7 +618,12 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                     });
                 }
                 if !mutant!("spaces_revoke_no_rekey_due") {
-                    raise_due(state, RekeyReason::Removal, &mut out);
+                    let ended = Raised {
+                        since: now,
+                        grantee,
+                        reason: RekeyReason::Removal,
+                    };
+                    raise_due(state, ended, &mut out);
                 }
             }
         }
@@ -669,12 +676,9 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                 space: state.id,
                 epoch: next,
             });
-            let was_due = if mutant!("spaces_rekey_keeps_due") {
-                None
-            } else {
-                state.rekey_due.take()
-            };
-            if was_due.is_some() {
+            let was_due = !state.due.is_empty() && !mutant!("spaces_rekey_keeps_due");
+            if was_due {
+                state.due.clear();
                 out.obligations
                     .push(Obligation::RekeyCleared { space: state.id });
             }
