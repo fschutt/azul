@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 
 use super::account::{Account, Around, Home, Move};
 use super::names::{Bucket, Place, Shelf};
+use super::room::Used;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
 use crate::s3d::placed::{self, BodyWritten};
@@ -105,8 +106,7 @@ pub trait Store: Send + Sync + 'static {
     /// Waits for a place among the bodies that move at the same time. `None`: there is none now.
     fn turn(&self, bucket: &Bucket, way: Way) -> impl Future<Output = Option<Self::Turn>> + Send;
 
-    /// The bytes that count against the quota of the account.
-    fn used(&self, bucket: &Bucket) -> impl Future<Output = Result<u64, NodeError>> + Send;
+    fn used(&self, bucket: &Bucket) -> impl Future<Output = Result<Used, NodeError>> + Send;
 
     fn row(
         &self,
@@ -284,8 +284,8 @@ impl Store for NodeStore {
         place.await.ok().flatten()
     }
 
-    async fn used(&self, bucket: &Bucket) -> Result<u64, NodeError> {
-        let used = self.node.quota_count(bucket.as_str()).await;
+    async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
+        let used = self.node.quota_used(bucket.as_str()).await;
         used.map_err(|why| NodeError::Internal(why.to_string()))
     }
 

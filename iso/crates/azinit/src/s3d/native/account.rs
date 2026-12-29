@@ -4,13 +4,13 @@
 //! The rows of the control database say it, and one table says what each state allows
 //! ([`DriveAccess::permits`]). The old door goes by the same table.
 
-use azlin_proto::control::{Bucket as Row, BucketOp, DriveAccess, ReadOnlyWhy, INDEX_OBJECT_MAX};
-use azlin_proto::raft::QuotaCheck;
+use azlin_proto::control::{Bucket as Row, BucketOp, DriveAccess, ReadOnlyWhy};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::LeaderTime;
+use azlin_wire::verbs::ObjectClass;
 
 use super::answer::Refused;
-use crate::s3d::s3::auth::index_quota;
+use super::room::Room;
 
 /// Which server has the account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,18 +55,17 @@ pub enum Writes {
     /// The pieces of files.
     Files,
     /// The head, an entry of the log, a checkpoint. To delete a file on an encrypted drive is to write
-    /// these, so an unpaid account may still do it, within an allowance.
+    /// these, so an account that is full or unpaid may still do it ([`Room`]).
     Index,
 }
 
 impl Writes {
-    /// What an upload of `length` bytes is at most, before it has a name.
+    /// What an object of this class is.
     #[must_use]
-    pub const fn of_length(length: u64) -> Writes {
-        if length <= INDEX_OBJECT_MAX {
-            Writes::Index
-        } else {
-            Writes::Files
+    pub const fn of(class: ObjectClass) -> Writes {
+        match class {
+            ObjectClass::Pack | ObjectClass::Drop => Writes::Files,
+            ObjectClass::Repository => Writes::Index,
         }
     }
 
@@ -142,20 +141,20 @@ impl Account {
         self.deletes_from
     }
 
-    /// The most bytes that the account may hold after this write. The leader of the metadata group makes this
-    /// number again out of its own rows; the one here refuses an upload before its body was sent.
+    /// How much the account may hold after this write. The leader of the metadata group asks that again with its
+    /// own rows; here it refuses an upload before its body was sent.
     ///
     /// # Errors
     /// The account takes no such write.
-    pub fn room(&self, writes: Writes) -> Result<QuotaCheck, Refused> {
+    pub fn room(&self, writes: Writes) -> Result<Room, Refused> {
         self.may(writes.op())?;
-        let quota = QuotaCheck::of_quota(Some(self.quota));
-        match (self.may(BucketOp::Write), self.frozen_at) {
-            (Ok(()), _) => Ok(quota),
-            // it takes only the index, and that within an allowance beyond what it held
-            (Err(_), Some(frozen_at)) => Ok(index_quota(quota, frozen_at)),
+        let plan = self.quota;
+        match (writes, self.may(BucketOp::Write), self.frozen_at) {
+            (Writes::Files, _, _) => Ok(Room::Plan { plan }),
+            (Writes::Index, Ok(()), _) => Ok(Room::PlanAndMore { plan }),
+            (Writes::Index, Err(_), Some(held)) => Ok(Room::HeldAndMore { held, plan }),
             // what it held is not written down yet
-            (Err(held), None) => Err(held),
+            (Writes::Index, Err(why), None) => Err(why),
         }
     }
 }

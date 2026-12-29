@@ -44,6 +44,7 @@ fn put(body: &[u8]) -> PackPut {
         length: ObjectLength::new(body.len() as u64).unwrap(),
         hash,
         map: MapEpoch::FIRST,
+        class: ObjectClass::Pack,
     }
 }
 

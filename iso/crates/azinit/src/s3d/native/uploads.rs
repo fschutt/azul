@@ -16,7 +16,7 @@ use std::time::Duration;
 use azlin_content::{PackId, PackName};
 use azlin_regbase::SpaceId;
 use azlin_wire::ids::{ObjectName, UploadId};
-use azlin_wire::verbs::PackCommitAnswer;
+use azlin_wire::verbs::{ObjectClass, PackCommitAnswer};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
@@ -31,6 +31,8 @@ pub struct Upload {
     pub who: Who,
     pub space: SpaceId,
     pub pack: PackId,
+    /// Of which class its name will be. It got its room for that.
+    pub class: ObjectClass,
     pub hash: PackName,
     /// Whoever commits or cancels it holds this until the metadata group has answered. So of two that come at the
     /// same time the second one sees what became of the first.

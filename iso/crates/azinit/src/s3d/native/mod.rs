@@ -12,7 +12,8 @@
 //! - [`between`] has the types in which they talk, so that each can be a program of its own.
 //! - [`settings`] is what the door is started with.
 //!
-//! What the verbs share: [`credential`] checks who somebody is and [`account`] what his account may do.
+//! What the verbs share: [`credential`] checks who somebody is, [`account`] what his account may do, and [`room`]
+//! how much it may hold.
 //! [`names`] and [`mark`] say how an object is called in the store, [`uploads`] and [`commit`] bring one there.
 //! [`answer`] and [`reply`] are the way back to the client, and [`store`] is all that they know of the node.
 
@@ -30,6 +31,7 @@ pub mod names;
 pub mod objects;
 pub mod packs;
 pub mod reply;
+pub mod room;
 pub mod session;
 pub mod settings;
 pub mod store;

@@ -31,6 +31,8 @@ fn hash(value: &[u8]) -> HeadHash {
     HeadValue::new(value.to_vec()).hash()
 }
 
+const NEVER: HeadNow = HeadNow::Never { restores: RESTORES };
+
 fn at(number: u64, value: &[u8]) -> HeadNow {
     HeadNow::At {
         number: HeadNumber::new(number).unwrap(),
@@ -55,7 +57,7 @@ fn conflict(head: HeadNow) -> Refusal {
 async fn a_head_begins_at_one_and_rises_by_one() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    assert_eq!(read(&bed, &alice).await, (HeadNow::Never, vec![]));
+    assert_eq!(read(&bed, &alice).await, (NEVER, vec![]));
     let values: [&[u8]; 3] = [b"the first", b"the second", b"the third"];
     let mut expected = Expected::Never;
     for (value, number) in values.into_iter().zip(1..) {
@@ -122,7 +124,7 @@ async fn the_number_and_the_hash_both_have_to_be_right() {
     let bed = Bed::new();
     let alice = bed.alice().await;
     let got = bed.ask(&alice, cas(on(1, value)), b"mine").await;
-    assert_eq!(got.refused(), conflict(HeadNow::Never));
+    assert_eq!(got.refused(), conflict(NEVER));
     assert!(got.body.is_empty());
 }
 
@@ -199,5 +201,5 @@ async fn each_space_has_a_head_of_its_own() {
     };
     let got = bed.ask(&alice, there, b"over there").await;
     got.done::<HeadCasAnswer>();
-    assert_eq!(read(&bed, &alice).await, (HeadNow::Never, vec![]));
+    assert_eq!(read(&bed, &alice).await, (NEVER, vec![]));
 }
