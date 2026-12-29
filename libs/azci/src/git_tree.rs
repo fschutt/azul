@@ -28,6 +28,9 @@ pub struct Limits {
     pub entries: usize,
     /// How deep a folder lies.
     pub depth: usize,
+    /// The bytes of all paths and of the targets of all links: what the list takes in memory. Folders that are the same object are one in the pack, and here
+    /// each has its own paths.
+    pub list: usize,
     /// The bytes of a path.
     pub path: usize,
     /// The bytes of one file.
@@ -42,7 +45,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { entries: 1_000_000, depth: 128, path: 2_048, file: 512 << 20, files: 32 << 30, links: 4 << 20, time: Duration::from_secs(300) }
+        Limits { entries: 1_000_000, depth: 128, list: 256 << 20, path: 2_048, file: 512 << 20, files: 32 << 30, links: 4 << 20, time: Duration::from_secs(300) }
     }
 }
 
@@ -84,6 +87,7 @@ pub enum Refused {
     /// Following the links of the commit takes too long.
     LinksTooLong(usize),
     TooLate(Duration),
+    ListTooLarge(usize),
     /// `.gitmodules`, `.gitattributes` or `.gitignore` as a link: git reads through none of them.
     LinkedSettings(String),
     TooMany(usize),
@@ -117,6 +121,7 @@ impl fmt::Display for Refused {
             Refused::LinkOut { path, target } => write!(to, "the link {:?} can lead out of the repository, to {:?}", shown(path), shown(target)),
             Refused::LinksTooLong(most) => write!(to, "the links of the commit lead over each other for more than {most} bytes"),
             Refused::TooLate(time) => write!(to, "the list of the files of the commit was not read in {} s", time.as_secs()),
+            Refused::ListTooLarge(most) => write!(to, "the names of the files of the commit have more than {most} bytes"),
             Refused::LinkedSettings(path) => write!(to, "{:?} is a link, and git reads it only as a file", shown(path)),
             Refused::TooMany(most) => write!(to, "the commit has more than {most} files and folders"),
             Refused::TooDeep { path, most } => write!(to, "{:?} lies more than {most} folders deep", shown(path)),
@@ -260,6 +265,11 @@ impl Tree {
     fn below(objects: &Objects, top: Id, limits: &Limits, is_windows: bool) -> Result<Tree, Refused> {
         let until = Instant::now() + limits.time;
         let in_time = || if Instant::now() < until { Ok(()) } else { Err(Refused::TooLate(limits.time)) };
+        let mut list = 0;
+        let mut listed = |text: &str| {
+            list += text.len();
+            if list > limits.list { Err(Refused::ListTooLarge(limits.list)) } else { Ok(()) }
+        };
         let mut found = BTreeMap::new();
         let (mut count, mut bytes) = (0usize, 0u64);
         let mut folders = vec![(String::new(), top, 0usize)];
@@ -283,6 +293,7 @@ impl Tree {
                 if path.len() > limits.path {
                     return Err(Refused::TooLong { path, most: limits.path });
                 }
+                listed(&path)?;
                 let id = Id::of(entry.oid.to_owned());
                 let mode = entry.mode.value();
                 let mut file = |id: Id, path: &str| {
@@ -312,7 +323,9 @@ impl Tree {
                             return Err(Refused::LinkedSettings(path));
                         }
                         let target = objects.read(id, ObjectKind::Blob, LONGEST_TARGET, &path)?;
-                        What::Link(String::from_utf8(target).map_err(|_| Refused::Name { path: path.clone(), what: BadName::NotUtf8 })?)
+                        let target = String::from_utf8(target).map_err(|_| Refused::Name { path: path.clone(), what: BadName::NotUtf8 })?;
+                        listed(&target)?;
+                        What::Link(target)
                     }
                     0o160_000 => What::Module(id),
                     mode => return Err(Refused::Mode { path, mode }),

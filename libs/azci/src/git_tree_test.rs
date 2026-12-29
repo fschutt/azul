@@ -163,7 +163,7 @@ fn a_commit_over_a_limit_is_refused() {
     let bed = Bed::new("tree-limits");
     let objects = empty(&bed);
     let (small, large) = (blob(&objects, b"x"), blob(&objects, &[b'x'; 1000]));
-    let limits = Limits { entries: 50, depth: 3, path: 20, file: 900, files: 5, links: 100, time: Duration::from_secs(60) };
+    let limits = Limits { entries: 50, depth: 3, list: 1_000, path: 20, file: 900, files: 5, links: 100, time: Duration::from_secs(60) };
     let judge = |top| Tree::below(&objects, top, &limits, false);
     let one = folder(&objects, &[("100644", b"a", small)]);
     let mut deep = one;
@@ -179,6 +179,18 @@ fn a_commit_over_a_limit_is_refused() {
     assert_eq!(judge(ten(small, "100644")), Err(Refused::AllTooLarge(5)));
     let nothing = folder(&objects, &[]);
     assert_eq!(judge(ten(ten(nothing, "40000"), "40000")), Err(Refused::TooMany(50)));
+}
+
+#[test]
+fn folders_that_are_one_object_count_each_with_its_paths() {
+    let bed = Bed::new("tree-list");
+    let objects = empty(&bed);
+    let one = folder(&objects, &[("120000", b"l", blob(&objects, b"f"))]);
+    let top = folder(&objects, &[("40000", b"a", one), ("40000", b"b", one)]);
+    let below = |list: usize| Tree::below(&objects, top, &Limits { list, ..Limits::default() }, false).map(|tree| tree.0.len());
+    // `a`, `a/l`, `b`, `b/l`, and the target `f` of both links
+    assert_eq!(below(10), Ok(2));
+    assert_eq!(below(9), Err(Refused::ListTooLarge(9)));
 }
 
 #[test]
