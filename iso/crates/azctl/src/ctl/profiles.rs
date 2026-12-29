@@ -38,6 +38,7 @@ macro_rules! profile {
 
 /// Every profile, sorted by slug.
 pub const PROFILES: &[ProfileSource] = &[
+    profile!("kvm-arm64-v82-virtio"),
     profile!("kvm-x86-v3-virtio"),
     profile!("qemu-arm64-v80-virtio"),
     profile!("qemu-x86-v1-virtio"),
@@ -608,8 +609,8 @@ mod tests {
         }
     }
 
-    /// The decided profiles of 2026-10-21: the VMs from today's fragments, the overflow block's
-    /// KVM virtual servers and the T640 as drafts until a capture confirms them.
+    /// The decided profiles: the VMs from today's fragments, a rented ARM server as it was read, the
+    /// overflow block's KVM virtual servers and the T640 as drafts until a capture confirms them.
     #[test]
     fn the_shipped_profiles_are_the_decided_ones_with_the_drafts_marked() {
         let drafts: Vec<(&str, bool)> = all()
@@ -625,6 +626,7 @@ mod tests {
         assert_eq!(
             drafts,
             [
+                ("kvm-arm64-v82-virtio", false),
                 ("kvm-x86-v3-virtio", true),
                 ("qemu-arm64-v80-virtio", false),
                 ("qemu-x86-v1-virtio", false),
@@ -671,6 +673,55 @@ mod tests {
             merged_fragment(Arch::Arm64, &["t640-x86-v4-xfs12disk"]).is_err(),
             "another arch"
         );
+    }
+
+    /// Every image has a screen by itself: the options stand in the platform's file, not in a profile's.
+    /// They came with the profile of the one server that had a screen, and an image without that profile
+    /// left the screen dark. With `SYSFB_SIMPLEFB` the drivers here get no picture from the firmware.
+    #[test]
+    fn every_image_has_a_screen_without_any_profile() {
+        let x86 = [
+            "VT",
+            "VT_CONSOLE",
+            "VGA_CONSOLE",
+            "FB",
+            "FB_EFI",
+            "FRAMEBUFFER_CONSOLE",
+        ];
+        let arm64 = [
+            "VT",
+            "VT_CONSOLE",
+            "DRM",
+            "DRM_VIRTIO_GPU",
+            "DRM_VIRTIO_GPU_KMS",
+            "DRM_FBDEV_EMULATION",
+            "DRM_EFIDRM",
+            "FRAMEBUFFER_CONSOLE",
+        ];
+        for (name, platform, wanted) in [
+            ("x86", X86_CONFIG, &x86[..]),
+            ("arm64", ARM64_CONFIG, &arm64[..]),
+        ] {
+            let (text, set) = merge_parts(&[
+                ("common.config".to_string(), COMMON_CONFIG),
+                (name.to_string(), platform),
+            ])
+            .unwrap();
+            for option in wanted {
+                assert_eq!(
+                    set.get(*option).map(String::as_str),
+                    Some("y"),
+                    "{name}: {option}"
+                );
+            }
+            // the letters are the kernel's: no program draws on the screen itself
+            assert_eq!(
+                set.get("FB_DEVICE").map(String::as_str),
+                Some("n"),
+                "{name}"
+            );
+            assert!(!text.contains("CONFIG_SYSFB_SIMPLEFB=y"), "{name}");
+        }
     }
 
     /// pstore is in a menu of its own in the kernel's options. Without `MISC_FILESYSTEMS` its two options

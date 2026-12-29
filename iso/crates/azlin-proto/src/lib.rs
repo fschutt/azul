@@ -205,9 +205,17 @@ mod units_gate_tests;
 #[path = "tests/usage_tests.rs"]
 mod usage_tests;
 
-/// The crate version, which is also the node release version in phase 0.
+/// The release that this program is. A program inside an image has the image's version (`v1.2.0`), which
+/// `azctl build` gives to the compiler as `AZLIN_IMAGE_VERSION`; any other has the crate's.
+///
+/// A node compares it with the release that its row asks for. With the crate's version in the image
+/// (`0.1.0`, whatever the release was) a node never found itself on the release it had just taken: it took
+/// the same one again every day, and a rollout waited for it without end.
 pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    match option_env!("AZLIN_IMAGE_VERSION") {
+        Some(image) if !image.is_empty() => image,
+        _ => env!("CARGO_PKG_VERSION"),
+    }
 }
 
 /// Fills `buf` from the OS random source (on wasm32: `crypto.getRandomValues`). It does not fail

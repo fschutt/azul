@@ -178,8 +178,8 @@ build_kernel() { # image slug
 }
 
 cmdline() {
-  # The image's built-in line, the same for every machine of the arch: a server's consoles come from its
-  # profile's boot_args through the boot loader (limine.conf on its ESP), a VM's from QEMU's -append.
+  # The image's built-in line, the same for every machine of the arch: a server's consoles come from the boot
+  # loader (image/limine.conf names them all), a VM's from QEMU's -append.
   # watchdog.stop_on_reboot=0: the watchdog core leaves the hardware timer running into a kexec, so a new
   # kernel that hangs is reset into the cold-boot default slot (REVIEW-INIT-2026-10.md I2)
   echo "panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0"
@@ -188,33 +188,53 @@ cmdline() {
 # ---------------------------------------------------------------------------------------------------
 # Limine, ISOs, disk images
 # ---------------------------------------------------------------------------------------------------
-prepare_limine() {
+limine_dir() { # x86 | arm64: where the boot loader for this processor is installed
+  case "$1" in
+    x86) echo "$WORK/limine" ;;
+    *) echo "$WORK/limine-$1" ;;
+  esac
+}
+
+# The boot loader for one processor. Each is built by itself: a medium for ARM64 carries nothing for x86, and
+# the bytes for x86 do not depend on whether ARM64 is built too.
+prepare_limine() { # x86 | arm64
+  local into src starts tool l
+  into="$(limine_dir "$1")"
+  src="$into-src"
+  case "$1" in
+    x86) starts="--enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd" ;;
+    # an ARM64 server has no BIOS: it is started by UEFI only
+    arm64) starts="--enable-uefi-aarch64 --enable-uefi-cd" ;;
+    *) echo "limine: no start for the processor $1" >&2; exit 2 ;;
+  esac
   need_input "limine-$LIMINE_VERSION.tar.gz" "$LIMINE_SHA256"
-  if [ ! -x "$WORK/limine/bin/limine" ]; then
+  if [ ! -x "$into/bin/limine" ]; then
     # Limine's configure takes clang, ld.lld and llvm-{objcopy,objdump,readelf} unless told
     # otherwise (TOOLCHAIN_FOR_TARGET); a runner with clang but without lld failed here (iso.yml
     # run 37380817745: "ld.lld invalid, set LD_FOR_TARGET")
     for tool in clang ld.lld llvm-objcopy llvm-objdump llvm-readelf nasm; do
       command -v "$tool" >/dev/null || { echo "Limine needs $tool: apt-get install clang lld llvm nasm (image/Dockerfile has them)" >&2; exit 1; }
     done
-    log "building limine $LIMINE_VERSION"
-    rm -rf "$WORK/limine-src" && mkdir -p "$WORK/limine-src"
-    tar -xzf "$CACHE/limine-$LIMINE_VERSION.tar.gz" -C "$WORK/limine-src" --strip-components=1
-    (cd "$WORK/limine-src" && ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd --prefix="$WORK/limine" > configure.log 2>&1 && make -j"$(nproc)" > make.log 2>&1 && make install > install.log 2>&1) || {
+    log "building limine $LIMINE_VERSION for $1"
+    rm -rf "$src" && mkdir -p "$src"
+    tar -xzf "$CACHE/limine-$LIMINE_VERSION.tar.gz" -C "$src" --strip-components=1
+    # shellcheck disable=SC2086 # $starts is a list of options
+    (cd "$src" && ./configure $starts --prefix="$into" > configure.log 2>&1 && make -j"$(nproc)" > make.log 2>&1 && make install > install.log 2>&1) || {
       for l in configure.log make.log install.log; do
-        [ -f "$WORK/limine-src/$l" ] && { echo "== limine $l (tail)"; tail -40 "$WORK/limine-src/$l"; }
+        [ -f "$src/$l" ] && { echo "== limine $l (tail)"; tail -40 "$src/$l"; }
       done
       exit 1
     }
   fi
 }
 
-build_images() { # image slug (x86: the media are BIOS + BOOTX64; arm64 media come with an ARM server)
-  local image="$1" kd="$OUT/images/$1"
+build_images() { # image slug
+  local image="$1" kd="$OUT/images/$1" arch
+  arch="$(image_arch "$image")"
   [ -f "$kd/kernel" ] || build_kernel "$image"
-  prepare_limine
-  bash "$ISO_DIR/image/mkiso.sh" "$kd/kernel" "$kd/iso" "$WORK/limine"
-  bash "$ISO_DIR/image/mkdisk.sh" "$kd/kernel" "$kd/disk.img.zst" "$WORK/limine"
+  prepare_limine "$arch"
+  bash "$ISO_DIR/image/mkiso.sh" "$arch" "$kd/kernel" "$kd/iso" "$(limine_dir "$arch")"
+  bash "$ISO_DIR/image/mkdisk.sh" "$arch" "$kd/kernel" "$kd/disk.img.zst" "$(limine_dir "$arch")"
 }
 
 build_data_blank() {
@@ -225,8 +245,8 @@ for i in "${IMAGES[@]}"; do
   mkdir -p "$OUT/images/$i"
   case "$WHAT" in
     kernels) build_kernel "$i" ;;
-    images) [ "$(image_arch "$i")" = arm64 ] || build_images "$i" ;;
-    all) build_kernel "$i"; [ "$(image_arch "$i")" = arm64 ] || build_images "$i" ;;
+    images) build_images "$i" ;;
+    all) build_kernel "$i"; build_images "$i" ;;
   esac
 done
 [ "$WHAT" = kernels ] || build_data_blank

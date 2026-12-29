@@ -6,26 +6,103 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-/// The kernel started init.
-pub const KERNEL: &str = "kernel";
-/// init has no node.toml yet and looks for it on every disk and at the metadata service; it gives the
-/// boot up with a reboot an hour in ([`crate::contract::exit::CONFIG_WAIT_DEADLINE`], X-NODE-INIT-AWAIT-1).
-pub const CONFIG: &str = "waiting-for-node-toml";
-/// The network is configured.
-pub const NET: &str = "net";
-/// The clock is set (or SNTP is off).
-pub const TIME: &str = "time";
-/// The data disks are mounted (or none were found).
-pub const DISKS: &str = "disks";
-/// s3d was started.
-pub const S3D_STARTED: &str = "s3d-started";
-/// s3d answers /health.
-pub const SERVING: &str = "serving";
-/// A shutdown, a restart or a kexec is under way.
-pub const STOPPING: &str = "stopping";
+use super::page::{Step, Warning};
 
-/// The status of this run of init. Every field goes into `boot.json` ([`json`]).
+/// How far a boot got. The word of each ([`Phase::word`]) is what `boot.json`, and with it Turso and
+/// AzCtl, have for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// The kernel started init.
+    Kernel,
+    /// init has no node.toml yet and looks for it on every disk and at the metadata service; it gives
+    /// the boot up with a reboot an hour in ([`crate::contract::exit::CONFIG_WAIT_DEADLINE`],
+    /// X-NODE-INIT-AWAIT-1).
+    Config,
+    /// The network is configured.
+    Net,
+    /// The clock is set (or SNTP is off).
+    Time,
+    /// The data disks are mounted (or none were found).
+    Disks,
+    /// s3d was started.
+    S3dStarted,
+    /// s3d answers /health.
+    Serving,
+    /// A shutdown, a restart or a kexec is under way.
+    Stopping,
+}
+
+/// The phases by the names the rest of init sets them with.
+pub const KERNEL: Phase = Phase::Kernel;
+pub const CONFIG: Phase = Phase::Config;
+pub const NET: Phase = Phase::Net;
+pub const TIME: Phase = Phase::Time;
+pub const DISKS: Phase = Phase::Disks;
+pub const S3D_STARTED: Phase = Phase::S3dStarted;
+pub const SERVING: Phase = Phase::Serving;
+pub const STOPPING: Phase = Phase::Stopping;
+
+impl Phase {
+    /// The word in `boot.json` and in Turso's `node_boot` table.
+    pub fn word(self) -> &'static str {
+        match self {
+            Phase::Kernel => "kernel",
+            Phase::Config => "waiting-for-node-toml",
+            Phase::Net => "net",
+            Phase::Time => "time",
+            Phase::Disks => "disks",
+            Phase::S3dStarted => "s3d-started",
+            Phase::Serving => "serving",
+            Phase::Stopping => "stopping",
+        }
+    }
+}
+
+/// What became of node.toml in this boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settings {
+    /// It is still looked for.
+    LookedFor,
+    /// It was found and read.
+    Read,
+    /// It was found, and it does not parse: s3d is not started with it.
+    Unreadable,
+}
+
+/// Whether s3d has answered in this boot. A phase alone does not say it: `s3d-started` is both the first
+/// start and the time after s3d stopped answering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Served {
+    NotYet,
+    Before,
+}
+
+/// The step that the screen names, from what the rest of init has said so far. node.toml is found
+/// between two phases: with the phase still at [`Phase::Config`], the network is what init is busy with.
+fn step(phase: Phase, settings: Settings, served: Served) -> Step {
+    match (phase, settings, served) {
+        (Phase::Stopping, _, _) => Step::Stopping,
+        (_, Settings::Unreadable, _) => Step::SettingsUnreadable,
+        (Phase::Kernel, Settings::LookedFor, _) => Step::Starting,
+        (Phase::Config, Settings::LookedFor, _) => Step::WaitingForSettings,
+        (Phase::Kernel | Phase::Config, Settings::Read, _) => Step::Network,
+        (Phase::Net | Phase::Time | Phase::Disks, Settings::LookedFor | Settings::Read, _) => {
+            Step::DisksAndClock
+        }
+        (Phase::S3dStarted, Settings::LookedFor | Settings::Read, Served::NotYet) => {
+            Step::StorageStarting
+        }
+        (Phase::S3dStarted, Settings::LookedFor | Settings::Read, Served::Before) => {
+            Step::NotAnswering
+        }
+        (Phase::Serving, Settings::LookedFor | Settings::Read, _) => Step::Running,
+    }
+}
+
+/// The status of this run of init. The fields down to `clock_ok` go into `boot.json` ([`json`]), the
+/// others are for the screen ([`for_screen`]).
 #[derive(Debug, Clone)]
 struct Status {
     /// From node.toml, once it is read ([`set_node`]). None before that.
@@ -35,9 +112,8 @@ struct Status {
     boot: String,
     /// Unix seconds when this run of init started.
     started_at: i64,
-    /// One of the phases above. The health poller moves it between [`S3D_STARTED`] and
-    /// [`SERVING`].
-    phase: &'static str,
+    /// The health poller moves it between [`S3D_STARTED`] and [`SERVING`].
+    phase: Phase,
     /// This binary's version.
     release: String,
     /// The boot slot from the kernel command line (`azlin.slot`). None when it is not set.
@@ -51,6 +127,22 @@ struct Status {
     last_error: Option<String>,
     /// Whether the clock was set: SNTP answered, or SNTP is off.
     clock_ok: bool,
+    settings: Settings,
+    served: Served,
+    /// Since when the start is at the step it is at ([`step`]).
+    step_since: Instant,
+    /// What s3d's start waits for, in `start.rs`'s words.
+    waits_for: Option<String>,
+    /// The crash whose record this boot found, scrubbed, at most 500 characters.
+    fault: Option<String>,
+    /// When `last_error` was set.
+    last_error_at: Option<Instant>,
+}
+
+impl Status {
+    fn step(&self) -> Step {
+        step(self.phase, self.settings, self.served)
+    }
 }
 
 /// None until [`init`] runs.
@@ -60,11 +152,24 @@ static STATUS: Mutex<Option<Status>> = Mutex::new(None);
 static DIRTY: AtomicBool = AtomicBool::new(false);
 
 fn update(f: impl FnOnce(&mut Status)) {
-    let mut g = STATUS.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(s) = g.as_mut() {
-        f(s);
+    if update_quietly(f) {
         DIRTY.store(true, Ordering::Relaxed);
     }
+}
+
+/// [`update`] of a field that only the screen shows: `boot.json` is not written again for it. Returns
+/// whether there is a status yet.
+fn update_quietly(f: impl FnOnce(&mut Status)) -> bool {
+    let mut g = STATUS.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(s) = g.as_mut() else {
+        return false;
+    };
+    let before = s.step();
+    f(s);
+    if s.step() != before {
+        s.step_since = Instant::now();
+    }
+    true
 }
 
 fn read<T>(f: impl FnOnce(&Status) -> T) -> Option<T> {
@@ -86,20 +191,88 @@ pub fn init(boot: &str, slot: Option<String>) {
         pending_unknown: false,
         last_error: None,
         clock_ok: false,
+        settings: Settings::LookedFor,
+        served: Served::NotYet,
+        step_since: Instant::now(),
+        waits_for: None,
+        fault: None,
+        last_error_at: None,
     });
     DIRTY.store(true, Ordering::Relaxed);
 }
 
-pub fn set_phase(phase: &'static str) {
-    update(|s| s.phase = phase);
+pub fn set_phase(phase: Phase) {
+    update(|s| {
+        s.phase = phase;
+        if phase == Phase::Serving {
+            s.served = Served::Before;
+        }
+    });
 }
 
-pub fn phase() -> &'static str {
+pub fn phase() -> Phase {
     read(|s| s.phase).unwrap_or(KERNEL)
 }
 
+/// node.toml was read, and it is the one of node `id`.
 pub fn set_node(id: u64) {
-    update(|s| s.node_id = Some(id));
+    update(|s| {
+        s.node_id = Some(id);
+        s.settings = Settings::Read;
+    });
+}
+
+/// node.toml was found, and it does not parse.
+pub fn settings_unreadable() {
+    update(|s| s.settings = Settings::Unreadable);
+}
+
+/// What s3d's start waits for now, for the screen.
+pub fn set_waits_for(why: &str) {
+    update_quietly(|s| {
+        if s.waits_for.as_deref() != Some(why) {
+            s.waits_for = Some(why.to_string());
+        }
+    });
+}
+
+/// A crash of this server whose record was found: of the kernel before this boot, or of an earlier run
+/// of init. The screen shows it until the next boot, whatever warnings come after it.
+pub fn note_fault(msg: &str) {
+    let clean = super::log::clean(msg);
+    update_quietly(|s| s.fault = Some(short(&clean)));
+}
+
+/// What the screen shows of the status (`screen.rs`).
+#[derive(Debug, Clone)]
+pub struct ForScreen {
+    pub version: String,
+    pub node: Option<u64>,
+    pub step: Step,
+    pub step_for: Duration,
+    pub waits_for: Option<String>,
+    pub fault: Option<String>,
+    pub warning: Option<Warning>,
+}
+
+/// The status for the screen now; none before [`init`].
+pub fn for_screen() -> Option<ForScreen> {
+    read(|s| ForScreen {
+        version: s.release.clone(),
+        node: s.node_id,
+        step: s.step(),
+        step_for: s.step_since.elapsed(),
+        waits_for: s.waits_for.clone(),
+        fault: s.fault.clone(),
+        warning: s
+            .last_error
+            .clone()
+            .zip(s.last_error_at)
+            .map(|(text, at)| Warning {
+                text,
+                ago: at.elapsed(),
+            }),
+    })
 }
 
 /// Whether `upgrade` ([`set_upgrade`]'s state) says this boot's release is pending its promotion: the
@@ -154,8 +327,15 @@ pub fn clock_ok() -> bool {
 
 /// Records init's newest warning (scrubbed already), cut to 500 characters.
 pub fn note_error(msg: &str) {
-    let short: String = msg.chars().take(500).collect();
-    update(|s| s.last_error = Some(short));
+    let short = short(msg);
+    update(|s| {
+        s.last_error = Some(short);
+        s.last_error_at = Some(Instant::now());
+    });
+}
+
+fn short(msg: &str) -> String {
+    msg.chars().take(500).collect()
 }
 
 /// Whether the status changed since the last call.
@@ -171,7 +351,7 @@ pub fn json(lines: u64, dropped: u64) -> Option<String> {
             "boot_id": s.boot,
             "started_at": s.started_at,
             "updated_at": crate::util::now(),
-            "phase": s.phase,
+            "phase": s.phase.word(),
             "release": s.release,
             "slot": s.slot,
             "upgrade": s.upgrade,
@@ -183,6 +363,10 @@ pub fn json(lines: u64, dropped: u64) -> Option<String> {
         .to_string()
     })
 }
+
+#[cfg(test)]
+#[path = "status_test.rs"]
+mod step_tests;
 
 #[cfg(test)]
 mod tests {
