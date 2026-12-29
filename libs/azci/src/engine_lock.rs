@@ -19,9 +19,10 @@
 //!
 //! - **An empty environment.** Each variable is set here or by the caller. A token in the environment of the azci service stays there.
 //! - **`PR_SET_NO_NEW_PRIVS`**, so a setuid program such as `sudo` gives it no rights, and only the open files 0, 1 and 2.
-//! - **File rules (Landlock).** It reads the system libraries and what `read` lists, writes what `write` lists, and can execute one file of the disk: the engine.
-//!   Opening `node.key` ends with `EACCES`. Each folder is opened once: azci looks where the open folder really lies, refuses one that leads to its keys
-//!   ([`Kept`]), and makes the rule for that same open folder, so a link that a step puts there in between opens nothing more.
+//! - **File rules (Landlock).** It reads the system libraries and what `read` lists, writes what `write` lists, and can execute two files of the disk: the
+//!   engine, and the loader that the system starts in front of it. Opening `node.key` ends with `EACCES`. Each folder is opened once: azci looks where the
+//!   open folder really lies, refuses one that leads to its keys ([`Kept`]), and makes the rule for that same open folder, so a link that a step puts there
+//!   in between opens nothing more.
 //! - **One file by name.** A job can name a file outside of its folders, for example with `--use ./tool.webc`. It gets that file only when it is a package
 //!   of Wasmer, so `--use ~/.netrc` starts no engine.
 //! - **A system call filter (seccomp)**, `azlin_syscalls::Who::CiEngine`. `fork`, `ptrace`, `unshare` or an `AF_PACKET` socket end with an error, and
@@ -42,8 +43,10 @@
 //! Known gaps:
 //!
 //! - It can read the files below `/usr/lib` and the machine-wide files of `/proc`, such as `/proc/meminfo`.
-//! - It may make a file in memory (`memfd_create`), for guests whose processes share memory, as those of PostgreSQL do. Landlock has no rule for a file
-//!   without a path, so an engine that was broken out of could execute one. That program has the same lock and can do no more than the engine could.
+//! - An engine that was broken out of can start another program: the loader starts any program that it can read, for example one in the folder of the job,
+//!   and Landlock has no rule for a file in memory (`memfd_create`, open for guests whose processes share memory, as those of PostgreSQL do). That program
+//!   has the same lock and can do no more than the engine could.
+//! - Without cgroups azci adds up the memory of a job from its processes, and a file in memory that no process has mapped is in none of them.
 //! - A step that has hosts and no door (a JavaScript action without one, a package from the registry of Wasmer) may send UDP to any address, because it
 //!   asks the DNS itself: a seccomp filter sees no addresses, and Landlock has no UDP rules. A step with a door has TCP only, and one without a network
 //!   has no internet sockets.

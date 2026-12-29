@@ -21,8 +21,8 @@
 //! | `functions-N/p-M` | a host and all its sandboxes; one of them ends, not all | the same |
 //!
 //! A host compiles the program of its sandboxes before the first one is there. A sandbox has no group of its own: it sets limits for itself ([`crate::sys::split::limit_memory`]). They do not count a file in
-//! memory, but no file of such a process can grow at all ([`crate::sys::split::limit_files`]). Shared memory without a file counts for neither; the
-//! engine asks for none.
+//! memory, but no file of such a process can grow at all ([`crate::sys::split::limit_files`]). Shared memory counts for neither, and a sandbox gets none: the
+//! engine makes it with `memfd_create`, which is closed there (`[last]` in `libs/syscalls/src/engine.txt`).
 
 use std::{
     collections::BTreeMap,
