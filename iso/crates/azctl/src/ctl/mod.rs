@@ -1834,15 +1834,6 @@ pub enum PricesCmd {
         #[command(subcommand)]
         cmd: CompetitorsCmd,
     },
-    /// Take rows out of the control database that count for nobody, because their signature is wrong or the map key under it was
-    /// replaced. `prices show` names them. A row that counts stays, and so does one that was signed on this computer.
-    RemoveRefused {
-        /// The rows, such as `price_ladders:3`.
-        #[arg(required = true)]
-        names: Vec<String>,
-        #[arg(long)]
-        dry_run: bool,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -9070,11 +9061,6 @@ async fn run(
                             )
                         })
                     })?;
-                }
-                PricesCmd::RemoveRefused { names, dry_run } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let a = signed_lists::remove_refused(&ctl, &e, &names, yes, dry_run).await?;
-                    out::emit(&a, done)?;
                 }
                 PricesCmd::Schedule {
                     from_version,

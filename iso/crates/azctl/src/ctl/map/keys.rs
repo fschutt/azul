@@ -403,7 +403,8 @@ async fn insert_key_row(ctl: &Ctl, r: &KeyRow) -> anyhow::Result<()> {
 /// first, a run cut off before the keychain write left nodes trusting a generation whose
 /// private half existed nowhere; once the old one retired (24 h) no map could be signed, and
 /// the re-run collided on the row. A run cut off after the publish is finished by the next
-/// one: the row of N+1 is there and the kept key is its key.
+/// one: the row of N+1 is there and the kept key is its key. The same when another computer made
+/// N+1 and the operator has copied its entry `<env>/map-key-g<N+1>` here.
 ///
 /// This computer remembers that a rotation has begun ([`Seen::rotation_begins`]) only when it has the key in hand, right before it
 /// takes it as its own. A run that found no key leaves nothing behind. Else the next rotation would take a key for its own that was
@@ -425,8 +426,12 @@ pub async fn key_rotate_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Re
         Some(old) => {
             let trust = trust_from(ctl, &old.root()).await?;
             match trust.trusted().last().filter(|newest| newest.gen > old.gen) {
-                // a rotation cut off after its publish: its kept key is the published one
-                Some(newest) => kept_key(env, newest.gen, &newest.key.map_key_id())?,
+                // no further key is made: the published one is in this keychain, or this ends here
+                Some(newest) => {
+                    let next = kept_key(env, newest.gen, &newest.key.map_key_id())?;
+                    keep(&kept_key_name(env, old.gen), old)?;
+                    next
+                }
                 None => {
                     // asked for before anything is changed
                     let root = root.open(env)?;

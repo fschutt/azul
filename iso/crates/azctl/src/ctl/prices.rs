@@ -848,8 +848,8 @@ fn passed_over(newest: Option<u64>, next: u64, table: &str, refused: &[RowRefusa
         .filter(|row| row.table == table && row.id < next && newest.is_none_or(|n| row.id > n))
         .map(|row| {
             format!(
-                "{table}:{} does not count ({}), and still holds its number: this one gets {next}. `azctl prices remove-refused {table}:{}` takes the row out",
-                row.id, row.refusal, row.id
+                "{table}:{} does not count ({}), and still holds its number: this one gets {next}",
+                row.id, row.refusal
             )
         })
         .collect()
