@@ -159,6 +159,11 @@ pub enum Work {
         /// The log.
         log: String,
     },
+    /// To bring what this device wrote into the index of a space, after another index came to lie there. Until then files that it added are missing in the space.
+    TakeInIndex {
+        /// The space.
+        space: String,
+    },
     /// To decide between two histories of the list of the members, with the word of an owner.
     SettleMembers,
     /// The same in a space.

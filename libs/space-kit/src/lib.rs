@@ -131,6 +131,7 @@ pub mod links;
 pub mod log;
 mod names;
 mod older;
+mod own_index;
 mod people;
 mod places;
 pub mod service;

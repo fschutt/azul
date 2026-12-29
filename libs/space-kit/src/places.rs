@@ -202,7 +202,8 @@ impl Kept {
         self.all_in(&format!("keys/{of}"))
     }
 
-    fn all_in(&self, part: &str) -> Vec<(String, Vec<u8>)> {
+    /// The copies in the folder `part`, each with its key, in the order of the keys.
+    pub(crate) fn all_in(&self, part: &str) -> Vec<(String, Vec<u8>)> {
         let Some(files) = self.folder.as_ref().and_then(|folder| std::fs::read_dir(folder.join(part)).ok()) else { return Vec::new() };
         let mut keys: Vec<String> = files.flatten().filter_map(|file| Some(format!("{part}/{}", file.file_name().to_str()?))).collect();
         keys.sort();
