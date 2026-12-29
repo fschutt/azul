@@ -1,0 +1,30 @@
+[package]
+name = "azlin-orders"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Orders to a program on another machine: typed, signed by one key, meant for one machine, each carried out at most once. With the typed answers,
+    the claim of a new machine, and the half on the machine that checks an order, records it, and puts settings back that nobody confirmed.
+"""
+publish = false
+
+[dependencies]
+azlin-crypto = { path = "../crypto" }
+azlin-known = { path = "../known" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = { version = "1.8", features = ["alloc"] }
+
+# The half on the machine: it starts systemctl, and asks the kernel about its own process.
+[target.'cfg(unix)'.dependencies]
+azlin-run-program = { path = "../run-program" }
+libc = "0.2"
+
+[dev-dependencies]
+azlin-testroom = { path = "../testroom" }
+
+[lib]
+name = "azlin_orders"
+path = "src/lib.rs"
