@@ -40,5 +40,8 @@ pub use order::{program_path, Act, Attached, Head, OrderSet, SetName};
 pub use sealed::{seal, Checked, NotRead, NotSealed, NotSigned, Sealed, ACT_MOST};
 pub use secret::SecretText;
 
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+
 #[cfg(test)]
 pub(crate) mod testkit;

@@ -1,9 +1,9 @@
 use super::*;
-use crate::testkit::machine::{unreadable, Bed};
+use crate::testing::{unreadable, Bed};
 
 #[test]
 fn a_time_that_cannot_be_measured_is_over() {
-    let bed = Bed::new("undo-due");
+    let bed = Bed::new("undo-due", "toy");
     let boot = Boot("first".into());
     let made = Phase::Made { at: Moment(1) };
     let (sooner, later) = (Moment(1_000_000), Moment(1_000_001));

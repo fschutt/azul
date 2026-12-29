@@ -1,5 +1,5 @@
 use super::*;
-use crate::testkit::keys;
+use crate::testing::keys;
 
 #[test]
 fn a_claim_arrives_as_it_was_sent() {

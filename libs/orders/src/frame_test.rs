@@ -1,7 +1,7 @@
 use azul_crypto::rng::OsRng;
 
 use super::*;
-use crate::testkit::keys;
+use crate::testing::keys;
 
 #[test]
 fn a_new_owner_shows_that_the_private_key_is_there() {

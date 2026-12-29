@@ -1,7 +1,7 @@
 use std::os::unix::ffi::OsStrExt as _;
 
 use super::*;
-use crate::testkit::HOSTILE;
+use crate::testing::HOSTILE;
 
 #[test]
 fn only_the_four_words_open_a_door() {

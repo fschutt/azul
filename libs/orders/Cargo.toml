@@ -20,7 +20,12 @@ zeroize = { version = "1.8", features = ["alloc"] }
 # The half on the machine: it starts systemctl, and asks the kernel about its own process.
 [target.'cfg(unix)'.dependencies]
 azlin-run-program = { path = "../run-program" }
+azlin-testroom = { path = "../testroom", optional = true }
 libc = "0.2"
+
+[features]
+# `testing::Owned`: a machine that is a folder, for the tests of a program built on this crate (a dev-dependency turns it on).
+testing = ["dep:azlin-testroom"]
 
 [dev-dependencies]
 azlin-testroom = { path = "../testroom" }

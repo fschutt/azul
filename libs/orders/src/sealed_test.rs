@@ -4,7 +4,8 @@ use azul_crypto::rng::OsRng;
 
 use super::*;
 use crate::{
-    testkit::{keys, Toy, HOSTILE},
+    testing::{keys, HOSTILE},
+    testkit::Toy,
     SecretText, SetName,
 };
 

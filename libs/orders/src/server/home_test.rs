@@ -1,7 +1,7 @@
 use std::fs;
 
 use super::*;
-use crate::testkit::{keys, machine::Bed};
+use crate::testing::{keys, Bed};
 
 fn owner() -> Owner {
     Owner { server: ServerId([3; 32]), key: OwnerKey::of(&keys().verify_keys()) }
@@ -9,7 +9,7 @@ fn owner() -> Owner {
 
 #[test]
 fn a_damaged_record_is_not_a_new_machine() {
-    let bed = Bed::new("home-damaged");
+    let bed = Bed::new("home-damaged", "toy");
     assert_eq!(bed.home.owner().err(), Some(Refusal::NotClaimed));
     bed.home.make().unwrap();
     assert_eq!(bed.home.owner().err(), Some(Refusal::NotClaimed));
@@ -28,7 +28,7 @@ fn a_damaged_record_is_not_a_new_machine() {
 
 #[test]
 fn an_attached_file_is_whole_and_the_right_one_or_it_goes() {
-    let bed = Bed::new("home-attached");
+    let bed = Bed::new("home-attached", "toy");
     bed.home.make().unwrap();
     let (good, sha384) = (b"the package", Digest::of(b"the package"));
     let path = bed.at("/var/lib/toy/attached");
@@ -43,7 +43,7 @@ fn an_attached_file_is_whole_and_the_right_one_or_it_goes() {
 
 #[test]
 fn one_order_at_a_time() {
-    let bed = Bed::new("home-lock");
+    let bed = Bed::new("home-lock", "toy");
     bed.home.make().unwrap();
     let held = bed.home.lock().unwrap();
     assert_eq!(bed.home.lock_within(Duration::from_millis(150)).err(), Some(Refusal::Busy));

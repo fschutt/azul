@@ -7,11 +7,8 @@ use azul_crypto::rng::OsRng;
 use super::*;
 use crate::{
     server,
-    testkit::{
-        keys,
-        machine::{Bed, ToyWork},
-        Toy, ToyDone, HOSTILE,
-    },
+    testing::{keys, Bed, HOSTILE},
+    testkit::{Toy, ToyDone, ToyWork},
     ClaimNo, Claimed,
 };
 
@@ -56,7 +53,7 @@ impl Way for Wire {
 }
 
 fn wire(name: &str) -> Wire {
-    Wire { bed: Bed::new(name), line: RefCell::new(Line::Good), commands: RefCell::new(Vec::new()) }
+    Wire { bed: Bed::new(name, Toy::NAME), line: RefCell::new(Line::Good), commands: RefCell::new(Vec::new()) }
 }
 
 fn claimed(wire: &Wire, keys: &SigningKeys) -> Known {
