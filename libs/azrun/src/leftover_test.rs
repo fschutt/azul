@@ -115,3 +115,20 @@ fn an_app_gets_no_file_that_its_runner_was_started_with() {
     child::spawn(&sh(&script), &logs(), &[], 4096, Place::NoCaps, &Caps::default()).unwrap().wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
     assert_eq!(fs::read_to_string(&out).unwrap(), "closed\n");
 }
+
+/// Up to 0.3.2 the notes lay in the folder of the site. One that stays there says for ever that the folder is full.
+#[test]
+fn the_notes_of_an_earlier_release_leave_the_folders_of_the_sites() {
+    let scratch = Scratch::new("oldnotes");
+    let (mine, other) = (scratch.path().join("mounts/blog.test/uploads"), scratch.path().join("mounts/other.test/uploads"));
+    for folder in [&mine, &other] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("a.png"), "picture").unwrap();
+    }
+    fs::write(mine.join(".azrun-full"), "").unwrap();
+    // The app has put a link in place of the other note: the link goes, and the file of the other site stays.
+    std::os::unix::fs::symlink(other.join("a.png"), mine.join(".azrun-folder")).unwrap();
+    assert_eq!(sweep(scratch.path()), 0);
+    let names = |folder: &Path| fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!((names(&mine), names(&other)), (vec!["a.png".to_string()], vec!["a.png".to_string()]));
+}
