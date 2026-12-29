@@ -345,3 +345,17 @@ fn files_are_read_up_to_a_limit() {
     let _ = fs::remove_file(&large);
     let _ = fs::remove_dir(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_result_that_has_no_place_to_go_is_refused_before_the_first_run() {
+    let at = Scratch::for_test("bench-out");
+    fs::write(at.join("taken"), "a file of the person").unwrap();
+    let ran = at.join("ran");
+    for out in [at.to_path_buf(), at.join("taken/result.json")] {
+        let words: Vec<String> = ["time", "--runs", "1", "--out", out.to_str().unwrap(), "--", "touch", ran.to_str().unwrap()].map(str::to_string).to_vec();
+        let why = command(&crate::job::Store { root: at.join("store") }, &words).unwrap_err();
+        assert!(why.starts_with("--out "), "{why}");
+        assert!(!ran.exists(), "the command ran for a result that nobody gets");
+    }
+}
