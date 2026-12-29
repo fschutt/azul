@@ -585,6 +585,10 @@ impl SigSet {
         if !rest.is_empty() {
             return Err(CryptoError::Malformed("sigset-trailing"));
         }
+        // the header names the key once more. Two names would be two readings of one set
+        if header.key_id != records.first().map_or(KeyId::NONE, |r: &SigRecord| r.key_id) {
+            return Err(CryptoError::Malformed("sigset-key-id"));
+        }
         Ok(SigSet { suite: header.suite, records })
     }
 }

@@ -118,7 +118,7 @@ fn an_order_of_somebody_else_or_for_another_machine_is_refused() {
     let sealed = |keys: &SigningKeys, server| seal::<Toy>(keys, server, Number::new(9), &Act::Own(name("a")), &mut OsRng).unwrap();
     assert_eq!(read::<Own>(&owned.take(&sealed(&keys(), owned.server))), Ended::Refused(Refusal::NotSigned));
     assert_eq!(read::<Own>(&owned.take(&sealed(&owned.keys, ServerId([0; 32])))), Ended::Refused(Refusal::OtherServer));
-    assert_eq!(read::<Own>(&owned.take(b"reboot\n")), Ended::Refused(Refusal::Unreadable(Part::Envelope)));
+    assert_eq!(read::<Own>(&owned.take(b"reboot now\n")), Ended::Refused(Refusal::Unreadable(Part::Envelope)));
     assert_eq!(read::<Own>(&owned.take(b"")), Ended::Refused(Refusal::Unreadable(Part::Cut)));
     assert_eq!(owned.look().last, LastOrder::None, "none of them is in the record");
     owned.bed.machine.user.set(12345);

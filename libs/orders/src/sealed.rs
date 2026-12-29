@@ -144,7 +144,8 @@ impl Sealed {
     /// [`NotSigned`]: another key, another kind of key, changed bytes, or bytes that are no signature.
     pub fn check(self, owner: &VerifyKeys) -> Result<Checked, NotSigned> {
         let set = SigSet::from_bytes(&self.signature, &Limits::default()).map_err(|_| NotSigned)?;
-        if set.suite != owner.suite {
+        // the length of a set with one signature for each part of the key, and nothing beside them
+        if set.suite != owner.suite || sig::sigset_len(owner.suite) != Ok(self.signature.len()) {
             return Err(NotSigned);
         }
         match sig::verify(&Policy::strongest(), owner, DOMAIN, &signed_bytes(&self.head, &self.act), &set) {

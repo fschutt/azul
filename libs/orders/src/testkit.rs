@@ -108,7 +108,8 @@ pub mod machine {
 
     /// A server that is a folder. The clock and the connection are what the test says.
     pub struct Bed {
-        pub room: Room,
+        /// The folder goes when this value goes.
+        _room: Room,
         pub home: Home,
         pub machine: Fake,
     }
@@ -144,7 +145,7 @@ pub mod machine {
                 says: RefCell::new(Err(Fails::NotStarted)),
                 calls: RefCell::new(Vec::new()),
             };
-            Bed { room, home, machine }
+            Bed { _room: room, home, machine }
         }
 
         pub fn at(&self, path: &str) -> PathBuf {
