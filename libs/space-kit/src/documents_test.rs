@@ -340,7 +340,8 @@ fn a_document_whose_key_is_on_its_way_opens_when_it_is_there() {
     let (at, late) = take_older_keys(&w);
     let space = w.computers[0].connect().unwrap().space("team", false).unwrap();
     let why = space.document("letter").map(drop).unwrap_err();
-    assert!(matches!(&why, DriveError::NotArrived { key, .. } if *key == at), "{why}");
+    // (The error names the file as it lies in the folder of the space.)
+    assert!(matches!(&why, DriveError::NotArrived { key, .. } if at.ends_with(&format!("/{key}"))), "{why}");
     w.drive().put(&at, &late).unwrap();
     assert_eq!(texts(&mut space.document("letter").unwrap()), [Some("one".to_string())]);
 }
