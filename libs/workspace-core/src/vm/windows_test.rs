@@ -18,3 +18,11 @@ fn nothing_that_powershell_reads_gets_into_the_line() {
         assert!(Join { dial: bad, ..JOIN }.line().is_err(), "{bad}");
     }
 }
+
+#[test]
+fn the_line_for_a_run_without_a_person_names_the_network() {
+    assert_eq!(JOIN.line_with_id("9c8a62").unwrap(), format!("{} --id 9c8a62", JOIN.line().unwrap()));
+    for bad in ["", "9c 8a", "9c;calc", "$(calc)"] {
+        assert!(JOIN.line_with_id(bad).is_err(), "{bad}");
+    }
+}

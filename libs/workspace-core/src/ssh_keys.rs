@@ -135,7 +135,7 @@ pub fn key_id(blob: &[u8]) -> String {
 ///
 /// `azworkspace-ssh-key-invalid` when the line holds no key.
 pub fn blob_of_line(line: &str) -> Outcome<Vec<u8>> {
-    let mut parts = line.split_whitespace().skip_while(|t| !(t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-")));
+    let mut parts = line.split_whitespace().skip_while(|t| !["ssh-", "ecdsa-", "sk-", "x509-"].iter().any(|kind| t.starts_with(kind)));
     let (Some(_algorithm), Some(encoded)) = (parts.next(), parts.next()) else {
         return Err(Words::new("azworkspace-ssh-key-invalid"));
     };

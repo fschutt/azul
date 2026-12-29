@@ -86,3 +86,13 @@ fn names_codes_and_folders_are_read_the_way_azci_reads_them() {
     assert_eq!(mesh_dir_in(&vars(&[("HOME", "/h")])).unwrap(), PathBuf::from("/h/.azlin/ci"));
     assert!(mesh_dir_in(&vars(&[])).is_err());
 }
+
+#[test]
+fn the_code_is_read_out_of_the_line_that_prints_it() {
+    assert_eq!(code_line("123 456"), "  code:         123 456");
+    assert_eq!(code_in(&code_line("123 456")).as_deref(), Some("123456"));
+    assert_eq!(code_in("  code:         123 456\r").as_deref(), Some("123456"));
+    for other in ["", "code: 123 456", "  code:         12 345", "  code:         1234567", "  fingerprint:  1234-5678"] {
+        assert_eq!(code_in(other), None, "{other}");
+    }
+}

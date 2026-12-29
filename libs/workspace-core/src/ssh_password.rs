@@ -101,29 +101,90 @@ pub fn make_password() -> Outcome<Secret> {
     }
 }
 
-/// The names of the password of a login in the key store: the one that counts, and one that the server was not seen to take yet.
-struct Kept {
+/// The password that a server gets next.
+#[must_use]
+pub enum Offered {
+    New(Secret),
+    /// It was offered before, and no answer came: the server may have it already.
+    Again(Secret),
+}
+
+impl Offered {
+    #[must_use]
+    pub fn password(&self) -> &Secret {
+        match self {
+            Offered::New(password) | Offered::Again(password) => password,
+        }
+    }
+}
+
+/// The passwords that the app made for one login, by their names in the key store: the one that counts, and one that the server was not seen to take
+/// yet. A new password is in the store before the server hears of it, so a connection that breaks in between locks nobody out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
     now: String,
     next: String,
 }
 
 impl Kept {
     fn of(target: &Target) -> Kept {
-        let now = password_name(target);
+        Kept::login(&target.user, &target.host, target.port)
+    }
+
+    /// The login of `user` at `host`. The port tells ssh and remote desktop apart: `22` and `3389`.
+    #[must_use]
+    pub fn login(user: &str, host: &str, port: u16) -> Kept {
+        let now = format!("azlin-workspace-login-{user}-{host}-{port}");
         Kept { next: format!("{now}-next"), now }
     }
 
+    /// The password that the server gets next. One from an earlier try that got no answer is taken again: the server may have it already.
+    ///
+    /// # Errors
+    ///
+    /// The words of the store; `azworkspace-ssh-random-failed`.
+    pub fn offer(&self, store: &dyn KeyStore) -> Outcome<Offered> {
+        if let Some(next) = store.get(&self.next)? {
+            return Ok(Offered::Again(next));
+        }
+        let new = make_password()?;
+        store.put(&self.next, &new)?;
+        Ok(Offered::New(new))
+    }
+
     /// The server took it.
-    fn settle(&self, store: &dyn KeyStore, password: &Secret) -> Outcome<()> {
+    ///
+    /// # Errors
+    ///
+    /// The words of the store.
+    pub fn settle(&self, store: &dyn KeyStore, password: &Secret) -> Outcome<()> {
         store.put(&self.now, password)?;
         store.remove(&self.next)
+    }
+
+    /// The server refused it, and the one before still counts.
+    ///
+    /// # Errors
+    ///
+    /// The words of the store.
+    pub fn withdraw(&self, store: &dyn KeyStore) -> Outcome<()> {
+        store.remove(&self.next)
+    }
+
+    /// What may open the login, the likelier one first.
+    ///
+    /// # Errors
+    ///
+    /// The words of the store.
+    pub fn passwords(&self, store: &dyn KeyStore) -> Outcome<Vec<Secret>> {
+        Ok([store.get(&self.now)?, store.get(&self.next)?].into_iter().flatten().collect())
     }
 }
 
 /// The name in the key store of the password that the app made for the login of `target`.
 #[must_use]
 pub fn password_name(target: &Target) -> String {
-    format!("azlin-workspace-login-{}-{}-{}", target.user, target.host, target.port)
+    Kept::of(target).now
 }
 
 /// The password that the app made for the login of `target`.
@@ -132,11 +193,7 @@ pub fn password_name(target: &Target) -> String {
 ///
 /// `azworkspace-login-password-none` when it made none; the words of the store.
 pub fn kept_password(store: &dyn KeyStore, target: &Target) -> Outcome<Secret> {
-    let kept = Kept::of(target);
-    match store.get(&kept.now)? {
-        Some(password) => Ok(password),
-        None => store.get(&kept.next)?.ok_or_else(|| Words::new("azworkspace-login-password-none").arg("host", target.host.as_str())),
-    }
+    Kept::of(target).passwords(store)?.into_iter().next().ok_or_else(|| Words::new("azworkspace-login-password-none").arg("host", target.host.as_str()))
 }
 
 /// What a server wants with a question that hides the answer.
@@ -355,8 +412,7 @@ enum OwnPassword {
 /// Puts the key there with one of the passwords that the app made for this login.
 fn try_kept(password: &dyn PasswordWay, store: &dyn KeyStore, target: &Target, public_line: &str, limits: &Limits) -> Outcome<OwnPassword> {
     let kept = Kept::of(target);
-    for name in [&kept.now, &kept.next] {
-        let Some(own) = store.get(name)? else { continue };
+    for own in kept.passwords(store)? {
         match put_key(password.again_with(&own).as_ref(), target, public_line, limits)? {
             Put::Done => {
                 kept.settle(store, &own)?;

@@ -36,6 +36,19 @@ impl Join<'_> {
             "irm https://ci.azlin.io/install.ps1 | iex; & \"$env:LOCALAPPDATA\\Programs\\azlin\\azci.exe\" native server --join {network} --at {dial}@{address}:{PORT} --name {name}"
         ))
     }
+
+    /// The line for a run without a person at the server, for example over remote desktop: `id` is the short id of the network, for example `9c8a62`, which a
+    /// person at the server types otherwise.
+    ///
+    /// # Errors
+    ///
+    /// As [`Join::line`], also for an id with another sign than a letter or a digit.
+    pub fn line_with_id(&self, id: &str) -> Outcome<String> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(Words::new("azworkspace-windows-name-invalid"));
+        }
+        Ok(format!("{} --id {id}", self.line()?))
+    }
 }
 
 #[cfg(test)]
