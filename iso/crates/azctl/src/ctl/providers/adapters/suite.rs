@@ -181,20 +181,33 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(doc.advice)
     })
     .await;
-    s.run_text("dns rdns: a PTR per node IP at the server's provider", || async {
-        let api = api();
-        // a node whose IP the fixtures know; the dev nodes' 127.0.0.1 is no provider's
-        let added = add_server(ctl, 8, "nptr", "203.0.113.10").await.map_err(|e| e.to_string())?;
-        let r = providers::rdns(&api, ctl).await;
-        drop_server(ctl, added).await.map_err(|e| e.to_string())?;
-        let n = r.map_err(|e| e.to_string())?;
-        let calls = api.calls();
-        expect(
-            calls.iter().any(|c| c.dir == ROBOT && c.method == "PUT" && c.path == "/rdns/203.0.113.10"),
-            format!("{n} PTR records: {:?}", calls.iter().map(|c| format!("{} {}", c.method, c.path)).collect::<Vec<_>>()),
-        )?;
-        Ok(format!("{n} PTR records"))
-    })
+    s.run_text(
+        "dns rdns: a PTR per node IP at the server's provider",
+        || async {
+            let api = api();
+            // a node whose IP the fixtures know; the dev nodes' 127.0.0.1 is no provider's
+            let added = add_server(ctl, 8, "nptr", "203.0.113.10")
+                .await
+                .map_err(|e| e.to_string())?;
+            let r = providers::rdns(&api, ctl).await;
+            drop_server(ctl, added).await.map_err(|e| e.to_string())?;
+            let n = r.map_err(|e| e.to_string())?;
+            let calls = api.calls();
+            expect(
+                calls
+                    .iter()
+                    .any(|c| c.dir == ROBOT && c.method == "PUT" && c.path == "/rdns/203.0.113.10"),
+                format!(
+                    "{n} PTR records: {:?}",
+                    calls
+                        .iter()
+                        .map(|c| format!("{} {}", c.method, c.path))
+                        .collect::<Vec<_>>()
+                ),
+            )?;
+            Ok(format!("{n} PTR records"))
+        },
+    )
     .await;
     s.run_text(
         "node provision --dry-run plans the server, its calls and its image and writes nothing",
@@ -284,10 +297,16 @@ pub async fn run(ctl: &Ctl) -> Suite {
             let cfg = api.cfg.clone();
             let mut added = Vec::new();
             for (slot, name, ip) in [(7u32, "nfw1", "203.0.113.10"), (6, "nfw2", "203.0.113.50")] {
-                added.push(add_server(ctl, slot, name, ip).await.map_err(|e| e.to_string())?);
+                added.push(
+                    add_server(ctl, slot, name, ip)
+                        .await
+                        .map_err(|e| e.to_string())?,
+                );
             }
             let admin = vec!["198.51.100.7/32".to_string()];
-            let r = crate::ctl::firewall::sync(&cfg, dev::DEV_ENV, ctl, &api, Some("b1"), admin, false).await;
+            let r =
+                crate::ctl::firewall::sync(&cfg, dev::DEV_ENV, ctl, &api, Some("b1"), admin, false)
+                    .await;
             for id in added {
                 drop_server(ctl, id).await.map_err(|e| e.to_string())?;
             }
@@ -298,34 +317,61 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 .find(|c| c.dir == ROBOT && c.path == "/firewall/2345001")
                 .ok_or_else(|| format!("no POST /firewall/2345001: {:?}", a.steps))?;
             let body = robot.body.clone().unwrap_or_default();
-            expect(body["rules[input][0][dst_port]"] == "443" && body["whitelist_hos"] == "true", format!("{body}"))?;
+            expect(
+                body["rules[input][0][dst_port]"] == "443" && body["whitelist_hos"] == "true",
+                format!("{body}"),
+            )?;
             let from = |port: &str| {
                 let fields = body.as_object().cloned().unwrap_or_default();
-                fields.iter().filter(|(k, v)| k.ends_with("[dst_port]") && *v == port).count()
+                fields
+                    .iter()
+                    .filter(|(k, v)| k.ends_with("[dst_port]") && *v == port)
+                    .count()
             };
             // the admin port and the rescue ssh share one range rule; iroh's UDP port is open
-            expect(from("7000") >= 1 && from("22-9100") == 1 && from("7001") == 1, format!("{body}"))?;
             expect(
-                calls.iter().any(|c| c.dir == CLOUD && c.method == "POST" && c.path == "/firewalls"),
+                from("7000") >= 1 && from("22-9100") == 1 && from("7001") == 1,
+                format!("{body}"),
+            )?;
+            expect(
+                calls
+                    .iter()
+                    .any(|c| c.dir == CLOUD && c.method == "POST" && c.path == "/firewalls"),
                 "a Cloud Firewall for the cloud server".into(),
             )?;
-            Ok(format!("{} calls, {} warnings", calls.len(), a.warnings.len()))
+            Ok(format!(
+                "{} calls, {} warnings",
+                calls.len(),
+                a.warnings.len()
+            ))
         },
     )
     .await;
-    s.run_text("node reset/rescue by name at the server's provider", || async {
-        let api = api();
-        // a node whose IP the fixtures know
-        let added = add_server(ctl, 8, "nfix", "203.0.113.10").await.map_err(|e| e.to_string())?;
-        let r1 = fleet::reset(ctl, &api, "nfix", true, false, true).await;
-        let r2 = fleet::rescue(ctl, &api, "nfix", None, false, true).await;
-        drop_server(ctl, added).await.map_err(|e| e.to_string())?;
-        r1.map_err(|e| e.to_string())?;
-        r2.map_err(|e| e.to_string())?;
-        let calls = api.calls();
-        expect(calls.iter().filter(|c| c.dir == ROBOT && c.path == "/reset/2345001").count() == 2, "two resets (one for the rescue)".into())?;
-        Ok("reset and rescue recorded".into())
-    })
+    s.run_text(
+        "node reset/rescue by name at the server's provider",
+        || async {
+            let api = api();
+            // a node whose IP the fixtures know
+            let added = add_server(ctl, 8, "nfix", "203.0.113.10")
+                .await
+                .map_err(|e| e.to_string())?;
+            let r1 = fleet::reset(ctl, &api, "nfix", true, false, true).await;
+            let r2 = fleet::rescue(ctl, &api, "nfix", None, false, true).await;
+            drop_server(ctl, added).await.map_err(|e| e.to_string())?;
+            r1.map_err(|e| e.to_string())?;
+            r2.map_err(|e| e.to_string())?;
+            let calls = api.calls();
+            expect(
+                calls
+                    .iter()
+                    .filter(|c| c.dir == ROBOT && c.path == "/reset/2345001")
+                    .count()
+                    == 2,
+                "two resets (one for the rescue)".into(),
+            )?;
+            Ok("reset and rescue recorded".into())
+        },
+    )
     .await;
     s
 }

@@ -673,8 +673,9 @@ fn a_row_that_nobody_of_ours_signed_does_not_reach_the_map() {
             .unwrap();
         let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
         assert_eq!(ctl.signed_node(n1.id).await.unwrap(), n1);
-        let kind =
-            |refused: anyhow::Result<Signed<Node>>| super::super::out::kind_of(&refused.unwrap_err());
+        let kind = |refused: anyhow::Result<Signed<Node>>| {
+            super::super::out::kind_of(&refused.unwrap_err())
+        };
         assert_eq!(
             kind(ctl.signed_node(n1.id + 1).await),
             super::super::out::NOT_FOUND

@@ -1410,18 +1410,16 @@ async fn desired_release(ctl: &Ctl) -> Option<String> {
 /// signing ran.)
 #[test]
 fn x_ar1_6_a_rollout_does_not_start_beside_a_rotation_and_signs_nothing() {
-    with_keys_db(
-        never(),
-        |ctl, _store| async move {
-            crate::ctx::set_var("AZLIN_TURSO_URL", &ctl.url);
-            a_block_and_a_node(&ctl).await;
-            an_active_image(&ctl, "v2").await;
-            ctl.ensure_generations(&master()).await.unwrap();
-            // n1's heartbeat: ready, nothing to repair. The rollout's gate waits for it (two minutes,
-            // then "stopping here" with nothing set), and a node nobody heard keeps it closed
-            let n1 = ctl.node_by_name("n1").await.unwrap();
-            let now = azlin_proto::control::DB_NOW_SQL;
-            ctl.client
+    with_keys_db(never(), |ctl, _store| async move {
+        crate::ctx::set_var("AZLIN_TURSO_URL", &ctl.url);
+        a_block_and_a_node(&ctl).await;
+        an_active_image(&ctl, "v2").await;
+        ctl.ensure_generations(&master()).await.unwrap();
+        // n1's heartbeat: ready, nothing to repair. The rollout's gate waits for it (two minutes,
+        // then "stopping here" with nothing set), and a node nobody heard keeps it closed
+        let n1 = ctl.node_by_name("n1").await.unwrap();
+        let now = azlin_proto::control::DB_NOW_SQL;
+        ctl.client
                 .execute(
                     &format!(
                         "insert into node_status (node_id, ready, missing_pieces, received_at, reported_at) values ({}, 1, 0, {now}, {now})",
@@ -1431,51 +1429,53 @@ fn x_ar1_6_a_rollout_does_not_start_beside_a_rotation_and_signs_nothing() {
                 )
                 .await
                 .unwrap();
-            ctl.node_config_set("a-row-of-ours", "x").await.unwrap();
-            ctl.client
+        ctl.node_config_set("a-row-of-ours", "x").await.unwrap();
+        ctl.client
                 .execute(
                     "create trigger count_signing after update of sig on node_config begin insert or replace into service_status(service, reported_at, token_until) values('signing', 1, 1); end",
                     vec![],
                 )
                 .await
                 .unwrap();
-            let signed = |ctl: &Ctl| {
-                let c = ctl.client.clone();
-                async move {
-                    c.query("select 1 as n from service_status where service = 'signing'", vec![])
-                        .await
-                        .unwrap()
-                        .first()
-                        .is_some()
-                }
-            };
-            let rotation = Operation::begin(&ctl, OpKind::TokenMaster, "")
+        let signed = |ctl: &Ctl| {
+            let c = ctl.client.clone();
+            async move {
+                c.query(
+                    "select 1 as n from service_status where service = 'signing'",
+                    vec![],
+                )
                 .await
-                .unwrap();
-            let e = super::super::release::rollout(&ctl, "v2", None, false, true, None)
-                .await
-                .expect_err("a rollout beside a rotation");
-            assert!(format!("{e:#}").contains("does not run beside"), "{e:#}");
-            assert_eq!(desired_release(&ctl).await, None, "X-AR1-6: a node was set");
-            assert!(
-                !signed(&ctl).await,
-                "X-AR1-6: the rollout signed beside a rotation"
-            );
-            rotation.end().await;
-            // once the rotation ended it goes (the first node, --no-wait), signs, and lets go
-            let a = super::super::release::rollout(&ctl, "v2", None, false, true, None)
-                .await
-                .expect("a rollout");
-            assert_eq!(a.result["complete"], false);
-            assert_eq!(desired_release(&ctl).await.as_deref(), Some("v2"));
-            assert!(signed(&ctl).await, "the signing ran");
-            Operation::begin(&ctl, OpKind::Rollout, "")
-                .await
-                .expect("the rollout gave its lease back")
-                .end()
-                .await;
-        },
-    );
+                .unwrap()
+                .first()
+                .is_some()
+            }
+        };
+        let rotation = Operation::begin(&ctl, OpKind::TokenMaster, "")
+            .await
+            .unwrap();
+        let e = super::super::release::rollout(&ctl, "v2", None, false, true, None)
+            .await
+            .expect_err("a rollout beside a rotation");
+        assert!(format!("{e:#}").contains("does not run beside"), "{e:#}");
+        assert_eq!(desired_release(&ctl).await, None, "X-AR1-6: a node was set");
+        assert!(
+            !signed(&ctl).await,
+            "X-AR1-6: the rollout signed beside a rotation"
+        );
+        rotation.end().await;
+        // once the rotation ended it goes (the first node, --no-wait), signs, and lets go
+        let a = super::super::release::rollout(&ctl, "v2", None, false, true, None)
+            .await
+            .expect("a rollout");
+        assert_eq!(a.result["complete"], false);
+        assert_eq!(desired_release(&ctl).await.as_deref(), Some("v2"));
+        assert!(signed(&ctl).await, "the signing ran");
+        Operation::begin(&ctl, OpKind::Rollout, "")
+            .await
+            .expect("the rollout gave its lease back")
+            .end()
+            .await;
+    });
 }
 
 /// X-AR1-7: a second rollout of the environment is refused while another holds the lease, before

@@ -1215,11 +1215,7 @@ pub fn monitor_body() -> Value {
 /// A block's pool origins: one per node with an IPv4, each sending the block's name as `Host` -
 /// Cloudflare takes it as the SNI of the health check, without it the check has no name to
 /// validate the certificate against.
-pub fn pool_origins(
-    block: &Signed<Block>,
-    nodes: &[Signed<Node>],
-    domain: &str,
-) -> Vec<Value> {
+pub fn pool_origins(block: &Signed<Block>, nodes: &[Signed<Node>], domain: &str) -> Vec<Value> {
     let host = format!("{}.{domain}", block.name);
     nodes
         .iter()
@@ -1310,10 +1306,7 @@ pub const NODES_LISTEN_ON_IPV6: bool = false;
 
 /// The node records `lb sync` wants: `(name, type) -> address`, an A record per node with an IPv4
 /// and, once [`NODES_LISTEN_ON_IPV6`], an AAAA per node with an IPv6.
-pub fn node_records(
-    nodes: &[Signed<Node>],
-    domain: &str,
-) -> BTreeMap<(String, String), String> {
+pub fn node_records(nodes: &[Signed<Node>], domain: &str) -> BTreeMap<(String, String), String> {
     node_records_with(nodes, domain, NODES_LISTEN_ON_IPV6)
 }
 

@@ -657,7 +657,12 @@ pub async fn drain_held(
 
 // ---- disks (§7.14): the node's runtime disk operations through its admin endpoint
 
-pub async fn admin_post(ops: &Ops, n: &Signed<Node>, path: &str, body: Value) -> anyhow::Result<String> {
+pub async fn admin_post(
+    ops: &Ops,
+    n: &Signed<Node>,
+    path: &str,
+    body: Value,
+) -> anyhow::Result<String> {
     admin_post_with(ops, n, path, body, std::time::Duration::from_secs(30)).await
 }
 

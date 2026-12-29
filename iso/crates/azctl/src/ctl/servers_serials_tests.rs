@@ -88,7 +88,12 @@ fn inventory_of(node: &Signed<azlin_proto::control::Node>) -> Inventory {
 
 /// `node`'s report as the node writes it: signed with its seed, `serials` (tag to serial) sealed
 /// to `to`.
-async fn report(ctl: &Ctl, node: &Signed<azlin_proto::control::Node>, serials: &[&str], to: &BoxKey) {
+async fn report(
+    ctl: &Ctl,
+    node: &Signed<azlin_proto::control::Node>,
+    serials: &[&str],
+    to: &BoxKey,
+) {
     let by_tag: BTreeMap<String, String> = serials
         .iter()
         .enumerate()

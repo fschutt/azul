@@ -252,7 +252,12 @@ pub struct DrillDoc {
 
 /// The drill's document of `env`: the files, and the servers by name.
 pub async fn doc(env: &str, ctl: &Ctl) -> anyhow::Result<DrillDoc> {
-    let mut nodes: Vec<String> = ctl.nodes(None).await?.into_iter().map(|n| n.name.clone()).collect();
+    let mut nodes: Vec<String> = ctl
+        .nodes(None)
+        .await?
+        .into_iter()
+        .map(|n| n.name.clone())
+        .collect();
     nodes.sort();
     Ok(DrillDoc {
         env: env.to_string(),

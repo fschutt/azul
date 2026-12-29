@@ -259,7 +259,12 @@ fn first_der(pem: &str) -> Option<Vec<u8>> {
 
 /// The state of every block's certificate at `now` (`rows`: block id -> chain PEM; `own`: the
 /// blocks [`served_by_own`] found).
-pub fn states(blocks: &[Signed<Block>], rows: &[(i64, String)], own: &[i64], now: i64) -> Vec<CertState> {
+pub fn states(
+    blocks: &[Signed<Block>],
+    rows: &[(i64, String)],
+    own: &[i64],
+    now: i64,
+) -> Vec<CertState> {
     blocks
         .iter()
         .map(|b| {
@@ -1597,7 +1602,11 @@ mod tests {
             block_id: 2,
             ..(*node_row(3, "n3")).clone()
         };
-        let nodes = vec![node_row(1, "n1"), node_row(2, "n2"), Signed::for_test(third)];
+        let nodes = vec![
+            node_row(1, "n1"),
+            node_row(2, "n2"),
+            Signed::for_test(third),
+        ];
         let certs = vec![(1, now + 60 * day), (2, now + 60 * day)];
         let own = node_states(&nodes, &certs, &[], now);
         let served = served_by_own(&own, &domains, domain, now);

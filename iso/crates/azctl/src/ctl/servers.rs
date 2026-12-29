@@ -758,11 +758,7 @@ pub struct OtherSerials {
 
 /// One node's serials from its newest report: the report verified with the node's key, its sealed
 /// serials opened with `key`.
-async fn serials_of(
-    ctl: &Ctl,
-    key: &BoxKey,
-    node: &Signed<Node>,
-) -> Result<Vec<String>, String> {
+async fn serials_of(ctl: &Ctl, key: &BoxKey, node: &Signed<Node>) -> Result<Vec<String>, String> {
     let rows = ctl
         .client
         .query(

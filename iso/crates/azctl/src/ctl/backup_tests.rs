@@ -233,9 +233,12 @@ fn an_export_that_inflates_past_its_cap_is_refused() {
     .unwrap();
     let json = serde_json::to_vec(&export()).unwrap().len() as u64;
     let refused =
-        azinit::s3d::turso_export::seal_capped(&export(), &recipient, &servers_key(), json - 1).unwrap_err();
+        azinit::s3d::turso_export::seal_capped(&export(), &recipient, &servers_key(), json - 1)
+            .unwrap_err();
     assert!(refused.contains("more than"), "{refused}");
-    assert!(azinit::s3d::turso_export::seal_capped(&export(), &recipient, &servers_key(), json).is_ok());
+    assert!(
+        azinit::s3d::turso_export::seal_capped(&export(), &recipient, &servers_key(), json).is_ok()
+    );
 }
 
 /// The export lists tables by name, so a child (`drive_claims`) comes before the table its
@@ -246,9 +249,16 @@ fn a_child_table_loads_after_the_table_its_foreign_key_names() {
     let mut e = export();
     let drives = TableDump::new(
         "drives",
-        ["id", "bucket", "block_id", "tier", "quota_bytes", "created_at"]
-            .map(String::from)
-            .to_vec(),
+        [
+            "id",
+            "bucket",
+            "block_id",
+            "tier",
+            "quota_bytes",
+            "created_at",
+        ]
+        .map(String::from)
+        .to_vec(),
         &[vec![
             Value::Text("d_1".into()),
             Value::Text("d-1".into()),
@@ -260,7 +270,9 @@ fn a_child_table_loads_after_the_table_its_foreign_key_names() {
     );
     let claims = TableDump::new(
         "drive_claims",
-        ["drive", "ticket_hash", "claims"].map(String::from).to_vec(),
+        ["drive", "ticket_hash", "claims"]
+            .map(String::from)
+            .to_vec(),
         &[vec![
             Value::Text("d_1".into()),
             Value::Text("h".into()),
@@ -466,9 +478,7 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
             .is_err(),
         "an answer of about 14 MB passed the 10 MB limit"
     );
-    let ex = read_export(&db, "trial", 1_790_000_000)
-        .await
-        .unwrap();
+    let ex = read_export(&db, "trial", 1_790_000_000).await.unwrap();
     let blobs = ex
         .tables
         .iter()
@@ -510,9 +520,7 @@ async fn one_status(db: &Client<Direct>) {
 /// kind of value, a child table whose foreign key names its parent, and a table with a trigger
 /// that refuses updates.
 async fn fill(db: &Client<Direct>) {
-    db.apply_schema(WITH_TEST_TABLES.as_str())
-        .await
-        .unwrap();
+    db.apply_schema(WITH_TEST_TABLES.as_str()).await.unwrap();
     for sql in [
         "insert into master_generations(gen, pubkey, activated_at, created_at) values(0, 'PK', 1, 1)",
         "insert into service_status(service, reported_at, token_until) values('token-server', 1790000000, 1795000000)",
@@ -943,9 +951,7 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
         "insert into aparent(id, note) values(3, 'new')",
         "insert into zchild(id, parent) values(30, 3)",
     ]));
-    let ex = read_export(&db, "trial", made_at)
-        .await
-        .unwrap();
+    let ex = read_export(&db, "trial", made_at).await.unwrap();
     assert_eq!(
         hits.load(std::sync::atomic::Ordering::SeqCst),
         1,
@@ -964,9 +970,7 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
         "delete from zchild where parent = 1",
         "delete from aparent where id = 1",
     ]));
-    let ex = read_export(&db, "trial", made_at)
-        .await
-        .unwrap();
+    let ex = read_export(&db, "trial", made_at).await.unwrap();
     assert_eq!(
         hits.load(std::sync::atomic::Ordering::SeqCst),
         2,
@@ -1036,9 +1040,7 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
     ] {
         plain.execute(sql, vec![]).await.unwrap();
     }
-    let ex = read_export(&plain, "trial", made_at)
-        .await
-        .unwrap();
+    let ex = read_export(&plain, "trial", made_at).await.unwrap();
     let d = drill(&ex).unwrap();
     assert!(d.ok, "{d:?}");
     assert_eq!(d.dangling, ["zchild -> aparent: 1 row(s)"], "{d:?}");
@@ -1267,9 +1269,7 @@ async fn export_of_a_used_database(dir: &std::path::Path) -> Export {
     let second = append_stmts(&key, "felix", &h1, 101, "ctl:felix", "bucket-set", None);
     src.execute_many(&first).await.unwrap();
     src.execute_many(&second).await.unwrap();
-    read_export(&src, "live", 1_790_000_000)
-        .await
-        .unwrap()
+    read_export(&src, "live", 1_790_000_000).await.unwrap()
 }
 
 /// The runbook: make a new database, restore. A database `schema apply` made holds the schema's
@@ -1743,7 +1743,9 @@ async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
     // without the row: A alone opens it (the old behaviour, the fallback)
     let old = plan_of(&cfg, days).unwrap();
     assert_eq!(old.source, Source::Toml);
-    let first = export_to(&db, &copy, &old, &servers_key(), made_at).await.unwrap();
+    let first = export_to(&db, &copy, &old, &servers_key(), made_at)
+        .await
+        .unwrap();
     let file = get(&first.name).await;
     assert!(open(&a, &file).is_ok());
     assert!(open(&b, &file).is_err(), "B is not a recipient yet");
@@ -1971,7 +1973,9 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             assert_eq!(proof().await, NodeExport::NoneYet);
             // a server exports on the 3rd, encrypted to the repo's set: it opens
             let plan = plan_with(&ours, days, None).unwrap();
-            let made = export_to(&server_db, &copy, &plan, &servers_key(), day(3)).await.unwrap();
+            let made = export_to(&server_db, &copy, &plan, &servers_key(), day(3))
+                .await
+                .unwrap();
             match proof().await {
                 NodeExport::Opened { name, tables, .. } => {
                     assert_eq!(name, made.name);
@@ -2012,7 +2016,9 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             // a server exports on the 5th to a set this key is not in: red, and it says why
             let stranger = age::x25519::Identity::generate().to_public().to_string();
             let wrong = plan_with(&node_toml(vec![stranger]), days, None).unwrap();
-            let bad = export_to(&server_db, &copy, &wrong, &servers_key(), day(5)).await.unwrap();
+            let bad = export_to(&server_db, &copy, &wrong, &servers_key(), day(5))
+                .await
+                .unwrap();
             match proof().await {
                 NodeExport::NotOpened { name, why } => {
                     assert_eq!(name, bad.name);

@@ -10,8 +10,7 @@ use std::time::Duration;
 use azlin_proto::alerts::{Alert, Class, Notice};
 use azlin_proto::args;
 use azlin_proto::control::{
-    Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN,
-    FILL_TARGET,
+    Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN, FILL_TARGET,
 };
 use azlin_proto::paging::{self, BlockVerdict, HEARTBEAT_DOWN_SECS};
 use azlin_proto::rowsig;
@@ -362,7 +361,9 @@ impl Ops {
         Ok((answer.status, answer.body))
     }
 
-    pub async fn fleet(&self) -> anyhow::Result<(Vec<Signed<Block>>, Vec<Signed<Node>>, Vec<NodeStatus>)> {
+    pub async fn fleet(
+        &self,
+    ) -> anyhow::Result<(Vec<Signed<Block>>, Vec<Signed<Node>>, Vec<NodeStatus>)> {
         Ok((
             self.ctl.blocks().await?,
             self.ctl.nodes(None).await?,

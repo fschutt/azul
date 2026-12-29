@@ -756,7 +756,11 @@ fn node_provision_hands_the_rescue_system_a_hash_and_no_url() {
 
 // ---- the Cloudflare load balancer ---------------------------------------------------------------
 
-fn node(id: i64, block_id: i64, ipv4: Option<&str>) -> super::signed::Signed<azlin_proto::control::Node> {
+fn node(
+    id: i64,
+    block_id: i64,
+    ipv4: Option<&str>,
+) -> super::signed::Signed<azlin_proto::control::Node> {
     super::signed::Signed::for_test(azlin_proto::control::Node {
         id,
         block_id,

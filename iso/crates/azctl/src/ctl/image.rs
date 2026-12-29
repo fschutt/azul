@@ -1561,10 +1561,9 @@ pub async fn media(ctl: &Ctl, image: &CheckedImage, artifact: &str) -> anyhow::R
             return Ok(path);
         }
     }
-    let body =
-        azlin_proto::image::read_artifact(&ctl.client, image.slug(), image.version(), art)
-            .await
-            .map_err(|e| anyhow::anyhow!(e))?;
+    let body = azlin_proto::image::read_artifact(&ctl.client, image.slug(), image.version(), art)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
     std::fs::create_dir_all(&dir)?;
     std::fs::write(&path, &body)?;
     Ok(path)

@@ -1568,24 +1568,26 @@ mod tests {
     /// stops it before a row changes.
     #[test]
     fn every_target_node_needs_an_active_image_covering_its_profile() {
-        let node = |name: &str, profile: Option<&str>| crate::ctl::signed::Signed::for_test(azlin_proto::control::Node {
-            id: 1,
-            block_id: 1,
-            slot: 0,
-            name: name.into(),
-            sign_pubkey: String::new(),
-            mesh_id: String::new(),
-            box_pubkey: String::new(),
-            cluster_addr: String::new(),
-            public_url: String::new(),
-            desired_release: None,
-            created_at: 0,
-            ipv4: None,
-            ipv6: None,
-            site: None,
-            profile: profile.map(String::from),
-            datacenter: None,
-        });
+        let node = |name: &str, profile: Option<&str>| {
+            crate::ctl::signed::Signed::for_test(azlin_proto::control::Node {
+                id: 1,
+                block_id: 1,
+                slot: 0,
+                name: name.into(),
+                sign_pubkey: String::new(),
+                mesh_id: String::new(),
+                box_pubkey: String::new(),
+                cluster_addr: String::new(),
+                public_url: String::new(),
+                desired_release: None,
+                created_at: 0,
+                ipv4: None,
+                ipv6: None,
+                site: None,
+                profile: profile.map(String::from),
+                datacenter: None,
+            })
+        };
         let (a, b, c) = (
             node("n1", Some("qemu-x86-v1-virtio")),
             node("n2", Some("t640-x86-v4-xfs12disk")),

@@ -465,9 +465,16 @@ fn two_drives() -> azlin_proto::backup::TableDump {
             Value::Integer(1),
         ]
     };
-    let cols = ["id", "bucket", "block_id", "tier", "quota_bytes", "created_at"]
-        .map(String::from)
-        .to_vec();
+    let cols = [
+        "id",
+        "bucket",
+        "block_id",
+        "tier",
+        "quota_bytes",
+        "created_at",
+    ]
+    .map(String::from)
+    .to_vec();
     azlin_proto::backup::TableDump::new("drives", cols, &[row("alpha"), row("beta")])
 }
 

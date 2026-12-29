@@ -226,8 +226,7 @@ fn a_request_counts_only_under_a_signed_nodes_row_and_for_the_nodes_own_names() 
     assert_eq!(csr.key_sha256(), KEY);
     // a nodes row no master signed
     let planted = (n1.0.clone(), RowSig::default());
-    let err =
-        check_request(&req, Some(&planted), Some(&b1), &domains(), &signers).unwrap_err();
+    let err = check_request(&req, Some(&planted), Some(&b1), &domains(), &signers).unwrap_err();
     assert!(err.contains("nodes row"), "{err}");
     // a request another key signed
     let forged = TlsRequest::sign(&Seed([8; 32]), 1, CSR, &names(), T).unwrap();
@@ -238,14 +237,8 @@ fn a_request_counts_only_under_a_signed_nodes_row_and_for_the_nodes_own_names() 
     assert!(err.contains("n2.s3-trial.azlin.io"), "{err}");
     // the block's name only from a signed block row
     let planted_block = (block(), RowSig::default());
-    let err = check_request(
-        &req,
-        Some(&n1),
-        Some(&planted_block),
-        &domains(),
-        &signers,
-    )
-    .unwrap_err();
+    let err =
+        check_request(&req, Some(&n1), Some(&planted_block), &domains(), &signers).unwrap_err();
     assert!(err.contains("b1.s3-trial.azlin.io"), "{err}");
     // no nodes row at all
     assert!(check_request(&req, None, Some(&b1), &domains(), &signers).is_err());
@@ -373,7 +366,10 @@ fn node_row(n: &Node) -> Row {
         ("public_url", json!(n.public_url)),
         ("created_at", json!(n.created_at)),
         ("version", json!(0)),
-        ("sig", json!(master_of_these_tests().sign_row(&rowsig::node_msg(n, 0)))),
+        (
+            "sig",
+            json!(master_of_these_tests().sign_row(&rowsig::node_msg(n, 0))),
+        ),
     ]
 }
 
@@ -387,7 +383,10 @@ fn block_row(b: &Block) -> Row {
         ("m", json!(b.m)),
         ("backend", json!(b.backend)),
         ("created_at", json!(b.created_at)),
-        ("sig", json!(master_of_these_tests().sign_row(&rowsig::block_msg(b)))),
+        (
+            "sig",
+            json!(master_of_these_tests().sign_row(&rowsig::block_msg(b))),
+        ),
     ]
 }
 

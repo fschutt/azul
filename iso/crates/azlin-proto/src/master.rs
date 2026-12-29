@@ -322,7 +322,9 @@ pub struct Emptied;
 
 impl std::fmt::Display for Emptied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the table master_generations names none of the token masters this program holds")
+        f.write_str(
+            "the table master_generations names none of the token masters this program holds",
+        )
     }
 }
 

@@ -89,16 +89,22 @@ pub(crate) fn sign_bucket(row: &mut Row, by: &MasterKey) {
     let get = |name: &str| row.iter().find(|(c, _)| *c == name).map(|(_, v)| v.clone());
     let number = |name: &str| get(name).and_then(|v| v.as_i64());
     let b = azlin_proto::control::Bucket {
-        name: get("name").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
-        block_id: number("block_id").unwrap_or_default(),
-        quota_bytes: azlin_proto::units::ByteSize::from_i64(number("quota_bytes").unwrap_or_default())
+        name: get("name")
+            .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default(),
+        block_id: number("block_id").unwrap_or_default(),
+        quota_bytes: azlin_proto::units::ByteSize::from_i64(
+            number("quota_bytes").unwrap_or_default(),
+        )
+        .unwrap_or_default(),
         read_only: number("read_only") == Some(1),
         canary: number("canary") == Some(1),
         created_at: number("created_at").unwrap_or_default(),
         deleted_at: number("deleted_at"),
         retention_days: azlin_proto::units::Days::new(
-            number("retention_days").and_then(|n| n.try_into().ok()).unwrap_or(14),
+            number("retention_days")
+                .and_then(|n| n.try_into().ok())
+                .unwrap_or(14),
         ),
         lockdown_until: number("lockdown_until"),
         ban_until: number("ban_until"),
@@ -106,7 +112,10 @@ pub(crate) fn sign_bucket(row: &mut Row, by: &MasterKey) {
             .and_then(|v| v.as_str().map(azlin_proto::control::ReadOnlyWhy::from_wire))
             .unwrap_or_default(),
     };
-    let sig = by.sign_row(&rowsig::bucket_msg(&b, number("version").unwrap_or_default()));
+    let sig = by.sign_row(&rowsig::bucket_msg(
+        &b,
+        number("version").unwrap_or_default(),
+    ));
     row.retain(|(c, _)| *c != "sig");
     row.push(("sig", json!(sig)));
 }

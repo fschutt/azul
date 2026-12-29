@@ -48,7 +48,11 @@ async fn servers_of(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec
 }
 
 /// The node that holds `disk` in the map.
-fn owner<'a>(m: &ClusterMap, nodes: &'a [Signed<Node>], disk: DiskId) -> anyhow::Result<&'a Signed<Node>> {
+fn owner<'a>(
+    m: &ClusterMap,
+    nodes: &'a [Signed<Node>],
+    disk: DiskId,
+) -> anyhow::Result<&'a Signed<Node>> {
     let server = m
         .disk(disk)
         .map(|d| d.server)

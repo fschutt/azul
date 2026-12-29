@@ -1727,31 +1727,24 @@ impl<H: HttpPost> Service<H> {
             }
         };
         match self.current_master().await {
-            Ok(master) => {
-                match upkeep::seal_epochs(&self.dbs.ctl, &master, &signers, now).await {
-                    Ok((n, refused)) => {
-                        if n > 0 {
-                            log_err(&format!("upkeep: {n} block secret(s) sealed ahead"));
-                        }
-                        if !refused.is_empty() {
-                            fail(format!(
+            Ok(master) => match upkeep::seal_epochs(&self.dbs.ctl, &master, &signers, now).await {
+                Ok((n, refused)) => {
+                    if n > 0 {
+                        log_err(&format!("upkeep: {n} block secret(s) sealed ahead"));
+                    }
+                    if !refused.is_empty() {
+                        fail(format!(
                                 "upkeep: no block secret sealed for block(s) {refused:?}: no master signed their rows"
                             ));
-                        }
                     }
-                    Err(e) => fail(format!("upkeep: block secrets: {e}")),
                 }
-            }
+                Err(e) => fail(format!("upkeep: block secrets: {e}")),
+            },
             Err(e) => fail(format!("upkeep: no master: {}", error_code(&e))),
         }
         if let Some(p) = &self.platform {
-            let renewed = upkeep::renew_node_tokens(
-                &self.dbs.ctl,
-                self.dbs.ctl.http(),
-                p,
-                &signers,
-                now,
-            );
+            let renewed =
+                upkeep::renew_node_tokens(&self.dbs.ctl, self.dbs.ctl.http(), p, &signers, now);
             match renewed.await {
                 Ok(done) => {
                     if !done.renewed.is_empty() {
@@ -1773,13 +1766,8 @@ impl<H: HttpPost> Service<H> {
                 Err(e) => fail(format!("upkeep: node tokens: {e}")),
             }
             // B10: the read-only token of the daily export, for the nodes node_config names
-            let renewed = upkeep::renew_export_tokens(
-                &self.dbs.ctl,
-                self.dbs.ctl.http(),
-                p,
-                &signers,
-                now,
-            );
+            let renewed =
+                upkeep::renew_export_tokens(&self.dbs.ctl, self.dbs.ctl.http(), p, &signers, now);
             match renewed.await {
                 Ok(done) => {
                     if !done.renewed.is_empty() {
@@ -1961,7 +1949,9 @@ impl<H: HttpPost> Service<H> {
         let rows = self.generation_rows().await?;
         let held = self.config().masters();
         if let Err(why) = master::published(&held, &rows) {
-            log_err(&format!("{why}: no row counts until `azctl` writes it again"));
+            log_err(&format!(
+                "{why}: no row counts until `azctl` writes it again"
+            ));
             return Err(Response::error(
                 503,
                 "not_verified",

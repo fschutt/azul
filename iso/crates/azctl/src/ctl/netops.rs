@@ -783,7 +783,11 @@ impl NetWant {
 /// `failed` state that lasts 10 s ends it with the node's reason). Answers init's status as the
 /// node said it last. A node without `net` (no init runs it, or a release before the network
 /// extras) ends it at once: nothing there applies node.toml's change.
-pub async fn wait_net_state(ops: &Ops, n: &Signed<Node>, want: NetWant) -> Result<NetStatus, String> {
+pub async fn wait_net_state(
+    ops: &Ops,
+    n: &Signed<Node>,
+    want: NetWant,
+) -> Result<NetStatus, String> {
     let started = std::time::Instant::now();
     let mut failed_since: Option<std::time::Instant> = None;
     let mut unanswered = String::new();

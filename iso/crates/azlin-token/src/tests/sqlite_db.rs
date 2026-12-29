@@ -129,8 +129,10 @@ impl Sqlite {
         let master = master_of_these_tests();
         let client = Client::new(self.clone(), "http://127.0.0.1:1", None);
         let held = std::slice::from_ref(&master);
-        crate::tests::ready(azlin_proto::rowsig::resign_all(&client, held, &master, 1, true))
-            .expect("the rows are signed");
+        crate::tests::ready(azlin_proto::rowsig::resign_all(
+            &client, held, &master, 1, true,
+        ))
+        .expect("the rows are signed");
     }
 
     /// Runs `sql` with `values` bound as SQLite stores them: a REAL infinity stays one, a BLOB a BLOB, a text with a NUL its

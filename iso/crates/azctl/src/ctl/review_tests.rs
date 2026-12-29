@@ -83,7 +83,12 @@ fn checking_a_result_wraps_only_its_error() {
 
 // ---- C1: node replace plans first and removes the old node only when the new one can come -------------
 
-fn node(id: i64, block_id: i64, slot: u32, name: &str) -> super::signed::Signed<azlin_proto::control::Node> {
+fn node(
+    id: i64,
+    block_id: i64,
+    slot: u32,
+    name: &str,
+) -> super::signed::Signed<azlin_proto::control::Node> {
     super::signed::Signed::for_test(azlin_proto::control::Node {
         id,
         block_id,

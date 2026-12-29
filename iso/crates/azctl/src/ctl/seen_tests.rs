@@ -24,7 +24,11 @@ fn a_version_only_rises() {
     assert_eq!(seen.row(3, 10), Ok(()), "the same row read again");
     assert_eq!(seen.row(3, 12), Ok(()));
     assert_eq!(seen.row(3, 11), Err(NotOurs::Older));
-    assert_eq!(seen.row(4, 1), Ok(()), "another server has its own versions");
+    assert_eq!(
+        seen.row(4, 1),
+        Ok(()),
+        "another server has its own versions"
+    );
 }
 
 #[test]
@@ -45,10 +49,17 @@ fn the_next_run_remembers_what_this_one_saw() {
     let dir = tempfile::tempdir().expect("a folder");
     run(async {
         let first = on_disk(dir.path());
-        first.change(|s| s.row(3, 10)).await.expect("kept").expect("new");
+        first
+            .change(|s| s.row(3, 10))
+            .await
+            .expect("kept")
+            .expect("new");
         first.change(|s| s.remove(4)).await.expect("kept");
         let next = on_disk(dir.path());
-        let old = next.change(|s| (s.row(3, 9), s.row(4, 50))).await.expect("read");
+        let old = next
+            .change(|s| (s.row(3, 9), s.row(4, 50)))
+            .await
+            .expect("read");
         assert_eq!(old, (Err(NotOurs::Older), Err(NotOurs::Removed)));
         assert!(next.read(|s| s.knows(3)).expect("read"));
     });

@@ -445,8 +445,7 @@ impl Ctl {
         m: u32,
         backend: &str,
     ) -> anyhow::Result<(Signed<Block>, BoxKey)> {
-        super::signed::plain_name(name)
-            .map_err(|why| super::out::err(super::out::USAGE, why))?;
+        super::signed::plain_name(name).map_err(|why| super::out::err(super::out::USAGE, why))?;
         let master = self.token_master()?;
         // the first cluster of a new database: the database names the token master before it holds a
         // row that has to carry its signature
@@ -907,7 +906,12 @@ impl Ctl {
         // server in it is still rekeyed (a fence must go through), in the older form
         let holders = self.key_holders(block).await?;
         for s in &holders.strangers {
-            say!("block {}: the row of server {} {}: it gets no key (`azctl secrets status`)", block.name, s.name, s.why);
+            say!(
+                "block {}: the row of server {} {}: it gets no key (`azctl secrets status`)",
+                block.name,
+                s.name,
+                s.why
+            );
         }
         let strong = holders.ours.iter().all(|n| keys::is_strong(&n.box_pubkey));
         let new = if strong {

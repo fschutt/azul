@@ -32,6 +32,9 @@ fn only_a_row_with_our_signature_is_taken_back() {
     for knows in [true, false] {
         let taken = ALL.map(|why| takes(Step::TakeBack, &row(why), knows));
         assert_eq!(taken, [false, false, false, true, true]);
-        assert_eq!(ALL.map(|why| takes(Step::List, &row(why), knows)), [false; 5]);
+        assert_eq!(
+            ALL.map(|why| takes(Step::List, &row(why), knows)),
+            [false; 5]
+        );
     }
 }

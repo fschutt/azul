@@ -236,8 +236,7 @@ pub fn check_request(
     }
     let block_name = block
         .filter(|entry| {
-            entry.0.id == n.block_id
-                && rowsig::block_signed(signers, &entry.0, &entry.1)
+            entry.0.id == n.block_id && rowsig::block_signed(signers, &entry.0, &entry.1)
         })
         .map(|entry| entry.0.name.as_str());
     let expected = node_names(&n.name, block_name, domains);
@@ -281,8 +280,7 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
             return problems;
         }
     };
-    let domains = match crate::drives::signed_config(svc, TLS_DOMAINS_KEY, &signers).await
-    {
+    let domains = match crate::drives::signed_config(svc, TLS_DOMAINS_KEY, &signers).await {
         Ok(Some(v)) => parse_domains(&v),
         // not set: per-node certificates are off, the shared one serves
         Ok(None) => return problems,

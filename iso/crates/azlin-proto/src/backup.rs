@@ -215,7 +215,8 @@ pub async fn strange_tables<H: HttpPost>(db: &Client<H>) -> Result<Vec<String>, 
 }
 
 async fn table_names<H: HttpPost>(db: &Client<H>) -> Result<Vec<String>, HranaError> {
-    let sql = "select name from sqlite_master where type = 'table' and sql is not null order by name";
+    let sql =
+        "select name from sqlite_master where type = 'table' and sql is not null order by name";
     let there = db.query(sql, vec![]).await?;
     Ok(there.iter().map(|r| r.str("name")).collect())
 }

@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 use super::config;
 use super::ops::Ops;
 use super::out::{self, Action};
-use super::signed::Signed;
 use super::servers;
+use super::signed::Signed;
 use super::sites::admin_post;
 use super::target::{Target, TargetKind, Targets};
 
