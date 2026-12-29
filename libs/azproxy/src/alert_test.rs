@@ -40,7 +40,7 @@ fn the_dns_hook_of_a_website_is_known_below_the_proxy_only() {
     assert!(!host.is_named(&service("azrun"), words) && !host.is_named(&service("azproxy"), "/bin/sh /opt/other.sh present example.org abc"));
 }
 
-/// The programs of the test print the words that they are started with.
+/// The program of the test prints the words that it is started with.
 #[cfg(all(feature = "server", target_os = "linux"))]
 #[test]
 fn the_units_of_a_proxy_and_its_runner_are_printed_as_an_update_does_it() {
@@ -48,21 +48,15 @@ fn the_units_of_a_proxy_and_its_runner_are_printed_as_an_update_does_it() {
 
     use azlin_watch::watch::Host;
 
-    let dir = azul_storage::testing::TempDir::new("azproxy-alert-units");
-    let program = |name: &str| {
-        let path = dir.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\necho {name} \"$@\"\n")).unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        path
-    };
-    let (azproxy, azrun) = (program("azproxy"), program("azrun"));
-    let host = |root: &str, runner| here::Azproxy { store: Store::new(dir.path()), units: here::units_of(Path::new(root), Some(Path::new("/home/ada")), &azproxy, runner) };
-    let shop = host("/var/lib/azproxy-shop", Some(azrun.as_path()));
+    let echo = Path::new("/bin/echo");
+    let host = |root: &str, runner| here::Azproxy { store: Store::new(root), units: here::units_of(Path::new(root), Some(Path::new("/home/ada")), echo, runner) };
+    let shop = host("/var/lib/azproxy-shop", Some(echo));
     let (of_proxy, of_runner) = (Path::new("/etc/systemd/system/azproxy-shop.service"), Path::new("/etc/systemd/system/azrun-shop.service"));
-    assert_eq!((shop.printer(of_proxy), shop.printer(of_runner)), (Some(azproxy.clone()), Some(azrun.clone())));
-    assert_eq!(shop.printed(of_proxy).unwrap(), "azproxy print-unit --root /var/lib/azproxy-shop --instance shop\n");
-    assert_eq!(shop.printed(of_runner).unwrap(), "azrun print-unit --instance shop --engine /usr/local/lib/azrun/wasmer\n");
+    assert_eq!((shop.printer(of_proxy).as_deref(), shop.printer(of_runner).as_deref()), (Some(echo), Some(echo)));
+    assert_eq!(shop.printed(of_proxy).unwrap(), "print-unit --root /var/lib/azproxy-shop --instance shop\n");
+    assert_eq!(shop.printed(of_runner).unwrap(), "print-unit --instance shop --engine /usr/local/lib/azrun/wasmer\n");
     assert_eq!(shop.printer(Path::new("/etc/systemd/system/azproxy.service")), None, "another proxy");
     let of_user = host("/home/ada/.local/share/azproxy", None);
-    assert_eq!(of_user.printed(Path::new("/home/ada/.config/systemd/user/azproxy.service")).unwrap(), "azproxy print-unit --root /home/ada/.local/share/azproxy --mode user\n");
+    assert_eq!(of_user.printed(Path::new("/home/ada/.config/systemd/user/azproxy.service")).unwrap(), "print-unit --root /home/ada/.local/share/azproxy --mode user\n");
+    assert_eq!(host("/srv/trial", Some(echo)).units.len(), 0, "a folder that no install makes");
 }
