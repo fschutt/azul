@@ -188,6 +188,7 @@ fn crates_of(dir: &Path) -> Result<Vec<(PathBuf, Vec<PathBuf>)>, String> {
         .collect())
 }
 
+<<<<<<< HEAD
 /// The programs and libraries of ours outside the engine, for a gate that goes through all of them.
 pub static PROGRAMS: &[Root] = &[
     Root { dir: "apps", min_files: 500 },
@@ -242,6 +243,8 @@ pub fn tree(base: &Path) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
+=======
+>>>>>>> 62d15acbcd (test(srcgate): no program of the workspace gets a new environment variable in silence)
 /// The folder of every package below `base`, from `base`: `libs/dns`, `iso/crates/azctl`. A folder is one when its
 /// `Cargo.toml` has a `[package]`. A gate for the whole tree compares this list with the files it read, so that a new
 /// package is not left out in silence.
@@ -250,6 +253,7 @@ pub fn tree(base: &Path) -> Result<Vec<String>, String> {
 ///
 /// A folder that cannot be listed.
 pub fn packages(base: &Path) -> Result<Vec<String>, String> {
+<<<<<<< HEAD
     let is_package = |manifest: &str| {
         std::fs::read_to_string(base.join(manifest)).is_ok_and(|text| text.lines().any(|line| line.trim() == "[package]"))
     };
@@ -258,10 +262,38 @@ pub fn packages(base: &Path) -> Result<Vec<String>, String> {
         .filter_map(|file| file.strip_suffix("/Cargo.toml").filter(|_| is_package(file)))
         .map(str::to_string)
         .collect();
+=======
+    let mut found = Vec::new();
+    packages_in(base, base, &mut found)?;
+>>>>>>> 62d15acbcd (test(srcgate): no program of the workspace gets a new environment variable in silence)
     found.sort();
     Ok(found)
 }
 
+<<<<<<< HEAD
+=======
+fn packages_in(base: &Path, folder: &Path, found: &mut Vec<String>) -> Result<(), String> {
+    let wrong = |e: std::io::Error| format!("{}: {e}", folder.display());
+    for entry in std::fs::read_dir(folder).map_err(wrong)? {
+        let entry = entry.map_err(wrong)?;
+        let (path, name) = (entry.path(), entry.file_name());
+        // a link can lead out of the tree
+        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_folder && name != "target" && name != "node_modules" && !name.to_string_lossy().starts_with('.') {
+            packages_in(base, &path, found)?;
+        } else if name == "Cargo.toml"
+            && std::fs::read_to_string(&path).is_ok_and(|text| text.lines().any(|line| line.trim() == "[package]"))
+        {
+            let package = folder.strip_prefix(base).unwrap_or(folder).to_string_lossy().replace('\\', "/");
+            if !package.is_empty() {
+                found.push(package);
+            }
+        }
+    }
+    Ok(())
+}
+
+>>>>>>> 62d15acbcd (test(srcgate): no program of the workspace gets a new environment variable in silence)
 /// Every `.rs` file under `dir` (a crate's `src`).
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {

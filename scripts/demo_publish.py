@@ -53,15 +53,15 @@ set -euo pipefail
 cd "$(dirname "$0")"
 app={app}
 # the SHA-256 of each file of the app, as it was packed
-files=$(cat <<'FILES'
+files() {{ cat <<'FILES'
 {files}
 FILES
-)
+}}
 stop() {{ echo "$1 Unpack the download again, into an empty folder." >&2; exit 1; }}
 [ -d "$app" ] && [ ! -L "$app" ] || stop "$app is not here."
 there=$(find "$app" ! -type d | LC_ALL=C sort)
-[ "$there" = "$(printf '%s\\n' "$files" | cut -c67-)" ] || stop "$app has other files than the ones it was packed with."
-printf '%s\\n' "$files" | shasum -a 256 -c - >/dev/null 2>&1 || stop "$app is not the app that came with this script."
+[ "$there" = "$(files | cut -c67-)" ] || stop "$app has other files than the ones it was packed with."
+files | shasum -a 256 -c - >/dev/null 2>&1 || stop "$app is not the app that came with this script."
 xattr -dr com.apple.quarantine "$app"
 echo "Opening $app"
 exec open "$app"
