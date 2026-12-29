@@ -108,6 +108,21 @@ fn a_link_does_not_take_the_place_of_a_folder_with_files_of_the_list() {
 }
 
 #[test]
+fn a_place_of_a_new_folder_that_is_taken_belongs_to_another_name() {
+    for (number, (first, second)) in PAIRS.into_iter().enumerate() {
+        let (bed, to) = bed(&format!("disk-names-new-{number}"));
+        check_new(&to.join(first)).unwrap();
+        fs::write(to.join(first), "first").unwrap();
+        let checked = check_new(&to.join(second));
+        if are_one(&bed, first, second) {
+            names_both(&checked.unwrap_err(), first, second);
+        } else {
+            checked.unwrap();
+        }
+    }
+}
+
+#[test]
 fn two_folders_that_are_one_hold_the_files_of_both() {
     let (bed, to) = bed("disk-names-merged");
     let mut fill = Fill::new(&to, Whose::Azci);

@@ -253,9 +253,11 @@ fn size_of(path: &Path) -> u64 {
 }
 
 /// Copies what stands in the folder of a job to a place of azci's own that is not there yet, a folder with everything in it, links as links. An
-/// error when it is more than `room`. `deep`: how many folders are above it.
+/// error when it is more than `room`. `deep`: how many folders are above it. The disk of the cache can take two names of the job for one: the second one would
+/// go through a link that the first one is, so a place that is taken ends the copy.
 fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(), String> {
     let failed = |e: std::io::Error| crate::fsio::io_error(to, &e);
+    crate::disk_names::check_new(to)?;
     match from {
         // it went while its folder was read
         Stands::Nothing => Ok(()),
@@ -263,7 +265,7 @@ fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(),
         Stands::Other(shown) => Err(step_read::no_file(&shown)),
         Stands::Folder(_) if deep >= step_read::MOST_DEEP => Err(format!("more than {} folders inside each other", step_read::MOST_DEEP)),
         Stands::Folder(folder) => {
-            fs::create_dir_all(to).map_err(failed)?;
+            fs::create_dir(to).map_err(failed)?;
             for name in folder.names()? {
                 if !crate::step_place::is_ours(&name.to_string_lossy()) {
                     copy_into(folder.at(&name)?, &to.join(&name), room, deep + 1)?;
