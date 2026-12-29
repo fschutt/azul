@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_known::{Read, Why};
 use azlin_regbase::SignerPublic;
 use azlin_seams::{AccountId, ChainSeq, MemberId, UnixTime};
-use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, Writer};
+use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, WithTheKey, Writer};
 use azlin_teamlog::{Counts, DeviceState, PublicKeys, TeamState, Then};
 use azul_crypto::registry::SUITE_STRONG_1024;
 
@@ -178,8 +178,7 @@ impl<'a> Writers<'a> {
     ///
     /// Implements planning/architecture.md section 5.6 ("What a new key says").
     ///
-    /// Caller: whoever makes a new key, for `azlin_space_log::to_name`; the node, for the moves of the head
-    /// that it gives to `azlin_space_log::may_name`.
+    /// Caller: whoever makes a new key, for `azlin_space_log::to_name`.
     pub fn still(&self, author: &Author) -> Read<MayWrite> {
         let account = match author.home {
             Home::Here => self.space.account,
@@ -219,6 +218,45 @@ impl<'a> Writers<'a> {
             since = *time;
         }
         Read::Known(MayWrite::NoMore { since })
+    }
+
+    /// Whether an entry of this author counts with a new key that does not name it. `team_log` is the place of
+    /// the team log that the key names.
+    ///
+    /// The devices look the author up at that place, and at the stamp that the entry of the key gets. So the
+    /// `now` of these lists has to be that stamp, and the node asks this in the same step in which it takes
+    /// the key. With a clock that is a second behind it would say "yes" on the last day of a membership, and
+    /// every device "no".
+    ///
+    /// Example: Carol wrote entry 101, was taken out of a group at place 50 of the team log, and is in it
+    /// again since place 55. With a key that names place 52 her entry does not count, although she may write
+    /// now. The manager's device reads the log again, and with place 55 it does.
+    ///
+    /// Implements planning/architecture.md section 5.6 ("What a new key says").
+    ///
+    /// Caller: the node, for `azlin_space_log::HeadMove` (SPACES-APPLY).
+    pub fn with_a_new_key(&self, author: &Author, team_log: ChainSeq) -> Read<WithTheKey> {
+        let now = self.still(author);
+        now.and_then(|now| match (now, author.home) {
+            (MayWrite::NoMore { .. }, _) => Read::Known(WithTheKey::Falls),
+            // The key names no place in the log of a guest's own account.
+            (MayWrite::Still, Home::Elsewhere { .. }) => Read::Known(WithTheKey::Counts),
+            (MayWrite::Still, Home::Here) => {
+                let account = self.space.account;
+                let newest = self.space.chain.entries().last();
+                let place = newest.map_or(ChainSeq::MIN, |entry| entry.seq);
+                self.team_at(account, team_log).map(|(_, then)| {
+                    let caps = self.caps((account, &author.member), &then, place, self.now);
+                    let device = then.device(&author.device);
+                    let is_there = device.is_some_and(|it| it.state != DeviceState::Revoked);
+                    if is_there && caps.can_make_entries() {
+                        WithTheKey::Counts
+                    } else {
+                        WithTheKey::Falls
+                    }
+                })
+            }
+        })
     }
 
     /// Everybody whose right to read or to write in the space has ended on its day since the newest key of

@@ -86,14 +86,17 @@ pub mod walk;
 pub use body::{
     Author, Before, Body, FilesRoot, Flaw, Home, Kind, Pack, Position, Sealed, Versions,
 };
-pub use check::{check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown};
+pub use check::{
+    check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown, MOST_LEFT_OUT,
+};
 pub use entry::{MakeError, Written, ENTRY_V1};
 pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
 pub use new_key::{
     may_name, to_name, Dated, HeadMove, LookedBack, MayWrite, Moves, NameAnother, SeenLate, ToName,
+    WithTheKey,
 };
 pub use origins::{Doubt, NewTable, NoAuthor, NoTable, NotReadOn, Origins};
-pub use part::{part, Part, Parting};
+pub use part::{part, Ours, Part, Parting};
 pub use space::{KeyChange, Members, Place, Space, Writer};
 pub use versions::{FileVersion, ListFault, Lists, TooManyVersions, VersionId, VersionList};
 pub use walk::{goes_on, Entries, GoesOn, Remembered, Step, Walk};

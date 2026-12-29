@@ -241,6 +241,32 @@ fn an_entry_is_kept_as_long_as_a_version_that_it_brought() {
     }
 }
 
+/// A computer is switched off after entry 2. The others write on, sum up, and delete what nobody needs, twice. The entry on which the
+/// computer stands is gone then, and so is the one before each checkpoint.
+#[test]
+fn a_device_that_was_away_goes_on_after_a_prune() {
+    let mut world = World::new();
+    let mut start = world.anna_brings(&[]);
+    let second = world.bob_brings(&[]);
+    let away = world.taken(&second).remember();
+    let mut device = world.new_device();
+    for _ in 0..2 {
+        world.anna_brings(&[]);
+        let before = world.anna_brings(&[]);
+        world.reads_on(&mut device);
+        start = world.anna_sums_up(&start, &device);
+        world.reads_on(&mut device);
+        let names = world.in_use(&device);
+        world.log.delete_all_but(&names);
+        for gone in [&second, &before] {
+            assert!(world.log.bytes(gone).is_none());
+        }
+        let newest = world.newest();
+        let answer = world.in_space(|space| goes_on(space, &away, &newest, &world.log));
+        assert_eq!(answer, GoesOn::Yes);
+    }
+}
+
 /// Nothing is written, deleted or said about a version by a device that has not read the newest lists.
 #[test]
 fn a_device_that_has_not_read_everything_says_so() {

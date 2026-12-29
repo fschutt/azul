@@ -14,7 +14,7 @@ use azlin_seams::{
 use azlin_space_log::{
     check, Author, Before, Body, EntryName, EntryNumber, EntryRef, FilesRoot, Home, Kind, MayWrite,
     Members, NotTaken, Place, Position, Refusal, Sealed, ShownHead, Space, Taken, Unknown,
-    Versions, Writer,
+    Versions, WithTheKey, Writer,
 };
 use azlin_spaces::{
     access, Ended, Grantee, HistoryMode, Obligation, Principal, RekeyReason, SpaceKind, SpaceRole,
@@ -723,6 +723,44 @@ fn since_when_somebody_may_not_write_is_known() {
         Writers::new(&w.state, &[], LATER).still(&bob),
         Read::NotKnown(Why::NoAnswer)
     );
+}
+
+/// Bob (5) leaves the group and comes back. A manager reads the team log from a server that is behind, and
+/// his new key names a place in between. With it Bob's entry from before would fall on every device, although
+/// he may write now. So the node asks for the place that the key names.
+#[test]
+fn a_new_key_is_judged_at_the_place_that_it_names() {
+    let mut laptop = Laptop::new();
+    let (mut w, mut team) = a_group_until_friday(&laptop);
+    let before = team.place();
+    let entry = laptop.writes(1, Before::First, places(2, before));
+    team.puts(5, 2, false, 2_000);
+    let out = team.place();
+    team.puts(5, 2, true, 3_000);
+    let again = team.place();
+    let with_a_key = |w: &World, place, now| {
+        Writers::new(&w.state, &[&team.state], now).with_a_new_key(&author(5), seq(place))
+    };
+    let (counts, falls) = (
+        Read::Known(WithTheKey::Counts),
+        Read::Known(WithTheKey::Falls),
+    );
+    assert_eq!(with_a_key(&w, before, LATER), falls, "his day was Friday");
+    assert_eq!(with_a_key(&w, before, at(4_000)), counts);
+    assert_eq!(with_a_key(&w, out, at(4_000)), falls);
+    assert_eq!(with_a_key(&w, again, at(4_000)), counts);
+    assert_eq!(
+        with_a_key(&w, again + 1, at(4_000)),
+        Read::NotKnown(Why::NoAnswer)
+    );
+    // The devices say the same about a key that names the place in between.
+    w.clock = 4_000;
+    w.account.team_log = seq(again);
+    w.do_by(1, rekey_after(2, 2, azlin_spaces::UpTo::Nothing, out));
+    assert!(matches!(
+        look(&w, &team, LATER, &entry),
+        Err(NotTaken::Refused(Refusal::NoRightAtTheNewKey { .. }))
+    ));
 }
 
 /// An administrator lets in a second laptop for Bob (5), so it has to wait for two days. Whoever has it

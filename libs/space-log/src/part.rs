@@ -7,11 +7,14 @@
 //! `contract.pdf` is there again, and what the person has written on this computer meanwhile is offered to the storage.
 //!
 //! In a shared folder two entries can follow the same one. There this is the base of an ordinary merge.
+//!
+//! **After an announced restore** the two part at the entry to which the storage was set back. The entries of this device after it were
+//! lost there. It does not read them for this: a computer that came into the space late has only the last one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::Read;
-use azlin_seams::Hash48;
+use azlin_seams::{Hash48, RestoreEpoch};
 
 use crate::body::Kind;
 use crate::check::{
@@ -20,16 +23,32 @@ use crate::check::{
 };
 use crate::names::{EntryNumber, EntryRef, LogPoint};
 use crate::space::Space;
-use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, Then, MOST_OPENED};
+use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, MOST_OPENED};
 
 /// Where two histories part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     /// The newest entry that both have; `None` when they have none in common.
     pub common: Option<Checked>,
-    /// Why an entry of this device after that one does not count any more. `None`: they all count, so on a storage that takes one entry
-    /// after the other the server has shown two histories, and the person has to know.
-    pub ours_fell: Option<Refusal>,
+    /// What became of the entries after it that only this device has.
+    pub ours: Ours,
+}
+
+/// What became of the entries that only this device has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ours {
+    /// They all count. In a shared folder two people have written at the same time. On a storage that takes one entry after the other the
+    /// server has shown two histories, and the person has to know.
+    Count,
+    /// One of them does not count any more, for this reason.
+    Fell(Refusal),
+    /// The storage lost them with a restore that was announced with the signature that counts. The program offers again what this device
+    /// has. Among it can be a change of somebody who may not write any more: the lists that would say so were set back too, so the person
+    /// gets to see what is offered.
+    Lost {
+        /// The number of the restore.
+        epoch: RestoreEpoch,
+    },
 }
 
 /// Looks for the newest entry that the history of this device and that of the storage have in common.
@@ -62,9 +81,8 @@ pub fn part(
 struct Wanted {
     entry: EntryRef,
     theirs: bool,
-    /// What the later entries of the storage's history say about it, and whether that history is read on from here.
+    /// What the later entries of the storage's history say about it.
     links: Vec<Link>,
-    then: Then,
     ours: bool,
 }
 
@@ -76,6 +94,12 @@ pub struct Parting<'a> {
     asked: Option<Wanted>,
     /// Every entry of the storage's history that was read or stands in the list of one of its checkpoints.
     theirs: BTreeSet<Hash48>,
+    /// The last entry of this device.
+    newest_of_ours: LogPoint,
+    /// The restores that may have taken it away, and the entries that they name.
+    set_back: BTreeMap<RestoreEpoch, Option<LogPoint>>,
+    /// The restore that has.
+    lost: Option<RestoreEpoch>,
     /// The lowest number that was read of the entries that only this device has.
     only_ours: Option<EntryNumber>,
     ours_fell: Option<Refusal>,
@@ -93,15 +117,18 @@ impl<'a> Parting<'a> {
             open: BTreeMap::new(),
             asked: None,
             theirs: BTreeSet::new(),
+            newest_of_ours: ours.entry().point,
+            set_back: space
+                .set_back_behind(&ours.entry().point, ours.restore_epoch)
+                .collect(),
+            lost: None,
             only_ours: None,
             ours_fell: None,
             read: 0,
             answer: None,
         };
         parting.wanted(*ours.entry()).ours = true;
-        let newest = parting.wanted(*theirs.entry());
-        newest.theirs = true;
-        newest.then = Then::Further;
+        parting.wanted(*theirs.entry()).theirs = true;
         parting
     }
 
@@ -116,8 +143,8 @@ impl<'a> Parting<'a> {
         if let Some(answer) = &self.answer {
             return Step::Done(answer.clone());
         }
-        match self.open.pop_last() {
-            Some((_, wanted)) => {
+        match self.next_to_read() {
+            Some(wanted) => {
                 let entry = wanted.entry;
                 self.asked = Some(wanted);
                 Step::Open(entry)
@@ -128,6 +155,27 @@ impl<'a> Parting<'a> {
                 Step::Done(answer)
             }
         }
+    }
+
+    /// The entry with the highest number of those that are still to be read.
+    ///
+    /// Everything of the storage's history with a higher number was read before the last entry of this device has its turn. So when that
+    /// one is not in there, and a restore may have taken it away, it has.
+    fn next_to_read(&mut self) -> Option<Wanted> {
+        let (point, wanted) = self.open.pop_last()?;
+        let in_their_history = wanted.theirs || self.theirs.contains(&point.hash);
+        if point != self.newest_of_ours || in_their_history || self.set_back.is_empty() {
+            return Some(wanted);
+        }
+        self.lost = self.set_back.keys().next_back().copied();
+        self.open.pop_last().map(|(_, wanted)| wanted)
+    }
+
+    /// Whether an entry of the storage's history is the one to which the storage was set back, or lies before it.
+    fn is_in_the_copy(&self, entry: &LogPoint) -> bool {
+        let mut named = self.set_back.values().flatten();
+        self.lost.is_some()
+            && named.any(|named| named == entry || self.theirs.contains(&named.hash))
     }
 
     /// The entry that [`Parting::step`] asked for, fetched and opened. Without a question before it nothing happens.
@@ -154,18 +202,14 @@ impl<'a> Parting<'a> {
         for link in &wanted.links {
             link.fits(&Facts::of(entry.body()))?;
         }
-        if wanted.ours {
+        if wanted.ours || self.is_in_the_copy(&wanted.entry.point) {
             return Ok(Some(entry));
         }
         self.theirs.insert(hash);
-        if wanted.then == Then::End {
-            return Ok(None);
-        }
-        for earlier in named_by(entry.body()) {
-            let wanted = self.wanted(earlier.entry);
+        for (earlier, link) in named_by(entry.body()) {
+            let wanted = self.wanted(earlier);
             wanted.theirs = true;
-            wanted.links.push(earlier.link);
-            wanted.then = wanted.then.max(earlier.then);
+            wanted.links.push(link);
         }
         if let Kind::Checkpoint { listed, .. } = &entry.body().kind {
             self.theirs.extend(listed);
@@ -201,19 +245,24 @@ impl<'a> Parting<'a> {
             entry,
             theirs: false,
             links: Vec::new(),
-            then: Then::End,
             ours: false,
         })
     }
 
     fn answer_with(&self, common: Option<Checked>) -> Result<Part, NotTaken> {
-        let mut ours_fell = self.ours_fell;
-        if let (None, Some(number)) = (ours_fell, self.only_ours) {
-            let has = |named: &LogPoint| self.theirs.contains(&named.hash);
-            if history_is_named(&self.space, number, has)? {
-                ours_fell = Some(Refusal::OtherHistory { number });
+        let ours = match (self.lost, self.ours_fell, self.only_ours) {
+            (Some(epoch), _, _) => Ours::Lost { epoch },
+            (None, Some(why), _) => Ours::Fell(why),
+            (None, None, Some(number)) => {
+                let has = |named: &LogPoint| self.theirs.contains(&named.hash);
+                if history_is_named(&self.space, number, has)? {
+                    Ours::Fell(Refusal::OtherHistory { number })
+                } else {
+                    Ours::Count
+                }
             }
-        }
-        Ok(Part { common, ours_fell })
+            (None, None, None) => Ours::Count,
+        };
+        Ok(Part { common, ours })
     }
 }
