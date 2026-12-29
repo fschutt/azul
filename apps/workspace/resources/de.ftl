@@ -2862,6 +2862,7 @@ azworkspace-vm-on-mail = { $count ->
 }
 azworkspace-vm-on-pages = Nur dieser Server liefert { $pages } aus
 azworkspace-vm-on-pages-shared = Andere Server liefern { $pages } weiter aus
+azworkspace-vm-leftover = { $name } zeigt noch auf { $address }, die Adresse eines gelöschten Servers. Wer diese Adresse als Nächster bekommt, erhält, was an den Namen geht. Löschen Sie den DNS-Eintrag.
 azworkspace-vm-on-runner = Führt Builds und Tests aus
 azworkspace-vm-ended-names = Der Server ist gelöscht. Die DNS-Einträge dieser Namen zeigen noch auf ihn: { $names }. Ändern Sie sie dort, wo Ihre Domain verwaltet wird.
 azworkspace-vmp-no-key = Azlin hat noch keinen Schlüssel für diesen Server. Gehen Sie einen Schritt zurück, um ihn zu erstellen.

@@ -28,6 +28,7 @@ use azworkspace_core::{
     ssh_vault::{id_of, Listed, Name},
     vm::{
         address::{parse_server_address, SSH_PORT},
+        leftover::Seen,
         lights::{Direction, Role},
         list::Sort,
         ordered::{Deletion, ShownDelete, VmIntent, VmJournalFile},
@@ -45,6 +46,7 @@ use crate::{
     ws_half,
     ws_jobs::{Next, WsJob},
     ws_key_work::KeyAct,
+    ws_lines::{self, Line},
     ws_programs::{ProgramsAct, StepsIn},
     ws_servers::ServerTab,
     ws_sshkeys::SshAct,
@@ -209,6 +211,8 @@ pub(crate) enum VmSheet {
 pub(crate) enum VmAct {
     /// The servers of an earlier version and the key that waits are read (the timer, once a run).
     Load,
+    /// The timer asks DNS, every four hours, whether names such as `mail.example.org` still point to a deleted server.
+    LookNames,
     /// The flow is shown, and begun when it was not.
     Start,
     /// What the server is for.
@@ -281,6 +285,8 @@ pub(crate) enum OpenedFrom {
 /// What the flow holds while the window runs. Nothing of it is saved but the note about the key.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct VmUi {
+    /// When DNS was last asked for the names of deleted servers (seconds since 1970).
+    pub(crate) names_at: u64,
     pub(crate) role: Role,
     pub(crate) asks_role: AsksRole,
     pub(crate) opened_from: OpenedFrom,
@@ -529,6 +535,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: VmAct, out: &mut Vec<Effect>) {
         VmAct::Load => {
             ws.vm.loaded = true;
             start(ws, "azworkspace-vmp-busy-look", Job::Look { env: env(ws) }, out);
+        }
+        VmAct::LookNames => {
+            ws.vm.names_at = azul_appkit::update::unix_now();
+            let names = Job::Names { dns: ws.services.connect_dns.clone(), names: ws.workspace.leftovers.clone() };
+            start(ws, "azworkspace-busy-names", names, out);
         }
         VmAct::Start => open(ws, None, out),
         VmAct::Role(role) => ws.vm.role = role,
@@ -875,6 +886,29 @@ pub(crate) fn due(ws: &Ws) -> Option<VmAct> {
     (!waits && !ws.vm.loaded).then_some(VmAct::Load)
 }
 
+/// The time between two DNS lookups for the names of deleted servers, in seconds.
+const NAMES_EVERY: u64 = 4 * 60 * 60;
+
+/// Whether it is time to ask DNS again for the names of deleted servers.
+pub(crate) fn names_due(ws: &Ws, now: u64) -> bool {
+    ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open && !ws.workspace.leftovers.is_empty() && now.saturating_sub(ws.vm.names_at) >= NAMES_EVERY
+}
+
+/// One line for each name that still points to a deleted server. Its button opens the domain, where the DNS record can be deleted.
+pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
+    let still = ws.workspace.leftovers.iter().filter(|left| left.seen == Seen::StillThere);
+    still
+        .map(|left| Line {
+            id: format!("leftover:{}:{}", left.name, left.address),
+            level: Level::Fail,
+            source: left.zone.clone().unwrap_or_else(|| left.name.clone()),
+            words: left.words(),
+            fix: None,
+            place: left.zone.clone().map_or(ws_lines::Place::Alerts, ws_lines::Place::Domain),
+        })
+        .collect()
+}
+
 // ---- the answers ----
 
 /// The servers of the list are what the page shows. One that cannot be read is said, and what was shown stays.
@@ -972,6 +1006,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 say_swept(ws, sweep);
             }
             crate::ws_vm_delete::ended(ws, seq, deletion, &mut next);
+        }
+        Answer::Names(looked) => {
+            let before = ws.workspace.leftovers.clone();
+            ws.workspace.note_leftovers(&looked);
+            next.save |= ws.workspace.leftovers != before;
         }
         Answer::NotNoted(words) => ws.notice = Some(words),
         Answer::Noted => {}
