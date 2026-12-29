@@ -15,7 +15,7 @@ use std::{net::IpAddr, time::Instant};
 
 use crate::{
     address::{address_key, address_text},
-    edge::{At, Most, Rate, Rules},
+    edge::{self, At, Most, Rate, Rules},
     http,
     line::{
         counts::{network_of, Charged, Counts, Who},
@@ -49,9 +49,7 @@ pub struct Counted(Charged);
 /// What is counted of a request.
 #[derive(Clone, Copy, Debug)]
 pub struct Call<'a> {
-    pub method: &'a str,
-    /// Decoded, as [`http::parse`] reads it.
-    pub path: &'a str,
+    pub what: edge::Call<'a>,
     pub address: Option<IpAddr>,
 }
 
@@ -80,7 +78,7 @@ impl Asked {
     /// limit, once a minute.
     pub fn may(&self, rules: &Rules, at: At, call: &Call<'_>, now_ms: u64, log: &mut dyn FnMut(String)) -> May {
         let mut things: Vec<(&str, u64, Who, Rate)> = Vec::new();
-        for limit in rules.limits(at, call.method, call.path) {
+        for limit in rules.limits_of(at, &call.what) {
             if let Some(Most { rate, name }) = &limit.per_address {
                 // Visitors whose address nobody knows count together.
                 things.push((name.as_str(), 1, call.address.map_or(Who::Rest, |ip| Who::Address(address_key(ip))), *rate));

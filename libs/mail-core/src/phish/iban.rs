@@ -331,10 +331,32 @@ pub enum Accounts {
     New,
 }
 
+/// Whether the accounts of a sender can be remembered.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    Free,
+    /// There are [`MOST_SENDERS`], and this sender is none of them: [`Memory::keep`] keeps nothing.
+    Full,
+}
+
 impl Memory {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.senders.is_empty()
+    }
+
+    /// Whether [`Memory::keep`] can remember the accounts of `sender`.
+    pub fn room_for(&self, key: &Key, sender: &str) -> Room {
+        self.room(&fingerprint(key, "sender", &sender_name(sender)))
+    }
+
+    fn room(&self, sender: &str) -> Room {
+        if self.senders.len() < MOST_SENDERS || self.senders.contains_key(sender) {
+            Room::Free
+        } else {
+            Room::Full
+        }
     }
 
     /// Compares the account numbers of a mail with those its sender used.
@@ -372,9 +394,7 @@ impl Memory {
     /// Keeps the account numbers of a mail for its sender; of too many, the oldest go. True when something changed.
     pub fn keep(&mut self, key: &Key, sender: &str, numbers: &[String]) -> bool {
         let sender = fingerprint(key, "sender", &sender_name(sender));
-        if numbers.is_empty()
-            || (self.senders.len() >= MOST_SENDERS && !self.senders.contains_key(&sender))
-        {
+        if numbers.is_empty() || self.room(&sender) == Room::Full {
             return false;
         }
         let known = self.senders.entry(sender).or_default();
@@ -394,8 +414,9 @@ impl Memory {
     /// A mail of this sender waits for the person's word: no account becomes the sender's by itself before it.
     pub fn await_word(&mut self, key: &Key, sender: &str) {
         let sender = fingerprint(key, "sender", &sender_name(sender));
-        if self.senders.len() < MOST_SENDERS || self.senders.contains_key(&sender) {
-            self.senders.entry(sender).or_default().word = Word::Awaited;
+        match self.room(&sender) {
+            Room::Free => self.senders.entry(sender).or_default().word = Word::Awaited,
+            Room::Full => {}
         }
     }
 

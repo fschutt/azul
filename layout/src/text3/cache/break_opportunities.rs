@@ -194,7 +194,7 @@ pub(crate) fn is_break_opportunity_with_word_break(
 /// hyphen or a solidus offers a break after it only, by the rules of
 /// `breaks_after_hyphen_or_solidus`. A soft hyphen is none here: it is a
 /// break inside its word, where a hyphen ends the line, and the word's
-/// hyphenation breaks hold it (`find_all_hyphenation_breaks`).
+/// hyphenation breaks hold it (`hyphenation_splits`).
 pub(crate) fn is_soft_wrap_between(
     before: Option<&ShapedItem>,
     prev: &ShapedItem,
@@ -393,40 +393,45 @@ pub(crate) fn is_break_opportunity(item: &ShapedItem) -> bool {
     is_break_opportunity_with_word_break(item, WordBreak::Normal, Hyphens::Manual)
 }
 
-/// Where a [`BreakCursor`] stands in its items, owned: the next whole item
-/// and the rest of a word the line before hyphenated, with that word's
-/// later breaks.
-#[derive(Debug, Clone, PartialEq)]
+/// Where a [`BreakCursor`] stands in its items, owned: the next item, and
+/// the word it is in when a line broke one there.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BreakPosition {
-    /// The index of the next whole item.
+    /// The index of the next item.
     pub next_item_index: usize,
-    /// The rest of the word the line before broke, read before that item.
-    pub partial_remainder: Vec<ShapedItem>,
-    /// Where that rest may still be hyphenated (see
-    /// [`BreakCursor::partial_remainder_breaks`]).
-    pub partial_remainder_breaks: Option<Vec<usize>>,
+    /// The word that item is in ([`BreakCursor::word`]).
+    pub word: Option<WordToBreak>,
+}
+
+/// A word that does not fit its line, and where it may be hyphenated.
+///
+/// It is looked for once, and its letters stay where they are: every line of
+/// a word that fills a thousand lines begins at the cursor's next item and
+/// goes on with the word's own breaks. So the rest of a word breaks where the
+/// word does, not where the dictionary would break the rest as a word of its
+/// own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordToBreak {
+    /// The index of the item after the word's last one.
+    pub end: usize,
+    /// The index of the item each hyphenation break is before, in order:
+    /// the word's soft hyphens, or the dictionary's breaks. Those already
+    /// behind the cursor are in it too.
+    pub breaks: Arc<[usize]>,
 }
 
 // A cursor to manage the state of the line breaking process.
-// This allows us to handle items that are partially consumed by hyphenation.
 // `Clone` is used to take a cheap snapshot for the multi-column balancing dry run
 // (measuring total line count without consuming the real cursor).
 #[derive(Debug, Clone)]
 pub struct BreakCursor<'a> {
     /// A reference to the complete list of shaped items.
     pub items: &'a [ShapedItem],
-    /// The index of the next *full* item to be processed from the `items` slice.
+    /// The index of the next item to be processed from the `items` slice.
     pub next_item_index: usize,
-    /// The remainder of an item that was split by hyphenation on the previous line.
-    /// This will be the very first piece of content considered for the next line.
-    pub partial_remainder: Vec<ShapedItem>,
-    /// Where the word the remainder is the rest of may still be hyphenated:
-    /// the index of the remainder's cluster each of its line parts ends
-    /// before. These are the breaks the whole word had past the part the
-    /// line before took (soft hyphens or the dictionary's), so the rest of a
-    /// word breaks where the word does, and not where the dictionary breaks
-    /// the rest as a word of its own. `None` when they are not known.
-    pub partial_remainder_breaks: Option<Vec<usize>>,
+    /// The word the next item is in, once a line was too short for it: until
+    /// its last item is consumed.
+    pub word: Option<WordToBreak>,
     // §5.2 word-break property stored on cursor
     pub word_break: WordBreak,
     pub hyphens: Hyphens,
@@ -436,15 +441,7 @@ pub struct BreakCursor<'a> {
 impl<'a> BreakCursor<'a> {
     #[must_use]
     pub fn new(items: &'a [ShapedItem]) -> Self {
-        Self {
-            items,
-            next_item_index: 0,
-            partial_remainder: Vec::new(),
-            partial_remainder_breaks: None,
-            word_break: WordBreak::Normal,
-            hyphens: Hyphens::default(),
-            line_break: LineBreakStrictness::default(),
-        }
+        Self::with_word_break(items, WordBreak::Normal)
     }
 
     #[must_use]
@@ -452,8 +449,7 @@ impl<'a> BreakCursor<'a> {
         Self {
             items,
             next_item_index: 0,
-            partial_remainder: Vec::new(),
-            partial_remainder_breaks: None,
+            word: None,
             word_break,
             hyphens: Hyphens::default(),
             line_break: LineBreakStrictness::default(),
@@ -471,8 +467,7 @@ impl<'a> BreakCursor<'a> {
         Self {
             items,
             next_item_index: 0,
-            partial_remainder: Vec::new(),
-            partial_remainder_breaks: None,
+            word: None,
             word_break: constraints.word_break,
             hyphens: constraints.hyphenation,
             line_break: constraints.line_break,
@@ -485,69 +480,65 @@ impl<'a> BreakCursor<'a> {
     pub fn position(&self) -> BreakPosition {
         BreakPosition {
             next_item_index: self.next_item_index,
-            partial_remainder: self.partial_remainder.clone(),
-            partial_remainder_breaks: self.partial_remainder_breaks.clone(),
+            word: self.word.clone(),
         }
     }
 
     /// Puts the cursor back where `position` says it stood.
     pub fn restore(&mut self, position: BreakPosition) {
         self.next_item_index = position.next_item_index;
-        self.partial_remainder = position.partial_remainder;
-        self.partial_remainder_breaks = position.partial_remainder_breaks;
+        self.word = position.word;
     }
 
     /// Checks if the cursor is at the very beginning of the content stream.
     #[must_use]
     pub const fn is_at_start(&self) -> bool {
-        self.next_item_index == 0 && self.partial_remainder.is_empty()
+        self.next_item_index == 0
     }
 
     /// Consumes the cursor and returns all remaining items as a `Vec`.
     pub fn drain_remaining(&mut self) -> Vec<ShapedItem> {
-        let mut remaining = std::mem::take(&mut self.partial_remainder);
-        self.partial_remainder_breaks = None;
-        if self.next_item_index < self.items.len() {
-            remaining.extend_from_slice(&self.items[self.next_item_index..]);
-        }
+        let remaining = self
+            .items
+            .get(self.next_item_index..)
+            .unwrap_or(&[])
+            .to_vec();
+        self.word = None;
         self.next_item_index = self.items.len();
         remaining
     }
 
-    /// Checks if all content, including any partial remainders, has been processed.
+    /// Checks if all content has been processed.
     #[must_use]
     pub const fn is_done(&self) -> bool {
-        self.next_item_index >= self.items.len() && self.partial_remainder.is_empty()
+        self.next_item_index >= self.items.len()
     }
 
     /// Consumes a number of items from the cursor's stream.
     pub fn consume(&mut self, count: usize) {
-        if count == 0 {
-            return;
-        }
+        self.next_item_index += count;
+        let next = self.next_item_index;
+        self.word = self.word.take().filter(|word| next < word.end);
+    }
 
-        let remainder_len = self.partial_remainder.len();
-        if count <= remainder_len {
-            // Consuming only from the remainder; its breaks move with its start.
-            self.partial_remainder.drain(..count);
-            self.partial_remainder_breaks = self
-                .partial_remainder_breaks
-                .take()
-                .filter(|_| !self.partial_remainder.is_empty())
-                .map(|breaks| {
-                    breaks
-                        .into_iter()
-                        .filter(|&split| split > count)
-                        .map(|split| split - count)
-                        .collect()
-                });
-        } else {
-            // Consuming all of the remainder and some from the main list.
-            let from_main_list = count - remainder_len;
-            self.partial_remainder.clear();
-            self.partial_remainder_breaks = None;
-            self.next_item_index += from_main_list;
-        }
+    /// Where the next unit, `unit_len` items long, may be hyphenated (see
+    /// [`WordToBreak::breaks`]). From here on it is the [`Self::word`] the
+    /// cursor is in; one it is in already keeps its breaks.
+    pub(super) fn word_to_break(
+        &mut self,
+        unit_len: usize,
+        hyphenator: Option<&Standard>,
+    ) -> Arc<[usize]> {
+        let (items, hyphens, start) = (self.items, self.hyphens, self.next_item_index);
+        let end = start + unit_len;
+        let word = self.word.get_or_insert_with(|| WordToBreak {
+            end,
+            breaks: hyphenation_splits(&items[start..end], hyphens, hyphenator)
+                .into_iter()
+                .map(|split| start + split)
+                .collect(),
+        });
+        Arc::clone(&word.breaks)
     }
 
     /// Looks ahead and returns the next "unbreakable" unit of content.
@@ -560,27 +551,27 @@ impl<'a> BreakCursor<'a> {
     pub fn peek_next_unit(&self) -> Vec<ShapedItem> {
         // Only the items of the unit (one word) are cloned, never the rest of
         // the stream (that was O(N²) deep clones per paragraph once).
-        self.upcoming().take(self.next_unit_len()).cloned().collect()
+        self.upcoming()[..self.next_unit_len()].to_vec()
     }
 
-    /// The remaining stream - the remainder of a split unit, then the items
-    /// not reached yet - by reference: the next unit is its first
+    /// The items not consumed yet: the next unit is its first
     /// [`Self::next_unit_len`] items.
-    pub fn upcoming(&self) -> impl Iterator<Item = &ShapedItem> + '_ {
-        self.partial_remainder
-            .iter()
-            .chain(self.items[self.next_item_index..].iter())
+    #[must_use]
+    pub fn upcoming(&self) -> &'a [ShapedItem] {
+        let items = self.items;
+        &items[self.next_item_index..]
     }
 
     /// How many items [`Self::peek_next_unit`] returns, without cloning one:
     /// the unit runs up to the next soft wrap opportunity, by the rule the
-    /// balanced breaker keeps too (`is_soft_wrap_between`). The greedy line
-    /// breaker measures a unit through [`Self::upcoming`] and clones its items
-    /// once, into the line; it cloned each unit into a `Vec` first (and the
-    /// first unit of a line twice more).
+    /// balanced breaker keeps too (`is_soft_wrap_between`). The end of a word
+    /// that a line was too short for is known ([`Self::word`]).
     #[must_use]
     pub fn next_unit_len(&self) -> usize {
-        let mut stream = self.upcoming().peekable();
+        if let Some(word) = &self.word {
+            return word.end - self.next_item_index;
+        }
+        let mut stream = self.upcoming().iter().peekable();
         let mut before = None;
         let mut len = 0;
         while let Some(item) = stream.next() {
@@ -598,13 +589,11 @@ impl<'a> BreakCursor<'a> {
 
     #[must_use]
     pub fn peek_next_single_item(&self) -> Vec<ShapedItem> {
-        if !self.partial_remainder.is_empty() {
-            return vec![self.partial_remainder[0].clone()];
-        }
-        if self.next_item_index < self.items.len() {
-            return vec![self.items[self.next_item_index].clone()];
-        }
-        Vec::new()
+        self.items
+            .get(self.next_item_index)
+            .cloned()
+            .into_iter()
+            .collect()
     }
 }
 
@@ -618,11 +607,7 @@ pub(super) mod audit_a8_tests {
     /// `BreakCursor::peek_next_unit` before A8-17, kept as the reference.
     fn old_peek_next_unit(cursor: &BreakCursor<'_>) -> Vec<ShapedItem> {
         let mut unit = Vec::new();
-        let mut stream = cursor
-            .partial_remainder
-            .iter()
-            .chain(cursor.items[cursor.next_item_index..].iter())
-            .peekable();
+        let mut stream = cursor.items[cursor.next_item_index..].iter().peekable();
         let mut before = None;
         while let Some(item) = stream.next() {
             unit.push(item.clone());
@@ -635,6 +620,13 @@ pub(super) mod audit_a8_tests {
             before = Some(item);
         }
         unit
+    }
+
+    /// Which words the cursor keeps the end of ([`BreakCursor::word`]).
+    #[derive(Debug, Clone, Copy)]
+    enum LookedAt {
+        EveryWord,
+        None,
     }
 
     /// The shaped items of `text` in the mock font (also `line_order`'s tests).
@@ -682,8 +674,8 @@ pub(super) mod audit_a8_tests {
 
     /// A8-17: at every step of a cursor walking generated paragraphs (words,
     /// spaces, hyphens, slashes, punctuation, runs of spaces), under every
-    /// `word-break` and two `line-break`s, and with a split remainder in
-    /// front, the unit the greedy breaker now measures and copies in place
+    /// `word-break` and two `line-break`s, with the word's end kept and
+    /// without, the unit the greedy breaker now measures and copies in place
     /// (`next_unit_len` items of `upcoming`) is the unit `peek_next_unit`
     /// cloned before.
     /// Mutation: count one item fewer in `next_unit_len` (break before the
@@ -710,23 +702,21 @@ pub(super) mod audit_a8_tests {
             assert!(!items.is_empty(), "premise: {text:?} shapes");
             for word_break in [WordBreak::Normal, WordBreak::BreakAll, WordBreak::KeepAll] {
                 for line_break in [LineBreakStrictness::Auto, LineBreakStrictness::Strict] {
-                    for remainder in [0, 2] {
+                    for looked_at in [LookedAt::EveryWord, LookedAt::None] {
                         let mut cursor = BreakCursor::new(&items);
                         cursor.word_break = word_break;
                         cursor.line_break = line_break;
-                        cursor.partial_remainder = items.iter().take(remainder).cloned().collect();
                         while !cursor.is_done() {
                             let want = old_peek_next_unit(&cursor);
                             let len = cursor.next_unit_len();
-                            let got: Vec<ShapedItem> =
-                                cursor.upcoming().take(len).cloned().collect();
-                            assert_eq!(got, want, "{text:?} {word_break:?} {line_break:?}");
+                            let got = &cursor.upcoming()[..len];
+                            assert_eq!(got, &want[..], "{text:?} {word_break:?} {line_break:?}");
                             assert_eq!(cursor.peek_next_unit(), want);
-                            // A8-18: without a remainder the unit is contiguous
-                            // in the items (what the overflow branch borrows).
-                            if cursor.partial_remainder.is_empty() {
-                                let at = cursor.next_item_index;
-                                assert_eq!(&cursor.items[at..at + len], &want[..]);
+                            match looked_at {
+                                LookedAt::EveryWord => {
+                                    let _ = cursor.word_to_break(len, None);
+                                }
+                                LookedAt::None => {}
                             }
                             cursor.consume(1 + next(len));
                         }

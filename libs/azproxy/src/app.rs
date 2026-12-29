@@ -38,7 +38,7 @@ use crate::{
     app_jobs::{self, JobState},
     coming::Coming,
     config::{Config, NetworkPages, DEFAULT_ROOT},
-    edge::At,
+    edge::{self, At},
     firstrun,
     given::{self, Given},
     http::{self, HostSaid},
@@ -1331,7 +1331,10 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         true
     };
     let too_often = |wait: u64| rates::refuse(&claim.shared, wait, claim.request.header("Accept-Language"), claim.request.method == "HEAD", now);
-    let ask_limits = |at: At| rates::ask(&claim.shared, &site, at, &Call { method: &claim.request.method, path: &claim.probe.path, address });
+    // The query as the app gets it: the one of the probe is none when it has a sign that is no part of an address.
+    let query = claim.request.target.split_once('?').map(|(_, query)| query);
+    let what = edge::Call { method: &claim.request.method, instead: claim.request.header("X-HTTP-Method-Override"), path: &claim.probe.path, query };
+    let ask_limits = |at: At| rates::ask(&claim.shared, &site, at, &Call { what, address });
     match ask_limits(At::Door) {
         May::Pass(_) => {}
         May::Wait(wait) => return refuse(too_often(wait), Way::File, wire),

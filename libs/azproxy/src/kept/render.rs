@@ -275,7 +275,12 @@ pub(super) fn learn(kept: &Kept, id: &Id, parts: &copy::Parts, says: Says) {
                 Says::Visitors => own,
                 Says::Site | Says::Owner => "",
             };
-            let pages: Vec<_> = found.pages.iter().filter_map(|(by, link)| adds(of_visitors, link).map(|link| (*by, link))).collect();
+            let mut pages: Vec<_> = found.pages.iter().filter_map(|(by, link)| adds(of_visitors, link).map(|link| (*by, link))).collect();
+            match says {
+                // A path in such a page may be one that a visitor put into its query.
+                Says::Visitors => {}
+                Says::Site | Says::Owner => pages.extend(found.pages.iter().filter(|(_, link)| !link.contains('?')).cloned()),
+            }
             let is_here = |link: &str| link.split('?').next() == Some(path);
             let left_alone: Vec<String> = found.left_alone.iter().filter_map(|link| adds(if is_here(link) { own } else { "" }, link)).collect();
             kept.learn_links(&id.root, &pages);

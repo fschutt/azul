@@ -13,6 +13,9 @@
 //! 29 December 2026) is named at each number.
 
 /// The limits one document is read, laid out and drawn under.
+///
+/// There is none for the length of a word: the line breaker goes along its letters once, however
+/// many lines it fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContentLimits {
     /// The bytes of one document that are read; the rest is left out.
@@ -33,14 +36,12 @@ pub struct ContentLimits {
     pub calc_depth: usize,
     /// The numbers, operators and brackets of one `calc()`. A value over it is invalid.
     pub calc_parts: usize,
-    /// The letters of one word that are looked at together when a line is broken. A longer word is
-    /// broken there, as if it were two.
-    /// Our longest word has 188, a 53rd of it.
-    pub word_clusters: usize,
-    /// The columns of one table. Cells to the right of it are not drawn.
-    /// Our widest table has 17, a 588th of it.
+    /// The columns of one table. Cells to the right of it are not drawn; a cell that spans more
+    /// (`colspan=1000`, which pages write for "all of them") ends there.
+    /// Our widest table has 17, a 58th of it.
     pub table_columns: usize,
-    /// The columns of one table times its rows. The rows below it are not drawn.
+    /// The columns of one table times its rows: each place has an owner and four edges. A larger
+    /// table first loses the columns that no cell begins in; then the rows below it are not drawn.
     /// Our largest table has 9,184, a 108th of it.
     pub table_slots: usize,
     /// The dashes or dots of one line. A line with more is drawn solid.
@@ -59,8 +60,7 @@ impl ContentLimits {
             depth: 512,
             calc_depth: 32,
             calc_parts: 1_000,
-            word_clusters: 10_000,
-            table_columns: 10_000,
+            table_columns: 1_000,
             table_slots: 1_000_000,
             border_dashes: 1_048_576,
         }
@@ -90,12 +90,6 @@ pub enum Limit {
     Nodes,
     /// [`ContentLimits::attributes`]
     Attributes,
-    /// [`ContentLimits::depth`]
-    Depth,
-    /// [`ContentLimits::table_columns`]
-    TableColumns,
-    /// [`ContentLimits::table_slots`]
-    TableSlots,
 }
 
 /// Whether a document was read to its end.

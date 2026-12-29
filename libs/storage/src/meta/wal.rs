@@ -2610,7 +2610,7 @@ fn is_own_object(key: &str) -> bool {
 
 /// Every key the manifest names: itself, the live packs and their indexes, the
 /// log entries, the checkpoint.
-fn live_keys(manifest: &Manifest) -> HashSet<String> {
+pub(super) fn live_keys(manifest: &Manifest) -> HashSet<String> {
     let mut live = HashSet::new();
     live.insert(keys::MANIFEST.to_string());
     for pack in &manifest.packs {

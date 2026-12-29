@@ -18,6 +18,7 @@
 //! - [`mail_address`]: address lines (`"Lovelace, Ada" <ada@example.org>,
 //!   bo@example.org`), the address in an entry, address checks.
 //! - [`shortened`]: text of somebody else, cut between two letters.
+//! - [`ahead`]: dates of somebody else that are still to come.
 //! - [`search`]: "every word, any case, diacritics folded" matching.
 //! - [`initials`]: an avatar's initials from a name.
 //! - [`task`] and [`task_store`]: the one task store - `tasks/<list>/<task
@@ -36,6 +37,7 @@
 //!   through (one write per key, one batch in flight, failures kept for a
 //!   retry), run as a batch on a `Drive` from a file thread.
 
+pub mod ahead;
 pub mod content_line;
 pub mod data_uri;
 pub mod dates;

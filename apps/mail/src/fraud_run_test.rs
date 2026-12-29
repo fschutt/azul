@@ -208,6 +208,17 @@ fn a_closed_keyring_ends_the_pass_and_the_mail_is_read_the_next_time() {
     assert_eq!(mail.looked(uid), Looked::Yes);
 }
 
+/// Two AzMails at once: the later one wrote its list over the account that the other had just learned.
+#[test]
+fn a_pass_does_not_run_beside_that_of_another_azmail() {
+    let mail = Home::new("fraud-two");
+    mail.arrives("inbox", "one", 3, DE);
+    let held = lock(&account::account_dir(&mail.dir.folder(), "me"), MARKS, LOCK_WAIT).unwrap();
+    assert_eq!(mail.ends(&mail.ring, None, 0), Pass::NotRun(NotRun::Another));
+    drop(held);
+    assert_eq!(mail.pass(None).read, 1, "the next one reads the mail");
+}
+
 /// A new key would know nobody and take the next account of each sender for their first one.
 #[test]
 fn a_lost_key_ends_the_pass_until_the_person_starts_a_new_list() {

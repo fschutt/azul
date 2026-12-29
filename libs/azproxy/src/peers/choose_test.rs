@@ -1,7 +1,7 @@
 use super::*;
 
 fn local(running: u32) -> Offer {
-    Offer { local: true, fit: Fit::Same, doubtful: false, running, places: 4, all_running: running, cores: 4 }
+    Offer { local: true, fit: Fit::Same, doubtful: false, knows: false, running, places: 4, all_running: running, cores: 4 }
 }
 
 fn peer(running: u32) -> Offer {
@@ -12,7 +12,8 @@ fn peer(running: u32) -> Offer {
 fn the_choice_by_table() {
     let other = |offer: Offer| Offer { fit: Fit::Other, ..offer };
     let doubtful = |offer: Offer| Offer { doubtful: true, ..offer };
-    let rows: [(&str, Vec<Offer>, Vec<usize>); 14] = [
+    let knows = |offer: Offer| Offer { knows: true, ..offer };
+    let rows: [(&str, Vec<Offer>, Vec<usize>); 17] = [
         ("nobody can", vec![], vec![]),
         ("alone", vec![local(9)], vec![0]),
         ("both free: stay", vec![local(0), peer(0)], vec![0, 1]),
@@ -27,6 +28,9 @@ fn the_choice_by_table() {
         ("one that missed an answer gets nothing while this one can, however full", vec![local(9), doubtful(peer(0))], vec![0, 1]),
         ("and nothing while a third can", vec![doubtful(peer(0)), peer(9)], vec![1, 0]),
         ("it is asked when nobody else has the version", vec![doubtful(peer(0)), other(peer(0))], vec![0, 1]),
+        ("a visitor whom the app knows there goes there, however busy it is", vec![local(0), peer(1), knows(peer(9))], vec![2, 0, 1]),
+        ("and stays here when it is here", vec![knows(local(9)), peer(0)], vec![0, 1]),
+        ("but waits for no server that missed an answer", vec![local(0), knows(doubtful(peer(0)))], vec![0, 1]),
     ];
     for (name, offers, wanted) in rows {
         assert_eq!(order(&offers, 0), wanted, "{name}");

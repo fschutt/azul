@@ -10,6 +10,10 @@ description = """
 """
 publish = false
 
+[features]
+# The test that a person starts by its name on a quiet machine: it measures what the watch costs for each connection. Off, it is ignored.
+tests-by-hand = []
+
 [lib]
 name = "azlin_syscalls"
 path = "src/lib.rs"

@@ -5,9 +5,9 @@
 
 use std::{cell::RefCell, collections::HashMap, sync::Mutex};
 
-use azul_core::menu::{Menu, MenuItem};
+use azul_core::menu::{Menu, MenuItem, MenuItemIcon, StringMenuItem};
 use objc2::{define_class, msg_send_id, rc::Retained, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSMenu, NSMenuItem};
+use objc2_app_kit::{NSControlStateValue, NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem};
 use objc2_foundation::{NSObject, NSString};
 
 use super::super::common::debug_server::LogCategory;
@@ -382,6 +382,14 @@ fn create_menubar_nsmenu(
     (menubar, command_map)
 }
 
+/// Whether AppKit draws a check mark before an item.
+fn check_mark(item: &StringMenuItem) -> NSControlStateValue {
+    match item.icon.as_option() {
+        Some(MenuItemIcon::Checkbox(true)) => NSControlStateValueOn,
+        Some(MenuItemIcon::Checkbox(false) | MenuItemIcon::Image(_)) | None => NSControlStateValueOff,
+    }
+}
+
 /// Recursively build NSMenu items from Azul MenuItem array
 ///
 /// Used by both menu bar construction and context menu construction.
@@ -406,6 +414,7 @@ pub(crate) fn build_menu_items(
                     azul_core::menu::MenuItemState::Greyed => false,
                 };
                 menu_item.setEnabled(enabled);
+                menu_item.setState(check_mark(string_item));
 
                 if !string_item.children.is_empty() {
                     // Submenu
@@ -556,3 +565,7 @@ pub(crate) fn set_menu_item_accelerator(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "menu_test.rs"]
+mod menu_test;

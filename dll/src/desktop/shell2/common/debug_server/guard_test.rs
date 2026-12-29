@@ -58,15 +58,28 @@ fn a_page_of_another_site_cannot_post_to_either_kind_of_server() {
 }
 
 #[test]
-fn a_page_on_another_local_port_passes_only_a_server_without_a_key() {
-    let text = request("POST / HTTP/1.1", &["Host: 127.0.0.1:8765", "Origin: http://localhost:3000"], "{}");
-    assert_eq!(open().judge("POST", "/", &text), Access::Open);
+fn a_page_on_another_local_port_is_refused() {
+    for origin in ["http://localhost:3000", "http://127.0.0.1:3000", "http://127.0.0.1"] {
+        let text = request("POST / HTTP/1.1", &["Host: 127.0.0.1:8765", &format!("Origin: {origin}")], "{}");
+        assert_eq!(open().judge("POST", "/", &text), Access::Refuse(REFUSED_ORIGIN), "{origin}");
+        let no_host = request("POST / HTTP/1.0", &[&format!("Origin: {origin}")], "{}");
+        assert_eq!(open().judge("POST", "/", &no_host), Access::Refuse(REFUSED_ORIGIN), "{origin}");
+    }
     let text = request(
         "POST / HTTP/1.1",
         &["Host: 127.0.0.1:41000", "Origin: http://localhost:3000", &format!("Cookie: azul_key_41000={KEY}")],
         "{}",
     );
     assert_eq!(guarded().judge("POST", "/", &text), Access::Refuse(REFUSED_ORIGIN));
+}
+
+#[test]
+fn the_page_of_a_server_without_a_key_may_post_to_it() {
+    // the second one: the server of a phone, which `adb forward tcp:9000 tcp:8765` brings to this computer
+    for host in ["127.0.0.1:8765", "localhost:9000"] {
+        let text = request("POST / HTTP/1.1", &[&format!("Host: {host}"), &format!("Origin: http://{host}")], "{}");
+        assert_eq!(open().judge("POST", "/", &text), Access::Open, "{host}");
+    }
 }
 
 #[test]

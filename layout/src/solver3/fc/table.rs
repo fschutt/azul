@@ -12,6 +12,7 @@ use azul_core::{
 };
 use azul_css::{
     css::CssPropertyValue,
+    limits::ContentLimits,
     props::{
         basic::{
             font::{StyleFontStyle, StyleFontWeight},
@@ -217,15 +218,49 @@ impl TableLayoutContext {
         self.column_boxes.last().map_or(0, |c| c.start + c.span)
     }
 
-    /// Append a column box for the next `span` grid columns.
-    fn push_column_box(&mut self, node_index: usize, group: Option<usize>, span: usize) {
+    /// Append a column box for the next `span` grid columns, as far as the grid may be wide
+    /// (`limits.table_columns`): a box behind that stands for no column.
+    fn push_column_box(
+        &mut self,
+        node_index: usize,
+        group: Option<usize>,
+        span: usize,
+        limits: &ContentLimits,
+    ) {
         let start = self.column_box_end();
         self.column_boxes.push(TableColumnBox {
             node_index,
             group,
             start,
-            span: span.max(1),
+            span: span.max(1).min(limits.table_columns.saturating_sub(start)),
         });
+    }
+
+    /// Hold the grid within `limits.table_slots` places: every place has an owner and its edges a
+    /// border, so a row of a thousand wide cells above ten thousand empty rows filled gigabytes.
+    ///
+    /// First go the columns behind `needed` (a `<col>` gave them a width) that no cell begins in:
+    /// a cell that spans them has them all to itself. Then the last rows go.
+    fn keep_within(&mut self, limits: &ContentLimits, needed: usize) {
+        if self.num_rows.saturating_mul(self.columns.len()) <= limits.table_slots {
+            return;
+        }
+        let begun = self.cells.iter().map(|c| c.column + 1).max().unwrap_or(0);
+        self.columns.truncate(begun.max(needed).max(1));
+        let columns = self.columns.len();
+        for cell in &mut self.cells {
+            cell.colspan = cell.colspan.min(columns - cell.column);
+        }
+
+        let rows = limits.table_slots / columns;
+        if self.num_rows <= rows {
+            return;
+        }
+        self.num_rows = rows;
+        self.cells.retain(|c| c.row < rows);
+        self.row_node_indices.truncate(rows);
+        self.row_groups.truncate(rows);
+        self.collapsed_rows.retain(|&r| r < rows);
     }
 
     /// The last column box has `visibility: collapse` (CSS 2.2 17.6).
@@ -1152,7 +1187,7 @@ pub(crate) fn analyze_table_structure<T: ParsedFontTrait>(
             // A `table-column` straight under the table (no column group).
             _ if is_table_column_box(tree, child_idx) => {
                 let span = table_column_span(ctx.styled_dom, child);
-                table_ctx.push_column_box(child_idx, None, span);
+                table_ctx.push_column_box(child_idx, None, span, &ctx.settings().limits);
                 if is_visibility_collapsed(ctx, child) {
                     table_ctx.collapse_last_column_box();
                 }
@@ -1185,6 +1220,7 @@ pub(crate) fn analyze_table_structure<T: ParsedFontTrait>(
             computed_width: None,
         });
     }
+    table_ctx.keep_within(&ctx.settings().limits, definite_columns);
 
     // A collapsed column box past the last cell names no grid column.
     let num_cols = table_ctx.columns.len();
@@ -1235,6 +1271,7 @@ pub(super) fn analyze_table_colgroup<T: ParsedFontTrait>(
             col_idx,
             Some(colgroup_index),
             table_column_span(ctx.styled_dom, col_node),
+            &ctx.settings().limits,
         );
         if group_collapsed || is_visibility_collapsed(ctx, col_node) {
             table_ctx.collapse_last_column_box();
@@ -1245,6 +1282,7 @@ pub(super) fn analyze_table_colgroup<T: ParsedFontTrait>(
             colgroup_index,
             Some(colgroup_index),
             table_column_span(ctx.styled_dom, colgroup_node),
+            &ctx.settings().limits,
         );
         if group_collapsed {
             table_ctx.collapse_last_column_box();
@@ -1344,6 +1382,13 @@ pub(super) fn analyze_table_row<T: ParsedFontTrait>(
                 {
                     col_index += 1;
                 }
+                // The grid ends here: the rest of the row is not drawn, and a cell that reaches
+                // over the end stops at it.
+                let room = ctx.settings().limits.table_columns.saturating_sub(col_index);
+                if room == 0 {
+                    break;
+                }
+                let colspan = colspan.min(room);
 
                 let cell_info = TableCellInfo {
                     node_index: cell_idx,

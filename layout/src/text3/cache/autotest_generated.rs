@@ -3676,53 +3676,49 @@
     }
 
     #[test]
-    fn break_cursor_drains_the_remainder_before_the_main_list() {
-        let items = vec![cl("a", 8.0), cl("b", 8.0)];
+    fn break_cursor_drains_the_rest_of_a_broken_word_and_what_follows() {
+        let items = vec![cl("a", 8.0), cl("b", 8.0), cl("c", 8.0), cl(" ", 4.0)];
         let mut c = BreakCursor::new(&items);
-        c.partial_remainder = vec![cl("R", 8.0)];
-        assert!(
-            !c.is_at_start(),
-            "a pending remainder means we are mid-stream"
-        );
+        let _ = c.word_to_break(3, None);
+        c.consume(1);
+        assert!(!c.is_at_start(), "the word's beginning is behind it");
         assert!(!c.is_done());
-
         assert_eq!(
             c.peek_next_single_item()[0].as_cluster().unwrap().text(),
-            "R",
-            "the remainder is served first"
+            "b",
+            "the rest of the word comes next"
         );
 
         let drained = c.drain_remaining();
-        assert_eq!(drained.len(), 3, "remainder + both queued items");
-        assert_eq!(drained[0].as_cluster().unwrap().text(), "R");
+        assert_eq!(drained.len(), 3);
+        assert_eq!(drained[0].as_cluster().unwrap().text(), "b");
         assert!(c.is_done());
+        assert_eq!(c.word, None);
     }
 
     #[test]
-    fn break_cursor_is_done_is_false_while_a_remainder_is_pending() {
-        let items: Vec<ShapedItem> = Vec::new();
+    fn break_cursor_keeps_a_word_and_its_breaks_until_its_last_item() {
+        let items = vec![
+            cl("a", 8.0),
+            cl("\u{ad}", 0.0),
+            cl("b", 8.0),
+            cl("\u{ad}", 0.0),
+            cl("c", 8.0),
+            cl(" ", 4.0),
+        ];
         let mut c = BreakCursor::new(&items);
-        c.partial_remainder = vec![cl("x", 8.0)];
-        assert!(
-            !c.is_done(),
-            "the main list is exhausted but the remainder is not"
-        );
-        c.consume(1);
-        assert!(c.is_done());
-    }
-
-    #[test]
-    fn break_cursor_consume_spanning_remainder_and_main_list() {
-        let items = vec![cl("a", 8.0), cl("b", 8.0), cl("c", 8.0)];
-        let mut c = BreakCursor::new(&items);
-        c.partial_remainder = vec![cl("R1", 8.0), cl("R2", 8.0)];
-        // Eat both remainder items + one from the main list.
+        assert_eq!(c.next_unit_len(), 5, "up to the space");
+        let breaks = c.word_to_break(5, None);
+        assert_eq!(breaks[..], [1, 3], "before each soft hyphen");
+        c.consume(2);
+        assert_eq!(c.next_unit_len(), 3, "the rest of the word");
+        assert_eq!(c.word_to_break(3, None), breaks, "the breaks of the word");
         c.consume(3);
-        assert!(c.partial_remainder.is_empty());
-        assert_eq!(c.next_item_index, 1);
+        assert_eq!(c.word, None, "its last item is consumed");
+        assert_eq!(c.next_unit_len(), 1);
         assert_eq!(
             c.peek_next_single_item()[0].as_cluster().unwrap().text(),
-            "b"
+            " "
         );
     }
 
@@ -3812,26 +3808,6 @@
             unit.len() > 1,
             "a word joiner must suppress the following break, got {} item(s)",
             unit.len()
-        );
-    }
-
-    #[test]
-    fn break_cursor_peek_next_single_item_prefers_the_remainder() {
-        let items = vec![cl("a", 8.0)];
-        let mut c = BreakCursor::new(&items);
-        assert_eq!(
-            c.peek_next_single_item()[0].as_cluster().unwrap().text(),
-            "a"
-        );
-        c.partial_remainder = vec![cl("R", 8.0)];
-        assert_eq!(
-            c.peek_next_single_item()[0].as_cluster().unwrap().text(),
-            "R"
-        );
-        assert_eq!(
-            c.peek_next_single_item().len(),
-            1,
-            "peek must never return more than one item"
         );
     }
 

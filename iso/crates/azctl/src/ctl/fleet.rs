@@ -2979,15 +2979,7 @@ struct FinishState {
 
 async fn finish_state(ctl: &Ctl, bucket: &str, yes: bool) -> anyhow::Result<FinishState> {
     let knob = format!("bucket_move:{bucket}");
-    let text = ctl
-        .rows(
-            "select value from node_config where key = ?",
-            args![knob.clone()],
-        )
-        .await?
-        .first()
-        .and_then(|r| r.get("value"))
-        .cloned();
+    let text = ctl.signed_setting(&knob).await?;
     let row = ctl
         .buckets(None)
         .await?
@@ -4310,17 +4302,15 @@ async fn end_sweep(
 /// once, so a sweep that was paging the old copy while a second operator's `--finish` purged it
 /// read the emptied old copy and deleted the live destination's objects (X-DELTA-OPS-CMD-1). A
 /// second run is refused while the lease is held, with who holds it and until when.
+///
+/// The setting that says so must carry our signature, and the servers must agree that the bucket has
+/// moved from the one place to the other ([`two_places::sweep_from`]).
 pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str, op: &Operation) -> anyhow::Result<bool> {
     let freeze_knob = azlin_proto::control::bucket_freeze_key(bucket);
     let freeze = ctl
-        .rows(
-            "select value from node_config where key = ?",
-            args![freeze_knob.clone()],
-        )
+        .signed_setting(&freeze_knob)
         .await?
-        .first()
-        .and_then(|r| r.get("value"))
-        .and_then(|v| azlin_proto::control::parse_bucket_freeze(v));
+        .and_then(|v| azlin_proto::control::parse_bucket_freeze(&v));
     let row = ctl
         .buckets(None)
         .await?
@@ -4348,6 +4338,8 @@ pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str, op: &Operation) -> anyho
     let http = super::testing::http_client();
     let sc = move_client(ctl, &master, &old, bucket);
     let dc = move_client(ctl, &master, &new, bucket);
+    // the setting may be an old one of ours that somebody put back
+    two_places::sweep_from(&http, &dc, &sc).await?;
     let mark = moved_mark(&azlin_proto::control::bucket_move_value(
         old.id, freeze_at, new.id,
     ));

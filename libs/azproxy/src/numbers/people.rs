@@ -103,7 +103,7 @@ pub fn is_page(get: bool, status: u16, kind: Option<&str>, path: &str) -> bool {
 
 /// Whether a part of a path looks made for one person or one case: a key, a telephone number, an address of a mail. The rule that at least
 /// three visitors must have opened a page does not help there: the programs that check mails open every link in them.
-fn is_personal(part: &str) -> bool {
+pub(crate) fn is_personal(part: &str) -> bool {
     let lower = part.to_ascii_lowercase();
     if part.contains('@') || lower.contains("%40") {
         return true;

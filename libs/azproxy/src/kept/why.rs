@@ -23,7 +23,7 @@ pub enum Why {
     NobodyLinks,
     /// The links of the site with this name are ones that crawlers are told to leave alone: it does something.
     LeftAlone(Arc<str>),
-    /// The address looks like one of a cart or a sign-in, and no page links to its query.
+    /// The address looks like one of a cart or a sign-in, like one that does something or like one for a single person, and the site does not name it as a page.
     NoLook,
     /// The app does not answer this address.
     NotOfTheApp,
@@ -162,7 +162,7 @@ impl std::fmt::Display for Why {
             Why::Twice(name) => write!(f, "has the query name {name} twice"),
             Why::NobodyLinks => f.write_str("has a query that nobody links to"),
             Why::LeftAlone(name) => write!(f, "has the query name {name}, whose links are marked nofollow"),
-            Why::NoLook => f.write_str("is an address of a cart or a sign-in"),
+            Why::NoLook => f.write_str("looks like an address of a cart or a sign-in, or like one that does something or is for one person"),
             Why::NotOfTheApp => f.write_str("is no page of the app"),
             Why::SetsCookie(name) => write!(f, "sets the cookie {name}"),
             Why::IsPrivate => f.write_str("is private"),
