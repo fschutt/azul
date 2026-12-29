@@ -2,8 +2,8 @@
 //!
 //! - The **root key** signs nothing but its word for a map key: "generation 2 is this key, from this second on". The operator keeps
 //!   it away from every machine that is used daily. Its name, a hash, is the one thing a reader has to know beforehand.
-//! - A **map key** signs maps and the operator's price lists. There is one generation after the other: when generation 2 begins,
-//!   generation 1 signs for one more day and then no more.
+//! - A **map key** signs maps, the operator's price lists and the record of a restore. There is one generation after the other: when
+//!   generation 2 begins, generation 1 signs for one more day and then no more.
 //!
 //! The root vouches for every generation itself. So a stolen map key cannot name its own successor: the operator takes the root key
 //! out once, vouches for the next generation, and the stolen one ends.
@@ -25,8 +25,10 @@ use crate::names::{digest, MapKeyId, RootId};
 
 /// The bytes of a public key pair of suite 3: 32 of Ed25519 and 2,592 of ML-DSA-87.
 pub const PUBLIC_BYTES: usize = 2_624;
-/// A signature as text is about 6,400 characters; a longer one than this is not read.
-const SIGNATURE_TEXT_MAX: usize = 16 * 1024;
+/// A signature is about 4,700 bytes; a longer one than this is not read.
+const SIGNATURE_MAX: usize = 12 * 1024;
+/// The same in base64.
+const SIGNATURE_TEXT_MAX: usize = SIGNATURE_MAX.div_ceil(3) * 4;
 /// The bytes of the secret that a root key or a map key is made from.
 pub const SEED_BYTES: usize = 32;
 
@@ -45,6 +47,8 @@ pub enum Purpose {
     Vouch,
     /// Another document of the operator: a price list.
     Document,
+    /// The record of a restore: the storage was set back to a copy, and this says how far everything in it goes.
+    Restore,
 }
 
 impl Purpose {
@@ -54,6 +58,7 @@ impl Purpose {
             Purpose::Seeds => "azlin-seeds-v1",
             Purpose::Vouch => "azlin-root-vouch-v1",
             Purpose::Document => "azlin-operator-document-v1",
+            Purpose::Restore => "azlin-restore-record-v1",
         }
     }
 }
@@ -124,8 +129,21 @@ impl PublicKeys {
             return Err(BadSignature);
         }
         let bytes = STANDARD.decode(text).map_err(|_| BadSignature)?;
+        self.verify_bytes(purpose, message, &bytes)
+    }
+
+    /// The same for a signature that is not written as text.
+    fn verify_bytes(
+        &self,
+        purpose: Purpose,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), BadSignature> {
+        if signature.len() > SIGNATURE_MAX {
+            return Err(BadSignature);
+        }
         let policy = Policy::strongest();
-        let set = SigSet::from_bytes(&bytes, &policy.limits).map_err(|_| BadSignature)?;
+        let set = SigSet::from_bytes(signature, &policy.limits).map_err(|_| BadSignature)?;
         // the policy takes other strong suites as well; a map is signed with this one
         if set.suite != SUITE_STRONG_1024 {
             return Err(BadSignature);
@@ -194,6 +212,10 @@ impl Secret {
     }
 
     fn sign(&self, purpose: Purpose, message: &[u8]) -> Result<String, CryptoError> {
+        Ok(STANDARD.encode(self.sign_bytes(purpose, message)?))
+    }
+
+    fn sign_bytes(&self, purpose: Purpose, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let set = sig::sign(
             &Policy::strongest(),
             &self.keys,
@@ -201,7 +223,7 @@ impl Secret {
             message,
             &mut OsRng,
         )?;
-        Ok(STANDARD.encode(set.to_bytes()))
+        Ok(set.to_bytes())
     }
 }
 
@@ -363,6 +385,15 @@ impl MapKey {
         self.secret.sign(Purpose::Document, bytes)
     }
 
+    /// The signature of the record of a restore, for [`MapTrust::check_restore`]. In bytes and not in base64: it lies in a CBOR
+    /// document.
+    ///
+    /// # Errors
+    /// The random source fails.
+    pub fn sign_restore(&self, bytes: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        self.secret.sign_bytes(Purpose::Restore, bytes)
+    }
+
     pub(crate) fn sign_map(&self, body: &str) -> Result<String, CryptoError> {
         self.secret.sign(Purpose::Map, body.as_bytes())
     }
@@ -487,6 +518,18 @@ pub struct KeyRefusal {
     pub why: KeyFault,
 }
 
+/// Why a signature under the record of a restore does not count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RestoreSigRefusal {
+    /// The root vouched for no such key, or this reader has not got its row yet.
+    #[error("no map key that this reader trusts has the name {key}")]
+    UnknownKey { key: MapKeyId },
+    #[error("the signature of map key {key_gen} does not hold")]
+    BadSignature { key_gen: u32 },
+    #[error("map key {key_gen} was replaced and no longer signs")]
+    RetiredKey { key_gen: u32 },
+}
+
 /// Which map keys a reader believes: those that its root vouched for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MapTrust {
@@ -577,6 +620,41 @@ impl MapTrust {
     #[must_use]
     pub fn accepts(&self, gen: u32, now: i64) -> bool {
         self.pin(gen).is_some() && self.retires_at(gen).is_none_or(|end| now < end)
+    }
+
+    /// Whether `signature` is that of the map key `key` under `bytes`, the record of a restore, and this key still signs at `now`.
+    ///
+    /// A restore is the one thing that takes a device back to an older state. So a key that was replaced counts here no longer than
+    /// it does for a map: whoever finds generation 1 a week after generation 2 began sets nobody back with it. This holds for a
+    /// reader that knows generation 2 and whose clock is right. An app builds its trust from the key of its newest map alone
+    /// ([`crate::open::Opened::key`]), and then no clock brings generation 1 back.
+    ///
+    /// # Errors
+    /// Why it does not count.
+    pub fn check_restore(
+        &self,
+        key: &MapKeyId,
+        bytes: &[u8],
+        signature: &[u8],
+        now: i64,
+    ) -> Result<(), RestoreSigRefusal> {
+        let named = |pin: &&MapPin| pin.key.map_key_id() == *key;
+        // from the newest on: a key that has two numbers signs as long as the later one
+        let Some(pin) = self.trusted.iter().rev().find(named) else {
+            return Err(RestoreSigRefusal::UnknownKey { key: *key });
+        };
+        let key_gen = pin.gen;
+        if pin
+            .key
+            .verify_bytes(Purpose::Restore, bytes, signature)
+            .is_err()
+        {
+            return Err(RestoreSigRefusal::BadSignature { key_gen });
+        }
+        if !self.accepts(key_gen, now) {
+            return Err(RestoreSigRefusal::RetiredKey { key_gen });
+        }
+        Ok(())
     }
 }
 

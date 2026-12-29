@@ -7,26 +7,22 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use azlin_chain::{
-    LogEnd, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreTrust,
-    VerifiedRestore,
-};
+use azlin_chain::VerifiedRestore;
 use azlin_client::{
     Base, Client, ClientSettings, Found, HeadStep, History, Moved, NotDone, Ours, Survivor, Uploads,
 };
 use azlin_known::{Read, Why};
-use azlin_regbase::LeaderTime;
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId, UnixTime};
+use azlin_seams::{Epoch, SpaceId, UnixTime};
 use azlin_space_log::{
     testkit::{at, People, Person},
     Body, EntryName, EntryRef, FilesRoot, KeyChange, Kind, Members, Position, Versions, Written,
 };
-use azlin_testroom::Room;
 use azlin_wire::{
     ids::{ObjectName, RepositoryName},
     verbs::Platform,
 };
 use azul_crypto::hash::sha384_parts;
+use azul_testroom::Room;
 
 use super::{person::Random, seal::Seals, storage::Storage, LIMITS, SPACE};
 
@@ -90,25 +86,6 @@ pub struct Log<'a> {
     seals: Seals,
     people: Arc<People>,
     kept: Arc<Mutex<Kept>>,
-}
-
-/// The signed notice that the storage was set back to a copy for the time `epoch`, and that the log
-/// of this space ends there with `end`. Whether real signatures are checked right is the business of
-/// `azlin-chain`.
-pub fn restore(epoch: u64, space: SpaceId, end: LogEnd) -> VerifiedRestore {
-    struct Signed;
-    impl RestoreTrust for Signed {
-        fn check(&self, _: &RestoreRecord) -> Result<(), RestoreRefusal> {
-            Ok(())
-        }
-    }
-    let rows = RestoreRows::new([RestoreRow::Log { space, end }]).unwrap();
-    let time = LeaderTime::from_secs(1_800_000_000);
-    let notice = RestoreNotice {
-        record: rows.record(RestoreEpoch::new(epoch), time).unwrap(),
-        rows: rows.show(|_| true).unwrap(),
-    };
-    azlin_chain::verify_record(&notice, &Signed).unwrap()
 }
 
 pub fn settings(storage: &Storage, folder: &Room) -> ClientSettings {

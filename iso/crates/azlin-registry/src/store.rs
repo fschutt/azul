@@ -331,6 +331,9 @@ pub enum Change {
     PutVoters(VoterSet),
     /// Writes a key epoch row.
     PutKeyEpoch(KeyEpochRow),
+    /// Removes the row of a key that ended long ago: a group keeps only its newest rows
+    /// (`keys::KEY_ROWS_KEPT`), so their number stays below [`KEY_EPOCHS_PER_GROUP_MAX`].
+    DeleteKeyEpoch(KeyEpochKey),
     /// Writes a user group row (replacing the row of the same account and group). A group is
     /// archived, never deleted: the team log has no delete.
     PutGroup(GroupRow),
@@ -576,6 +579,9 @@ impl MemRegistry {
             Change::PutVoters(voters) => self.voters = voters.clone(),
             Change::PutKeyEpoch(row) => {
                 self.key_epochs.insert(KeyEpochKey::of(row), row.clone());
+            }
+            Change::DeleteKeyEpoch(key) => {
+                self.key_epochs.remove(key);
             }
             Change::PutGroup(row) => {
                 self.groups.insert((row.account, row.group), row.clone());
@@ -1104,7 +1110,7 @@ pub struct Overlay<'a, R: RegistryRead> {
     logs: BTreeMap<AccountId, Vec<LogLine>>,
     anchors: Option<AnchorSet>,
     voters: Option<VoterSet>,
-    key_epochs: BTreeMap<KeyEpochKey, KeyEpochRow>,
+    key_epochs: BTreeMap<KeyEpochKey, Option<KeyEpochRow>>,
     groups: BTreeMap<(AccountId, UserGroupId), GroupRow>,
     group_members: BTreeMap<(AccountId, UserGroupId, MemberId), Option<GroupMemberRow>>,
     group_policies: BTreeMap<(AccountId, UserGroupId), Option<GroupPolicyRow>>,
@@ -1165,7 +1171,11 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                 Change::PutAnchors(anchors) => self.anchors = Some(anchors.clone()),
                 Change::PutVoters(voters) => self.voters = Some(voters.clone()),
                 Change::PutKeyEpoch(row) => {
-                    self.key_epochs.insert(KeyEpochKey::of(row), row.clone());
+                    self.key_epochs
+                        .insert(KeyEpochKey::of(row), Some(row.clone()));
+                }
+                Change::DeleteKeyEpoch(key) => {
+                    self.key_epochs.insert(*key, None);
                 }
                 Change::PutGroup(row) => {
                     self.groups.insert((row.account, row.group), row.clone());
@@ -1455,8 +1465,16 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             rows.insert(KeyEpochKey::of(&row), row);
         }
         for (key, row) in &self.key_epochs {
-            if key.group == group {
-                rows.insert(*key, row.clone());
+            if key.group != group {
+                continue;
+            }
+            match row {
+                Some(row) => {
+                    rows.insert(*key, row.clone());
+                }
+                None => {
+                    rows.remove(key);
+                }
             }
         }
         if rows.len() > KEY_EPOCHS_PER_GROUP_MAX {
@@ -1470,15 +1488,10 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         after: Option<&KeyEpochKey>,
         limit: PageLimit,
     ) -> Result<Vec<KeyEpochRow>, StoreError> {
-        let overlay: BTreeMap<KeyEpochKey, Option<KeyEpochRow>> = self
-            .key_epochs
-            .iter()
-            .map(|(key, row)| (*key, Some(row.clone())))
-            .collect();
         merge_page(
             after,
             limit,
-            &overlay,
+            &self.key_epochs,
             |cursor, l| self.base.key_epochs_page(cursor, l),
             KeyEpochKey::of,
         )

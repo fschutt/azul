@@ -7,7 +7,7 @@ use azlin_content::{
     PackId,
 };
 use azlin_creds::refresh::RefreshAnswerWire;
-use azlin_seams::{RestoreEpoch, SpaceId};
+use azlin_seams::SpaceId;
 use azlin_wire::{
     head::Header,
     ids::{ObjectName, ObjectVersion},
@@ -94,28 +94,7 @@ impl Client {
             .await
     }
 
-    /// Reads the signed notice of the restore with this number, as far as it is about this space: the
-    /// bytes of an [`azlin_wire::verbs::SignedRestore`]. After
-    /// [`BadHead::UnannouncedRestore`](crate::BadHead::UnannouncedRestore) the caller fetches it,
-    /// checks its signatures (`azlin_chain::verify_record`), and looks at the head again with it.
-    /// Nothing in it counts before.
-    ///
-    /// # Errors
-    ///
-    /// The storage could not be asked.
-    pub async fn restore_record(
-        &self,
-        space: SpaceId,
-        number: RestoreEpoch,
-    ) -> Result<Found<Vec<u8>>, NotDone> {
-        let read = self.read(space, Wanted::Restore { number }, 0, HowMuch::ToTheEnd);
-        Ok(match self.until_stopped(read).await? {
-            Found::Here(part) => Found::Here(part.bytes),
-            Found::NotThere => Found::NotThere,
-        })
-    }
-
-    async fn read(
+    pub(crate) async fn read(
         &self,
         space: SpaceId,
         object: Wanted,

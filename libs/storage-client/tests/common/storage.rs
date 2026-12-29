@@ -12,9 +12,11 @@ use std::{
     time::Duration,
 };
 
+use azlin_chain::{LogEnd, RestoreNotice, RestoreRow, RestoreRows, RestoreSig, RestoreSigner};
 use azlin_client::{Anchors, NodeAt, NodeId};
 use azlin_cluster_map::{
     fixture,
+    keys::MapKey,
     map::Rule,
     names::{LinkId, MapHash},
     open::SignedMap,
@@ -23,7 +25,7 @@ use azlin_content::{PackId, PackName};
 use azlin_contract::native::{RequestPrefix, Verb, REQUEST_PREFIX_BYTES};
 use azlin_mesh::{proof, SUITE};
 use azlin_regbase::{Challenge, ClientVersion, Exporter, Features, LeaderTime};
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId};
+use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
     head::Header,
@@ -86,11 +88,13 @@ struct Upload {
 
 /// What the nodes of a storage share.
 pub struct State {
-    map: Option<(MapEpoch, Vec<u8>)>,
+    pub map: Option<(MapEpoch, Vec<u8>)>,
     pub objects: BTreeMap<(SpaceId, ObjectName), Object>,
     pub heads: BTreeMap<SpaceId, Head>,
     /// The restore that set a space back to a copy. A space that is not here was never set back.
     pub restores: BTreeMap<SpaceId, RestoreEpoch>,
+    /// The notices of restores, as documents.
+    pub notices: BTreeMap<(SpaceId, RestoreEpoch), Vec<u8>>,
     /// The account has no room for files any more. Entries and lists are still taken.
     pub full: bool,
     /// The key of the space that counts.
@@ -210,6 +214,7 @@ impl Storage {
                 objects: BTreeMap::new(),
                 heads: BTreeMap::new(),
                 restores: BTreeMap::new(),
+                notices: BTreeMap::new(),
                 full: false,
                 key: Epoch::new(1).unwrap(),
                 uploads: BTreeMap::new(),
@@ -259,11 +264,33 @@ impl Storage {
 
     /// Signs a map with all the nodes. From now on they go by it.
     pub fn publish_map(&self, epoch: u64) {
-        let epoch = MapEpoch::new(epoch).unwrap();
-        self.state().map = Some((epoch, self.signed_map(epoch)));
+        self.publish_map_by(&fixture::map_key(0), epoch);
     }
 
-    pub fn signed_map(&self, epoch: MapEpoch) -> Vec<u8> {
+    /// The same with another map key. The root has vouched for it.
+    pub fn publish_map_by(&self, key: &MapKey, epoch: u64) {
+        let epoch = MapEpoch::new(epoch).unwrap();
+        self.state().map = Some((epoch, self.signed_map(key, epoch)));
+    }
+
+    /// The operator says with this key that the storage was set back to a copy, and that the log of
+    /// this space ends there with `end`.
+    pub fn announce(&self, key: &MapKey, number: u64, space: SpaceId, end: LogEnd) {
+        let number = RestoreEpoch::new(number);
+        let rows = RestoreRows::new([RestoreRow::Log { space, end }]).unwrap();
+        let mut record = rows.record(number, time()).unwrap();
+        record.signatures = vec![RestoreSig {
+            by: RestoreSigner::MapKey,
+            key: Hash48::from_bytes(*key.public().map_key_id().bytes()),
+            sig: key.sign_restore(&record.signed_bytes()).unwrap(),
+        }];
+        let rows = rows.show(|_| true).unwrap();
+        let document = SignedRestore::try_from(RestoreNotice { record, rows }).unwrap();
+        let bytes = document.encode().unwrap();
+        self.state().notices.insert((space, number), bytes);
+    }
+
+    pub fn signed_map(&self, key: &MapKey, epoch: MapEpoch) -> Vec<u8> {
         let mut map = fixture::first(CLUSTER, Rule::ONE_SERVER, 0);
         map.epoch = epoch.get();
         map.dcs.push(fixture::dc(1));
@@ -278,9 +305,8 @@ impl Storage {
         if epoch != MapEpoch::FIRST {
             map.prev = MapHash::from_bytes([7; 48]);
         }
-        let key = fixture::map_key(0);
         let row = key.sign(&map).expect("signs");
-        SignedMap::of(&row, &fixture::vouched(&key, 0))
+        SignedMap::of(&row, &fixture::vouched(key, 0))
             .to_bytes()
             .expect("bytes")
     }
@@ -563,13 +589,13 @@ impl Node {
         let name = match &get.object {
             Wanted::Pack { id } => ObjectName::Pack { id: *id },
             Wanted::Repository { name } => ObjectName::Repository { name: name.clone() },
-            Wanted::Drop { .. } | Wanted::Restore { .. } => {
-                return refused(
-                    NotFound {
-                        what: Missing::Object,
-                    },
-                    &[],
-                );
+            Wanted::Drop { .. } => return refused(missing(Missing::Object), &[]),
+            Wanted::Restore { number } => {
+                let Some(document) = state.notices.get(&(get.space, *number)) else {
+                    return refused(missing(Missing::Restore), &[]);
+                };
+                let hash = azlin_content::pack::pack_name(document);
+                return part_of(document, hash, ObjectVersion::FIRST, get);
             }
         };
         if state.late.contains(&self.index) {
@@ -584,21 +610,7 @@ impl Node {
                 &[],
             );
         };
-        let from = (get.from.get() as usize).min(object.bytes.len());
-        let part = match get.much {
-            HowMuch::ToTheEnd => &object.bytes[from..],
-            HowMuch::Bytes { count } => {
-                let end = object.bytes.len().min(from + count.get() as usize);
-                &object.bytes[from..end]
-            }
-        };
-        let answer = ObjectGetAnswer {
-            whole: ReadLength::new(object.bytes.len() as u64).unwrap(),
-            hash: object.hash,
-            version: object.version,
-            length: ReadBytes::new(part.len() as u64).unwrap(),
-        };
-        done(answer, part)
+        part_of(&object.bytes, object.hash, object.version, get)
     }
 
     /// "I have not come as far, ask that one."
@@ -621,6 +633,29 @@ impl Node {
         let (head, value) = now(state, get.space);
         done(HeadGetAnswer { head, seen }, &value)
     }
+}
+
+const fn missing(what: Missing) -> NotFound {
+    NotFound { what }
+}
+
+/// The part of an object that was asked for.
+fn part_of(bytes: &[u8], hash: PackName, version: ObjectVersion, get: &ObjectGet) -> Vec<u8> {
+    let from = (get.from.get() as usize).min(bytes.len());
+    let part = match get.much {
+        HowMuch::ToTheEnd => &bytes[from..],
+        HowMuch::Bytes { count } => {
+            let end = bytes.len().min(from + count.get() as usize);
+            &bytes[from..end]
+        }
+    };
+    let answer = ObjectGetAnswer {
+        whole: ReadLength::new(bytes.len() as u64).unwrap(),
+        hash,
+        version,
+        length: ReadBytes::new(part.len() as u64).unwrap(),
+    };
+    done(answer, part)
 }
 
 /// The 48 bytes of an id, which is written with two digits for each.

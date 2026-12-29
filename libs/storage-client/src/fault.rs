@@ -221,7 +221,8 @@ impl NotDone {
                 | NoMap::NotSigned
                 | NoMap::OtherCluster { .. }
                 | NoMap::Fork { .. } => true,
-                NoMap::Older { .. } | NoMap::Unreadable { .. } => false,
+                // Another node can have the right one.
+                NoMap::Older { .. } | NoMap::ReplacedKey { .. } | NoMap::Unreadable { .. } => false,
             },
             NotDone::NoNode(_)
             | NotDone::Later { .. }

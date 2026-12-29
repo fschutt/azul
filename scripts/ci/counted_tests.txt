@@ -33,8 +33,8 @@ mesh        | 89 | -       | -p azlin-mesh --features tokio --lib
 together    | 16 | -       | -p azlin-together --lib
 together-ui | 33 | libazul | -p azlin-together-ui --lib
 tasks-core  | 70 | -       | -p azlin-tasks-core --features test-space
-cluster-map | 54 | -       | -p azlin-cluster-map
-storage-client | 58 | -    | -p azlin-client
+cluster-map | 59 | -       | -p azlin-cluster-map
+storage-client | 60 | -    | -p azlin-client
 fn          | 13 | -      | -p azlin-fn --features https
 # two rows: the library itself has no test, and an empty test binary is red. One of the two doc tests shows that nobody makes a checked entry by hand
 space-log   | 48 | -       | -p azlin-space-log --features testkit --test log

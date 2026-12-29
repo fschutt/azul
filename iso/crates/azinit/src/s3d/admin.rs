@@ -1361,7 +1361,7 @@ mod tests {
         admin.rotate(&hash("new")).await.unwrap();
         assert!(init.join().unwrap(), "init answered");
         assert!(admin.allows(Some("new")));
-        for t in &targets {
+        for t in targets.all() {
             assert_eq!(read(t).admin_token_sha256, Some(hash("new")));
         }
         let left: Vec<_> = std::fs::read_dir(&requests).unwrap().collect();

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::keys::{
     key_trust, KeyFault, KeyRefusal, KeyRow, MapKey, MapKeyCard, MapPin, MapTrust, PublicKeys,
-    Purpose, RootKey, KEY_OVERLAP_SECS,
+    Purpose, RestoreSigRefusal, RootKey, KEY_OVERLAP_SECS,
 };
 use crate::map::{ClusterMap, DiskId, DiskState, MapError, ServerId, ServerState, FORM};
 use crate::names::{LinkId, MapHash};

@@ -225,8 +225,10 @@ fn s9b_16_a_failing_entropy_is_an_error_never_a_zero_token() {
     let by_token = |entropy: &mut FailsAfter| {
         prepare_refresh(entropy, token_request(&fx, fx.family, &fx.token.secret))
     };
-    let by_key = |entropy: &mut FailsAfter| prepare_refresh(entropy, key_request(&fx, proof));
-    let by_app = |entropy: &mut FailsAfter| prepare_refresh(entropy, app_request(&fx, member, app));
+    let by_key =
+        |entropy: &mut FailsAfter| prepare_refresh(entropy, key_request(&fx, proof.clone()));
+    let by_app =
+        |entropy: &mut FailsAfter| prepare_refresh(entropy, app_request(&fx, member, app.clone()));
     let exhausted = PrepareError::Entropy(EntropyError::Exhausted);
 
     // a token proof draws twice (the secret, the nonce)

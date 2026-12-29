@@ -127,7 +127,7 @@ impl<S: Store> Inner<S> {
         let now = self.store.now().as_secs();
         Reply::header(HelloAnswer {
             // this node has none beyond the protocol itself
-            features: Features::default(),
+            features: Features::empty(),
             limits: NodeLimits::of_the_contract(),
             map,
             time: NodeTime::new(now).ok_or(Refused::NotReadable)?,
