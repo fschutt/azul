@@ -13,12 +13,17 @@ use std::{
     time::Duration,
 };
 
+use azul_storage::{
+    beneath::{Foreign, Modes, Rel, Who},
+    durable,
+};
+
 use crate::{
     whiteboard::{BoardData, Limits},
     whiteboard_azboard::{self as azboard, Meta, Pictures},
     whiteboard_git::{self as git, RepoFacts},
     whiteboard_history::History,
-    whiteboard_store::{self as store, ImageCodec, Loaded, StoreError},
+    whiteboard_store::{self as store, Entry, ImageCodec, Loaded, StoreError},
 };
 
 /// The largest file that is imported, bytes: a board of the largest size with every picture in the clear is far below it.
@@ -110,22 +115,28 @@ pub fn pictures_folder_name(name: &str) -> String {
     format!("{}.assets", if stem.is_empty() { "board" } else { stem })
 }
 
-/// Writes `bytes` to `path` the way a board file is kept: the folder is made if need be, the bytes go to a file of
-/// their own beside it and that is renamed over `path`, so that the file is the old one or the new one, never half of one.
+/// Writes `bytes` to `path` the way a board file is kept: the folder is made if need be, the bytes go to a new file with a name that nobody
+/// can guess, and that is renamed over `path`. So the file is the old one or the new one, never half of one, and a link that somebody put
+/// into the folder is not written through.
 ///
 /// # Errors
 /// What the file system said.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    durable::replace(path, bytes, durable::Mode::Keep).map_err(|e| e.to_string())
+}
+
+/// Writes the pictures of the board file `target` into the folder `folder_name` beside it. The person can have chosen a folder that somebody
+/// else made: a link in the place of the pictures' folder is refused, for it can lead to any folder of the person.
+fn write_pictures(target: &Path, folder_name: &str, pictures: &[Entry]) -> Result<PathBuf, String> {
+    let beside = target.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(beside).map_err(|e| e.to_string())?;
+    let at = Rel::parse(folder_name).map_err(|e| e.to_string())?;
+    let folder = Foreign::open_chosen(beside, Who::Stranger).and_then(|dir| dir.folder_made(&at, 0o755)).map_err(|e| e.to_string())?;
+    for picture in pictures {
+        let name = Rel::parse(&picture.name).map_err(|e| e.to_string())?;
+        folder.write(&name, &mut &picture.bytes[..], Modes { file: 0o644, folders: 0o755 }).map_err(|e| e.to_string())?;
     }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("board");
-    let beside = path.with_file_name(format!(".{name}.tmp"));
-    fs::write(&beside, bytes).map_err(|e| e.to_string())?;
-    fs::rename(&beside, path).map_err(|e| {
-        let _gone = fs::remove_file(&beside);
-        e.to_string()
-    })
+    Ok(target.with_file_name(folder_name))
 }
 
 /// The repository's facts as they are now: the files of `.git` ([`git::read`]), the remote git itself says
@@ -180,11 +191,7 @@ pub fn export(req: ExportRequest, target: &Path, timeout: Duration) -> Result<Ex
     let links = written.text.matches("\"permalink\"").count();
     let mut pictures_folder = None;
     if req.pictures == ExportPictures::Beside && !written.pictures.is_empty() {
-        let dir = target.with_file_name(&folder_name);
-        for p in &written.pictures {
-            write_atomic(&dir.join(&p.name), &p.bytes)?;
-        }
-        pictures_folder = Some(dir);
+        pictures_folder = Some(write_pictures(target, &folder_name, &written.pictures)?);
     }
     write_atomic(target, written.text.as_bytes())?;
     Ok(Exported {
