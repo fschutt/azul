@@ -911,6 +911,30 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 (full table: tables.md, 2.5 verbs)
 
+**Who may ask which message.** Every message has exactly one right, in the `match` over all messages in `libs/contract`.
+A new message does not compile before it has one. There is no "other" and no "none needed": what strangers may ask says
+`Anybody`. There are twelve rights:
+- **`Anybody`**: also somebody without a credential.
+- **`OwnDevice`**: a device of an active member, or an app, and only about itself and its own person. Never a link.
+- **`Member`**: a device of an active member, about the account. No guest and no app: neither sees the team log.
+- **`Read`**: whoever reads in this space: viewer, editor, manager, or an app with that permission.
+- **`Open`**: `Read`, or a link whose record names exactly this object.
+- **`Change`**: whoever reads and writes in this space: editor, manager, or an app with both permissions.
+- **`Append`**: `Change`, or a link for its own comment log.
+- **`Drop`**: an uploader of this space, or whoever holds the address of a file request. An uploader puts files in and
+  reads none, so `request_upload` is the only message with which an uploader reaches the space.
+- **`Manage`**: a manager of the space.
+- **`Signed`**: the signature in the message decides, not who brings it: for the team log by the table of who may sign
+  (5.9), for a space by its managers, for a restore by the operator's key. A known device brings it. Somebody who joins,
+  the payments service and the operator are the exceptions, each with small limits of its own.
+- **`OwnUpload`**: the device that began this upload.
+- **`OtherNode`**: a server of this cluster, by its key in the signed map.
+
+The node looks the right up before it reads the body, and again for every question on a connection that is already open.
+What a message may do in the store hangs on the value that this check gives out: the one for `Read` has no call that
+writes. So no message reaches the store without the check, and none can do more than its right.
+(full table: tables.md, 2.5 rights)
+
 **Status codes**, each with one class (1.4 rule 10):
 - **fatal**: the client shows the problem and does not repeat the request. For `not_found`, `forbidden` and
   `unsupported_verb` it shows the problem. `bad_request` and `not_sealed` mean a bug, and the client reports them as
