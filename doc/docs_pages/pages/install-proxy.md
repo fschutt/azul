@@ -57,10 +57,16 @@ azproxy update --check
 azproxy update
 ```
 
-Take a proxy out. The service stops, and the record moves to `removed-proxies/` in the folder of azproxy. `--uninstall` also deletes the service, its settings, its folder with the keys and the pages, its user, and the program when no other proxy there uses it. `--forget` takes a machine that is gone out of your list without asking it:
+Take azproxy away from a server. The command lists what is deleted and what is kept, and asks. The websites, their uploads, databases in a file, the apps' own keys and the visitors go into `/var/backups/azproxy` on the server first. Then it deletes the services, the settings, the user, the folder with the keys and the certificates of the server, and the program when no other proxy there uses it. `PUT-BACK.txt` in the kept folder says how to put a website back:
 
 ```bash
-azproxy remove pages --uninstall
+azproxy remove pages
+```
+
+`--forget` takes a machine that is gone out of your list without asking it:
+
+```bash
+azproxy remove old-box --forget
 ```
 
 Make a group of servers. A network is a name for proxies that get the same pages. `--location` and `--label` give the server a place, and `status --network` shows the places and the nearest servers:
@@ -124,7 +130,7 @@ Other verbs:
 - `azproxy network create NAME [PROXY...]`, `network add NAME PROXY...`, `network remove NAME PROXY...`, `network list`, `network show NAME`: edit the networks by hand. A network holds at most 15 proxies; a proxy may be in two networks.
 - `azproxy list [--json]`: the proxies installed from this computer.
 - `azproxy update [NAME... | --network NAME] [--check | --rollback] [--json]`: bring all your servers, the named ones or those of a network to the newest signed release. `--rollback` starts the programs again that ran before the last update. For a program that you built yourself, run `azproxy install USER@HOST --binary FILE` again.
-- `azproxy remove NAME [--uninstall | --forget] [--yes] [--token -]`: stop a proxy and take it out of your list. A proxy that leaves a network is taken out of the network, and the other servers get the list without it.
+- `azproxy remove NAME [--forget] [--yes] [--token -]`: take azproxy away from a server, and keep the files of its websites there. `--yes` deletes without the question. `--forget` only takes the proxy out of your list. A proxy that leaves a network is taken out of the network, and the other servers get the list without it.
 - `azproxy discover [--seconds N]` and `azproxy announce [--name NAME] [--ssh-port N] [--port N] [--seconds N]`: find machines on the local network (UDP port 47317).
 
 The servers of a network share one signed proxy list. Each server answers it on port 80 at `/.well-known/azproxy-list/NETWORK` and asks the other servers for theirs every 10 seconds.
