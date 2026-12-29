@@ -119,8 +119,8 @@ pub fn bind_unix_socket(
 
 /// Makes the chain `levels` deep of folders called `name` under `top` with `openat` (the path of the
 /// deep ones is past what a path-based call takes), calling `each(level, folder)` on the way down: a
-/// test's tree for the walks that must not recurse. The folders are made by the walk that makes (the
-/// crate's own `Dir::make_child`), which no code outside this crate and its tests can reach.
+/// test's tree for the walks that must not recurse. The folders are made by the walk that makes (`Dir::make_child`),
+/// whose every use `names_gate` counts.
 ///
 /// # Panics
 ///
