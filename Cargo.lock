@@ -1150,6 +1150,7 @@ dependencies = [
  "azlin-storage",
  "azlin-syscalls",
  "azlin-system-dll",
+ "azlin-tls-server",
  "libc",
  "rustix 1.1.6",
  "serde_json",
@@ -1325,6 +1326,7 @@ dependencies = [
  "azlin-regbase",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-srcgate",
  "azlin-sync-node",
  "azlin-testroom",
  "azlin-tls",
@@ -1831,9 +1833,12 @@ dependencies = [
 name = "azlin-fn"
 version = "0.1.0"
 dependencies = [
+ "azlin-tls",
+ "azlin-tls-server",
  "hmac 0.12.1",
  "serde_json",
  "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]

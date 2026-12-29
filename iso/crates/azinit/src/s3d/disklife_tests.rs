@@ -116,7 +116,7 @@ fn the_bay_is_the_enclosures_slot_name_else_the_scsi_address() {
 }
 
 fn map_with(state: DiskState) -> ClusterMap {
-    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 1000);
+    let mut m = azlin_proto::placement::fixture::first("eu1", Rule::ONE_SERVER, 1000);
     m.disks.push(Disk {
         id: 12,
         server: 7,

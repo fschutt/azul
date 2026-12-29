@@ -63,12 +63,12 @@ pub const TOKEN_SERVER: &str = "https://token.azlin.io";
 /// setting: a company names its own, and `off` takes it out.
 pub const MEETINGS_SERVICE: &str = "https://meet.azlin.io";
 
-/// The keys Azlin signs its price ladder with: `(generation, base64 Ed25519 public key)`, the
-/// current one and, during a change, the next. The apps show a price of Azlin only when one of
-/// them signed it.
+/// The keys Azlin signs its price ladder with: `(generation, base64 public key)`, each of suite 3
+/// (Ed25519 and ML-DSA-87), the current one and, during a change, the next. The apps show a price of
+/// Azlin only when one of them signed it with both.
 ///
-/// OWNER INPUT: EMPTY until the operator's map key exists (its public half is what
-/// `azctl keys map` shows). While it is empty the prices are what the live token server answers
+/// OWNER INPUT: EMPTY until the operator's map key exists (`azctl map key show` prints its public
+/// key). While it is empty the prices are what the live token server answers
 /// over TLS, as before. The prices of another storage operator are checked in every build, with
 /// the keys of its card ([`crate::operators`]).
 pub const PRICE_KEYS: &[(u32, &str)] = &[];

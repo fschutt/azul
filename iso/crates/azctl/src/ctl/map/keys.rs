@@ -1,0 +1,504 @@
+//! The map key on the operator's computer: how it is made and replaced, and which map keys this computer believes.
+//!
+//! The root key of the cluster vouches for every map key ([`super::root`]). The entry of the map key in the keychain names that
+//! root, and from this name alone azctl knows whose maps are good. The rows of the table `map_keys` bring the newer keys and are
+//! checked against it: whoever writes there can add a row, and no row of his counts.
+
+use azlin_proto::args;
+use azlin_proto::placement::names::{MapKeyId, RootId};
+use azlin_proto::placement::rows;
+use azlin_proto::placement::sign::{key_trust, KeyRow, MapKey, MapKeyCard, MapTrust, RootKey};
+use serde::Serialize;
+
+use azinit::util::now;
+
+use super::super::config::secret_name;
+use super::super::control::Ctl;
+use super::super::env::Env;
+use super::super::keychain;
+use super::super::out;
+use super::super::seen::Seen;
+use super::root::{self, RootFile};
+
+/// Where a step finds the root key when it needs it.
+#[derive(Debug, Clone, Copy)]
+pub enum Root<'a> {
+    /// The person named none. The local cluster has its own; a step for another one stops and says how to name it.
+    NotNamed,
+    /// In a file, sealed with a passphrase.
+    File(&'a RootFile),
+    /// Opened already.
+    Open(&'a RootKey),
+}
+
+impl<'a> Root<'a> {
+    /// The file that the person named, if one was.
+    #[must_use]
+    pub const fn of(file: Option<&'a RootFile>) -> Root<'a> {
+        match file {
+            Some(file) => Root::File(file),
+            None => Root::NotNamed,
+        }
+    }
+
+    /// Whether a step for `env` that needs the root key can look for it: a plan says so before anything is confirmed.
+    ///
+    /// # Errors
+    /// The person named none, and `env` is not the local cluster. The answer names `command`.
+    pub fn named(&self, env: &str, command: &str) -> anyhow::Result<()> {
+        match self {
+            Root::Open(_) | Root::File(_) => Ok(()),
+            Root::NotNamed if Env::of(env).is_dev() => Ok(()),
+            Root::NotNamed => Err(not_named(env, command)),
+        }
+    }
+
+    /// The root key that is there.
+    fn open(&self, env: &str) -> anyhow::Result<RootKey> {
+        match self {
+            Root::Open(key) => Ok((*key).clone()),
+            Root::File(file) => root::open(file),
+            Root::NotNamed if Env::of(env).is_dev() => root::of_local_cluster(env),
+            Root::NotNamed => Err(not_named(env, ROTATE)),
+        }
+    }
+
+    /// The root key for a new cluster: made when there is none.
+    fn found(&self, env: &str) -> anyhow::Result<RootKey> {
+        match self {
+            Root::Open(key) => Ok((*key).clone()),
+            Root::File(file) => root::make_or_open(file).map(|at_hand| at_hand.key().clone()),
+            Root::NotNamed if Env::of(env).is_dev() => root::of_local_cluster(env),
+            Root::NotNamed => Err(not_named(env, INIT)),
+        }
+    }
+}
+
+/// The commands that take the file of the root key.
+pub const INIT: &str = "azctl map key init --root-file FILE";
+pub const ROTATE: &str = "azctl map key rotate --root-file FILE";
+
+fn not_named(env: &str, command: &str) -> anyhow::Error {
+    out::err(
+        out::NOT_CONFIGURED,
+        format!(
+            "this needs the root key of {env}, which lies in a file sealed with a passphrase and not on this computer: `{command}`. Keep the file on a stick or in a safe; whoever has it and the passphrase decides which maps the servers take"
+        ),
+    )
+}
+
+/// The rows of the table `map_keys`, unchecked: [`own_trust`] says which of them count.
+pub async fn key_rows(ctl: &Ctl) -> anyhow::Result<Vec<KeyRow>> {
+    let r = ctl
+        .client
+        // gate:rows-of-servers allow: the root key's name comes from the keychain, and only the rows that the root signed count
+        .query("select * from map_keys order by gen", vec![])
+        .await?;
+    Ok(r.iter().filter_map(rows::key_row).collect())
+}
+
+/// The map keys whose signature counts for azctl: those that the cluster's root key vouches for. The name of the root stands in
+/// this computer's keychain.
+///
+/// It never comes out of the table `map_keys`. Whoever can write that table put his own key in front, signed a map of the cluster
+/// in which server 3 was his computer, and azctl built the next map on it.
+///
+/// This computer remembers the keys it has seen. So whoever deletes the row of generation 2 does not bring generation 1 back.
+///
+/// # Errors
+/// The keychain has no map key or could not be read, or the database does not answer: whose maps are good is not known then.
+pub async fn own_trust(ctl: &Ctl, env: &str) -> anyhow::Result<MapTrust> {
+    trust_from(ctl, &own_root(env)?).await
+}
+
+/// [`own_trust`] for a root key that is known in another way: the person has just opened it.
+pub(super) async fn trust_from(ctl: &Ctl, root: &RootId) -> anyhow::Result<MapTrust> {
+    let offered = key_rows(ctl).await?;
+    let held = ctl.seen.read(Seen::map_keys)?;
+    let trust = key_trust(Some(root), &held, &offered);
+    remember(ctl, trust.rows()).await?;
+    Ok(trust)
+}
+
+async fn remember(ctl: &Ctl, rows: &[KeyRow]) -> anyhow::Result<()> {
+    ctl.seen.change(|seen| seen.keep_map_keys(rows)).await
+}
+
+/// The name of the cluster's root key, from the open half of the map key in this keychain: nobody is asked for a fingerprint.
+///
+/// # Errors
+/// The keychain has no map key, or could not be read.
+pub fn own_root(env: &str) -> anyhow::Result<RootId> {
+    own_card_checked(env)?.map(|card| card.root).ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            format!(
+                "this computer's keychain has no map key of {env}, so whether a map of the cluster or a price list is ours cannot be checked. The computer that made the key has it (`azctl map key show`); a new cluster gets one with `azctl map key init`"
+            ),
+        )
+    })
+}
+
+/// The open half of the operator's map key, read without unlocking it; none when this keychain has no map key.
+///
+/// # Errors
+/// The keychain could not be read, or what it has is no map key.
+pub fn own_card_checked(env: &str) -> anyhow::Result<Option<MapKeyCard>> {
+    let unread = |why: String| keychain::not_read("the map key", &why);
+    match keychain::public_checked(&key_name(env)).map_err(unread)? {
+        Some(card) => MapKeyCard::parse(&card)
+            .map(Some)
+            .map_err(|e| unread(e.to_string())),
+        None => Ok(None),
+    }
+}
+
+fn key_name(env: &str) -> String {
+    secret_name(env, "map-key")
+}
+
+/// Where a rotation keeps the map key of generation `gen` beside the current one.
+fn kept_key_name(env: &str, gen: u32) -> String {
+    secret_name(env, &format!("map-key-g{gen}"))
+}
+
+/// What `map key show` says: the map key of this computer and the ones that count beside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyDoc {
+    pub gen: u32,
+    /// What the servers get as `[map] root` in node.toml.
+    pub root: RootId,
+    /// The name of the key: what two people compare instead of its 3,500 characters.
+    pub key: MapKeyId,
+    pub generations: Vec<Generation>,
+    /// Rows of the table that count for nobody, and why.
+    pub refused: Vec<String>,
+}
+
+/// A map key that the root key vouches for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Generation {
+    pub gen: u32,
+    pub key: MapKeyId,
+    pub counts: Counts,
+}
+
+/// Whether what a map key signed counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Counts {
+    /// It is the newest.
+    Current,
+    /// There is a newer one, and this one counts up to that second.
+    Until(i64),
+}
+
+#[must_use]
+pub fn key_doc(own: &MapKeyCard, trust: &MapTrust) -> KeyDoc {
+    KeyDoc {
+        gen: own.gen,
+        root: own.root,
+        key: own.key,
+        generations: trust
+            .trusted()
+            .iter()
+            .map(|pin| Generation {
+                gen: pin.gen,
+                key: pin.key.map_key_id(),
+                counts: trust
+                    .retires_at(pin.gen)
+                    .map_or(Counts::Current, Counts::Until),
+            })
+            .collect(),
+        refused: trust
+            .refused()
+            .iter()
+            .map(|r| format!("generation {}: {}", r.gen, r.why))
+            .collect(),
+    }
+}
+
+#[must_use]
+pub fn key_text(doc: &KeyDoc) -> String {
+    let mut text = format!(
+        "map key g{} {}\nnode.toml: [map] root = \"{}\"\n",
+        doc.gen, doc.key, doc.root
+    );
+    for g in &doc.generations {
+        let counts = match g.counts {
+            Counts::Current => "signs now".to_string(),
+            Counts::Until(end) => format!("counts until {}", azlin_proto::time::rfc3339(end)),
+        };
+        text.push_str(&format!("  g{} {}: {counts}\n", g.gen, g.key));
+    }
+    for why in &doc.refused {
+        text.push_str(&format!("  does not count: {why}\n"));
+    }
+    text
+}
+
+/// [`own_card_checked`] for a display: none when there is none and when it does not read.
+#[must_use]
+pub fn own_card(env: &str) -> Option<MapKeyCard> {
+    keychain::public(&key_name(env)).and_then(|card| MapKeyCard::parse(&card).ok())
+}
+
+/// The operator's current map key from the keychain (unlocked to sign), as a three-way answer: a
+/// key store that could not be read, or an entry that is no map key, is [`keychain::Read::Failed`]
+/// and never "no key" (X-DELTA-OPS-CMD-25: `map key init` made a second key where the read failed).
+#[must_use]
+pub fn map_key_read(env: &str) -> keychain::Read<MapKey> {
+    match keychain::read(&key_name(env)) {
+        keychain::Read::Found(s) => match MapKey::from_entry(&s) {
+            Ok(k) => keychain::Read::Found(k),
+            Err(e) => keychain::Read::Failed(format!("{}: {e}", key_name(env))),
+        },
+        keychain::Read::Absent => keychain::Read::Absent,
+        keychain::Read::Failed(why) => keychain::Read::Failed(why),
+    }
+}
+
+/// The operator's current map key from the keychain, none when it holds none or could not be read:
+/// for a display that degrades to "no key". A step that signs reads [`signing_key`].
+#[must_use]
+pub fn map_key(env: &str) -> Option<MapKey> {
+    match map_key_read(env) {
+        keychain::Read::Found(k) => Some(k),
+        keychain::Read::Absent | keychain::Read::Failed(_) => None,
+    }
+}
+
+/// The map key for a step that signs, with its row in the table `map_keys`, so that everybody who reads what it signs can check
+/// it. The local cluster gets one here when it has none.
+///
+/// # Errors
+/// There is no key, the keychain could not be read, or the key's row is not there and cannot be put there.
+pub async fn signing_key(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
+    match map_key_read(env) {
+        keychain::Read::Found(key) => {
+            row_in_place(ctl, env, &key, Root::NotNamed).await?;
+            Ok(key)
+        }
+        keychain::Read::Absent if Env::of(env).is_dev() => Ok(key_init(ctl, env).await?.0),
+        keychain::Read::Absent => Err(out::err(
+            out::NOT_CONFIGURED,
+            "no map key in this keychain: `azctl map key init` (or copy it from the machine that has it)",
+        )),
+        keychain::Read::Failed(why) => Err(keychain::not_read("the map key", &why)),
+    }
+}
+
+/// [`key_init_with`] for a person who named no root key, and for the local cluster, which has its own.
+///
+/// # Errors
+/// As [`key_init_with`].
+pub async fn key_init(ctl: &Ctl, env: &str) -> anyhow::Result<(MapKey, bool)> {
+    key_init_with(ctl, env, Root::NotNamed).await
+}
+
+/// `map key init`: the root key of a new cluster, its first map key (generation 0) in the keychain, and the root's word for it in
+/// the table `map_keys`. A map key that is there is kept, and its row is put back when it is missing. Whether the key is new.
+///
+/// # Errors
+/// The root key is needed and not named, the keychain does not read or does not take the key, the table has the keys of a cluster
+/// that this computer does not know, or the database does not answer.
+pub async fn key_init_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Result<(MapKey, bool)> {
+    let rows = key_rows(ctl).await?;
+    // a key is made only where the keychain says it holds none: one that did not read stops here,
+    // and the `Absent` of this read is the licence `create` writes through (a key another azctl
+    // made since is refused there, never written over: X-DELTA-STRUCT-KIT-8)
+    let none = match keychain::seen(&key_name(env), "the map key")? {
+        keychain::Seen::Found(entry, _) => {
+            // an entry that is no map key is no absent one: it is kept as it is
+            let key = MapKey::from_entry(&entry).map_err(|e| {
+                keychain::not_read("the map key", &format!("{}: {e}", key_name(env)))
+            })?;
+            row_in_place(ctl, env, &key, root).await?;
+            return Ok((key, false));
+        }
+        keychain::Seen::Absent(none) => none,
+    };
+    if let Some(r) = rows.first() {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "map_keys has generation {} already, but this keychain has no map key: copy `{}` from the machine that made it. If no computer has it any more, `azctl map key rotate --root-file FILE` makes the next one",
+                r.gen,
+                key_name(env)
+            ),
+        ));
+    }
+    let root = root.found(env)?;
+    let key = MapKey::generate(0, root.id())?;
+    let row = root.vouch(&key, now())?;
+    keychain::create(none, &key_name(env), &key.entry())
+        .map_err(|e| anyhow::anyhow!("the keychain did not take the map key: {e}"))?;
+    remember(ctl, std::slice::from_ref(&row)).await?;
+    insert_key_row(ctl, &row).await?;
+    Ok((key, true))
+}
+
+/// Sees to it that the table has the row of `key`: the one this computer kept, else the root's word once more.
+async fn row_in_place(ctl: &Ctl, env: &str, key: &MapKey, root: Root<'_>) -> anyhow::Result<()> {
+    let card = key.card();
+    let rows = key_rows(ctl).await?;
+    let good = key_trust(Some(&card.root), &[], &rows);
+    if good.rows().iter().any(|r| r.is_of(&card)) {
+        return remember(ctl, good.rows()).await;
+    }
+    if rows.iter().any(|r| r.gen == card.gen) {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "the row of generation {} in map_keys is not the one that the root key signed for this computer's map key: somebody changed it, or the keychain has the map key of another cluster. Nothing is signed with the key before that row is gone",
+                card.gen
+            ),
+        ));
+    }
+    let held = ctl.seen.read(Seen::map_keys)?;
+    let kept = key_trust(Some(&card.root), &held, &[]);
+    let row = match kept.rows().iter().find(|r| r.is_of(&card)) {
+        Some(row) => row.clone(),
+        None => {
+            let root = root.open(env)?;
+            same_root(&root, card.root)?;
+            root.vouch(key, now())?
+        }
+    };
+    remember(ctl, std::slice::from_ref(&row)).await?;
+    insert_key_row(ctl, &row).await
+}
+
+fn same_root(at_hand: &RootKey, wanted: RootId) -> anyhow::Result<()> {
+    if at_hand.id() == wanted {
+        return Ok(());
+    }
+    Err(out::err(
+        out::REFUSED,
+        format!(
+            "this is root key {}, and the cluster's is {wanted}: it is the file of another cluster",
+            at_hand.id()
+        ),
+    ))
+}
+
+async fn insert_key_row(ctl: &Ctl, r: &KeyRow) -> anyhow::Result<()> {
+    ctl.client
+        .execute(
+            "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?)",
+            args![r.gen, r.pubkey.as_str(), r.vouch.as_str(), r.activated_at, now()],
+        )
+        .await?;
+    Ok(())
+}
+
+/// [`key_rotate_with`] for the local cluster, which has its own root key.
+///
+/// # Errors
+/// As [`key_rotate_with`].
+pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
+    key_rotate_with(ctl, env, Root::NotNamed).await
+}
+
+/// `map key rotate`: the next generation of the map key, which the root key vouches for, becomes the keychain's key. The one
+/// before stays as `<env>/map-key-g<N>` and signs for one more day. The caller signs the current map again with the new one.
+///
+/// It is the way out of two troubles. The map key was stolen: the root key names the next one, which a stolen map key cannot do.
+/// The map key was lost: the keychain has none, and the root key names the next one after the newest of the table.
+///
+/// The new key is kept as `<env>/map-key-g<N+1>` before its row is published (K3-5). Published
+/// first, a run cut off before the keychain write left nodes trusting a generation whose
+/// private half existed nowhere; once the old one retired (24 h) no map could be signed, and
+/// the re-run collided on the row. A run cut off after the publish is finished by the next
+/// one: the row of N+1 is there and the kept key is its key.
+///
+/// # Errors
+/// The root key is needed and not named, or is the one of another cluster; the newest generation is one whose key is on another
+/// computer; the keychain or the database does not answer.
+pub async fn key_rotate_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Result<MapKey> {
+    let old = match map_key_read(env) {
+        keychain::Read::Found(key) => Some(key),
+        keychain::Read::Absent => None,
+        keychain::Read::Failed(why) => return Err(keychain::not_read("the map key", &why)),
+    };
+    let keep = |name: &str, k: &MapKey| -> anyhow::Result<()> {
+        keychain::put(name, &format!("the map key `{name}`"), &k.entry()).map(|_| ())
+    };
+    let next = match &old {
+        Some(old) => {
+            let trust = trust_from(ctl, &old.root()).await?;
+            match trust.trusted().last().filter(|newest| newest.gen > old.gen) {
+                // a rotation cut off after its publish: its kept key is the published one
+                Some(newest) => kept_key(env, newest.gen, &newest.key.map_key_id())?,
+                None => {
+                    // asked for before anything is changed
+                    let root = root.open(env)?;
+                    same_root(&root, old.root())?;
+                    keep(&kept_key_name(env, old.gen), old)?;
+                    next_key(ctl, env, &root, old.gen, keep).await?
+                }
+            }
+        }
+        None => {
+            if let Root::NotNamed = root {
+                return Err(out::err(
+                    out::NOT_CONFIGURED,
+                    "no map key in this keychain: `azctl map key init` makes the first one of a cluster. If the cluster has one and no computer holds it any more, `azctl map key rotate --root-file FILE` makes the next one",
+                ));
+            }
+            let root = root.open(env)?;
+            let trust = trust_from(ctl, &root.id()).await?;
+            let Some(newest) = trust.newest() else {
+                return Err(out::err(
+                    out::REFUSED,
+                    format!(
+                        "root key {} vouches for none of the keys in map_keys: it is the file of another cluster, or this cluster has no map key yet (`azctl map key init`)",
+                        root.id()
+                    ),
+                ));
+            };
+            next_key(ctl, env, &root, newest, keep).await?
+        }
+    };
+    keep(&key_name(env), &next)?;
+    Ok(next)
+}
+
+/// The generation after `newest`, kept in the keychain first and then published.
+async fn next_key(
+    ctl: &Ctl,
+    env: &str,
+    root: &RootKey,
+    newest: u32,
+    keep: impl Fn(&str, &MapKey) -> anyhow::Result<()>,
+) -> anyhow::Result<MapKey> {
+    let gen = newest.saturating_add(1);
+    let next = MapKey::generate(gen, root.id())?;
+    let row = root.vouch(&next, now())?;
+    keep(&kept_key_name(env, gen), &next)?;
+    insert_key_row(ctl, &row).await?;
+    remember(ctl, std::slice::from_ref(&row)).await?;
+    Ok(next)
+}
+
+/// The key of the published generation `gen`, which an earlier run kept in this keychain.
+fn kept_key(env: &str, gen: u32, published: &MapKeyId) -> anyhow::Result<MapKey> {
+    let name = kept_key_name(env, gen);
+    let held = match keychain::read(&name) {
+        keychain::Read::Found(entry) => MapKey::from_entry(&entry)
+            .ok()
+            .filter(|k| k.gen == gen && k.card().key == *published),
+        keychain::Read::Absent => None,
+        keychain::Read::Failed(why) => {
+            return Err(keychain::not_read(&format!("the map key `{name}`"), &why))
+        }
+    };
+    held.ok_or_else(|| {
+        out::err(
+            out::REFUSED,
+            format!(
+                "map_keys has generation {gen} already, but this keychain does not hold its key (`{name}`): copy it from the machine that rotated"
+            ),
+        )
+    })
+}

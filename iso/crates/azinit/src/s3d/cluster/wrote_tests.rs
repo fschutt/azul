@@ -62,7 +62,7 @@ fn only_an_answer_with_a_receipt_is_stored() {
         (
             PutReply::StaleMap {
                 epoch: 6,
-                hash: [1; 32],
+                hash: MapHash::from_bytes([1; 48]),
             },
             Again::NewerMap,
         ),

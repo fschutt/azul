@@ -133,8 +133,6 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-proto/src/pghealth.rs", 7),
     ("azlin-proto/src/placement/diff.rs", 3),
     ("azlin-proto/src/placement/liveness.rs", 4),
-    ("azlin-proto/src/placement/map.rs", 3),
-    ("azlin-proto/src/placement/sign.rs", 7),
     ("azlin-proto/src/prices.rs", 29),
     ("azlin-proto/src/private/rows.rs", 2), // ARCH31-4P U1.3: moved from rowsig.rs, `family_revoke(revoked_at)` and `mac_revoked_families(revoked_at)`
     ("azlin-proto/src/private/stmts.rs", 1), // ARCH31-4P U1.3: moved from stmts.rs

@@ -64,7 +64,7 @@ pub mod tax;
 pub mod tiers;
 pub mod upkeep;
 
-pub use tiers::PriceConfig;
+pub use tiers::{MapRoot, PriceConfig};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -1572,7 +1572,7 @@ pub struct Service<H: HttpPost> {
     pub state: Mutex<State>,
     /// Where node Turso tokens are minted ([`upkeep`]); none: they are not renewed here.
     pub platform: Option<upkeep::TursoPlatform>,
-    /// The operator key's anchors and the cluster: what the price ladders and the map are
+    /// The operator's root key and the cluster: what the price ladders and the map are
     /// verified with ([`tiers`]).
     pub prices: PriceConfig,
     /// Where the nodes' certificates are ordered ([`renew`]); none: the cron renews none.

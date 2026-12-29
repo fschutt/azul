@@ -37,12 +37,14 @@ choice! {
         1 Anyone,
         /// Whoever has an account.
         2 SignedIn,
-        /// The members of these groups.
-        3 Members { groups: List<UserGroupId, 1, LINK_PEOPLE_MOST> },
+        /// Every member of this account.
+        3 Members,
+        /// The members of these groups. A list without any is refused: it could mean nobody, or everybody.
+        4 Groups { groups: List<UserGroupId, 1, LINK_PEOPLE_MOST> },
         /// These people. The key of the link is wrapped to each of them, so the address alone opens nothing.
-        4 People { people: List<MemberId, 1, LINK_PEOPLE_MOST> },
+        5 People { people: List<MemberId, 1, LINK_PEOPLE_MOST> },
         /// Whoever asked, and was let in by the one who made the link.
-        5 Approval,
+        6 Approval,
     }
 }
 
@@ -50,9 +52,11 @@ impl Audience {
     /// Groups and people stand there once and in order.
     fn check(&self) -> Result<(), Bad> {
         match self {
-            Audience::Members { groups } => groups.rises("groups"),
+            Audience::Groups { groups } => groups.rises("groups"),
             Audience::People { people } => people.rises("people"),
-            Audience::Anyone | Audience::SignedIn | Audience::Approval => Ok(()),
+            Audience::Anyone | Audience::SignedIn | Audience::Members | Audience::Approval => {
+                Ok(())
+            }
         }
     }
 }

@@ -2,18 +2,20 @@
 //! marked `ignore`, because they need the engine in a program, the package of PHP and the program `libs/fn/examples/hostile.rs`:
 //!
 //! ```text
-//! cargo build --release --target wasm32-wasip1 -p azlin-fn --example hostile
+//! cargo build --release --target wasm32-wasip1 -p azlin-fn --features https --example hostile
 //! AZRUN_TEST_PROGRAM=.../azrun (built with --features sandbox,real-engine-tests) AZRUN_TEST_TOOLS=DIR AZRUN_TEST_RUNTIME=sha256-HEX \
 //! AZRUN_TEST_MODULE=.../wasm32-wasip1/release/examples/hostile.wasm AZRUN_TEST_SIGNATURE=HEX cargo test -p azlin-azrun -- --ignored engine_
 //! ```
 
 use std::{
     io::Write,
+    net::{Shutdown, TcpListener, TcpStream},
     os::unix::net::UnixListener,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use azlin_tls_server::{load, pki, server_config, Caps, Certificates, Policy, TlsStream};
 use serde_json::json;
 
 use super::{
@@ -80,7 +82,7 @@ fn programs_are_compiled_one_after_the_other_unless_the_server_is_large() {
 
 /// The functions that both programs have, and the ones that only the program of the site has, because PHP cannot try the same.
 static OF_BOTH: [&str; 14] = ["echo", "leave", "seen", "loop", "eat", "eat_files", "connect", "hold", "prints", "throws", "refuses", "ends", "price", "hook"];
-static OF_THE_SITE: [&str; 7] = ["connect_to", "panics", "asks", "raw", "goes_on", "reads", "writes"];
+static OF_THE_SITE: [&str; 8] = ["connect_to", "https", "panics", "asks", "raw", "goes_on", "reads", "writes"];
 /// Where the program of the site lies in its tree, and what the site calls it.
 static MODULE: &str = "_azl/server/functions.wasm";
 static CALLED: &str = "server/hostile.wasm";
@@ -119,7 +121,7 @@ fn functions_of(of: Of, dir: &Scratch, site: &str) -> FunctionSet {
     let key = ("PAY_KEY".to_string(), "${secret:PAY_KEY}".to_string());
     // PHP functions share their variables. Of the program of a site each function has its own.
     let env_of = |method: &str| match (of, method) {
-        (Of::TheSite, "prints" | "throws" | "panics" | "hook") => vec![key.clone()],
+        (Of::TheSite, "prints" | "throws" | "panics" | "hook" | "https") => vec![key.clone()],
         (Of::TheSite, "hold") => vec![("DB_HOST".to_string(), String::new())],
         (Of::TheSite | Of::Tools, _) => Vec::new(),
     };
@@ -506,6 +508,94 @@ fn engine_a_module_reaches_no_host_that_it_did_not_name() {
     // The function that named the host does reach it, so the tries above were real ones.
     assert_eq!(rig.call("test.connect", &json!({ "to": "pay.test:443" })).unwrap()["ok"], true);
     assert_eq!(asked.unwrap().load(Ordering::SeqCst), 1);
+}
+
+/// The server `pay.test`: it reads one request on each connection and answers it. Gives its port, its authority as a certificate, and what it was asked, each
+/// with the group of the key exchange.
+fn pay_server() -> (u16, String, Receiver<(Option<u16>, String)>) {
+    let pki = pki::make(&["pay.test"], pki::LONG, 7);
+    let certificates = Arc::new(Certificates::new());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    certificates.set("pay.test", load(&pki.chain_pem, &pki.key_pem, &Caps::default(), now).unwrap());
+    let config = server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (say, asked) = channel();
+    thread::spawn(move || {
+        for socket in listener.incoming() {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let Ok(mut stream) = TlsStream::accept(&config, &certificates, socket.unwrap(), deadline) else { continue };
+            let (mut request, mut part) = (Vec::new(), [0u8; 4096]);
+            while !request.ends_with(b"cart=7") {
+                match stream.read_by(&mut part, deadline) {
+                    Ok(count) if count > 0 => request.extend_from_slice(&part[..count]),
+                    Ok(_) | Err(_) => break,
+                }
+            }
+            let _ = say.send((stream.group(), String::from_utf8_lossy(&request).into_owned()));
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npaid");
+            stream.finish();
+        }
+    });
+    let chain = String::from_utf8(pki.chain_pem).unwrap();
+    (port, chain[chain.rfind("-----BEGIN").unwrap()..].to_string(), asked)
+}
+
+/// The proxy's side of the door, which lets every question through to `port` of this machine. Gives all the bytes that the function sent.
+fn proxy_to(path: &Path, port: u16) -> Arc<Mutex<Vec<u8>>> {
+    let listener = UnixListener::bind(path).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&seen);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut inside = stream.unwrap();
+            BufReader::new(inside.try_clone().unwrap()).read_line(&mut String::new()).unwrap();
+            inside.write_all(b"ok\n").unwrap();
+            let mut outside = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let (mut from, mut to) = (outside.try_clone().unwrap(), inside.try_clone().unwrap());
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut to);
+                let _ = to.shutdown(Shutdown::Write);
+            });
+            let mut part = [0u8; 4096];
+            while let Ok(count @ 1..) = inside.read(&mut part) {
+                kept.lock().unwrap().extend_from_slice(&part[..count]);
+                if outside.write_all(&part[..count]).is_err() {
+                    break;
+                }
+            }
+            let _ = outside.shutdown(Shutdown::Write);
+        }
+    });
+    seen
+}
+
+/// The encryption is made inside of the sandbox. The proxy that lets the bytes out sees which host they are for, and neither the key nor the cart.
+#[test]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
+fn engine_a_module_talks_https_with_a_host_that_it_named_and_the_proxy_cannot_read_it() {
+    let (port, root, asked) = pay_server();
+    let mut passed = None;
+    let rig = Rig::started(Of::TheSite, limits(), |dir, set| {
+        let socket = dir.path().join("reach.sock");
+        passed = Some(proxy_to(&socket, port));
+        set.reach_socket = Some(socket);
+        for function in set.functions.iter_mut().filter(|function| function.name == "test.https") {
+            function.reach = vec![("pay.test".to_string(), 443)];
+        }
+    });
+    let call = |url: &str, root: &str| rig.call("test.https", &json!({ "url": url, "root": root }));
+    assert_eq!(call("https://pay.test/v1/orders", &root).unwrap(), json!({ "status": 200, "body": "paid" }));
+    let (group, request) = asked.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(group, Some(0x11ED | 0x11EC)), "{group:?}");
+    assert!(request.to_ascii_lowercase().contains("authorization: bearer sk-test-0123456789"), "{request}");
+    let passed = String::from_utf8_lossy(&passed.unwrap().lock().unwrap()).into_owned();
+    assert!(passed.contains("pay.test") && !passed.contains("sk-test") && !passed.contains("cart=7"));
+    // A host that is not on the list, and a server with a certificate of somebody else.
+    assert!(matches!(call("https://inside.test/", &root), Err(Failure::Failed(why)) if why.contains("no address")));
+    let other = String::from_utf8(pki::make(&["pay.test"], pki::LONG, 9).chain_pem).unwrap();
+    assert!(call("https://pay.test/v1/orders", &other[other.rfind("-----BEGIN").unwrap()..]).is_err());
+    assert!(asked.try_recv().is_err(), "a request went to a server that the program does not believe");
 }
 
 #[test]

@@ -558,7 +558,6 @@ impl Ctl {
             .change(|seen| {
                 nodes.iter().for_each(|n| seen.restored(n.id, n.version));
                 blocks.iter().for_each(|b| seen.cluster(b.id));
-                seen.maps_restored();
             })
             .await
     }

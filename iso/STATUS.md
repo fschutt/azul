@@ -242,7 +242,7 @@ focus is a system that works, is secure and keeps its backups.
   [OFFSITE.md](docs/OFFSITE.md)); put it in the secrets repo, try it with `azctl backup export --offsite`, then
   `azctl backup schedule`.
 - **Accounts and deploy settings:** Turso and Cloudflare, the Cloudflare challenge zone and its token for TLS
-  (`azctl cert setup`), Stripe and GoCardless test accounts; `MAP_KEYS` on the token Worker (without it
+  (`azctl cert setup`), Stripe and GoCardless test accounts; `MAP_ROOT` on the token Worker (without it
   production sells nothing). The full list is [notes/USER-TODO.md](../notes/USER-TODO.md) and LEDGER OD-06.
 - **Signing:** the Developer ID for the production release key (M01) and the phone app's half of the approvals
   (M02, ST-31).

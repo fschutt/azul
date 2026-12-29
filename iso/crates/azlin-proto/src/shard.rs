@@ -18,6 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::placement::names::MapHash;
 use crate::receipt::Receipt;
 
 /// Every shard RPC's path starts with this.
@@ -85,8 +86,8 @@ pub enum PutReply {
     /// gets the receipt again, with the epoch the shard was first placed under.
     Stored(Receipt),
     /// The caller's map is older than the server's: the newest epoch the server knows and the
-    /// BLAKE3 of that map, so the caller can fetch it and place again.
-    StaleMap { epoch: u64, hash: [u8; 32] },
+    /// hash of that map, so the caller can fetch it and place again.
+    StaleMap { epoch: u64, hash: MapHash },
     /// The disk is not this server's, or not a place for this position at the current epoch.
     NotCandidate,
     /// The disk is full: use the next candidate.
@@ -558,7 +559,7 @@ mod tests {
         assert_eq!(PutReply::Stored(receipt).status(), 200);
         let stale = PutReply::StaleMap {
             epoch: 1,
-            hash: [0; 32],
+            hash: MapHash::NONE,
         };
         assert_eq!(stale.status(), 409);
         assert_eq!(PutReply::NotCandidate.status(), 421);

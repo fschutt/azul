@@ -621,11 +621,10 @@ pub struct MetaToml {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MapToml {
-    /// The operator's map keys, `g<N>:<base64 Ed25519 public key>` (`azctl map key show`). Empty:
-    /// a dev build trusts the first key it sees and pins it; a release build takes no map until
-    /// one is anchored.
-    #[serde(default)]
-    pub keys: Vec<String>,
+    /// The name of the root key of this cluster: 96 lowercase hex digits (`azctl map show`). It vouches for every map key, so a new
+    /// map key needs no new node.toml. Without it a release build takes no map; a dev build keeps the first root that it sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<crate::placement::names::RootId>,
     /// The cluster whose maps this node reads (`eu1`).
     #[serde(default = "default_map_cluster")]
     pub cluster: String,
@@ -638,7 +637,7 @@ fn default_map_cluster() -> String {
 impl Default for MapToml {
     fn default() -> Self {
         MapToml {
-            keys: Vec::new(),
+            root: None,
             cluster: default_map_cluster(),
         }
     }

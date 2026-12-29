@@ -9,12 +9,14 @@ use std::time::Duration;
 
 use azinit::s3d::control::{Control, Unsealed};
 use azinit::s3d::map::MapState;
+use azinit::s3d::BuildKind;
 use azlin_proto::args;
 use azlin_proto::creds::Perms;
 use azlin_proto::keys::BoxKey;
 use azlin_proto::master::MasterKey;
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
-use azlin_proto::placement::map::{ClusterMap, Rule};
+use azlin_proto::placement::fixture;
+use azlin_proto::placement::map::Rule;
 use azlin_proto::placement::sign::{MapKey, MapRow};
 use azlin_proto::raft::{QuotaCheck, RaftRequest};
 
@@ -48,16 +50,18 @@ async fn add(
 
 /// The signed map of cluster `eu1` that lists `servers`, as a node takes it.
 fn map_of(servers: &[&Node], key: &MapKey, t: i64) -> (Arc<MapState>, MapRow) {
-    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, t);
+    let mut m = fixture::first("eu1", Rule::ONE_SERVER, t);
     let dc = super::super::map::ensure_dc(&mut m, "ams1", "ams");
     for n in servers {
-        super::super::map::put_server(&mut m, super::super::map::server_from_node(n, dc)).unwrap();
+        let udp = super::super::map::udp_of(n);
+        let server = super::super::map::server_from_node(n, dc, udp).unwrap();
+        super::super::map::put_server(&mut m, server).unwrap();
     }
     let row = key.sign(&m).unwrap();
-    let state = MapState::load("eu1", vec![key.pin(0)], false, None);
+    let state = MapState::load("eu1", Some(key.root()), BuildKind::Release, None);
     assert_eq!(
         state
-            .judge(&[key.root_row(t)], std::slice::from_ref(&row), t)
+            .judge(&[fixture::vouched(key, t)], std::slice::from_ref(&row), t)
             .took,
         Some(1)
     );
@@ -169,7 +173,7 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
         )
         .await
         .unwrap();
-        let key = MapKey::generate(0);
+        let key = fixture::map_key(0);
 
         // a map of the first block's servers alone: n1 holds its own block's buckets only
         let (alone, _) = map_of(&[&n1, &n2], &key, t);
@@ -288,7 +292,7 @@ fn k3_9_a_failed_seal_refuses_the_publish_and_the_run_again_seals() {
             .unwrap();
         let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
         let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
-        let key = MapKey::generate(0);
+        let key = fixture::map_key(0);
         let (_, row) = map_of(&[&n1, &n3], &key, t);
         ctl.client
             .execute(
@@ -616,7 +620,7 @@ fn a_fenced_server_does_not_come_back_with_its_old_row() {
         let (n2, _) = add(&ctl, &b1, &k1, 1, "n2").await;
         let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
         let (n4, _) = add(&ctl, &b2, &k2, 1, "n4").await;
-        let (map, _) = map_of(&[&n1, &n2, &n3, &n4], &MapKey::generate(0), 1_760_000_000);
+        let (map, _) = map_of(&[&n1, &n2, &n3, &n4], &fixture::map_key(0), 1_760_000_000);
         let client = azinit::util::http::control_client(&ctl.url, None);
         let control = Control::new(
             t1.node_id as i64,

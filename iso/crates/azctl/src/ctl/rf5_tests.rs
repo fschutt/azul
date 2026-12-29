@@ -2026,9 +2026,15 @@ fn m9_bucket_move_finish_plans_the_refusal_and_names_the_deleted_copy() {
 /// A signed map of `cluster` that lists `ids` as its servers, published.
 async fn publish_map(ctl: &Ctl, cluster: &str, ids: &[u32]) {
     use azlin_proto::keys::Seed;
-    use azlin_proto::placement::map::Server;
-    let (key, _) = super::super::map::key_init(ctl, "trial").await.unwrap();
-    let mut draft = super::super::map::Draft::on(None, cluster, 1_000);
+    use azlin_proto::placement::fixture;
+    use azlin_proto::placement::map::{Rule, Server};
+    let root = fixture::root();
+    let (key, _) =
+        super::super::map::key_init_with(ctl, "trial", super::super::map::Root::Open(&root))
+            .await
+            .unwrap();
+    let first = fixture::first(cluster, Rule::ONE_SERVER, 1_000);
+    let mut draft = super::super::map::Draft::first(first);
     let dc = super::super::map::ensure_dc(&mut draft.map, "ams1", "ams");
     for id in ids {
         let seed = Seed([u8::try_from(*id).unwrap(); 32]);
@@ -2039,9 +2045,8 @@ async fn publish_map(ctl: &Ctl, cluster: &str, ids: &[u32]) {
                 dc,
                 name: format!("s{id}"),
                 sign_pubkey: azlin_proto::b64(seed.identity().verifying_key().as_bytes()),
-                state: Default::default(),
                 cluster_addr: format!("10.0.0.{id}:9001"),
-                public_url: String::new(),
+                ..fixture::server(*id, dc)
             },
         )
         .unwrap();

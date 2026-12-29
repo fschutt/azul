@@ -5,9 +5,10 @@
 use ed25519_dalek::SigningKey;
 
 use crate::ingest::{self, AckCheck, AckRefusal, ServerKeys, ACK_RECEIPTS, MAX_RECEIPTS_PER_CHUNK};
+use crate::placement::fixture;
 use crate::placement::liveness::OutSet;
-use crate::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server, ZERO_HASH};
-use crate::placement::{pg_of, Placer, PG_BITS, SHARDS};
+use crate::placement::map::{ClusterMap, DiskState, Rule};
+use crate::placement::{pg_of, Placer, SHARDS};
 use crate::raft::ChunkRef;
 use crate::receipt::Receipt;
 use crate::shard::shard_len;
@@ -21,42 +22,11 @@ fn key_of(server: u32) -> SigningKey {
 /// `n_dc` datacenters of `n_srv` servers of `n_disk` disks, ids from 1; server i signs with
 /// `key_of(i)`.
 fn cluster(n_dc: u32, n_srv: u32, n_disk: u32, rule: Rule) -> ClusterMap {
-    let mut m = ClusterMap::first("test", rule, 0);
+    let mut m = fixture::grid(n_dc, n_srv, n_disk, rule, fixture::even);
     m.epoch = 3;
-    m.prev = ZERO_HASH.into();
-    m.pg_bits = PG_BITS;
-    let (mut sid, mut kid) = (0u32, 0u32);
-    for d in 1..=n_dc {
-        m.dcs.push(Dc {
-            id: d,
-            name: format!("dc{d}"),
-            metro: String::new(),
-        });
-        for _ in 0..n_srv {
-            sid += 1;
-            m.servers.push(Server {
-                id: sid,
-                dc: d,
-                name: format!("s{sid}"),
-                sign_pubkey: crate::b64(key_of(sid).verifying_key().as_bytes()),
-                state: Default::default(),
-                cluster_addr: format!("10.0.0.{sid}:9001"),
-                public_url: String::new(),
-            });
-            for _ in 0..n_disk {
-                kid += 1;
-                m.disks.push(Disk {
-                    id: kid,
-                    server: sid,
-                    tag: format!("t{kid}"),
-                    capacity_gb: 16_000,
-                    state: DiskState::In,
-                    weight_milli: 1000,
-                });
-            }
-        }
+    for s in &mut m.servers {
+        s.sign_pubkey = crate::b64(key_of(s.id).verifying_key().as_bytes());
     }
-    m.meta_voters = vec![1];
     m
 }
 

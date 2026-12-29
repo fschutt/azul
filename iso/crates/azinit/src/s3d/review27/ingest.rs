@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use azlin_proto::placement::liveness::OutSet;
-use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
+use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server, VoterCount};
+use azlin_proto::placement::names::MapHash;
 use azlin_proto::placement::{pg_of, ServerId, DATA_SHARDS};
 use azlin_proto::receipt::Receipt;
 use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutShard};
@@ -48,7 +49,7 @@ fn map(servers: u32, epoch: u64) -> ClusterMap {
     } else {
         Rule::THREE_DCS_ONE_SERVER
     };
-    let mut m = ClusterMap::first("test", rule, 0);
+    let mut m = azlin_proto::placement::fixture::first("test", rule, 0);
     m.epoch = epoch;
     for id in 1..=servers {
         m.dcs.push(Dc {
@@ -61,9 +62,8 @@ fn map(servers: u32, epoch: u64) -> ClusterMap {
             dc: id,
             name: format!("s{id}"),
             sign_pubkey: azlin_proto::b64(key().verifying_key().as_bytes()),
-            state: Default::default(),
             cluster_addr: format!("127.0.0.1:{id}"),
-            public_url: String::new(),
+            ..azlin_proto::placement::fixture::server(id, id)
         });
     }
     let per = 12 / servers;
@@ -77,7 +77,7 @@ fn map(servers: u32, epoch: u64) -> ClusterMap {
             weight_milli: 1000,
         });
     }
-    m.meta_voters = (1..=servers).collect();
+    m.voters = VoterCount::at_most(m.eligible().count());
     m
 }
 
@@ -207,7 +207,7 @@ impl Shards for PeersAhead {
             self.stale.lock().unwrap().insert(req.disk);
             return Wrote::NotStored(NotStored::StaleMap {
                 epoch: self.newer.epoch(),
-                hash: [2; 32],
+                hash: MapHash::from_bytes([2; 48]),
             });
         }
         Wrote::here(put_reply(self.store.put(&req, payload).await))

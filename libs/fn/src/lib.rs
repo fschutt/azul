@@ -26,16 +26,22 @@
 //!   [`serve`] costs no visitor time.
 //! - What the program prints is for the log of the site, on both outputs.
 //! - The program has a `/tmp` in its memory and sees the files of its version under `/app`, which it cannot change.
-//! - It has the network that `reach` of the function names, and [`connect`] is the way there.
+//! - It has the network that `reach` of the function names, and [`connect`] is the way there. With the feature `https` there is a client for HTTPS, `Https`.
 
 use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+#[cfg(feature = "https")]
+mod https;
 mod network;
 mod wire;
 
+#[cfg(feature = "https")]
+pub use https::Https;
 pub use network::{connect, connect_to};
+#[cfg(feature = "https")]
+pub use ureq;
 pub use wire::serve;
 pub use Wrong::{Failed, Refused};
 

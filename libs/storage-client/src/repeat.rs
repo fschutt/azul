@@ -132,6 +132,13 @@ impl Attempts {
         }
     }
 
+    /// After an answer that is right and too old: the storage will have come further in a moment.
+    /// None: it was asked often enough.
+    pub(crate) fn once_more(&mut self, rng: &mut dyn Rng) -> Option<Duration> {
+        self.made += 1;
+        (self.made < self.most).then(|| self.pause(rng))
+    }
+
     /// After an answer that is a refusal.
     pub(crate) fn refused(&mut self, verb: Verb, why: Refusal, rng: &mut dyn Rng) -> Next {
         if let Refusal::RetryAfter(RetryAfter {

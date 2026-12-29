@@ -16,9 +16,20 @@ use std::{
 ///
 /// The error of the network: a host that this function may not reach has no address, and one that does not answer refuses or lets the time run out.
 pub fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
-    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address here: is it in reach of this function in azproxy.json?"));
-    for address in system::addresses_of(host, port)? {
-        match connect_to(address) {
+    connect_to_one_of(&addresses_of(host, port)?)
+}
+
+/// The addresses of `host` in the sandbox. None at all is an error that says where the host has to stand.
+pub(crate) fn addresses_of(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    let none = || io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address here: is it in reach of this function in azproxy.json?"));
+    system::addresses_of(host, port).ok().filter(|found| !found.is_empty()).ok_or_else(none)
+}
+
+/// Connects to the first of `addresses` that answers, or gives the error of the last one.
+pub(crate) fn connect_to_one_of(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
+    let mut last = io::Error::from(io::ErrorKind::NotFound);
+    for address in addresses {
+        match connect_to(*address) {
             Ok(stream) => return Ok(stream),
             Err(error) => last = error,
         }

@@ -178,3 +178,25 @@ fn a_change_is_carried_into_the_node_toml_of_another_release() {
     let why = carry_over("control_token = \"secret", before, after).unwrap_err();
     assert!(!why.contains("secret"), "{why}");
 }
+
+/// The name of the root key decides whose maps count, so a text that is almost one stops the start: one digit short, capital letters, an
+/// empty text, and the keys that stood here before. A good one is written back as it was read.
+#[test]
+fn the_root_of_the_map_is_a_whole_name_or_none() {
+    let name = "0a".repeat(48);
+    let toml = with(&format!("[map]\nroot = \"{name}\"\n")).unwrap();
+    let root = toml.map.root.expect("a root");
+    assert_eq!(root.to_string(), name);
+    let again = NodeToml::parse(&toml.to_toml()).unwrap();
+    assert_eq!(again.map.root, Some(root));
+    let none = with("[map]\n").unwrap();
+    assert_eq!(none.map.root, None);
+    assert!(!none.to_toml().contains("root"), "{}", none.to_toml());
+    for wrong in [&name[1..], &name.to_uppercase(), ""] {
+        assert!(
+            with(&format!("[map]\nroot = \"{wrong}\"\n")).is_err(),
+            "{wrong}"
+        );
+    }
+    assert!(with("[map]\nkeys = [\"g0:AAAA\"]\n").is_err());
+}

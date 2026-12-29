@@ -11,6 +11,52 @@ use crate::{
 #[cfg(feature = "install")]
 use crate::scripted::{output, Scripted};
 
+/// A server that left a network still has what its sites gave it. Each secret is named once, for the app and for the functions, and a site whose file
+/// cannot be read is named instead of being passed over.
+#[cfg(feature = "install")]
+#[test]
+fn the_secrets_that_a_server_takes_with_it_are_named_for_every_kind_of_site() {
+    let dir = TempDir::new("azproxy");
+    let home = Home::new(dir.path().join("home"));
+    let keys = crate::fixtures::keyset();
+    let remember = |host: &str| folders::write(&home, &folders::Binding { host: host.to_string(), network: "main".to_string(), folder: folders::normal(dir.path()), staging: folders::Staging::New }).unwrap();
+    let keep = |host: &str, bytes: &[u8]| {
+        remember(host);
+        put(home.build_file(host).parent().unwrap(), &format!("{host}.sdt"), bytes, 1_800_000_000);
+    };
+    let site = |hosts: &str, kind: &str, rest: &str| {
+        let text = format!("format = 2\nmin_azproxy = \"{}\"\n\n[site]\nname = \"T\"\nhosts = [{hosts}]\nkind = \"{kind}\"\n{rest}", crate::fixtures::PROGRAM);
+        crate::fixtures::container_with(&keys, &text, SITE, 1, &[("index.html", b"x")]).0
+    };
+    let pay = "[[site.web.server_functions]]\nname = \"pay\"\ncode = \"files/pay.wasm::pay\"\nenv = { PAY_KEY = \"${secret:PAY_KEY}\", LINK_KEY = \"${secret:APP_KEY}\" }\n";
+    let run = format!("[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\nsecrets = [\"APP_KEY\"]\n\n[run.env]\nAPP_KEY = \"${{secret:APP_KEY}}\"\n", "f2".repeat(32));
+    keep("app.test", &site("\"app.test\"", "wasix", &format!("{pay}{run}")));
+    keep("files.test", &site("\"files.test\", \"www.files.test\"", "static", &pay.replace(", LINK_KEY = \"${secret:APP_KEY}\"", "")));
+    remember("www.files.test");
+    keep("broken.test", b"no sdt file");
+    remember("gone.test");
+
+    let text = secrets_left(&home, "main", "one");
+    let lines: Vec<(&str, &str)> = text.lines().map(|line| line.split_once("--network main").map_or((line, ""), |(order, why)| (order, why))).collect();
+    let set = |host: &str, name: &str| format!("Next: azproxy set --site {host} --secret {name} ");
+    let of_the_app: Vec<&str> = lines.iter().filter(|(_, why)| why.contains("one knows the secret the app had")).map(|(order, _)| *order).collect();
+    assert_eq!(of_the_app, [set("app.test", "APP_KEY")], "a name that the app and a function have is said once: {text}");
+    let from_elsewhere: Vec<&str> = lines.iter().filter(|(_, why)| why.contains("make a new one at the service")).map(|(order, _)| *order).collect();
+    assert_eq!(from_elsewhere, [set("app.test", "PAY_KEY"), set("files.test", "PAY_KEY"), set("www.files.test", "PAY_KEY")], "{text}");
+    for host in ["broken.test", "gone.test"] {
+        assert!(lines.iter().any(|(order, _)| order.starts_with(&format!("{host}: its file cannot be read here (")) && order.contains("one may know its secrets")), "{host}: {text}");
+    }
+    assert_eq!(lines.len(), 6, "{text}");
+
+    // One that is damaged, and more than are listed: neither is passed over.
+    std::fs::write(home.folder_file("a.damaged.test"), "azproxy-folder 1\nnetwork main\n").unwrap();
+    let had = 5;
+    (had..=folders::MOST).for_each(|number| remember(&format!("n{number}.test")));
+    let text = secrets_left(&home, "main", "one");
+    assert!(text.lines().any(|line| line.starts_with("One site cannot be read here and may be one of main (") && line.contains("a.damaged.test") && line.contains("one may know its secrets")), "{text}");
+    assert!(text.ends_with("And 2 more sites that are not listed here. one may know the secrets of the ones of main: set new ones.\n"), "{text}");
+}
+
 fn words(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()
 }

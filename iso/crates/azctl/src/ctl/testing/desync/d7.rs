@@ -14,7 +14,9 @@
 //! back under the same address ([`Turso::restore`]), with the writer and the node as the real code.
 
 use azinit::s3d::map::MapState;
-use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
+use azinit::s3d::BuildKind;
+use azlin_proto::placement::fixture;
+use azlin_proto::placement::map::{Dc, Rule, Server};
 use azlin_proto::placement::sign::{MapKey, MapRow, Refusal};
 use azlin_proto::rowsig;
 
@@ -25,7 +27,20 @@ pub(super) const T0: i64 = 1_760_000_000;
 /// `count` epochs of cluster `eu1`, each signed by `key` and chained to the one before; `tweak` makes
 /// a history of its own (a fork from the first epoch on).
 pub(super) fn history(key: &MapKey, count: u64, tweak: i64) -> Vec<MapRow> {
-    history_with(key, count, tweak, 1, "")
+    let server = fixture::server(1, 1).sign_pubkey;
+    history_with(key, count, tweak, 1, &server)
+}
+
+/// The row of the operator's map key, for which the root key of the cluster vouches.
+pub(super) async fn put_map_key(ctl: &Ctl, key: &MapKey) {
+    let row = fixture::vouched(key, T0);
+    ctl.client
+        .execute(
+            "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?)",
+            args![row.gen, row.pubkey.as_str(), row.vouch.as_str(), row.activated_at, T0],
+        )
+        .await
+        .expect("the map key");
 }
 
 /// [`history`] of a cluster whose one server is node `server`, listed with its identity key `sign_pubkey` (base64; the
@@ -37,31 +52,17 @@ pub(super) fn history_with(
     server: u32,
     sign_pubkey: &str,
 ) -> Vec<MapRow> {
-    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, T0 + tweak);
+    let mut m = fixture::first("eu1", Rule::ONE_SERVER, T0 + tweak);
     m.dcs.push(Dc {
         id: 1,
         name: "ams1".into(),
         metro: "ams".into(),
     });
     m.servers.push(Server {
-        id: server,
-        dc: 1,
-        name: "s1".into(),
         sign_pubkey: sign_pubkey.into(),
-        state: Default::default(),
-        cluster_addr: "10.0.0.1:9001".into(),
-        public_url: String::new(),
+        ..fixture::server(server, 1)
     });
-    for i in 1..=12 {
-        m.disks.push(Disk {
-            id: i,
-            server,
-            tag: format!("t{i}"),
-            capacity_gb: 16_000,
-            state: DiskState::In,
-            weight_milli: 1000,
-        });
-    }
+    m.disks.extend((1..=12).map(|id| fixture::disk(id, server)));
     let mut out = Vec::new();
     for _ in 0..count {
         out.push(key.sign(&m).expect("a signed map"));
@@ -100,17 +101,10 @@ fn d7_a_node_keeps_the_newest_map_it_took_when_the_database_goes_back_to_an_olde
             let t = Turso::start(1, false).await;
             let ctl = t.ctl();
             ctl.apply_schema().await.expect("the schema");
-            let key = MapKey::from_seed(0, [u8::try_from(seed).expect("a seed") + 1; 32]);
-            let root = key.root_row(T0);
-            ctl.client
-                .execute(
-                    "insert into map_keys (gen, pubkey, vouched_by, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?)",
-                    args![root.gen, root.pubkey.as_str(), root.vouched_by, root.vouch.clone(), root.activated_at, T0],
-                )
-                .await
-                .expect("the map key");
+            let key = fixture::map_key(0);
+            put_map_key(&ctl, &key).await;
             let ours = history(&key, total + 1, 0);
-            let state = MapState::load("eu1", vec![key.pin(0)], false, None);
+            let state = MapState::load("eu1", Some(key.root()), BuildKind::Release, None);
             let node = t.client(Some(t.node_token("n1")));
             let mut snap = None;
             for (i, row) in ours.iter().take(total as usize).enumerate() {

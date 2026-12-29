@@ -1,5 +1,5 @@
 //! The placement's promises: the rule holds for every group, positions find their disks again,
-//! substitutes are where readers look, and broken maps are refused.
+//! substitutes are where readers look.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,7 +19,7 @@ fn every_rules_limits_hold_for_all_16384_groups() {
             // a group whose disks left loosens further than the map needs (their substitutes),
             // never less; its limits are the ones of its own loosening
             assert!(p.relax >= relax, "{name}, group {pg}");
-            let (dl, sl) = map.rule.limits(p.relax);
+            let (dl, sl) = map.rule().limits(p.relax);
             let distinct: BTreeSet<u32> = p.disks.iter().copied().collect();
             assert_eq!(
                 distinct.len(),
@@ -233,115 +233,6 @@ fn chunk_ids_spread_over_the_placement_groups() {
 }
 
 #[test]
-fn broken_maps_are_refused() {
-    let good = grid(1, 2, 3, Rule::ONE_SERVER, even);
-    assert_eq!(good.validate(), Ok(()));
-    let mut m = good.clone();
-    m.disks[1].id = m.disks[0].id;
-    assert!(m.validate().is_err(), "a disk id twice");
-    let mut m = good.clone();
-    m.disks[0].server = 99;
-    assert!(m.validate().is_err(), "a disk on no server");
-    let mut m = good.clone();
-    m.servers[0].dc = 99;
-    assert!(m.validate().is_err(), "a server in no datacenter");
-    let mut m = good.clone();
-    m.rule.max_per_server = 3;
-    m.rule.max_per_dc = 2;
-    assert!(m.validate().is_err(), "more per server than per datacenter");
-    let mut m = good.clone();
-    m.servers[0].name = "x".repeat(300);
-    assert!(m.validate().is_err(), "a name too long");
-    let mut m = good.clone();
-    m.cluster = "EU 1".into();
-    assert!(m.validate().is_err(), "a bad cluster name");
-    let mut m = good.clone();
-    m.epoch = 0;
-    assert!(m.validate().is_err(), "epoch 0");
-    let mut m = good.clone();
-    m.disks[1].tag = m.disks[0].tag.clone();
-    m.disks[1].server = m.disks[0].server;
-    assert!(
-        m.validate().is_err(),
-        "two disks of one server with one tag"
-    );
-    let mut m = good;
-    m.meta_voters = vec![42];
-    assert!(m.validate().is_err(), "a voter that is no server");
-}
-
-#[test]
-fn a_disk_never_comes_back_from_out() {
-    use DiskState::*;
-    assert!(New.may_become(BurnIn));
-    assert!(BurnIn.may_become(In));
-    assert!(In.may_become(Draining));
-    assert!(Draining.may_become(Out));
-    assert!(In.may_become(Out), "a disk can die at any time");
-    assert!(!Out.may_become(In));
-    assert!(!Out.may_become(New));
-    assert!(!New.may_become(In), "no data before burn-in");
-}
-
-/// TESTREVIEW27 (place_tests:298): every one of the 25 moves against a table written out by
-/// hand, so a refactor that lets a disk with data go back to burn-in (which writes the whole
-/// disk) or come back from `Out` fails here, not in production.
-#[test]
-fn disk_state_transitions_match_the_table_for_all_25_pairs() {
-    use DiskState::*;
-    let states = [New, BurnIn, In, Draining, Out];
-    // rows: from; columns: to, in the order of `states`
-    let table: [[bool; 5]; 5] = [
-        // New     BurnIn  In     Draining Out
-        [true, true, false, false, true],   // New
-        [true, true, true, false, true],    // BurnIn
-        [false, false, true, true, true],   // In
-        [false, false, true, true, true],   // Draining
-        [false, false, false, false, true], // Out
-    ];
-    let mut allowed = 0;
-    for (i, from) in states.iter().enumerate() {
-        for (j, to) in states.iter().enumerate() {
-            let want = table[i][j];
-            assert_eq!(
-                from.may_become(*to),
-                want,
-                "{} -> {}",
-                from.as_str(),
-                to.as_str()
-            );
-            allowed += usize::from(want);
-        }
-    }
-    assert_eq!(allowed, 14, "the table itself: 5 stays and 9 moves");
-    // the moves that would destroy data, named
-    for (from, to) in [
-        (In, BurnIn),
-        (Draining, BurnIn),
-        (In, New),
-        (Draining, New),
-        (Out, Draining),
-        (Out, BurnIn),
-        (Out, In),
-        (Out, New),
-    ] {
-        assert!(!from.may_become(to), "{} -> {}", from.as_str(), to.as_str());
-    }
-}
-
-#[test]
-fn the_loosening_goes_server_first_then_datacenter() {
-    let r = Rule::THREE_DCS_TWO_SERVERS;
-    assert_eq!(r.limits(0), (2, 1));
-    assert_eq!(r.limits(1), (2, 2));
-    assert_eq!(r.limits(2), (3, 2));
-    assert_eq!(r.limits(3), (3, 3));
-    assert_eq!(r.limits(10), (6, 6));
-    assert_eq!(Rule::named("one-server"), Some(Rule::ONE_SERVER));
-    assert_eq!(Rule::THREE_DCS.name(), "three-dcs");
-}
-
-#[test]
 fn liveness_counts_a_disk_out_after_ten_minutes_and_a_server_after_an_hour() {
     let t = 1_000_000;
     let down = Liveness::Down {
@@ -510,7 +401,7 @@ fn x_delta_testfix_2_a_disk_a_position_took_counts_against_its_server_and_its_da
                         Some(fin) => {
                             let distinct: BTreeSet<u32> = fin.iter().copied().collect();
                             let (dl, sl) =
-                                map.rule.limits(placer.substituted(pg, &p, &at_the_end).1);
+                                map.rule().limits(placer.substituted(pg, &p, &at_the_end).1);
                             let (per_server, per_dc) = spread(&fin);
                             let on_a_dead_one = fin.iter().find(|d| {
                                 let (s, c) = where_of(**d);

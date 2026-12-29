@@ -20,7 +20,7 @@ pub struct SignedLadderWire {
     pub key_gen: u32,
     /// The ladder as JSON ([`PriceLadder`]).
     pub body: String,
-    /// Ed25519 over [`PriceLadder::canonical`], base64.
+    /// The signatures of suite 3 (Ed25519 and ML-DSA-87) over [`PriceLadder::canonical`], base64. One of the two is none.
     pub sig: String,
 }
 
@@ -183,7 +183,11 @@ impl PriceLadder {
         if months == 0 || (rest != 0 && tier.yearly_only) {
             return None;
         }
-        let of = |n: u64, cents: i64| u64::try_from(cents).ok().and_then(|cents| cents.checked_mul(n));
+        let of = |n: u64, cents: i64| {
+            u64::try_from(cents)
+                .ok()
+                .and_then(|cents| cents.checked_mul(n))
+        };
         of(years, price.year_cents)?.checked_add(of(rest, price.month_cents)?)
     }
 
@@ -226,7 +230,9 @@ impl PriceLadder {
             })
         };
         // A price that is left out is a price nobody can compare: only a tier without a month's price has none.
-        if offer.price_cents_year.is_none() || (offer.price_cents_month.is_none() && !tier.yearly_only) {
+        if offer.price_cents_year.is_none()
+            || (offer.price_cents_month.is_none() && !tier.yearly_only)
+        {
             return Some("a size without its price");
         }
         let main = shown(

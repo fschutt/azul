@@ -1,0 +1,800 @@
+//! What the tests of the verbs stand on: a node of its own in memory, an authority that signs credentials, and a
+//! client that needs no socket.
+//!
+//! The metadata group is the real one, `meta.db` with its rules, and the shards lie on twelve folders. What the
+//! tests put in its place is everything around them: the rows of the control database, the clock, and the moment
+//! at which something fails.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use azlin_content::pack::{pack_id, pack_name, PackHeader};
+use azlin_content::units::PackLen;
+use azlin_content::PackClass;
+use azlin_creds::{
+    certify, AppPerms, AppScope, CredentialIssuer, GrantClaims, Holder, Scope, Scopes, SeedSigner,
+    Signer,
+};
+use azlin_keys::{Entropy, EntropyError};
+use azlin_known::{Read, Why};
+use azlin_proto::contract4::native::Status;
+use azlin_proto::control::Bucket as Row;
+use azlin_proto::ingest::bucket_id;
+use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
+use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
+use azlin_proto::units::{ByteSize, UnixSecs};
+use azlin_regbase::{
+    sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DeviceId, DocumentKey,
+    Exporter, FamilyId, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MemberId,
+    MetaGroupId, PolicyEpoch, SpaceId,
+};
+use azlin_seams::Epoch;
+use azlin_wire::head::Header;
+use azlin_wire::ids::{MapEpoch, ObjectName, UploadId};
+use azlin_wire::question::{Answer, Answered, Question};
+use azlin_wire::refuse::Refusal;
+use azlin_wire::values::{CredentialBytes, ObjectLength, PublicKey, ReadBytes, Signatures};
+use azlin_wire::verbs::{
+    Caller, Condition, Covers, HasMap, Hello, HelloBody, HowMuch, Load, ObjectGet, PackCommit,
+    PackCommitAnswer, PackPut, PackPutAnswer, Platform, Proof,
+};
+use bytes::Bytes;
+use futures::Stream;
+use tokio::sync::mpsc;
+
+use super::account::{Account, Around, Home, Move};
+use super::between::{After, Behind, Body, Broke, Gone, Link, Out, Start, EXPORTER_BYTES};
+use super::credential::Judge;
+use super::names::{Bucket, Place, Shelf};
+use super::session::Guest;
+use super::store::{Moves, Standing, Store, TooFast, Way};
+use super::verbs::{Rules, Verbs};
+use crate::s3d::ingest::tests::{stage0, Stage0};
+use crate::s3d::map::Signed;
+use crate::s3d::meta::db::MetaDb;
+use crate::s3d::placed::tests::MemMeta;
+use crate::s3d::placed::{write_session, BodyWritten};
+use crate::s3d::store::faults::DiskFault;
+use crate::s3d::{ingest, NodeError};
+
+/// The time at which every test begins.
+pub(crate) const NOW: u64 = 1_800_000_000;
+pub(crate) const HOUR: u64 = 3_600;
+
+pub(crate) const ALICE: AccountId = AccountId::from_bytes([0xa1; 16]);
+pub(crate) const BOB: AccountId = AccountId::from_bytes([0xb0; 16]);
+/// A space of Alice, and one of Bob.
+pub(crate) const HERS: SpaceId = SpaceId::from_bytes([1; 16]);
+pub(crate) const HIS: SpaceId = SpaceId::from_bytes([2; 16]);
+
+/// Something that goes wrong in the metadata group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fault {
+    /// No row can be read.
+    NoRows,
+    /// The next entry of this kind does not get there, and nobody hears of it.
+    LostBefore(&'static str),
+    /// The next entry of this kind counts, and its answer gets lost.
+    LostAfter(&'static str),
+}
+
+/// What the tests change while the node runs.
+pub(crate) struct World {
+    pub(crate) now: u64,
+    pub(crate) standing: Standing,
+    pub(crate) accounts: HashMap<String, Row>,
+    /// Accounts that the control database has and this node has not heard of yet.
+    pub(crate) late: Vec<Row>,
+    /// Whether the node has heard from the control database at all.
+    pub(crate) heard: bool,
+    pub(crate) map: Option<u64>,
+    pub(crate) fault: Option<Fault>,
+    /// How many bodies may still move at the same time.
+    pub(crate) turns: usize,
+}
+
+/// A node of its own.
+pub(crate) struct Desk {
+    stage: Stage0,
+    pub(crate) group: Arc<MemMeta>,
+    around: Mutex<World>,
+}
+
+pub(crate) fn row(account: &AccountId) -> Row {
+    Row {
+        name: account.to_string(),
+        block_id: 1,
+        quota_bytes: ByteSize::gib(1),
+        read_only: false,
+        canary: false,
+        created_at: 0,
+        deleted_at: None,
+        retention_days: azlin_proto::units::Days::new(14),
+        lockdown_until: None,
+        ban_until: None,
+        read_only_reason: Default::default(),
+    }
+}
+
+impl Desk {
+    fn new() -> Desk {
+        let accounts = [ALICE, BOB].map(|account| (account.to_string(), row(&account)));
+        Desk {
+            stage: stage0(),
+            group: MemMeta::new(),
+            around: Mutex::new(World {
+                now: NOW,
+                standing: Standing::Works,
+                accounts: HashMap::from(accounts),
+                late: Vec::new(),
+                heard: true,
+                map: Some(3),
+                fault: None,
+                turns: 8,
+            }),
+        }
+    }
+
+    pub(crate) fn around(&self) -> MutexGuard<'_, World> {
+        self.around.lock().unwrap()
+    }
+
+    pub(crate) fn change(&self, account: &AccountId, change: impl FnOnce(&mut Row)) {
+        let mut around = self.around();
+        change(around.accounts.get_mut(&account.to_string()).unwrap());
+    }
+
+    /// From now on every disk of the node fails when it is read.
+    pub(crate) fn break_disks(&self) {
+        for disk in 1..=12 {
+            let fault = DiskFault {
+                fail_reads: true,
+                ..DiskFault::default()
+            };
+            self.stage.faults.set(&format!("azlin-data{disk}"), fault);
+        }
+    }
+
+    /// The entries that the metadata group got, by their kinds.
+    pub(crate) fn entries(&self) -> Vec<&'static str> {
+        self.group.kinds()
+    }
+
+    /// Whether the fault is this one; it happens once.
+    fn fails(&self, fault: Fault) -> bool {
+        let mut around = self.around();
+        let now = around.fault == Some(fault);
+        if now {
+            around.fault = None;
+        }
+        now
+    }
+
+    fn unread(&self) -> Result<(), NodeError> {
+        match self.around().fault {
+            Some(Fault::NoRows) => Err(NodeError::Internal("the disk (test)".to_string())),
+            Some(Fault::LostBefore(_) | Fault::LostAfter(_)) | None => Ok(()),
+        }
+    }
+
+    /// What the leader does with an entry before it is logged, and then the entry.
+    fn propose_now(&self, mut request: RaftRequest) -> Result<RaftResponse, NodeError> {
+        let kind = request.kind();
+        let lost = || Err(NodeError::MaybeApplied("no answer (test)".to_string()));
+        if self.fails(Fault::LostBefore(kind)) {
+            return lost();
+        }
+        if let Some((bucket, chunks, proof)) = request.proof_mut() {
+            let check = &self.stage.view.check;
+            let checked = check.commit_shards(bucket_id(bucket), chunks, &proof.receipts);
+            let (missing, shards) =
+                checked.map_err(|why| NodeError::Unavailable(why.to_string()))?;
+            proof.missing = missing;
+            proof.shards = shards;
+            proof.receipts = Vec::new();
+            proof.checked = true;
+        }
+        let said = self.group.propose(request);
+        if self.fails(Fault::LostAfter(kind)) {
+            return lost();
+        }
+        said
+    }
+
+    fn signed(&self, what: &'static [u8]) -> Read<Arc<Signed>> {
+        match self.around().map {
+            None => Read::NotThere,
+            Some(epoch) => Read::Known(Arc::new(Signed {
+                epoch,
+                bytes: Bytes::from_static(what),
+            })),
+        }
+    }
+}
+
+/// Gives its place back.
+pub(crate) struct Turn(Arc<Desk>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.around().turns += 1;
+    }
+}
+
+impl Store for Arc<Desk> {
+    type Seat = ();
+    type Turn = Turn;
+
+    fn account(&self, bucket: &Bucket) -> Read<Account> {
+        let around = Desk::around(self);
+        if !around.heard {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        match around.accounts.get(bucket.as_str()) {
+            None => Read::NotThere,
+            Some(row) => {
+                let beside = Around {
+                    home: Home::Here,
+                    moves: Move::No,
+                    frozen_at: None,
+                };
+                Read::Known(Account::of(row, beside, LeaderTime::from_secs(around.now)))
+            }
+        }
+    }
+
+    async fn look_again(&self) {
+        let mut around = Desk::around(self);
+        for row in std::mem::take(&mut around.late) {
+            around.accounts.insert(row.name.clone(), row);
+        }
+    }
+
+    fn standing(&self) -> Standing {
+        Desk::around(self).standing
+    }
+
+    fn load(&self) -> Load {
+        Load::Free
+    }
+
+    fn now(&self) -> LeaderTime {
+        LeaderTime::from_secs(Desk::around(self).now)
+    }
+
+    fn map(&self) -> Read<Arc<Signed>> {
+        self.signed(b"the signed map")
+    }
+
+    fn seeds(&self) -> Read<Arc<Signed>> {
+        self.signed(b"the signed seeds")
+    }
+
+    fn enter(&self, _bucket: &Bucket, _moves: Moves) -> Result<(), TooFast> {
+        Ok(())
+    }
+
+    fn charge(&self, _bucket: &Bucket, _bytes: usize) {}
+
+    async fn turn(&self, _bucket: &Bucket, _way: Way) -> Option<Turn> {
+        let mut around = Desk::around(self);
+        around.turns = around.turns.checked_sub(1)?;
+        Some(Turn(Arc::clone(self)))
+    }
+
+    async fn used(&self, bucket: &Bucket) -> Result<u64, NodeError> {
+        self.unread()?;
+        let held = |db: &MetaDb| db.held(bucket.as_str()).required("what it holds");
+        Ok(self.group.with_db(held).unwrap())
+    }
+
+    async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {
+        self.unread()?;
+        let (bucket, key) = (place.bucket().as_str(), place.key());
+        Ok(self
+            .group
+            .with_db(|db| db.object(bucket, key, false).unwrap()))
+    }
+
+    async fn page(
+        &self,
+        shelf: &Shelf,
+        after: Option<&str>,
+        most: u32,
+    ) -> Result<ListPage, NodeError> {
+        self.unread()?;
+        let bucket = shelf.bucket().as_str();
+        let list = |db: &MetaDb| db.list(bucket, shelf.prefix(), None, after, most).unwrap();
+        Ok(self.group.with_db(list))
+    }
+
+    async fn write<B>(
+        &self,
+        bucket: &Bucket,
+        quota: QuotaCheck,
+        length: u64,
+        body: B,
+    ) -> Result<BodyWritten, NodeError>
+    where
+        B: Stream<Item = Result<Bytes, NodeError>> + Unpin + Send,
+    {
+        write_session(
+            Arc::clone(&self.stage.shards),
+            Arc::clone(&self.stage.view),
+            |request| async move { self.propose_now(request) },
+            |_| {},
+            bucket.as_str(),
+            None,
+            Some(length),
+            quota,
+            body,
+            ByteSize::new(length),
+            None,
+        )
+        .await
+    }
+
+    async fn propose(&self, request: RaftRequest) -> Result<RaftResponse, NodeError> {
+        self.propose_now(request)
+    }
+
+    async fn forget(&self, written: &BodyWritten) {
+        let session = written.session.unwrap();
+        let _ = self.propose_now(RaftRequest::SessionAbort { session, at: 0 });
+    }
+
+    fn bytes(
+        &self,
+        _place: &Place,
+        object: &ObjectMeta,
+        from: u64,
+        to: u64,
+    ) -> mpsc::Receiver<Result<Bytes, NodeError>> {
+        let (send, receive) = mpsc::channel(2);
+        let (desk, chunks) = (Arc::clone(self), object.chunks.clone());
+        tokio::spawn(async move {
+            let mut begins = 0;
+            for chunk in chunks {
+                let ends = begins + u64::from(chunk.len);
+                let (first, last) = (from.max(begins), to.min(ends));
+                if first < last {
+                    let (skip, take) = ((first - begins) as usize, (last - first) as usize);
+                    let (shards, view) = (&desk.stage.shards, &desk.stage.view);
+                    let piece = ingest::read_part(shards, view, &chunk, skip, take).await;
+                    if send.send(piece).await.is_err() {
+                        return;
+                    }
+                }
+                begins = ends;
+            }
+        });
+        receive
+    }
+}
+
+/// Randomness for the keys of the tests.
+struct Random;
+
+impl Entropy for Random {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        azlin_proto::random_bytes(out);
+        Ok(())
+    }
+}
+
+/// The one who signs credentials: the key of a metadata group, and the key that it certified.
+pub(crate) struct Authority {
+    identity: SeedSigner,
+    signer: SeedSigner,
+}
+
+impl Authority {
+    pub(crate) fn new() -> Authority {
+        Authority {
+            identity: SeedSigner::generate(&mut Random).unwrap(),
+            signer: SeedSigner::generate(&mut Random).unwrap(),
+        }
+    }
+
+    /// What the operator writes into node.toml.
+    pub(crate) fn anchors(&self) -> AnchorsToml {
+        AnchorsToml {
+            identity: vec![IdentityAnchor {
+                group: 0,
+                key: AnchorKey::new(self.identity.public().to_bytes()).unwrap(),
+                from: UnixSecs::new(NOW as i64 - 100_000),
+                until: None,
+            }],
+            ..AnchorsToml::default()
+        }
+    }
+
+    pub(crate) fn sign(&self, claims: GrantClaims) -> Vec<u8> {
+        let at = |seconds: u64| LeaderTime::from_secs(seconds);
+        let certificate = certify(
+            &self.identity,
+            MetaGroupId::FIRST,
+            KeyEpoch::new(1),
+            self.signer.public(),
+            at(NOW - 50_000),
+            at(NOW + 1_000_000),
+            &mut Random,
+        )
+        .unwrap();
+        let anchors = AnchorSet {
+            identity: vec![(
+                MetaGroupId::FIRST,
+                KeyWindow {
+                    public: self.identity.public(),
+                    not_before: at(NOW - 100_000),
+                    not_after: None,
+                    revoked_from: None,
+                },
+            )],
+            ..AnchorSet::empty()
+        };
+        let now = claims.issued_at;
+        let issuer =
+            CredentialIssuer::new(&self.signer, certificate, &anchors, now, &mut Random).unwrap();
+        let credential = issuer.issue(claims, &mut Random).unwrap();
+        credential.encode().unwrap()
+    }
+
+    /// An app of an account that may do `perms` in each of these spaces.
+    pub(crate) fn app(&self, account: AccountId, scopes: &[(SpaceId, AppPerms)]) -> Person {
+        let person = Person::new(account);
+        let scopes = scopes
+            .iter()
+            .map(|&(space, perms)| Scope::App(AppScope { space, perms }));
+        let claims = GrantClaims {
+            scopes: Some(Scopes::new(scopes.collect()).unwrap()),
+            ..person.claims()
+        };
+        person.with(self.sign(claims))
+    }
+
+    /// A device of a member. Its credential says nothing about spaces.
+    pub(crate) fn device(&self, account: AccountId) -> Person {
+        let person = Person::new(account);
+        let claims = GrantClaims {
+            device: Some(DeviceId::from_bytes([7; 16])),
+            family: Some(FamilyId::from_bytes([8; 16])),
+            ..person.claims()
+        };
+        person.with(self.sign(claims))
+    }
+}
+
+/// Somebody with a key and a credential.
+pub(crate) struct Person {
+    pub(crate) account: AccountId,
+    pub(crate) member: MemberId,
+    pub(crate) key: DocumentKey,
+    pub(crate) credential: Vec<u8>,
+}
+
+impl Person {
+    fn new(account: AccountId) -> Person {
+        let mut member = [0; 16];
+        azlin_proto::random_bytes(&mut member);
+        Person {
+            account,
+            member: MemberId::from_bytes(member),
+            key: DocumentKey::generate(&mut Random).unwrap(),
+            credential: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with(self, credential: Vec<u8>) -> Person {
+        Person { credential, ..self }
+    }
+
+    /// What a credential of this one says, without what only an app or only a device has.
+    pub(crate) fn claims(&self) -> GrantClaims {
+        GrantClaims {
+            account: self.account,
+            member: self.member,
+            device: None,
+            family: None,
+            policy_epoch: PolicyEpoch::ZERO,
+            scopes: None,
+            issued_at: LeaderTime::from_secs(NOW),
+            expires_at: LeaderTime::from_secs(NOW + HOUR),
+            nonce: CredentialNonce::from_bytes([9; 16]),
+            sso: None,
+            holder: Holder::Key(self.key.public().id()),
+            hardware: None,
+        }
+    }
+
+    /// The body of `hello` of an app on the connection with this exporter.
+    pub(crate) fn shows(&self, exporter: [u8; EXPORTER_BYTES]) -> HelloBody {
+        self.shows_as(HelloFrom::App(self.member), exporter)
+    }
+
+    pub(crate) fn shows_as(&self, from: HelloFrom, exporter: [u8; EXPORTER_BYTES]) -> HelloBody {
+        let exporter = Exporter::from_bytes(exporter);
+        let proof =
+            sign_hello_proof(&from, &self.account, &exporter, &self.key, &mut Random).unwrap();
+        HelloBody {
+            credential: CredentialBytes::new(self.credential.clone()).unwrap(),
+            proof: Proof::Key {
+                public: PublicKey::new(proof.public.to_bytes()).unwrap(),
+                signatures: Signatures::new(proof.signature.as_bytes().to_vec()).unwrap(),
+            },
+        }
+    }
+}
+
+/// The body of a question, as the door hands it on.
+pub(crate) struct Given {
+    rest: Bytes,
+    /// How it ends when it does not end in the ordinary way.
+    breaks: Option<Broke>,
+}
+
+impl Given {
+    pub(crate) fn of(bytes: &[u8], breaks: Option<Broke>) -> Given {
+        Given {
+            rest: Bytes::copy_from_slice(bytes),
+            breaks,
+        }
+    }
+}
+
+impl Body for Given {
+    async fn next(&mut self, most: usize) -> Result<Option<Bytes>, Broke> {
+        if self.rest.is_empty() {
+            return self.breaks.take().map_or(Ok(None), Err);
+        }
+        let piece = self.rest.split_to(most.min(self.rest.len()));
+        Ok(Some(piece))
+    }
+}
+
+/// An answer, as it comes to the client.
+#[derive(Debug, Default)]
+pub(crate) struct Got {
+    start: Option<Start>,
+    pub(crate) body: Vec<u8>,
+    /// The length of the longest piece in which the body came.
+    pub(crate) longest: usize,
+    /// Whether it came to its end. An answer that did not is no answer.
+    pub(crate) whole: bool,
+}
+
+impl Out for Got {
+    async fn begin(&mut self, start: Start) -> Result<(), Gone> {
+        assert!(self.start.is_none(), "an answer begins once");
+        self.start = Some(start);
+        Ok(())
+    }
+
+    async fn piece(&mut self, piece: Bytes) -> Result<(), Gone> {
+        assert!(self.start.is_some() && !piece.is_empty());
+        self.longest = self.longest.max(piece.len());
+        self.body.extend_from_slice(&piece);
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<(), Gone> {
+        assert!(self.start.is_some() && !self.whole);
+        self.whole = true;
+        Ok(())
+    }
+}
+
+impl Got {
+    /// Whether the client heard anything at all.
+    pub(crate) fn began(&self) -> bool {
+        self.start.is_some()
+    }
+
+    pub(crate) fn status(&self) -> Status {
+        self.start.as_ref().expect("an answer").status
+    }
+
+    fn read<A: Answer>(&self) -> Answered<A> {
+        let start = self.start.as_ref().expect("an answer");
+        let header = &start.bytes[azlin_proto::contract4::native::RESPONSE_PREFIX_BYTES..];
+        let answered = Answered::decode(start.status, header).expect("the header of an answer");
+        if self.whole {
+            let length = self.body.len() as u64;
+            assert_eq!(answered.body().fits(length), Ok(()), "{answered:?}");
+        }
+        answered
+    }
+
+    /// The answer of a verb that was done.
+    #[track_caller]
+    pub(crate) fn done<A: Answer + std::fmt::Debug>(&self) -> A {
+        match self.read::<A>() {
+            Answered::Done(answer) => answer,
+            Answered::Refused(refusal) => panic!("{refusal:?}"),
+        }
+    }
+
+    #[track_caller]
+    pub(crate) fn refused(&self) -> Refusal {
+        match self.read::<azlin_wire::verbs::PingAnswer>() {
+            Answered::Refused(refusal) => refusal,
+            Answered::Done(_) => panic!("it was done"),
+        }
+    }
+}
+
+/// A node, its verbs, and somebody who signs credentials for it.
+pub(crate) struct Bed {
+    pub(crate) desk: Arc<Desk>,
+    pub(crate) verbs: Verbs<Arc<Desk>>,
+    pub(crate) authority: Authority,
+}
+
+impl Bed {
+    pub(crate) fn new() -> Bed {
+        Bed::with(Rules::STANDARD)
+    }
+
+    pub(crate) fn with(rules: Rules) -> Bed {
+        let (desk, authority) = (Arc::new(Desk::new()), Authority::new());
+        let judge = Judge::new(&authority.anchors()).unwrap();
+        Bed {
+            verbs: Verbs::new(Arc::clone(&desk), judge, rules),
+            desk,
+            authority,
+        }
+    }
+
+    /// Somebody new on a connection of his own.
+    pub(crate) fn stranger(&self) -> (Guest, [u8; EXPORTER_BYTES]) {
+        let mut exporter = [0; EXPORTER_BYTES];
+        azlin_proto::random_bytes(&mut exporter);
+        (self.verbs.enter(Link { exporter }), exporter)
+    }
+
+    /// A connection on which `person` has shown his credential.
+    pub(crate) async fn guest(&self, person: &Person) -> Guest {
+        let (guest, exporter) = self.stranger();
+        let (got, after) = self.hello(&guest, &person.shows(exporter)).await;
+        assert_eq!(got.status(), Status::Ok, "{got:?}");
+        assert_eq!(after, After::Known);
+        guest
+    }
+
+    /// Alice, who may do everything in her space.
+    pub(crate) async fn alice(&self) -> Guest {
+        let all = AppPerms::READ.union(AppPerms::WRITE);
+        self.guest(&self.authority.app(ALICE, &[(HERS, all)])).await
+    }
+
+    pub(crate) async fn hello(&self, guest: &Guest, shown: &HelloBody) -> (Got, After) {
+        let body = shown.encode().unwrap();
+        self.ask_after(guest, hello(Caller::Known), &body, None)
+            .await
+    }
+
+    pub(crate) async fn ask(
+        &self,
+        guest: &Guest,
+        question: impl Into<Question>,
+        body: &[u8],
+    ) -> Got {
+        self.ask_after(guest, question, body, None).await.0
+    }
+
+    /// Asks, with a body that may break off, and says what the door is to do with the connection.
+    pub(crate) async fn ask_after(
+        &self,
+        guest: &Guest,
+        question: impl Into<Question>,
+        body: &[u8],
+        breaks: Option<Broke>,
+    ) -> (Got, After) {
+        let question = question.into();
+        let mut body = Given::of(body, breaks);
+        let mut got = Got::default();
+        let after = self
+            .verbs
+            .answer(guest, question, &mut body, &mut got)
+            .await;
+        (got, after)
+    }
+
+    /// The question that goes with these bytes.
+    pub(crate) fn put(&self, space: SpaceId, bytes: &[u8]) -> PackPut {
+        let hash = pack_name(bytes);
+        PackPut {
+            space,
+            pack: pack_id(&hash),
+            length: ObjectLength::new(bytes.len() as u64).unwrap(),
+            hash,
+            map: MapEpoch::new(self.desk.around().map.unwrap()).unwrap(),
+        }
+    }
+
+    /// Sends a pack that has no name yet.
+    pub(crate) async fn upload(&self, guest: &Guest, space: SpaceId, bytes: &[u8]) -> UploadId {
+        let got = self.ask(guest, self.put(space, bytes), bytes).await;
+        got.done::<PackPutAnswer>().upload
+    }
+
+    /// Sends a pack and gives it its own name.
+    pub(crate) async fn store(
+        &self,
+        guest: &Guest,
+        space: SpaceId,
+        bytes: &[u8],
+    ) -> (ObjectName, PackCommitAnswer) {
+        let upload = self.upload(guest, space, bytes).await;
+        let name = name_of(bytes);
+        let ask = commit(space, upload, name.clone());
+        let got = self.ask(guest, ask, b"").await;
+        (name, got.done())
+    }
+
+    /// Reads an object of Alice from its beginning to its end.
+    pub(crate) async fn read(&self, guest: &Guest, name: &ObjectName) -> Got {
+        self.ask(guest, get(name, 0, HowMuch::ToTheEnd), b"").await
+    }
+}
+
+/// Asks for a part of an object of Alice.
+pub(crate) fn get(name: &ObjectName, from: u64, much: HowMuch) -> ObjectGet {
+    ObjectGet {
+        space: HERS,
+        object: name.clone().into(),
+        from: ReadBytes::new(from).unwrap(),
+        much,
+    }
+}
+
+/// The name of a pack is made of its bytes.
+pub(crate) fn name_of(bytes: &[u8]) -> ObjectName {
+    let id = pack_id(&pack_name(bytes));
+    ObjectName::Pack { id }
+}
+
+/// Asks for a name that nobody has.
+pub(crate) fn commit(space: SpaceId, upload: UploadId, name: ObjectName) -> PackCommit {
+    PackCommit {
+        space,
+        upload,
+        name,
+        condition: Condition::New,
+        covers: Covers::Nothing,
+    }
+}
+
+/// A pack as a device makes it, as far as somebody without its key can tell: a header that is right, and
+/// `body` random bytes with a trailer behind them.
+pub(crate) fn pack(body: u32) -> Vec<u8> {
+    [
+        &header(body)[..],
+        &azlin_proto::random_vec(body as usize + TRAILER),
+    ]
+    .concat()
+}
+
+/// The length that the trailer of a pack with one piece can have.
+pub(crate) const TRAILER: usize = 103;
+
+pub(crate) fn header(body: u32) -> [u8; PackHeader::LEN] {
+    let header = PackHeader {
+        class: PackClass::Content,
+        key_epoch: Epoch::new(1).unwrap(),
+        chunk_count: 1,
+        body_len: PackLen::new(body),
+        pad_len: PackLen::ZERO,
+    };
+    header.to_bytes()
+}
+
+pub(crate) fn hello(caller: Caller) -> Hello {
+    Hello {
+        client: ClientVersion::new(1, 0, 0),
+        platform: Platform::Linux,
+        features: Features::default(),
+        map: HasMap::Never,
+        caller,
+    }
+}

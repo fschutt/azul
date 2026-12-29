@@ -18,10 +18,11 @@ use std::collections::BTreeMap;
 
 use azlin_proto::placement::gate::{self, GateRefusal, Stopped};
 use azlin_proto::placement::map::{
-    ClusterMap, DcId, Disk, DiskId, DiskState, Rule, ServerId, MAX_RELAX, MAX_TEXT,
-    MAX_WEIGHT_MILLI,
+    ClusterMap, DcId, Disk, DiskId, DiskState, Founding, Rule, ServerId, ServerState, MAX_RELAX,
+    MAX_TEXT, MAX_WEIGHT_MILLI,
 };
-use azlin_proto::placement::sign;
+use azlin_proto::placement::names::{MapHash, RootId, NAME_BYTES};
+use azlin_proto::placement::sign::map_hash;
 use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS};
 use serde::{Deserialize, Serialize};
 
@@ -222,7 +223,7 @@ pub fn survival(map: &ClusterMap) -> Survives {
         ..Survives::default()
     };
     for relax in 0..=MAX_RELAX {
-        let (dl, sl) = map.rule.limits(relax);
+        let (dl, sl) = map.rule().limits(relax);
         let caps: Vec<u8> = per_dc
             .values()
             .map(|ns| {
@@ -278,7 +279,7 @@ pub struct RuleOption {
 /// Every starting point (and the map's own rule when it is none of them) with what `map` would
 /// survive under it: the editor's choice of rules, each with its consequence.
 pub fn rule_options(map: &ClusterMap) -> Vec<RuleOption> {
-    let current = RuleChoice::of(map.rule);
+    let current = RuleChoice::of(map.rule());
     let mut choices: Vec<RuleChoice> = RuleChoice::PRESETS.to_vec();
     if !choices.contains(&current) {
         choices.push(current);
@@ -287,8 +288,8 @@ pub fn rule_options(map: &ClusterMap) -> Vec<RuleOption> {
         .into_iter()
         .map(|choice| {
             let mut trial = map.clone();
-            trial.rule = choice.rule();
-            let (needs_servers, needs_dcs) = rule_needs(trial.rule);
+            trial.set_rule(choice.rule());
+            let (needs_servers, needs_dcs) = rule_needs(trial.rule());
             RuleOption {
                 choice,
                 survives: survival(&trial),
@@ -598,8 +599,16 @@ pub fn layout(
 pub enum Change {
     /// Nothing is published yet: this is the cluster's first map, placing by `rule`.
     FirstMap { cluster: String, rule: RuleChoice },
+    /// Who runs the cluster, as an app shows it.
+    Operator { from: String, to: String },
     /// The placement rule changes.
     Rule { from: RuleChoice, to: RuleChoice },
+    /// Other servers vote on what the cluster stores (`servers`: their names).
+    Voters { servers: Vec<String> },
+    /// The servers that apps ask first are others now.
+    Seeds { servers: Vec<String> },
+    /// A server is called or reached in another way than before.
+    ServerMoves { name: String },
     /// A datacenter joins.
     DcJoins { name: String, metro: String },
     /// A server joins `dc` with `disks` disks of `bytes` in all.
@@ -643,13 +652,34 @@ pub fn changes(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<Change
     match published {
         None => out.push(Change::FirstMap {
             cluster: draft.cluster.clone(),
-            rule: RuleChoice::of(draft.rule),
+            rule: RuleChoice::of(draft.rule()),
         }),
-        Some(old) if old.rule != draft.rule => out.push(Change::Rule {
-            from: RuleChoice::of(old.rule),
-            to: RuleChoice::of(draft.rule),
-        }),
-        Some(_) => {}
+        Some(old) => {
+            if old.operator != draft.operator {
+                out.push(Change::Operator {
+                    from: old.operator.clone(),
+                    to: draft.operator.clone(),
+                });
+            }
+            if old.rule() != draft.rule() {
+                out.push(Change::Rule {
+                    from: RuleChoice::of(old.rule()),
+                    to: RuleChoice::of(draft.rule()),
+                });
+            }
+        }
+    }
+    let names = |ids: &[ServerId]| ids.iter().map(|id| server_name(draft, *id)).collect();
+    let votes = draft.voting();
+    if !votes.is_empty() && published.is_none_or(|m| m.voting() != votes) {
+        out.push(Change::Voters {
+            servers: names(&votes),
+        });
+    }
+    if published.is_some_and(|m| m.seeds != draft.seeds) {
+        out.push(Change::Seeds {
+            servers: names(&draft.seeds),
+        });
     }
     for d in &draft.dcs {
         if published.is_none_or(|m| m.dc(d.id).is_none()) {
@@ -662,7 +692,8 @@ pub fn changes(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<Change
     let dc_name = |id: DcId| draft.dc(id).map(|d| d.name.clone()).unwrap_or_default();
     for s in &draft.servers {
         let disks: Vec<&Disk> = draft.disks_of(s.id).collect();
-        let Some(old) = published.filter(|m| m.server(s.id).is_some()) else {
+        let was = published.and_then(|m| Some((m, m.server(s.id)?)));
+        let Some((old, before_it)) = was else {
             let joining: Vec<&&Disk> = disks.iter().filter(|k| k.state != DiskState::Out).collect();
             out.push(Change::ServerJoins {
                 name: s.name.clone(),
@@ -675,21 +706,33 @@ pub fn changes(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<Change
             });
             continue;
         };
+        match (before_it.state, s.state) {
+            (ServerState::Member, ServerState::Removed) => {
+                out.push(Change::ServerLeaves {
+                    name: s.name.clone(),
+                });
+                continue;
+            }
+            (ServerState::Removed, ServerState::Removed) => continue,
+            // no server takes a map in which a removed one is back: the plan refuses it
+            (_, ServerState::Member) => {}
+        }
+        if (
+            &before_it.name,
+            &before_it.cluster_addr,
+            &before_it.udp,
+            before_it.dc,
+        ) != (&s.name, &s.cluster_addr, &s.udp, s.dc)
+        {
+            out.push(Change::ServerMoves {
+                name: s.name.clone(),
+            });
+        }
         let before: Vec<&Disk> = old
             .disks_of(s.id)
             .filter(|k| k.state != DiskState::Out)
             .collect();
         let after_live: Vec<&&Disk> = disks.iter().filter(|k| k.state != DiskState::Out).collect();
-        let changed = |k: &Disk| {
-            old.disk(k.id)
-                .is_none_or(|o| o.state != k.state || o.weight_milli != k.weight_milli)
-        };
-        if !before.is_empty() && after_live.is_empty() && disks.iter().any(|k| changed(k)) {
-            out.push(Change::ServerLeaves {
-                name: s.name.clone(),
-            });
-            continue;
-        }
         let drains = before.iter().any(|k| k.state == DiskState::In)
             && !after_live.is_empty()
             && after_live.iter().all(|k| k.state == DiskState::Draining)
@@ -735,17 +778,6 @@ pub fn changes(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<Change
         }
     }
     out
-}
-
-/// Whether `a` and `b` place alike: the same rule, datacenters, servers, disks and voters (their
-/// epochs, hashes and times aside).
-pub fn same_content(a: &ClusterMap, b: &ClusterMap) -> bool {
-    a.cluster == b.cluster
-        && a.rule == b.rule
-        && a.dcs == b.dcs
-        && a.servers == b.servers
-        && a.disks == b.disks
-        && a.meta_voters == b.meta_voters
 }
 
 // ---- what stands in the way ------------------------------------------------------------------------
@@ -890,7 +922,7 @@ pub fn problems(
             need: shape.pieces(),
         });
     } else if s.loosened {
-        let (need_servers, need_dcs) = rule_needs(map.rule);
+        let (need_servers, need_dcs) = rule_needs(map.rule());
         let left = |per: u8| shape.pieces().saturating_sub(per);
         if s.servers < need_servers {
             out.push(Problem::RuleNeedsServers {
@@ -910,7 +942,7 @@ pub fn problems(
             });
         } else {
             out.push(Problem::RuleNeedsDisks {
-                per: map.rule.max_per_server,
+                per: map.rule().max_per_server,
             });
         }
     }
@@ -1005,7 +1037,7 @@ pub struct DraftStep {
     pub before: ClusterMap,
     /// The hash of the map after it: Undo takes a step back only while the draft still is what
     /// the step left (the wizard or the command line may have changed it since).
-    pub after_hash: String,
+    pub after_hash: MapHash,
 }
 
 /// A step as the editor lists it: who, when, what, and the server it concerns.
@@ -1089,7 +1121,7 @@ pub fn apply_edit(
 ) -> Result<bool, EditError> {
     if *edit == Edit::Undo {
         let step = draft.steps.last().ok_or(EditError::NothingToUndo)?;
-        if step.after_hash != sign::map_hash_hex(&draft.map) {
+        if step.after_hash != map_hash(&draft.map) {
             return Err(EditError::ChangedElsewhere);
         }
         draft.map = step.before.clone();
@@ -1115,7 +1147,7 @@ pub fn apply_edit(
             if !rule.limits_ok() {
                 return Err(EditError::RuleLimits);
             }
-            m.rule = rule.rule();
+            m.set_rule(rule.rule());
         }
         Edit::SetDiskShare { disk, weight_milli } => {
             if *weight_milli > MAX_WEIGHT_MILLI {
@@ -1173,10 +1205,10 @@ pub fn apply_edit(
         }
         Edit::Discard | Edit::Undo => return Ok(false),
     }
-    if same_content(&before, &draft.map) {
+    if map::same_content(&before, &draft.map) {
         return Ok(false);
     }
-    let after_hash = sign::map_hash_hex(&draft.map);
+    let after_hash = map_hash(&draft.map);
     draft.steps.push(DraftStep {
         at: now,
         by: by.to_string(),
@@ -1192,7 +1224,7 @@ pub fn is_empty(published: Option<&ClusterMap>, draft: &Draft) -> bool {
     draft.steps.is_empty()
         && draft.pending.is_empty()
         && draft.refused.is_empty()
-        && published.is_some_and(|m| same_content(m, &draft.map))
+        && published.is_some_and(|m| map::same_content(m, &draft.map))
 }
 
 /// The server a step concerns, by name.
@@ -1243,6 +1275,19 @@ pub struct EditorDoc {
     pub local: bool,
 }
 
+/// What the editor draws before there is a draft: no servers, and every rule with what it would need.
+/// It is only looked at. A draft that gets signed names the cluster's own root key ([`map::draft`]),
+/// and no key signs this one.
+fn nothing_yet(cluster: &str) -> ClusterMap {
+    ClusterMap::first(Founding {
+        cluster,
+        operator: "",
+        root: RootId::from_bytes([0; NAME_BYTES]),
+        rule: Rule::ONE_SERVER,
+        created_at: 0,
+    })
+}
+
 /// The editor's view of `env`: `published` (none before the first map), the `draft` on this
 /// computer (none without unpublished changes), the servers' `facts`, what they store (`used`),
 /// and the step it just refused.
@@ -1255,7 +1300,7 @@ pub fn editor_doc(
     used: u64,
     refused: Option<EditError>,
 ) -> EditorDoc {
-    let empty = ClusterMap::first(cluster, Rule::ONE_SERVER, 0);
+    let empty = nothing_yet(cluster);
     let shown = draft.map(|d| &d.map).or(published).unwrap_or(&empty);
     let waiting: Vec<ServerId> = draft
         .map(|d| d.pending.iter().map(|p| p.id).collect())
@@ -1263,7 +1308,7 @@ pub fn editor_doc(
     let can_undo = draft.is_some_and(|d| {
         d.steps
             .last()
-            .is_some_and(|s| s.after_hash == sign::map_hash_hex(&d.map))
+            .is_some_and(|s| s.after_hash == map_hash(&d.map))
     });
     EditorDoc {
         env: env.to_string(),
@@ -1272,7 +1317,7 @@ pub fn editor_doc(
         published_epoch: published.map(|m| m.epoch),
         draft_epoch: draft.map(|d| d.map.epoch),
         layout: layout(published, shown, &waiting, facts),
-        rule: (draft.is_some() || published.is_some()).then(|| RuleChoice::of(shown.rule)),
+        rule: (draft.is_some() || published.is_some()).then(|| RuleChoice::of(shown.rule())),
         rules: rule_options(shown),
         before: published.map(survival),
         after: survival(shown),
@@ -1592,8 +1637,9 @@ pub struct KeyState {
 }
 
 /// `env`'s cluster-map key in this computer's key store; with `create`, one is made when there
-/// is none (`map key init`: the key, and its row in Turso the servers trust it by). Reading the
-/// key store may ask the operator (Touch ID, a password), so only a button calls this.
+/// is none (`map key init`: the key, and its row in Turso the servers trust it by). That works for the
+/// local cluster; for another one the answer is that the root key is needed and how to name its file.
+/// Making a key may ask the operator (Touch ID, a password), so only a button does that.
 pub async fn key(ctl: &Ctl, env: &str, create: bool) -> anyhow::Result<KeyState> {
     if create {
         let (k, made) = map::key_init(ctl, env).await?;
@@ -1603,10 +1649,10 @@ pub async fn key(ctl: &Ctl, env: &str, create: bool) -> anyhow::Result<KeyState>
             made,
         });
     }
-    Ok(match map::map_key(env) {
-        Some(k) => KeyState {
+    Ok(match map::own_card_checked(env)? {
+        Some(card) => KeyState {
             present: true,
-            generation: Some(k.gen),
+            generation: Some(card.gen),
             made: false,
         },
         None => KeyState::default(),
