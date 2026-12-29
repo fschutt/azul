@@ -1019,8 +1019,12 @@ impl Found {
             let small = crate::own_limits::Limits::small();
             parts.push(("native", json!({"cpus": small.cpus, "memory": small.memory >> 10, "disk": small.disk >> 10, "minutes": small.minutes})));
         }
-        // each part is one level deeper in the file than alone
-        let parts: Vec<String> = parts.into_iter().map(|(name, part)| format!("  {}: {}", json!(name), format!("{part:#}").replace('\n', "\n  "))).collect();
+        // each part is one level deeper in the file than alone; the build with the window would keep the names in the order in which they came
+        let text_of = |(name, mut part): (&str, Value)| {
+            part.sort_all_objects();
+            format!("  {}: {}", json!(name), format!("{part:#}").replace('\n', "\n  "))
+        };
+        let parts: Vec<String> = parts.into_iter().map(text_of).collect();
         format!("{{\n{}\n}}\n", parts.join(",\n"))
     }
 
