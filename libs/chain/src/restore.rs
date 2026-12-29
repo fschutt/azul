@@ -224,8 +224,8 @@ pub struct RestoreSig {
     /// The name of that key: SHA-384 over the public key. For the map key it is the name that the map
     /// itself has for it.
     pub key: Hash48,
-    /// The signature: the set of the two signatures of suite 3 as bytes. Which two they are stands in
-    /// it, so it is said in no other place.
+    /// The signature: the set of the two signatures of suite 3 as bytes, as `SigSet::to_bytes` of
+    /// libs/crypto writes them. The suite stands in these bytes, so it is said in no other place.
     pub sig: Vec<u8>,
 }
 
