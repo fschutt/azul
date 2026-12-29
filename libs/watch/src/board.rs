@@ -225,12 +225,34 @@ impl Board {
         serde_json::to_string(self).unwrap_or_default()
     }
 
-    /// The alerts for a window with `most` places. The ones that a person has seen come last. Of the others, each room of each server gives its newest one,
-    /// then each gives a second one, and so on: first the sign-ins, then the rooms that need more rights, then those that any program can fill.
+    /// The alerts for a window with `most` places: the critical ones, then the new sign-ins, then the rest. The sign-ins have a quarter of the places for sure
+    /// and the critical ones what is left, so neither pushes the other out of the window. Behind them come the other warnings, the notes, and last what a
+    /// person has seen.
     ///
-    /// Example: an app fills the rooms of the ports and of the programs, and somebody had signed in just before. The sign-in is the first row.
+    /// Example: an app causes 200 critical alerts, and somebody had signed in just before. The window with 100 places shows 99 of them and the sign-in.
     #[must_use]
     pub fn page(&self, most: usize) -> Page<'_> {
+        let (mut critical, mut sign_ins, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+        for alert in self.by_turns() {
+            if alert.rings && alert.weight == Weight::Critical {
+                critical.push(alert);
+            } else if !alert.is_seen && alert.room == Room::SignIn {
+                sign_ins.push(alert);
+            } else {
+                rest.push(alert);
+            }
+        }
+        sign_ins.truncate(most.saturating_sub(critical.len()).max(most / 4));
+        critical.truncate(most - sign_ins.len());
+        rest.sort_by_key(|alert| !alert.rings);
+        rest.truncate(most - sign_ins.len() - critical.len());
+        let shown: Vec<&AlertRow> = critical.into_iter().chain(sign_ins).chain(rest).collect();
+        Page { left: self.alerts.len() - shown.len(), shown }
+    }
+
+    /// All alerts, the ones that a person has seen last. Of the others, each room of each server gives its newest one, then each gives a second one, and so
+    /// on: first the sign-ins, then the rooms that need more rights, then those that any program can fill. So a flood in one room hides no other room.
+    fn by_turns(&self) -> Vec<&AlertRow> {
         let mut rows: Vec<(usize, &AlertRow)> = self.alerts.iter().enumerate().collect();
         // the ones that ring come first in their room, the list itself has the newest first
         rows.sort_by_key(|(place, alert)| (!alert.rings, *place));
@@ -248,8 +270,7 @@ impl Board {
             })
             .collect();
         ranked.sort_by_key(|(turn, _)| *turn);
-        let left = ranked.len().saturating_sub(most);
-        Page { shown: ranked.into_iter().take(most).map(|(_, alert)| alert).collect(), left }
+        ranked.into_iter().map(|(_, alert)| alert).collect()
     }
 
     /// The most that waits for a person.

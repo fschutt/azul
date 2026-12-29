@@ -58,7 +58,7 @@ fn ids<'a>(page: &Page<'a>) -> Vec<&'a str> {
 }
 
 #[test]
-fn a_sign_in_is_the_first_row_behind_any_flood_of_an_app() {
+fn a_flood_of_an_app_hides_neither_a_new_sign_in_nor_what_needs_more_rights() {
     let mut alerts = vec![alert_in("web1", Room::SignIn, 1, false, false), alert_in("web1", Room::Key, 2, false, true)];
     for (at, room) in (0_u64..).zip([Room::Child, Room::Connected, Room::PortOfAccount, Room::Refused]) {
         alerts.extend((0..50).map(|number| alert_in("web1", room, 1_000 + at * 100 + number, false, true)));
@@ -66,8 +66,26 @@ fn a_sign_in_is_the_first_row_behind_any_flood_of_an_app() {
     let board = board_of(alerts);
     let page = board.page(100);
     assert_eq!((page.shown.len(), page.left), (100, 102));
-    // the sign-in, the key, then the newest one of each room that the app can fill
-    assert_eq!(ids(&page)[..6], ["web1-1", "web1-2", "web1-1349", "web1-1249", "web1-1149", "web1-1049"]);
+    // the key, then the newest one of each room that the app can fill, and behind the critical ones the sign-in
+    assert_eq!(ids(&page)[..5], ["web1-2", "web1-1349", "web1-1249", "web1-1149", "web1-1049"]);
+    assert_eq!(ids(&page).last(), Some(&"web1-1"));
+}
+
+#[test]
+fn critical_alerts_and_new_sign_ins_both_have_places_and_the_rest_gets_what_is_left() {
+    let rows = |critical: u64, sign_ins: u64, rest: u64| {
+        let of = |room: Room, from: u64, count: u64, rings: bool| (from..from + count).map(move |number| alert_in("web1", room, number, false, rings)).collect::<Vec<_>>();
+        board_of([of(Room::Child, 1_000, critical, true), of(Room::SignIn, 2_000, sign_ins, false), of(Room::Program, 3_000, rest, false)].concat())
+    };
+    let counts = |board: &Board| {
+        let page = board.page(100);
+        let of = |room: Room| page.shown.iter().filter(|alert| alert.room == room).count();
+        (of(Room::Child), of(Room::SignIn), of(Room::Program), page.left)
+    };
+    assert_eq!(counts(&rows(200, 60, 50)), (75, 25, 0, 210));
+    assert_eq!(counts(&rows(200, 3, 50)), (97, 3, 0, 153));
+    assert_eq!(counts(&rows(10, 60, 50)), (10, 60, 30, 20));
+    assert_eq!(counts(&rows(0, 200, 50)), (0, 100, 0, 150));
 }
 
 #[test]
