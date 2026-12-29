@@ -545,6 +545,30 @@ fn a_line_that_names_what_will_be_there_tomorrow_says_nothing_to_anybody() {
     assert!(anna.lacks.is_empty(), "nobody looks for it");
 }
 
+/// Ben may write, and his program signs a line under a key that it made up. If the others went on under that key, the document would be shut for everybody.
+/// They pass his line over and write under the key that follows from the one of the space.
+#[test]
+fn a_key_that_opens_for_nobody_shuts_nobody_out() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    ben.refresh().unwrap();
+    let real = ben.newest_key();
+    let made_up = KeyName { space_key: [7; 32], ended: [0; 32] };
+    let id = ben.id_of(&made_up);
+    ben.keys.insert(id, (made_up, DocKey { bytes: Zeroizing::new([7; 32]) }));
+    ben.names.push((ben.chain.next, made_up));
+    assert_eq!(force(&mut ben, "under a key of nobody"), 2);
+    assert_eq!(anna.add(1, b"two").unwrap(), 3);
+    assert_eq!(w.guest(&link, 1).add(3, b"three").unwrap(), 4);
+    let want = [Some("one"), None, Some("two"), Some("three")].map(|text| text.map(str::to_string));
+    for doc in [&mut anna, &mut w.doc(&w.ben), &mut w.guest(&link, 2)] {
+        assert_eq!(texts(doc), want);
+        assert_eq!(doc.newest_key(), real);
+    }
+}
+
 /// Anna has typed "one", and everybody has the key of this line. Ben's program signs the word "never" about the line, and about its key. Whoever opens the
 /// document after that reads "one" all the same.
 #[test]
