@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{Cap, Input, Output, Program, Ran, Run, Time, Zeroizing};
+use azlin_run_program::{Cap, Env, Input, Output, Program, Ran, Run, Time, Zeroizing, SYSTEM};
 
 use super::secrets::{scan_bytes, scan_name, Class, Finding, ScanLimits, Seen, Values, MAX_SEEN};
 
@@ -164,8 +164,7 @@ fn git(repo: &Path, words: &[&str], limit: Duration) -> Run {
     let fixed = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "core.quotePath=false", "-c", "log.showSignature=false"];
     let after = fixed.iter().chain(&["--no-pager", "--no-replace-objects"]).chain(words).map(|word| OsStr::new(*word));
     let all = [OsStr::new("-C"), repo.as_os_str()].into_iter().chain(after);
-    Run::new(Program::on_path("git"), all, Time::AtMost(limit))
-        .without_those("GIT_")
+    Run::new(Program::on_path("git"), all, Env::ours(&[SYSTEM]), Time::AtMost(limit))
         .variable("GIT_CONFIG_NOSYSTEM", "1")
         .variable("GIT_TERMINAL_PROMPT", "0")
         .variable("GIT_OPTIONAL_LOCKS", "0")

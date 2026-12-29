@@ -17,8 +17,8 @@ fn a_question_that_could_start_a_program_is_not_asked() {
 #[cfg(unix)]
 #[test]
 fn git_status_starts_none_of_the_programs_that_the_folder_names() {
-    let folder = std::env::temp_dir().join(format!("run-program-git-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let room = azul_testroom::Room::new("run-program-git");
+    let folder = room.path().to_path_buf();
     let ran = folder.join("ran");
     let git = |words: &[&str]| {
         let run = Run::new(Program::on_path("git"), words, Env::ours(&[SYSTEM]), Time::AtMost(Duration::from_secs(60))).folder(&folder);
@@ -43,5 +43,4 @@ fn git_status_starts_none_of_the_programs_that_the_folder_names() {
     // the same question without the protection, to show that this folder does start its programs
     git(&["status", "--porcelain=v1"]);
     assert!(ran.exists());
-    std::fs::remove_dir_all(&folder).unwrap();
 }

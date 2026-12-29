@@ -125,7 +125,7 @@ fn a_clone_that_lacks_a_file_starts_no_program_that_its_settings_name() {
     git(repo, &["add", "."]);
     git(repo, &["commit", "-q", "-m", "one"]);
     // one blob goes, and the settings say that a server has it, which is reached with a program of the repository
-    let gone = Run::new(Program::on_path("git"), ["rev-parse", "HEAD:b.txt"], Time::AtMost(QUICK)).folder(repo).run().unwrap().out.text().trim().to_string();
+    let gone = super::git(repo, &["rev-parse", "HEAD:b.txt"], QUICK).run().unwrap().out.text().trim().to_string();
     std::fs::remove_file(repo.join(".git/objects").join(&gone[..2]).join(&gone[2..])).unwrap();
     let program = format!("touch '{}' #", proof.display());
     for (name, value) in [
