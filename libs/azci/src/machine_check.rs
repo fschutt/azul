@@ -570,6 +570,9 @@ fn defender(facts: &Facts) -> Finding {
     }
 }
 
+/// Windows lets every program in a container read these two folders, and azci leaves the rights of the machine as they are.
+const READABLE: &str = "a program of another machine can read C:\\Windows and C:\\Program Files here, for example the names, versions and settings files of installed programs";
+
 fn walls(facts: &Facts) -> Finding {
     match &facts.walls {
         None => Finding::unknown(About::Walls, "whether the kernel has Landlock: not known", Press::Nothing),
@@ -660,6 +663,7 @@ pub fn judge(facts: &Facts, needs: &[Tool]) -> Vec<Finding> {
                 }
             }
             found.push(defender(facts));
+            found.push(Finding::fine(About::Walls, READABLE));
             found.push(machines(facts));
         }
         Os::Linux | Os::MacOs => {

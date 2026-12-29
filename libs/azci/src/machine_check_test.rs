@@ -133,6 +133,13 @@ fn the_check_says_what_defender_does_with_the_folder_of_the_jobs() {
 }
 
 #[test]
+fn the_check_says_what_a_job_can_read_on_windows() {
+    let said = about(&read(WINDOWS).unwrap(), About::Walls);
+    assert_eq!(said.level, Level::Fine);
+    assert!(said.what.contains("C:\\Program Files"));
+}
+
+#[test]
 fn a_missing_program_is_named_only_when_the_jobs_need_it() {
     let facts = read(WINDOWS).unwrap();
     assert!(!judge(&facts, &[]).iter().any(|finding| matches!(finding.about, About::Program(_))));
