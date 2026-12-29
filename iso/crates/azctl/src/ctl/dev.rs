@@ -2180,8 +2180,11 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     spawn_node_with(dev, nd, None)
 }
 
+/// Runs a program with a soft limit of open files. Its arguments are the limit, the program and the words of the program.
+static WITH_FEWER_FILES: &str = "ulimit -S -n \"$1\" && shift && exec \"$@\"";
+
 /// [`spawn_node`] with the node's soft limit of open files set to `nofile` (a chaos test's fd
-/// shortage, REVIEW27 R05): the node starts through `sh -c 'ulimit -S -n N; exec ...'`, so its
+/// shortage, REVIEW27 R05): the node starts through [`WITH_FEWER_FILES`], so its
 /// hard limit stays the one it inherits. Process mode on Unix only.
 pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
@@ -2213,7 +2216,9 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyh
         anyhow::ensure!(cfg!(unix), "a node's file limit is set on Unix only");
         let mut sh = crate::ctx::command("/bin/sh");
         sh.arg("-c")
-            .arg(format!("ulimit -S -n {n} && exec \"$0\" \"$@\""))
+            .arg(WITH_FEWER_FILES)
+            .arg("sh")
+            .arg(n.to_string())
             .arg(cmd.get_program())
             .args(cmd.get_args());
         for (k, v) in cmd.get_envs() {

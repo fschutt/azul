@@ -207,6 +207,9 @@ fn names(command: &mut Command, folder: &Path, files: Option<&Path>) {
     }
 }
 
+/// Runs a program that cannot write a larger file. Its arguments are the limit, the program and the words of the program.
+static WITH_SMALL_FILES: &str = "ulimit -f \"$1\" && shift && exec \"$@\"";
+
 /// The same git, held to files not larger than `most` bytes: a hostile repository does not fill the disk. Windows has no such limit.
 pub fn held(command: Command, most: u64) -> Command {
     if cfg!(not(unix)) {
@@ -214,7 +217,7 @@ pub fn held(command: Command, most: u64) -> Command {
     }
     let mut held = Command::new("sh");
     // the unit of the limit is 512 bytes
-    held.arg("-c").arg(format!("ulimit -f {} && exec \"$@\"", most / 512)).arg("sh").arg(command.get_program()).args(command.get_args()).stdin(Stdio::null());
+    held.arg("-c").arg(WITH_SMALL_FILES).arg("sh").arg((most / 512).to_string()).arg(command.get_program()).args(command.get_args()).stdin(Stdio::null());
     for (name, value) in command.get_envs() {
         match value {
             Some(value) => held.env(name, value),

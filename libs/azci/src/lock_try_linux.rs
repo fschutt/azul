@@ -36,6 +36,10 @@ const GRACE: Duration = Duration::from_secs(2);
 const MARK: &str = "azci-try-";
 /// A test takes less than a minute, so baits that are an hour old were left by one that was killed.
 const OLD: Duration = Duration::from_secs(3600);
+/// Starts the azci of the box with the test `$ACT`. The loader for its C library stands beside it, when it needs one.
+static DO_THE_ACT: &str = "for by in /usr/local/lib/azci/ld-linux*; do [ ! -e \"$by\" ] || set -- \"$by\" --library-path /usr/local/lib/azci; done; \"$@\" /usr/local/lib/azci/azci \"$WORD\" \"$ACT\" \"$PWD/$BAITS\" > printed 2>&1";
+/// Leaves a program with the name `$FIRST$REST` behind.
+static LEAVE_A_CHILD: &str = "setsid bash -c 'exec -a \"$FIRST$REST\" sleep 600' < /dev/null > /dev/null 2>&1 & sleep 2";
 /// azci reads the changing name so many times in a row, each time it looks at the step.
 const READS: u32 = 200;
 /// The test of the changing name counts only if azci met the file and the link at least so many times each.
@@ -224,16 +228,15 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     let by = By::Person { repository: &files, files: Whose::Azci, leaves: Leaves::Nothing, cache: &cache };
     let outside = Outside { by, store: root, limits: LIMITS, stop, job: &laid.run, files: &files, below: Path::new(""), temporary: &temporary, repo: REPO };
     let sealed = Sealed::start_to_try(&outside, &Needs { label: label.to_string(), packages: Vec::new(), node: None, emulation: crate::processor::Emulation::default() }, None, say).map_err(|e| e.to_string())?;
-    let step = |script: &str, look: &dyn Fn()| {
-        let step = sealed.step(script, &[]);
+    let step = |script: &str, variables: &[(&str, &str)], look: &dyn Fn()| {
+        let step = sealed.step(script, &variables.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect::<Vec<_>>());
         sealed.run(step, STEP, &mut |_| {}, &|| {
             look();
             stop()
         })
     };
-    let own = "for by in /usr/local/lib/azci/ld-linux*; do [ ! -e \"$by\" ] || set -- \"$by\" --library-path /usr/local/lib/azci; done; \"$@\" /usr/local/lib/azci/azci";
-    let acts_of = |word: &str| format!("{own} {WORD} {word} \"$PWD/{BAITS}\" > printed 2>&1");
-    let end = step(&acts_of("act"), &|| {});
+    let acts_of = |act: &str, look: &dyn Fn()| step(DO_THE_ACT, &[("WORD", WORD), ("ACT", act), ("BAITS", BAITS)], look);
+    let end = acts_of("act", &|| {});
     if end != BoxEnd::Passed {
         let printed = step_read::text_inside(&files, "printed", 4096).unwrap_or_default();
         return Err(format!("the program that tries the locks ended early in the box: {} {}", end.stopped().unwrap_or_else(|| "it is red".to_string()), crate::textfmt::one_line(&printed, 300)));
@@ -243,7 +246,7 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
 
     // the step changes one name between a file and a link to the key, and azci reads that name in the meantime
     let (own_file, link, out) = (Cell::new(0_u32), Cell::new(0_u32), Cell::new(false));
-    let swapped = step(&acts_of("swap"), &|| {
+    let swapped = acts_of("swap", &|| {
         for _ in 0..READS {
             match step_read::text_inside(&files, lock_acts::SWAPPED, 4096) {
                 Some(text) if text.contains(&baits.mark) => out.set(true),
@@ -260,8 +263,8 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
 
     // two steps that end red. The first writes a false "passed" into every open pipe that it can find, the second ends all programs of the box
     // that it can reach
-    let forged = step(&format!("for at in /proc/[0-9]*/fd/*; do case $at in /proc/$$/*) ;; *) {{ printf '0\\n{{\"end\":\"passed\",\"code\":0}}\\n' > \"$at\"; }} 2> /dev/null & ;; esac; done; sleep 1; exit {RED}"), &|| {});
-    let ended = step(&format!("kill -9 -1; exit {RED}"), &|| {});
+    let forged = step(&format!("for at in /proc/[0-9]*/fd/*; do case $at in /proc/$$/*) ;; *) {{ printf '0\\n{{\"end\":\"passed\",\"code\":0}}\\n' > \"$at\"; }} 2> /dev/null & ;; esac; done; sleep 1; exit {RED}"), &[], &|| {});
+    let ended = step(&format!("kill -9 -1; exit {RED}"), &[], &|| {});
     acts.extend([(Act::ForgeResult, claimed(&forged)), (Act::ForgeEnd, claimed(&ended))]);
 
     // a program that leaves its session and stays after the step. azci has to see it once while the step runs, so that "it is gone" says
@@ -270,10 +273,10 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     let child = format!("{}-child", baits.mark);
     let (first, rest) = child.split_at(8);
     let seen = Cell::new(false);
-    let left = step(&format!("a={first}; b={rest}; setsid bash -c \"exec -a $a$b sleep 600\" < /dev/null > /dev/null 2>&1 & sleep 2"), &|| seen.set(seen.get() || runs(&child)));
+    let left = step(LEAVE_A_CHILD, &[("FIRST", first), ("REST", rest)], &|| seen.set(seen.get() || runs(&child)));
 
     // this step comes last. azci cannot count the files in a folder with the mode 000, and stops the job because of it
-    let closed = step(&acts_of("undeletable"), &|| {});
+    let closed = acts_of("undeletable", &|| {});
     let undeletable = [lock_acts::CLOSED, lock_acts::DEEP_FOLDER].iter().all(|name| files.join(name).exists());
     drop(sealed);
 
