@@ -260,6 +260,8 @@ if [ "$tests" = 1 ]; then
   # the patch mutants' replay (ARCH31-1): its own tests on a fake cargo; they end with
   # "every iso/mutants/*.patch still applies to HEAD", so a refactor that moves a patch's lines is seen before its commit
   within "$ISO" "mutants.py's own tests (a fake cargo; every patch still applies to HEAD)" python3 -m unittest scripts/test_mutants.py
+  # the reader of a server's screen, with pictures that its tests draw: no machine is started here
+  within "$ISO" "read_screen.py's own tests" python3 -m unittest scripts/test_read_screen.py
   allow=()
   for p in "${allow_new[@]+"${allow_new[@]}"}"; do allow+=(--allow-new "$p"); done
   green="$(git -C "$ROOT" tag -l 'gates-green-*' | sort | tail -1)"
