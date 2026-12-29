@@ -91,7 +91,7 @@ pub(super) fn untrash(args: &Args) -> Answer {
     let refused: Vec<_> = done
         .refused
         .iter()
-        .map(|(key, why)| serde_json::json!({ "key": key, "why": why }))
+        .map(|(key, why)| serde_json::json!({ "key": key, "why": why.to_string() }))
         .collect();
     Ok(serde_json::json!({ "restored": done.back, "refused": refused }))
 }

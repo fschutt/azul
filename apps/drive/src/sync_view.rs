@@ -1028,8 +1028,9 @@ fn restore_trashed(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ke
     let Some((folder, state_dir)) = pairing_folders(s, &drive_id) else {
         return;
     };
-    let result = azcloud_kit::sync::trash::untrash(&folder, &state_dir, key.unwrap_or(""));
-    let items = azcloud_kit::sync::trash::trashed(&folder, &state_dir);
+    use azcloud_kit::sync::trash::{self, Stays};
+    let result = trash::untrash(&folder, &state_dir, key.unwrap_or(""));
+    let items = trash::trashed(&folder, &state_dir);
     let said = match &result {
         Ok(done) => {
             println!("AZDRIVE_SYNC_UNTRASHED {drive_id} {}", done.back.len());
@@ -1039,9 +1040,13 @@ fn restore_trashed(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ke
             match done.refused.first() {
                 None => Text::from(restored),
                 Some((_, why)) => {
+                    let why = match why {
+                        Stays::Name(why) => l10n::Arg::from(why.as_str()),
+                        Stays::Repository => l10n::Arg::word("azdrive-sync-trash-repository", &why.to_string()),
+                    };
                     let refused = Phrase::new("azdrive-sync-trash-refused")
                         .arg("count", done.refused.len())
-                        .arg("why", why.as_str());
+                        .arg("why", why);
                     if done.back.is_empty() {
                         Text::from(refused)
                     } else {
