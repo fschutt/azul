@@ -167,7 +167,7 @@ impl Client {
         history: &H,
     ) -> Result<Moved, NotDone> {
         let beside = Beside {
-            space: base.space,
+            space: base.space(),
             restore,
             history,
         };
