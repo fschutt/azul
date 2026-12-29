@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
+    alert::{Cause, Wall},
     help::{alert, id, keys, Net, NET, NOW},
-    item::{Item, Items, Kind},
+    item::{Item, Items, Kind, Mark},
     signed::Body,
 };
 
@@ -117,8 +118,8 @@ fn a_flood_of_one_server_leaves_its_first_alerts_and_those_of_the_others() {
     let (first, other) = (take(&net.one, 1), take(&net.two, 1));
     // the record is filled up by hand: to sign hundreds of alerts shows the same and takes long
     let mut numbers = desk.numbers(&one);
-    let weight = What::Ends.weight();
-    while numbers.take(Short { at: At { boot: 0xabc, number: numbers.were_here(0xabc, 1_000) + 1 }, weight, came_ms: NOW }, &|_| false).0 == How::Kept {}
+    let (room, weight) = (Room::of(&What::Ends), What::Ends.weight());
+    while numbers.take(Short { at: At { boot: 0xabc, number: numbers.were_here(0xabc, 1_000) + 1 }, room, weight, came_ms: NOW }, &|_| false).0 == How::Kept {}
     write_json(&desk.numbers_file(&one), &numbers).unwrap();
     let late = take(&net.one, 900);
     assert_eq!((late.how, desk.alert(&late.name)), (How::Counted, None));
@@ -130,6 +131,36 @@ fn a_flood_of_one_server_leaves_its_first_alerts_and_those_of_the_others() {
     assert_eq!(desk.more().len(), 1, "others are still open");
     assert_eq!(desk.see_all().unwrap(), (1, 2));
     assert_eq!((desk.more(), desk.see_all().unwrap()), (vec![], (0, 0)));
+}
+
+/// Somebody who broke out of an app makes 600 alerts on purpose and does the real thing after them.
+#[test]
+fn what_an_app_can_cause_600_times_does_not_hide_what_comes_after_it() {
+    let refused = |_| What::Refused { wall: Wall::Runner, count: 1 };
+    let connected = |port| What::Connected { service: "azrun".into(), address: "203.0.113.5".into(), port };
+    let child = |number| What::Child { service: "azrun".into(), program: format!("x{number}"), process: 7 };
+    let floods: [&dyn Fn(u16) -> What; 3] = [&refused, &connected, &child];
+    let file = |digest: &str| Mark::File { digest: digest.into(), mode: 0o644, owner: 0 };
+    let unit = What::Changed { item: Item::new(Kind::Service, "/etc/systemd/system/web.service"), was: file("a"), is: file("b"), cause: Cause::NotSaid };
+    let sign_in = What::SignIn { user: "web".into(), has_shell: false };
+    let net = Net::new();
+    let (desk, one) = (net.desk_two(), id(&net.one).to_string());
+    // the record is filled by hand: to sign 1800 alerts shows the same and takes long
+    let (mut numbers, mut number) = (desk.numbers(&one), 0);
+    for flood in floods {
+        let mut is_kept = |name: &u16| {
+            let what = flood(*name);
+            number += 1;
+            numbers.take(Short { at: At { boot: 0xabc, number }, room: Room::of(&what), weight: what.weight(), came_ms: NOW }, &|_| false).0 == How::Kept
+        };
+        assert_eq!((1..=600).filter(|name| is_kept(name)).count(), Room::of(&flood(1)).places());
+    }
+    write_json(&desk.numbers_file(&one), &numbers).unwrap();
+    for (number, what) in (2_000..).zip([sign_in, unit]) {
+        let took = desk.take_alert(&Signed::sign(&alert(&net.one, number, what), &net.one).unwrap(), NOW + 1).unwrap();
+        assert_eq!(took.how, How::Kept);
+        assert!(rings(&desk.alert(&took.name).unwrap()));
+    }
 }
 
 #[test]

@@ -8,12 +8,15 @@ use std::{
 };
 
 use crate::{
+    alert::Alert,
     desk::{Question, Reply},
     now_ms,
+    room::{By, Room},
     signed::Signed,
 };
 
-/// The most alerts that wait for one server.
+/// The most alerts that wait for one server. Those that any program can cause take at most half of the places, and the others the other half: a flood
+/// from an app leaves the way free for a sign-in.
 pub const MOST_WAITING: usize = 256;
 /// How long a server has for its answer.
 const ANSWER_TIME: Duration = Duration::from_secs(5);
@@ -32,6 +35,7 @@ pub trait Line: Send + Sync + 'static {
 
 struct Letter {
     name: String,
+    by: By,
     at_ms: u64,
     words: Vec<u8>,
 }
@@ -42,6 +46,12 @@ struct Waiting {
     beat: Option<Arc<Vec<u8>>>,
     left_out: u64,
     is_over: bool,
+}
+
+impl Waiting {
+    fn has_place(&self, by: By) -> bool {
+        self.alerts.iter().filter(|letter| letter.by == by).count() < MOST_WAITING / 2
+    }
 }
 
 #[derive(Default)]
@@ -109,10 +119,12 @@ impl Tell {
     /// Tells the alert to `only`, or to all.
     pub fn alert(&self, name: &str, at_ms: u64, signed: &Signed, only: Option<&str>) {
         let words = serde_json::to_vec(&Question::Alert { signed: signed.clone() }).unwrap_or_default();
-        let letter = Arc::new(Letter { name: name.to_string(), at_ms, words });
+        // one that cannot be read goes with the ones that any program can cause
+        let by = signed.read::<Alert>().map_or(By::AnyProgram, |alert| Room::of(&alert.what).by());
+        let letter = Arc::new(Letter { name: name.to_string(), by, at_ms, words });
         for mail in self.mails.iter().filter(|(server, _)| only.is_none_or(|only| only == server.as_str())).map(|(_, mail)| mail) {
             mail.change(|waiting| {
-                if waiting.alerts.len() < MOST_WAITING {
+                if waiting.has_place(by) {
                     waiting.alerts.push_back(Arc::clone(&letter));
                 } else {
                     waiting.left_out += 1;
@@ -135,7 +147,7 @@ impl Tell {
             .values()
             .map(|mail| {
                 let mut waiting = mail.lock();
-                if waiting.alerts.len() < MOST_WAITING { std::mem::take(&mut waiting.left_out) } else { 0 }
+                if waiting.has_place(By::AnyProgram) && waiting.has_place(By::Rights) { std::mem::take(&mut waiting.left_out) } else { 0 }
             })
             .max()
             .unwrap_or(0)

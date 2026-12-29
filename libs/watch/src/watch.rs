@@ -24,7 +24,7 @@ use crate::{
     files::{self, Holds, Place},
     hex,
     item::{Item, Items, Kind, Mark},
-    judge::{News, Quiet, Told},
+    judge::{News, Quiet, Told, QUIET_MS},
     left::{self, Left},
     notice::{Heard, Notice, Told as KernelTells},
     lookout::{self, Fetch, Memory, Programs, Said, MEMORY, PROGRAMS},
@@ -97,13 +97,21 @@ pub enum Connects {
 /// A service of ours, and the programs that it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Service {
-    /// The name of the process, and a word that it was started with.
+    /// The name of the process, and what it was started with: a word, or several that stand one behind the other.
     pub program: &'static str,
     pub word: &'static str,
     /// The names of the programs that it starts. It may always start itself.
     pub starts: &'static [&'static str],
     pub depth: Depth,
     pub connects: Connects,
+}
+
+impl Service {
+    /// Whether a process with this name and these words is this service. A process belongs to the first service of the list that says yes.
+    #[must_use]
+    pub fn is(&self, program: &str, words: &str) -> bool {
+        self.program == program && format!(" {words} ").contains(&format!(" {} ", self.word))
+    }
 }
 
 /// What the program knows that uses the watch.
@@ -116,6 +124,22 @@ pub trait Host: Send {
 
     /// Whether the words of a process say that it runs a job: a port below it is no surprise.
     fn is_job(&self, words: &str) -> bool;
+
+    /// Whether the words of a process say that it is a program which the owner named in the settings of this service, for example the script that writes a
+    /// DNS record. It is no surprise below the service, and neither is what it starts itself.
+    fn is_named(&self, _service: &Service, _words: &str) -> bool {
+        false
+    }
+
+    /// The program that prints this unit file, when it is the one of a service of ours. An update brings the program and its unit.
+    fn printer(&self, _unit: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    /// This unit as its program prints it now. The watch asks only after it knows that the owner announced the program which is in place.
+    fn printed(&self, _unit: &Path) -> Option<String> {
+        None
+    }
 }
 
 /// What a watch is made of.
@@ -187,6 +211,17 @@ struct Slow {
     open: Option<(PathBuf, fs::File, Hasher)>,
 }
 
+/// The refusals of one wall.
+#[derive(Default)]
+struct Refusals {
+    /// The count of the wall at the last look.
+    count: u64,
+    /// The new ones that no alert holds yet.
+    waits: u64,
+    /// When the last alert was made.
+    told_ms: Option<u64>,
+}
+
 /// The watch of one server.
 pub struct Watch {
     setup: Setup,
@@ -223,7 +258,8 @@ pub struct Watch {
     missing: BTreeMap<(String, u64), u64>,
     /// How many alerts of a start that is no longer known were told, by server.
     unknown: BTreeMap<String, u64>,
-    refused: Option<BTreeMap<Wall, u64>>,
+    /// `None` before the first look.
+    refused: Option<BTreeMap<Wall, Refusals>>,
     canaries: Canaries,
     /// The connections that were looked at, by socket.
     connections: BTreeSet<u64>,
@@ -505,7 +541,7 @@ impl Watch {
             news.extend(self.look_at_connections(now));
             self.tables_cost = self.tables_cost.min(begun.elapsed());
         }
-        news.extend(self.look_at_walls());
+        news.extend(self.look_at_walls(now));
         if now.saturating_sub(self.last.machine) >= MACHINE_MS {
             self.last.machine = now;
             news.extend(self.look_at_machine());
@@ -640,7 +676,7 @@ impl Watch {
             if self.processes.get(&id) == Some(&process) {
                 continue;
             }
-            if let Some(at) = self.setup.services.iter().position(|service| service.program == process.name && process.words.split(' ').any(|word| word == service.word)) {
+            if let Some(at) = self.setup.services.iter().position(|service| service.is(&process.name, &process.words)) {
                 self.services.insert(id, at);
             }
             self.processes.insert(id, process);
@@ -675,29 +711,63 @@ impl Watch {
         // the name of the file, where this account may see it: a process can give itself another name
         let file = self.proc.program(id).and_then(|path| Some(path.file_name()?.to_string_lossy().trim_end_matches(" (deleted)").to_string()));
         let name = file.unwrap_or_else(|| process.name.clone());
-        (name != service.program && !service.starts.contains(&name.as_str())).then_some((service, name))
+        (name != service.program && !service.starts.contains(&name.as_str()) && !self.is_named(id, service)).then_some((service, name))
     }
 
-    /// The service that a process belongs to.
+    /// Whether the owner named this program, or one between it and the service, in the settings of the service ([`Host::is_named`]).
+    fn is_named(&self, id: u32, service: &Service) -> bool {
+        let mut at = id;
+        for _ in 0..64 {
+            let Some(process) = self.processes.get(&at).filter(|_| !self.services.contains_key(&at)) else { return false };
+            if self.setup.host.is_named(service, &process.words) {
+                return true;
+            }
+            at = process.parent;
+        }
+        false
+    }
+
+    /// The service that a process belongs to: the outermost one above it that counts all below it, or else its parent.
+    ///
+    /// A program chooses its own name and words. An app below `azproxy serve` can call itself `azproxy alert serve`, and what it starts is still looked at
+    /// as a part of `azproxy serve`.
     fn service_above(&self, id: u32) -> Option<&Service> {
         let mut above = self.processes.get(&id)?.parent;
+        let mut found = None;
         for level in 0..64 {
             if let Some(at) = self.services.get(&above) {
                 let service = &self.setup.services[*at];
-                return (level == 0 || service.depth == Depth::All).then_some(service);
+                if level == 0 || service.depth == Depth::All {
+                    found = Some(service);
+                }
             }
-            above = self.processes.get(&above)?.parent;
+            let Some(process) = self.processes.get(&above) else { break };
+            above = process.parent;
         }
-        None
+        found
     }
 
-    fn look_at_walls(&mut self) -> Vec<News> {
-        let now: BTreeMap<Wall, u64> = self.setup.host.refusals().into_iter().collect();
-        let before = self.refused.replace(now.clone());
-        let Some(before) = before else { return Vec::new() };
-        // a wall that counts from the start again has a smaller number
-        let more = |wall: &Wall, count: u64| count.checked_sub(before.get(wall).copied().unwrap_or(0)).unwrap_or(count);
-        now.iter().map(|(wall, count)| (*wall, more(wall, *count))).filter(|(_, more)| *more > 0).map(|(wall, count)| News { what: What::Refused { wall, count }, times: 1 }).collect()
+    /// The first refusal of a wall is told at once, and what comes in the minute after it is told as one sum when the minute is over.
+    fn look_at_walls(&mut self, now: u64) -> Vec<News> {
+        let counts = self.setup.host.refusals();
+        let Some(walls) = &mut self.refused else {
+            self.refused = Some(counts.into_iter().map(|(wall, count)| (wall, Refusals { count, ..Refusals::default() })).collect());
+            return Vec::new();
+        };
+        for (wall, count) in counts {
+            let held = walls.entry(wall).or_default();
+            // a wall that counts from the start again has a smaller number
+            held.waits = held.waits.saturating_add(count.checked_sub(held.count).unwrap_or(count));
+            held.count = count;
+        }
+        let mut out = Vec::new();
+        for (wall, held) in walls {
+            if held.waits > 0 && held.told_ms.is_none_or(|told| now.saturating_sub(told) >= QUIET_MS) {
+                held.told_ms = Some(now);
+                out.push(News { what: What::Refused { wall: *wall, count: std::mem::take(&mut held.waits) }, times: 1 });
+            }
+        }
+        out
     }
 
     /// Compares the notes of the updates with the reported ones. A new condition or version of a part is reported again.
@@ -865,9 +935,26 @@ impl Watch {
         }
     }
 
+    /// The unit of a service of ours that came with its program: the owner announced the program, and the unit is word for word what that program prints.
+    fn printed_cause(&self, item: &Item, digest: &str, now: u64) -> Cause {
+        if item.kind != Kind::Service {
+            return Cause::NotSaid;
+        }
+        let unit = Path::new(&item.name);
+        let Some(program) = self.setup.host.printer(unit) else { return Cause::NotSaid };
+        let Some(mark) = files::mark_of(&program, Kind::Program) else { return Cause::NotSaid };
+        let cause = mark.digest().map_or(Cause::NotSaid, |digest| self.signed_cause(&Item::new(Kind::Program, program.to_string_lossy()), digest, now));
+        // a program that nobody announced is not started
+        let is_its_own = cause != Cause::NotSaid && self.setup.host.printed(unit).is_some_and(|text| crate::digest(text.as_bytes()) == digest);
+        if is_its_own { cause } else { Cause::NotSaid }
+    }
+
     fn cause(&self, item: &Item, is: Option<&Mark>, now: u64) -> Cause {
         if let Some(digest) = is.and_then(Mark::digest) {
-            let signed = self.signed_cause(item, digest, now);
+            let mut signed = self.signed_cause(item, digest, now);
+            if signed == Cause::NotSaid {
+                signed = self.printed_cause(item, digest, now);
+            }
             if signed != Cause::NotSaid {
                 return signed;
             }

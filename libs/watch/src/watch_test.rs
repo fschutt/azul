@@ -13,6 +13,7 @@ const HEAD: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm
 struct Test {
     vouched: Option<String>,
     refused: Arc<Mutex<Vec<(Wall, u64)>>>,
+    root: PathBuf,
 }
 
 impl Host for Test {
@@ -24,6 +25,16 @@ impl Host for Test {
     }
     fn is_job(&self, words: &str) -> bool {
         words.contains("__job")
+    }
+    fn is_named(&self, service: &Service, words: &str) -> bool {
+        service.program == "azproxy" && words.contains("/opt/hook.sh present ")
+    }
+    fn printer(&self, unit: &Path) -> Option<PathBuf> {
+        (unit == self.root.join("etc/systemd/system/azci.service")).then(|| self.root.join("usr/bin/azci"))
+    }
+    /// The program of the tests is a text, and its unit is `unit of ` with this text.
+    fn printed(&self, _: &Path) -> Option<String> {
+        Some(format!("unit of {}", fs::read_to_string(self.root.join("usr/bin/azci")).ok()?))
     }
 }
 
@@ -67,12 +78,16 @@ impl Server {
             key_files: Vec::new(),
             key_folders: vec![self.root.0.join("home/felix/.ssh")],
             left: vec![left::Place { folder: self.root.0.join("left"), owner: crate::help::owner_of(&self.root.0) }],
-            services: vec![Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here }],
+            services: vec![
+                Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here },
+                Service { program: "azproxy", word: "alert serve", starts: &["dpkg"], depth: Depth::Children, connects: Connects::NotLimited },
+                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
+            ],
             version: "0.2.0+gabc".to_string(),
             account: 0,
             desk: self.net.desk_one(),
             keys: self.net.one.clone(),
-            host: Box::new(Test { vouched: self.vouched.clone(), refused: Arc::clone(&self.refused) }),
+            host: Box::new(Test { vouched: self.vouched.clone(), refused: Arc::clone(&self.refused), root: self.root.0.clone() }),
             packages: Box::new(NoPackages),
             fetch: None,
         };
@@ -176,6 +191,40 @@ fn a_release_and_an_announced_change_ring_nowhere_and_only_with_the_right_digest
 }
 
 #[test]
+fn an_update_brings_the_unit_that_the_new_program_prints_and_no_other() {
+    let mut server = Server::new();
+    let unit = "etc/systemd/system/azci.service";
+    server.root.write(unit, "unit of program one");
+    server.vouched = Some(crate::digest(b"the next program"));
+    let (mut watch, _) = server.begin(NOW);
+    // Each text has another length than the one before: two of the same length, written within one step of the kernel's clock, look the same to a watch whose
+    // looks are not half a second apart.
+    let put = |watch: &mut Watch, program: &str, text: &str, at: u64| {
+        server.root.write("usr/bin/azci", program);
+        server.root.write(unit, text);
+        // the two files may be seen in either order
+        let mut told = sentences(&looks(watch, NOW + at, 1));
+        told.sort();
+        told
+    };
+    assert_eq!(put(&mut watch, "the next program", "unit of the next program", 0), ["note changed", "note changed"]);
+    // the update goes back, and the unit with it
+    assert_eq!(put(&mut watch, "program one", "unit of program one", 2_000), ["note changed", "note changed"]);
+    assert_eq!(put(&mut watch, "the next program", "unit of the next program\nExecStartPre=/tmp/x", 4_000), ["critical changed", "note changed"]);
+}
+
+#[test]
+fn a_program_that_nobody_announced_does_not_explain_its_unit() {
+    let server = Server::new();
+    let unit = "etc/systemd/system/azci.service";
+    server.root.write(unit, "unit of program one");
+    let (mut watch, _) = server.begin(NOW);
+    server.root.write("usr/bin/azci", "program evil");
+    server.root.write(unit, "unit of program evil");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["critical changed", "critical changed"]);
+}
+
+#[test]
 fn a_program_that_the_service_never_starts_is_told_and_its_own_is_not() {
     let server = Server::new();
     let (mut watch, _) = server.begin(NOW);
@@ -187,6 +236,41 @@ fn a_program_that_the_service_never_starts_is_told_and_its_own_is_not() {
     server.process(101, "sh", 100, "sh -i");
     let alerts = looks(&mut watch, NOW + 1_000, 1);
     assert_eq!(sentences(&alerts), ["critical child"]);
+}
+
+#[test]
+fn a_program_that_the_owner_named_and_what_it_starts_are_not_told() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(alerts, vec![]);
+    // a script runs in a shell, and starts programs of its own
+    server.process(201, "hook.sh", 200, "/bin/sh /opt/hook.sh present example.org abc");
+    server.process(202, "curl", 201, "curl https://dns.example.org");
+    assert_eq!(looks(&mut watch, NOW, 1), vec![]);
+    // the same program below the service itself, and the same words below another service
+    server.process(203, "curl", 200, "curl https://evil.example.org");
+    server.process(101, "hook.sh", 100, "/bin/sh /opt/hook.sh present example.org abc");
+    assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical child", "critical child"]);
+}
+
+#[test]
+fn a_program_below_a_service_gets_no_other_rule_by_the_name_that_it_chooses() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(alerts, vec![]);
+    // a program below the proxy calls itself as the watch is called, and starts a shell two steps further down
+    server.process(201, "azproxy", 200, "azproxy alert serve");
+    server.process(202, "azproxy", 201, "azproxy with other words");
+    server.process(203, "sh", 202, "sh -i");
+    let alerts = looks(&mut watch, NOW, 1);
+    assert!(matches!(&alerts[..], [Alert { what: What::Child { service, program, process: 203 }, .. }] if service == "azproxy" && program == "sh"), "{alerts:?}");
+    // the watch itself is below no service: dpkg is its own, and what dpkg starts is the business of dpkg
+    server.process(300, "azproxy", 1, "azproxy alert serve");
+    server.process(301, "dpkg", 300, "dpkg -S /etc/hosts");
+    server.process(302, "sh", 301, "sh -c x");
+    assert_eq!(looks(&mut watch, NOW + 2_000, 1), vec![]);
 }
 
 #[test]
@@ -276,17 +360,30 @@ fn a_port_that_closes_for_a_moment_is_no_news() {
 }
 
 #[test]
-fn refused_calls_are_counted_from_look_to_look() {
+fn refused_calls_ring_at_once_and_then_once_in_a_minute_with_their_sum() {
     let server = Server::new();
-    *server.refused.lock().unwrap() = vec![(Wall::Runner, 7)];
+    let set = |count| *server.refused.lock().unwrap() = vec![(Wall::Runner, count)];
+    let told = |alerts: Vec<Alert>| match alerts[..] {
+        [] => None,
+        [Alert { what: What::Refused { wall: Wall::Runner, count }, .. }] => Some(count),
+        _ => panic!("{alerts:?}"),
+    };
+    set(7);
     let (mut watch, _) = server.begin(NOW);
-    assert_eq!(looks(&mut watch, NOW, 1), vec![]);
-    *server.refused.lock().unwrap() = vec![(Wall::Runner, 9)];
-    let alerts = looks(&mut watch, NOW + 1_000, 1);
-    assert!(matches!(alerts[..], [Alert { what: What::Refused { wall: Wall::Runner, count: 2 }, .. }]), "{alerts:?}");
+    assert_eq!(told(looks(&mut watch, NOW, 1)), None, "they are older than the watch");
+    set(9);
+    assert_eq!(told(looks(&mut watch, NOW + 1_000, 1)), Some(2));
+    set(12);
+    assert_eq!(told(looks(&mut watch, NOW + 6_000, 1)), None);
     // it was started again and counts from the start
-    *server.refused.lock().unwrap() = vec![(Wall::Runner, 1)];
-    assert!(matches!(looks(&mut watch, NOW + 2_000, 1)[..], [Alert { what: What::Refused { count: 1, .. }, .. }]));
+    set(1);
+    assert_eq!(told(looks(&mut watch, NOW + 11_000, 1)), None);
+    set(4);
+    assert_eq!(told(looks(&mut watch, NOW + 16_000, 45)), None);
+    assert_eq!(told(looks(&mut watch, NOW + 61_000, 3)), Some(3 + 1 + 3));
+    assert_eq!(told(looks(&mut watch, NOW + 64_000, 120)), None, "no new ones came");
+    set(5);
+    assert_eq!(told(looks(&mut watch, NOW + 184_000, 1)), Some(1));
 }
 
 #[cfg(unix)]

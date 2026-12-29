@@ -154,9 +154,16 @@ use here::serve;
 
 #[cfg(all(feature = "server", target_os = "linux"))]
 mod here {
-    use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Duration};
+    use std::{
+        collections::BTreeMap,
+        path::Path,
+        sync::{Mutex, PoisonError},
+        thread,
+        time::Duration,
+    };
 
     use azlin_mesh::{Me, Member as Membership, Members};
+    use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
     use azlin_watch::{
         alert::Wall,
         desk::MOST_WORDS,
@@ -168,12 +175,119 @@ mod here {
 
     use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store};
     use crate::{
+        acme,
+        acme_dns::{Config, Provider},
         peers::peer::Peer,
         server_program::{self, ServerSource},
+        unit::{in_home, Instance},
     };
 
+    /// How long a program may take to print its unit.
+    const PRINT: Duration = Duration::from_secs(10);
+    /// How often the runner of the apps is asked what its walls refused.
+    const ASK_RUNNER: Duration = Duration::from_secs(5);
+
+    /// The services of a server with azproxy, and the programs that they start. The watch comes first, because its words hold the one of the proxy too.
+    pub(super) static SERVICES: [Service; 3] = [
+        // it asks the package manager about a file and about updates, and azrun for its unit
+        Service { program: "azproxy", word: "alert serve", starts: &["dpkg", "dpkg-query", "apt-get", "azrun"], depth: Depth::Children, connects: Connects::NotLimited },
+        Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
+        // azrun starts one `wasmer` process for each app. Where it connects to is not looked at: it has an account of its own, and the kernel shows
+        // the sockets of a process only to its own account.
+        Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All, connects: Connects::NotLimited },
+    ];
+
     /// What azproxy knows of its own programs.
-    struct Azproxy;
+    pub(super) struct Azproxy {
+        pub(super) store: Store,
+        pub(super) units: Vec<Unit>,
+        pub(super) refused: Arc<Mutex<Refused>>,
+    }
+
+    /// What the walls around the apps refused, out of the counts that the runner keeps for each site since its own start.
+    #[derive(Debug, Default)]
+    pub(super) struct Refused {
+        /// The refusals since the watch began. `None` until a runner that counts has answered.
+        all: Option<u64>,
+        /// The last count of each site, and of the server functions under the empty name.
+        last: BTreeMap<String, u64>,
+        /// Whether the runner was asked before.
+        was_asked: bool,
+    }
+
+    impl Refused {
+        /// Takes the state of the runner, or `None` when it did not answer.
+        ///
+        /// Example: the site `shop` had 2 refusals and has 5 now, so 3 are added. After a new start of the runner it has 1, and 1 is added. A site that was
+        /// taken off the server leaves the sum as it is.
+        pub(super) fn hear(&mut self, state: Option<&serde_json::Value>) {
+            let is_first = !std::mem::replace(&mut self.was_asked, true);
+            let Some(state) = state else { return };
+            let count = |of: &serde_json::Value| of["all"].as_u64();
+            let sites = state["sites"].as_object().into_iter().flatten().filter_map(|(name, site)| Some((name.clone(), count(&site["refused"])?)));
+            let now: BTreeMap<String, u64> = count(&state["functions_refused"]).map(|functions| (String::new(), functions)).into_iter().chain(sites).collect();
+            if now.is_empty() {
+                // an older runner does not count
+                return;
+            }
+            let more = |(name, now): (&String, &u64)| now.checked_sub(self.last.get(name).copied().unwrap_or(0)).unwrap_or(*now);
+            // what the runner had counted when the watch began is where the watch begins to count
+            let new = if is_first { 0 } else { now.iter().map(more).fold(0, u64::saturating_add) };
+            self.all = Some(self.all.unwrap_or(0).saturating_add(new));
+            self.last = now;
+        }
+
+        pub(super) fn all(&self) -> Option<u64> {
+            self.all
+        }
+    }
+
+    /// Asks the runner of the apps again and again, beside the looks of the watch: a runner that is held up does not hold up the watch.
+    fn ask_runner(root: PathBuf) -> std::io::Result<Arc<Mutex<Refused>>> {
+        let refused: Arc<Mutex<Refused>> = Arc::default();
+        let kept = Arc::clone(&refused);
+        // the thread ends with the program
+        thread::Builder::new().name("azproxy-refusals".to_string()).spawn(move || {
+            crate::fault::again("the count of what the apps were refused", &|| false, &mut || loop {
+                let state = crate::runner_says::state_of_runner(&root);
+                kept.lock().unwrap_or_else(PoisonError::into_inner).hear(state.as_ref());
+                thread::sleep(ASK_RUNNER);
+            });
+        })?;
+        Ok(refused)
+    }
+
+    /// The unit file of a service of ours, and the command that prints it.
+    pub(super) struct Unit {
+        file: PathBuf,
+        program: PathBuf,
+        words: Vec<String>,
+    }
+
+    /// The units that an update puts in place (upgrade.rs, which starts the programs with the same words): the one of the proxy with the state folder
+    /// `root`, and the one of the runner of its apps, when there is one. A service of the user has no runner.
+    pub(super) fn units_of(root: &Path, home: Option<&Path>, program: &Path, runner: Option<&Path>) -> Vec<Unit> {
+        let Some(instance) = Instance::of_root(root, home) else { return Vec::new() };
+        let flags = instance.instance_flag();
+        let words = |words: &[&str]| words.iter().copied().chain(flags.split_whitespace()).map(str::to_string).collect::<Vec<_>>();
+        let of_proxy = in_home(&instance.unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: words(&["print-unit", "--root", &root.display().to_string()]) });
+        let of_runner = runner.zip(crate::runner_says::names_of(root)).map(|(runner, names)| {
+            let engine = ["--engine", azrun::unit::ENGINE_PATH].map(str::to_string);
+            Unit { file: Path::new("/etc/systemd/system").join(names.service()), program: runner.to_path_buf(), words: words(&["print-unit"]).into_iter().chain(engine).collect() }
+        });
+        of_proxy.into_iter().chain(of_runner).collect()
+    }
+
+    impl Azproxy {
+        /// The commands that renew the certificates of the websites (`azproxy cert HOST --acme --dns-hook COMMAND`), as the settings are now.
+        fn hooks(&self) -> Vec<PathBuf> {
+            let of_site = |host: String| match Config::load(&self.store.site(&host).ok()?).ok()?.provider {
+                Provider::Hook { program, .. } => Some(program),
+                Provider::Cloudflare { .. } => None,
+            };
+            self.store.site_names().into_iter().filter_map(of_site).collect()
+        }
+    }
 
     impl Host for Azproxy {
         fn vouches(&self, _: &Path, _: &str) -> Option<String> {
@@ -182,12 +296,31 @@ mod here {
         }
 
         fn refusals(&self) -> Vec<(Wall, u64)> {
-            // the runner does not count yet
-            Vec::new()
+            let all = self.refused.lock().unwrap_or_else(PoisonError::into_inner).all();
+            all.map(|count| (Wall::Runner, count)).into_iter().collect()
         }
 
         fn is_job(&self, _: &str) -> bool {
             false
+        }
+
+        fn is_named(&self, service: &Service, words: &str) -> bool {
+            if service.program != "azproxy" {
+                return false;
+            }
+            // without a hook there is no shell that ends one
+            let hooks = self.hooks();
+            hooks.iter().any(|program| acme::runs_hook(words, program)) || !hooks.is_empty() && acme::ends_hook(words)
+        }
+
+        fn printer(&self, unit: &Path) -> Option<PathBuf> {
+            self.units.iter().find(|one| one.file == unit).map(|one| one.program.clone())
+        }
+
+        fn printed(&self, unit: &Path) -> Option<String> {
+            let one = self.units.iter().find(|one| one.file == unit)?;
+            let ran = Run::new(Program::file(&one.program), &one.words, Env::ours(&[SYSTEM]), Time::AtMost(PRINT)).run().ok()?;
+            ran.went_well().then(|| String::from_utf8(ran.out.whole().ok()?.to_vec()).ok()).flatten()
         }
     }
 
@@ -281,6 +414,7 @@ mod here {
             }
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
+        let units = units_of(store.root(), home.as_deref(), &program, runner.is_file().then_some(runner.as_path()));
         let setup = Setup {
             left: azlin_watch::left::places(home.as_deref(), account),
             root: PathBuf::from("/"),
@@ -289,17 +423,12 @@ mod here {
             key_files: Vec::new(),
             key_folders: [Some(store.acme_dir()), store.link_key_file().parent().map(PathBuf::from), home.as_ref().map(|home| home.join(".ssh"))].into_iter().flatten().collect(),
             home,
-            services: vec![
-                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
-                Service { program: "azproxy", word: super::SERVE, starts: &["dpkg", "dpkg-query"], depth: Depth::Children, connects: Connects::NotLimited },
-                // azrun starts one `wasmer` process for each app, and talks to its apps and to the database only on this server
-                Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All, connects: Connects::Here },
-            ],
+            services: SERVICES.to_vec(),
             version: concat!(env!("CARGO_PKG_VERSION")).to_string(),
             account,
             desk,
             keys: Arc::new(store.link_key()?),
-            host: Box::new(Azproxy),
+            host: Box::new(Azproxy { store: store.clone(), units, refused: ask_runner(store.proxy_root().to_path_buf()).map_err(own_error)? }),
             packages: packages::here(),
             fetch: Some(Box::new(Releases { cache: store.root().join("programs") })),
         };
@@ -389,19 +518,20 @@ mod from_afar {
             trust_host(self.ssh, self.home, host, record.ssh_port, None, &mut never)?;
             Ok(remote)
         }
+    }
 
-        /// The script that makes the service of the watch on a server, or takes it away.
-        fn script(&self, name: &str, to: Switch) -> Result<String, Failure> {
-            let instance = self.home.record(name)?.server()?;
-            let service = instance.watch_service();
-            let (folder, systemctl) = (instance.unit_path().rsplit_once('/').map_or_else(String::new, |(folder, _)| folder.to_string()), instance.systemctl());
-            // a unit of the user names the home itself
-            let root = instance.root().replace("$HOME", "%h");
-            let begin = format!("set -eu\n{}", instance.privilege());
-            Ok(match to {
-                Switch::On => format!("{begin}$SUDO mkdir -p \"{folder}\"\n$SUDO tee \"{folder}/{service}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_text(&root, &instance)),
-                Switch::Off => format!("{begin}if [ -f \"{folder}/{service}\" ]; then\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} disable --now {service}\n$SUDO rm -f -- \"{folder}/{service}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
-            })
+    /// The script that makes the service of the watch on a server, or takes it away. systemd starts a watch again a second after it ended by itself. So
+    /// `off` disables the service first, which may take that long, and stops it right behind the goodbye of the watch: that one takes away the decoy
+    /// files in the folders of keys, and a watch that began again would put them back.
+    pub(super) fn script_of(instance: &crate::unit::Instance, to: Switch) -> String {
+        let service = instance.watch_service();
+        let (folder, systemctl) = (instance.unit_path().rsplit_once('/').map_or_else(String::new, |(folder, _)| folder.to_string()), instance.systemctl());
+        // a unit of the user names the home itself
+        let root = instance.root().replace("$HOME", "%h");
+        let begin = format!("set -eu\n{}", instance.privilege());
+        match to {
+            Switch::On => format!("{begin}$SUDO mkdir -p \"{folder}\"\n$SUDO tee \"{folder}/{service}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_text(&root, instance)),
+            Switch::Off => format!("{begin}if [ -f \"{folder}/{service}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{folder}/{service}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
         }
     }
 
@@ -428,7 +558,7 @@ mod from_afar {
             self.names
                 .iter()
                 .map(|name| {
-                    let step = self.script(name, to).and_then(|script| self.remote(name)?.run_ok(&script, SCRIPT_SECONDS, "the service of the watch"));
+                    let step = self.home.record(name).and_then(|record| self.remote(name)?.run_ok(&script_of(&record.server()?, to), SCRIPT_SECONDS, "the service of the watch"));
                     let word = match to {
                         Switch::On => "the watch runs",
                         Switch::Off => "the watch is off",
