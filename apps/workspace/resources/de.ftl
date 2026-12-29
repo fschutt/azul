@@ -3926,6 +3926,7 @@ azworkspace-forget-what = { $name } wird von diesem Computer entfernt: der Schl�
 azworkspace-forget-code-there = Mit Ihrem Wiederherstellungscode können Sie das Konto zurückholen. Bewahren Sie ihn auf.
 azworkspace-forget-code-first = Wiederherstellungscode erstellen
 azworkspace-forget-failed = Der Schlüssel ließ sich nicht entfernen. Nichts wurde geändert.
+azworkspace-other-window = AzWorkspace arbeitet noch in einem anderen Fenster. Versuchen Sie es noch einmal, wenn es fertig ist. Nichts wurde geändert.
 azworkspace-forget-done = Konto von diesem Computer entfernt
 azworkspace-busy-forget = Konto wird entfernt
 azworkspace-busy-login = Anmeldung läuft

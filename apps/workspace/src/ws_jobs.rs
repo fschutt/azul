@@ -159,7 +159,7 @@ pub(crate) enum WsJob {
     Mesh(Box<crate::ws_mesh::Job>),
     Fleet(Box<crate::ws_fleet::Job>),
     /// Work of "New site": the making of a site, a new password for its admin. A password is in this job and nowhere else.
-    NewSite(Box<crate::ws_newsite::Job>),
+    NewSite(Box<crate::ws_newsite::Work>),
     File(Box<crate::ws_openfile::Job>),
     /// The work of a press of the login screen: the key made or read, and proven. The key store is in it.
     Login(Box<crate::ws_login::Job>),
@@ -800,7 +800,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
         WsJob::Pages(job) => WsResult::Pages(Box::new(crate::ws_deploy::run(*job))),
-        WsJob::NewSite(job) => WsResult::NewSite(Box::new(crate::ws_newsite::run(*job, &mut |said| emit(WsResult::NewSite(Box::new(said)))))),
+        WsJob::NewSite(job) => WsResult::NewSite(Box::new(crate::ws_newsite::run_in_turn(*job, crate::ws_accounts::TURN, &mut |said| emit(WsResult::NewSite(Box::new(said)))))),
         WsJob::File(job) => WsResult::File(Box::new(crate::ws_openfile::run(*job, &mut |said| emit(WsResult::File(Box::new(said)))))),
         WsJob::Fleet(job) => WsResult::Fleet(Box::new(crate::ws_fleet::run(*job, &mut |said| emit(WsResult::Fleet(Box::new(said)))))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),

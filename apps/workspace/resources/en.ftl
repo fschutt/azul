@@ -3926,6 +3926,7 @@ azworkspace-forget-what = This removes { $name } from this computer: its key and
 azworkspace-forget-code-there = You can restore the account with your recovery code. Keep the code.
 azworkspace-forget-code-first = Create recovery code
 azworkspace-forget-failed = The key could not be removed. Nothing was changed.
+azworkspace-other-window = AzWorkspace is still at work in another window. Try again when it has finished. Nothing was changed.
 azworkspace-forget-done = Account removed from this computer
 azworkspace-busy-forget = Removing account
 azworkspace-busy-login = Logging in

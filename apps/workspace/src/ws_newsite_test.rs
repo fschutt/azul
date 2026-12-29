@@ -106,6 +106,39 @@ fn a_database_needs_its_password_and_one_with_a_site_in_it_is_taken_as_it_is() {
     assert!(!serde_json::to_string(&model).unwrap().contains("Kestrel"));
 }
 
+/// Two windows on one home folder. While one makes a site, the other removes no account: at every step its turn is taken. And while the other
+/// is at a removal, no site is begun, and what was typed stays.
+#[test]
+fn no_account_is_removed_while_another_window_makes_a_site() {
+    let home = azul_storage::testing::TempDir::new("newsite-two-windows");
+    let other_window = || account_remove::turn(home.path(), Duration::ZERO);
+    let (stage, model, mut st, pages) = world();
+    let _open = update(&mut st, &model, &stage.facts(), None, NewAct::Open);
+    st.set(NewField::Address, "shop.example.org");
+    st.set(NewField::Email, "ada@example.org");
+    let job = |st: &mut NewUi| {
+        let cmds = update(st, &model, &stage.facts(), Some(&NewSheet::Form), NewAct::Make);
+        let job = cmds.into_iter().find_map(|cmd| if let Cmd::Out(Out::Job { job, .. }) = cmd { Some(job) } else { None }).expect("a job");
+        Work { home: home.path().to_path_buf(), job }
+    };
+
+    let removal = other_window().unwrap();
+    let work = job(&mut st);
+    let answer = run_in_turn(work, Duration::ZERO, &mut |_| panic!("nothing is begun"));
+    assert!(matches!(&answer, Answer::Made { result: Err(PagesError::Refused(why)), .. } if why.key == "azworkspace-other-window"), "{answer:?}");
+    assert!(pages.calls().is_empty());
+    let _said = apply(&mut st, &mut model.clone(), &stage.facts(), answer);
+    assert_eq!((st.making, st.address.as_str(), st.db_password.is_some()), (false, "shop.example.org", true));
+    drop(removal);
+
+    let work = job(&mut st);
+    let mut was_free = Vec::new();
+    let answer = run_in_turn(work, Duration::ZERO, &mut |_| was_free.push(other_window().is_ok()));
+    assert_eq!(was_free, [false; 4]);
+    assert!(matches!(answer, Answer::Made { result: Ok(_), .. }));
+    assert!(other_window().is_ok(), "the turn ends with the site");
+}
+
 /// The activity list says what happened: only a setup that is over is one, and a site that was there was not made.
 #[test]
 fn each_end_has_its_line_in_the_activity_list() {
