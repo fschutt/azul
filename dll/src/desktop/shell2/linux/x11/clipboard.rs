@@ -60,8 +60,8 @@ const SELECTION_LOAD_TIMEOUT: Duration = Duration::from_millis(600);
 /// ([`SELECTION_LOAD_TIMEOUT`]), so that a paste from a dead program just before does not make a copy fail.
 const COPY_UI_DEADLINE: Duration = Duration::from_millis(800);
 
-/// Process-wide persistent X11 clipboard owner. Only for the worker thread: the first use connects to the X server, and after a
-/// failure the next use tries again.
+/// Process-wide persistent X11 clipboard owner. Only for the worker thread: the first use connects to the X server, and so does the
+/// next one after a failure or a connection that ended ([`Connection::Renew`]).
 ///
 /// `x11_clipboard::Clipboard` spawns the background thread that owns the X selection; dropping it
 /// closes `_drop_fd` and immediately loses the selection. Keeping one `Send` instance alive in a
@@ -267,19 +267,41 @@ fn after_claim<E: std::fmt::Display>(claimed: Result<(), E>) -> Published {
     }
 }
 
+/// What to do with the connection to the X server after a claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Connection {
+    Keep,
+    /// It works no more: XWayland was started again, for example. Kept, it would refuse every cut until the app ends.
+    Renew,
+}
+
+fn connection_after(claimed: &Result<(), x11_clipboard::error::Error>) -> Connection {
+    match claimed {
+        // The X server answered, also when it named another owner.
+        Ok(()) | Err(x11_clipboard::error::Error::Owner) => Connection::Keep,
+        Err(_) => Connection::Renew,
+    }
+}
+
 /// Worker-thread copy into CLIPBOARD (blocking; never call on UI thread).
 fn store_clipboard(text: &str) -> Published {
-    let Some(guard) = clipboard() else {
+    let Some(mut held) = clipboard() else {
         return Published::Refused;
     };
-    let Some(clipboard) = guard.as_ref() else {
+    let Some(clipboard) = held.as_ref() else {
         return Published::Refused;
     };
-    after_claim(clipboard.store(
+    let claimed = clipboard.store(
         clipboard.setter.atoms.clipboard,
         clipboard.setter.atoms.utf8_string,
         text.as_bytes(),
-    ))
+    );
+    match connection_after(&claimed) {
+        Connection::Keep => {}
+        // The next use connects again.
+        Connection::Renew => *held = None,
+    }
+    after_claim(claimed)
 }
 
 /// Worker-thread side of a PRIMARY claim.
@@ -504,8 +526,8 @@ mod tests {
     };
 
     use super::{
-        after_claim, await_selection_reply, commit_copy, job_for, resolve_paste,
-        secret_owner::SecretError, ClipboardJob, COPY_UI_DEADLINE, PASTE_UI_DEADLINE,
+        after_claim, await_selection_reply, commit_copy, connection_after, job_for, resolve_paste,
+        secret_owner::SecretError, ClipboardJob, Connection, COPY_UI_DEADLINE, PASTE_UI_DEADLINE,
         SELECTION_LOAD_TIMEOUT,
     };
     use crate::desktop::shell2::common::clipboard::{ClipboardCopy, Published};
@@ -630,6 +652,19 @@ mod tests {
             "the cut would delete the text"
         );
         assert_eq!(after_claim(Err(SecretError::Taken)), Published::Refused);
+    }
+
+    /// XWayland was started again: the connection from before fails every claim. It must not be kept, or every cut is refused
+    /// until the app ends. Another owner is an answer of a living X server.
+    #[test]
+    fn a_dead_connection_is_not_kept_for_the_next_cut() {
+        use x11_clipboard::error::Error;
+
+        let ended = mpsc::SendError(1);
+        assert_eq!(connection_after(&Err(Error::Set(ended))), Connection::Renew);
+        assert_eq!(connection_after(&Err(Error::Lock)), Connection::Renew);
+        assert_eq!(connection_after(&Err(Error::Owner)), Connection::Keep);
+        assert_eq!(connection_after(&Ok(())), Connection::Keep);
     }
 
     /// A worker that hangs costs a cut the deadline and not its text, and so does one that is gone.
