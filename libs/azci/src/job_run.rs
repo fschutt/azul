@@ -775,6 +775,11 @@ pub trait Exec {
     }
     /// The seeded files of this run are in `folder` of the host: a guest gets it at `/seed` for the steps that follow.
     fn seeded(&mut self, _folder: &Path) {}
+    /// Lays the packages that cargo takes from git below `folder`, the folder of this run: the variables for the steps, and what there is to say. Only a
+    /// guest gets them: a cargo of this machine fetches them itself.
+    fn git_packages(&mut self, _work: &Path, _folder: &Path) -> (Vec<(String, String)>, Vec<String>) {
+        (Vec::new(), Vec::new())
+    }
     /// What the next command gets besides the secrets that [`Exec::give`] names.
     fn grant(&mut self, _grant: action_js::Grant) {}
     /// The secrets of the job with their values: a text that comes back from a step is searched for them.
@@ -879,6 +884,10 @@ impl Exec for GuestExec<'_> {
 
     fn seeded(&mut self, folder: &Path) {
         self.like.seed = Some(folder.to_path_buf());
+    }
+
+    fn git_packages(&mut self, work: &Path, folder: &Path) -> (Vec<(String, String)>, Vec<String>) {
+        self.keeper.as_ref().and_then(|keeper| keeper.packages.as_ref()).map_or_else(Default::default, |way| way.before_step(work, folder))
     }
 
     fn work(&self) -> PathBuf {
@@ -2093,8 +2102,9 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                     (Some(sentence), false) => report.reason = sentence,
                     (too_big, _) => {
                         let mut seed_note = String::new();
-                        if let (Some(root), false, None) = (&options.seed_out, options.no_cache, &seeded) {
-                            let (found, lines) = seed_before_step(exec, root, &work, place, &mut seed_folder);
+                        if let (Some(root), None) = (&options.seed_out, &seeded) {
+                            let wants = Seeds { files: !options.no_cache, git: options.tools.iter().any(|tool| tool == "cargo") };
+                            let (found, lines) = seed_before_step(exec, root, &work, place, &wants, &mut seed_folder);
                             for text in &lines {
                                 crate::say(text);
                             }
@@ -2217,15 +2227,28 @@ fn told_by_the_door(said: crate::door::Said, report: &mut StepReport) {
     }
 }
 
+/// What a job gets before its first step.
+struct Seeds {
+    /// The files of its lock files that the cache has.
+    files: bool,
+    /// The packages that cargo takes from git.
+    git: bool,
+}
+
 /// The seeded files for the steps of a job: a folder of this run, the files the lock files of `work` pick, and for a guest the folder
 /// set read-only and its variables in the paths of the guest. A failure is a line and no variables.
-fn seed_before_step(exec: &mut dyn Exec, root: &Path, work: &Path, place: Place, made: &mut Option<PathBuf>) -> (Vec<(String, String)>, Vec<String>) {
+fn seed_before_step(exec: &mut dyn Exec, root: &Path, work: &Path, place: Place, wants: &Seeds, made: &mut Option<PathBuf>) -> (Vec<(String, String)>, Vec<String>) {
     let folder = match crate::cache_seed::run_folder(root) {
         Ok(folder) => folder,
         Err(why) => return (Vec::new(), vec![format!("seed: skipped: {why}")]),
     };
     *made = Some(folder.clone());
-    let (found, lines) = crate::cache_seed::before_step(work, &folder);
+    let (mut found, mut lines) = if wants.files { crate::cache_seed::before_step(work, &folder) } else { Default::default() };
+    if wants.git {
+        let (more, said) = exec.git_packages(work, &folder);
+        found.extend(more);
+        lines.extend(said);
+    }
     if place == Place::Native || found.is_empty() {
         return (found, lines);
     }

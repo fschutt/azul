@@ -201,6 +201,20 @@ impl World for Web {
     }
 }
 
+/// For what azci fetches itself from a git server. The whole answer has a time and a size.
+impl crate::git_wire::Web for Web {
+    fn open(&self, call: &crate::git_wire::Call<'_>) -> Result<crate::git_wire::Opened, String> {
+        let agent = self.0.for_url(call.url);
+        let answer = match call.method {
+            crate::git_wire::Method::Get => call.headers.iter().fold(agent.get(call.url), |request, (name, value)| request.header(*name, value)).config().timeout_global(Some(call.time)).build().call(),
+            crate::git_wire::Method::Post(body) => call.headers.iter().fold(agent.post(call.url), |request, (name, value)| request.header(*name, value)).config().timeout_global(Some(call.time)).build().send(body),
+        };
+        let answer = answer.map_err(|why| self.0.describe(call.url, &why))?;
+        let headers = answer.headers().iter().filter_map(|(name, value)| Some((name.as_str().to_ascii_lowercase(), value.to_str().ok()?.to_string()))).collect();
+        Ok(crate::git_wire::Opened { status: answer.status().as_u16(), headers, body: Box::new(answer.into_body().into_with_config().limit(call.most).reader()) })
+    }
+}
+
 #[cfg(test)]
 #[path = "door_out_test.rs"]
 mod tests;
