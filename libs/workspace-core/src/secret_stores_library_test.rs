@@ -54,6 +54,8 @@ fn every_refusal_of_the_library_is_the_kind_of_the_same_name() {
         (lib::SecretsError::Unreachable, StoreError::Unreachable),
         (lib::SecretsError::ReadOnly, StoreError::ReadOnly),
         (lib::SecretsError::Conflict { current: 7 }, StoreError::Conflict { current: 7 }),
+        (lib::SecretsError::Older { known: 5, shown: 4 }, StoreError::Older { known: 5, shown: 4 }),
+        (lib::SecretsError::Gone { known: 5 }, StoreError::Gone { known: 5 }),
         (lib::SecretsError::ActiveStore, StoreError::ActiveStore),
         (lib::SecretsError::BuiltInStore, StoreError::BuiltInStore),
         (lib::SecretsError::BadName, StoreError::BadName),

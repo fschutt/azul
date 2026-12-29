@@ -118,6 +118,20 @@ fn words(error: SecretsError) -> String {
                  nothing was written"
             )
         }
+        SecretsError::Older { known, shown } => {
+            return format!(
+                "the store shows version {shown} of the secret, and version {known} was seen on \
+                 this machine: the old value is not used. `azci secret set NAME` saves the \
+                 current value again"
+            )
+        }
+        SecretsError::Gone { known } => {
+            return format!(
+                "the store shows no such secret, and version {known} of it was seen on this \
+                 machine. If somebody deleted it on another machine, `azci secret delete NAME` \
+                 says so here; `azci secret set NAME` saves it again"
+            )
+        }
         SecretsError::ActiveStore => {
             "that store is the active one: switch first, with `azci secret store use local`"
         }
@@ -1160,7 +1174,12 @@ fn delete(name: &str, rest: &[&str]) -> Result<(), String> {
     let (name, scope) = one_secret(name, &rest)?;
     let secrets = open(Dialogs::Allowed)?;
     let store = active(&secrets)?;
-    let versions = secrets.versions(&store, &scope, name).map_err(words)?.len();
+    let versions = match secrets.versions(&store, &scope, name) {
+        Ok(versions) => versions.len(),
+        // deleted on another machine: this one can have it in its memory
+        Err(SecretsError::NotFound) => 0,
+        Err(why) => return Err(words(why)),
+    };
     if !yes {
         if !io::stdin().is_terminal() {
             return Err("nothing was deleted: confirm in a terminal, or add --yes".to_string());
@@ -1175,11 +1194,10 @@ fn delete(name: &str, rest: &[&str]) -> Result<(), String> {
             return Err("nothing was deleted".to_string());
         }
     }
-    let removed = secrets.delete_secret(&store, &scope, name).map_err(words)?;
-    crate::say(&format!(
-        "{name} deleted, {removed} version(s) ({})",
-        place(&scope)
-    ));
+    crate::say(&match secrets.delete_secret(&store, &scope, name).map_err(words)? {
+        0 => format!("{name} was gone from the store already ({}). A job that names it gets the value of a wider scope, or none", place(&scope)),
+        removed => format!("{name} deleted, {removed} version(s) ({})", place(&scope)),
+    });
     Ok(())
 }
 

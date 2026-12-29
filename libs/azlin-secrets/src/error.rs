@@ -23,6 +23,10 @@ pub enum SecretsError {
     ReadOnly,
     /// The secret was changed meanwhile: its newest version now. Nothing was written.
     Conflict { current: u64 },
+    /// The server shows an older version of the secret than this machine has seen: an old backup, or it hides the new one. No value is given.
+    Older { known: u64, shown: u64 },
+    /// The server shows no such secret, and this machine has seen one: somebody deleted it on another machine, or the server hides it.
+    Gone { known: u64 },
     /// The active store cannot be deleted: switch first.
     ActiveStore,
     /// The built-in local store cannot be deleted or replaced.
