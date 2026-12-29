@@ -423,6 +423,25 @@ fn a_runner_that_refuses_or_is_not_ready_hands_the_request_on() {
     assert_eq!((waits(&a), waits(&b)), (1, 0), "{:?} {:?}", a.seen(), b.seen());
 }
 
+/// PHP keeps its sessions in files on the server that ran it: on another one the visitor would be signed out, with an empty cart.
+#[test]
+fn a_visitor_who_signed_in_on_one_server_is_answered_there_whichever_he_reaches() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    assert_eq!((a.hub().place(HOST), b.hub().place(HOST)), (Place::Any, Place::Any));
+    let signed_in = get(&a, "/moved");
+    let mark = signed_in.split("Set-Cookie: azp-at=").nth(1).and_then(|rest| rest.split(';').next()).unwrap_or_else(|| panic!("{signed_in}")).to_string();
+    let comes = |node: &Node| talk(node.addr, format!("GET /cart HTTP/1.1\r\nHost: {HOST}\r\nCookie: a=1; azp-at={mark}\r\nConnection: close\r\n\r\n").as_bytes());
+    let cart = comes(&b);
+    assert!(cart.contains("\r\n\r\na ") && !cart.contains("azp-at"), "{cart}");
+    assert!(comes(&a).contains("\r\n\r\na "));
+    assert!(get(&b, "/cart").contains("\r\n\r\nb "), "whom no app knows stays where he is");
+    // Its server cannot: the site still answers.
+    *a.runner.as_ref().unwrap().refuses.lock().unwrap() = true;
+    assert!(comes(&b).contains("\r\n\r\nb "));
+}
+
 #[test]
 fn a_request_that_changes_something_never_runs_twice() {
     let dir = TempDir::new("peers");
