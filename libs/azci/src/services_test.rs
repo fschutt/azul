@@ -6,8 +6,9 @@ fn job(services: &str, run: &str) -> workflow::Job {
     workflow::read(&text, "t.yml", &workflow::Options::default()).unwrap().jobs.remove(0)
 }
 
+/// What the script reads: a missing variable is an empty one.
 fn value<'a>(begin: &'a Begin, name: &str) -> &'a str {
-    begin.variables.iter().find(|(own, _)| own == name).map_or_else(|| panic!("no {name}"), |(_, value)| value.as_str())
+    begin.variables.iter().find(|(own, _)| own == name).map_or("", |(_, value)| value.as_str())
 }
 
 #[test]
@@ -139,6 +140,25 @@ fn the_start_of_postgres_is_the_one_of_its_image() {
     has(&of(&[("POSTGRES_USER", "app"), ("POSTGRES_PASSWORD", "x")]).unwrap(), "AZCI_CREATE", "CREATE DATABASE \"app\";");
     has(&of(&[("POSTGRES_HOST_AUTH_METHOD", "trust")]).unwrap(), "AZCI_METHOD", "trust");
     assert!(of(&[("POSTGRES_PASSWORD", "x"), ("POSTGRES_INITDB_ARGS", "; rm x")]).is_err());
+}
+
+/// The engine ends at once when a variable has no value, and most services say neither a password nor more flags.
+#[test]
+fn a_service_starts_without_a_variable_that_has_no_value() {
+    let of = |image: &str, env: &[(&str, &str)]| Service {
+        key: "s".to_string(),
+        image: image.to_string(),
+        env: env.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect(),
+        ..Service::default()
+    };
+    let names = |begin: Begin| {
+        assert!(begin.variables.iter().all(|(_, value)| !value.is_empty()), "{:?}", begin.variables);
+        begin.variables.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+    };
+    assert!(names(valkey(&of("redis:7", &[])).unwrap()).is_empty());
+    assert!(names(valkey(&of("bitnami/redis", &[("REDIS_PASSWORD", ""), ("VALKEY_EXTRA_FLAGS", "")])).unwrap()).is_empty());
+    assert_eq!(names(valkey(&of("bitnami/redis", &[("REDIS_PASSWORD", "x")])).unwrap()), ["AZCI_PASSWORD"]);
+    assert_eq!(names(postgres(&of("postgres", &[("POSTGRES_PASSWORD", "x")])).unwrap()), ["AZCI_USER", "AZCI_PASSWORD", "AZCI_METHOD"]);
 }
 
 /// The scripts run here with programs that only write down their words.
