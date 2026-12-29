@@ -212,7 +212,7 @@ impl Relay {
         let answer = match tokio::time::timeout(limit, changes.wait_for(reached)).await {
             Ok(Ok(passed)) => Ok(*passed),
             Ok(Err(_)) => Err("the relay ended".to_string()),
-            Err(_) => Err(format!("not within {} ms", limit.as_millis())),
+            Err(late) => Err(format!("not within {} ms: {late}", limit.as_millis())),
         };
         answer.map_err(|why| format!("{what}: {why} ({:?})", self.passed()))
     }
@@ -279,7 +279,9 @@ async fn answers(
                     let _ = front.send_to(answer, client).await;
                 }
             }
-            // "connection refused": the node is down now, and it comes back at the same port
+            // collapse-ok: no answer came, whatever the error is, and a line may lose any datagram. Most often it
+            // is "connection refused": the node is down now, and it comes back at the same port. A socket that
+            // never works again is for this client a node that does not answer, and it has to cope with that
             Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
         }
     }

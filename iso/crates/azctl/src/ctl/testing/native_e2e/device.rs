@@ -359,6 +359,7 @@ impl Process {
             space: self.space,
             newest: &self.newest,
             writers: &self.writers,
+            voice: self.voice,
         }
     }
 
@@ -389,6 +390,7 @@ struct Log<'a> {
     space: SpaceId,
     newest: &'a Newest,
     writers: &'a Writers,
+    voice: Voice,
 }
 
 impl History for Log<'_> {
@@ -417,7 +419,12 @@ impl History for Log<'_> {
         }
         match pack::open_entry(self.space, entry, &part.bytes) {
             Ok(bytes) => Read::Known(bytes),
-            Err(_) => Read::NotKnown(Why::Unreadable),
+            Err(why) => {
+                // the client library hears only that it is unreadable, and of an older entry it says nothing at all
+                let number = entry.number().get();
+                self.voice.say(Told::EntryDamaged { number, why });
+                Read::NotKnown(Why::Unreadable)
+            }
         }
     }
 

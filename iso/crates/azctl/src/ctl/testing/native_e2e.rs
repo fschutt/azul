@@ -330,7 +330,9 @@ impl Bench<'_> {
             let mut told = Vec::new();
             let hear = |line: &Line| {
                 told.push(line.told.clone());
-                Ok(())
+                // a reader seals no pack, so no folder with copies is needed
+                let heard = ledger.hear(&line.told, Path::new(""));
+                heard.map_err(|why| why.to_string())
             };
             let end = self.client(name, &orders, hear).await?;
             let head = told.iter().find_map(Shown::of);
@@ -593,6 +595,7 @@ fn is_an_answer(told: &Told) -> bool {
         | Told::HeadMoved { .. }
         | Told::HeadIs { .. }
         | Told::HeadUnread { .. }
+        | Told::EntryDamaged { .. }
         | Told::Read { .. }
         | Told::NotThere { .. } => true,
         Told::Sealed { .. }

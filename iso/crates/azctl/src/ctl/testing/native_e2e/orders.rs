@@ -150,6 +150,9 @@ pub enum Told {
     HeadIs { head: Option<Head> },
     /// The head has this number, and the storage cannot give its entry now.
     HeadUnread { number: u64 },
+    /// The storage gave bytes for the entry with this number, and they are not the pack of that entry. `why` is the
+    /// sentence of libs/content: another key, for example, or a byte that has changed.
+    EntryDamaged { number: u64, why: String },
     /// The pack was read, and the file has its bytes.
     Read { id: String },
     /// The storage says that there is no such pack.
