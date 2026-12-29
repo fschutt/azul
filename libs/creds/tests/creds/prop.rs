@@ -1,11 +1,15 @@
 //! S9E-17 `property_random_chains` (seeded, 2,000 cases): random identity windows, certificate windows,
 //! issue and verify times, shapes, anchors, corrupted signatures and the verifier's placement of the
-//! account (D-W1S9E3); `verify_credential` agrees with an independent oracle written here from the
-//! rules of S9E-03 and S9E-04, one step per rule, with no code shared with the crate (plain `u64`
-//! arithmetic).
+//! account (D-W1S9E3) and who shows the credential; `verify_credential` agrees with an independent
+//! oracle written here from the rules of S9E-03 and S9E-04, one step per rule, with no code shared with
+//! the crate (plain `u64` arithmetic).
 
-use azlin_creds::{verify_credential, CredError, Scope, Scopes, Signer, VerifierNow, VerifyRules};
-use azlin_regbase::{AnchorSet, KeyEpoch, MetaGroupId, Signature64};
+use azlin_creds::{
+    verify_credential, CredError, Holder, Scope, Scopes, Shown, Signer, VerifierNow, VerifyRules,
+};
+use azlin_regbase::{
+    AnchorSet, HardwareRefusal, HelloFrom, HelloProof, KeyEpoch, MetaGroupId, ProofError,
+};
 
 use crate::support::*;
 
@@ -22,6 +26,8 @@ struct Case {
     has_device: bool,
     has_family: bool,
     has_scopes: bool,
+    /// Whether the claims name a key that may use the credential, or let whoever has it use it.
+    names_key: bool,
     epoch_matches: bool,
     cert_from: u64,
     cert_until: u64,
@@ -35,6 +41,9 @@ struct Case {
     /// The verifier's placement of the account (D-W1S9E3): 0 the group of the certificate, 1 the
     /// account is not known, 2 another group.
     placement: u8,
+    /// What stands beside the credential in `hello`: 0 the proof of the named key, 1 no proof, 2 the
+    /// proof of another key, 3 the named key's proof for another connection.
+    hello: u8,
 }
 
 fn name(r: &Result<azlin_creds::VerifiedCredential, CredError>) -> &'static str {
@@ -54,6 +63,15 @@ fn name(r: &Result<azlin_creds::VerifiedCredential, CredError>) -> &'static str 
         Err(CredError::BadSignature) => "BadSignature",
         Err(CredError::UnknownAccount) => "UnknownAccount",
         Err(CredError::GroupMismatch) => "GroupMismatch",
+        Err(CredError::Proof(e)) => match e {
+            ProofError::Bad => "BadProof",
+            ProofError::OtherKey => "OtherKey",
+            ProofError::Missing => "MissingProof",
+            ProofError::NotNamed => "NotNamed",
+            ProofError::Hardware(
+                HardwareRefusal::Missing | HardwareRefusal::Wrong | HardwareRefusal::NotNamed,
+            ) => "Hardware",
+        },
         Err(CredError::UnknownScope) => "UnknownScope",
     }
 }
@@ -75,6 +93,10 @@ fn oracle(c: &Case) -> &'static str {
         return "Malformed";
     }
     if c.has_device && !c.has_family {
+        return "Malformed";
+    }
+    // a device has a key; the scope of these cases, appending to a log, is a link's, and has none
+    if c.names_key != c.has_device {
         return "Malformed";
     }
     // the certificate's window is sane
@@ -111,11 +133,19 @@ fn oracle(c: &Case) -> &'static str {
     if !c.cred_sig_ok {
         return "BadSignature";
     }
-    // the placement of the account, last: only an authentic chain can be an alarm
+    // the placement of the account: only an authentic chain can be an alarm
     match c.placement {
-        0 => "ok",
-        1 => "UnknownAccount",
-        _ => "GroupMismatch",
+        0 => {}
+        1 => return "UnknownAccount",
+        _ => return "GroupMismatch",
+    }
+    // who shows it, last
+    match (c.names_key, c.hello) {
+        (true, 0) | (false, 1) => "ok",
+        (true, 1) => "MissingProof",
+        (true, 2) => "OtherKey",
+        (true, _) => "BadProof",
+        (false, _) => "NotNamed",
     }
 }
 
@@ -127,6 +157,14 @@ fn draw_placement(rng: &mut SplitMix64) -> u8 {
         1 => 2,
         _ => 0,
     }
+}
+
+/// What stands beside the credential: mostly what its claims ask for (drawn after everything else).
+fn draw_hello(rng: &mut SplitMix64, names_key: bool) -> u8 {
+    if rng.chance(35) {
+        return rng.pick(&[0u8, 1, 2, 3]);
+    }
+    u8::from(!names_key)
 }
 
 /// A case that is valid in every respect: the chain, the windows, the shape, the signatures.
@@ -144,13 +182,16 @@ fn draw_sane(rng: &mut SplitMix64) -> Case {
     } else {
         Some(cert_until + rng.pick(&[0u64, 1, 100]))
     };
+    // Most are of a device; some are of a link: no device, no key, a scope.
+    let device = rng.chance(85);
     Case {
         trusted: true,
         issued,
         expires,
-        has_device: true,
-        has_family: true,
-        has_scopes: false,
+        has_device: device,
+        has_family: device,
+        has_scopes: !device,
+        names_key: device,
         epoch_matches: true,
         cert_from,
         cert_until,
@@ -161,12 +202,13 @@ fn draw_sane(rng: &mut SplitMix64) -> Case {
         cred_sig_ok: true,
         now,
         placement: 0,
+        hello: 0,
     }
 }
 
 /// One fault of a rule, at the boundary of the rule where there is one.
 fn fault(rng: &mut SplitMix64, c: &mut Case) {
-    match rng.below(22) {
+    match rng.below(23) {
         0 => c.trusted = false,
         1 => c.expires = c.issued,
         2 => c.expires = c.issued - 1,
@@ -180,6 +222,7 @@ fn fault(rng: &mut SplitMix64, c: &mut Case) {
         7 => {
             c.has_device = false;
             c.has_scopes = true;
+            c.names_key = false;
         }
         8 => c.cert_until = c.cert_from,
         9 => c.cert_until = c.cert_from.saturating_sub(1),
@@ -200,6 +243,7 @@ fn fault(rng: &mut SplitMix64, c: &mut Case) {
             _ => c.id_until = Some(c.now + 1),
         },
         20 => c.cert_sig_ok = false,
+        21 => c.names_key = !c.names_key,
         _ => c.cred_sig_ok = false,
     }
 }
@@ -214,6 +258,7 @@ fn draw(rng: &mut SplitMix64) -> Case {
         fault(rng, &mut c);
     }
     c.placement = draw_placement(rng);
+    c.hello = draw_hello(rng, c.names_key);
     c
 }
 
@@ -291,13 +336,21 @@ fn draw_wild(rng: &mut SplitMix64) -> Case {
         6 => Some(now + 1),
         _ => Some(now + 1_000_000),
     };
+    let trusted = rng.chance(92);
+    let has_device = rng.chance(70);
+    let names_key = if rng.chance(92) {
+        has_device
+    } else {
+        !has_device
+    };
     Case {
-        trusted: rng.chance(92),
+        trusted,
         issued,
         expires,
-        has_device: rng.chance(70),
+        has_device,
         has_family: rng.chance(85),
         has_scopes: rng.chance(60),
+        names_key,
         epoch_matches: rng.chance(94),
         cert_from,
         cert_until,
@@ -312,10 +365,31 @@ fn draw_wild(rng: &mut SplitMix64) -> Case {
         cred_sig_ok: rng.chance(94),
         now,
         placement: draw_placement(rng),
+        hello: draw_hello(rng, names_key),
     }
 }
 
-fn run(c: &Case) -> Result<azlin_creds::VerifiedCredential, CredError> {
+/// The three proofs a case can show: the device's own, one of another key, and the device's own for
+/// another connection.
+struct Proofs {
+    own: HelloProof,
+    other_key: HelloProof,
+    other_connection: HelloProof,
+}
+
+impl Proofs {
+    fn new() -> Proofs {
+        let from = HelloFrom::Device(DEVICE);
+        let elsewhere = azlin_regbase::Exporter::from_bytes([0x3C; 64]);
+        Proofs {
+            own: hello(&from, &EXPORTER, device_key()),
+            other_key: hello(&from, &EXPORTER, app_key()),
+            other_connection: hello(&from, &elsewhere, device_key()),
+        }
+    }
+}
+
+fn run(c: &Case, proofs: &Proofs) -> Result<azlin_creds::VerifiedCredential, CredError> {
     let identity = signer(1);
     let cred = signer(2);
     // The certificate, signed by hand: the issuer would refuse some of these.
@@ -328,9 +402,7 @@ fn run(c: &Case) -> Result<azlin_creds::VerifiedCredential, CredError> {
         c.cert_until,
     );
     if !c.cert_sig_ok {
-        let mut bytes = *cert.identity_sig.as_bytes();
-        bytes[5] ^= 0x10;
-        cert.identity_sig = Signature64::from_bytes(bytes);
+        cert.identity_sig = spoiled(&cert.identity_sig);
     }
     let mut claims = claims_of(grant());
     claims.issued_at = at(c.issued);
@@ -351,13 +423,16 @@ fn run(c: &Case) -> Result<azlin_creds::VerifiedCredential, CredError> {
     } else {
         None
     };
+    if !c.names_key {
+        claims.holder = Holder::WhoeverHasIt;
+    }
     claims.key_epoch = if c.epoch_matches {
         EPOCH
     } else {
         KeyEpoch::new(EPOCH.get() + 1)
     };
     let signing_key = if c.cred_sig_ok { signer(2) } else { signer(8) };
-    let credential = signed_credential(&signing_key, cert, claims);
+    let credential = signed_credential(&signing_key, &cert, claims);
     let windows = [(c.id_from, c.id_until)];
     let anchors: AnchorSet = match c.anchors {
         0 => fixture_anchors(GROUP, 1, &windows),
@@ -370,24 +445,41 @@ fn run(c: &Case) -> Result<azlin_creds::VerifiedCredential, CredError> {
     } else {
         VerifierNow::untrusted(node(c.now))
     };
+    let shown = Shown {
+        exporter: &EXPORTER,
+        proof: match c.hello {
+            0 => Some(&proofs.own),
+            1 => None,
+            2 => Some(&proofs.other_key),
+            _ => Some(&proofs.other_connection),
+        },
+    };
     let account = grant().account;
     let groups = match c.placement {
         0 => FixedGroups::of(&[(account, GROUP)]),
         1 => FixedGroups::of(&[]),
         _ => FixedGroups::of(&[(account, MetaGroupId::new(3))]),
     };
-    verify_credential(&credential, &anchors, &groups, now, &VerifyRules::default())
+    verify_credential(
+        &credential,
+        &shown,
+        &anchors,
+        &groups,
+        now,
+        &VerifyRules::default(),
+    )
 }
 
 #[test]
 fn s9e_17_the_verifier_agrees_with_the_oracle_on_2000_random_chains() {
+    let proofs = Proofs::new();
     let mut seen = std::collections::BTreeMap::<&'static str, u32>::new();
     for index in 0..2_000u64 {
         let seed = 0x9E5_0017 ^ index.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut rng = SplitMix64::new(seed);
         let case = draw(&mut rng);
         let expected = oracle(&case);
-        let actual = name(&run(&case));
+        let actual = name(&run(&case, &proofs));
         assert_eq!(actual, expected, "case {index} (seed {seed:#x}): {case:?}");
         *seen.entry(expected).or_insert(0) += 1;
     }
@@ -408,6 +500,10 @@ fn s9e_17_the_verifier_agrees_with_the_oracle_on_2000_random_chains() {
         "BadSignature",
         "UnknownAccount",
         "GroupMismatch",
+        "MissingProof",
+        "OtherKey",
+        "BadProof",
+        "NotNamed",
     ] {
         let count = seen.get(rule).copied().unwrap_or(0);
         assert!(

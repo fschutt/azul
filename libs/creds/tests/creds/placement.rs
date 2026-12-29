@@ -2,22 +2,22 @@
 //! metadata group through a field in the map"): a credential or an assertion verifies only when the
 //! group whose identity key certified its credential key is the group the VERIFIER says the account lives
 //! on (`AccountGroups`, a required parameter), and the check runs after both signatures, so that an
-//! alarm (`GroupMismatch`) is a fact about an authentic chain. The attack itself has its named test inside
-//! the crate (`a_voter_of_another_group_cannot_vouch_for_the_account`, the killer of the replayable
-//! patch); these tests cover every entry point, the order, the seam and the alarm classes.
+//! alarm (`GroupMismatch`) is a fact about an authentic chain. The attack itself is
+//! `a_voter_of_another_group_cannot_vouch_for_the_account` and, for an assertion, the same name with
+//! `_in_an_assertion`; the other tests cover the order, the seam and the alarm classes.
 
 use std::cell::RefCell;
 
 use azlin_creds::{
     certify, verify_assertion, verify_assertion_bytes, verify_assertion_with, verify_credential,
     verify_credential_bytes, verify_credential_with, AccountGroups, AssertError, Assertion,
-    AssertionClaims, AssertionIssuer, Certificate, CredError, EntitlementError, InstalledAccount,
-    SeedSigner, Signer,
+    AssertionClaims, AssertionIssuer, Certificate, CredError, CredentialIssuer, EntitlementError,
+    InstalledAccount, Signer,
 };
 use azlin_regbase::{
-    AccountId, AccountRole, AnchorSet, DeviceId, KeyWindow, MemberId, MetaGroupId,
+    document_verifier, AccountId, AccountRole, AnchorSet, DeviceId, HardwareRefusal, KeyWindow,
+    MemberId, MetaGroupId, ProofError,
 };
-use azlin_seams::Ed25519Verifier;
 
 use crate::support::*;
 
@@ -33,7 +33,7 @@ fn account() -> AccountId {
 struct Map {
     anchors: AnchorSet,
     one: Fixture,
-    cred_two: SeedSigner,
+    cred_two: TestKey,
     cert_two: Certificate,
 }
 
@@ -58,6 +58,7 @@ fn map() -> Map {
         cred_two.public(),
         at(CERT_FROM),
         at(CERT_FROM + CERT_SPAN),
+        &mut ent(),
     )
     .expect("the certificate of group 2");
     Map {
@@ -109,34 +110,60 @@ fn assertion_claims() -> AssertionClaims {
 /// The assertion of the account issued through the real issuer of a voter of group 1 or of group 2.
 fn assertion_by(m: &Map, group_two: bool) -> Assertion {
     if group_two {
-        AssertionIssuer::new(&m.cred_two, m.cert_two, &m.anchors, at(ISSUED))
-            .expect("the probe verifies")
-            .issue(assertion_claims())
-            .expect("an assertion")
+        AssertionIssuer::new(
+            &m.cred_two,
+            m.cert_two.clone(),
+            &m.anchors,
+            at(ISSUED),
+            &mut ent(),
+        )
+        .expect("the probe verifies")
+        .issue(assertion_claims(), &mut ent())
+        .expect("an assertion")
     } else {
-        AssertionIssuer::new(&m.one.cred, m.one.cert, &m.anchors, at(ISSUED))
-            .expect("the probe verifies")
-            .issue(assertion_claims())
-            .expect("an assertion")
+        AssertionIssuer::new(
+            &m.one.cred,
+            m.one.cert.clone(),
+            &m.anchors,
+            at(ISSUED),
+            &mut ent(),
+        )
+        .expect("the probe verifies")
+        .issue(assertion_claims(), &mut ent())
+        .expect("an assertion")
     }
 }
 
 #[test]
 fn s9e3_the_group_that_owns_the_account_vouches_for_it_through_every_entry_point() {
     let m = map();
-    let credential = signed_credential(&m.one.cred, m.one.cert, claims_of(grant()));
+    let credential = signed_credential(&m.one.cred, &m.one.cert, claims_of(grant()));
     let placed = placement();
-    let verified = verify_credential(&credential, &m.anchors, &placed, now(ISSUED), &m.one.rules)
-        .expect("verifies");
+    let verified = verify_credential(
+        &credential,
+        &shown(),
+        &m.anchors,
+        &placed,
+        now(ISSUED),
+        &m.one.rules,
+    )
+    .expect("verifies");
     assert_eq!(verified.group(), GROUP);
     assert_eq!(verified.account(), account());
     let bytes = credential.encode().expect("the bytes");
-    assert!(
-        verify_credential_bytes(&bytes, &m.anchors, &placed, now(ISSUED), &m.one.rules).is_ok()
-    );
+    assert!(verify_credential_bytes(
+        &bytes,
+        &shown(),
+        &m.anchors,
+        &placed,
+        now(ISSUED),
+        &m.one.rules
+    )
+    .is_ok());
     assert!(verify_credential_with(
-        &Ed25519Verifier,
+        &document_verifier(),
         &credential,
+        &shown(),
         &m.anchors,
         &placed,
         now(ISSUED),
@@ -146,19 +173,38 @@ fn s9e3_the_group_that_owns_the_account_vouches_for_it_through_every_entry_point
 }
 
 #[test]
-fn s9e3_a_voter_of_another_group_is_group_mismatch_through_every_entry_point() {
+fn a_voter_of_another_group_cannot_vouch_for_the_account() {
     let m = map();
-    let forged = signed_credential(&m.cred_two, m.cert_two, claims_of(grant()));
+    // Group 2's voter issues it with the ordinary issuer: every signature of the chain is authentic.
+    let forged = CredentialIssuer::new(
+        &m.cred_two,
+        m.cert_two.clone(),
+        &m.anchors,
+        at(ISSUED),
+        &mut ent(),
+    )
+    .expect("the probe verifies")
+    .issue(grant(), &mut ent())
+    .expect("a credential");
     let placed = placement(); // the account lives on group 1
     let expected = Some(CredError::GroupMismatch);
     assert_eq!(
-        verify_credential(&forged, &m.anchors, &placed, now(ISSUED), &m.one.rules).err(),
+        verify_credential(
+            &forged,
+            &shown(),
+            &m.anchors,
+            &placed,
+            now(ISSUED),
+            &m.one.rules
+        )
+        .err(),
         expected
     );
     assert_eq!(
         verify_credential_with(
-            &Ed25519Verifier,
+            &document_verifier(),
             &forged,
+            &shown(),
             &m.anchors,
             &placed,
             now(ISSUED),
@@ -169,18 +215,41 @@ fn s9e3_a_voter_of_another_group_is_group_mismatch_through_every_entry_point() {
     );
     let bytes = forged.encode().expect("the bytes");
     assert_eq!(
-        verify_credential_bytes(&bytes, &m.anchors, &placed, now(ISSUED), &m.one.rules).err(),
+        verify_credential_bytes(
+            &bytes,
+            &shown(),
+            &m.anchors,
+            &placed,
+            now(ISSUED),
+            &m.one.rules
+        )
+        .err(),
         expected
     );
     // The verdict is the placement's: where the account lives on group 2, the same credential
     // verifies and the owner's of group 1 no longer does.
     let on_two = FixedGroups::of(&[(account(), GROUP_TWO)]);
-    let verified = verify_credential(&forged, &m.anchors, &on_two, now(ISSUED), &m.one.rules)
-        .expect("group 2 owns the account now");
+    let verified = verify_credential(
+        &forged,
+        &shown(),
+        &m.anchors,
+        &on_two,
+        now(ISSUED),
+        &m.one.rules,
+    )
+    .expect("group 2 owns the account now");
     assert_eq!(verified.group(), GROUP_TWO);
-    let own = signed_credential(&m.one.cred, m.one.cert, claims_of(grant()));
+    let own = signed_credential(&m.one.cred, &m.one.cert, claims_of(grant()));
     assert_eq!(
-        verify_credential(&own, &m.anchors, &on_two, now(ISSUED), &m.one.rules).err(),
+        verify_credential(
+            &own,
+            &shown(),
+            &m.anchors,
+            &on_two,
+            now(ISSUED),
+            &m.one.rules
+        )
+        .err(),
         expected
     );
 }
@@ -188,11 +257,19 @@ fn s9e3_a_voter_of_another_group_is_group_mismatch_through_every_entry_point() {
 #[test]
 fn s9e3_an_account_the_verifier_does_not_know_is_refused_and_never_given_a_group() {
     let m = map();
-    let credential = signed_credential(&m.one.cred, m.one.cert, claims_of(grant()));
+    let credential = signed_credential(&m.one.cred, &m.one.cert, claims_of(grant()));
     let strangers = FixedGroups::of(&[(AccountId::from_bytes([0x77; 16]), GROUP)]);
     for groups in [FixedGroups::of(&[]), strangers] {
         assert_eq!(
-            verify_credential(&credential, &m.anchors, &groups, now(ISSUED), &m.one.rules).err(),
+            verify_credential(
+                &credential,
+                &shown(),
+                &m.anchors,
+                &groups,
+                now(ISSUED),
+                &m.one.rules
+            )
+            .err(),
             Some(CredError::UnknownAccount)
         );
     }
@@ -216,10 +293,11 @@ fn s9e3_an_account_the_verifier_does_not_know_is_refused_and_never_given_a_group
 #[test]
 fn s9e3_the_placement_is_asked_once_with_the_signed_account_and_only_after_both_signatures() {
     let m = map();
-    let credential = signed_credential(&m.one.cred, m.one.cert, claims_of(grant()));
+    let credential = signed_credential(&m.one.cred, &m.one.cert, claims_of(grant()));
     let recording = Recording::new(placement());
     verify_credential(
         &credential,
+        &shown(),
         &m.anchors,
         &recording,
         now(ISSUED),
@@ -238,13 +316,22 @@ fn s9e3_the_placement_is_asked_once_with_the_signed_account_and_only_after_both_
     let never = Recording::new(placement());
     let expired = now(ISSUED + LIFETIME);
     assert_eq!(
-        verify_credential(&credential, &m.anchors, &never, expired, &m.one.rules).err(),
+        verify_credential(
+            &credential,
+            &shown(),
+            &m.anchors,
+            &never,
+            expired,
+            &m.one.rules
+        )
+        .err(),
         Some(CredError::Expired)
     );
-    let bad_signature = signed_credential(&signer(8), m.one.cert, claims_of(grant()));
+    let bad_signature = signed_credential(&signer(8), &m.one.cert, claims_of(grant()));
     assert_eq!(
         verify_credential(
             &bad_signature,
+            &shown(),
             &m.anchors,
             &never,
             now(ISSUED),
@@ -261,14 +348,23 @@ fn s9e3_the_placement_is_asked_once_with_the_signed_account_and_only_after_both_
         CERT_FROM,
         CERT_FROM + CERT_SPAN,
     );
-    let no_identity = signed_credential(&m.one.cred, foreign, claims_of(grant()));
+    let no_identity = signed_credential(&m.one.cred, &foreign, claims_of(grant()));
     assert_eq!(
-        verify_credential(&no_identity, &m.anchors, &never, now(ISSUED), &m.one.rules).err(),
+        verify_credential(
+            &no_identity,
+            &shown(),
+            &m.anchors,
+            &never,
+            now(ISSUED),
+            &m.one.rules
+        )
+        .err(),
         Some(CredError::UnknownIdentity)
     );
-    let forged_voucher = signed_credential(&signer(8), m.cert_two, claims_of(grant()));
+    let forged_voucher = signed_credential(&signer(8), &m.cert_two, claims_of(grant()));
     let error = verify_credential(
         &forged_voucher,
+        &shown(),
         &m.anchors,
         &never,
         now(ISSUED),
@@ -287,7 +383,7 @@ fn s9e3_the_placement_is_asked_once_with_the_signed_account_and_only_after_both_
 }
 
 #[test]
-fn s9e3_an_assertion_of_another_group_is_group_mismatch_and_the_installed_account_comes_first() {
+fn a_voter_of_another_group_cannot_vouch_for_the_account_in_an_assertion() {
     let m = map();
     let installed = InstalledAccount::new(account(), GROUP);
     let own = assertion_by(&m, false);
@@ -318,7 +414,7 @@ fn s9e3_an_assertion_of_another_group_is_group_mismatch_and_the_installed_accoun
     );
     assert_eq!(
         verify_assertion_with(
-            &Ed25519Verifier,
+            &document_verifier(),
             &forged,
             &m.anchors,
             &installed,
@@ -376,6 +472,18 @@ fn s9e3_an_assertion_of_another_group_is_group_mismatch_and_the_installed_accoun
     assert!(recording.questions().is_empty());
 }
 
+/// `InstalledAccount` knows one account and answers `None` for every other: it is not permissive.
+#[test]
+fn s9e3_an_installed_account_knows_exactly_one_account() {
+    let installed = InstalledAccount::new(account(), GROUP_TWO);
+    assert_eq!(installed.group_of(&account()), Some(GROUP_TWO));
+    for other in [[0x00u8; 16], [0x12; 16], [0xFF; 16]] {
+        assert_eq!(installed.group_of(&AccountId::from_bytes(other)), None);
+    }
+    assert_eq!(installed.account(), account());
+    assert_eq!(installed.group(), GROUP_TWO);
+}
+
 /// QUALITY rule 26 as everywhere in the crate: an id prints as its first four bytes and `..`.
 #[test]
 fn s9e3_an_installed_account_prints_four_bytes_of_its_account_and_never_the_whole_id() {
@@ -410,6 +518,15 @@ fn s9e3_exactly_three_refusals_are_alarms() {
             | CredError::BadCert
             | CredError::BadSignature
             | CredError::UnknownAccount
+            | CredError::Proof(
+                ProofError::Bad
+                | ProofError::OtherKey
+                | ProofError::Missing
+                | ProofError::NotNamed
+                | ProofError::Hardware(
+                    HardwareRefusal::Missing | HardwareRefusal::Wrong | HardwareRefusal::NotNamed,
+                ),
+            )
             | CredError::UnknownScope => false,
         }
     }
@@ -458,6 +575,13 @@ fn s9e3_exactly_three_refusals_are_alarms() {
         CredError::BadSignature,
         CredError::UnknownAccount,
         CredError::GroupMismatch,
+        CredError::Proof(ProofError::Bad),
+        CredError::Proof(ProofError::OtherKey),
+        CredError::Proof(ProofError::Missing),
+        CredError::Proof(ProofError::NotNamed),
+        CredError::Proof(ProofError::Hardware(HardwareRefusal::Missing)),
+        CredError::Proof(ProofError::Hardware(HardwareRefusal::Wrong)),
+        CredError::Proof(ProofError::Hardware(HardwareRefusal::NotNamed)),
         CredError::UnknownScope,
     ] {
         assert_eq!(e.is_alarm(), cred(e), "{e:?}");

@@ -1,20 +1,25 @@
 //! Helpers the tests share: a seeded generator (SplitMix64, no dependency), hex, the fixture keys and
 //! anchors (`fixture_anchors`, `issue_fixture`), the placement of the fixture's account (`FixedGroups`,
-//! `placement`: the test double of `AccountGroups`, which exists in test support only), manual signing
-//! of hand-made structures (the issuer refuses what the verifier refuses, so the tests that need those
-//! sign them themselves), and the crafting of raw credentials around an arbitrary payload value.
+//! `placement`: the test double of `AccountGroups`, which exists in test support only), what the
+//! fixture's device and app say in `hello` (`shown`, `shown_app`, `shown_nothing`), manual signing of
+//! hand-made structures (the issuer refuses what the verifier refuses, so the tests that need those sign
+//! them themselves), and the crafting of raw credentials around an arbitrary payload value.
 #![allow(dead_code)]
 
-use azlin_cbor::{encode, IntMapBuilder, Limits, Value};
+use std::sync::OnceLock;
+
+use azlin_cbor::{encode, IntMapBuilder, Limits, Map, Value};
 use azlin_creds::{
-    AccountGroups, Canonical, Certificate, Credential, CredentialClaims, CredentialIssuer,
-    GrantClaims, NodeTime, SeedSigner, Signer, VerifierNow, VerifyRules, CREDENTIAL_CERT_V1,
-    CREDENTIAL_V2,
+    AccountGroups, Canonical, CertBody, Certificate, Credential, CredentialClaims,
+    CredentialIssuer, GrantClaims, Holder, NodeTime, Scopes, SeedSigner, Shown, SignError,
+    SignOrder, Signer, VerifierNow, VerifyRules, CREDENTIAL_CERT_V1, CREDENTIAL_V2,
 };
-use azlin_keys::{Secret, Span};
+use azlin_keys::{Entropy, EntropyError, Span};
 use azlin_regbase::{
-    AccountId, AnchorSet, CredentialNonce, DeviceId, FamilyId, KeyEpoch, KeyWindow, LeaderTime,
-    MemberId, MetaGroupId, PolicyEpoch, Signature64,
+    document_verifier, new_key_suite, sign_hello_proof, signing_input, AccountId, AnchorSet,
+    CredentialNonce, DeviceId, DocumentKey, Domain, Exporter, FamilyId, HardwareChip, HardwareKey,
+    HardwareKind, HelloFrom, HelloProof, KeyEpoch, KeyWindow, LeaderTime, MemberId, MetaGroupId,
+    PolicyEpoch, SignatureSet, SignerPublic,
 };
 
 /// SplitMix64: the seeded generator of every property test. A failing case prints its seed, and
@@ -81,8 +86,110 @@ pub fn now(secs: u64) -> VerifierNow {
     VerifierNow::trusted(node(secs))
 }
 
-pub fn signer(n: u8) -> SeedSigner {
-    SeedSigner::from_seed(&Secret::from_bytes([n; 32]))
+/// The random bytes of the tests: the same ones for the same seed, so that a signature, and with it a
+/// golden vector, is the same on every machine.
+pub struct Drawn(SplitMix64);
+
+impl Drawn {
+    pub fn new(seed: u64) -> Drawn {
+        Drawn(SplitMix64::new(seed))
+    }
+}
+
+impl Entropy for Drawn {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        for chunk in out.chunks_mut(8) {
+            let word = self.0.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+/// A fresh source of random bytes, always the same one.
+pub fn ent() -> Drawn {
+    Drawn::new(0x0E47)
+}
+
+/// The secret of key `n`: the suite of new keys, then 64 times the byte `n` (one seed of 32 bytes for
+/// each of the two algorithms).
+pub fn secret_of(n: u8) -> Vec<u8> {
+    [new_key_suite().0.to_be_bytes().as_slice(), &[n; 64]].concat()
+}
+
+pub fn document_key(n: u8) -> DocumentKey {
+    DocumentKey::from_secret(&secret_of(n)).expect("64 bytes are the seeds of a key")
+}
+
+/// Key `n` twice: as the `SeedSigner` the issuers get, which signs typed documents only, and as the
+/// bare key, with which a test signs bytes no issuer would sign.
+pub struct TestKey {
+    signer: SeedSigner,
+    key: DocumentKey,
+}
+
+impl TestKey {
+    /// The signature set of any bytes under any domain.
+    pub fn over(&self, domain: &Domain, bytes: &[u8]) -> SignatureSet {
+        self.key
+            .sign(domain, bytes, &mut ent())
+            .expect("a signature")
+    }
+}
+
+impl Signer for TestKey {
+    fn public(&self) -> SignerPublic {
+        self.signer.public()
+    }
+
+    fn sign(&self, order: &SignOrder, ent: &mut dyn Entropy) -> Result<SignatureSet, SignError> {
+        self.signer.sign(order, ent)
+    }
+}
+
+pub fn signer(n: u8) -> TestKey {
+    TestKey {
+        signer: SeedSigner::new(document_key(n)),
+        key: document_key(n),
+    }
+}
+
+/// Whether `sig` is a signature set of `public` over `bytes` under `domain`, asked of the verifier and
+/// not of this crate's own checks.
+pub fn holds(domain: &Domain, bytes: &[u8], public: &SignerPublic, sig: &SignatureSet) -> bool {
+    public
+        .check(&document_verifier(), &signing_input(domain, bytes), sig)
+        .is_ok()
+}
+
+/// The set with one bit of its classical signature changed. It is still a complete set.
+pub fn spoiled(sig: &SignatureSet) -> SignatureSet {
+    with_flipped(sig, 60)
+}
+
+/// The set with the lowest bit of byte `at` changed. Bytes 50 to 113 are the Ed25519 signature, the
+/// bytes from 138 on the ML-DSA one; in between and before them are the header and the two heads.
+pub fn with_flipped(sig: &SignatureSet, at: usize) -> SignatureSet {
+    let mut bytes = sig.as_bytes().to_vec();
+    bytes[at] ^= 0x01;
+    SignatureSet::from_bytes(&bytes).expect("a changed signature is still a complete set")
+}
+
+/// The bytes of a set that holds only one of the two signatures: 0 is the Ed25519 one, 1 the ML-DSA
+/// one. Apart from the missing record it is well formed: the count says 1, the header names the key of
+/// the record that is left.
+pub fn half_of(sig: &SignatureSet, left: usize) -> Vec<u8> {
+    let bytes = sig.as_bytes();
+    let record = if left == 0 {
+        &bytes[26..114]
+    } else {
+        &bytes[114..]
+    };
+    let mut half = bytes[..24].to_vec();
+    half[7..23].copy_from_slice(&record[4..20]);
+    half.extend_from_slice(&1u16.to_be_bytes());
+    half.extend_from_slice(record);
+    half
 }
 
 pub const GROUP: MetaGroupId = MetaGroupId::new(1);
@@ -95,10 +202,74 @@ pub const LIFETIME: u64 = 3_600;
 pub const CERT_FROM: u64 = 50_000;
 pub const CERT_SPAN: u64 = 30 * 86_400;
 
+/// The account, the member and the device of `grant()`, and the app of `app_claims`.
+pub const ACCOUNT: AccountId = AccountId::from_bytes([0x11; 16]);
+pub const MEMBER: MemberId = MemberId::from_bytes([0x22; 16]);
+pub const DEVICE: DeviceId = DeviceId::from_bytes([0x33; 16]);
+
+/// The value that belongs to one connection: every credential of the tests is shown on this one.
+pub static EXPORTER: Exporter = Exporter::from_bytes([0xE7; 64]);
+
+/// The key of the fixture's device.
+pub fn device_key() -> &'static DocumentKey {
+    static KEY: OnceLock<DocumentKey> = OnceLock::new();
+    KEY.get_or_init(|| document_key(31))
+}
+
+/// The key of the fixture's app principal.
+pub fn app_key() -> &'static DocumentKey {
+    static KEY: OnceLock<DocumentKey> = OnceLock::new();
+    KEY.get_or_init(|| document_key(32))
+}
+
+/// What `key` says in `hello` on the connection with `exporter`.
+pub fn hello(from: &HelloFrom, exporter: &Exporter, key: &DocumentKey) -> HelloProof {
+    sign_hello_proof(from, &ACCOUNT, exporter, key, &mut ent()).expect("a proof")
+}
+
+/// The fixture's device shows its credential: its key and its signature over the connection.
+pub fn shown() -> Shown<'static> {
+    static PROOF: OnceLock<HelloProof> = OnceLock::new();
+    Shown {
+        exporter: &EXPORTER,
+        proof: Some(
+            PROOF.get_or_init(|| hello(&HelloFrom::Device(DEVICE), &EXPORTER, device_key())),
+        ),
+    }
+}
+
+/// The fixture's app principal shows its credential.
+pub fn shown_app() -> Shown<'static> {
+    static PROOF: OnceLock<HelloProof> = OnceLock::new();
+    Shown {
+        exporter: &EXPORTER,
+        proof: Some(PROOF.get_or_init(|| hello(&HelloFrom::App(MEMBER), &EXPORTER, app_key()))),
+    }
+}
+
+/// Whoever follows a link shows its credential: no key, no signature.
+pub fn shown_nothing() -> Shown<'static> {
+    Shown {
+        exporter: &EXPORTER,
+        proof: None,
+    }
+}
+
+/// A hardware key whose public half is a real point of the curve (the generator of P-256), so that the
+/// type takes it. The tests of this crate never sign with it; that a chip's signature is accepted is
+/// tested in azlin-regbase, where the check stands.
+pub fn chip_key(chip: HardwareChip) -> HardwareKey {
+    let point = from_hex(
+        "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296\
+         4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+    );
+    HardwareKey::new(HardwareKind::P256, chip, &point).expect("a point of the curve")
+}
+
 /// The keys, the anchors and the certificate of one metadata group.
 pub struct Fixture {
-    pub identity: SeedSigner,
-    pub cred: SeedSigner,
+    pub identity: TestKey,
+    pub cred: TestKey,
     pub anchors: AnchorSet,
     pub cert: Certificate,
     pub rules: VerifyRules,
@@ -146,6 +317,7 @@ pub fn fixture() -> Fixture {
         cred.public(),
         at(CERT_FROM),
         at(CERT_FROM + CERT_SPAN),
+        &mut ent(),
     )
     .expect("the fixture's certificate");
     Fixture {
@@ -183,12 +355,12 @@ pub fn placement() -> FixedGroups {
     FixedGroups::of(&[(grant().account, GROUP)])
 }
 
-/// The claims of a device credential: a device and its family, no scopes.
+/// The claims of a device credential: a device, its family and its key, no scopes.
 pub fn grant() -> GrantClaims {
     GrantClaims {
-        account: AccountId::from_bytes([0x11; 16]),
-        member: MemberId::from_bytes([0x22; 16]),
-        device: Some(DeviceId::from_bytes([0x33; 16])),
+        account: ACCOUNT,
+        member: MEMBER,
+        device: Some(DEVICE),
         family: Some(FamilyId::from_bytes([0x44; 16])),
         policy_epoch: PolicyEpoch::new(3),
         scopes: None,
@@ -196,16 +368,39 @@ pub fn grant() -> GrantClaims {
         expires_at: at(ISSUED + LIFETIME),
         nonce: CredentialNonce::from_bytes([0x55; 16]),
         sso: None,
+        holder: Holder::Key(device_key().public().id()),
+        hardware: None,
     }
+}
+
+/// The same claims for an app principal: no device, no family, the app's key, these scopes.
+pub fn as_app(mut c: CredentialClaims, scopes: Scopes) -> CredentialClaims {
+    c.device = None;
+    c.family = None;
+    c.scopes = Some(scopes);
+    c.holder = Holder::Key(app_key().public().id());
+    c
+}
+
+/// The same claims for a link or a request: no device, no family and no key, these scopes.
+pub fn as_link(mut c: CredentialClaims, scopes: Option<Scopes>) -> CredentialClaims {
+    c.device = None;
+    c.family = None;
+    c.scopes = scopes;
+    c.holder = Holder::WhoeverHasIt;
+    c
 }
 
 /// A credential through the real issuer (the probe and `issue`).
 pub fn issue_fixture() -> (Fixture, Credential) {
     let f = fixture();
     let credential = {
-        let issuer = CredentialIssuer::new(&f.cred, f.cert, &f.anchors, at(ISSUED))
-            .expect("the fixture's issuer");
-        issuer.issue(grant()).expect("the fixture's credential")
+        let issuer =
+            CredentialIssuer::new(&f.cred, f.cert.clone(), &f.anchors, at(ISSUED), &mut ent())
+                .expect("the fixture's issuer");
+        issuer
+            .issue(grant(), &mut ent())
+            .expect("the fixture's credential")
     };
     (f, credential)
 }
@@ -224,45 +419,51 @@ pub fn claims_of(g: GrantClaims) -> CredentialClaims {
         key_epoch: EPOCH,
         nonce: g.nonce,
         sso: g.sso,
+        holder: g.holder,
+        hardware: g.hardware,
     }
 }
 
 /// A credential of arbitrary claims, signed by `cred` and carrying `cert`: what the issuer refuses to
 /// make and the verifier must refuse.
 pub fn signed_credential(
-    cred: &dyn Signer,
-    cert: Certificate,
+    cred: &TestKey,
+    cert: &Certificate,
     claims: CredentialClaims,
 ) -> Credential {
     let payload = claims.canonical_bytes().expect("canonical claims");
-    let sig = cred.sign(&CREDENTIAL_V2, &payload).expect("a signature");
-    Credential::from_parts(claims, cert, sig).expect("a credential")
+    let sig = cred.over(&CREDENTIAL_V2, &payload);
+    Credential::from_parts(claims, cert.clone(), sig).expect("a credential")
 }
 
 /// A certificate of arbitrary fields signed by `identity` over its body (`certify` refuses a window
 /// that is not sane; a verifier must too).
 pub fn signed_cert(
-    identity: &dyn Signer,
+    identity: &TestKey,
     group: MetaGroupId,
     epoch: KeyEpoch,
-    cred_pub: azlin_regbase::PublicKey32,
+    cred_pub: SignerPublic,
     not_before: u64,
     not_after: u64,
 ) -> Certificate {
-    let mut cert = Certificate {
+    let body = CertBody {
         group,
         epoch,
-        cred_pub,
-        identity_pub: identity.public(),
+        cred_pub: &cred_pub,
+        identity: identity.public().id(),
         not_before: at(not_before),
         not_after: at(not_after),
-        identity_sig: Signature64::from_bytes([0u8; 64]),
     };
-    let body = cert.canonical_bytes().expect("the body");
-    cert.identity_sig = identity
-        .sign(&CREDENTIAL_CERT_V1, &body)
-        .expect("a signature");
-    cert
+    let bytes = body.canonical_bytes().expect("the body");
+    Certificate {
+        group,
+        epoch,
+        identity: body.identity,
+        not_before: body.not_before,
+        not_after: body.not_after,
+        identity_sig: identity.over(&CREDENTIAL_CERT_V1, &bytes),
+        cred_pub,
+    }
 }
 
 /// The limits big enough for any hand-made structure of the tests.
@@ -276,23 +477,68 @@ pub const BIG: Limits = Limits {
 
 /// The bytes of a credential around an arbitrary payload VALUE (a map the test built by hand): the
 /// payload is signed by `cred`, the certificate is `cert`.
-pub fn craft_credential(cred: &dyn Signer, cert: &Certificate, payload: &Value) -> Vec<u8> {
+pub fn craft_credential(cred: &TestKey, cert: &Certificate, payload: &Value) -> Vec<u8> {
     let payload_bytes = encode(payload, &BIG).expect("the payload");
-    let sig = cred
-        .sign(&CREDENTIAL_V2, &payload_bytes)
-        .expect("a signature");
+    let sig = cred.over(&CREDENTIAL_V2, &payload_bytes);
+    let cert = cert.to_value().expect("the certificate");
+    wrapped(&payload_bytes, cert, sig.as_bytes())
+}
+
+/// The wrapper of a signed document: the payload, what names or certifies its key, the bytes of the
+/// signature set. A credential, an assertion and an entitlement all have this form.
+pub fn wrapped(payload: &[u8], key: Value, sig: &[u8]) -> Vec<u8> {
     let outer = IntMapBuilder::new()
-        .put(1, Value::Bytes(payload_bytes))
-        .put(2, cert.to_value().expect("the certificate"))
-        .put(3, Value::Bytes(sig.as_bytes().to_vec()))
+        .put(1, Value::Bytes(payload.to_vec()))
+        .put(2, key)
+        .put(3, Value::Bytes(sig.to_vec()))
         .build()
         .expect("the wrapper");
-    encode(&outer, &BIG).expect("the credential")
+    encode(&outer, &BIG).expect("the document")
+}
+
+/// The map `value` with another value under `key`.
+pub fn with_key(value: &Value, key: u64, new: Value) -> Value {
+    let Value::Map(map) = value else {
+        panic!("not a map");
+    };
+    let mut entries: Vec<(Value, Value)> = map.iter().cloned().collect();
+    entries.retain(|(k, _)| *k != Value::Uint(key));
+    entries.push((Value::Uint(key), new));
+    Value::Map(Map::from_entries(entries).expect("a map"))
+}
+
+/// The holder of a credential as the crate writes it: 1 is the holder of a key, with the key's id, 2 is
+/// whoever has the credential.
+pub fn holder_value(holder: &Holder) -> Value {
+    let b = match holder {
+        Holder::Key(id) => IntMapBuilder::new()
+            .put(1, Value::Uint(1))
+            .put(2, Value::Bytes(id.as_bytes().to_vec())),
+        Holder::WhoeverHasIt => IntMapBuilder::new().put(1, Value::Uint(2)),
+    };
+    b.build().expect("a holder")
+}
+
+/// A hardware key as the crate writes it: the kind, the chip, the public key.
+pub fn hardware_value(kind: u64, chip: u64, public: &[u8]) -> Value {
+    IntMapBuilder::new()
+        .put(1, Value::Uint(kind))
+        .put(2, Value::Uint(chip))
+        .put(3, Value::Bytes(public.to_vec()))
+        .build()
+        .expect("a hardware key")
 }
 
 /// The payload map of a credential's claims, key by key as the crate writes it (the keys are part of
 /// the wire form; the vectors pin them).
 pub fn payload_map(c: &CredentialClaims) -> IntMapBuilder {
+    payload_map_without_holder(c)
+        .put(13, holder_value(&c.holder))
+        .crit(&[13])
+}
+
+/// The same without the claim that says who may use the credential.
+pub fn payload_map_without_holder(c: &CredentialClaims) -> IntMapBuilder {
     let mut b = IntMapBuilder::new()
         .put(1, Value::Bytes(c.account.as_bytes().to_vec()))
         .put(2, Value::Bytes(c.member.as_bytes().to_vec()));

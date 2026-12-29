@@ -37,7 +37,14 @@ fn claims() -> AssertionClaims {
 }
 
 fn issuer_of(f: &Fixture) -> AssertionIssuer<'_> {
-    AssertionIssuer::new(&f.cred, f.cert, &f.anchors, at(ISSUED_A)).expect("the probe verifies")
+    AssertionIssuer::new(
+        &f.cred,
+        f.cert.clone(),
+        &f.anchors,
+        at(ISSUED_A),
+        &mut ent(),
+    )
+    .expect("the probe verifies")
 }
 
 fn verdict(f: &Fixture, a: &Assertion, secs: u64) -> Result<(), AssertError> {
@@ -48,18 +55,15 @@ fn verdict(f: &Fixture, a: &Assertion, secs: u64) -> Result<(), AssertError> {
 fn signed(f: &Fixture, c: AssertionClaims) -> Assertion {
     use azlin_creds::{Canonical, MEMBER_ASSERT_V1};
     let payload = c.canonical_bytes().expect("canonical claims");
-    let sig = f
-        .cred
-        .sign(&MEMBER_ASSERT_V1, &payload)
-        .expect("a signature");
-    Assertion::from_parts(c, f.cert, sig).expect("an assertion")
+    let sig = f.cred.over(&MEMBER_ASSERT_V1, &payload);
+    Assertion::from_parts(c, f.cert.clone(), sig).expect("an assertion")
 }
 
 #[test]
 fn s9e_07_an_assertion_round_trips() {
     let f = fixture();
     let issuer = issuer_of(&f);
-    let assertion = issuer.issue(claims()).expect("an assertion");
+    let assertion = issuer.issue(claims(), &mut ent()).expect("an assertion");
     let verified = verify_assertion(
         &assertion,
         &f.anchors,
@@ -120,7 +124,7 @@ fn s9e_07_an_assertion_lives_ten_minutes_at_most() {
     let mut c = claims();
     c.expires = at(ISSUED_A + TEN_MINUTES + 1);
     assert_eq!(
-        issuer.issue(c).err(),
+        issuer.issue(c, &mut ent()).err(),
         Some(IssueError::AssertionClaims(AssertError::LifetimeTooLong))
     );
 }
@@ -183,7 +187,7 @@ fn s9e_07_the_issuer_sorts_and_deduplicates_the_groups() {
         group_id(5),
         group_id(1),
     ];
-    let assertion = issuer.issue(c).expect("an assertion");
+    let assertion = issuer.issue(c, &mut ent()).expect("an assertion");
     assert_eq!(
         assertion.claims().groups,
         vec![group_id(1), group_id(5), group_id(9)]
@@ -199,7 +203,7 @@ fn s9e_07_the_issuer_sorts_and_deduplicates_the_groups() {
         .collect();
     assert_eq!(c.groups.len(), MAX_GROUPS + 1);
     assert_eq!(
-        issuer.issue(c).err(),
+        issuer.issue(c, &mut ent()).err(),
         Some(IssueError::AssertionClaims(AssertError::Malformed))
     );
 }
@@ -220,17 +224,9 @@ fn craft(f: &Fixture, groups: Vec<Value>) -> Vec<u8> {
         .build()
         .expect("a payload");
     let payload_bytes = encode(&payload, &BIG).expect("the payload");
-    let sig = f
-        .cred
-        .sign(&MEMBER_ASSERT_V1, &payload_bytes)
-        .expect("a signature");
-    let outer = IntMapBuilder::new()
-        .put(1, Value::Bytes(payload_bytes))
-        .put(2, f.cert.to_value().expect("the certificate"))
-        .put(3, Value::Bytes(sig.as_bytes().to_vec()))
-        .build()
-        .expect("the wrapper");
-    encode(&outer, &BIG).expect("the assertion")
+    let sig = f.cred.over(&MEMBER_ASSERT_V1, &payload_bytes);
+    let cert = f.cert.to_value().expect("the certificate");
+    wrapped(&payload_bytes, cert, sig.as_bytes())
 }
 
 fn id_value(n: u8) -> Value {
@@ -408,14 +404,13 @@ fn s9e_07_the_chain_and_the_clock_apply_to_assertions_too() {
         use azlin_creds::Canonical;
         forged.canonical_bytes().expect("bytes")
     };
-    let sig = signer(8)
-        .sign(&azlin_creds::MEMBER_ASSERT_V1, &payload)
-        .expect("a signature");
-    let bad = Assertion::from_parts(forged, f.cert, sig).expect("an assertion");
+    let sig = signer(8).over(&azlin_creds::MEMBER_ASSERT_V1, &payload);
+    let bad = Assertion::from_parts(forged, f.cert.clone(), sig).expect("an assertion");
     assert_eq!(verdict(&f, &bad, ISSUED_A), Err(AssertError::BadSignature));
     // A credential's signature is not an assertion's: the same payload cannot be moved between them.
     let (_, credential) = issue_fixture();
-    let swapped = Assertion::from_parts(claims(), f.cert, *credential.signature()).expect("built");
+    let swapped = Assertion::from_parts(claims(), f.cert.clone(), credential.signature().clone())
+        .expect("built");
     assert_eq!(
         verdict(&f, &swapped, ISSUED_A),
         Err(AssertError::BadSignature)
@@ -425,11 +420,25 @@ fn s9e_07_the_chain_and_the_clock_apply_to_assertions_too() {
 #[test]
 fn s9e_10_an_assertion_issuer_exists_only_after_the_probe_verified() {
     let f = fixture();
-    assert!(AssertionIssuer::new(&f.cred, f.cert, &f.anchors, at(ISSUED_A)).is_ok());
+    assert!(AssertionIssuer::new(
+        &f.cred,
+        f.cert.clone(),
+        &f.anchors,
+        at(ISSUED_A),
+        &mut ent()
+    )
+    .is_ok());
     let failed = |e: AssertError| Some(IssuerError::ProbeFailed(ProbeFailure::Assertion(e)));
     // A window that does not cover the moment.
     assert_eq!(
-        AssertionIssuer::new(&f.cred, f.cert, &f.anchors, at(CERT_FROM - 1)).err(),
+        AssertionIssuer::new(
+            &f.cred,
+            f.cert.clone(),
+            &f.anchors,
+            at(CERT_FROM - 1),
+            &mut ent()
+        )
+        .err(),
         failed(AssertError::CertWindow)
     );
     // A certificate signed by an identity key the anchors do not know.
@@ -442,21 +451,36 @@ fn s9e_10_an_assertion_issuer_exists_only_after_the_probe_verified() {
         CERT_FROM + CERT_SPAN,
     );
     assert_eq!(
-        AssertionIssuer::new(&f.cred, foreign, &f.anchors, at(ISSUED_A)).err(),
+        AssertionIssuer::new(
+            &f.cred,
+            foreign.clone(),
+            &f.anchors,
+            at(ISSUED_A),
+            &mut ent()
+        )
+        .err(),
         failed(AssertError::UnknownIdentity)
     );
     // A signer that is not the certified key.
     assert_eq!(
-        AssertionIssuer::new(&signer(77), f.cert, &f.anchors, at(ISSUED_A)).err(),
+        AssertionIssuer::new(
+            &signer(77),
+            f.cert.clone(),
+            &f.anchors,
+            at(ISSUED_A),
+            &mut ent()
+        )
+        .err(),
         failed(AssertError::BadSignature)
     );
     // Anchors that know no identity key.
     assert_eq!(
         AssertionIssuer::new(
             &f.cred,
-            f.cert,
+            f.cert.clone(),
             &azlin_regbase::AnchorSet::empty(),
-            at(ISSUED_A)
+            at(ISSUED_A),
+            &mut ent()
         )
         .err(),
         failed(AssertError::UnknownIdentity)
@@ -502,7 +526,7 @@ fn s9e_02_any_changed_assertion_field_breaks_the_signature() {
         mutate(&mut changed);
         assert_ne!(changed, claims(), "{field}: the mutation changes nothing");
         let installed = changed.account;
-        let forged = Assertion::from_parts(changed, f.cert, *original.signature())
+        let forged = Assertion::from_parts(changed, f.cert.clone(), original.signature().clone())
             .expect("the changed claims encode");
         // The service is installed for the CHANGED account, so that the account check does not hide
         // the signature check for that one field.
@@ -525,13 +549,12 @@ fn s9e_02_any_changed_assertion_field_breaks_the_signature() {
 #[test]
 fn s9e_08_an_assertions_signature_is_for_its_domain_only() {
     use azlin_creds::{Canonical, ALL_DOMAINS, MEMBER_ASSERT_V1};
-    use azlin_keys::sign::verify;
     let f = fixture();
     let a = signed(&f, claims());
     let payload = claims().canonical_bytes().expect("bytes");
     assert_eq!(payload, a.payload());
     for domain in ALL_DOMAINS {
-        let ok = verify(domain, &payload, &f.cert.cred_pub, a.signature()).is_ok();
+        let ok = holds(domain, &payload, &f.cert.cred_pub, a.signature());
         assert_eq!(ok, *domain == MEMBER_ASSERT_V1, "under {domain:?}");
     }
     assert_eq!(<AssertionClaims as Canonical>::DOMAIN, MEMBER_ASSERT_V1);

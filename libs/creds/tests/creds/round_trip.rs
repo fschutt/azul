@@ -4,7 +4,7 @@
 
 use azlin_creds::{
     verify_credential, verify_credential_bytes, AppPerms, AppScope, Credential, CredentialIssuer,
-    LinkRef, Scope, Scopes, SsoClaim,
+    Holder, LinkRef, Scope, Scopes, SsoClaim,
 };
 use azlin_regbase::{SmallText, SpaceId};
 
@@ -13,8 +13,15 @@ use crate::support::*;
 #[test]
 fn s9e_01_a_device_credential_round_trips() {
     let (f, credential) = issue_fixture();
-    let verified = verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules)
-        .expect("the credential verifies");
+    let verified = verify_credential(
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules,
+    )
+    .expect("the credential verifies");
     let g = grant();
     assert_eq!(verified.account(), g.account);
     assert_eq!(verified.member(), g.member);
@@ -27,6 +34,8 @@ fn s9e_01_a_device_credential_round_trips() {
     assert_eq!(verified.key_epoch(), EPOCH, "stamped from the certificate");
     assert_eq!(verified.nonce(), g.nonce);
     assert!(verified.sso().is_none());
+    assert_eq!(verified.holder(), g.holder);
+    assert_eq!(verified.hardware(), None);
     assert_eq!(verified.group(), GROUP);
     assert_eq!(verified.claims(), credential.claims());
 }
@@ -53,10 +62,21 @@ fn s9e_01_an_app_principals_credential_round_trips_with_scopes_and_sso() {
     g.family = None;
     g.scopes = Some(scopes.clone());
     g.sso = Some(sso.clone());
-    let issuer = CredentialIssuer::new(&f.cred, f.cert, &f.anchors, at(ISSUED)).expect("issuer");
-    let credential = issuer.issue(g.clone()).expect("an app credential");
-    let verified = verify_credential(&credential, &f.anchors, &placement(), now(ISSUED), &f.rules)
-        .expect("verifies");
+    g.holder = Holder::Key(app_key().public().id());
+    let issuer = CredentialIssuer::new(&f.cred, f.cert.clone(), &f.anchors, at(ISSUED), &mut ent())
+        .expect("issuer");
+    let credential = issuer
+        .issue(g.clone(), &mut ent())
+        .expect("an app credential");
+    let verified = verify_credential(
+        &credential,
+        &shown_app(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules,
+    )
+    .expect("verifies");
     assert_eq!(verified.device(), None);
     assert_eq!(verified.family(), None);
     assert_eq!(verified.scopes(), Some(&scopes));
@@ -75,8 +95,15 @@ fn s9e_01_the_wire_form_round_trips_byte_for_byte() {
         bytes,
         "a credential read from bytes writes the same bytes"
     );
-    let verified = verify_credential_bytes(&bytes, &f.anchors, &placement(), now(ISSUED), &f.rules)
-        .expect("the bytes verify");
+    let verified = verify_credential_bytes(
+        &bytes,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        now(ISSUED),
+        &f.rules,
+    )
+    .expect("the bytes verify");
     assert_eq!(verified.account(), grant().account);
 }
 
@@ -84,6 +111,9 @@ fn s9e_01_the_wire_form_round_trips_byte_for_byte() {
 fn s9e_01_a_certificate_round_trips_through_its_own_bytes() {
     let f = fixture();
     let bytes = f.cert.encode().expect("encodes");
-    assert_eq!(azlin_creds::Certificate::decode(&bytes), Ok(f.cert));
+    assert_eq!(
+        azlin_creds::Certificate::decode(&bytes).as_ref(),
+        Ok(&f.cert)
+    );
     azlin_creds::verify_cert(&f.cert, &f.anchors).expect("the fixture's certificate verifies");
 }
