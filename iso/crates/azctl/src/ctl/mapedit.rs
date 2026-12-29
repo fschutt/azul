@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use azlin_proto::placement::gate::{self, GateRefusal, Stopped};
 use azlin_proto::placement::map::{
-    ClusterMap, DcId, Disk, DiskId, DiskState, Founding, Rule, ServerId, MAX_RELAX, MAX_TEXT,
-    MAX_WEIGHT_MILLI,
+    ClusterMap, DcId, Disk, DiskId, DiskState, Founding, Rule, ServerId, ServerState, MAX_RELAX,
+    MAX_TEXT, MAX_WEIGHT_MILLI,
 };
 use azlin_proto::placement::names::{MapHash, RootId, NAME_BYTES};
 use azlin_proto::placement::sign::map_hash;
@@ -706,6 +706,17 @@ pub fn changes(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<Change
             });
             continue;
         };
+        match (before_it.state, s.state) {
+            (ServerState::Member, ServerState::Removed) => {
+                out.push(Change::ServerLeaves {
+                    name: s.name.clone(),
+                });
+                continue;
+            }
+            (ServerState::Removed, ServerState::Removed) => continue,
+            // no server takes a map in which a removed one is back: the plan refuses it
+            (_, ServerState::Member) => {}
+        }
         if (
             &before_it.name,
             &before_it.cluster_addr,
@@ -722,16 +733,6 @@ pub fn changes(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<Change
             .filter(|k| k.state != DiskState::Out)
             .collect();
         let after_live: Vec<&&Disk> = disks.iter().filter(|k| k.state != DiskState::Out).collect();
-        let changed = |k: &Disk| {
-            old.disk(k.id)
-                .is_none_or(|o| o.state != k.state || o.weight_milli != k.weight_milli)
-        };
-        if !before.is_empty() && after_live.is_empty() && disks.iter().any(|k| changed(k)) {
-            out.push(Change::ServerLeaves {
-                name: s.name.clone(),
-            });
-            continue;
-        }
         let drains = before.iter().any(|k| k.state == DiskState::In)
             && !after_live.is_empty()
             && after_live.iter().all(|k| k.state == DiskState::Draining)

@@ -1345,16 +1345,17 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         return;
     };
     let disks_in = m.disks.iter().filter(|d| d.state == "in").count();
+    let spread = m.rule();
     let rule = t_args(
         "azctl-servers-rule",
         &[
             ("cluster", Arg::from(&m.cluster)),
             ("total", Arg::from(azctl::api::SHARDS)),
-            ("dc", Arg::from(u32::from(m.rule.max_per_dc))),
-            ("server", Arg::from(u32::from(m.rule.max_per_server))),
+            ("dc", Arg::from(u32::from(spread.max_per_dc))),
+            ("server", Arg::from(u32::from(spread.max_per_server))),
         ],
     );
-    let (disk, server, dc) = survives(m.rule.max_per_server, m.rule.max_per_dc, m.servers.len(), m.dcs.len());
+    let (disk, server, dc) = survives(spread.max_per_server, spread.max_per_dc, m.servers.len(), m.dcs.len());
     let yes = |b: bool| {
         if b {
             badge(tr("azctl-word-yes"), Tone::Ok)
@@ -1381,7 +1382,7 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ("azctl-servers-survives-dc", yes(dc)),
                 (
                     "azctl-capacity-next-step",
-                    text(growth_next(m.rule.max_per_server, m.rule.max_per_dc, m.servers.len(), m.dcs.len())),
+                    text(growth_next(spread.max_per_server, spread.max_per_dc, m.servers.len(), m.dcs.len())),
                 ),
             ]),
             form_row(vec![
