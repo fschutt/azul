@@ -132,9 +132,10 @@ fn the_keys_a_node_trusts_are_in_its_node_toml_before_it_starts() {
     with_a_door.native = Some(native_of(false, 0).0);
     std::fs::write(&path, with_a_door.to_toml()).unwrap();
     for dev in [trusted(1), trusted(2), DevJson::default()] {
-        before_the_start(&path, &dev, Some(1 << 30)).unwrap();
+        let size = Some(azlin_proto::units::ByteSize::gib(1));
+        before_the_start(&path, &dev, size).unwrap();
         let mut expected = with_a_door.clone();
-        expected.dev.disk_total_bytes = Some(azlin_proto::units::ByteSize::new(1 << 30));
+        expected.dev.disk_total_bytes = size;
         expected.native.as_mut().unwrap().anchors = dev.native_anchors;
         expected.map.root = dev.map_root;
         assert_eq!(read().to_toml(), expected.to_toml());

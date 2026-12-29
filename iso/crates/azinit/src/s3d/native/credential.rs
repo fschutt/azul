@@ -277,7 +277,7 @@ fn window(
     from: UnixSecs,
     until: Option<UnixSecs>,
 ) -> Result<KeyWindow, NoAnchors> {
-    let public = SignerPublic::from_bytes(key.as_bytes()).map_err(|why| NoAnchors::Key {
+    let public = SignerPublic::from_bytes(key.raw()).map_err(|why| NoAnchors::Key {
         list,
         number: at.saturating_add(1),
         why,

@@ -74,7 +74,13 @@ pub fn alive(pid: u32) -> bool {
 /// Whether `pid`, a process of this user, has ended and waits for its parent to collect it.
 #[cfg(target_os = "linux")]
 fn ended_and_uncollected(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| ended_in(&stat))
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => ended_in(&stat),
+        // its parent collected it since `kill` answered
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        // `kill` has just said that it is there, and a file that does not read says nothing against it
+        Err(_) => false,
+    }
 }
 
 /// Field 3 of /proc/<pid>/stat (`state`): `Z` is a zombie, `X` a process that is just going.
