@@ -295,12 +295,13 @@ def run_check(path, seconds=6):
     return f"exited {p.returncode} before {seconds}s: {(err[-1] if err else '')[:160]}"
 
 
-def check_windows_imports(path, leg):
-    """What is wrong with the libraries that a Windows program loads before its first line; "" when they all come from the folder of Windows."""
+def check_windows_imports(path, leg, flag_counts=True):
+    """What is wrong with the libraries that a Windows program loads before its first line; "" when they all come from the folder of Windows.
+    `flag_counts`: the word of the linker is enough (an app with a window needs many libraries); azci keeps its list short instead."""
     if leg != "windows":
         return ""
     try:
-        lines, is_good = windows_imports.check(path, flag_counts=True)
+        lines, is_good = windows_imports.check(path, flag_counts)
     except (OSError, windows_imports.NotAProgram) as e:
         return f"the import list of {path.name} could not be read: {e}"
     return "" if is_good else " ".join(line.strip() for line in lines)[:300]
@@ -337,7 +338,8 @@ def stage_azci(job, leg, target, env, deployment_target):
     shutil.copy2(exe, dst)
     os.chmod(dst, 0o755)
     strip_binary(dst, leg)
-    problem = release_keys.missing(dst, env[release_keys.VARIABLES[0]]) or check_macos_binary(dst, leg, deployment_target)
+    problem = release_keys.missing(dst, env[release_keys.VARIABLES[0]]) or check_macos_binary(dst, leg, deployment_target) or \
+        check_windows_imports(dst, leg, flag_counts=False)
     if problem:
         dst.unlink()
         return None, problem

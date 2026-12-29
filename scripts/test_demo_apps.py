@@ -1438,6 +1438,21 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(demo_build.desktop_command(app, "t", [])[:2], ["cargo", "build"])
         self.assertNotIn("--", demo_build.desktop_command(app, "t", []))
 
+    def test_a_windows_program_that_would_load_a_library_from_beside_it_is_not_staged(self):
+        import test_windows_imports as made  # noqa: E402
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "AzX-windows.exe"
+            path.write_bytes(made.program({"KERNEL32.dll": ["ExitProcess"], "dwmapi.dll": ["DwmFlush"]}))
+            self.assertIn("dwmapi.dll: DwmFlush", demo_build.check_windows_imports(path, "windows"))
+            self.assertEqual(demo_build.check_windows_imports(path, "linux"), "")
+            path.write_bytes(made.program({"dwmapi.dll": ["DwmFlush"]}, load_flag=0x800))
+            self.assertEqual(demo_build.check_windows_imports(path, "windows"), "")
+            self.assertIn("dwmapi.dll", demo_build.check_windows_imports(path, "windows", flag_counts=False))
+            path.write_bytes(b"no program")
+            self.assertIn("could not be read", demo_build.check_windows_imports(path, "windows"))
+        # the other script that makes a program for Windows asks the same question
+        self.assertIn("scripts/ci/windows_imports.py", (demo_apps.ROOT / "libs/azproxy/build-release.sh").read_text(encoding="utf-8"))
+
     def test_the_app_of_a_macos_program_holds_the_library_of_its_on_device_ai(self):
         app = next(a for a in demo_apps.load()["app"] if a["package"] == "AzMail")
         with tempfile.TemporaryDirectory() as d, mock.patch.object(app_bundle.shutil, "which", lambda name: "/bin/true"), \
