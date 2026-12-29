@@ -84,9 +84,13 @@ fn file_of(day: i64) -> String {
 impl Log {
     /// Opens the log and forgets what is older than 90 days.
     pub fn open(store: &Path, about: Value) -> Result<Log, String> {
+        Log::open_at(store, about, crate::clock::now_ms())
+    }
+
+    fn open_at(store: &Path, about: Value, now: u64) -> Result<Log, String> {
         let folder = folder(store);
         crate::private::make_folder(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
-        let oldest = file_of(day_of(crate::clock::now_ms()) - DAYS);
+        let oldest = file_of(day_of(now) - DAYS);
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.len() == oldest.len() && name.ends_with(".jsonl") && name < oldest {
@@ -98,6 +102,11 @@ impl Log {
 
     /// Writes a line. An error is one of the job: what a secret did is known, or the job does not go on.
     pub fn write(&self, line: &Line<'_>) -> Result<(), String> {
+        self.write_at(line, crate::clock::now_ms())
+    }
+
+    /// Writes a line into the file of the day of `now`, in milliseconds since 1970: 14 November 2023 goes into `2023-11-14.jsonl`.
+    fn write_at(&self, line: &Line<'_>, now: u64) -> Result<(), String> {
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         let bad = matches!(line.verdict, Verdict::Refused | Verdict::Stopped);
         *written += 1;
@@ -107,7 +116,6 @@ impl Log {
                 return if line.secrets.is_empty() { Ok(()) } else { Err("the job has sent its secrets too often".to_string()) };
             }
         }
-        let now = crate::clock::now_ms();
         let short = |text: &str| crate::textfmt::cut(&text.replace(char::is_control, "?"), MOST_TEXT);
         let mut out = self.about.clone();
         for (key, value) in [
