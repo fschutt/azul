@@ -46,7 +46,6 @@ temp-dir 1 apps/drive/src/ui_sidebar.rs
 temp-dir 1 apps/erp/src/ui/share_test.rs
 temp-dir 1 apps/mail/src/ui_compose.rs
 temp-dir 6 apps/maps/src/route.rs
-temp-dir 1 apps/meet/src/data_tree.rs
 temp-dir 2 apps/meet/src/record_run_test.rs
 temp-dir 1 apps/meet/src/record_tape_test.rs
 temp-dir 1 apps/meet/src/write_notes_local_test.rs
@@ -93,7 +92,6 @@ temp-dir 1 apps/show/src/storage_test.rs
 temp-dir 1 apps/show/src/template_store_test.rs
 temp-dir 1 apps/videocut/src/store_tests.rs
 temp-dir 1 apps/workspace/src/ws_ci_test.rs
-temp-dir 1 apps/workspace/src/ws_e2e.rs
 temp-dir 1 apps/workspace/src/ws_groups_file_test.rs
 temp-dir 1 apps/workspace/src/ws_move_fakes_test.rs
 temp-dir 1 apps/workspace/src/ws_times_test.rs
@@ -115,7 +113,6 @@ temp-dir 2 dll/src/desktop/extra/speech/builtin/builtin_test.rs
 temp-dir 1 dll/src/desktop/extra/speech/builtin/engine_test.rs
 temp-dir 1 dll/src/desktop/extra/speech/builtin/model_test.rs
 temp-dir 2 dll/src/desktop/extra/speech/session_test.rs
-temp-dir 1 dll/src/desktop/extra/sqlite/mod.rs
 temp-dir 2 dll/src/desktop/extra/video_codec/provision_test.rs
 temp-dir 1 dll/src/desktop/extra/zip/mod.rs
 temp-dir 1 dll/src/desktop/font_cache_guard_test.rs
@@ -125,7 +122,6 @@ temp-dir 1 dll/src/desktop/shader_cache_test.rs
 temp-dir 1 dll/src/desktop/shell2/common/gles_host_test.rs
 temp-dir 1 dll/src/desktop/shell2/linux/system_icons.rs
 temp-dir 1 dll/src/desktop/shell2/linux/system_style_test.rs
-temp-dir 1 dll/src/e2e_web_runner.rs
 temp-dir 1 dll/src/web/lift_settings.rs
 temp-dir 1 dll/tests/android_build_script_names_its_linker.rs
 temp-dir 1 dll/tests/font_cache_regression.rs
@@ -140,7 +136,6 @@ temp-dir 1 doc/src/docgen/widgets/snippets_check_test.rs
 temp-dir 5 doc/src/gene2e.rs
 temp-dir 1 doc/src/process_env.rs
 temp-dir 1 examples/rust/src/http_zip_demo.rs
-temp-dir 1 iso/crates/azctl/src/ctl/fleet.rs
 temp-dir 1 iso/crates/azctl/src/ctl/secrets.rs
 temp-dir 3 iso/crates/azctl/src/ctl/setup_tests.rs
 temp-dir 1 iso/crates/azctl/src/ctl/statedir.rs
@@ -161,7 +156,6 @@ temp-dir 1 layout/src/cpurender/pixmap.rs
 temp-dir 1 layout/src/desktop/dialogs.rs
 temp-dir 1 layout/src/desktop/dialogs_export_test.rs
 temp-dir 1 layout/src/desktop/file_picker.rs
-temp-dir 1 layout/src/dialogs/report_problem.rs
 temp-dir 1 layout/src/documents_test.rs
 temp-dir 1 layout/src/e2e/file_assert_tests.rs
 temp-dir 1 layout/src/e2e/files_ops_tests.rs
@@ -178,18 +172,16 @@ temp-dir 1 layout/src/open_inbox_test.rs
 temp-dir 1 layout/src/places_store_test.rs
 temp-dir 1 layout/src/ranged_download_test.rs
 temp-dir 1 layout/src/solver3/getters.rs
-temp-dir 2 layout/src/telemetry/mod.rs
+temp-dir 1 layout/src/telemetry/mod.rs
 temp-dir 3 layout/src/telemetry/queue.rs
 temp-dir 2 layout/src/telemetry/sharedconfig.rs
-temp-dir 7 layout/src/updater.rs
-temp-dir 1 layout/src/updater_settings_test.rs
+temp-dir 6 layout/src/updater.rs
 temp-dir 1 layout/src/updater_store_test.rs
 temp-dir 1 layout/src/widgets/map/disk_cache_tests.rs
 temp-dir 2 layout/src/zip.rs
 temp-dir 1 layout/tests/rice_styles_the_window.rs
 temp-dir 1 layout/tests/the_layout_of_a_broad_corpus_matches_its_golden_dumps.rs
 temp-dir 1 layout/tests/user_icon_rules_follow_the_theme_chain.rs
-temp-dir 1 libs/app-release/src/bin/azlin_release.rs
 temp-dir 3 libs/appkit-config/src/azlin_config.rs
 temp-dir 3 libs/appkit/src/arrive_test.rs
 temp-dir 1 libs/appkit/src/safe_write_test.rs
