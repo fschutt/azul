@@ -54,8 +54,12 @@ pub struct Made {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Data {
     None,
-    /// From sector [`DATA_START_SECTOR`] to the end of the disk.
-    ToTheEnd,
+    /// A new one, from sector [`DATA_START_SECTOR`] to the end of the disk. It has to be at least this long, in bytes.
+    Fresh {
+        least: u64,
+    },
+    /// The one that lies there already, however long it is.
+    Kept,
 }
 
 /// Why there is no table for this disk.
@@ -154,13 +158,19 @@ impl Table {
                 &u32::try_from(last_sector).unwrap_or(u32::MAX).to_le_bytes(),
             );
         }
-        let data = match data {
+        // both ends of a partition are looked at for zeros, each 1 MiB
+        let ends = 2 << 20;
+        let least = match data {
             Data::None => None,
-            Data::ToTheEnd => {
+            Data::Fresh { least } => Some(least.max(ends)),
+            Data::Kept => Some(ends),
+        };
+        let data = match least {
+            None => None,
+            Some(least) => {
                 let entry = 2 * S + DATA_AT * ENTRY;
                 let is_free = first[entry..entry + ENTRY].iter().all(|byte| *byte == 0);
-                // both of its ends are looked at for zeros, each 1 MiB
-                let has_room = DATA_START_SECTOR + 2 * (1 << 20) / SECTOR <= last_usable + 1;
+                let has_room = DATA_START_SECTOR + least.div_ceil(SECTOR) <= last_usable + 1;
                 if !is_free || self.end >= DATA_START_SECTOR || !has_room {
                     return Err(NoTable::NoRoomForData);
                 }

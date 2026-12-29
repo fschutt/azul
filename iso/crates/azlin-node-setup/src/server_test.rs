@@ -1,12 +1,12 @@
 //! The orders, each with what could make it destroy the wrong thing.
 
-use azlin_orders::{Ended, Part, Refusal};
+use azlin_orders::{Ended, Part, Refusal, Unsure};
 
 use super::{
     bed::{esp, image, pack, raid, settings, xfs, Bed, CODE, LONG, MIB, NODE, START},
     *,
 };
-use crate::SettingsNo;
+use crate::{Array, SettingsNo, Unfit, Volume};
 
 fn image_id() -> Digest {
     Digest::of(&pack(&image()))
@@ -20,11 +20,18 @@ fn restart(bed: &Bed) -> Ended<Done, No> {
     bed.owned.own(Order::Restart { image: image_id() })
 }
 
-fn clear(bed: &Bed, disk: &DiskId, old_node: OldNode, stop: &[Array]) -> Ended<Done, No> {
+fn clear(bed: &Bed, disk: &DiskId, old_node: OldNode, stop: &[Use]) -> Ended<Done, No> {
     bed.owned.own(Order::ClearDisk {
         disk: disk.clone(),
         old_node,
         stop: stop.to_vec(),
+    })
+}
+
+fn written() -> Ended<Done, No> {
+    Ended::Done(Done::Written {
+        bytes: 5 * MIB,
+        others: vec![],
     })
 }
 
@@ -56,10 +63,7 @@ fn an_image_is_written_and_compared_and_then_the_server_starts() {
     let bed = two("write-good");
     let (disk, before) = (bed.id("S2"), old(&bed));
     assert_eq!(restart(&bed), nothing_written());
-    assert_eq!(
-        bed.write_image(&disk, Rest::Fresh),
-        Ended::Done(Done::Written { bytes: 5 * MIB })
-    );
+    assert_eq!(bed.write_image(&disk, Rest::Fresh), written());
     let written = bed.bytes("sdb", 0, 5 << 20);
     // the table is the one for this disk, and all behind it is the image
     assert!(written[34 * 512..] == image()[34 * 512..]);
@@ -160,19 +164,25 @@ fn a_disk_is_written_only_when_it_is_the_one_that_the_person_saw() {
     );
 }
 
+/// The number alone could mean the disk with the data of a customer.
 #[test]
-fn two_disks_with_one_number_are_none() {
+fn two_disks_with_one_number_are_named_with_their_places() {
     let bed = two("write-twins");
-    let disk = bed.id("S2");
+    let (disk, before) = (bed.id("S2"), old(&bed));
     bed.write("sys/block/sda/serial", "S2");
-    assert_eq!(
-        bed.write_image(&disk, Rest::Unused),
-        Ended::No(No::TwoDisks)
-    );
-    assert_eq!(
-        clear(&bed, &disk, OldNode::None, &[]),
-        Ended::No(No::TwoDisks)
-    );
+    let both = |disk: &DiskId, why: No| {
+        assert_eq!(bed.write_image(disk, Rest::Unused), Ended::No(why.clone()));
+        assert_eq!(clear(&bed, disk, OldNode::None, &[]), Ended::No(why));
+    };
+    both(&disk, No::NoSuchDisk);
+    let disk = bed.list().remove(1).id;
+    assert!(matches!(disk.identity, Identity::Shared { .. }));
+    let start = std::fs::read_to_string(bed.at(START)).unwrap();
+    bed.write(START, "another-start");
+    both(&disk, No::OtherStart);
+    bed.write(START, start.trim());
+    assert_eq!(bed.write_image(&disk, Rest::Unused), written());
+    assert_eq!(old(&bed), before, "the other disk is as it was");
 }
 
 /// Most disks of rented virtual servers have no serial number.
@@ -384,7 +394,7 @@ fn on_the_disk(bed: &Bed, clusters: &[u32]) -> Vec<u8> {
 }
 
 #[test]
-fn the_settings_come_over_the_two_files_and_change_nothing_else() {
+fn the_settings_come_over_their_file_and_change_nothing_else() {
     let bed = two("settings-good");
     assert_eq!(give(&bed), nothing_written());
     assert!(matches!(
@@ -397,11 +407,7 @@ fn the_settings_come_over_the_two_files_and_change_nothing_else() {
         azlin_proto::node_json::read(&on_the_disk(&bed, &esp::NODE)),
         Ok(azlin_proto::node_json::Given::Here(settings()))
     );
-    let menu = String::from_utf8(on_the_disk(&bed, &esp::MENU)).unwrap();
-    let line = "cmdline: console=tty0 console=ttyS1,115200 panic=10";
-    assert_eq!(menu.matches(line).count(), 2, "{menu}");
-    let files: Vec<usize> = [&esp::NODE[..], &esp::MENU]
-        .concat()
+    let file: Vec<usize> = esp::NODE
         .iter()
         .map(|cluster| (2 << 20) + esp::Esp::at(*cluster))
         .collect();
@@ -409,7 +415,7 @@ fn the_settings_come_over_the_two_files_and_change_nothing_else() {
     let changed = (0..before.len())
         .step_by(512)
         .filter(|at| before[*at..at + 512] != after[*at..at + 512])
-        .find(|at| !files.contains(at));
+        .find(|at| !file.contains(at));
     assert_eq!(changed, None);
 }
 
@@ -476,13 +482,15 @@ fn settings_that_did_not_reach_the_disk_start_no_server() {
 
     // from here on each is refused before the first byte
     let before = bed.bytes("sdb", 0, 5 << 20);
-    let mut order = bed.settings_for(image_id());
-    if let Order::FirstSettings { consoles, .. } = &mut order {
-        consoles.clear();
-    }
+    let mut long = settings();
+    long.dns = vec!["2001:db8:1:2:3:4:5:6".parse().unwrap(); 200];
+    let order = Order::FirstSettings {
+        image: image_id(),
+        node: long,
+    };
     assert_eq!(
         bed.owned.own(order),
-        Ended::No(No::Settings(SettingsNo::Consoles))
+        Ended::No(No::Settings(SettingsNo::TooLong))
     );
     bed.mounts(&["9:02 / /mnt rw - vfat /dev/sdb2 rw"]);
     assert!(matches!(give(&bed), Ended::No(No::InUse(_))));
@@ -605,12 +613,16 @@ fn a_disk_too_short_for_data_takes_an_image_alone() {
         Ended::No(No::Image(crate::ImageNo::LongerThanDisk))
     );
     bed.write("sys/block/sda/queue/logical_block_size", "4096");
+    let unfit = |why: Unfit| Ended::No(No::Unfit([why].into()));
     assert_eq!(
         bed.write_image(&disk, Rest::Unused),
-        Ended::No(No::LongSectors)
+        unfit(Unfit::LongSectors { bytes: 4096 })
     );
-    bed.is_untouched("sda", &vec![0; 20 << 20]);
     bed.write("sys/block/sda/queue/logical_block_size", "512");
+    bed.write("sys/block/sda/ro", "1");
+    assert_eq!(bed.write_image(&disk, Rest::Unused), unfit(Unfit::ReadOnly));
+    bed.write("sys/block/sda/ro", "0");
+    bed.is_untouched("sda", &vec![0; 20 << 20]);
     assert!(matches!(
         bed.write_image(&disk, Rest::Unused),
         Ended::Done(_)
@@ -663,7 +675,7 @@ fn a_disk_that_cannot_be_read_is_not_blank() {
 }
 
 /// Two disks of an old server whose system lies on a RAID, which the rescue system has started.
-fn raided(name: &str) -> (Bed, Array) {
+fn raided(name: &str) -> (Bed, Use) {
     let bed = Bed::new(name);
     for (disk, number, serial) in [("sda", 8, "S1"), ("sdb", 9, "S2")] {
         bed.disk(disk, number, serial, LONG);
@@ -674,29 +686,30 @@ fn raided(name: &str) -> (Bed, Array) {
     let disks = ["S1", "S2"]
         .map(|serial| Identity::Serial(serial.into()))
         .to_vec();
-    (
-        bed,
-        Array {
-            id: "11111111-1111-1111-1111-111111111111".into(),
-            disks,
-        },
-    )
+    let array = Array {
+        id: "11111111-1111-1111-1111-111111111111".into(),
+        disks,
+    };
+    (bed, Use::Array(array))
 }
 
 #[test]
 fn a_raid_ends_only_when_the_order_names_it() {
     let (bed, array) = raided("clear-raid");
     let disk = bed.id("S1");
-    let runs = || Ended::No(No::OtherArrays(vec![array.clone()]));
+    let runs = || Ended::No(No::OtherUses(vec![array.clone()]));
     assert_eq!(clear(&bed, &disk, OldNode::None, &[]), runs());
-    let one_disk = Array {
+    let Use::Array(its) = array.clone() else {
+        panic!()
+    };
+    let one_disk = Use::Array(Array {
         disks: vec![Identity::Serial("S1".into())],
-        ..array.clone()
-    };
-    let another = Array {
+        ..its.clone()
+    });
+    let another = Use::Array(Array {
         id: NODE.into(),
-        ..array.clone()
-    };
+        ..its
+    });
     for wrong in [one_disk, another.clone()] {
         assert_eq!(clear(&bed, &disk, OldNode::None, &[wrong]), runs());
     }
@@ -706,14 +719,14 @@ fn a_raid_ends_only_when_the_order_names_it() {
     );
     assert_eq!(
         bed.write_image(&disk, Rest::Unused),
-        Ended::No(No::InUse(vec![Use::Array(array.clone())]))
+        Ended::No(No::InUse(vec![array.clone()]))
     );
-    bed.kernel.array_stays.set(true);
+    bed.kernel.stays.borrow_mut().insert("md127".into());
     assert_eq!(
         clear(&bed, &disk, OldNode::None, &[array.clone()]),
-        Ended::No(No::ArrayRuns(array.clone()))
+        Ended::No(No::StillUsed(array.clone()))
     );
-    bed.kernel.array_stays.set(false);
+    bed.kernel.stays.borrow_mut().clear();
     bed.mounts(&["9:127 / /mnt rw - ext4 /dev/md127 rw"]);
     assert!(matches!(
         clear(&bed, &disk, OldNode::None, &[array.clone()]),
@@ -752,4 +765,201 @@ fn a_refusal_after_a_raid_has_ended_says_so() {
         }
     );
     assert_eq!(bed.bytes("sda", MIB, 8192), raid("old:0"));
+}
+
+/// An old server whose rescue system has started all that it found: on `sda` lies a part of a RAID with a volume, and memory of the running system.
+fn everything_runs(name: &str) -> (Bed, Vec<Use>) {
+    let (bed, array) = raided(name);
+    bed.partition("sda", 2, 20_480, 2048, "");
+    bed.write("dev/sda2", "");
+    bed.write(
+        "proc/swaps",
+        "Filename Type Size Used Priority\n/dev/sda2 partition 1 0 -2",
+    );
+    bed.volume("dm-0", "vg0-root", &["md127"]);
+    let volume = Volume {
+        name: "vg0-root".into(),
+        id: "LVM-vg0-root".into(),
+        disks: ["S1", "S2"]
+            .map(|serial| Identity::Serial(serial.into()))
+            .to_vec(),
+    };
+    let device = "sda2".into();
+    (bed, vec![Use::Swap { device }, array, Use::Volume(volume)])
+}
+
+#[test]
+fn all_that_uses_a_disk_ends_when_the_order_names_all_of_it() {
+    let (bed, uses) = everything_runs("clear-uses");
+    let (disk, before) = (bed.id("S1"), bed.bytes("sda", 0, 12 << 20));
+    assert_eq!(bed.used("S1"), Seen::Known(uses.clone()));
+    let refused = |stop: &[Use]| {
+        assert_eq!(
+            clear(&bed, &disk, OldNode::None, stop),
+            Ended::No(No::OtherUses(uses.clone()))
+        );
+    };
+    for missing in 0..uses.len() {
+        let mut stop = uses.clone();
+        stop.remove(missing);
+        refused(&stop);
+    }
+    let Use::Volume(volume) = uses[2].clone() else {
+        panic!()
+    };
+    // somebody else's volume of the same name
+    let id = "LVM-another".into();
+    let other = Use::Volume(Volume { id, ..volume });
+    refused(&[uses[0].clone(), uses[1].clone(), other]);
+    // what is mounted can only be ended by a person who knows what it is
+    bed.mounts(&["253:0 / /mnt rw - ext4 /dev/dm-0 rw"]);
+    let mounted = Use::Mounted { at: "/mnt".into() };
+    let mut stop = uses.clone();
+    stop.push(mounted.clone());
+    assert!(matches!(
+        clear(&bed, &disk, OldNode::None, &stop),
+        Ended::No(No::InUse(used)) if used.contains(&mounted)
+    ));
+    bed.mounts(&[]);
+    assert!(bed.kernel.calls.borrow().is_empty(), "nothing was ended");
+    assert_eq!(bed.bytes("sda", 0, before.len()), before);
+
+    assert!(matches!(
+        clear(&bed, &disk, OldNode::None, &uses),
+        Ended::Done(Done::Cleared(_))
+    ));
+    let calls = bed.kernel.calls.borrow().clone();
+    let at = |call: &str| calls.iter().position(|one| one == call).unwrap();
+    assert!(at("end vg0-root") < at("end md127"), "{calls:?}");
+    assert!(at("end sda2") < at("open sda"), "{calls:?}");
+    assert_eq!(bed.used("S1"), Seen::Known(vec![]));
+}
+
+/// The volume has ended and the RAID below it has not: the answer names both facts.
+#[test]
+fn something_that_does_not_end_keeps_the_disk_as_it_is() {
+    let (bed, uses) = everything_runs("clear-stays");
+    let disk = bed.id("S1");
+    bed.kernel.stays.borrow_mut().insert("md127".into());
+    assert_eq!(
+        clear(&bed, &disk, OldNode::None, &uses),
+        Ended::Stopped {
+            why: No::StillUsed(uses[1].clone()),
+            left: Left::Changed
+        }
+    );
+    assert_eq!(bed.bytes("sda", MIB, 8192), raid("old:0"));
+    assert!(!bed.kernel.calls.borrow().contains(&"open sda".to_string()));
+}
+
+/// The services of the rescue system look at each partition, and hold it for a moment.
+#[test]
+fn a_partition_that_is_held_for_a_moment_does_not_stop_an_order() {
+    let bed = two("clear-held");
+    bed.kernel.held.set(TRIES - 1);
+    let disk = bed.id("S1");
+    assert!(matches!(
+        clear(&bed, &disk, OldNode::None, &[]),
+        Ended::Done(Done::Cleared(_))
+    ));
+    bed.kernel.held.set(TRIES);
+    let disk = bed.id("S1");
+    assert_eq!(
+        clear(&bed, &disk, OldNode::None, &[]),
+        Ended::NotKnown(Unsure::NotSeen)
+    );
+}
+
+/// The disk is not even opened: nothing that is on it is lost for an image that could never start.
+#[test]
+fn no_image_goes_to_a_server_that_it_cannot_run_on() {
+    let bed = two("write-server");
+    let (disk, before) = (bed.id("S1"), old(&bed));
+    let write = || bed.write_image(&disk, Rest::Unused);
+    let stops = |why: &[Problem]| Ended::No(No::Server(why.to_vec()));
+    bed.switch(1);
+    assert_eq!(write(), stops(&[Problem::SecureBoot]));
+    bed.write("proc/meminfo", "MemTotal: 1000 kB");
+    let memory = Problem::Memory { bytes: 1_024_000 };
+    assert_eq!(write(), stops(&[Problem::SecureBoot, memory]));
+    bed.write("proc/meminfo", "MemTotal: 4000000 kB");
+    bed.switch(0);
+    bed.driver(3, "vmxnet3");
+    assert_eq!(write(), stops(&[Problem::NoCard]));
+    bed.driver(3, "virtio-pci");
+    let driver = "vmw_pvscsi".to_string();
+    bed.driver(8, &driver);
+    assert_eq!(
+        write(),
+        Ended::No(No::Unfit([Unfit::NoDriver { driver }].into()))
+    );
+    bed.driver(8, "ahci");
+    assert!(bed.kernel.calls.borrow().is_empty());
+    bed.is_untouched("sda", &before);
+    // a part that cannot be read is said before, and does not stop a person who has seen it
+    bed.write("proc/meminfo", "?");
+    assert_eq!(write(), written());
+}
+
+/// The firmware may start the old system from the second disk, again and again.
+#[test]
+fn another_disk_that_can_start_is_named_and_can_be_cleared_afterwards() {
+    let bed = two("write-others");
+    bed.put("sda", 510, &[0x55, 0xaa]);
+    let others = vec![Identity::Serial("S1".into())];
+    assert_eq!(
+        bed.write_image(&bed.id("S2"), Rest::Unused),
+        Ended::Done(Done::Written {
+            bytes: 5 * MIB,
+            others
+        })
+    );
+    assert_eq!(give(&bed), Ended::Done(Done::Settings));
+    assert!(matches!(
+        clear(&bed, &bed.id("S1"), OldNode::None, &[]),
+        Ended::Done(_)
+    ));
+    assert_eq!(restart(&bed), Ended::Done(Done::Restarts));
+    // the same order for the disk with the image takes the image away
+    assert!(matches!(
+        clear(&bed, &bed.id("S2"), OldNode::None, &[]),
+        Ended::Done(_)
+    ));
+    assert_eq!(restart(&bed), nothing_written());
+}
+
+/// The same disk can have two names: a number, and a number with a place once a second disk shows the same one.
+#[test]
+fn only_two_disks_that_are_surely_two_are_two() {
+    let place = |bus: &str, start: &str| crate::Place {
+        bus: bus.into(),
+        start: start.into(),
+        count: Seen::NotKnown,
+    };
+    let at = |bus, start| Identity::Place(place(bus, start));
+    let shared = |bus| Identity::Shared {
+        number: "S1".into(),
+        place: place(bus, "1"),
+    };
+    let serial = |number: &str| Identity::Serial(number.into());
+    let two = [
+        (serial("S1"), serial("S2")),
+        (at("a", "1"), at("b", "1")),
+        (shared("a"), shared("b")),
+    ];
+    let perhaps_one = [
+        (serial("S1"), serial("S1")),
+        (serial("S1"), shared("a")),
+        (serial("S1"), at("a", "1")),
+        (at("a", "1"), at("a", "1")),
+        (at("a", "1"), at("b", "2")),
+        (Identity::NotRead, serial("S1")),
+    ];
+    for (one, other) in two {
+        assert!(is_other(&one, &other), "{one:?} {other:?}");
+    }
+    for (one, other) in perhaps_one {
+        assert!(!is_other(&one, &other), "{one:?} {other:?}");
+        assert!(!is_other(&other, &one), "{one:?} {other:?}");
+    }
 }

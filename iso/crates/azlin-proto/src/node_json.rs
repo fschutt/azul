@@ -4,23 +4,30 @@
 //! {
 //!   "v": 1,
 //!   "join_code": "azlin-join-v1:...",
-//!   "net": [{ "iface": "eth0", "addr": "203.0.113.7/24", "gw": "203.0.113.1" }],
+//!   "net": [
+//!     { "card": "96:00:03:a1:b2:c3", "dhcp": true, "fixed": [{ "addr": "2001:db8:7::1/64", "gw": "fe80::1" }] },
+//!     { "card": "86:00:00:0d:11:22", "fixed": [{ "addr": "10.0.0.3/16" }] }
+//!   ],
 //!   "dns": ["9.9.9.9", "1.1.1.1"]
 //! }
 //! ```
 //!
-//! Without `net` the server asks the network for its address (DHCP), and without `dns` it takes the usual servers.
+//! A network card is named by the number that is built into it (its MAC address), because its other name is not the same everywhere: the rescue system
+//! of a provider says `nic0` or `enp1s0` where the kernel of the node says `eth0`.
+//!
+//! Without `net` the server asks the network for its address (DHCP) on each card, and without `dns` it takes the usual servers.
 //!
 //! On the disk of a server the file is always [`MOST`] bytes long. The image brings it full of spaces, which is no settings yet ([`Given::NotYet`]), and
 //! the set-up program writes over them. A file that keeps its length is changed without touching anything else of the file system.
 
 use std::{
+    collections::BTreeSet,
     fmt,
     net::{AddrParseError, IpAddr},
     num::ParseIntError,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::Zeroizing;
 
 use crate::Secret;
@@ -36,8 +43,13 @@ pub struct NodeJson {
     /// Lets the server ask to join, once. Whoever has it can ask too, so it is in no log and in no answer.
     #[serde(serialize_with = "crate::secret::exposed")]
     pub join_code: Secret<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub net: Vec<Net>,
+    /// Each card once.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "each_once"
+    )]
+    pub net: Vec<Card>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dns: Vec<IpAddr>,
     #[serde(default, skip_serializing_if = "PortMap::is_off")]
@@ -51,20 +63,59 @@ pub enum Version {
     One,
 }
 
-/// A fixed address of one network card.
+/// How one network card gets its addresses: from the network, fixed, or both. A card with neither is refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Net {
-    pub iface: Iface,
-    pub addr: Address,
-    /// The router.
-    pub gw: IpAddr,
+#[serde(try_from = "CardFile")]
+pub struct Card {
+    pub card: Mac,
+    #[serde(skip_serializing_if = "Dhcp::is_off")]
+    pub dhcp: Dhcp,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<Fixed>,
 }
 
-/// The name of a network card, for example `eth0`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The same as it stands in the file, before anything was compared.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CardFile {
+    card: Mac,
+    #[serde(default)]
+    dhcp: Dhcp,
+    #[serde(default)]
+    fixed: Vec<Fixed>,
+}
+
+/// A fixed address. Many servers have a second card for a network without a router, and then there is no `gw`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "FixedFile")]
+pub struct Fixed {
+    pub addr: Address,
+    /// The router. It can lie outside of the network of the address, as many providers have it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gw: Option<IpAddr>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixedFile {
+    addr: Address,
+    #[serde(default)]
+    gw: Option<IpAddr>,
+}
+
+/// The number of a network card: `96:00:03:a1:b2:c3`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct Iface(String);
+pub struct Mac([u8; 6]);
+
+/// Whether the card asks the network for an IPv4 address. In the file it is `true` or `false`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum Dhcp {
+    #[default]
+    Off,
+    On,
+}
 
 /// An address with the length of its network: `203.0.113.7/24`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,16 +155,28 @@ pub enum Refused {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoField {
     Version,
-    Iface,
+    Mac,
     Address,
+    /// The address and its router are of two kinds, one IPv4 and one IPv6.
+    Router,
+    /// The card asks for no address and has none.
+    NoAddress,
+    /// The card has two routers of one kind.
+    TwoRouters,
+    /// The same card stands there twice.
+    Twice,
 }
 
 impl fmt::Display for NoField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             NoField::Version => "this is not version 1",
-            NoField::Iface => "this is no name of a network card",
+            NoField::Mac => "this is no number of a network card",
             NoField::Address => "this is no address with the length of its network",
+            NoField::Router => "one of the address and its router is IPv4 and the other IPv6",
+            NoField::NoAddress => "this card asks for no address and has none",
+            NoField::TwoRouters => "this card has two routers of one kind",
+            NoField::Twice => "this card stands there twice",
         })
     }
 }
@@ -175,31 +238,102 @@ impl PortMap {
     }
 }
 
-impl Iface {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for Iface {
-    type Error = NoField;
-
-    /// The kernel takes no longer name than 15 letters.
-    fn try_from(name: String) -> Result<Iface, NoField> {
-        let is_usual = |letter: u8| letter.is_ascii_alphanumeric() || b"._-".contains(&letter);
-        let is_dots = name.bytes().all(|letter| letter == b'.');
-        if name.len() <= 15 && name.bytes().all(is_usual) && !is_dots {
-            Ok(Iface(name))
+impl From<bool> for Dhcp {
+    fn from(on: bool) -> Dhcp {
+        if on {
+            Dhcp::On
         } else {
-            Err(NoField::Iface)
+            Dhcp::Off
         }
     }
 }
 
-impl From<Iface> for String {
-    fn from(iface: Iface) -> String {
-        iface.0
+impl From<Dhcp> for bool {
+    fn from(dhcp: Dhcp) -> bool {
+        match dhcp {
+            Dhcp::On => true,
+            Dhcp::Off => false,
+        }
+    }
+}
+
+impl Dhcp {
+    fn is_off(&self) -> bool {
+        !bool::from(*self)
+    }
+}
+
+impl TryFrom<String> for Mac {
+    type Error = NoField;
+
+    /// Six numbers of two letters. One for a group of cards, or six times zero, belongs to no card.
+    fn try_from(text: String) -> Result<Mac, NoField> {
+        let mut parts = text.split(':');
+        let mut mac = [0; 6];
+        for byte in &mut mac {
+            let part = parts.next().filter(|part| {
+                part.len() == 2 && part.bytes().all(|letter| letter.is_ascii_hexdigit())
+            });
+            *byte = part
+                .and_then(|part| u8::from_str_radix(part, 16).ok())
+                .ok_or(NoField::Mac)?;
+        }
+        if parts.next().is_some() || mac[0] & 1 == 1 || mac == [0; 6] {
+            return Err(NoField::Mac);
+        }
+        Ok(Mac(mac))
+    }
+}
+
+impl From<Mac> for String {
+    fn from(mac: Mac) -> String {
+        mac.to_string()
+    }
+}
+
+impl fmt::Display for Mac {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [a, b, c, d, e, g] = self.0;
+        write!(f, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}")
+    }
+}
+
+impl TryFrom<FixedFile> for Fixed {
+    type Error = NoField;
+
+    fn try_from(FixedFile { addr, gw }: FixedFile) -> Result<Fixed, NoField> {
+        match gw {
+            Some(gw) if gw.is_ipv4() != addr.ip.is_ipv4() => Err(NoField::Router),
+            Some(_) | None => Ok(Fixed { addr, gw }),
+        }
+    }
+}
+
+impl TryFrom<CardFile> for Card {
+    type Error = NoField;
+
+    fn try_from(CardFile { card, dhcp, fixed }: CardFile) -> Result<Card, NoField> {
+        if dhcp == Dhcp::Off && fixed.is_empty() {
+            return Err(NoField::NoAddress);
+        }
+        let routers = |is_v4: bool| {
+            let routers = fixed.iter().filter_map(|fixed| fixed.gw);
+            routers.filter(|gw| gw.is_ipv4() == is_v4).count()
+        };
+        if routers(true) > 1 || routers(false) > 1 {
+            return Err(NoField::TwoRouters);
+        }
+        Ok(Card { card, dhcp, fixed })
+    }
+}
+
+fn each_once<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Card>, D::Error> {
+    let cards = Vec::<Card>::deserialize(from)?;
+    let different: BTreeSet<Mac> = cards.iter().map(|card| card.card).collect();
+    if different.len() == cards.len() {
+        Ok(cards)
+    } else {
+        Err(serde::de::Error::custom(NoField::Twice))
     }
 }
 

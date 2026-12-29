@@ -13,11 +13,8 @@ const CLUSTERS: usize = BEFORE_TABLES + 2 * TABLE;
 pub const NODE: [u32; 8] = [10, 11, 12, 13, 20, 21, 22, 23];
 pub const MENU: [u32; 8] = [30, 31, 32, 33, 34, 35, 36, 37];
 const OLD: [u32; 1] = [40];
-/// The menu that the image really has.
-pub const LIMINE: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../image/limine.conf"
-));
+/// The menu of the boot loader. No order touches it.
+pub const LIMINE: &str = "timeout: 2\n";
 
 pub struct Esp(pub Vec<u8>);
 

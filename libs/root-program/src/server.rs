@@ -29,6 +29,7 @@ use self::{
     firewall::{Rules, RULES},
     sshd::ADDITION,
     system::System,
+    updates::NotOn,
 };
 use crate::{Around, Done, FirewallNo, Listener, No, Order, Port, Protocol, Seen, SshdNo, UndoNo, UpdatesNo};
 
@@ -148,7 +149,7 @@ impl Root {
         let Read::Known(mut ssh) = desk.way_in() else { return Err(No::OwnPort) };
         let Read::Known(listens) = listeners(&self.proc) else { return Err(No::ListenersNotKnown) };
         // somebody else may come in at another port of sshd
-        ssh.extend(listens.iter().filter(|listener| listener.port.protocol == Protocol::Tcp && listener.program == Seen::Known("sshd".to_string())).map(|listener| listener.port.number));
+        ssh.extend(sshd::ready(system, place)?);
         let rules = Rules { ssh, open };
         let file = rules.file()?;
         match firewall::rules(place) {
@@ -157,7 +158,6 @@ impl Root {
             Read::NotKnown(_) => return Err(FirewallNo::NotWritten.into()),
         }
         // this one may install a package, so it comes after everything that can refuse
-        sshd::ready(system, place)?;
         firewall::ready(system)?;
 
         let mut change = desk.with_undo(&[Path::new(ADDITION), Path::new(RULES)], vec![After::Sshd, After::Firewall], LIMIT)?;
@@ -237,7 +237,6 @@ impl Root {
 
 impl Work for Root {
     type Orders = Order;
-    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     /// No order brings a file yet.
     const FILE_MOST: u64 = 0;
 
@@ -260,8 +259,8 @@ impl Work for Root {
             Order::ClosePort { port } => self.close_port(port, desk.place()),
             Order::SecurityUpdates => match updates::switch_on(&*self.system, desk.place()) {
                 Ok(()) => Carried::Done(Done::UpdatesOn),
-                Err(no @ (UpdatesNo::OtherSystem | UpdatesNo::NotWritten)) => Carried::No(no.into()),
-                Err(no @ (UpdatesNo::NotInstalled | UpdatesNo::NotOn)) => Carried::Stopped { why: no.into(), left: Left::Changed },
+                Err(NotOn { why, left: Left::AsBefore }) => Carried::No(why.into()),
+                Err(NotOn { why, left }) => Carried::Stopped { why: why.into(), left },
             },
             Order::Mail(order) => match mail::carry_out(order, &*self.mail, &*self.system, desk.place(), &mut OsRng) {
                 Carried::Done(done) => Carried::Done(Done::Mail(done)),

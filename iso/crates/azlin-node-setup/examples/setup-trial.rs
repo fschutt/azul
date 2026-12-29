@@ -4,13 +4,14 @@
 //! setup-trial USER@HOST --port 22 --key FILE --work DIR --program FILE --image FILE STEP
 //!
 //! take                       brings the program there and makes this work folder its owner
+//! look [DRIVER ..]           says what the server is and what stands against the image. The drivers are the ones that the test image claims to have
 //! list                       prints the disks and keeps the list for the next steps
 //! write DISK REST            writes the image. REST: unused, fresh or keep:ID
 //! write-changed DISK         the same with one other bit in the image, which has to be refused
 //! write-unsigned DISK        the same with a list that another key signed, which has to be refused
 //! write-cut DISK             the same, and only half of the image follows, which has to be refused
-//! clear DISK [may-go]        empties a disk, with the arrays that the list shows on it
-//! settings                   writes node.json and the consoles
+//! clear DISK [may-go]        empties a disk, and ends the arrays, volumes and swap that the list shows on it
+//! settings                   writes node.json
 //! restart                    starts the server again
 //! ```
 //!
@@ -26,8 +27,7 @@ use std::{
 };
 
 use azlin_node_setup::{
-    Array, Console, Disk, Done, Identity, NodeJson, OldNode, Order, Port, Rest, Seen, SignedImage,
-    Speed, Use,
+    Disk, Done, Identity, Listed, NodeJson, OldNode, Order, Rest, Seen, SignedImage, Use,
 };
 use azlin_orders::{
     send::{bring, Brought, Command, Input, Known, Login, Reached, Sender, Way},
@@ -44,10 +44,13 @@ use azul_crypto::{
     sig::{sig_keygen, SigningKeys},
 };
 
-const HELP: &str = "setup-trial USER@HOST --port N --key FILE --work DIR --program FILE --image FILE take|list|write|write-changed|write-unsigned|write-cut|clear|settings|restart [DISK] [..]";
+const HELP: &str = "setup-trial USER@HOST --port N --key FILE --work DIR --program FILE --image FILE take|look|list|write|write-changed|write-unsigned|write-cut|clear|settings|restart [DISK] [..]";
 /// How long one order may take. Without help from the processor a virtual machine is slow.
 const LIMIT: Duration = Duration::from_secs(1200);
-const SETTINGS: &str = r#"{"v":1,"join_code":"azlin-join-v1:of-the-trial","net":[{"iface":"eth0","addr":"203.0.113.7/24","gw":"203.0.113.1"}]}"#;
+const SETTINGS: &str = r#"{"v":1,"join_code":"azlin-join-v1:of-the-trial","net":[{"card":"96:00:03:a1:b2:c3","fixed":[{"addr":"203.0.113.7/24","gw":"203.0.113.1"}]}]}"#;
+
+/// What a virtual machine needs.
+static DRIVERS: [&str; 2] = ["ahci", "virtio-pci"];
 
 type Text<T> = Result<T, String>;
 
@@ -193,19 +196,23 @@ impl Trial {
     fn disk(&self, wanted: &str) -> Text<Disk> {
         let is = |disk: &Disk| match &disk.id.identity {
             Identity::Serial(number) | Identity::WorldWide(number) => number == wanted,
-            Identity::Place(place) => wanted
+            Identity::Place(place) | Identity::Shared { place, .. } => wanted
                 .strip_prefix("place:")
                 .is_some_and(|end| place.bus.ends_with(end)),
             Identity::NotRead => false,
         };
-        self.read::<Vec<Disk>>("list.json")?
+        self.read::<Vec<Listed>>("list.json")?
             .into_iter()
+            .filter_map(|listed| match listed {
+                Listed::Disk(disk) => Some(disk),
+                Listed::NotRead { .. } => None,
+            })
             .find(is)
             .ok_or_else(|| format!("{wanted} is not in the list"))
     }
 
     /// The packed image, and its list signed by the test key with this number.
-    fn image(&self, key: u8) -> Text<(Vec<u8>, SignedImage)> {
+    fn image(&self, key: u8, drivers: &[&str]) -> Text<(Vec<u8>, SignedImage)> {
         let packed = fs::read(&self.image).map_err(named(&self.image))?;
         let arch = Arch::of_this_build().ok_or("no image for this processor")?;
         let list = ImageManifest {
@@ -222,7 +229,7 @@ impl Trial {
             trust: None,
             floor: None,
             min_from: None,
-            drivers: vec![],
+            drivers: drivers.iter().map(|driver| (*driver).to_string()).collect(),
             firmware: vec![],
             profiles: vec![],
             artifacts: vec![Artifact::of("disk", &packed)],
@@ -242,7 +249,7 @@ impl Trial {
         signer: u8,
         change: impl FnOnce(&mut Vec<u8>),
     ) -> Text<()> {
-        let (mut packed, image) = self.image(signer)?;
+        let (mut packed, image) = self.image(signer, &DRIVERS)?;
         let (whole, bytes) = (packed.len(), packed.len() as u64);
         change(&mut packed);
         // a file with another bit has its own digest, as somebody who changed the image on purpose would send it
@@ -265,6 +272,8 @@ impl Trial {
     fn step(&self, words: &[&str]) -> Text<()> {
         match words {
             ["take"] => self.take(),
+            ["look"] => self.look(&DRIVERS),
+            ["look", drivers @ ..] => self.look(drivers),
             ["list"] => self.give(Order::ListDisks, &[]),
             ["write", disk, "unused"] => self.write(disk, Rest::Unused, 1, |_| {}),
             ["write", disk, "fresh"] => self.write(disk, Rest::Fresh, 1, |_| {}),
@@ -285,15 +294,10 @@ impl Trial {
             ["settings"] => {
                 let node: NodeJson =
                     serde_json::from_str(SETTINGS).map_err(|error| error.to_string())?;
-                let port = Console::Serial {
-                    port: Port::Pc(0),
-                    speed: Speed::Baud115200,
-                };
                 self.give(
                     Order::FirstSettings {
                         image: self.read("image.json")?,
                         node,
-                        consoles: vec![Console::Screen, port],
                     },
                     &[],
                 )
@@ -308,17 +312,22 @@ impl Trial {
         }
     }
 
+    fn look(&self, drivers: &[&str]) -> Text<()> {
+        let (_, image) = self.image(1, drivers)?;
+        self.give(Order::LookAtServer { image }, &[])
+    }
+
     fn clear(&self, disk: &str, old_node: OldNode) -> Text<()> {
         let disk = self.disk(disk)?;
         let used = match disk.used {
             Seen::Known(used) => used,
             Seen::NotKnown => vec![],
         };
-        let stop: Vec<Array> = used
+        let stop: Vec<Use> = used
             .into_iter()
-            .filter_map(|by| match by {
-                Use::Array(array) => Some(array),
-                Use::System | Use::Mounted { .. } | Use::Swap | Use::PartOf { .. } => None,
+            .filter(|by| match by {
+                Use::Swap { .. } | Use::Array(_) | Use::Volume(_) => true,
+                Use::System | Use::Mounted { .. } | Use::PartOf { .. } => false,
             })
             .collect();
         self.give(

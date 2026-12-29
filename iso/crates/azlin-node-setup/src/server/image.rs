@@ -1,6 +1,10 @@
 //! The image of a release, checked before a disk is opened.
 
-use std::io::{self, Read};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    io::{self, Read},
+};
 
 use azlin_orders::{server::Attachment, Digest};
 use azlin_proto::{
@@ -10,11 +14,19 @@ use azlin_proto::{
 };
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use super::table::{Table, SECTOR};
+use super::{
+    disks::Bytes,
+    settings,
+    table::{Table, SECTOR},
+};
 use crate::{ImageNo, SignedImage};
 
 /// The first MiB of an image, with its partition table.
 pub const FIRST: usize = 1 << 20;
+/// The name of the image of a disk in the list of a release.
+const DISK: &str = "disk";
+/// How much of a packed image is kept at once.
+const PIECE: u64 = 1 << 20;
 
 /// An image that the release signed. It is written from the same open file that was checked.
 pub struct Image<'a> {
@@ -43,38 +55,50 @@ fn each_piece(
     }
 }
 
+/// The list of files of an image, when the release signed it and the image is for this kind of server.
+///
+/// # Errors
+///
+/// [`ImageNo`].
+pub fn list(signed: &SignedImage, keys: &[String]) -> Result<ImageManifest, ImageNo> {
+    if keys.is_empty() {
+        return Err(ImageNo::NoKey);
+    }
+    let key = verify_image(keys, signed.manifest.as_bytes(), &signed.signature)
+        .map_err(|_| ImageNo::NotSigned)?;
+    let list =
+        ImageManifest::parse(signed.manifest.as_bytes()).map_err(|_| ImageNo::ListUnreadable)?;
+    match (
+        list.channel,
+        is_test_id(&key),
+        cfg!(any(test, feature = "trial")),
+    ) {
+        (Channel::Release, false, _) | (Channel::Dev, true, true) => {}
+        (Channel::Release, true, _) | (Channel::Dev, _, _) => return Err(ImageNo::ForTests),
+    }
+    match (Arch::parse(&list.arch), Arch::of_this_build()) {
+        (Some(image), Some(here)) if image == here => {}
+        _ => return Err(ImageNo::OtherProcessor),
+    }
+    match list.artifact(DISK) {
+        Some(_) => Ok(list),
+        None => Err(ImageNo::NoDiskImage),
+    }
+}
+
 impl<'a> Image<'a> {
-    /// Checks the signature of the list, the file against the list, and that all of it unpacks to no more than `most` bytes.
+    /// Checks the file against the signed list, that all of it unpacks to no more than `most` bytes, and that it has a place for the settings of a
+    /// server.
     ///
     /// # Errors
     ///
     /// [`ImageNo`]. Nothing was written.
     pub fn check(
         file: &'a Attachment,
-        signed: &SignedImage,
-        keys: &[String],
+        list: &ImageManifest,
         most: u64,
     ) -> Result<Image<'a>, ImageNo> {
-        if keys.is_empty() {
-            return Err(ImageNo::NoKey);
-        }
-        let key = verify_image(keys, signed.manifest.as_bytes(), &signed.signature)
-            .map_err(|_| ImageNo::NotSigned)?;
-        let list = ImageManifest::parse(signed.manifest.as_bytes())
-            .map_err(|_| ImageNo::ListUnreadable)?;
-        match (
-            list.channel,
-            is_test_id(&key),
-            cfg!(any(test, feature = "trial")),
-        ) {
-            (Channel::Release, false, _) | (Channel::Dev, true, true) => {}
-            (Channel::Release, true, _) | (Channel::Dev, _, _) => return Err(ImageNo::ForTests),
-        }
-        match (Arch::parse(&list.arch), Arch::of_this_build()) {
-            (Some(image), Some(here)) if image == here => {}
-            _ => return Err(ImageNo::OtherProcessor),
-        }
-        let listed = list.artifact("disk").ok_or(ImageNo::NoDiskImage)?;
+        let listed = list.artifact(DISK).ok_or(ImageNo::NoDiskImage)?;
         if listed.size != file.bytes() {
             return Err(ImageNo::OtherFile);
         }
@@ -117,6 +141,8 @@ impl<'a> Image<'a> {
         let sha384 = <[u8; 48]>::try_from(hasher.finalize().bytes)
             .map(Digest)
             .map_err(|_| ImageNo::DoesNotUnpack)?;
+        // found out now, a disk that has lost its content already would tell the person too late
+        settings::place(&Packed::new(file)).ok_or(ImageNo::NoPlaceForSettings)?;
         Ok(Image {
             file,
             bytes,
@@ -133,6 +159,55 @@ impl<'a> Image<'a> {
     /// The file cannot be read again.
     pub fn unpacked(&self) -> io::Result<impl Read + 'a> {
         unpack(self.file)
+    }
+}
+
+/// The image while it is still packed, read at any place. It can only be unpacked from its start, so every MiB that was asked for stays in the memory.
+struct Packed<'a> {
+    file: &'a Attachment,
+    seen: RefCell<BTreeMap<u64, Vec<u8>>>,
+}
+
+impl<'a> Packed<'a> {
+    fn new(file: &'a Attachment) -> Packed<'a> {
+        Packed {
+            file,
+            seen: RefCell::default(),
+        }
+    }
+
+    /// The MiB with this number.
+    fn piece(&self, number: u64) -> io::Result<Vec<u8>> {
+        if let Some(piece) = self.seen.borrow().get(&number) {
+            return Ok(piece.clone());
+        }
+        let mut from = unpack(self.file)?;
+        let before = number.saturating_mul(PIECE);
+        io::copy(&mut from.by_ref().take(before), &mut io::sink())?;
+        let mut piece = Vec::new();
+        from.take(PIECE).read_to_end(&mut piece)?;
+        self.seen.borrow_mut().insert(number, piece.clone());
+        Ok(piece)
+    }
+}
+
+impl Bytes for Packed<'_> {
+    fn bytes_at(&self, at: u64, length: u64) -> io::Result<Vec<u8>> {
+        let (mut bytes, mut at, mut left) = (Vec::new(), at, length);
+        while left > 0 {
+            let piece = self.piece(at / PIECE)?;
+            let from = usize::try_from(at % PIECE).unwrap_or(usize::MAX);
+            let most = usize::try_from(left).unwrap_or(usize::MAX);
+            let part = piece.get(from..).unwrap_or(&[]);
+            let part = &part[..part.len().min(most)];
+            if part.is_empty() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            bytes.extend_from_slice(part);
+            at += part.len() as u64;
+            left -= part.len() as u64;
+        }
+        Ok(bytes)
     }
 }
 

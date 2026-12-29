@@ -23,7 +23,7 @@ use crate::{
     server::{
         claim,
         kernel::{self, Limit, Moment, Right},
-        order, put_back, Answer, Boot, Content, Fails, Home, Machine, NoTimer, Place, Work,
+        order, put_back, Answer, Attachment, Boot, Content, Fails, Home, Machine, NoTimer, Place, Work,
     },
     Act, Claim, ClaimEnded, Claimed, Digest, Ended, Number, OrderSet, OwnerKey, Refusal, ServerId,
 };
@@ -197,6 +197,15 @@ impl<W: Work> Owned<W> {
 
     pub fn frame(&self, order: frame::Order) -> Ended<frame::Done, frame::No> {
         read(&self.take(&self.bytes(&Act::Frame(order))))
+    }
+
+    /// The file behind an order, as the program gets it.
+    ///
+    /// # Panics
+    ///
+    /// The machine did not take it.
+    pub fn attachment(&self, bytes: &[u8]) -> Attachment {
+        self.bed.home.receive(&mut &bytes[..], Digest::of(bytes), bytes.len() as u64).unwrap()
     }
 
     /// The number of the last order.

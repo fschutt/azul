@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_known::Read;
+use azlin_known::{Read, Why};
 use azul_crypto::{
     hash::{HashAlg, Hasher},
     sig::VerifyKeys,
@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 use super::{
     kernel,
-    place::{Content, Place},
+    place::{why, Content, Place},
 };
 use crate::{copied_path, frame::LastOrder, home_path, program_path, Digest, Number, OwnerKey, Part, Refusal, ServerId, StatePart};
 
@@ -260,12 +260,13 @@ impl Home {
     ///
     /// The connection broke, it is another file, or there is no room.
     pub(crate) fn receive(&self, from: &mut dyn io::Read, sha384: Digest, bytes: u64) -> Result<Attachment, Refusal> {
-        let mut file = self.place.nameless(&self.file("attached")).map_err(|_| Refusal::NoRoom)?;
+        let mut file = self.place.nameless(&self.file("attached")).map_err(not_stored)?;
         match kernel::room(&file) {
             Read::Known(room) if room >= bytes.saturating_add(SPARE) => {}
             // a file system in memory without a limit has no size. When it is full, the writing below says so
             Read::NotThere => {}
-            Read::Known(_) | Read::NotKnown(_) => return Err(Refusal::NoRoom),
+            Read::Known(_) => return Err(Refusal::NoRoom),
+            Read::NotKnown(why) => return Err(not_stored(why)),
         }
         let (mut hasher, mut left, mut buffer) = (Hasher::new(HashAlg::Sha384), bytes, vec![0; 1 << 16]);
         while left > 0 {
@@ -277,12 +278,23 @@ impl Home {
                 Err(_) => return Err(Refusal::Unreadable(Part::Cut)),
             };
             hasher.update(&buffer[..read]);
-            file.write_all(&buffer[..read]).map_err(|_| Refusal::NoRoom)?;
+            file.write_all(&buffer[..read]).map_err(|error| not_stored(why(&error)))?;
             left -= read as u64;
         }
-        file.sync_all().map_err(|_| Refusal::NoRoom)?;
+        file.sync_all().map_err(|error| not_stored(why(&error)))?;
         let found = <[u8; 48]>::try_from(hasher.finalize().bytes).map(Digest).map_err(|_| Refusal::Unreadable(Part::File))?;
         if found == sha384 { Ok(Attachment { file, bytes }) } else { Err(Refusal::OtherFile { found }) }
+    }
+}
+
+/// Why the file that follows an order found no place on this machine.
+fn not_stored(why: Why) -> Refusal {
+    match why {
+        // the folder leads elsewhere, or is not only ours
+        Why::Refused => Refusal::State(StatePart::Folder),
+        Why::Failed(io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded | io::ErrorKind::FileTooLarge) => Refusal::NoRoom,
+        Why::Failed(io::ErrorKind::ReadOnlyFilesystem) => Refusal::ReadOnly,
+        Why::Failed(_) | Why::TooLong { .. } | Why::Unreadable | Why::Ended { .. } | Why::NoAnswer => Refusal::DiskFailed,
     }
 }
 

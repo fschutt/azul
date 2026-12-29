@@ -4,11 +4,12 @@
 //! there, and gives it orders from this closed list. No order holds a command, a path or the name of a device: a disk is named by what it is.
 //!
 //! ```text
+//! LookAtServer { image }           what the server is, and everything that stands against this image on it
 //! ListDisks                        what each disk is, what it holds, and what uses it
 //! ClearDisk { disk, .. }           only when an old disk is to be used again
 //! (the person picks a disk)
 //! WriteImage { disk, image, .. }   checks everything, writes the signed image, reads it back, makes the partition table
-//! FirstSettings { image, .. }      gives the server its settings and says where its messages are shown
+//! FirstSettings { image, node }    gives the server its settings
 //! Restart { image }                only after the image was found on the disk as it should be, with its settings
 //! ```
 //!
@@ -26,15 +27,25 @@
 #[cfg(unix)]
 pub mod server;
 
+use std::{collections::BTreeSet, net::IpAddr};
+
 pub use azlin_orders::Seen;
-use azlin_orders::{Attached, Digest, OrderSet};
-pub use azlin_proto::node_json::NodeJson;
+use azlin_orders::{Attached, Digest, OrderSet, Release};
+pub use azlin_proto::node_json::{Address, Mac, NodeJson};
 use serde::{Deserialize, Serialize};
+
+/// The least memory that a node works with. Servers that are sold with 4 GB have a little less than 4 GiB, and this is below all of them.
+pub const MEMORY_LEAST: u64 = 3 << 30;
+/// The least room for data behind the image. A disk of 10 GB, the shortest one that is rented, has it.
+pub const DATA_LEAST: u64 = 8 << 30;
 
 /// The orders of this program. The ones that every program has are in [`azlin_orders::frame`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Order {
+    /// What the server is, and everything that stands against this image on it, all at once. It comes first, before the large file of the image is sent.
+    /// Nothing is changed.
+    LookAtServer { image: SignedImage },
     /// Which disks there are. Nothing is changed.
     ListDisks,
     /// Makes a disk blank that was used before: its first and its last MiB become zeros, and those of its partitions too.
@@ -42,9 +53,10 @@ pub enum Order {
         /// As [`Order::ListDisks`] gave it.
         disk: DiskId,
         old_node: OldNode,
-        /// The RAID arrays on this disk that end with this order. A rescue system starts the arrays of an old system by itself, and a disk in one is in use.
-        /// Each is named as [`Use::Array`] gave it. One that runs and is not named here is a refusal.
-        stop: Vec<Array>,
+        /// What uses the disk and ends with this order: exactly what [`Disk::used`] gave, and nothing when it is free. A rescue system often starts what
+        /// it finds of an old system by itself: a RAID, a volume, memory that is moved to the disk (swap). Something that is mounted does not end with an
+        /// order.
+        stop: Vec<Use>,
     },
     /// Writes the image to a disk. The file `disk.img.zst` of the release follows the order; `sha384` and `bytes` are those of that file.
     WriteImage {
@@ -56,13 +68,8 @@ pub enum Order {
         rest: Rest,
     },
     /// Writes the settings of this server into the image on the disk. `image` is the `sha384` of the order that wrote it. The settings hold a secret, so
-    /// no answer repeats them. An order that stopped in the middle can leave a boot menu that is not whole: then the image is written again.
-    FirstSettings {
-        image: Digest,
-        node: NodeJson,
-        /// Where the kernel shows its messages, one to four. The last one also shows the status line of the node.
-        consoles: Vec<Console>,
-    },
+    /// no answer repeats them.
+    FirstSettings { image: Digest, node: NodeJson },
     /// Starts the server again, and with it the image. `image` is the `sha384` of the order that wrote it.
     Restart { image: Digest },
 }
@@ -87,38 +94,6 @@ pub enum Rest {
     Keep { id: String },
 }
 
-/// A place where somebody can read what the kernel says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Console {
-    /// The screen of the server, which most providers also show in the browser.
-    Screen,
-    Serial {
-        port: Port,
-        speed: Speed,
-    },
-}
-
-/// A serial port, counted from 0 to 7.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Port {
-    /// `ttyS0`: the ones of a PC, and of most servers.
-    Pc(u8),
-    /// `ttyAMA0`: those of servers with an ARM processor that have no port of a PC.
-    Arm(u8),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Speed {
-    Baud9600,
-    Baud19200,
-    Baud38400,
-    Baud57600,
-    Baud115200,
-}
-
 /// Whether the data of an old storage node on the disk may go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -131,17 +106,190 @@ pub enum OldNode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Done {
-    Disks(Vec<Disk>),
+    Server(Server),
+    Disks(Vec<Listed>),
     /// It is blank now.
     Cleared(DiskId),
-    /// The image is on the disk. It was read back from there and is the signed one. `bytes` is its length on the disk.
+    /// The image is on the disk. It was read back from there and is the signed one.
     Written {
+        /// Its length on the disk.
         bytes: u64,
+        /// The other disks on which something can start. The firmware of the server may take one of them instead, until it is cleared.
+        others: Vec<Identity>,
     },
     /// The settings are on the disk, and were read back.
     Settings,
     /// The server starts again in a moment.
     Restarts,
+}
+
+/// What the server is. Everything here is only read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    /// The id of this start of the rescue system. When it is another one after [`Order::Restart`], the rescue system came back instead of the image: at
+    /// some providers a person has to switch it off first.
+    pub start: Seen<String>,
+    pub firmware: Seen<Firmware>,
+    /// In bytes.
+    pub memory: Seen<u64>,
+    pub cards: Seen<Vec<Card>>,
+    /// The servers for names that the rescue system asks.
+    pub dns: Vec<IpAddr>,
+    /// All that stands against the image here. The heavy ones are first.
+    pub problems: Vec<Problem>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Firmware {
+    Bios,
+    Uefi(SecureBoot),
+}
+
+/// Whether the firmware starts only what a maker of systems has signed for it. The image is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecureBoot {
+    On,
+    Off,
+    /// The firmware has such a switch, and it could not be read.
+    NotKnown,
+}
+
+/// A network card. One that is only a program, for example a bridge, is not in the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Card {
+    pub mac: Mac,
+    /// Its name in the rescue system, for example `enp1s0`. The node may call it something else, so its settings name the number.
+    pub name: String,
+    pub cable: Seen<Cable>,
+    /// Its addresses for the world, without those that every card makes for itself.
+    pub addresses: Seen<Vec<Held>>,
+    /// The routers behind it.
+    pub routers: Seen<Vec<IpAddr>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Cable {
+    Connected,
+    NotConnected,
+}
+
+/// An address that a card has now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Held {
+    pub address: Address,
+    pub by: GivenBy,
+}
+
+/// Where an address comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GivenBy {
+    /// The network, for a time (DHCP).
+    Network,
+    /// A file of the rescue system. It is a fixed one.
+    File,
+}
+
+/// Something that stands against the image on this server.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Problem {
+    Image(ImageNo),
+    /// The firmware would refuse the image. It can be switched off in the settings of the firmware, or at the provider.
+    SecureBoot,
+    /// Less than [`MEMORY_LEAST`].
+    Memory {
+        bytes: u64,
+    },
+    /// No disk takes the image.
+    NoDisk,
+    /// The image drives none of the network cards.
+    NoCard,
+    /// The image does not go to this disk. Another one may take it.
+    Disk {
+        disk: Identity,
+        why: Unfit,
+    },
+    /// This disk could not be read. `name` is the one of the rescue system.
+    DiskNotRead {
+        name: String,
+    },
+    /// The disk is too short for data. The image alone may fit.
+    NoRoomForData {
+        disk: Identity,
+    },
+    /// Something on this disk can start, and the firmware may take it instead of the image.
+    OtherSystem {
+        disk: Identity,
+    },
+    /// The image has no driver for this card. Another one may work.
+    Card {
+        mac: Mac,
+        driver: String,
+    },
+    /// No card has an address for the world, so a person has to know the settings.
+    NoAddress,
+    /// This part of the server could not be read.
+    NotKnown(Part),
+}
+
+/// How much a [`Problem`] counts. The heavy one comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Weight {
+    /// The image never works on this server as it is. [`Order::WriteImage`] is refused.
+    Stops,
+    /// The person has to know it before saying yes.
+    Say,
+}
+
+impl Problem {
+    #[must_use]
+    pub fn weight(&self) -> Weight {
+        match self {
+            Problem::Image(_)
+            | Problem::SecureBoot
+            | Problem::Memory { .. }
+            | Problem::NoDisk
+            | Problem::NoCard => Weight::Stops,
+            Problem::Disk { .. }
+            | Problem::DiskNotRead { .. }
+            | Problem::NoRoomForData { .. }
+            | Problem::OtherSystem { .. }
+            | Problem::Card { .. }
+            | Problem::NoAddress
+            | Problem::NotKnown(_) => Weight::Say,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Part {
+    Start,
+    Firmware,
+    SecureBoot,
+    Memory,
+    Processor,
+    Cards,
+    Addresses,
+    Disks,
+}
+
+/// One entry of the list of disks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Listed {
+    Disk(Disk),
+    /// There is a disk with this name, and the kernel does not say what it is. No order can name it.
+    NotRead {
+        name: String,
+    },
 }
 
 /// One disk of the server.
@@ -153,6 +301,42 @@ pub struct Disk {
     pub model: Seen<String>,
     /// Empty when nothing uses it.
     pub used: Seen<Vec<Use>>,
+    /// Why no image goes to this disk, whatever the person says. Empty when one does.
+    pub unfit: BTreeSet<Unfit>,
+    pub room: Room,
+    pub starts: Seen<Starts>,
+}
+
+/// Why no image can go to a disk.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unfit {
+    /// Its sectors are longer than the 512 bytes that the image is made for.
+    LongSectors { bytes: u64 },
+    /// It takes no writing.
+    ReadOnly,
+    /// The kernel does not say one of the two.
+    NotKnown,
+    /// The image has no driver for the way to this disk. Only [`Order::LookAtServer`] and [`Order::WriteImage`] know the image, so only they say it.
+    NoDriver { driver: String },
+}
+
+/// What a disk is long enough for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Room {
+    ImageAndData,
+    /// The part behind the image would be shorter than [`DATA_LEAST`]. The data of the node then needs another disk.
+    ImageOnly,
+}
+
+/// Whether a server could start from a disk as it is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Starts {
+    /// There is a program in its first sector, or a file system of the kind that a firmware reads.
+    Perhaps,
+    Nothing,
 }
 
 /// What a disk is. An order for a disk repeats all of it.
@@ -175,11 +359,13 @@ pub enum Identity {
     WorldWide(String),
     /// It has neither, as most disks of rented virtual servers. The person has to be told so before saying yes.
     Place(Place),
+    /// It has a number, and another disk of this server has the same one, as some cheap adapters do it. The place tells them apart.
+    Shared { number: String, place: Place },
     /// It may have a serial number, and the disk or the kernel did not give it. No order can name this disk.
     NotRead,
 }
 
-/// Where a disk without a serial number is plugged in.
+/// Where a disk is plugged in.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
@@ -257,6 +443,18 @@ pub struct Array {
     pub disks: Vec<Identity>,
 }
 
+/// A volume that runs: a part of a volume group (LVM), or the open side of an encrypted disk.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Volume {
+    /// `vg0-root`
+    pub name: String,
+    /// The id that the kernel has for it.
+    pub id: String,
+    /// The disks that it lies on, sorted.
+    pub disks: Vec<Identity>,
+}
+
 /// What uses a disk now.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -266,9 +464,13 @@ pub enum Use {
     Mounted {
         at: String,
     },
-    Swap,
+    /// The memory of the running system is moved to it when it gets full. `device` is the name of the part of the disk, for example `sda2`.
+    Swap {
+        device: String,
+    },
     Array(Array),
-    /// Another device of the kernel is built on it, for example a volume (`dm-0`).
+    Volume(Volume),
+    /// Another device of the kernel is built on it, and this program does not know the kind. It has to end in another way.
     PartOf {
         device: String,
     },
@@ -288,6 +490,10 @@ pub enum No {
     TwoDisks,
     /// The order names a disk by its place, and the rescue system was started again since the list was made.
     OtherStart,
+    /// The image does not work on this server. All reasons that stop it are here.
+    Server(Vec<Problem>),
+    /// No image can go to this disk.
+    Unfit(BTreeSet<Unfit>),
     /// The disk has another size, or holds something else than the person was shown.
     Changed {
         now: DiskId,
@@ -295,18 +501,16 @@ pub enum No {
     InUse(Vec<Use>),
     /// What uses the disk could not be found out.
     UseNotKnown,
-    /// The order names another array than those that run on the disk, or not all of them.
-    OtherArrays(Vec<Array>),
-    /// The array did not end, for example because something on it is mounted. The disk was not written to, and the arrays named before this one have ended.
-    ArrayRuns(Array),
+    /// The order names something else to end than what uses the disk, or not all of it.
+    OtherUses(Vec<Use>),
+    /// This did not end. The disk was not written to, and what was named before this one has ended.
+    StillUsed(Use),
     /// The disk could not be opened.
     NotOpened,
     Image(ImageNo),
     Rest(RestNo),
     /// There is data of a storage node on the disk.
     HasOldNode,
-    /// Its sectors are longer than the 512 bytes that the image is made for.
-    LongSectors,
     /// The server gives no random numbers.
     NoRandom,
     /// The program cannot write into its own folder.
@@ -322,7 +526,7 @@ pub enum No {
 }
 
 /// What is wrong with the image. All of this is found out before the disk is opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImageNo {
     /// This build of the program holds no key of the release.
@@ -335,6 +539,8 @@ pub enum ImageNo {
     ForTests,
     /// It is made for another processor.
     OtherProcessor,
+    /// It is made for newer processors of this kind.
+    OlderProcessor,
     /// The list has no image of a disk.
     NoDiskImage,
     /// The file that followed the order is not the one in the signed list.
@@ -347,13 +553,15 @@ pub enum ImageNo {
     LongerThanDisk,
     /// What it unpacks to is no image of a disk with a partition table.
     NoTable,
+    /// It has no place for the settings of a server: its boot partition does not have the file for them, or not in its full length.
+    NoPlaceForSettings,
 }
 
 /// Why the part behind the image cannot be what the order says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RestNo {
-    /// The disk ends too early for a data partition.
+    /// Behind the image there would be less than [`DATA_LEAST`].
     NoRoom,
     /// The data partition with this id is not there, or not where it belongs.
     NotThere,
@@ -378,13 +586,11 @@ pub enum Unusable {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SettingsNo {
-    /// There is none, there are more than four, one is named twice, or the number of a port is above 7.
-    Consoles,
     /// `node.json` would be longer than 4096 bytes.
     TooLong,
     /// The disk could not be read.
     NotRead,
-    /// The image on the disk has no room for them: its boot partition does not have the two files, or not in their full length.
+    /// The image on the disk has no room for them: its boot partition does not have the file, or not in its full length.
     NoPlace,
 }
 
@@ -393,18 +599,20 @@ pub enum SettingsNo {
 pub enum RestartNo {
     /// The server would start without its settings. [`Order::FirstSettings`] comes first.
     NoSettings,
-    /// The rescue system has no systemd, or it did not take the order.
+    /// Neither the services of the rescue system nor its kernel took the order.
     NotStarted,
 }
 
 impl OrderSet for Order {
     const NAME: &'static str = "azlin-node-setup";
     const VERSION: u32 = 1;
+    const RELEASE: Release = Release::read(env!("CARGO_PKG_VERSION")).unwrap();
     type Done = Done;
     type No = No;
 
     fn word(&self) -> &'static str {
         match self {
+            Order::LookAtServer { .. } => "look-at-server",
             Order::ListDisks => "list-disks",
             Order::ClearDisk { .. } => "clear-disk",
             Order::WriteImage { .. } => "write-image",
@@ -419,7 +627,8 @@ impl OrderSet for Order {
                 sha384: *sha384,
                 bytes: *bytes,
             },
-            Order::ListDisks
+            Order::LookAtServer { .. }
+            | Order::ListDisks
             | Order::ClearDisk { .. }
             | Order::FirstSettings { .. }
             | Order::Restart { .. } => Attached::Nothing,

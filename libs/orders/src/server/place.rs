@@ -34,7 +34,7 @@ pub struct Content {
     pub mode: u32,
 }
 
-fn why(error: &io::Error) -> Why {
+pub(super) fn why(error: &io::Error) -> Why {
     match error.raw_os_error() {
         // a link where a file or a folder belongs
         Some(libc::ELOOP | libc::ENOTDIR) => Why::Refused,

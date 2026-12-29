@@ -138,7 +138,7 @@ pub fn image(system: &dyn System, disk: &File, image: &Image<'_>) -> Result<(), 
     }
 }
 
-/// Writes the settings over the two files of the boot partition.
+/// Writes the settings over their file on the boot partition.
 ///
 /// # Errors
 ///

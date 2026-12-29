@@ -1,7 +1,9 @@
 use azlin_orders::OsRng;
 
 use super::*;
-use crate::server::bed::{image, LONG, MIB};
+use crate::server::bed::{image, LEAST, LONG, MIB};
+
+const FRESH: Data = Data::Fresh { least: LEAST.data };
 
 fn made(bytes: u64, data: Data) -> Result<Made, NoTable> {
     Table::of(&image())
@@ -15,7 +17,7 @@ fn sector(piece: &[u8], at: usize) -> &[u8] {
 
 #[test]
 fn the_table_fits_the_disk_and_its_copy_lies_at_the_end() {
-    let made = made(LONG, Data::ToTheEnd).unwrap();
+    let made = made(LONG, FRESH).unwrap();
     let last = LONG / SECTOR - 1;
     let (front, back) = (sector(&made.first, 1), sector(&made.last, 32));
     for (head, mine, other, entries) in [(front, 1, last, 2), (back, last, 1, last - 32)] {
@@ -68,16 +70,17 @@ fn a_disk_that_is_too_short_gets_no_table() {
             "{bytes}"
         );
     }
-    assert_eq!(
-        made(1024 * MIB, Data::ToTheEnd),
-        Err(NoTable::NoRoomForData)
-    );
-    assert_eq!(
-        made(1026 * MIB, Data::ToTheEnd),
-        Err(NoTable::NoRoomForData),
-        "the copy of the table needs room too"
-    );
-    assert!(made(1027 * MIB, Data::ToTheEnd).is_ok());
+    // the data begins behind the first GiB
+    for (data, least) in [(FRESH, 64), (Data::Kept, 2)] {
+        let no = Err(NoTable::NoRoomForData);
+        assert_eq!(made(1024 * MIB, data), no);
+        assert_eq!(
+            made((1024 + least) * MIB, data),
+            no,
+            "the copy of the table needs room too"
+        );
+        assert!(made((1025 + least) * MIB, data).is_ok());
+    }
 }
 
 #[test]

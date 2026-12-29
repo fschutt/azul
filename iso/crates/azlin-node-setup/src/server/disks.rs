@@ -12,13 +12,17 @@ use std::{
 
 use azlin_known::{text_of, Read, Why};
 use azlin_orders::Digest;
-use azlin_proto::scrub::visible;
+use azlin_proto::{node_toml::labels::DATA_START_SECTOR, scrub::visible};
 
 use super::{
     content::{content, Ends, END},
     system::System,
+    Least,
 };
-use crate::{Array, Content, Disk, DiskId, Holds, Identity, Kind, Partition, Place, Seen, Use};
+use crate::{
+    Array, Content, Disk, DiskId, Holds, Identity, Kind, Partition, Place, Room, Seen, Starts,
+    Unfit, Use, Volume,
+};
 
 /// No attribute of a device is longer.
 const ATTRIBUTE_MOST: u64 = 64 << 10;
@@ -32,6 +36,7 @@ pub struct Machine<'a> {
     pub system: &'a dyn System,
     /// `/` on a server.
     pub top: &'a Path,
+    pub least: Least,
 }
 
 /// A disk with the way to it. The name counts for this moment only.
@@ -41,17 +46,58 @@ pub struct Found {
     pub name: String,
     /// `8:0`, the numbers of the device.
     pub device: String,
-    /// The length of its sectors, in bytes.
-    pub sectors: Read<u64>,
-    /// The RAID arrays on it, by the names that they have at this moment.
-    pub arrays: BTreeMap<String, Array>,
+    /// What uses it and can be ended, in the order in which that works: what lies on something else goes first.
+    pub ends: Vec<(End, Use)>,
+}
+
+/// One entry of the list.
+pub enum Item {
+    Found(Box<Found>),
+    /// The kernel names it, and does not say what it is.
+    NotRead(String),
+}
+
+/// How something that uses a disk is ended. Each has the name that the kernel has for it at this moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// `sda2`
+    Swap(String),
+    /// `md127`
+    Array(String),
+    /// `vg0-root`
+    Volume(String),
 }
 
 /// What uses a disk, collected from all that lies on it.
 #[derive(Default)]
 struct Used {
     by: BTreeSet<Use>,
-    arrays: BTreeMap<String, Array>,
+    ends: Vec<(End, Use)>,
+}
+
+impl Used {
+    /// The same RAID can lie on two partitions of a disk.
+    fn ends(&mut self, how: End, by: &Use) {
+        if !self.ends.iter().any(|(_, other)| other == by) {
+            self.ends.push((how, by.clone()));
+        }
+    }
+}
+
+/// Something that gives its bytes from any place: an open disk, or an image that is still packed.
+pub trait Bytes {
+    /// Exactly `length` bytes from `at`.
+    ///
+    /// # Errors
+    ///
+    /// It ends before, or could not be read.
+    fn bytes_at(&self, at: u64, length: u64) -> io::Result<Vec<u8>>;
+}
+
+impl Bytes for File {
+    fn bytes_at(&self, at: u64, length: u64) -> io::Result<Vec<u8>> {
+        read_at(self, at, length)
+    }
 }
 
 /// Reads `length` bytes from `at`.
@@ -79,14 +125,14 @@ pub fn look(file: &File, start: u64, bytes: u64) -> Content {
 }
 
 /// A line of a file of the kernel, without the space around it. An empty one says nothing.
-fn attribute(path: &Path) -> Read<String> {
+pub fn attribute(path: &Path) -> Read<String> {
     text_of(path, ATTRIBUTE_MOST).and_then(|text| match text.trim() {
         "" => Read::NotThere,
         text => Read::Known(visible(text)),
     })
 }
 
-fn number(path: &Path) -> Read<u64> {
+pub fn number(path: &Path) -> Read<u64> {
     attribute(path).and_then(|text| {
         text.parse()
             .map_or(Read::NotKnown(Why::Unreadable), Read::Known)
@@ -94,7 +140,7 @@ fn number(path: &Path) -> Read<u64> {
 }
 
 /// The names in a folder of the kernel, sorted.
-fn names(folder: &Path) -> Read<Vec<String>> {
+pub fn names(folder: &Path) -> Read<Vec<String>> {
     let read = || -> io::Result<Vec<String>> {
         let mut names = Vec::new();
         for entry in fs::read_dir(folder)? {
@@ -118,7 +164,12 @@ fn names(folder: &Path) -> Read<Vec<String>> {
 
 /// The page that a SCSI or SATA disk answers with: four bytes, whose last two are the length, then the serial number.
 fn page(path: &Path) -> Read<String> {
-    azlin_known::bytes_of(path, ATTRIBUTE_MOST).and_then(|bytes| {
+    let bytes = match azlin_known::bytes_of(path, ATTRIBUTE_MOST) {
+        // the answer of the kernel for a disk that has no such page
+        Read::NotKnown(Why::Failed(io::ErrorKind::InvalidInput)) => return Read::NotThere,
+        bytes => bytes,
+    };
+    bytes.and_then(|bytes| {
         let text = bytes.get(4..).map(|rest| {
             let length = bytes.get(2..4).map_or(0, |two| {
                 two.iter()
@@ -135,6 +186,50 @@ fn page(path: &Path) -> Read<String> {
             None => Read::NotKnown(Why::Unreadable),
         }
     })
+}
+
+/// Whether a server could start from the disk. The first sector of a PC has a program and ends with two certain bytes. A firmware of the newer kind
+/// reads a FAT file system instead.
+fn starts(file: &File, holds: &Holds) -> Seen<Starts> {
+    let contents: Vec<&Content> = match holds {
+        Holds::Whole(content) => vec![content],
+        Holds::Partitions(partitions) => partitions.iter().map(|part| &part.holds).collect(),
+    };
+    let is_fat = |content: &&Content| {
+        matches!(
+            content,
+            Content::FileSystem {
+                kind: Kind::Fat,
+                ..
+            }
+        )
+    };
+    let Ok(first) = read_at(file, 0, SECTOR) else {
+        return Seen::NotKnown;
+    };
+    let has_program = first.ends_with(&[0x55, 0xaa]) && first[..440].iter().any(|byte| *byte != 0);
+    if has_program || contents.iter().any(is_fat) {
+        Seen::Known(Starts::Perhaps)
+    } else if contents.contains(&&Content::NotRead) {
+        Seen::NotKnown
+    } else {
+        Seen::Known(Starts::Nothing)
+    }
+}
+
+/// What the kernel says about a disk itself that keeps every image away.
+fn unfit(of: &Path) -> BTreeSet<Unfit> {
+    let sectors = match number(&of.join("queue/logical_block_size")) {
+        Read::Known(SECTOR) => None,
+        Read::Known(bytes) => Some(Unfit::LongSectors { bytes }),
+        Read::NotThere | Read::NotKnown(_) => Some(Unfit::NotKnown),
+    };
+    let read_only = match number(&of.join("ro")) {
+        Read::Known(0) => None,
+        Read::Known(_) => Some(Unfit::ReadOnly),
+        Read::NotThere | Read::NotKnown(_) => Some(Unfit::NotKnown),
+    };
+    sectors.into_iter().chain(read_only).collect()
 }
 
 /// What the partition table and its copy lie in, at each end of a disk.
@@ -198,7 +293,15 @@ struct Users {
     of: BTreeMap<String, BTreeSet<Use>>,
 }
 
-fn known<T>(read: Read<T>) -> Option<T> {
+/// What one has to know of the whole machine to say something about one disk.
+struct Around {
+    /// `None` when the kernel does not say it.
+    users: Option<Users>,
+    /// The numbers that more than one disk has.
+    shared: BTreeSet<Identity>,
+}
+
+pub fn known<T>(read: Read<T>) -> Option<T> {
     match read {
         Read::Known(value) => Some(value),
         Read::NotThere | Read::NotKnown(_) => None,
@@ -206,7 +309,7 @@ fn known<T>(read: Read<T>) -> Option<T> {
 }
 
 impl Machine<'_> {
-    fn at(&self, path: &str) -> PathBuf {
+    pub fn at(&self, path: &str) -> PathBuf {
         self.top.join(path.trim_start_matches('/'))
     }
 
@@ -226,26 +329,63 @@ impl Machine<'_> {
         })
     }
 
-    fn identity(&self, of: &Path) -> Identity {
-        own_identity(of)
-            .or_else(|| self.place(of).map(Identity::Place))
-            .unwrap_or(Identity::NotRead)
+    /// What a disk is, by its own number when no other disk has it, and by its place otherwise.
+    fn identity(&self, of: &Path, shared: &BTreeSet<Identity>) -> Identity {
+        let place = || self.place(of);
+        let identity = match own_identity(of) {
+            None => place().map(Identity::Place),
+            Some(own) if !shared.contains(&own) => Some(own),
+            Some(Identity::Serial(number) | Identity::WorldWide(number)) => {
+                place().map(|place| Identity::Shared { number, place })
+            }
+            Some(Identity::Place(_) | Identity::Shared { .. } | Identity::NotRead) => None,
+        };
+        identity.unwrap_or(Identity::NotRead)
+    }
+
+    /// The numbers that more than one disk has.
+    fn shared(&self, disks: &[String]) -> BTreeSet<Identity> {
+        let (mut once, mut shared) = (BTreeSet::new(), BTreeSet::new());
+        let folders = disks.iter().map(|name| self.block(name));
+        // a RAID has no number of its own, and what is written on it says nothing about a disk
+        for folder in folders.filter(|folder| folder.join("device").exists()) {
+            match own_identity(&folder) {
+                Some(own @ (Identity::Serial(_) | Identity::WorldWide(_))) => {
+                    if !once.insert(own.clone()) {
+                        shared.insert(own);
+                    }
+                }
+                Some(Identity::Place(_) | Identity::Shared { .. } | Identity::NotRead) | None => {}
+            }
+        }
+        shared
+    }
+
+    fn around(&self) -> Read<(Vec<String>, Around)> {
+        names(&self.at("sys/block")).map(|names| {
+            let around = Around {
+                users: self.users(),
+                shared: self.shared(&names),
+            };
+            (names, around)
+        })
     }
 
     fn block(&self, name: &str) -> PathBuf {
         self.at("sys/block").join(name)
     }
 
-    /// The numbers of the device behind `/dev/sda3` or `/dev/mapper/root`.
-    fn device_of(&self, path: &str) -> Option<String> {
+    /// The name and the numbers of the device behind `/dev/sda3` or `/dev/mapper/root`.
+    fn device_of(&self, path: &str) -> Option<(String, String)> {
         let name = fs::canonicalize(self.at(path))
             .ok()?
             .file_name()?
             .to_str()?
             .to_string();
-        known(attribute(
-            &self.at("sys/class/block").join(name).join("dev"),
-        ))
+        let numbers = known(attribute(
+            &self.at("sys/class/block").join(&name).join("dev"),
+        ))?;
+        Some((name, numbers))
     }
 
     /// What is mounted, and what the memory is moved to. `None` when the kernel does not say it.
@@ -268,7 +408,7 @@ impl Machine<'_> {
                     .then(|| self.device_of(source))
                     .flatten()
                 {
-                    Some(device) => device,
+                    Some((_, device)) => device,
                     // a file system without a disk, for example one in the memory
                     None => continue,
                 }
@@ -290,19 +430,23 @@ impl Machine<'_> {
         for line in swaps.lines().skip(1) {
             let path = line.split_whitespace().next()?;
             // a file on a disk is not a device, and its disk is mounted anyway
-            if let Some(device) = path
+            if let Some((name, device)) = path
                 .starts_with("/dev/")
                 .then(|| self.device_of(path))
                 .flatten()
             {
-                users.of.entry(device).or_default().insert(Use::Swap);
+                let swap = Use::Swap { device: name };
+                users.of.entry(device).or_default().insert(swap);
             }
         }
         Some(users)
     }
 
-    /// The disks that a RAID lies on, by their names, for each part of it.
-    fn disks_below(&self, name: &str) -> Option<BTreeSet<String>> {
+    /// The disks that a RAID or a volume lies on, by their names.
+    fn disks_below(&self, name: &str, deep: usize) -> Option<BTreeSet<String>> {
+        if deep > DEEPEST {
+            return None;
+        }
         let mut disks = BTreeSet::new();
         for part in known(names(&self.block(name).join("slaves")))? {
             let folder = fs::canonicalize(self.at("sys/class/block").join(&part)).ok()?;
@@ -315,29 +459,76 @@ impl Machine<'_> {
             } else {
                 part
             };
-            disks.insert(disk);
+            // a volume can lie on a RAID, which lies on disks
+            match names(&self.block(&disk).join("slaves")) {
+                Read::Known(below) if !below.is_empty() => {
+                    disks.extend(self.disks_below(&disk, deep + 1)?);
+                }
+                Read::Known(_) | Read::NotThere => {
+                    disks.insert(disk);
+                }
+                Read::NotKnown(_) => return None,
+            }
         }
         Some(disks)
     }
 
-    /// The RAID with this name, for example `md127`. `id` stands on the part of it that lies on our disk.
-    fn array(&self, name: &str, id: &str) -> Option<Array> {
+    fn identities_below(&self, name: &str, shared: &BTreeSet<Identity>) -> Option<Vec<Identity>> {
         let mut disks: Vec<Identity> = self
-            .disks_below(name)?
+            .disks_below(name, 0)?
             .iter()
-            .map(|disk| self.identity(&self.block(disk)))
+            .map(|disk| self.identity(&self.block(disk), shared))
             .collect();
         disks.sort();
-        Some(Array {
-            id: id.to_string(),
-            disks,
-        })
+        Some(disks)
+    }
+
+    /// The device `name` that lies on something with the content `holds`: what it is, and how it is ended.
+    fn above(
+        &self,
+        name: &str,
+        holds: &Content,
+        shared: &BTreeSet<Identity>,
+    ) -> Option<(Use, Option<End>)> {
+        let device = self.block(name);
+        let folders = known(names(&device))?;
+        let has = |folder: &str| folders.iter().any(|name| name == folder);
+        match holds {
+            Content::FileSystem {
+                kind: Kind::Raid,
+                id,
+                ..
+            } if has("md") => {
+                let array = Array {
+                    // it stands on the part of it that lies on our disk
+                    id: id.clone(),
+                    disks: self.identities_below(name, shared)?,
+                };
+                Some((Use::Array(array), Some(End::Array(name.to_string()))))
+            }
+            Content::FileSystem { .. } | Content::Blank | Content::Other | Content::NotRead
+                if has("dm") =>
+            {
+                let own = known(text_of(&device.join("dm/name"), ATTRIBUTE_MOST))?;
+                let volume = Volume {
+                    name: known(attribute(&device.join("dm/name")))?,
+                    id: known(attribute(&device.join("dm/uuid"))).unwrap_or_default(),
+                    disks: self.identities_below(name, shared)?,
+                };
+                let end = End::Volume(own.trim_end_matches('\n').to_string());
+                Some((Use::Volume(volume), Some(end)))
+            }
+            Content::FileSystem { .. } | Content::Blank | Content::Other | Content::NotRead => {
+                let device = visible(name);
+                Some((Use::PartOf { device }, None))
+            }
+        }
     }
 
     /// Goes from one device to all that lie on it, and collects what uses them. `holds` is what this program found on the device itself.
     fn uses(
         &self,
-        users: &Users,
+        (users, shared): (&Users, &BTreeSet<Identity>),
         folder: &Path,
         holds: &Content,
         deep: usize,
@@ -346,39 +537,32 @@ impl Machine<'_> {
         if deep > DEEPEST {
             return None;
         }
-        into.by.extend(
-            users
-                .of
-                .get(&known(attribute(&folder.join("dev")))?)
-                .into_iter()
-                .flatten()
-                .cloned(),
-        );
+        let device = known(attribute(&folder.join("dev")))?;
+        for by in users.of.get(&device).into_iter().flatten() {
+            if let Use::Swap { device } = by {
+                into.ends(End::Swap(device.clone()), by);
+            }
+            into.by.insert(by.clone());
+        }
         let above = match names(&folder.join("holders")) {
             Read::Known(above) => above,
             Read::NotThere => Vec::new(),
             Read::NotKnown(_) => return None,
         };
         for name in above {
-            let device = self.block(&name);
-            let is_raid = known(names(&device))?.iter().any(|name| name == "md");
-            into.by.insert(match holds {
-                Content::FileSystem {
-                    kind: Kind::Raid,
-                    id,
-                    ..
-                } if is_raid => {
-                    let array = self.array(&name, id)?;
-                    into.arrays.insert(name.clone(), array.clone());
-                    Use::Array(array)
-                }
-                Content::FileSystem { .. } | Content::Blank | Content::Other | Content::NotRead => {
-                    Use::PartOf {
-                        device: visible(&name),
-                    }
-                }
-            });
-            self.uses(users, &device, &Content::Other, deep + 1, into)?;
+            let (by, end) = self.above(&name, holds, shared)?;
+            // what lies on it has to end before it does
+            self.uses(
+                (users, shared),
+                &self.block(&name),
+                &Content::Other,
+                deep + 1,
+                into,
+            )?;
+            if let Some(end) = end {
+                into.ends(end, &by);
+            }
+            into.by.insert(by);
         }
         Some(())
     }
@@ -388,7 +572,7 @@ impl Machine<'_> {
         &self,
         name: &str,
         file: &io::Result<File>,
-        users: Option<&Users>,
+        around: &Around,
     ) -> Option<Read<Found>> {
         let folder = self.block(name);
         let failed = || Some(Read::NotKnown(Why::Unreadable));
@@ -454,16 +638,16 @@ impl Machine<'_> {
         }
         partitions.sort_by_key(|(_, partition)| partition.number);
         let whole = holds(0, bytes);
-        let used = users.and_then(|users| {
-            let mut used = Used::default();
-            self.uses(users, &folder, &whole, 0, &mut used)?;
+        let used = around.users.as_ref().and_then(|users| {
+            let (mut used, of) = (Used::default(), (users, &around.shared));
+            self.uses(of, &folder, &whole, 0, &mut used)?;
             for (part, partition) in &partitions {
-                self.uses(users, part, &partition.holds, 0, &mut used)?;
+                self.uses(of, part, &partition.holds, 0, &mut used)?;
             }
             Some(used)
         });
-        let (used, arrays) = used.map_or((Seen::NotKnown, BTreeMap::new()), |used| {
-            (Seen::Known(used.by.into_iter().collect()), used.arrays)
+        let (used, ends) = used.map_or((Seen::NotKnown, Vec::new()), |used| {
+            (Seen::Known(used.by.into_iter().collect()), used.ends)
         });
         let holds = if partitions.is_empty() {
             Holds::Whole(whole)
@@ -477,10 +661,17 @@ impl Machine<'_> {
         };
         let model =
             known(attribute(&folder.join("device/model"))).map_or(Seen::NotKnown, Seen::Known);
+        let starts = file
+            .as_ref()
+            .map_or(Seen::NotKnown, |file| starts(file, &holds));
+        let room = match bytes.checked_sub(DATA_START_SECTOR * SECTOR) {
+            Some(rest) if rest >= self.least.data => Room::ImageAndData,
+            Some(_) | None => Room::ImageOnly,
+        };
         Some(Read::Known(Found {
             disk: Disk {
                 id: DiskId {
-                    identity: self.identity(&folder),
+                    identity: self.identity(&folder, &around.shared),
                     bytes,
                     table: file
                         .as_ref()
@@ -489,43 +680,56 @@ impl Machine<'_> {
                 },
                 model,
                 used,
+                unfit: unfit(&folder),
+                room,
+                starts,
             },
             name: name.to_string(),
             device,
-            sectors: number(&folder.join("queue/logical_block_size")),
-            arrays,
+            ends,
         }))
     }
 
+    /// Where the device lies. The kernel writes `!` for a `/` in a name, as in `cciss!c0d0`.
     fn path(&self, name: &str) -> PathBuf {
-        self.at("dev").join(name)
+        self.at("dev").join(name.replace('!', "/"))
     }
 
-    /// Ends the RAID with this name.
+    /// The folder of the kernel about a disk of the list.
+    pub fn folder(&self, name: &str) -> PathBuf {
+        self.block(name)
+    }
+
+    /// Ends something that uses a disk. Nothing is written to the disk itself, except what a RAID notes there about its end.
     ///
     /// # Errors
     ///
-    /// The kernel refused it: it is mounted, or used in another way.
-    pub fn end_array(&self, name: &str) -> io::Result<()> {
-        self.system
-            .end_array(&self.block(name).join("md/array_state"))
+    /// The kernel refused it, for example because something on it is mounted.
+    pub fn end(&self, what: &End) -> io::Result<()> {
+        match what {
+            End::Swap(name) => self.system.end_swap(&self.path(name)),
+            End::Array(name) => self
+                .system
+                .end_array(&self.block(name).join("md/array_state")),
+            End::Volume(name) => self.system.end_volume(name),
+        }
     }
 
-    /// All disks. [`Read::NotKnown`] when one of them could not be read: a list with a disk missing would mislead the person.
-    pub fn list(&self) -> Read<Vec<Found>> {
-        let users = self.users();
-        names(&self.at("sys/block")).and_then(|names| {
-            let mut disks = Vec::new();
-            for name in names {
-                // one that does not open is still in the list, and its content is not known
-                match self.describe(&name, &self.system.open(&self.path(&name)), users.as_ref()) {
-                    Some(Read::Known(found)) => disks.push(found),
-                    None => {}
-                    Some(Read::NotThere) => return Read::NotKnown(Why::NoAnswer),
-                    Some(Read::NotKnown(why)) => return Read::NotKnown(why),
-                }
-            }
-            Read::Known(disks)
+    /// All disks. One that could not be read is in the list too: without it, the list would mislead the person.
+    pub fn list(&self) -> Read<Vec<Item>> {
+        self.around().map(|(names, around)| {
+            names
+                .into_iter()
+                .filter_map(|name| {
+                    // one that does not open is still a disk of the list, and its content is not known
+                    let file = self.system.open(&self.path(&name));
+                    self.describe(&name, &file, &around)
+                        .map(|found| match found {
+                            Read::Known(found) => Item::Found(Box::new(found)),
+                            Read::NotThere | Read::NotKnown(_) => Item::NotRead(visible(&name)),
+                        })
+                })
+                .collect()
         })
     }
 
@@ -538,12 +742,14 @@ impl Machine<'_> {
         let file = self.system.open_alone(&self.path(name))?;
         let device = self.system.device(&file)?;
         let again = file.try_clone();
-        let found = match self.describe(name, &again, self.users().as_ref()) {
-            // another disk has the name now, or the open file is none of the disks
-            Some(Read::Known(found)) if found.device != device => Read::NotThere,
-            Some(found) => found,
-            None => Read::NotThere,
-        };
+        let found = self.around().and_then(|(_, around)| {
+            match self.describe(name, &again, &around) {
+                // another disk has the name now, or the open file is none of the disks
+                Some(Read::Known(found)) if found.device != device => Read::NotThere,
+                Some(found) => found,
+                None => Read::NotThere,
+            }
+        });
         Ok((file, found))
     }
 }

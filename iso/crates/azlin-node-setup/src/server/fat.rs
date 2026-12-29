@@ -1,15 +1,15 @@
 //! Finds a file in a FAT32 file system, and says where on the disk its bytes lie.
 //!
-//! The image has two files that every server gets with another content: its settings and the menu of its boot loader. They keep their length, so their
-//! bytes are written over where they are, and nothing else of the file system changes. No partition is mounted for this: a rescue system may not know
+//! The image has one file that every server gets with another content: its settings. The file keeps its length, so its bytes are written over where they
+//! are, and nothing else of the file system changes. No partition is mounted for this: a rescue system may not know
 //! the file system, and may do something of its own with a partition that appears.
 //!
 //! The words of the format: the file system is made of clusters, which are all of one length. The table (FAT) has one number for each cluster: the next
 //! one of the same file. A folder is a file of entries, each 32 bytes long.
 
-use std::{fs::File, io};
+use std::io;
 
-use super::{disks::read_at, table::SECTOR};
+use super::{disks::Bytes, table::SECTOR};
 
 /// The longest folder that is read, in bytes. The folders of the image have a few entries.
 const FOLDER_MOST: u64 = 64 << 10;
@@ -24,7 +24,7 @@ const LONG_NAME: u8 = 0x0f;
 pub type Piece = (u64, u64);
 
 pub struct Fat<'a> {
-    disk: &'a File,
+    disk: &'a dyn Bytes,
     /// Where the table and the first cluster begin, in bytes from the start of the disk.
     table: u64,
     clusters: u64,
@@ -117,8 +117,8 @@ impl<'a> Fat<'a> {
     /// # Errors
     ///
     /// The disk did not give it, or there is no FAT32 there.
-    pub fn at(disk: &'a File, start: u64, bytes: u64) -> io::Result<Fat<'a>> {
-        let head = read_at(disk, start, SECTOR)?;
+    pub fn at(disk: &'a dyn Bytes, start: u64, bytes: u64) -> io::Result<Fat<'a>> {
+        let head = disk.bytes_at(start, SECTOR)?;
         let is_ours = two(&head, 11) == SECTOR
             && head[82..].starts_with(b"FAT32")
             && head[510..] == [0x55, 0xaa]
@@ -167,7 +167,7 @@ impl<'a> Fat<'a> {
                 Some(_) | None => pieces.push((at, length)),
             }
             left -= length;
-            let number = read_at(self.disk, self.table + u64::from(next) * 4, 4)?;
+            let number = self.disk.bytes_at(self.table + u64::from(next) * 4, 4)?;
             next = u32::try_from(four(&number, 0) & 0x0fff_ffff).unwrap_or(0);
             if next >= END {
                 break;
@@ -183,7 +183,7 @@ impl<'a> Fat<'a> {
     fn read(&self, pieces: &[Piece]) -> io::Result<Vec<u8>> {
         pieces
             .iter()
-            .map(|(at, bytes)| read_at(self.disk, *at, *bytes))
+            .map(|(at, bytes)| self.disk.bytes_at(*at, *bytes))
             .collect::<io::Result<Vec<_>>>()
             .map(|pieces| pieces.concat())
     }
