@@ -161,12 +161,15 @@ fn open_folder(path: &Path) -> Result<(), String> {
 }
 
 /// Lets the group with this number read and start the file, or nobody but root with [`ROOT`].
+#[cfg(unix)]
 fn for_group(file: &Path, group: u32) -> Result<(), String> {
-    #[cfg(unix)]
-    std::os::unix::fs::chown(file, None, Some(group))
-        .and_then(|()| fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(if group == ROOT { 0o700 } else { 0o750 })))
-        .map_err(|e| fsio::io_error(file, &e))?;
-    let _ = (file, group);
+    let mode = if group == ROOT { 0o700 } else { 0o750 };
+    std::os::unix::fs::chown(file, None, Some(group)).and_then(|()| fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(mode))).map_err(|e| fsio::io_error(file, &e))
+}
+
+/// Only Linux makes boxes.
+#[cfg(not(unix))]
+fn for_group(_: &Path, _: u32) -> Result<(), String> {
     Ok(())
 }
 

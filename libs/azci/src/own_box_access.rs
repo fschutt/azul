@@ -176,16 +176,19 @@ fn mode_of(file: &Path) -> std::io::Result<u32> {
     fs::metadata(file).map(|meta| std::os::unix::fs::PermissionsExt::mode(&meta.permissions()))
 }
 
+#[cfg(unix)]
+fn set_mode(file: &Path, mode: u32) -> Result<(), String> {
+    fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(mode)).map_err(|e| crate::fsio::io_error(file, &e))
+}
+
 /// Only Linux makes boxes.
 #[cfg(not(unix))]
 fn mode_of(file: &Path) -> std::io::Result<u32> {
     fs::metadata(file).map(|_| 0)
 }
 
-fn set_mode(file: &Path, mode: u32) -> Result<(), String> {
-    #[cfg(unix)]
-    fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(mode)).map_err(|e| crate::fsio::io_error(file, &e))?;
-    let _ = (file, mode);
+#[cfg(not(unix))]
+fn set_mode(_: &Path, _: u32) -> Result<(), String> {
     Ok(())
 }
 
