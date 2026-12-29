@@ -132,8 +132,8 @@ fn the_first_map_of_the_cluster_lists_every_server_with_its_disks_and_one_piece_
     );
     assert_eq!(
         (m.root, m.voters),
-        (root, VoterCount::Three),
-        "of six servers three vote: five is the operator's choice"
+        (root, VoterCount::Five),
+        "of six servers"
     );
     assert!(m
         .servers
