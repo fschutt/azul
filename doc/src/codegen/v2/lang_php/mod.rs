@@ -9,7 +9,7 @@
 //!    preprocessor directives and `extern "C"` blocks. We therefore reuse the LuaJIT stripper
 //!    verbatim instead of forking it.
 //! 2. A `final class Azul` static facade exposing `Azul::$ffi` plus a `Azul::lib()` accessor that
-//!    lazily calls `FFI::cdef($cdef, libname)` where `libname` is platform-resolved (`libazul.so` /
+//!    lazily calls `FFI::cdef($cdef, path)` where `path` comes from `library_search.rs` (`libazul.so` /
 //!    `.dylib` / `azul.dll`).
 //! 3. Idiomatic wrapper classes — one per FFI struct/tagged-union enum that has a `_delete` C
 //!    function, plus per-variant predicates and payload extractors for tagged unions. See
@@ -177,6 +177,9 @@ pub fn generate(ir: &CodegenIR, _config: &CodegenConfig) -> Result<String> {
     builder.line("}");
     builder.blank();
 
+    super::library_search::php_library_path(&mut builder);
+    builder.blank();
+
     // Lazy library loader.
     builder.line("/**");
     builder.line(" * Lazily load (or return the cached) FFI handle for libazul.");
@@ -191,7 +194,7 @@ pub fn generate(ir: &CodegenIR, _config: &CodegenConfig) -> Result<String> {
     builder.indent();
     builder.line("if (self::$ffi === null) {");
     builder.indent();
-    builder.line("self::$ffi = FFI::cdef(self::CDEF, self::libraryName());");
+    builder.line("self::$ffi = FFI::cdef(self::CDEF, self::libraryPath());");
     builder.dedent();
     builder.line("}");
     builder.line("return self::$ffi;");

@@ -396,6 +396,7 @@ pub use fluent::{
 /// MIME types and file-name extensions, both ways (what a share tells a receiver a file is, what a file dialog filters by).
 pub mod mime;
 /// What an Android intent asks of the app (files to copy, links, texts, what the sender wants done), decided without the platform.
+#[cfg(feature = "text_layout")]
 pub mod open_intent;
 /// `Documents`: files and folders the user owns, by locator, with typed failures (a path, an Android tree, an iOS bookmarked folder).
 #[cfg(feature = "text_layout")]
