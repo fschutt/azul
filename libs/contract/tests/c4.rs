@@ -1257,6 +1257,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ),
     ("azlin-claim-v1", "key: the seal of a sign-up"),
     (
+        "azlin-join-v1",
+        "code: the beginning of a join code in node.json",
+    ),
+    (
         "azlin-recovery-findable-v1",
         "key: the lookup key of a recovery code",
     ),
