@@ -49,6 +49,7 @@ use crate::{
     ws_jobs::{Next, WsJob},
     ws_login::{Doing, Job as LoginJob, LoginAct, Open, Person, Refusal, Step, Stop, Wait},
     ws_login_log as log,
+    ws_lock::Locked,
     ws_person::{Guard, How, Question, Said, SystemCheck},
     ws_look::{button, controls, danger, dot, field, muted, plain, primary, say},
     ws_recovery::{CodeFile, RecoveryAct, WayBack, NEWEST},
@@ -1039,8 +1040,8 @@ fn leave(ws: &mut Ws) {
 }
 
 /// The computer slept behind the page that signs in: whoever sits here now did not show that an account to remove is his, and did not type the
-/// recovery code that is on the page. The code goes, and with it the work that would need it once more. Answers whether something went.
-pub(crate) fn slept(ws: &mut Ws) -> bool {
+/// recovery code that is on the page. The code goes, and with it the work that would need it once more.
+pub(crate) fn slept(ws: &mut Ws) -> Locked {
     let is_code_there = !ws.drafts.recovery_code.is_empty();
     // the field stays: who types into it now has to know the password
     let was_typed = !ws.drafts.local_password.is_empty();
@@ -1059,7 +1060,7 @@ pub(crate) fn slept(ws: &mut Ws) -> bool {
     if goes {
         closed(ws);
     }
-    goes || is_his_way_back || is_code_there || was_typed
+    if goes || is_his_way_back || is_code_there || was_typed { Locked::Now } else { Locked::AsBefore }
 }
 
 /// A step of the timer: whether the sentence about an answer that does not come is due.

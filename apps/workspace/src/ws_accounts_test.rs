@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     has_id,
     ws_e2e::press,
-    ws_lock::Why,
+    ws_lock::{Locked, Why},
     ws_login::LATE,
     ws_mac_test::{arrives, begin as begins, page, texts, AtDialog, Mac, Person},
 };
@@ -568,7 +568,7 @@ fn a_found_recovery_code_removes_no_account() {
     two.ws.drafts.recovery_code = code.clone();
     press(&mut two.ws, Act::Recovery(RecoveryAct::Save));
     press(&mut two.ws, Act::CloseSheet);
-    assert!(two.ws.person_left(Why::Away));
+    assert!(two.ws.person_left(Why::Away) == Locked::Now);
     let by_code = |two: &mut Two| {
         login(&mut two.ws, LoginAct::Forget(anna.clone()));
         login(&mut two.ws, LoginAct::ForgetWithCode);
@@ -714,16 +714,16 @@ fn the_question_before_a_removal_does_not_outlast_a_sleep() {
     let mut two = two("accounts-slept");
     login(&mut two.ws, LoginAct::Forget(two.berta.clone()));
     assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
-    assert!(two.ws.person_left(Why::Suspended));
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now);
     assert!(two.ws.accounts_ui.removal.is_none() && !two.ws.services.gate.is_open());
     login(&mut two.ws, LoginAct::ForgetNow);
-    assert!(two.has_berta() && !two.ws.person_left(Why::Suspended));
+    assert!(two.has_berta() && two.ws.person_left(Why::Suspended) == Locked::AsBefore);
 
     // the same when the computer confirmed the person, because there is no login any more
     two.mac.drop_entry(&own_entry(&two.berta));
     login(&mut two.ws, LoginAct::Forget(two.berta.clone()));
     assert_eq!(stage(&two.ws), Stage::SureWithoutKey);
-    assert!(two.ws.person_left(Why::Suspended) && two.ws.accounts_ui.removal.is_none());
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now && two.ws.accounts_ui.removal.is_none());
     login(&mut two.ws, LoginAct::ForgetNow);
     assert!(two.has_berta_without_key());
 }
@@ -811,8 +811,8 @@ fn a_typed_code_goes_with_cancel_and_with_a_sleep() {
     login(&mut two.ws, LoginAct::Cancel);
     assert!(two.ws.drafts.recovery_code.is_empty());
     two.ws.drafts.recovery_code = "1234".to_string();
-    assert!(two.ws.person_left(Why::Suspended), "the page is drawn anew");
-    assert!(two.ws.drafts.recovery_code.is_empty() && !two.ws.person_left(Why::Suspended), "once");
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now, "the page is drawn anew");
+    assert!(two.ws.drafts.recovery_code.is_empty() && two.ws.person_left(Why::Suspended) == Locked::AsBefore, "once");
 }
 
 /// The computer slept while the work with the code ran. "Again" would send an empty one, and the page would call it no recovery code.
@@ -823,7 +823,7 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     login(&mut two.ws, LoginAct::AskCode);
     two.ws.drafts.recovery_code = "1234".to_string();
     let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
-    assert!(two.ws.person_left(Why::Suspended));
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now);
     assert_eq!((two.ws.login.is_busy(), two.ws.running), (false, 0));
     assert!(arrives(&mut two.ws, work).is_none() && two.ws.login.shown());
 
@@ -833,7 +833,7 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     login(&mut two.ws, LoginAct::ForgetWithCode);
     two.ws.drafts.recovery_code = "1234".to_string();
     let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
-    assert!(two.ws.person_left(Why::Suspended));
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now);
     assert!(two.ws.accounts_ui.removal.is_none() && two.ws.running == 0);
     assert!(arrives(&mut two.ws, work).is_none() && two.has_berta());
 
@@ -844,5 +844,5 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     two.ws.drafts.recovery_code = "1234".to_string();
     login(&mut two.ws, LoginAct::Recover);
     assert!(matches!(stage(&two.ws), Stage::Refused(_)));
-    assert!(two.ws.person_left(Why::Suspended) && two.ws.accounts_ui.removal.is_none());
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now && two.ws.accounts_ui.removal.is_none());
 }

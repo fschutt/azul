@@ -915,8 +915,9 @@ fn person_left(mut data: RefAny, mut info: CallbackInfo, why: ws_lock::Why) -> U
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
-    if !m.ws.person_left(why) {
-        return Update::DoNothing;
+    match m.ws.person_left(why) {
+        ws_lock::Locked::Now => {}
+        ws_lock::Locked::AsBefore => return Update::DoNothing,
     }
     let (save, limits) = (ws_team::save_untold(&mut m.ws), m.ws.limits.clone());
     drop(m);

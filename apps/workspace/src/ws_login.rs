@@ -400,14 +400,14 @@ impl LoginUi {
         }
     }
 
-    /// The person is not at the window any more: whoever comes signs in. Answers whether somebody was signed in.
-    pub(crate) fn lock(&mut self, why: ws_lock::Why) -> bool {
+    /// The person is not at the window any more: whoever comes signs in.
+    pub(crate) fn lock(&mut self, why: ws_lock::Why) -> ws_lock::Locked {
         if !self.required || !self.signed_in() {
-            return false;
+            return ws_lock::Locked::AsBefore;
         }
         self.step = Step::Idle;
         self.locked = Some(why);
-        true
+        ws_lock::Locked::Now
     }
 
     /// Whether the screen is on show: it is asked for and nobody signed in yet.

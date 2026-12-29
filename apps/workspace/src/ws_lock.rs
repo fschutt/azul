@@ -47,6 +47,16 @@ impl Why {
     }
 }
 
+/// What it did to the window that nobody is at it any more.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Locked {
+    /// Something of the person who was here went: the sign-in, a typed code, the yes to a removal. The window is drawn anew.
+    Now,
+    /// There was nothing to take away, as when the same absence is told twice.
+    AsBefore,
+}
+
 /// The key of the sentence that is said once.
 pub(crate) const TOLD: &str = "azworkspace-lock-told";
 
@@ -144,12 +154,12 @@ impl crate::ws::Drafts {
 }
 
 impl Ws {
-    /// The person is not at the window any more, for more than five seconds. Answers whether the window has to be drawn anew: somebody was
-    /// signed in, or had shown on the page that signs in that an account to remove is his.
-    pub(crate) fn person_left(&mut self, why: Why) -> bool {
+    /// The person is not at the window any more, for more than five seconds.
+    pub(crate) fn person_left(&mut self, why: Why) -> Locked {
         let who = self.login.signed_in_id().map(str::to_string);
-        if !self.login.lock(why) {
-            return crate::ws_accounts::slept(self);
+        match self.login.lock(why) {
+            Locked::Now => {}
+            Locked::AsBefore => return crate::ws_accounts::slept(self),
         }
         log::note(&self.home, "locked", &who.unwrap_or_default(), why.code());
         match after_lock(&self.sheet) {
@@ -166,7 +176,7 @@ impl Ws {
         crate::ws_team::locked(self);
         self.put_aside();
         self.leave_at_work();
-        true
+        Locked::Now
     }
 
     /// Every secret that the pages hold in the memory goes. What is no secret stays where it is.

@@ -17,7 +17,7 @@ use crate::{
     ws_actions::{reduce as reduce_act, Act},
     ws_e2e::press,
     ws_keystore::OfAccount,
-    ws_lock::Why,
+    ws_lock::{Locked, Why},
     ws_login::{Refusal, Step},
 };
 
@@ -146,7 +146,7 @@ fn a_long_absence_signs_out_once_and_loses_no_save() {
     let dir = TempDir::new("login-suspended");
     let (services, gate, _person, _timer) = counted();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
-    assert!(!ws.person_left(Why::Suspended), "nobody is signed in: there is nothing to do");
+    assert!(ws.person_left(Why::Suspended) == Locked::AsBefore, "nobody is signed in: there is nothing to do");
     press(&mut ws, Act::Login(LoginAct::Create));
     ws.workspace.name = "one".to_string();
     let running = ws.take_save().expect("a save");
@@ -154,10 +154,10 @@ fn a_long_absence_signs_out_once_and_loses_no_save() {
     assert!(ws.take_save().is_none(), "the first one runs");
     ws.vm.ending = Some(3);
 
-    assert!(ws.person_left(Why::Away));
+    assert!(ws.person_left(Why::Away) == Locked::Now);
     assert!(ws.login.shown() && !gate.is_open(), "the window asks for the sign-in");
     assert_eq!(ws.vm.ending, Some(3), "a delete on its way is still known: none is sent twice");
-    assert!(!ws.person_left(Why::Away) && !ws.person_left(Why::Suspended), "the app is back, and the same absence is told once more: its work is done");
+    assert!(ws.person_left(Why::Away) == Locked::AsBefore && ws.person_left(Why::Suspended) == Locked::AsBefore, "the app is back, and the same absence is told once more: its work is done");
 
     let saved = crate::ws_jobs::run(running, &Limits::default());
     let next = crate::ws_jobs::apply(&mut ws, saved);

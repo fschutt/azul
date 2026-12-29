@@ -8,7 +8,7 @@ use crate::{
     ws_actions::reduce,
     ws_databases::DatabaseSheet,
     ws_jobs,
-    ws_lock::Why,
+    ws_lock::{Locked, Why},
     ws_mac_test::Mac,
     ws_secrets::SecretSheet,
 };
@@ -126,7 +126,7 @@ fn an_answer_after_the_window_was_left_is_nobodys() {
 fn whoever_leaves_the_window_takes_his_proof_with_him() {
     let (_mac, _home, mut ws) = at_home();
     ws.proof.given();
-    assert!(ws.person_left(Why::Away));
+    assert!(ws.person_left(Why::Away) == Locked::Now);
     assert!(ws.proof.shown().is_none());
     ws.proof.given();
     ws.lock();
