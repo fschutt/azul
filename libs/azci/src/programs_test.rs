@@ -41,9 +41,10 @@ static PROGRAMS: [(&str, &str); 32] = [
 /// The forms in which the source starts a program by its name: the word between the quotes after the opening is the name, and the
 /// text after the closing quote starts with the second part. `ask("ps", &[..])` of the metrics and of the memory read, `ask(&["ufw", ..])`
 /// of the firewall and of the lingering check, `argv(&["systemctl", ..])`, `tolerant(&["netsh", ..])` and `step(&["ufw", ..])` of the steps
-/// that change a firewall, `vec!["launchctl".into(), ..]` of the service commands.
-static FORMS: [(&str, &str); 10] = [
+/// that change a firewall, `vec!["launchctl".into(), ..]` of the service commands, `shown_by("notify-send", ..)` of a desktop notice.
+static FORMS: [(&str, &str); 11] = [
     ("Command::new(\"", ""),
+    ("shown_by(\"", ""),
     ("download_with(\"", ""),
     ("ask(\"", ""),
     ("ask(&[\"", ""),
