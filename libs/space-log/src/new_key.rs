@@ -18,8 +18,9 @@
 //! The node takes the new key when nothing honest is lost by it:
 //!
 //! - The named entry is in the log, or an earlier key of the space named it.
-//! - Whoever moved the head after it may still write in the space. When somebody did who may not any more, his last entry has to be named,
-//!   or one after it. He made it while he still had the right, so it is honest work.
+//! - Every entry after it still counts with the key ([`WithTheKey`]). When somebody wrote one who may not write any more, his last entry has
+//!   to be named, or one after it. He made it while he still had the right, so it is honest work. Every device has taken it, and none could
+//!   read past an entry that falls afterwards.
 //!
 //! **The named entry need not be the newest.** In a busy space somebody writes every second, and a key that has to name the newest entry
 //! would come too late each time. Example: Anna looks at the log at entry 100 and makes the new key. Until it arrives, Carol has written
@@ -71,8 +72,9 @@ pub struct ToName {
 pub enum LookedBack {
     /// To the last entry that was taken before the removal. Without one: to the beginning of the log.
     ToTheEnd,
-    /// To the entry after this one. It has read [`MOST_OPENED`] entries and stopped, so the key does not have to wait. The managers get to
-    /// see that older entries were not looked at.
+    /// To the entry after this one. This one and older ones may be missing in the list, because the storage says that it does not have this
+    /// one any more, or because [`MOST_OPENED`] entries were read. The managers get to see that. The key does not wait for it: a prune
+    /// deletes old entries, and a new computer would never make the key otherwise.
     NotTo(EntryNumber),
 }
 
@@ -113,9 +115,9 @@ struct Open {
 ///
 /// # Errors
 ///
-/// [`NotTaken`]: an entry on the way is wrong, or something could not be read. Then the program tries again before it makes the key.
+/// [`NotTaken`]: an entry on the way is wrong, or something could not be read now. Then the program tries again before it makes the key.
 ///
-/// A new computer that has never taken an entry gives `None` and reads the whole log, at most [`MOST_OPENED`] entries of it.
+/// A new computer that has never taken an entry gives `None` and reads the log as far as it is there, at most [`MOST_OPENED`] entries.
 pub fn to_name(
     space: Space<'_>,
     taken: Option<&Remembered>,
@@ -151,15 +153,27 @@ pub fn to_name(
             break;
         }
         opened = opened.saturating_add(1);
-        let before = if next.taken {
-            let bytes = entries.opened(&next.entry);
-            read_ours(bytes.as_ref().map(Vec::as_slice), &space, &next.entry)?.before
+        let bytes = if point == newest.entry().point {
+            None
         } else {
-            let entry = if point == newest.entry().point {
-                newest.clone()
-            } else {
-                let bytes = entries.opened(&next.entry);
-                check_named(bytes.as_ref().map(Vec::as_slice), &space, &next.entry)?
+            Some(entries.opened(&next.entry))
+        };
+        if let Some(Read::NotThere) = bytes {
+            // Of an entry that was taken earlier only the ones before it stay unknown. So more is shown and not less.
+            if !next.taken && looked_back == LookedBack::ToTheEnd {
+                looked_back = LookedBack::NotTo(point.number);
+            }
+            continue;
+        }
+        let bytes = bytes
+            .as_ref()
+            .map(|bytes| bytes.as_ref().map(Vec::as_slice));
+        let before = if let (true, Some(bytes)) = (next.taken, bytes) {
+            read_ours(bytes, &space, &next.entry)?.before
+        } else {
+            let entry = match bytes {
+                Some(bytes) => check_named(bytes, &space, &next.entry)?,
+                None => newest.clone(),
             };
             let before = entry.body().before;
             seen_late.extend(late(entry, &still)?);
@@ -211,8 +225,22 @@ fn late(
 pub struct HeadMove {
     /// The entry to which the head points since then.
     pub entry: LogPoint,
-    /// Whether whoever sent it may still write in the space, by everything that the node knows now.
-    pub writer: MayWrite,
+    /// Whether the entry counts with the new key when the key does not name it (`azlin_spaces::Writers::with_a_new_key`).
+    pub with_the_key: WithTheKey,
+}
+
+/// Whether an entry counts with a new key that names an entry before it.
+///
+/// Every device asks this about each entry after the named one: could its author write at the place that the key names? So the node asks the
+/// same. "May he write now" would be another question. Example: Carol wrote entry 101, was taken out of the project at place 50 of the team
+/// log, and is in it again since place 55. The new key names place 52 and entry 100. Now she may write, at place 52 she could not. With this
+/// key every device would refuse entry 101, and nobody could read past it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WithTheKey {
+    /// Its author may write now, and could at the place that the key names.
+    Counts,
+    /// He may not, or could not. The key has to name this entry or a later one.
+    Falls,
 }
 
 /// The moves of the head that a node remembers.
@@ -238,7 +266,7 @@ pub enum NameAnother {
     /// The log does not have the named entry, and no earlier key named it.
     #[error("the log of the space does not have the entry {0} that the new key names")]
     NotInTheLog(LogPoint),
-    /// This is the last entry of somebody who may not write any more. The new key names it, or a later one.
+    /// With this key an entry would not count any more that every device has taken. The new key names it, or a later one.
     #[error("the new key has to name entry {0} or a later one, or honest work would be lost")]
     AtLeast(LogPoint),
 }
@@ -275,13 +303,13 @@ pub fn may_name(after: &UpTo, keys: &[KeyChange], moves: &Moves<'_>) -> Result<(
             });
         }
     }
-    let last_of_those_who_left = moves
+    let last_that_falls = moves
         .list
         .iter()
-        .filter(|moved| matches!(moved.writer, MayWrite::NoMore { .. }))
+        .filter(|moved| moved.with_the_key == WithTheKey::Falls)
         .map(|moved| moved.entry)
         .max_by_key(|entry| entry.number);
-    match last_of_those_who_left {
+    match last_that_falls {
         Some(entry) if entry.number.get() > named => Err(NameAnother::AtLeast(entry)),
         Some(_) | None => Ok(()),
     }

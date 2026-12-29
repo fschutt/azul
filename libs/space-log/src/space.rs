@@ -6,7 +6,7 @@ use azlin_regbase::SignerPublic;
 use azlin_seams::{Epoch, RestoreEpoch, SpaceId, UnixTime};
 
 use crate::body::{Author, Position};
-use crate::names::UpTo;
+use crate::names::{LogPoint, UpTo};
 
 /// The space, as far as this device knows it.
 #[derive(Clone, Copy)]
@@ -30,6 +30,29 @@ impl Space<'_> {
             .iter()
             .filter_map(|restore| Some((restore.epoch(), restore.log(&self.id)?.into())))
             .max_by_key(|(epoch, _)| *epoch)
+    }
+
+    /// The announced restores that may have taken away an entry of this restore epoch: they came later and set the log back to an entry
+    /// before it. Each with the entry that it names; `None` for the time before the first one.
+    ///
+    /// Such an entry can be in the storage all the same. Example: restore 1 set the log back to entry 90, and restore 2 brought a better
+    /// copy with 95 entries. Then entry 93 was lost once and is there again.
+    pub(crate) fn set_back_behind(
+        &self,
+        point: &LogPoint,
+        epoch: RestoreEpoch,
+    ) -> impl Iterator<Item = (RestoreEpoch, Option<LogPoint>)> + '_ {
+        let number = point.number;
+        self.restores.iter().filter_map(move |restore| {
+            let set_back_to: UpTo = restore.log(&self.id)?.into();
+            let end = match set_back_to {
+                UpTo::Entry(end) => Some(end),
+                UpTo::Nothing => None,
+            };
+            let is_later = restore.epoch() > epoch;
+            let is_before = end.is_none_or(|end| end.number < number);
+            (is_later && is_before).then_some((restore.epoch(), end))
+        })
     }
 
     /// The epoch of that restore; 0 when there is none.

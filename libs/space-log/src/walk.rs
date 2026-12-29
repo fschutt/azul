@@ -2,8 +2,9 @@
 //!
 //! Every entry names the one before it by its hash, so the history of an entry can be read backwards and nobody can put anything into it. A
 //! device walks back from the new entry until it meets its own. Each entry on the way is checked like the first one. A checkpoint lists up
-//! to [`crate::body::MOST_LISTED`] entries, so a device that was away for a month reads the checkpoints, the entry before each of them, and
-//! only the entries after the last.
+//! to [`crate::body::MOST_LISTED`] entries, so a device that was away for a month reads the checkpoints and only the entries after the
+//! last. It does not open the entry before a checkpoint, because that one may be gone: a prune keeps the checkpoints and not what they
+//! list ([`crate::Origins::in_use`]).
 //!
 //! [`Walk`] asks for one entry after the other and does no work of its own in between, so a program can fetch them in its own way.
 //! [`goes_on`] does the same for a program that has them at hand.
@@ -111,6 +112,16 @@ pub enum GoesOn {
     /// the same before the space had its new key; or it stands beside the entry with its number that a manager has named with that key. The
     /// device goes on from the entry that [`crate::part()`] finds.
     OursFell(Refusal),
+    /// The storage was set back to a copy, and the last entry of this device is not in there. The restore was announced with the signature
+    /// that counts, so nobody has shown two histories. [`crate::part()`] says from which entry on this device has something that the
+    /// storage has lost, and the program offers it again.
+    ///
+    /// Whether that entry still counts is not asked. After a restore of a whole server the signed lists are shorter too: at the place that
+    /// the entry names stands nothing now, and later something else.
+    SetBack {
+        /// The number of the restore.
+        epoch: RestoreEpoch,
+    },
     /// An entry on the way could not be judged. The history may go on or not.
     NotKnown(Unknown),
 }
@@ -145,23 +156,6 @@ pub fn goes_on(space: Space<'_>, from: &Remembered, to: &Checked, entries: &dyn 
     }
 }
 
-/// An entry that a later one names.
-pub(crate) struct Earlier {
-    pub(crate) entry: EntryRef,
-    pub(crate) link: Link,
-    pub(crate) then: Then,
-}
-
-/// Where the way back goes on from an entry.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Then {
-    /// It ends there. The entry stands directly before a checkpoint, and is read only to compare the numbers of the two. The list of the
-    /// checkpoint has everything before it.
-    End,
-    /// To the entries that this one names.
-    Further,
-}
-
 /// What a later entry says about one before it.
 #[derive(Clone, Copy)]
 pub(crate) struct Link {
@@ -174,7 +168,7 @@ pub(crate) struct Link {
 enum Named {
     /// As the entry before it.
     Before { with_a_gap: bool },
-    /// As the start of a checkpoint's list. What lies in between was checked by the one who made the checkpoint.
+    /// In the list of a checkpoint. What lies in between was checked by the one who made the checkpoint.
     InAList,
 }
 
@@ -224,28 +218,29 @@ impl Link {
     }
 }
 
-/// The entries that a body names, each with what the body says about it: the ones before it, and the start of a checkpoint's list.
-pub(crate) fn named_by(body: &Body) -> Vec<Earlier> {
-    let earlier = |entry: &EntryRef, named, then| Earlier {
-        entry: *entry,
-        link: Link {
-            later: Facts::of(body),
-            named,
+/// The entries directly before a body, each with what the body says about it.
+fn before(body: &Body) -> impl Iterator<Item = (EntryRef, Link)> + '_ {
+    let link = Link {
+        later: Facts::of(body),
+        named: Named::Before {
+            with_a_gap: body.leaves_a_gap(),
         },
-        then,
     };
-    let named = Named::Before {
-        with_a_gap: body.leaves_a_gap(),
-    };
-    let before = body.before.entries();
+    body.before.entries().map(move |entry| (*entry, link))
+}
+
+/// The entries from which the way back goes on, each with what the body says about it: the ones before it, or the start of a checkpoint's
+/// list.
+pub(crate) fn named_by(body: &Body) -> Vec<(EntryRef, Link)> {
     match &body.kind {
-        Kind::Checkpoint { start, .. } => before
-            .map(|entry| earlier(entry, named, Then::End))
-            .chain([earlier(start, Named::InAList, Then::Further)])
-            .collect(),
-        Kind::Change(_) | Kind::Compaction { .. } => before
-            .map(|entry| earlier(entry, named, Then::Further))
-            .collect(),
+        Kind::Checkpoint { start, .. } => {
+            let link = Link {
+                later: Facts::of(body),
+                named: Named::InAList,
+            };
+            vec![(*start, link)]
+        }
+        Kind::Change(_) | Kind::Compaction { .. } => before(body).collect(),
     }
 }
 
@@ -253,17 +248,16 @@ pub(crate) fn named_by(body: &Body) -> Vec<Earlier> {
 struct Wanted {
     entry: EntryRef,
     links: Vec<Link>,
-    then: Then,
 }
 
 /// The way back from an entry to the last one that this device took.
 pub struct Walk<'a> {
     space: Space<'a>,
     from: Remembered,
-    /// The entries that were read, the newest first, without those that stand in the list of a checkpoint.
+    /// Every entry that was read, the newest first.
     way: Vec<Checked>,
-    /// How many were asked for.
-    opened: usize,
+    /// The newest restore that may have taken away the last entry of this device. When the way ends without that entry, it has.
+    set_back: Option<RestoreEpoch>,
     /// What is still to be read. The one with the highest number comes first, so an entry that two later ones name is read once.
     open: BTreeMap<LogPoint, Wanted>,
     /// The one that was asked for last.
@@ -282,23 +276,35 @@ impl<'a> Walk<'a> {
             space,
             from: from.clone(),
             way: Vec::new(),
-            opened: 0,
+            set_back: space
+                .set_back_behind(&from.entry.point, from.restore_epoch)
+                .map(|(epoch, _)| epoch)
+                .max(),
             open: BTreeMap::new(),
             asked: None,
             guests: BTreeMap::new(),
             met: false,
             answer: None,
         };
-        match still_counts(&space, &from.claim()) {
-            Ok(()) => {
-                if let Err(why) = walk.enter(to.clone()) {
-                    walk.answer = Some(GoesOn::Refused(why));
-                }
+        // An entry that was lost with a restore is judged by nobody any more. So first it has to be seen whether this one was.
+        if walk.set_back.is_none() {
+            walk.answer = walk.ours_falls();
+        }
+        if walk.answer.is_none() {
+            if let Err(why) = walk.enter(to.clone()) {
+                walk.answer = Some(GoesOn::Refused(why));
             }
-            Err(NotTaken::Refused(why)) => walk.answer = Some(GoesOn::OursFell(why)),
-            Err(NotTaken::NotKnown(why)) => walk.answer = Some(GoesOn::NotKnown(why)),
         }
         walk
+    }
+
+    /// The answer when the last entry of this device does not count any more, or nobody can say whether it does.
+    fn ours_falls(&self) -> Option<GoesOn> {
+        match still_counts(&self.space, &self.from.claim()) {
+            Ok(()) => None,
+            Err(NotTaken::Refused(why)) => Some(GoesOn::OursFell(why)),
+            Err(NotTaken::NotKnown(why)) => Some(GoesOn::NotKnown(why)),
+        }
     }
 
     /// What it needs next. Until [`Walk::give`] is called the answer stays the same.
@@ -320,18 +326,19 @@ impl<'a> Walk<'a> {
             if wanted.entry.number() <= self.from.entry.number() {
                 continue;
             }
-            if self.opened >= MOST_OPENED {
+            if self.way.len() > MOST_OPENED {
                 return self.end(GoesOn::NotKnown(Unknown::TooFar));
             }
-            self.opened = self.opened.saturating_add(1);
             let entry = wanted.entry;
             self.asked = Some(wanted);
             return Step::Open(entry);
         }
-        let answer = if self.met {
-            GoesOn::Yes
-        } else {
-            self.not_met()
+        let answer = match (self.met, self.set_back) {
+            (true, None) => GoesOn::Yes,
+            // It is in the copy, and so are the lists as far as it names them.
+            (true, Some(_)) => self.ours_falls().unwrap_or(GoesOn::Yes),
+            (false, Some(epoch)) => GoesOn::SetBack { epoch },
+            (false, None) => self.not_met(),
         };
         self.end(answer)
     }
@@ -348,8 +355,7 @@ impl<'a> Walk<'a> {
         };
     }
 
-    /// The entries that were read, the newest first. The first one is the entry from which the walk began. One that was read only to
-    /// compare a checkpoint with it is not among them; it stands in the list of that checkpoint.
+    /// The entries that were read, the newest first. The first one is the entry from which the walk began.
     #[must_use]
     pub fn way(&self) -> &[Checked] {
         &self.way
@@ -371,7 +377,10 @@ impl<'a> Walk<'a> {
             return None;
         };
         let mut last = newest.remember();
-        let mut guests = self.from.guests.clone();
+        let mut guests = match self.set_back {
+            None => self.from.guests.clone(),
+            Some(_) => BTreeMap::new(),
+        };
         // The way begins with the newest entry, so the last one that is put in here has to be that one.
         for entry in self.way.iter().rev() {
             if let Some((account, log)) = entry.body().author.guest_place() {
@@ -411,10 +420,7 @@ impl<'a> Walk<'a> {
         for link in &wanted.links {
             link.fits(&facts)?;
         }
-        match wanted.then {
-            Then::Further => self.enter(entry)?,
-            Then::End => self.guest(entry.body())?,
-        }
+        self.enter(entry)?;
         Ok(())
     }
 
@@ -424,14 +430,20 @@ impl<'a> Walk<'a> {
         let ours = self.from.entry.point;
         if entry.entry().point == ours {
             self.met = true;
-        } else {
-            let listed = entry.lists(&ours);
-            for earlier in named_by(entry.body()) {
-                match earlier.then {
-                    Then::Further if listed => self.meet(&[earlier.link])?,
-                    Then::Further | Then::End => self.want(earlier),
-                }
+        } else if let Some((_, link)) = before(entry.body()).find(|(at, _)| at.point == ours) {
+            // Also when this is a checkpoint: what ours says is known without a look into the storage.
+            self.meet(&[link])?;
+            self.want_all(
+                named_by(entry.body())
+                    .into_iter()
+                    .filter(|(at, _)| at.point != ours),
+            );
+        } else if entry.lists(&ours) {
+            for (_, link) in named_by(entry.body()) {
+                self.meet(&[link])?;
             }
+        } else {
+            self.want_all(named_by(entry.body()));
         }
         self.way.push(entry);
         Ok(())
@@ -446,7 +458,8 @@ impl<'a> Walk<'a> {
         if self.space.place == Place::AtTheSameTime {
             return Ok(());
         }
-        let is_new = body.number > self.from.entry.number();
+        // The places that this device has seen say nothing after a restore: the logs of the guests' accounts were set back too.
+        let is_new = body.number > self.from.entry.number() && self.set_back.is_none();
         let known = self.from.guests.get(&account);
         if let Some(known) = known.filter(|known| is_new && log < **known) {
             return Err(Refusal::GuestFell {
@@ -467,15 +480,14 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    fn want(&mut self, earlier: Earlier) {
-        let Earlier { entry, link, then } = earlier;
-        let wanted = self.open.entry(entry.point).or_insert_with(|| Wanted {
-            entry,
-            links: Vec::new(),
-            then,
-        });
-        wanted.links.push(link);
-        wanted.then = wanted.then.max(then);
+    fn want_all(&mut self, earlier: impl IntoIterator<Item = (EntryRef, Link)>) {
+        for (entry, link) in earlier {
+            let wanted = self.open.entry(entry.point).or_insert_with(|| Wanted {
+                entry,
+                links: Vec::new(),
+            });
+            wanted.links.push(link);
+        }
     }
 
     /// The last entry of this device was met.

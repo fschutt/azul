@@ -5,8 +5,8 @@ use azlin_regbase::SetError;
 use azlin_seams::{Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::testkit::{at, Log, Person};
 use azlin_space_log::{
-    check, Before, Contradiction, EntryRef, Next, NotTaken, Place, Refusal, ShownHead, Taken,
-    Unknown, UpTo,
+    check, Before, Body, Contradiction, EntryRef, Kind, Next, NotTaken, Place, Refusal, Sealed,
+    ShownHead, Taken, Unknown, UpTo, MOST_LEFT_OUT,
 };
 
 use crate::forms::{with_signatures, Parts};
@@ -416,6 +416,75 @@ fn a_gap_in_the_numbers_needs_the_announcement() {
         }
     );
     world.restores.push(restored_to_the_beginning(SPACE, 1));
+    assert!(matches!(world.look_at(&head), Ok(Taken::Newest(_))));
+}
+
+/// Bob writes a checkpoint after a restore. It has entry 6 in its list and names entry 5 as the one before it, and its number is nearly the
+/// highest one there is. Taken, it would be the last entry but one that the space ever gets.
+#[test]
+fn a_checkpoint_that_names_an_older_entry_cannot_use_up_the_numbers() {
+    let mut world = World::new();
+    world.restores.push(restored_to_the_beginning(SPACE, 1));
+    let write = |world: &mut World, at: u64, change: &dyn Fn(&mut Body)| {
+        let entry = world.bob_writes_with(|body| {
+            body.number = number(at);
+            body.restore_epoch = RestoreEpoch::new(1);
+            change(body);
+        });
+        let head = world.head(at, 1, &entry);
+        (entry, world.look_at(&head))
+    };
+    let (fifth, _) = write(&mut world, 5, &|_| {});
+    let (sixth, _) = write(&mut world, 6, &|_| {});
+    let sums_up = |body: &mut Body| {
+        body.before = Before::After(fifth);
+        body.kind = Kind::Checkpoint {
+            start: fifth,
+            listed: vec![sixth.hash()],
+            origins: Sealed::of(b"which entry brought which version"),
+        };
+    };
+    let nearly_the_last = u64::MAX - 1;
+    let (_, answer) = write(&mut world, nearly_the_last, &sums_up);
+    assert_eq!(
+        refused(answer),
+        Refusal::TooManyLeftOut {
+            before: 5,
+            number: number(nearly_the_last),
+        }
+    );
+    // As many numbers as a restore may leave out, and one more.
+    for (at, taken) in [(6 + MOST_LEFT_OUT, true), (7 + MOST_LEFT_OUT, false)] {
+        let (_, answer) = write(&mut world, at, &sums_up);
+        assert_eq!(answer.is_ok(), taken, "{at}");
+    }
+}
+
+/// Nobody signs the number of a head that was set back. A server puts it near the highest one, so that the next entry of an honest person
+/// would be the last one but one.
+#[test]
+fn a_set_back_head_near_the_highest_number_is_refused() {
+    let mut world = World::new();
+    let copy = world.anna_writes(3);
+    world.restores.push(restored_to(SPACE, 1, &copy));
+    let nearly_the_last = u64::MAX - 2;
+    let head = world.head(nearly_the_last, 1, &copy);
+    assert_eq!(
+        refused(world.look_at(&head)),
+        Refusal::TooManyLeftOut {
+            before: 3,
+            number: number(nearly_the_last),
+        }
+    );
+    // On the highest head that is taken somebody can still write.
+    let head = world.head(3 + MOST_LEFT_OUT, 1, &copy);
+    let next = world.look_at(&head).unwrap().next().unwrap();
+    let entry = world.anna_writes_with(|body| {
+        body.number = next.number;
+        body.before = next.before;
+        body.restore_epoch = next.restore_epoch;
+    });
+    let head = world.head(next.number.get(), 1, &entry);
     assert!(matches!(world.look_at(&head), Ok(Taken::Newest(_))));
 }
 

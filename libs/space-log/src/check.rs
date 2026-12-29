@@ -14,6 +14,7 @@
 //! | the storage was set back, and it shows another entry than the one that the signed restore names | [`Refusal::NotTheRestored`] |
 //! | it brings two entries together on a storage that lets nobody write at the same time | [`Refusal::MergedHere`] |
 //! | its number leaves a gap and nothing was restored | [`Refusal::Numbers`] |
+//! | the gap after a restore is longer than [`MOST_LEFT_OUT`], for an entry or for the head | [`Refusal::TooManyLeftOut`] |
 //! | the signed member list names a newer entry, or another one with this number | [`Refusal::Behind`], [`Refusal::OtherHistory`] |
 //! | its author may not write, or could not any more when the space got its new key | [`Refusal::NoRight`], [`Refusal::NoRightAtTheNewKey`] |
 //! | it is sealed with an older key than the one that the space had at the place that it names, or with a newer one | [`Refusal::OldKey`], [`Refusal::KeyNotThereYet`] |
@@ -34,6 +35,11 @@ use crate::codec::{self, RawEntry};
 use crate::entry::{hash_of, signed_input};
 use crate::names::{EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
 use crate::space::{KeyChange, Place, Space, Writer};
+
+/// The most numbers that a head or an entry leaves out after a restore. The storage goes on above the highest number that it ever gave out,
+/// and the copy is at most some weeks older than that. Without a limit one false number near the highest one there is would be the last
+/// entry that the space ever gets.
+pub const MOST_LEFT_OUT: u64 = 1 << 32;
 
 /// An entry that was checked. Only this crate makes one.
 ///
@@ -204,6 +210,16 @@ pub enum Refusal {
         /// The number of the entry before; 0 when there is none.
         before: u64,
         /// The number of the entry.
+        number: EntryNumber,
+    },
+    /// After a restore more than [`MOST_LEFT_OUT`] numbers are left out.
+    #[error(
+        "number {number} comes after entry {before}, and no restore leaves out so many numbers"
+    )]
+    TooManyLeftOut {
+        /// The number of the entry before; 0 when there is none.
+        before: u64,
+        /// The number of the entry, or that of the head.
         number: EntryNumber,
     },
     /// The signed member list of the space names a newer entry than the head. This happens for a moment when the list was read after the
@@ -475,7 +491,13 @@ fn compare(head: &ShownHead, body: &Body, space: &Space<'_>) -> Result<Stands, R
     let epoch = head.restore_epoch.cmp(&body.restore_epoch);
     let stands = match (number, epoch) {
         (Ordering::Equal, Ordering::Equal) => Stands::AtItsEntry,
-        (Ordering::Greater, Ordering::Greater) => Stands::SetBack,
+        (Ordering::Greater, Ordering::Greater) => {
+            // Nobody signs the number of a head that was set back, and the next entry gets the one after it. So this number is one of
+            // those that are left out.
+            let left_out = head.number.get().saturating_sub(body.number.get());
+            few_left_out(left_out, body.number.get(), head.number)?;
+            Stands::SetBack
+        }
         (_, Ordering::Equal) | (Ordering::Less, Ordering::Greater) => return Err(numbers.into()),
         (Ordering::Equal, _) | (_, Ordering::Less) => return Err(epochs.into()),
     };
@@ -504,6 +526,13 @@ fn compare(head: &ShownHead, body: &Body, space: &Space<'_>) -> Result<Stands, R
         }
         (Stands::SetBack | Stands::AtItsEntry, _) => Ok(stands),
     }
+}
+
+fn few_left_out(left_out: u64, before: u64, number: EntryNumber) -> Result<(), Refusal> {
+    if left_out > MOST_LEFT_OUT {
+        return Err(Refusal::TooManyLeftOut { before, number });
+    }
+    Ok(())
 }
 
 fn key_changes<'a>(space: &Space<'a>) -> Result<&'a [KeyChange], Unknown> {
@@ -615,6 +644,9 @@ fn place_of_the_entry(body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
             number: body.number,
         });
     }
+    let before = body.before.highest();
+    let above = body.number.get().saturating_sub(before);
+    few_left_out(above.saturating_sub(1), before, body.number)?;
     // An older restore needs no announcement of its own: the newest one has a higher number, and nobody announces the second before the
     // first.
     if body.restore_epoch > space.newest_restore() {
