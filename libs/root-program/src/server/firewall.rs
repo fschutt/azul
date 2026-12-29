@@ -57,6 +57,10 @@ fn accepting(chain: &str) -> usize {
     chain.lines().filter(|line| line.split_whitespace().any(|word| word == "accept")).count()
 }
 
+fn content(text: String) -> Content {
+    Content { bytes: Zeroizing::new(text.into_bytes()), mode: 0o600 }
+}
+
 /// The digest of a file that has [`BLANK`] in all places of it. `nft` takes a comment of at most 128 bytes, so it is not longer than it has to be.
 fn digest(blank: &str) -> String {
     let digest = Digest::of(blank.as_bytes()).to_string();
@@ -85,6 +89,11 @@ impl Written {
     fn is_in(&self, chain: &str) -> bool {
         let ours = self.text.split_once("\tchain input {\n").and_then(|(_, rest)| rest.split_once("\t}\n"));
         ours.is_some_and(|(ours, _)| chain.contains(&format!("\"azlin-root {}\"", self.digest)) && accepting(chain) == accepting(ours))
+    }
+
+    /// The file as it was found, to put it back.
+    pub fn file(&self) -> Content {
+        content(self.text.clone())
     }
 
     /// Whether this version would write the same file.
@@ -134,8 +143,7 @@ impl Rules {
         if self.all().len() > PORTS_MOST {
             return Err(FirewallNo::TooManyPorts);
         }
-        let text = self.text().ok_or(FirewallNo::NotWritten)?;
-        Ok(Content { bytes: Zeroizing::new(text.into_bytes()), mode: 0o600 })
+        Ok(content(self.text().ok_or(FirewallNo::NotWritten)?))
     }
 }
 
