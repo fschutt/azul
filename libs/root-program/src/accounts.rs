@@ -131,8 +131,12 @@ impl KeyPrint {
 pub enum Done {
     Accounts(Accounts),
     TookKeys(TookKeys),
-    /// What of the account still runs or can start again. Empty: nothing. Not known: it could not be looked at again.
-    Ended { stays: Seen<BTreeSet<Runs>> },
+    /// `stays` is what of the account still runs or can start again. Empty: nothing. Not known: it could not be looked at again.
+    ///
+    /// `stopped` is what [`Order::BringBack`] starts again, also after an earlier [`Order::End`].
+    ///
+    /// A list that is too long for an answer is not known either.
+    Ended { stays: Seen<BTreeSet<Runs>>, stopped: Seen<BTreeSet<Runs>> },
     /// What did not start again. Empty: everything did.
     Back { stays_away: BTreeSet<Runs> },
 }
@@ -194,6 +198,10 @@ pub enum Runs {
     JobOfRoot(Shown),
     /// Another program. In a look only the ones that belong to no SSH connection are listed.
     Program(Shown),
+    /// A website that azproxy serves as the account, for example `example.org`. Only a look lists it.
+    Website(Shown),
+    /// azproxy runs as the account, and the names of its websites could not be read.
+    WebsitesNotRead,
 }
 
 /// A way in without a line in a key file.
@@ -280,8 +288,6 @@ pub enum No {
     Runs,
     /// What is stopped could not be written down first, so nobody could bring it back.
     NotRecorded,
-    /// A crontab or a job could not be put aside.
-    JobStays,
     /// Nothing of this account was stopped here.
     NothingStopped,
 }

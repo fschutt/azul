@@ -193,7 +193,7 @@ fn end(name: &str) -> Order {
 
 fn stays(bed: &Bed, order: Order) -> Vec<Runs> {
     match bed.done(order) {
-        Done::Ended { stays: Seen::Known(runs) } | Done::Back { stays_away: runs } => runs.into_iter().collect(),
+        Done::Ended { stays: Seen::Known(runs), stopped: _ } | Done::Back { stays_away: runs } => runs.into_iter().collect(),
         other => panic!("{other:?}"),
     }
 }
@@ -220,6 +220,36 @@ fn a_look_names_what_would_stop() {
     assert_eq!(clara.whose, Whose::Other { runs: Seen::NotKnown });
 }
 
+/// The person who ends an account sees before which websites go with it.
+#[test]
+fn a_look_names_the_websites_of_an_account() {
+    let bed = Bed::new("accounts-websites");
+    let runs = || match looked(&bed).accounts.into_iter().find(|account| account.login == login("clara")).unwrap().whose {
+        Whose::Other { runs: Seen::Known(runs) } => runs.into_iter().collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    for folder in ["/home/clara/.local", "/home/clara/.local/share", "/home/clara/.local/share/azproxy", "/home/clara/.local/share/azproxy/sites"] {
+        bed.folder(folder, 0o755);
+    }
+    bed.folder("/home/clara/.local/share/azproxy/sites/example.org", 0o755);
+    // the folder is there, and azproxy does not run
+    assert_eq!(runs(), []);
+    let number = claras_number();
+    bed.process(6000, "azproxy", 1, number, "azproxy serve", &format!("/user.slice/user-{number}.slice/user@{number}.service/app.slice/azproxy.service"));
+    let service = Runs::OwnUnit("azproxy.service".into());
+    assert_eq!(runs(), [service.clone(), Runs::Website("example.org".into())]);
+    // a second one, which root has set up. A folder of another program beside it is not looked into
+    for folder in ["/var/lib/azproxy-two", "/var/lib/azproxy-two/sites", "/var/lib/azproxy-two/sites/shop.example", "/var/lib/other/sites/no.example"] {
+        bed.folder(folder, 0o755);
+    }
+    assert_eq!(runs(), [service.clone(), Runs::Website("example.org".into()), Runs::Website("shop.example".into())]);
+    // it runs, and its folder is somewhere else
+    for folder in ["/home/clara/.local/share/azproxy", "/var/lib/azproxy-two"] {
+        fs::remove_dir_all(bed.at(folder)).unwrap();
+    }
+    assert_eq!(runs(), [service, Runs::WebsitesNotRead]);
+}
+
 #[test]
 fn an_account_ends_whole_and_comes_back_whole() {
     let bed = with_everything("accounts-end");
@@ -234,7 +264,14 @@ fn an_account_ends_whole_and_comes_back_whole() {
     assert!(bed.has(&format!("/proc/{OURS}")) && bed.has(FILE));
 
     // a second end does not forget what the first one stopped
-    assert_eq!(stays(&bed, end("clara")), [of_root]);
+    let stopped = BTreeSet::from([
+        Runs::Unit("site.service".into()),
+        Runs::Unit("copy.timer".into()),
+        Runs::Lingers,
+        Runs::Job("/var/spool/cron/crontabs/clara".into()),
+        Runs::Job("/var/spool/cron/atjobs/a00001".into()),
+    ]);
+    assert_eq!(bed.done(end("clara")), Done::Ended { stays: Seen::Known(BTreeSet::from([of_root])), stopped: Seen::Known(stopped) });
     // she has a new crontab, and it stays
     bed.claras(files[0], "new\n");
     let back = || stays(&bed, Order::BringBack { account: login("clara") });
@@ -257,7 +294,7 @@ fn what_does_not_end_is_named() {
     // afterwards nobody can look any more
     let server = Rc::clone(&bed.server);
     *bed.server.meanwhile.borrow_mut() = Some(Box::new(move || _ = server.fails.borrow_mut().insert("systemctl show")));
-    assert_eq!(bed.done(end("clara")), Done::Ended { stays: Seen::NotKnown });
+    assert!(matches!(bed.done(end("clara")), Done::Ended { stays: Seen::NotKnown, stopped: Seen::Known(_) }));
 }
 
 #[test]

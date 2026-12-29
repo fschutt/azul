@@ -94,6 +94,17 @@ impl<'a> List<'a> {
         Ok(list)
     }
 
+    /// What [`bring_back`] starts again.
+    pub(super) fn stopped(&self) -> BTreeSet<Runs> {
+        let Stopped { login: _, units, lingers, files } = &self.stopped;
+        let lingers = match lingers {
+            Lingers::Yes => Some(Runs::Lingers),
+            Lingers::No => None,
+        };
+        let files = files.iter().map(|aside| Runs::Job((&*aside.was.to_string_lossy()).into()));
+        units.iter().map(|unit| Runs::Unit(unit.name.as_str().into())).chain(files).chain(lingers).collect()
+    }
+
     fn save(&self) -> Result<(), No> {
         let bytes = serde_json::to_vec(&self.stopped).map_err(|_| No::NotRecorded)?;
         self.place.put(&self.file, &Content { bytes: Zeroizing::new(bytes), mode: 0o600 }).map_err(|_| No::NotRecorded)

@@ -13,6 +13,7 @@ use std::{
 
 use azlin_known::{bytes_of, Read};
 use azlin_orders::server::{
+    as_account,
     processes::{all, Process, Signal, State},
     Place,
 };
@@ -32,6 +33,13 @@ static CRON_OF_ROOT: &str = "/etc/crontab";
 static CRON_FOLDER_OF_ROOT: &str = "/etc/cron.d";
 static LINGER: &str = "/var/lib/systemd/linger";
 const FILE_MOST: u64 = 1 << 20;
+/// The program that serves websites. It has a folder for each one, for example `/var/lib/azproxy/sites/example.org`, or
+/// `~/.local/share/azproxy/sites/example.org` when the account set it up without root. A second azproxy has a folder of its own, for example `azproxy-two`.
+static AZPROXY: &str = "azproxy";
+static OF_THE_SERVER: &str = "/var/lib";
+static OF_THE_ACCOUNT: &str = ".local/share";
+/// More websites than one server has. A longer list is not read.
+const WEBSITES_MOST: usize = 1000;
 
 /// A unit of systemd, as `systemctl show` describes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +192,9 @@ impl All {
         found.extend(self.jobs_of_root(person));
         found.extend(units.iter().map(|unit| Runs::Unit(unit.name.as_str().into())));
         found.extend(files(server.place, person)?);
+        if self.processes.iter().any(|process| process.is_of(person.account.user) && process.state == State::Runs && process.name == AZPROXY) {
+            found.extend(websites(server.place, person));
+        }
         Ok(found)
     }
 
@@ -206,6 +217,47 @@ fn files(place: &Place, person: &Person) -> Result<BTreeSet<Runs>, No> {
         found.insert(Runs::Lingers);
     }
     Ok(found)
+}
+
+/// The websites that azproxy serves as the account. The folders are read with the rights of the account, because it can put links into them.
+fn websites(place: &Place, person: &Person) -> BTreeSet<Runs> {
+    let user = person.account.user;
+    let folders = [PathBuf::from(OF_THE_SERVER), Path::new(&person.home).join(OF_THE_ACCOUNT)].map(|folder| place.at(&folder));
+    match as_account(person.account, move || websites_in(&folders, user)) {
+        Read::Known(Ok(names)) => names.iter().map(|name| Runs::Website(name.as_str().into())).collect(),
+        Read::Known(Err(_)) | Read::NotThere | Read::NotKnown(_) => BTreeSet::from([Runs::WebsitesNotRead]),
+    }
+}
+
+/// The names of the websites in the folders of azproxy that belong to this user. Without such a folder it is an error: azproxy runs, and it keeps its
+/// websites where nobody looked.
+fn websites_in(folders: &[PathBuf], user: u32) -> io::Result<BTreeSet<String>> {
+    let is_missing = |error: &io::Error| matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory);
+    let (mut names, mut folders_with_sites) = (BTreeSet::new(), 0);
+    for folder in folders {
+        let entries = match fs::read_dir(folder) {
+            Err(error) if is_missing(&error) => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().starts_with(AZPROXY) || fs::metadata(entry.path())?.uid() != user {
+                continue;
+            }
+            let sites = match fs::read_dir(entry.path().join("sites")) {
+                Err(error) if is_missing(&error) => continue,
+                sites => sites?,
+            };
+            folders_with_sites += 1;
+            for site in sites {
+                names.insert(site?.file_name().to_string_lossy().into_owned());
+                if names.len() > WEBSITES_MOST {
+                    return Err(io::ErrorKind::FileTooLarge.into());
+                }
+            }
+        }
+    }
+    if folders_with_sites == 0 { Err(io::ErrorKind::NotFound.into()) } else { Ok(names) }
 }
 
 /// The user of a line in a crontab of root: `*/5 * * * * deploy /srv/site/run`, or `@daily deploy /srv/site/run`.

@@ -25,11 +25,12 @@ fn a_list_with_a_file_that_was_never_moved_is_worked_off() {
 fn a_service_that_does_not_start_again_stays_in_the_list() {
     let bed = Bed::new("accounts-stopped-service");
     bed.server.units.borrow_mut().insert("site.service", Described { user: "clara", file: "enabled", active: "active", started_by: "" });
-    assert_eq!(bed.done(Order::End { account: login("clara") }), Done::Ended { stays: Seen::Known(BTreeSet::new()) });
+    let site = BTreeSet::from([Runs::Unit("site.service".into())]);
+    assert_eq!(bed.done(Order::End { account: login("clara") }), Done::Ended { stays: Seen::Known(BTreeSet::new()), stopped: Seen::Known(site.clone()) });
     let list = format!("/var/lib/azlin-root/ended/{}.json", claras_number());
     assert_eq!(fs::metadata(bed.at(&list)).unwrap().permissions().mode() & 0o777, 0o600);
     let back = || bed.done(Order::BringBack { account: login("clara") });
-    let site = Done::Back { stays_away: BTreeSet::from([Runs::Unit("site.service".into())]) };
+    let site = Done::Back { stays_away: site };
     bed.server.fails.borrow_mut().insert("systemctl enable");
     assert_eq!(back(), site);
     // systemd gives no answer: nobody says that it runs

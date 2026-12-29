@@ -35,9 +35,9 @@ use crate::{
 const PEOPLE_MOST: usize = 500;
 /// How many lines of its key files the answer has for one account.
 const KEYS_MOST: usize = 200;
-/// How long the list of accounts and the list of connections can get, in bytes. The app reads 1 MiB.
+/// How long the list of accounts can get, in bytes, and how long every other list. The app reads 1 MiB.
 const ACCOUNTS_MOST: usize = 500 << 10;
-const CONNECTIONS_MOST: usize = 200 << 10;
+const LIST_MOST: usize = 200 << 10;
 /// After this time a file is read again. A program that writes a key back does it within a few seconds.
 const TO_COME_BACK: Duration = Duration::from_secs(5);
 
@@ -107,12 +107,14 @@ fn length(of: &impl Serialize) -> usize {
     serde_json::to_vec(of).map_or(usize::MAX, |text| text.len())
 }
 
+/// An account can make such a list as long as it wants. One that does not fit into the answer is not known.
+fn fitting<T: Serialize>(list: T) -> Seen<T> {
+    if length(&list) <= LIST_MOST { Seen::Known(list) } else { Seen::NotKnown }
+}
+
 fn connections(open: Read<Vec<connections::Open>>) -> Seen<Vec<crate::accounts::Connection>> {
     match open {
-        Read::Known(open) => {
-            let shown: Vec<_> = open.iter().map(connections::Open::shown).collect();
-            if length(&shown) <= CONNECTIONS_MOST { Seen::Known(shown) } else { Seen::NotKnown }
-        }
+        Read::Known(open) => fitting(open.iter().map(connections::Open::shown).collect()),
         Read::NotThere | Read::NotKnown(_) => Seen::NotKnown,
     }
 }
@@ -256,7 +258,7 @@ fn take_keys(server: Server<'_>, came_by: Read<CameBy>, keys: &BTreeSet<KeyPrint
     Ok(TookKeys { still: all_still, open })
 }
 
-fn end(server: Server<'_>, came_by: Read<CameBy>, home: &Path, login: &Login) -> Result<Seen<BTreeSet<Runs>>, No> {
+fn end(server: Server<'_>, came_by: Read<CameBy>, home: &Path, login: &Login) -> Result<Done, No> {
     let people = people(server.system)?;
     let person = person(&people, login)?;
     if person.is_ours(own(came_by)?) {
@@ -269,7 +271,8 @@ fn end(server: Server<'_>, came_by: Read<CameBy>, home: &Path, login: &Login) ->
     runs::stop(server, person, &units);
     // a program can have written a crontab until it ended
     list.put_aside(person);
-    Ok(seen(All::read(server).and_then(|all| all.left_of(server, person))))
+    let stays = All::read(server).and_then(|all| all.left_of(server, person)).map_or(Seen::NotKnown, fitting);
+    Ok(Done::Ended { stays, stopped: fitting(list.stopped()) })
 }
 
 fn bring_back(server: Server<'_>, home: &Path, login: &Login) -> Result<BTreeSet<Runs>, No> {
@@ -291,7 +294,7 @@ pub(super) fn carry_out(order: Order, root: &Root, desk: &Desk<'_, Root>) -> Car
     let done = match order {
         Order::Look => look(server, desk.came_by()).map(Done::Accounts),
         Order::TakeKeys { keys, keep } => take_keys(server, desk.came_by(), &keys, &keep).map(Done::TookKeys),
-        Order::End { account } => end(server, desk.came_by(), &desk.folder(), &account).map(|stays| Done::Ended { stays }),
+        Order::End { account } => end(server, desk.came_by(), &desk.folder(), &account),
         Order::BringBack { account } => bring_back(server, &desk.folder(), &account).map(|stays_away| Done::Back { stays_away }),
     };
     done.map_or_else(Carried::No, Carried::Done)
