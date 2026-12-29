@@ -12,9 +12,11 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use azul_layout::e2e::links::Secret;
 #[cfg(feature = "debug-server")]
-use azul_layout::e2e::links::Links;
+use azul_layout::{e2e::links::Links, settings::{DebugKey, DEBUG_KEY_VAR}};
 
-use super::guard::{Access, Guard, OPEN_AGAIN};
+use super::guard::{Access, Guard};
+#[cfg(feature = "debug-server")]
+use super::guard::Opener;
 
 /// The most connections the server serves at once; past it a client is told so (503).
 #[cfg(feature = "debug-server")]
@@ -43,14 +45,15 @@ pub fn start_debug_server(port: u16) -> (Arc<DebugServerHandle>, spmc::Receiver<
 
 /// Variant of [`start_debug_server`] exposing `GET /startup` as JSON
 /// ([`crate::desktop::startup_timeline::StartupTimeline::to_json`]) when `AZ_STARTUP=1`.
-/// A port that cannot be bound ends the process, as it always did for `AZ_DEBUG`.
+/// A port that cannot be bound ends the process, as it always did for `AZ_DEBUG`. The server makes its own key, and the link to it
+/// stands in the terminal.
 #[cfg(feature = "std")]
 #[cfg(feature = "debug-server")]
 pub fn start_debug_server_with_startup(
     port: u16,
     startup: Arc<crate::desktop::startup_timeline::StartupTimeline>,
 ) -> (Arc<DebugServerHandle>, spmc::Receiver<DebugRequest>) {
-    match start_debug_server_checked(port, false, startup) {
+    match start_debug_server_checked(port, &DebugKey::NotGiven, Opener::Terminal, startup) {
         Ok(started) => started,
         Err(why) => {
             eprintln!("{why}");
@@ -63,7 +66,7 @@ pub fn start_debug_server_with_startup(
 ///
 /// # Errors
 ///
-/// The system gives none, in its own words (a server that was asked for a key does not start without one).
+/// The system gives none, in its own words (no server starts without a key).
 #[cfg(feature = "std")]
 fn fresh_secret() -> Result<Secret, getrandom::Error> {
     let mut bytes = [0u8; 16];
@@ -73,18 +76,20 @@ fn fresh_secret() -> Result<Secret, getrandom::Error> {
 
 /// [`start_debug_server_with_startup`] that says why it could not start instead of ending the process.
 ///
-/// `port` 0 asks the system for a free one, and `require_key` makes the server answer only requests
-/// that carry a key made for this run ([`Guard`]). The returned handle has the port, never the key:
-/// `debug_server_address` makes a link that lets one browser in.
+/// `port` 0 asks the system for a free one. The server answers only requests that carry the key of this
+/// run ([`Guard`]): the one that was `given`, or one it makes. The returned handle has the port, never the
+/// key: `debug_server_address` makes a link that lets one browser in. When the page is opened from the
+/// terminal and no key was given, such a link is printed there.
 ///
 /// # Errors
 ///
-/// The port cannot be bound, or the system gave no random bytes for the key.
+/// The port cannot be bound, `AZ_DEBUG_KEY` is no key, or the system gave no random bytes for one.
 #[cfg(feature = "std")]
 #[cfg(feature = "debug-server")]
 pub fn start_debug_server_checked(
     port: u16,
-    require_key: bool,
+    given: &DebugKey,
+    opener: Opener,
     startup: Arc<crate::desktop::startup_timeline::StartupTimeline>,
 ) -> Result<(Arc<DebugServerHandle>, spmc::Receiver<DebugRequest>), String> {
     // HTTP-only: registering the served port has no meaning for a script run.
@@ -96,10 +101,12 @@ pub fn start_debug_server_checked(
 
     use azul_layout::e2e::init_debug_server_statics;
 
-    let key = if require_key {
-        Some(fresh_secret().map_err(|why| format!("Debug server not started: the system gave no random bytes for its key: {why}"))?)
-    } else {
-        None
+    let key = match given {
+        DebugKey::Given(key) => key.clone(),
+        DebugKey::NotGiven => {
+            fresh_secret().map_err(|why| format!("Debug server not started: the system gave no random bytes for its key: {why}"))?
+        }
+        DebugKey::Unusable => return Err(format!("Debug server not started: {DEBUG_KEY_VAR} is no key. It has 32 digits, 0-9 and a-f.")),
     };
 
     // Bind first: a port of 0 is only known once the system has chosen it.
@@ -120,8 +127,7 @@ pub fn start_debug_server_checked(
     let request_tx_for_thread = request_tx.clone();
     let startup_for_thread = startup;
     let links = Arc::new(Links::default());
-    let links_of_the_app = key.is_some().then(|| links.clone());
-    let guard = Guard::new(port, key, links);
+    let guard = Guard::new(port, key, links.clone(), opener);
     // The connections being served (the server's own count, read and moved by its threads only).
     let open_connections = Arc::new(AtomicUsize::new(0));
 
@@ -246,40 +252,53 @@ pub fn start_debug_server_checked(
         shutdown_tx,
         thread_handle: Mutex::new(Some(thread_handle)),
         port,
-        links: links_of_the_app,
+        links: Some(links),
         request_tx,
     });
     set_debug_server(handle.clone());
+    match (opener, given) {
+        (Opener::Terminal, DebugKey::NotGiven) => {
+            if let azul_css::OptionString::Some(link) = debug_server_address() {
+                eprintln!(
+                    "Debug server: {link}\nThe link works once, for one minute. A script starts the app with a key of its own in \
+                     {DEBUG_KEY_VAR} (32 digits 0-9 a-f) and sends it as the header X-Azul-Key."
+                );
+            }
+        }
+        (Opener::Terminal, DebugKey::Given(_) | DebugKey::Unusable)
+        | (Opener::App, DebugKey::NotGiven | DebugKey::Given(_) | DebugKey::Unusable) => {}
+    }
     Ok((handle, request_rx))
 }
 
-/// The address of the debug server this process runs, `http://127.0.0.1:<port>/`; `None` when none runs
-/// (a handle without a port is the in-process channel of a scripted run).
+/// A new link to the debug server this process runs, `http://127.0.0.1:<port>/?enter=<word>`; `None` when none
+/// runs (a handle without links is the in-process channel of a scripted run).
 ///
-/// A server with a key gets a new link at each call: `?enter=<word>`, which works once and for a minute
-/// (`azul_layout::e2e::links`). The key itself is in no address.
+/// The word works once and for a minute (`azul_layout::e2e::links`). The key itself is in no address.
 #[cfg(feature = "std")]
 #[must_use]
 pub fn debug_server_address() -> azul_css::OptionString {
-    let Some(handle) = azul_layout::e2e::get_debug_server().filter(|handle| handle.port != 0) else {
+    let Some(handle) = azul_layout::e2e::get_debug_server() else {
         return azul_css::OptionString::None;
     };
-    let address = match &handle.links {
-        None => format!("http://127.0.0.1:{}/", handle.port),
-        Some(links) => match fresh_secret() {
-            Ok(word) => links.address(handle.port, word, std::time::Instant::now()),
-            Err(why) => {
-                log(
-                    LogLevel::Error,
-                    LogCategory::DebugServer,
-                    format!("No link to the debug server: the system gave no random bytes for it: {why}"),
-                    None,
-                );
-                return azul_css::OptionString::None;
-            }
-        },
+    let Some(links) = &handle.links else {
+        return azul_css::OptionString::None;
     };
-    azul_css::OptionString::Some(azul_css::AzString::from(address))
+    match fresh_secret() {
+        Ok(word) => {
+            let link = links.address(handle.port, word, std::time::Instant::now());
+            azul_css::OptionString::Some(azul_css::AzString::from(link))
+        }
+        Err(why) => {
+            log(
+                LogLevel::Error,
+                LogCategory::DebugServer,
+                format!("No link to the debug server: the system gave no random bytes for it: {why}"),
+                None,
+            );
+            azul_css::OptionString::None
+        }
+    }
 }
 
 // HTTP Server
@@ -420,7 +439,7 @@ fn handle_http_connection(
     let method = parts[0];
     let path = parts[1];
 
-    // Who may ask: this computer's own names, its own pages, and with a key only whoever holds it.
+    // Who may ask: this computer's own names, the server's own page, and only whoever holds the key.
     match guard.judge(method, path, &request, std::time::Instant::now()) {
         Access::Open => {}
         Access::Enter { to } => {
@@ -428,13 +447,13 @@ fn handle_http_connection(
             let header = format!(
                 "HTTP/1.0 302 Found\r\nLocation: {to}\r\nSet-Cookie: {}\r\nCache-Control: \
                  no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                guard.set_cookie().unwrap_or_default()
+                guard.set_cookie()
             );
             serve_response(stream, &header, b"");
             return;
         }
-        Access::OpenAgain => {
-            answer(stream, "403 Forbidden", "text/html; charset=utf-8", "Cache-Control: no-store\r\n", OPEN_AGAIN.as_bytes());
+        Access::OpenAgain(page) => {
+            answer(stream, "403 Forbidden", "text/html; charset=utf-8", "Cache-Control: no-store\r\n", page.as_bytes());
             return;
         }
         Access::Refuse(why) => {

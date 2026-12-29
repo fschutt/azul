@@ -79,7 +79,7 @@ fn answer_to(guard: &super::Guard, head: &str) -> String {
 
 #[cfg(feature = "debug-server")]
 fn guard_with_a_key() -> super::Guard {
-    super::Guard::new(41000, Some(super::Secret::from_random([0xab; 16])), std::sync::Arc::default())
+    super::Guard::new(41000, super::Secret::from_random([0xab; 16]), std::sync::Arc::default(), super::Opener::App)
 }
 
 /// The page and the answer to somebody without the key come with the policy.
@@ -110,4 +110,15 @@ fn the_second_visit_with_a_link_gets_a_page_and_no_key() {
     assert!(second.starts_with("HTTP/1.0 403 Forbidden\r\n"), "{second}");
     assert!(second.contains("Open it again from AzBuilder"), "{second}");
     assert!(!second.contains(&"ab".repeat(16)), "{second}");
+}
+
+/// A script whose variable is empty believes in a key that is none: it is told so, and no server listens.
+#[cfg(feature = "debug-server")]
+#[test]
+fn a_server_does_not_start_with_a_key_that_is_none() {
+    let startup = std::sync::Arc::new(crate::desktop::startup_timeline::StartupTimeline::disabled());
+    let started = super::start_debug_server_checked(0, &super::DebugKey::Unusable, super::Opener::Terminal, startup);
+    let why = started.err().expect("not started");
+    assert!(why.contains(super::DEBUG_KEY_VAR), "{why}");
+    assert!(matches!(super::debug_server_address(), azul_css::OptionString::None), "and nobody gets a link to it");
 }

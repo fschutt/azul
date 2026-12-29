@@ -3,20 +3,19 @@
 //! The server listens on `127.0.0.1` only, which keeps other computers out and nothing else: any web
 //! page open in the user's browser can send a `POST` to a port on the user's own machine (a form or a
 //! `fetch` of type `text/plain` needs no preflight), and a name the page's owner controls can be made
-//! to point at `127.0.0.1` (DNS rebinding). So every request passes two checks, and a server that was
-//! asked for a key passes a third:
+//! to point at `127.0.0.1` (DNS rebinding). Every other account of the computer reaches the port too. So
+//! every request passes three checks:
 //!
 //! * `Host` names this computer: `localhost`, a name under it, or an IP address. A name on the internet
 //!   is refused, so a rebound name reaches nothing.
 //! * `Origin`, when the request has one (a browser adds it to every `POST` and to every request a
-//!   page makes to another site), is the page of this server, port included: a page on another local
-//!   port is refused too. A server with a key knows its port. One without a key compares with `Host`,
-//!   because `adb forward` can give the server of a phone another port on this computer.
-//! * With a key (`RemoteControlConfig::require_key`): the request carries the key made for this run, as
-//!   the cookie the first visit set, or as the `X-Azul-Key` header (a script). The key is in no address:
-//!   the address the app opens carries the word of a link ([`Links`]), which works once and for a
-//!   minute. A `GET` with such a word is answered with the cookie and a redirect to the same address
-//!   without the word.
+//!   page makes to another site), is what the request calls this server in `Host`, port included: a page
+//!   on another local port is refused too. (Not the port the server listens on: `adb forward` can give
+//!   the server of a phone another one on this computer.)
+//! * The request carries the key of this run, as the cookie the first visit set, or as the `X-Azul-Key`
+//!   header (a script, which gave the key in `AZ_DEBUG_KEY`). The key is in no address: the address the
+//!   app opens carries the word of a link ([`Links`]), which works once and for a minute. A `GET` with
+//!   such a word is answered with the cookie and a redirect to the same address without the word.
 //!
 //! A cookie does not keep ports apart (one jar for `127.0.0.1`), so its name carries the port: two
 //! editors on one machine do not overwrite each other's key.
@@ -35,8 +34,8 @@ pub enum Access {
         /// The address the request asked for, without the word.
         to: String,
     },
-    /// The address carried a word that was used before, or is too old: answer with [`OPEN_AGAIN`].
-    OpenAgain,
+    /// The address carried a word that was used before, or is too old: answer with this page ([`Opener::page`]).
+    OpenAgain(&'static str),
     /// Refuse it (403), in these words.
     Refuse(&'static str),
 }
@@ -46,10 +45,32 @@ pub enum Access {
 pub struct Guard {
     /// The port the server listens on.
     pub port: u16,
-    /// The key of this run; `None` is a server without one (`AZ_DEBUG`, a developer's tool).
-    pub key: Option<Secret>,
+    /// The key of this run.
+    pub key: Secret,
     /// The links that nobody has used yet.
     pub links: Arc<Links>,
+    /// Who makes a new link when one is used up.
+    pub opener: Opener,
+}
+
+/// Who opens the page of the server in a browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opener {
+    /// The app itself, for the person who uses it (`RemoteControlConfig::require_key`): `AzBuilder`, whose Copy button makes a new link.
+    App,
+    /// The developer who started the app with `AZ_DEBUG=<port>`: the one link of the run stands in their terminal.
+    Terminal,
+}
+
+impl Opener {
+    /// The page for a link that was used before, or is too old: where a new one comes from.
+    #[must_use]
+    pub const fn page(self) -> &'static str {
+        match self {
+            Self::App => OPEN_AGAIN,
+            Self::Terminal => START_AGAIN,
+        }
+    }
 }
 
 /// The words of a refusal for a `Host` that is not this computer.
@@ -57,17 +78,23 @@ pub const REFUSED_HOST: &str = "Refused: the request names a web site, not this 
 /// The words of a refusal for a request that comes from another web page.
 pub const REFUSED_ORIGIN: &str = "Refused: the request comes from another web page.";
 /// The words of a refusal for a request without the key of this run.
-pub const REFUSED_KEY: &str = "Refused: this address opens only from the app. Open it again from there.";
-/// The page for a link that was used before, or is too old.
+pub const REFUSED_KEY: &str = "Refused: this address opens only from the app. Open it again from there. A script starts the app with a key \
+                               of its own in AZ_DEBUG_KEY (32 digits 0-9 a-f) and sends it as the header X-Azul-Key.";
+/// [`Opener::App`]'s page.
 pub const OPEN_AGAIN: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>AzBuilder</title></head>\n\
                               <body style=\"font-family: sans-serif; margin: 40px;\"><h1>Open it again from AzBuilder</h1>\n\
                               <p>A link works once, and for one minute.</p></body></html>\n";
+/// [`Opener::Terminal`]'s page.
+pub const START_AGAIN: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Debug server</title></head>\n\
+                               <body style=\"font-family: sans-serif; margin: 40px;\"><h1>Start the app again for a new link</h1>\n\
+                               <p>A link works once, and for one minute. A script starts the app with a key of its own in AZ_DEBUG_KEY and \
+                               sends it as the header X-Azul-Key.</p></body></html>\n";
 
 impl Guard {
-    /// A server for `port`, with a key or without. `links` are the ones the app makes for it.
+    /// A server on `port` with the key of this run. `links` are the ones that are made for it.
     #[must_use]
-    pub fn new(port: u16, key: Option<Secret>, links: Arc<Links>) -> Self {
-        Self { port, key, links }
+    pub fn new(port: u16, key: Secret, links: Arc<Links>, opener: Opener) -> Self {
+        Self { port, key, links, opener }
     }
 
     /// The name of the cookie that holds the key of the server on this port.
@@ -78,9 +105,8 @@ impl Guard {
 
     /// The header line that sets the cookie (the key is hex, nothing to escape).
     #[must_use]
-    pub fn set_cookie(&self) -> Option<String> {
-        let key = self.key.as_ref()?;
-        Some(format!("{}={}; Path=/; HttpOnly; SameSite=Strict", self.cookie_name(), key.digits()))
+    pub fn set_cookie(&self) -> String {
+        format!("{}={}; Path=/; HttpOnly; SameSite=Strict", self.cookie_name(), self.key.digits())
     }
 
     /// What to do with a request: `method` and `target` from its first line, `request` the whole text
@@ -93,20 +119,13 @@ impl Guard {
             }
         }
         if let Some(origin) = header(request, "origin") {
-            let fine = match &self.key {
-                Some(_) => origin_is(origin, self.port),
-                None => origin_is_host(origin, header(request, "host")),
-            };
-            if !fine {
+            if !origin_is_host(origin, header(request, "host")) {
                 return Access::Refuse(REFUSED_ORIGIN);
             }
         }
-        let Some(key) = self.key.as_ref() else {
-            return Access::Open;
-        };
         let held = header(request, "x-azul-key")
             .or_else(|| cookie(request, &self.cookie_name()))
-            .is_some_and(|given| key.is(given));
+            .is_some_and(|given| self.key.is(given));
         // The redirect goes to a path of this server: never `//host` or `/\host`, which a browser reads as another site.
         let is_path = target.starts_with('/') && !target[1..].starts_with(['/', '\\']);
         if method == "GET" && is_path {
@@ -115,7 +134,7 @@ impl Guard {
                     Trade::Entered => Access::Enter { to: without_word(target) },
                     // (a browser that is in already: an old link brings the person back to the page after its tab was closed)
                     Trade::Refused if held => Access::Enter { to: without_word(target) },
-                    Trade::Refused => Access::OpenAgain,
+                    Trade::Refused => Access::OpenAgain(self.opener.page()),
                 };
             }
         }
@@ -182,15 +201,6 @@ fn host_of(authority: &str) -> &str {
     }
 }
 
-/// The port of an authority (`host:port`, `[::1]:port`), when it names one.
-fn port_of(authority: &str) -> Option<u16> {
-    let after = match authority.strip_prefix('[') {
-        Some(rest) => rest.split_once(']')?.1.strip_prefix(':')?,
-        None => authority.rsplit_once(':')?.1,
-    };
-    after.parse().ok()
-}
-
 /// Whether a host names this computer: `localhost`, a name under it, or an IP address (a name
 /// on the internet is the only way a rebound address reaches the server).
 fn is_local_host(host: &str) -> bool {
@@ -209,12 +219,6 @@ fn origin_authority(origin: &str) -> Option<&str> {
 /// Whether an `Origin` is what the browser calls this server in `Host`, which names this computer ([`Guard::judge`] has looked).
 fn origin_is_host(origin: &str, host: Option<&str>) -> bool {
     origin_authority(origin).zip(host).is_some_and(|(authority, host)| authority.eq_ignore_ascii_case(host))
-}
-
-/// Whether an `Origin` is the server's own: this computer and `port`.
-fn origin_is(origin: &str, port: u16) -> bool {
-    origin_authority(origin)
-        .is_some_and(|authority| is_local_host(host_of(authority)) && port_of(authority) == Some(port))
 }
 
 #[cfg(test)]

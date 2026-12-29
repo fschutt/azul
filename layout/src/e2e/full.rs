@@ -7315,8 +7315,8 @@ pub struct DebugServerHandle {
     pub shutdown_tx: mpsc::Sender<()>,
     pub thread_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub port: u16,
-    /// Where the links into the server are made (`RemoteControlConfig::require_key`); `None` when it answers
-    /// every request that reaches it. The key itself stays with the server.
+    /// Where the links into the server are made; `None` is the channel of a scripted run, which has no server. The key itself stays
+    /// with the server.
     pub links: Option<Arc<super::links::Links>>,
     /// The sender side of the spmc channel.
     /// HTTP thread and `queue_e2e_tests` use this to push `DebugRequest`s.

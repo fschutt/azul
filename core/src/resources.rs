@@ -5495,9 +5495,11 @@ pub struct RemoteControlConfig {
     pub allow_e2e_tests: bool,
     /// Whether the debug server is allowed to serialize/deserialize `RefAny` state (default: true).
     pub allow_introspection: bool,
-    /// Whether the debug server answers only requests that carry a key made for this run (default: false).
-    /// `RemoteControlConfig::running_address` makes a link that lets one browser in: the first visit hands
-    /// it the key as a cookie. A `debug_port` of 0 asks for a free port.
+    /// Whether the app itself opens the page of its debug server for the person who uses it (default: false).
+    /// Such an app asks `RemoteControlConfig::running_address` for a link when the page is opened, and the
+    /// server treats the tests of a project as written by somebody else. A `debug_port` of 0 asks for a
+    /// free port. Every debug server answers only requests that carry the key of its run, whatever this says:
+    /// the first visit with a link hands a browser the key as a cookie, a script gives the key in `AZ_DEBUG_KEY`.
     pub require_key: bool,
 }
 

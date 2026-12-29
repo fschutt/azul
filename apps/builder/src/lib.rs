@@ -178,9 +178,9 @@ pub fn run_app() {
     azul_fonts_calmet::use_as_default(&mut config);
     if !scripted() {
         // The editor's server, asked for here and not by the environment: a free port on this computer
-        // (`AZ_DEBUG=<port>` still names one for a developer) and a key made for this run, so that no
-        // other program or web page can drive the window. A test build run headless is driven by a
-        // harness that has no link to be handed: it gets the server without the key.
+        // (`AZ_DEBUG=<port>` still names one for a developer). The server answers only whoever has the key of
+        // this run, so no other program or web page can drive the window. A test build run headless is driven
+        // by a harness, which gives the key in `AZ_DEBUG_KEY`: there the tests are the developer's own.
         config.remote_control.debug_port = azul::option::OptionU16::Some(0);
         config.remote_control.require_key = !headless();
     }

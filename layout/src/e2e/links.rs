@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use crate::settings::debug_key::Secret;
+
 /// How long a link works after it was made.
 pub const LINK_LIFE: Duration = Duration::from_secs(60);
 
@@ -19,38 +21,6 @@ const MOST_LINKS: usize = 16;
 
 /// The parameter of the address that holds the word.
 pub const LINK_PARAMETER: &str = "enter";
-
-/// 16 random bytes of the system, written as 32 hex digits: the key of a run, or the word of one link.
-#[derive(Clone)]
-pub struct Secret(String);
-
-impl Secret {
-    /// The secret of these bytes (the caller asks the system for random ones).
-    #[must_use]
-    pub fn from_random(bytes: [u8; 16]) -> Self {
-        Self(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-    }
-
-    /// The hex digits, for the one place that has to write them: the cookie, or an address.
-    #[must_use]
-    pub fn digits(&self) -> &str {
-        &self.0
-    }
-
-    /// Whether `given` is this secret, in a time that does not depend on where they differ.
-    #[must_use]
-    pub fn is(&self, given: &str) -> bool {
-        given.len() == self.0.len()
-            && given.bytes().zip(self.0.bytes()).fold(0u8, |difference, (a, b)| difference | (a ^ b)) == 0
-    }
-}
-
-impl fmt::Debug for Secret {
-    /// Never the digits: a log is read by others.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(..)")
-    }
-}
 
 /// What the word of an address was worth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
