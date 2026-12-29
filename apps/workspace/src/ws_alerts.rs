@@ -2,7 +2,7 @@
 //!
 //! "Aktiv" is what is wrong now, the worst first: the alerts of the rules, one line for each cause, and what a look at a server or a domain
 //! found that no rule watches. It is the list that the bell counts. A line says the thing itself, since when, and where; it can be silenced
-//! for a time or until it is mended. What is silenced and what happened is folded below.
+//! for a time or until it is fixed. What is silenced and what happened is folded below.
 //!
 //! "Regeln" is what is watched: each rule as a sentence, how bad it is, who is told, and whether it is on. There are only the rules for what
 //! the workspace has: without a website no rule about websites.

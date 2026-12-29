@@ -182,9 +182,13 @@ fn decide(folder: &Path, of: Of, way: &str) -> Result<(), Stays> {
     Ok(())
 }
 
-/// Whether this `config` is one that came with a repository from a drive.
+/// Whether this `config` is one that we wrote, in a folder that is no repository yet. Our first line is not enough: a drive can send that too.
 fn is_ours(config: &Path) -> Result<bool, Stays> {
     use std::io::Read;
+    // the file that a link names can get other bytes later
+    if !config.symlink_metadata().map_err(|why| Stays::Unreadable(why.to_string()))?.is_file() {
+        return Ok(false);
+    }
     let mut start = Vec::new();
     let read = fs::File::open(config).and_then(|file| file.take(CONFIG_BYTES as u64).read_to_end(&mut start));
     read.map_err(|why| Stays::Unreadable(why.to_string()))?;

@@ -83,13 +83,13 @@ class ToolsAgeTest(unittest.TestCase):
         with mock.patch.object(mod, "ask", return_value='{"data": {"getPackage": null}}'):
             self.assertEqual([kind for kind, _ in mod.judge(project, set(), TODAY, 90, 7.0)], ["UNKNOWN", "NO NAME"])
 
-    def test_an_advisory_counts_until_a_patch_of_the_row_mends_it(self):
+    def test_an_advisory_counts_until_a_patch_of_the_row_fixes_it(self):
         answer = json.dumps({"vulnerabilities": [{"cve": {"id": i, "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": s}}]}}} for i, s in (("CVE-1", 7.8), ("CVE-2", 5.0))]})
         no_score = json.dumps({"vulnerabilities": [{"cve": {"id": "CVE-3", "metrics": {}}}]})
-        table = {"mended": [{"id": "CVE-1", "tool": "a", "patch": "1.patch"}], "in_release": []}
+        table = {"fixed": [{"id": "CVE-1", "tool": "a", "patch": "1.patch"}], "in_release": []}
         project = {"name": "a", "version": "1.0", "cpe": "x:a", "tools": ["a"]}
         with mock.patch.object(mod, "ask", return_value=answer), mock.patch.object(mod, "newer", return_value=[]):
-            judged = lambda patches: mod.judge(project, mod.mended([{"name": "a", "patches": [{"file": f"p/{p}"} for p in patches]}], table), TODAY, 90, 7.0)
+            judged = lambda patches: mod.judge(project, mod.patched([{"name": "a", "patches": [{"file": f"p/{p}"} for p in patches]}], table), TODAY, 90, 7.0)
             self.assertEqual(judged(["1.patch"]), [])
             self.assertIn("CVE-1 (7.8)", judged(["2.patch"])[0][1])
             self.assertNotIn("CVE-2", judged([])[0][1])
@@ -130,8 +130,8 @@ class ToolsAgeTest(unittest.TestCase):
         self.assertEqual((report["asked"], set(report)), (len(report["lines"]), {"asked", "lines", "lines_without_an_end", "not_asked"}))
         self.assertTrue(any(line.startswith("gpg-sign (") for line in report["not_asked"]))
 
-    def test_every_mend_that_the_table_names_is_in_its_row(self):
-        self.assertEqual(len(mod.mended(TOOLS, TABLE)), len(TABLE["mended"] + TABLE["in_release"]))
+    def test_every_fix_that_the_table_names_is_in_its_row(self):
+        self.assertEqual(len(mod.patched(TOOLS, TABLE)), len(TABLE["fixed"] + TABLE["in_release"]))
 
 
 if __name__ == "__main__":

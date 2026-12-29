@@ -24,7 +24,7 @@ pub mod server;
 
 use std::collections::BTreeSet;
 
-use azlin_orders::OrderSet;
+use azlin_orders::{OrderSet, Release};
 use serde::{Deserialize, Serialize};
 
 /// The orders of this program. The ones that every program has (look, keep, another version, another owner) are in [`azlin_orders::frame`].
@@ -125,6 +125,11 @@ pub enum Firewall {
     },
     /// Its rules are written down, and the kernel does not have them. Another program can have cleared all rules.
     Off {
+        open: BTreeSet<Port>,
+    },
+    /// It is on, and the kernel has other rules than the ones that are written down: an order was cut off between the two, or somebody changed them in
+    /// the kernel. `open` is what is written down. The next order about a port gives that to the kernel, and so does a start of the server.
+    Differs {
         open: BTreeSet<Port>,
     },
     NotKnown,
@@ -239,6 +244,7 @@ pub enum UpdatesNo {
 impl OrderSet for Order {
     const NAME: &'static str = "azlin-root";
     const VERSION: u32 = 1;
+    const RELEASE: Release = Release::read(env!("CARGO_PKG_VERSION")).unwrap();
     type Done = Done;
     type No = No;
 

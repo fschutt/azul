@@ -48,7 +48,7 @@ fn framed(answer: Framed) -> (Door, Reached<Words>) {
 }
 
 fn looked(orders: u32) -> (Door, Reached<Words>) {
-    let program = Facts { name: Order::NAME.to_string(), orders, version: "0.1.0".to_string(), sha384: Digest::of(b"program") };
+    let program = Facts { name: Order::NAME.to_string(), orders, version: Order::RELEASE, sha384: Digest::of(b"program") };
     framed(Ended::Done(frame::Done::Looked(Looked { program, last: LastOrder::None, undo: Undo::Quiet })))
 }
 

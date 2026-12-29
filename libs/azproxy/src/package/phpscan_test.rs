@@ -238,7 +238,7 @@ fn the_lexer_finds_what_the_tokenizer_of_php_finds() {
         let source = std::fs::read(file).unwrap();
         let lexed = lex_full(&source, true);
         if !lexed.old_comments.is_empty() {
-            // PHP 8 reads an attribute where an old comment is: here its reading is the wrong one, and the rewrite mends it.
+            // PHP 8 reads an attribute where an old comment is: here its reading is the wrong one, and the rewrite fixes it.
             eprintln!("not compared, it has a comment that starts with #[: {}", file.display());
             continue;
         }

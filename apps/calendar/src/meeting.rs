@@ -310,21 +310,43 @@ pub fn sibling_program(
     Some(dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
 }
 
-/// The switches AzMeet is started with to join `meeting`: `--worker <server>`, this run's
-/// meeting server, over the one AzMeet saved (a link is only known to its own server). The link
-/// itself is in [`join_env`]: it holds the invite secret, and every user of the computer can read
-/// the switches of a program with `ps`.
-pub fn join_args(meeting: &Meeting) -> Vec<String> {
-    meet_rooms::normalize_server(&meeting.server).map_or_else(Vec::new, |server| vec![String::from("--worker"), server])
+/// The app link of the room that `input` names, with its invite secret and without anything else: it has no
+/// host, so it leads to AzMeet and never to a web page. `None` when `input` names no room.
+pub(crate) fn app_link(input: &str) -> Option<String> {
+    let link = meet_rooms::read_room_link(input)?;
+    let room = format!("{}{}", meet_rooms::APP_LINK_PREFIX, link.key.as_str());
+    Some(meet_rooms::link_with_secret(&room, link.secret.as_deref()))
 }
 
-/// The environment AzMeet is started with to join `meeting`: the link, and the server that
-/// minted it (a link is only known to its own server).
-pub fn join_env(meeting: &Meeting) -> Vec<(&'static str, String)> {
-    vec![
-        (JOIN_VAR, meeting.link.clone()),
-        (WORKER_VAR, meeting.server.clone()),
-    ]
+/// The meeting server that AzMeet is started with. The server an event names is the choice of whoever
+/// sent the event: `join_server::check` looks at it and gives the address AzMeet may go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinAt {
+    /// The event names none: AzMeet takes the one it uses always.
+    OwnServer,
+    /// This address.
+    Server(String),
+}
+
+/// The switches AzMeet is started with to join a meeting `at` its server: `--worker <server>`, this
+/// run's meeting server, over the one AzMeet saved (a link is only known to its own server). The link
+/// itself is in [`join_env`]: it holds the invite secret, and every user of the computer can read
+/// the switches of a program with `ps`.
+pub fn join_args(at: &JoinAt) -> Vec<String> {
+    match at {
+        JoinAt::OwnServer => Vec::new(),
+        JoinAt::Server(server) => vec![String::from("--worker"), server.clone()],
+    }
+}
+
+/// The environment AzMeet is started with to join the meeting of `link`: the link, and the server
+/// that minted it (a link is only known to its own server).
+pub fn join_env(link: &str, at: &JoinAt) -> Vec<(&'static str, String)> {
+    let link = (JOIN_VAR, link.to_string());
+    match at {
+        JoinAt::OwnServer => vec![link],
+        JoinAt::Server(server) => vec![link, (WORKER_VAR, server.clone())],
+    }
 }
 
 #[cfg(test)]
@@ -705,28 +727,18 @@ mod tests {
 
     #[test]
     fn azmeet_joins_with_the_link_on_the_server_that_minted_it() {
-        let meeting = Meeting {
-            link: format!("azlin://meet/{ROOM}"),
-            server: String::from(SERVER),
-            code: String::new(),
-            expires: String::new(),
-            starts_at: String::new(),
-            ends_at: String::new(),
-            pending: false,
-        };
+        let link = format!("azlin://meet/{ROOM}");
+        let at = JoinAt::Server(String::from(SERVER));
         assert_eq!(
-            join_env(&meeting),
+            join_env(&link, &at),
             vec![
-                ("AZMEET_JOIN", format!("azlin://meet/{ROOM}")),
+                ("AZMEET_JOIN", link.clone()),
                 ("AZMEET_WORKER", String::from(SERVER)),
             ]
         );
         // The switches outrank the meeting server AzMeet saved (its variable does not).
-        assert_eq!(join_args(&meeting), vec!["--worker", SERVER]);
-        let no_server = Meeting {
-            server: String::new(),
-            ..meeting
-        };
-        assert!(join_args(&no_server).is_empty());
+        assert_eq!(join_args(&at), vec!["--worker", SERVER]);
+        assert!(join_args(&JoinAt::OwnServer).is_empty());
+        assert_eq!(join_env(&link, &JoinAt::OwnServer), vec![("AZMEET_JOIN", link.clone())]);
     }
 }

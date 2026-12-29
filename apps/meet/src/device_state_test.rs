@@ -14,7 +14,7 @@ fn a_microphone_that_gives_nothing_is_told_after_a_moment_and_one_that_comes_bac
 }
 
 #[test]
-fn only_what_the_person_can_mend_is_trouble_and_a_refusal_comes_before_everything() {
+fn only_what_the_person_can_fix_is_trouble_and_a_refusal_comes_before_everything() {
     use DeviceState::{NoDevice, Nothing, NotAllowed, Off, Runs, Starting};
     assert_eq!([Off, NotAllowed, NoDevice, Starting, Runs, Nothing].map(DeviceState::is_trouble), [false, true, true, false, false, true]);
     let _words = crate::l10n::in_english();

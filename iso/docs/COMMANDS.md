@@ -3604,7 +3604,7 @@ Whether this environment may take money: Stripe's key and its rights, the webhoo
 azctl golive [OPTIONS] <COMMAND>
 
 Commands:
-  payments  The payments: every line is right, or says what mends it. Asks Stripe with the stored key and changes nothing
+  payments  The payments: every line is right, or says what fixes it. Asks Stripe with the stored key and changes nothing
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -3615,7 +3615,7 @@ Options:
 
 #### `azctl golive payments`
 
-The payments: every line is right, or says what mends it. Asks Stripe with the stored key and changes nothing
+The payments: every line is right, or says what fixes it. Asks Stripe with the stored key and changes nothing
 
 ```
 azctl golive payments [OPTIONS]

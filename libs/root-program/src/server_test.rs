@@ -117,6 +117,29 @@ fn the_port_that_the_owner_uses_stays_open_and_an_unknown_one_stops_everything()
     is_as_before(&bed);
 }
 
+/// A program without any rights can call itself `sshd`. Only sshd says where sshd listens.
+#[test]
+fn a_program_that_calls_itself_sshd_is_shut_out() {
+    let bed = Bed::new("root-false-sshd");
+    bed.server.sshd_ports.borrow_mut().insert(2200);
+    bed.listen(&[("sshd", "00000000", 22), ("sshd", "00000000", 4444)]);
+    let shut_out = vec![listener("sshd", 4444)];
+    assert_eq!(lock_down(&bed, &[]), Ended::Done(Done::LockedDown { open: ports(&[22, 2200]), shut_out }));
+}
+
+/// `sshd` can have other settings for another port, or for the accounts that no file of the server names.
+#[test]
+fn a_password_that_works_at_one_port_only_is_a_password() {
+    let bed = Bed::new("root-one-port");
+    bed.owned.bed.put(ADDITION, "");
+    assert_eq!(around(&bed).sign_in, Seen::Known(SignIn::KeyOnly));
+    bed.server.sshd_ports.borrow_mut().insert(2200);
+    bed.server.sshd.set(Sshd::PasswordFor("lport=2200"));
+    assert_eq!(around(&bed).sign_in, Seen::Known(SignIn::Password));
+    bed.server.sshd.set(Sshd::PasswordFor("user=azlin-somebody,"));
+    assert_eq!(around(&bed).sign_in, Seen::Known(SignIn::Password));
+}
+
 #[test]
 fn what_is_not_ready_is_refused_before_anything_changes() {
     let refused = |name: &str, change: &dyn Fn(&Bed), why: No| {
@@ -216,6 +239,22 @@ fn a_port_opens_with_its_service_and_closes_with_it() {
     assert_eq!(bed.owned.bed.text(RULES), before);
 }
 
+/// The program is killed after it wrote the new rules and before the kernel got them.
+#[test]
+fn a_port_that_the_kernel_still_has_open_is_not_called_closed() {
+    let bed = Bed::new("root-cut-off");
+    bed.listen(&[("sshd", "00000000", 22), ("azproxy", "00000000", 443)]);
+    let Ended::Done(Done::LockedDown { .. }) = lock_down(&bed, &[443]) else { panic!() };
+    keep(&bed, bed.owned.now());
+    let before = bed.server.kernel.borrow().clone();
+    assert_eq!(bed.owned.own(Order::ClosePort { port: tcp(443) }), Ended::Done(Done::PortClosed));
+    *bed.server.kernel.borrow_mut() = before;
+    assert_eq!(around(&bed).firewall, Firewall::Differs { open: ports(&[22]) });
+    // the same order once more brings both together
+    assert_eq!(bed.owned.own(Order::ClosePort { port: tcp(443) }), Ended::Done(Done::PortClosed));
+    assert_eq!(around(&bed).firewall, Firewall::On { open: ports(&[22]) });
+}
+
 #[test]
 fn rules_that_somebody_changed_or_cleared_are_seen() {
     let bed = Bed::new("root-hand");
@@ -241,6 +280,17 @@ fn security_updates_are_on_only_when_the_system_says_so() {
     let bed = Bed::new("root-updates-other");
     bed.server.updating.set(Updating::NoDebian);
     assert_eq!(on(&bed), Ended::No(No::Updates(UpdatesNo::OtherSystem)));
+
+    // the settings cannot be written, because a folder has their name. Whether something changed depends on the package
+    for (name, before, answer) in [
+        ("root-updates-folder", Updating::NotInstalled, Ended::Stopped { why: No::Updates(UpdatesNo::NotWritten), left: Left::Changed }),
+        ("root-updates-folder-only", Updating::Installed, Ended::No(No::Updates(UpdatesNo::NotWritten))),
+    ] {
+        let bed = Bed::new(name);
+        bed.server.updating.set(before);
+        bed.owned.bed.home.place().make_folder(Path::new("/etc/apt/apt.conf.d/90azlin-updates"), 0o755).unwrap();
+        assert_eq!(on(&bed), answer, "{name}");
+    }
 
     let bed = Bed::new("root-updates-off");
     bed.fail("systemctl is-active --quiet apt-daily-upgrade.timer");
