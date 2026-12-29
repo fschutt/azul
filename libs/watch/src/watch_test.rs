@@ -171,24 +171,32 @@ fn a_sign_in_that_no_process_of_ssh_tells_is_an_alert_of_its_own() {
     let server = Server::new();
     server.process_of(0, 800, "sshd", 1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
     let (mut watch, _) = server.begin(NOW);
-    let session = |leader: u32, user: &str, by: &str| server.root.write(&format!("run/systemd/sessions/{leader}"), format!("UID=1000\nUSER={user}\nREMOTE=1\nREMOTE_HOST=203.0.113.5\nSERVICE={by}\nLEADER={leader}\n"));
+    let session = |leader: u32, user: &str, by: &str| {
+        server.root.write(&format!("run/systemd/sessions/{leader}"), format!("UID=1000\nUSER={user}\nREMOTE=1\nREMOTE_HOST=203.0.113.5\nSERVICE={by}\nLEADER={leader}\n"));
+        server.proc.write(&format!("{leader}/cgroup"), format!("0::/user.slice/user-1000.slice/session-{leader}.scope\n"));
+    };
     // the words of today: one line, and no second one from the record of systemd
     server.process_of(0, 801, "sshd-session", 800, "sshd-session: felix [priv]");
     server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix@pts/0");
     session(801, "felix", "sshd");
-    assert_eq!(sentences(&looks(&mut watch, NOW, 20)), ["note sign-in"]);
+    assert_eq!(sentences(&looks(&mut watch, NOW, 90)), ["note sign-in"]);
     // an ssh of a later year with other words, and a console in the browser
     server.process_of(0, 811, "sshd-session", 800, "ssh connection of felix");
     server.process_of(1_000, 812, "sshd-session", 811, "ssh connection of felix, inside");
     session(811, "felix", "sshd");
     server.process_of(0, 821, "cockpit-session", 1, "/usr/lib/cockpit/cockpit-session 203.0.113.5");
     session(821, "web", "cockpit");
+    // a sign-in of yesterday that left something running: another process has the number of its first one now
+    session(831, "felix", "sshd");
+    server.process_of(1_000, 831, "vim", 1, "vim");
+    server.proc.write("831/cgroup", "0::/user.slice/user-1000.slice/session-7.scope\n");
     assert_eq!(looks(&mut watch, NOW + 100_000, 10), vec![]);
     let alerts = looks(&mut watch, NOW + 110_000, 60);
     let told: Vec<(Weight, String)> = alerts.iter().map(|alert| (alert.weight(), alert.what.sentence())).collect();
-    let words = |user: &str, by: &str| format!("{user} is signed in from 203.0.113.5 through {by}, and no process of ssh said so: other sign-ins may be missed");
-    assert_eq!(told, [(Weight::Warning, words("felix", "sshd")), (Weight::Critical, words("web", "cockpit"))]);
-    assert!(alerts[0].evidence.contains(&"about: 811 800 0 sshd-session".to_string()), "{:?}", alerts[0].evidence);
+    let of_ssh = "felix is signed in from 203.0.113.5 through sshd, and no process of ssh said so: other sign-ins may be missed";
+    let of_browser = "web is signed in from 203.0.113.5, not over ssh but through cockpit";
+    assert_eq!(told, [(Weight::Critical, of_browser.to_string()), (Weight::Warning, of_ssh.to_string())]);
+    assert!(alerts[1].evidence.contains(&"about: 811 800 0 sshd-session".to_string()), "{:?}", alerts[1].evidence);
 }
 
 #[cfg(unix)]

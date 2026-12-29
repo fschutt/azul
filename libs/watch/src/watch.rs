@@ -967,8 +967,9 @@ impl Watch {
             Door::In { .. } => true,
             Door::NotYet | Door::Other => false,
         };
-        let says = |leader: u32| match processes.get(&leader) {
+        let says = |number: &str, leader: u32| match processes.get(&leader) {
             None => Says::Ended,
+            Some(_) if proc.session_number(leader).as_deref() != Some(number) => Says::Elsewhere,
             // the first process itself, or the one with the rights of the account that it started
             Some(_) if processes.values().any(|process| [process.id, process.parent].contains(&leader) && is_in(process)) => Says::Yes,
             Some(_) => Says::NotYet,

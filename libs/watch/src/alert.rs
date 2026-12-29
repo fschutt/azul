@@ -8,6 +8,7 @@ use crate::{
     machine::Finding,
     numbers::Line,
     room::Room,
+    sessions::is_ssh,
     share::Whose,
 };
 
@@ -218,7 +219,7 @@ pub enum What {
     /// Somebody signed in over ssh. `has_shell`: the account is one for people.
     SignIn { user: String, has_shell: bool, from: Origin },
     /// Systemd has a session of somebody who came from outside, and no process of ssh said who is in ([`crate::sessions`]). `by` is the service that let the
-    /// person in, `process` the first process of the session. While this goes on, other sign-ins may be missed.
+    /// person in, `process` the first process of the session. When that is ssh, other sign-ins may be missed too.
     SignInNotRead { user: String, has_shell: bool, from: Origin, by: String, process: u32 },
     /// The watch was restarted while the server kept running.
     BeganAgain { ended: Ending, cause: Cause },
@@ -354,7 +355,8 @@ impl What {
             What::Connected { service, address, port } => format!("{service} never connects to other servers, and is connected to {address}:{port}"),
             What::SignIn { user, has_shell: true, from } => format!("sign-in: {user} {}", from.words()),
             What::SignIn { user, has_shell: false, from } => format!("sign-in of an account that is not for people: {user} {}", from.words()),
-            What::SignInNotRead { user, from, by, .. } => format!("{user} is signed in {} through {by}, and no process of ssh said so: other sign-ins may be missed", from.words()),
+            What::SignInNotRead { user, from, by, .. } if is_ssh(by) => format!("{user} is signed in {} through {by}, and no process of ssh said so: other sign-ins may be missed", from.words()),
+            What::SignInNotRead { user, from, by, .. } => format!("{user} is signed in {}, not over ssh but through {by}", from.words()),
             What::BeganAgain { ended, cause } => match ended {
                 Ending::Asked => format!("the watch was stopped and started again{}", of(cause)),
                 Ending::Killed | Ending::NotKnown => format!("the watch was killed and started again{}", of(cause)),
