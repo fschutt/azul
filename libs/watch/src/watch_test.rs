@@ -25,6 +25,9 @@ impl Host for Test {
     fn is_job(&self, words: &str) -> bool {
         words.contains("__job")
     }
+    fn is_named(&self, service: &Service, words: &str) -> bool {
+        service.program == "azproxy" && words.contains("/opt/hook.sh present ")
+    }
 }
 
 /// A server made of folders.
@@ -67,7 +70,10 @@ impl Server {
             key_files: Vec::new(),
             key_folders: vec![self.root.0.join("home/felix/.ssh")],
             left: vec![left::Place { folder: self.root.0.join("left"), owner: crate::help::owner_of(&self.root.0) }],
-            services: vec![Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here }],
+            services: vec![
+                Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here },
+                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
+            ],
             version: "0.2.0+gabc".to_string(),
             account: 0,
             desk: self.net.desk_one(),
@@ -187,6 +193,22 @@ fn a_program_that_the_service_never_starts_is_told_and_its_own_is_not() {
     server.process(101, "sh", 100, "sh -i");
     let alerts = looks(&mut watch, NOW + 1_000, 1);
     assert_eq!(sentences(&alerts), ["critical child"]);
+}
+
+#[test]
+fn a_program_that_the_owner_named_and_what_it_starts_are_not_told() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, alerts) = server.begin(NOW);
+    assert_eq!(alerts, vec![]);
+    // a script runs in a shell, and starts programs of its own
+    server.process(201, "hook.sh", 200, "/bin/sh /opt/hook.sh present example.org abc");
+    server.process(202, "curl", 201, "curl https://dns.example.org");
+    assert_eq!(looks(&mut watch, NOW, 1), vec![]);
+    // the same program below the service itself, and the same words below another service
+    server.process(203, "curl", 200, "curl https://evil.example.org");
+    server.process(101, "hook.sh", 100, "/bin/sh /opt/hook.sh present example.org abc");
+    assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical child", "critical child"]);
 }
 
 #[test]

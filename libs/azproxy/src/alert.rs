@@ -168,12 +168,27 @@ mod here {
 
     use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store};
     use crate::{
+        acme,
+        acme_dns::{Config, Provider},
         peers::peer::Peer,
         server_program::{self, ServerSource},
     };
 
     /// What azproxy knows of its own programs.
-    struct Azproxy;
+    pub(super) struct Azproxy {
+        pub(super) store: Store,
+    }
+
+    impl Azproxy {
+        /// The commands that renew the certificates of the websites (`azproxy cert HOST --acme --dns-hook COMMAND`), as the settings are now.
+        fn hooks(&self) -> Vec<PathBuf> {
+            let of_site = |host: String| match Config::load(&self.store.site(&host).ok()?).ok()?.provider {
+                Provider::Hook { program, .. } => Some(program),
+                Provider::Cloudflare { .. } => None,
+            };
+            self.store.site_names().into_iter().filter_map(of_site).collect()
+        }
+    }
 
     impl Host for Azproxy {
         fn vouches(&self, _: &Path, _: &str) -> Option<String> {
@@ -188,6 +203,10 @@ mod here {
 
         fn is_job(&self, _: &str) -> bool {
             false
+        }
+
+        fn is_named(&self, service: &Service, words: &str) -> bool {
+            service.program == "azproxy" && (acme::ends_hook(words) || self.hooks().iter().any(|program| acme::runs_hook(words, program)))
         }
     }
 
@@ -299,7 +318,7 @@ mod here {
             account,
             desk,
             keys: Arc::new(store.link_key()?),
-            host: Box::new(Azproxy),
+            host: Box::new(Azproxy { store: store.clone() }),
             packages: packages::here(),
             fetch: Some(Box::new(Releases { cache: store.root().join("programs") })),
         };

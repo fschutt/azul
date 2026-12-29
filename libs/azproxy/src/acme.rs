@@ -428,6 +428,9 @@ pub struct CommandHook {
 
 /// The `PATH` of a command that `--dns-hook-env PATH` does not give another.
 pub static HOOK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+/// What ends the group of a command: the shell that every system has, and its words. The number of the group is the word after them.
+static SHELL: &str = "/bin/sh";
+static END_GROUP: &str = "kill -9 -$0";
 /// The most variables `--dns-hook-env` names, and the longest name.
 pub const HOOK_VARS_MAX: usize = 32;
 pub const HOOK_VAR_NAME_MAX: usize = 64;
@@ -508,6 +511,24 @@ impl CommandHook {
     }
 }
 
+/// Whether these are the words of a process that runs the command at `program`: `/opt/hook present HOST VALUE`, and for a script
+/// `/bin/sh /opt/hook present HOST VALUE`.
+#[must_use]
+pub fn runs_hook(words: &str, program: &Path) -> bool {
+    let is_start = |before: &str| before.is_empty() || before.ends_with(' ');
+    ["present", "cleanup"].iter().any(|action| words.split_once(&format!("{} {action} ", program.display())).is_some_and(|(before, _)| is_start(before)))
+}
+
+/// Whether these are the words of the shell that ends a command which took too long ([`stop_group`]).
+#[must_use]
+pub fn ends_hook(words: &str) -> bool {
+    let mut rest = Some(words);
+    for word in [SHELL, "-c", END_GROUP] {
+        rest = rest.and_then(|rest| rest.strip_prefix(word)?.strip_prefix(' '));
+    }
+    rest.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// Whether a path has a folder part: `./hook`, `bin/hook` and `/opt/hook` do, `hook` does not.
 fn has_folder(path: &Path) -> bool {
     path.parent().is_some_and(|parent| !parent.as_os_str().is_empty())
@@ -518,7 +539,7 @@ fn has_folder(path: &Path) -> bool {
 fn stop_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
-        let _ = Command::new("/bin/sh").arg("-c").arg("kill -9 -$0").arg(child.id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let _ = Command::new(SHELL).arg("-c").arg(END_GROUP).arg(child.id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
     let _ = child.kill();
     let _ = child.wait();

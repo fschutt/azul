@@ -116,6 +116,12 @@ pub trait Host: Send {
 
     /// Whether the words of a process say that it runs a job: a port below it is no surprise.
     fn is_job(&self, words: &str) -> bool;
+
+    /// Whether the words of a process say that it is a program which the owner named in the settings of this service, for example the script that writes a
+    /// DNS record. It is no surprise below the service, and neither is what it starts itself.
+    fn is_named(&self, _service: &Service, _words: &str) -> bool {
+        false
+    }
 }
 
 /// What a watch is made of.
@@ -675,7 +681,20 @@ impl Watch {
         // the name of the file, where this account may see it: a process can give itself another name
         let file = self.proc.program(id).and_then(|path| Some(path.file_name()?.to_string_lossy().trim_end_matches(" (deleted)").to_string()));
         let name = file.unwrap_or_else(|| process.name.clone());
-        (name != service.program && !service.starts.contains(&name.as_str())).then_some((service, name))
+        (name != service.program && !service.starts.contains(&name.as_str()) && !self.is_named(id, service)).then_some((service, name))
+    }
+
+    /// Whether the owner named this program, or one between it and the service, in the settings of the service ([`Host::is_named`]).
+    fn is_named(&self, id: u32, service: &Service) -> bool {
+        let mut at = id;
+        for _ in 0..64 {
+            let Some(process) = self.processes.get(&at).filter(|_| !self.services.contains_key(&at)) else { return false };
+            if self.setup.host.is_named(service, &process.words) {
+                return true;
+            }
+            at = process.parent;
+        }
+        false
     }
 
     /// The service that a process belongs to.
