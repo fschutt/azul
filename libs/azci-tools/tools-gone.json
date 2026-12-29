@@ -178,6 +178,14 @@
    "reason": "the PHP of the Wasmer registry, 8.3.21 with the memory manager off"
   },
   {
+   "name": "python",
+   "version": "3.13.20",
+   "target": "wasm32-wasix",
+   "digest": "sha384:634ff23300a6cb3a7b026b9103917592de33a7e919d49bbc25c16b0f0275af3b28c978aaffb78b303b7e9c02ccac5602",
+   "instead": "python 3.13.18 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry, which holds Python 3.13.15 with an old C library: no file modes, no file locks, no alarms; 3.13.18 is built by us from the release of python.org"
+  },
+  {
    "name": "rsync",
    "version": "3.4.1",
    "target": "wasm32-wasix",

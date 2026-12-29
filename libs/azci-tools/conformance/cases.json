@@ -15619,10 +15619,7 @@
     "python3",
     "stat"
    ],
-   "stdout": "['0o755']\n",
-   "gap": "the python of the registry has an old libc: no modes, no file locks, no time limits, an end by a signal looks like an exit code",
-   "today_code": 0,
-   "today": "['0o0']"
+   "stdout": "['0o755']\n"
   },
   {
    "id": "linux-python-zip-keeps-modes",
@@ -15639,10 +15636,7 @@
     "python3",
     "stat"
    ],
-   "stdout": "['0o100755']\n",
-   "gap": "the python of the registry has an old libc: no modes, no file locks, no time limits, an end by a signal looks like an exit code",
-   "today_code": 0,
-   "today": "['0o100000']"
+   "stdout": "['0o100755']\n"
   },
   {
    "id": "linux-rsync-keeps-modes-and-times",
@@ -15676,10 +15670,7 @@
     "python3",
     "stat"
    ],
-   "stdout": "0o100755 True\n0o100600 False\n600\n",
-   "gap": "the python of the registry has an old libc: no modes, no file locks, no time limits, an end by a signal looks like an exit code",
-   "today_code": 0,
-   "today": "755"
+   "stdout": "0o100755 True\n0o100600 False\n600\n"
   },
   {
    "id": "linux-node-reads-and-sets-modes",
@@ -15803,10 +15794,7 @@
    "programs": [
     "python3"
    ],
-   "stdout": "1 1 ('CET', 'CEST')\n",
-   "gap": "the python of the registry has an old libc",
-   "today_code": 0,
-   "today": "0 0 ('UTC', 'UTC')"
+   "stdout": "1 1 ('CET', 'CEST')\n"
   },
   {
    "id": "linux-tz-perl",
@@ -15915,11 +15903,7 @@
    "programs": [
     "python3"
    ],
-   "stdout": "",
-   "gap": "the python of the registry has an old libc: no modes, no file locks, no time limits, an end by a signal looks like an exit code",
-   "today_code": 0,
-   "today": "still here",
-   "accepted": "22 December 2026, lane FORK: the program is a package of the registry; the ledger has the row for a build of our own"
+   "stdout": ""
   },
   {
    "id": "linux-python-alarm-handler",
@@ -15937,10 +15921,7 @@
    "stdout": "timeout\n",
    "files": {
     "a.py": "import signal, time\ndef late(*a):\n    raise TimeoutError\nsignal.signal(signal.SIGALRM, late)\nsignal.alarm(1)\ntry:\n    time.sleep(2.5)\n    print('no timeout')\nexcept TimeoutError:\n    print('timeout')\n"
-   },
-   "gap": "the python of the registry has an old libc: no modes, no file locks, no time limits, an end by a signal looks like an exit code",
-   "today_code": 0,
-   "today": "no timeout"
+   }
   },
   {
    "id": "linux-python-setitimer",
@@ -15958,10 +15939,7 @@
    "stdout": "tick\nend\n",
    "files": {
     "a.py": "import signal, time\nsignal.signal(signal.SIGALRM, lambda *a: print('tick'))\nsignal.setitimer(signal.ITIMER_REAL, 0.2)\nt = time.time()\nwhile time.time() - t < 0.8:\n    pass\nprint('end')\n"
-   },
-   "gap": "the python of the registry has an old libc: no modes, no file locks, no time limits, an end by a signal looks like an exit code",
-   "today_code": 0,
-   "today": "end"
+   }
   },
   {
    "id": "linux-python-faulthandler",
@@ -15976,10 +15954,7 @@
    "programs": [
     "python3"
    ],
-   "stdout": "1\n2\n3\n",
-   "gap": "the python of the registry has an old libc: no modes, no file locks, no time limits, an end by a signal looks like an exit code",
-   "today_code": 1,
-   "today": "OSError: [Errno 61] Value too large for data type"
+   "stdout": "1\n2\n3\n"
   },
   {
    "id": "linux-python-ended-by-a-signal",
@@ -15994,10 +15969,7 @@
    "programs": [
     "python3"
    ],
-   "stdout": "",
-   "gap": "the python of the registry has an old libc: no modes, no file locks, no time limits, an end by a signal looks like an exit code",
-   "today_code": 127,
-   "today": "Program recieved termination signal: Terminated"
+   "stdout": ""
   },
   {
    "id": "linux-python-sees-a-child-end-by-sigterm",
@@ -16071,10 +16043,7 @@
    "programs": [
     "python3"
    ],
-   "stdout": "locked\n",
-   "gap": "the python of the registry has an old libc: no modes, no file locks, no time limits, an end by a signal looks like an exit code",
-   "today_code": 1,
-   "today": "OSError: [Errno 52] Function not implemented"
+   "stdout": "locked\n"
   },
   {
    "id": "linux-node-wrong-option",
