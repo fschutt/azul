@@ -184,6 +184,21 @@ fn a_value_that_the_list_does_not_have_is_refused() {
     }
 }
 
+/// The names come from the headers of the kernel (`kernel.py --details`), so this list does not repeat ours. MSG_OOB and F_SETDELEG are in it.
+#[test]
+fn what_the_kernel_names_and_nobody_opened_is_refused() {
+    let named: Vec<Vec<&str>> = part_of(KNOWN, "numbers").map(|line| line.split(' ').collect()).collect();
+    assert!(named.iter().any(|row| row[2] == "F_SETDELEG") && named.iter().any(|row| row[2] == "MSG_OOB"));
+    for bed in Bed::all() {
+        for row in &named {
+            let (at, value) = (row[1].parse::<usize>().unwrap(), number(row[3]).unwrap());
+            let mut arguments = right(bed.table.lines(row[0]).unwrap());
+            arguments[at] = u64::from(value);
+            assert_ne!(bed.ask(number_of(row[0], bed.machine).unwrap(), arguments), OPEN, "{} for {:?}", row[2], bed.who);
+        }
+    }
+}
+
 /// Some values by their names, so that a wrong number in the list does not go through because the test reads the same list.
 #[test]
 fn some_values_of_newer_kernels_and_some_that_programs_need() {

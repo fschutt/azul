@@ -52,7 +52,7 @@ getpriority 0 among 0-2
 getrandom 2 bits 0x7
 getrlimit 0 among 0-15
 # the levels IP, SOL_SOCKET, TCP, UDP, IPv6, ICMPv6, raw and netlink
-getsockopt 1+2 pairs 0:1-26,32-52 1:1-84 6:1-46 17:1,100-104 41:1-36,42-63,66-78 58:1 255:1 270:1-12
+getsockopt 1+2 pairs 0:1-26,32-52 1:1-84 6:1-14,16-46 17:1,100-104 41:1-11,16-36,42-63,66,67,70,72-78 58:1 255:1 270:1-12
 inotify_init1 0 bits 0x80800
 io_cancel 1 pointer the call answers EINVAL for almost every file, and what it stops was begun by io_submit
 io_submit 2 pointer the opcode (read, write, sync, wait) stands in each iocb; it works on files that the program has open
@@ -145,7 +145,7 @@ setpriority 0 among 0-2
 setrlimit 0 among 0-15
 # without SO_ATTACH_FILTER, SO_ATTACH_BPF, SO_ATTACH_REUSEPORT_CBPF, SO_ATTACH_REUSEPORT_EBPF (1: 26, 50, 51, 52) and TCP_ULP (6: 31): a program for the socket, or
 # another protocol of the kernel inside of it
-setsockopt 1+2 pairs 0:1-26,32-52 1:1-25,27-49,53-84 6:1-30,32-46 17:1,100-104 41:1-36,42-63,66-78 58:1 255:1 270:1-12
+setsockopt 1+2 pairs 0:1-26,32-52 1:1-25,27-49,53-84 6:1-14,16-30,33-46 17:1,100-104 41:1-11,16-36,42-63,66,67,70,72-78 58:1 255:1 270:1-12
 setxattr 4 bits 0x3
 shmat 2 bits 0xF000
 shmctl 1 among 0-3,11-15

@@ -3,7 +3,8 @@
 
     python3 libs/syscalls/kernel.py v7.1 [v7.2 ...]     reads the headers of these versions from the source of Linux
     python3 libs/syscalls/kernel.py --write v7.1         also writes what is new into src/kernel.txt, to be judged by a person
-    python3 libs/syscalls/kernel.py --details v7.1       also reads the parameters of each call: `flags`, `cmd`, `option` and others say what it does
+    python3 libs/syscalls/kernel.py --details v7.1       also reads the parameters of each call (`flags`, `cmd`, `option` and others say what it does), and the names
+                                                         of their values: a new one is closed until src/details.txt has it
     LINUX=~/linux python3 libs/syscalls/kernel.py v7.1   reads the files from that folder and not from the network
 
 Nothing that is new is open: the filter names what is allowed. This says what somebody has to look at. bpf and io_uring are closed as a whole, so what is
@@ -39,6 +40,71 @@ SAYS = re.compile(r'flags?|cmd|op|option|options|how|advice|behavior|prot|whence
 # A structure behind a pointer that says what the call does. A filter cannot look into it.
 TELLS = {'open_how', 'sched_attr', 'clone_args', 'landlock_ruleset_attr', 'iocb', 'user_msghdr', 'mmsghdr'}
 TELLS_BY_NAME = {('seccomp', 'uargs'), ('landlock_add_rule', 'rule_attr')}
+
+
+# Where the values of an argument have their names: call and argument, headers, names, and names that are something else. `1/0x7F` is a part of an argument, and
+# `1:` the names of that level of a socket. The last one says what is open without a name, for example the mode of a file among the flags of `shmget`.
+LINUX, GENERIC = 'include/uapi/linux/', 'include/uapi/asm-generic/'
+NAMES = [(call, argument, [file.replace('L/', LINUX).replace('G/', GENERIC) for file in files.split()], names, other, besides) for call, argument, files, names, other, besides in [
+    ('openat', '2', 'G/fcntl.h arch/arm64/include/uapi/asm/fcntl.h', r'O_\w+|FASYNC|__O_\w+', r'O_NDELAY|O_ACCMODE', ''),
+    ('fcntl', '1', 'L/fcntl.h G/fcntl.h', r'F_\w+', r'F_(RDLCK|WRLCK|UNLCK|EXLCK|SHLCK|OWNER_\w+|SEAL_\w+|LINUX_SPECIFIC_BASE)', ''),
+    ('flock', '1', 'G/fcntl.h', r'LOCK_\w+', r'LOCK_(MAND|READ|WRITE|RW)', ''),
+    ('lseek', '2', 'L/fs.h', r'SEEK_\w+', r'SEEK_MAX', ''),
+    ('statx', '2', 'L/fcntl.h', r'AT_(SYMLINK_NOFOLLOW|NO_AUTOMOUNT|EMPTY_PATH|STATX_\w+)', '', ''),
+    ('execveat', '4', 'L/fcntl.h', r'AT_(SYMLINK_NOFOLLOW|EMPTY_PATH|EXECVE_\w+)', '', ''),
+    ('epoll_ctl', '1', 'L/eventpoll.h', r'EPOLL_CTL_\w+', '', ''),
+    ('eventfd2', '1', 'L/eventfd.h G/fcntl.h', r'EFD_\w+', '', ''),
+    ('signalfd4', '3', 'L/signalfd.h G/fcntl.h', r'SFD_\w+', '', ''),
+    ('timerfd_create', '1', 'L/timerfd.h G/fcntl.h', r'TFD_(?!TIMER_)\w+', r'TFD_IOC\w+', ''),
+    ('timerfd_settime', '1', 'L/timerfd.h G/fcntl.h', r'TFD_TIMER_\w+', '', ''),
+    ('inotify_init1', '0', 'L/inotify.h G/fcntl.h', r'IN_(CLOEXEC|NONBLOCK)', '', ''),
+    ('close_range', '2', 'L/close_range.h', r'CLOSE_RANGE_\w+', '', ''),
+    # 6 and 7 are DONTNEED and NOREUSE of the processor s390
+    ('fadvise64', '3', 'L/fadvise.h', r'POSIX_FADV_\w+', '', '4-5'),
+    ('clock_gettime', '0', 'L/time.h', r'CLOCK_\w+', r'CLOCK_AUX_LAST', '16-23'),
+    ('futex', '1/0x7F', 'L/futex.h', r'FUTEX_\w+', r'FUTEX_(\d+|CLOCK_REALTIME|CMD_MASK|\w*PRIVATE\w*|WAITERS|OWNER_DIED|TID_MASK|BITSET\w+|OP_\w+|\w*NO_NODE|WAITV_MAX|ROBUST\w*)', ''),
+    ('madvise', '2', 'G/mman-common.h', r'MADV_\w+', '', ''),
+    ('mmap', '2', 'G/mman-common.h arch/arm64/include/uapi/asm/mman.h', r'PROT_\w+', '', ''),
+    ('mmap', '3/0xF', 'L/mman.h G/mman-common.h', r'MAP_(SHARED|PRIVATE|SHARED_VALIDATE|DROPPABLE)', '', ''),
+    ('mmap', '3', 'G/mman.h G/mman-common.h L/mman.h arch/x86/include/uapi/asm/mman.h G/hugetlb_encode.h', r'MAP_\w+', r'MAP_(FAILED|HUGE_SHIFT|HUGE_MASK|FILE)', '4'),
+    ('mremap', '3', 'L/mman.h', r'MREMAP_\w+', '', ''),
+    ('msync', '2', 'G/mman-common.h', r'MS_\w+', '', ''),
+    ('mlockall', '0', 'G/mman.h', r'MCL_\w+', '', ''),
+    ('mlock2', '2', 'G/mman-common.h', r'MLOCK_\w+', '', ''),
+    ('membarrier', '0', 'L/membarrier.h', r'MEMBARRIER_CMD_\w+', r'MEMBARRIER_CMD_FLAG_\w+', ''),
+    ('memfd_create', '1', 'L/memfd.h G/hugetlb_encode.h', r'MFD_\w+', r'MFD_HUGE_(SHIFT|MASK)', ''),
+    ('renameat2', '4', 'L/fs.h L/fcntl.h', r'RENAME_\w+', '', ''),
+    ('getrandom', '2', 'L/random.h', r'GRND_\w+', '', ''),
+    ('getrlimit', '0', 'G/resource.h', r'RLIMIT_\w+', '', ''),
+    ('sched_setscheduler', '1', 'L/sched.h', r'SCHED_(NORMAL|FIFO|RR|BATCH|IDLE|DEADLINE|EXT|RESET_ON_FORK)', '', ''),
+    ('seccomp', '0', 'L/seccomp.h', r'SECCOMP_(SET_MODE|GET)\w+', '', ''),
+    ('seccomp', '1', 'L/seccomp.h', r'SECCOMP_FILTER_FLAG_\w+', '', ''),
+    ('landlock_add_rule', '1', 'L/landlock.h', r'LANDLOCK_RULE_\w+', '', ''),
+    ('landlock_create_ruleset', '2', 'L/landlock.h', r'LANDLOCK_CREATE_RULESET_\w+', '', ''),
+    ('landlock_restrict_self', '1', 'L/landlock.h', r'LANDLOCK_RESTRICT_SELF_\w+', '', ''),
+    ('rseq', '2', 'L/rseq.h', r'RSEQ_FLAG_\w+', '', ''),
+    ('preadv2', '5', 'L/fs.h', r'RWF_\w+', r'RWF_SUPPORTED', ''),
+    ('wait4', '2', 'L/wait.h', r'WNOHANG|WUNTRACED|WCONTINUED|__W\w+', '', ''),
+    ('waitid', '3', 'L/wait.h', r'WNOHANG|WSTOPPED|WEXITED|WCONTINUED|WNOWAIT|__W\w+', '', ''),
+    ('waitid', '0', 'L/wait.h', r'P_\w+', '', ''),
+    ('shmget', '2', 'L/shm.h L/ipc.h G/hugetlb_encode.h', r'SHM_(R|W|HUGE\w*|NORESERVE)|IPC_(CREAT|EXCL|NOWAIT)', r'SHM_HUGE_(SHIFT|MASK)', '0x1FF'),
+    ('shmctl', '1', 'L/shm.h L/ipc.h', r'SHM_(LOCK|UNLOCK|\w*STAT\w*|INFO)|IPC_(RMID|SET|STAT|INFO)', '', ''),
+    ('semctl', '2', 'L/sem.h L/ipc.h', r'GET\w+|SET\w+|SEM_(\w*STAT\w*|INFO)|IPC_(RMID|SET|STAT|INFO)', '', ''),
+    ('msgctl', '1', 'L/msg.h L/ipc.h', r'MSG_(\w*STAT\w*|INFO)|IPC_(RMID|SET|STAT|INFO)', '', ''),
+    ('pidfd_open', '1', 'L/pidfd.h G/fcntl.h', r'PIDFD_(NONBLOCK|THREAD)', '', ''),
+    ('pidfd_send_signal', '3', 'L/pidfd.h', r'PIDFD_SIGNAL_\w+', '', ''),
+    ('ptrace', '0', 'L/ptrace.h arch/x86/include/uapi/asm/ptrace-abi.h arch/arm64/include/uapi/asm/ptrace.h', r'PTRACE_[A-Z0-9_]+', r'PTRACE_(O_\w+|EVENT\w+|SYSCALL_INFO_\w+|PEEKSIGINFO_SHARED)', '0-34'),
+    ('arch_prctl', '0', 'arch/x86/include/uapi/asm/prctl.h', r'ARCH_\w+', r'ARCH_SHSTK_(SHSTK|WRSS)|ARCH_XCOMP_TILE\w+', ''),
+    ('sendto', '3', 'include/linux/socket.h', r'MSG_\w+', r'MSG_(INTERNAL_\w+|EOF|CMSG_COMPAT)', ''),
+    ('sync_file_range', '3', 'L/fs.h', r'SYNC_FILE_RANGE_\w+', '', ''),
+    ('fanotify_mark', '1', 'L/fanotify.h', r'FAN_MARK_\w+', '', ''),
+    ('getsockopt', '0:', 'L/in.h', r'IP_[A-Z0-9_]+|MCAST_\w+', r'IP_(PMTUDISC\w*|DEFAULT\w+|MAX\w*)|MCAST_(IN|EX)CLUDE', ''),
+    ('getsockopt', '1:', 'G/socket.h', r'SO_\w+|SCM_\w+', '', ''),
+    ('getsockopt', '6:', 'L/tcp.h', r'TCP_[A-Z0-9_]+', r'TCP_(MSS_\w+|REPAIR_(ON|OFF\w*)|ACCECN\w+|AO_(MAX|KEYF)\w+|RECEIVE_ZEROCOPY\w+|MD5SIG_(MAX|FLAG)\w+|NO_QUEUE|RECV_QUEUE|SEND_QUEUE|QUEUES_NR|CA_\w+|NLA_\w+|TFO\w*|FASTOPEN_CLIENT\w+|RTO_MIN\w*(?<!_US))', ''),
+    ('getsockopt', '17:', 'L/udp.h', r'UDP_\w+', r'UDP_ENCAP_\w+', ''),
+    ('getsockopt', '41:', 'L/in6.h L/in.h', r'IPV6_\w+|MCAST_\w+', r'MCAST_(IN|EX)CLUDE|IPV6_(FL_\w+|FLOWINFO_(FLOWLABEL|PRIORITY)|PRIORITY_\w+|TLV_\w+|PMTUDISC_\w+|PREFER_\w+|SRCRT\w+|RTHDR_\w+)', ''),
+    ('getsockopt', '270:', 'L/netlink.h', r'NETLINK_(\w+_MEMBERSHIPS?|PKTINFO|BROADCAST_ERROR|NO_ENOBUFS|RX_RING|TX_RING|LISTEN_ALL_NSID|\w+_ACK|GET_STRICT_CHK)', '', ''),
+]]
 
 
 def fetch(version, file):
@@ -82,6 +148,89 @@ def details(version, names):
         else:
             missing.append(name)
     return rows, missing
+
+
+def defined_in(texts):
+    """name -> its value as it is written, from `#define` and `enum`"""
+    out = {}
+    for text in texts:
+        text = re.sub(r'/\*.*?\*/', '', text.replace('\\\n', ' '), flags=re.S)
+        for name, written in re.findall(r'^[ \t]*#\s*define\s+(\w+)[ \t]+([^\n]+)', text, re.M):
+            out.setdefault(name, written.split('//')[0].strip())
+        for body in re.findall(r'enum\s*\w*\s*\{(.*?)\}', text, re.S):
+            start, after = '-1', 0
+            for one in body.split(','):
+                if found := re.fullmatch(r'(\w+)(?:\s*=\s*(.+))?', re.sub(r'#.*', '', one).strip(), re.S):
+                    start, after = (found[2].strip(), 0) if found[2] else (start, after + 1)
+                    out.setdefault(found[1], f'({start})+{after}')
+    return out
+
+
+def value_of(written, name, depth=0):
+    """The number behind a name, or None: `(O_NONBLOCK | 1)` is worked out by the names in it"""
+    text = written.get(name)
+    if text is None or depth > 8:
+        return None
+    text = re.sub(r'\b(0x[0-9a-fA-F]+|\d+)[UuLl]+\b', r'\1', re.sub(r'\b0(?=[0-7])', '0o', text))
+    text = re.sub(r'\(\s*(?:__force\s+)?(?:__kernel_\w+|unsigned|int|long|__u\d+)(?:\s+\w+)*\s*\)', '', text)
+    text = re.sub(r'\b(?:_BITUL|_BITULL|BIT)\((\w+)\)', r'(1<<\1)', text)
+    for word in set(re.findall(r'\b[A-Za-z_]\w*', re.sub(r'\b0[xo][0-9a-fA-F]+', '', text))):
+        inner = value_of(written, word, depth + 1)
+        if inner is None:
+            return None
+        text = re.sub(rf'\b{word}\b', str(inner), text)
+    # numbers and signs only: a header is a text from the network
+    return eval(text, {'__builtins__': {}}) & 0xFFFFFFFF if re.fullmatch(r'[0-9a-fA-Fxo\s()|<+~-]+', text) else None
+
+
+def in_rows(rows, value):
+    return any(int(first, 0) <= value <= int(last or first, 0) for first, _, last in (row.partition('-') for row in rows.split(',') if row))
+
+
+def numbers(version, files={}):
+    """(call, argument, name) -> value for each name that `NAMES` finds and details.txt does not open for a job; and the faults of details.txt: a value that is open and
+    has no name in the kernel"""
+    lines, part = [], None
+    for line in (HERE / 'details.txt').read_text().splitlines():
+        part = line if line.startswith('[') else part
+        if line and line[0] not in '#[' and part != '[engine]':
+            lines.append(line.split())
+    closed, faults = {}, []
+    for call, argument, headers, names, other, besides in NAMES:
+        for file in headers:
+            if (version, file) not in files:
+                files[version, file] = fetch(version, file)
+        written = defined_in(files[version, file] for file in headers)
+        found = {name: value_of(written, name) for name in written if re.fullmatch(names, name) and not (other and re.fullmatch(other, name))}
+        found = {name: value for name, value in found.items() if value is not None}
+        if not found:
+            faults.append(f'{version}: no names for the argument {argument} of {call}')
+        at, mask, level = argument.rstrip(':').partition('/')[0], argument.partition('/')[2], argument.endswith(':')
+        kinds = [words for words in lines if words[0] == call and (words[1] == at or level and words[2] == 'pairs')]
+        bits, rows = None, ''
+        for words in kinds:
+            if words[2] == 'bits' and not mask:
+                bits = int(words[3], 0)
+            elif words[2] == ('field' if mask else 'among') and not (words[2] == 'among' and mask):
+                rows += ',' + words[-1]
+            elif words[2] == 'pairs':
+                rows += ',' + ','.join(pair.partition(':')[2] for pair in words[3:] if pair.startswith(at + ':'))
+        for name, value in found.items():
+            if not (value & ~bits == 0 if bits is not None else in_rows(rows, value)):
+                closed[call, argument, name] = value
+        if bits is not None:
+            named = 0
+            for value in found.values():
+                named |= value
+            if extra := bits & ~named & ~int(besides or '0', 0):
+                faults.append(f'{version}: {call} {argument} has the bits {extra:#x} open, and the kernel has no name for them')
+        else:
+            for row in filter(None, rows.split(',')):
+                first, _, last = row.partition('-')
+                for value in range(int(first, 0), min(int(last or first, 0), int(first, 0) + 300) + 1):
+                    if value < 0x80000000 and value not in found.values() and not in_rows(besides, value):
+                        faults.append(f'{version}: {call} {argument} has {value:#x} open, and the kernel has no name for it')
+    return closed, faults
 
 
 def table(text, abis):
@@ -156,6 +305,15 @@ def main():
                 wrong.append(f'{versions[-1]}: new in details: {line}')
                 known[name] = line.split()
         have['details'] = [known[name] for name in sorted(known)]
+        known = {tuple(row[:3]): row for row in have.setdefault('numbers', [])}
+        closed, faults = numbers(versions[-1])
+        wrong += faults
+        for key, value in closed.items():
+            row = [*key, f'{value:#x}']
+            if known.get(key) != row:
+                wrong.append(f'{versions[-1]}: closed, and nobody has looked at it: {" ".join(row)}')
+                known[key] = row
+        have['numbers'] = [known[key] for key in sorted(known)]
     if write:
         head = ''.join(line + '\n' for line in (HERE / 'kernel.txt').read_text().splitlines() if line.startswith('#'))
         (HERE / 'kernel.txt').write_text(head + ''.join(f'[{part}]\n' + ''.join(' '.join(row) + '\n' for row in rows) for part, rows in have.items()))

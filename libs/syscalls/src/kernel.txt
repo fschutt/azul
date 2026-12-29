@@ -5,6 +5,7 @@
 # ioctl: requests that every file or terminal takes. A job is refused the ones named in lib.rs, an engine has five.
 # details: for each call that calls.txt opens, the arguments that say what it does, from its parameters in the source: their number and name, `!` when the kernel reads
 # all 64 bits, `*` for a structure in the memory of the program, and `-` when there is none. details.txt has the values that are open.
+# numbers: values of these arguments that have a name in the kernel and are closed for a job: the call, the argument, the name and the value. Somebody has looked at each.
 [calls]
 _sysctl 156 - ni_syscall
 accept 43 202 accept
@@ -1250,3 +1251,15 @@ wait4 2:options
 waitid 0:which 3:options
 write -
 writev -
+[numbers]
+fadvise64 3 POSIX_FADV_DONTNEED 0x6
+fadvise64 3 POSIX_FADV_NOREUSE 0x7
+fcntl 1 F_GETDELEG 0x40f
+fcntl 1 F_SETDELEG 0x410
+madvise 2 MADV_HWPOISON 0x64
+madvise 2 MADV_SOFT_OFFLINE 0x65
+sendto 3 MSG_NO_SHARED_FRAGS 0x80000
+sendto 3 MSG_OOB 0x1
+sendto 3 MSG_SENDPAGE_DECRYPTED 0x100000
+sendto 3 MSG_SOCK_DEVMEM 0x2000000
+sendto 3 MSG_SPLICE_PAGES 0x8000000
