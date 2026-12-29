@@ -99,3 +99,46 @@ fn a_list_item_without_words_keeps_its_bullet_when_blocks_come_and_go() {
         assert_lays_out_like_a_fresh_window(&lw, page(style, Words::Absent, blocks), &what);
     }
 }
+
+/// Two items whose marker stands on no line of theirs: an empty one, and one that starts with a flex row holding `row`.
+/// `first` is more style for the empty one. A line of words, `below`, stands under them.
+fn items_without_a_line(marker: &str, first: &str, row: &str, below: &str) -> Dom {
+    let item = |style: &str| Dom::create_div().with_css(&format!("width: {ROW_PX}px; display: list-item; {marker} {style}"));
+    Dom::create_html().with_child(
+        Dom::create_body()
+            .with_css("margin: 0px;")
+            .with_child(item(first))
+            .with_child(item("").with_child(Dom::create_div_with_text(row).with_css("display: flex;")))
+            .with_child(Dom::create_div_with_text(below)),
+    )
+}
+
+/// An item that did not change keeps its marker when the words below it change, and when the words in its own flex row
+/// do.
+#[test]
+fn an_item_without_a_line_keeps_its_marker_when_other_words_change() {
+    for marker in ["", "list-style-type: square;", "list-style-type: decimal;"] {
+        let mut lw = window(items_without_a_line(marker, "", "a", "b"));
+        let painted = painted_glyphs(&lw).len();
+        assert!(painted >= 2 * "• ".chars().count() + 2, "premise: both markers are painted: {painted} glyphs");
+        for (row, below) in [("a", "c"), ("a", "d"), ("e", "d"), ("e", "b")] {
+            rebuild(&mut lw, items_without_a_line(marker, "", row, below));
+            let what = format!("`{marker}`, `{row}` in the item, `{below}` below");
+            assert_eq!(painted_glyphs(&lw).len(), painted, "{what}: both markers and the two letters");
+            assert_lays_out_like_a_fresh_window(&lw, items_without_a_line(marker, "", row, below), &what);
+        }
+    }
+}
+
+/// The second item shows "2.", and "1." when the first one stops being an item: a marker with a number is worked out
+/// again, although its own item did not change.
+#[test]
+fn the_number_of_an_unchanged_item_follows_the_items_before_it() {
+    let marker = "list-style-type: decimal;";
+    let mut lw = window(items_without_a_line(marker, "", "a", "b"));
+    for first in ["display: block;", "", "display: block;"] {
+        rebuild(&mut lw, items_without_a_line(marker, first, "a", "b"));
+        let what = format!("the first item with `{first}`");
+        assert_lays_out_like_a_fresh_window(&lw, items_without_a_line(marker, first, "a", "b"), &what);
+    }
+}
