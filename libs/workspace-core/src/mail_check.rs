@@ -64,7 +64,8 @@ pub enum Way {
 }
 
 impl Way {
-    const fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Way::Imap => "IMAP",
             Way::Smtp => "SMTP",
@@ -275,6 +276,29 @@ pub trait Names: Send + Sync {
     fn txt(&self, name: &str) -> Option<Vec<String>>;
 }
 
+/// TXT records by their name, for example the public key of a signature at `s1._domainkey.example.org`. An update asks them once, before it begins, and
+/// checks each later signature with them: a DNS that is away for a moment then says nothing against the new version.
+pub type KeptRecords = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Checks the signature of a domain over a mail with the records that were kept: `mail_names::signed_with`, or a stand-in of a test.
+pub type SignedWith = fn(&[u8], &str, &KeptRecords) -> Signature;
+
+/// [`Names`] that knows the kept records only.
+pub struct KeptNames<'a> {
+    pub records: &'a KeptRecords,
+    pub signed_with: SignedWith,
+}
+
+impl Names for KeptNames<'_> {
+    fn signature(&self, bytes: &[u8], domain: &str) -> Signature {
+        (self.signed_with)(bytes, domain, self.records)
+    }
+
+    fn txt(&self, name: &str) -> Option<Vec<String>> {
+        self.records.get(name).cloned()
+    }
+}
+
 /// The check of one server.
 #[derive(Clone, Copy)]
 pub struct MailCheck<'a> {
@@ -309,7 +333,7 @@ impl Testers {
 }
 
 /// The names of the two test mailboxes of `run`.
-fn names_of(run: &str) -> [String; 2] {
+pub(crate) fn names_of(run: &str) -> [String; 2] {
     ["a", "b"].map(|one| format!("{TESTER}{run}-{one}"))
 }
 

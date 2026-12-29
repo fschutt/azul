@@ -461,6 +461,11 @@ if [ -n "$CUR" ] && [ "$CUR" != "$DIR" ] && [ "$REPLACE" != 1 ]; then
   echo "AZ-ERROR=other-release:${CUR##*/}" >&2
   exit 24
 fi
+ONLY_FETCH=@@ONLY_FETCH@@
+if [ "$ONLY_FETCH" = 1 ] && [ -x "$DIR/stalwart" ] && [ -x "$DIR/stalwart-cli" ] && (cd "$DIR" && sha256sum -c SHA256SUMS) >/dev/null 2>&1; then
+  echo 'AZ-STATE=unchanged'
+  exit 0
+fi
 if [ -x "$DIR/stalwart" ] && [ -x "$DIR/stalwart-cli" ] && [ "$CUR" = "$DIR" ] && [ -z "$BAD" ]; then
   echo "VERSION=$("$DIR/stalwart" --version | head -1)"
   echo 'AZ-STATE=unchanged'
@@ -521,6 +526,11 @@ $SUDO mkdir -p "$DIR"
 $SUDO install -m 0755 "$S" "$DIR/stalwart"
 $SUDO install -m 0755 "$C" "$DIR/stalwart-cli"
 (cd "$DIR" && sha256sum stalwart stalwart-cli) | $SUDO tee "$DIR/SHA256SUMS" >/dev/null
+if [ "$ONLY_FETCH" = 1 ]; then
+  sync
+  echo 'AZ-STATE=changed'
+  exit 0
+fi
 # the download took a while: is it still allowed?
 if ! may_replace; then echo 'AZ-ERROR=not-held' >&2; exit 25; fi
 $SUDO ln -sfn "$DIR" /opt/stalwart/bin
@@ -893,7 +903,7 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
     let script = match step {
         StepId::Connect => "echo 'AZ-STATE=unchanged'\n".to_string(),
         StepId::HostCheck => format!("{}{unchanged}", probe_script()),
-        StepId::Download => download_script(spec, triple, &prelude, None),
+        StepId::Download => download_script(spec, triple, &prelude, Goal::Run),
         StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET), ("FILE_FUNCTIONS", FILE_FUNCTIONS)]),
         StepId::Configure => fill(
             CONFIGURE,
@@ -931,16 +941,38 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
 /// No checked file of the release is known for `triple` (`azworkspace-install-not-checked`).
 pub fn replace_script(spec: &Spec, triple: &str, guard: &str) -> Outcome<StepScript> {
     spec.files_for(triple)?;
-    Ok(secured(StepId::Download, download_script(spec, triple, PRELUDE, Some(guard))))
+    Ok(secured(StepId::Download, download_script(spec, triple, PRELUDE, Goal::Replace(guard))))
+}
+
+/// The script that fetches the release of `spec` into its folder and checks it. The server goes on with the program that it runs. An update does this
+/// first, so the server is not stopped for the time of a download.
+///
+/// # Errors
+///
+/// No checked file of the release is known for `triple` (`azworkspace-install-not-checked`).
+pub(crate) fn fetch_script(spec: &Spec, triple: &str) -> Outcome<String> {
+    spec.files_for(triple)?;
+    Ok(download_script(spec, triple, PRELUDE, Goal::Fetch))
+}
+
+/// What the Download step is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goal<'a> {
+    /// The set-up: a server without a program gets one, and runs it.
+    Run,
+    /// The new release takes the place of the old one, while the shell function `may_replace` in this text says that it may.
+    Replace(&'a str),
+    /// The release lies in its folder, and the server goes on with the old one.
+    Fetch,
 }
 
 /// What a script of the set-up says to "may the program be replaced": it only gets there when there is nothing to replace.
 const NO_GUARD: &str = "may_replace() { return 0; }\n";
 
-/// The script of the Download step. On a server that has another release it changes nothing, unless it is the replace of an upgrade
-/// (`replace` is its guard). A release without a checked file still gets a script: on a server that has the release it
+/// The script of the Download step. For the set-up ([`Goal::Run`]) it leaves a server with another release as it is. A release without a checked file
+/// still gets a script: on a server that has the release it
 /// says `unchanged`, on any other it stops with `AZ-ERROR=not-checked` before it fetches anything.
-fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: Option<&str>) -> String {
+fn download_script(spec: &Spec, triple: &str, prelude: &str, goal: Goal<'_>) -> String {
     let texts = |program: Program, version: &str| {
         let builds = stalwart_files::find_all(&spec.files, program, version, triple);
         let each = builds.iter().flat_map(|file| file.addresses.iter().map(move |a| format!("{} {} {}", file.sha256, file.size, sh_quote(a))));
@@ -952,8 +984,9 @@ fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: Option<&st
         DOWNLOAD,
         &[
             ("PRELUDE", prelude),
-            ("REPLACE", if replace.is_some() { "1" } else { "0" }),
-            ("GUARD", replace.unwrap_or(NO_GUARD)),
+            ("REPLACE", if matches!(goal, Goal::Run) { "0" } else { "1" }),
+            ("ONLY_FETCH", if matches!(goal, Goal::Fetch) { "1" } else { "0" }),
+            ("GUARD", if let Goal::Replace(guard) = goal { guard } else { NO_GUARD }),
             ("VERSION", &sh_quote(&spec.release.stalwart)),
             ("CLI_VERSION", &sh_quote(&spec.release.cli)),
             ("TRIPLE", &sh_quote(triple)),

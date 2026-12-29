@@ -3,9 +3,9 @@
 
 use std::sync::Mutex;
 
-use azmail_core::vouch::{check, Dns, Txt, Vouch};
+use azmail_core::vouch::{check, Dns, NoAnswer, Txt, Vouch};
 
-use crate::mail_check::{Names, Signature};
+use crate::mail_check::{KeptRecords, Names, Signature};
 
 /// The selectors of the signatures of `domain` in the head of the mail.
 fn selectors(bytes: &[u8], domain: &str) -> Vec<String> {
@@ -52,6 +52,20 @@ impl Names for SystemNames {
     fn txt(&self, name: &str) -> Option<Vec<String>> {
         Dns::new(None).txt(name).ok()
     }
+}
+
+struct Kept<'a>(&'a KeptRecords);
+
+impl Txt for Kept<'_> {
+    fn txt(&mut self, name: &str) -> Result<Vec<String>, NoAnswer> {
+        Ok(self.0.get(name).cloned().unwrap_or_default())
+    }
+}
+
+/// The signature of `domain` over the mail, with records that were asked earlier. A domain whose key is not among them is [`Signature::Unknown`].
+#[must_use]
+pub fn signed_with(bytes: &[u8], domain: &str, records: &KeptRecords) -> Signature {
+    signature(bytes, domain, now(), &mut Kept(records))
 }
 
 /// Records that are handed in: the keys of a server that no DNS knows (a test bed).
