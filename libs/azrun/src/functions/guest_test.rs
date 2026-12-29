@@ -125,7 +125,10 @@ fn fake_functions_entry() {
     }
     match input["do"].as_str().unwrap_or("") {
         "echo" => answer(json!({ "input": input, "identity": call["identity"], "pid": std::process::id(), "version": std::env::var("VERSION").unwrap(), "secret_is": secret().len() })),
-        "variables" => answer(json!({ "names": names(), "first_frame": init.as_object().unwrap().keys().collect::<BTreeSet<_>>(), "has_secrets": [init.to_string(), format!("{:?}", std::env::vars().collect::<Vec<_>>())].map(|text| text.contains("sk-")) })),
+        "variables" => {
+            let has_secrets = [init.to_string(), format!("{:?}", std::env::vars().collect::<Vec<_>>())].map(|text| text.contains("sk-"));
+            answer(json!({ "names": names(), "first_frame": init.as_object().unwrap().keys().collect::<BTreeSet<_>>(), "has_secrets": has_secrets }));
+        }
         "leave" => {
             LEFT_BEHIND.store(input["value"].as_u64().unwrap(), Ordering::SeqCst);
             answer(json!({ "pid": std::process::id() }));
