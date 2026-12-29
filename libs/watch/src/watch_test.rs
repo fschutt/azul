@@ -13,6 +13,7 @@ const HEAD: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm
 struct Test {
     vouched: Option<String>,
     refused: Arc<Mutex<Vec<(Wall, u64)>>>,
+    root: PathBuf,
 }
 
 impl Host for Test {
@@ -27,6 +28,13 @@ impl Host for Test {
     }
     fn is_named(&self, service: &Service, words: &str) -> bool {
         service.program == "azproxy" && words.contains("/opt/hook.sh present ")
+    }
+    fn printer(&self, unit: &Path) -> Option<PathBuf> {
+        (unit == self.root.join("etc/systemd/system/azci.service")).then(|| self.root.join("usr/bin/azci"))
+    }
+    /// The program of the tests is a text, and its unit is `unit of ` with this text.
+    fn printed(&self, _: &Path) -> Option<String> {
+        Some(format!("unit of {}", fs::read_to_string(self.root.join("usr/bin/azci")).ok()?))
     }
 }
 
@@ -78,7 +86,7 @@ impl Server {
             account: 0,
             desk: self.net.desk_one(),
             keys: self.net.one.clone(),
-            host: Box::new(Test { vouched: self.vouched.clone(), refused: Arc::clone(&self.refused) }),
+            host: Box::new(Test { vouched: self.vouched.clone(), refused: Arc::clone(&self.refused), root: self.root.0.clone() }),
             packages: Box::new(NoPackages),
             fetch: None,
         };
@@ -179,6 +187,38 @@ fn a_release_and_an_announced_change_ring_nowhere_and_only_with_the_right_digest
     assert!(alerts.iter().all(|alert| alert.weight() == Weight::Note), "{:?}", sentences(&alerts));
     drop(watch);
     assert!(!sentences(&server.begin(NOW + 70_000).1).iter().any(|line| line.contains("changed")), "known after a new start");
+}
+
+#[test]
+fn an_update_brings_the_unit_that_the_new_program_prints_and_no_other() {
+    let mut server = Server::new();
+    let unit = "etc/systemd/system/azci.service";
+    server.root.write(unit, "unit of program one");
+    server.vouched = Some(crate::digest(b"program two"));
+    let (mut watch, _) = server.begin(NOW);
+    let put = |watch: &mut Watch, program: &str, text: &str, at: u64| {
+        server.root.write("usr/bin/azci", program);
+        server.root.write(unit, text);
+        // the two files may be seen in either order
+        let mut told = sentences(&looks(watch, NOW + at, 1));
+        told.sort();
+        told
+    };
+    assert_eq!(put(&mut watch, "program two", "unit of program two", 0), ["note changed", "note changed"]);
+    // the update goes back, and the unit with it
+    assert_eq!(put(&mut watch, "program one", "unit of program one", 2_000), ["note changed", "note changed"]);
+    assert_eq!(put(&mut watch, "program two", "unit of program two\nExecStartPre=/tmp/x", 4_000), ["critical changed", "note changed"]);
+}
+
+#[test]
+fn a_program_that_nobody_announced_does_not_explain_its_unit() {
+    let server = Server::new();
+    let unit = "etc/systemd/system/azci.service";
+    server.root.write(unit, "unit of program one");
+    let (mut watch, _) = server.begin(NOW);
+    server.root.write("usr/bin/azci", "program evil");
+    server.root.write(unit, "unit of program evil");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["critical changed", "critical changed"]);
 }
 
 #[test]

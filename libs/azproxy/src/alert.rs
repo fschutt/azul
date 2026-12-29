@@ -157,6 +157,7 @@ mod here {
     use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Duration};
 
     use azlin_mesh::{Me, Member as Membership, Members};
+    use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
     use azlin_watch::{
         alert::Wall,
         desk::MOST_WORDS,
@@ -172,11 +173,37 @@ mod here {
         acme_dns::{Config, Provider},
         peers::peer::Peer,
         server_program::{self, ServerSource},
+        unit::{in_home, Instance},
     };
+
+    /// How long a program may take to print its unit.
+    const PRINT: Duration = Duration::from_secs(10);
 
     /// What azproxy knows of its own programs.
     pub(super) struct Azproxy {
         pub(super) store: Store,
+        pub(super) units: Vec<Unit>,
+    }
+
+    /// The unit file of a service of ours, and the command that prints it.
+    pub(super) struct Unit {
+        file: PathBuf,
+        program: PathBuf,
+        words: Vec<String>,
+    }
+
+    /// The units that an update puts in place (upgrade.rs, which starts the programs with the same words): the one of the proxy with the state folder
+    /// `root`, and the one of the runner of its apps, when there is one. A service of the user has no runner.
+    pub(super) fn units_of(root: &Path, home: Option<&Path>, program: &Path, runner: Option<&Path>) -> Vec<Unit> {
+        let Some(instance) = Instance::of_root(root, home) else { return Vec::new() };
+        let flags = instance.instance_flag();
+        let words = |words: &[&str]| words.iter().copied().chain(flags.split_whitespace()).map(str::to_string).collect::<Vec<_>>();
+        let of_proxy = in_home(&instance.unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: words(&["print-unit", "--root", &root.display().to_string()]) });
+        let of_runner = runner.zip(crate::runner_says::names_of(root)).map(|(runner, names)| {
+            let engine = ["--engine", azrun::unit::ENGINE_PATH].map(str::to_string);
+            Unit { file: Path::new("/etc/systemd/system").join(names.service()), program: runner.to_path_buf(), words: words(&["print-unit"]).into_iter().chain(engine).collect() }
+        });
+        of_proxy.into_iter().chain(of_runner).collect()
     }
 
     impl Azproxy {
@@ -207,6 +234,16 @@ mod here {
 
         fn is_named(&self, service: &Service, words: &str) -> bool {
             service.program == "azproxy" && (acme::ends_hook(words) || self.hooks().iter().any(|program| acme::runs_hook(words, program)))
+        }
+
+        fn printer(&self, unit: &Path) -> Option<PathBuf> {
+            self.units.iter().find(|one| one.file == unit).map(|one| one.program.clone())
+        }
+
+        fn printed(&self, unit: &Path) -> Option<String> {
+            let one = self.units.iter().find(|one| one.file == unit)?;
+            let ran = Run::new(Program::file(&one.program), &one.words, Env::ours(&[SYSTEM]), Time::AtMost(PRINT)).run().ok()?;
+            ran.went_well().then(|| String::from_utf8(ran.out.whole().ok()?.to_vec()).ok()).flatten()
         }
     }
 
@@ -300,6 +337,7 @@ mod here {
             }
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
+        let units = units_of(store.root(), home.as_deref(), &program, runner.is_file().then_some(runner.as_path()));
         let setup = Setup {
             left: azlin_watch::left::places(home.as_deref(), account),
             root: PathBuf::from("/"),
@@ -318,7 +356,7 @@ mod here {
             account,
             desk,
             keys: Arc::new(store.link_key()?),
-            host: Box::new(Azproxy { store: store.clone() }),
+            host: Box::new(Azproxy { store: store.clone(), units }),
             packages: packages::here(),
             fetch: Some(Box::new(Releases { cache: store.root().join("programs") })),
         };

@@ -122,6 +122,16 @@ pub trait Host: Send {
     fn is_named(&self, _service: &Service, _words: &str) -> bool {
         false
     }
+
+    /// The program that prints this unit file, when it is the one of a service of ours. An update brings the program and its unit.
+    fn printer(&self, _unit: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    /// This unit as its program prints it now. The watch asks only after it knows that the owner announced the program which is in place.
+    fn printed(&self, _unit: &Path) -> Option<String> {
+        None
+    }
 }
 
 /// What a watch is made of.
@@ -884,9 +894,26 @@ impl Watch {
         }
     }
 
+    /// The unit of a service of ours that came with its program: the owner announced the program, and the unit is word for word what that program prints.
+    fn printed_cause(&self, item: &Item, digest: &str, now: u64) -> Cause {
+        if item.kind != Kind::Service {
+            return Cause::NotSaid;
+        }
+        let unit = Path::new(&item.name);
+        let Some(program) = self.setup.host.printer(unit) else { return Cause::NotSaid };
+        let Some(mark) = files::mark_of(&program, Kind::Program) else { return Cause::NotSaid };
+        let cause = mark.digest().map_or(Cause::NotSaid, |digest| self.signed_cause(&Item::new(Kind::Program, program.to_string_lossy()), digest, now));
+        // a program that nobody announced is not started
+        let is_its_own = cause != Cause::NotSaid && self.setup.host.printed(unit).is_some_and(|text| crate::digest(text.as_bytes()) == digest);
+        if is_its_own { cause } else { Cause::NotSaid }
+    }
+
     fn cause(&self, item: &Item, is: Option<&Mark>, now: u64) -> Cause {
         if let Some(digest) = is.and_then(Mark::digest) {
-            let signed = self.signed_cause(item, digest, now);
+            let mut signed = self.signed_cause(item, digest, now);
+            if signed == Cause::NotSaid {
+                signed = self.printed_cause(item, digest, now);
+            }
             if signed != Cause::NotSaid {
                 return signed;
             }
