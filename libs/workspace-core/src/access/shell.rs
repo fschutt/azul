@@ -90,10 +90,13 @@ trap 'rm -rf "${TMP:?}"' EXIT
 fn look_script() -> String {
     format!(
         r#"{PRELUDE}{AS_USER}{KEY_FILES}{ACCOUNTS}{SESSIONS}if [ "$ALL" = 1 ]; then echo 'AZ-SCOPE=all'; else echo 'AZ-SCOPE=own'; fi
+# a Match block can allow passwords for some users, so the settings are only known when the files could be searched. grep ends with 1 when it finds no
+# line, and with 2 after an error
+MATCHES=$(limited sh -c 'for F in /etc/ssh/sshd_config /etc/ssh/sshd_config.d; do if [ -e "$F" ]; then grep -rils "^[[:space:]]*match[[:space:]]" "$F" || [ $? = 1 ] || exit 2; fi; done') || SETTINGS=not-known
 echo "AZ-SETTINGS=$SETTINGS"
 printf '%s\n' "$CONF" | awk '$1 == "passwordauthentication" || $1 == "kbdinteractiveauthentication" {{ if ($2 == "yes") print "AZ-PASSWORDS=yes" }}'
 printf '%s\n' "$CONF" | awk '($1 == "authorizedkeyscommand" || $1 == "trustedusercakeys" || $1 == "authorizedprincipalscommand") && $2 != "none" {{ print "AZ-WAY=" $0 }}'
-limited grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d | sed 's/^/AZ-WAY=Match: /' || true
+printf '%s\n' "$MATCHES" | sed -n 's/^./AZ-WAY=Match: &/p'
 keyfiles > "$TMP/files"
 ME=$(id -u)
 people > "$TMP/people"

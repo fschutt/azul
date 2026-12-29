@@ -179,6 +179,7 @@ impl SshTransport for LocalSh {
             .replace("/var/spool/", &format!("{home}/spool/"))
             .replace("/var/lib/systemd/linger/", &format!("{home}/linger/"))
             .replace("/var/lib/azlin-ended", &format!("{home}/azlin-ended"))
+            .replace("/etc/ssh/", &format!("{home}/etc-ssh/"))
             .replace("/etc/crontab /etc/cron.d", &format!("{home}/crontab {home}/cron.d"));
         let script = format!("echo $$ > \"$HOME/shell\"\nmkdir -p \"$HOME/proc\"\nif [ -e \"$HOME/proc/listed\" ]; then\n  mkdir \"$HOME/proc/$$\"\n  printf 'Name:\\tsh\\nState:\\tS (sleeping)\\nPid:\\t%s\\nPPid:\\t1\\nUid:\\t1000\\t1000\\t1000\\t1000\\n' $$ > \"$HOME/proc/$$/status\"\n  echo '0::/' > \"$HOME/proc/$$/cgroup\"\nfi\n{script}");
         let mut child = Command::new("sh").arg("-s").env("HOME", &self.home).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -462,6 +463,22 @@ fn a_server_whose_settings_cannot_be_read_is_not_said_to_take_keys_only() {
     assert_eq!(taken.open.unwrap().key, "azworkspace-access-shell-settings", "sshd may read another file");
 }
 
+#[test]
+#[cfg(unix)]
+fn a_match_block_is_named_and_a_folder_that_cannot_be_searched_is_not_a_folder_without_one() {
+    let bed = Bed::new("shell-match", &format!("{KEEP}\n"));
+    put(&bed, "etc-ssh/sshd_config", "PasswordAuthentication no\n");
+    put(&bed, "etc-ssh/sshd_config.d/50-guests.conf", "Match User guest\n  PasswordAuthentication yes\n");
+    let seen = bed.access().look().unwrap();
+    assert_eq!(seen.passwords, Passwords::KeysOnly);
+    assert_eq!(seen.outside.iter().filter(|way| way.starts_with("Match: ")).count(), 1, "{:?}", seen.outside);
+    // a stand-in for grep that ends as grep does after an error
+    let bin = bed.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    program(&bin.join("grep"), "case \"$*\" in *match*) exit 2 ;; esac\nexec /usr/bin/grep \"$@\"");
+    assert_eq!(bed.access().look().unwrap().passwords, Passwords::NotKnown);
+}
+
 fn everything() -> Ref {
     Ref::new(RefKind::ServerAccount, "deploy", "")
 }
@@ -708,7 +725,7 @@ fn root_and_our_own_login_are_refused_before_anything_changes() {
 /// `crate::as_user` instead.
 #[test]
 fn root_itself_touches_no_file_of_a_user() {
-    let known = ["true ", "getent passwd", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "sh -c \"$SEND\" sh \"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "sh -c 'grep -H \"\" /proc/[0-9]*/cgroup'", "sh -c 'tr \"\\0\" \" \" < \"/proc/$1/cmdline\"'", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "sh -c 'for F in /etc/crontab /etc/cron.d; ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
+    let known = ["true ", "getent passwd", "sh -c 'PATH=", "sh -c 'for F in /etc/ssh/sshd_config /etc/ssh/sshd_config.d; ", "journalctl ", "cat \"$L\" ", "sh -c \"$SEND\" sh \"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "sh -c 'grep -H \"\" /proc/[0-9]*/cgroup'", "sh -c 'tr \"\\0\" \" \" < \"/proc/$1/cmdline\"'", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "sh -c 'for F in /etc/crontab /etc/cron.d; ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
     for script in [look_script(), take_script(&[], &[], &[], "k")] {
         let own = script.replacen(PRELUDE, "", 1).replacen(AS_USER, "", 1);
         assert!(own.len() + PRELUDE.len() + AS_USER.len() == script.len());
