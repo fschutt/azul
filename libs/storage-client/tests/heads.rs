@@ -57,6 +57,8 @@ fn number(number: u64) -> EntryNumber {
 
 /// Looks, and expects this answer and no other byte in the folder of the client.
 async fn hears(device: &Device, notice: Option<&VerifiedRestore>, expected: HeadStep) {
+    // The first question of a new client brings the map, and that one is written down.
+    device.client.ping().await.unwrap();
     let (before, files) = (bytes_of_folder(device.folder.path()), device.files());
     assert_eq!(device.look(notice).await, expected);
     assert_eq!(bytes_of_folder(device.folder.path()), before);
@@ -563,6 +565,39 @@ async fn a_restore_is_no_alarm_after_the_folder_was_lost() {
     let step = anna.look(Some(&notice)).await;
     assert!(matches!(step, HeadStep::Same(_)), "{step:?}");
     assert_eq!(anna.files(), ["1.txt", "2.txt"]);
+}
+
+/// The same with a copy from before the first file: there is no head at all. When the storage loses
+/// what was made after the restore, the notice explains nothing any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_to_nothing_is_no_alarm_after_the_folder_was_lost() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 2).await;
+    storage.state().heads.clear();
+    storage.state().restores.insert(SPACE, RestoreEpoch::new(1));
+    let notice = announced(&storage, &anna, SPACE, LogEnd::Empty).await;
+    let anna = anna.restarted_without_folder(&storage).await;
+    anna.client.join(SPACE, Some(&notice)).await.unwrap();
+    let step = anna.look(Some(&notice)).await;
+    assert!(
+        matches!(
+            step,
+            HeadStep::Restored {
+                theirs: Survivor::Nothing(_),
+                ..
+            }
+        ),
+        "{step:?}"
+    );
+    anna.sync(Some(&notice)).await.unwrap();
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(Some(&notice)).await.unwrap();
+    assert_eq!(bob.files(), ["1.txt", "2.txt"]);
+
+    storage.state().heads.clear();
+    let anna = anna.restarted_without_folder(&storage).await;
+    anna.client.join(SPACE, Some(&notice)).await.unwrap();
+    hears(&anna, Some(&notice), refused(BadHead::Vanished)).await;
 }
 
 /// A restore explains what is missing from before it, and no more. The storage loses an entry that
