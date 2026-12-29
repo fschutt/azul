@@ -52,6 +52,10 @@ const ROOTS: &[Root] = &[
         dir: "libs/together",
         min_files: 5,
     },
+    Root {
+        dir: "libs/together-ui",
+        min_files: 4,
+    },
 ];
 
 const IDENTITY_V1: &str = "azmeet-identity-v1-made";
