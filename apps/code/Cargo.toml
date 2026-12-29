@@ -34,8 +34,8 @@ description = """
 publish = false
 
 [dependencies]
-# No console window opens for git and the tools it runs (`no_console_window`; Windows).
-azlin-start-mode = { path = "../../libs/start-mode" }
+# Runs the compilers and the formatters, and ends what they started.
+azlin-run-program = { path = "../../libs/run-program" }
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
 azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
@@ -58,8 +58,6 @@ azlin-termkit = { path = "../../libs/termkit" }
 azlin-codeindex = { path = "../../libs/codeindex" }
 # The folder's repository (branch, what changed) and the formatters: no program that the folder names is started.
 azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["changes"] }
-# How a program ended, what it printed: the answer of a formatter.
-azlin-run-program = { path = "../../libs/run-program" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Syntax colours: TextMate grammars, a line-oriented parse state (incremental by line), pure Rust
