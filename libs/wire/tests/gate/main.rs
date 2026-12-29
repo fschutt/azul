@@ -8,6 +8,7 @@ mod golden;
 mod hostile;
 mod memory;
 mod questions;
+mod restore;
 mod samples;
 mod shapes;
 mod table;
