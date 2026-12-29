@@ -30,5 +30,5 @@ timeout = 600
 env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs" }
 
 [pass]
-stdout_has = ["job use in a guest: passed (assumed)", "the jobs it waits for are assumed, not run: make", "assumed: out (of make)", "JOB use | ran: yes | guest"]
+stdout_has = ["job use in a guest: passed (assumed)", "the jobs it waits for are assumed, not run: make", "out (of make) from the folder given for it", "JOB use | ran: yes | guest"]
 stdout_not = ["in a guest: passed\n", "panicked"]

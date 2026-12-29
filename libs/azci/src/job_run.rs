@@ -1832,6 +1832,11 @@ fn tools_wanted(workflow: &Workflow, job: &Job, root: &Path, named: &[String]) -
     tools_besides(check::tools_of_cell(&report, &catalogue, &job.id), named)
 }
 
+/// What is printed for a tool of [`tools_wanted`].
+fn added_line(tool: &str, step: usize) -> String {
+    format!("tool {tool} added: step {step} needs it")
+}
+
 /// `needed` (steps from 0) without the base of every job and the tools that are `named`, with the steps from 1.
 fn tools_besides(needed: std::collections::BTreeMap<String, usize>, named: &[String]) -> Vec<(String, usize)> {
     let base = |tool: &str| matches!(tool, "wasmer" | "bash") || tool_use::BASE.iter().any(|base| base.tool == tool);
@@ -3067,7 +3072,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let wasmer = runner::announced(store)?;
         if tool_files.is_empty() {
             for (tool, step) in tools_wanted(&workflow, job, &root, &tool_names) {
-                crate::say(&format!("tool {tool} added: step {step} needs it"));
+                crate::say(&added_line(&tool, step));
                 tool_names.push(tool);
             }
         } else {

@@ -1,5 +1,5 @@
 id = "azci-job-guest-package"
-title = "a guest gets the Wasmer package of a program its steps run (python3 gives python/python) where the owner of the machine lets it ask the registry of Wasmer"
+title = "a guest gets the tool of a program that its steps run (python3 gives the python of the tool store)"
 guards = ["learnings:12.8.3"]
 kind = "fact"
 owner = "app"
@@ -26,8 +26,8 @@ cd repo
 echo "azci exit $?"
 '''
 timeout = 900
-env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_BASE_REGISTRY = "1" }
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs" }
 
 [pass]
-stdout_has = ["package python/python added: step 1 runs a program that it has", "job py in a guest: passed"]
+stdout_has = ["tool python added: step 1 needs it", "job py in a guest: passed"]
 stdout_not = ["command not found", "panicked"]

@@ -1,5 +1,5 @@
 id = "azci-job-toolchain-approximated"
-title = "a toolchain step is not installed in a guest: it is left out, and the job is no pass"
+title = "a guest installs no toolchain: rustc and cargo of the tool store stand in for the step, and the job is reported as approximated, never as a plain pass"
 guards = ["learnings:12.8.6"]
 kind = "fact"
 owner = "app"
@@ -29,5 +29,5 @@ timeout = 600
 env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs" }
 
 [pass]
-stdout_has = ["no toolchain is installed in a guest", ": left out", "job tc in a guest: partly", "azci exit 3"]
-stdout_not = ["in a guest: passed", "panicked"]
+stdout_has = ["cargo and rustc of the tool store stand in for the toolchain that the step names", "job tc in a guest: passed (approximated)", "azci exit 0"]
+stdout_not = ["in a guest: passed\n", "panicked"]
