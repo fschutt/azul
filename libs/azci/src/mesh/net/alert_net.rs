@@ -65,6 +65,7 @@ const LOOK: Duration = Duration::from_millis(500);
 const HOOK_TIME: Duration = Duration::from_secs(120);
 
 /// The programs that the listener starts itself. What a job starts is below a process of azci.
+// git: a name that the watch compares running processes with
 static STARTS: [&str; 7] = ["systemctl", "systemd-run", "loginctl", "nice", "tar", "git", "ps"];
 /// The processes of azci below which a job runs.
 static JOB_WORDS: [&str; 2] = ["__supervise", "__box"];
