@@ -108,7 +108,7 @@ fn gix_starts_the_programs_when_it_opens_the_folder_itself() {
         let usual = act.started();
         act.set();
         // `isolated` leaves out the settings of the person and of the machine, and not those of the folder
-        let _ = gix::ThreadSafeRepository::discover_opts(&act.folder, Default::default(), gix::sec::trust::Mapping { full: gix::open::Options::isolated(), reduced: gix::open::Options::isolated() }).map_err(failed).and_then(|found| look(found.to_thread_local()));
+        let _ = gix::open_opts(&act.folder, gix::open::Options::isolated()).map_err(failed).and_then(look);
         found.push((act.name, usual, act.started()));
     }
     let want = [
