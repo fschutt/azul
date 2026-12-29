@@ -57,3 +57,95 @@
          _ => path_absolutize::path_dedot::CWD.as_path(),
      }
  }
+--- a/crates/ruff_linter/src/rules/flake8_executable/helpers.rs
++++ b/crates/ruff_linter/src/rules/flake8_executable/helpers.rs
+@@ -1,15 +1,32 @@
+-#![cfg(target_family = "unix")]
++#![cfg(any(target_family = "unix", target_os = "wasi"))]
+ 
++#[cfg(unix)]
+ use std::os::unix::fs::PermissionsExt;
+ use std::path::Path;
+ use std::sync::OnceLock;
+ 
+ use anyhow::Result;
+ 
++#[cfg(unix)]
+ pub(super) fn is_executable(filepath: &Path) -> Result<bool> {
+     let metadata = filepath.metadata()?;
+     let permissions = metadata.permissions();
+     Ok(permissions.mode() & 0o111 != 0)
++}
++
++/// WASIX: the files have the permission bits of Linux, and the std of this target does not show them. access(2) says whether the file may be started.
++#[cfg(target_os = "wasi")]
++#[expect(unsafe_code)]
++pub(super) fn is_executable(filepath: &Path) -> Result<bool> {
++    use std::ffi::{CString, c_char, c_int};
++
++    unsafe extern "C" {
++        fn access(path: *const c_char, mode: c_int) -> c_int;
++    }
++    const X_OK: c_int = 1;
++    let path = CString::new(filepath.as_os_str().as_encoded_bytes())?;
++    // SAFETY: `path` ends with a NUL and lives until the call returns.
++    Ok(unsafe { access(path.as_ptr(), X_OK) } == 0)
+ }
+ 
+ /// Returns `true` if the current process is running under WSL.
+--- a/crates/ruff_linter/src/rules/flake8_executable/rules/shebang_not_executable.rs
++++ b/crates/ruff_linter/src/rules/flake8_executable/rules/shebang_not_executable.rs
+@@ -6,7 +6,7 @@
+ use crate::Violation;
+ use crate::checkers::ast::LintContext;
+ use crate::codes::Category;
+-#[cfg(target_family = "unix")]
++#[cfg(any(target_family = "unix", target_os = "wasi"))]
+ use crate::rules::flake8_executable::helpers::{is_executable, is_wsl};
+ 
+ /// ## What it does
+@@ -50,7 +50,7 @@
+ }
+ 
+ /// EXE001
+-#[cfg(target_family = "unix")]
++#[cfg(any(target_family = "unix", target_os = "wasi"))]
+ pub(crate) fn shebang_not_executable(filepath: &Path, range: TextRange, context: &LintContext) {
+     // WSL supports Windows file systems, which do not have executable bits.
+     // Instead, everything is executable. Therefore, we skip this rule on WSL.
+@@ -64,7 +64,7 @@
+     }
+ }
+ 
+-#[cfg(not(target_family = "unix"))]
++#[cfg(not(any(target_family = "unix", target_os = "wasi")))]
+ pub(crate) fn shebang_not_executable(
+     _filepath: &Path,
+     _range: TextRange,
+--- a/crates/ruff_linter/src/rules/flake8_executable/rules/shebang_missing_executable_file.rs
++++ b/crates/ruff_linter/src/rules/flake8_executable/rules/shebang_missing_executable_file.rs
+@@ -5,7 +5,7 @@
+ use crate::Violation;
+ use crate::checkers::ast::LintContext;
+ use crate::codes::Category;
+-#[cfg(target_family = "unix")]
++#[cfg(any(target_family = "unix", target_os = "wasi"))]
+ use crate::rules::flake8_executable::helpers::{is_executable, is_wsl};
+ 
+ /// ## What it does
+@@ -46,7 +46,7 @@
+ }
+ 
+ /// EXE002
+-#[cfg(target_family = "unix")]
++#[cfg(any(target_family = "unix", target_os = "wasi"))]
+ pub(crate) fn shebang_missing_executable_file(filepath: &Path, context: &LintContext) {
+     // WSL supports Windows file systems, which do not have executable bits.
+     // Instead, everything is executable. Therefore, we skip this rule on WSL.
+@@ -62,5 +62,5 @@
+     }
+ }
+ 
+-#[cfg(not(target_family = "unix"))]
++#[cfg(not(any(target_family = "unix", target_os = "wasi")))]
+ pub(crate) fn shebang_missing_executable_file(_filepath: &Path, _diagnostics: &LintContext) {}

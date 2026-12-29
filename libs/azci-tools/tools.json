@@ -2013,15 +2013,16 @@
     {
       "name": "git",
       "version": "2.56.1",
+      "revision": 2,
       "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-2.0-only",
-        "files": "COPYING of the release; the tree holds the licences of curl, OpenSSL, zlib, nghttp2 (in git-remote-http) and PCRE2",
+        "files": "COPYING of the release; the tree holds the licences of curl, OpenSSL, zlib, nghttp2 and Expat (in git-remote-http and git-http-push) and PCRE2",
         "sha256": {
           "COPYING": "5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e"
         }
       },
-      "needed_by": "checkout and scripts (83 calls), git clone, fetch and push over https, git submodule. git 2.56.1 (kernel.org, released 2026-11-10 with the fixes of six CVEs) built by libs/azci-tools/git-wasix/build.sh with curl 8.24.0, OpenSSL 3.5.10, nghttp2 1.71.0, zlib 1.4 and PCRE2 10.50 (-P). A job reaches a server through the door only. Without git send-email (Perl), git gui and the old push over WebDAV",
+      "needed_by": "checkout and scripts (83 calls), git clone, fetch and push over https, git submodule. git 2.56.1 (kernel.org, released 2026-11-10 with the fixes of six CVEs) built by libs/azci-tools/git-wasix/build.sh with curl 8.24.0, OpenSSL 3.5.10, nghttp2 1.71.0, zlib 1.4 and PCRE2 10.50 (-P). A job reaches a server through the door only. Every program of a whole git is there (git-upload-pack for `git clone file:///srv/a.git`), git send-email with the perl of the store too; without git gui, git svn, git cvsimport and git p4",
       "get": "build",
       "source": {
         "url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz",
@@ -2047,6 +2048,10 @@
         {
           "url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2",
           "sha256": "7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d"
+        },
+        {
+          "url": "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz",
+          "sha256": "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa"
         }
       ],
       "build": [
@@ -2110,11 +2115,10 @@
       },
       "left_out": [
         {"what": "messages in other languages than English", "setting": ["NO_GETTEXT=1"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
-        {"what": "all commands in Perl: git send-email, git svn, git cvsimport, git instaweb", "setting": ["NO_PERL=1"], "kind": "Time", "since": "2026-12-22", "waits_for": "row:perl", "why": "the row perl works; git has to find it", "out_by": {"day": "2027-01-15", "who": "TOOLROWS"}},
-        {"what": "git p4, work with a Perforce server", "setting": ["NO_PYTHON=1"], "kind": "Time", "since": "2026-12-22", "waits_for": null},
+        {"what": "git svn, git cvsimport, git cvsexportcommit, git cvsserver and git archimport; git send-email works with the perl of the store", "setting": ["git-archimport git-cvsexportcommit git-cvsimport git-cvsserver git-svn"], "kind": "Time", "since": "2026-12-29", "waits_for": null, "why": "they need Perl modules and programs of other projects (SVN::Core, cvsps, tla), which the store does not have"},
+        {"what": "git p4, work with a Perforce server", "setting": ["NO_PYTHON=1", "git-p4"], "kind": "Time", "since": "2026-12-29", "waits_for": null, "why": "it starts the program p4 of Perforce, which the store does not have"},
         {"what": "git gui and gitk", "setting": ["NO_TCLTK=1"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "there is no screen in a job, so a program with windows has nothing to draw on"},
-        {"what": "gitweb, the web pages of a repository", "setting": ["NO_GITWEB=1"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
-        {"what": "push over plain WebDAV (http-push); push over https to a git server works", "setting": ["NO_EXPAT=1"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "gitweb, the web pages of a repository, and git instaweb, which starts a web server for them", "setting": ["NO_GITWEB=1", "git-instaweb"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
         {"what": "the fast path of `git grep -P`", "setting": ["--disable-jit"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "a program of WebAssembly cannot make machine code while it runs; the same work is done by the interpreter, only slower"},
         {"what": "clone, fetch and push over ssh", "setting": ["not given: --with-ssh"], "kind": "Time", "since": "2026-12-22", "waits_for": "row:openssh", "why": "git starts the program ssh for it, and the store has none"}
       ]
@@ -2825,7 +2829,7 @@
     {
       "name": "make",
       "version": "4.4.1",
-      "revision": 2,
+      "revision": 3,
       "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
@@ -2906,7 +2910,6 @@
       "wasixcc_pin": "azlin9",
       "left_out": [
         {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
-        {"what": "-O and --output-sync: the lines of two recipes that run at the same time stay apart", "setting": ["-DNO_OUTPUT_SYNC"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "file-locks.patch", "why": "it needs a lock between two processes", "out_by": {"day": "2027-01-15", "who": "TOOLROWS"}},
         {"what": "$(guile ...) in a makefile", "setting": ["--without-guile"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
         {"what": "`load` of a shared object in a makefile", "setting": ["--disable-load"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"}
       ]
@@ -4301,6 +4304,7 @@
     {
       "name": "ninja",
       "version": "1.13.2",
+      "revision": 2,
       "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "Apache-2.0",
@@ -4316,26 +4320,6 @@
         "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.2",
         "sha256": "974d6b2f4eeefa25625d34da3cb36bdcebe7fbce40f4c16ac0835fd1c0cbae17"
       },
-      "patches": [
-        {
-          "file": "libs/azci-tools/ninja/patches/0001-wasi-no-getloadavg.patch",
-          "sha384": "a5416da8ca953ae7b3d04f2457b4690e26323cbab8d48c04bd549ddd876f68142f8b06351015eab04b356d66cb236bc2",
-          "upstream": null,
-          "why": "the WASIX libc has no getloadavg: the load is unknown, as on Haiku, and -l is ignored"
-        },
-        {
-          "file": "libs/azci-tools/ninja/patches/0002-wasi-no-sched-getaffinity.patch",
-          "sha384": "a8a16d6526d09f6bd7085d169422c4f2b9bf969748f04537237171ccc537837ddedaadddc88e614fb18c07d7e50f7322",
-          "upstream": null,
-          "why": "sched.h declares CPU_COUNT and the WASIX libc has no sched_getaffinity: the count of processors comes from sysconf"
-        },
-        {
-          "file": "libs/azci-tools/ninja/patches/0003-wasi-spawn-dev-null-by-dup2.patch",
-          "sha384": "a2e5d51502b155a30c75e5abb4526df5a4fa401bb8e5e45a0b191beb10e991012e7fb51428b8400e19998081b625362b",
-          "upstream": null,
-          "why": "Wasmer 7.6.0 refuses a posix_spawn that opens /dev/null onto fd 0 while fd 0 is in use (EEXIST), so no command started: ninja opens it and hands it over with dup2"
-        }
-      ],
       "build": [
         "bash \"$AZCI_TOOLS_DIR/ninja/build.sh\""
       ],
@@ -5198,7 +5182,7 @@
     {
       "name": "wasix-ruff",
       "version": "0.17.5",
-      "revision": 2,
+      "revision": 3,
       "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
@@ -5207,8 +5191,7 @@
           "LICENSE": "2597d854122b77ddc71971564ca2350a37608575ce324adc5650a2b2051c8f18"
         }
       },
-      "needed_by": "Python projects: ruff check and ruff format as CI steps in the engine. Ticket RUFFUV7: check and format of flask 3.1.3 and of ruff's own fixtures give the same output and exit codes as native ruff 0.17.5, except the EXE001/EXE002 lines. Built by ingest.sh (cargo) with the WASIX rustc v2026-09-18.1 (1.97); 0.17.6 needs Rust 1.98",
-      "why": "ruff reports no EXE001/EXE002 on WASIX: it reads the executable bit only under cfg(unix) (ledger L-RUFF-EXE). The engine says isatty is 1 for a pipe until fschutt/wasmer#20 is in it, so ruff writes colour codes into piped output: CI steps set NO_COLOR=1, as the smoke does (ledger L-STDIO-ISATTY).",
+      "needed_by": "Python projects: ruff check and ruff format as CI steps in the engine. Ticket RUFFUV7: check and format of flask 3.1.3 and of ruff's own fixtures give the same output and exit codes as native ruff 0.17.5. Built by ingest.sh (cargo) with the WASIX rustc v2026-09-18.1 (1.97); 0.17.6 needs Rust 1.98",
       "get": "build",
       "base": {
         "repo": "https://github.com/astral-sh/ruff",
@@ -5218,9 +5201,9 @@
       "patches": [
         {
           "file": "libs/azci-tools/ruff/patches/0001-wasix-cfg-gates-as-on-unix.patch",
-          "sha384": "f5246c98e9680c80c6a4ba14164939340e8f48030890796dee6a54fed50c35e877c616808fb5211a4038b66853289093",
+          "sha384": "29eb8f4996bc9f141ef38e68f219abc96c71be9513d4a77c33c0db8f012e8eacf24460f64b87c3b1f1127eb47d52cd75",
           "upstream": null,
-          "why": "ruff's gates for the browser build test target_arch=\"wasm32\" or target_family=\"wasm\", which WASIX also matches: rayon was left out (E0599 par_iter), the cwd was \".\" (paths came out absolute), etcetera was missing and the cache had no permissions value. The gates now also need target_os=\"unknown\"."
+          "why": "ruff's gates for the browser build test target_arch=\"wasm32\" or target_family=\"wasm\", which WASIX also matches: rayon was left out (E0599 par_iter), the cwd was \".\" (paths came out absolute), etcetera was missing and the cache had no permissions value. The gates now also need target_os=\"unknown\". EXE001 and EXE002 (a script that may not be started, a file that may be and has no #! line) were behind target_family=\"unix\" as well: here they ask access(2). EXE001 and EXE002 (a script that may not be started, a file that may and has no #! line) were behind target_family=\"unix\": they ask access(2)."
         }
       ],
       "crate_patches": [
@@ -5255,10 +5238,6 @@
         ]
       },
       "smoke": {
-        "flags": [
-          "--env",
-          "NO_COLOR=1"
-        ],
         "args": [
           "check",
           "--isolated",
@@ -7370,21 +7349,28 @@
     {
       "name": "cmake",
       "version": "4.5.1",
-      "needs_engine": "7.6.0-p83",
+      "revision": 2,
+      "needs_engine": "7.6.0-p114",
       "license": {
         "spdx": "BSD-3-Clause",
-        "files": "LICENSE.rst of the release",
+        "files": "LICENSE.rst of the release; the tree holds the licence of OpenSSL",
         "sha256": {
           "LICENSE.rst": "4382e7c1879ac90e3f101a395d23846fa4dbcaa1eed7265b43681e348754825d"
         }
       },
-      "needed_by": "cmake, ctest and cpack steps of CI jobs: CMake 4.5.1 built by libs/azci-tools/cmake/build.sh into a tree (bin/cmake, bin/ctest, bin/cpack, share/cmake-4.5) that the package mounts at /cmake. Use the generator Ninja with the store ninja; no OpenSSL inside, so file(DOWNLOAD) of an https address fails",
+      "needed_by": "cmake, ctest and cpack steps of CI jobs: CMake 4.5.1 built by libs/azci-tools/cmake/build.sh into a tree (bin/cmake, bin/ctest, bin/cpack, share/cmake-4.5) that the package mounts at /cmake. Use the generator Ninja with the store ninja; OpenSSL 3.5.10 is inside, so FetchContent and file(DOWNLOAD) take https addresses, through the door of the job",
       "get": "build",
       "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1.tar.gz",
         "sha256": "a79bf33cbe05686fdf79c2bbbcfe5e8e62ad16d3d540fa737cbedfeed41fb69e"
       },
+      "deps": [
+        {
+          "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+          "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+        }
+      ],
       "patches": [
         {
           "file": "libs/azci-tools/cmake/patches/0001-kwsys-wasix.patch",
@@ -7393,49 +7379,20 @@
           "why": "no fork under wasm exceptions (vfork is a macro there) and no dlfcn.h"
         },
         {
-          "file": "libs/azci-tools/cmake/patches/0002-libarchive-wasix.patch",
-          "sha384": "17a30e077848876f0e1b06b49458c72e7f9848d1129c64e22cf8ffd65bba7281b7e9ee78c07ef4d703cab4fcd514d00f",
-          "upstream": null,
-          "why": "the WASIX libc has no fchdir; only a directory walk that CMake does not use needs it"
-        },
-        {
           "file": "libs/azci-tools/cmake/patches/0003-libuv-wasix.patch",
           "sha384": "e26c312bf3b6978feec174778b2e9c8c7585e5a6510b45b1fcc727f879cb4f21e9155902560b8f64e39fdcd6fa9cef3a",
           "upstream": null,
           "why": "libuv has no WASI platform: its poll loop, a platform file and run-time errors where WASIX lacks a feature (parts from the MIT fork jmfirth/libuv, wasi-port)"
         },
         {
-          "file": "libs/azci-tools/cmake/patches/0004-cmake-filelock-wasix.patch",
-          "sha384": "557f911ecd19b23b817d06a556485877907b287517c1f6593bec4c255f5fc3224ad87097dfc482be5b88618334b688e2",
-          "upstream": null,
-          "why": "no fcntl record locks: file(LOCK) gives an error"
-        },
-        {
           "file": "libs/azci-tools/cmake/patches/0005-cmake-own-path-wasix.patch",
           "sha384": "e084b33bfe4f50e714954d2dd9feb8dc59ec66585e585ce3b07d8d6e79682074d6840d6066d583a1340e59c1d84513e8",
           "upstream": null,
           "why": "argv[0] may be a path of the host: CMake finds its own folder over PATH, else in /cmake/bin"
-        },
-        {
-          "file": "libs/azci-tools/cmake/patches/0006-libuv-spawn-pipe-wasix.patch",
-          "sha384": "db588be6248e15a90546fbda7452f871dac20e4bd55d508519af886027cb556201be1549c795e990a0707e55c6c98a8d",
-          "upstream": null,
-          "why": "a child gets pipes for its stdio in place of socketpairs, which the engine refused"
-        },
-        {
-          "file": "libs/azci-tools/cmake/patches/0007-libuv-spawn-park-above-preopens-wasix.patch",
-          "sha384": "cb293b3ce8ea98129462d15326c1743a452840f67b995740077575da22d1d2fd75e6f742b298037a9bdac1a0d7a9d215",
-          "upstream": null,
-          "why": "the engine refuses dup2 onto the fds 3 to 5 (preopens): libuv parks a low fd at 16 or above"
-        },
-        {
-          "file": "libs/azci-tools/cmake/patches/0008-libuv-reap-children-in-poll-wasix.patch",
-          "sha384": "ef4ff6e3a91977543c33931f7c024e0dac19d697beec905302a432dd78886653f03333b611ac1c6dcaa16a165b8a2075",
-          "upstream": null,
-          "why": "SIGCHLD does not wake the parent on Wasmer 7.6.0: the poll loop looks for ended children itself"
         }
       ],
       "build": [
+        "bash \"$AZCI_TOOLS_DIR/cmake/build.sh\" libs",
         "bash \"$AZCI_TOOLS_DIR/cmake/build.sh\" configure",
         "bash \"$AZCI_TOOLS_DIR/cmake/build.sh\" make",
         "bash \"$AZCI_TOOLS_DIR/cmake/build.sh\" install"
@@ -7495,16 +7452,15 @@
         "expect": "cmake 4.5.1 a,b,c exec 0 child 42"
       },
       "left_out": [
-        {"what": "https in CMake itself: file(DOWNLOAD), FetchContent and ExternalProject of an https address, ctest and cpack uploads", "setting": ["-DCMAKE_USE_OPENSSL=OFF"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "OpenSSL is a second source of the build, and the row had none"},
         {"what": "ccmake, the settings in a terminal", "setting": ["-DBUILD_CursesDialog=OFF"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
         {"what": "cmake-gui", "setting": ["-DBUILD_QtDialog=OFF"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "there is no screen in a job, so a program with windows has nothing to draw on"},
-        {"what": "cmake --debugger", "setting": ["-DCMake_ENABLE_DEBUGGER=OFF"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
-        {"what": "file(LOCK): an error in place of a lock", "setting": ["cmake/patches/0004-cmake-filelock-wasix.patch"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "file-locks.patch", "out_by": {"day": "2027-01-15", "who": "TOOLROWS"}}
+        {"what": "cmake --debugger", "setting": ["-DCMake_ENABLE_DEBUGGER=OFF"], "kind": "Size", "since": "2026-12-22", "waits_for": null}
       ]
     },
     {
       "name": "autotools",
       "version": "2.73",
+      "revision": 2,
       "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later AND GPL-2.0-or-later AND (Artistic-1.0-Perl OR GPL-1.0-or-later)",
@@ -7666,7 +7622,6 @@
       "wasixcc_pin": "azlin9",
       "left_out": [
         {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
-        {"what": "a lock around the cache of autom4te: two `autoconf` in one folder at the same time", "setting": ["ac_cv_perl_flock_implemented=no"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "file-locks.patch", "out_by": {"day": "2027-01-15", "who": "TOOLROWS"}},
         {"what": "Perl modules with C code", "setting": ["--no-dynaloader"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"},
         {"what": "sorting and numbers of another locale than C in the Perl of the package", "setting": ["-DNO_LOCALE"], "kind": "Time", "since": "2026-12-22", "waits_for": null},
         {"what": "the library libltdl for `libtoolize --ltdl`", "setting": ["--disable-ltdl-install"], "kind": "Size", "since": "2026-12-22", "waits_for": null}
@@ -9256,7 +9211,6 @@
         }
       },
       "needed_by": "workflows that read or edit YAML, JSON, TOML and XML files in a step: yq in the engine (4.55.1 is too young for the cooldown)",
-      "why": "The engine says that a pipe is a terminal until fschutt/wasmer#20 is in it, so yq writes colour codes into piped output: a step sets NO_COLOR=1, as the smoke does (ledger L-STDIO-ISATTY).",
       "get": "build",
       "base": {
         "repo": "https://github.com/mikefarah/yq",
@@ -9270,10 +9224,6 @@
         ]
       },
       "smoke": {
-        "flags": [
-          "--env",
-          "NO_COLOR=1"
-        ],
         "args": [
           "-r",
           ".jobs | keys | .[0]",

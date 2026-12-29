@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# cmake/build.sh <configure|make|install>: CMake as a WASIX program, run in the unpacked and patched CMake release (row kind "tree"; one build line
-# per step). Installs cmake/bin/{cmake,ctest,cpack}, cmake/share/cmake-4.5 and LICENSE.rst into $AZCI_STAGE; the row mounts the tree at /cmake, the
+# cmake/build.sh <libs|configure|make|install>: CMake as a WASIX program, run in the unpacked and patched CMake release (row kind "tree"; one build line
+# per step; the release of OpenSSL is unpacked next to it). Installs cmake/bin/{cmake,ctest,cpack}, cmake/share/cmake-4.5 and the licences into $AZCI_STAGE; the row mounts the tree at /cmake, the
 # folder where CMake looks for its modules (patch 0005).
-# Exceptions are on (CMake throws): under them the WASIX libc has vfork as a setjmp macro and no fork. Bundled libraries only, no OpenSSL
-# (file(DOWNLOAD) of https needs it), no curses or Qt dialog, no tests.
+# Exceptions are on (CMake throws): under them the WASIX libc has vfork as a setjmp macro and no fork. The bundled libraries, and OpenSSL
+# for https: file(DOWNLOAD), FetchContent, ExternalProject, ctest and cpack uploads. The authorities are read from /etc/ssl/certs/ca-certificates.crt, or from
+# the file that SSL_CERT_FILE or CMAKE_TLS_CAINFO names. No curses or Qt dialog, no tests.
 # Needs: wasixcc on PATH with its pinned toolchain (WASIXCC_SYSROOT_PREFIX), a host cmake of 3.13 or newer, make.
 set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC=$PWD
 B=$SRC/wasix-build
+L="$(cd .. && pwd)/libs"
 case "${1:-}" in
+libs)
+  WASIXCC_WASM_EXCEPTIONS=yes bash "$HERE/../curl-wasix/build.sh" openssl
+  ;;
 configure)
   SR="${WASIXCC_SYSROOT_PREFIX:?}/sysroot-exnref-eh"
   IH="$(find "$SR" -name iconv.h -path '*include*' | sort | head -n 1)"
@@ -31,7 +37,8 @@ EOF
   cd "$B"
   env -u CC -u AR -u NM -u RANLIB CFLAGS="-ffile-prefix-map=$SRC=." CXXFLAGS="-ffile-prefix-map=$SRC=." cmake "$SRC" -G "Unix Makefiles" \
     -DCMAKE_TOOLCHAIN_FILE="$B/toolchain.cmake" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/cmake -DBUILD_TESTING=OFF \
-    -DBUILD_CursesDialog=OFF -DBUILD_QtDialog=OFF -DCMAKE_USE_OPENSSL=OFF -DCMake_ENABLE_DEBUGGER=OFF -DCMAKE_USE_SYSTEM_LIBRARIES=OFF \
+    -DBUILD_CursesDialog=OFF -DBUILD_QtDialog=OFF -DCMAKE_USE_OPENSSL=ON -DCMake_ENABLE_DEBUGGER=OFF -DCMAKE_USE_SYSTEM_LIBRARIES=OFF \
+    -DOPENSSL_INCLUDE_DIR="$L/include" -DOPENSSL_SSL_LIBRARY="$L/lib/libssl.a" -DOPENSSL_CRYPTO_LIBRARY="$L/lib/libcrypto.a" \
     -DICONV_INCLUDE_DIR="$(dirname "$IH")" -DCMake_BUILD_LTO=OFF -DCMAKE_SKIP_RPATH=ON > configure.log 2>&1 \
     || { grep -m 20 -A3 -E 'Error|error' configure.log >&2; echo "cmake: configure failed" >&2; exit 3; }
   ;;
@@ -47,8 +54,8 @@ install)
     cp "$B/dest/cmake/bin/$p" "$AZCI_STAGE/bin/$p"; chmod 0755 "$AZCI_STAGE/bin/$p"
   done
   for d in "$B"/dest/cmake/share/cmake-*; do cp -R "$d" "$AZCI_STAGE/share/"; done
-  cp LICENSE.rst "$AZCI_STAGE/LICENSE.rst"
+  cp LICENSE.rst "$AZCI_STAGE/LICENSE.rst"; cp ../openssl-*/LICENSE.txt "$AZCI_STAGE/LICENSE.openssl"
   echo "cmake/build.sh: $(ls "$AZCI_STAGE/bin" | tr '\n' ' ')in $AZCI_STAGE/bin"
   ;;
-*) echo "usage: build.sh configure|make|install" >&2; exit 2 ;;
+*) echo "usage: build.sh libs|configure|make|install" >&2; exit 2 ;;
 esac

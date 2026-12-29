@@ -5110,6 +5110,22 @@
    ]
   },
   {
+   "id": "ruff-executable-files",
+   "judged": [
+    "wasix-ruff"
+   ],
+   "tools": [
+    "wasix-ruff",
+    "wasix-coreutils"
+   ],
+   "script": "printf '#!/usr/bin/env python\\nx = 1\\n' > a.py; echo 'x = 1' > b.py; chmod 755 b.py; wasix-ruff check --select EXE --output-format concise --no-cache .; echo $?; chmod 755 a.py; chmod 644 b.py; wasix-ruff check --select EXE --output-format concise --no-cache .; echo $?",
+   "want": 0,
+   "programs": [
+    "wasix-ruff"
+   ],
+   "stdout": "a.py:1:1: EXE001 Shebang is present but file is not executable\nb.py:1:1: EXE002 The file is executable but no shebang is present\nFound 2 errors.\n1\nAll checks passed!\n0\n"
+  },
+  {
    "id": "wasix-typos-control",
    "judged": [
     "wasix-typos"
@@ -6449,6 +6465,42 @@
    "says": "FAILED: [code=3]"
   },
   {
+   "id": "ninja-load-limit",
+   "judged": [
+    "ninja"
+   ],
+   "tools": [
+    "ninja"
+   ],
+   "script": "ninja -l 4 > n.log; echo $?; cat o",
+   "want": 0,
+   "programs": [
+    "ninja"
+   ],
+   "stdout": "0\nmade\n",
+   "files": {
+    "build.ninja": "rule r\n  command = echo made > $out\nbuild o: r\n"
+   }
+  },
+  {
+   "id": "ninja-command-reads-nothing",
+   "judged": [
+    "ninja"
+   ],
+   "tools": [
+    "ninja"
+   ],
+   "script": "echo secret | ninja > n.log; echo $?; wc -c < o",
+   "want": 0,
+   "programs": [
+    "ninja"
+   ],
+   "stdout": "0\n0\n",
+   "files": {
+    "build.ninja": "rule r\n  command = cat > $out\nbuild o: r\n"
+   }
+  },
+  {
    "id": "cmake-execute-process",
    "judged": [
     "cmake"
@@ -7174,6 +7226,29 @@
     "configure.ac": "AC_INIT([hello],[1.0])\nAM_INIT_AUTOMAKE([foreign])\nAC_PROG_CC\nLT_INIT\nAC_CONFIG_FILES([Makefile])\nAC_OUTPUT\n",
     "Makefile.am": "bin_PROGRAMS = hello\nhello_SOURCES = hello.c\nif NOT_DEFINED\nendif\n",
     "hello.c": "int main(void){return 0;}\n"
+   }
+  },
+  {
+   "id": "autoconf-two-at-once",
+   "judged": [
+    "autotools"
+   ],
+   "tools": [
+    "autotools",
+    "grep",
+    "sed"
+   ],
+   "script": "autoconf -o c1 & a=$!; autoconf -o c2 & b=$!; wait $a; echo $?; wait $b; echo $?; [ -s c1 ] && [ -s c2 ] && echo both",
+   "want": 0,
+   "programs": [
+    "autoconf",
+    "autoreconf",
+    "grep",
+    "sed"
+   ],
+   "stdout": "0\n0\nboth\n",
+   "files": {
+    "configure.ac": "AC_INIT([x],[1])\nAC_OUTPUT\n"
    }
   },
   {
@@ -9571,6 +9646,25 @@
    "programs": [
     "wasix-yq"
    ]
+  },
+  {
+   "id": "yq-into-a-pipe",
+   "judged": [
+    "wasix-yq"
+   ],
+   "tools": [
+    "wasix-yq"
+   ],
+   "timeout": 180,
+   "script": "wasix-yq '.a' a.yml | cat; wasix-yq . a.yml",
+   "want": 0,
+   "programs": [
+    "wasix-yq"
+   ],
+   "stdout": "b: 1\na:\n  b: 1\n",
+   "files": {
+    "a.yml": "a:\n  b: 1\n"
+   }
   },
   {
    "id": "esbuild-syntax",
@@ -12368,6 +12462,62 @@
    "files": {
     "a": "1\n",
     "b": "2\n"
+   }
+  },
+  {
+   "id": "cmake-https",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake"
+   ],
+   "ca": "test",
+   "script": "cmake -P a.cmake 2>&1",
+   "want": 0,
+   "programs": [
+    "cmake"
+   ],
+   "stdout": "in 0\nout 60\n",
+   "files": {
+    "a.cmake": "foreach(n IN OUT)\n  file(DOWNLOAD $ENV{TLS_${n}}/hello.txt ${n}.txt STATUS s)\n  list(GET s 0 s)\n  string(TOLOWER ${n} n)\n  message(NOTICE \"${n} ${s}\")\nendforeach()\n"
+   }
+  },
+  {
+   "id": "cmake-file-lock",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake"
+   ],
+   "script": "cmake -P a.cmake 2>&1",
+   "want": 0,
+   "programs": [
+    "cmake"
+   ],
+   "stdout": "first 0\nsecond Timeout reached\nsecond 0\n",
+   "files": {
+    "a.cmake": "file(LOCK l GUARD PROCESS TIMEOUT 0 RESULT_VARIABLE r)\nmessage(NOTICE \"first ${r}\")\nexecute_process(COMMAND ${CMAKE_COMMAND} -P b.cmake)\nfile(LOCK l RELEASE)\nexecute_process(COMMAND ${CMAKE_COMMAND} -P b.cmake)\n",
+    "b.cmake": "file(LOCK l GUARD PROCESS TIMEOUT 0 RESULT_VARIABLE r)\nmessage(NOTICE \"second ${r}\")\n"
+   }
+  },
+  {
+   "id": "cmake-child-that-is-silent",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake"
+   ],
+   "script": "cmake -P a.cmake 2>&1",
+   "want": 0,
+   "programs": [
+    "cmake"
+   ],
+   "stdout": "0;3 <ab>\n",
+   "files": {
+    "a.cmake": "execute_process(COMMAND sh -c \"printf a; sleep 1; printf b\" COMMAND sh -c \"cat; sleep 1; exit 3\" OUTPUT_VARIABLE o RESULTS_VARIABLE r)\nmessage(NOTICE \"${r} <${o}>\")\n"
    }
   },
   {
@@ -15890,6 +16040,102 @@
    "stdout": "Thu Jan 1 01:00:00 1970\n"
   },
   {
+   "id": "git-clone-from-a-folder",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "git config --global user.email a@b.c; git config --global user.name a; git config --global init.defaultBranch main; git init -q --bare srv.git; git init -q a; cd a; echo 1 > f; git add f; git commit -qm one; git push -q file:///work/srv.git main; echo push $?; cd ..; git ls-remote file:///work/srv.git | cut -f2; git clone -q file:///work/srv.git c; echo clone $?; cat c/f; git clone -q --depth 1 file:///work/srv.git d; echo shallow $?; echo 2 > a/f; git -C a commit -qam two; git -C c fetch -q ../a main; echo fetch $?; git -C c log -1 --format=%s FETCH_HEAD; git -C c fsck --no-dangling; echo fsck $?",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "push 0\nHEAD\nrefs/heads/main\nclone 0\n1\nshallow 0\nfetch 0\ntwo\nfsck 0\n"
+  },
+  {
+   "id": "git-clone-from-no-folder",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "git ls-remote file:///work/none.git 2> e; echo $?; git clone -q file:///work/none.git c 2> e; echo $?; [ -e c ]; echo $?",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "128\n128\n1\n"
+  },
+  {
+   "id": "git-submodule-from-a-folder",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git",
+    "sed"
+   ],
+   "script": "git config --global user.email a@b.c; git config --global user.name a; git config --global init.defaultBranch main; git init -q --bare srv.git; git init -q a; cd a; echo 1 > f; git add f; git commit -qm one; git push -q file:///work/srv.git main; echo push $?; cd ..; git config --global protocol.file.allow always; git init -q b; cd b; git submodule --quiet add file:///work/srv.git lib; echo add $?; git commit -qm sub; cd ..; git clone -q --recurse-submodules file:///work/b c; echo clone $?; cat c/lib/f; git -C c submodule status | cut -c42-",
+   "want": 0,
+   "programs": [
+    "git",
+    "sed"
+   ],
+   "stdout": "push 0\nadd 0\nclone 0\n1\n lib (heads/main)\n"
+  },
+  {
+   "id": "git-archive-from-a-folder",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "git config --global user.email a@b.c; git config --global user.name a; git config --global init.defaultBranch main; git init -q --bare srv.git; git init -q a; cd a; echo 1 > f; git add f; git commit -qm one; git push -q file:///work/srv.git main; echo push $?; cd ..; git archive --remote=file:///work/srv.git main > x.tar; echo $?; wc -c < x.tar",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "push 0\n0\n10240\n"
+  },
+  {
+   "id": "git-has-its-programs",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "cd \"$(git --exec-path)\" && for p in add archive daemon http-backend http-fetch http-push imap-send receive-pack remote-ftp remote-http send-email sh-setup shell submodule upload-archive upload-pack; do [ -s git-$p ] || echo no $p; done; ./git-upload-pack --strict /work/none 2>&1 | head -c 6; echo; ./git-rev-parse --is-inside-work-tree /work 2> /dev/null; echo $?",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "fatal:\n128\n"
+  },
+  {
+   "id": "git-send-email",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git",
+    "perl",
+    "grep"
+   ],
+   "script": "git config --global user.email a@b.c; git config --global user.name a; git config --global init.defaultBranch main; git init -q a; cd a; echo 1 > f; git add f; git commit -qm 'the first line'; git format-patch -q --root -o ../out; cd ..; printf '#!/bin/sh\\ncat > /work/mail.txt\\n' > s; chmod 755 s; git send-email --quiet --confirm=never --from=a@b.c --to=x@y.z --smtp-server=/work/s out/0001-the-first-line.patch 2>&1; echo $?; grep -E '^(Subject|To):' mail.txt",
+   "want": 0,
+   "programs": [
+    "git",
+    "perl",
+    "grep"
+   ],
+   "stdout": "0\nTo: x@y.z\nSubject: [PATCH] the first line\n"
+  },
+  {
    "id": "linux-uname-is-linux",
    "judged": [
     "coreutils"
@@ -16612,6 +16858,43 @@
     "make"
    ],
    "stdout": "not-there-at-all x\nmake: not-there-at-all: No such file or directory\nmake: *** [Makefile:2: a] Error 127\n2\nmake: *** [Makefile:4: b] Error 127\n2\n2\n"
+  },
+  {
+   "id": "make-output-sync",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make -s -O -j2 > o; echo $?; case \"$(tr '\\n' ' ' < o)\" in 'a1 a2 b1 b2 ' | 'b1 b2 a1 a2 ') echo together ;; *) cat o ;; esac",
+   "want": 0,
+   "programs": [
+    "make"
+   ],
+   "stdout": "0\ntogether\n",
+   "files": {
+    "Makefile": "all: a b\na b:\n\t@echo $@1; sleep 1; echo $@2\n"
+   }
+  },
+  {
+   "id": "make-output-sync-recurse",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make -s -Orecurse -j2 > o; echo $?; case \"$(tr '\\n' ' ' < o)\" in 'a1 a2 b1 b2 ' | 'b1 b2 a1 a2 ') echo together ;; *) cat o ;; esac",
+   "want": 0,
+   "programs": [
+    "make"
+   ],
+   "stdout": "0\ntogether\n",
+   "files": {
+    "Makefile": "all: a b\na b:\n\t@$(MAKE) -f sub.mk x=$@\n",
+    "sub.mk": "all:\n\t@echo $(x)1; sleep 1\n\t@echo $(x)2\n"
+   }
   },
   {
    "id": "linux-grep-P-of-a-look-behind",

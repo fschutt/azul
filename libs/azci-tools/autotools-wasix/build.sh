@@ -42,13 +42,14 @@ m4)
 tree)
   : "${AZCI_STAGE:?}"
   G="$TOP/guest"
-  # the autom4te of the guest takes no lock: the engine has none, and the probe of configure would ask the perl of the host
-  in_copy "$AC" "$TOP/g-autoconf" "$G" --prefix=/autotools PERL="$HOSTPERL" M4="$NATIVE/bin/m4" ac_cv_perl_flock_implemented=no
+  # autom4te locks its cache, so that two `autoconf` in one folder wait for each other. The probe of configure asks the perl of this machine; the perl of the
+  # guest has flock too, and the engine keeps the lock between two programs
+  in_copy "$AC" "$TOP/g-autoconf" "$G" --prefix=/autotools PERL="$HOSTPERL" M4="$NATIVE/bin/m4"
   in_copy "$AM" "$TOP/g-automake" "$G" --prefix=/autotools PERL="$HOSTPERL"
   in_copy "$LT" "$TOP/g-libtool" "$G" --prefix=/autotools CC=gcc --disable-ltdl-install
   A="$G/autotools"
   rm -rf "${A:?}/share/man" "${A:?}/share/info" "${A:?}/share/doc" "${A:?}/bin/libtool" # bin/libtool is configured for the host
-  grep -q "^my \$flock_implemented = 'no';" "$A/bin/autom4te" || { echo "autotools: autom4te still locks" >&2; exit 4; }
+  grep -q "^my \$flock_implemented = 'yes';" "$A/bin/autom4te" || { echo "autotools: autom4te does not lock its cache: does the perl of this machine have flock?" >&2; exit 4; }
   { grep -rlI -e "$NATIVE/bin/m4" -e "$HOSTPERL" "$A" || true; } | while read -r f; do
     sed -i -e "s#$NATIVE/bin/m4#/autotools/bin/m4#g" -e "s#$HOSTPERL#/autotools/perl/bin/perl#g" "$f"
   done

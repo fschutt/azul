@@ -41,7 +41,7 @@
   {"switch": "docs = false", "why": "manual pages and documents, which no step reads"},
   {"switch": "compiler-docs = false", "why": "manual pages and documents, which no step reads"},
   {"switch": "-DLLVM_INCLUDE_DOCS=OFF", "why": "manual pages and documents, which no step reads"},
-  {"switch": "--without-docbook", "why": "needs a program to write the manual (docbook2man)", "in": ["python-wasix"]},
+  {"switch": "--without-docbook", "why": "needs a program to write the manual (docbook2man)", "in": ["git-wasix", "python-wasix"]},
   {"switch": "--disable-nls", "why": "m4, bison and xz are only linked in or run by the build itself", "in": ["mariadb-wasix", "php", "postgresql-wasix", "python-wasix"]},
   {"switch": "no-asm", "why": "the library of OpenSSL inside a program: the assembler is for x86 and ARM; what a user notices stands in the row openssl", "in": ["curl-wasix", "mariadb-wasix", "php", "postgresql-wasix", "ruby-wasix"]},
   {"switch": "no-dso", "why": "the library of OpenSSL inside a program loads no key hardware and no module; what a user notices stands in the row openssl", "in": ["curl-wasix", "mariadb-wasix", "php", "postgresql-wasix", "python-wasix", "ruby-wasix"]},
