@@ -169,6 +169,13 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     // the question before a window with unsaved changes closes
     ("azul-close-guard-question", "Save changes to \"{document}\"?", "\u{00C4}nderungen an \u{201E}{document}\u{201C} speichern?"),
     ("azul-close-guard-text", "Your changes will be lost if you don't save them.", "Nicht gespeicherte \u{00C4}nderungen gehen verloren."),
+    // the same question before the window of a design closes
+    ("azul-design-close-question", "Save your design?", "Entwurf speichern?"),
+    ("azul-design-close-names", "Not saved: {names}", "Nicht gespeichert: {names}"),
+    ("azul-design-close-different", "Not saved, changed elsewhere: {names}. Save in the editor.", "Nicht gespeichert, an anderer Stelle ge\u{00E4}ndert: {names}. Im Editor speichern."),
+    ("azul-design-close-failed", "Could not be saved: {why}", "Speichern fehlgeschlagen: {why}"),
+    ("azul-design-close-folder", "Choose a folder for the project", "Ordner f\u{00FC}r das Projekt ausw\u{00E4}hlen"),
+    ("azul-design-close-no-folder", "Open a folder in the editor first.", "Zuerst im Editor einen Ordner \u{00F6}ffnen."),
     // the standard dialogs
     ("azul-about-credits", "Credits", "Mitwirkende"),
     ("azul-about-of", "About {name}", "\u{00DC}ber {name}"),

@@ -56,6 +56,9 @@ mod builder;
 // into (the `project_*` ops), every path confined to the project root.
 mod project;
 
+// The question before the window of a design closes: the engine asks it, because the window shows nothing of the app.
+mod close_question;
+
 // What a request may touch beyond the window: files, keys, other programs. A test of a stranger's project reaches none of them.
 mod reach;
 pub use reach::AskedBy;

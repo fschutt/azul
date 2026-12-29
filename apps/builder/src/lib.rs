@@ -10,6 +10,9 @@
 //! page colour, not the app's chrome. Do not "fix" it with
 //! `ShellThemeScope::body()` like the other apps (wave-6 LOOK, 2026-10-03).
 //!
+//! For the same reason the question before the window closes with a design that is in no file is not
+//! asked here: the engine puts it beside the design (`layout/src/e2e/close_question.rs`).
+//!
 //! The download works with a double click: no environment variable, no flag, no terminal. The app
 //! asks the engine for its debug server in its own config (`RemoteControlConfig`: a free port on
 //! 127.0.0.1, a key made for this run), asks the system to open a link the engine makes

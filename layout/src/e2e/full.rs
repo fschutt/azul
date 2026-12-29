@@ -6392,10 +6392,12 @@ pub struct E2eScratch {
     /// The `AzBuilder` document this window shows once the builder took it
     /// over, and the palette thumbnail cache (the `builder_*` ops and
     /// `get_component_thumbnail`). Per window, like everything here.
-    builder: super::builder::BuilderSession,
+    pub(super) builder: super::builder::BuilderSession,
     /// The `AzBuilder` project folder open in this window (the `project_*`
     /// ops, layout/src/e2e/project.rs).
-    project: super::project::ProjectSession,
+    pub(super) project: super::project::ProjectSession,
+    /// What this window knows about being closed while its design is in no file (layout/src/e2e/close_question.rs).
+    pub(super) closing: super::close_question::Closing,
     /// The source files that `resolve_function_pointers` has named here: what `open_file` opens for the page of `AzBuilder`.
     named_sources: alloc::collections::BTreeSet<String>,
     /// The last debug-request announcement this window re-armed its poll for
@@ -6411,7 +6413,7 @@ pub struct E2eScratch {
 /// panicked on: a scenario that panicked mid-step must not take the whole
 /// (possibly parallel) run down with it.
 #[cfg(feature = "std")]
-fn scratch(
+pub(super) fn scratch(
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> std::sync::MutexGuard<'_, E2eScratch> {
     callback_info
@@ -16900,7 +16902,7 @@ pub fn e2e_mount_views(layout_window: &azul_layout::window::LayoutWindow) -> Vec
 /// `mount` were written for, and a view left over would land on whatever empty element of it
 /// the selector happens to match.
 #[cfg(feature = "std")]
-fn remount_document(
+pub(super) fn remount_document(
     callback_info: &mut azul_layout::callbacks::CallbackInfo,
     xml: Option<String>,
     views: Vec<MountView>,
@@ -20866,6 +20868,7 @@ pub fn process_debug_event(
     // process-global continuation.
     session: &mut E2eSession,
 ) -> bool {
+    scratch(callback_info).closing.works_on(component_map);
     // The one door of every op: what the page asks for, a step of a test, its setup.
     let may = may_of(callback_info, request.asked_by);
     let needs_update = match may.run(&request.event) {

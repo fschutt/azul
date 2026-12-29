@@ -308,7 +308,7 @@ impl ProjectSession {
     }
 
     /// The manifest's `name`, else the folder's name.
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         let Some(root) = self.root.as_deref() else {
             return String::new();
         };
@@ -450,7 +450,7 @@ impl ProjectSession {
     }
 
     /// What the window has that is in no file as it is now: its document, and its components as `library:name`.
-    fn not_saved(&self, builder: &BuilderSession, map: &ComponentMap) -> Vec<String> {
+    pub(super) fn not_saved(&self, builder: &BuilderSession, map: &ComponentMap) -> Vec<String> {
         let known = |rel: &str| self.file_there(rel).ok().and_then(|(path, _, _)| self.known.get(&path)).map(|known| known.window);
         let is_saved = |rel: &str, now: &Value| json_text(now).is_ok_and(|text| known(rel) == Some(Content::of(text.as_bytes())));
         let mut names = Vec::new();

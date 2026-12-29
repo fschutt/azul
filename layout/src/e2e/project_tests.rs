@@ -87,10 +87,10 @@ fn settle() -> [serde_json::Value; 2] {
 /// A fresh, not-yet-existing directory under the system temp dir. Removed
 /// again when the guard drops (best effort: a failing test leaves it behind
 /// for inspection only if the removal fails).
-struct TempDir(PathBuf);
+pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static N: AtomicUsize = AtomicUsize::new(0);
         let nanos = std::time::SystemTime::now()
@@ -106,11 +106,11 @@ impl TempDir {
         TempDir(dir)
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 
-    fn str(&self) -> String {
+    pub(super) fn str(&self) -> String {
         self.0.to_string_lossy().into_owned()
     }
 }
