@@ -713,7 +713,7 @@ fn an_ffmpeg_that_will_not_start_or_fails_is_an_error_in_words() {
     assert!(err.contains("/no/such/ffmpeg"), "{err}");
     if Path::new("/usr/bin/false").is_file() {
         let err = probe(Path::new("/usr/bin/false")).unwrap_err();
-        assert!(err.contains("failed"), "{err}");
+        assert_eq!(err, "/usr/bin/false ended with the code 1", "it said nothing, so no colon waits for more");
     }
 }
 
