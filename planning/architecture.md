@@ -821,9 +821,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - A request is `u16 verb | u16 flags | u32 header length | header (deterministic CBOR) | body`[^cbor].
   - A response is `u16 status | u32 header length | header | body`.
   - The flag bits are: idempotent[^idempotent], 0-RTT allowed[^0-rtt].
-- **Extension**: a receiver ignores unknown header keys. Key 0 (`crit`) lists the keys that the receiver must
-  understand, or else refuse the message. `hello` returns `features` (`delta`, `teams`, `links.v2`, `lock`, `sso`,
-  `watch.stream`, `p2p`, ...) and `limits`.
+- **Extension**: a header with a key that its verb does not have is refused with `bad_request`; nothing is skipped. A
+  side sends a new field only after both sides named its feature in `hello`. `hello` returns `features` (`delta`,
+  `teams`, `links.v2`, `lock`, `sso`, `watch.stream`, `p2p`, ...) and `limits`. The fields of every verb and of every
+  refusal are the types of the crate `libs/wire`. Signed documents (below) keep their key 0 (`crit`), which lists the
+  keys that a reader must understand: they are read years later by programs that never said `hello` to their writer.
 - **Encrypted data only** (for the protocol's future library bindings):
   - **The transport has no unencrypted mode**: QUIC always encrypts, so there is nothing to switch off.
   - **The content is the client library's job.** Bindings for other languages wrap the Rust client library and expose
@@ -842,9 +844,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 - **0x00 session**: `hello`, `ping`, `map`, `prices`, `refresh`, `watch`, `lockdown`, `device_enroll_begin`,
   `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
-  (ranged), `locate` (direct shard reads), `delete`, `cancel`.
+  (ranged), `locate` (direct shard reads), `delete`, `cancel`, `object_list`.
   - **`cancel`**: uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once and is
     never visible.
+  - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
+    broken upload left, and builds a lost chunk index again.
 - **0x02 space**: `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`,
   `space_rekey`, `log_append`, `log_read`, `retention_set`.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_add`,
