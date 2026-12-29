@@ -107,7 +107,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin Workspace"
+        "text": "AZLIN"
       },
       {
         "op": "assert_response",
@@ -259,7 +259,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin Workspace"
+        "text": "AZLIN"
       },
       {
         "op": "assert_response",
@@ -335,7 +335,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin Workspace"
+        "text": "AZLIN"
       },
       {
         "op": "assert_response",
@@ -428,7 +428,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin Workspace"
+        "text": "AZLIN"
       },
       {
         "op": "assert_response",
@@ -524,7 +524,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin Workspace"
+        "text": "AZLIN"
       },
       {
         "op": "assert_response",

@@ -3872,6 +3872,7 @@ azworkspace-notices-trouble = When there is a new alert
 azworkspace-notices-joining = When a runner wants to join
 
 ## The login
+azworkspace-login-welcome = Welcome to
 azworkspace-login-account = Account { $id }
 azworkspace-login-create = Create new account
 azworkspace-login-log-in = Log in
@@ -3930,6 +3931,8 @@ azworkspace-login-late = Your computer has not answered yet. Its question may be
 azworkspace-forget-line = Remove { $name } from this computer
 azworkspace-forget-yes = Remove account
 azworkspace-forget-stays = The servers, the drives and the other accounts stay as they are.
+azworkspace-forget-stays-last = The servers and the drives stay as they are.
+azworkspace-forget-stays-here = The keys of your servers and websites, the sign-ins of your providers and the secrets for builds stay on this computer.
 azworkspace-forget-no-code = There is no recovery code. Without one nobody can bring this account back.
 azworkspace-forget-code-unknown = Whether your recovery code still works could not be checked. Create another one first, or this account may be lost for good.
 azworkspace-forget-checking = Checking that the account is yours
@@ -3952,6 +3955,7 @@ azworkspace-person-placeholder = Password
 azworkspace-person-confirm = Confirm
 azworkspace-person-wrong = This password is not right.
 azworkspace-forget-reason = remove { $name } from this computer
+azworkspace-forget-reason-with = remove account { $id } from this computer
 azworkspace-lock-told = AzWorkspace signs you out when you close it, or when it is in the background for more than 5 seconds.
 azworkspace-lock-work = What you started keeps running.
 azworkspace-account-title = Account
