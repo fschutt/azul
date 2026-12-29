@@ -85,7 +85,11 @@ fn one_server() -> ClusterMap {
 
 /// The row of `map_keys` for the operator's key: vouched for by its root.
 fn key_row() -> Row {
-    let row = fixture::vouched(&operator_key(), 0);
+    key_row_of(&operator_key(), 0)
+}
+
+fn key_row_of(key: &MapKey, activated_at: i64) -> Row {
+    let row = fixture::vouched(key, activated_at);
     vec![
         ("gen", json!(row.gen)),
         ("pubkey", json!(row.pubkey)),
@@ -223,11 +227,10 @@ fn an_unsigned_ladder_row_sells_nothing() {
 /// took is kept in the other database, so the older map does not count, and nothing is sold against it.
 #[test]
 fn an_older_map_is_refused_after_a_restart() {
+    let root = fixture::root().id();
     let started = |highest: Option<u64>| {
         let mut answers = priced_answers(&[(decided(1, 0), true)]);
-        if let Some(epoch) = highest {
-            answers.push(("from credit_marks", vec![vec![("value", json!(epoch))]]));
-        }
+        answers.extend(highest.map(|epoch| marked(&format!("map_epoch:{root}:eu1"), epoch)));
         let (svc, sent) = priced(answers);
         let view = ready(tiers::view(&svc, T0));
         let sent = sent.lock().unwrap().clone();
@@ -243,7 +246,8 @@ fn an_older_map_is_refused_after_a_restart() {
     let (view, kept) = started(None);
     assert_eq!(view.capacity().map(|c| c.epoch), Some(epoch));
     let kept = kept.expect("the first map's epoch is kept");
-    assert!(kept["args"].to_string().contains("map_epoch:eu1"), "{kept}");
+    let mark = format!("map_epoch:{root}:eu1");
+    assert!(kept["args"].to_string().contains(&mark), "{kept}");
 
     // the same map after a restart: it counts, and there is nothing to write
     let (view, kept) = started(Some(epoch));
@@ -259,6 +263,58 @@ fn an_older_map_is_refused_after_a_restart() {
         "{said}"
     );
     assert!(view.trusted, "the key is good: {:?}", view.problems);
+}
+
+/// A mark that the server wrote before it was started again.
+fn marked(name: &str, value: u64) -> (&'static str, Vec<Row>) {
+    let row: Row = vec![("name", json!(name)), ("value", json!(value))];
+    ("from credit_marks", vec![row])
+}
+
+/// The map key was stolen and replaced, and the thief deletes the row of the new one from the control database, so that his is the newest
+/// again. A server that is started now knows from the other database that there was a newer key: the stolen one signs neither prices nor a
+/// map, and the server says what is missing.
+#[test]
+fn a_replaced_map_key_does_not_count_again_after_a_restart() {
+    const DAY: i64 = 86_400;
+    let mark = format!("map_key_gen:{}", fixture::root().id());
+    // the ladder and the map are signed by generation 0, the one that was replaced
+    let started = |keys: Vec<Row>, known: Option<u64>, now: i64| {
+        let mut answers = priced_answers(&[(decided(1, 0), true)]);
+        for (query, rows) in &mut answers {
+            if *query == "from map_keys" {
+                rows.clone_from(&keys);
+            }
+        }
+        answers.extend(known.map(|gen| marked(&mark, gen)));
+        let (svc, sent) = priced(answers);
+        let view = ready(tiers::view(&svc, now));
+        let sent = sent.lock().unwrap().clone();
+        let kept = sent.into_iter().any(|s| {
+            let sql = s["sql"].as_str().unwrap_or("");
+            sql.contains("into credit_marks") && s["args"].to_string().contains(&mark)
+        });
+        (view, kept)
+    };
+    let next = || key_row_of(&fixture::map_key(1), T0);
+
+    // in the day after the change both keys sign, and the new number is written down
+    let (view, kept) = started(vec![key_row(), next()], None, T0 + 60);
+    assert!(kept && view.trusted, "{:?}", view.problems);
+    assert!(view.map.is_some() && view.book.newest().is_some());
+    // and once written, the day goes on after a restart
+    let (view, kept) = started(vec![key_row(), next()], Some(1), T0 + 60);
+    assert!(!kept && view.map.is_some() && view.book.newest().is_some());
+
+    let (view, kept) = started(vec![key_row()], Some(1), T0 + 60);
+    assert!(!kept && !view.trusted);
+    assert!(view.map.is_none() && view.book.newest().is_none());
+    let said = view.problems.join(" ");
+    assert!(said.contains("map key generation 1"), "{said}");
+
+    // a week later the row alone is enough to end it
+    let (view, _) = started(vec![key_row(), next()], Some(1), T0 + 7 * DAY);
+    assert!(view.map.is_none() && view.book.newest().is_none());
 }
 
 /// Whose word counts is the setting's, not the database's: with another root key, and with one that does not read, a signed ladder and
