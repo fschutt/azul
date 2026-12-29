@@ -836,7 +836,8 @@ original layout). The bullet versions are in architecture.md.
 | Column | Meaning |
 |---|---|
 | `device_id`, `account_id`, `member_id` | ids |
-| `sign_pub`, `kx_pub`, `pq_pub` | the device's keys (software keys wrapped by a hardware P-256 key, 7.4) |
+| `key_suite`, `kem_pub`, `sig_pub` | the device's public keys of suite 3, classical and post-quantum together (software keys wrapped by a hardware P-256 key, 7.4) |
+| `hardware_key` | the public half of a second signing key in a security chip, with its kind and its chip; empty without one |
 | `state` | pending (in its hold), active, revoked |
 | `enrolled_by` | own device, quorum, recovery code |
 | `hold_until` | exact time: the enrollment hold (7.5) |
@@ -943,6 +944,8 @@ original layout). The bullet versions are in architecture.md.
   | Field | Meaning |
   |---|---|
   | `account`, `member`, `device` | who |
+  | `holder` | who may use it: the id of the signing key of the device or app, or "whoever has it" for a link or a request |
+  | `hardware` | the device's key in a security chip, when it has one; the credential is refused without its signature |
   | `policy_epoch` | a policy change invalidates older credentials |
   | `scopes` | **only narrows**: for links, requests, app principals, CI. A device credential has none; nodes check grants in the registry |
   | `issued_at`, `expires_at`, `key_epoch`, `nonce` | as today |

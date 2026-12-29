@@ -19,6 +19,7 @@ fn verdict(
 ) -> Result<(), CredError> {
     verify_credential(
         credential,
+        &shown(),
         anchors,
         &placement(),
         now(secs),
@@ -46,7 +47,7 @@ fn s9e_03_a_certificate_signed_by_no_identity_key_of_the_group_is_refused() {
         CERT_FROM,
         CERT_FROM + CERT_SPAN,
     );
-    let credential = signed_credential(&f.cred, cert, claims_of(grant()));
+    let credential = signed_credential(&f.cred, &cert, claims_of(grant()));
     assert_eq!(
         verdict(&f.anchors, &credential, ISSUED),
         Err(CredError::UnknownIdentity)
@@ -82,7 +83,7 @@ fn s9e_03_an_identity_key_of_another_group_is_no_identity_key_of_this_one() {
         CERT_FROM,
         CERT_FROM + CERT_SPAN,
     );
-    let credential = signed_credential(&f.cred, cert, claims_of(grant()));
+    let credential = signed_credential(&f.cred, &cert, claims_of(grant()));
     assert_eq!(
         verdict(&anchors, &credential, ISSUED),
         Err(CredError::UnknownIdentity)
@@ -100,12 +101,13 @@ fn s9e_03_an_identity_key_of_another_group_is_no_identity_key_of_this_one() {
         CERT_FROM,
         CERT_FROM + CERT_SPAN,
     );
-    let credential2 = signed_credential(&f.cred, cert2, claims_of(grant()));
+    let credential2 = signed_credential(&f.cred, &cert2, claims_of(grant()));
     // ... and verifies where the account lives on that group (D-W1S9E3), and only there
     let on_group2 = FixedGroups::of(&[(grant().account, group2)]);
     assert_eq!(
         verify_credential(
             &credential2,
+            &shown(),
             &anchors,
             &on_group2,
             now(ISSUED),
@@ -125,7 +127,7 @@ fn s9e_03_an_identity_key_of_another_group_is_no_identity_key_of_this_one() {
 fn s9e_03_a_certificate_for_group_1_presented_with_the_identity_key_of_group_2_only() {
     let f = fixture();
     let anchors = fixture_anchors(MetaGroupId::new(2), 1, &[(0, None)]);
-    let credential = signed_credential(&f.cred, f.cert, claims_of(grant()));
+    let credential = signed_credential(&f.cred, &f.cert, claims_of(grant()));
     assert_eq!(
         verdict(&anchors, &credential, ISSUED),
         Err(CredError::UnknownIdentity)
@@ -143,10 +145,11 @@ fn s9e_03_a_certificate_for_another_credential_key_does_not_vouch_for_this_signa
         azlin_creds::Signer::public(&other),
         at(CERT_FROM),
         at(CERT_FROM + CERT_SPAN),
+        &mut ent(),
     )
     .expect("a certificate");
     // The claims are signed by `f.cred`, the certificate names `other`.
-    let credential = signed_credential(&f.cred, cert_for_other, claims_of(grant()));
+    let credential = signed_credential(&f.cred, &cert_for_other, claims_of(grant()));
     assert_eq!(
         verdict(&f.anchors, &credential, ISSUED),
         Err(CredError::BadSignature)
@@ -164,6 +167,7 @@ fn s9e_03_the_certificates_window_must_cover_the_issue_and_the_moment() {
         azlin_creds::Signer::public(&f.cred),
         at(from),
         at(until),
+        &mut ent(),
     )
     .expect("a certificate");
     // issued_at at each boundary second; the node's now is the issue second.
@@ -175,7 +179,7 @@ fn s9e_03_the_certificates_window_must_cover_the_issue_and_the_moment() {
         (until, Err(CredError::CertWindow)),
         (until + 1, Err(CredError::CertWindow)),
     ] {
-        let credential = signed_credential(&f.cred, cert, claims_at(issued, 60));
+        let credential = signed_credential(&f.cred, &cert, claims_at(issued, 60));
         assert_eq!(
             verdict(&f.anchors, &credential, issued),
             expected,
@@ -184,7 +188,7 @@ fn s9e_03_the_certificates_window_must_cover_the_issue_and_the_moment() {
     }
     // A credential issued inside the window is refused once the node's now reaches the window's end,
     // even while the credential itself has not expired.
-    let credential = signed_credential(&f.cred, cert, claims_at(until - 10, 60));
+    let credential = signed_credential(&f.cred, &cert, claims_at(until - 10, 60));
     assert_eq!(verdict(&f.anchors, &credential, until - 1), Ok(()));
     assert_eq!(
         verdict(&f.anchors, &credential, until),
@@ -233,7 +237,7 @@ fn s9e_03_a_retired_identity_key_stops_vouching_at_once() {
     // key's window closed.
     let f = fixture();
     let anchors = fixture_anchors(GROUP, 1, &[(0, Some(ISSUED + 100))]);
-    let credential = signed_credential(&f.cred, f.cert, claims_of(grant()));
+    let credential = signed_credential(&f.cred, &f.cert, claims_of(grant()));
     assert_eq!(verdict(&anchors, &credential, ISSUED), Ok(()));
     assert_eq!(verdict(&anchors, &credential, ISSUED + 99), Ok(()));
     assert_eq!(
@@ -274,11 +278,12 @@ fn s9e_03_a_window_that_is_not_sane_is_malformed() {
             azlin_creds::Signer::public(&f.cred),
             at(nb),
             at(not_after),
+            &mut ent(),
         );
         assert_eq!(made.is_ok(), sane, "certify, not_after {not_after}");
         if !sane {
             assert_eq!(made.err(), Some(CertError::Malformed));
-            let credential = signed_credential(&f.cred, cert, claims_at(nb, 60));
+            let credential = signed_credential(&f.cred, &cert, claims_at(nb, 60));
             assert_eq!(
                 verdict(&f.anchors, &credential, nb),
                 Err(CredError::CertMalformed)
@@ -303,7 +308,7 @@ fn s9e_16_identity_windows_overlap_during_a_rotation() {
             revoked_from: None,
         },
     ));
-    let cert_by = |who: &azlin_creds::SeedSigner, not_before: u64| {
+    let cert_by = |who: &TestKey, not_before: u64| {
         signed_cert(
             who,
             GROUP,
@@ -332,7 +337,15 @@ fn s9e_16_an_empty_anchor_set_refuses_everything() {
     let (f, credential) = issue_fixture();
     let empty = AnchorSet::empty();
     assert_eq!(
-        verify_credential(&credential, &empty, &placement(), now(ISSUED), &f.rules).err(),
+        verify_credential(
+            &credential,
+            &shown(),
+            &empty,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
         Some(CredError::UnknownIdentity)
     );
     assert_eq!(

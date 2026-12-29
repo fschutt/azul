@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::{AccountId, AccountKind, AnchorSet, KeyWindow, PublicKey32, SmallText};
+use azlin_regbase::{AccountId, AccountKind, AnchorSet, KeyWindow, SmallText};
 
 use super::support::{
     account_id, at, ctx_at, day, facts, op_facts, paid_row, row_of, FakeDefaults,
@@ -23,7 +23,7 @@ use crate::error::{ApplyError, StoreError};
 use crate::policy::AccountPolicy;
 use crate::rows::{AccountRow, AccountState};
 use crate::store::{Change, MemRegistry, Overlay, PageLimit, RegistryRead, RegistryStore};
-use crate::testkit::{CountingRead, FaultyRead, SeededRng};
+use crate::testkit::{filler_signer, CountingRead, FaultyRead, SeededRng};
 
 // ---- S9D-19 ----------------------------------------------------------------------------------
 
@@ -479,7 +479,7 @@ fn s9d_20_a_store_failure_is_an_error() {
     let mut anchored = MemRegistry::new();
     anchored.seed(&[Change::PutAnchors(AnchorSet {
         payments: vec![KeyWindow {
-            public: PublicKey32::from_bytes([0x61; 32]),
+            public: filler_signer(0x61),
             not_before: at(0, 0),
             not_after: None,
             revoked_from: None,
@@ -491,7 +491,7 @@ fn s9d_20_a_store_failure_is_an_error() {
         signed: keys.teach(
             "revoke",
             KeyRevocationFacts {
-                key: PublicKey32::from_bytes([0x61; 32]),
+                key: filler_signer(0x61).id(),
                 from: at(1, 0),
                 signed_at: day(1),
             },
@@ -669,10 +669,11 @@ fn s9d_22_events() {
     all.extend(rest);
     assert!(all.len() >= 11);
     // a key revocation row emits none either
-    let key = PublicKey32::from_bytes([0x61; 32]);
+    let public = filler_signer(0x61);
+    let key = public.id();
     world.reg.seed(&[Change::PutAnchors(AnchorSet {
         payments: vec![KeyWindow {
-            public: key,
+            public,
             not_before: at(0, 0),
             not_after: None,
             revoked_from: None,

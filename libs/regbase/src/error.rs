@@ -139,7 +139,7 @@ pub enum KeyFault {
 /// Why the signature of a hardware key is not accepted. A device may have a second key inside a
 /// chip; when its row or its credential NAMES that key, the signature must be there and must be good.
 ///
-/// Caller: `check_hardware`; `ProofError::Hardware`, azlin-creds' `CredError::Hardware`.
+/// Caller: `check_hardware`; `ProofError::Hardware`, azlin-creds' `CredError::Proof`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum HardwareRefusal {
     /// A hardware key is named and its signature is not there.

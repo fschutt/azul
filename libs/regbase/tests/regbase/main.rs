@@ -8,10 +8,11 @@
 mod anchors;
 mod bytes;
 mod common;
+mod document;
 mod enums;
+mod hardware;
 mod ids;
 mod proof;
 mod strong;
-mod strong_proof;
 mod suites;
 mod time;

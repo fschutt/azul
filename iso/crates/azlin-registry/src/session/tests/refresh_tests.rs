@@ -70,6 +70,7 @@ fn s9b_01_refresh_with_the_current_token_rotates_and_grants() {
     assert!(applied.events.is_empty() && applied.effects.is_empty());
 
     let grant = grant_of(&applied).clone();
+    let row_of_device = fx.reg.device(&fx.device).unwrap().unwrap();
     assert_eq!(
         grant.facts,
         GrantFacts {
@@ -83,6 +84,8 @@ fn s9b_01_refresh_with_the_current_token_rotates_and_grants() {
             nonce: nonce(1),
             scopes: None,
             sso: None,
+            holder: row_of_device.keys.signer().unwrap().id(),
+            hardware: None,
         }
     );
     assert_eq!(grant.generation, Some(Generation::new(1)));

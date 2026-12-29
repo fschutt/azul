@@ -781,7 +781,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-keys",
  "azlin-proto",
- "ed25519-dalek 3.0.0",
+ "azlin-regbase",
  "thiserror 2.0.21",
 ]
 

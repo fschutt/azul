@@ -190,11 +190,14 @@ fn s9b_16_prepare_is_deterministic_per_seed() {
     give_device_key(&mut keyed, device, &key);
     let proof = device_proof(&keyed, device, &key, 0x96);
     let family_of = |seed: u64| {
-        prepare_refresh(&mut SeededEntropy::new(seed), key_request(&keyed, proof))
-            .unwrap()
-            .cmd
-            .new_family
-            .unwrap()
+        prepare_refresh(
+            &mut SeededEntropy::new(seed),
+            key_request(&keyed, proof.clone()),
+        )
+        .unwrap()
+        .cmd
+        .new_family
+        .unwrap()
     };
     assert_eq!(family_of(5), family_of(5));
     assert_ne!(family_of(5), family_of(6));
