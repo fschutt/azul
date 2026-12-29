@@ -117,7 +117,7 @@ impl Windows {
     }
 
     /// How many bytes one transfer moves before it counts as a large one.
-    pub(super) const fn large(&self) -> ByteSize {
+    pub(super) fn large(&self) -> ByteSize {
         self.budget.window.small
     }
 

@@ -5,6 +5,7 @@ use azlin_proto::control::{Bucket as Row, ReadOnlyWhy};
 use azlin_proto::raft::{ObjectMeta, Proof, RaftResponse};
 use azlin_seams::Epoch;
 use azlin_wire::bad::Bad;
+use azlin_wire::head::Header;
 use azlin_wire::ids::ObjectName;
 use azlin_wire::refuse::{QuotaExceeded, QuotaLine, Refusal};
 use azlin_wire::values::{Amount, List};

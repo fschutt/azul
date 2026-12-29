@@ -645,7 +645,7 @@ impl Got {
         let answered = Answered::decode(start.status, header).expect("the header of an answer");
         if self.whole {
             let length = self.body.len() as u64;
-            assert_eq!(answered.body().fits(length), Ok(()), "{answered:?}");
+            assert_eq!(answered.body().fits(length), Ok(()), "{length} bytes");
         }
         answered
     }
@@ -863,7 +863,7 @@ pub(crate) fn hello(caller: Caller) -> Hello {
     Hello {
         client: ClientVersion::new(1, 0, 0),
         platform: Platform::Linux,
-        features: Features::default(),
+        features: Features::empty(),
         map: HasMap::Never,
         caller,
     }
