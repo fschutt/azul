@@ -554,7 +554,7 @@ fn run(options: &Options) -> Result<bool, String> {
     sim_plain.offer_starttls(false);
     let no_starttls = look(&entry_plain, &secret);
     v.say(matches!(no_starttls, Ok(RelayVerdict::NoTls)), format!("a relay that offers no STARTTLS says NoTls ({no_starttls:?})"));
-    let closed = entry_for(&options.domain, SmtpRelaySim::closed_port().port(), Security::Starttls);
+    let closed = entry_for(&options.domain, azul_testroom::CLOSED_PORT, Security::Starttls);
     let blocked = look(&closed, &secret);
     v.say(matches!(blocked, Ok(RelayVerdict::PortBlocked)), format!("a port where nothing listens says PortBlocked ({blocked:?})"));
     let applied = switch_on(&ssh, &target, Active { entry: &entry_plain, secret: &secret }, &[], &limits).map_err(|w| w.to_string());

@@ -83,6 +83,16 @@ struct Name {
     waits: bool,
 }
 
+/// What became of a line of the state file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum LineRead {
+    Taken,
+    /// It is a good line, and the book holds the most that it takes.
+    NoRoom,
+    NotUnderstood,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Book {
     pub open: Vec<Open>,
@@ -478,21 +488,27 @@ impl Book {
     }
 
     /// Reads the line of a name back.
-    pub fn read_name(&mut self, text: &str) {
-        let Ok(value) = serde_json::from_str::<Value>(text) else { return };
+    pub fn read_name(&mut self, text: &str) -> LineRead {
+        let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         let word = |name: &str| value[name].as_str().map(str::to_string);
-        if let (Some(sha), Some(reference), Some(plain), Some(given), Some(waits)) = (word("sha"), word("ref"), word("plain"), word("given"), value["waits"].as_bool()) {
-            if self.names.len() < MOST_NAMES {
-                self.names.push(Name { sha, reference, plain, given, waits });
-            }
+        let (Some(sha), Some(reference), Some(plain), Some(given), Some(waits)) = (word("sha"), word("ref"), word("plain"), word("given"), value["waits"].as_bool()) else {
+            return LineRead::NotUnderstood;
+        };
+        if self.names.len() >= MOST_NAMES {
+            return LineRead::NoRoom;
         }
+        self.names.push(Name { sha, reference, plain, given, waits });
+        LineRead::Taken
     }
 
-    /// Reads one of those lines back; one that is not understood is left out.
-    pub fn read_line(&mut self, text: &str) {
-        if let Some(open) = serde_json::from_str(text).ok().as_ref().and_then(Open::from_json).filter(|_| self.open.len() < MOST_OPEN) {
-            self.open.push(open);
+    /// Reads one of those lines back.
+    pub fn read_line(&mut self, text: &str) -> LineRead {
+        let Some(open) = serde_json::from_str(text).ok().as_ref().and_then(Open::from_json) else { return LineRead::NotUnderstood };
+        if self.open.len() >= MOST_OPEN {
+            return LineRead::NoRoom;
         }
+        self.open.push(open);
+        LineRead::Taken
     }
 }
 

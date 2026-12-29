@@ -1,10 +1,6 @@
-use super::*;
+use azul_testroom::Room;
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("azforge-origin-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("a scratch folder");
-    dir
-}
+use super::*;
 
 const CONFIG: &str = "[core]\n\trepositoryformatversion = 0\n[remote \"upstream\"]\n\turl = https://github.com/up/stream.git\n\tfetch = +refs/heads/*:refs/remotes/upstream/*\n[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n";
 
@@ -46,28 +42,26 @@ fn comments_quotes_and_other_sections_with_a_url_key_are_read_right() {
 
 #[test]
 fn a_folder_inside_a_repository_finds_the_remote_of_the_repository() {
-    let dir = scratch("nested");
+    let dir = Room::new("nested");
     std::fs::create_dir_all(dir.join(".git")).expect("git dir");
     std::fs::create_dir_all(dir.join("src/deep")).expect("folders");
     std::fs::write(dir.join(".git/config"), CONFIG).expect("config");
     let repo = find_repo(&dir.join("src/deep")).expect("a repository");
-    assert_eq!(repo.root, dir);
+    assert_eq!(repo.root, dir.path());
     assert_eq!(repo.git_dir, dir.join(".git"));
     assert_eq!(remote_url(&dir.join("src/deep")).as_deref(), Some("git@github.com:acme/widgets.git"));
-    let _cleanup = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_folder_with_no_git_directory_is_not_the_root_of_a_repository() {
     // A parent of the temp folder may be a repository (a developer's home); the folder itself is not the root.
-    let dir = scratch("none");
-    assert!(find_repo(&dir).is_none_or(|repo| repo.root != dir));
-    let _cleanup = std::fs::remove_dir_all(&dir);
+    let dir = Room::new("none");
+    assert!(find_repo(&dir).is_none_or(|repo| repo.root != dir.path()));
 }
 
 #[test]
 fn a_worktree_reads_the_config_of_the_main_repository() {
-    let dir = scratch("worktree");
+    let dir = Room::new("worktree");
     let main = dir.join("main");
     std::fs::create_dir_all(main.join(".git/worktrees/wt")).expect("main git dir");
     std::fs::write(main.join(".git/config"), CONFIG).expect("config");
@@ -78,15 +72,13 @@ fn a_worktree_reads_the_config_of_the_main_repository() {
     let repo = find_repo(&tree).expect("a repository");
     assert_eq!(repo.root, tree, "the working tree is the worktree's folder");
     assert_eq!(remote_url(&tree).as_deref(), Some("git@github.com:acme/widgets.git"));
-    let _cleanup = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_git_file_without_a_gitdir_line_is_no_repository() {
-    let dir = scratch("badfile");
+    let dir = Room::new("badfile");
     std::fs::write(dir.join(".git"), "nonsense\n").expect(".git file");
     assert_eq!(find_repo(&dir), None);
-    let _cleanup = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

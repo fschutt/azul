@@ -18,6 +18,8 @@ azlin-run-program = { path = "../run-program" }
 azlin-storage = { path = "../storage" }
 # The OVHcloud request signature: the simulator checks the signature with the function the app signs with, over the method, the address, the body and the time it receives.
 azlin-crypto = { path = "../crypto" }
+# The port where nothing listens.
+azlin-testroom = { path = "../testroom" }
 serde_json = "1"
 base64 = "0.22"
 # The templates, the apply link and the DNS client of the app (and the SSH client of the phones, which the vmtest program can use against a real sshd): the simulators read the same templates, and the e2e tests run the app's code against them.

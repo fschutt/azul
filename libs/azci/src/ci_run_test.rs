@@ -1022,9 +1022,27 @@ fn a_job_id_that_is_a_safe_file_name_keeps_it() {
     assert_eq!(slug(&"x".repeat(80)), "x".repeat(80));
 }
 
+/// The disks of macOS and Windows take two names that differ in capital letters only for one file.
+#[test]
+fn no_two_job_ids_share_a_file_on_a_disk_that_does_not_tell_capitals_apart() {
+    let taken = slug("Build").to_lowercase();
+    let ids = ["build", "Build", "BUILD", "bUILD", taken.as_str(), "test[a]", "test[A]", "deploy.", "deploy"];
+    let names: BTreeSet<String> = ids.iter().map(|id| slug(id).to_lowercase()).collect();
+    assert_eq!(names.len(), ids.len(), "{names:?}");
+    assert!(slug("Build").starts_with("Build-"));
+}
+
+#[test]
+fn a_job_does_not_get_the_name_of_a_file_of_the_run_or_of_a_device() {
+    for id in ["run", "event", "watch", "inputs", "con", "nul", "aux.x", "com1", "lpt9", "deploy."] {
+        assert_ne!(slug(id), id);
+    }
+    assert_eq!([slug("console"), slug("com10"), slug("runs")], ["console", "com10", "runs"]);
+}
+
 #[test]
 fn another_job_id_gets_a_name_with_eight_digits_of_the_whole_id() {
-    for id in ["test[ubuntu, 1.80]", "demos / build", "..", ".hidden", "run", "", "a/b"] {
+    for id in ["test[ubuntu, 1.80]", "demos / build", "..", ".hidden", "run", "", "a/b", "Build", "event", "build-0123abcd"] {
         let name = slug(id);
         let (head, digits) = name.rsplit_once('-').unwrap_or_else(|| panic!("{id:?} -> {name}"));
         assert!(digits.len() == 8 && digits.chars().all(|c| c.is_ascii_hexdigit()), "{id:?} -> {name}");
@@ -1472,7 +1490,7 @@ fn cancel_stops_the_processes_of_the_run_and_marks_the_jobs() {
     let dir = store.root.join("ci").join(c(1).to_string());
     fs::create_dir_all(&dir).unwrap();
     let mut child = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
-    fs::write(dir.join("test.pid"), child.id().to_string()).unwrap();
+    fs::write(dir.join("test.pid"), crate::process_id::Process::line_of(child.id())).unwrap();
     // a big log and a link in the folder of the run are skipped
     big_log(&dir.join("test.log"), 24);
     std::os::unix::fs::symlink("/etc/passwd", dir.join("link.pid")).unwrap();

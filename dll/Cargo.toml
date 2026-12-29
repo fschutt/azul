@@ -506,6 +506,8 @@ rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 
 [build-dependencies]
 brotli = "8"
+# Whether the generated bindings were made from the api.json of this checkout (build_codegen.rs). The version the lock file has.
+sha2 = "0.10"
 # Builds the lifter into the library (feature `web-transpiler-static`); build.rs does nothing without it.
 cc = { version = "1.0", optional = true }
 

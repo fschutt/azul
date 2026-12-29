@@ -56,6 +56,8 @@ testing = ["azlin-storage/testing"]
 real-server = ["testing", "net"]
 
 [dev-dependencies]
+# A folder and a closed port of each test alone.
+azlin-testroom = { path = "../testroom" }
 # Whether a client asks what the person has blocked (`azlin_trust::testing`).
 azlin-trust = { path = "../trust", features = ["testing"] }
 # Throwaway roots and a loopback TLS server (azul-core's tls_testing). Tests only: the crate itself stays without azul types.
