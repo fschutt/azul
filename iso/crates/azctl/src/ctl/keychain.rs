@@ -929,6 +929,13 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
     keyring().set(name, value)
 }
 
+/// Forgets the signing keys that this program holds in memory ([`Keyring::lock`]): the next use of one reads
+/// the key store again. For whoever has removed a key store with its folder, since the keys of it would stay
+/// here for up to [`UNLOCK_FOR`].
+pub fn lock() {
+    keyring().lock();
+}
+
 /// [`set`] in the keychain itself.
 fn backend_set(name: &str, value: &str) -> Result<(), String> {
     match backend() {
