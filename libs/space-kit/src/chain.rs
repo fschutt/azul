@@ -1368,7 +1368,7 @@ impl Chain {
             return Vec::new();
         }
         let named = self.named_keys();
-        let of_entry = |bytes: &[u8]| {
+        let key_in = |bytes: &[u8]| {
             let (_, _, body) = parse_entry("", bytes).ok()?;
             let by = DeviceId::from_bytes(id16("", &body.by).ok()?);
             let member = people.devices.get(&by)?.member;
@@ -1378,7 +1378,7 @@ impl Chain {
             let manages = self.role(&member) == Some(SpaceRole::Manager) && people.is_active(&by, people.next);
             (manages && epoch >= self.sealed && !named.contains(&(epoch, key))).then_some(GaveWay { epoch, key, index })
         };
-        let mut out: Vec<GaveWay> = self.kept.noted_keys(&hex(self.space.as_bytes())).iter().filter_map(|(_, bytes)| of_entry(bytes)).collect();
+        let mut out: Vec<GaveWay> = self.kept.noted_keys(&hex(self.space.as_bytes())).iter().filter_map(|(_, bytes)| key_in(bytes)).collect();
         out.sort_unstable_by_key(|key| std::cmp::Reverse(key.epoch));
         out
     }
