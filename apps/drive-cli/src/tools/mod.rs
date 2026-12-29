@@ -23,6 +23,8 @@
 //! | [`snippets`] | the snippets for containers that `hook print` prints |
 //! | [`proc`], [`ping`], [`status`] | starting programs, the monitoring ping, the status files of a run |
 //! | [`hook`], [`schedule`], [`units`], [`platform`] | `hook install`, `hook status`, `hook uninstall`, `hook print`: the schedule, the text of the units and cron lines, and this computer |
+//! | [`only_root`] | whether root alone can change a program that a job of root starts |
+//! | [`pasted`] | the names of files in the commands that are printed for a person |
 //! | [`login`] | `login`, `logout`, `whoami` |
 //!
 //! The program hands in everything it reads from outside: the clock, the random source, the
@@ -64,6 +66,8 @@ pub mod login;
 pub mod man;
 pub mod mongo_archive;
 pub mod net;
+pub mod only_root;
+pub mod pasted;
 pub mod perm;
 pub mod ping;
 pub mod platform;

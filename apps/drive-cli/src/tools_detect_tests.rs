@@ -130,6 +130,17 @@ fn scan_finds_sqlite_files_by_their_first_bytes_and_nothing_else() {
     assert!(text.contains("/var/lib/other/deep/er/cache.sqlite"), "{text}");
     assert!(!text.contains("notes.txt") && !text.contains("tiny.db") && !text.contains("hidden.db"), "{text}");
 
+    // a user of the server chose these names, and root reads the output (S0041)
+    let mut head = b"SQLite format 3\0".to_vec();
+    head.resize(1024, 0);
+    w.write("root/srv/$(touch pwned).db", &head);
+    w.write("root/srv/a\u{1b}[2Jb.db", &head);
+    let theirs = detect(&mut w, &["--scan", "/srv"]).out();
+    assert!(!theirs.lines().any(|line| line.contains("azdrive ") && line.contains("$(")), "a line to copy: {theirs}");
+    let job = "      backup\n      db\n      sqlite\n      /srv/$(touch pwned).db\n      --keep-daily\n      7\n    azdrive hook install sqlite-touch-pwned --yes\n";
+    assert!(theirs.contains(job), "{theirs}");
+    assert!(!theirs.contains('\u{1b}') && theirs.contains("/srv/a<U+001B>[2Jb.db\n    this name has"), "{theirs}");
+
     let none = detect(&mut w, &["--scan", "/nowhere"]).out();
     assert!(none.contains("SQLite files below /nowhere\n  none found\n"), "{none}");
 }

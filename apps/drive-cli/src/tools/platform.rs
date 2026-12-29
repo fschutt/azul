@@ -37,10 +37,46 @@ impl Os {
     }
 }
 
+/// Who root is. A test has no root: the user that runs it stands for root, on a disk that is a folder of the test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootIs {
+    pub uid: u32,
+    /// A group whose right to write does not count. There is none on a real computer; the folders of a test can be writable for
+    /// the group of the user.
+    pub group: Option<u32>,
+}
+
+impl RootIs {
+    /// The root of a computer.
+    pub const SYSTEM: RootIs = RootIs { uid: 0, group: None };
+
+    /// The owner of the folder `dir` of a test.
+    ///
+    /// # Panics
+    ///
+    /// When the folder is not there.
+    #[cfg(test)]
+    #[must_use]
+    pub fn owner_of(dir: &Path) -> RootIs {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(dir).expect("the folder of the test");
+            RootIs { uid: meta.uid(), group: Some(meta.gid()) }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = dir;
+            RootIs::SYSTEM
+        }
+    }
+}
+
 /// This computer, as far as the hook commands care.
 #[derive(Clone, Debug)]
 pub struct Platform {
     pub os: Os,
+    pub root: RootIs,
     /// The folder that stands for `/`; `/` itself outside of tests.
     pub root_dir: PathBuf,
     /// This program, as the scheduler must call it.
@@ -53,6 +89,7 @@ impl Platform {
     pub fn system() -> Platform {
         Platform {
             os: Os::current(),
+            root: RootIs::SYSTEM,
             root_dir: PathBuf::from("/"),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azdrive")),
         }
