@@ -35,7 +35,9 @@ fn the_live_version_gets_the_tree_and_the_live_folder_of_each_persistent_mount()
     let scratch = Scratch::new("mounts");
     let plan = plan(&scratch, Mode::Live, PreviewMode::Copy);
     let paths = prepare(&home(&scratch), &plan, false, 1000).unwrap();
-    assert_eq!(paths.len(), 2);
+    assert_eq!(paths.len(), 3);
+    // The app reads there which of its folders are full, and cannot write: a folder that is written has `persist`.
+    assert_eq!((paths[2].guest.as_str(), paths[2].host.clone(), paths[2].persist.is_none()), (notes::GUEST_FULL, notes::full_folder(&home(&scratch), "blog.test"), true));
     assert_eq!((paths[0].guest.as_str(), paths[0].host.as_path()), ("/app", plan.tree.as_path()));
     assert_eq!(paths[1].host, home(&scratch).join("mounts/blog.test/db"));
     assert!(paths[1].host.is_dir());
