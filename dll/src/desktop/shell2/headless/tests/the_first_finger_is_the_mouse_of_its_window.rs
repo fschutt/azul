@@ -419,6 +419,31 @@ fn the_mouse_of_the_machine_is_where_it_was_after_a_finger() {
     );
 }
 
+/// A finger that lies flatter and stays where it is (`wl_touch.shape`) is still a tap, and the change is told: the next event finds
+/// no difference that nobody spoke of (in a debug build `snapshot_window_state_baseline` stops on one).
+///
+/// Mutation: the shape written into the list of the fingers without `first_finger::contact`.
+#[test]
+fn a_finger_that_only_changes_its_shape_is_still_a_tap() {
+    let (heard, mut window) = settled_window();
+    finger(&mut window, TouchPhase::Began, 0, BUTTON);
+    let flat = TouchPoint {
+        major: 14.0,
+        minor: 9.0,
+        orientation_rad: 0.5,
+        tool_type: TouchToolType::Finger,
+        ..point(0, BUTTON)
+    };
+    window.touch(TouchPhase::Moved, flat, MouseAfter::IsGone);
+    let state = window.common.current_window_state();
+    assert_eq!(state.touch_state.touch_points.as_ref(), [flat]);
+    assert!(state.mouse_state.left_down, "it is still down");
+    window.snapshot_window_state_baseline("headless.test.after_the_shape");
+    finger(&mut window, TouchPhase::Ended, 0, BUTTON);
+    assert_eq!(heard.count("button clicked"), 1, "{:?}", heard.all());
+    nothing_is_left(&window);
+}
+
 /// The list of the fingers that a test injects goes the same way: a finger that is new lands, one that is gone lifts.
 #[test]
 fn an_injected_finger_taps() {

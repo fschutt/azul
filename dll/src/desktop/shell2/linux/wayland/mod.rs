@@ -3440,38 +3440,54 @@ impl WaylandWindow {
         }
     }
 
-    /// Record the contact ellipse (`wl_touch.shape`) for an active touch point.
-    /// Arrives between `down`/`motion` and `frame`; unknown contact IDs are ignored.
-    pub fn handle_touch_shape(&mut self, id: i32, major: f32, minor: f32) {
-        use azul_core::window::TouchPointVec;
-        let ts = self.common.touch_state_mut();
-        let mut pts: Vec<azul_core::window::TouchPoint> =
-            ts.touch_points.clone().into_library_owned_vec();
-        if let Some(p) = pts.iter_mut().find(|p| p.id == id as u64) {
-            p.major = major;
-            p.minor = minor;
+    /// `wl_touch.shape`: how large the ellipse is that a finger covers.
+    pub(super) fn handle_touch_shape(&mut self, seat_id: u64, id: i32, major: f32, minor: f32) {
+        use azul_core::window::{TouchPoint, TouchToolType};
+        if let Some(point) = self.finger_that_is_down(seat_id, id) {
             // A contact with a measurable ellipse is a finger: a stylus
             // reports through the tablet protocol, not wl_touch, and a
             // compositor that classifies a palm sends no shape for it.
-            if p.tool_type == azul_core::window::TouchToolType::Unknown {
-                p.tool_type = azul_core::window::TouchToolType::Finger;
-            }
+            let tool_type = if point.tool_type == TouchToolType::Unknown {
+                TouchToolType::Finger
+            } else {
+                point.tool_type
+            };
+            self.finger_became(
+                point,
+                TouchPoint {
+                    major,
+                    minor,
+                    tool_type,
+                    ..point
+                },
+            );
         }
-        ts.touch_points = TouchPointVec::from_vec(pts);
     }
 
-    /// Record the contact ellipse orientation (`wl_touch.orientation`).
-    /// Converts Wayland degrees clockwise from +Y to radians from +X.
-    pub fn handle_touch_orientation(&mut self, id: i32, degrees_from_y: f32) {
-        use azul_core::window::TouchPointVec;
-        let radians_from_x = (degrees_from_y - 90.0).to_radians();
-        let ts = self.common.touch_state_mut();
-        let mut pts: Vec<azul_core::window::TouchPoint> =
-            ts.touch_points.clone().into_library_owned_vec();
-        if let Some(p) = pts.iter_mut().find(|p| p.id == id as u64) {
-            p.orientation_rad = radians_from_x;
+    /// `wl_touch.orientation`: how that ellipse is turned. Wayland counts degrees clockwise from +Y, we count radians from +X.
+    pub(super) fn handle_touch_orientation(&mut self, seat_id: u64, id: i32, degrees_from_y: f32) {
+        if let Some(point) = self.finger_that_is_down(seat_id, id) {
+            self.finger_became(
+                point,
+                azul_core::window::TouchPoint {
+                    orientation_rad: (degrees_from_y - 90.0).to_radians(),
+                    ..point
+                },
+            );
         }
-        ts.touch_points = TouchPointVec::from_vec(pts);
+    }
+
+    /// A finger tells something new about itself and stays where it is. It goes the way of a move, in the surface it landed on:
+    /// written into the list of the fingers alone it would be a change that the next event finds and that nobody told. What is as
+    /// it was is no event.
+    fn finger_became(
+        &mut self,
+        before: azul_core::window::TouchPoint,
+        now: azul_core::window::TouchPoint,
+    ) {
+        if now != before {
+            self.finger(TouchPhase::Moved, now);
+        }
     }
 
     /// `wl_touch.down`: a finger of `seat_id` landed on `surface`, the window's or a menu's. `at` is a place in that surface, and

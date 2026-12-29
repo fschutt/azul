@@ -469,6 +469,21 @@ fn every_platform_with_a_touch_screen_tells_the_first_finger_here() {
         );
     }
 
+    // They hear of one finger at a time and keep no list of their own: what they write into it beside `contact` is a change that
+    // nobody told, and in a debug build the next event stops on it (Wayland did that with the shape of a finger).
+    for shell in [
+        "headless/mod.rs",
+        "linux/wayland/mod.rs",
+        "linux/x11/mod.rs",
+    ] {
+        for (place, code) in &sources {
+            assert!(
+                place != shell || !code.contains("touch_state_mut()"),
+                "{place} writes the list of the fingers beside `first_finger::contact`"
+            );
+        }
+    }
+
     // Windows makes `WM_LBUTTONDOWN` and `WM_LBUTTONUP` for the first finger itself, in `DefWindowProc`: a press made here too
     // would be a second click.
     const MAKES_THE_MOUSE_ITSELF: &str = "windows/mod.rs";

@@ -1106,13 +1106,15 @@ pub(super) extern "C" fn touch_cancel_handler(data: *mut c_void, touch: *mut wl_
 /// `wl_touch.shape`: contact ellipse axes (`wl_fixed` surface-local lengths scaled like touch coordinates).
 extern "C" fn touch_shape_handler(
     data: *mut c_void,
-    _touch: *mut wl_touch,
+    touch: *mut wl_touch,
     id: i32,
     major: i32,
     minor: i32,
 ) {
     let window = unsafe { &mut *(data as *mut super::WaylandWindow) };
+    let seat_id = window.seats.seat_id_for_touch(touch.cast());
     window.handle_touch_shape(
+        seat_id,
         id,
         (major as f64 / 256.0) as f32,
         (minor as f64 / 256.0) as f32,
@@ -1122,12 +1124,13 @@ extern "C" fn touch_shape_handler(
 /// `wl_touch.orientation`: contact ellipse angle (`wl_fixed` degrees clockwise from +Y), converted to radians from +X.
 extern "C" fn touch_orientation_handler(
     data: *mut c_void,
-    _touch: *mut wl_touch,
+    touch: *mut wl_touch,
     id: i32,
     orientation: i32,
 ) {
     let window = unsafe { &mut *(data as *mut super::WaylandWindow) };
-    window.handle_touch_orientation(id, (orientation as f64 / 256.0) as f32);
+    let seat_id = window.seats.seat_id_for_touch(touch.cast());
+    window.handle_touch_orientation(seat_id, id, (orientation as f64 / 256.0) as f32);
 }
 
 static WL_TOUCH_LISTENER: wl_touch_listener = wl_touch_listener {
