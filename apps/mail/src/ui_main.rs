@@ -2782,11 +2782,13 @@ extern "C" fn download_thread(mut init: RefAny, _sender: ThreadSender, mut recei
         }
         false
     };
+    let reach = crate::picture_reach();
     // The fonts first: the text is there before the pictures are.
     let fonts = HttpRequestConfig::create()
         .with_timeout(pictures::PICTURE_TIMEOUT_SECS)
         .with_max_size(pictures::MAX_FONT_BYTES as u64)
-        .with_user_agent("AzMail");
+        .with_user_agent("AzMail")
+        .with_reach(reach);
     for (family, url) in &job.fonts {
         if stopped(&mut receiver) {
             return;
@@ -2807,7 +2809,8 @@ extern "C" fn download_thread(mut init: RefAny, _sender: ThreadSender, mut recei
     let sheets = HttpRequestConfig::create()
         .with_timeout(pictures::PICTURE_TIMEOUT_SECS)
         .with_max_size(pictures::MAX_SHEET_BYTES as u64)
-        .with_user_agent("AzMail");
+        .with_user_agent("AzMail")
+        .with_reach(reach);
     for (index, url) in job.sheets.iter().enumerate() {
         if stopped(&mut receiver) {
             return;
@@ -2827,7 +2830,8 @@ extern "C" fn download_thread(mut init: RefAny, _sender: ThreadSender, mut recei
     let config = HttpRequestConfig::create()
         .with_timeout(pictures::PICTURE_TIMEOUT_SECS)
         .with_max_size(pictures::MAX_PICTURE_BYTES as u64)
-        .with_user_agent("AzMail");
+        .with_user_agent("AzMail")
+        .with_reach(reach);
     for url in &job.urls {
         // Stopped (another mail is open, or the mail's budget is spent): nothing more.
         while let OptionThreadSendMsg::Some(message) = receiver.recv() {
