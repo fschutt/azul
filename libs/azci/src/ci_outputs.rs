@@ -28,6 +28,7 @@ use crate::{
     ci_run::{slug, Done, Entry, Final},
     ci_vouch::{self, Signature, Voucher},
     clock::now_ms,
+    disk_names::{self, DiskNames},
     fsio::io_error,
     job::{Code, Job, Store},
     kept_places::{self, Kept},
@@ -445,13 +446,24 @@ impl Source {
         if !of_git.is_empty() {
             eprintln!("AzCI: {folder}/{name}: {}", step_place::git_left_out(of_git.len()));
         }
+        let mut names = match to {
+            Folder::Disk(root) => Some(DiskNames::of(root)),
+            Folder::Drive { .. } => None,
+        };
         for row in &rows {
             let from = match (self, &unpacked) {
                 (_, Some(folder)) => folder.join(&row.path),
                 (Source::Here(dir), _) => dir.join("art").join(folder).join(name).join(&row.path),
                 (Source::Places { files, .. }, _) => self.fetch(files.as_ref(), &format!("{folder}/{name}/{}", row.path))?,
             };
-            hand_over(&from, row, to, &format!("{folder}/{name}/{}", row.path))?;
+            let place = format!("{folder}/{name}/{}", row.path);
+            if let Some(names) = &names {
+                names.check(&place, disk_names::Kind::Single)?;
+            }
+            hand_over(&from, row, to, &place)?;
+            if let Some(names) = &mut names {
+                names.placed(&place)?;
+            }
             if matches!((self, &unpacked), (Source::Places { files: Some(Folder::Drive { .. }), .. }, None)) {
                 let _ = fs::remove_file(&from);
             }

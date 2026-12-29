@@ -256,6 +256,25 @@ fn old_runs_lose_their_files_and_keep_their_summary() {
     assert!(!files(2) && files(3), "the newest run keeps its files");
 }
 
+#[test]
+fn an_artifact_with_two_names_that_are_one_on_this_disk_is_missing_and_not_half_there() {
+    let store = store_in("two-names");
+    let run = run_code().to_string();
+    let (place, got) = (store.root.join("place"), store.root.join("got"));
+    let from = place.join(&run).join("j/a");
+    fs::create_dir_all(&from).unwrap();
+    let mut files = Vec::new();
+    for name in ["Read.me", "read.me"] {
+        fs::write(from.join(name), "x").unwrap();
+        files.push(json!({"p": name, "s": 1, "h": sha384_of(&from.join(name)).unwrap()}));
+    }
+    let list = json!({"v": 1, "run": run, "jobs": [{"id": "j", "folder": "j", "log": null, "artifacts": [{"name": "a", "files": files}]}]});
+    fs::write(place.join(&run).join(LIST), list.to_string()).unwrap();
+    let code = fetch(&store, &["--from", &place.display().to_string(), "--unsigned", "--to", &got.display().to_string()]).unwrap();
+    let both_came = fs::read_dir(got.join("j/a")).unwrap().count() == 2;
+    assert_eq!(code, if both_came { 0 } else { 1 });
+}
+
 /// `azci artifacts RUN --to out` in a checkout that holds the link `out/build -> ~/Library/LaunchAgents`, for a workflow whose job is called `build`.
 #[cfg(unix)]
 #[test]
