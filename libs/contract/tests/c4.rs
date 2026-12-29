@@ -1113,7 +1113,7 @@ fn the_domain_strings_are_distinct_versioned_and_the_plans_come_first() {
     assert!(SIGNED_DOMAINS[first_proposed..]
         .iter()
         .all(|d| d.source == DomainSource::Proposed));
-    assert_eq!(first_proposed, 7, "2.5 lists seven");
+    assert_eq!(first_proposed, 9, "2.5 lists nine");
 }
 
 /// Every `Domain::new("azlin-..")` in the text of a program, with comments left out.

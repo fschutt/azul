@@ -191,6 +191,8 @@ which the plan names without fields or a domain (X-DELTA-W1S5-5).
 | `azlin-member-assert-v1` | a member assertion (5.11), signed by the metadata group | planning/architecture.md 2.5 |
 | `azlin-audit-seg-v1` | an audit segment (5.14) | planning/architecture.md 2.5 |
 | `azlin-credential-v2` | a credential (5.11), signed by the metadata group's credential key | planning/architecture.md 2.5 |
+| `azlin-credential-cert-v1` | the certificate of the key that signs credentials (2.4), signed by the identity key of the metadata group, which the map names | planning/architecture.md 2.5 |
+| `azlin-key-probe-v1` | a new identity key or credential key of a metadata group shows that it signs, before it is used (2.4) | planning/architecture.md 2.5 |
 | `azlin-envelope-v2` | an envelope's `sig` (5.5): `signer`, `sig` | proposed (X-DELTA-W1S5-9) |
 | `azlin-pointer-v2` | a pointer's `sig` (5.7): `author_device`, `sig` | proposed (X-DELTA-W1S5-9) |
 | `azlin-log-record-v1` | an append-log record's signature (5.13): `author_device` | proposed (X-DELTA-W1S5-9) |
@@ -199,7 +201,6 @@ which the plan names without fields or a domain (X-DELTA-W1S5-5).
 | `azlin-app-refresh-v1` | an app shows its key to renew its credential (5.3) | proposed (X-DELTA-W1S5-9) |
 | `azlin-hello-v1` | a device shows its key on a new connection, over the exporter of the connection (2.5) | proposed (X-DELTA-W1S5-9) |
 | `azlin-app-hello-v1` | an app shows its key on a new connection, over the exporter of the connection (2.5) | proposed (X-DELTA-W1S5-9) |
-| `azlin-credential-cert-v1` | the certificate of the key that signs credentials (5.11), signed by the operator | proposed (X-DELTA-W1S5-9) |
 | `azlin-key-v1` | the certificate of a key that signs the map, signed by the offline root | proposed (X-DELTA-W1S5-9) |
 | `azlin-key-revoke-v1` | takes such a certificate back, signed by the offline root | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-entry-v1` | an entry of the log of a space (5.13): the files, and who changed them | proposed (X-DELTA-W1S5-9) |

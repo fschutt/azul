@@ -61,6 +61,14 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "azlin-credential-v2",
         "a credential (5.11), signed by the metadata group's credential key",
     ),
+    plan(
+        "azlin-credential-cert-v1",
+        "the certificate of the key that signs credentials (2.4), signed by the identity key of the metadata group, which the map names",
+    ),
+    plan(
+        "azlin-key-probe-v1",
+        "a new identity key or credential key of a metadata group shows that it signs, before it is used (2.4)",
+    ),
     proposed(
         "azlin-envelope-v2",
         "an envelope's `sig` (5.5): `signer`, `sig`",
@@ -92,10 +100,6 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
     proposed(
         "azlin-app-hello-v1",
         "an app shows its key on a new connection, over the exporter of the connection (2.5)",
-    ),
-    proposed(
-        "azlin-credential-cert-v1",
-        "the certificate of the key that signs credentials (5.11), signed by the operator",
     ),
     proposed(
         "azlin-key-v1",
