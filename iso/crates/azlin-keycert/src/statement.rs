@@ -2,20 +2,21 @@
 //! (planning/architecture.md 1.2 rule 7, 2.11, 2.19, 4.1, 5.3; COMMANDS2 0.4 and `keys rotate`; PRICES 1;
 //! build unit S45, lane W1-S45a).
 //!
-//! - A [`Cert`] says: "this Ed25519 key is the `role` key of generation `generation`, valid from
+//! - A [`Cert`] says: "this public key is the `role` key of generation `generation`, valid from
 //!   `not_before` (inclusive) to `not_after` (exclusive; none until revoked or superseded), called `name`".
 //!   A map key generation, named by `voucher`, signs it under the domain [`CERT_DOMAIN`].
 //! - A [`Revocation`] says: "the `role` key with this id is believed compromised since `from`". A map key
 //!   generation signs it under the domain [`REVOKE_DOMAIN`].
 //!
 //! Both are text, one `key=value` per line in one fixed order, every line ending in LF, `sig=` last. The
-//! signed message is the text up to `sig=`; the signature covers `domain || 0x00 || message`
+//! signed message is the text up to `sig=`; both signatures of the set cover `domain || 0x00 || message`
 //! ([`signing_input`](crate::signing_input)). The text is canonical: a text is accepted only when the value
 //! it decodes to writes back to the same text, so a statement has exactly one spelling and an unsigned
 //! re-spelling of a signed one does not exist. Decoding refuses, each with its own [`TextError`]: an unknown
 //! key, a repeated key, a key out of order, a missing key or `sig=`, text after `sig=`, a carriage return, a
 //! NUL, a name outside printable ASCII, a number that is not canonical decimal, a window that is empty, a
-//! base64 that is not canonical, a key of another length than 32 bytes, and an empty or over-long input.
+//! base64 that is not canonical, a key of another suite or length than a document is signed with, a set that
+//! lacks one of its two signatures, and an empty or over-long input.
 //!
 //! The certificate text (`MAX_TEXT` bounds both texts):
 //!
@@ -23,12 +24,12 @@
 //! azlin-key-v1
 //! role=payments
 //! generation=3
-//! key=<base64 of the 32-byte public key>
+//! key=<base64 of the suite and the public keys of all its algorithms>
 //! not_before=<unix seconds>
 //! not_after=<unix seconds | none>
 //! name=<name>
 //! voucher=<map key id>
-//! sig=<base64 of the 64-byte signature>
+//! sig=<base64 of the signature set>
 //! ```
 //!
 //! The revocation text:
@@ -36,39 +37,43 @@
 //! ```text
 //! azlin-key-revoke-v1
 //! role=payments
-//! key=<16 hex digits: the key id>
+//! key=<96 hex digits: the key id>
 //! from=<unix seconds>
 //! voucher=<map key id>
-//! sig=<base64 of the 64-byte signature>
+//! sig=<base64 of the signature set>
 //! ```
 
 use azlin_proto::units::{AnyClock, ByteSize, UnixSecs};
+use azlin_regbase::{BoundError, Domain, SetError, SignatureSet, SignerId, SignerPublic};
 
-use crate::ids::{IdError, KeyId, MapKeyId, PublicKey, Signature};
+use crate::ids::{
+    key_from_text, key_id_from_text, key_id_text, key_text, signature_from_text, signature_text,
+    IdError, MapKeyId,
+};
 use crate::signer::{KeySigner, SignError};
 
 /// The domain of a certificate's signature, and the first line of its text.
 ///
 /// Caller: [`Cert::signed_text`] and [`Cert::issue`] in this crate; S42-INT's `MapKeys` implementation checks it.
-pub const CERT_DOMAIN: &str = "azlin-key-v1";
+pub const CERT_DOMAIN: Domain = Domain::new("azlin-key-v1");
 
 /// The domain of a revocation's signature, and the first line of its text. Not [`CERT_DOMAIN`]: a signature
 /// of one is never a signature of the other.
 ///
 /// Caller: [`Revocation::signed_text`] and [`Revocation::issue`] in this crate; S42-INT's `MapKeys` implementation
 /// checks it.
-pub const REVOKE_DOMAIN: &str = "azlin-key-revoke-v1";
+pub const REVOKE_DOMAIN: Domain = Domain::new("azlin-key-revoke-v1");
 
 /// The most bytes of a [`Name`]: printable ASCII, so also its most characters.
 ///
 /// Caller: [`Name::new`] in this crate.
 pub const MAX_NAME: usize = 64;
 
-/// The most bytes of a certificate or revocation text. Both are far below it (a certificate is about 300);
-/// a longer input is refused before it is split into lines.
+/// The most bytes of a certificate or revocation text. A certificate has about 10,100: the public key is 3,504
+/// characters and the two signatures are 6,356. A longer input is refused before it is split into lines.
 ///
 /// Caller: the strict reader of [`Cert::parse`] and [`Revocation::parse`] in this crate.
-pub const MAX_TEXT: ByteSize = ByteSize::new(1024);
+pub const MAX_TEXT: ByteSize = ByteSize::kib(16);
 
 const CERT_KEYS: [&str; 8] = [
     "role",
@@ -199,7 +204,7 @@ pub enum TextError {
     #[error("the text is empty")]
     Empty,
     /// The input is longer than [`MAX_TEXT`].
-    #[error("the text is longer than 1024 bytes")]
+    #[error("the text is longer than 16 KiB")]
     TooLong,
     /// The input holds a NUL byte.
     #[error("the text holds a NUL byte")]
@@ -251,23 +256,17 @@ pub enum TextError {
     /// A base64 value is not canonical standard base64.
     #[error("{0}= is not canonical base64")]
     BadBase64(&'static str),
-    /// `key=` is not 32 bytes.
-    #[error("key= is {got} bytes, not 32")]
-    KeyLength {
-        /// The number of bytes it decoded to.
-        got: usize,
-    },
-    /// `sig=` is not 64 bytes.
-    #[error("sig= is {got} bytes, not 64")]
-    SigLength {
-        /// The number of bytes it decoded to.
-        got: usize,
-    },
+    /// `key=` is no public key: a suite no document may be signed under, or another length than it says.
+    #[error("key= is no public key: {0}")]
+    Key(BoundError),
+    /// `sig=` is no signature set, or one of its two signatures is missing.
+    #[error("sig= is no signature set: {0}")]
+    Signature(SetError),
     /// `voucher=` is not a [`MapKeyId`].
     #[error("voucher= is not a map key id")]
     BadVoucher,
-    /// `key=` of a revocation is not 16 lower-case hex digits.
-    #[error("key= is not a key id (16 lower-case hex digits)")]
+    /// `key=` of a revocation is not 96 lower-case hex digits.
+    #[error("key= is not a key id (96 lower-case hex digits)")]
     BadKeyId,
     /// The text decoded, but the value does not write back to it. No text of this crate's grammar does this
     /// (every field is checked against its one spelling); the check is the structure's own proof of the rule
@@ -304,8 +303,8 @@ pub struct Statement {
     pub role: Role,
     /// Which generation of the role's key this is (a rotation makes the next one).
     pub generation: u32,
-    /// The Ed25519 public key.
-    pub key: PublicKey,
+    /// The public key, one of each algorithm of its suite.
+    pub key: SignerPublic,
     /// The first second the key is valid (inclusive).
     pub not_before: UnixSecs<AnyClock>,
     /// The first second the key is no longer valid (exclusive); `None`: until revoked or superseded.
@@ -355,10 +354,10 @@ impl Statement {
 /// Text form: see the module. The signed message is [`Cert::signed_text`]; the signature covers
 /// [`CERT_DOMAIN`] `|| 0x00 ||` that message.
 ///
-/// A role key cannot vouch for itself: the voucher is a [`MapKeyId`], and a [`KeyId`] is no such thing (K8).
+/// A role key cannot vouch for itself: the voucher is a [`MapKeyId`], and a [`SignerId`] is no such thing (K8).
 ///
 /// ```compile_fail,E0308
-/// fn vouch_for_itself(cert: &mut azlin_keycert::Cert, role_key: azlin_keycert::KeyId) {
+/// fn vouch_for_itself(cert: &mut azlin_keycert::Cert, role_key: azlin_keycert::SignerId) {
 ///     cert.voucher = role_key;
 /// }
 /// ```
@@ -377,11 +376,11 @@ impl Statement {
 pub struct Cert {
     /// What is vouched for.
     pub statement: Statement,
-    /// The map key generation that signed it. A [`MapKeyId`], never a role key's [`KeyId`]: a role key cannot
+    /// The map key generation that signed it. A [`MapKeyId`], never a role key's [`SignerId`]: a role key cannot
     /// vouch for itself.
     pub voucher: MapKeyId,
-    /// The voucher's signature over [`CERT_DOMAIN`] `|| 0x00 ||` [`Cert::signed_text`].
-    pub sig: Signature,
+    /// The voucher's signatures over [`CERT_DOMAIN`] `|| 0x00 ||` [`Cert::signed_text`].
+    pub sig: SignatureSet,
 }
 
 /// Seam: first caller of `issue` and `to_text` is AzCtl's `keys rotate` (S45-INT); of `parse`, the `ctl.key_certs`
@@ -393,20 +392,7 @@ impl Cert {
     ///
     /// [`TextError`] when the statement has no valid text ([`Statement::validate`]).
     pub fn signed_text(&self) -> Result<String, TextError> {
-        self.statement.validate()?;
-        let not_after = match self.statement.not_after {
-            Some(end) => end.get().to_string(),
-            None => "none".to_owned(),
-        };
-        Ok(format!(
-            "{CERT_DOMAIN}\nrole={}\ngeneration={}\nkey={}\nnot_before={}\nnot_after={not_after}\nname={}\nvoucher={}\n",
-            self.statement.role,
-            self.statement.generation,
-            self.statement.key.to_b64(),
-            self.statement.not_before.get(),
-            self.statement.name.as_str(),
-            self.voucher,
-        ))
+        cert_text(&self.statement, &self.voucher)
     }
 
     /// The whole text: [`Cert::signed_text`] and the `sig=` line.
@@ -417,7 +403,7 @@ impl Cert {
     pub fn to_text(&self) -> Result<String, TextError> {
         let mut text = self.signed_text()?;
         text.push_str("sig=");
-        text.push_str(&self.sig.to_b64());
+        text.push_str(&signature_text(&self.sig));
         text.push('\n');
         Ok(text)
     }
@@ -434,14 +420,13 @@ impl Cert {
         voucher: MapKeyId,
         signer: &dyn KeySigner,
     ) -> Result<Cert, IssueError> {
-        let mut cert = Cert {
+        let text = cert_text(&statement, &voucher)?;
+        let sig = signer.sign(&CERT_DOMAIN, text.as_bytes())?;
+        Ok(Cert {
             statement,
             voucher,
-            sig: Signature::from_bytes([0; 64]),
-        };
-        let text = cert.signed_text()?;
-        cert.sig = signer.sign(CERT_DOMAIN, text.as_bytes())?;
-        Ok(cert)
+            sig,
+        })
     }
 
     /// The certificate of a text, strictly: see the module for what is refused.
@@ -450,7 +435,7 @@ impl Cert {
     ///
     /// The [`TextError`] of the first thing wrong with `text`, reading it top to bottom.
     pub fn parse(text: &str) -> Result<Cert, TextError> {
-        let split = split_text(text, CERT_DOMAIN, &CERT_KEYS)?;
+        let split = split_text(text, CERT_DOMAIN.as_str(), &CERT_KEYS)?;
         let mut values = split.values.into_iter();
         let role = Role::parse(take(&mut values, "role")?).ok_or(TextError::UnknownRole)?;
         let generation = number_u32(take(&mut values, "generation")?, "generation")?;
@@ -486,6 +471,24 @@ impl Cert {
     }
 }
 
+/// The text of a certificate up to `sig=`: what the voucher signs.
+fn cert_text(statement: &Statement, voucher: &MapKeyId) -> Result<String, TextError> {
+    statement.validate()?;
+    let not_after = match statement.not_after {
+        Some(end) => end.get().to_string(),
+        None => "none".to_owned(),
+    };
+    Ok(format!(
+        "{}\nrole={}\ngeneration={}\nkey={}\nnot_before={}\nnot_after={not_after}\nname={}\nvoucher={voucher}\n",
+        CERT_DOMAIN.as_str(),
+        statement.role,
+        statement.generation,
+        key_text(&statement.key),
+        statement.not_before.get(),
+        statement.name.as_str(),
+    ))
+}
+
 /// "The `role` key with this id is believed compromised since `from`": an operator-wide statement of the map
 /// key, retroactive by design. A key is invalid at every time from `from` on, so a signature the key made
 /// before `from` still verifies at a time before `from`, and none verifies at or after it (planning
@@ -502,45 +505,26 @@ pub struct Revocation {
     /// The role of the revoked key.
     pub role: Role,
     /// The revoked key.
-    pub key: KeyId,
+    pub key: SignerId,
     /// The first second the key is invalid (inclusive).
     pub from: UnixSecs<AnyClock>,
     /// The map key generation that signed it.
     pub voucher: MapKeyId,
-    /// The voucher's signature over [`REVOKE_DOMAIN`] `|| 0x00 ||` [`Revocation::signed_text`].
-    pub sig: Signature,
+    /// The voucher's signatures over [`REVOKE_DOMAIN`] `|| 0x00 ||` [`Revocation::signed_text`].
+    pub sig: SignatureSet,
 }
 
 /// Seam: first caller of `issue` and `to_text` is AzCtl's `keys revoke` (S45-INT); of `parse`, the `ctl.key_certs`
 /// loaders (S45-INT); `signed_text` is called by [`Directory::add_revocation`](crate::Directory::add_revocation) in
 /// this crate.
 impl Revocation {
-    /// Whether the revocation can be written as text: `from` is not negative.
-    ///
-    /// # Errors
-    ///
-    /// [`TextError::BadNumber`] for a negative `from`.
-    pub fn validate(&self) -> Result<(), TextError> {
-        if self.from.get() < 0 {
-            return Err(TextError::BadNumber("from"));
-        }
-        Ok(())
-    }
-
     /// The text up to `sig=`: what the voucher signs.
     ///
     /// # Errors
     ///
-    /// [`TextError`] when the revocation has no valid text ([`Revocation::validate`]).
+    /// [`TextError::BadNumber`] for a negative `from`: it has no text.
     pub fn signed_text(&self) -> Result<String, TextError> {
-        self.validate()?;
-        Ok(format!(
-            "{REVOKE_DOMAIN}\nrole={}\nkey={}\nfrom={}\nvoucher={}\n",
-            self.role,
-            self.key,
-            self.from.get(),
-            self.voucher,
-        ))
+        revocation_text(self.role, &self.key, self.from, &self.voucher)
     }
 
     /// The whole text: [`Revocation::signed_text`] and the `sig=` line.
@@ -551,7 +535,7 @@ impl Revocation {
     pub fn to_text(&self) -> Result<String, TextError> {
         let mut text = self.signed_text()?;
         text.push_str("sig=");
-        text.push_str(&self.sig.to_b64());
+        text.push_str(&signature_text(&self.sig));
         text.push('\n');
         Ok(text)
     }
@@ -566,21 +550,20 @@ impl Revocation {
     /// Seam: first caller is AzCtl's `keys revoke` (S45-INT), with the map key's Keychain signer.
     pub fn issue(
         role: Role,
-        key: KeyId,
+        key: SignerId,
         from: UnixSecs<AnyClock>,
         voucher: MapKeyId,
         signer: &dyn KeySigner,
     ) -> Result<Revocation, IssueError> {
-        let mut revocation = Self {
+        let text = revocation_text(role, &key, from, &voucher)?;
+        let sig = signer.sign(&REVOKE_DOMAIN, text.as_bytes())?;
+        Ok(Revocation {
             role,
             key,
             from,
             voucher,
-            sig: Signature::from_bytes([0; 64]),
-        };
-        let text = revocation.signed_text()?;
-        revocation.sig = signer.sign(REVOKE_DOMAIN, text.as_bytes())?;
-        Ok(revocation)
+            sig,
+        })
     }
 
     /// The revocation of a text, strictly: see the module for what is refused.
@@ -589,10 +572,10 @@ impl Revocation {
     ///
     /// The [`TextError`] of the first thing wrong with `text`, reading it top to bottom.
     pub fn parse(text: &str) -> Result<Revocation, TextError> {
-        let split = split_text(text, REVOKE_DOMAIN, &REVOCATION_KEYS)?;
+        let split = split_text(text, REVOKE_DOMAIN.as_str(), &REVOCATION_KEYS)?;
         let mut values = split.values.into_iter();
         let role = Role::parse(take(&mut values, "role")?).ok_or(TextError::UnknownRole)?;
-        let key = KeyId::from_hex(take(&mut values, "key")?).map_err(|_| TextError::BadKeyId)?;
+        let key = key_id_from_text(take(&mut values, "key")?).map_err(|_| TextError::BadKeyId)?;
         let from = UnixSecs::new(number_i64(take(&mut values, "from")?, "from")?);
         let voucher =
             MapKeyId::new(take(&mut values, "voucher")?).map_err(|_| TextError::BadVoucher)?;
@@ -610,6 +593,24 @@ impl Revocation {
         }
         Ok(revocation)
     }
+}
+
+/// The text of a revocation up to `sig=`: what the voucher signs.
+fn revocation_text(
+    role: Role,
+    key: &SignerId,
+    from: UnixSecs<AnyClock>,
+    voucher: &MapKeyId,
+) -> Result<String, TextError> {
+    if from.get() < 0 {
+        return Err(TextError::BadNumber("from"));
+    }
+    Ok(format!(
+        "{}\nrole={role}\nkey={}\nfrom={}\nvoucher={voucher}\n",
+        REVOKE_DOMAIN.as_str(),
+        key_id_text(key),
+        from.get(),
+    ))
 }
 
 // ---- the strict reader ------------------------------------------------------------------------------
@@ -741,16 +742,20 @@ fn number_i64(text: &str, key: &'static str) -> Result<i64, TextError> {
     text.parse::<i64>().map_err(|_| TextError::BadNumber(key))
 }
 
-fn public_key(text: &str) -> Result<PublicKey, TextError> {
-    PublicKey::from_b64(text).map_err(|e| match e {
-        IdError::Length { got } => TextError::KeyLength { got },
-        IdError::Base64 | IdError::KeyIdHex | IdError::MapKeyId => TextError::BadBase64("key"),
+fn public_key(text: &str) -> Result<SignerPublic, TextError> {
+    key_from_text(text).map_err(|e| match e {
+        IdError::Key(why) => TextError::Key(why),
+        IdError::Base64 | IdError::Signature(_) | IdError::KeyIdHex | IdError::MapKeyId => {
+            TextError::BadBase64("key")
+        }
     })
 }
 
-fn signature(text: &str) -> Result<Signature, TextError> {
-    Signature::from_b64(text).map_err(|e| match e {
-        IdError::Length { got } => TextError::SigLength { got },
-        IdError::Base64 | IdError::KeyIdHex | IdError::MapKeyId => TextError::BadBase64("sig"),
+fn signature(text: &str) -> Result<SignatureSet, TextError> {
+    signature_from_text(text).map_err(|e| match e {
+        IdError::Signature(why) => TextError::Signature(why),
+        IdError::Base64 | IdError::Key(_) | IdError::KeyIdHex | IdError::MapKeyId => {
+            TextError::BadBase64("sig")
+        }
     })
 }
