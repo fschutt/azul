@@ -35,7 +35,7 @@
 //! **Another history.** `azlin-space-kit` keeps a log from losing lines. A computer remembers the last line that it judged ([`Team::read`]) and its mark:
 //! when another one lies there, everything is judged again from the first line.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
@@ -130,6 +130,48 @@ pub struct Held {
     /// The member who said it first, and when: who added a person, and since when.
     pub added_by: String,
     pub added_at: u64,
+    /// Who changed a piece of it after that ([`pieces`]): the member of the last change of each.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub said_by: BTreeMap<String, String>,
+}
+
+impl Held {
+    /// What `member` makes of [`Held::said_by`] with a line that says `value`.
+    fn said_by_after(&self, value: &Value, member: &str) -> BTreeMap<String, String> {
+        let mut said_by = self.said_by.clone();
+        said_by.extend(differing(Some(&self.value), value).into_iter().map(|piece| (piece, member.to_string())));
+        said_by
+    }
+
+    /// The pieces that are not as in `base` because of somebody else than `me`.
+    fn of_others(&self, base: Option<&Value>, me: &str) -> BTreeSet<String> {
+        let is_of_another = |piece: &String| self.said_by.get(piece).unwrap_or(&self.added_by) != me;
+        differing(base, &self.value).into_iter().filter(is_of_another).collect()
+    }
+}
+
+/// The pieces of an entry that somebody can change alone: its fields, and the fields of a field (`policy.max_days`). A value without fields is one
+/// piece without a name.
+fn pieces(value: &Value) -> BTreeMap<String, &Value> {
+    let Value::Object(fields) = value else { return BTreeMap::from([(String::new(), value)]) };
+    let mut out = BTreeMap::new();
+    for (name, value) in fields {
+        match value {
+            Value::Object(inner) if !inner.is_empty() => {
+                for (below, value) in inner {
+                    out.insert(format!("{name}.{below}"), value);
+                }
+            }
+            _ => drop(out.insert(name.clone(), value)),
+        }
+    }
+    out
+}
+
+/// The pieces in which `now` is not what `before` was.
+fn differing(before: Option<&Value>, now: &Value) -> BTreeSet<String> {
+    let (before, now) = (before.map(pieces).unwrap_or_default(), pieces(now));
+    before.keys().chain(now.keys()).filter(|piece| before.get(*piece) != now.get(*piece)).cloned().collect()
 }
 
 /// A line that counts for nothing, and why.
@@ -155,7 +197,7 @@ pub struct Team {
     entries: BTreeMap<Key, Held>,
     pub refused: Vec<Refused>,
     /// The members who were in the list and are not any more.
-    gone: std::collections::BTreeSet<String>,
+    gone: BTreeSet<String>,
 }
 
 /// JSON has no key that is a pair, so the entries are a list in the file.
@@ -403,8 +445,34 @@ struct Met {
     is_lost: bool,
 }
 
-/// See [the head of the module](self). `is_later`: the other change is one that the same person made before.
-fn meet(kind: Kind, base: Option<&Value>, mine: Option<&Value>, theirs: Option<&Value>, is_later: bool) -> Met {
+/// Who made the other change.
+enum Whose {
+    /// Somebody else, as far as is known.
+    Others,
+    /// These pieces ([`pieces`]) somebody else; the rest the same person, on another computer or in a look whose end was not saved.
+    OthersOf(BTreeSet<String>),
+}
+
+impl Whose {
+    fn is_all_own(&self) -> bool {
+        match self {
+            Whose::Others => false,
+            Whose::OthersOf(pieces) => pieces.is_empty(),
+        }
+    }
+
+    /// Whether nobody else changed the field `name`. `inside`: the field that it is a field of, with the dot; or nothing.
+    fn is_own(&self, inside: &str, name: &str) -> bool {
+        let is_in = |piece: &String| piece.strip_prefix(inside).and_then(|rest| rest.strip_prefix(name)).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+        match self {
+            Whose::Others => false,
+            Whose::OthersOf(pieces) => !pieces.iter().any(is_in),
+        }
+    }
+}
+
+/// See [the head of the module](self).
+fn meet(kind: Kind, base: Option<&Value>, mine: Option<&Value>, theirs: Option<&Value>, whose: &Whose) -> Met {
     let met = |value: Option<&Value>, is_lost: bool| Met { value: value.cloned(), is_lost };
     if theirs == base || theirs == mine {
         return met(mine, false);
@@ -417,10 +485,10 @@ fn meet(kind: Kind, base: Option<&Value>, mine: Option<&Value>, theirs: Option<&
         (_, None, _) => met(None, false),
         (Some(_), Some(_), None) => met(None, true),
         (Some(Value::Object(base)), Some(Value::Object(mine)), Some(Value::Object(theirs))) => {
-            let (value, is_lost) = meet_fields(kind, base, mine, theirs, is_later);
+            let (value, is_lost) = meet_fields(kind, base, mine, theirs, whose, "");
             Met { value: Some(Value::Object(value)), is_lost }
         }
-        _ if is_later => met(mine, false),
+        _ if whose.is_all_own() => met(mine, false),
         _ => met(theirs, true),
     }
 }
@@ -438,9 +506,10 @@ fn together(kind: Kind) -> &'static [&'static str] {
     }
 }
 
-fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, is_later: bool) -> (Fields, bool) {
+/// `inside`: as [`Whose::is_own`] has it.
+fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, whose: &Whose, inside: &str) -> (Fields, bool) {
     let place = together(kind);
-    let names: std::collections::BTreeSet<&str> = [base, mine, theirs].into_iter().flat_map(|fields| fields.keys().map(String::as_str)).filter(|name| !place.contains(name)).collect();
+    let names: BTreeSet<&str> = [base, mine, theirs].into_iter().flat_map(|fields| fields.keys().map(String::as_str)).filter(|name| !place.contains(name)).collect();
     let mut units: Vec<Vec<&str>> = names.into_iter().map(|name| vec![name]).collect();
     if !place.is_empty() {
         units.push(place.to_vec());
@@ -453,10 +522,10 @@ fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, is_lat
             here
         } else if here == was {
             there
-        } else if let Some(both) = meet_field(kind, unit[0], [&was[0], &here[0], &there[0]], is_later).filter(|_| unit.len() == 1) {
+        } else if let Some(both) = meet_field(kind, unit[0], [&was[0], &here[0], &there[0]], whose).filter(|_| unit.len() == 1) {
             is_lost |= both.is_lost;
             vec![both.value]
-        } else if is_later {
+        } else if unit.iter().all(|name| whose.is_own(inside, name)) {
             here
         } else if let Some(less) = less_of(&here, &there).filter(|_| kind == Kind::Membership && unit.len() == 2) {
             is_lost |= less != here;
@@ -513,13 +582,13 @@ fn less_of(mine: &[Option<Value>], theirs: &[Option<Value>]) -> Option<Vec<Optio
 }
 
 /// One field that both changed, when there is more to say than that one of them holds.
-fn meet_field(kind: Kind, name: &str, [base, mine, theirs]: [&Option<Value>; 3], is_later: bool) -> Option<Met> {
+fn meet_field(kind: Kind, name: &str, [base, mine, theirs]: [&Option<Value>; 3], whose: &Whose) -> Option<Met> {
     let (base, mine, theirs) = (base.as_ref()?, mine.as_ref()?, theirs.as_ref()?);
     let lower = |mine_is_lower: bool| Met { value: Some(if mine_is_lower { mine } else { theirs }.clone()), is_lost: !mine_is_lower };
     match (name, base, mine, theirs) {
         ("role", ..) if kind == Kind::Person => Some(lower(read::<Role>(mine)? <= read::<Role>(theirs)?)),
         ("policy", Value::Object(base), Value::Object(mine), Value::Object(theirs)) => {
-            let (value, is_lost) = meet_fields(Kind::GroupRules, base, mine, theirs, is_later);
+            let (value, is_lost) = meet_fields(Kind::GroupRules, base, mine, theirs, whose, "policy.");
             Some(Met { value: Some(Value::Object(value)), is_lost })
         }
         (_, Value::Array(base), Value::Array(mine), Value::Array(theirs)) if [base, mine, theirs].into_iter().flatten().all(Value::is_string) => {
@@ -668,8 +737,11 @@ impl Team {
             let key = (change.kind, change.id);
             let before = match change.value {
                 Some(value) => {
-                    let (added_by, added_at) = self.entries.get(&key).map_or_else(|| (said.member.to_string(), said.at), |held| (held.added_by.clone(), held.added_at));
-                    self.entries.insert(key.clone(), Held { value, by: said.member.to_string(), line: said.number, added_by, added_at })
+                    let (added_by, added_at, said_by) = self.entries.get(&key).map_or_else(
+                        || (said.member.to_string(), said.at, BTreeMap::new()),
+                        |held| (held.added_by.clone(), held.added_at, held.said_by_after(&value, said.member)),
+                    );
+                    self.entries.insert(key.clone(), Held { value, by: said.member.to_string(), line: said.number, added_by, added_at, said_by })
                 }
                 None => self.entries.remove(&key),
             };
@@ -978,8 +1050,10 @@ impl Team {
         let value = |state: &Team| state.entries.get(&key).map(|held| held.value.clone());
         let or_unsaid = |value: Option<Value>| value.or_else(|| unsaid.get(&key).cloned());
         let (base, now) = (value(self), value(newer));
-        let is_later = newer.entries.get(&key).is_some_and(|held| held.by == me);
-        let met = meet(change.kind, or_unsaid(base).as_ref(), change.value.as_ref(), or_unsaid(now.clone()).as_ref(), is_later);
+        let base = or_unsaid(base);
+        // A line has the whole entry: whoever wrote the last one did not say everything in it.
+        let whose = newer.entries.get(&key).map_or(Whose::Others, |held| Whose::OthersOf(held.of_others(base.as_ref(), me)));
+        let met = meet(change.kind, base.as_ref(), change.value.as_ref(), or_unsaid(now.clone()).as_ref(), &whose);
         let left = (met.value != now).then(|| Change { kind: change.kind, id: change.id.clone(), value: met.value });
         (left, met.is_lost)
     }
@@ -990,12 +1064,12 @@ impl Team {
         let (mut merged, unsaid) = (Merged::default(), unsaid());
         let mut wanted = shared(workspace);
         let sent: BTreeMap<Key, Option<&Value>> = sent.iter().map(|change| ((change.kind, change.id.clone()), change.value.as_ref())).collect();
-        let keys: std::collections::BTreeSet<&Key> = self.entries.keys().chain(newer.entries.keys()).chain(sent.keys()).collect();
+        let keys: BTreeSet<&Key> = self.entries.keys().chain(newer.entries.keys()).chain(sent.keys()).collect();
         for key in keys {
             let of = |state: &'_ Team| state.entries.get(key).map(|held| held.value.clone()).or_else(|| unsaid.get(key).cloned());
             let base = sent.get(key).map_or_else(|| of(self), |value| value.cloned());
             let mine = wanted.get(key).cloned();
-            let met = meet(key.0, base.as_ref(), mine.as_ref(), of(newer).as_ref(), false);
+            let met = meet(key.0, base.as_ref(), mine.as_ref(), of(newer).as_ref(), &Whose::Others);
             if met.is_lost {
                 merged.overtaken.push(key.clone());
             }
@@ -1081,7 +1155,7 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> (Vec<Id>, Ve
     if let Some(name) = wanted.get(&(Kind::About, String::new())).and_then(Value::as_str) {
         workspace.name = name.to_string();
     }
-    let whole = Team { entries: wanted.iter().map(|(key, value)| (key.clone(), Held { value: value.clone(), by: String::new(), line: 0, added_by: String::new(), added_at: 0 })).collect(), ..Team::default() };
+    let whole = Team { entries: wanted.iter().map(|(key, value)| (key.clone(), Held { value: value.clone(), by: String::new(), line: 0, added_by: String::new(), added_at: 0, said_by: BTreeMap::new() })).collect(), ..Team::default() };
     // The order of the lists is the one of this computer; what is new comes at the end.
     let mut people: Vec<Person> = workspace.people.iter().filter_map(|person| {
         let mut said = whole.person(&person.id)?;

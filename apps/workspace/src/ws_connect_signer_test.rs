@@ -19,7 +19,7 @@ use azworkspace_core::{
 };
 use azworkspace_testbeds::{
     browser::Browser,
-    dc_sim::{Config, Event},
+    dc_sim::{Config, Event, Flavour},
     dns_server::Rdata,
     lab::{Lab, DOMAIN},
 };
@@ -167,6 +167,7 @@ fn full_domain_connect_flow_works_for_every_provider_flavour_one_and_two_servers
     ];
     for (config, count, host, ips) in cases {
         let label = format!("{:?} {count}-server {host}", config.flavour);
+        let config_is_unknown = config.flavour == Flavour::Other;
         let lab = Lab::new(config).expect("a lab");
         let (mut ws, page, fake, dns) = setup(&lab, true);
         let net_id = network_id_with_count(&ws, count);
@@ -177,6 +178,13 @@ fn full_domain_connect_flow_works_for_every_provider_flavour_one_and_two_servers
 
         assert_eq!(rows(&ws), ["skipped", "running", "running", "waiting", "waiting"], "{label}");
         assert!(ws.connect_ui.token.is_none(), "{label}: no token stored");
+        if config_is_unknown {
+            // only an unsigned answer names this company: nothing opens before the person has read its host
+            assert!(run.opened_urls.is_empty(), "{label}");
+            let (_, dom) = crate::ws_host_connect::sheet(&ws, &RefAny::new(()), &ConnectSheet::Progress { page: page.clone() });
+            assert!(crate::ws_mac_test::texts(std::slice::from_ref(&dom)).iter().any(|text| text.contains("dc.dns-example.net")), "{label}: the host is named");
+            dispatch(&mut ws, ConnectAct::OpenDcLink, &mut run);
+        }
         assert_eq!(run.opened_urls.len(), 1, "{label}: one approval link emitted");
         let url = run.opened_urls[0].clone();
         assert_eq!(ws.connect_ui.dc_url.as_deref(), Some(url.as_str()), "{label}");
@@ -282,6 +290,7 @@ fn approval_replaces_old_a_record_in_zone() {
     let mut run = Run::new();
     open_and_start(&mut ws, &page, host, &net_id, &mut run);
     assert_eq!(dns.lookup(host, Kind::A).unwrap(), vec!["203.0.113.99"]);
+    dispatch(&mut ws, ConnectAct::OpenDcLink, &mut run);
 
     let browser = Browser::new(&lab.net);
     let opened = browser.get(&run.opened_urls[0]).expect("consent page");

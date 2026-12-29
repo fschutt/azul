@@ -16,7 +16,7 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     checks::Level,
-    cloudflare::{Cloudflare, Endpoints, Zone},
+    cloudflare::{Cloudflare, Endpoints, InTheWay, Zone},
     dns_writer::{CloudflareWriter, DnsWriter, Wanted, WriteReport},
     limits::Limits,
     presets::{self, Api, DnsHost, Preset},
@@ -335,21 +335,21 @@ pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, company
     Ok(Works::At(id))
 }
 
-/// Writes the lines at the company (`replace`: also the lines of the user's that are in the way).
-fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, company: Company, key: Secret, replace: bool) -> Result<WriteReport, Words> {
+/// Writes the lines at the company.
+fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, company: Company, key: Secret, in_the_way: InTheWay) -> Result<WriteReport, Words> {
     let Company::Other(id) = company else {
         let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
-        return CloudflareWriter { client: &client, replace_conflicts: replace }.write(wanted);
+        return CloudflareWriter { client: &client, in_the_way }.write(wanted);
     };
     let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
     let pace = SystemPace;
     let api = providers::connect(id, &key, &Site::Production, http, &pace, limits.clone())?;
-    ProviderWriter { api: api.as_ref(), replace_conflicts: replace }.write(wanted)
+    ProviderWriter { api: api.as_ref(), in_the_way }.write(wanted)
 }
 
 /// Writes with the key that `from` names. The saved token is read only now, and the keychain may hold another one than when the card was
 /// checked: it is checked once more first. Blocking: a worker calls it.
-pub(crate) fn write_from(http: &dyn Transport, keyring: &dyn KeyringStore, limits: &Limits, wanted: &Wanted, company: Company, from: KeyFrom, replace: bool) -> Result<WriteReport, Words> {
+pub(crate) fn write_from(http: &dyn Transport, keyring: &dyn KeyringStore, limits: &Limits, wanted: &Wanted, company: Company, from: KeyFrom, in_the_way: InTheWay) -> Result<WriteReport, Words> {
     let key = match from {
         KeyFrom::Typed(key) => key,
         KeyFrom::Saved(_) => {
@@ -358,7 +358,7 @@ pub(crate) fn write_from(http: &dyn Transport, keyring: &dyn KeyringStore, limit
             key
         }
     };
-    write(http, limits, wanted, company, key, replace)
+    write(http, limits, wanted, company, key, in_the_way)
 }
 
 /// What a check of the key found: the domain's zone, or why not.
@@ -427,7 +427,7 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
     let ready = may_write(view);
     // the next step is the button: the key is tried first, then the lines are written
     let check = again("workspace-cf-check", "azworkspace-cf-check", Act::CfCheck(domain.clone())).held_while(running, BUSY);
-    let write = Command::new("workspace-cf-write", "azworkspace-cf-write", "add", Act::CfWrite { domain: domain.clone(), replace: false })
+    let write = Command::new("workspace-cf-write", "azworkspace-cf-write", "add", Act::CfWrite { domain: domain.clone(), in_the_way: InTheWay::Leave })
         .held_while(!ready, "azworkspace-cf-need-check")
         .held_while(running, BUSY);
     let list = if ready { list.main(write).with(check) } else { list.main(check).with(write) };
@@ -468,7 +468,10 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
                     &t_args("azworkspace-cf-conflicts", &[("count", Arg::from(done.conflicts.len())), ("names", Arg::from(names_of(&done.conflicts)))]),
                 ));
                 out.push(muted(&t("azworkspace-cf-replace-note")));
-                out.push(controls(vec![button(app, "azworkspace-cf-replace", "workspace-cf-replace", Act::CfWrite { domain: domain.clone(), replace: true })]));
+                out.push(controls(vec![button(app, "azworkspace-cf-replace", "workspace-cf-replace", Act::CfWrite { domain: domain.clone(), in_the_way: InTheWay::Replace })]));
+            }
+            if !done.held.is_empty() {
+                out.push(line("workspace-cf-held", Level::Ok, &t_args("azworkspace-cf-held", &[("names", Arg::from(names_of(&done.held)))])));
             }
             for note in &report.notes {
                 out.push(line("workspace-cf-note", Level::Warn, &ws_look::say(note)));

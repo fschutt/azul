@@ -8,7 +8,7 @@ final class AzlLaravel implements AzlApp
 
     private ?object $app = null;
 
-    public function open(string $do, array $values): AzlDb
+    public function open(string $do, array $values, callable $first): AzlDb
     {
         if (!is_file(__DIR__ . '/vendor/autoload.php') || !is_file(__DIR__ . '/bootstrap/app.php')) {
             throw new AzlEnd('the files of Laravel are not in the package (vendor/ belongs into it: composer install --no-dev)');

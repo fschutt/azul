@@ -7,9 +7,10 @@
 //! The model is the core crate's (`new_site`), the seam is `PagesBackend` (`make_site`, `new_password`). This file decides who acts and what is
 //! open. It reaches nothing but what [`Facts`] and the model give it (`screen`). A password is in the state only while its sheet lies open.
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use azworkspace_core::{
+    account_remove,
     admin_model::{Id, Workspace},
     databases::split_password,
     networks::NetworkKind,
@@ -195,6 +196,13 @@ pub(crate) struct Job {
     call: Call,
 }
 
+/// A job with the home folder of the window it comes from.
+#[derive(Clone)]
+pub(crate) struct Work {
+    pub(crate) home: PathBuf,
+    pub(crate) job: Job,
+}
+
 #[derive(Clone)]
 enum Call {
     Make { plan: MakePlan, form: NewSite, secrets: MakeSecrets },
@@ -210,7 +218,29 @@ pub(crate) enum Answer {
     Password { plan: PasswordPlan, admin_url: String, result: Result<MadePassword, PagesError>, at: u64 },
 }
 
-/// Runs `job`. Blocking: a worker calls it.
+impl Job {
+    /// The answer of a job that was not begun.
+    fn not_begun(self, why: PagesError) -> Answer {
+        let at = azul_appkit::update::unix_now();
+        match self.call {
+            Call::Make { plan, form, .. } => Answer::Made { plan, form, result: Err(why), at },
+            Call::Password { plan, admin_url } => Answer::Password { plan, admin_url, result: Err(why), at },
+        }
+    }
+}
+
+/// Runs the job of `work`, and lets no other window of this computer remove an account meanwhile: the page of the new site and the password that
+/// is shown once would have no workspace to go to. Blocking: a worker calls it.
+pub(crate) fn run_in_turn(work: Work, wait: Duration, emit: &mut dyn FnMut(Answer)) -> Answer {
+    let Work { home, job } = work;
+    match account_remove::turn(&home, wait) {
+        Ok(_turn) => run(job, emit),
+        Err(error) if error.is_busy() => job.not_begun(PagesError::Refused(Words::new("azworkspace-other-window"))),
+        Err(error) => job.not_begun(PagesError::Failed(format!("{}: {error}", home.display()))),
+    }
+}
+
+/// Runs `job`. Blocking.
 pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
     let backend = job.backend.as_ref();
     match job.call {

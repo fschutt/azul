@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cloudflare::{Cloudflare, Written},
+    cloudflare::{Cloudflare, InTheWay, Written},
     dns_records::{checklist, mail_records, page_records, zone_text, ChecklistRow, Expected, MailSpec},
     domain_connect::{apply_url, mail_variables, page_variables, ApplyRequest, ProviderSettings, Service, SignatureOrder, UrlSigner},
     words::{Outcome, Words},
@@ -91,8 +91,7 @@ pub trait DnsWriter {
 /// The app writes with the user's Cloudflare token.
 pub struct CloudflareWriter<'a> {
     pub client: &'a Cloudflare<'a>,
-    /// Replace records of the user that are in the way of ours (the user said so).
-    pub replace_conflicts: bool,
+    pub in_the_way: InTheWay,
 }
 
 impl DnsWriter for CloudflareWriter<'_> {
@@ -105,7 +104,7 @@ impl DnsWriter for CloudflareWriter<'_> {
         if zone.status != "active" {
             return Err(Words::new("azworkspace-cf-zone-pending").arg("domain", &wanted.zone).arg("status", &zone.status));
         }
-        let written = self.client.apply(&zone.id, &wanted.records, self.replace_conflicts)?;
+        let written = self.client.apply(&zone.id, &wanted.records, self.in_the_way)?;
         Ok(WriteReport { kind: WriterKind::Cloudflare, written, handoff: Handoff::Nothing, notes: Vec::new() })
     }
 }
