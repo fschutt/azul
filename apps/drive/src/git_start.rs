@@ -121,6 +121,46 @@ pub(crate) fn may_start(dir: &Path, synced: &[PathBuf], line: &str, words: Words
     Ok(())
 }
 
+/// The commands of git that start a hook: `pre-commit`, `pre-push`, `post-checkout`.
+static WITH_HOOKS: &[&str] =
+    &["am", "checkout", "cherry-pick", "commit", "merge", "pull", "push", "rebase", "revert", "switch", "worktree"];
+
+/// What becomes of the hooks of a repository. git in the command bar starts none, because another member can have written them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hooks {
+    /// The line starts git without a command that has hooks, or the repository has none.
+    NoneMissed,
+    /// There can be some, and they do not run. A commit without its `pre-commit` is a surprise, so the bar says it.
+    LeftOut,
+}
+
+/// Whether `start` in `dir` leaves hooks out that the person has. It reads files, so it is asked on a worker thread, after [`may_start`].
+pub(crate) fn hooks_of(dir: &Path, start: &Start) -> Hooks {
+    let commands = match start {
+        Start::Line(line, Words::Typed) => typed_commands(line),
+        Start::Line(_, Words::Ours) | Start::Git(_) => return Hooks::NoneMissed,
+    };
+    if !commands.iter().any(|command| WITH_HOOKS.contains(command)) {
+        return Hooks::NoneMissed;
+    }
+    let Ok(repository) = Repository::around(dir) else {
+        return Hooks::NoneMissed;
+    };
+    // husky and the like name a folder of their own in the settings of the repository
+    if repository.settings.last("core", None, "hookspath").is_some() {
+        return Hooks::LeftOut;
+    }
+    match std::fs::read_dir(repository.place.common.join("hooks")) {
+        // `git init` puts samples there, and git runs none of them
+        Ok(mut files) => {
+            let is_a_hook = |file: std::io::Result<std::fs::DirEntry>| file.map_or(true, |file| !file.file_name().to_string_lossy().ends_with(".sample"));
+            if files.any(is_a_hook) { Hooks::LeftOut } else { Hooks::NoneMissed }
+        }
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Hooks::NoneMissed,
+        Err(_) => Hooks::LeftOut,
+    }
+}
+
 /// The first word that the person typed behind each `git` of a line. `/git fetch` puts words of ours in between.
 fn typed_commands(line: &str) -> Vec<&str> {
     let ours: Vec<&str> = IN_A_TERMINAL.split_whitespace().skip(1).collect();

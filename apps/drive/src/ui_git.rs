@@ -59,7 +59,7 @@ use crate::{
     git_repo::{
         self, chip_text, filter_branches, short_id, Branch, Changes, RepoInfo, Stamp, Standing, SwitchPlan,
     },
-    git_start::{self, may_start, NoGit, Start, Words},
+    git_start::{self, may_start, Hooks, NoGit, Start, Words},
     hot_row, look, rank, ui_add_drive::everywhere, ui_command_bar, ui_find, with_state,
     DriveState,
 };
@@ -258,7 +258,7 @@ enum GitDone {
     MayStart {
         dir: PathBuf,
         start: Start,
-        result: Result<(), NoGit>,
+        result: Result<Hooks, NoGit>,
     },
 }
 
@@ -340,7 +340,7 @@ extern "C" fn git_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
             sync,
         },
         GitJob::Start { dir, synced, start } => GitDone::MayStart {
-            result: start.may_begin(&dir, &synced),
+            result: start.may_begin(&dir, &synced).map(|()| git_start::hooks_of(&dir, &start)),
             dir,
             start,
         },
@@ -416,7 +416,7 @@ extern "C" fn on_git_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             ui_command_bar::show_answer(s, "/status", dir, &answer);
         }
         GitDone::MayStart { dir, start, result } => match result {
-            Ok(()) => ui_command_bar::begin(&mut info, &handle, s, start, dir),
+            Ok(hooks) => ui_command_bar::begin(&mut info, &handle, s, start, dir, hooks),
             Err(why) => ui_command_bar::say(s, why.text()),
         },
     }
