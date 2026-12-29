@@ -555,10 +555,9 @@ impl TaskFiles {
             at.tasks.insert(id.clone(), book.tasks.len());
             // What was merged into the one that went is not in this one.
             self.known.starts_anew(&theirs.key());
-            let known = self.known.keys().chain(self.known.former_keys()).chain(self.known.deleted_keys());
-            let had: Vec<String> = known.filter(|k| id_in(k).as_deref() == Some(id.as_str())).map(str::to_string).collect();
-            for file in had {
-                self.known.starts_anew(&file);
+            // `at` is as old as this look. No file has come since, and one that went has nothing left to start anew.
+            for file in [&at.files, &at.former, &at.deleted].into_iter().filter_map(|names| names.get(&id)).flatten() {
+                self.known.starts_anew(file);
             }
             self.known.taken(&change.key);
             news.arrived.push(id);
@@ -852,6 +851,8 @@ struct Places {
     files: HashMap<String, Vec<String>>,
     /// The files each had before they were deleted elsewhere.
     former: HashMap<String, Vec<String>>,
+    /// The files each had before somebody deleted them here.
+    deleted: HashMap<String, Vec<String>>,
 }
 
 impl Places {
@@ -869,6 +870,7 @@ impl Places {
             tasks: book.tasks.iter().enumerate().map(|(i, t)| (t.id.clone(), i)).collect(),
             files: by_id(files.known.keys()),
             former: by_id(files.known.former_keys()),
+            deleted: by_id(files.known.deleted_keys()),
         }
     }
 }
