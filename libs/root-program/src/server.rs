@@ -1,5 +1,6 @@
 //! The work behind the orders.
 
+mod accounts;
 #[cfg(test)]
 pub(crate) mod bed;
 mod firewall;
@@ -245,6 +246,7 @@ impl Work for Root {
             Order::ClosePort { .. } => &[Right::Network],
             Order::SecurityUpdates => &[],
             Order::Mail(order) => mail::rights(order),
+            Order::Accounts(order) => accounts::rights(order),
         }
     }
 
@@ -264,6 +266,12 @@ impl Work for Root {
                 Carried::Done(done) => Carried::Done(Done::Mail(done)),
                 Carried::No(no) => Carried::No(No::Mail(no)),
                 Carried::Stopped { why, left } => Carried::Stopped { why: No::Mail(why), left },
+                Carried::NotSeen => Carried::NotSeen,
+            },
+            Order::Accounts(order) => match accounts::carry_out(order, self, desk) {
+                Carried::Done(done) => Carried::Done(Done::Accounts(done)),
+                Carried::No(no) => Carried::No(No::Accounts(no)),
+                Carried::Stopped { why, left } => Carried::Stopped { why: No::Accounts(why), left },
                 Carried::NotSeen => Carried::NotSeen,
             },
         }

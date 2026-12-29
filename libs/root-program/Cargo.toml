@@ -21,6 +21,7 @@ azlin-crypto = { path = "../crypto" }
 azlin-known = { path = "../known" }
 azlin-run-program = { path = "../run-program" }
 base64 = "0.22"
+libc = "0.2"
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 

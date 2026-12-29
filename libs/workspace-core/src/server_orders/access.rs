@@ -12,10 +12,10 @@ use std::collections::BTreeSet;
 use azlin_orders::Ended;
 use azlin_root::{
     mail::{
-        ways::{Found, Kind, Lock, Mailbox, Next, Sends, Shown, Way, WholeServer},
+        ways::{Found, Kind, Lock, Mailbox, Next, Sends, Way, WholeServer},
         Address, Done, Locked, No, Order,
     },
-    Seen as Read,
+    Seen as Read, Shown,
 };
 
 use super::{Known, OwnedServer, Rng, Sent};

@@ -68,3 +68,23 @@ fn a_port_that_cannot_be_found_is_not_guessed() {
     assert_eq!(way_in_above(machine("session-no-socket", &[LISTENS_2222, OURS], &[]).path(), 4720), Read::NotKnown(Why::NoAnswer));
     assert_eq!(way_in_above(machine("session-console", &[], &[]).path(), 1), Read::NotThere);
 }
+
+#[test]
+fn who_signed_in_is_the_user_of_the_nearest_process_of_sshd() {
+    let room = machine("session-user", &[], &[]);
+    let user = |number: u32, user: u32| fs::write(room.join(format!("{number}/status")), format!("State:\tS (sleeping)\nUid:\t{user}\t{user}\t{user}\t{user}\n")).unwrap();
+    user(4711, 0);
+    // root: sshd (700), the connection (4711), sh (4720)
+    assert_eq!(came_by_above(room.path(), 4720), Read::Known(CameBy { process: 4711, user: 0 }));
+    // ben, with sudo: the connection has a second process below it, which runs as ben
+    for (number, program, parent) in [(4712, "sshd-session", 4711), (4720, "sudo", 4712)] {
+        fs::create_dir_all(room.join(number.to_string())).unwrap();
+        fs::write(room.join(format!("{number}/stat")), format!("{number} ({program}) S {parent} 1 1 0 -1 1 1 2 3 4 5 6 7 8 20 0 1 0 500 1 2\n")).unwrap();
+    }
+    user(4712, 1001);
+    assert_eq!(came_by_above(room.path(), 4720), Read::Known(CameBy { process: 4711, user: 1001 }));
+    // nobody guesses
+    fs::remove_file(room.join("4712/status")).unwrap();
+    assert_eq!(came_by_above(room.path(), 4720), Read::NotKnown(Why::NoAnswer));
+    assert_eq!(came_by_above(room.path(), 1), Read::NotThere);
+}

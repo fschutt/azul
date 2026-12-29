@@ -2,10 +2,12 @@
 
 #![allow(unsafe_code)]
 
-use std::{fs::File, io, os::fd::AsRawFd as _, time::Duration};
+use std::{fs::File, io, os::fd::AsRawFd as _, thread, time::Duration};
 
 use azlin_known::{Read, Why};
 use serde::{Deserialize, Serialize};
+
+use super::{processes::Signal, Account};
 
 /// A moment, in milliseconds since the machine was started. It goes on while the machine sleeps, and nobody can set it, as they can the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -163,6 +165,125 @@ pub fn keep_only(rights: &[Right]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, format!("only Linux can keep the rights {wanted:#x} and give up the others")))
 }
 
+/// Does `work` with the rights of another account. A file that a program of that account cannot open does not open for `work` either.
+///
+/// Root follows a link wherever it leads, so root must not open a file in a folder in which somebody else can write. As the owner of the folder it can:
+/// a link in it leads only to what the owner can open anyway.
+///
+/// The kernel counts these rights for each thread, so `work` has a thread of its own, and no other thread changes. It is not in the additional groups of
+/// the account.
+///
+/// Not known when the kernel refused it. `work` was not begun then. That is also the answer for root itself, because a caller that names root by mistake
+/// would follow such links as root.
+pub fn as_account<T: Send>(account: Account, work: impl FnOnce() -> T + Send) -> Read<T> {
+    if account.user == 0 {
+        return Read::NotKnown(Why::Refused);
+    }
+    let changed = move || -> io::Result<T> {
+        // a test runs as one user, and has files of that user only
+        if account.user != user() {
+            become_account(account)?;
+        }
+        Ok(work())
+    };
+    thread::scope(|scope| match thread::Builder::new().spawn_scoped(scope, changed) {
+        Ok(thread) => match thread.join() {
+            Ok(Ok(done)) => Read::Known(done),
+            Ok(Err(error)) => failed(&error),
+            Err(panic) => std::panic::resume_unwind(panic),
+        },
+        Err(error) => failed(&error),
+    })
+}
+
+fn failed<T>(error: &io::Error) -> Read<T> {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => Read::NotKnown(Why::Refused),
+        kind => Read::NotKnown(Why::Failed(kind)),
+    }
+}
+
+/// This thread acts as `account` until it ends. When its user is no longer root, the kernel takes the rights from it that open the files of others.
+#[cfg(target_os = "linux")]
+fn become_account(account: Account) -> io::Result<()> {
+    // the functions of libc with these names change all threads of a process, the calls of the kernel only this one
+    let (group, user, stays) = (libc::c_long::from(account.group), libc::c_long::from(account.user), libc::c_long::from(-1_i32));
+    // SAFETY: plain numbers. The empty list of groups is not read.
+    unsafe {
+        done(libc::syscall(libc::SYS_setgroups, 0_usize, std::ptr::null::<libc::gid_t>()))?;
+        done(libc::syscall(libc::SYS_setresgid, stays, group, stays))?;
+        done(libc::syscall(libc::SYS_setresuid, stays, user, stays))?;
+        if libc::syscall(libc::SYS_geteuid) == user && libc::syscall(libc::SYS_getegid) == group { Ok(()) } else { Err(io::ErrorKind::PermissionDenied.into()) }
+    }
+}
+
+/// # Errors
+///
+/// Always: only Linux counts the user for each thread.
+#[cfg(not(target_os = "linux"))]
+fn become_account(account: Account) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, format!("only Linux can do something as user {} on one thread", account.user)))
+}
+
+#[cfg(target_os = "linux")]
+fn done(answer: libc::c_long) -> io::Result<()> {
+    if answer == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// A process that this program holds on to. While it does, a signal reaches this process or nobody, also when the process ends and its number goes to
+/// another one.
+#[cfg(target_os = "linux")]
+pub(crate) struct Held(std::os::fd::OwnedFd);
+
+/// [`Read::NotThere`] when there is no process with this number.
+#[cfg(target_os = "linux")]
+pub(crate) fn hold(number: u32) -> Read<Held> {
+    use std::os::fd::FromRawFd as _;
+    // SAFETY: plain numbers. The kernel gives a new handle, which belongs to nobody else.
+    let handle = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::c_long::from(number), 0) };
+    match i32::try_from(handle) {
+        // SAFETY: as above
+        Ok(handle) if handle >= 0 => Read::Known(Held(unsafe { std::os::fd::OwnedFd::from_raw_fd(handle) })),
+        Ok(_) | Err(_) => gone_or_failed(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Held {
+    pub(crate) fn signal(&self, signal: Signal) -> Read<()> {
+        let signal = match signal {
+            Signal::End => libc::SIGTERM,
+            Signal::Kill => libc::SIGKILL,
+        };
+        // SAFETY: a handle that is open, plain numbers, and no more about the signal.
+        match unsafe { libc::syscall(libc::SYS_pidfd_send_signal, self.0.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0) } {
+            0 => Read::Known(()),
+            _ => gone_or_failed(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn gone_or_failed<T>() -> Read<T> {
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) { Read::NotThere } else { failed(&error) }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct Held(std::convert::Infallible);
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn hold(_number: u32) -> Read<Held> {
+    Read::NotKnown(Why::Failed(io::ErrorKind::Unsupported))
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Held {
+    pub(crate) fn signal(&self, _signal: Signal) -> Read<()> {
+        match self.0 {}
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn now() -> Read<Moment> {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -182,10 +303,14 @@ pub fn now() -> Read<Moment> {
 }
 
 /// The moment that `/proc` writes as this number of clock ticks.
-pub(crate) fn of_ticks(ticks: u64) -> Read<Moment> {
+pub fn of_ticks(ticks: u64) -> Read<Moment> {
     // SAFETY: the call reads one number of the system.
     match u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }) {
         Ok(0) | Err(_) => Read::NotKnown(Why::Unreadable),
         Ok(second) => Read::Known(Moment(ticks.saturating_mul(1000) / second)),
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "kernel_test.rs"]
+mod kernel_test;

@@ -128,7 +128,8 @@ impl OwnedServer<'_> {
             | No::IsSsh
             | No::NotLockedDown
             | No::Updates(_)
-            | No::Mail(_) => self.refused(&no),
+            | No::Mail(_)
+            | No::Accounts(_) => self.refused(&no),
         }
     }
 
@@ -201,7 +202,7 @@ impl OwnedServer<'_> {
     pub fn look_around(&self, known: &mut Known, rng: &mut dyn Rng) -> Outcome<Around> {
         match self.done(self.with(|sender| sender.own(known, Order::LookAround, &[], rng)), |no| self.of_no(no))? {
             Done::Around(around) => Ok(around),
-            Done::LockedDown { .. } | Done::PortOpen { .. } | Done::PortClosed | Done::UpdatesOn | Done::Mail(_) => Err(self.no_answer()),
+            Done::LockedDown { .. } | Done::PortOpen { .. } | Done::PortClosed | Done::UpdatesOn | Done::Mail(_) | Done::Accounts(_) => Err(self.no_answer()),
         }
     }
 
@@ -232,7 +233,7 @@ impl OwnedServer<'_> {
     pub fn security_updates(&self, known: &mut Known, rng: &mut dyn Rng) -> Outcome<()> {
         match self.done(self.with(|sender| sender.own(known, Order::SecurityUpdates, &[], rng)), |no| self.of_no(no))? {
             Done::UpdatesOn => Ok(()),
-            Done::Around(_) | Done::LockedDown { .. } | Done::PortOpen { .. } | Done::PortClosed | Done::Mail(_) => Err(self.no_answer()),
+            Done::Around(_) | Done::LockedDown { .. } | Done::PortOpen { .. } | Done::PortClosed | Done::Mail(_) | Done::Accounts(_) => Err(self.no_answer()),
         }
     }
 }

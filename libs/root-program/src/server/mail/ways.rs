@@ -19,10 +19,10 @@ use super::{
 };
 use crate::{
     mail::{
-        ways::{EndedWays, Found, Id, Kind, Lock, Mailbox, Mailboxes, Next, Registered, Sender, Sends, Shown, Way, WholeServer},
+        ways::{EndedWays, Found, Id, Kind, Lock, Mailbox, Mailboxes, Next, Registered, Sender, Sends, Way, WholeServer},
         Done, Mark, No,
     },
-    Seen,
+    Seen, Shown,
 };
 
 /// How many mailboxes one answer has at most.

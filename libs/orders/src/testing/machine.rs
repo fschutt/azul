@@ -23,7 +23,7 @@ use crate::{
     server::{
         claim,
         kernel::{self, Limit, Moment, Right},
-        order, put_back, Answer, Attachment, Boot, Content, Fails, Home, Machine, NoTimer, Place, Work,
+        order, put_back, Answer, Attachment, Boot, CameBy, Content, Fails, Home, Machine, NoTimer, Place, Work,
     },
     Act, Claim, ClaimEnded, Claimed, Digest, Ended, Number, OrderSet, OwnerKey, Refusal, ServerId,
 };
@@ -42,6 +42,7 @@ pub struct Fake {
     pub now: Cell<Read<Moment>>,
     pub connected: Cell<Read<Moment>>,
     pub way_in: RefCell<Read<BTreeSet<u16>>>,
+    pub came_by: Cell<Read<CameBy>>,
     pub file: RefCell<Vec<u8>>,
     pub timer: Cell<Result<(), NoTimer>>,
     /// What the check of a new program says.
@@ -66,6 +67,7 @@ impl Bed {
             now: Cell::new(Read::Known(Moment(1_000_000))),
             connected: Cell::new(Read::Known(Moment(999_000))),
             way_in: RefCell::new(Read::Known(BTreeSet::from([22]))),
+            came_by: Cell::new(Read::Known(CameBy { process: 4711, user: 0 })),
             file: RefCell::new(b"the program".to_vec()),
             timer: Cell::new(Ok(())),
             says: RefCell::new(Err(Fails::NotStarted)),
@@ -118,6 +120,10 @@ impl Machine for Fake {
 
     fn way_in(&self) -> Read<BTreeSet<u16>> {
         self.way_in.borrow().clone()
+    }
+
+    fn came_by(&self) -> Read<CameBy> {
+        self.came_by.get()
     }
 
     fn own_file(&self) -> Read<Zeroizing<Vec<u8>>> {

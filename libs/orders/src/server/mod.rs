@@ -24,6 +24,7 @@ mod home;
 pub mod kernel;
 mod machine;
 mod place;
+pub mod processes;
 mod serve;
 mod session;
 pub mod sockets;
@@ -41,10 +42,11 @@ use azul_crypto::rng::OsRng;
 
 pub use accounts::{account, Account};
 pub use home::{Attachment, Home};
-pub use kernel::{Moment, Right};
+pub use kernel::{as_account, Moment, Right};
 pub use machine::{system_path, system_program, Boot, Fails, Machine, NoTimer, Real};
 pub use place::{Content, Place};
 pub use serve::{check, claim, order, undo as put_back, Answer, Carried, CarriedBy, Desk, FileOf, Work};
+pub use session::CameBy;
 pub use undo::{Again, NoUndo, NotAgain, NotChanged, Undoable};
 
 use crate::{answer_line, OrderSet, Refusal};
