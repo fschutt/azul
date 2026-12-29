@@ -142,6 +142,19 @@ pub enum Told {
     LocksByItself,
 }
 
+/// Whose the keys are that an earlier version kept without the name of an account: SSH keys, the access to Cloudflare and to providers.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OldKeys {
+    /// This computer never knew more than one account: they are its.
+    #[default]
+    OfTheOnlyAccount,
+    /// The person says whose they are. Example: Anna's account was removed, and Ben is the only one left. Her SSH keys are still in the keyring, and
+    /// they do not become his because he signs in next.
+    NeedAnAnswer,
+}
+
 /// The accounts, the one that was used last first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountsHere {
@@ -150,11 +163,13 @@ pub struct AccountsHere {
     /// What was said already.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     told: BTreeSet<Told>,
+    #[serde(default)]
+    old_keys: OldKeys,
 }
 
 impl Default for AccountsHere {
     fn default() -> AccountsHere {
-        AccountsHere { header: Header::plain(Kind::File, VERSION), accounts: Vec::new(), told: BTreeSet::new() }
+        AccountsHere { header: Header::plain(Kind::File, VERSION), accounts: Vec::new(), told: BTreeSet::new(), old_keys: OldKeys::default() }
     }
 }
 
@@ -180,6 +195,9 @@ impl AccountsHere {
                     here.know(&file, &account::own_entry(&id), false, true);
                 }
             }
+        }
+        if here.accounts.len() > 1 {
+            here.old_keys = OldKeys::NeedAnAnswer;
         }
         here
     }
@@ -278,6 +296,9 @@ impl AccountsHere {
     /// This computer knows `account`, whose key is the entry `entry` and whose workspace is the home folder, or one of its own (`is_apart`).
     /// What was noted of it stays.
     pub fn know(&mut self, account: &AccountFile, entry: &str, made_here: bool, is_apart: bool) {
+        if self.accounts.iter().any(|known| known.id() != account.key_id()) {
+            self.old_keys = OldKeys::NeedAnAnswer;
+        }
         // an entry holds one key: whoever was noted under it is not there any more
         self.accounts.retain(|known| known.entry != entry || known.id() == account.key_id());
         for other in self.accounts.iter_mut().filter(|other| !is_apart && other.id() != account.key_id()) {
@@ -343,6 +364,16 @@ impl AccountsHere {
         if let Some(known) = self.get_mut(id) {
             known.labelled = name;
         }
+    }
+
+    /// Whose the keys without the name of an account are ([`OldKeys`]).
+    pub const fn old_keys(&self) -> OldKeys {
+        self.old_keys
+    }
+
+    /// From now on the person says whose they are, also when there is one account: it was made a moment ago, so what was here before is not its.
+    pub fn asks_whose_the_old_keys_are(&mut self) {
+        self.old_keys = OldKeys::NeedAnAnswer;
     }
 
     /// This computer forgets the account `id`.

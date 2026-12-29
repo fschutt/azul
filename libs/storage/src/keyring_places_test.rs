@@ -162,6 +162,7 @@ fn what_belongs_to_an_account_says_whose_it_is() {
         assert_eq!(is_steady(&anna), is_steady(name), "{name}");
         let older = older_entry_of(ANNA, name);
         assert_eq!(place_of(&older).map(|place| (place.service, place.label)), Some((service, format!("{label}, older"))), "{name}");
+        assert_eq!((account_of(&anna), account_of(&older), account_of(name)), (Some(ANNA), Some(ANNA), None), "{name}");
         // a name that says whose it is stays as it is
         assert_eq!((entry_of(BEN, &anna), account_key(&anna)), (anna.clone(), None), "{name}");
     }

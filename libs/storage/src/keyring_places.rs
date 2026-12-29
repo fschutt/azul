@@ -266,6 +266,12 @@ pub fn entry_of(account: &str, name: &str) -> String {
     }
 }
 
+/// The id of the account in the name of the entry `entry`; `None`: no account is in front of it.
+#[must_use]
+pub fn account_of(entry: &str) -> Option<&str> {
+    entry.strip_prefix(OF_ACCOUNT)?.split_once('/').map(|(id, _)| id)
+}
+
 /// The entry for an older key that comes to the account `account` when its [`entry_of`] holds a newer one of the same name. No program reads it:
 /// it is there so that the key is not lost.
 #[must_use]
