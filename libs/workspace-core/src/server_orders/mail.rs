@@ -59,7 +59,7 @@ fn ended(address: &str, renewed: &Renewed) -> EndedSignIns {
 }
 
 impl OwnedServer<'_> {
-    fn mail(&self, known: &mut Known, order: Order, rng: &mut dyn Rng) -> SentMail {
+    pub(super) fn mail(&self, known: &mut Known, order: Order, rng: &mut dyn Rng) -> SentMail {
         self.with(|sender| sender.own(known, azlin_root::Order::Mail(order), &[], rng))
     }
 
@@ -88,7 +88,7 @@ impl OwnedServer<'_> {
     }
 
     /// What the mail server did. An answer to another question is none.
-    fn mail_done(&self, address: &str, sent: SentMail) -> Outcome<Done> {
+    pub(super) fn mail_done(&self, address: &str, sent: SentMail) -> Outcome<Done> {
         match self.done(sent, |no| self.of_mail_no(address, no))? {
             azlin_root::Done::Mail(done) => Ok(done),
             azlin_root::Done::Around(_)

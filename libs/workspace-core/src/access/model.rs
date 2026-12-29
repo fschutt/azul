@@ -462,6 +462,16 @@ pub(crate) fn outside_name(text: &str) -> String {
     crate::mesh::clean_text(text, 120)
 }
 
+/// The lines for [`Seen::outside`]. When there are too many, the last one says how many more there are.
+pub(crate) fn outside_names(mut lines: Vec<String>) -> Vec<String> {
+    if lines.len() > MAX_OUTSIDE {
+        let more = lines.len() - MAX_OUTSIDE;
+        lines.truncate(MAX_OUTSIDE);
+        lines.push(format!("+{more}"));
+    }
+    lines.iter().map(|line| outside_name(line)).collect()
+}
+
 /// How a step stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StepState {

@@ -10,6 +10,7 @@
 //! let locked = server.lock_down(&mut known, open, &mut OsRng, &mut std::thread::sleep)?;
 //! ```
 
+pub mod access;
 pub mod mail;
 
 use std::{collections::BTreeSet, fmt::Debug, time::Duration};
