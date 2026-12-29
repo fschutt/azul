@@ -456,7 +456,7 @@ fn a_saved_token_that_was_replaced_while_the_write_waited_is_checked_before_the_
     let keyring = ws.services.keyring.as_ref();
     let write = |token: &str| {
         keyring.set(&entry, token).expect("the keyring of the sample");
-        write_from(&net, keyring, &Limits::default(), &wanted, Company::Cloudflare, KeyFrom::Saved(ws.saved_tokens), false)
+        write_from(&net, keyring, &Limits::default(), &wanted, Company::Cloudflare, KeyFrom::Saved(ws.saved_tokens), InTheWay::Leave)
     };
     assert_eq!(write("old-token-0123456789").expect_err("a token that has run out").key, "azworkspace-cf-token-inactive");
     assert!(sim.records(&zone).is_empty(), "nothing was written with it");
