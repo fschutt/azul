@@ -151,11 +151,12 @@ impl LateLook {
     }
 }
 
-/// What the folder is. A project deeper in it makes no website of it: a folder of projects is none.
+/// What the folder is. A project deeper in it makes no website of it: a folder of projects is none. With an `azproxy.json` beside it the folder is one
+/// already, and the one project in it says how it is made: Sphinx keeps its pages in `source/`.
 pub(crate) fn look(folder: &Path) -> Look {
     let has_site_file = sitefile::present(folder);
     let at_the_top = match walk(folder, CAPS).map(|tree| recognise(&tree)) {
-        Ok(Recognised::Known(project)) if project.folder.is_empty() => Look::Site(project.framework),
+        Ok(Recognised::Known(project)) if project.folder.is_empty() || (has_site_file && project.framework != Framework::StaticHtml) => Look::Site(project.framework),
         Ok(Recognised::Several(projects)) if projects.iter().any(|project| project.folder.is_empty()) => Look::Unnamed,
         Ok(Recognised::Known(_) | Recognised::Several(_) | Recognised::None(_)) => Look::NoWebsite,
         Err(_) => Look::Unreadable,

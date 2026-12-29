@@ -45,6 +45,8 @@ fn a_folder_of_projects_and_a_folder_of_letters_are_no_websites() {
 fn finished_pages_and_a_folder_with_its_site_file_are_websites() {
     assert_eq!(of_files(&[("index.html", "<h1>Hello</h1>"), ("style.css", "")]), Look::Site(Framework::StaticHtml));
     assert_eq!(of_files(&[("azproxy.json", "{}"), ("app/index.php", "<?php")]), Look::Unnamed);
+    // the pages in a folder of an app are not the app
+    assert_eq!(of_files(&[("azproxy.json", "{}"), ("index.php", "<?php"), ("docs/index.html", "<h1>Help</h1>")]), Look::Unnamed);
 }
 
 /// A finished site of many pages: the names at the top say what it is.
@@ -127,19 +129,20 @@ fn a_disk_that_is_gone_holds_four_looks_and_the_next_folder_has_its_turn_after_t
 
 #[test]
 fn the_open_folder_and_the_selected_one_are_told_apart() {
+    let _words = crate::l10n::in_english();
     let tmp = TempDir::new("azdrive-site-state");
     let sandbox = Some(tmp.0.join("sandbox").to_string_lossy().into_owned());
     let mut s = crate::scene::DriveScene { sandbox, ..Default::default() }.into_state().unwrap_or_else(|why| panic!("no state: {why}"));
     let home = s.local_root(s.slot_index(HOME_ID).unwrap()).unwrap();
     put(&home, &[("site/index.html", "<h1>Hello</h1>"), ("site/news/hugo.toml", "title = \"a\""), ("site/news/content/a.md", "a"), ("site/letters/a.txt", "a")]);
     let see = |s: &mut DriveState, which: Which| assert!(super::see(s, which, LONG, at).is_none());
-    let html = Known::Seen(Found::only(Look::Site(Framework::StaticHtml)));
+    // finished pages beside the project of a tool: the person says which one is meant
+    let site = Known::Seen(Found::only(Look::Unnamed));
     s.place = Place::folder(HOME_ID, "site/");
     assert_eq!((of(&s), offer(&s)), (Known::NotLooked, Offer::Package));
     see(&mut s, Which::Open);
-    assert_eq!(of(&s), html);
+    assert_eq!(of(&s), site);
     assert!(offer(&s).actions().contains(&Action::DeployToAzPages));
-    assert!(deploy_label(&s).contains(Framework::StaticHtml.name()));
     // a folder in it is selected: the entries are about that one
     let row = |name: &str| crate::browse::Entry { key: format!("site/{name}/"), name: name.to_string(), is_folder: true, size: None, modified: None, etag: None, known: true };
     s.entries = vec![row("letters"), row("news")];
@@ -147,13 +150,14 @@ fn the_open_folder_and_the_selected_one_are_told_apart() {
     assert_eq!(of(&s), Known::NotLooked, "what was seen of the open folder says nothing of the selected one");
     see(&mut s, Which::Selected);
     assert_eq!(of(&s), Known::Seen(Found::only(Look::Site(Framework::Hugo))));
+    assert!(deploy_label(&s).contains(Framework::Hugo.name()));
     s.selection.set(vec!["site/letters/".to_string()]);
     see(&mut s, Which::Selected);
     assert_eq!((of(&s), offer(&s)), (Known::Seen(Found::only(Look::NoWebsite)), Offer::Package));
     // two rows are no folder to deploy: the open one is taken
     s.selection.set(vec!["site/letters/".to_string(), "site/news/".to_string()]);
     see(&mut s, Which::Selected);
-    assert_eq!(of(&s), html);
+    assert_eq!(of(&s), site);
     // a whole drive is no website
     s.selection = crate::model::Selection::default();
     s.place = Place::folder(HOME_ID, "");
