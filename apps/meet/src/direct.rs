@@ -1,8 +1,9 @@
 //! Direct calls: one AzMeet reaches another by its iroh address, with no meetings service at any
 //! point (ARCHITECTURE.md, "Direct calls").
 //!
-//! The caller dials the other computer's address (its full ticket, or its bare endpoint id, found
-//! through the relay) and, once connected, says hello: its name and its own ticket. The callee
+//! The caller dials the other computer's address (its full ticket, its ticket with the relay and no
+//! IP addresses, or its bare endpoint id, which is found in the same network only) and, once
+//! connected, says hello: its name and its own ticket. The callee
 //! never takes the call by itself: it shows a prompt with the caller's name and sixteen safety
 //! words made from both endpoint ids, which the two people read to each other, and answers Accept
 //! or Decline. iroh's connection is end-to-end encrypted and authenticated by both endpoint ids, so
