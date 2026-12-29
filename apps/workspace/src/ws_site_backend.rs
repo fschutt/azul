@@ -303,7 +303,14 @@ impl SiteBackend for SampleSite {
         let number = |flag: &str| value(flag).parse::<u64>().unwrap_or(0);
         let answer = match words.first() {
             Some(&"set") => {
-                *set = json!({ "server": { "host": value("--host="), "port": number("--port="), "user": value("--user="), "from": value("--from=") }, "per_hour": number("--per-hour="), "previews": value("--previews=") });
+                // What is not said stays, as on a server.
+                let is_said = |flag: &str| words.iter().any(|word| word.starts_with(flag));
+                let old = if set.is_null() { json!({ "server": {} }) } else { set.clone() };
+                let text = |flag: &str, old: &Value| if is_said(flag) { json!(value(flag)) } else { old.clone() };
+                let amount = |flag: &str, old: &Value| if is_said(flag) { json!(number(flag)) } else { old.clone() };
+                let user = if is_said("--no-login") { json!("") } else { text("--user=", &old["server"]["user"]) };
+                let server = json!({ "host": text("--host=", &old["server"]["host"]), "port": amount("--port=", &old["server"]["port"]), "user": user, "from": text("--from=", &old["server"]["from"]) });
+                *set = json!({ "server": server, "per_hour": amount("--per-hour=", &old["per_hour"]), "previews": text("--previews=", &old["previews"]) });
                 json!({ "ok": true })
             }
             Some(&"off") => {

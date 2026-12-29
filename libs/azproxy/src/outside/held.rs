@@ -7,7 +7,10 @@ use azdrive_cli::tools::{
 };
 use serde_json::{json, Value};
 
-use crate::store::Store;
+use crate::{
+    lock::{self, Thing},
+    store::Store,
+};
 
 /// The versions that are kept, the ones with the newest mails, and for how long after the last one.
 const MOST_VERSIONS: usize = 16;
@@ -70,12 +73,14 @@ pub(super) fn read(store: &Store, now: u64) -> Result<Vec<Held>, Failure> {
     }
 }
 
-/// Counts one more mail of a version. A damaged file is begun anew, and that is said in the log. One call at a time.
+/// Counts one more mail of a version. A damaged file is begun anew, and that is said in the log. During an update two servers count for a moment, the
+/// one that ends and the new one: each waits for the other.
 ///
 /// # Errors
 ///
 /// The failure of the disk; what was counted before stays.
 pub(super) fn add(store: &Store, version: u64, to: &str, now: u64) -> Result<(), Failure> {
+    let _turn = lock::turn(store.root(), Thing::HeldMails, lock::OWN_NAME, lock::WAIT)?;
     let mut list = match kept(store, now)? {
         Kept::List(list) => list,
         Kept::Damaged => {
