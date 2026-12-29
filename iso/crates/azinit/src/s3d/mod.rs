@@ -20,6 +20,7 @@ pub mod leader_jobs;
 pub mod map;
 pub mod memory;
 pub mod meta;
+pub mod native;
 pub mod netops;
 pub mod node_token;
 pub mod offsite;
@@ -1950,8 +1951,8 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     let Started {
         settings: StoreSettings { node: mut cfg, .. },
         locks,
-        // the sockets of the door for `azlin/1`, and the line to init: both stay open while the node runs
-        handed: _handed,
+        handed,
+        // the line to init stays open while the node runs
         init,
     } = started;
     // A release build takes none of `[dev]`: no extra release keys, no short
@@ -1983,6 +1984,7 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
+    let door = native_door(handed.native, &node)?;
     disks::resume(&node);
     #[cfg(feature = "dev")]
     if let Some(what) = node
@@ -2015,7 +2017,13 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     tokio::time::sleep(Duration::from_millis(500)).await;
     // the requests already taken get their answers before Raft stops: a proposal after it would
     // answer 500 "raft stopped" (new writes are refused while draining)
-    if !node.stats.settle(SHUTDOWN_SETTLE).await {
+    let native = async {
+        if let Some(door) = door {
+            door.close(SHUTDOWN_SETTLE).await;
+        }
+    };
+    let (settled, ()) = tokio::join!(node.stats.settle(SHUTDOWN_SETTLE), native);
+    if !settled {
         log::warn!(
             "shutting down with {} S3 requests still being answered after {} s",
             node.stats.in_flight(),
@@ -2028,7 +2036,31 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     Ok(0)
 }
 
-/// How long a node that shuts down waits for the S3 requests it is answering.
+/// Opens the door for `azlin/1` on the sockets that init opened. None: node.toml has no `[native]`.
+fn native_door(
+    sockets: Vec<std::net::UdpSocket>,
+    node: &Node,
+) -> anyhow::Result<Option<native::door::Door>> {
+    if sockets.is_empty() {
+        return Ok(None);
+    }
+    let memory = azlin_proto::units::ByteSize::new(s3::limits::mem_total());
+    let settings = native::settings::Settings {
+        sockets,
+        limits: native::settings::Limits::for_memory(memory),
+    };
+    let tls = native::door::Tls {
+        provider: Arc::new(cluster::tls::hybrid_provider()),
+        exporter: azlin_mesh::proof::CLIENT_EXPORTER,
+    };
+    let prover = native::keys::OwnKeys::new(Arc::clone(node.net.me()));
+    let verbs = native::verbs::Verbs::default();
+    let door = native::door::open(settings, tls, prover, verbs)
+        .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
+    Ok(Some(door))
+}
+
+/// How long a node that shuts down waits for the requests it is answering.
 const SHUTDOWN_SETTLE: Duration = Duration::from_secs(10);
 
 async fn wait_for_shutdown() {
