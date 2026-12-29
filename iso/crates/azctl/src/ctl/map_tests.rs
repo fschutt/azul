@@ -1334,7 +1334,7 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
 
 /// `f` with the stand-in database holding generation 0 of the map key and a first epoch of
 /// cluster `eu1` signed with it; `f` gets the epoch.
-fn with_a_published_epoch<F, Fut>(dir: &std::path::Path, f: F)
+pub(super) fn with_a_published_epoch<F, Fut>(dir: &std::path::Path, f: F)
 where
     F: FnOnce(super::control::Ctl, ClusterMap) -> Fut,
     Fut: std::future::Future<Output = ()>,
@@ -1354,11 +1354,18 @@ where
             k.state = DiskState::In;
         }
         let first = d.map.clone();
-        map::publish(&ctl, &key.sign(&first).unwrap())
-            .await
-            .unwrap();
+        let row = key.sign(&first).unwrap();
+        map::publish(&ctl, &row).await.unwrap();
+        ctl.seen.change(|seen| seen.signed_map(&row)).await.unwrap();
         f(ctl, first).await
     });
+}
+
+/// `map key rotate --yes` with the root key at hand.
+async fn rotate(ctl: &super::control::Ctl) -> anyhow::Result<super::out::Action> {
+    let root = fixture::root();
+    let ask = map::NotSignedHere::Ask;
+    map::rotate(ctl, "trial", map::Root::Open(&root), ask, true, false).await
 }
 
 /// `map show` says what the draft on this computer changes, in the words of `map plan`: here one server is
@@ -1384,44 +1391,16 @@ fn map_show_lists_what_the_draft_changes_as_the_plan_does() {
     });
 }
 
-/// REVIEW28 WO-9: `map key rotate` (the command and the setup window each held a copy) signed the
-/// published map again with the new generation as its next epoch, published it, and kept no copy
-/// of it on this computer as `map apply` does for every epoch. A control database restored from an
-/// older export then lacked an epoch the servers hold, and the restore named it as lost. Through
-/// the setup window's entry, which shares the one `rotate_and_resign` with the command: the epoch
-/// is kept; a cluster with no map published has no epoch and keeps nothing.
+/// REVIEW28 WO-9: `map key rotate` signed the published map again with the new generation as its next epoch, and kept no copy of it on
+/// this computer as `map apply` does for every epoch. A control database restored from an older export then lacked an epoch the servers
+/// hold, and the restore named it as lost.
 #[test]
 fn wo_9_a_map_key_rotation_keeps_the_epoch_it_re_signed_with_the_new_key() {
     let dir = tempfile::tempdir().unwrap();
     with_a_published_epoch(dir.path(), |ctl, first| async move {
-        // a cluster with no map: a new generation, no epoch, nothing kept
-        let none = super::setup::map_key_rotate_with(
-            &ctl,
-            "trial",
-            "us1",
-            map::Root::Open(&fixture::root()),
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(none.result["gen"], 1);
-        assert!(none.result["resigned_epoch"].is_null(), "{:?}", none.result);
-        assert!(
-            !map::records_dir("trial").exists(),
-            "something was kept for an epoch that does not exist"
-        );
-        // a cluster with one: the next epoch, signed with generation 2, published and kept
-        let a = super::setup::map_key_rotate_with(
-            &ctl,
-            "trial",
-            "eu1",
-            map::Root::Open(&fixture::root()),
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(a.result["gen"], 2);
-        assert_eq!(a.result["resigned_epoch"], first.epoch + 1);
+        let a = rotate(&ctl).await.unwrap();
+        assert_eq!(a.result["gen"], 1);
+        assert_eq!(a.result["epochs"]["eu1"], first.epoch + 1);
         assert!(
             !a.warnings.iter().any(|w| w.contains("was not kept")),
             "{:?}",
@@ -1431,12 +1410,12 @@ fn wo_9_a_map_key_rotation_keeps_the_epoch_it_re_signed_with_the_new_key() {
             .await
             .unwrap()
             .expect("the re-signed epoch is published");
-        assert_eq!((row.epoch, row.key_gen), (first.epoch + 1, 2));
+        assert_eq!((row.epoch, row.key_gen), (first.epoch + 1, 1));
         let kept = map::kept_record("trial", "eu1", row.epoch)
             .expect("the re-signed epoch was published but not kept on this computer");
         assert_eq!(
             (kept.hash.as_str(), kept.sig.as_str(), kept.key_gen),
-            (row.hash.as_str(), row.sig.as_str(), 2)
+            (row.hash.as_str(), row.sig.as_str(), 1)
         );
     });
 }
@@ -1455,15 +1434,9 @@ fn wo_9_an_epoch_that_cannot_be_kept_is_a_warning_and_stands_published() {
             b"a file where the folder for the epochs should be",
         )
         .unwrap();
-        let a = super::setup::map_key_rotate_with(
-            &ctl,
-            "trial",
-            "eu1",
-            map::Root::Open(&fixture::root()),
-            false,
-        )
-        .await
-        .expect("a publish that happened is not undone by a copy that failed");
+        let a = rotate(&ctl)
+            .await
+            .expect("a publish that happened is not undone by a copy that failed");
         let epoch = first.epoch + 1;
         assert!(
             a.warnings
@@ -1934,6 +1907,8 @@ fn x_delta_ops_cmd_19_a_refused_publish_drops_its_copy_and_brings_back_the_earli
             .expect("published");
         let same_epoch = key.sign(&first).unwrap();
         assert_eq!(same_epoch.epoch, published.epoch, "setup: the same epoch");
+        // the look above kept a copy of the newest map
+        std::fs::remove_dir_all(map::records_dir("trial")).unwrap();
         // no record before: none after a refusal
         let e = map::publish_keeping(&ctl, "trial", &same_epoch)
             .await

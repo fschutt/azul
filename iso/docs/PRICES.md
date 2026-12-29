@@ -120,6 +120,8 @@ azctl money prices schedule --from-version 1 --to-version 2 --effective 2027-03-
 - Both signatures of the map key (Ed25519 and ML-DSA-87) have to hold. The payments service is told the name of the
   cluster's root key (`MAP_ROOT`) and takes the map keys in `map_keys` that this key vouches for. A dev cluster
   (loopback only) takes the root key that the first row names.
+- A price version counts as long as the map key that signed it: until a day after the next map key began. So
+  `azctl map key rotate` signs every version and every price change again. The prices stay the same.
 - The payments service never holds the map key, so neither a stolen payments secret nor a write to Turso can change a
   price. **Without a verified version nothing is sold**, and the `price_list` answer says `no_price_table`.
 

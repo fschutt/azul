@@ -1,0 +1,265 @@
+//! A new map key signs again what the operator has signed, and nothing that somebody else signed with the old one.
+
+use azlin_proto::args;
+use azlin_proto::placement::fixture;
+use azlin_proto::placement::map::ClusterMap;
+use azlin_proto::placement::sign::MapKey;
+use azlin_proto::prices::{self, Book, Ladder, SignedRow};
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use serde_json::Value;
+
+use azinit::util::now;
+
+use super::control::Ctl;
+use super::map::{self, Draft, NotSignedHere};
+use super::map_tests::with_a_published_epoch;
+use super::operator_card::{self, CardDoc, Words};
+use super::out::{self, Action};
+use super::prices::{insert_signed, signed_row};
+use super::signed_lists::ListKind;
+
+const DAY: i64 = 86_400;
+
+async fn rotate(ctl: &Ctl, answer: NotSignedHere<'_>, dry_run: bool) -> anyhow::Result<Action> {
+    let root = fixture::root();
+    map::rotate(ctl, "trial", map::Root::Open(&root), answer, true, dry_run).await
+}
+
+fn price_list(version: u64) -> Ladder {
+    let mut list = prices::seed("decided").expect("the seed");
+    list.version = version;
+    list.active_from = Some(0);
+    list
+}
+
+/// Server `id` joins on top of `map`, and `key` signs it: published past azctl, as a thief of the key does it.
+async fn thief_adds_server(ctl: &Ctl, key: &MapKey, map: &ClusterMap, id: u32) -> ClusterMap {
+    let mut next = map.successor(now());
+    let dc = next.servers[0].dc;
+    map::put_server(&mut next, fixture::server(id, dc)).expect("a server joins");
+    map::publish(ctl, &key.sign(&next).unwrap()).await.unwrap();
+    next
+}
+
+async fn price_rows(ctl: &Ctl) -> Vec<SignedRow> {
+    let sql = "select * from price_ladders order by version";
+    let rows = ctl.client.query(sql, vec![]).await.unwrap();
+    rows.iter().map(|r| signed_row(&r, "version")).collect()
+}
+
+/// The newest epoch and the generation that signed it.
+async fn newest(ctl: &Ctl) -> (u64, u32) {
+    let (row, _) = map::published(ctl, "trial", "eu1")
+        .await
+        .unwrap()
+        .expect("a map");
+    (row.epoch, row.key_gen)
+}
+
+/// The generations of the map keys that the card names for prices.
+fn price_generations(card: &CardDoc) -> Vec<Option<u64>> {
+    let card: Value = serde_json::from_str(&card.text).unwrap();
+    let body = STANDARD.decode(card["body"].as_str().unwrap()).unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let keys = body["price_keys"].as_array().expect("price keys");
+    keys.iter().map(|key| key["generation"].as_u64()).collect()
+}
+
+/// The hostile act: the map key was stolen, and the thief publishes a map in which his server 9 joins. The operator replaces the key.
+/// The rotation names server 9 and changes nothing before the operator has answered. His answer is for what he has read: when the
+/// thief adds server 10 in between, he is asked again. If he leaves the map out, the new key signs none of it.
+#[test]
+fn a_map_by_the_stolen_key_is_shown_before_the_new_key_signs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let old = map::map_key("trial").unwrap();
+        assert_eq!(newest(&ctl).await, (first.epoch, 0));
+        let his = thief_adds_server(&ctl, &old, &first, 9).await;
+        let key_gen = || map::own_card("trial").map(|card| card.gen);
+
+        let e = rotate(&ctl, NotSignedHere::Ask, false)
+            .await
+            .expect_err("nobody has read it");
+        assert_eq!(out::kind_of(&e), out::REFUSED);
+        assert!(format!("{e:#}").contains("server s9 joins"), "{e:#}");
+        assert_eq!((key_gen(), newest(&ctl).await), (Some(0), (his.epoch, 0)));
+        let trust = map::own_trust(&ctl, "trial").await.unwrap();
+        assert_eq!(trust.newest(), Some(0), "no new key was made");
+
+        let plan = rotate(&ctl, NotSignedHere::Ask, true).await.unwrap();
+        assert!(plan.text().contains("server s9 joins"), "{}", plan.text());
+        let read = plan.details["plan_hash"].as_str().unwrap();
+        let his = thief_adds_server(&ctl, &old, &his, 10).await;
+        let e = rotate(&ctl, NotSignedHere::Read(read), false)
+            .await
+            .expect_err("server s10 came later");
+        assert!(
+            format!("{e:#}").contains("changed after it was previewed"),
+            "{e:#}"
+        );
+        assert_eq!((key_gen(), newest(&ctl).await), (Some(0), (his.epoch, 0)));
+
+        let done = rotate(&ctl, NotSignedHere::LeaveOut, false).await.unwrap();
+        assert_eq!(done.result["epochs"], serde_json::json!({}));
+        assert!(
+            done.warnings.iter().any(|w| w.contains("ends in a day")),
+            "{:?}",
+            done.warnings
+        );
+        assert_eq!((key_gen(), newest(&ctl).await), (Some(1), (his.epoch, 0)));
+    });
+}
+
+/// The operator reads the plan and says that the map is right: another operator has published it from his computer. Then the new key
+/// signs it, and nobody is asked about it a second time.
+#[test]
+fn a_map_from_another_computer_is_signed_again_once_the_operator_has_read_it() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let key = map::map_key("trial").unwrap();
+        let second = thief_adds_server(&ctl, &key, &first, 9).await;
+        let plan = rotate(&ctl, NotSignedHere::Ask, true).await.unwrap();
+        let read = plan.details["plan_hash"].as_str().unwrap();
+        let done = rotate(&ctl, NotSignedHere::Read(read), false)
+            .await
+            .unwrap();
+        assert_eq!(done.result["epochs"]["eu1"], second.epoch + 1);
+        assert_eq!(newest(&ctl).await, (second.epoch + 1, 1));
+
+        let done = rotate(&ctl, NotSignedHere::Ask, false)
+            .await
+            .expect("it is known now");
+        assert_eq!(done.result["gen"], 2);
+        assert_eq!(newest(&ctl).await, (second.epoch + 2, 2));
+    });
+}
+
+/// `map apply` signs the published map as well, together with the draft on top of it. So the plan and the window show what that map
+/// changes, and a run with `--yes` and without the hash of a plan is refused.
+#[test]
+fn a_draft_on_a_map_from_elsewhere_shows_what_that_map_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let edit = |map: &ClusterMap| {
+            let mut draft = Draft::on(map, now());
+            draft.map.operator = "Nord".into();
+            map::save_draft("trial", &draft).unwrap();
+        };
+        let apply = |dry_run: bool| map::apply(&ctl, "trial", "eu1", 1, true, dry_run, false, None);
+        edit(&first);
+        let own = apply(true).await.expect("the map below it is from here");
+        assert!(
+            !own.text().contains("not signed on this computer"),
+            "{}",
+            own.text()
+        );
+
+        let key = map::map_key("trial").unwrap();
+        let his = thief_adds_server(&ctl, &key, &first, 9).await;
+        edit(&his);
+        let shown = apply(true).await.expect("a plan");
+        assert!(shown.text().contains("server s9 joins"), "{}", shown.text());
+        let e = apply(false).await.expect_err("nobody has read it");
+        assert!(format!("{e:#}").contains("server s9 joins"), "{e:#}");
+        assert_eq!(newest(&ctl).await, (his.epoch, 0), "nothing was published");
+
+        let window = super::mapedit::preview_of(&ctl, "trial", 1).await.unwrap();
+        let unread = window.unread.expect("the window shows it");
+        assert_eq!((unread.epoch, unread.since), (his.epoch, Some(first.epoch)));
+    });
+}
+
+/// A day after a new map key began, the old one signs nothing any more. The price lists have the new signature by then, so new drives
+/// are sold and old ones are renewed, and the operator's card names the new key alone. A price list that the thief of the old key put
+/// there is named, is not signed again, and ends.
+#[test]
+fn a_new_map_key_signs_the_price_lists_again_and_not_the_one_of_the_thief() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, _| async move {
+        let old = map::map_key("trial").unwrap();
+        for version in [1, 2] {
+            let row = prices::sign_ladder(&old, &price_list(version), now()).unwrap();
+            insert_signed(&ctl, ListKind::Ladder, &row).await.unwrap();
+        }
+        let his = prices::sign_ladder(&old, &price_list(3), now()).unwrap();
+        ctl.client
+            .execute(
+                "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(3, ?, ?, 0, ?, 0)",
+                args![his.body, his.hash, his.sig],
+            )
+            .await
+            .unwrap();
+        let words = Words {
+            name: "Nordlicht Storage".into(),
+            token_server: "https://token.nordlicht.example".into(),
+            hosts: vec![".s3.nordlicht.example".into()],
+            contact: String::new(),
+        };
+        let (card, _) = operator_card::publish(&ctl, "trial", &words).await.unwrap();
+
+        let e = rotate(&ctl, NotSignedHere::Ask, false)
+            .await
+            .expect_err("list 3 is not from here");
+        let said = format!("{e:#}");
+        assert!(
+            said.contains("price list 3") && !said.contains("price list 2"),
+            "{said}"
+        );
+        let done = rotate(&ctl, NotSignedHere::LeaveOut, false).await.unwrap();
+        assert_eq!(done.result["lists"].as_array().map(Vec::len), Some(2));
+
+        let rows = price_rows(&ctl).await;
+        let trust = map::own_trust(&ctl, "trial").await.unwrap();
+        let sold = |at: i64| {
+            let (book, _) = Book::from_rows(&trust, &rows, &[], at);
+            book.ladders.iter().map(|l| l.version).collect::<Vec<_>>()
+        };
+        assert_eq!(sold(now() + 2 * DAY), [1, 2]);
+
+        let renewed = operator_card::stored(&ctl, "trial")
+            .await
+            .unwrap()
+            .expect("a card");
+        assert!(renewed.serial > card.serial);
+        assert_eq!(price_generations(&renewed), [Some(1)]);
+    });
+}
+
+/// A rotation is cut off after the new key was made and before everything has its signature. The next run finishes it with that key, also
+/// when somebody has put the old signatures back meanwhile. The run after that makes a new key again.
+#[test]
+fn a_rotation_that_was_cut_off_goes_on_with_the_key_it_has_made() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let old = map::map_key("trial").unwrap();
+        let row = prices::sign_ladder(&old, &price_list(1), now()).unwrap();
+        insert_signed(&ctl, ListKind::Ladder, &row).await.unwrap();
+        rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
+
+        // as if the run had ended between the map and the list
+        ctl.seen
+            .change(|seen| seen.rotation_begins(1))
+            .await
+            .unwrap();
+        ctl.client
+            .execute(
+                "update price_ladders set key_gen = 0, sig = ? where version = 1",
+                args![row.sig],
+            )
+            .await
+            .unwrap();
+        let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
+        assert_eq!(done.result["gen"], 1, "no further key");
+        assert_eq!(price_rows(&ctl).await[0].key_gen, Some(1));
+        assert_eq!(
+            newest(&ctl).await,
+            (first.epoch + 1, 1),
+            "the map had its signature"
+        );
+
+        let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
+        assert_eq!(done.result["gen"], 2);
+    });
+}

@@ -13,9 +13,11 @@
 //! A control database that holds an older one, because somebody deleted rows or restored a backup,
 //! gets the newer ones back before anything new is published ([`look`]).
 //!
+//! A map that was not signed on this computer is shown before the next one is signed on top of it ([`unread()`]).
+//!
 //! The pure editing steps are functions over the draft, so the tests drive them without Turso.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
@@ -31,7 +33,7 @@ use azlin_proto::placement::map::{
 };
 use azlin_proto::placement::names::{LinkId, RootId};
 use azlin_proto::placement::rows;
-use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, MapTrust};
+use azlin_proto::placement::sign::{self, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
@@ -41,17 +43,22 @@ use super::config::config_dir;
 use super::control::Ctl;
 use super::env::Env;
 use super::out::{self, Action};
+use super::seen::Seen;
 use super::target::{Target, TargetKind, Targets};
 
 pub mod changes;
 pub mod keys;
 pub mod root;
+pub mod rotate;
+pub mod unread;
 
 pub use keys::{
     key_doc, key_init, key_init_with, key_rotate, key_rotate_with, key_rows, key_text, map_key,
     map_key_read, own_card, own_card_checked, own_root, own_trust, signing_key, Root,
 };
 pub use root::RootArgs;
+pub use rotate::{rotate, NotSignedHere};
+pub use unread::{unread, UnreadMap};
 
 pub const DEFAULT_CLUSTER: &str = "eu1";
 
@@ -1098,6 +1105,18 @@ fn judged(
     }
 }
 
+/// The names of the clusters that have a map: the ones in the database, and the ones this computer has seen a map of.
+///
+/// # Errors
+/// The database does not answer, or what this computer remembers cannot be read.
+pub async fn clusters(ctl: &Ctl) -> anyhow::Result<BTreeSet<String>> {
+    let sql = "select distinct cluster from cluster_maps";
+    let rows = ctl.client.query(sql, vec![]).await?;
+    let mut clusters: BTreeSet<String> = ctl.seen.read(Seen::maps)?.into_keys().collect();
+    clusters.extend(rows.iter().map(|r| r.str("cluster")));
+    Ok(clusters)
+}
+
 /// The newest published map of `cluster` with its row; none when there is none.
 ///
 /// # Errors
@@ -1514,6 +1533,8 @@ pub fn keep_record(env: &str, row: &MapRow) -> anyhow::Result<()> {
 /// no computer's record of it - the very hole the copy exists to close. A publish the database
 /// refused changed nothing, so the copy goes (what stood before it, a record of an epoch published
 /// earlier, comes back); one whose answer did not come may have been published, so its copy stays.
+///
+/// This computer remembers afterwards that the epoch was signed on it ([`unread()`]).
 pub async fn publish_keeping(ctl: &Ctl, env: &str, row: &MapRow) -> anyhow::Result<Option<String>> {
     let path = record_path(env, &row.cluster, row.epoch);
     // what stands in the record's place, to bring back when the publish is refused: no file is
@@ -1543,16 +1564,35 @@ pub async fn publish_keeping(ctl: &Ctl, env: &str, row: &MapRow) -> anyhow::Resu
         }
     };
     let kept = keep_record(env, row);
-    match publish_raw(ctl, row).await {
-        Ok(()) => Ok(kept.err().map(|e| {
-            format!(
-                "epoch {} was not kept in {}: {e:#}",
-                row.epoch,
-                records_dir(env).display()
-            )
-        })),
+    let published = publish_raw(ctl, row).await;
+    let refused = published
+        .as_ref()
+        .is_err_and(|e| !azlin_proto::outcome::MayHaveApplied::may_have_applied(e));
+    let remembered = if refused {
+        Ok(())
+    } else {
+        ctl.seen.change(|seen| seen.signed_map(row)).await
+    };
+    match published {
+        Ok(()) => {
+            let kept = kept.err().map(|e| {
+                format!(
+                    "epoch {} was not kept in {}: {e:#}",
+                    row.epoch,
+                    records_dir(env).display()
+                )
+            });
+            let remembered = remembered.err().map(|e| {
+                format!(
+                    "this computer did not remember that it signed epoch {}, and will ask about it: {e:#}",
+                    row.epoch
+                )
+            });
+            let warnings: Vec<String> = kept.into_iter().chain(remembered).collect();
+            Ok((!warnings.is_empty()).then(|| warnings.join("; ")))
+        }
         Err(e) => {
-            if kept.is_ok() && !azlin_proto::outcome::MayHaveApplied::may_have_applied(&e) {
+            if kept.is_ok() && refused {
                 match previous {
                     Some(bytes) => {
                         let _ = super::config::write_private(&path, &bytes);
@@ -1565,53 +1605,6 @@ pub async fn publish_keeping(ctl: &Ctl, env: &str, row: &MapRow) -> anyhow::Resu
             Err(refused_publish(row, &e))
         }
     }
-}
-
-/// What a map key rotation did: the new key, the epoch signed again with it (none: no map was
-/// published yet) and, when that epoch could not be kept on this computer, why.
-pub struct Rotated {
-    pub key: MapKey,
-    pub epoch: Option<u64>,
-    pub warning: Option<String>,
-}
-
-/// The work of `map key rotate` (the command and the setup window): the new generation, which the root
-/// key vouches for, and the published map of `cluster` signed again with it as its next epoch,
-/// published and kept on this computer like the epochs `map apply` publishes. Both callers held a
-/// copy of this, and neither kept the epoch (REVIEW28 WO-9).
-pub async fn rotate_and_resign(
-    ctl: &Ctl,
-    env: &str,
-    cluster: &str,
-    root: Root<'_>,
-) -> anyhow::Result<Rotated> {
-    // without a map key in the keychain the root key says whose map is good; it is opened once
-    let opened = match (&root, own_card(env)) {
-        (Root::File(file), None) => Some(root::open(file)?),
-        (Root::Open(_) | Root::NotNamed, _) | (Root::File(_), Some(_)) => None,
-    };
-    let root = opened.as_ref().map_or(root, Root::Open);
-    let known = match root {
-        Root::Open(key) => Some(key.id()),
-        Root::NotNamed | Root::File(_) => None,
-    };
-    let was = found(cluster, look_by(ctl, env, cluster, known).await?)?;
-    let key = key_rotate_with(ctl, env, root).await?;
-    let (epoch, warning) = match was {
-        Some((_, m)) => {
-            let row = key
-                .sign(&m.successor(now()))
-                .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
-            let warning = publish_keeping(ctl, env, &row).await?;
-            (Some(row.epoch), warning)
-        }
-        None => (None, None),
-    };
-    Ok(Rotated {
-        key,
-        epoch,
-        warning,
-    })
 }
 
 /// The epoch of `cluster` this computer kept, if it has it.
@@ -1865,7 +1858,8 @@ pub fn same_as_planned(planned: Option<&str>, now: &str, what: &str) -> anyhow::
 }
 
 /// `map apply`: the plan, then (with --yes) the signature and the insert. `planned`: the
-/// [`draft_hash`] the confirmed preview showed; another draft is refused.
+/// [`draft_hash`] the confirmed preview showed; another draft is refused. The draft names the published map
+/// that it builds on, so the hash also says that the person has read what that map changes ([`unread()`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn apply(
     ctl: &Ctl,
@@ -1915,6 +1909,20 @@ pub async fn apply(
             ),
         ));
     }
+    let from_elsewhere = match &published {
+        Some(map) => unread(ctl, env, map)?.map(|unread| unread.lines()),
+        None => None,
+    };
+    let from_elsewhere = from_elsewhere.unwrap_or_default();
+    if yes && !dry_run && planned.is_none() && !from_elsewhere.is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "nobody has said here that this is right, and the new epoch would sign it as well:\n{}\n`azctl map apply --dry-run` prints a draft_hash; `--draft-hash HASH --yes` says that you have read it",
+                from_elsewhere.join("\n")
+            ),
+        ));
+    }
     let (ev, mut promoted, waits) = promote_waiting(ctl, env, &mut d).await?;
     if dev_skip_burnin && Env::of(env).is_dev() {
         // the dev stack's process-mode "disks" are directories: nothing to burn in
@@ -1933,6 +1941,7 @@ pub async fn apply(
     if !(dev_skip_burnin && Env::of(env).is_dev()) {
         plan.warnings.extend(waits);
     }
+    plan.warnings.extend(from_elsewhere.iter().cloned());
     if dev_skip_burnin {
         plan.warnings
             .push("dev: the burn-in gate is skipped".to_string());
@@ -1996,6 +2005,11 @@ pub async fn apply(
     }
     if dry_run {
         return Ok(a);
+    }
+    if !yes {
+        for line in &from_elsewhere {
+            say!("{line}");
+        }
     }
     if !super::config::confirm(&format!("sign and publish epoch {}?", d.map.epoch), yes)? {
         return Err(out::err(out::REFUSED, "cancelled"));

@@ -362,6 +362,14 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let pc = svc.prices.clone();
     let cluster = pc.cluster().to_string();
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
+    // the card before the lists: after a rotation of the map key the lists are signed first, so a new card never comes with old lists
+    let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
+    let permits = rows_or_empty(
+        &svc.dbs.biz,
+        "select key, value from tax_settings where key like ? or key = ?",
+        args![like, OPERATOR_CARD_KEY],
+    )
+    .await?;
     let ladders = rows_or_empty(
         &svc.dbs.ctl,
         "select version, body, hash, key_gen, sig, created_at from price_ladders order by version desc limit ?",
@@ -387,13 +395,6 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let body_max = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
     let maps = rows_or_empty(&svc.dbs.ctl, &maps_sql, args![body_max, cluster.clone()]).await?;
     let (sold, slots) = sold_now(svc).await?;
-    let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
-    let permits = rows_or_empty(
-        &svc.dbs.biz,
-        "select key, value from tax_settings where key like ? or key = ?",
-        args![like, OPERATOR_CARD_KEY],
-    )
-    .await?;
     let s3_permitted: BTreeSet<String> = permits
         .iter()
         .filter_map(|r| {

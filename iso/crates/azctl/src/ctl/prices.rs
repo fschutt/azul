@@ -39,6 +39,7 @@ use super::control::Ctl;
 use super::map;
 use super::out::{self, Action};
 pub use super::prices_charts::Chart;
+use super::signed_lists::ListKind;
 use super::target::{Target, TargetKind, Targets};
 
 /// The fills the margins are shown at, permille of the quota used.
@@ -47,7 +48,7 @@ pub const FILLS: [u32; 4] = [300, 500, 700, 1000];
 // ---- reading the signed rows ------------------------------------------------------------------
 
 /// A signed row as Turso lists it; `id` names its key column (`version` or `id`).
-fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
+pub(super) fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
     SignedRow {
         version: u64::try_from(r.i64(id)).unwrap_or(0),
         body: r.str("body"),
@@ -63,7 +64,7 @@ fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
 /// class A: every read here feeds a price - the book, the quota sold, the competitors, the stored
 /// rates, the keys served - and a price decided over a database that is not whole is a wrong
 /// price). Every table read here is control.sql's.
-async fn price_rows(
+pub(super) async fn price_rows(
     ctl: &Ctl,
     sql: &str,
     args: Vec<azlin_proto::hrana::Value>,
@@ -1413,7 +1414,7 @@ pub async fn apply(
     let key = operator_key(ctl, env).await?;
     let row = prices::sign_ladder(&key, &p.ladder, now())
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
-    insert_signed(ctl, "price_ladders", "version", &row).await?;
+    insert_signed(ctl, ListKind::Ladder, &row).await?;
     let mut keys = Value::Null;
     let mut keys_failed = false;
     if !p.missing_issuer_keys.is_empty() {
@@ -1466,8 +1467,14 @@ pub fn next_after_apply(dev: bool, keys_failed: bool, year: i64) -> Option<Strin
 }
 
 /// Inserts a signed row; an existing key (two operators applying at once) is refused by the
-/// primary key, so one version is never signed twice.
-async fn insert_signed(ctl: &Ctl, table: &str, id: &str, row: &SignedRow) -> anyhow::Result<()> {
+/// primary key, so one version is never signed twice. This computer remembers that it signed the row, so that a rotation of the map
+/// key signs it again without a question.
+pub(super) async fn insert_signed(
+    ctl: &Ctl,
+    kind: ListKind,
+    row: &SignedRow,
+) -> anyhow::Result<()> {
+    let (table, id) = (kind.table(), kind.id());
     let stmts = [
         azlin_proto::hrana::Stmt::new(azlin_token::schema_table(table), vec![]),
         azlin_proto::hrana::Stmt::new(
@@ -1483,6 +1490,14 @@ async fn insert_signed(ctl: &Ctl, table: &str, id: &str, row: &SignedRow) -> any
         ),
     ];
     ctl.client.execute_many(&stmts).await?;
+    let own = kind.name(row.version);
+    if let Err(e) = ctl
+        .seen
+        .change(|seen| seen.signed_list(own.clone(), &row.hash))
+        .await
+    {
+        say!("{own} is stored, but this computer did not remember that it signed it: {e:#}");
+    }
     Ok(())
 }
 
@@ -1591,7 +1606,7 @@ pub async fn schedule(
     let key = operator_key(ctl, env).await?;
     let row =
         prices::sign_change(&key, &c, t).map_err(|e| out::err(out::REFUSED, e.to_string()))?;
-    insert_signed(ctl, "price_changes", "id", &row).await?;
+    insert_signed(ctl, ListKind::Change, &row).await?;
     a.finish(json!({ "id": c.id, "hash": row.hash }));
     Ok(a)
 }
@@ -1697,7 +1712,7 @@ pub async fn competitors_apply(
     let key = operator_key(ctl, env).await?;
     let row = prices::sign_competitors(&key, &c, now())
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
-    insert_signed(ctl, "competitor_tables", "version", &row).await?;
+    insert_signed(ctl, ListKind::Competitors, &row).await?;
     a.finish(json!({ "version": c.version, "hash": row.hash }));
     Ok(a)
 }

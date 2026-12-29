@@ -13,7 +13,7 @@ use azul::{prelude::*, widgets::Popover};
 use azctl::api::{
     Capacity, Change, DcTile, DiskState, DiskTile, Edit, EditError, EditorDoc, KeyState, KeyUse,
     MapField, MapPart, Mark, MoveState, Preview, Problem, RebalanceDoc, RebalanceView, RuleChoice,
-    RuleOption, ServerTile, Shape, StepLine, Survives, TestGap, Tracker, TrustedFor,
+    RuleOption, ServerTile, Shape, StepLine, Survives, TestGap, Tracker, TrustedFor, UnreadMap,
 };
 use serde_json::Value;
 
@@ -1947,6 +1947,13 @@ fn preview_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         );
         return;
     };
+    if let Some(unread) = &p.unread {
+        body.add_child(note(unread_words(unread), Tone::Warn));
+        for c in &unread.changes {
+            body.add_child(text(format!("\u{2022} {}", change_words(c))));
+        }
+        body.add_child(quiet(tr("azctl-mapedit-unread-yours")));
+    }
     for c in &p.changes {
         body.add_child(text(format!("\u{2022} {}", change_words(c))));
     }
@@ -2001,6 +2008,16 @@ fn preview_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         ui::card_help("azctl-mapedit-preview-card", "azctl-mapedit-preview-card-tip", head, body)
             .with_id(ids::id(id::PREVIEW)),
     );
+}
+
+/// The heading over what the published map says that was not signed on this computer.
+#[must_use]
+pub fn unread_words(unread: &UnreadMap) -> String {
+    let epoch = ("epoch", Arg::from(unread.epoch));
+    match unread.since {
+        Some(since) => t_args("azctl-mapedit-unread", &[epoch, ("since", Arg::from(since))]),
+        None => t_args("azctl-mapedit-unread-all", &[epoch]),
+    }
 }
 
 /// The preview's facts: the data that moves, the time, the protection now, during and after,

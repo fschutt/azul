@@ -1208,6 +1208,8 @@ pub struct Preview {
     /// The fingerprint of the draft this preview shows ([`map::draft_hash`]): Apply publishes
     /// that draft or nothing (TESTREVIEW27 mapedit_tests.rs:516).
     pub draft_hash: String,
+    /// What the published map says that was not signed on this computer: Apply signs it as well.
+    pub unread: Option<map::UnreadMap>,
 }
 
 /// The preview of `draft` against `published`: `plan` is `map plan`'s dry run of it, `stopped`
@@ -1275,6 +1277,7 @@ pub fn preview(
         ok,
         confirm_word: drops.then(|| draft.map.cluster.clone()),
         draft_hash: String::new(),
+        unread: None,
     }
 }
 
@@ -1411,6 +1414,9 @@ pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Previ
         &unsettled,
     );
     p.draft_hash = fingerprint;
+    if let Some(map) = &published {
+        p.unread = map::unread(ctl, env, map)?;
+    }
     Ok(p)
 }
 

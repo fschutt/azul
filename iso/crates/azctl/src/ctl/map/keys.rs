@@ -401,7 +401,8 @@ pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
 }
 
 /// `map key rotate`: the next generation of the map key, which the root key vouches for, becomes the keychain's key. The one
-/// before stays as `<env>/map-key-g<N>` and signs for one more day. The caller signs the current map again with the new one.
+/// before stays as `<env>/map-key-g<N>` and signs for one more day. The caller ([`super::rotate()`]) signs everything again with the
+/// new one.
 ///
 /// It is the way out of two troubles. The map key was stolen: the root key names the next one, which a stolen map key cannot do.
 /// The map key was lost: the keychain has none, and the root key names the next one after the newest of the table.
@@ -449,19 +450,26 @@ pub async fn key_rotate_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Re
             let root = root.open(env)?;
             let trust = trust_from(ctl, &root.id()).await?;
             let Some(newest) = trust.newest() else {
-                return Err(out::err(
-                    out::REFUSED,
-                    format!(
-                        "root key {} vouches for none of the keys in map_keys: it is the file of another cluster, or this cluster has no map key yet (`azctl map key init`)",
-                        root.id()
-                    ),
-                ));
+                return Err(no_key_of_this_root(Some(root.id())));
             };
             next_key(ctl, env, &root, newest, keep).await?
         }
     };
     keep(&key_name(env), &next)?;
     Ok(next)
+}
+
+/// No map key is there that the next one could follow.
+pub(super) fn no_key_of_this_root(root: Option<RootId>) -> anyhow::Error {
+    let root = root.map_or("this root key".to_string(), |root| {
+        format!("root key {root}")
+    });
+    out::err(
+        out::REFUSED,
+        format!(
+            "{root} vouches for none of the keys in map_keys: it is the file of another cluster, or this cluster has no map key yet (`azctl map key init`)"
+        ),
+    )
 }
 
 /// The generation after `newest`, kept in the keychain first and then published.
