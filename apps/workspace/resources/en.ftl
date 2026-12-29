@@ -5218,6 +5218,10 @@ azworkspace-access-mail-admin = The mail server kept its old administrator passw
 azworkspace-access-shell-answer = The server did not list its keys ({ $detail }).
 azworkspace-access-shell-keep = The key of this computer is not on the server. Nothing was changed.
 azworkspace-access-shell-own = This is the key of this computer. It stays.
+azworkspace-access-shell-ours = AzWorkspace uses this account itself. Its programs cannot be ended here.
+azworkspace-access-shell-unread = The keys of these accounts could not be read: { $names }
+azworkspace-access-shell-programs = Programs of these accounts are still running: { $names }
+azworkspace-access-shell-switch = The server has neither setpriv nor runuser. Nothing was changed.
 azworkspace-access-log-failed = Access log not writable: { $path }
 azworkspace-access-log-big = Access log too large: { $path }
 
@@ -5331,9 +5335,32 @@ azworkspace-access-foreign-effect = Anyone who uses a removed login has to sign 
 azworkspace-access-foreign-all-go = Remove all
 azworkspace-access-foreign-all-stay = Keep all
 azworkspace-access-hand-ways = Check the other ways to sign in on this server
+azworkspace-access-ends-sessions = { $count ->
+    [0] No open session
+    [one] Ends 1 session
+   *[other] Ends { $count } sessions
+}
+azworkspace-access-ends-its-sessions = Ends the sessions of the key
+azworkspace-access-ends-only-sessions = Sessions of the key only
+azworkspace-access-ends-all = Ends all programs of { $name }
+azworkspace-access-shared = Others use { $name } too
+azworkspace-access-shared-started = A program that this person started as { $name } may still run
+azworkspace-access-stops-services = Services that end: { $names }
+azworkspace-access-stops-services-unread = The services of { $name } could not be read
+azworkspace-access-stops-jobs = Cron and at jobs that end: { $names }
+azworkspace-access-stops-jobs-unread = The cron and at jobs of { $name } could not be read
+azworkspace-access-stops-sites = Websites that end: { $names }
+azworkspace-access-stops-sites-unread = The websites of { $name } could not be read
+azworkspace-access-stops-root-jobs = Change these cron files yourself: { $names }
+azworkspace-access-stops-none = { $name } runs no services, jobs or websites
+azworkspace-access-kept = Stopped until you start it again. Files: { $folders }. Command: { $commands }
+azworkspace-access-open-remains = Still runs or can start again: { $names }
+azworkspace-access-open-remains-unread = It could not be checked what still runs as { $names }.
+azworkspace-access-hand-wrote-back = The key came back. A program writes it again: { $names }
+azworkspace-access-open-sessions-unread = The open sessions of the server could not be read.
 azworkspace-access-open-sessions = { $count ->
-    [one] 1 open connection cannot be linked to a person. It is checked again until it has ended.
-   *[other] { $count } open connections cannot be linked to a person. They are checked again until they have ended.
+    [one] It is not known who opened this session: { $names }
+   *[other] It is not known who opened these { $count } sessions: { $names }
 }
 azworkspace-access-hand-foreign = { $count ->
     [one] 1 key on another mailbox may come from this person:

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     access::{
-        model::{Book, Cause, Entry, Hand, Place, Ref, RefKind, Seen, Work, MAX_STEPS},
+        model::{AccountUse, Book, Cause, Entry, Hand, Place, Ref, RefKind, Seen, Work, MAX_STEPS},
         seam::Off,
     },
     admin_model::{Action, Mailbox, Person, Role, ServerRole, Who, Workspace},
@@ -102,7 +102,7 @@ pub fn is_nobodys(ws: &Workspace, book: &Book, place: &Place, entry: &Entry) -> 
         RefKind::SshKey | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender => owner.is_none(),
         RefKind::SiteMember => owner.is_none_or(|o| ws.person(&o).is_none()),
         RefKind::Mailbox => !entry.item.id.starts_with(POSTMASTER) && book.kept(&entry.item.id).is_none() && owner.is_none_or(|o| ws.person(&o).is_none()),
-        RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp | RefKind::MailGrant | RefKind::AdminPassword | RefKind::PreviewLinks | RefKind::DeployKey => false,
+        RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp | RefKind::MailGrant | RefKind::AdminPassword | RefKind::PreviewLinks | RefKind::DeployKey | RefKind::ServerAccount => false,
     }
 }
 
@@ -116,6 +116,9 @@ pub struct Plan {
     pub foreign: Vec<(Place, Entry)>,
     /// The places that gave no answer: their steps are tried again until they do.
     pub off: Vec<(Place, Words)>,
+    /// Shared accounts, such as `deploy`, that a removed key could sign in to. The sessions of the key are ended there. Accounts that are also in
+    /// [`Choice::everything`] have all their programs ended.
+    pub shared: Vec<(Place, Ref)>,
 }
 
 /// What was chosen on the sheet.
@@ -123,6 +126,8 @@ pub struct Plan {
 pub struct Choice {
     /// Things of [`Plan::foreign`] that stay.
     pub spare: Vec<Ref>,
+    /// Accounts of [`Plan::shared`] for which "Ends all programs" was chosen.
+    pub everything: Vec<(Place, Ref)>,
 }
 
 fn is_foreign(entry: &Entry) -> bool {
@@ -268,7 +273,29 @@ impl Builder<'_> {
             }
         }
         self.plan.foreign.extend(foreign.into_iter().map(|e| (place.clone(), e)));
+        if let Some(Work::Take { items, .. }) = works.first_mut() {
+            self.accounts(place, seen, choice, items);
+        }
         self.plan.steps.extend(works);
+    }
+
+    /// Decides what happens to each account the person's keys can sign in to. An account used only by this person has all its programs ended.
+    /// A shared account goes into [`Plan::shared`], and its services keep running unless ending everything was chosen.
+    fn accounts(&mut self, place: &Place, seen: &Seen, choice: &Choice, items: &mut Vec<Ref>) {
+        for account in &seen.accounts {
+            let theirs = account.keys.iter().any(|key| items.iter().any(|i| i.kind == RefKind::SshKey && i.id == *key));
+            let Some(everything) = account.everything().filter(|_| theirs) else { continue };
+            match account.usage {
+                AccountUse::OnePerson => items.push(everything),
+                AccountUse::Shared => {
+                    if choice.everything.iter().any(|(at, one)| at == place && one.same(&everything)) {
+                        items.push(everything.clone());
+                    }
+                    self.plan.shared.push((place.clone(), everything));
+                }
+                AccountUse::Ours => {}
+            }
+        }
     }
 
     /// What the person may know and no program can change.

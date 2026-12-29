@@ -135,7 +135,7 @@ impl AccessSystems for FakeSystems {
                 entries.push(door.entry.clone());
             }
         }
-        Ok(Seen { entries, cut: false, hours: system.hours, open_mode: system.open_mode.clone(), passwords: system.passwords, partial: false, outside: Vec::new() })
+        Ok(Seen { entries, cut: false, hours: system.hours, open_mode: system.open_mode.clone(), passwords: system.passwords, partial: false, outside: Vec::new(), ..Seen::default() })
     }
 
     fn take(&self, take: &Take) -> Result<Taken, Off> {
@@ -159,7 +159,7 @@ impl AccessSystems for FakeSystems {
             marks = gone.iter().filter(|i| i.kind == RefKind::Mailbox).map(|i| (i.id.clone(), label.clone())).collect();
         }
         system.doors.retain(|d| d.entry.item.kind == RefKind::Mailbox || !theirs(d));
-        Ok(Taken { gone: gone.into_iter().collect(), left: Vec::new(), missed: system.behind.keys().cloned().collect(), open: None, marks })
+        Ok(Taken { gone: gone.into_iter().collect(), left: Vec::new(), missed: system.behind.keys().cloned().collect(), open: None, marks, ..Taken::default() })
     }
 
     fn limit_hours(&self, place: &Place, hours: u64) -> Result<Vec<String>, Off> {
