@@ -25,13 +25,13 @@ impl Place {
                 None => PathState::Missing,
             }
         };
-        let read_text = |p: &str| {
+        let programs_in = |language: &str, p: &str| {
             let p = p.trim_start_matches("./");
-            self.files.iter().find(|(name, _)| *name == p).map(|(_, text)| text.to_string())
+            self.files.iter().find(|(name, _)| *name == p).map_or(InScript::NotThere, |(_, text)| in_script(language, text))
         };
         let cx = Context {
             path_state: &path_state,
-            read_text: &read_text,
+            programs_in: &programs_in,
             earlier: &self.earlier,
             functions: &self.functions,
             artifacts: self.artifacts,
@@ -177,10 +177,10 @@ fn what_cannot_be_said_is_unknown_and_never_guessed() {
     let dynamic = Command { program: "$CC".to_string(), kind: Kind::Dynamic, args: Vec::new(), env: Vec::new(), wrappers: Vec::new() };
     let place = Place::new();
     let path_state = |_: &str| PathState::Missing;
-    let read_text = |_: &str| None;
+    let programs_in = |_: &str, _: &str| InScript::NotThere;
     let cx = Context {
         path_state: &path_state,
-        read_text: &read_text,
+        programs_in: &programs_in,
         earlier: &place.earlier,
         functions: &place.functions,
         artifacts: false,
@@ -314,10 +314,10 @@ fn a_redirection_is_no_program_and_small_tools_are_known() {
 fn judge_redirect(place: &Place) -> bool {
     let command = Command { program: "2>/dev/null".to_string(), kind: Kind::Program, args: Vec::new(), env: Vec::new(), wrappers: Vec::new() };
     let path_state = |_: &str| PathState::Missing;
-    let read_text = |_: &str| None;
+    let programs_in = |_: &str, _: &str| InScript::NotThere;
     let cx = Context {
         path_state: &path_state,
-        read_text: &read_text,
+        programs_in: &programs_in,
         earlier: &place.earlier,
         functions: &place.functions,
         artifacts: false,

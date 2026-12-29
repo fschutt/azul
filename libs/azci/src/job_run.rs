@@ -14,7 +14,6 @@
 //! with the reason; the result is then "blocked".
 
 use std::{
-    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -35,6 +34,7 @@ use crate::{
     expr::Tri,
     follow::{self, StepLine},
     clock::seconds,
+    job_scripts::Scripts,
     job::{Code, Printed, Spec, State, Status, Store, LOST_AFTER_MS},
     ready::{self, Scope},
     repo_steps,
@@ -48,7 +48,7 @@ use crate::{
     processor::{Emulation, Machine, Runs},
     runner, secrets,
     shell::{self, Shell},
-    step_class::{self, Class, Context as ClassContext, PathState},
+    step_class::{self, Class},
     standing::KeptFor,
     step_place::{self, Whose}, step_plan,
     stepwise::{tail_in, tail_of, Workspace},
@@ -69,8 +69,6 @@ const MOST_MISSING_BYTES: u64 = 1 << 20;
 /// The limit of a step when the job names none: what GitHub gives a job.
 pub(crate) const DEFAULT_LIMIT_S: u64 = 6 * 3600;
 const MOST_LINE: usize = 200;
-/// How deep a script of the checkout is read for a step that publishes.
-const DEEPEST_SCRIPT: usize = 2;
 
 // ---------------------------------------------------------------------------------------------------------------
 // the plan: what each step of the job is, here
@@ -163,6 +161,8 @@ pub struct Plan {
     pub steps: Vec<Planned>,
     /// Lines for what could not be resolved.
     pub unresolved: Vec<String>,
+    /// The line for scripts that were not read ([`Scripts::cut`]).
+    pub unread: Option<String>,
     /// What to do with a step whose `if` stays open while the job runs.
     pub unknown: Unknown,
     /// The checkout.
@@ -232,132 +232,9 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     pattern[at..].iter().all(|letter| *letter == b'*')
 }
 
-/// `owner/name` of the checkout, when its origin is on github.com.
-fn own_name(root: &Path) -> Option<String> {
-    crate::github::origin(root)?.strip_prefix("github.com/").map(str::to_string)
-}
-
-/// What a script sends out.
-#[derive(Clone)]
-struct Sends {
-    /// The first command that does.
-    why: String,
-    /// Each of them sends it to GitHub, where azci answers.
-    github: bool,
-    /// A command of the script, or of one that it starts, is `gh`.
-    gh: bool,
-    /// The script does something else besides, which does not run either when it is left out.
-    more: bool,
-}
-
-impl Sends {
-    /// The cause when the step is left out, and what azci saw.
-    fn left_out(&self) -> (Cause, String) {
-        match (self.more, self.github) {
-            (true, _) => (Cause::SendsAndMore, format!("{}; what else the step does did not run either", self.why)),
-            (false, true) => (Cause::NoAnswerHere, self.why.clone()),
-            (false, false) => (Cause::Publishes, self.why.clone()),
-        }
-    }
-}
-
-/// The text of a script of the checkout, also behind a link that stays in it. A step before can have left a link to any file of this
-/// machine: that one is not read, as the guest does not read it either.
-fn script_below(root: &Path, path: &str) -> Option<String> {
-    crate::step_read::text_inside(root, path, shell::LARGEST_SCRIPT as u64)
-}
-
-/// What the script does that a command starts.
-#[derive(Clone)]
-enum Started {
-    /// The command starts none, the checkout does not have it, or scripts start scripts too deep.
-    NoScript,
-    SendsNothing,
-    Sends(Sends),
-}
-
-/// Reads the script that a command starts: `bash -o pipefail x.sh`, `bash -c TEXT`, `./x.sh`. One that is read in (`. x.sh`) is left out: it can be a list of
-/// functions of which nobody calls the one that publishes.
-fn sent_by(root: &Path, command: &shell::Command, kind: Shell, depth: usize, known: &mut HashMap<shell::Reading, Started>) -> Started {
-    if command.kind != shell::Kind::Program || depth >= DEEPEST_SCRIPT {
-        return Started::NoScript;
-    }
-    let (file, shell) = match command.script() {
-        shell::Script::Text(text) => return sends_of(root, &text, Shell::Bash, depth + 1, known).map_or(Started::SendsNothing, Started::Sends),
-        shell::Script::File(file) => (file, Shell::Bash),
-        // a file `gh` of the checkout is not the program `gh`
-        shell::Script::NoShell if command.program.contains('/') => (command.program.as_str(), kind),
-        shell::Script::NoShell | shell::Script::Input => return Started::NoScript,
-    };
-    let reading = (file.to_string(), depth, shell);
-    if let Some(found) = known.get(&reading) {
-        return found.clone();
-    }
-    let text = if plain_relative(file) { script_below(root, file) } else { None };
-    let found = match text {
-        None => Started::NoScript,
-        Some(text) => match sends_of(root, &text, shell, depth + 1, known) {
-            None => Started::SendsNothing,
-            Some(sends) => Started::Sends(Sends { why: format!("{file}: {}", sends.why), ..sends }),
-        },
-    };
-    known.insert(reading, found.clone());
-    found
-}
-
-/// What a script sends out, with the scripts of the checkout that it starts.
-fn publishers_in(root: &Path, script: &str, kind: Shell) -> Option<Sends> {
-    sends_of(root, script, kind, 0, &mut HashMap::new())
-}
-
-fn sends_of(root: &Path, script: &str, kind: Shell, depth: usize, known: &mut HashMap<shell::Reading, Started>) -> Option<Sends> {
-    let functions = step_class::functions_of(script);
-    let path_state = |p: &str| if script_below(root, p).is_some() { PathState::Script } else { PathState::Missing };
-    let read_text = |p: &str| script_below(root, p);
-    let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
-    let cx = ClassContext { path_state: &path_state, read_text: &read_text, earlier: &earlier, functions: &functions, artifacts: false, checkout: true };
-    // the first command that sends to GitHub, and the first that sends elsewhere
-    let (mut to_github, mut elsewhere): (Option<String>, Option<String>) = (None, None);
-    let (mut gh, mut more) = (false, false);
-    for command in shell::commands(script, kind) {
-        gh |= shell::program_base(&command.program) == "gh";
-        match sent_by(root, &command, kind, depth, known) {
-            Started::NoScript => {}
-            // it does something else
-            Started::SendsNothing => {
-                more = true;
-                continue;
-            }
-            Started::Sends(sends) => {
-                gh |= sends.gh;
-                more |= sends.more;
-                let first = if sends.github { &mut to_github } else { &mut elsewhere };
-                first.get_or_insert(sends.why);
-                continue;
-            }
-        }
-        match step_class::judge(&command, &cx) {
-            Some(judgement) if judgement.class == Some(Class::Publisher) => {
-                let why = format!("{}: {}", command.text(), judgement.why);
-                let first = if crate::door_reach::is_github_call(&command, &|| own_name(root)) { &mut to_github } else { &mut elsewhere };
-                first.get_or_insert(why);
-            }
-            Some(_) => more |= !step_class::is_shell_work(&command),
-            None => more |= !functions.contains(&command.program) && !step_class::is_shell_work(&command),
-        }
-    }
-    let github = elsewhere.is_none();
-    elsewhere.or(to_github).map(|why| Sends { why, github, gh, more })
-}
-
 /// Whether a step of the plan calls GitHub, itself or in a script of the checkout that it starts.
-fn asks_github(root: &Path, plan: &Plan) -> bool {
-    plan.steps.iter().any(|step| matches!(step.act, Act::Asks(..)) || step.act.script().is_some_and(|(script, interpreter)| calls_github(root, script, kind_of(interpreter))))
-}
-
-fn calls_github(root: &Path, script: &str, kind: Shell) -> bool {
-    let is = |command: &shell::Command| crate::door_reach::is_github_call(command, &|| own_name(root));
-    shell::any_command(script, kind, DEEPEST_SCRIPT, &|file| if plain_relative(file) { script_below(root, file) } else { None }, &is)
+fn asks_github(plan: &Plan, scripts: &Scripts) -> bool {
+    plan.steps.iter().any(|step| matches!(step.act, Act::Asks(..)) || step.act.script().is_some_and(|(script, interpreter)| scripts.calls_github(script, kind_of(interpreter))))
 }
 
 /// The shell command that installs the toolchain a `rust-toolchain` step names, or why it cannot be said.
@@ -604,7 +481,7 @@ pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dir
                 filled.env.insert(key, value);
             }
         }
-        let act = act_of(&filled, root, listing, number)?;
+        let act = act_of(&filled, listing.scripts(), listing, number)?;
         if act.script().is_some() {
             unresolved.extend(open_env);
         }
@@ -624,20 +501,20 @@ pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dir
         steps.push(Planned { number, label, raw: raw_index, guess, act, source: Some(Rc::new((*step).clone())) });
     }
     let memory_mb = crate::job_memory::asked_in(&job_env)?;
-    Ok(Plan { image: job.image.clone(), arch: export::runner_arch(job), job_env, memory_mb, steps, unresolved, unknown, root: root.to_path_buf() })
+    Ok(Plan { image: job.image.clone(), arch: export::runner_arch(job), job_env, memory_mb, steps, unresolved, unread: listing.scripts().cut(), unknown, root: root.to_path_buf() })
 }
 
-/// What is done with a step whose texts are filled in. `root` is the checkout, `listing` the folder whose files a `hashFiles` reads.
-pub(crate) fn act_of(step: &Step, root: &Path, listing: &dircache::Listing, _number: usize) -> Result<Act, String> {
+/// What is done with a step whose texts are filled in. `scripts` are those of the checkout, `listing` the folder whose files a `hashFiles` reads.
+pub(crate) fn act_of(step: &Step, scripts: &Scripts, listing: &dircache::Listing, _number: usize) -> Result<Act, String> {
     Ok(match &step.what {
         What::Nothing => Act::Skip("nothing to run".to_string()),
         What::Uses { action, .. } if action.starts_with("./") => Act::Opens(action.clone()),
-        What::Uses { action, version, with } => uses_act(action, version, with, root, listing),
+        What::Uses { action, version, with } => uses_act(action, version, with, scripts.root(), listing),
         What::Run { script, shell } => match interpreter_of(shell.as_deref()) {
             Err(other) => Act::NoRun(format!("the shell {other} is not here")),
             Ok(interpreter) => {
                 let cache_line = if interpreter.starts_with("bash") || interpreter.starts_with("sh") { step_plan::read_line(script) } else { None };
-                match (cache_line, publishers_in(root, script, Shell::of(shell.as_deref(), false))) {
+                match (cache_line, scripts.sends(script, Shell::of(shell.as_deref(), false))) {
                     (Some(Ok(step_plan::Line::Restore(spec))), _) => Act::Restore { step: spec, id: step.id.clone() },
                     (Some(Ok(step_plan::Line::Save(name))), _) => Act::SaveStep { name },
                     (Some(Err(why)), _) => Act::NoRun(why),
@@ -1892,11 +1769,11 @@ fn tools_besides(needed: std::collections::BTreeMap<String, usize>, named: &[Str
 /// Why a job has to run on the machine that starts the run: it asks the repository of the checkout. Another machine gets the files and
 /// neither the history nor the branch nor the address it was cloned from, so the job would find other files there, or git would find
 /// no change where there is one.
-pub fn stays_with_the_repository(workflow: &Workflow, job: &Job, plan: Option<&Plan>, tools: &std::collections::BTreeSet<String>) -> Option<String> {
+pub fn stays_with_the_repository(workflow: &Workflow, job: &Job, plan: Option<&Plan>, tools: &std::collections::BTreeSet<String>, scripts: &Scripts) -> Option<String> {
     if tools.contains("git") {
         return Some("its steps run git, and the repository is on the machine that starts the run".to_string());
     }
-    if plan.is_some_and(|plan| asks_github(&plan.root, plan)) {
+    if plan.is_some_and(|plan| asks_github(plan, scripts)) {
         return Some("its steps ask GitHub, and azci answers from the runs of the machine that starts the run".to_string());
     }
     let names = |step: &workflow::Step| match &step.what {
@@ -2096,7 +1973,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                 }
                 Place::Guest => report.set(StepEnd::LeftOut(Cause::NotSupported), "no toolchain is installed in a guest: a step that calls cargo or rustc fails there (--tool rustc --tool cargo gives them)".to_string()),
                 Place::Native => {
-                    run_script(exec, plan, live.image(), planned, &mut report, command, "bash -e", &[], None, limit_s);
+                    run_script(exec, plan, live.scripts(), live.image(), planned, &mut report, command, "bash -e", &[], None, limit_s);
                     if report.end == StepEnd::Passed {
                         report.set(StepEnd::Provided, "installed with rustup".to_string());
                     }
@@ -2191,7 +2068,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                             }
                         }
                         let merged: Vec<(String, String)> = env.iter().cloned().chain(seeded.iter().flatten().cloned()).collect();
-                        run_script(exec, plan, live.image(), planned, &mut report, script, interpreter, &merged, dir.as_deref(), limit_s);
+                        run_script(exec, plan, live.scripts(), live.image(), planned, &mut report, script, interpreter, &merged, dir.as_deref(), limit_s);
                         if !seed_note.is_empty() {
                             report.reason = if report.reason.is_empty() { seed_note } else { format!("{}; {seed_note}", report.reason) };
                         }
@@ -2260,7 +2137,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     }
     let unresolved = if plan.unknown == Unknown::Block { live.unresolved.clone() } else { plan.unresolved.clone() };
     report.blockers = blockers_of(&report.steps, plan, found, job, &lanes);
-    report.unresolved = unresolved.into_iter().chain(notes).collect();
+    report.unresolved = unresolved.into_iter().chain(notes).chain(live.unread()).collect();
     (report.caches, report.summary) = (caches, live.summary);
     report
 }
@@ -2391,7 +2268,7 @@ fn cache_step(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>, planned: &Planned, report: &mut StepReport, script: &str, interpreter: &str, env: &[(String, String)], dir: Option<&str>, limit_s: u64) {
+fn run_script(exec: &mut dyn Exec, plan: &Plan, scripts: &Scripts, image: Option<&workflow::Image>, planned: &Planned, report: &mut StepReport, script: &str, interpreter: &str, env: &[(String, String)], dir: Option<&str>, limit_s: u64) {
     let work = exec.work();
     let number = planned.number;
     // a native step that runs cargo test names its run: the test binaries it compiles wait in the cache until the tests have passed. Then azci
@@ -2408,7 +2285,7 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
     let _ = fs::remove_file(work.join(missing_file(number)));
     // through open folders: a step before this one can have put a link in the place of the folder of the scripts
     let put = |name: String, text: String| step_place::stream_below(&work, &format!("{WORK}/{name}"), &mut text.as_bytes(), 0o644);
-    let docker = match docker_of_step(plan, image, exec.place(), script, interpreter).and_then(|(functions, line)| match functions {
+    let docker = match docker_of_step(plan, scripts, image, exec.place(), script, interpreter).and_then(|(functions, line)| match functions {
         Some(functions) => step_place::stream_below(&work, docker_run::FILE, &mut functions.as_bytes(), 0o644).map(|_| line),
         None => Ok(line),
     }) {
@@ -2503,8 +2380,8 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
 
 /// What the shell of a step needs for `docker`: the text of the functions, and the lines that load them. A job with a container has them in
 /// every step, any other job in the steps that call `docker`.
-fn docker_of_step(plan: &Plan, image: Option<&workflow::Image>, place: Place, script: &str, interpreter: &str) -> Result<(Option<String>, String), String> {
-    if place != Place::Guest || (image.is_none() && !docker_run::calls_docker(&plan.root, script, kind_of(interpreter))) {
+fn docker_of_step(plan: &Plan, scripts: &Scripts, image: Option<&workflow::Image>, place: Place, script: &str, interpreter: &str) -> Result<(Option<String>, String), String> {
+    if place != Place::Guest || (image.is_none() && !scripts.calls_docker(script, kind_of(interpreter))) {
         return Ok((None, String::new()));
     }
     let table = crate::docker_image::Table::of(&plan.root)?;

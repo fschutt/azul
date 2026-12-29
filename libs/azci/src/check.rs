@@ -30,12 +30,13 @@ use crate::{
     ci_ref::RunRef,
     event::Event,
     expr::Tri,
+    job_scripts::Scripts,
     kvm,
     lanes::Reason,
     native_linux, python_reads,
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, program_base, Command, Kind, Script, Shell},
-    step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
+    step_class::{self, Class, Context, Evidence, InScript, JobClass, Judgement, PathState},
     cargo_git,
     rust_target::{self, Checked, Work},
     tool_version::{self, Fit, Ours, Program},
@@ -48,8 +49,6 @@ const READY_GROUPS: [&str; 6] = ["ready", "ready after", "needs network", "needs
 
 /// Scripts called by scripts are read this deep.
 const DEEPEST_SCRIPT: usize = 5;
-/// A script larger than this is not read.
-const LARGEST_SCRIPT: u64 = 1 << 20;
 /// More findings than this are not kept.
 const MOST_FINDINGS: usize = 200_000;
 /// The most characters of the name of what a finding is about, and of its note: a script can be one word.
@@ -272,6 +271,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
     let checker = Checker {
         catalogue,
         root: None,
+        files: None,
         actions: None,
         findings: Vec::new(),
         diagnostics: Vec::new(),
@@ -505,6 +505,8 @@ struct Checker<'a> {
     actions: Option<&'a dyn Actions>,
     findings: Vec<Finding>,
     diagnostics: Vec<String>,
+    /// The files of the checkout that the commands start; `None` when the checkout is not known.
+    files: Option<Scripts>,
     /// Scripts read once: their commands, or `None` when there is no such file.
     scripts: BTreeMap<String, Option<Vec<Command>>>,
     /// The scripts that a step has walked, by job, matrix cell, step and path: the smallest depth they were walked at, and how many
@@ -591,35 +593,6 @@ pub fn reason_of_command(command: &Command) -> Option<(Reason, String)> {
     match kvm::needs(command).into_iter().next() {
         Some(found) => Some((Reason::Kernel, found.note)),
         None => reason_of_program(&command.program),
-    }
-}
-
-/// The text of a file of the checkout, if it is a text file of a sane size. A path that leaves the
-/// checkout is not read.
-fn checkout_text(root: Option<&Path>, path: &str) -> Option<String> {
-    let root = root?;
-    let path = path.trim_start_matches("./");
-    let outside = Path::new(path).components().any(|c| !matches!(c, std::path::Component::Normal(_)));
-    if outside || path.is_empty() {
-        return None;
-    }
-    crate::step_read::text_inside(root, path, LARGEST_SCRIPT)
-}
-
-fn checkout_path_state(root: Option<&Path>, path: &str) -> PathState {
-    let Some(root) = root else { return PathState::Missing };
-    let trimmed = path.trim_start_matches("./");
-    let outside = Path::new(trimmed).components().any(|c| !matches!(c, std::path::Component::Normal(_)));
-    if outside || trimmed.is_empty() {
-        return PathState::Missing;
-    }
-    // a link that leads out of the checkout names no file of it
-    if crate::step_read::file_inside(root, trimmed).is_none() {
-        PathState::Missing
-    } else if checkout_text(Some(root), trimmed).is_some() {
-        PathState::Script
-    } else {
-        PathState::Binary
     }
 }
 
@@ -936,14 +909,7 @@ impl Checker<'_> {
     }
 
     fn read_script(&self, path: &str) -> Option<Vec<Command>> {
-        let root = self.root?;
-        let outside = Path::new(path)
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)));
-        if outside {
-            return None;
-        }
-        let text = crate::step_read::text_inside(root, path, LARGEST_SCRIPT)?;
+        let text = self.files.as_ref()?.text(path)?;
         let first = text.lines().next().unwrap_or("");
         let shell = if first.starts_with("#!") && first.contains("python") {
             Shell::Interpreter("python")
@@ -966,7 +932,7 @@ impl Checker<'_> {
     }
 
     fn walk_script(&mut self, site: &Site, path: &str, depth: usize, seen: &mut Vec<String>) {
-        let path = &one_spelling(path);
+        let path = &shell::one_spelling(path);
         if !self.keeps(site, path.len()) {
             return;
         }
@@ -1033,7 +999,7 @@ impl Checker<'_> {
                     step: site.step,
                     via: Some(path.to_string()),
                 };
-                let text = checkout_text(self.root, path);
+                let text = self.files.as_ref().and_then(|files| files.text(path));
                 if let Some(text) = &text {
                     self.variable_demands(&inner, text);
                 }
@@ -1077,9 +1043,9 @@ impl Checker<'_> {
     /// The class of a command: generator, builder, runner or publisher; or why it cannot be said.
     fn classify(&mut self, site: &Site, command: &Command) {
         let judgement = {
-            let root = self.root;
-            let path_state = |p: &str| checkout_path_state(root, p);
-            let read_text = |p: &str| checkout_text(root, p);
+            let files = self.files.as_ref();
+            let path_state = |path: &str| files.map_or(PathState::Missing, |files| files.state(path));
+            let programs_in = |language: &str, path: &str| files.map_or(InScript::NotThere, |files| files.programs_in(language, path));
             // the jobs are looked at one after the other: what is there of this one stands at the end
             let first = self.evidence.iter().rposition(|e| e.cell != site.cell).map_or(0, |last| last + 1);
             let earlier: Vec<(usize, String, Option<Class>)> = self.evidence[first..]
@@ -1089,11 +1055,11 @@ impl Checker<'_> {
                 .collect();
             let cx = Context {
                 path_state: &path_state,
-                read_text: &read_text,
+                programs_in: &programs_in,
                 earlier: &earlier,
                 functions: &self.functions,
                 artifacts: self.artifacts,
-                checkout: root.is_some(),
+                checkout: files.is_some(),
             };
             step_class::judge(command, &cx)
         };
@@ -1600,6 +1566,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         reach,
         catalogue,
         root,
+        files: root.map(Scripts::of),
         actions,
         findings: Vec::new(),
         diagnostics: capped(&workflow.diagnostics),
@@ -1640,7 +1607,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
             format!("{path}: called {calls} times in {place} of {job}: it is read once")
         })
         .collect();
-    for line in repeated {
+    for line in repeated.into_iter().chain(checker.files.as_ref().and_then(Scripts::cut)) {
         checker.tell(line);
     }
     let readiness = ready::judge(workflow, &checker.demands);
@@ -1694,13 +1661,6 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
 fn size_of_command(command: &Command) -> usize {
     let words = command.args.iter().chain(&command.env).chain(&command.wrappers);
     size_of::<Command>() + command.program.len() + words.map(|word| size_of::<String>() + 16 + word.len()).sum::<usize>()
-}
-
-/// A path in the checkout by one spelling: `x//s.sh` and `./x/./s.sh` are `x/s.sh`.
-fn one_spelling(path: &str) -> String {
-    let path = path.trim_start_matches("./");
-    let is_plain = |part: &&str| !part.is_empty() && *part != ".";
-    if path.starts_with('/') { path.to_string() } else { path.split('/').filter(is_plain).collect::<Vec<_>>().join("/") }
 }
 
 impl Report {

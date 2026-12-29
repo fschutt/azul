@@ -85,11 +85,22 @@ pub enum PathState {
     Missing,
 }
 
+/// Whether a script of the checkout starts programs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InScript {
+    Programs,
+    NoProgram,
+    /// The file is not in the checkout, or it is no script.
+    NotThere,
+    /// azci has read as much as it reads for a job (`job_scripts.rs`).
+    NotRead,
+}
+
 /// What the judge needs to know about the place of a command.
 pub struct Context<'a> {
     pub path_state: &'a dyn Fn(&str) -> PathState,
-    /// The text of a file of the checkout.
-    pub read_text: &'a dyn Fn(&str) -> Option<String>,
+    /// Whether a script of the checkout starts programs, by its language and its path.
+    pub programs_in: &'a dyn Fn(&str, &str) -> InScript,
     /// The commands of the earlier steps of the job: step, text, class.
     pub earlier: &'a [(usize, String, Option<Class>)],
     /// Functions the script defines.
@@ -335,6 +346,11 @@ fn starts_programs(language: &str, text: &str) -> bool {
     words.iter().any(|w| text.contains(w))
 }
 
+/// Whether the text of a script starts programs.
+pub fn in_script(language: &str, text: &str) -> InScript {
+    if starts_programs(language, text) { InScript::Programs } else { InScript::NoProgram }
+}
+
 /// `python3 x.py`, `node x.js`, `ruby x.rb`, ...: portable interpreters, so the script decides.
 fn interpreter(language: &str, name: &str, command: &Command, cx: &Context<'_>) -> Judgement {
     let args = &command.args;
@@ -377,13 +393,12 @@ fn interpreter(language: &str, name: &str, command: &Command, cx: &Context<'_>) 
     if script.contains('$') {
         return Judgement::unknown(format!("{name} runs a script whose name is made up when the job runs"));
     }
-    match (cx.read_text)(script) {
-        Some(text) if starts_programs(language, &text) => {
-            Judgement::unknown(format!("{script} starts programs ({name}): its calls are not read"))
-        }
-        Some(_) => Judgement::known(Class::Generator, format!("{script} starts no program")),
-        None if cx.checkout => Judgement::unknown(format!("{name} runs {script}, which is not in the checkout")),
-        None => Judgement::unknown(format!("{name} runs {script}: the checkout is not known")),
+    match (cx.programs_in)(language, script) {
+        InScript::Programs => Judgement::unknown(format!("{script} starts programs ({name}): its calls are not read")),
+        InScript::NoProgram => Judgement::known(Class::Generator, format!("{script} starts no program")),
+        InScript::NotThere if cx.checkout => Judgement::unknown(format!("{name} runs {script}, which is not in the checkout")),
+        InScript::NotThere => Judgement::unknown(format!("{name} runs {script}: the checkout is not known")),
+        InScript::NotRead => Judgement::unknown(format!("{name} runs {script}, which is not read: the scripts before it are too many")),
     }
 }
 

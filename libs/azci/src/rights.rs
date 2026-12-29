@@ -22,7 +22,7 @@ use crate::{
     ci_ask,
     refusal::{Fault, Refusal, Work},
     shell::{self, Kind, Shell},
-    step_class::{self, Class, Context, JobClass, Judgement, PathState},
+    step_class::{self, Class, Context, InScript, JobClass, Judgement, PathState},
     workflow::{What, Workflow},
 };
 
@@ -676,7 +676,7 @@ fn weigh_command(command: &shell::Command, functions: &BTreeSet<String>, place: 
         Kind::Program => {
             let builder = matches!(name, "cargo" | "cross");
             let made_up = command.args.iter().any(|arg| arg.contains(['$', '`']));
-            let context = Context { path_state: &|_| PathState::Missing, read_text: &|_| None, earlier: &[], functions, artifacts: false, checkout: false };
+            let context = Context { path_state: &|_| PathState::Missing, programs_in: &|_, _| InScript::NotThere, earlier: &[], functions, artifacts: false, checkout: false };
             let known = step_class::judge(command, &context).is_some_and(|judgement| counted(command, &judgement).is_some());
             started.is_some() || RUNS_A_FILE.contains(&name) || (builder && made_up) || (name == "cargo" && CARGO_RUNS.contains(&verb(command))) || !known
         }
@@ -703,7 +703,7 @@ pub fn kinds_of(command: &str) -> Kinds {
         return kinds;
     }
     let functions = step_class::functions_of(text);
-    let context = Context { path_state: &|_| PathState::Missing, read_text: &|_| None, earlier: &[], functions: &functions, artifacts: false, checkout: false };
+    let context = Context { path_state: &|_| PathState::Missing, programs_in: &|_, _| InScript::NotThere, earlier: &[], functions: &functions, artifacts: false, checkout: false };
     for command in shell::commands(text, Shell::Bash) {
         let said = command.text();
         match step_class::judge(&command, &context) {

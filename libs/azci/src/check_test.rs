@@ -1338,10 +1338,10 @@ fn a_run_that_deploys_its_pages_itself_opens_no_action_for_it() {
 #[test]
 fn a_script_has_one_name_however_its_path_is_written() {
     for path in ["x/s.sh", "./x/s.sh", "x//s.sh", "x/./s.sh"] {
-        assert_eq!(one_spelling(path), "x/s.sh");
+        assert_eq!(shell::one_spelling(path), "x/s.sh");
     }
-    assert_eq!(one_spelling("../x/s.sh"), "../x/s.sh");
-    assert_eq!(one_spelling("/x//s.sh"), "/x//s.sh");
+    assert_eq!(shell::one_spelling("../x/s.sh"), "../x/s.sh");
+    assert_eq!(shell::one_spelling("/x//s.sh"), "/x//s.sh");
 }
 
 #[test]
@@ -1366,8 +1366,7 @@ fn a_script_that_is_a_link_out_of_the_checkout_is_none_of_it() {
     fs::write(&*private, "the-secret-word\n").unwrap();
     std::os::unix::fs::symlink(&*private, root.join("out.sh")).unwrap();
     std::os::unix::fs::symlink("real.sh", root.join("in.sh")).unwrap();
-    assert_eq!(checkout_text(Some(&root), "out.sh"), None);
-    assert!(matches!(checkout_path_state(Some(&root), "out.sh"), PathState::Missing));
-    assert_eq!(checkout_text(Some(&root), "./in.sh").as_deref(), Some("make\n"));
-    assert!(matches!(checkout_path_state(Some(&root), "in.sh"), PathState::Script));
+    let files = Scripts::of(&root);
+    assert_eq!((files.text("out.sh"), files.state("out.sh")), (None, PathState::Missing));
+    assert_eq!((files.text("./in.sh").as_deref(), files.state("in.sh")), (Some("make\n"), PathState::Script));
 }
