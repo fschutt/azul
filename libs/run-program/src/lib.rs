@@ -97,10 +97,15 @@ impl Program {
         Program::Usual(Cow::Borrowed(name))
     }
 
-    /// What a setting names: `/opt/git/bin/git` is that file, `git` is looked for on `PATH`.
+    /// What a setting or a person names: `git` is looked for on `PATH`, `/opt/git/bin/git` is that file, and `./git` the one in our current folder.
     #[must_use]
     pub fn named(text: &str) -> Program {
-        if Path::new(text).components().count() > 1 { Program::File(text.into()) } else { Program::OnPath(Cow::Owned(text.to_string())) }
+        let path = Path::new(text);
+        if path.file_name() == Some(OsStr::new(text)) {
+            return Program::OnPath(Cow::Owned(text.to_string()));
+        }
+        // it fails for an empty text only
+        Program::File(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
     }
 
     fn name(&self) -> String {
@@ -684,3 +689,19 @@ impl fmt::Display for NotStarted {
 }
 
 impl std::error::Error for NotStarted {}
+
+/// `NotFound` stands for a missing program only, not for a missing folder.
+impl From<NotStarted> for io::Error {
+    fn from(not: NotStarted) -> io::Error {
+        let kind = match not.why {
+            Why::NoSuchProgram | Why::NeedsDeveloperTools => io::ErrorKind::NotFound,
+            Why::NoFolder => io::ErrorKind::NotADirectory,
+            Why::NotAllowed => io::ErrorKind::PermissionDenied,
+            Why::Busy => io::ErrorKind::ExecutableFileBusy,
+            Why::NotAbsolute | Why::Variable(_) => io::ErrorKind::InvalidInput,
+            Why::NoGroup(kind) | Why::Other(kind) => kind,
+            Why::NoInterpreter | Why::OtherMachine | Why::OnTheWindowThread => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, not)
+    }
+}

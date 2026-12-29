@@ -179,6 +179,8 @@ fn each_reason_for_no_start_has_its_own_word() {
     assert_eq!(why(Run::new(Program::File(there.join("no-such-program-4711")), ["x"], Env::Empty, LONG)), Why::NoSuchProgram);
     assert_eq!(why(Run::new(Program::File("bin/tool".into()), ["x"], Env::Empty, LONG)), Why::NotAbsolute);
     assert_eq!(why(child(&["code", "0"], LONG).folder(there.join("no-such-folder-4711"))), Why::NoFolder);
+    assert_eq!(Program::named("git"), Program::on_path("git"));
+    assert_eq!(Program::named("./git"), Program::file(std::env::current_dir().unwrap().join("git")));
     let missing = Run::new(Program::on_path("no-such-program-4711"), ["x"], Env::Empty, LONG).run().unwrap_err();
     assert_eq!(missing.to_string(), "no-such-program-4711 is not on this machine");
 }
