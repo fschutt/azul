@@ -287,3 +287,65 @@ fn a_stream_that_breaks_off_between_two_files_is_an_error() {
         unpack(&bytes[..end].iter().copied().chain([0; 512]).collect::<Vec<u8>>()[..], &to, 0o022, Limits::default()).unwrap();
     }
 }
+
+/// A Mac takes the two names of each pair for one, another system may not.
+const TWO_NAMES: [(&str, &str); 3] = [("AB", "Ab"), ("st", "\u{17f}t"), ("e\u{301}", "\u{e9}")];
+
+/// The text of the file at a name that the disk holds with these very letters.
+fn text_at(folder: &Path, name: &str) -> Option<String> {
+    let (above, last) = name.rsplit_once('/').map_or((folder.to_path_buf(), name), |(above, last)| (folder.join(above), last));
+    let holds = fs::read_dir(&above).ok()?.any(|entry| entry.unwrap().file_name().to_str() == Some(last));
+    holds.then(|| fs::read_to_string(above.join(last)).unwrap())
+}
+
+#[test]
+fn two_files_of_a_stream_that_are_one_on_this_disk_are_refused_with_both_names() {
+    for (first, second) in TWO_NAMES {
+        let bytes = stream(|b| {
+            entry(b, first, EntryType::Regular, None, 0o644, b"first");
+            entry(b, second, EntryType::Regular, None, 0o644, b"second");
+        });
+        let to = scratch("two-names");
+        match unpack(&bytes[..], &to, 0o022, Limits::default()) {
+            Ok(_) => assert_eq!((text_at(&to, first).as_deref(), text_at(&to, second).as_deref()), (Some("first"), Some("second"))),
+            Err(why) => {
+                assert!(why.contains(&format!("{first:?} and {second:?}")), "{why}");
+                assert_eq!(text_at(&to, first).as_deref(), Some("first"));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_of_a_stream_and_a_file_below_its_other_name_are_refused_with_both_names() {
+    for (first, second) in TWO_NAMES {
+        let below = format!("{second}/x");
+        let bytes = stream(|b| {
+            entry(b, "real/x", EntryType::Regular, None, 0o644, b"as it was");
+            entry(b, first, EntryType::Symlink, Some("real"), 0o777, b"");
+            entry(b, &below, EntryType::Regular, None, 0o644, b"below the other name");
+        });
+        let to = scratch("two-names-link");
+        if let Err(why) = unpack(&bytes[..], &to, 0o022, Limits::default()) {
+            assert!(why.contains(&format!("{first:?} and {below:?}")), "{why}");
+        }
+        assert_eq!(fs::read_to_string(to.join("real/x")).unwrap(), "as it was");
+    }
+}
+
+#[test]
+fn an_entry_that_comes_twice_and_a_second_name_of_a_file_come_through() {
+    let bytes = stream(|b| {
+        entry(b, "a", EntryType::Regular, None, 0o644, b"first");
+        entry(b, "b", EntryType::Link, Some("a"), 0o644, b"");
+        entry(b, "b", EntryType::Regular, None, 0o644, b"second");
+        entry(b, "c", EntryType::Regular, None, 0o644, b"third");
+        entry(b, "a", EntryType::Regular, None, 0o644, b"fourth");
+    });
+    let to = scratch("twice");
+    unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap();
+    for (name, text) in [("a", "fourth"), ("b", "second"), ("c", "third")] {
+        assert_eq!(fs::read_to_string(to.join(name)).unwrap(), text, "{name}");
+    }
+}

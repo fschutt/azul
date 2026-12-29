@@ -2,7 +2,8 @@
 //! the files a job wrote back to the user), so every entry is read and judged first, and its bytes are written after that: the name is a plain relative
 //! path, a link points into the folder, the kinds are files, folders, links and hard links, and the counts of entries and bytes
 //! stay under their caps. A device, a pipe or a sparse file is refused by name. The files get the mode of the entry under the
-//! mask the caller gives (a umask); the owner, the group and the extended attributes of the stream are left out.
+//! mask the caller gives (a umask); the owner, the group and the extended attributes of the stream are left out. Two names of the stream that this disk takes
+//! for one end it with both names ([`crate::disk_names`]).
 
 use std::{
     cell::Cell,
@@ -12,6 +13,8 @@ use std::{
 };
 
 use tar::{Archive, EntryType};
+
+use crate::disk_names::{DiskNames, Kind};
 
 /// The most entries a stream may carry.
 pub const MAX_ENTRIES: usize = 1_000_000;
@@ -157,6 +160,7 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
     archive.set_preserve_ownerships(false);
     archive.set_unpack_xattrs(false);
     let mut done = Unpacked::default();
+    let mut names = DiskNames::of(to);
     for entry in archive.entries().map_err(|e| format!("the stream of files reads as damaged from its first block: {e}"))? {
         let mut entry = entry.map_err(|e| format!("the stream of files is cut or damaged: {e}"))?;
         end = entry.raw_file_position().saturating_add(entry.size().div_ceil(BLOCK).saturating_mul(BLOCK));
@@ -186,6 +190,7 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
         }
         entry.set_mask(mask);
         entry.set_unpack_xattrs(false);
+        names.check(&name, if kind == EntryType::Directory { Kind::Folder } else { Kind::Single })?;
         match kind {
             EntryType::Directory => make_folder(to, &name, mask)?,
             EntryType::Regular | EntryType::Continuous | EntryType::Link | EntryType::Symlink => {
@@ -209,6 +214,7 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
             }
             other => return Err(format!("{name}: an entry of the kind {other:?} is refused; files, folders and links come through")),
         }
+        names.placed(&name)?;
     }
     // the library takes a connection that broke between two files for the end of the stream, and a job would start with half of its files
     if read.get() < end.saturating_add(BLOCK) {
