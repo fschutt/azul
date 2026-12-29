@@ -610,6 +610,7 @@ name = "azlin-app-identity"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
+ "azlin-system-dll",
  "azul-dll",
 ]
 
@@ -663,6 +664,14 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+]
+
+[[package]]
+name = "azlin-beneath"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -877,6 +886,7 @@ dependencies = [
 name = "azlin-storage"
 version = "0.1.0"
 dependencies = [
+ "azlin-beneath",
  "azlin-contract",
  "azlin-crypto",
  "azlin-run-program",
@@ -889,7 +899,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "unicode-normalization",
- "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -900,6 +909,10 @@ dependencies = [
  "azlin-storage",
  "azul-dll",
 ]
+
+[[package]]
+name = "azlin-system-dll"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-tax"
