@@ -23,7 +23,7 @@ use azlin_proto::{
 use self::esp::Esp;
 use super::{
     system::{Asked, Source, System},
-    Least, Setup,
+    Least, Setup, Trust,
 };
 use crate::{
     Disk, DiskId, Done, Identity, Listed, No, NodeJson, Order, Rest, RestartNo, Seen, Server,
@@ -313,7 +313,7 @@ impl Bed {
             Setup {
                 system: Box::new(Shared(Rc::clone(&kernel))),
                 top: PathBuf::new(),
-                keys: vec![public],
+                trust: Trust::Trial(vec![public]),
                 least: LEAST,
             },
         );

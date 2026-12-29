@@ -350,7 +350,7 @@ fn two_disks_with_one_number_are_told_apart_by_their_places() {
     bed.disk("sdb", 9, "S1", 10 * MIB);
     bed.disk("sdc", 10, "S3", 10 * MIB);
     let place = |slot: u64| Place {
-        bus: format!("devices/slot-{slot}"),
+        bus: format!("devices/slot-{slot}").into(),
         start: "691535fe-b8e1-4267-a3d3-4f5b1e62461e".into(),
         count: Seen::Known(slot),
     };

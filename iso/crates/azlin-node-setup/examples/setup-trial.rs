@@ -1,7 +1,8 @@
 //! `setup-trial`: gives the orders of `azlin-node-setup` to a real rescue system, one step at a time. For a virtual machine with disks that may be lost.
 //!
 //! ```text
-//! setup-trial USER@HOST --port 22 --key FILE --work DIR --program FILE --image FILE STEP
+//! setup-trial key FILE       makes the key that signs the test images of one trial, and prints its public half
+//! setup-trial USER@HOST --port 22 --key FILE --work DIR --program FILE --image FILE --signer FILE STEP
 //!
 //! take                       brings the program there and makes this work folder its owner
 //! look [DRIVER ..]           says what the server is and what stands against the image. The drivers are the ones that the test image claims to have
@@ -16,11 +17,17 @@
 //! ```
 //!
 //! DISK is the serial number, or `place:` and the end of the bus path. The orders repeat the list that `list` kept, so a disk that changed since then is
-//! refused. `setup-trial key` prints the key that signs the test images: `AZLIN_RELEASE_PUBKEY` has it when the program is built with `--features trial`.
+//! refused.
+//!
+//! The key comes first, because the program trusts exactly this one. `--key` is another one, for ssh.
+//!
+//! ```text
+//! AZLIN_RELEASE_PUBKEY=$(setup-trial key ~/trial/signer.key) cargo build -p azlin-node-setup --features trial --bin azlin-node-setup
+//! ```
 
 use std::{
     fs,
-    io::Write as _,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -36,7 +43,8 @@ use azlin_orders::{
 use azlin_proto::{
     image::{sign_image, Artifact, Channel, ImageManifest, FORMAT},
     profile::Arch,
-    relkey::{fixture, Purpose},
+    random_bytes,
+    relkey::{Purpose, ReleaseKey},
 };
 use azlin_run_program::{Env, Program, Run, Time, NETWORK, SYSTEM};
 use azul_crypto::{
@@ -44,7 +52,7 @@ use azul_crypto::{
     sig::{sig_keygen, SigningKeys},
 };
 
-const HELP: &str = "setup-trial USER@HOST --port N --key FILE --work DIR --program FILE --image FILE take|look|list|write|write-changed|write-unsigned|write-cut|clear|settings|restart [DISK] [..]";
+const HELP: &str = "setup-trial USER@HOST --port N --key FILE --work DIR --program FILE --image FILE --signer FILE take|look|list|write|write-changed|write-unsigned|write-cut|clear|settings|restart [DISK] [..], or first: setup-trial key FILE";
 /// How long one order may take. Without help from the processor a virtual machine is slow.
 const LIMIT: Duration = Duration::from_secs(1200);
 const SETTINGS: &str = r#"{"v":1,"join_code":"azlin-join-v1:of-the-trial","net":[{"card":"CARD","fixed":[{"addr":"203.0.113.7/24","gw":"203.0.113.1"}]}]}"#;
@@ -59,6 +67,62 @@ type Text<T> = Result<T, String>;
 
 fn named<E: std::fmt::Display>(what: &Path) -> impl Fn(E) -> String + '_ {
     move |error| format!("{}: {error}", what.display())
+}
+
+/// A new file that only this user can read. One that is there stays as it is.
+fn keep_secret(path: &Path, bytes: &[u8]) -> Text<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(named(path))
+}
+
+/// Who signs the list of an image.
+#[derive(Clone, Copy)]
+enum Signer {
+    /// The key that the program trusts.
+    OfTheTrial,
+    /// Somebody else.
+    Stranger,
+}
+
+type Seed = Zeroizing<[u8; 32]>;
+
+fn new_seed() -> Seed {
+    let mut seed = Seed::default();
+    random_bytes(&mut *seed);
+    seed
+}
+
+fn test_key(seed: &[u8; 32]) -> Text<ReleaseKey> {
+    ReleaseKey::from_seed(Purpose::Test, seed)
+}
+
+/// Makes the key of a trial. A program that trusts it writes everything that it signed, so it does not go where somebody could commit it.
+fn new_signer(path: &Path) -> Text<ReleaseKey> {
+    let folder = match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        Some(_) | None => Path::new("."),
+    };
+    for above in fs::canonicalize(folder).map_err(named(folder))?.ancestors() {
+        match fs::symlink_metadata(above.join(".git")) {
+            Ok(_) => {
+                return Err(format!(
+                    "{} is a repository, and no key goes there",
+                    above.display()
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(named(above)(error)),
+        }
+    }
+    let seed = new_seed();
+    keep_secret(path, &*seed)?;
+    test_key(&seed)
 }
 
 /// The `ssh` of this computer.
@@ -125,6 +189,7 @@ struct Trial {
     ssh: Ssh,
     program: PathBuf,
     image: PathBuf,
+    signer: PathBuf,
 }
 
 impl Trial {
@@ -141,14 +206,7 @@ impl Trial {
         }
         let (_, keys) = sig_keygen(SUITE_STRONG_1024, &mut OsRng)
             .map_err(|error| format!("no key: {error:?}"))?;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options
-            .open(&path)
-            .and_then(|mut file| file.write_all(&keys.to_bytes()))
-            .map_err(named(&path))?;
+        keep_secret(&path, &keys.to_bytes())?;
         Ok(keys)
     }
 
@@ -216,8 +274,19 @@ impl Trial {
             .ok_or_else(|| format!("{wanted} is not in the list"))
     }
 
-    /// The packed image, and its list signed by the test key with this number.
-    fn image(&self, key: u8, drivers: &[&str]) -> Text<(Vec<u8>, SignedImage)> {
+    fn signer(&self, who: Signer) -> Text<ReleaseKey> {
+        match who {
+            Signer::OfTheTrial => {
+                let bytes = Zeroizing::new(fs::read(&self.signer).map_err(named(&self.signer))?);
+                let seed = <&[u8; 32]>::try_from(bytes.as_slice()).map_err(named(&self.signer))?;
+                test_key(seed)
+            }
+            Signer::Stranger => test_key(&new_seed()),
+        }
+    }
+
+    /// The packed image, and its list with a signature.
+    fn image(&self, signer: Signer, drivers: &[&str]) -> Text<(Vec<u8>, SignedImage)> {
         let packed = fs::read(&self.image).map_err(named(&self.image))?;
         let arch = Arch::of_this_build().ok_or("no image for this processor")?;
         let list = ImageManifest {
@@ -241,7 +310,7 @@ impl Trial {
         };
         let manifest = list.to_bytes();
         let signed = SignedImage {
-            signature: sign_image(&fixture(Purpose::Test, key).0, &manifest),
+            signature: sign_image(&self.signer(signer)?, &manifest),
             manifest: String::from_utf8(manifest).map_err(|error| error.to_string())?,
         };
         Ok((packed, signed))
@@ -251,7 +320,7 @@ impl Trial {
         &self,
         disk: &str,
         rest: Rest,
-        signer: u8,
+        signer: Signer,
         change: impl FnOnce(&mut Vec<u8>),
     ) -> Text<()> {
         let (mut packed, image) = self.image(signer, &DRIVERS)?;
@@ -280,18 +349,20 @@ impl Trial {
             ["look"] => self.look(&DRIVERS),
             ["look", drivers @ ..] => self.look(drivers),
             ["list"] => self.give(Order::ListDisks, &[]),
-            ["write", disk, "unused"] => self.write(disk, Rest::Unused, 1, |_| {}),
-            ["write", disk, "fresh"] => self.write(disk, Rest::Fresh, 1, |_| {}),
+            ["write", disk, "unused"] => self.write(disk, Rest::Unused, Signer::OfTheTrial, |_| {}),
+            ["write", disk, "fresh"] => self.write(disk, Rest::Fresh, Signer::OfTheTrial, |_| {}),
             ["write", disk, keep] if keep.starts_with("keep:") => {
                 let id = keep["keep:".len()..].into();
-                self.write(disk, Rest::Keep { id }, 1, |_| {})
+                self.write(disk, Rest::Keep { id }, Signer::OfTheTrial, |_| {})
             }
-            ["write-changed", disk] => self.write(disk, Rest::Unused, 1, |packed| {
-                let middle = packed.len() / 2;
-                packed[middle] ^= 1;
-            }),
-            ["write-unsigned", disk] => self.write(disk, Rest::Unused, 2, |_| {}),
-            ["write-cut", disk] => self.write(disk, Rest::Unused, 1, |packed| {
+            ["write-changed", disk] => {
+                self.write(disk, Rest::Unused, Signer::OfTheTrial, |packed| {
+                    let middle = packed.len() / 2;
+                    packed[middle] ^= 1;
+                })
+            }
+            ["write-unsigned", disk] => self.write(disk, Rest::Unused, Signer::Stranger, |_| {}),
+            ["write-cut", disk] => self.write(disk, Rest::Unused, Signer::OfTheTrial, |packed| {
                 packed.truncate(packed.len() / 2)
             }),
             ["clear", disk] => self.clear(disk, OldNode::None),
@@ -321,7 +392,7 @@ impl Trial {
     }
 
     fn look(&self, drivers: &[&str]) -> Text<()> {
-        let (_, image) = self.image(1, drivers)?;
+        let (_, image) = self.image(Signer::OfTheTrial, drivers)?;
         self.give(Order::LookAtServer { image }, &[])
     }
 
@@ -350,11 +421,11 @@ fn run() -> Text<()> {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match &words[..] {
-        ["key"] => {
-            println!("{}", fixture(Purpose::Test, 1).1);
+        ["key", file] => {
+            println!("{}", new_signer(Path::new(file))?.public());
             Ok(())
         }
-        [place, "--port", port, "--key", key, "--work", work, "--program", program, "--image", image, step @ ..] =>
+        [place, "--port", port, "--key", key, "--work", work, "--program", program, "--image", image, "--signer", signer, step @ ..] =>
         {
             fs::create_dir_all(work).map_err(named(Path::new(work)))?;
             let ssh = Ssh {
@@ -367,6 +438,7 @@ fn run() -> Text<()> {
                 ssh,
                 program: program.into(),
                 image: image.into(),
+                signer: signer.into(),
             }
             .step(step)
         }

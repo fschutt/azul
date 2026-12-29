@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """release_rows.py: what a release of the install source has to hold, its rows for the store, and whether a visitor gets it. release.sh calls it.
 
-  release_rows.py whole PROGRAM PLATFORM[@LEVEL]=FILE...            is every file there, for both processors, and made for the one it names
+  release_rows.py whole PROGRAM PLATFORM[@LEVEL]=FILE...            is every file there, for both processors, made for the one it names, and no test build
   release_rows.py rows OUT_DIR PROGRAM VERSION SERIAL COMMIT        OUT_DIR/rows.json, one row for each file of the manifest, and to-sign.txt
   release_rows.py fetched OUT_DIR PROGRAM [ADDRESS]                 downloads the manifest and every file of it as a visitor does, and compares
 
@@ -20,6 +20,9 @@ import urllib.error
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2] / "scripts"))
+import check_no_test_hooks  # noqa: E402
+
 NAMES = HERE.parent / "worker" / "install-names.mjs"
 ADDRESS = "https://tools.azlin.io/install"
 # ARM servers count as much as x86-64: a program for one of them is released for both.
@@ -96,6 +99,12 @@ def processor_fault(platform, head):
     return None
 
 
+def test_build_fault(file):
+    """What is wrong with a build for tests or for a trial, or None. Such a program trusts test keys, for example, and carries a mark in its bytes."""
+    marks = check_no_test_hooks.build_markers(file)
+    return f"is a test build ({check_no_test_hooks.named(marks)})" if marks else None
+
+
 def whole(program, entries):
     known, platforms, faults = targets(), [], []
     for entry in entries:
@@ -107,7 +116,7 @@ def whole(program, entries):
         platforms.append(platform)
         try:
             with open(file, "rb") as opened:
-                fault = processor_fault(platform, opened.read(20))
+                fault = processor_fault(platform, opened.read(20)) or test_build_fault(file)
         except OSError as error:
             fault = f"cannot be read ({error.strerror})"
         if fault:
