@@ -413,6 +413,16 @@ impl Foreign {
         place.folder.clear(place.name, most).map_err(|why| self.stopped(at, why))
     }
 
+    /// Takes away everything in the folder, with `most` steps at the most; the folder stays. A name that is no [`Rel`] goes too, for example `end.`
+    /// on Windows, and so does a `.git`.
+    ///
+    /// # Errors
+    ///
+    /// The first step that the system refused; what was taken away until then is gone.
+    pub fn empty(&self, most: usize) -> Result<Cleared, Stopped> {
+        self.held.empty(most).map_err(|why| Stopped { at: String::new(), who: self.who, why })
+    }
+
     /// Copies one entry to the place `to` in the folder `target`: a file with its rights, a link as a link, a folder without what is in it.
     /// The folders on the way are made. For a tree, call it for each entry of a [`Walk`].
     ///

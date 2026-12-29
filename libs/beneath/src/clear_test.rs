@@ -65,6 +65,19 @@ fn a_folder_goes_with_its_files_links_and_folders() {
 }
 
 #[test]
+fn a_folder_is_emptied_and_stays() {
+    let dir = world("clear-empty");
+    fs::create_dir_all(dir.path().join("own/goes/a/b")).unwrap();
+    fs::create_dir_all(dir.path().join("own/.git/hooks")).unwrap();
+    symlink(dir.path().join("other"), dir.path().join("own/link")).unwrap();
+    let own = own(&dir);
+    assert_eq!(own.empty(2).unwrap(), Cleared::Rest);
+    assert_eq!(own.empty(usize::MAX).unwrap(), Cleared::All);
+    assert_eq!(own.empty(0).unwrap(), Cleared::All, "an empty folder needs no step");
+    assert!(is_empty(&dir.path().join("own")) && other_is_whole(&dir));
+}
+
+#[test]
 fn a_file_or_a_link_goes_and_a_missing_name_is_told() {
     let dir = world("clear-one");
     fs::write(dir.path().join("own/file"), "x").unwrap();

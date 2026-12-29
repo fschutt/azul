@@ -106,3 +106,14 @@ fn what_is_there_is_not_asked_for_again() {
     assert_eq!((failure.exit, failure.code.as_str()), (exit::REFUSED, "language"));
     assert!(get(&web, "static", dir.path(), "en_US", true, &mut Vec::new()).is_err());
 }
+
+/// A folder that came with links gets the parts beside them, and none through them.
+#[cfg(unix)]
+#[test]
+fn a_part_goes_through_no_link() {
+    let (dir, other) = (TempDir::new("azproxy-parts-link"), TempDir::new("azproxy-parts-other"));
+    std::os::unix::fs::symlink(other.path(), dir.path().join("app")).unwrap();
+    let error = unpack(&LANGUAGE, "de_DE", &zip(&[("de_DE.mo", b"mo")]), &site(&dir)).unwrap_err();
+    assert!(error.detail.contains(&format!("{} is a link", dir.path().join("app").display())), "{}", error.detail);
+    assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+}

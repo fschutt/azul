@@ -272,7 +272,7 @@ pub fn unlinkat(folder: &File, name: &One<'_>, is_folder: bool) -> io::Result<()
 
 /// The names of a folder, one after the other.
 ///
-/// The first call reads all of them: a handle has one place in its folder, and [`open_again`] gives no second one yet.
+/// The first call reads all of them. The folders of websites, which can have a million names, are on servers with Unix.
 #[derive(Debug)]
 pub struct List(std::vec::IntoIter<OsString>);
 

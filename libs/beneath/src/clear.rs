@@ -67,7 +67,7 @@ impl Folder {
     pub fn clear(&self, name: impl AsRef<OsStr>, most: usize) -> Result<Cleared, Refused> {
         let name = name.as_ref();
         self.look(name)?;
-        let mut steps = Steps { left: most, prefix: format!(".gone-{:016x}", random_seed()), moved: 0 };
+        let mut steps = Steps::of(most);
         loop {
             if !steps.one_more() {
                 return Ok(Cleared::Rest);
@@ -85,6 +85,16 @@ impl Folder {
             }
         }
     }
+
+    /// As [`Folder::clear`], for everything in this folder; the folder itself stays. This reaches a name that no path can say, for example `end.` on
+    /// Windows.
+    ///
+    /// # Errors
+    ///
+    /// As [`Folder::clear`].
+    pub fn empty(&self, most: usize) -> Result<Cleared, Refused> {
+        Steps::of(most).empty_top(self)
+    }
 }
 
 /// The steps that are left, and the names of the folders that move up.
@@ -95,6 +105,10 @@ struct Steps {
 }
 
 impl Steps {
+    fn of(most: usize) -> Steps {
+        Steps { left: most, prefix: format!(".gone-{:016x}", random_seed()), moved: 0 }
+    }
+
     /// Whether there was a step left; it is used now.
     fn one_more(&mut self) -> bool {
         let is_left = self.left > 0;

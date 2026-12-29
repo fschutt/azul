@@ -1,8 +1,8 @@
 //! The folder of a site on the computer of the person who packages it, and everything that azproxy writes there.
 //!
 //! The person names the folder, but its files can be somebody else's: a repository that was cloned, an archive that was unpacked. It can hold
-//! links. Example: a repository brings the link `.azproxy/report.txt -> /home/ann/.bashrc`. A report that is written with `fs::write` then
-//! replaces the settings of Ann's shell. With `.azproxy -> /home/ann`, the build that is made anew removes `/home/ann/browser` first.
+//! links. Example: a repository brings the link `.azproxy/report.txt -> /home/ann/.bashrc`. A program that writes its report by that path
+//! replaces the settings of Ann's shell.
 //!
 //! So a [`RepoFolder`] is opened once, and each step goes from the open folder to one name in it ([`azlin_beneath`]):
 //!
