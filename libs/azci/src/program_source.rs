@@ -276,6 +276,21 @@ pub fn look(source: &Source) -> Result<Newest, String> {
     Ok(newest)
 }
 
+/// The manifest of the newest release as text, after [`look`] checked it.
+#[cfg(feature = "mesh")]
+pub(crate) fn text_of_newest(source: &Source) -> Result<String, String> {
+    let newest = look(source)?;
+    // read again and checked again: another process may have replaced it since
+    let folder = release_dir(source.store_root);
+    let manifest = fsio::read_capped(&folder.join("manifest"), MOST_MANIFEST_BYTES)?;
+    let signature = fsio::read_capped(&folder.join("manifest.sig"), cache_trust::MOST_SIG_BYTES)?;
+    cache_trust::verify_release_text("manifest of azci", &manifest, &signature, source.release.as_ref().map_err(Clone::clone)?, MOST_MANIFEST_BYTES)?;
+    if serial_in(&manifest).is_none_or(|serial| serial < newest.serial) {
+        return Err("the manifest of azci went back while it was read".to_string());
+    }
+    String::from_utf8(manifest).map_err(|_| "the manifest of azci is not text".to_string())
+}
+
 fn serial_in(manifest: &[u8]) -> Option<u128> {
     std::str::from_utf8(manifest).ok()?.lines().find_map(|line| line.strip_prefix("serial "))?.parse().ok()
 }

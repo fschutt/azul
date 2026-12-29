@@ -109,7 +109,7 @@ fn the_codes_of_the_refusals_are_the_codes_that_have_words() {
 }
 
 /// The words a message may use: a label of a series, the value and the limit.
-const ARGS: [&str; 13] = ["server", "mount", "iface", "unit", "port", "from", "domain", "check", "page", "runner", "place", "value", "limit"];
+const ARGS: [&str; 14] = ["server", "mount", "iface", "unit", "port", "from", "domain", "check", "page", "runner", "member", "place", "value", "limit"];
 
 fn variables(text: &str, key: &str) -> BTreeSet<String> {
     let line = text.lines().find(|l| l.starts_with(&format!("{key} ="))).unwrap_or("");

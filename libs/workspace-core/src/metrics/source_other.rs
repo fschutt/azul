@@ -4,9 +4,13 @@
 //! azci ([`page_readings`] and [`runner_readings`] make the numbers); [`NoPages`], [`NoRunners`] and [`NoStorage`] say, in words, that
 //! a part is not set up, and the dashboards show "no data yet" with that reason.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use azlin_metrics::{Kind, Limits};
+use azlin_watch::{
+    alert::Weight,
+    board::{Board, Life},
+};
 
 use crate::{
     admin_model::Workspace,
@@ -142,6 +146,14 @@ pub trait RunnersApi: Send + Sync {
     fn read(&self) -> Outcome<Vec<RunnerReading>>;
 }
 
+/// Where the alerts of the watch come from: one board for each network.
+pub trait WatchApi: Send + Sync {
+    /// # Errors
+    ///
+    /// As [`PagesApi::read`].
+    fn read(&self) -> Outcome<Vec<Board>>;
+}
+
 /// Where the reading of the storage account comes from.
 pub trait StorageApi: Send + Sync {
     /// # Errors
@@ -167,6 +179,16 @@ pub struct NoRunners;
 impl RunnersApi for NoRunners {
     fn read(&self) -> Outcome<Vec<RunnerReading>> {
         Err(Words::new("azworkspace-gap-runners-none"))
+    }
+}
+
+/// No network has a watch.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoWatch;
+
+impl WatchApi for NoWatch {
+    fn read(&self) -> Outcome<Vec<Board>> {
+        Err(Words::new("azworkspace-gap-watch-none"))
     }
 }
 
@@ -248,6 +270,75 @@ impl Source for RunnersSource {
                         out.put(&ctx.limits, "runner.job.seconds", &labels, Kind::Gauge, s);
                     }
                     out.put(&ctx.limits, "runner.job.failed.day", &labels, Kind::Gauge, runner.failed_day as f64);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// What waits for a person on one server.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Found {
+    alert: f64,
+    /// `None`: no watch runs there, or it was never heard, so its silence says nothing.
+    silent: Option<f64>,
+}
+
+/// One line for each server, by its name: the worst that nobody has looked at yet, and whether its watch is silent. A server in two
+/// networks has the worse of both.
+fn found(boards: &[Board]) -> BTreeMap<&str, Found> {
+    let mut out: BTreeMap<&str, Found> = BTreeMap::new();
+    for board in boards {
+        for server in &board.servers {
+            let silent = match server.life {
+                Life::Silent { .. } => Some(1.0),
+                Life::ThisServer | Life::Heard { .. } => Some(0.0),
+                Life::Off | Life::NeverHeard | Life::NotKnown => None,
+            };
+            let one = out.entry(&server.name).or_default();
+            one.silent = match (one.silent, silent) {
+                (Some(a), Some(b)) => Some(f64::max(a, b)),
+                (a, b) => a.or(b),
+            };
+        }
+        for alert in board.alerts.iter().filter(|alert| alert.rings) {
+            let weight = match alert.weight {
+                Weight::Note => 0.0,
+                Weight::Warning => 1.0,
+                Weight::Critical => 2.0,
+            };
+            let one = out.entry(&alert.about).or_default();
+            one.alert = one.alert.max(weight);
+        }
+    }
+    out
+}
+
+/// The watch of the servers.
+#[derive(Clone)]
+pub struct WatchSource(pub Arc<dyn WatchApi>);
+
+impl Source for WatchSource {
+    fn id(&self) -> String {
+        "watch".to_string()
+    }
+
+    fn part(&self) -> Part {
+        Part::Watch
+    }
+
+    fn collect(&self, ctx: &Context) -> Collected {
+        let mut out = Collected::default();
+        match self.0.read() {
+            Err(why) => out.gaps.push(Gap::not_available(Part::Watch, "watch", "all", why)),
+            Ok(boards) => {
+                for (name, one) in found(&boards) {
+                    let labels = [("member", name)];
+                    out.put(&ctx.limits, "watch.alert", &labels, Kind::State, one.alert);
+                    if let Some(silent) = one.silent {
+                        out.put(&ctx.limits, "watch.silent", &labels, Kind::State, silent);
+                    }
                 }
             }
         }

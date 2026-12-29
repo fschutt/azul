@@ -197,6 +197,7 @@ pub(crate) const fn subject_key(subject: Subject) -> &'static str {
         Subject::Domain => "azworkspace-section-domains",
         Subject::Website => "azworkspace-section-pages",
         Subject::Runner => "azworkspace-section-runners",
+        Subject::Watched => "azworkspace-part-watch",
         Subject::Storage => "azworkspace-part-storage",
         Subject::Workspace => "azworkspace-section-overview",
     }

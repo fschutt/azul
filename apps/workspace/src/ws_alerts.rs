@@ -46,7 +46,7 @@ fn act(a: MonitorAct) -> Act {
 const HISTORY_SHOWN: usize = 30;
 
 /// The parts of the list of rules, in their order.
-const SUBJECTS: [Subject; 7] = [Subject::Server, Subject::Mail, Subject::Domain, Subject::Website, Subject::Runner, Subject::Storage, Subject::Workspace];
+const SUBJECTS: [Subject; 8] = [Subject::Server, Subject::Mail, Subject::Domain, Subject::Website, Subject::Runner, Subject::Watched, Subject::Storage, Subject::Workspace];
 
 /// A name that can be an id in the window.
 pub(crate) fn slug(text: &str) -> String {
@@ -160,6 +160,7 @@ fn active_pane(ws: &Ws, app: &RefAny, faults: &[Fault], children: &mut Vec<Dom>)
     } else {
         children.push(pieces::column("gap: 8px; flex-shrink: 0; min-width: 0px;", faults.iter().map(|fault| fault_row(ws, app, fault, now)).collect()).with_id("workspace-alerts-active"));
     }
+    children.extend(crate::ws_watch::part(ws, app));
     let state = &ws.monitor.engine.alerts;
     if !state.quiet.is_empty() {
         let rows = || -> Vec<Dom> { state.quiet.iter().map(|silence| quiet_row(ws, app, silence, now)).collect() };
@@ -352,6 +353,7 @@ fn has(ws: &Ws, subject: Subject) -> bool {
         Subject::Domain => !workspace.domains.is_empty(),
         Subject::Website => !workspace.pages.list.is_empty(),
         Subject::Runner => !workspace.runner_servers().is_empty(),
+        Subject::Watched => workspace.networks.list.iter().any(|network| !network.members.is_empty()),
         Subject::Storage | Subject::Workspace => false,
     }
 }
@@ -394,6 +396,7 @@ pub(crate) const fn part_name(subject: Subject) -> &'static str {
         Subject::Domain => "domains",
         Subject::Website => "websites",
         Subject::Runner => "runners",
+        Subject::Watched => "watch",
         Subject::Storage => "storage",
         Subject::Workspace => "workspace",
     }

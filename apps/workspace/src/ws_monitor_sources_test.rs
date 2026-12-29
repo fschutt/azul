@@ -21,6 +21,12 @@ impl SiteBackend for Site {
             _ => Err(Words::new("azworkspace-pages-backend-unreachable")),
         }
     }
+    fn alerts(&self, network: &str) -> Result<Board, Words> {
+        match network {
+            "main" | "second" => Ok(Board { v: azlin_watch::board::FORM, network: network.to_string(), ..Board::default() }),
+            _ => Err(Words::new("azworkspace-pages-backend-unreachable")),
+        }
+    }
     fn numbers(&self, _network: &str, _host: &str, _days: u32) -> Result<azworkspace_core::site_numbers::tally::View, Words> {
         unreachable!()
     }
@@ -48,4 +54,15 @@ fn the_runners_are_the_machines_and_this_computer() {
     let found = read(FakeMesh::sample(NOW)).unwrap();
     assert_eq!(found.len(), FakeMesh::sample(NOW).machines().unwrap().list.len());
     assert!(found.iter().any(|one| one.reach == azworkspace_core::metrics::source_other::Reach::Answers));
+}
+
+#[test]
+fn the_watch_is_read_in_every_network_and_on_this_computer_and_a_network_that_is_not_reached_takes_nothing_away() {
+    let read = |networks: &[&str], waits: bool, own: OwnBoard| Watched { pages: Pages { site: Arc::new(Site), networks: networks.iter().map(ToString::to_string).collect(), waits, now: NOW }, own, kept: Boards::default() }.read();
+    let names = |found: Outcome<Vec<Board>>| found.unwrap().into_iter().map(|board| board.network).collect::<Vec<_>>();
+    let here: OwnBoard = || Ok(Some(Board { network: "builds".to_string(), ..Board::default() }));
+    assert_eq!(names(read(&["main", "gone", "second"], false, here)), ["builds", "main", "second"]);
+    assert_eq!(names(read(&["main"], true, here)), ["builds"], "nobody opened the keyring: the servers are not asked");
+    assert_eq!(read(&["gone"], false, || Ok(None)).unwrap_err().key, "azworkspace-pages-backend-unreachable");
+    assert_eq!(read(&[], false, || Ok(None)).unwrap_err().key, "azworkspace-gap-watch-none");
 }

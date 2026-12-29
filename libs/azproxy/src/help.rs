@@ -212,6 +212,18 @@ static HOSTS_FLAGS: [Flag; 5] = [
     JSON_FLAG,
 ];
 
+static ALERT_FLAGS: [Flag; 9] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
+    Flag { name: "network", value: Some("NAME"), help: "every server of this network" },
+    Flag { name: "root", value: Some("DIR"), help: "on the server itself: the state folder of the proxy" },
+    Flag { name: "state", value: Some("DIGEST"), help: "with approve: the state that was shown, at least 16 digits of it" },
+    Flag { name: "program", value: Some("PATH"), help: "with expect: the program on the server" },
+    Flag { name: "file", value: Some("FILE"), help: "with expect: the new program, on this computer" },
+    Flag { name: "minutes", value: Some("N"), help: "with expect: how long it may take, 1 to 60 (15)" },
+    Flag { name: "all", value: None, help: "with seen: every alert" },
+    JSON_FLAG,
+];
+
 static HTTP2_FLAGS: [Flag; 4] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
@@ -637,6 +649,15 @@ pub static COMMANDS: [Command; 47] = [
         flags: &HOSTS_FLAGS,
         positionals: 0,
         examples: &["azproxy hosts --site blog.example.org --network main"],
+    },
+    Command {
+        name: "alert",
+        summary: "what changed on the servers, and which server is silent",
+        usage: "alert [show ID | prompt ID | seen ID | seen --all | state | check | approve SERVER [--state DIGEST] | expect SERVER --program PATH --file FILE | on | off] (--proxy NAME | --network NAME | --root DIR) [--json]",
+        details: "The watch of a server looks at what a break-in changes: services, programs, ports, accounts, keys. It tells the other servers of the network at once, and they say when it falls silent.\n\nalert on makes the service of the watch on the servers, alert off takes it away. approve shows how a server is now against what you approved; with --state it signs that state with the control key. expect signs that a program gets the digest of FILE, so that an update is no alarm. prompt prints an alert as a task for an agent: nothing starts one by itself. check, on the server with --root, shows its kernel, updates and settings.\n\nalert on puts a file that only looks like a key beside the keys. Whoever opens it is told at once; a backup opens it too.\n\nThe watch runs as the user of the proxy: it sees no keys of other users and no process that lives for less than half a second. Whoever is root on a server can stop the watch or make it lie; the others notice when it is silent.",
+        flags: &ALERT_FLAGS,
+        positionals: 2,
+        examples: &["azproxy alert on --network main", "azproxy alert --network main", "azproxy alert approve web1 --network main"],
     },
     Command {
         name: "http2",

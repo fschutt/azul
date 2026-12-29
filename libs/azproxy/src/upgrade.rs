@@ -22,7 +22,11 @@
 //! A program that several proxies of one server share is not updated here: a rollback of one would change the others. The server
 //! keeps the serial of the release (`FILE.serial`), and refuses an older one from whatever computer it comes.
 
-use std::{io::Write, path::PathBuf, time::Duration};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
@@ -37,6 +41,7 @@ use azworkspace_core::{
 };
 
 use crate::{
+    alert::Announced,
     app_install::ENGINE_PATH,
     fleet::{look, look_at, query_of, sign_in, Seen, Standing, SITES_MOST},
     home::Home,
@@ -656,7 +661,17 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
         return Err(failure);
     }
     let sent: Vec<Sent> = files.iter().map(|(part, (_, listed))| Sent { part: *part, sha256: listed.sha256.clone() }).collect();
+    let coming: Vec<(&str, &Path)> = files.iter().map(|(part, (file, _))| (part.bin(), file.as_path())).collect();
+    let announced = crate::alert::before_update(ssh, home, name, &coming);
     let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?, pause)?;
+    match announced {
+        Announced::NoWatch => {}
+        // an update that could not be announced goes on: the watch then tells it as a change that nobody announced
+        Announced::Told(_) | Announced::NotTold => {
+            // drop: a watch that does not start again goes silent, and the other servers say so
+            let _ = remote.run(&crate::alert::restart_words(&instance), 60);
+        }
+    }
     note_version(home, name, &remote, &instance);
     Ok(outcome)
 }
