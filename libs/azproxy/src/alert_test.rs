@@ -29,7 +29,7 @@ fn the_dns_hook_of_a_website_is_known_below_the_proxy_only() {
 
     let dir = azul_storage::testing::TempDir::new("azproxy-alert-hook");
     let store = Store::new(dir.path());
-    let host = here::Azproxy { store: store.clone(), units: Vec::new() };
+    let host = here::Azproxy { store: store.clone(), units: Vec::new(), refused: Arc::default() };
     let service = |program: &'static str| Service { program, word: "serve", starts: &[], depth: Depth::All, connects: Connects::NotLimited };
     let words = "/bin/sh /opt/hook.sh present example.org abc";
     let end = "/bin/sh -c kill -9 -$0 4321";
@@ -39,6 +39,37 @@ fn the_dns_hook_of_a_website_is_known_below_the_proxy_only() {
     crate::acme_dns::Config::hook(&crate::acme::CommandHook::new("/opt/hook.sh"), 30).unwrap().save(&site).unwrap();
     assert!(host.is_named(&service("azproxy"), words) && host.is_named(&service("azproxy"), end));
     assert!(!host.is_named(&service("azrun"), words) && !host.is_named(&service("azproxy"), "/bin/sh /opt/other.sh present example.org abc"));
+}
+
+/// The state of the runner as it answers on `/v1/state` (azrun runner.rs), with the counts of the walls only.
+#[cfg(all(feature = "server", target_os = "linux"))]
+#[test]
+fn the_refusals_of_the_runner_are_added_up_and_none_is_told_twice() {
+    use azlin_watch::{alert::Wall, watch::Host};
+
+    let state = |functions: u64, sites: &[(&str, u64)]| {
+        let sites: serde_json::Map<String, serde_json::Value> = sites.iter().map(|(name, all)| ((*name).to_string(), json!({ "live": 1, "refused": { "all": all, "kinds": [] } }))).collect();
+        json!({ "program": "azrun", "functions_refused": { "all": functions, "kinds": [] }, "sites": sites })
+    };
+    let host = here::Azproxy { store: Store::new("/var/lib/azproxy"), units: Vec::new(), refused: Arc::default() };
+    let after = |state: Option<serde_json::Value>| {
+        host.refused.lock().unwrap().hear(state.as_ref());
+        host.refusals()
+    };
+    assert!(host.refusals().is_empty(), "nobody has answered yet");
+    assert_eq!(after(Some(state(0, &[("shop", 2)]))), [(Wall::Runner, 0)], "2 are older than the watch");
+    assert_eq!(after(Some(state(1, &[("shop", 5), ("blog", 1)]))), [(Wall::Runner, 5)], "1 of a function, 3 of the shop, 1 of the blog");
+    assert_eq!(after(None), [(Wall::Runner, 5)], "a runner that does not answer leaves the sum as it is");
+    assert_eq!(after(Some(state(1, &[("blog", 1)]))), [(Wall::Runner, 5)], "the shop was taken off the server");
+    assert_eq!(after(Some(state(0, &[("blog", 1)]))), [(Wall::Runner, 5)]);
+    assert_eq!(after(Some(state(0, &[("blog", 0)]))), [(Wall::Runner, 5)], "the runner started again");
+    assert_eq!(after(Some(state(0, &[("blog", 2)]))), [(Wall::Runner, 7)]);
+    assert_eq!(after(Some(json!({ "program": "azrun", "sites": { "blog": { "live": 1 } } }))), [(Wall::Runner, 7)], "a runner that does not count");
+
+    let late = here::Azproxy { store: Store::new("/var/lib/azproxy"), units: Vec::new(), refused: Arc::default() };
+    late.refused.lock().unwrap().hear(None);
+    late.refused.lock().unwrap().hear(Some(&state(0, &[("shop", 2)])));
+    assert_eq!(late.refusals(), [(Wall::Runner, 2)], "the runner began after the watch");
 }
 
 /// systemd starts the watch again a second after its goodbye, so the stop follows at once.
@@ -61,7 +92,7 @@ fn the_units_of_a_proxy_and_its_runner_are_printed_as_an_update_does_it() {
     use azlin_watch::watch::Host;
 
     let echo = Path::new("/bin/echo");
-    let host = |root: &str, runner| here::Azproxy { store: Store::new(root), units: here::units_of(Path::new(root), Some(Path::new("/home/ada")), echo, runner) };
+    let host = |root: &str, runner| here::Azproxy { store: Store::new(root), units: here::units_of(Path::new(root), Some(Path::new("/home/ada")), echo, runner), refused: Arc::default() };
     let shop = host("/var/lib/azproxy-shop", Some(echo));
     let (of_proxy, of_runner) = (Path::new("/etc/systemd/system/azproxy-shop.service"), Path::new("/etc/systemd/system/azrun-shop.service"));
     assert_eq!((shop.printer(of_proxy).as_deref(), shop.printer(of_runner).as_deref()), (Some(echo), Some(echo)));
