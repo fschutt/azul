@@ -78,9 +78,19 @@ fn a_restart_goes_on_and_counts_nobody_twice() {
     second.fold(now + 3, 1, Some(&today));
     let day = day_of(hour_of(now));
     let after = second.book(SERVER);
+    // The number of visitors is an estimate that depends on the key: now and then two of the 25 share a place, and it says 24. So it is compared with
+    // the one of a meter that saw the same 25 without a restart.
+    let whole = Meter::default();
+    whole.fold(now, 1, Some(&today));
+    for last in 1..=25 {
+        whole.count(last, &done(&format!("192.0.2.{last}"), "/a"));
+    }
+    whole.fold(now + 1, 1, Some(&today));
+    let everybody = people(cell(&whole.book(SERVER), Span::Day, day));
+    assert!((20..=25).contains(&everybody[0]), "{everybody:?}");
     assert_eq!(cell(&after, Span::Day, day).get(count::REQUESTS), 35);
     assert_eq!(cell(&after, Span::Hour, hour_of(now)).get(count::REQUESTS), 35);
-    assert_eq!(people(cell(&after, Span::Day, day)), [25]);
+    assert_eq!(people(cell(&after, Span::Day, day)), everybody);
     assert_eq!(cell(&after, Span::Day, day).tops[&names::PATHS].items[0].count, 35);
     // A copy that was written before is no more than the one after it.
     let mut joined = after.clone();
@@ -95,7 +105,7 @@ fn a_restart_goes_on_and_counts_nobody_twice() {
     third.fold(now + 5, 1, Some(&key(&other)));
     let mut found = people(cell(&third.book(SERVER), Span::Day, day));
     found.sort_unstable();
-    assert_eq!(found, [1, 25]);
+    assert_eq!(found, [1, everybody[0]]);
 }
 
 #[test]

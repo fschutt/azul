@@ -1057,6 +1057,8 @@ mod a_rebuild_of_an_unchanged_page_costs_little;
 mod text_over_a_layer_is_not_stamped_on_its_ancestors_colour;
 #[path = "an_inline_blocks_baseline_is_its_last_line_box.rs"]
 mod an_inline_blocks_baseline_is_its_last_line_box;
+#[path = "an_inline_block_is_as_tall_as_max_height_and_min_height_allow.rs"]
+mod an_inline_block_is_as_tall_as_max_height_and_min_height_allow;
 #[path = "a_percentage_height_inline_block_in_an_auto_height_body_is_as_tall_as_its_content.rs"]
 mod a_percentage_height_inline_block_in_an_auto_height_body_is_as_tall_as_its_content;
 #[path = "a_cells_row_is_as_tall_as_its_content_at_the_column_width.rs"]

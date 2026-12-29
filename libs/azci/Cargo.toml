@@ -33,6 +33,8 @@ real-network-tests = []
 real-node-tests = []
 # For tests: the tests that write an entry of their own into the login keychain of this Mac run instead of being ignored. Off by default.
 real-keychain = []
+# For tests: enables the test that runs each command line in the file AZCI_TEST_GH_LINES with the `gh` program AZCI_TEST_GH. Off by default.
+real-gh-tests = []
 # Wasmer inside this program (src/engine_embedded.rs): the engine of the tool store as a library, started as a process of its own
 # (`AZCI_ENGINE=embedded`). Off unless asked for. Wasmer ends a guest by unwinding, so it needs `panic = "unwind"`: build it with
 # `cargo build --profile azci-embedded`; the release profile aborts and the build says so. Cranelift is the only compiler in it.
@@ -124,6 +126,10 @@ azlin-workspace-core = { path = "../workspace-core", optional = true }
 # not with `df`, `hostname`, `sysctl` and `kill`; macOS reads the processes of a step with libproc, not with `ps`.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The list of the system calls that a native job may make (src/own_jail_linux.rs). azrun has it too.
+[target.'cfg(target_os = "linux")'.dependencies]
+azlin-syscalls = { path = "../syscalls" }
 
 # macOS: the login keychain for the build without the window (src/login_keychain.rs). The version azul uses (Cargo.lock has it).
 [target.'cfg(target_os = "macos")'.dependencies]

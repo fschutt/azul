@@ -231,5 +231,5 @@ fn a_called_workflow_and_what_needs_no_tls_are_read() {
     let caller = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/called.yml\n  own:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sudo apt-get update\n      - run: gh release download v1 -R other/thing\n";
     let root = repository("called", &[(".github/workflows/a.yml", caller), (".github/workflows/called.yml", called)]);
     let found = read_files(&root, &[root.join(".github/workflows/a.yml")], None).unwrap();
-    assert_eq!(hosts(&found), ["archive.ubuntu.com", "objects.githubusercontent.com", "plain.example.com", "release-assets.githubusercontent.com", "security.ubuntu.com"]);
+    assert_eq!(hosts(&found), ["archive.ubuntu.com", "objects.githubusercontent.com", "plain.example.com", "ports.ubuntu.com", "release-assets.githubusercontent.com", "security.ubuntu.com"]);
 }

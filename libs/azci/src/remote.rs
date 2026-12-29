@@ -28,8 +28,12 @@ use crate::{
 pub struct Record {
     /// The name of the member of the mesh.
     pub node: String,
+    /// The member that gets the job when `node` turns it away before it began: `--node any` names it, and it is asked once.
+    pub next: Option<String>,
     /// The code of the job on that member, once the box has started it.
     pub job: Option<String>,
+    /// How many bytes the log here had when that member began: a line like "box did not take the job" is not part of the log it is asked for.
+    pub log_from: u64,
     /// A folder that the files the job wrote are copied to as well (`--out`).
     pub out: Option<String>,
     /// What the process that follows the job last said about its connection to the box; empty when all is well.
@@ -83,8 +87,14 @@ impl Late {
 impl Record {
     pub fn to_text(&self) -> String {
         let mut text = format!("node={}\n", one_line(&self.node, usize::MAX));
+        if let Some(next) = &self.next {
+            text.push_str(&format!("next={}\n", one_line(next, usize::MAX)));
+        }
         if let Some(job) = &self.job {
             text.push_str(&format!("job={}\n", one_line(job, usize::MAX)));
+        }
+        if self.log_from > 0 {
+            text.push_str(&format!("log_from={}\n", self.log_from));
         }
         if let Some(out) = &self.out {
             text.push_str(&format!("out={}\n", one_line(out, usize::MAX)));
@@ -104,7 +114,9 @@ impl Record {
             let value = value.trim();
             match key {
                 "node" => record.node = value.to_string(),
+                "next" => record.next = Some(value.to_string()).filter(|v| !v.is_empty()),
                 "job" => record.job = Some(value.to_string()).filter(|v| !v.is_empty()),
+                "log_from" => record.log_from = value.parse().ok()?,
                 "out" => record.out = Some(value.to_string()).filter(|v| !v.is_empty()),
                 "note" => record.note = value.to_string(),
                 "late" => record.late = Late::parse(value),
@@ -141,14 +153,22 @@ pub fn sent(job: &Job) -> Vec<String> {
     text.split_terminator('\0').map(str::to_string).collect()
 }
 
-/// A job folder for a job that runs on `node`: a copy of the checkout, the list of its files and the record. `out` is a folder
+/// The member that a job goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Goes<'a> {
+    pub node: &'a str,
+    /// The one after it, when a person left the choice to azci ([`Record::next`]).
+    pub next: Option<&'a str>,
+}
+
+/// A job folder for a job that runs on a member: a copy of the checkout, the list of its files and the record. `out` is a folder
 /// for the files the job writes, besides the work folder.
-pub fn prepare(store: &Store, node: &str, spec: &Spec, out: Option<&Path>, checkout: &Path) -> Result<Job, String> {
+pub fn prepare(store: &Store, goes: Goes, spec: &Spec, out: Option<&Path>, checkout: &Path) -> Result<Job, String> {
     let names = runner::checkout_files(checkout)?;
     let job = runner::prepare(store, spec, crate::rights::Asked::Elsewhere, |work| runner::copy_files(checkout, work, &names))?;
     let list: String = names.iter().map(|name| format!("{name}\0")).collect();
     let out = out.map(|dir| std::path::absolute(dir).map(|dir| dir.display().to_string())).transpose().map_err(|e| format!("--out: {e}"))?;
-    let kept = fs::write(job.dir.join("sent"), list).and_then(|()| write(&job, &Record { node: node.to_string(), job: None, out, ..Record::default() }));
+    let kept = fs::write(job.dir.join("sent"), list).and_then(|()| write(&job, &Record { node: goes.node.to_string(), next: goes.next.map(str::to_string), out, ..Record::default() }));
     match kept {
         Ok(()) => Ok(job),
         Err(why) => Err(runner::failed(&job, format!("the job folder: {why}"))),

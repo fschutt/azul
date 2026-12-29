@@ -813,3 +813,18 @@ fn a_server_without_the_certificate_that_the_others_have_is_not_called_ok() {
     assert!(nowhere.status_text(None, "").contains("All 2 servers are ok."));
     assert_eq!(nowhere.to_json()["sites"][0]["without_certificate"], serde_json::json!([]));
 }
+
+/// A server that came later, or was off, may not have the version just before: then two servers would show two versions.
+#[test]
+fn the_way_back_is_a_version_that_every_server_has() {
+    let version = |number: u64| VersionRef { version: number, root: format!("{number:064x}") };
+    let site = |older: &[u64]| SiteInfo { live: Some(version(4)), staged: Vec::new(), rollout: None, older: older.iter().map(|one| version(*one)).collect(), ..info("a.test", Some(4)) };
+    let of = |one: &[u64], two: &[u64]| Listing { proxies: vec![proxy("web1", vec![site(one)]), proxy("web2", vec![site(two)]), down("web3", "off")] }.way_back("a.test");
+    let (back, lacking) = of(&[1, 2, 3], &[2, 3]).unwrap();
+    assert_eq!((back.from_number, back.to_number, lacking.len()), (Some(4), Some(3), 0));
+    let (back, lacking) = of(&[1, 2, 3], &[1, 2]).unwrap();
+    assert_eq!((back.to_number, back.to_root, lacking), (Some(2), version(2).root, vec!["web2".to_string()]));
+    let why = of(&[3], &[2]).unwrap_err();
+    assert!(why.contains("v3 is not on web2") && why.contains("no older version is on every server"), "{why}");
+    assert!(of(&[], &[]).unwrap_err().contains("no older version"));
+}

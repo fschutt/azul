@@ -1062,6 +1062,7 @@ dependencies = [
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-syscalls",
  "azlin-tls",
  "azlin-trust",
  "azlin-workspace-core",
@@ -1130,6 +1131,7 @@ dependencies = [
  "azlin-contain",
  "azlin-sdt",
  "azlin-service-parent",
+ "azlin-syscalls",
  "libc",
  "rustix 1.1.6",
  "serde_json",
@@ -2667,6 +2669,13 @@ dependencies = [
  "azlin-chain",
  "azlin-seams",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-syscalls"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

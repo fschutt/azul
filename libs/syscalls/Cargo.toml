@@ -1,0 +1,18 @@
+[package]
+name = "azlin-syscalls"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The filter of system calls (seccomp) that azci puts around a native job and azrun around the engine of an app: a list of what is
+    open, compiled to the small language that the kernel runs, and on Linux a watch that counts what was refused.
+"""
+publish = false
+
+[lib]
+name = "azlin_syscalls"
+path = "src/lib.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

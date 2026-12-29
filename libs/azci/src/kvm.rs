@@ -675,6 +675,9 @@ fn boot_in_folder(root: &Path, qemu: &Path, path: &OsStr, accel: &str, limit: Du
     if text.contains(',') {
         return (Boot::Failed("the folder of the store has a comma in its name, and qemu reads a comma as the end of a word: set AZCI_HOME to a folder without one".to_string()), None);
     }
+    if let Err(why) = crate::processor::Machine::here().check(qemu) {
+        return (Boot::Failed(why.to_string()), None);
+    }
     let mut folder = match Folder::make(root) {
         Ok(folder) => folder,
         Err(why) => return (Boot::Failed(why), None),

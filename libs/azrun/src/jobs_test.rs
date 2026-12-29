@@ -123,7 +123,7 @@ fn a_job_that_makes_the_database_longer_has_the_app_started_anew_before_the_next
         while asked.state() != State::Starting {
             thread::sleep(Duration::from_millis(1));
         }
-        let _request = asked.admit().expect("it is not sent away while the process is exchanged");
+        let _request = asked.enter().expect("it is not sent away while the process is exchanged");
         let _place = asked.gate().acquire(1, 10, Duration::from_secs(30)).unwrap();
         asked.port()
     });
@@ -155,7 +155,7 @@ fn an_app_that_is_started_anew_again_and_again_stays_ready_and_one_that_drains_i
         assert_eq!(instance.state(), State::Ready, "round {round}: {:?}", instance.logs().tail(20));
     }
     assert!(began.elapsed() < Duration::from_secs(60), "twelve new starts within a minute");
-    let request = instance.admit().unwrap();
+    let request = instance.enter().unwrap();
     instance.drain(20);
     let pid = instance.view()["pid"].clone();
     instance.start_anew("a test", Duration::from_secs(5));

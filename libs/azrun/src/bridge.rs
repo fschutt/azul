@@ -627,12 +627,13 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
     if out.write_all(runner_head(request, visit, &framing).as_bytes()).is_err() {
         return refuse_as(marked, writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit, Stands::NotKnown);
     }
+    let mut body = http::Paced::new(reader, http::BODY_GRACE);
     let sent = match framing {
         Framing::None => Ok(()),
-        Framing::Fixed(length) => http::copy_fixed(reader, length, &mut out),
+        Framing::Fixed(length) => http::copy_fixed(&mut body, length, &mut out),
         Framing::Chunked => {
             let mut chunks = http::Chunks::new(&mut out);
-            http::read_chunked(reader, visit.body_cap, &mut chunks).and_then(|_| chunks.end().map_err(ReadError::Io))
+            http::read_chunked(&mut body, visit.body_cap, &mut chunks).and_then(|_| chunks.end().map_err(ReadError::Io))
         }
     };
     match sent {

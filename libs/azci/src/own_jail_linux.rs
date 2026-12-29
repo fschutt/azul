@@ -19,9 +19,9 @@ use std::{
     time::Duration,
 };
 
-use crate::{own_end::{Answer, Emptied, Left}, own_filter, own_sources::{How, Mount}};
+use crate::{own_end::{Answer, Emptied, Left}, own_sources::{How, Mount}};
 
-use super::{Plan, Request, Step, STEP};
+use super::{Handlers, Plan, Request, Step, STEP};
 
 /// The handle by which the first process gets the socket of the steps.
 const LISTENER: RawFd = 3;
@@ -204,6 +204,11 @@ pub fn enter(args: &[String]) -> Result<u8, String> {
     let file = args.first().ok_or("the plan of the box is missing")?;
     let plan: Plan = serde_json::from_str(&crate::fsio::read_text_capped(Path::new(file), 1 << 20)?).map_err(|e| format!("{file}: {e}"))?;
     let bound = limits(&plan)?;
+    // asked while the files of the machine are still there
+    let handlers = match plan.handlers {
+        Handlers::Empty => Listed::Own { without: crate::processor::closes_by_itself(Path::new(crate::processor::HANDLERS)) },
+        Handlers::OfTheMachine => Listed::OfTheMachine,
+    };
     let listener = listener(&plan.socket)?;
     // what whoever started this left open is not for the box
     close_from(LISTENER + 1)?;
@@ -220,7 +225,7 @@ pub fn enter(args: &[String]) -> Result<u8, String> {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
         libc::setsid();
     }
-    inside(&plan, bound).map(|never| match never {})
+    inside(&plan, bound, &handlers).map(|never| match never {})
 }
 
 /// Waits for the first process of the box and ends as it ended.
@@ -321,8 +326,15 @@ fn alone(root: &Path) -> Done {
 
 enum Never {}
 
+/// The list of handlers that the box goes by.
+enum Listed {
+    /// One of its own. `without`: whether the box is as closed on a Linux that gives it none.
+    Own { without: Done },
+    OfTheMachine,
+}
+
 /// Steps 5 to 12, in the first process of the box.
-fn inside(plan: &Plan, bound: bool) -> Done<Never> {
+fn inside(plan: &Plan, bound: bool, handlers: &Listed) -> Done<Never> {
     let none: *const libc::c_char = std::ptr::null();
     // SAFETY: only the root and the flags count for this kind of mount.
     checked("the mounts of the box", libc::c_long::from(unsafe { libc::mount(none, c"/".as_ptr(), none, libc::MS_REC | libc::MS_PRIVATE, none.cast()) }))?;
@@ -341,7 +353,7 @@ fn inside(plan: &Plan, bound: bool) -> Done<Never> {
     mounts.sort_by_key(|(one, _)| one.to().split('/').filter(|part| !part.is_empty()).count());
     overlay(plan.root.to_str().ok_or("the folder of the box is not UTF-8")?, &plan.layers, &plan.upper)?;
     let root = handle(libc::AT_FDCWD, &plan.root, NO_LINKS)?;
-    own_files(&root, &devices, plan.shm_mb)?;
+    own_files(&root, &devices, plan.shm_mb, handlers)?;
     for (one, source) in &mounts {
         let target = place(&root, one.to(), is_folder(source)?)?;
         match one.how() {
@@ -367,7 +379,7 @@ fn inside(plan: &Plan, bound: bool) -> Done<Never> {
     }
     names_and_network()?;
     no_rights()?;
-    own_filter::install(bound).map_err(|e| format!("the filter of system calls: {e}"))?;
+    azlin_syscalls::linux::install(azlin_syscalls::Who::Job { bound }).map_err(|e| format!("the filter of system calls: {e}"))?;
     // step 12
     let first: Vec<CString> = plan.first.iter().map(words).collect::<Result<_, _>>()?;
     let mut pointers: Vec<*const libc::c_char> = first.iter().map(|word| word.as_ptr()).collect();
@@ -379,7 +391,7 @@ fn inside(plan: &Plan, bound: bool) -> Done<Never> {
 }
 
 /// Step 7: /proc, /sys, /dev and /tmp of the box.
-fn own_files(root: &OwnedFd, devices: &[(&str, OwnedFd)], shm_mb: u64) -> Done {
+fn own_files(root: &OwnedFd, devices: &[(&str, OwnedFd)], shm_mb: u64, handlers: &Listed) -> Done {
     let on = |to: &str, kind: &str, flags: u64, options: &str| -> Done {
         let target = place(root, to, true)?;
         mount(kind, &by_handle(&target), kind, flags, options).map_err(|why| format!("{to}: {why}"))
@@ -387,6 +399,11 @@ fn own_files(root: &OwnedFd, devices: &[(&str, OwnedFd)], shm_mb: u64) -> Done {
     on("/proc", "proc", QUIET | libc::MS_NOEXEC, "")?;
     on("/sys", "sysfs", QUIET | libc::MS_NOEXEC | NOT_WRITTEN, "")?;
     on("/sys/fs/cgroup", "cgroup2", QUIET | libc::MS_NOEXEC | NOT_WRITTEN, "")?;
+    match handlers {
+        // the mount makes the list, which lasts as long as the user namespace; the next line covers it
+        Listed::Own { without } => on("/dev", "binfmt_misc", QUIET | libc::MS_NOEXEC | NOT_WRITTEN, "").or_else(|_| without.clone())?,
+        Listed::OfTheMachine => {}
+    }
     on("/dev", "tmpfs", libc::MS_NOSUID | libc::MS_NOEXEC, "mode=755,size=1m,nr_inodes=1k")?;
     for (name, device) in devices {
         bind(device, &place(root, &format!("/dev/{name}"), false)?, NOSUID | NOEXEC)?;

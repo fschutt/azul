@@ -2,6 +2,7 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
+    control::database_came,
     fixtures::{container_with, keyset, small_site, Keyset, HOST, PROGRAM, SITE},
     limits::Limits,
     plan::{Mode, Plan, Rollout},
@@ -85,6 +86,40 @@ fn a_new_site_on_a_file_stays_a_preview_until_it_has_an_address() {
 }
 
 #[test]
+fn a_version_that_waited_for_its_address_goes_live_by_itself_when_the_owner_did_not_stage_it() {
+    let kept = |put: Put| {
+        let bench = bench();
+        assert!(matches!(bench.put(3, ON_A_FILE, put), Accepted::Staged { .. }));
+        assert_eq!(database_came(&bench.site).unwrap(), None, "it still waits");
+        bench
+    };
+    let bench = kept(Put::AsSet);
+    bench.give_an_address();
+    assert_eq!(database_came(&bench.site).unwrap(), Some(3));
+    assert!(bench.is_live() && bench.site.floor().unwrap() == 3 && Plan::load(&bench.site).unwrap().mode == Mode::Auto);
+    assert_eq!(database_came(&bench.site).unwrap(), None, "once");
+    // An admin asked for approvals after it came.
+    let bench = kept(Put::AsSet);
+    bench.give_an_address();
+    let publisher = crate::status::load_publisher(&bench.site).unwrap().unwrap();
+    let _ = crate::approval::ask_again(&bench.proxy, HOST, &publisher).unwrap();
+    assert!(database_came(&bench.site).unwrap().is_none() && !bench.is_live());
+    // A newer one that needs no database came, and the first does not come back.
+    let bench = kept(Put::AsSet);
+    assert!(matches!(bench.put(4, NO_FILE, Put::AsSet), Accepted::Live { version: 4, .. }));
+    bench.give_an_address();
+    assert!(database_came(&bench.site).unwrap().is_none() && bench.site.current().unwrap().unwrap().ends_with(crate::store::version_name(4, &bench.root_of(4))));
+    // The owner staged it, or his rollout says what everybody gets.
+    let bench = kept(Put::Staged);
+    bench.give_an_address();
+    assert!(database_came(&bench.site).unwrap().is_none() && !bench.is_live());
+    let bench = kept(Put::AsSet);
+    bench.plan(3);
+    bench.give_an_address();
+    assert!(database_came(&bench.site).unwrap().is_none() && !bench.is_live());
+}
+
+#[test]
 fn a_site_that_lives_on_a_file_goes_on_and_its_status_says_so() {
     let bench = bench();
     // Another server of the network has it live, and this one joins.
@@ -116,6 +151,11 @@ fn a_share_waits_while_the_version_for_the_rest_would_begin_with_a_file() {
         .unwrap();
     };
     let joined = bench();
+    Plan::update(&joined.site, |plan| {
+        plan.mode = Mode::Staged;
+        Ok(())
+    })
+    .unwrap();
     joined.put(1, ON_A_FILE, Put::AsSet);
     joined.put(2, NO_FILE, Put::AsSet);
     share(&joined);

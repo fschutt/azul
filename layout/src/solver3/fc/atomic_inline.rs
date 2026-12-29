@@ -262,6 +262,60 @@ pub(super) fn atomic_inline_baseline_offset(
     }
 }
 
+/// Stores the scroll bars and the content size of the inline-block `index` with the border box `size`.
+/// Example: an inline-block with `overflow: auto; height: 50px` and 120 px of content gets a vertical
+/// bar and can be scrolled by 70 px. Blocks and flex items get theirs in
+/// `cache::calculate_layout_for_subtree` and `taffy_bridge`.
+///
+/// Returns the width of the vertical bar (0 if the content fits), or `None` if the `overflow` of the
+/// box is `visible`, `hidden` or `clip`.
+fn store_bars_of_atomic_inline<T: ParsedFontTrait>(
+    ctx: &LayoutContext<'_, T>,
+    tree: &mut LayoutTree,
+    index: usize,
+    dom_id: NodeId,
+    state: &StyledNodeState,
+    interior: &LayoutOutput,
+    size: LogicalSize,
+) -> Option<f32> {
+    let scrolls = |overflow: LayoutOverflow| match overflow {
+        LayoutOverflow::Auto | LayoutOverflow::Scroll => true,
+        LayoutOverflow::Visible | LayoutOverflow::Hidden | LayoutOverflow::Clip => false,
+    };
+    if !scrolls(get_overflow_x(ctx.styled_dom, dom_id, state).unwrap_or_default())
+        && !scrolls(get_overflow_y(ctx.styled_dom, dom_id, state).unwrap_or_default())
+    {
+        return None;
+    }
+    let node = tree.get(LayoutNodeId::new(index))?;
+    let props = node.box_props.unpack();
+    // For a flex or grid container, `overflow_size` includes the padding. The scroll bars need the size without it.
+    let content = match node.formatting_context {
+        FormattingContext::Flex | FormattingContext::Grid => LogicalSize::new(
+            (interior.overflow_size.width - props.padding.left - props.padding.right).max(0.0),
+            (interior.overflow_size.height - props.padding.top - props.padding.bottom).max(0.0),
+        ),
+        _ => interior.overflow_size,
+    };
+    let reach =
+        crate::solver3::visible_overflow::reach_of_children(ctx.styled_dom, tree, index, &interior.positions);
+    let span = crate::solver3::visible_overflow::ContentSpan::of(content, reach, &props, false);
+    let writing_mode = get_writing_mode(ctx.styled_dom, dom_id, state).unwrap_or_default();
+    let bars = crate::solver3::cache::compute_scrollbar_info(
+        ctx,
+        dom_id,
+        state,
+        span.for_bars,
+        &props,
+        size,
+        writing_mode,
+    );
+    let warm = tree.warm_mut(LayoutNodeId::new(index))?;
+    warm.scrollbar_info = Some(bars);
+    warm.overflow_content_size = Some(span.whole);
+    Some(bars.scrollbar_width)
+}
+
 /// Measure one ATOMIC inline-level box of the IFC `constraints` lays out (an
 /// inline-block, an inline-flex / -grid / -table box): its used border-box
 /// size from its own CSS (`calculate_used_size_for_node` against the IFC
@@ -367,21 +421,7 @@ pub(super) fn measure_atomic_inline<T: ParsedFontTrait>(
         column_flow: None,
     };
 
-    // Recursively lay out the inline-block to get its final height and baseline.
-    // Note: This does not affect its final position, only its dimensions.
-    let mut empty_float_cache = HashMap::new();
-    let layout_result = layout_formatting_context(
-        ctx,
-        tree,
-        text_cache,
-        child_index,
-        &child_constraints,
-        &mut empty_float_cache,
-    )?;
-
-    publish_interior_positions(tree, &layout_result.output);
     let css_height = get_css_height(ctx.styled_dom, dom_id, &styled_node_state);
-
     // Replaced elements (image / VirtualView) have no flow content, so the
     // measured content_height is 0 — treat their auto height like an explicit
     // height (use the CSS/intrinsic-resolved tentative_size). Fixes 0-height
@@ -400,22 +440,83 @@ pub(super) fn measure_atomic_inline<T: ParsedFontTrait>(
     );
     let height_is_auto =
         percentage_is_auto || matches!(css_height.clone().unwrap_or_default(), LayoutHeight::Auto);
-    // Determine final border-box height
-    let final_height = if height_is_auto && !is_replaced_atomic { let bar = crate::solver3::cache::horizontal_bar_at_the_foot(
-        ctx,
-        dom_id,
-        &styled_node_state,
-        layout_result.output.overflow_size.width,
-        content_box_size.width,
-    ); atomic_inline_auto_height(
-        tree.get(LayoutNodeId::new(child_index))
-            .map(|n| n.formatting_context),
-        tree.get(LayoutNodeId::new(child_index))
-            .and_then(|n| n.used_size)
-            .map(|s| s.height),
-        layout_result.output.overflow_size.height + bar,
-        box_props.padding.main_sum(writing_mode) + box_props.border.main_sum(writing_mode),
-    ) } else { tentative_size.height };
+
+    // Recursively lay out the inline-block to get its final height and baseline.
+    // Note: This does not affect its final position, only its dimensions.
+    // If the vertical scroll bar appears or disappears, the content has a different width, so it is laid out a second time.
+    let mut laid_out_again = false;
+    let (layout_result, final_height) = loop {
+        let layout_result = layout_formatting_context(
+            ctx,
+            tree,
+            text_cache,
+            child_index,
+            &child_constraints,
+            &mut HashMap::new(),
+        )?;
+        publish_interior_positions(tree, &layout_result.output);
+
+        // Determine final border-box height
+        let final_height = if height_is_auto && !is_replaced_atomic {
+            let bar = crate::solver3::cache::horizontal_bar_at_the_foot(
+                ctx,
+                dom_id,
+                &styled_node_state,
+                layout_result.output.overflow_size.width,
+                content_box_size.width,
+            );
+            let formatting_context =
+                tree.get(LayoutNodeId::new(child_index)).map(|n| n.formatting_context);
+            let content_based = atomic_inline_auto_height(
+                formatting_context,
+                tree.get(LayoutNodeId::new(child_index))
+                    .and_then(|n| n.used_size)
+                    .map(|s| s.height),
+                layout_result.output.overflow_size.height + bar,
+                box_props.padding.main_sum(writing_mode) + box_props.border.main_sum(writing_mode),
+            );
+            // `max-height` and `min-height` limit the height of the content (CSS 2.2 10.7): with
+            // `max-height: 40px`, an inline-block with 120 px of text is 40 px tall. Tables ignore
+            // both properties, as in `cache::calculate_layout_for_subtree`.
+            if matches!(formatting_context, Some(FormattingContext::Table)) {
+                content_based
+            } else {
+                let containing_height = atomic_inline_containing_block(constraints).height;
+                crate::solver3::sizing::clamp_auto_block_size(
+                    ctx.styled_dom,
+                    dom_id,
+                    &styled_node_state,
+                    content_based,
+                    if containing_height.is_finite() { containing_height } else { f32::NAN },
+                    &box_props,
+                    true,
+                    ctx.viewport_size,
+                )
+            }
+        } else {
+            tentative_size.height
+        };
+
+        let side_bar = store_bars_of_atomic_inline(
+            ctx,
+            tree,
+            child_index,
+            dom_id,
+            &styled_node_state,
+            &layout_result.output,
+            LogicalSize::new(tentative_size.width, final_height),
+        );
+        let is_beside_its_bar =
+            side_bar.is_none_or(|width| (width - layout_result.reserved_scrollbar_width).abs() < 0.01);
+        if is_beside_its_bar || laid_out_again {
+            break (layout_result, final_height);
+        }
+        laid_out_again = true;
+        // The first layout may have changed `used_size`. Start again from the size that the CSS gives.
+        if let Some(node) = tree.get_mut(LayoutNodeId::new(child_index)) {
+            node.used_size = Some(tentative_size);
+        }
+    };
 
     debug_info!(
         ctx,

@@ -365,6 +365,11 @@ mod remote {
         }
     }
 
+    fn note_if_newer(home: &Home, site: &str, access: &Access) -> Result<(), Failure> {
+        let family = access.family();
+        if access.serial > known::newest(home, site, &family)? { known::note_newest(home, site, &family, access.serial) } else { Ok(()) }
+    }
+
     /// The servers of this computer that the file names and that are not among `asked`: the site is there too, whatever network was named.
     fn others(home: &Home, held: Option<&Access>, asked: &[String]) -> Vec<String> {
         let Some(held) = held else { return Vec::new() };
@@ -425,12 +430,40 @@ mod remote {
         if newest.as_ref().is_some_and(|held| held.settings.mode != Mode::Anonymous) || (answers.all_done().is_some() && unknown.is_empty()) {
             note(home, site, newest.as_ref())?;
         }
+        // A site that this computer gives new settings from scratch has a note that nobody needs to read.
+        if let Some(held) = newest.as_ref().filter(|_| trust != Trust::Nothing) {
+            note_if_newer(home, site, held)?;
+        }
         Ok((Read { held: newest, servers: answers, old, unknown }, last))
     }
 
     /// The servers that did not say what they hold, each with why. A program from before the sign-in holds nothing, and is no such server.
     fn silent(read: &Read) -> Vec<String> {
         read.servers.rows().iter().filter(|(name, _)| !read.old.contains(name)).filter_map(|(name, holding)| Some(format!("{name} ({})", holding.trouble()?))).collect()
+    }
+
+    /// The words of a command line that name where `servers` are.
+    fn place_of(home: &Home, servers: &[String]) -> String {
+        match servers {
+            [one] if networks_of(home, one).is_empty() => format!("--proxy {one}"),
+            _ => servers.first().and_then(|name| networks_of(home, name).into_iter().next()).map_or_else(|| "--network NAME".to_string(), |network| format!("--network {network}")),
+        }
+    }
+
+    /// Whether what was read is the newest that this computer has seen of these settings, or nobody can have the newer ones any more.
+    ///
+    /// # Errors
+    ///
+    /// `access-behind` (75) with the servers that did not say what they hold; the failures of the note.
+    fn is_newest(home: &Home, site: &str, read: &Read, servers: &[String]) -> Result<(), Failure> {
+        let Some(held) = &read.held else { return Ok(()) };
+        if held.serial >= known::newest(home, site, &held.family())? {
+            return Ok(());
+        }
+        let strangers = read.unknown.iter().map(|id| format!("{} (this computer does not know it)", id.get(..12).unwrap_or(id)));
+        let gone = known::unheard(home)?.into_iter().map(|server| format!("{} (taken out of this computer without an answer)", server.name));
+        let silent: Vec<String> = silent(read).into_iter().chain(strangers).chain(gone).collect();
+        if silent.is_empty() { Ok(()) } else { Err(known::behind(site, &silent, &place_of(home, servers))) }
     }
 
     /// Gives the signed `text` to the server `name`.
@@ -456,7 +489,8 @@ mod remote {
     /// # Errors
     ///
     /// The failures of [`read`] and of [`next`]. A site that has no settings on the servers that answered is not given first ones while a
-    /// server does not answer (`access-unsure`): that one may hold some, and with them the keys of everybody who is signed in. `access-not-given`
+    /// server does not answer (`access-unsure`): that one may hold some, and with them the keys of everybody who is signed in. Other settings are not
+    /// made from ones that are older than what this computer has seen while a server is silent (`access-behind`). `access-not-given`
     /// when it is known of every server that it did not take them.
     #[allow(clippy::too_many_arguments)]
     pub fn change(ssh: &dyn SshTransport, home: &Home, servers: &[String], site: &str, change: &Change, trust: Trust, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Report, Failure> {
@@ -467,13 +501,16 @@ mod remote {
         }
         let silent = silent(&read);
         if read.held.is_none() && trust != Trust::Nothing && !silent.is_empty() {
-            let place = match servers {
-                [one] if networks_of(home, one).is_empty() => format!("--proxy {one}"),
-                _ => servers.first().and_then(|name| networks_of(home, name).into_iter().next()).map_or_else(|| "--network NAME".to_string(), |network| format!("--network {network}")),
-            };
-            return Err(Failure { exit: exit::TRY_LATER, ..known::unsure(site, &silent, &[], &place) });
+            return Err(Failure { exit: exit::TRY_LATER, ..known::unsure(site, &silent, &[], &place_of(home, servers)) });
         }
-        // Whoever begins again does not wait for a server that says nothing.
+        match change {
+            // These never take the place of newer settings that a silent server holds ([`Access::serial`]).
+            Change::SignOutAll | Change::Rotate => {}
+            // The owner begins with new settings, so there are no older ones that these have to follow.
+            Change::Settings(_) if trust == Trust::Nothing => {}
+            Change::Settings(_) => is_newest(home, site, &read, servers)?,
+        }
+        // Whoever begins again does not wait for a server that gives no answer.
         let nobody = (trust == Trust::Nothing || read.servers.all_done().is_some()) && read.servers.split().done.iter().all(|(_, holding)| !holding.site);
         let mut names = Vec::new();
         let mut ids = Vec::new();
@@ -513,7 +550,21 @@ mod remote {
         let access = next(site, &ids, read.held.as_ref(), change, now, rng)?;
         let left = read.held.as_ref().map(|held| held.servers.iter().filter(|id| !ids.contains(id)).cloned().collect()).unwrap_or_default();
         let text = access::sign(&access, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
-        let answers = outcome::somebody(hand_out(ssh, home, &names, &text, rng, err), "access-not-given", "the settings")?;
+        // Noted before the first server is told: a command that is cut off may have changed one.
+        let family = access.family();
+        let before = if trust == Trust::Nothing { None } else { Some(known::newest(home, site, &family)?) };
+        match before {
+            Some(_) => note_if_newer(home, site, &access)?,
+            None => known::begin_newest(home, site, &family, access.serial)?,
+        }
+        let answers = match outcome::somebody(hand_out(ssh, home, &names, &text, rng, err), "access-not-given", "the settings") {
+            Ok(answers) => answers,
+            Err(failure) => {
+                // It is known of every server that it has them not.
+                known::note_newest(home, site, &family, before.unwrap_or(0))?;
+                return Err(failure);
+            }
+        };
         let mut told = answers.rows().iter().map(|(_, answer)| answer.clone()).chain(not_told.iter().map(|(_, answer)| answer.clone()));
         let labels: Vec<&str> = names.iter().map(String::as_str).chain(not_told.iter().map(|(name, _)| name.as_str())).collect();
         let answers = Answers::ask(&labels, |_| told.next().unwrap_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not asked"))));
@@ -545,13 +596,13 @@ mod remote {
     ///
     /// # Errors
     ///
-    /// Settings that this computer cannot read, and `access-not-given` when the new server did not say that it took them: the site must not go there then.
+    /// Settings that this computer cannot read, `access-behind` when a silent server may have newer ones, and `access-not-given` when the new server did not say that it took them: the site must not go there then.
     #[allow(clippy::too_many_arguments)]
     pub fn give(ssh: &dyn SshTransport, home: &Home, from: &[String], new: &str, site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Given, Failure> {
         let _alone = alone(home, site)?;
         let (read, last) = ask_all(ssh, home, from, site, Trust::Own, now)?;
         let silent = silent(&read);
-        let Some(held) = read.held else {
+        let Some(held) = read.held.clone() else {
             return match last {
                 // It has some that this computer cannot read.
                 Some(failure) if failure.code.starts_with("access-") && failure.code != "access-old" => Err(failure),
@@ -562,6 +613,8 @@ mod remote {
         if held.settings.mode == Mode::Anonymous && !silent.is_empty() && matches!(known::of(home, site)?, Some(Known::Closed(_))) {
             return Ok(Given::NoSettings { silent });
         }
+        // The new server would let in who was taken off since, until the one that knows is back.
+        is_newest(home, site, &read, from)?;
         let before: Vec<String> = read.servers.rows().iter().map(|(name, _)| name).filter(|name| *name != new).cloned().collect();
         let id = id_of(home, new)?;
         let mut servers = held.servers.clone();
@@ -573,6 +626,7 @@ mod remote {
         outcome::one(hand_one(ssh, home, new, &text, rng, err))
             .map_err(|failure| Failure::new(exit::REFUSED, "access-not-given", format!("{site} asks its visitors to sign in, and {new} did not say that it took the settings, so the site does not go there: {}", failure.message)))?;
         note(home, site, Some(&access))?;
+        note_if_newer(home, site, &access)?;
         Ok(Given::Has { serial: access.serial, others: hand_out(ssh, home, &before, &text, rng, err) })
     }
 

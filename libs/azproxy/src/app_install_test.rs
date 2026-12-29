@@ -193,7 +193,8 @@ fn a_runner_program_for_another_cpu_is_refused_before_it_is_copied() {
     assert!(failure.message.contains("is built for aarch64 and the server is x86_64"), "{}", failure.message);
     let copies = bench.ssh.copies.lock().unwrap().clone();
     assert!(copies.is_empty(), "the files are read as soon as the CPU is known, so not even the program of the proxy was copied: {copies:?}");
-    assert_eq!(bench.ssh.scripts.lock().unwrap().len(), 1, "only the question of what the server is was asked");
+    assert_eq!(bench.ssh.scripts.lock().unwrap().len(), 2, "what the server is was asked, and the empty folder is gone again");
+    assert!(bench.ssh.scripts.lock().unwrap()[1].starts_with("rm -rf -- '/tmp/azlin-stage.azproxy-"));
 }
 
 #[test]

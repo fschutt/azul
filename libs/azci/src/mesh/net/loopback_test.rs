@@ -691,7 +691,7 @@ async fn a_detached_job_keeps_its_place_until_it_ends_and_a_cancel_stops_it() {
     let box_node = serve(kept106.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
     let (home, lap, _, _kept) = join_and_accept(&box_node, "mac6").await;
     let store = BlobStore::open(home.blobs_dir()).unwrap();
-    let (_caller, conn) = dial(&home, &box_node).await;
+    let (caller, conn) = dial(&home, &box_node).await;
     let start = |name: String| {
         let (conn, lap, store) = (conn.clone(), &lap, &store);
         async move { client::start_detached(&conn, lap, store, tree_with(&scratch(&name), "x"), &job("sleep 30"), now_s()).await }
@@ -701,6 +701,9 @@ async fn a_detached_job_keeps_its_place_until_it_ends_and_a_cancel_stops_it() {
     // the connection that sent them is not the job's: the box still counts both
     let full = start("loop6-tree-c".to_string()).await.unwrap_err();
     assert!(full.begun == Begun::No && full.why.contains("2 jobs already"), "{full:?}");
+    // whoever asks before sending learns it from the pong, and the scheduler passes the box by
+    let report = crate::mesh::net::ci_net::facts_of(&caller.ping(&conn).await.unwrap().about).report.unwrap();
+    assert_eq!(report.full, "it runs 2 jobs already");
 
     let stopped = client::cancel_job(&conn, &lap, &first, now_s()).await.unwrap();
     assert_eq!(stopped.status, JobStatus::Cancelled);
@@ -781,6 +784,45 @@ async fn the_follower_makes_the_job_of_the_box_a_job_of_this_machine() {
     follow_in(&setup(Duration::from_secs(60)), &store, &held).await.unwrap();
     assert_eq!(held.state().status, Status::Preparing);
     assert_eq!(exec.started(), 2, "no job was sent for the job that had a follower");
+}
+
+/// `--node any` names a second member. It gets the job when the first is full, and nobody is asked after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_that_a_full_member_turns_away_goes_to_the_next_one_once() {
+    let exec = ShellExecutor::new("loop-next-exec");
+    let kept = founder_home("loop-next-box");
+    let full = serve(kept.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (free, _kept_free) = join_serving(&full, "loop-next-free").await;
+    let (home, lap, _, _kept) = join_and_accept(&full, "mac-next").await;
+    client::remember(&home, &free.id.to_string(), &[free.addr]).unwrap();
+    let store = BlobStore::open(home.blobs_dir()).unwrap();
+    let (_caller, conn) = dial(&home, &full).await;
+    let mut running = Vec::new();
+    for name in ["loop-next-tree-a", "loop-next-tree-b"] {
+        running.push(client::start_detached(&conn, &lap, &store, tree_with(&scratch(name), "x"), &job("sleep 60"), now_s()).await.unwrap());
+    }
+    let setup = setup_of(home.clone(), keys::load_or_create(&home).unwrap(), Duration::from_secs(60));
+
+    let (own, sent, _kept_a) = local_job("loop-next-a", &name_of(&full), "cat input.txt", "hello\n");
+    remote::write(&sent, &Record { node: name_of(&full), next: Some(name_of(&free)), ..Record::default() }).unwrap();
+    follow_in(&setup, &own, &sent).await.unwrap();
+    let log = fs::read_to_string(sent.log_path()).unwrap();
+    assert_eq!((sent.state().status, sent.state().exit), (Status::Passed, Some(0)), "{log}");
+    assert!(log.contains("2 jobs already") && log.ends_with("hello\n"), "{log}");
+    let record = remote::read(&sent).unwrap();
+    assert_eq!((record.node, record.next), (name_of(&free), None));
+
+    // the next one is full too: the job ends, and says why
+    let (own, sent, _kept_b) = local_job("loop-next-b", &name_of(&full), "cat input.txt", "x");
+    remote::write(&sent, &Record { node: name_of(&full), next: Some(name_of(&full)), ..Record::default() }).unwrap();
+    follow_in(&setup, &own, &sent).await.unwrap();
+    assert_eq!((sent.state().status, sent.state().exit), (Status::Failed, Some(127)));
+    assert_eq!(fs::read_to_string(sent.log_path()).unwrap().matches("2 jobs already").count(), 2);
+    assert_eq!(exec.started(), 2, "nothing of a job that was turned away ran");
+    for code in running {
+        let _ = client::cancel_job(&conn, &lap, &code, now_s()).await.unwrap();
+    }
+    conn.close();
 }
 
 /// A link takes no question when it is an hour old, and the files are asked for at the end of the job. Here the follower takes a new one every second.

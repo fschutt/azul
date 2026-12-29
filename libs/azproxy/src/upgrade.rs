@@ -633,11 +633,14 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
     let instance = record.server()?;
     let remote = sign_in(ssh, home, &record)?;
     let seen = look_at(&remote, &instance)?;
+    let lacks = seen.lacks(release);
+    if !lacks.is_empty() {
+        return Err(Failure::new(exit::REFUSED, "no-server-build", release.lacks_text(&lacks, &seen.triple)));
+    }
     let mut files = Vec::new();
     for part in [Part::Proxy, Part::Runner, Part::Engine, Part::Php] {
         match (part, seen.standing(part, release)) {
             (_, Standing::Outdated) => files.push((part, checked_program(source, release, part, &seen.triple)?)),
-            // a release without an engine for this processor leaves the one that is there
             (_, Standing::Current | Standing::Newer) | (Part::Runner, Standing::Absent) | (Part::Engine | Part::Php, Standing::Absent | Standing::Unknown) => {}
             (_, Standing::Unknown) | (Part::Proxy, Standing::Absent) => return Ok(Outcome::NoProgram),
         }
@@ -921,6 +924,8 @@ enum Way {
     Forward(String),
     /// The release has no program for it, or it did not say what it runs.
     NoProgram,
+    /// The release lacks files for its processor: the sentence with their names.
+    Lacks(String),
     /// It did not answer.
     Silent(Failure),
 }
@@ -931,6 +936,10 @@ impl Way {
             Ok(seen) => seen,
             Err(failure) => return Way::Silent(failure),
         };
+        let lacks = seen.lacks(release);
+        if !lacks.is_empty() {
+            return Way::Lacks(release.lacks_text(&lacks, &seen.triple));
+        }
         let mut steps = Vec::new();
         for (part, standing) in [(Part::Proxy, seen.standing(Part::Proxy, release)), (Part::Runner, seen.runner_standing(release))] {
             match (part, standing) {
@@ -951,6 +960,7 @@ impl Way {
             Way::Newest => "current",
             Way::Forward(_) => "outdated",
             Way::NoProgram => "no-program",
+            Way::Lacks(_) => "file-missing",
             Way::Silent(_) => "no-answer",
         }
     }
@@ -960,6 +970,7 @@ impl Way {
             Way::Newest => format!("up to date ({})", release.version),
             Way::Forward(steps) => steps.clone(),
             Way::NoProgram => format!("the release {} has no program for it", release.version),
+            Way::Lacks(words) => words.clone(),
             Way::Silent(failure) => format!("no answer: {}", failure.message),
         }
     }
@@ -1014,6 +1025,17 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, names
     for (name, way) in &ways {
         say(if json { &mut *err } else { &mut *out }, format!("{name:<wide$}  {}\n", way.text(&release)))?;
     }
+    // One server that would stay behind stops the run before the first one changes: the servers of a network run one release.
+    let lacks: Vec<&str> = ways.iter().filter(|(_, way)| matches!(way, Way::Lacks(_))).map(|(name, _)| name.as_str()).collect();
+    if wish == Wish::Update && !lacks.is_empty() {
+        if json {
+            let rows: Vec<_> = ways.iter().map(|(name, way)| row(name, way.word(), &way.text(&release))).collect();
+            say(out, crate::json::pretty(&serde_json::json!({ "release": release.version, "servers": rows })))?;
+        } else {
+            say(out, format!("No server was changed, because {} would stay behind. To update the others alone, name them: azproxy update NAME...\n", lacks.join(", ")))?;
+        }
+        return Ok(exit::REFUSED);
+    }
     if wish == Wish::Check || !waits {
         if json {
             let rows: Vec<_> = ways.iter().map(|(name, way)| row(name, way.word(), &way.text(&release))).collect();
@@ -1041,7 +1063,7 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, names
             .collect();
         say(out, crate::json::pretty(&serde_json::json!({ "release": release.version, "servers": rows })))?;
     } else if done.complete() {
-        say(out, format!("{} of {} servers run {}\nNext: azproxy status\n", names.len() - ways.iter().filter(|(_, way)| matches!(way, Way::Silent(_) | Way::NoProgram)).count(), names.len(), release.version))?;
+        say(out, format!("{} of {} servers run {}\nNext: azproxy status\n", names.len() - ways.iter().filter(|(_, way)| matches!(way, Way::Silent(_) | Way::NoProgram | Way::Lacks(_))).count(), names.len(), release.version))?;
     } else {
         say(out, format!("{} is not on every server: the line of each one says what it runs\nNext: azproxy status\n", release.version))?;
     }

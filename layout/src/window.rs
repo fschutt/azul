@@ -23681,6 +23681,13 @@ impl LayoutWindow {
             // A `transform` tween stepped by publishing its matrix alone (the
             // GPU property path below): a repaint, like a patched colour.
             let mut gpu_values_moved = false;
+            // The fingerprint of the GPU keys that the current display list was made for. If it differs from the
+            // fingerprint of the keys in the cache, the list is rebuilt. A colour fade adds a key in its first frame
+            // and removes it in its last one. Both changes are patched into the list, so the fingerprint is updated
+            // along with them, and the list is kept.
+            let keys_at_first = self.root_display_list_gpu_fingerprint;
+            let mut keys_of_the_list = keys_at_first;
+            let mut all_new_keys_are_bound = true;
             // Overrides written through the lean channel that the cascade's
             // derived tables (compact cache, inheritance) must still see:
             // refreshed ONCE after the loop, however many tweens asked.
@@ -23908,8 +23915,12 @@ impl LayoutWindow {
                                         _ => true,
                                     });
                                 if list_shows_target {
+                                    let before = cache.dl_emission_fingerprint();
                                     cache.color_keys.remove(&tr.node);
                                     cache.current_color_values.remove(&tr.node);
+                                    if keys_of_the_list == Some(before) {
+                                        keys_of_the_list = Some(cache.dl_emission_fingerprint());
+                                    }
                                 }
                             }
                             continue;
@@ -23917,7 +23928,11 @@ impl LayoutWindow {
                         if tr.t < 1.0 {
                             // `key_color`: `entry()` and the note after it both moved the
                             // write generation whether or not a key was minted (A6-22).
+                            let before = cache.dl_emission_fingerprint();
                             let key = cache.key_color(tr.node, to_c);
+                            if keys_of_the_list == Some(before) {
+                                keys_of_the_list = Some(cache.dl_emission_fingerprint());
+                            }
                             bind_jobs.push((tr.node, to_c, key));
                         }
                     }
@@ -24049,7 +24064,7 @@ impl LayoutWindow {
                         // Nothing to bind (no rect of that colour - a fade in
                         // from transparent): the key stays, and the next
                         // build binds the rect it pushes for it.
-                        let _ = dl.bind_background_color(*node, *shown, *key);
+                        all_new_keys_are_bound &= dl.bind_background_color(*node, *shown, *key) > 0;
                     }
                 }
 
@@ -24115,6 +24130,14 @@ impl LayoutWindow {
                     (patched, self.layout_cache.cached_display_list.as_mut())
                 {
                     cached.5 = patched;
+                }
+            }
+            if let (true, true, Some(before), Some(now)) =
+                (keys_of_the_list != keys_at_first, all_new_keys_are_bound, keys_at_first, keys_of_the_list)
+            {
+                self.root_display_list_gpu_fingerprint = Some(now);
+                if let Some(cached) = self.layout_cache.cached_display_list.as_mut().filter(|cached| cached.2 == before) {
+                    cached.2 = now;
                 }
             }
             self.css_transitions.retain(|tr| tr.t < 1.0);

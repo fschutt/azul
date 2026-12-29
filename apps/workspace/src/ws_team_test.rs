@@ -7,7 +7,7 @@ use azworkspace_core::{
     admin_model::{NewServer, ServerRole},
     limits::Limits,
     team::Kind,
-    team_file,
+    team_file::{self, Standing},
 };
 
 use super::*;
@@ -205,6 +205,27 @@ fn a_member_gives_himself_nothing() {
     assert!(!file.state.refused.is_empty());
 }
 
+/// How many space keys are in the keyring of this computer.
+fn space_keys(desk: &Desk) -> usize {
+    desk.keys.names().iter().filter(|name| name.starts_with("azul-storage/spaces/")).count()
+}
+
+/// Checks that a removed computer has deleted the shared workspace: in the window, in its two files (which contained addresses like `ben@example.org`) and
+/// in the keyring.
+fn has_forgotten(desk: &Desk, ws: &Ws) {
+    let file = ws.team.file.as_ref().unwrap();
+    assert_eq!((file.standing, file.me(), &file.state, file.news.len()), (Standing::Out, None, &Team::default(), 0));
+    assert!(team::has_nothing(&ws.workspace) && ws.actor().is_empty(), "{:?}", ws.workspace.people);
+    assert!(ws.team.service.is_none() && ws.team.computers.is_empty() && ws.team.arrivals.is_empty() && ws.team.told.is_empty());
+    assert_eq!(space_keys(desk), 0, "{:?}", desk.keys);
+    desk.save(ws);
+    for name in [azworkspace_core::admin_model::path_in(desk.dir.path()), desk.dir.path().join(team_file::FILE)] {
+        let kept = std::fs::read_to_string(&name).unwrap();
+        assert!(!kept.contains("example.org") && !kept.contains("192.0.2.1"), "{}: {kept}", name.display());
+    }
+    assert!(!due(ws, u64::MAX), "it has nothing to look with");
+}
+
 /// Anna takes him out. His computer says so, his program reads nothing new, and the folder as it was before brings him nothing.
 #[test]
 fn whoever_is_taken_out_is_out() {
@@ -216,9 +237,11 @@ fn whoever_is_taken_out_is_out() {
     anna.workspace.remove_person("ben@example.org").unwrap();
     look(&mut anna);
     assert!(anna.team.computers.iter().all(|computer| computer.own));
+    assert_eq!(space_keys(&at_ben), 1, "premise: he has a key");
     act(&mut ben, TeamAct::Look);
     assert!(ben.is_stranger() && ben.actor_role().is_none(), "{:?}", ben.team.problem);
-    assert_eq!(ben.stranger_words().key, "azworkspace-team-ended");
+    assert_eq!(ben.stranger_words().key, "azworkspace-team-out");
+    has_forgotten(&at_ben, &ben);
     anna.workspace.name = "After him".to_string();
     look(&mut anna);
     // somebody who can write into the folder puts the old state back
@@ -282,6 +305,7 @@ fn a_second_computer_of_the_same_person() {
     act(&mut anna, TeamAct::RemoveComputer(other));
     act(&mut ws, TeamAct::Look);
     assert!(ws.is_stranger());
+    has_forgotten(&laptop, &ws);
 }
 
 /// A workspace of one person works as before, without any place, and the timer asks nothing.
@@ -413,27 +437,31 @@ fn what_nobody_signed_stops_nobody() {
     assert_eq!(ben.workspace.name, "After it");
 }
 
-/// `who` signs lines that do not follow the others, so that nobody can read on: three lines, and the list goes on without the first one.
+/// `who` blocks the list for everybody: the last line in the folder is signed by `who`, but it names a line before it that does not exist.
+///
+/// Example: the list has 5 lines. `who` writes the lines 6 to 11. Then the folder is reset to the 5 lines, and Anna writes line 6. Now somebody puts an
+/// unsigned line 7 and the line 8 of `who` into the folder. Line 8 names the line 7 of `who`, which is missing. An unsigned line is skipped, a signed one
+/// that does not fit is reported as damage (`Log::held_up_by`). Two lines of `who` that fit to each other would be skipped as well.
 fn holds_up(who: &Service, folder: &TempDir, anna: &mut Ws) {
     let (before, theirs) = (TempDir::new("team-before"), TempDir::new("team-theirs"));
     copy_tree(folder.path(), before.path());
     let (_, last) = list_of(folder);
     let space = who.space(team::SPACE, false).unwrap();
     let log = space.log(team::LOG).unwrap();
-    for _ in 0..3 {
+    for _ in 0..6 {
         log.append("").unwrap();
     }
     copy_tree(folder.path(), theirs.path());
-    // the list as it was, and Anna goes on in it
+    // reset the folder, and let Anna write into the list
     std::fs::remove_dir_all(folder.path().join("AzWorkspace")).unwrap();
     copy_tree(before.path(), folder.path());
     anna.workspace.name = "Hers".to_string();
     look(anna);
-    let ((log, _), (their_log, _)) = (list_of(folder), list_of(&theirs));
-    for number in [last + 2, last + 3] {
-        let line = line_in(&their_log, number);
-        std::fs::copy(&line, log.join(line.file_name().unwrap())).unwrap();
-    }
+    let ((log, hers), (their_log, _)) = (list_of(folder), list_of(&theirs));
+    assert!(hers > last && hers + 2 <= last + 6, "{last}, {hers}");
+    let put = |number: u64, bytes: &[u8]| std::fs::write(log.join(line_in(&their_log, number).file_name().unwrap()), bytes).unwrap();
+    put(hers + 1, b"unsigned");
+    put(hers + 2, &std::fs::read(line_in(&their_log, hers + 2)).unwrap());
     act(anna, TeamAct::Look);
 }
 
@@ -577,7 +605,7 @@ fn a_stranger_does_not_put_the_owner_out() {
     act(&mut anna, TeamAct::Look);
     assert_eq!((&anna.team.door, &anna.team.strangers), (&Door::ClosedToOwner, &vec![her.clone()]));
     act(&mut anna, TeamAct::TakeOut(her.member));
-    assert_eq!((&anna.team.door, anna.team.strangers.len()), (&Door::NoKeyYet, 0));
+    assert_eq!((&anna.team.door, anna.team.strangers.len()), (&Door::NoKeyYet, 0), "{:?}", anna.team.problem);
     assert_eq!(anna.team.service.clone().unwrap().members().unwrap().len(), 2, "she is out");
     act(&mut carla, TeamAct::Look);
     act(&mut anna, TeamAct::Look);
@@ -904,7 +932,7 @@ fn whoever_is_put_in_again_with_an_older_workspace_takes_nothing_away() {
     look(&mut ben);
     assert_eq!(ben.workspace.servers.len(), 2);
     // he was taken out, and the list still names him
-    ben.team.file.as_mut().unwrap().ended = true;
+    ben.team.file.as_mut().unwrap().standing = Standing::Closed;
     at_ben.save(&ben);
     std::fs::write(&path, backup).unwrap();
     let mut again = at_ben.start();
