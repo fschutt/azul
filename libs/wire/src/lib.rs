@@ -1,6 +1,46 @@
-//! The fields of every question and every answer of the storage protocol azlin/1 (planning/architecture.md 2.5), once for the
-//! storage server and for the client.
+//! The fields of every question and every answer of the storage protocol azlin/1 (planning/architecture.md 2.5), once for the storage server and
+//! for the client. Pure code: no socket, no clock, no file and no setting.
 //!
-//! Empty so far: the first commit only makes the place, so that the crates that build on it can name it.
+//! - [`open`]: how a connection begins and ends, and what a device signs for its `hello`.
+//! - [`verbs`]: one struct for each question and one for each answer.
+//! - [`refuse`]: what a node says when it does not do it, one struct for each status.
+//! - [`question`]: from the first bytes of a stream to a question, and from an answer back to bytes.
+//! - [`body`]: how long the body behind a header may be.
+//! - [`ids`], [`values`]: the types of the fields. [`limits`]: how long they may be.
+//! - [`shape`], [`scan`], [`head`], [`bad`]: how a header is read, and why bytes are none.
+//!
+//! What holds for every header:
+//!
+//! - **A key that nobody knows is refused**, and nothing is skipped. A new field is only sent after both sides named its feature in `hello`.
+//! - **A length is looked at before memory is taken** ([`scan`]): a list that says "4 billion names" ends at that number.
+//! - **There is one spelling.** What was read is written again and compared, so two different byte strings never mean the same.
+//! - **An outcome is an enum**, never a yes or no, a text, or a field that is missing.
+//!
+//! ```
+//! use azlin_contract::native::Verb;
+//! use azlin_wire::{ids::UploadId, question::Question, verbs::Cancel};
+//!
+//! let question = Question::from(Cancel { upload: UploadId::from_bytes([7; 16]) });
+//! let header = question.encode()?;
+//! assert_eq!(Question::decode(Verb::Cancel, &header)?, question);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 #![forbid(unsafe_code)]
+
+pub mod bad;
+pub mod body;
+pub mod limits;
+pub mod scan;
+pub mod shape;
+
+// Its macros make the types of the modules below.
+#[macro_use]
+pub mod head;
+
+pub mod ids;
+pub mod open;
+pub mod question;
+pub mod refuse;
+pub mod values;
+pub mod verbs;

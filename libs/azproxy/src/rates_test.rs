@@ -108,6 +108,25 @@ fn a_try_at_a_password_is_counted_however_the_app_is_told_its_path_and_method() 
     }
 }
 
+/// Passwords are tried at a longer address that opens the same form, or behind the name of a language.
+#[test]
+fn every_address_of_the_form_for_a_password_is_counted() {
+    use crate::package::frameworks::{DRUPAL, DRUPAL_6, DRUPAL_7};
+    let both = ["/user/login", "/user/login/", "/User/Password", "/de/user/login", "/pt-br/user/password/", "/index.php/de/user/login"];
+    // up to version 7 the app opens the nearest address that it knows
+    let longer = ["/user", "/de/user", "/user/login/x", "/user/password/x/y", "/de/user/login/x", "/index.php/user/login/x"];
+    for (platform, forms) in [(&DRUPAL_6, [both, longer].concat()), (&DRUPAL_7, [both, longer].concat()), (&DRUPAL, both.to_vec())] {
+        let rules = rules(platform.login.iter().map(|pattern| LimitRule { pattern: (*pattern).to_string(), ..login() }).collect());
+        let counted = |path: &str, query: Option<&str>| !rules.limits_of(At::Door, &edge::Call { method: "POST", instead: None, path, query }).is_empty();
+        for form in forms {
+            assert!(counted(form, None) && counted("/", Some(&format!("q={}", form.trim_start_matches('/')))), "{}: {form}", platform.id);
+        }
+        for other in ["/", "/user/5/edit", "/node/5", "/de/node/5"] {
+            assert!(!counted(other, None), "{}: {other}", platform.id);
+        }
+    }
+}
+
 #[test]
 fn an_ipv6_visitor_is_his_network_and_the_unknown_ones_are_one() {
     let (asked, rules) = (Asked::default(), rules(vec![login()]));

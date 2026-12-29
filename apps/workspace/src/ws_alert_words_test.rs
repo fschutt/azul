@@ -106,7 +106,7 @@ fn a_moment_of_today_is_its_clock_and_another_day_has_its_date() {
     assert_eq!(moment(now, now).len(), 5, "{}", moment(now, now));
     let other = moment(now - 3 * 86_400, now);
     assert!(other.contains(", ") && other.len() > 7, "{other}");
-    assert_eq!(until(End::Mended, now), "bis behoben");
+    assert_eq!(until(End::Fixed, now), "bis behoben");
     assert_eq!(until(End::At(now), now), format!("bis {}", moment(now, now)));
 }
 

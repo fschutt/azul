@@ -293,7 +293,7 @@ fn request_ids_are_deterministic_and_tell_requests_apart() {
     let same = b.open(Path::RecoveryCode, at(7));
     assert_eq!(first.id(), same.id());
     assert_eq!(first, same);
-    assert_eq!(first.id().to_string().len(), 64);
+    assert_eq!(first.id().to_string().len(), 96);
     // Another stamp, path, device or person: another id.
     let mut ids = vec![first.id()];
     ids.push(a.open(Path::RecoveryCode, at(8)).id());

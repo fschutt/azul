@@ -526,3 +526,39 @@ fn the_mail_moves_with_a_button_of_its_own() {
     assert_eq!(written(&mut ws, Act::MoveMail(CASE_CONNECT.to_string())), Some((true, InTheWay::ReplaceAndMoveMail)));
     assert_eq!(written(&mut ws, replace), Some((true, InTheWay::ReplaceAndMoveMail)), "agreed once");
 }
+
+/// The company cannot be reached when "Move mail" is pressed: the card with that button is gone by then, and the one of the key offers it.
+#[test]
+fn a_move_of_the_mail_that_did_not_get_through_is_offered_again() {
+    use azworkspace_core::{admin_model::Mailbox, dns_records::{MailMove, Role, State}};
+    use azworkspace_testbeds::{cloudflare_sim::CloudflareSim, net::VirtualNet};
+    const THEIRS: &str = "aspmx.l.google.com";
+    let sim = CloudflareSim::new();
+    let zone = sim.add_zone(CASE_CONNECT, "active");
+    sim.add_token(SAMPLE_CF_TOKEN);
+    sim.put_record(&zone, "MX", CASE_CONNECT, THEIRS, Some(1), None);
+    let net = VirtualNet::new();
+    net.add("api.cloudflare.com", Arc::new(sim.clone()));
+    let mail_arrives_at = || sim.records(&zone).into_iter().filter(|(kind, ..)| kind == "MX").map(|(_, _, content, ..)| content).collect::<Vec<String>>();
+    let mut ws = window();
+    ws.services.http = Arc::new(net);
+    ws.workspace.people.iter_mut().filter_map(|p| p.mail.as_mut()).for_each(|mail| mail.mailbox = Mailbox::Yes);
+    let entry = ws.workspace.domain_mut(CASE_CONNECT).expect("the domain");
+    entry.mail_move = MailMove::NotYet;
+    entry.records.iter_mut().find(|r| r.role == Role::MailExchanger).expect("a line").state = State::Wrong(format!("1 {THEIRS}"));
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    sim.fail_next(1);
+    press(&mut ws, Act::MoveMail(CASE_CONNECT.to_string()));
+    assert!(matches!(&ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Problem(_)));
+    assert!(ws.workspace.domain(CASE_CONNECT).expect("the domain").mail_waits_at().is_none(), "its own button is gone");
+
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Leave });
+    let Cf::Done(report) = ws.domain_view_of(CASE_CONNECT).expect("a view").cf.clone() else { panic!("the lines should be written") };
+    // the card has the button "Replace DNS records" as soon as a record is in the way
+    assert_eq!(report.written.conflicts, [format!("MX {CASE_CONNECT}")]);
+    assert_eq!(mail_arrives_at(), [THEIRS]);
+    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Replace });
+    assert_eq!(mail_arrives_at(), [azworkspace_core::dns_records::mail_host(CASE_CONNECT)]);
+}

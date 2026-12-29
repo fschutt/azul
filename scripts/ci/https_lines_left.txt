@@ -1,6 +1,6 @@
 # Places that scripts/ci/https_lines_gate.py finds and lets through: `files | rule | what the line begins with, or * | reason`.
 # A new place does not come in here: the file gets its SHA-256, the program its version and lock file, or the line says why it needs none with `# fetch: <reason>`.
-# A row that fits no place any more makes the gate red, so that the list ends when the last place is mended.
+# A row that fits no place any more makes the gate red, so that the list ends when the last place is fixed.
 .github/workflows/post-release.yml | download-uncompared | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
 .github/workflows/post-release.yml | pip-uncompared | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
 .github/workflows/rust.yml | download-uncompared | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines

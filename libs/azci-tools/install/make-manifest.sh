@@ -25,9 +25,9 @@
 # install scripts refuse a manifest older than their limit (400 days), so a fresh install takes a recent signed manifest
 # only. AZLIN_MANIFEST_ISSUED replaces the clock; the tests use it.
 #
-# holes/PROGRAM.txt beside this script (AZLIN_MANIFEST_HOLES names another file) lists the holes of the program that are mended, one line for each:
+# holes/PROGRAM.txt beside this script (AZLIN_MANIFEST_HOLES names another file) lists the holes of the program that are fixed, one line for each:
 # `ID WEIGHT FROM BELOW WORDS`. FROM is the first version with the hole (-: all before), BELOW the first one without it. Each becomes a line
-# `hole ...` of the manifest, and a machine with one of these versions tells it (libs/watch). A line goes in with the release that mends it, never before.
+# `hole ...` of the manifest, and a machine with one of these versions tells it (libs/watch). A line goes in with the release that fixes it, never before.
 #
 # The manifest is text, signed as it is (the exact bytes) under the domain "azlin-install-manifest v1".
 # Format 2 is what this script writes:

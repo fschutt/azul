@@ -205,16 +205,17 @@ mod units_gate_tests;
 #[path = "tests/usage_tests.rs"]
 mod usage_tests;
 
-/// The release that this program is. A program inside an image has the image's version (`v1.2.0`), which
-/// `azctl build` gives to the compiler as `AZLIN_IMAGE_VERSION`; any other has the crate's.
+/// The release that this node program is. Inside an image it is the image's version (`v1.2.0`), which
+/// `azctl build` gives to the compiler as `AZLIN_IMAGE_VERSION`. A developer's build has no release and says
+/// `dev`; `image/build.sh` puts no such program into an image.
 ///
-/// A node compares it with the release that its row asks for. With the crate's version in the image
-/// (`0.1.0`, whatever the release was) a node never found itself on the release it had just taken: it took
-/// the same one again every day, and a rollout waited for it without end.
+/// A node compares it with the release that its row asks for. With the crate's version here (`0.1.0`,
+/// whatever the release was) a node never found itself on the release it had just taken: it took the same
+/// one again every day, and a rollout waited for it without end.
 pub fn version() -> &'static str {
     match option_env!("AZLIN_IMAGE_VERSION") {
         Some(image) if !image.is_empty() => image,
-        _ => env!("CARGO_PKG_VERSION"),
+        _ => "dev",
     }
 }
 

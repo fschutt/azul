@@ -90,7 +90,7 @@ fn a_choice_that_cannot_be_written_is_tried_again_with_the_next_save() {
     assert!(shared.write().is_err());
     assert!(!shared.is_ahead(), "what other apps choose is taken over meanwhile");
     assert_eq!(std::fs::read_to_string(&path).expect("the file"), "no config {", "a file that a person broke is not written over");
-    // the person mended the file, and another app chose a mode since
+    // the person fixed the file, and another app chose a mode since
     std::fs::write(&path, "{}").expect("the file");
     shared.overtaken(ChoiceOf::Mode);
     assert!(shared.ask(&[]), "the next save of anything takes the choice along");

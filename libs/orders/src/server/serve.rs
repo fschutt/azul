@@ -40,8 +40,6 @@ const FOR_THE_FILE: Duration = Duration::from_secs(60 * 60);
 /// What the program does. The frame of this crate does the rest.
 pub trait Work: Again + Sized {
     type Orders: OrderSet;
-    /// The version of the program, for people.
-    const VERSION: &'static str;
     /// The largest file that an order may bring.
     const FILE_MOST: u64;
 
@@ -134,7 +132,7 @@ fn root(home: &Home, machine: &dyn Machine) -> Result<(), Refusal> {
 fn facts<W: Work>(machine: &dyn Machine) -> Result<Facts, frame::No> {
     match machine.own_file() {
         Read::Known(file) => {
-            Ok(Facts { name: W::Orders::NAME.to_string(), orders: W::Orders::VERSION, version: W::VERSION.to_string(), sha384: Digest::of(&file) })
+            Ok(Facts { name: W::Orders::NAME.to_string(), orders: W::Orders::VERSION, version: W::Orders::RELEASE, sha384: Digest::of(&file) })
         }
         Read::NotThere | Read::NotKnown(_) => Err(frame::No::OwnFile),
     }

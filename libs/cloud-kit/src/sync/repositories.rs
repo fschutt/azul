@@ -41,7 +41,7 @@ pub(crate) fn of(here: &BTreeSet<String>, there: &RemoteIndex) -> Repositories {
 enum Place {
     /// It was made here, with settings and hooks of the person. They go up.
     Own,
-    /// A pass brought its data, and our `config` lies beside it.
+    /// A pass brought its data, and our `config` lies beside it. The person can have added lines to it.
     Brought,
     /// git does not take the folder for a repository here yet. The data comes, with this `config`.
     Coming(Layout),
@@ -110,11 +110,12 @@ impl<'a> Places<'a> {
         let written_by = self.author_here(folder)?;
         if self.whole_here.folders().contains(folder) {
             return Ok(match written_by {
-                Some(Author::Sync) => Place::Brought,
+                Some(Author::Sync | Author::FirstLineOnly) => Place::Brought,
                 Some(Author::Person) | None => Place::Own,
             });
         }
-        // What lies here already came as an ordinary file and passed no list. git reads no name that begins with a point.
+        // What lies here already came as an ordinary file and passed no list. So a `config` with our first line and other lines is not ours here.
+        // git reads no name that begins with a point.
         let is_fine = |way: &str| {
             let is_ours = way == "config" && written_by == Some(Author::Sync);
             let is_data = matches!(carried(way, Content::Unread), Carried::Brought(Step::Objects | Step::Refs));
@@ -140,6 +141,11 @@ impl<'a> Places<'a> {
 
     /// Who wrote the `config` that lies in `folder` here; `None`: there is none.
     fn author_here(&self, folder: &str) -> Result<Option<Author>, Why> {
+        Ok(self.config_here(folder)?.map(|config| author(&config)))
+    }
+
+    /// The first [`CONFIG_BYTES`] of the `config` that lies in `folder` here.
+    fn config_here(&self, folder: &str) -> Result<Option<Vec<u8>>, Why> {
         let unreadable = |error: BeneathError| Why::Unreadable(error.to_string());
         let found = names::walk_record(self.tree, &inside(folder, "config")).and_then(|(dir, name)| dir.open_read(&name));
         let file = match found {
@@ -149,7 +155,7 @@ impl<'a> Places<'a> {
         };
         let mut start = Vec::new();
         file.take(CONFIG_BYTES as u64).read_to_end(&mut start).map_err(|error| unreadable(error.into()))?;
-        Ok(Some(author(&start)))
+        Ok(Some(start))
     }
 
     /// Takes out of the plan what stays where it is: settings and hooks in both directions, except on the computer where the repository was made, and
@@ -333,9 +339,11 @@ impl<'a> Places<'a> {
         let place = |way: &str| names::make_parent_of(self.tree, policy, &inside(folder, way)).map_err(|error| error.to_string());
         place("objects/pack/x")?;
         place("refs/heads/x")?;
-        if self.author_here(folder).map_err(|why| why.to_string())? != Some(Author::Sync) {
+        // git obeys the file as soon as `HEAD` is there: it is this text, or `HEAD` does not come. A pass that was stopped can have written it.
+        let text = layout.text();
+        if self.config_here(folder).map_err(|why| why.to_string())?.as_deref() != Some(text.as_bytes()) {
             let (dir, name) = place("config")?;
-            super::replace_checked(&dir, &name, None, &mut layout.text().as_bytes(), false, 0).map_err(|error| match error {
+            super::replace_checked(&dir, &name, None, &mut text.as_bytes(), false, 0).map_err(|error| match error {
                 Replace::Changed => String::from("a config turned up in this git repository here; it stays as it is"),
                 Replace::Failed(error) => error.to_string(),
             })?;

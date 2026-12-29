@@ -294,7 +294,9 @@ fn join_authority(site: &Store, theirs: &Loaded, network: &str, acme: &Value, no
     match Store::read_text(&site.acme_thumbprint_file(&name)) {
         Ok(have) if have.trim() != thumbprint.trim() => return Ok(Joined::OtherAccount),
         Ok(_) => {}
-        Err(_) => acme_site::keep_account(site, &name, account, thumbprint.trim())?,
+        Err(failure) if failure.code == "file-missing" => acme_site::keep_account(site, &name, account, thumbprint.trim())?,
+        // Which account is here is not known then, and its key is never written over.
+        Err(failure) => return Err(failure),
     }
     acme_site::use_account(site, &name)?;
     // The settings last: with them alone this server would order by itself.

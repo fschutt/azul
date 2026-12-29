@@ -2935,6 +2935,7 @@ dependencies = [
  "azlin-storage-azul",
  "azlin-together",
  "azul-dll",
+ "chrono",
  "iroh-base",
  "iroh-tickets",
 ]
@@ -3008,10 +3009,12 @@ name = "azlin-wire"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-known",
  "azlin-regbase",
+ "azlin-seams",
  "thiserror 2.0.21",
 ]
 

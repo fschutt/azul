@@ -219,7 +219,7 @@ pub(crate) fn moment(at: Time, now: Time) -> String {
 pub(crate) fn until(end: End, now: Time) -> String {
     match end {
         End::At(at) => t_args("azworkspace-alerts-until", &[("moment", Arg::from(moment(at, now)))]),
-        End::Mended => t("azworkspace-alerts-until-mended"),
+        End::Fixed => t("azworkspace-alerts-until-fixed"),
     }
 }
 

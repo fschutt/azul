@@ -7,8 +7,9 @@
 # One image per arch (notes/plans/iso-images-in-turso.md section 2): azctl writes each image's merged kernel
 # fragment (common.config, the arch's platform, every hardware profile of the arch) to
 # out/images/<image>/fragment.config and the firmware it builds in to firmware.list; this script builds from
-# them and writes out/images/<image>/{kernel,kernel.config,files.txt,firmware.sums,iso,disk.img.zst}. The arch is
-# the second part of the image's slug.
+# them and writes out/images/<image>/{kernel,kernel.config,kernel.version,files.txt,firmware.sums,iso,disk.img.zst}.
+# The arch is the second part of the image's slug. AZLIN_IMAGE_VERSION is the image's version (`v1.2.0`), which
+# the program in it was compiled with.
 #
 # Inputs come from the cache ($AZLIN_BUILD_CACHE, default ~/.cache/azlin/build): the kernel tarball,
 # Limine, Zig and Intel's microcode release, each checked against its pinned SHA-256 (the same table as
@@ -42,6 +43,11 @@ for a in "$@"; do
   esac
 done
 [ ${#IMAGES[@]} -eq 0 ] && IMAGES=(generic-arm64-v80 generic-x86-v1)
+
+# The image's version, the same in the program, in the boot menu and in the manifest. Without it a node cannot
+# tell whether it runs the release that it was asked to take, and takes the same update again and again.
+VERSION="${AZLIN_IMAGE_VERSION:-}"
+[ -n "$VERSION" ] || { echo "build.sh: AZLIN_IMAGE_VERSION is not set, so the image would have no version: start it with azctl build, which sets it" >&2; exit 1; }
 
 mkdir -p "$OUT" "$WORK"
 log() { echo "== $*"; }
@@ -129,6 +135,7 @@ build_kernel() { # image slug
   [ -f "$kd/fragment.config" ] || { echo "missing $kd/fragment.config: azctl build writes it (azctl build --kernels --image $image)" >&2; exit 1; }
   local bin="$OUT/azinit-$cpu" mkfs="$OUT/mkfs.xfs-$cpu"
   [ -f "$bin" ] || { echo "missing $bin: build the image binaries first (azctl build --image-binaries)" >&2; exit 1; }
+  grep -aqF -- "$VERSION" "$bin" || { echo "$bin does not call itself $VERSION, the version of this image: build the image binaries again (azctl build --image-binaries)" >&2; exit 1; }
   bash "$ISO_DIR/image/mkxfs.sh" "$OUT" "$cpu"
   prepare_kernel
   local src="$WORK/linux-$KERNEL_VERSION" obj="$WORK/kobj-$image"
@@ -173,6 +180,7 @@ build_kernel() { # image slug
   # for `azctl test kernel` and the manifest's drivers (the config as built) and `azctl build check-inputs
   # --cves` (which files are compiled in)
   cp "$obj/.config" "$kd/kernel.config"
+  echo "$VERSION" > "$kd/kernel.version"
   (cd "$obj" && find . -name '*.o' -not -path './scripts/*' -not -path './tools/*' | sed 's|^\./||; s|\.o$|.c|' | sort) > "$kd/files.txt"
   log "wrote $kd/kernel ($(du -h "$kd/kernel" | cut -f1))"
 }
@@ -231,7 +239,8 @@ prepare_limine() { # x86 | arm64
 build_images() { # image slug
   local image="$1" kd="$OUT/images/$1" arch
   arch="$(image_arch "$image")"
-  [ -f "$kd/kernel" ] || build_kernel "$image"
+  # a kernel of an earlier run holds the program of another version
+  { [ -f "$kd/kernel" ] && [ "$(cat "$kd/kernel.version" 2>/dev/null)" = "$VERSION" ]; } || build_kernel "$image"
   prepare_limine "$arch"
   bash "$ISO_DIR/image/mkiso.sh" "$arch" "$kd/kernel" "$kd/iso" "$(limine_dir "$arch")"
   bash "$ISO_DIR/image/mkdisk.sh" "$arch" "$kd/kernel" "$kd/disk.img.zst" "$(limine_dir "$arch")"

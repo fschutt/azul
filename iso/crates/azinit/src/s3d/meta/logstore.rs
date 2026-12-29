@@ -462,7 +462,7 @@ impl Copies {
         }
         if let Some(ts) = surveys.get(truth) {
             if !ts.bad_rows.is_empty() || !ts.bad_keys.is_empty() {
-                // rows the other copies could not mend stay bad: reads of them fail rather than
+                // rows the other copies could not fix stay bad: reads of them fail rather than
                 // return wrong bytes
                 let still = Copies::still_bad(&list, truth, ts)?;
                 if !still.is_empty() {
@@ -689,7 +689,7 @@ impl Copies {
 }
 
 /// Says that `what` (some entries, some keys) of the copy `c` failed their sums: the device
-/// returned damaged data, which pages (`meta_corrupt`) even when the other copy mends it
+/// returned damaged data, which pages (`meta_corrupt`) even when the other copy fixes it
 /// (`meta_restored` follows then).
 fn report_bad(c: &LogCopy, what: &str) {
     crate::event!(

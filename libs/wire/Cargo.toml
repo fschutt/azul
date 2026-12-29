@@ -18,6 +18,8 @@ path = "src/lib.rs"
 [dependencies]
 # The one codec of the headers.
 azlin-cbor = { path = "../cbor" }
+# What a pack is: its id and its limits.
+azlin-content = { path = "../content" }
 # The verbs, the statuses and the frame in front of a header.
 azlin-contract = { path = "../contract" }
 # The bodies of `hello` and `refresh`.
@@ -25,4 +27,6 @@ azlin-creds = { path = "../creds" }
 # "There", "not there" and "not known" stay three answers over the wire.
 azlin-known = { path = "../known" }
 azlin-regbase = { path = "../regbase" }
+# The number of a restore.
+azlin-seams = { path = "../seams" }
 thiserror = "2"

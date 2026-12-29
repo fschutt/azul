@@ -322,7 +322,7 @@ fn a_disk_that_takes_nothing_keeps_the_door_open() {
 }
 
 #[test]
-fn a_damaged_log_stops_nothing_and_goes_on_when_it_is_mended() {
+fn a_damaged_log_stops_nothing_and_goes_on_when_it_is_fixed() {
     let dir = TempDir::new("outside");
     let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
     let file = store.hosts_log_file();

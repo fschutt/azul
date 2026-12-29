@@ -3,11 +3,14 @@
 use std::path::Path;
 
 use azlin_known::Read;
-use azlin_orders::server::{Content, Place};
+use azlin_orders::{
+    server::{Content, Place},
+    Left,
+};
 use zeroize::Zeroizing;
 
 use super::{
-    packages::{self, NoPackage, Stands},
+    packages::{self, Came, NoPackage, Stands},
     system::{Answered, System},
 };
 use crate::{Restart, Updates, UpdatesNo};
@@ -54,20 +57,32 @@ pub fn stand(system: &dyn System) -> Option<Updates> {
     Some(Updates::On)
 }
 
-pub fn switch_on(system: &dyn System, place: &Place) -> Result<(), UpdatesNo> {
-    packages::install(system, PACKAGE).map_err(|no| match no {
-        NoPackage::OtherSystem => UpdatesNo::OtherSystem,
-        NoPackage::Refused => UpdatesNo::NotInstalled,
+/// Why the updates are not on, and what the try left behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotOn {
+    pub why: UpdatesNo,
+    pub left: Left,
+}
+
+pub fn switch_on(system: &dyn System, place: &Place) -> Result<(), NotOn> {
+    let came = packages::install(system, PACKAGE).map_err(|no| match no {
+        NoPackage::OtherSystem => NotOn { why: UpdatesNo::OtherSystem, left: Left::AsBefore },
+        // the package manager may have done a part of its work
+        NoPackage::Refused => NotOn { why: UpdatesNo::NotInstalled, left: Left::Changed },
     })?;
     let file = Content { bytes: Zeroizing::new(TEXT.as_bytes().to_vec()), mode: 0o644 };
-    place.put(Path::new(SETTINGS), &file).map_err(|_| UpdatesNo::NotWritten)?;
+    place.put(Path::new(SETTINGS), &file).map_err(|_| match came {
+        Came::WasThere => NotOn { why: UpdatesNo::NotWritten, left: Left::AsBefore },
+        Came::Installed => NotOn { why: UpdatesNo::NotWritten, left: Left::Changed },
+    })?;
+    let not_on = NotOn { why: UpdatesNo::NotOn, left: Left::Changed };
     match system.ask("systemctl", &[&["enable", "--now", "--quiet"][..], &TIMERS].concat()) {
         Answered::Well(_) => {}
-        Answered::Badly | Answered::NotThere | Answered::NoAnswer => return Err(UpdatesNo::NotOn),
+        Answered::Badly | Answered::NotThere | Answered::NoAnswer => return Err(not_on),
     }
     match stand(system) {
         Some(Updates::On) => Ok(()),
-        Some(Updates::Off) | None => Err(UpdatesNo::NotOn),
+        Some(Updates::Off) | None => Err(not_on),
     }
 }
 

@@ -1,4 +1,4 @@
-use azlin_seams::Hash32;
+use azlin_seams::Hash48;
 use azul_storage::{testing::TempDir, Drive};
 
 use super::{choose, put_back, weigh, Act, Choice, Heavy, Kept, Settles, Side, Weighed};
@@ -13,12 +13,12 @@ fn whoever_chooses_between_two_histories_chooses_the_same() {
         for bits in 0..128u8 {
             let bit = |n: u8| bits >> n & 1 == 1;
             let said = Weighed { heavy, is_highest: bit(5), is_tainted: bit(0), is_disputed: bit(6) };
-            sides.push(Side { is_there: !bit(4), said, disputed: Settles::Highest, key: u32::from(bit(1)), has_first: bit(2), grade: u8::from(bit(3)), hash: Hash32::ZERO });
+            sides.push(Side { is_there: !bit(4), said, disputed: Settles::Highest, key: u32::from(bit(1)), has_first: bit(2), grade: u8::from(bit(3)), hash: Hash48::ZERO });
         }
     }
     for mine in &sides {
         for theirs in sides.iter().filter(|theirs| theirs.is_there || mine.is_there) {
-            let (mine, theirs) = (Side { hash: Hash32::from_bytes([1; 32]), ..*mine }, Side { hash: Hash32::from_bytes([2; 32]), ..*theirs });
+            let (mine, theirs) = (Side { hash: Hash48::from_bytes([1; 48]), ..*mine }, Side { hash: Hash48::from_bytes([2; 48]), ..*theirs });
             let mirrored = match choose(&theirs, &mine) {
                 Choice::Mine => Choice::Theirs,
                 Choice::Theirs => Choice::Mine,
@@ -27,7 +27,7 @@ fn whoever_chooses_between_two_histories_chooses_the_same() {
             assert_eq!(choose(&mine, &theirs), mirrored, "{mine:?} {theirs:?}");
         }
     }
-    let side = |heavy, is_tainted| Side { is_there: true, said: Weighed { heavy, is_tainted, ..Weighed::default() }, disputed: Settles::Nobody, key: 0, has_first: true, grade: 0, hash: Hash32::ZERO };
+    let side = |heavy, is_tainted| Side { is_there: true, said: Weighed { heavy, is_tainted, ..Weighed::default() }, disputed: Settles::Nobody, key: 0, has_first: true, grade: 0, hash: Hash48::ZERO };
     // Without a word of an owner nobody writes the list anew, whatever speaks for it.
     let strong = Side { key: 9, grade: 9, ..side(Heavy::None, false) };
     assert_eq!(choose(&side(Heavy::None, false), &strong), Choice::Open(Settles::Heaviest));

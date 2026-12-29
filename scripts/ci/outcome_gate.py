@@ -347,7 +347,7 @@ def main():
         else: fresh.append((path, rule, n, text))
     for path, rule, n, text in fresh: print(f"{path}:{n}: {rule}: {text[:140]}")
     for rule in sorted({f[1] for f in fresh}): print(f"  {rule}: {RULES[rule]}")
-    if fresh: print(f"outcome_gate: {len(fresh)} new places in {files} changed files. Mend them, or say why each is right: `// drop: <reason>` (shell, Python: `# drop: <reason>`)."); sys.exit(1)
+    if fresh: print(f"outcome_gate: {len(fresh)} new places in {files} changed files. Fix them, or say why each is right: `// drop: <reason>` (shell, Python: `# drop: <reason>`)."); sys.exit(1)
     if a.since:
         os.makedirs(os.path.dirname(a.since) or ".", exist_ok=True)
         with open(a.since, "w") as f: f.write(head + "\n")

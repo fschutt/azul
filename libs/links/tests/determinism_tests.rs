@@ -26,7 +26,7 @@ use azlin_links::{
 };
 use azlin_policy::LinkPolicy;
 use azlin_seams::sim::Rng;
-use azlin_seams::{AccountId, ByteCount, Hash32, Span, Stamp};
+use azlin_seams::{AccountId, ByteCount, Hash48, Span, Stamp};
 use common::{
     build, creator, groups, key, link_id, log, member, object, opaque, opts, people, plan_text,
     request, root, sealed, space, NOW,
@@ -341,7 +341,7 @@ fn m(name: &'static str, change: impl Fn(&mut LinkRow) + 'static) -> Mutation {
 
 /// The hash of `base` and of each of its mutations: all different.
 fn assert_every_mutation_changes_the_hash(base: &LinkRecord, mutations: Vec<Mutation>) {
-    let mut seen: BTreeSet<Hash32> = BTreeSet::new();
+    let mut seen: BTreeSet<Hash48> = BTreeSet::new();
     seen.insert(base.state_hash());
     let count = mutations.len();
     for (name, change) in mutations {
@@ -494,7 +494,7 @@ fn state_hash_is_a_function_of_the_row_only() {
     });
     assert_eq!(in_order.state_hash(), reversed.state_hash());
 
-    // The state is a hash of 32 bytes under its own domain: not zero, and a different link is another.
+    // The state is a hash of 48 bytes under its own domain: not zero, and a different link is another.
     assert!(!base.state_hash().is_zero());
     assert_ne!(
         base.state_hash(),
