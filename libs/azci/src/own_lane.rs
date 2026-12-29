@@ -405,7 +405,7 @@ fn place_in_run(env: &[(String, String)], leaves: Leaves) -> Result<String, Stri
 #[derive(Debug)]
 pub struct Place {
     pub dir: PathBuf,
-    _held: fs::File,
+    _held: crate::fsio::Lock,
     /// The commit whose files are in the place; `None`: another member sent them.
     commit: Option<Copied>,
 }
@@ -640,7 +640,7 @@ impl Place {
         private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let dir = folder.join(name);
         let lock = lock_file_of(&dir);
-        // a lock that is free can look taken for a moment: a program that starts right now has the open file until its exec
+        // a lock that is free can look taken for a moment: a program that a killed azci was starting has the open file until its exec
         let held = match crate::fsio::lock_file_for(&lock, Duration::from_secs(2).min(wait))? {
             Some(held) => held,
             None => {

@@ -100,7 +100,7 @@ impl Ledger {
     }
 
     /// The lock of the folder, waited for up to ten seconds, as every other lock of azci. The system drops it with the process, so a holder that died leaves it free.
-    fn lock(&self) -> Option<fs::File> {
+    fn lock(&self) -> Option<crate::fsio::Lock> {
         fs::create_dir_all(&self.dir).ok()?;
         crate::fsio::lock_file_for(&self.dir.join("lock"), LOCK_WAIT).ok().flatten()
     }

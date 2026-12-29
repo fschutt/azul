@@ -138,7 +138,7 @@ pub fn slice() -> Result<(), String> {
 /// Room for a box beside the others. The one that asks holds the file behind it while its box stands; what a job wants stands in the file.
 pub struct Room {
     file: PathBuf,
-    _held: fs::File,
+    _held: crate::fsio::Lock,
 }
 
 impl Drop for Room {

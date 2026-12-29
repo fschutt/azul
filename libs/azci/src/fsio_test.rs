@@ -63,8 +63,7 @@ fn a_lock_on_a_file_has_one_holder_and_is_free_when_the_holder_drops_it() {
     assert!(first.is_some(), "the first call holds the lock");
     assert!(lock_file(&path).unwrap().is_none(), "a second call finds the lock held");
     drop(first);
-    let again = lock_file_for(&path, Duration::from_secs(5)).unwrap();
-    assert!(again.is_some(), "the lock is free after the holder drops it");
+    assert!(lock_file(&path).unwrap().is_some(), "the lock is free at once when the holder drops it");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -72,9 +71,23 @@ fn a_lock_on_a_file_has_one_holder_and_is_free_when_the_holder_drops_it() {
     }
 }
 
+/// A program that another thread starts has a copy of every open file from the fork until its exec. On Windows no program gets one, and a copy
+/// shows only that the lock is let go by name.
+#[test]
+fn a_lock_that_is_dropped_is_free_while_a_program_that_starts_has_a_copy_of_its_file() {
+    let dir = folder("lock-copy");
+    let path = dir.join("copy.lock");
+    let held = lock_file(&path).unwrap().unwrap();
+    let copy = held.0.try_clone().unwrap();
+    assert!(lock_file(&path).unwrap().is_none());
+    drop(held);
+    assert!(lock_file(&path).unwrap().is_some(), "nobody holds the lock");
+    drop(copy);
+}
+
 #[cfg(unix)]
 #[test]
-fn a_lock_stays_with_a_child_that_is_being_started_until_the_child_runs_its_program() {
+fn the_lock_of_a_killed_holder_stays_with_a_child_that_it_was_starting_until_the_child_runs_its_program() {
     let dir = folder("lock-child");
     let path = dir.join("child.lock");
     let kept = crate::scratch::Kept::lock(&path);

@@ -1926,7 +1926,7 @@ fn telling(store: &Store, comment: bool, repo: &Path, server: &Server, said: &mu
 }
 
 /// Two watchers of one state would each start the runs and tell their own verdict: the second one ends. The lock goes with the process.
-fn alone(file: &Path) -> Result<fs::File, String> {
+fn alone(file: &Path) -> Result<crate::fsio::Lock, String> {
     if let Some(folder) = file.parent() {
         crate::private::make_folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
