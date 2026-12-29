@@ -278,7 +278,7 @@ enum Started {
 
 /// Reads the script that a command starts: `bash -o pipefail x.sh`, `bash -c TEXT`, `./x.sh`. One that is read in (`. x.sh`) is left out: it can be a list of
 /// functions of which nobody calls the one that publishes.
-fn started(root: &Path, command: &shell::Command, kind: Shell, depth: usize, known: &mut HashMap<shell::Reading, Started>) -> Started {
+fn sent_by(root: &Path, command: &shell::Command, kind: Shell, depth: usize, known: &mut HashMap<shell::Reading, Started>) -> Started {
     if command.kind != shell::Kind::Program || depth >= DEEPEST_SCRIPT {
         return Started::NoScript;
     }
@@ -321,7 +321,7 @@ fn sends_of(root: &Path, script: &str, kind: Shell, depth: usize, known: &mut Ha
     let (mut gh, mut more) = (false, false);
     for command in shell::commands(script, kind) {
         gh |= shell::program_base(&command.program) == "gh";
-        match started(root, &command, kind, depth, known) {
+        match sent_by(root, &command, kind, depth, known) {
             Started::NoScript => {}
             // it does something else
             Started::SendsNothing => {
