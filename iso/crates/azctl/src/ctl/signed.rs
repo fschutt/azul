@@ -1,0 +1,486 @@
+//! The rows of the control database that azctl acts on, and the one place that reads them.
+//!
+//! Whoever takes over a single storage server can write into this database. Example: he adds a row
+//! to `nodes` with the address and the key of his own computer. If azctl took that row for one of
+//! our servers, it would seal a token of the database to his key, or cancel the server whose
+//! address he wrote there.
+//!
+//! So a row says what to do only while it carries a signature of the token master, whose secret half
+//! lies in the operator's keychain. [`Signed`] is a row whose signature was checked. This module
+//! alone can make one, and whatever seals, signs, sends a token, erases, cancels or opens a firewall
+//! takes a `Signed<Node>` or a `Signed<Block>`: with a row nobody checked, that code does not
+//! compile.
+//!
+//! Which keys count is asked of the keychain ([`Ctl::pins`]), never of the database: an emptied
+//! table `master_generations` changes nothing about which rows count.
+//!
+//! `signed_tests.rs` holds the gate: a statement elsewhere in azctl that reads these tables fails
+//! there with its file and its line.
+
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+use azlin_proto::args;
+use azlin_proto::control::rows::{row_block, row_node, row_sig};
+use azlin_proto::control::{Block, Node};
+use azlin_proto::hrana::{Row, StmtKind, Value};
+use azlin_proto::master::Pin;
+use azlin_proto::rowsig;
+use azlin_proto::scrub::visible;
+
+use super::config::secret_name;
+use super::control::Ctl;
+use super::keychain;
+use super::out;
+
+/// A row of the control database that carries a signature of this keychain's token master, or of the
+/// next one of a rotation that was cut off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signed<T>(T);
+
+impl<T> std::ops::Deref for Signed<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: serde::Serialize> serde::Serialize for Signed<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+#[cfg(test)]
+impl<T> Signed<T> {
+    /// `row` as if its signature had been checked, for a test that has no database.
+    pub(crate) fn for_test(row: T) -> Signed<T> {
+        Signed(row)
+    }
+}
+
+/// Why a row is none of ours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotOurs {
+    /// No signature, or one that no key of this keychain made.
+    Signature,
+    /// It is called something no server or cluster is called.
+    Name,
+    /// Its public address is no plain address (`0.0.0.0/0` would open a firewall to everybody).
+    Address,
+}
+
+impl std::fmt::Display for NotOurs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NotOurs::Signature => "carries no signature of this keychain's token master",
+            NotOurs::Name => {
+                "has a name that no server or cluster has (small letters, digits and -, up to 63)"
+            }
+            NotOurs::Address => "has a public address that is no plain IP address",
+        })
+    }
+}
+
+/// A row that azctl leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stranger {
+    pub id: i64,
+    /// The name it gives itself, as text that is safe to show.
+    pub name: String,
+    pub why: NotOurs,
+}
+
+/// What a read found: our rows, and the others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found<T> {
+    pub ours: Vec<Signed<T>>,
+    pub strangers: Vec<Stranger>,
+}
+
+/// The strangers this run has told the operator about already: a command reads the servers several
+/// times and says each of them once.
+#[derive(Debug, Default)]
+pub struct Told(Mutex<BTreeSet<String>>);
+
+impl Told {
+    /// Whether `line` is new, and from now on it is not.
+    fn is_new(&self, line: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(line.to_string())
+    }
+}
+
+/// What the name of a server or of a cluster looks like: `n1`, `block-eu-2`. The names stand in
+/// entries of the keychain, in host names and in arguments of programs, so nothing else is one.
+///
+/// # Errors
+/// `name` is not made of 1 to 63 small letters, digits and `-`, or starts with `-`.
+pub fn plain_name(name: &str) -> Result<(), String> {
+    let good = (1..=63).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if good {
+        Ok(())
+    } else {
+        Err(format!(
+            "{:?} is no name for a server or a cluster: 1 to 63 small letters, digits and -, and it does not start with -",
+            visible(name)
+        ))
+    }
+}
+
+/// A table whose rows are signed.
+trait Kept: Sized {
+    const TABLE: &'static str;
+    /// What one row stands for, in a message.
+    const WHAT: &'static str;
+    fn of(r: Row<'_>) -> Self;
+    fn id(&self) -> i64;
+    fn name(&self) -> &str;
+    fn signed_by(&self, pins: &[Pin], r: Row<'_>) -> bool;
+    /// Whether the public addresses it names are plain ones.
+    fn plain_addresses(&self) -> bool;
+}
+
+impl Kept for Node {
+    const TABLE: &'static str = "nodes";
+    const WHAT: &'static str = "server";
+
+    fn of(r: Row<'_>) -> Node {
+        row_node(r)
+    }
+    fn id(&self) -> i64 {
+        self.id
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn signed_by(&self, pins: &[Pin], r: Row<'_>) -> bool {
+        rowsig::node_signed_by_pins(pins, self, &row_sig(r))
+    }
+    fn plain_addresses(&self) -> bool {
+        let is = |a: &Option<String>, plain: fn(&str) -> bool| a.as_deref().is_none_or(plain);
+        is(&self.ipv4, |a| a.parse::<std::net::Ipv4Addr>().is_ok())
+            && is(&self.ipv6, |a| a.parse::<std::net::Ipv6Addr>().is_ok())
+    }
+}
+
+impl Kept for Block {
+    const TABLE: &'static str = "blocks";
+    const WHAT: &'static str = "cluster";
+
+    fn of(r: Row<'_>) -> Block {
+        row_block(r)
+    }
+    fn id(&self) -> i64 {
+        self.id
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn signed_by(&self, pins: &[Pin], r: Row<'_>) -> bool {
+        rowsig::block_signed_by_pins(pins, self, &row_sig(r))
+    }
+    fn plain_addresses(&self) -> bool {
+        true
+    }
+}
+
+/// The one check: the row `r`, when one of `pins` signed it and what it says is plain.
+fn check<T: Kept>(pins: &[Pin], r: Row<'_>) -> Result<Signed<T>, Stranger> {
+    let row = T::of(r);
+    let why = if !row.signed_by(pins, r) {
+        NotOurs::Signature
+    } else if plain_name(row.name()).is_err() {
+        NotOurs::Name
+    } else if !row.plain_addresses() {
+        NotOurs::Address
+    } else {
+        return Ok(Signed(row));
+    };
+    Err(Stranger {
+        id: row.id(),
+        name: visible(row.name()).chars().take(63).collect(),
+        why,
+    })
+}
+
+impl Ctl {
+    /// The public halves of the keys whose signature makes a row ours: the generations of the token
+    /// master in the keychain, and the next one of a rotation that was cut off. Read without
+    /// unlocking a key.
+    ///
+    /// # Errors
+    /// The keychain could not be read, or what it holds is no token master: who signs our rows is
+    /// not known then, and no row is taken.
+    pub fn pins(&self) -> anyhow::Result<Vec<Pin>> {
+        let mut pins = Vec::new();
+        for name in ["token-master", "token-master-next"] {
+            let anchors = keychain::public_checked(&secret_name(&self.env, name))
+                .map_err(|why| keychain::not_read("the token master", &why))?;
+            for anchor in anchors.iter().flat_map(|list| list.split(',')) {
+                pins.push(
+                    Pin::parse_anchor(anchor)
+                        .map_err(|why| keychain::not_read("the token master", &why))?,
+                );
+            }
+        }
+        Ok(pins)
+    }
+
+    /// The rows of one statement, each checked.
+    async fn found<T: Kept>(&self, sql: &str, args: Vec<Value>) -> anyhow::Result<Found<T>> {
+        let rows = self.client.query(sql, args).await?;
+        let mut found = Found {
+            ours: Vec::new(),
+            strangers: Vec::new(),
+        };
+        if rows.iter().next().is_none() {
+            return Ok(found);
+        }
+        let pins = self.pins()?;
+        if pins.is_empty() {
+            return Err(out::err(
+                out::NOT_CONFIGURED,
+                format!(
+                    "the table `{}` has rows, and this computer's keychain holds no token master for {} to check their signatures with. On the computer that set this environment up it is there; on a new one: `azctl init`",
+                    T::TABLE,
+                    self.env
+                ),
+            ));
+        }
+        for r in rows.iter() {
+            match check(&pins, r) {
+                Ok(row) => found.ours.push(row),
+                Err(stranger) => found.strangers.push(stranger),
+            }
+        }
+        Ok(found)
+    }
+
+    /// Our rows of `found`; the others are told to the operator, each once in a run.
+    ///
+    /// They are left out and do not stop the command: with one planted row a stranger could
+    /// otherwise keep the operator from every command, the ones that throw him out included.
+    fn told<T: Kept>(&self, found: Found<T>) -> Vec<Signed<T>> {
+        for s in &found.strangers {
+            let line = left_out::<T>(s);
+            if self.told.is_new(&line) {
+                say!("{line}");
+            }
+        }
+        found.ours
+    }
+
+    /// Our rows of `found`, for a step that takes them for ALL there are.
+    ///
+    /// # Errors
+    /// A row is none of ours.
+    fn whole<T: Kept>(found: Found<T>) -> anyhow::Result<Vec<Signed<T>>> {
+        match found.strangers.first() {
+            None => Ok(found.ours),
+            Some(s) => Err(out::err(
+                out::REFUSED,
+                format!(
+                    "{}. This step needs to know every {}, so it changes nothing while such a row is there",
+                    left_out::<T>(s),
+                    T::WHAT
+                ),
+            )),
+        }
+    }
+
+    /// The one row of `found`: none when there is no such row.
+    ///
+    /// # Errors
+    /// The row is there and is none of ours.
+    fn one<T: Kept>(found: Found<T>) -> anyhow::Result<Option<Signed<T>>> {
+        if let Some(s) = found.strangers.first() {
+            return Err(out::err(out::REFUSED, left_out::<T>(s)));
+        }
+        Ok(found.ours.into_iter().next())
+    }
+
+    /// Our clusters, in the order they were made.
+    pub async fn blocks(&self) -> anyhow::Result<Vec<Signed<Block>>> {
+        Ok(self.told(
+            self.found("select * from blocks order by id", vec![])
+                .await?,
+        ))
+    }
+
+    /// The cluster named `name`, if there is one. A read that failed is the error: a step that makes
+    /// the cluster when there is none must not make it then (X-DELTA-OPS-CMD-6).
+    pub async fn block_row(&self, name: &str) -> anyhow::Result<Option<Signed<Block>>> {
+        Ctl::one(
+            self.found("select * from blocks where name = ?", args![name])
+                .await?,
+        )
+    }
+
+    /// The cluster named `name`.
+    pub async fn block_by_name(&self, name: &str) -> anyhow::Result<Signed<Block>> {
+        self.block_row(name)
+            .await?
+            .ok_or_else(|| out::err(out::NOT_FOUND, format!("no block named {name}")))
+    }
+
+    /// The cluster with the number `id`: what a bucket or a drive names.
+    pub async fn block_by_id(&self, id: i64) -> anyhow::Result<Signed<Block>> {
+        Ctl::one(
+            self.found("select * from blocks where id = ?", args![id])
+                .await?,
+        )?
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no block {id}")))
+    }
+
+    async fn found_nodes(&self, block_id: Option<i64>) -> anyhow::Result<Found<Node>> {
+        match block_id {
+            Some(b) => {
+                self.found(
+                    "select * from nodes where block_id = ? order by slot",
+                    args![b],
+                )
+                .await
+            }
+            None => {
+                self.found("select * from nodes order by block_id, slot", vec![])
+                    .await
+            }
+        }
+    }
+
+    /// Our servers, of one cluster or of all.
+    pub async fn nodes(&self, block_id: Option<i64>) -> anyhow::Result<Vec<Signed<Node>>> {
+        Ok(self.told(self.found_nodes(block_id).await?))
+    }
+
+    /// [`Ctl::nodes`] for a step that takes the list for all servers there are: it wipes a server
+    /// because none of ours stands at its address, or closes a firewall to everybody else. One row
+    /// that is none of ours stops it, since a server of ours whose row somebody spoiled would be
+    /// missing in the list.
+    pub async fn all_nodes(&self, block_id: Option<i64>) -> anyhow::Result<Vec<Signed<Node>>> {
+        Ctl::whole(self.found_nodes(block_id).await?)
+    }
+
+    /// The server named `name`, if there is one; a read that failed is the error, as in
+    /// [`Ctl::block_row`].
+    pub async fn node_row(&self, name: &str) -> anyhow::Result<Option<Signed<Node>>> {
+        Ctl::one(
+            self.found("select * from nodes where name = ?", args![name])
+                .await?,
+        )
+    }
+
+    /// The server named `name`.
+    pub async fn node_by_name(&self, name: &str) -> anyhow::Result<Signed<Node>> {
+        self.node_row(name)
+            .await?
+            .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node named {name}")))
+    }
+
+    /// The server with the number `id`.
+    pub async fn signed_node(&self, id: i64) -> anyhow::Result<Signed<Node>> {
+        Ctl::one(
+            self.found("select * from nodes where id = ?", args![id])
+                .await?,
+        )?
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {id}")))
+    }
+
+    /// The servers with the numbers `ids`, and beside them the rows that are none of ours: they get
+    /// no key.
+    pub async fn nodes_by_id(&self, ids: &[i64]) -> anyhow::Result<Found<Node>> {
+        let list = ids
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        self.found(
+            &format!("select * from nodes where id in ({list})"),
+            vec![],
+        )
+        .await
+    }
+
+    /// The servers that hold the key of `block`: its own, and those of the other clusters it was
+    /// sealed to (REVIEW27 R03). The rows that are none of ours come beside them.
+    pub async fn key_holders(&self, block: &Signed<Block>) -> anyhow::Result<Found<Node>> {
+        self.found(
+            "select * from nodes where block_id = ? or id in (select node_id from block_keys where block_id = ?) order by block_id, slot",
+            args![block.id, block.id],
+        )
+        .await
+    }
+
+    /// The number of the next server. A number is never given twice, the number of a server that is
+    /// gone included: its status, its reports and its place in the map are filed under it.
+    pub(super) async fn next_node_id(&self) -> anyhow::Result<i64> {
+        let highest = self
+            .number("select coalesce(max(id), 0) as n from nodes")
+            .await?;
+        let given = "select coalesce(max(seq), 0) as n from sqlite_sequence where name = 'nodes'";
+        let given = match self.client.query(given, vec![]).await {
+            Ok(rows) => rows.first().map_or(0, |r| r.i64("n")),
+            // a database made before the table counted the numbers it gave
+            Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => 0,
+            Err(e) => return Err(e.into()),
+        };
+        next_after(highest.max(given))
+    }
+
+    /// The number of the next cluster.
+    pub(super) async fn next_block_id(&self) -> anyhow::Result<i64> {
+        next_after(
+            self.number("select coalesce(max(id), 0) as n from blocks")
+                .await?,
+        )
+    }
+
+    async fn number(&self, sql: &str) -> anyhow::Result<i64> {
+        Ok(self
+            .client
+            .query(sql, vec![])
+            .await?
+            .first()
+            .map_or(0, |r| r.i64("n")))
+    }
+}
+
+/// The number after `highest`, which fits into the 32 bits the credentials have for it.
+///
+/// # Errors
+/// There is none: one planted row with an enormous number uses them all up.
+fn next_after(highest: i64) -> anyhow::Result<i64> {
+    let next = highest.max(0).saturating_add(1);
+    if u32::try_from(next).is_ok() {
+        Ok(next)
+    } else {
+        Err(out::err(
+            out::REFUSED,
+            format!("a row of the control database has the number {highest}, after which none is left: somebody else wrote it. Remove it first"),
+        ))
+    }
+}
+
+/// What the operator reads about a row azctl leaves out.
+fn left_out<T: Kept>(s: &Stranger) -> String {
+    format!(
+        "the row {:?} (number {}) of the table `{}` {}: somebody else wrote or changed it, and azctl does not take it for a {} of ours (`azctl secrets status` shows which token master this computer holds)",
+        s.name,
+        s.id,
+        T::TABLE,
+        s.why,
+        T::WHAT
+    )
+}
+
+#[cfg(test)]
+#[path = "signed_tests.rs"]
+mod tests;
