@@ -8,10 +8,15 @@
 //! sleeps falls behind the wall clock ([`SuspendWatch::look`]).
 //!
 //! A window that lost the focus, or is minimised, is not suspended.
+//!
+//! Neither is a phone's app while the file picker that it opened itself covers it ([`Cover::OwnPicker`]),
+//! for [`MOST_HELD`] at most: a person who looks for a file is at the app.
 
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
 use std::time::{Duration, SystemTime};
+
+use super::away::MOST_HELD;
 
 /// What keeps the app from its user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +40,15 @@ impl SuspendCause {
             Self::Background => 8,
         }
     }
+}
+
+/// What is on the screen of a phone in the place of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    /// The system's file picker, which the app opened and which has not answered yet.
+    OwnPicker,
+    /// Another app, the home screen, the lock screen.
+    AnythingElse,
 }
 
 /// The wall clock has to run ahead of the steady one by this much between two looks for a sleep:
@@ -117,6 +131,8 @@ pub struct SuspendWatch {
     causes: u8,
     since: Option<Moment>,
     seen: Option<Moment>,
+    /// Since when a picker of the app's own covers it: no suspension, unless it lasts too long.
+    held: Option<Moment>,
 }
 
 impl SuspendWatch {
@@ -131,10 +147,43 @@ impl SuspendWatch {
         true
     }
 
+    /// The app left the screen of a phone behind a picker that it opened itself. Its end is that of
+    /// [`SuspendCause::Background`].
+    pub fn own_picker_covers(&mut self, now: Moment) {
+        self.seen = Some(now);
+        if self.since.is_some() {
+            self.causes |= SuspendCause::Background.bit();
+        } else {
+            self.held = Some(now);
+        }
+    }
+
+    /// The picker has covered the app for more than [`MOST_HELD`]: the app is suspended, since the
+    /// picker covered it. `true` when this is what suspends the app (nothing did before).
+    pub fn picker_took_too_long(&mut self, now: Moment) -> bool {
+        let Some(held) = self.held.filter(|held| held.until(&now) > MOST_HELD) else {
+            return false;
+        };
+        self.held = None;
+        self.causes |= SuspendCause::Background.bit();
+        self.since.replace(held).is_none()
+    }
+
     /// `cause` ended. The length of the suspension when it was the last one that held.
     pub fn end(&mut self, cause: SuspendCause, now: Moment) -> Option<Duration> {
-        self.seen = Some(now);
+        let slept = self
+            .seen
+            .replace(now)
+            .is_some_and(|seen| seen.sleep_until(&now).is_some());
         self.causes &= !cause.bit();
+        if cause == SuspendCause::Background {
+            if let Some(held) = self.held.take() {
+                // A phone that slept meanwhile was put away with the picker open.
+                if slept || held.until(&now) > MOST_HELD {
+                    self.since = Some(held);
+                }
+            }
+        }
         if self.causes != 0 {
             return None;
         }
@@ -145,6 +194,7 @@ impl SuspendWatch {
     /// not say. Some lock screens tell of the lock and never of the unlock.
     pub fn user_is_here(&mut self, now: Moment) -> Option<Duration> {
         self.causes = 0;
+        self.held = None;
         self.seen = Some(now);
         self.since.take().map(|since| since.until(&now))
     }
@@ -163,7 +213,9 @@ impl SuspendWatch {
     /// How long the app has been suspended by now, `None` while it is not.
     #[must_use]
     pub fn lasting(&self, now: Moment) -> Option<Duration> {
-        self.since.map(|since| since.until(&now))
+        self.since
+            .or_else(|| self.held.filter(|held| held.until(&now) > MOST_HELD))
+            .map(|since| since.until(&now))
     }
 }
 

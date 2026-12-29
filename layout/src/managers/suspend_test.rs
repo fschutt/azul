@@ -111,3 +111,75 @@ fn a_user_at_the_app_ends_every_cause() {
     assert_eq!(w.user_is_here(c.run(8)), secs(8));
     assert!(w.begin(SuspendCause::Lock, c.run(1)), "the next lock suspends it again");
 }
+
+/// The person looks for a file for longer than an app lets them be away: they are not signed out for it.
+#[test]
+fn a_picker_of_the_apps_own_is_no_suspension() {
+    let mut c = Clocks::new();
+    let mut w = SuspendWatch::default();
+    w.own_picker_covers(c.run(1));
+    assert_eq!(w.lasting(c.run(60)), None);
+    assert!(!w.picker_took_too_long(c.0));
+    assert_eq!(
+        w.end(SuspendCause::Background, c.run(60)),
+        None,
+        "120 seconds sharp"
+    );
+    assert!(
+        w.begin(SuspendCause::Background, c.run(1)),
+        "the next time it is another app"
+    );
+    assert_eq!(w.end(SuspendCause::Background, c.run(6)), secs(6));
+}
+
+#[test]
+fn a_picker_that_is_open_for_too_long_counts_from_its_beginning() {
+    // nobody looked meanwhile: the loop of a phone's app stands still off the screen
+    let mut c = Clocks::new();
+    let mut w = SuspendWatch::default();
+    w.own_picker_covers(c.run(1));
+    assert_eq!(w.lasting(c.run(121)), secs(121));
+    assert_eq!(w.end(SuspendCause::Background, c.0), secs(121));
+
+    // the loop runs on, with a service of the app
+    let mut w = SuspendWatch::default();
+    w.own_picker_covers(c.run(1));
+    assert!(
+        w.picker_took_too_long(c.run(121)),
+        "suspended from here on, and told once"
+    );
+    assert!(!w.picker_took_too_long(c.run(1)));
+    assert_eq!(w.end(SuspendCause::Background, c.run(1)), secs(123));
+}
+
+/// The phone is put away with the picker open.
+#[test]
+fn a_lock_or_a_sleep_behind_a_picker_counts_at_once() {
+    let mut c = Clocks::new();
+    let mut w = SuspendWatch::default();
+    w.own_picker_covers(c.run(1));
+    assert!(w.begin(SuspendCause::Lock, c.run(10)));
+    assert_eq!(w.lasting(c.run(6)), secs(6));
+    assert_eq!(w.end(SuspendCause::Lock, c.0), secs(6));
+    assert_eq!(w.end(SuspendCause::Background, c.run(1)), None);
+
+    let mut w = SuspendWatch::default();
+    w.own_picker_covers(c.run(1));
+    c.sleep(30);
+    assert_eq!(w.end(SuspendCause::Background, c.run(1)), secs(31));
+}
+
+/// Away already when the picker comes: that absence goes on.
+#[test]
+fn a_picker_ends_no_suspension_that_holds() {
+    let mut c = Clocks::new();
+    let mut w = SuspendWatch::default();
+    assert!(w.begin(SuspendCause::Lock, c.run(1)));
+    w.own_picker_covers(c.run(1));
+    assert_eq!(
+        w.end(SuspendCause::Lock, c.run(1)),
+        None,
+        "still off the screen"
+    );
+    assert_eq!(w.end(SuspendCause::Background, c.run(5)), secs(7));
+}

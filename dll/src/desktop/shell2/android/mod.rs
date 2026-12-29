@@ -2351,7 +2351,7 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
             }
             MainEvent::Stop => {
                 // Out of sight. (`Pause` alone is a dialog of the system over the app: the biometric sheet, a permission.)
-                let result = crate::desktop::lifecycle::background(window, true);
+                let result = crate::desktop::lifecycle::stopped(window);
                 follow_ui_result(window, result);
             }
             MainEvent::Start => {

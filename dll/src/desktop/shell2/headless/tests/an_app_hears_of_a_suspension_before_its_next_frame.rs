@@ -156,3 +156,47 @@ fn a_window_that_lost_the_focus_is_not_suspended() {
     assert!(heard(&state).is_empty());
     assert_eq!(session(&window).suspended_for_ms(), None);
 }
+
+/// Android stops the app while its own file picker is on the screen. The request that waits for its answer keeps the person
+/// signed in; without one the same stop is an absence.
+#[test]
+fn an_app_that_waits_for_its_file_picker_was_not_left() {
+    let (state, mut window) = window();
+    let pickers = window
+        .common
+        .layout_window
+        .as_ref()
+        .expect("layout window")
+        .app_services
+        .pickers
+        .clone();
+    let request = pickers
+        .register("a file, please")
+        .expect("room for one request");
+    let _ = crate::desktop::lifecycle::stopped(&mut window);
+    let _ = crate::desktop::lifecycle::background(&mut window, false);
+    assert!(heard(&state).is_empty(), "the person looked for a file");
+
+    assert_eq!(pickers.take::<&str>(request), Some("a file, please"));
+    let _ = crate::desktop::lifecycle::stopped(&mut window);
+    assert_eq!(
+        heard(&state),
+        [SessionChange::Suspended],
+        "nothing waits: the person is at another app"
+    );
+}
+
+/// The two phones differ: Android's picker covers the app, the one of iOS is a sheet inside it.
+#[test]
+fn only_android_asks_for_an_open_picker_when_it_leaves_the_screen() {
+    let android = include_str!("../../android/mod.rs");
+    let stop = android
+        .split("MainEvent::Stop => {")
+        .nth(1)
+        .expect("the arm for Stop");
+    let stop = stop.split("MainEvent::").next().unwrap_or_default();
+    assert!(stop.contains("lifecycle::stopped(window)"), "{stop}");
+    let ios = include_str!("../../ios/mod.rs");
+    assert!(ios.contains("lifecycle::background(window, true)"));
+    assert!(!ios.contains("lifecycle::stopped("));
+}

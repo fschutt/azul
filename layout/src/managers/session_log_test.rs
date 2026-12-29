@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 use azul_core::events::{EventProvider, EventType, SessionChange};
 
 use super::*;
-use crate::managers::suspend::{Moment, SuspendCause};
+use crate::managers::suspend::{Cover, Moment, SuspendCause};
 
 fn start() -> Moment {
     Moment {
@@ -146,4 +146,38 @@ fn a_window_that_did_not_read_for_long_hears_the_newest_changes() {
     let all = heard(&mut m, &log);
     assert_eq!(all.len(), SESSION_LOG_LEN);
     assert_eq!(all.last(), Some(&(SessionChange::Resumed, 7)));
+}
+
+/// What an app signs out by hears of no absence while its own picker is open, and of the whole one when that took too long.
+#[test]
+fn the_apps_own_picker_is_told_only_when_it_took_too_long() {
+    let log = SessionLog::new();
+    let mut m = DeviceEventManager::new();
+    m.use_session_log(&log);
+    let t = start();
+    log.left_the_screen_at(Cover::OwnPicker, t);
+    log.look_at(later(t, 60));
+    log.suspend_at(SuspendCause::Background, false, later(t, 90));
+    assert!(
+        heard(&mut m, &log).is_empty(),
+        "the person was looking for a file"
+    );
+
+    let t = later(t, 100);
+    log.left_the_screen_at(Cover::OwnPicker, t);
+    log.look_at(later(t, 121));
+    assert_eq!(heard(&mut m, &log), vec![(SessionChange::Suspended, 0)]);
+    log.suspend_at(SuspendCause::Background, false, later(t, 130));
+    assert_eq!(heard(&mut m, &log), vec![(SessionChange::Resumed, 130_000)]);
+
+    let t = later(t, 200);
+    log.left_the_screen_at(Cover::AnythingElse, t);
+    log.suspend_at(SuspendCause::Background, false, later(t, 6));
+    assert_eq!(
+        heard(&mut m, &log),
+        vec![
+            (SessionChange::Suspended, 130_000),
+            (SessionChange::Resumed, 6000)
+        ]
+    );
 }

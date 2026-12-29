@@ -25,7 +25,7 @@ use azul_core::{
 
 use super::{
     away::{AwayWatch, ForeignDialog, InFront, Look},
-    suspend::{whole_ms, Moment, SuspendCause, SuspendWatch},
+    suspend::{whole_ms, Cover, Moment, SuspendCause, SuspendWatch},
 };
 
 /// What kind of thing was plugged or unplugged.
@@ -362,6 +362,20 @@ impl SessionLog {
         });
     }
 
+    /// A phone's app left the screen, and `cover` is there now. Its return is the end of
+    /// [`SuspendCause::Background`].
+    pub fn left_the_screen(&self, cover: Cover) {
+        self.left_the_screen_at(cover, Moment::now());
+    }
+
+    /// [`Self::left_the_screen`] at a moment of the caller's clocks.
+    pub fn left_the_screen_at(&self, cover: Cover, now: Moment) {
+        self.with(|log| match cover {
+            Cover::OwnPicker => log.watch.own_picker_covers(now),
+            Cover::AnythingElse => log.begin(SuspendCause::Background, now),
+        });
+    }
+
     /// Compare the clocks: a sleep nobody announced is logged as `Resumed`
     /// ([`SuspendWatch::look`]).
     pub fn look_at_the_clocks(&self) {
@@ -371,6 +385,9 @@ impl SessionLog {
     /// [`Self::look_at_the_clocks`] at a moment of the caller's clocks.
     pub fn look_at(&self, now: Moment) {
         self.with(|log| {
+            if log.watch.picker_took_too_long(now) {
+                log.add(SessionChange::Suspended, None);
+            }
             let after = log.watch.look(now);
             log.resumed(after);
         });
