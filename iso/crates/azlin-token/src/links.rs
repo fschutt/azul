@@ -37,15 +37,16 @@ use azlin_proto::control::drive_bucket;
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::HttpPost;
 use azlin_proto::master::{access_key_message, AccessKeyFields, MasterKey};
-use azlin_proto::units::{UnixSecs, WorkerClock};
-use azlin_proto::{args, b64url, b64url_decode, ct_eq, hmac_sha256, rowsig, sigv4};
+use azlin_proto::outcome::{Classified, Failure};
+use azlin_proto::units::{Secs, UnixSecs, WorkerClock};
+use azlin_proto::{args, b64url, b64url_decode, ct_eq, hmac_sha256, rowsig, sigv4, Secret};
 use serde_json::{json, Value as J};
 
 use crate::drives::{self, Drive};
 use crate::{db_err, ApiResult, Request, Response, Service};
 
 /// How long a signed address works.
-pub const ADDRESS_SECS: u32 = 900;
+pub const ADDRESS_LIFE: Secs = Secs::new(900);
 /// The most objects of one request.
 pub const OBJECTS_MAX: usize = 500;
 /// The longest ticket that is looked at.
@@ -111,8 +112,8 @@ impl Ticket {
     }
 
     /// The key of the passes of this link.
-    fn pass_key(&self, master: &MasterKey) -> [u8; 32] {
-        hmac_sha256(&mac_key(master), format!("passes {}", self.text()).as_bytes())
+    fn pass_key(&self, master: &MasterKey) -> Secret<[u8; 32]> {
+        Secret::new(hmac_sha256(&mac_key(master), format!("passes {}", self.text()).as_bytes()))
     }
 
     /// The ticket `text` with the master that made it; none when none of `masters` did.
@@ -140,8 +141,13 @@ impl Ticket {
     }
 
     /// What became of the device that made the ticket, which `master` proved.
-    async fn maker<H: HttpPost>(&self, svc: &Service<H>, master: &MasterKey, now: i64) -> Result<Maker, Response> {
-        let members = drives::members(svc, &self.drive, now).await?;
+    async fn maker<H: HttpPost>(
+        &self,
+        svc: &Service<H>,
+        master: &MasterKey,
+        now: UnixSecs<WorkerClock>,
+    ) -> Result<Maker, Response> {
+        let members = drives::members(svc, &self.drive, now.get()).await?;
         let mut live = members.iter().filter(|m| m.is_live()).flat_map(|m| &m.live_families);
         let made = live.find(|family| ct_eq(mark_of(master, &self.drive, family).as_bytes(), self.maker.as_bytes()));
         Ok(made.map_or(Maker::Gone, |_| Maker::Here))
@@ -181,8 +187,9 @@ async fn live_key<H: HttpPost>(
     svc: &Service<H>,
     bucket: &str,
     key: &str,
-    now: i64,
+    now: UnixSecs<WorkerClock>,
 ) -> Result<Option<(String, i64)>, Response> {
+    let now = now.get();
     let sql = "select id, bucket, perms, created_at, expires_at, secret_sealed, sig from access_keys where id = ? and bucket = ? and revoked_at is null and expires_at > ?";
     let rows = svc
         .dbs
@@ -215,11 +222,11 @@ pub async fn create<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
     req: &Request,
-    now: i64,
+    now: UnixSecs<WorkerClock>,
 ) -> ApiResult {
     let bad = |why: &str| Response::error(400, "bad_request", why);
     let drive = drives::load_drive(svc, id).await?;
-    let (family, member) = drives::authenticate(svc, id, req, now).await?;
+    let (family, member) = drives::authenticate(svc, id, req, now.get()).await?;
     drives::not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
     crate::archive::not_locked(&drive)?;
@@ -229,7 +236,7 @@ pub async fn create<H: HttpPost>(
     if !is_list_id(&list) {
         return Err(bad("list: the id of the sealed list, 32 hex digits"));
     }
-    let ends = body.get("ends").and_then(J::as_i64).filter(|ends| *ends > now);
+    let ends = body.get("ends").and_then(J::as_i64).filter(|ends| *ends > now.get());
     let ends = ends.ok_or_else(|| bad("ends: when the link ends, in seconds since 1970"))?;
     let Some((perms, expires_at)) = live_key(svc, &drive.bucket, &key, now).await? else {
         return Err(Response::error(404, "no_such_key", "unknown key"));
@@ -247,7 +254,7 @@ pub async fn create<H: HttpPost>(
         201,
         json!({
             "ticket": ticket.sealed(&master),
-            "pass_key": b64url(&ticket.pass_key(&master)),
+            "pass_key": b64url(ticket.pass_key(&master).expose()),
             "ends": azlin_proto::time::rfc3339(ends),
         }),
     ))
@@ -261,31 +268,34 @@ fn gone() -> Response {
 /// A refusal as whoever opens a link hears it: the reason stays here. A failure of this server stays one: the page asks
 /// again.
 fn hushed(r: Response) -> Response {
-    if r.status >= 500 {
-        r
-    } else {
-        gone()
+    match r.failure() {
+        Failure::NoAnswer => r,
+        Failure::Rejected | Failure::Denied | Failure::Busy | Failure::NotSent => gone(),
     }
 }
 
 /// An open link: what signs its addresses.
 struct Open {
     ticket: Ticket,
-    pass_key: [u8; 32],
+    pass_key: Secret<[u8; 32]>,
     drive: Drive,
     endpoint: String,
     credentials: creds::Credentials,
-    now: i64,
+    now: UnixSecs<WorkerClock>,
 }
 
 impl Open {
     /// The link of `ticket`, when it is good now.
-    async fn of<H: HttpPost>(svc: &Service<H>, ticket: &str, now: i64) -> Result<Open, Response> {
+    async fn of<H: HttpPost>(
+        svc: &Service<H>,
+        ticket: &str,
+        now: UnixSecs<WorkerClock>,
+    ) -> Result<Open, Response> {
         // Every generation this server holds, and no question to the database before the MAC is right.
         let masters = svc.config().masters();
         let (ticket, master) = Ticket::proven(ticket, &masters).ok_or_else(gone)?;
         let pass_key = ticket.pass_key(master);
-        if ticket.ends <= now {
+        if ticket.ends <= now.get() {
             return Err(gone());
         }
         let drive = drives::load_drive(svc, &ticket.drive).await?;
@@ -306,10 +316,10 @@ impl Open {
             Maker::Here => {}
             Maker::Gone => return Err(gone()),
         }
-        let block = drives::verified_block(svc, drive.block_id, now).await?;
+        let block = drives::verified_block(svc, drive.block_id, now.get()).await?;
         let principal = creds::new_principal(
             drive.block_id as u32,
-            now,
+            now.get(),
             &drive.id,
             &drive.bucket,
             Perms::Ro,
@@ -322,13 +332,14 @@ impl Open {
 
     /// How long the addresses made now work: not longer than the link. The page is told this and no time of day, because
     /// the clock of whoever opens the link may be wrong.
-    fn secs(&self) -> u32 {
-        u32::try_from(self.ticket.ends - self.now).unwrap_or(ADDRESS_SECS).clamp(1, ADDRESS_SECS)
+    fn life(&self) -> Secs {
+        let left = UnixSecs::new(self.ticket.ends).since(self.now).unwrap_or(ADDRESS_LIFE);
+        left.clamp(Secs::new(1), ADDRESS_LIFE)
     }
 
     /// A signed address of `object`, whose name needs no encoding.
     fn address(&self, object: &str) -> String {
-        let date = azlin_proto::time::amz_date(self.now);
+        let date = azlin_proto::time::amz_date(self.now.get());
         let params = sigv4::SigningParams {
             access_key_id: &self.credentials.access_key_id,
             secret_access_key: self.credentials.secret_access_key.expose(),
@@ -342,7 +353,7 @@ impl Open {
             self.endpoint.trim_end_matches('/'),
             &format!("/{}/{object}", self.drive.bucket),
             Vec::new(),
-            self.secs(),
+            u32::try_from(self.life().get()).unwrap_or(1),
             Some(self.credentials.session_token.expose()),
         )
     }
@@ -354,9 +365,9 @@ pub async fn open<H: HttpPost>(
     ticket: &str,
     now: UnixSecs<WorkerClock>,
 ) -> ApiResult {
-    let open = Open::of(svc, ticket, now.get()).await.map_err(hushed)?;
+    let open = Open::of(svc, ticket, now).await.map_err(hushed)?;
     let list = open.address(&open.ticket.list_object());
-    Ok(Response::json(200, json!({ "list": list, "secs": open.secs() })))
+    Ok(Response::json(200, json!({ "list": list, "secs": open.life().get() })))
 }
 
 /// `POST /l/{ticket}/objects`: where the sealed objects of the link are, in the order they were asked for. One wrong
@@ -370,17 +381,17 @@ pub async fn objects<H: HttpPost>(
     let body = req.json();
     let asked = body.get("objects").and_then(J::as_array).filter(|a| !a.is_empty() && a.len() <= OBJECTS_MAX);
     let asked = asked.ok_or_else(gone)?;
-    let open = Open::of(svc, ticket, now.get()).await.map_err(hushed)?;
+    let open = Open::of(svc, ticket, now).await.map_err(hushed)?;
     let mut addresses = Vec::with_capacity(asked.len());
     for one in asked {
         let part = |at: usize| one.get(at).and_then(J::as_str).unwrap_or_default();
         let (object, pass) = (part(0), b64url_decode(part(1)).unwrap_or_default());
-        if !is_object(object) || !ct_eq(&pass_of(&open.pass_key, object), &pass) {
+        if !is_object(object) || !ct_eq(&pass_of(open.pass_key.expose(), object), &pass) {
             return Err(gone());
         }
         addresses.push(open.address(object));
     }
-    Ok(Response::json(200, json!({ "addresses": addresses, "secs": open.secs() })))
+    Ok(Response::json(200, json!({ "addresses": addresses, "secs": open.life().get() })))
 }
 
 /// Lets a page of any host read an answer under `/l/`.

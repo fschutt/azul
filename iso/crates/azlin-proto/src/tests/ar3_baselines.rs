@@ -5,7 +5,7 @@
 
 use crate::pins::gate::Allow;
 
-/// CLASSIFIER: 24 hits in 13 places
+/// CLASSIFIER: 24 hits in 14 places
 pub const CLASSIFIER: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/testing/contract.rs",
@@ -32,9 +32,15 @@ pub const CLASSIFIER: &[Allow] = &[
         "RF13: classified by hand until Classified takes it",
     ),
     Allow::exactly(
+        "iso/crates/azinit/src/s3d/cluster/wrote.rs",
+        "ClusterError::Remote(",
+        1,
+        "Wrote::failed asks Classified and takes only the status and the words out of the answer",
+    ),
+    Allow::exactly(
         "iso/crates/azinit/src/s3d/datapath.rs",
         "ClusterError::Remote(",
-        2,
+        1,
         "RF13: classified by hand until Classified takes it",
     ),
     Allow::exactly(

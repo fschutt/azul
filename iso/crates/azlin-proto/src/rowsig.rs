@@ -32,6 +32,7 @@ use crate::control::rows::{row_block, row_bucket, row_link_block, row_node, row_
 use crate::control::{Block, Bucket, ControlSnapshot, Holds, LinkBlock, Node, Revocation};
 use crate::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, StmtKind, Tx, TxError, Value};
 use crate::master::{MasterKey, Trust};
+use crate::units::{OperatorClock, UnixSecs};
 
 /// How long a node remembers a signed revocation after its `not_before`: the longest credential
 /// (12 h) and an hour for clocks; then every credential it cut off has expired anyway.
@@ -1511,8 +1512,8 @@ pub const NODE_REMOVED: &str = "node_removed:";
 /// a database restored from before the removal may give the id out once more, and that new server is
 /// refused until it is added again under the next id. It counts for a node from the first poll that
 /// reads it on: whoever can write the database and deletes the word before that keeps it from that node.
-pub fn node_removed_stmt(master: &MasterKey, id: i64, now: i64) -> Stmt {
-    config_stmt(master, &format!("{NODE_REMOVED}{id}"), "removed", 0, now)
+pub fn node_removed_stmt(master: &MasterKey, id: i64, now: UnixSecs<OperatorClock>) -> Stmt {
+    config_stmt(master, &format!("{NODE_REMOVED}{id}"), "removed", 0, now.get())
 }
 
 /// A new `revocations` row, signed.
@@ -3585,7 +3586,7 @@ mod tests {
     /// The setting that a removal writes is one that the nodes read as such.
     #[test]
     fn the_statement_of_a_removal_is_the_setting_that_the_nodes_read() {
-        let stmt = node_removed_stmt(&master(0, 1), 7, T0);
+        let stmt = node_removed_stmt(&master(0, 1), 7, UnixSecs::new(T0));
         assert!(stmt.sql.contains("node_config"), "{}", stmt.sql);
         let knob = format!("{NODE_REMOVED}7");
         assert_eq!(stmt.args.first(), Some(&Value::from(knob)));

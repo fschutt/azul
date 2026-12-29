@@ -102,7 +102,7 @@ zstd = { version = "=0.14.3", default-features = false, optional = true }
 # is already in the lock through azinit and tempfile
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
-rustix = { version = "=1.1.5", features = ["process"], optional = true }
+rustix = { version = "=1.1.6", features = ["process"], optional = true }
 
 # the Keychain through the Security framework, not the `security` program (ctl/keychain.rs)
 [target.'cfg(target_os = "macos")'.dependencies]
