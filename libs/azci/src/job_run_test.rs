@@ -2264,6 +2264,8 @@ fn the_regress_cases_of_a_job_wait_for_what_azci_prints() {
         let job = job_of(&workflow, words[0]);
         let plan = plan(&workflow, job, Unknown::Run, Path::new("/there-is-no-such-checkout")).unwrap();
 
+        // a case with a limit has a step that runs into it
+        let limit: Option<u64> = words.iter().position(|word| *word == "--step-limit").map(|at| words[at + 1].parse().unwrap());
         // every upload of the file is there under the job that `--assume` names
         let made = scratch(&format!("{id}-made"));
         let uploads = ready::uploads(&workflow);
@@ -2277,11 +2279,10 @@ fn the_regress_cases_of_a_job_wait_for_what_azci_prints() {
         let options = Options {
             assume: assumed.map(|maker| (maker, made.to_path_buf())).into_iter().collect(),
             keep_going: true,
+            step_limit_s: limit,
             tools: added.iter().map(|(tool, _)| tool.clone()).collect(),
             ..Options::default()
         };
-        // a case with a limit has a step that runs into it
-        let limit: Option<u64> = words.iter().position(|word| *word == "--step-limit").map(|at| words[at + 1].parse().unwrap());
         let mut guest = Fake::new(&id, Place::Guest, limit.map(|_| (1, Vec::new())).into_iter().collect());
         guest.stop = limit.map(Stop::Limit);
         let report = run(&plan, job, &uploads, &mut guest, &options, &[]);
