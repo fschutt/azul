@@ -320,6 +320,57 @@ fn a_body_over_one_megabyte_is_kept_in_a_file_of_the_runner_that_is_gone_afterwa
     runner.shutdown();
 }
 
+/// Many visitors send large bodies at the same moment, and none of them is answered yet. They take what bodies may take of the disk and no more, and
+/// a body that stays in memory comes through all the time.
+#[test]
+fn a_body_that_the_disk_has_no_place_for_gets_a_507_and_leaves_nothing_there() {
+    const MIB: u64 = 1024 * 1024;
+    let big = vec![b'z'; 2 * MIB as usize + 5];
+    let post = request("POST", "/echo", &[("Content-Length", &big.len().to_string())]);
+    let small = request("POST", "/echo", &[("Content-Length", "3")]);
+    let of_a_site = Limits { spool_bytes_of_a_site: 5 * MIB, ..test_limits() };
+    let of_all = Limits { spool_bytes: 5 * MIB, ..test_limits() };
+    for (limits, says) in [(of_a_site, "one site gets"), (of_all, "there is for them")] {
+        let rig = rig(limits);
+        let runner = live(&rig, "memory_mb = 64, body_mb = 4");
+        let instance = runner.lookup("blog.test", None).unwrap();
+        assert_eq!(status_of(&visit(&runner, &post, &big).0), 200);
+        let mut other = instance.bodies().space(&rig.ctx.on_disk, rig.ctx.limits.bodies_on_disk(4 * MIB));
+        other.up_to(3 * MIB, rig.scratch.path()).unwrap();
+        let (head, body, consumed) = visit(&runner, &post, &big);
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(status_of(&head) == 507 && head.contains("Retry-After: 30\r\n") && text.contains(says) && !consumed, "{head} {text}");
+        assert_eq!(status_of(&visit(&runner, &small, b"abc").0), 200, "a small body needs no disk");
+        drop(other);
+        assert_eq!(status_of(&visit(&runner, &post, &big).0), 200, "the space is free again");
+        runner.shutdown();
+    }
+    let rig = rig(Limits { stay_free_bytes: u64::MAX, ..test_limits() });
+    let runner = live(&rig, "memory_mb = 64");
+    let (head, body, _) = visit(&runner, &post, &big);
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(status_of(&head) == 507 && text.contains("nearly full"), "{head} {text}");
+    assert_eq!(status_of(&visit(&runner, &small, b"abc").0), 200);
+    assert_eq!(std::fs::read_dir(rig.ctx.home.join("spool")).unwrap().count(), 0);
+    runner.shutdown();
+}
+
+/// The runner may end in the middle of an upload. The file has no name while it is written, so the system takes it away then.
+#[test]
+fn the_file_of_a_body_has_no_name_while_it_is_written() {
+    let rig = rig(test_limits());
+    let space = Arc::new(crate::bodies::Bodies::default()).space(&rig.ctx.on_disk, rig.ctx.limits.bodies_on_disk(1 << 20));
+    let spool = rig.scratch.path().join("spool");
+    let mut body = Spool::new(spool.clone(), 4, "one".to_string(), space);
+    std::io::Write::write_all(&mut body, b"abc").unwrap();
+    assert!(!spool.exists(), "it is in memory");
+    std::io::Write::write_all(&mut body, b"defgh").unwrap();
+    assert!(body.file.is_some() && std::fs::read_dir(&spool).unwrap().count() == 0);
+    let mut out = Vec::new();
+    body.send(&mut out).unwrap();
+    assert_eq!((out.as_slice(), body.length), (b"abcdefgh".as_slice(), 8));
+}
+
 #[test]
 fn a_body_over_the_limit_of_the_site_is_refused_with_413_before_it_is_read() {
     let rig = rig(test_limits());

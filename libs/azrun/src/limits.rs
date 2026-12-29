@@ -23,6 +23,12 @@ pub struct Limits {
     pub read_seconds: u64,
     /// The bytes of a request body that are kept in memory; a larger body goes to a file in the spool folder.
     pub memory_body_bytes: usize,
+    /// The bytes that the bodies of all visitors may have in the spool folder at the same moment, and the ones to one site. A site whose `body_mb` is
+    /// more than that may have one body of that size there.
+    pub spool_bytes: u64,
+    pub spool_bytes_of_a_site: u64,
+    /// The bytes that stay free on the disk when a body goes there.
+    pub stay_free_bytes: u64,
     /// The bytes of a call to `/v1/` (an announcement with its secrets).
     pub call_bytes: usize,
     /// The seconds between two restarts of an app that keeps failing, one for each failure, the last one repeated.
@@ -80,6 +86,9 @@ impl Default for Limits {
             head_bytes: 16 * 1024,
             read_seconds: 30,
             memory_body_bytes: 1024 * 1024,
+            spool_bytes: 8 << 30,
+            spool_bytes_of_a_site: 2 << 30,
+            stay_free_bytes: crate::files::KEEP_FREE,
             call_bytes: 256 * 1024,
             restart_waits: [1, 2, 4, 8, 16, 60],
             failed_starts: 5,
@@ -132,6 +141,8 @@ impl Limits {
             "head-bytes" => self.head_bytes = check(1024, 1024 * 1024)? as usize,
             "read-seconds" => self.read_seconds = check(1, 600)?,
             "memory-body-bytes" => self.memory_body_bytes = check(1024, 64 * 1024 * 1024)? as usize,
+            "spool-mb" => self.spool_bytes = check(1, 1024 * 1024)? << 20,
+            "spool-mb-of-a-site" => self.spool_bytes_of_a_site = check(1, 1024 * 1024)? << 20,
             "failed-starts" => self.failed_starts = check(1, 100)? as usize,
             "memory-grace-seconds" => self.memory_grace_seconds = check(1, 600)?,
             "kill-after-seconds" => self.kill_after_seconds = check(1, 600)?,
@@ -146,7 +157,7 @@ impl Limits {
             "function-queue-seconds" => self.function_queue_seconds = check(1, 120)?,
             "start-wait-seconds" => self.start_wait_seconds = check(0, 60)?,
             "start-waiting" => self.start_waiting = check(0, 4096)? as usize,
-            _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, workers, worker-rest-seconds, room-mb, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue, function-queue-seconds, start-wait-seconds, start-waiting)")),
+            _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, spool-mb, spool-mb-of-a-site, failed-starts, memory-grace-seconds, kill-after-seconds, workers, worker-rest-seconds, room-mb, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue, function-queue-seconds, start-wait-seconds, start-waiting)")),
         }
         Ok(())
     }
@@ -176,6 +187,12 @@ impl Limits {
     pub fn bodies(&self) -> crate::bodies::Most {
         let share = self.share_of_a_site();
         crate::bodies::Most { of_a_site: (share / 2).max(1), of_an_address: (share / 8).max(1) }
+    }
+
+    /// The bytes that bodies may have on the disk, for a site that takes bodies of `body` bytes. Each site can take at least one.
+    #[must_use]
+    pub fn bodies_on_disk(&self, body: u64) -> crate::bodies::MostBytes {
+        crate::bodies::MostBytes { of_all_sites: self.spool_bytes.max(body), of_a_site: self.spool_bytes_of_a_site.max(body), stay_free: self.stay_free_bytes }
     }
 
     /// The seconds to wait before the restart that follows the `failures`-th failure in a row (1 for the first).
