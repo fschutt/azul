@@ -1773,6 +1773,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-foreign-folder"
+version = "0.1.0"
+dependencies = [
+ "azlin-run-program",
+ "gix",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "azlin-forge"
 version = "0.1.0"
 dependencies = [
