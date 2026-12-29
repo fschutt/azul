@@ -141,8 +141,8 @@ pub enum Leaves {
 pub enum By<'a> {
     /// The person's at this machine.
     Person {
-        /// The folder of the repository whose history the job reads. It is the one that azci found when it let the job in. The files of the job name none:
-        /// a job could write another one there.
+        /// The folder of the repository whose objects the job reads: the one of the checkout as azci found it when it let the job in, or the copy of its
+        /// commit for a place of azci ([`crate::own_commit`]). The files of the job name none: a job could write another one there.
         repository: &'a Path,
         /// Whether the files are the checkout of the person itself. Then the repository is there to be read only: what a job wrote there, the next git of
         /// the person obeys.
@@ -980,7 +980,14 @@ fn folders_for_person(outside: &Outside, repository: &Path, whose: Whose, leaves
     ];
     mounts.extend(shared_folders(leaves));
     // by their full path, and never written
-    mounts.extend(objects_of(repository, whose).into_iter().map(|path| (Source::Objects(path.clone()), path.display().to_string(), How::Read)));
+    mounts.extend(objects_of(repository, whose).into_iter().map(|path| {
+        let to = path.display().to_string();
+        let source = match whose {
+            Whose::Persons => Source::Objects(path),
+            Whose::Azci => Source::Copied(path),
+        };
+        (source, to, How::Read)
+    }));
     let mut repositories = BTreeMap::new();
     if whose == Whose::Persons {
         let submodules = crate::own_lane::submodules(outside.files).map_err(|why| NoBox::Made(format!("{}: its submodules are not known: {why}", outside.files.display())))?;
@@ -1087,7 +1094,7 @@ impl Sealed {
         // what the job may not see is said before anything is made for it
         let guarded = Private::of(outside.store);
         guarded.store(outside.store)?;
-        for part in [FOLDER, "jobs", crate::own_lane::PLACES].map(|name| outside.store.join(name)).iter().filter(|part| fs::symlink_metadata(part).is_ok()) {
+        for part in [FOLDER, "jobs", crate::own_lane::PLACES, crate::own_commit::COMMITS].map(|name| outside.store.join(name)).iter().filter(|part| fs::symlink_metadata(part).is_ok()) {
             guarded.store(part)?;
         }
         let (files, whose) = match outside.by {
@@ -1272,18 +1279,20 @@ impl Drop for Sealed {
     }
 }
 
-/// The folders with git objects that a job of the person reads beside its checkout. `repository` is the one that azci found when it let the job in: a place
-/// takes all objects from there, and the repository itself can take some from another one. What the `.git` of a place says is not asked, because a job can
-/// have written it.
+/// The folders with git objects that a job of the person reads beside its checkout. `repository` is the one that azci found when it let the job in, or
+/// the copy of the commit for a place. What the `.git` of a place says is not asked, because a job can have written it.
 fn objects_of(repository: &Path, whose: Whose) -> Vec<PathBuf> {
-    let own = match whose {
-        // the repository is in the box itself
-        Whose::Persons => None,
-        Whose::Azci => Some(repository.join("objects")),
+    let named = match whose {
+        // the repository is in the box itself, and can take some of its objects from others
+        Whose::Persons => {
+            let list = fsio::read_text_capped(&repository.join("objects/info/alternates"), 64 << 10).unwrap_or_default();
+            list.lines().map(PathBuf::from).collect()
+        }
+        // the copy has all of its objects itself: one that takes some from the clone would show the job all of it
+        Whose::Azci => vec![repository.join("objects")],
     };
-    let list = fsio::read_text_capped(&repository.join("objects/info/alternates"), 64 << 10).unwrap_or_default();
     // a folder of objects and no other: the list is a file, and what it names is there to be read in the box
-    own.into_iter().chain(list.lines().map(PathBuf::from)).filter(|path| path.is_absolute() && path.ends_with("objects") && path.join("pack").is_dir() && path.with_file_name("HEAD").is_file()).collect()
+    named.into_iter().filter(|path| path.is_absolute() && path.ends_with("objects") && path.join("pack").is_dir() && path.with_file_name("HEAD").is_file()).collect()
 }
 
 /// The variables of this machine that say nothing in a box.
