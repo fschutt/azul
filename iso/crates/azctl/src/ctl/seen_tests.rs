@@ -84,3 +84,25 @@ fn a_line_is_new_once_in_a_run() {
     assert!(memory.is_new("the row n9"));
     assert!(!memory.is_new("the row n9"));
 }
+
+#[test]
+fn the_newest_map_of_a_cluster_is_remembered_until_a_backup_is_restored() {
+    let dir = tempfile::tempdir().expect("a folder");
+    run(async {
+        let first = on_disk(dir.path());
+        first
+            .change(|s| {
+                s.map("eu1", 7);
+                s.map("eu1", 5);
+                s.map("eu2", 1);
+            })
+            .await
+            .expect("kept");
+        let next = on_disk(dir.path());
+        let maps = next.read(Seen::maps).expect("read");
+        let newest = BTreeMap::from([("eu1".to_string(), 7), ("eu2".to_string(), 1)]);
+        assert_eq!(maps, newest);
+        next.change(Seen::maps_restored).await.expect("kept");
+        assert!(next.read(Seen::maps).expect("read").is_empty());
+    });
+}

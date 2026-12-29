@@ -951,7 +951,8 @@ fn in_use_since(mut pin: Pin, older: &[Pin], key_rows: &[GenerationRow]) -> Pin 
     pin
 }
 
-/// The newest published map of `cluster` that verifies, with its row.
+/// The newest published map of `cluster` that verifies, with its row. This computer remembers its
+/// epoch ([`super::seen::Seen::map`]).
 pub async fn published(
     ctl: &Ctl,
     env: &str,
@@ -989,6 +990,9 @@ pub async fn published(
             ),
         )
     })?;
+    ctl.seen
+        .change(|seen| seen.map(&map.cluster, map.epoch))
+        .await?;
     Ok(Some((newest.clone(), map)))
 }
 

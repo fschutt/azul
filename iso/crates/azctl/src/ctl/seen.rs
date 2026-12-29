@@ -15,6 +15,9 @@
 //! azctl also remembers which servers and clusters there were, and a step that needs all of them stops when one
 //! is missing.
 //!
+//! It remembers the newest map of every cluster for the same reason. The map says which servers
+//! belong together. Without it two addresses of one cluster look like two clusters.
+//!
 //! A computer that sees an environment for the first time takes every row with a good signature: it
 //! has seen no newer one yet.
 //!
@@ -50,6 +53,9 @@ pub struct Seen {
     /// For every line of images the lowest version that a signed image still allows.
     #[serde(default)]
     floors: BTreeMap<String, String>,
+    /// The highest epoch of each cluster's published map, by the name of the cluster in the map.
+    #[serde(default)]
+    maps: BTreeMap<String, u64>,
 }
 
 impl Seen {
@@ -145,6 +151,23 @@ impl Seen {
             }
         }
         self.floors.get(slug).cloned()
+    }
+
+    /// Takes in the published map of `cluster` at `epoch`, which has a good signature.
+    pub fn map(&mut self, cluster: &str, epoch: u64) {
+        let highest = self.maps.entry(cluster.to_string()).or_insert(epoch);
+        *highest = epoch.max(*highest);
+    }
+
+    /// The highest epoch of each cluster's map that this computer has seen.
+    #[must_use]
+    pub fn maps(&self) -> BTreeMap<String, u64> {
+        self.maps.clone()
+    }
+
+    /// A backup was restored: its maps are the newest ones from now on.
+    pub fn maps_restored(&mut self) {
+        self.maps.clear();
     }
 
     /// A backup was restored whose row of server `id` has `version`: that one counts from now on. A

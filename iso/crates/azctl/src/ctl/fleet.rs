@@ -23,6 +23,7 @@ use super::providers::{self, Api, Capability, Configured, RentedServer, ServerKi
 use super::rescue::Answer;
 use super::signed::Signed;
 use super::target::{self, Claim, Claimed, Intent, Target, TargetKind, Targets};
+use super::two_places::{self, Apart, Place};
 
 pub struct ProvisionOpts {
     /// The provider's id of the server (a dedicated server's number), or with `create` the name
@@ -2978,7 +2979,11 @@ fn finish_action(bucket: &str, old: &str, dry_run: bool) -> Action {
 /// has it now, the text a cleanup compares against.
 struct FinishState {
     old: Signed<Block>,
+    /// The block the bucket is on now.
+    live: Signed<Block>,
     raw: String,
+    /// What the maps do not say ([`refuse_one_group`]).
+    open: Vec<String>,
 }
 
 async fn finish_state(ctl: &Ctl, bucket: &str, yes: bool) -> anyhow::Result<FinishState> {
@@ -3015,10 +3020,12 @@ async fn finish_state(ctl: &Ctl, bucket: &str, yes: bool) -> anyhow::Result<Fini
             .ok_or_else(|| anyhow::anyhow!("block {id} of {bucket}'s move"))
     };
     let (old, live) = (find(old_block)?, find(row.block_id)?);
-    refuse_one_group(ctl, old, live).await?;
+    let open = refuse_one_group(ctl, old, live).await?;
     Ok(FinishState {
         old: old.clone(),
+        live: live.clone(),
         raw,
+        open,
     })
 }
 
@@ -3053,6 +3060,11 @@ async fn finish_purging(
     let st = finish_state(ctl, bucket, yes).await?;
     let (old_block, raw) = (st.old.id, st.raw);
     let knob = format!("bucket_move:{bucket}");
+    let master = ctl.token_master()?;
+    let http = super::testing::http_client();
+    let live = move_client(ctl, &master, &st.live, bucket);
+    let old = move_client(ctl, &master, &st.old, bucket);
+    two_places::old_copy(&http, &live, &old).await?;
     // the purge goes through Raft on the old block and cannot be taken back: under the proof
     let _proof = op
         .own(ctl, old_copy_checks(bucket, old_block, &knob, &raw))
@@ -3060,6 +3072,19 @@ async fn finish_purging(
     let mut last = String::from("no node of the old block");
     let mut purged = None;
     for n in ctl.nodes(Some(old_block)).await? {
+        // the purge goes to the server itself and not to the address of its cluster
+        let server = S3Client {
+            endpoint: n.public_url.trim_end_matches('/').to_string(),
+            ..old.clone()
+        };
+        match two_places::place_of(&http, &live, &server).await {
+            Ok(Place::Another) => {}
+            Ok(Place::Same) => return Err(two_places::one_place(&live, &server)),
+            Err(e) => {
+                last = format!("{e:#}");
+                continue;
+            }
+        }
         let body = json!({ "bucket": bucket, "early": yes });
         match super::sites::admin_post(
             ops,
@@ -3857,7 +3882,15 @@ pub fn shared_cluster<'a>(
 /// Refuses a move of a bucket between blocks one published cluster map serves, and `--finish` of
 /// such a move: the published maps are read now, and a map that cannot be read is a refusal, not
 /// "no map" (nothing is moved or deleted on a guess).
-async fn refuse_one_group(ctl: &Ctl, a: &Signed<Block>, b: &Signed<Block>) -> anyhow::Result<()> {
+///
+/// The answer names each of the two blocks that no published map lists. That is no sign of two
+/// clusters: the map may have been deleted. The run asks the servers in any case ([`two_places`]), before it
+/// copies or deletes anything, and the lines say that only their answer counts here.
+async fn refuse_one_group(
+    ctl: &Ctl,
+    a: &Signed<Block>,
+    b: &Signed<Block>,
+) -> anyhow::Result<Vec<String>> {
     let maps = published_maps(ctl).await.map_err(|why| {
         out::err(
             out::REFUSED,
@@ -3890,7 +3923,16 @@ async fn refuse_one_group(ctl: &Ctl, a: &Signed<Block>, b: &Signed<Block>) -> an
                 a.name, b.name
             ),
         )),
-        None => Ok(()),
+        None => Ok([(a, &na), (b, &nb)]
+            .into_iter()
+            .filter(|(_, nodes)| !maps.iter().any(|m| map_lists(m, nodes)))
+            .map(|(block, _)| {
+                format!(
+                    "no published map lists the servers of block {}: whether it is a cluster of its own is asked of the servers, and without their answer nothing is copied or deleted",
+                    block.name
+                )
+            })
+            .collect()),
     }
 }
 
@@ -3998,6 +4040,9 @@ fn old_copy_checks(bucket: &str, old_block_id: i64, knob: &str, raw: &str) -> Ve
 }
 
 /// Every cluster's newest published map that verifies (the move's metadata groups).
+///
+/// A map that this computer has seen and that is gone, or older now, is an error: somebody deleted
+/// it or put an older one back, and the servers it named would look like servers of no cluster.
 async fn published_maps(ctl: &Ctl) -> Result<Vec<azlin_proto::placement::map::ClusterMap>, String> {
     let sql = "select distinct cluster from cluster_maps";
     let rows = ctl
@@ -4005,14 +4050,30 @@ async fn published_maps(ctl: &Ctl) -> Result<Vec<azlin_proto::placement::map::Cl
         .query(sql, vec![])
         .await
         .map_err(|e| format!("the cluster maps: {e}"))?;
+    let seen = ctl
+        .seen
+        .read(super::seen::Seen::maps)
+        .map_err(|e| format!("{e:#}"))?;
+    let mut clusters: std::collections::BTreeSet<String> = seen.keys().cloned().collect();
+    clusters.extend(rows.iter().map(|r| r.str("cluster")));
     let mut maps = Vec::new();
-    for r in rows.iter() {
-        let cluster = r.str("cluster");
-        match super::map::published(ctl, &ctl.env, &cluster).await {
-            Ok(Some((_, m))) => maps.push(m),
-            Ok(None) => {}
-            Err(e) => return Err(format!("cluster {cluster}'s map: {e:#}")),
+    for cluster in clusters {
+        let there = super::map::published(ctl, &ctl.env, &cluster)
+            .await
+            .map_err(|e| format!("cluster {cluster}'s map: {e:#}"))?
+            .map(|(_, m)| m);
+        let lost = seen
+            .get(&cluster)
+            .filter(|newest| there.as_ref().is_none_or(|m| m.epoch < **newest));
+        if let Some(newest) = lost {
+            let has = there.map_or("no map of it".to_string(), |m| {
+                format!("only its epoch {}", m.epoch)
+            });
+            return Err(format!(
+                "this computer has seen epoch {newest} of cluster {cluster}'s map, and the control database has {has}: rows were deleted, or an older map was put back. `azctl map apply` publishes the lost epochs again, on the computer that published them"
+            ));
         }
+        maps.extend(there);
     }
     Ok(maps)
 }
@@ -4353,6 +4414,10 @@ pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str, op: &Operation) -> anyho
 /// `PermanentRedirect`; `--finish` deletes the old copy. A failure before the switch ends the
 /// freeze and deletes the partial copy.
 ///
+/// Nothing is copied before the servers of both blocks have shown that they are two places
+/// ([`two_places`]), and nothing is switched before every copied object was read back from the
+/// destination and compared with what was sent ([`copy_object`]). `--finish` asks the servers again.
+///
 /// One run per bucket at a time (ARCH27 K2-8): the run holds the lease `bucket-move:<bucket>`
 /// from its first read to its end, and the switch is written only while it does. A second run is
 /// refused, so it can neither copy over the destination after the first switched nor delete a
@@ -4459,9 +4524,13 @@ pub async fn bucket_move_plan(
     let days = old_copy_days(b.retention_days);
     let mut a;
     let mut refuses: Vec<String> = Vec::new();
+    let mut open: Vec<String> = Vec::new();
     if finish {
         a = match finish_state(ctl, bucket, yes).await {
-            Ok(st) => finish_action(bucket, &st.old.name, true),
+            Ok(st) => {
+                open = st.open;
+                finish_action(bucket, &st.old.name, true)
+            }
             Err(e) => {
                 refuses.push(format!("{e:#}"));
                 finish_action(bucket, "(unknown)", true)
@@ -4482,8 +4551,9 @@ pub async fn bucket_move_plan(
             .first()
             .and_then(|r| r.get("value"))
             .and_then(|v| azlin_proto::control::parse_bucket_move(v));
-        if let Err(e) = refusal_of_move(ctl, bucket, &src, &dst, pending).await {
-            refuses.push(format!("{e:#}"));
+        match refusal_of_move(ctl, bucket, &src, &dst, pending).await {
+            Ok(lines) => open = lines,
+            Err(e) => refuses.push(format!("{e:#}")),
         }
         a = Action::destructive(
             "bucket move",
@@ -4513,6 +4583,7 @@ pub async fn bucket_move_plan(
     for r in &refuses {
         a.warnings.push(format!("{r}: the run refuses"));
     }
+    a.warnings.extend(open);
     Ok(a)
 }
 
@@ -4575,13 +4646,18 @@ async fn bucket_move_held(
     if finish {
         // the old copy, 7 days after the switch: what it acts on, and every refusal before it
         let st = finish_state(ctl, bucket, yes).await?;
+        for line in &st.open {
+            say!("  {line}");
+        }
         let (old, old_block_id, raw) = (&st.old, st.old.id, st.raw.clone());
         let c = move_client(ctl, &master, old, bucket);
+        let live = move_client(ctl, &master, &st.live, bucket);
+        let apart = two_places::old_copy(&http, &live, &c).await?;
         // the old copy goes only while the row still names another block than the one it is on
         // and the knob is the one read above; the proof is made again before each batch
         let still_old = || old_copy_checks(bucket, old_block_id, &knob, &raw);
         let proof = op.own(ctl, still_old()).await?;
-        let n = delete_all(&http, &c, now, ctl, &proof, &still_old).await?;
+        let n = delete_all(&http, &c, &apart, now, ctl, &proof, &still_old).await?;
         ctl.client
             .execute(
                 "delete from node_config where key = ? and value = ?",
@@ -4608,7 +4684,9 @@ async fn bucket_move_held(
         .find(|x| x.name == to)
         .ok_or_else(|| anyhow::anyhow!("no block {to}"))?
         .clone();
-    refusal_of_move(ctl, bucket, &src, &dst, pending).await?;
+    for line in refusal_of_move(ctl, bucket, &src, &dst, pending).await? {
+        say!("  {line}");
+    }
     anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Writes pause for about {} s at the switch; clients switch at their next credential refresh (within 12 h). Each key's current version is carried, not its history: restore points before the move stay on {} for {} days, then go with the old copy", src.name, dst.name, freeze_secs(&ctl.env), src.name, old_copy_days(b.retention_days).get()), yes)?, "cancelled");
     let sc = move_client(ctl, &master, &src, bucket);
     let dc = move_client(ctl, &master, &dst, bucket);
@@ -4626,8 +4704,12 @@ async fn bucket_move_held(
     // the move's write freeze: its own knob, never the row's read-only state (OD21)
     let freeze_knob = azlin_proto::control::bucket_freeze_key(bucket);
     let mut frozen_value: Option<String> = None;
+    // the servers of both blocks said that they are two places; until then nothing is copied, and
+    // nothing is deleted when the move fails
+    let mut apart: Option<Apart> = None;
     let result: anyhow::Result<(PassStats, i64, i64)> = async {
         wait_incoming(&http, &dc, 120).await?;
+        apart = Some(two_places::apart(&http, &dc, &sc).await?);
         // 2. passes while the source takes writes
         let mut total = PassStats::default();
         let mut since: Option<i64> = None;
@@ -4724,9 +4806,19 @@ async fn bucket_move_held(
                             say!("  could not end the write pause of {bucket}: {u:#} (the knob {freeze_knob} stays: delete it from node_config)");
                         }
                     }
-                    match delete_all(&http, &dc, now, ctl, &proof, &mine).await {
-                        Ok(n) => say!("  deleted the partial copy on {} ({n} objects)", dst.name),
-                        Err(d) => say!("  the partial copy on {} stays: {d:#}", dst.name),
+                    match &apart {
+                        Some(apart) => {
+                            match delete_all(&http, &dc, apart, now, ctl, &proof, &mine).await {
+                                Ok(n) => {
+                                    say!("  deleted the partial copy on {} ({n} objects)", dst.name)
+                                }
+                                Err(d) => say!("  the partial copy on {} stays: {d:#}", dst.name),
+                            }
+                        }
+                        None => say!(
+                            "  nothing was copied to {}, and nothing is deleted there",
+                            dst.name
+                        ),
                     }
                     if let Err(k) = ctl
                         .client
@@ -4895,14 +4987,15 @@ async fn bucket_move_held(
 /// may be resumed, a finished one's old copy must be finished first, unless the bucket moves back
 /// onto it - the copy passes bring it up to date); the two blocks are one cluster's; keys are
 /// sealed to the source block's key (REVIEW28 C1-N1, X-AR1-5, C1-4). The run and the plan
-/// ([`bucket_move_plan`]) ask this one function, in this order.
+/// ([`bucket_move_plan`]) ask this one function, in this order. The answer is what the maps do not
+/// say ([`refuse_one_group`]).
 async fn refusal_of_move(
     ctl: &Ctl,
     bucket: &str,
     src: &Signed<Block>,
     dst: &Signed<Block>,
     pending: Option<(i64, i64, Option<i64>)>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<String>> {
     anyhow::ensure!(src.id != dst.id, "{bucket} is already on {}", dst.name);
     match pending {
         Some((from, _, towards)) if from == src.id => anyhow::ensure!(
@@ -4917,9 +5010,9 @@ async fn refusal_of_move(
         ),
         None => {}
     }
-    refuse_one_group(ctl, src, dst).await?;
+    let open = refuse_one_group(ctl, src, dst).await?;
     refuse_sealed_keys(ctl, bucket, src).await?;
-    Ok(())
+    Ok(open)
 }
 
 /// The switch's transaction beside the bucket's row: the lease check, the drive following its
@@ -4990,7 +5083,8 @@ impl DeleteResult {
 }
 
 /// Every object of the bucket at `c`, deleted in batches of [`DELETE_PAGE`], and how many were
-/// deleted. It deletes under a proof ([`Owned`]): the run's lease and `checks` are read again before
+/// deleted. The servers must have said that the bucket is at another place too ([`Apart`]). It
+/// deletes under a proof ([`Owned`]): the run's lease and `checks` are read again before
 /// each batch (REVIEW28 C1-1, RF22), so a run that lost the lease between two batches deletes no
 /// further one; and it counts only the keys the node says it deleted: a batch the node refused
 /// key by key is tried again after [`DELETE_STUCK_PAUSE`], and [`DELETE_STUCK_PAGES`] in a row end the call with
@@ -4998,6 +5092,7 @@ impl DeleteResult {
 async fn delete_all(
     http: &reqwest::Client,
     c: &S3Client,
+    _apart: &Apart,
     now: fn() -> i64,
     ctl: &Ctl,
     own: &Owned<'_>,
