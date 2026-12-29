@@ -12,6 +12,8 @@ description = """
 publish = false
 
 [dependencies]
+# Runs `sh` as a server of this machine, and `curl`.
+azlin-run-program = { path = "../run-program" }
 # The transport the app's HTTPS calls go through (the trait only): the simulators answer behind it.
 azlin-storage = { path = "../storage" }
 # The OVHcloud request signature: the simulator checks the signature with the function the app signs with, over the method, the address, the body and the time it receives.

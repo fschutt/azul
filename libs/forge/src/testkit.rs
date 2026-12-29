@@ -11,7 +11,7 @@ use azul_storage::{HttpCall, HttpReply, Transport};
 
 use crate::{
     algs::{AlgId, SHA256, SHA384, SHA512},
-    cli::{CliJob, CliOutput, SpawnError, Spawner},
+    cli::{CliJob, CliOutput, End, SpawnError, Spawner},
     error::ForgeError,
     ops::PackHasher,
     store::{CommitId, FileEntry, ShardRepo, StoreError},
@@ -160,11 +160,9 @@ impl ScriptedSpawner {
     /// Queues a finished child that printed `stdout` and `stderr` and exited with `code`.
     pub fn push_output(&self, code: i32, stdout: &str, stderr: &str) {
         self.push(Ok(CliOutput {
-            code: Some(code),
+            end: End::Code(code),
             stdout: stdout.as_bytes().to_vec(),
             stderr: stderr.as_bytes().to_vec(),
-            stdout_truncated: false,
-            timed_out: false,
         }));
     }
 
