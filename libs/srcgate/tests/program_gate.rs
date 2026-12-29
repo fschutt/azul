@@ -35,7 +35,10 @@ static ROOTS: &[Root] = &[
     Root { dir: "libs", min_files: 500 },
     Root { dir: "libs/azci-tools", min_files: 1 },
     Root { dir: "scripts/ci/ssh_phone_proof", min_files: 1 },
-    Root { dir: "webrender", min_files: 40 },
+    Root { dir: "webrender/api", min_files: 5 },
+    Root { dir: "webrender/build", min_files: 1 },
+    Root { dir: "webrender/core", min_files: 40 },
+    Root { dir: "webrender/glyph", min_files: 1 },
 ];
 
 /// Packages that no gate reads for starts, by the beginning of their folder.
@@ -48,6 +51,7 @@ static LEFT_OUT: &[(&str, &str)] = &[
     ("libs/localai/bench", "a measurement that a person starts by hand"),
     ("scripts/site_screens/samples/", "text that a picture shows"),
     ("tests", "tests only"),
+    ("webrender/swgl", "a draft that is not built: some of its modules have no file"),
 ];
 
 /// The functions of the system that start a program or become it.

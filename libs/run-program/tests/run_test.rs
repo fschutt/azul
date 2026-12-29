@@ -7,7 +7,7 @@ use std::{
 };
 
 use azlin_run_program::{
-    process::{Process, Runs, What},
+    process::{Ended, Process, Runs, What},
     variables::NotSet,
     window_thread, Cap, End, Env, Input, NotStarted, Output, Program, Ran, Rest, Run, Running, Stop, Stream, Time, Why, Zeroizing,
 };
@@ -133,7 +133,7 @@ fn a_child_that_it_leaves_behind_may_stay() {
     assert!(took < Duration::from_secs(10), "{took:?}");
     let service = Process::of(printed(&ran)).unwrap();
     assert_eq!(service.runs(), Runs::Yes);
-    drop(service.end(What::TheProcess));
+    assert_eq!(service.end(What::TheProcess), Ended::Told);
     assert!(goes(printed(&ran)));
     // one that a limit ends takes its child with it
     let ran = child(&["waits-with-a-child"], Time::AtMost(Duration::from_secs(2))).what_it_leaves_may_stay().run().unwrap();
@@ -292,10 +292,6 @@ fn the_thread_of_the_window_does_not_wait() {
 
 #[cfg(unix)]
 mod on_unix {
-    use std::io::BufRead;
-
-    use azlin_run_program::process::Ended;
-
     use super::*;
 
     #[test]
