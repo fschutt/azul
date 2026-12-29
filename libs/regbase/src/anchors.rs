@@ -13,9 +13,9 @@
 //! keys) and a list may be empty: an empty set returns NO key, and a caller refuses when it gets
 //! none: an empty anchor set is never "no check" (COMMON-r30 rule 18).
 
+use crate::document::{SignerId, SignerPublic};
 use crate::error::BoundError;
 use crate::ids::MetaGroupId;
-use crate::sign::PublicKey32;
 use crate::time::LeaderTime;
 
 /// The most windows of one list of an [`AnchorSet`] (a key rotates every 30 days and the previous
@@ -34,10 +34,14 @@ pub const ANCHOR_WINDOWS_MAX: usize = 64;
 /// Caller: [`AnchorSet`], S9e (certificate and entitlement verification), S9f (the identity key
 /// must be the one the map names), S42b (`anchors_from_map`), S9d and S9i (fill `revoked_from` from
 /// their revocation rows).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// The window holds the whole public key (2,626 bytes under the suite of today). What was signed with
+/// it, such as a certificate, names the key by [`KeyWindow::id`] (48 bytes), and the verifier takes the
+/// key from here.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyWindow {
     /// The public key.
-    pub public: PublicKey32,
+    pub public: SignerPublic,
     /// The first second the key is trusted (inclusive).
     pub not_before: LeaderTime,
     /// The first second it is no longer trusted (exclusive); `None`: until replaced.
@@ -54,6 +58,11 @@ pub struct KeyWindow {
 }
 
 impl KeyWindow {
+    /// The name of the key: what a certificate or an entitlement says about its signer.
+    pub fn id(&self) -> SignerId {
+        self.public.id()
+    }
+
     /// Whether the key is trusted at `t`: `not_before <= t < not_after`.
     pub fn contains(&self, t: LeaderTime) -> bool {
         self.not_before <= t && self.not_after.is_none_or(|end| t < end)

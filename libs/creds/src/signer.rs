@@ -5,19 +5,22 @@
 //! A [`Signer`] is a key that can sign: a voter's memory, the payments machine, AzCtl's Keychain behind
 //! a Touch ID prompt. The production holders are NOT here (S9f's `KeyHolder` and S9-int hold the keys in
 //! locked memory; AzCtl's `KeySigner` is S45a's): this crate takes a `&dyn Signer` and never sees a
-//! seed. The signer FRAMES: it takes the domain and the message and signs `domain || 0x00 || message`
-//! through azlin-keys' `signing_input`, so a holder can show the domain on a prompt, and the caller can
-//! never hand it a pre-framed input (no double framing; COMMON-W1R R4, drift row P-S9e-2). The domain is
-//! a `&Domain`, a constant, never a string (the coordinator's note 0C).
+//! seed.
 //!
-//! [`SeedSigner`] holds a seed in memory, for the tests and for the hosts that really hold it there (a
+//! A signer takes a typed [`SignOrder`] and never loose bytes: what the signature is for, whom it is
+//! about, which number it has, and the canonical bytes of that one document. It answers with a signature
+//! set (a classical and a post-quantum signature, both needed) over the order's
+//! [`SignOrder::preimage`]. The random bytes a signature takes come in as a parameter.
+//!
+//! [`SeedSigner`] holds its key in memory, for the tests and for the hosts that really hold it there (a
 //! voter's credential key). It never prints it, and wipes it on drop.
 
 use core::fmt;
 
-use azlin_keys::sign::{sign, verify_preimage};
-use azlin_keys::{Entropy, EntropyError, Secret, SignKeypair};
-use azlin_regbase::{signing_input, Domain, PublicKey32, Signature64};
+use azlin_keys::Entropy;
+use azlin_regbase::{document_verifier, DocumentKey, KeyFault, SignatureSet, SignerPublic};
+
+use crate::order::SignOrder;
 
 /// Why a key's holder gave no signature. The holder is a person at a prompt, a locked keychain or a
 /// machine that may be down: its refusal is its own answer and never a default.
@@ -31,69 +34,77 @@ pub enum SignError {
     /// The holder cannot be reached or the key is not loaded.
     #[error("the key's holder is unavailable")]
     Unavailable,
-    /// The domain is not well formed (1 to 64 printable ASCII bytes, no NUL): signing under it would
-    /// break the rule that two domains never give equal inputs.
-    #[error("the signature domain is not well formed")]
-    BadDomain,
+    /// The key could not make a signature: the random source failed, or the crypto library refused.
+    #[error("the key made no signature: {0}")]
+    Key(#[from] KeyFault),
 }
 
-/// A key that can sign: its public half and a signature over `domain || 0x00 || message`.
+/// A key that can sign documents: its public half, and a signature set for a typed order.
 ///
 /// Implements planning/architecture.md section 2.4 and section 2.19 (who holds the keys).
 ///
 /// Seam: S9f (`KeyHolder` opens the sealed keys of a voter and wraps them in a `SeedSigner`), S45a
 /// (`KeySigner` for AzCtl's payments and operator keys), S13a (signs entitlements through
-/// `sign_entitlement` at N24); `certify`, `sign_entitlement` and the issuers call it.
+/// `sign_entitlement` at N24), NODEKEYS (a program of its own that holds the keys); `certify`,
+/// `sign_entitlement` and the issuers call it.
 pub trait Signer {
     /// The public key of this signer.
-    fn public(&self) -> PublicKey32;
+    fn public(&self) -> SignerPublic;
 
-    /// The signature of `message` under `domain`: Ed25519 over `signing_input(domain, message)`, or
-    /// why the holder gave none.
-    fn sign(&self, domain: &Domain, message: &[u8]) -> Result<Signature64, SignError>;
+    /// The signature set over the order's [`SignOrder::preimage`], or why the holder gave none. A holder
+    /// may look at [`SignOrder::what`] and refuse.
+    fn sign(&self, order: &SignOrder, ent: &mut dyn Entropy) -> Result<SignatureSet, SignError>;
 }
 
-/// A signer that holds its seed in memory: the key pair of a 32-byte seed (RFC 8032), wiped on drop,
-/// never printed.
+/// A signer that holds its key in memory: the seeds of all algorithms of the suite, wiped on drop, never
+/// printed.
 ///
 /// Seam: S9f (a voter's credential key in locked memory) and every test of the crate and of the lanes
 /// that build on it.
 pub struct SeedSigner {
-    key: SignKeypair,
+    key: DocumentKey,
 }
 
 impl SeedSigner {
-    /// The signer of this seed. The caller's `Secret` stays the caller's.
-    pub fn from_seed(seed: &Secret<32>) -> SeedSigner {
-        SeedSigner {
-            key: SignKeypair::from_seed(seed),
-        }
+    /// The signer that holds this key.
+    ///
+    /// Caller: S9f (a key that was opened from its sealed copy).
+    pub fn new(key: DocumentKey) -> SeedSigner {
+        SeedSigner { key }
     }
 
-    /// A signer with a fresh key: the seed comes from the entropy seam; on a failure there is no key.
+    /// The signer of these secret bytes ([`DocumentKey::secret`]). The caller's bytes stay the caller's.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyFault::BadSecret`] for bytes that are no secret key of a document signer.
+    pub fn from_secret(secret: &[u8]) -> Result<SeedSigner, KeyFault> {
+        DocumentKey::from_secret(secret).map(SeedSigner::new)
+    }
+
+    /// A signer with a fresh key: the seeds come from the entropy seam; on a failure there is no key.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyFault::Entropy`] when the random source fails.
     ///
     /// Caller: S9f's rotation (the leader makes the next credential key).
-    pub fn generate(ent: &mut dyn Entropy) -> Result<SeedSigner, EntropyError> {
-        Ok(SeedSigner {
-            key: SignKeypair::generate(ent)?,
-        })
+    pub fn generate(ent: &mut dyn Entropy) -> Result<SeedSigner, KeyFault> {
+        DocumentKey::generate(ent).map(SeedSigner::new)
     }
 }
 
 impl Signer for SeedSigner {
-    fn public(&self) -> PublicKey32 {
-        self.key.verify_key()
+    fn public(&self) -> SignerPublic {
+        self.key.public().clone()
     }
 
-    fn sign(&self, domain: &Domain, message: &[u8]) -> Result<Signature64, SignError> {
-        if !domain.is_wellformed() {
-            return Err(SignError::BadDomain);
-        }
-        Ok(sign(domain, message, &self.key))
+    fn sign(&self, order: &SignOrder, ent: &mut dyn Entropy) -> Result<SignatureSet, SignError> {
+        Ok(self.key.sign(order.domain(), order.payload(), ent)?)
     }
 }
 
-/// Prints `SeedSigner(<redacted>)`: not the seed, not the public key.
+/// Prints `SeedSigner(<redacted>)`: not the seeds, not the public key.
 impl fmt::Debug for SeedSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SeedSigner(<redacted>)")
@@ -109,19 +120,21 @@ pub(crate) enum SignFailure {
     Fault,
 }
 
-/// A signature of `payload` under `domain` that has been CHECKED against the signer's own public key: a
-/// holder that returns a signature which does not verify (a failing module, a key that is not the one
-/// it names) is caught here and never signs anything that leaves (planning/architecture.md section 1.4
-/// rule 11: invariants are asserted in production; one verification at issue time).
+/// A signature set for `order` that has been CHECKED against the signer's own public key: a holder that
+/// returns a signature which does not verify (a failing module, a key that is not the one it names) is
+/// caught here and never signs anything that leaves (planning/architecture.md section 1.4 rule 11:
+/// invariants are asserted in production; one verification at issue time).
 pub(crate) fn sign_checked(
     signer: &dyn Signer,
-    domain: &Domain,
-    payload: &[u8],
-) -> Result<Signature64, SignFailure> {
-    let sig = signer.sign(domain, payload).map_err(SignFailure::Sign)?;
-    let preimage = signing_input(domain, payload);
+    order: &SignOrder,
+    ent: &mut dyn Entropy,
+) -> Result<SignatureSet, SignFailure> {
+    let sig = signer.sign(order, ent).map_err(SignFailure::Sign)?;
     if !azlin_seams::mutant!("creds_signer_unchecked") {
-        verify_preimage(&preimage, &signer.public(), &sig).map_err(|_| SignFailure::Fault)?;
+        signer
+            .public()
+            .check(&document_verifier(), &order.preimage(), &sig)
+            .map_err(|_| SignFailure::Fault)?;
     }
     Ok(sig)
 }
