@@ -262,6 +262,15 @@ fn ours_in<T: Kept>(pins: &[Pin], backup: &Export) -> Vec<Signed<T>> {
     .collect()
 }
 
+/// The servers in `backup` whose rows carry the signature of this computer's token master for the
+/// environment of the backup. None when it has no token master.
+///
+/// # Errors
+/// The keychain could not be read.
+pub(super) fn servers_of(backup: &Export) -> anyhow::Result<Vec<Signed<Node>>> {
+    Ok(ours_in(&pins_of(&backup.env)?, backup))
+}
+
 fn stranger<T: Kept>(row: &T, version: i64, why: NotOurs) -> Stranger {
     Stranger {
         id: row.id(),
@@ -271,27 +280,35 @@ fn stranger<T: Kept>(row: &T, version: i64, why: NotOurs) -> Stranger {
     }
 }
 
+/// The public halves of the keys whose signature makes a row of `env` ours: the generations of the
+/// token master in the keychain, and the next one of a rotation that was cut off. Read without
+/// unlocking a key.
+///
+/// # Errors
+/// The keychain could not be read, or what it holds is no token master: who signs our rows is not
+/// known then, and no row is taken.
+fn pins_of(env: &str) -> anyhow::Result<Vec<Pin>> {
+    let mut pins = Vec::new();
+    for name in ["token-master", "token-master-next"] {
+        let anchors = keychain::public_checked(&secret_name(env, name))
+            .map_err(|why| keychain::not_read("the token master", &why))?;
+        for anchor in anchors.iter().flat_map(|list| list.split(',')) {
+            pins.push(
+                Pin::parse_anchor(anchor)
+                    .map_err(|why| keychain::not_read("the token master", &why))?,
+            );
+        }
+    }
+    Ok(pins)
+}
+
 impl Ctl {
-    /// The public halves of the keys whose signature makes a row ours: the generations of the token
-    /// master in the keychain, and the next one of a rotation that was cut off. Read without
-    /// unlocking a key.
+    /// The keys whose signature makes a row of this environment ours.
     ///
     /// # Errors
-    /// The keychain could not be read, or what it holds is no token master: who signs our rows is
-    /// not known then, and no row is taken.
+    /// As [`pins_of`].
     pub fn pins(&self) -> anyhow::Result<Vec<Pin>> {
-        let mut pins = Vec::new();
-        for name in ["token-master", "token-master-next"] {
-            let anchors = keychain::public_checked(&secret_name(&self.env, name))
-                .map_err(|why| keychain::not_read("the token master", &why))?;
-            for anchor in anchors.iter().flat_map(|list| list.split(',')) {
-                pins.push(
-                    Pin::parse_anchor(anchor)
-                        .map_err(|why| keychain::not_read("the token master", &why))?,
-                );
-            }
-        }
-        Ok(pins)
+        pins_of(&self.env)
     }
 
     /// [`Ctl::pins`] for a table that has rows: at least one key is there to check them with.

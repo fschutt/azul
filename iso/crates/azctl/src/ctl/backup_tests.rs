@@ -2228,9 +2228,10 @@ fn one_server(key: &str) -> TableDump {
     TableDump::new("nodes", cols, &[row])
 }
 
-/// What a person reads before he restores a backup of a server: the server's name, as the backup
-/// has it, and the short name of the key. AzCtl's window shows the text, so no command is in it. A
-/// backup of this computer asks nothing.
+/// What a person reads before he restores a backup of a server: the short name of the key, and the
+/// name that the backup gives the server, with the word that nothing proves it (signed_tests has the
+/// backup of a server of ours). AzCtl's window shows the text, so no command is in it. A backup of
+/// this computer asks nothing.
 #[test]
 fn the_question_before_a_restore_names_the_server_that_made_the_backup() {
     let dir = tempfile::tempdir().unwrap();
@@ -2249,7 +2250,7 @@ fn the_question_before_a_restore_names_the_server_that_made_the_backup() {
             .expect("a server made it");
         assert_eq!(other.key, super::super::audit::key_id(&key));
         let said = other.to_string();
-        assert!(said.contains("the server n1"), "{said}");
+        assert!(said.contains("to a server n1, but no token master"), "{said}");
         assert!(said.contains(&other.key), "{said}");
         assert!(!said.contains('`'), "{said}");
         let own = signed(&e.env, &packed).expect("signed by this computer");

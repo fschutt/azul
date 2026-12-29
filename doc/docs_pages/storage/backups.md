@@ -93,7 +93,7 @@ Restore the control database into a fresh environment:
 azctl backup restore --from <export> --into-env <env>
 ```
 
-An export that a server made is signed with the key of that server. The first try names the server and the key and restores nothing. When it is the server that makes your exports, repeat the command with the key:
+An export that a server made is signed with the key of that server. The first try restores nothing. It names the key and the server, or says that nothing proves whose key it is. When it is the server that makes your exports, repeat the command with the key:
 
 ```bash
 azctl backup restore --from <export> --into-env <env> --maker <key>

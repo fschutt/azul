@@ -287,6 +287,40 @@ fn a_planted_row_in_a_backup_changes_no_memory() {
     });
 }
 
+/// Whoever holds the keys of the off-site store puts a backup there that he signed, with a row that
+/// gives his key to the server n3. The question before the restore calls the maker our server only
+/// when our token master signed that row.
+#[test]
+fn a_backup_is_of_our_server_only_by_our_signature() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        let ctl = &ctl;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[21; 32]);
+        let mut n3 = server(3);
+        n3.sign_pubkey = azlin_proto::b64(key.verifying_key().as_bytes());
+        let key = &key;
+        let question = || async move {
+            let backup = azlin_proto::backup::read_export(&ctl.client, "trial", 1)
+                .await
+                .expect("the backup");
+            let packed = super::super::backup::encode(&backup).expect("packed");
+            super::super::backup::open(&azlin_proto::backup::sign(&packed, key))
+                .expect("signed")
+                .other_maker()
+                .expect("the keychain is read")
+                .expect("not this computer")
+                .to_string()
+        };
+        put(ctl, &master(), &n3, 10).await;
+        let said = question().await;
+        assert!(said.contains("the server n3, whose row"), "{said}");
+        write(ctl, "delete from nodes where id = 3").await;
+        put(ctl, &MasterKey::new(0, [9; 32]), &n3, 10).await;
+        let said = question().await;
+        assert!(said.contains("anybody may have made"), "{said}");
+    });
+}
+
 /// The computer is lost. On the new one `azctl init` made a token master, because the keychain had
 /// none. It signed no server of the backup: the restore went through, and afterwards azctl left out
 /// every server and cluster. A memory of this computer that does not read is found out before the

@@ -249,16 +249,33 @@ pub struct OtherMaker {
     /// The short name of the key that signed the backup: a restore takes the backup when it is
     /// given this name.
     pub key: String,
-    /// The server that has this key in the backup's own table of servers.
-    server: Option<String>,
+    who: Who,
+}
+
+/// What this computer can say about the key that signed a backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Who {
+    /// It is the key of our server of this name: our token master signed the server's row.
+    OurServer(String),
+    /// The backup gives it to a server of this name, and nothing proves that.
+    NamedOnly(String),
+    /// No server in the backup has it.
+    Nobody,
 }
 
 impl std::fmt::Display for OtherMaker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "this computer did not make the backup: it is signed by ")?;
-        match &self.server {
-            Some(name) => write!(f, "the server {name}, as the backup itself says")?,
-            None => write!(f, "a key that this computer does not know")?,
+        match &self.who {
+            Who::OurServer(name) => write!(
+                f,
+                "the server {name}, whose row in the backup has our signature"
+            )?,
+            Who::NamedOnly(name) => write!(
+                f,
+                "a key that the backup gives to a server {name}, but no token master of this computer signed that row, so anybody may have made the backup"
+            )?,
+            Who::Nobody => write!(f, "a key that this computer does not know")?,
         }
         write!(f, " (key {}). A restore writes all of its rows.", self.key)
     }
@@ -292,8 +309,18 @@ impl Opened {
         }
         Ok(Some(OtherMaker {
             key: super::audit::key_id(&self.maker),
-            server: self.server(),
+            who: self.who()?,
         }))
+    }
+
+    /// Whose key signed the backup. The backup names the server itself, and whoever wrote the file
+    /// wrote that too; the signature on the row of the server covers its name and its key.
+    fn who(&self) -> anyhow::Result<Who> {
+        let ours = super::signed::servers_of(&self.export)?;
+        if let Some(server) = ours.iter().find(|n| n.sign_pubkey == self.maker) {
+            return Ok(Who::OurServer(server.name.clone()));
+        }
+        Ok(self.server().map_or(Who::Nobody, Who::NamedOnly))
     }
 
     /// The backup for a restore. One that this computer made needs no question. Every other one is
@@ -315,7 +342,7 @@ impl Opened {
         }
     }
 
-    /// The name of the server whose row in the backup has the maker's key.
+    /// The name of the server whose row in the backup has the maker's key, whoever wrote the row.
     fn server(&self) -> Option<String> {
         let nodes = self.tables.iter().find(|t| t.name == "nodes")?;
         let column = |name: &str| nodes.cols.iter().position(|c| c == name);
