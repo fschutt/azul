@@ -547,7 +547,14 @@ pub unsafe extern "system" fn Java_com_azul_picker_AzulFilePicker_nativeOnActivi
         }
         return;
     }
-    let Some(plan) = azul_layout::open_intent::classify_pick(&info) else {
+    let own = match crate::desktop::extra::open_files::android::own_package(&mut env, &activity) {
+        Ok(own) => own,
+        Err(why) => {
+            super::fail(&handle, &why);
+            return;
+        }
+    };
+    let Some(plan) = azul_layout::open_intent::classify_pick(&info, &own) else {
         // a result that holds no file: nothing was picked
         handle.set_status(FilePickerStatus::Cancelled);
         return;
