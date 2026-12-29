@@ -2593,6 +2593,15 @@ class AndroidIdentityTest(unittest.TestCase):
         code, out, said = self.build(AZ_ANDROID_KEYSTORE="/nonexistent/our.keystore")
         self.assertEqual((code, out, said), (8, "", ["AZ_ANDROID_KEYSTORE=/nonexistent/our.keystore is not a file"]))
 
+    def test_whoever_only_makes_an_apk_says_which_key_it_gets(self):
+        """`azul-doc mobile` and demo_build.py let build-android.sh make the APK and nothing else. Without a word about the key it ends with code 8."""
+        root = HERE.parent
+        files = [p for folder in ("doc/src", "scripts", ".github/workflows") for p in sorted((root / folder).rglob("*")) if p.suffix in (".rs", ".py", ".sh", ".yml")]
+        texts = {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8", errors="replace") for p in files}
+        callers = {name for name, text in texts.items() if "ANDROID_NO_DEPLOY" in text}
+        self.assertLessEqual({"doc/src/mobile/run.rs", "scripts/demo_build.py"}, callers)
+        self.assertEqual([name for name in sorted(callers) if not re.search("ANDROID_(DEBUG_KEY|KEYSTORE)", texts[name])], [])
+
     def test_an_app_that_is_not_ours_keeps_the_permissions_of_the_template(self):
         root, asked, label, _ = self.render("AzCalculator", environment={"AZ_ANDROID_PERMISSIONS": "android.permission.CAMERA"})
         self.assertEqual((root.get("package"), label), ("org.example.none", "none"))
