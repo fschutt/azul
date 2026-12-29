@@ -61,7 +61,7 @@ const MOST_KEPT: usize = 256 << 20;
 /// The most calls of scripts that one job of a check follows, all matrix cells of the job together; the calls after that stay unread.
 const MOST_SCRIPT_CALLS: usize = 10_000;
 /// For a program that is started by its path, the commands before it are looked through for the one that made it: so many bytes of them for all
-/// programs of all jobs. A script of 200,000 such lines would look at the 200,000 lines before each of them.
+/// programs of all jobs. The scripts of a job can hold [`MOST_FINDINGS`] such lines together, and each would look at all of them before it.
 const MOST_LOOKED_THROUGH: u64 = 2 << 30;
 /// A script that one step calls this often or more is told in one diagnostic with its count.
 const MANY_CALLS: usize = 10;

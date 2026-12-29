@@ -576,15 +576,17 @@ fn a_script_that_an_earlier_step_of_a_native_job_wrote_is_read_when_its_step_beg
 
 #[test]
 fn a_job_with_more_scripts_than_azci_reads_says_so_in_its_log() {
-    let lines: String = (0..33_000).fold(String::new(), |text, number| text + &format!("          bash x{number}.sh\n"));
-    let flow = |lines: &str| of(&format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n{lines}"));
+    // a name without a file takes 1 KiB of the 32 MiB, and of one script no more than 20,000 commands are listed: two steps come to the end together
+    let step = |numbers: std::ops::Range<usize>| numbers.fold("      - run: |\n".to_string(), |text, number| text + &format!("          bash x{number}.sh\n"));
+    let flow = |steps: &str| of(&format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n{steps}"));
     let told = |workflow: &Workflow| {
         let mut exec = Fake::new("many-scripts", Place::Guest, Vec::new());
         let plan = plan(workflow, &workflow.jobs[0], Unknown::Block, &exec.work()).unwrap();
         run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]).unresolved
     };
-    let told_of = |lines: &str| told(&flow(lines)).into_iter().filter(|line| line.contains("are not read")).count();
-    assert_eq!((told_of(&lines), told_of("          bash x1.sh\n")), (1, 0));
+    let told_of = |steps: &str| told(&flow(steps)).into_iter().filter(|line| line.contains("are not read")).count();
+    let (first, second) = (step(0..17_000), step(17_000..34_000));
+    assert_eq!((told_of(&(first.clone() + &second)), told_of(&first)), (1, 0));
 }
 
 /// A pull request run has left an artifact, and a job of main asks for it by its run. An artifact of the same name in its own run does not stand in.
