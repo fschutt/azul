@@ -9,11 +9,10 @@ use std::{
     thread,
 };
 
+use azul_testroom::Room as TempDir;
+
 use super::{Cleared, AT_ONCE};
-use crate::{
-    test_folder::TempDir,
-    theirs::{Folder, Refused},
-};
+use crate::theirs::{Folder, Refused};
 
 /// The folder `own/goes` of a program, and the folder `other` with a file of somebody else.
 fn world(what: &str) -> TempDir {

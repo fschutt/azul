@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azul_testroom::Room as TempDir;
+
 use windows_sys::Win32::{
     Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT},
     System::{
@@ -24,7 +26,6 @@ use windows_sys::Win32::{
 
 use super::{win, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, JUNCTION};
 use crate::{
-    test_folder::TempDir,
     theirs::{Folder, Refused, Step},
     Foreign, Kind, Modes, Rel, Walked, Who,
 };
