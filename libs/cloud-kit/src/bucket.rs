@@ -520,7 +520,7 @@ impl Bucket {
         }
         let text = std::str::from_utf8(&reply.body)
             .map_err(|_| DriveError::Protocol(String::from("the listing is not UTF-8")))?;
-        Ok(parse_listing(text)?)
+        Ok(parse_listing(text, prefix)?)
     }
 
     /// Every object under `prefix`, page by page.

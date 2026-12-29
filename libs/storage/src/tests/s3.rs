@@ -264,6 +264,17 @@ fn a_listing_answer_becomes_a_page() {
     assert_eq!(page.next.as_deref(), Some("tok"));
 }
 
+/// AzDrive ended when it cut `photos/` off the name `a`.
+#[test]
+fn a_listing_with_a_name_outside_the_folder_is_refused() {
+    for other in ["<Contents><Key>a</Key></Contents>", "<CommonPrefixes><Prefix>b/</Prefix></CommonPrefixes>"] {
+        let fake = Fake::default();
+        fake.answer(200, &[], &format!("<ListBucketResult><Contents><Key>photos/1.jpg</Key></Contents>{other}</ListBucketResult>"));
+        let page = local_drive(&fake).list(&ListRequest::folder("photos/"));
+        assert!(matches!(page, Err(DriveError::Protocol(_))), "{page:?}");
+    }
+}
+
 #[test]
 fn get_object_encodes_the_key_but_keeps_its_slashes() {
     let fake = Fake::default();
@@ -954,7 +965,7 @@ fn a_raw_request_carries_its_query_and_reaches_the_bucket_without_a_key() {
         fake.last().url,
         "http://127.0.0.1:9000/azdrive?list-type=2&prefix=a%2F"
     );
-    let page = crate::s3::parse_listing(std::str::from_utf8(&reply.body).unwrap()).unwrap();
+    let page = crate::s3::parse_listing(std::str::from_utf8(&reply.body).unwrap(), "a/").unwrap();
     assert!(page.objects.is_empty() && page.next.is_none());
     assert!(
         drive
