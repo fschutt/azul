@@ -91,7 +91,7 @@ fn no_program_reads_a_variable_that_the_registers_do_not_hold() {
 }
 
 #[test]
-#[ignore = "it changes env_reads.txt and env_names.txt; start it by hand after a variable is gone"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "it changes env_reads.txt and env_names.txt; start it by hand after a variable is gone")]
 fn write_the_lower_numbers() {
     REGISTERS.iter().for_each(Kept::write_the_lower_numbers);
 }
