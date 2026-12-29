@@ -23,7 +23,8 @@ use crate::{
     door_reach::Reach,
     action_check::{self, Seen},
     action_live::Actions,
-    apt::{self, PackageUse},
+    apt::{self, PackageUse, Word},
+    apt_cli::{self, Asked},
     apt_index, apt_library,
     catalogue::{Catalogue, State},
     ci_files,
@@ -326,7 +327,7 @@ pub struct Report {
     /// By the key of the job: the worst of its findings, over all its cells.
     pub jobs: BTreeMap<String, Verdict>,
     pub diagnostics: Vec<String>,
-    /// Every package an `apt-get install` of a step names.
+    /// Every word that an `apt-get install` of a step has for a package.
     pub packages: Vec<PackageUse>,
     /// `apt-get install` commands.
     pub apt_commands: usize,
@@ -1211,9 +1212,7 @@ impl Checker<'_> {
                         None => self.program(site, name),
                     }
                 }
-                if matches!(name, "apt-get" | "apt") {
-                    self.apt(site, command);
-                }
+                self.apt(site, name, command);
                 if matches!(name, "python" | "python3") {
                     self.python(site, command);
                 }
@@ -1277,24 +1276,25 @@ impl Checker<'_> {
         }
     }
 
-    /// The packages of `apt-get install`: the program itself is `missing`, the packages are counted
-    /// by `azci check --apt`.
-    fn apt(&mut self, site: &Site, command: &Command) {
-        let Some((known, dynamic)) = apt::packages_of(&command.args) else { return };
+    /// The words of an `apt-get install`. The program itself is a finding of its own; `apt.rs` answers for the packages.
+    fn apt(&mut self, site: &Site, program: &str, command: &Command) {
+        if apt_cli::program(program).is_none() {
+            return;
+        }
+        let found = match apt_cli::read(program, &command.args) {
+            Ok(Asked::Install(found)) => found,
+            Ok(Asked::Nothing) | Err(_) => return,
+        };
         self.apt_commands += 1;
-        let recommends = !apt::no_recommends(&command.args);
-        for word in known.into_iter().map(|p| (p, false)).chain(dynamic.into_iter().map(|p| (p, true))) {
-            if self.packages.len() >= MOST_FINDINGS || !self.keeps(site, word.0.len()) {
+        let recommends = !apt_cli::no_recommends(&command.args);
+        let named = found.wanted.into_iter().map(|one| (one.name, Word::Name(one.version)));
+        let open = found.open.into_iter().map(|word| (word, Word::MadeUp));
+        let refused = found.refused.into_iter().map(|one| (one.word, Word::Refused(one.why)));
+        for (package, word) in named.chain(open).chain(refused) {
+            if self.packages.len() >= MOST_FINDINGS || !self.keeps(site, package.len()) {
                 break;
             }
-            self.packages.push(PackageUse {
-                job: site.job.clone(),
-                cell: site.cell.clone(),
-                step: site.step,
-                package: word.0,
-                dynamic: word.1,
-                recommends,
-            });
+            self.packages.push(PackageUse { job: site.job.clone(), cell: site.cell.clone(), step: site.step, package, word, recommends });
         }
     }
 
@@ -1761,9 +1761,9 @@ impl Report {
         rows
     }
 
-    /// The apt packages by package and by job, with the classes of `table`.
-    pub fn apt(&self, table: &apt::Table) -> apt::Summary {
-        apt::Summary::of(&self.packages, self.apt_commands, table)
+    /// What the jobs get for the packages that they install, by package and by job.
+    pub fn apt(&self, resolver: &apt::Resolver) -> apt::Summary {
+        apt::Summary::of(&self.packages, self.apt_commands, resolver)
     }
 
     /// The things found `ok`, by name, with how many steps use each.
@@ -1939,7 +1939,7 @@ pub fn lacking(report: &Report) -> Vec<(String, usize, String)> {
         .wanted()
         .into_iter()
         .filter(|row| row.kind == Need::Program && row.verdict == Verdict::Missing && row.reason.is_none())
-        .filter(|row| !verdict::APT_PROGRAMS.contains(&row.what.as_str()))
+        .filter(|row| apt_cli::program(&row.what).is_none())
         .map(|row| (row.what, row.jobs, row.note))
         .collect()
 }
@@ -2257,7 +2257,6 @@ fn deep_apt(
     library: &mut Option<apt_library::Library>,
     report: &Report,
     catalogue: &Catalogue,
-    table: &apt::Table,
     label: &str,
     json: bool,
 ) -> Result<apt_index::DeepSummary, String> {
@@ -2275,7 +2274,7 @@ fn deep_apt(
     };
     let loaded = library.load(label)?;
     let any_with = report.packages.iter().any(|p| p.recommends);
-    let deep = apt_index::Deep { index: &loaded.index, files: &loaded.files, catalogue, table, recommends: any_with };
+    let deep = apt_index::Deep { index: &loaded.index, files: &loaded.files, catalogue, recommends: any_with };
     Ok(apt_index::DeepSummary::of(&deep, &report.packages, image.name, &loaded.release))
 }
 
@@ -2328,6 +2327,21 @@ fn agent_notes(root: &Path) -> Vec<String> {
     notes
 }
 
+/// The packages that a job in WASM does not get: the jobs of each, by file and key, and why.
+type Packages = BTreeMap<String, (BTreeSet<(std::path::PathBuf, String)>, String)>;
+
+/// The lines about them for the end of a check, the packages of the most jobs first.
+fn package_text(packages: &Packages) -> Option<String> {
+    let mut rows: Vec<(&String, usize, &String)> = packages.iter().map(|(package, (jobs, why))| (package, jobs.len(), why)).collect();
+    if rows.is_empty() {
+        return None;
+    }
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut lines = vec!["packages of apt-get that a job in WASM does not get:".to_string(), format!("  {:<28} {:>4}  why", "package", "jobs")];
+    lines.extend(rows.iter().map(|(package, jobs, why)| format!("  {package:<28} {jobs:>4}  {why}")));
+    Some(lines.join("\n"))
+}
+
 /// `azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json] [--plan]`. With no file and no `ci:` word the event is
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
@@ -2374,6 +2388,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let (mut code, mut documents) = (0u8, Vec::new());
     let mut step_cache = crate::step_plan::open_cache();
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut without: Packages = BTreeMap::new();
     // the package indexes of the call: read at the first file that installs packages, shared by the files after it
     let mut library: Option<apt_library::Library> = None;
     // what the workflows of a checkout without an azci.json name, read once
@@ -2403,25 +2418,30 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         if !agent.is_empty() {
             document["agent"] = json!(agent);
         }
-        let summary = report.apt(&table);
-        document["apt"] = summary.json();
-        // a job that installs packages: the indexes of its image say what the packages hold; offline, the table is used
+        // a job that installs packages: the indexes of its image say what the packages hold; offline, the table has to do
         let mut apt_note = None;
         let deep = if report.packages.is_empty() {
             None
         } else {
-            match deep_apt(&mut library, &report, &catalogue, &table, image_label(&workflow, &report), options.json) {
+            match deep_apt(&mut library, &report, &catalogue, image_label(&workflow, &report), options.json) {
                 Ok(deep) => {
                     document["apt_deep"] = deep.json();
                     Some(deep)
                 }
                 Err(why) => {
-                    apt_note = Some(format!("the package indexes were not read ({why}): the table of package classes is used"));
+                    apt_note = Some(format!("the package indexes were not read ({why}): of a package without a row in apt-packages.toml nobody knows what it holds"));
                     None
                 }
             }
         };
-        let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, deep.as_ref());
+        let resolver = apt::Resolver::new(&table, &catalogue, deep.as_ref());
+        let packages = report.apt(&resolver);
+        document["apt"] = packages.json();
+        for row in packages.packages.into_iter().filter(|row| !matches!(row.answer, apt::Answer::Got(_))) {
+            let (jobs, _) = without.entry(row.package).or_insert_with(|| (BTreeSet::new(), row.answer.says()));
+            jobs.extend(row.jobs.into_iter().map(|job| (file.clone(), job)));
+        }
+        let verdicts = verdict::judge(&workflow, &report, &resolver);
         let unnamed = verdict::unnamed(&verdicts);
         if !unnamed.is_empty() {
             return Err(format!("internal: a blocker has no reason: {}", unnamed.join("; ")));
@@ -2502,6 +2522,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         let mut lines = vec!["tools the jobs need that the store lacks (each could be built for WASIX):".to_string(), format!("  {:<22} {:>4}  {}", "program", "jobs", "the store")];
         lines.extend(rows.iter().map(|(program, (jobs, note))| format!("  {program:<22} {jobs:>4}  no: {note}")));
         crate::say(&lines.join("\n"));
+    }
+    if let Some(text) = (!options.json).then(|| package_text(&without)).flatten() {
+        crate::say(&text);
     }
     if let (Some(file), Some(observed)) = (&options.write_lock, &observed) {
         let lock = lock(observed, &catalogue);

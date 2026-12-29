@@ -141,7 +141,7 @@ fn planned(text: &str) -> Vec<Entry> {
     let (catalogue, listing) = (sample(), Listing::new(Path::new(".")));
     let mut report = check(&workflow, &catalogue, None);
     without_what_stays_out(&workflow, &mut report, &listing);
-    let verdicts = verdict::judge(&workflow, &report, &apt::Table::builtin(), &catalogue, None);
+    let verdicts = verdict::judge(&workflow, &report, &apt::Resolver::new(&apt::Table::builtin(), &catalogue, None));
     entries_of(Path::new("w.yml"), &workflow, &report, &verdicts, &catalogue, &listing)
 }
 
@@ -849,7 +849,7 @@ fn planned_called(text: &str, root: &Path) -> Vec<Entry> {
     workflow.include_called(&options);
     let catalogue = sample();
     let report = check(&workflow, &catalogue, None);
-    let verdicts = verdict::judge(&workflow, &report, &apt::Table::builtin(), &catalogue, None);
+    let verdicts = verdict::judge(&workflow, &report, &apt::Resolver::new(&apt::Table::builtin(), &catalogue, None));
     entries_of(Path::new("w.yml"), &workflow, &report, &verdicts, &catalogue, &Listing::new(root))
 }
 
@@ -1919,7 +1919,7 @@ fn a_job_with_an_action_or_with_words_of_the_event_is_never_unchanged() {
         let flow = workflow::read(&text, "t.yml", &workflow::Options::default()).unwrap();
         let listing = Listing::new(Path::new("/there-is-no-such-checkout"));
         let report = check(&flow, &sample(), None);
-        let verdicts = verdict::judge(&flow, &report, &apt::Table::builtin(), &sample(), None);
+        let verdicts = verdict::judge(&flow, &report, &apt::Resolver::new(&apt::Table::builtin(), &sample(), None));
         let entry = entries_of(Path::new("t.yml"), &flow, &report, &verdicts, &sample(), &listing).remove(0);
         (entry.cacheable, entry.reads)
     };

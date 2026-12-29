@@ -2027,7 +2027,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
             !(given && workflow.jobs.iter().filter(|j| j.key == d.job).all(|j| ci_secrets::read_by(j).contains(&d.what)))
         });
         without_what_stays_out(&workflow, &mut report, &listing);
-        let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
+        let verdicts = verdict::judge(&workflow, &report, &apt::Resolver::new(&table, &catalogue, None));
         uploads = uploads.or_else(|| workflow.jobs.iter().any(ci_pages::uploads).then(|| of_file(file)));
         let from = entries.len();
         entries.extend(entries_of(file, &workflow, &report, &verdicts, &catalogue, &listing));

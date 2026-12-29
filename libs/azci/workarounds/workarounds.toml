@@ -6,9 +6,10 @@ format = 1
 
 [[workaround]]
 id = "apt-from-store"
-title = "apt-get install of packages that are only tools or data: take them from the tool store"
+title = "apt-get install of packages that the tool store has: take their programs from there"
 keeps = "same"
-note = "There is no apt in WASM. A package that is a tool or plain files (apt-packages.toml) comes from the store."
+available = false
+note = "A job has no program apt-get yet. The programs of these packages (apt-packages.toml) are in the job without the line."
 
 [workaround.when]
 programs = ["apt-get", "apt"]
@@ -22,7 +23,7 @@ kind = "swap_tool"
 fixture = "apt-from-store.yml"
 matches = ["tools:0"]
 not_matches = ["native:0"]
-applied = "tool store: curl jq fonts-dejavu-core"
+applied = "not available yet: A job has no program apt-get yet. The programs of these packages (apt-packages.toml) are in the job without the line."
 
 [[workaround]]
 id = "rustc-wrapper-cache"

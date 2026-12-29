@@ -27,7 +27,7 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
-    apt::{Class, Table},
+    apt::{PackageUse, Word},
     catalogue::Catalogue,
     check::{self, Verdict},
 };
@@ -480,8 +480,6 @@ pub struct Looked {
     pub source: String,
     pub version: String,
     pub files: Files,
-    /// The class of the hand table, which stays the fallback.
-    pub table: Class,
     /// Programs the store has no tool for.
     pub missing: Vec<String>,
     pub in_store: usize,
@@ -495,7 +493,6 @@ pub struct Deep<'a> {
     pub index: &'a Index,
     pub files: &'a BTreeMap<String, Files>,
     pub catalogue: &'a Catalogue,
-    pub table: &'a Table,
     pub recommends: bool,
 }
 
@@ -551,7 +548,6 @@ impl Deep<'_> {
             source: info.map(|i| i.source.clone()).unwrap_or_default(),
             version: info.map(|i| i.version.clone()).unwrap_or_default(),
             files,
-            table: self.table.lookup(name).0,
             missing,
             in_store,
             leaves,
@@ -624,15 +620,14 @@ pub struct DeepSummary {
 }
 
 impl DeepSummary {
-    pub fn of(deep: &Deep, uses: &[crate::apt::PackageUse], image: &str, index: &str) -> DeepSummary {
+    pub fn of(deep: &Deep, uses: &[PackageUse], image: &str, index: &str) -> DeepSummary {
         let mut named: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         let mut dynamic: BTreeMap<&str, usize> = BTreeMap::new();
         for item in uses {
             let entry = named.entry(item.job.as_str()).or_default();
-            if item.dynamic {
-                *dynamic.entry(item.job.as_str()).or_default() += 1;
-            } else {
-                entry.insert(item.package.as_str());
+            match item.word {
+                Word::Name(_) => _ = entry.insert(item.package.as_str()),
+                Word::MadeUp | Word::Refused(_) => *dynamic.entry(item.job.as_str()).or_default() += 1,
             }
         }
         let mut looked: BTreeMap<String, Looked> = BTreeMap::new();
@@ -712,7 +707,6 @@ impl DeepSummary {
             "recommends": self.recommends,
             "packages": self.packages.iter().map(|p| json!({
                 "package": p.name, "role": p.role.name(), "source": p.source, "version": p.version,
-                "hand_table": p.table.name(),
                 "programs": p.files.programs.len(), "shared": p.files.shared, "static": p.files.static_libs,
                 "link": p.files.link_libs, "headers": p.files.headers, "data": p.files.data, "docs": p.files.docs,
                 "missing_programs": p.missing, "programs_in_store": p.in_store, "closure": p.closure, "leaves": p.leaves,

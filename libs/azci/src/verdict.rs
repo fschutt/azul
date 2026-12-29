@@ -9,9 +9,8 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use crate::{
-    apt::{self, Class, PackageUse},
-    apt_index::{DeepSummary, Looked, Role},
-    catalogue::Catalogue,
+    apt::{Answer, PackageUse, Resolver, Why},
+    apt_cli,
     check::{Apart, Finding, Need, Report, Verdict},
     ready::Ask,
     rust_target::Checked,
@@ -22,8 +21,6 @@ use crate::{
 const LONGEST_COMMAND: usize = 110;
 /// More blockers than this for one job are counted, not listed.
 const MOST_BLOCKERS: usize = 50;
-/// The programs of apt: their findings are replaced by what the packages say.
-pub const APT_PROGRAMS: [&str; 5] = ["apt-get", "apt", "apt-cache", "dpkg", "dpkg-query"];
 
 /// Where a job can run, from the best to the worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -168,29 +165,6 @@ pub struct Verdicts {
     pub native_packages: BTreeSet<String>,
 }
 
-enum Kind {
-    Files,
-    Program,
-    Native,
-    Unknown,
-}
-
-/// What a package is: by its files when the indexes were read, else by the table.
-fn kind_of(package: &str, table: &apt::Table, looked: &BTreeMap<&str, &Looked>) -> Kind {
-    let by_table = || match table.lookup(package).0 {
-        Class::Data => Kind::Files,
-        Class::Tool => Kind::Program,
-        Class::Toolchain | Class::Native => Kind::Native,
-        Class::Unknown => Kind::Unknown,
-    };
-    match looked.get(package).map(|l| l.role) {
-        Some(Role::Data) => Kind::Files,
-        Some(Role::Store) | Some(Role::Meta) => Kind::Program,
-        Some(Role::LinkOnly | Role::Library | Role::Partial | Role::Native) => Kind::Native,
-        Some(Role::Unknown) | None => by_table(),
-    }
-}
-
 /// The text of the step: the `uses:` line, or the line of the script that starts `program`.
 fn command_text(workflow: &Workflow, cell: &str, step: Option<usize>, program: &str, prefer: Option<&str>) -> String {
     let Some(job) = workflow.jobs.iter().find(|j| j.id == cell) else { return program.to_string() };
@@ -272,93 +246,41 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
     Blocker { lane, cause: cause_of(workflow, f), step: f.step, what, why: named(&f.note), fix }
 }
 
-fn tool_for(package: &str, catalogue: &Catalogue, looked: &BTreeMap<&str, &Looked>) -> Option<String> {
-    let direct = catalogue.tool_of(package).map(|t| t.name.clone());
-    direct.or_else(|| {
-        let programs = looked.get(package).map(|l| l.files.programs.clone()).unwrap_or_default();
-        programs.iter().find_map(|p| catalogue.tool_of(p).map(|t| t.name.clone()))
-    })
-}
-
-/// The blockers of the apt steps of one job: one for each step and kind of package.
-fn apt_blockers(
-    workflow: &Workflow,
-    job: &str,
-    uses: &[&PackageUse],
-    table: &apt::Table,
-    catalogue: &Catalogue,
-    looked: &BTreeMap<&str, &Looked>,
-    native: &mut BTreeSet<String>,
-) -> Vec<Blocker> {
-    let mut steps: BTreeMap<Option<usize>, Vec<&PackageUse>> = BTreeMap::new();
-    for item in uses.iter().filter(|u| u.job == job) {
-        steps.entry(item.step).or_default().push(item);
+/// The blockers of the `apt-get install` steps of one job, each with the cell that it is about: one for each step and reason, with the packages
+/// that it holds for.
+fn apt_blockers(workflow: &Workflow, uses: &[&PackageUse], resolver: &Resolver, native: &mut BTreeSet<String>) -> Vec<(Blocker, String)> {
+    let mut steps: BTreeMap<(&str, Option<usize>), Vec<&PackageUse>> = BTreeMap::new();
+    for item in uses {
+        steps.entry((&item.cell, item.step)).or_default().push(item);
     }
     let mut out = Vec::new();
-    for (step, items) in steps {
-        let cell = &items[0].cell;
+    for ((cell, step), items) in steps {
         let what = command_text(workflow, cell, step, "apt-get|apt", Some("install"));
-        let (mut files, mut programs, mut natives, mut unknown, mut dynamic) = (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeSet::new(), false);
-        for item in &items {
-            if item.dynamic {
-                dynamic = true;
-                continue;
-            }
-            match kind_of(&item.package, table, looked) {
-                Kind::Files => {
-                    files.insert(item.package.clone());
-                }
-                Kind::Program => {
-                    programs.insert(item.package.clone(), tool_for(&item.package, catalogue, looked));
-                }
-                Kind::Native => {
-                    natives.insert(item.package.clone());
-                }
-                Kind::Unknown => {
-                    unknown.insert(item.package.clone());
-                }
+        let (mut got, mut missing, mut open, mut made_up): (BTreeMap<String, String>, BTreeMap<String, (Why, BTreeSet<String>)>, BTreeSet<String>, bool) = Default::default();
+        for item in items {
+            match resolver.answer(item) {
+                answer @ Answer::Got(_) => _ = got.insert(item.shown(), answer.says()),
+                Answer::Missing(why) => _ = missing.entry(why.says()).or_insert_with(|| (why, BTreeSet::new())).1.insert(item.shown()),
+                Answer::NotLooked => _ = open.insert(item.shown()),
+                Answer::MadeUp => made_up = true,
             }
         }
         let list = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(", ");
-        let names = |set: &BTreeSet<String>| Cause::Packages(set.iter().cloned().collect());
-        let blocker = |lane, cause: Cause, why: String, fix: String| Blocker { lane, cause, step, what: what.clone(), why, fix };
-        if !files.is_empty() {
-            out.push(blocker(
-                Lane::Tool,
-                names(&files),
-                format!("no apt in the WASM lane; {} are plain files", list(&files)),
-                format!("give the files of {} as a store tool or as a folder of the checkout, and drop them from this apt step", list(&files)),
-            ));
+        let blocker = |lane, cause: Cause, why: String, fix: String| (Blocker { lane, cause, step, what: what.clone(), why, fix }, cell.to_string());
+        for (says, (why, packages)) in missing {
+            let names = list(&packages);
+            let lane = if why.needs_a_machine() { Lane::Native } else { Lane::Tool };
+            if lane == Lane::Native {
+                native.extend(packages.iter().cloned());
+            }
+            out.push(blocker(lane, Cause::Packages(packages.into_iter().collect()), format!("{names}: {says}"), why.fix(&names)));
         }
-        for (package, tool) in &programs {
-            out.push(blocker(
-                Lane::Tool,
-                Cause::Packages(vec![package.clone()]),
-                format!("no apt in the WASM lane; {package} is a program"),
-                match tool {
-                    Some(tool) => format!("the store tool `{tool}` replaces {package}: use it in the job instead of apt"),
-                    None => format!("the store has no tool for {package}: add one, then use it instead of apt"),
-                },
-            ));
+        if !open.is_empty() {
+            let names = list(&open);
+            let fix = "run azci check with a network: it reads the lists of Ubuntu; or add a row to apt-packages.toml".to_string();
+            out.push(blocker(Lane::Tool, Cause::Packages(open.into_iter().collect()), format!("{names}: {}", Answer::NotLooked.says()), fix));
         }
-        if !natives.is_empty() {
-            native.extend(natives.iter().cloned());
-            out.push(blocker(
-                Lane::Native,
-                names(&natives),
-                format!("native-only packages ({}): headers and libraries for a native link, and the WASM lane does no native link", list(&natives)),
-                format!("this step belongs to a native node; the node needs: {}", list(&natives)),
-            ));
-        }
-        if !unknown.is_empty() {
-            out.push(blocker(
-                Lane::Tool,
-                names(&unknown),
-                format!("{} not in the table of packages, so what they hold is not known", list(&unknown)),
-                format!("add {} to apt-packages.toml with its class, or name the store tool that gives it", list(&unknown)),
-            ));
-        }
-        if dynamic {
+        if made_up {
             out.push(blocker(
                 Lane::Tool,
                 Cause::MadeUp,
@@ -366,22 +288,30 @@ fn apt_blockers(
                 "write the package names in the step: then each one is checked".to_string(),
             ));
         }
+        if !got.is_empty() {
+            let from: Vec<String> = got.iter().map(|(package, says)| format!("{package}: {says}")).collect();
+            out.push(blocker(
+                Lane::Tool,
+                Cause::Packages(got.into_keys().collect()),
+                format!("a job in WASM has no apt-get yet ({})", from.join("; ")),
+                "leave these packages out of the line: the job has what they bring without it".to_string(),
+            ));
+        }
     }
     out
 }
 
 /// The verdict of each job of the report, with every blocker named.
-pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue: &Catalogue, deep: Option<&DeepSummary>) -> Verdicts {
-    let looked: BTreeMap<&str, &Looked> = deep.map(|d| d.packages.iter().map(|p| (p.name.as_str(), p)).collect()).unwrap_or_default();
-    let uses: Vec<&PackageUse> = report.packages.iter().collect();
+pub fn judge(workflow: &Workflow, report: &Report, resolver: &Resolver) -> Verdicts {
     let mut native_packages = BTreeSet::new();
     let mut jobs = Vec::new();
     for key in report.jobs.keys() {
         let mut blockers: Vec<(Blocker, About)> = Vec::new();
-        let apt_steps: BTreeSet<Option<usize>> = uses.iter().filter(|u| &u.job == key).map(|u| u.step).collect();
+        let uses: Vec<&PackageUse> = report.packages.iter().filter(|item| &item.job == key).collect();
+        let apt_steps: BTreeSet<(&str, Option<usize>)> = uses.iter().map(|item| (item.cell.as_str(), item.step)).collect();
         for finding in report.findings.iter().filter(|f| &f.job == key && f.verdict >= Verdict::Unsure) {
-            let is_apt = finding.kind == Need::Program && APT_PROGRAMS.contains(&finding.what.as_str());
-            if is_apt && apt_steps.contains(&finding.step) && finding.what != "dpkg" {
+            let is_apt = finding.kind == Need::Program && apt_cli::program(&finding.what).is_some();
+            if is_apt && apt_steps.contains(&(finding.cell.as_str(), finding.step)) && finding.what != "dpkg" {
                 continue;
             }
             let mut blocker = from_finding(workflow, finding);
@@ -391,12 +321,12 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
             }
             blockers.push((blocker, About::Cells(BTreeSet::from([finding.cell.clone()]))));
         }
-        blockers.extend(apt_blockers(workflow, key, &uses, table, catalogue, &looked, &mut native_packages).into_iter().map(|blocker| (blocker, About::Job)));
+        blockers.extend(apt_blockers(workflow, &uses, resolver, &mut native_packages).into_iter().map(|(blocker, cell)| (blocker, About::Cells(BTreeSet::from([cell])))));
         let readiness = report.readiness.get(key);
         for demand in report.demands.iter().filter(|d| &d.job == key) {
             // an apt step reaches the network, and its own blockers say what to do about it
             let first = demand.what.split_whitespace().next().unwrap_or("");
-            if demand.kind == Ask::Network && APT_PROGRAMS.contains(&first) {
+            if demand.kind == Ask::Network && apt_cli::program(first).is_some() {
                 continue;
             }
             let cell = workflow.jobs.iter().find(|j| &j.key == key).map_or_else(|| key.clone(), |j| j.id.clone());

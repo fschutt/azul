@@ -19,6 +19,7 @@ mod action_meta;
 mod advise;
 pub mod approval;
 mod apt;
+mod apt_cli;
 mod agent;
 mod agentcfg;
 mod cgroup;

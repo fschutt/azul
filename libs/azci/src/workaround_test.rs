@@ -406,12 +406,14 @@ fn versions_and_ranges() {
 }
 
 #[test]
-fn apt_from_store_wants_every_package_to_be_a_tool_or_data() {
+fn apt_from_store_wants_every_package_to_be_of_the_store() {
     let set = set();
     let apt = set.get("apt-from-store").unwrap();
     let yes = matches(apt, &subject("apt-get install -y curl jq"), &facts()).unwrap();
-    assert!(yes.iter().any(|w| w.contains("curl (tool)")), "{yes:?}");
+    assert!(yes.iter().any(|w| w.contains("in every job: curl, jq")), "{yes:?}");
     assert!(matches(apt, &subject("apt-get install -y curl libssl-dev"), &facts()).is_none());
+    assert!(matches(apt, &subject("apt-get install -y curl fonts-dejavu-core"), &facts()).is_none(), "a job gets no files of a package");
+    assert!(matches(apt, &subject("apt-get install -y -t noble-backports curl"), &facts()).is_none(), "a package of another release");
     assert!(matches(apt, &subject("apt-get install -y curl $EXTRA"), &facts()).is_none(), "a name made up at run time is not known");
     assert!(matches(apt, &subject("apt-get update"), &facts()).is_none());
     assert!(matches(apt, &subject("apt-get install"), &facts()).is_none(), "no package at all");

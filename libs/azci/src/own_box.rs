@@ -25,6 +25,7 @@ use std::{
 };
 
 use crate::{
+    apt_cli::{self, Asked},
     apt_index, fsio,
     own_end::{Answer, BoxEnd, Has, Left, Limit, Lost, NoAnswer, NoBox, NotStarted},
     own_jail::{self, Plan, Request},
@@ -1194,9 +1195,11 @@ pub fn hold(_args: &[String]) -> Result<u8, String> {
 pub fn packages_in<'a>(scripts: impl Iterator<Item = &'a str>) -> Vec<String> {
     let found: BTreeSet<String> = scripts
         .flat_map(|script| crate::shell::commands(script, crate::shell::Shell::of(None, false)))
-        .filter(|command| matches!(crate::shell::program_base(&command.program), "apt-get" | "apt"))
-        .filter_map(|command| crate::apt::packages_of(&command.args))
-        .flat_map(|(known, _)| known)
+        .filter_map(|command| match apt_cli::read(crate::shell::program_base(&command.program), &command.args) {
+            Ok(Asked::Install(found)) => Some(found.named),
+            Ok(Asked::Nothing) | Err(_) => None,
+        })
+        .flatten()
         .collect();
     found.into_iter().collect()
 }

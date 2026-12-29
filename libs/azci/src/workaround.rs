@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::{
     apt,
+    apt_cli::{self, Asked, Install},
     inventory::job_commands,
     shell::program_base,
     workflow::{Job, Options, What, Workflow},
@@ -88,7 +89,7 @@ pub struct When {
     pub env_set: Vec<String>,
     /// Variables that must not be set anywhere.
     pub env_unset: Vec<String>,
-    /// `store`: the command is an `apt-get install` and every package named is a tool or data.
+    /// `store`: the command is an `apt-get install`, and every package that it names comes from the tool store or is in every job.
     pub packages: Option<String>,
     /// A `uses:` step, the action and the names below it.
     pub action: Option<String>,
@@ -431,7 +432,7 @@ impl Workaround {
             parts.push(format!("{} is not set", w.env_unset.join(" and ")));
         }
         if w.packages.is_some() {
-            parts.push("every package is a tool or data".to_string());
+            parts.push("every package is of the tool store or in every job".to_string());
         }
         if let Some(action) = &w.action {
             parts.push(format!("the action is {action}"));
@@ -739,6 +740,14 @@ pub struct Subject {
     pub error: Option<String>,
 }
 
+/// The words of an `apt-get install`.
+fn install_of(subject: &Subject) -> Option<Install> {
+    match apt_cli::read(program_base(&subject.program), &subject.args) {
+        Ok(Asked::Install(install)) => Some(install),
+        Ok(Asked::Nothing) | Err(_) => None,
+    }
+}
+
 fn assigned_name(assignment: &str) -> &str {
     assignment.split('=').next().unwrap_or(assignment)
 }
@@ -922,19 +931,11 @@ pub fn matches(entry: &Workaround, subject: &Subject, facts: &Facts) -> Option<V
         why.push(format!("{} is not set", w.env_unset.join(" and ")));
     }
     if w.packages.is_some() {
-        let (known, dynamic) = apt::packages_of(&subject.args)?;
-        if known.is_empty() || !dynamic.is_empty() {
+        let install = install_of(subject).filter(|install| install.open.is_empty() && install.refused.is_empty())?;
+        if install.named.is_empty() || !install.named.iter().all(|package| facts.apt.is_of_the_store(package)) {
             return None;
         }
-        let mut classes = Vec::new();
-        for package in &known {
-            let (class, _) = facts.apt.lookup(package);
-            if !matches!(class, apt::Class::Data | apt::Class::Tool) {
-                return None;
-            }
-            classes.push(format!("{package} ({})", class.name()));
-        }
-        why.push(format!("every package is a tool or data: {}", classes.join(", ")));
+        why.push(format!("every package is of the tool store or in every job: {}", install.named.join(", ")));
     }
     if let Some(name) = &w.action {
         let action = subject.action.as_deref()?;
@@ -1057,7 +1058,7 @@ pub fn apply(entry: &Workaround, subject: &Subject) -> Applied {
         Does::SwapTool { tool } => {
             let tools = match tool {
                 Some(tool) => vec![tool.clone()],
-                None => apt::packages_of(&subject.args).map(|(known, _)| known).unwrap_or_default(),
+                None => install_of(subject).map(|install| install.named).unwrap_or_default(),
             };
             Applied { summary: format!("tool store: {}", tools.join(" ")), tools, ..Applied::default() }
         }

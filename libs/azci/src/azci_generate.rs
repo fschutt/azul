@@ -15,6 +15,7 @@ use serde_yaml::Value as Yaml;
 
 use crate::{
     action_meta::{field, text as plain_text},
+    apt,
     azci_json::{self, fits, Ask, File},
     catalogue::Catalogue,
     check::{self, Ran},
@@ -680,15 +681,19 @@ impl Reader<'_> {
 
     /// The jobs of the file that need the machine itself.
     fn native(&mut self, read: &workflow::Workflow, report: &check::Report, shown: &str) {
-        let table = crate::apt::Table::builtin();
-        let is_native = |package: &str| table.lookup(package).0 == crate::apt::Class::Native;
+        let (table, tools) = (apt::Table::builtin(), Catalogue::default());
+        let resolver = apt::Resolver::new(&table, &tools, None);
+        let is_native = |one: &apt::PackageUse| match resolver.answer(one) {
+            apt::Answer::Missing(why) => why.needs_a_machine(),
+            apt::Answer::Got(_) | apt::Answer::NotLooked | apt::Answer::MadeUp => false,
+        };
         // a job with services or a container has no native run
         for job in read.jobs.iter().filter(|job| job.platform.os == workflow::Os::Linux && crate::own_lane::unmet(job).is_none()) {
             let (key, file) = (job.key.clone(), shown.to_string());
             if job.env.iter().any(|(name, _)| name == crate::own_lane::PLACE_VARIABLE) {
                 self.found.native.insert(NeedsNative::Place { job: key.clone(), file: file.clone() });
             }
-            let packages: BTreeSet<String> = report.packages.iter().filter(|one| one.cell == job.id && !one.dynamic && is_native(&one.package)).map(|one| one.package.clone()).collect();
+            let packages: BTreeSet<String> = report.packages.iter().filter(|one| one.cell == job.id && is_native(one)).map(|one| one.package.clone()).collect();
             if !packages.is_empty() {
                 self.found.native.insert(NeedsNative::Packages { job: key, file, packages });
             }

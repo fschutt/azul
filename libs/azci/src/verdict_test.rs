@@ -14,7 +14,7 @@ fn sample() -> Catalogue {
 fn judged_with(text: &str, catalogue: &Catalogue) -> (Workflow, Report, Verdicts) {
     let workflow = workflow::read(text, "t.yml", &Options::default()).unwrap();
     let report = check(&workflow, catalogue, None);
-    let verdicts = judge(&workflow, &report, &apt::Table::builtin(), catalogue, None);
+    let verdicts = judge(&workflow, &report, &apt::Resolver::new(&apt::Table::builtin(), catalogue, None));
     (workflow, report, verdicts)
 }
 
@@ -148,7 +148,7 @@ fn each_job_has_one_verdict_by_what_blocks_it() {
     for (key, want) in [
         ("ready", Lane::Wasm),
         ("native_apt", Lane::Native),
-        ("tool_apt", Lane::Tool),
+        ("tool_apt", Lane::Native),
         ("made_up", Lane::Tool),
         ("update_only", Lane::Tool),
         ("mac", Lane::Native),
@@ -177,22 +177,37 @@ fn an_apt_step_names_its_line_and_what_replaces_it() {
     assert_eq!(native.blockers.len(), 2, "{:?}", native.blockers);
     let install = native.blockers.iter().find(|b| b.step == Some(2) && b.lane == Lane::Native).unwrap();
     assert_eq!(install.what, "sudo apt-get install -y libx11-dev libgtk-3-dev");
-    assert!(install.fix.contains("this step belongs to a native node; the node needs: libgtk-3-dev, libx11-dev"), "{}", install.fix);
-    assert_eq!(verdicts.native_packages.iter().cloned().collect::<Vec<_>>(), ["libgtk-3-dev", "libx11-dev"]);
+    assert!(install.why.starts_with("libgtk-3-dev, libx11-dev: it brings files"), "{}", install.why);
+    assert_eq!(install.fix, "run the job on a native node that has libgtk-3-dev, libx11-dev");
+    assert_eq!(verdicts.native_packages.iter().cloned().collect::<Vec<_>>(), ["fonts-noto-core", "libgtk-3-dev", "libx11-dev"]);
     // `apt-get update` alone
     let update = native.blockers.iter().find(|b| b.lane == Lane::Tool).unwrap();
     assert_eq!((update.step, update.what.as_str()), (Some(1), "sudo apt-get update"));
-    // data, program, unknown and made-up packages each get their own line with the fix
+    // what the job gets, what it does not get and what nobody knows each have a line of their own, with the fix
     let tool = job(&verdicts, "tool_apt");
-    let fix_of = |part: &str| tool.blockers.iter().find(|b| b.why.contains(part)).unwrap_or_else(|| panic!("{part}: {:?}", tool.blockers)).fix.clone();
-    assert!(fix_of("curl is a program").contains("the store tool `curl` replaces curl"), "{}", fix_of("curl is a program"));
-    assert!(fix_of("jq is a program").contains("the store tool `jq` replaces jq"));
-    assert!(fix_of("fonts-noto-core are plain files").contains("store tool or as a folder of the checkout"));
-    assert!(fix_of("mystery-package-9").contains("apt-packages.toml"));
+    assert_eq!(tool.blockers.len(), 3, "{:?}", tool.blockers);
+    let of = |part: &str| tool.blockers.iter().find(|b| b.why.contains(part)).unwrap_or_else(|| panic!("{part}: {:?}", tool.blockers));
+    let got = of("a job in WASM has no apt-get yet");
+    assert_eq!(got.cause, Cause::Packages(vec!["curl".to_string(), "jq".to_string()]));
+    assert!(got.why.contains("curl: from the tool store: curl") && got.fix.contains("the job has what they bring without it"), "{got:?}");
+    assert_eq!((of("fonts-noto-core").lane, of("mystery-package-9").lane), (Lane::Native, Lane::Tool));
+    assert!(of("mystery-package-9").fix.contains("apt-packages.toml"));
     assert!(job(&verdicts, "made_up").blockers[0].fix.contains("write the package names in the step"));
     // the node list is printed once, with the command
     let text = verdicts.text("t.yml");
-    assert_eq!(text.matches("apt-get install -y libgtk-3-dev libx11-dev").count(), 1, "{text}");
+    assert_eq!(text.matches("apt-get install -y fonts-noto-core libgtk-3-dev libx11-dev").count(), 1, "{text}");
+}
+
+#[test]
+fn a_package_blocks_the_cells_that_install_it() {
+    let verdicts = judged("jobs:\n  all:\n    runs-on: ubuntu-22.04\n    strategy:\n      matrix:\n        package: [xvfb, zzz-program]\n    steps:\n      - run: sudo apt-get install -y ${{ matrix.package }}\n");
+    let all = job(&verdicts, "all");
+    let causes = |of: &JobVerdict| of.blockers.iter().map(|b| (b.lane, b.cause.clone())).collect::<Vec<_>>();
+    let named = |name: &str| Cause::Packages(vec![name.to_string()]);
+    assert_eq!(causes(all), [(Lane::Native, named("xvfb")), (Lane::Tool, named("zzz-program"))]);
+    let each: Vec<_> = all.cells.values().map(causes).collect();
+    assert_eq!(each.len(), 2);
+    assert!(each.contains(&vec![(Lane::Native, named("xvfb"))]) && each.contains(&vec![(Lane::Tool, named("zzz-program"))]), "{each:?}");
 }
 
 #[test]
@@ -246,7 +261,7 @@ fn every_workflow_of_the_repository_has_a_reason_for_each_blocked_job() {
         let options = workflow::options_with(&file, None);
         let Ok(workflow) = workflow::read_file(&file, &options) else { continue };
         let report = check(&workflow, &catalogue, options.root.as_deref());
-        let verdicts = judge(&workflow, &report, &apt::Table::builtin(), &catalogue, None);
+        let verdicts = judge(&workflow, &report, &apt::Resolver::new(&apt::Table::builtin(), &catalogue, None));
         assert_eq!(unnamed(&verdicts), Vec::<String>::new(), "{}", file.display());
         // a job the reading found missing, native or unsure is never "ready"
         for (key, verdict) in &report.jobs {
@@ -284,7 +299,7 @@ fn a_command_whose_host_is_not_said_is_not_told_that_there_is_no_network() {
     let why = |reach: crate::door_reach::Reach| {
         let workflow = workflow::read(text, "t.yml", &Options::default()).unwrap();
         let report = crate::check::check_reaching(&workflow, &sample(), None, reach);
-        let verdicts = judge(&workflow, &report, &apt::Table::builtin(), &sample(), None);
+        let verdicts = judge(&workflow, &report, &apt::Resolver::new(&apt::Table::builtin(), &sample(), None));
         verdicts.jobs[0].blockers.iter().map(|one| one.why.clone()).collect::<Vec<_>>().join("; ")
     };
     let with = why(crate::door_reach::Reach::new(crate::azci_json::Rules::default()));
@@ -367,7 +382,7 @@ fn a_cargo_command_whose_lock_file_names_a_git_repository_goes_to_a_native_node(
     let workflow = workflow::read(&text, "t.yml", &options).unwrap();
     let catalogue = sample();
     let report = check(&workflow, &catalogue, Some(&root));
-    let verdicts = judge(&workflow, &report, &apt::Table::builtin(), &catalogue, None);
+    let verdicts = judge(&workflow, &report, &apt::Resolver::new(&apt::Table::builtin(), &catalogue, None));
     let of_git = Cause::GitPackage { package: "sheets".to_string(), repository: "https://example.org/team/office".to_string() };
     let named = |key: &str| job(&verdicts, key).blockers.iter().any(|one| one.cause == of_git && one.lane == Lane::Native);
     assert_eq!((named("whole"), named("alone"), named("style")), (true, false, false), "{:?}", report.findings);

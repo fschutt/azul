@@ -588,7 +588,7 @@ fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach:
     }
     ci_run::without_what_stays_out(workflow, &mut report, &listing);
     // the indexes of the packages are not fetched for a look: the table judges them, as it does for a run
-    let verdicts = verdict::judge(workflow, &report, &apt::Table::builtin(), tools, None);
+    let verdicts = verdict::judge(workflow, &report, &apt::Resolver::new(&apt::Table::builtin(), tools, None));
     let of_key: BTreeMap<&str, &JobVerdict> = verdicts.jobs.iter().map(|verdict| (verdict.job.as_str(), verdict)).collect();
     let verdict = |job: &Job| of_key.get(job.key.as_str()).copied();
     let alone: Vec<Fate> = workflow.jobs.iter().map(|job| ci_run::fate_of(workflow, job, verdict(job), &listing)).collect();

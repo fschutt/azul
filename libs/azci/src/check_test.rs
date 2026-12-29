@@ -526,37 +526,39 @@ fn the_packages_of_apt_get_install_are_counted_by_package_and_by_job() {
 ";
     let report = with_root(text, None);
     assert_eq!(report.apt_commands, 5);
-    let summary = report.apt(&apt::Table::builtin());
-    let group = |job: &str| summary.jobs.iter().find(|j| j.job == job).map(|j| j.group());
-    assert_eq!(group("data"), Some(apt::Group::Store));
-    assert_eq!(group("native"), Some(apt::Group::Native));
-    assert_eq!(group("chain"), Some(apt::Group::Unknown));
-    assert_eq!(group("later"), Some(apt::Group::Unknown));
+    let (table, tools) = (apt::Table::builtin(), sample());
+    let summary = report.apt(&apt::Resolver::new(&table, &tools, None));
+    let group = |job: &str| summary.jobs.get(job).copied();
+    assert_eq!(group("data"), Some(apt::Group::Missing), "a job gets no fonts");
+    assert_eq!(group("native"), Some(apt::Group::Missing));
+    assert_eq!(group("chain"), Some(apt::Group::Open));
+    assert_eq!(group("later"), Some(apt::Group::Open));
     assert_eq!(group("none"), None);
-    assert_eq!(summary.jobs.len(), 4);
-    assert_eq!(summary.in_group(apt::Group::Store), 1);
     // `curl` is in three jobs
-    let curl = summary.packages.iter().find(|p| p.package == "curl").unwrap();
-    assert_eq!((curl.jobs, curl.class), (3, apt::Class::Tool));
-    assert_eq!(summary.unknown, vec!["odd-package-1".to_string()]);
+    let curl = summary.packages.iter().find(|row| row.package == "curl").unwrap();
+    assert!(curl.jobs.len() == 3 && matches!(curl.answer, apt::Answer::Got(_)), "{curl:?}");
     // apt-get itself is still the blocker of each job
     assert_eq!(report.jobs["data"], Verdict::Missing);
-    // the only blocker of `data` is apt: the store could unblock it
 }
 
 #[test]
-fn the_apt_text_and_json_say_the_same_numbers() {
-    let text = "jobs:
-  a:
-    runs-on: ubuntu-22.04
-    steps:
-      - run: apt-get install -y libx11-dev libxkbcommon-x11-0 fonts-noto-core
-";
-    let summary = with_root(text, None).apt(&apt::Table::builtin());
-    let document = summary.json();
-    assert_eq!(document["totals"]["native"], 1);
-    assert_eq!(document["totals"]["store"], 0);
-    assert_eq!(document["packages"].as_array().unwrap().len(), 3);
+fn the_flags_and_the_versions_of_an_install_are_read() {
+    let report = of("      - run: apt-get -t noble-backports install -y --no-install-recommends curl=8.5* ./own.deb && apt-get update && dpkg -i x.deb\n");
+    let words: Vec<(&str, &apt::Word)> = report.packages.iter().map(|one| (one.package.as_str(), &one.word)).collect();
+    assert_eq!(words[0], ("curl", &apt::Word::Name(Some("8.5*".to_string()))));
+    assert!(matches!(words[1..], [("-t", apt::Word::Refused(_)), ("./own.deb", apt::Word::Refused(_))]), "{words:?}");
+    assert!(report.packages.iter().all(|one| !one.recommends));
+    assert_eq!(report.apt_commands, 1);
+}
+
+#[test]
+fn the_end_of_a_check_names_every_package_that_a_job_does_not_get() {
+    let jobs = |keys: &[&str]| keys.iter().map(|key| (PathBuf::from("t.yml"), (*key).to_string())).collect::<BTreeSet<_>>();
+    assert_eq!(package_text(&Packages::new()), None);
+    let packages = Packages::from([("gdb".to_string(), (jobs(&["a"]), "it looks".to_string())), ("xvfb".to_string(), (jobs(&["a", "b"]), "no display".to_string()))]);
+    let text = package_text(&packages).unwrap();
+    let rows: Vec<Vec<&str>> = text.lines().skip(2).map(|line| line.split_whitespace().collect()).collect();
+    assert_eq!(rows, [vec!["xvfb", "2", "no", "display"], vec!["gdb", "1", "it", "looks"]]);
 }
 
 #[test]
@@ -1285,11 +1287,11 @@ fn the_files_of_one_call_read_the_indexes_of_their_image_once() {
     let root = root_of("check-once");
     let base = mirror(&root, "amd64");
     let mut shared = Some(library(&root, &base).0);
-    let (catalogue, table) = (sample(), apt::Table::builtin());
+    let catalogue = sample();
     let report = of("      - run: sudo apt-get install -y curl libc6\n");
     assert!(!report.packages.is_empty());
     for file in 0..4 {
-        let summary = deep_apt(&mut shared, &report, &catalogue, &table, "ubuntu-22.04", false).unwrap_or_else(|e| panic!("file {file}: {e}"));
+        let summary = deep_apt(&mut shared, &report, &catalogue, "ubuntu-22.04", false).unwrap_or_else(|e| panic!("file {file}: {e}"));
         assert!(summary.packages.iter().any(|p| p.name == "curl"), "file {file}");
         assert!(summary.index.starts_with("Release "), "{}", summary.index);
     }

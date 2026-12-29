@@ -52,15 +52,15 @@ const WORKFLOW: &str = "name: t\non: push\njobs:\n  build:\n    runs-on: ubuntu-
 #[test]
 fn check_lists_what_a_job_would_use_and_what_is_still_without() {
     let (text, value) = section(WORKFLOW, 12);
-    assert!(text.starts_with("workarounds: 2 same, 0 approximated, 1 matched and not available yet; "), "{text}");
-    assert!(text.contains("apt-from-store (same)"), "{text}");
+    assert!(text.starts_with("workarounds: 1 same, 0 approximated, 2 matched and not available yet; "), "{text}");
+    assert!(text.contains("apt-from-store (not available yet)"), "{text}");
     assert!(text.contains("rustc-wrapper-cache (same)"), "{text}");
     assert!(text.contains("x-waits (not available yet)"), "{text}");
     assert!(!text.contains("rustc-readonly-check"), "the rustc of the store has the fix: {text}");
     assert!(text.contains("no workaround for weird-tool"), "{text}");
     assert!(!text.contains("quiet"), "a job with nothing to say is not listed: {text}");
-    assert_eq!(value["same"], 2);
-    assert_eq!(value["not_available"], 1);
+    assert_eq!(value["same"], 1);
+    assert_eq!(value["not_available"], 2);
     assert_eq!(value["jobs"].as_array().map(Vec::len), Some(1));
     assert!(value["steps_without"].as_u64().unwrap() >= 1);
 }
@@ -150,8 +150,8 @@ fn explain_reads_a_run_from_its_file_and_says_what_each_looks_for() {
     let args = |more: &[&str]| -> Vec<String> { more.iter().map(|s| s.to_string()).chain(["--runs".to_string(), root.display().to_string()]).collect() };
     let text = explain_text(&store, &args(&["r1-1"])).unwrap();
     assert!(text.starts_with("run r1-1: ran with 2 workarounds (1 same, 1 approximated)\n"), "{text}");
-    assert!(text.contains("apt-from-store (same): apt-get install of packages that are only tools or data"), "{text}");
-    assert!(text.contains("matched because: the program is apt-get or apt, with install, every package is a tool or data"), "{text}");
+    assert!(text.contains("apt-from-store (same): apt-get install of packages that the tool store has"), "{text}");
+    assert!(text.contains("matched because: the program is apt-get or apt, with install, every package is of the tool store or in every job"), "{text}");
     assert!(text.contains("x-gone-from-this-azci (approximate): this AzCI does not know the entry"), "{text}");
     assert!(text.contains("rustc-readonly-check (unavailable)"), "{text}");
     let json = explain_text(&store, &args(&["r1-1", "--json"])).unwrap();

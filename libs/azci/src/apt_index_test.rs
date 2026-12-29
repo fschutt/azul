@@ -237,15 +237,15 @@ fn summary() -> BTreeMap<String, Files> {
     read_contents_summary(CONTENTS.as_bytes()).unwrap()
 }
 
-fn deep<'a>(index: &'a Index, files: &'a BTreeMap<String, Files>, catalogue: &'a Catalogue, table: &'a Table) -> Deep<'a> {
-    Deep { index, files, catalogue, table, recommends: false }
+fn deep<'a>(index: &'a Index, files: &'a BTreeMap<String, Files>, catalogue: &'a Catalogue) -> Deep<'a> {
+    Deep { index, files, catalogue, recommends: false }
 }
 
 #[test]
 fn a_package_is_what_its_files_and_the_store_say() {
-    let (index, catalogue, table) = (index(), catalogue(), Table::builtin());
+    let (index, catalogue) = (index(), catalogue());
     let files = summary();
-    let deep = deep(&index, &files, &catalogue, &table);
+    let deep = deep(&index, &files, &catalogue);
     let role = |name: &str| deep.look(name).role;
     // git has a tool in the sample; the program of nativeapp has none
     assert_eq!(role("git"), Role::Store);
@@ -258,19 +258,16 @@ fn a_package_is_what_its_files_and_the_store_say() {
     assert_eq!(role("no-such"), Role::Unknown);
     let app = deep.look("nativeapp");
     assert_eq!((app.source.as_str(), app.missing.clone()), ("nativesrc", vec!["zzz-native-tool".to_string()]));
-    // the hand table stays beside what the files say
-    assert_eq!(deep.look("clang").table, Class::Toolchain);
     let mixed = deep.look("mixed");
     assert_eq!(mixed.in_store, 1);
     assert_eq!(mixed.missing, vec!["Xvfb-run-for-test".to_string()]);
-    assert_eq!(deep.look("libx11-dev").table, Class::Native);
 }
 
 #[test]
 fn a_metapackage_stands_for_what_it_depends_on() {
-    let (index, catalogue, table) = (index(), catalogue(), Table::builtin());
+    let (index, catalogue) = (index(), catalogue());
     let files = summary();
-    let deep = deep(&index, &files, &catalogue, &table);
+    let deep = deep(&index, &files, &catalogue);
     let meta = deep.look("build-essential");
     assert_eq!(meta.leaves, vec!["gcc".to_string(), "make".to_string()]);
 }
@@ -281,16 +278,16 @@ fn used(job: &str, package: &str) -> PackageUse {
         cell: job.to_string(),
         step: Some(0),
         package: package.to_string(),
-        dynamic: false,
+        word: Word::Name(None),
         recommends: false,
     }
 }
 
 #[test]
 fn jobs_are_sorted_by_what_their_packages_hold() {
-    let (index, catalogue, table) = (index(), catalogue(), Table::builtin());
+    let (index, catalogue) = (index(), catalogue());
     let files = summary();
-    let deep = deep(&index, &files, &catalogue, &table);
+    let deep = deep(&index, &files, &catalogue);
     let mut uses = vec![
         used("a", "git"),
         used("a", "fonts-dejavu-core"),
@@ -302,8 +299,8 @@ fn jobs_are_sorted_by_what_their_packages_hold() {
         used("e", "nativeapp"),
         used("f", "build-essential"),
     ];
-    uses.push(PackageUse { dynamic: true, package: "$LIST".to_string(), ..used("e", "x") });
-    uses.push(PackageUse { dynamic: true, package: "$LIST".to_string(), ..used("a", "x") });
+    uses.push(PackageUse { word: Word::MadeUp, package: "$LIST".to_string(), ..used("e", "x") });
+    uses.push(PackageUse { word: Word::Refused("no".to_string()), package: "-t".to_string(), ..used("a", "x") });
     let summary = DeepSummary::of(&deep, &uses, "ubuntu-22.04", "Release test");
     let standing = |job: &str| summary.jobs.iter().find(|j| j.job == job).unwrap().standing;
     // a list made up when the job runs hides nothing that is known to be native

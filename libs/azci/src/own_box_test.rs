@@ -13,6 +13,8 @@ fn a_label_of_github_names_the_release() {
 fn the_packages_of_the_steps_are_read_with_and_without_sudo() {
     let scripts = ["sudo apt-get update -qq || true && sudo apt-get install -y libv4l-dev fonts-dejavu-core", "command -v x || { apt-get install -y -q \"libxml2-utils\" $MORE; }", "echo apt-get install nothing", "cargo test"];
     assert_eq!(packages_in(scripts.into_iter()), ["fonts-dejavu-core", "libv4l-dev", "libxml2-utils"]);
+    // the box has the apt of Ubuntu, which knows more than a job in WASM can have
+    assert_eq!(packages_in(["apt-get install -y -t noble-backports git=1:2.* libc6:arm64 xvfb"].into_iter()), ["git", "libc6", "xvfb"]);
 }
 
 #[test]
