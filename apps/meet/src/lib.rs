@@ -313,7 +313,7 @@ use azul::{
 use azul_appkit::{
     azlin_config,
     l10n::{t, t_args, t_text, Arg, Phrase, Text},
-    one_program,
+    one_program, said,
     ui as kit,
 };
 use identity::Describe;
@@ -2299,7 +2299,10 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
         IrohEventKind::Ready => {
             eprintln!("[azmeet] {}: iroh endpoint ready", s.name);
             // For scripts: how another AzMeet calls this one directly (`direct_call.rs`).
-            println!("AZMEET_DIRECT_ADDRESS {}", event.text.as_str());
+            // The address names this computer's place in the network: no log has it.
+            if said::Reader::now() == said::Reader::Script {
+                println!("AZMEET_DIRECT_ADDRESS {}", event.text.as_str());
+            }
             if let Some(room) = s.room.as_mut() {
                 room.ticket = event.text.as_str().to_string();
             }

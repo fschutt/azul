@@ -56,7 +56,10 @@ use azul::{
     },
 };
 
-use azul_appkit::l10n::{label, t, t_args, t_label, Arg};
+use azul_appkit::{
+    l10n::{label, t, t_args, t_label, Arg},
+    said,
+};
 
 use crate::{
     compose::ComposeKind,
@@ -2846,6 +2849,11 @@ extern "C" fn download_thread(mut init: RefAny, _sender: ThreadSender, mut recei
     }
 }
 
+/// Why `address` was not loaded, for the log: the engine's words repeat the address, which stays out of a log ([`said::address`]).
+fn without_address(why: &azul::error::HttpError, address: &str) -> String {
+    format!("{why:?}").replace(address, &said::address(address))
+}
+
 /// A web font's bytes arrived (on the UI thread): counted against the mail's budget and
 /// registered for the app under the mail's own name of it - the mail's text is laid out in it
 /// at once (a WOFF or WOFF2 is unpacked by the registry).
@@ -2859,7 +2867,7 @@ extern "C" fn on_font_bytes(mut data: RefAny, mut info: CallbackInfo, result: Re
     let bytes = match answer.result {
         azul::error::ResultU8VecHttpError::Ok(bytes) => bytes.as_slice().to_vec(),
         azul::error::ResultU8VecHttpError::Err(e) => {
-            eprintln!("[azmail] font {} not downloaded: {e:?}", font.url);
+            eprintln!("[azmail] font {} not downloaded: {}", said::address(&font.url), without_address(&e, &font.url));
             return Update::DoNothing;
         }
     };
@@ -2873,14 +2881,14 @@ extern "C" fn on_font_bytes(mut data: RefAny, mut info: CallbackInfo, result: Re
             return Update::DoNothing;
         };
         if !open.budget.take(bytes.len()) {
-            eprintln!("[azmail] font {} left out ({} bytes)", font.url, bytes.len());
+            eprintln!("[azmail] font {} left out ({} bytes)", said::address(&font.url), bytes.len());
             return Update::DoNothing;
         }
         if info.register_font(font.family.as_str(), bytes) {
-            println!("AZMAIL_FONT_REGISTERED {}", font.family);
+            println!("AZMAIL_FONT_REGISTERED {}", said::words(&font.family));
             Update::RefreshDom
         } else {
-            eprintln!("[azmail] font {} is no font", font.url);
+            eprintln!("[azmail] font {} is no font", said::address(&font.url));
             Update::DoNothing
         }
     })
@@ -2900,7 +2908,7 @@ extern "C" fn on_sheet_bytes(mut data: RefAny, mut info: CallbackInfo, result: R
     let bytes = match answer.result {
         azul::error::ResultU8VecHttpError::Ok(bytes) => bytes.as_slice().to_vec(),
         azul::error::ResultU8VecHttpError::Err(e) => {
-            eprintln!("[azmail] style sheet {} not downloaded: {e:?}", sheet.url);
+            eprintln!("[azmail] style sheet {} not downloaded: {}", said::address(&sheet.url), without_address(&e, &sheet.url));
             return Update::DoNothing;
         }
     };
@@ -2917,7 +2925,7 @@ extern "C" fn on_sheet_bytes(mut data: RefAny, mut info: CallbackInfo, result: R
             return Update::DoNothing;
         };
         if !open.budget.take(bytes.len()) {
-            eprintln!("[azmail] style sheet {} left out ({} bytes)", sheet.url, bytes.len());
+            eprintln!("[azmail] style sheet {} left out ({} bytes)", said::address(&sheet.url), bytes.len());
             return Update::DoNothing;
         }
         open.sheets.retain(|(i, _)| *i != sheet.index);
@@ -2931,7 +2939,7 @@ extern "C" fn on_sheet_bytes(mut data: RefAny, mut info: CallbackInfo, result: R
                 sheets: open.sheets.iter().map(|(_, css)| css.clone()).collect(),
             },
         );
-        println!("AZMAIL_SHEET_APPLIED {}", sheet.url);
+        println!("AZMAIL_SHEET_APPLIED {}", said::address(&sheet.url));
         let new_fonts: Vec<(String, String)> = pictures::font_list(&sanitized)
             .into_iter()
             .filter(|(_, url)| !open.fonts_asked.contains(url))
@@ -2972,7 +2980,7 @@ extern "C" fn on_picture_bytes(mut data: RefAny, mut info: CallbackInfo, result:
     let bytes = match answer.result {
         azul::error::ResultU8VecHttpError::Ok(bytes) => bytes.as_slice().to_vec(),
         azul::error::ResultU8VecHttpError::Err(e) => {
-            eprintln!("[azmail] picture {} not downloaded: {e:?}", picture.url);
+            eprintln!("[azmail] picture {} not downloaded: {}", said::address(&picture.url), without_address(&e, &picture.url));
             return Update::DoNothing;
         }
     };
@@ -2994,7 +3002,7 @@ extern "C" fn on_picture_bytes(mut data: RefAny, mut info: CallbackInfo, result:
                     info.remove_thread(thread);
                 }
             }
-            eprintln!("[azmail] picture {} left out ({len} bytes)", picture.url);
+            eprintln!("[azmail] picture {} left out ({len} bytes)", said::address(&picture.url));
             return Update::DoNothing;
         }
         let (folder, uid) = (open.folder.clone(), open.entry.uid);
@@ -3040,7 +3048,7 @@ extern "C" fn decode_thread(mut init: RefAny, mut sender: ThreadSender, mut rece
         let image = match RawImage::decode_image_bytes_any(U8VecRef::from(bytes.as_slice())) {
             ResultRawImageDecodeImageError::Ok(image) => image,
             ResultRawImageDecodeImageError::Err(e) => {
-                eprintln!("[azmail] picture {key} not decoded: {e:?}");
+                eprintln!("[azmail] picture {} not decoded: {e:?}", said::address(&key));
                 continue;
             }
         };
@@ -3081,7 +3089,7 @@ extern "C" fn on_picture_decoded(mut app: RefAny, mut payload: RefAny, mut info:
     let image = std::mem::replace(&mut decoded.image, RawImage::empty());
     match ImageRef::create_rawimage(image).into_option() {
         Some(image) => {
-            println!("AZMAIL_PICTURE_SHOWN {}", decoded.key);
+            println!("AZMAIL_PICTURE_SHOWN {}", said::address(&decoded.key));
             info.add_image_to_cache(decoded.key.as_str(), image);
             Update::RefreshDom
         }

@@ -820,8 +820,9 @@ pub(crate) fn apply_chat_changes(
 ) -> (Update, Option<HttpJob>) {
     for m in &changes.arrived {
         let name = member_name(&m.name);
-        println!("AZMEET_CHAT {name}: {}", m.text);
-        eprintln!("[azmeet] {}: chat from {name}: {}", s.name, m.text);
+        let text = said::words(&m.text);
+        println!("AZMEET_CHAT {name}: {text}");
+        eprintln!("[azmeet] {}: chat from {name}: {text}", s.name);
     }
     for k in &changes.keys {
         let by = if k.made_here {
@@ -1179,7 +1180,7 @@ pub(crate) fn enter_room(
     let room = s.room.as_mut()?;
     room.enter(found);
     println!("AZMEET_ROOM {}", room.room_id);
-    println!("AZMEET_LINK {}", room.link);
+    println!("AZMEET_LINK {}", said::link(&room.link));
     if !room.code.is_empty() {
         println!("AZMEET_CODE {}", room.code);
     }
@@ -1513,7 +1514,7 @@ pub(crate) fn open_local_meeting(s: &mut MeetState, notice: Text) -> Update {
         invite_key: None,
         invite: None,
     };
-    println!("AZMEET_WAITING {}", found.link);
+    println!("AZMEET_WAITING {}", said::link(&found.link));
     eprintln!(
         "[azmeet] {}: meeting {} made here: no meetings service answers at {}",
         s.name, found.code, room.worker

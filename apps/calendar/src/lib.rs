@@ -158,6 +158,7 @@ use azul_appkit::{
     args::{AppSpec, LanguagePref},
     at_login,
     login_item::Names,
+    said,
     shared_folder::SharedFolder,
     ui as kit, AboutInfo,
 };
@@ -566,9 +567,9 @@ impl CalState {
         let path = self.data_dir.join(&key);
         self.announce_on_landing(&key, format!("AZCAL_SAVED {}", path.display()));
         if let Some(m) = &event.meeting {
-            println!("AZCAL_LINK {}", m.link);
+            println!("AZCAL_LINK {}", said::link(&m.link));
         }
-        eprintln!("[azcalendar] \"{}\" goes to {key}", event.title);
+        eprintln!("[azcalendar] {} goes to {key}", said::words(&event.title));
         self.ringer.dirty = true;
         match self.event_index(&event.id) {
             Some(i) => self.events[i] = event,
@@ -1243,7 +1244,9 @@ pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny
     for job in jobs {
         eprintln!(
             "[azcalendar] registering azlin://meet/{} with {}: {}",
-            job.room_id, job.server, job.body
+            job.room_id,
+            job.server,
+            said::words(&job.body)
         );
         s.syncing.insert(job.event_id.clone());
         let init = RefAny::new(SyncInit {
@@ -1387,6 +1390,7 @@ extern "C" fn on_registered(mut data: RefAny, _info: CallbackInfo, result: RefAn
             // registering is idempotent.
             let event = event.clone();
             let key = event::object_key(&event.id);
+            let link = said::link(&link);
             eprintln!("[azcalendar] {server} registered {link}; {key} is rewritten");
             let _ = s.store_event(event);
             s.announce_on_landing(&key, format!("AZCAL_SYNCED {link}"));
@@ -1562,14 +1566,14 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
     if ui_frame::phone_now(s) {
         let opened = azul_appkit::files::open_link(&meet.link).is_ok();
         if opened {
-            eprintln!("[azcalendar] the system opens {}", meet.link);
+            eprintln!("[azcalendar] the system opens {}", said::link(&meet.link));
             s.notice = l10n::say(
                 "azcalendar-opening-azmeet",
                 &[("title", azul_appkit::l10n::Arg::from(&title))],
             );
         } else {
             copy_text(info, &meet.link);
-            eprintln!("[azcalendar] no app opened {}; link copied", meet.link);
+            eprintln!("[azcalendar] no app opened {}; link copied", said::link(&meet.link));
             s.notice = l10n::say(
                 "azcalendar-azmeet-not-started",
                 &[
@@ -1610,7 +1614,7 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
             println!("AZCAL_JOIN_PID {}", child.id());
             eprintln!(
                 "[azcalendar] AzMeet joins {} (pid {})",
-                meet.link,
+                said::link(&meet.link),
                 child.id()
             );
             s.notice = l10n::say(
