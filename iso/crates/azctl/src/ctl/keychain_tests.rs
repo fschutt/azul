@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use azlin_proto::placement::fixture;
+use azlin_proto::placement::sign::MapKeyCard;
+
 use super::*;
 
 /// What a locked keychain answers a read with (the double's [`Counting::lock_up`]).
@@ -258,11 +261,8 @@ fn a_plain_secret_is_read_without_asking() {
 fn the_public_halves_are_kept_beside_the_keys_and_read_without_asking() {
     let (store, k) = keyring();
     k.set("trial/token-master", MASTERS).unwrap();
-    k.set(
-        "trial/map-key",
-        "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
-    )
-    .unwrap();
+    k.set("trial/map-key", &fixture::map_key(0).entry())
+        .unwrap();
     k.set(
         "trial/jwt-seed",
         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -287,9 +287,8 @@ fn the_public_halves_are_kept_beside_the_keys_and_read_without_asking() {
         (masters[1].gen, masters[1].pubkey.clone()),
         (1, held[1].public_b64())
     );
-    let map =
-        azlin_proto::master::Pin::parse_anchor(&fresh.public("trial/map-key").unwrap()).unwrap();
-    assert_eq!(map.gen, 0);
+    let map = MapKeyCard::parse(&fresh.public("trial/map-key").unwrap()).unwrap();
+    assert_eq!(map, fixture::map_key(0).card());
     assert!(fresh.public("trial/jwt-seed").is_some());
     assert!(fresh.public("trial/token-master-next").is_none());
     assert_eq!(store.confirms(), 0, "a public half asks nobody");
@@ -338,11 +337,8 @@ fn reading_checks_with_public_halves_and_only_signing_unlocks() {
     let store = Arc::new(Counting::default());
     let k = Arc::new(Keyring::new(store.clone()));
     k.set("trial/token-master", MASTERS).unwrap();
-    k.set(
-        "trial/map-key",
-        "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
-    )
-    .unwrap();
+    k.set("trial/map-key", &fixture::map_key(0).entry())
+        .unwrap();
     k.set(
         "trial/jwt-seed",
         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -358,7 +354,7 @@ fn reading_checks_with_public_halves_and_only_signing_unlocks() {
     let (newest, next) = ctl.master_pins();
     assert_eq!(newest.map(|p| p.gen), Some(2));
     assert!(next.is_none());
-    let _ = super::super::map::own_trust("trial", &[]);
+    assert!(super::super::map::own_root("trial").is_ok());
     assert!(public(&super::super::config::secret_name("trial", "jwt-seed")).is_some());
     assert_eq!(store.confirms(), 0, "reading asked the owner");
     assert_eq!(store.signing_reads(), 0, "reading read a signing key");

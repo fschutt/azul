@@ -27,9 +27,12 @@ use azlin_proto::ingest::AckCheck;
 use azlin_proto::master::Trust;
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{
-    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Rule, Server, ServerId,
+    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, Rule, Server, ServerId, ServerState,
+    VoterCount,
 };
-use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow};
+use azlin_proto::placement::names::{LinkId, MapHash, RootId};
+use azlin_proto::placement::rows::POLL_ROWS;
+use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, RootKey};
 use azlin_proto::placement::{pg_of, Placer, DATA_SHARDS, SHARDS};
 use azlin_proto::raft::ChunkRef;
 use azlin_proto::receipt::Receipt;
@@ -363,7 +366,7 @@ struct Sim {
     trust: Trust,
     operator_key: MapKey,
     /// The operator's chain: epoch -> (hash, map).
-    chain: BTreeMap<u64, (String, ClusterMap)>,
+    chain: BTreeMap<u64, (MapHash, ClusterMap)>,
     /// One-way cuts until a time.
     cuts: BTreeMap<(Node, Node), Ms>,
     jitter_until: Ms,
@@ -397,14 +400,20 @@ struct Sim {
 }
 
 /// The simulated map of a stage, with each server's key.
-fn stage_map(stage: u8, keys: &BTreeMap<ServerId, SigningKey>) -> ClusterMap {
+fn stage_map(stage: u8, root: RootId, keys: &BTreeMap<ServerId, SigningKey>) -> ClusterMap {
     let (n_dc, n_srv, rule) = match stage {
         0 => (1, 1, Rule::ONE_SERVER),
         1 => (3, 1, Rule::THREE_DCS_ONE_SERVER),
         2 => (3, 2, Rule::THREE_DCS_TWO_SERVERS),
         _ => (3, 3, Rule::THREE_DCS),
     };
-    let mut m = ClusterMap::first(CLUSTER, rule, T0);
+    let mut m = ClusterMap::first(Founding {
+        cluster: CLUSTER,
+        operator: "the simulator",
+        root,
+        rule,
+        created_at: T0,
+    });
     let mut sid = 0;
     let mut kid = 0;
     for d in 1..=n_dc {
@@ -423,10 +432,11 @@ fn stage_map(stage: u8, keys: &BTreeMap<ServerId, SigningKey>) -> ClusterMap {
                 id: sid,
                 dc: d,
                 name: format!("s{sid}"),
+                link: LinkId::from_bytes(azul_crypto::hash::sha384(pubkey.as_bytes())),
                 sign_pubkey: pubkey,
-                state: Default::default(),
+                state: ServerState::Member,
                 cluster_addr: format!("10.0.{d}.{sid}:7000"),
-                public_url: String::new(),
+                udp: Vec::new(),
             });
             for _ in 0..12 {
                 kid += 1;
@@ -441,11 +451,11 @@ fn stage_map(stage: u8, keys: &BTreeMap<ServerId, SigningKey>) -> ClusterMap {
             }
         }
     }
-    m.meta_voters = m
-        .dcs
-        .iter()
-        .filter_map(|d| m.servers.iter().find(|s| s.dc == d.id).map(|s| s.id))
-        .collect();
+    // one in each datacenter ([`ClusterMap::voting`])
+    m.voters = match stage {
+        0 => VoterCount::One,
+        _ => VoterCount::Three,
+    };
     m
 }
 
@@ -568,14 +578,13 @@ impl Sim {
         for sid in 1..=stage_servers(o.stage) {
             keys.insert(sid, SigningKey::from_bytes(&seed32(&mut rng)));
         }
-        let map = stage_map(o.stage, &keys);
-        let operator_key = MapKey::from_seed(0, seed32(&mut rng));
-        let trust = sign::key_trust(
-            &[operator_key.pin(0)],
-            &[],
-            &[operator_key.root_row(T0)],
-            false,
-        );
+        let root = RootKey::from_seed(&[1; 32]).expect("the root key");
+        let map = stage_map(o.stage, root.id(), &keys);
+        let operator_key = MapKey::from_seed(0, root.id(), &seed32(&mut rng)).expect("the map key");
+        let vouched = root
+            .vouch(&operator_key, T0)
+            .expect("the root's word for the map key");
+        let trust = sign::key_trust(Some(&root.id()), &[], &[vouched]);
         let mut servers = BTreeMap::new();
         for s in &map.servers {
             let Some(key) = keys.get(&s.id).cloned() else {
@@ -701,9 +710,8 @@ impl Sim {
 
     fn leader(&self) -> Option<ServerId> {
         self.current()
-            .meta_voters
-            .iter()
-            .copied()
+            .voting()
+            .into_iter()
             .find(|v| self.server_up(*v))
     }
 
@@ -779,8 +787,7 @@ impl Sim {
     fn publish(&mut self, map: ClusterMap) {
         match self.operator_key.sign(&map) {
             Ok(row) => {
-                self.chain
-                    .insert(map.epoch, (row.hash.trim().to_ascii_lowercase(), map));
+                self.chain.insert(map.epoch, (row.hash_of_body(), map));
                 self.rows.push(row);
             }
             Err(e) => self
@@ -814,12 +821,12 @@ impl Sim {
         let now = self.clock(sid);
         let held = self.servers.get(&sid).and_then(|s| s.held.clone());
         // a node reads only the newest rows of each poll, as production does
-        let from = self.rows.len().saturating_sub(sign::POLL_ROWS);
+        let from = self.rows.len().saturating_sub(POLL_ROWS);
         let rows = self.rows.get(from..).unwrap_or_default();
         let out = sign::accept(&self.trust, held.as_ref(), CLUSTER, rows, now);
         self.report.refused_maps += out.refused.len() as u64;
         if let Some((row, map)) = out.take {
-            let hash = row.hash.trim().to_ascii_lowercase();
+            let hash = row.hash_of_body();
             if self
                 .chain
                 .get(&row.epoch)
@@ -828,8 +835,7 @@ impl Sim {
             {
                 self.report.problems.push(format!(
                     "server {sid} took epoch {} with hash {}, not the operator's",
-                    row.epoch,
-                    hash.get(..12).unwrap_or("")
+                    row.epoch, hash
                 ));
             }
             if held.as_ref().is_some_and(|h| h.epoch >= row.epoch) {
@@ -840,12 +846,7 @@ impl Sim {
                 ));
             }
             if let Some(s) = self.servers.get_mut(&sid) {
-                s.held = Some(MapMemory {
-                    cluster: row.cluster.clone(),
-                    epoch: row.epoch,
-                    hash,
-                    key_gen: None,
-                });
+                s.held = Some(MapMemory::of(&row, &map));
                 s.map = map;
             }
             self.trace("map", u64::from(sid), row.epoch);
@@ -1418,7 +1419,7 @@ impl Sim {
                     *per_dc.entry(dc).or_default() += 1;
                 }
             }
-            if per_dc.values().any(|n| *n > current.rule.max_per_dc)
+            if per_dc.values().any(|n| *n > current.rule().max_per_dc)
                 && self.report.problems.len() < 40
             {
                 self.report.problems.push(format!(
@@ -1908,7 +1909,9 @@ impl Sim {
                 for c in rogue_seed.chunks_mut(8) {
                     c.copy_from_slice(&self.rng.next().to_le_bytes());
                 }
-                let rogue = MapKey::from_seed(0, rogue_seed);
+                // it says that it is of the cluster's root key, which never vouched for it
+                let rogue =
+                    MapKey::from_seed(0, self.operator_key.root(), &rogue_seed).expect("a map key");
                 let mut forged = self.current().successor(T0 + (self.now / SEC) as i64);
                 if let Some(k) = forged.disks.first_mut() {
                     k.state = DiskState::Out;
@@ -2105,7 +2108,7 @@ impl Sim {
         self.rows.retain(|r| {
             chain
                 .get(&r.epoch)
-                .is_some_and(|(hash, _)| *hash == r.hash.trim().to_ascii_lowercase())
+                .is_some_and(|(hash, _)| *hash == r.hash_of_body())
         });
         self.cuts.clear();
         self.jitter_until = 0;

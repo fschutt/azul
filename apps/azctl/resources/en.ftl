@@ -860,6 +860,13 @@ azctl-mapedit-preview = Preview the change
 azctl-mapedit-preview-tip = Works out what publishing your changes would move, how long it would take and what the cluster survives before, during and after
 azctl-mapedit-change-first = Publish the first map of cluster { $cluster }, placing by: { $rule }
 azctl-mapedit-change-rule = Placement rule: { $from } → { $to }
+azctl-mapedit-change-operator = Operator: { $from } → { $to }
+azctl-mapedit-change-voters = { $count ->
+    [one] One server votes: { $servers }
+   *[other] { $count } servers vote: { $servers }
+}
+azctl-mapedit-change-seeds = Apps ask first: { $servers }
+azctl-mapedit-change-address = New name or address: server { $name }
 azctl-mapedit-change-dc = Add datacenter { $name }
 azctl-mapedit-change-dc-metro = Add datacenter { $name } in { $metro }
 azctl-mapedit-change-server = { $disks ->

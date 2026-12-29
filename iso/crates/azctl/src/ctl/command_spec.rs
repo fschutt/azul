@@ -314,6 +314,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("test kernel"),
     #[cfg(feature = "dev")] // as the command itself: AzCtl for a customer has no simulation in it
     local("test sim"),
+    #[cfg(feature = "dev")]
+    local("test native"),
+    #[cfg(feature = "dev")]
+    local("test native-device"),
     local("build"),
     local("build fetch"),
     read("build check-inputs"),
@@ -347,6 +351,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("map show"),
     local("map init").on(MAP),
     local("map rule").on(MAP),
+    local("map operator").on(MAP),
+    local("map voters").on(MAP),
     local("map dc-add").on(MAP),
     read("map plan"),
     change("map apply").on(MAP).plan(),

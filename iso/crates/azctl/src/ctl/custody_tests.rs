@@ -10,6 +10,7 @@ use azlin_proto::args;
 use azlin_proto::keys::{BoxKey, Seed};
 use azlin_proto::master::{GenerationRow, MasterKey};
 use azlin_proto::node_toml::{Dev, Ports};
+use azlin_proto::placement::fixture;
 use azlin_proto::rowsig;
 
 use super::super::config::secret_name;
@@ -722,23 +723,43 @@ fn x_delta_ops_cmd_25_the_map_key_is_not_made_over_one_that_did_not_read() {
     with_keys_db_no_burst(never(), |ctl, store| async move {
         ctl.apply_schema().await.unwrap();
         let name = secret_name("trial", "map-key");
-        let (first, made) = super::super::map::key_init(&ctl, "trial").await.unwrap();
+        let (first, made) = super::super::map::key_init_with(
+            &ctl,
+            "trial",
+            super::super::map::Root::Open(&fixture::root()),
+        )
+        .await
+        .unwrap();
         assert!(made);
         let kept = store.held(&name).expect("stored");
         store.lock_up_item(Some(&name));
-        let e = super::super::map::key_init(&ctl, "trial")
-            .await
-            .expect_err("X-DELTA-OPS-CMD-25: a map key that did not read was taken for none");
+        let e = super::super::map::key_init_with(
+            &ctl,
+            "trial",
+            super::super::map::Root::Open(&fixture::root()),
+        )
+        .await
+        .expect_err("X-DELTA-OPS-CMD-25: a map key that did not read was taken for none");
         assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
-        let e = super::super::map::key_rotate(&ctl, "trial")
-            .await
-            .expect_err("a rotation of a key that did not read");
+        let e = super::super::map::key_rotate_with(
+            &ctl,
+            "trial",
+            super::super::map::Root::Open(&fixture::root()),
+        )
+        .await
+        .expect_err("a rotation of a key that did not read");
         assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
         store.lock_up_item(None);
         assert_eq!(store.held(&name).as_deref(), Some(kept.as_str()));
-        let (again, made) = super::super::map::key_init(&ctl, "trial").await.unwrap();
+        let (again, made) = super::super::map::key_init_with(
+            &ctl,
+            "trial",
+            super::super::map::Root::Open(&fixture::root()),
+        )
+        .await
+        .unwrap();
         assert!(!made);
-        assert_eq!(again.public_b64(), first.public_b64());
+        assert_eq!(again.card(), first.card());
     });
 }
 
@@ -1852,7 +1873,7 @@ fn method_call(t: &[Tok], name: &str) -> bool {
 /// `set_if_absent`, `update_required`, the seal's `put`, `create` and `replace`, the rotation's
 /// `keep`, a node's `set_pending`) and reads what is stored LENIENTLY - `keychain::get`, its new
 /// name `keychain::get_lenient`, `keychain::public`, `secrets::get`, a bare `get(`, the wrappers
-/// that fold a failed read into none (`map_key`, `own_anchor`, `jwt_seed`, `pending_token`,
+/// that fold a failed read into none (`map_key`, `own_card`, `jwt_seed`, `pending_token`,
 /// `.token_master_next()`): the shape of every creator that made a key over one it could not read
 /// (X-DELTA-OPS-CMD-25; the admin token a node rotation mints is one, WO-8). A creator reads with
 /// `keychain::read` / `keychain::seen` / `secrets::read` / `pending_token_read` and matches Absent,
@@ -1889,7 +1910,7 @@ fn creators_on_lenient_reads(code: &str) -> Vec<usize> {
             || path_call(body, "secrets", "get")
             || free_call(body, "get")
             || calls(body, "map_key")
-            || calls(body, "own_anchor")
+            || calls(body, "own_card")
             || calls(body, "jwt_seed")
             || calls(body, "pending_token")
             || method_call(body, "token_master_next");

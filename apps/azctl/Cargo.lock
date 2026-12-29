@@ -546,6 +546,7 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "azlin-run-program",
+ "azlin-space-log",
  "azlin-tax",
  "azlin-token",
  "azlin-wire",

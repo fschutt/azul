@@ -8252,6 +8252,12 @@ async fn published_map(r: &Run<'_>) -> Result<(MapRow, ClusterMap, MapKey), Stri
     Ok((row, map, key))
 }
 
+/// `map` signed by a key that says it is of the cluster's root key, which never vouched for it.
+fn signed_by_a_stranger(key: &MapKey, map: &ClusterMap) -> Result<MapRow, String> {
+    let stranger = MapKey::generate(key.gen, key.root()).map_err(|e| e.to_string())?;
+    stranger.sign(map).map_err(|e| e.to_string())
+}
+
 /// Waits until every node holds `epoch` with `hash`; with `hold`, checks that they still do
 /// after that long instead.
 async fn nodes_hold(
@@ -8613,12 +8619,11 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
             }
         }
         "forged-map-wrong-clock" => {
-            let rogue = MapKey::generate(key.gen);
             let forged = map.successor(now);
-            let signed = match rogue.sign(&forged) {
+            let signed = match signed_by_a_stranger(&key, &forged) {
                 Ok(s) => s,
                 Err(e) => {
-                    suite.add("a forged next epoch", started, Err(e.to_string()));
+                    suite.add("a forged next epoch", started, Err(e));
                     return;
                 }
             };
@@ -8667,12 +8672,11 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
             }
         }
         _ => {
-            let rogue = MapKey::generate(key.gen);
             let forged = map.successor(now);
-            let signed = match rogue.sign(&forged) {
+            let signed = match signed_by_a_stranger(&key, &forged) {
                 Ok(s) => s,
                 Err(e) => {
-                    suite.add("a forged next epoch", started, Err(e.to_string()));
+                    suite.add("a forged next epoch", started, Err(e));
                     return;
                 }
             };

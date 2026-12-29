@@ -109,22 +109,42 @@ fn the_first_map_of_the_cluster_lists_every_server_with_its_disks_and_one_piece_
             )
         })
         .collect();
-    let m = first_map_of("eu1", DEV_DC, shape.rule(), 1_700_000_000, 64, servers).unwrap();
+    let root = fixture::root().id();
+    let m = first_map_of(
+        "eu1",
+        DEV_DC,
+        root,
+        shape.rule(),
+        1_700_000_000,
+        64,
+        servers,
+    )
+    .unwrap();
     m.validate().expect("a map nodes take");
     assert_eq!(m.epoch, 1);
     assert_eq!(m.servers.len(), 6);
     assert_eq!(m.disks.len(), 12);
     assert!(m.disks.iter().all(|d| d.state == DiskState::In));
-    assert_eq!(m.rule.max_per_server, 1, "one piece of a chunk per server");
+    assert_eq!(
+        m.rule().max_per_server,
+        1,
+        "one piece of a chunk per server"
+    );
+    assert_eq!(
+        (m.root, m.voters),
+        (root, VoterCount::Five),
+        "of six servers"
+    );
     assert!(m
         .servers
         .iter()
         .all(|s| m.dc(s.dc).is_some_and(|d| d.name == DEV_DC)));
     let one = vec![(server(1, 0), (0..12).map(|i| format!("t{i}")).collect())];
-    let s0 = first_map_of("eu1", DEV_DC, Rule::ONE_SERVER, 1_700_000_000, 64, one).unwrap();
+    let rule = Rule::ONE_SERVER;
+    let s0 = first_map_of("eu1", DEV_DC, root, rule, 1_700_000_000, 64, one).unwrap();
     assert_eq!(
-        (s0.servers.len(), s0.disks.len(), s0.rule),
-        (1, 12, Rule::ONE_SERVER),
+        (s0.servers.len(), s0.disks.len(), s0.rule(), s0.voters),
+        (1, 12, rule, VoterCount::One),
         "stage 0"
     );
 }
@@ -380,7 +400,8 @@ fn the_plan_of_a_preset_names_it_and_the_memory_it_needs() {
 
 use std::path::{Path, PathBuf};
 
-use azlin_proto::placement::map::{ClusterMap, DcId, Disk, DiskState, Rule, Server};
+use azlin_proto::placement::fixture;
+use azlin_proto::placement::map::{ClusterMap, DcId, Disk, DiskState, Rule, Server, VoterCount};
 
 use crate::ctl::out::kind_of;
 
@@ -404,19 +425,15 @@ fn running(mode: &str, store: &str, hotplug: bool) -> DevJson {
 
 fn server(id: u32, dc: DcId) -> Server {
     Server {
-        id,
-        dc,
         name: format!("n{id}"),
-        sign_pubkey: format!("key-{id}"),
-        state: Default::default(),
         cluster_addr: format!("127.0.0.1:{}", 17_000 + id),
-        public_url: String::new(),
+        ..fixture::server(id, dc)
     }
 }
 
 /// Stage 0's first map: server 1 with `disks` disks in, tagged `tag-<i>`.
 fn stage0_map(disks: u32) -> ClusterMap {
-    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 1_700_000_000);
+    let mut m = fixture::first("eu1", Rule::ONE_SERVER, 1_700_000_000);
     let dc = crate::ctl::map::ensure_dc(&mut m, "dev1", "dev");
     m.servers.push(server(1, dc));
     for i in 0..disks {
@@ -569,7 +586,7 @@ fn the_next_epoch_takes_the_new_disk_in_at_full_weight() {
     let m = stage0_map(12);
     let next = with_disk(&m, 1, "tag-new", 16_000, 1_700_000_100).unwrap();
     assert_eq!(next.epoch, m.epoch + 1);
-    assert_eq!(next.prev, azlin_proto::placement::sign::map_hash_hex(&m));
+    assert_eq!(next.prev, azlin_proto::placement::sign::map_hash(&m));
     let d = next.disks.last().unwrap();
     assert_eq!(
         (d.id, d.server, d.tag.as_str(), d.state, d.weight_milli),
@@ -591,7 +608,15 @@ fn the_next_epoch_takes_the_new_disk_in_at_full_weight() {
 fn a_server_joins_the_next_epoch_with_its_disks_in() {
     let m = stage0_map(12);
     let tags: Vec<String> = (0..12).map(|i| format!("s2-{i}")).collect();
-    let next = with_server(&m, "dev1", |dc| server(2, dc), &tags, 16_000, 1_700_000_100).unwrap();
+    let next = with_server(
+        &m,
+        "dev1",
+        |dc| Ok(server(2, dc)),
+        &tags,
+        16_000,
+        1_700_000_100,
+    )
+    .unwrap();
     assert_eq!(next.epoch, m.epoch + 1);
     assert_eq!(next.servers.len(), 2);
     assert_eq!(
@@ -606,11 +631,12 @@ fn a_server_joins_the_next_epoch_with_its_disks_in() {
         12
     );
     assert_eq!(
-        next.rule, m.rule,
+        next.rule(),
+        m.rule(),
         "the rule stays: a group's six shards may spread over both"
     );
     assert!(next.validate().is_ok(), "{:?}", next.validate());
-    let again = with_server(&next, "dev1", |dc| server(2, dc), &tags, 16_000, 0).unwrap_err();
+    let again = with_server(&next, "dev1", |dc| Ok(server(2, dc)), &tags, 16_000, 0).unwrap_err();
     assert_eq!(kind_of(&again), "refused", "a server joins once");
 }
 

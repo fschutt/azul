@@ -1,14 +1,24 @@
 use azlin_contract::PriceLadder;
-use azlin_proto::keys::ed;
-use azlin_proto::placement::sign::{key_trust, MapKey};
+use azlin_proto::placement::fixture;
+use azlin_proto::placement::sign::{check_signature, key_trust, MapKey, MapTrust, Purpose};
 use azlin_proto::prices::{self, Capacity, Sold};
 
 use super::*;
 
 const T0: i64 = 1_791_255_600;
 
+/// The operator's map key, which signs the price lists too.
 fn key() -> MapKey {
-    MapKey::from_seed(4, [9; 32])
+    fixture::map_key(4)
+}
+
+/// The operator's root vouches for [`key`].
+fn trust() -> MapTrust {
+    key_trust(
+        Some(&fixture::root().id()),
+        &[],
+        &[fixture::vouched(&key(), T0 - 1)],
+    )
 }
 
 /// Every seed as a signed version, with frozen prices in another currency where it is one in euros.
@@ -38,26 +48,26 @@ fn app_reads(row: &SignedLadderWire) -> PriceLadder {
 #[test]
 fn the_app_checks_the_bytes_the_operator_signed() {
     let key = key();
-    let public = key
-        .anchor()
-        .split_once(':')
-        .map(|(_, key)| key.to_string())
-        .expect("an anchor");
     for ladder in ladders() {
         let row = prices::sign_ladder(&key, &ladder, T0).expect("signs");
-        let (book, refused) = Book::from_rows(
-            &key_trust(&[], &[], &[key.root_row(0)], true),
-            &[row.clone()],
-            &[],
-            T0,
-        );
+        let (book, refused) = Book::from_rows(&trust(), &[row.clone()], &[], T0);
         assert!(refused.is_empty(), "{refused:?}");
         let signed = signed_rows(&book, &[row]);
         let wire = &signed[&ladder.version];
         assert_eq!(wire.key_gen, 4);
         let read = app_reads(wire);
         assert_eq!(read.canonical(), signed_bytes(&ladder), "{}", ladder.name);
-        assert!(ed::verify_b64(&public, &read.canonical(), &wire.sig).is_ok());
+        assert_eq!(
+            check_signature(
+                &trust(),
+                Purpose::Document,
+                wire.key_gen,
+                &read.canonical(),
+                &wire.sig,
+                T0
+            ),
+            Ok(())
+        );
     }
 }
 
@@ -128,11 +138,12 @@ fn what_is_offered_is_what_was_signed() {
 #[test]
 fn a_refused_row_is_not_handed_on() {
     let key = key();
-    let trust = key_trust(&[], &[], &[key.root_row(0)], true);
+    let trust = trust();
     let good = prices::sign_ladder(&key, &ladders()[0], T0).unwrap();
+    let stranger = MapKey::generate(4, fixture::root().id()).unwrap();
     let mut second = ladders()[0].clone();
     second.version = 2;
-    let forged = prices::sign_ladder(&MapKey::from_seed(4, [8; 32]), &second, T0).unwrap();
+    let forged = prices::sign_ladder(&stranger, &second, T0).unwrap();
     second.version = 3;
     let mut unsigned = prices::sign_ladder(&key, &second, T0).unwrap();
     unsigned.sig = None;
@@ -153,7 +164,7 @@ fn a_refused_row_is_not_handed_on() {
 #[test]
 fn an_announced_price_comes_with_its_signature() {
     let key = key();
-    let trust = key_trust(&[], &[], &[key.root_row(0)], true);
+    let trust = trust();
     let first = ladders()[0].clone();
     let mut next = first.clone();
     next.version = 2;

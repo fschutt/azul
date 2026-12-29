@@ -330,7 +330,9 @@ fn public_name(name: &str) -> String {
 }
 
 /// The public half of the signing key `name` holding `value`: `g<N>:<public key>` anchors
-/// (newest first for the token master's generations), or the JWT seed's public key.
+/// (newest first for the token master's generations), the names of a map key and its root key
+/// ([`azlin_proto::placement::sign::MapKeyCard`]; the public key itself is longer than some key
+/// stores take), or the JWT seed's public key.
 fn public_half(name: &str, value: &str) -> Option<String> {
     use azlin_proto::master::MasterKey;
     match leaf(name) {
@@ -345,7 +347,7 @@ fn public_half(name: &str, value: &str) -> Option<String> {
         name if name == "map-key" || name.starts_with("map-key-g") => {
             azlin_proto::placement::sign::MapKey::from_entry(value)
                 .ok()
-                .map(|k| k.anchor())
+                .map(|k| k.card().to_string())
         }
         "jwt-seed" => azlin_proto::keys::Seed::from_b64(value)
             .ok()

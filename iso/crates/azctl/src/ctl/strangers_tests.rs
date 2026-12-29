@@ -28,10 +28,10 @@ fn only_a_row_that_somebody_else_wrote_is_deleted() {
 }
 
 #[test]
-fn only_a_row_with_our_signature_is_taken_back() {
+fn only_an_older_row_of_a_server_of_ours_is_taken_back() {
     for knows in [true, false] {
         let taken = ALL.map(|why| takes(Step::TakeBack, &row(why), knows));
-        assert_eq!(taken, [false, false, false, true, true]);
+        assert_eq!(taken, [false, false, false, false, true]);
         assert_eq!(
             ALL.map(|why| takes(Step::List, &row(why), knows)),
             [false; 5]

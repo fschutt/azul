@@ -210,10 +210,11 @@ pub struct DiskDoc {
 }
 
 fn rule_doc(m: &ClusterMap) -> RuleDoc {
+    let rule = m.rule();
     RuleDoc {
-        name: m.rule.name().to_string(),
-        max_per_dc: m.rule.max_per_dc,
-        max_per_server: m.rule.max_per_server,
+        name: rule.name().to_string(),
+        max_per_dc: rule.max_per_dc,
+        max_per_server: rule.max_per_server,
     }
 }
 

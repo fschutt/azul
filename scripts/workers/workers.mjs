@@ -101,7 +101,7 @@ export const WORKERS = {
     noRelease: true,
     bindings: ["RATE_STRICT", "RATE_GRANT", "DRIVE_MAC_REQUIRED", "PROVIDERS"],
     // What makes it a trial. Another value in wrangler.toml stops the deploy.
-    must: { PROVIDERS: "", DEV: "0", DRIVE_MAC_REQUIRED: "1", MAP_KEYS: "", BASE_URL: "https://token-trial.azlin.io" },
+    must: { PROVIDERS: "", DEV: "0", DRIVE_MAC_REQUIRED: "1", MAP_ROOT: "", BASE_URL: "https://token-trial.azlin.io" },
     secrets: [{ name: "TOKEN_MASTER", from: "random", make: () => randomBytes(32).toString("base64") }],
     database: {
       name: "azlin-trial",

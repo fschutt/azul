@@ -26,7 +26,7 @@ members = [
     "libs/codeindex", # azlin-codeindex: the fast code index inside AzCode (an error-tolerant item scanner for Rust and Go, a persistent parallel index, name-based queries, the parsers of compiler diagnostics); std only
     "libs/forge", # azlin-forge: the forge layer of AzDrive and AzCode (GitHub / GitLab accounts, the ApiTransport seam with the token and the gh / glab CLI doors, the neutral model, algorithm ids), no azul types
     "libs/forge-ui", # azlin-forge-ui: the views of the forge layer (repository pages, the source strip, the accounts section), Dom builders over azlin-forge
-    "libs/srcgate", # azlin-srcgate: the source-gate kit (a lexer that blanks comments and test items, the files a build compiles, finders, a Budget of counted allowances) and the gates of the apps' code; dev only, nothing depends on it
+    "libs/srcgate", # azlin-srcgate: the source-gate kit (a lexer that blanks comments and test items, the files a build compiles, finders, a Budget of counted allowances) and the gates of the apps' code; dev only, and only tests depend on it
     "libs/testroom", # azlin-testroom: what a test needs for itself alone (a folder that no other test has, a port where nothing listens, a free port); for tests only, the standard library only
     "libs/crypto", # azlin-crypto: the one crypto crate (numbered suites, AZX header, hybrid seal_to/open, signature sets, AEAD, KDF, hashes, Argon2id, policy with per-peer rules, known-answer tests); callers name a role, never a primitive crate; no azul types
     "libs/trust", # azlin-trust: the `trust` section of the shared config (which certificate authorities count on this computer), for every program with a TLS client; serde_json only

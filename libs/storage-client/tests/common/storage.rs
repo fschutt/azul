@@ -103,8 +103,6 @@ pub struct State {
     fates: Vec<(Verb, Fate)>,
     /// These nodes have not come as far as the others, and say so.
     pub late: BTreeSet<usize>,
-    /// These do not know yet that there are any objects, and do not notice that they are late.
-    pub unaware: BTreeSet<usize>,
     /// The node that leads.
     pub leader: usize,
 }
@@ -207,7 +205,6 @@ impl Storage {
                 heard: 0,
                 fates: Vec::new(),
                 late: BTreeSet::new(),
-                unaware: BTreeSet::new(),
                 leader: 0,
             })),
             ids: Arc::new(Mutex::new(Vec::new())),
@@ -546,7 +543,7 @@ impl Node {
             return self.lagging(state);
         }
         let object = state.objects.get(&(get.space, name));
-        let Some(object) = object.filter(|_| !state.unaware.contains(&self.index)) else {
+        let Some(object) = object else {
             return refused(
                 NotFound {
                     what: Missing::Object,

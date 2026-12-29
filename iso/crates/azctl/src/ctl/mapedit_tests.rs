@@ -3,6 +3,7 @@
 //! steps with who made them and their undo, and the preview's protection and typed confirm.
 
 use azlin_proto::placement::diff;
+use azlin_proto::placement::fixture;
 use azlin_proto::placement::gate::{GateRefusal, Stopped};
 use azlin_proto::placement::map::{Dc, Disk, Server};
 
@@ -18,7 +19,7 @@ const DISK_GB: u32 = 16_000;
 /// disk counts. Servers are `s1`, `s2`, ... over all datacenters, every disk `In` at its full
 /// share.
 fn map_of(rule: Rule, dcs: &[&[u32]]) -> ClusterMap {
-    let mut m = ClusterMap::first("eu1", rule, T0);
+    let mut m = fixture::first("eu1", rule, T0);
     let mut server_id = 0u32;
     let mut disk_id = 0u32;
     for (i, servers) in dcs.iter().enumerate() {
@@ -35,9 +36,8 @@ fn map_of(rule: Rule, dcs: &[&[u32]]) -> ClusterMap {
                 dc,
                 name: format!("s{server_id}"),
                 sign_pubkey: format!("key{server_id}"),
-                state: Default::default(),
                 cluster_addr: format!("10.0.0.{server_id}:9100"),
-                public_url: String::new(),
+                ..fixture::server(server_id, dc)
             });
             for bay in 0..*disks {
                 disk_id += 1;
@@ -52,13 +52,15 @@ fn map_of(rule: Rule, dcs: &[&[u32]]) -> ClusterMap {
             }
         }
     }
+    map::settle_voters(&mut m);
+    m.seeds = (1..=server_id.min(3)).collect();
     m.validate().expect("the test's map is valid");
     m
 }
 
 /// A draft of the next epoch on top of `published`.
 fn draft_on(published: &ClusterMap) -> Draft {
-    Draft::on(Some(published), "eu1", T0 + 60)
+    Draft::on(published, T0 + 60)
 }
 
 /// The id of the first disk of server `server` in `m`.
@@ -153,7 +155,7 @@ fn the_survival_bound_is_what_the_real_placement_reaches() {
     for m in &maps {
         let ours = survival(m);
         let real = diff::plan(None, m).expect("the map places").survival;
-        let rule = m.rule.name();
+        let rule = m.rule().name();
         assert_eq!(ours.per_server, real.max_per_server, "{rule}: per server");
         assert_eq!(ours.per_dc, real.max_per_dc, "{rule}: per datacenter");
         assert_eq!(ours.disk, real.survives_disk, "{rule}: a disk");
@@ -204,7 +206,7 @@ fn x_ar2_o3_the_editors_prediction_is_never_more_optimistic_than_the_measurement
                         }
                         let what = format!(
                             "{} over {servers} server(s) in {dcs} datacenter(s), {disks} disk(s) each{}",
-                            m.rule.name(),
+                            m.rule().name(),
                             if shared { ", shares 0 and half" } else { "" }
                         );
                         let ours = survival(&m);
@@ -372,9 +374,8 @@ fn the_picture_marks_new_changed_leaving_and_gone_things() {
             dc: dc2,
             name: "s9".into(),
             sign_pubkey: "key9".into(),
-            state: Default::default(),
             cluster_addr: "10.0.0.9:9100".into(),
-            public_url: String::new(),
+            ..fixture::server(9, dc2)
         },
     )
     .unwrap();
@@ -509,9 +510,8 @@ fn a_new_server_is_one_line_with_its_datacenter_disks_and_size() {
             dc: 1,
             name: "s2".into(),
             sign_pubkey: "key2".into(),
-            state: Default::default(),
             cluster_addr: "10.0.0.2:9100".into(),
-            public_url: String::new(),
+            ..fixture::server(2, 1)
         },
     )
     .unwrap();
@@ -520,12 +520,17 @@ fn a_new_server_is_one_line_with_its_datacenter_disks_and_size() {
     }
     assert_eq!(
         changes(Some(&published), &d.map),
-        vec![Change::ServerJoins {
-            name: "s2".into(),
-            dc: "dc1".into(),
-            disks: 12,
-            bytes: 192_000_000_000_000,
-        }]
+        vec![
+            Change::Seeds {
+                servers: vec!["s1".into(), "s2".into()]
+            },
+            Change::ServerJoins {
+                name: "s2".into(),
+                dc: "dc1".into(),
+                disks: 12,
+                bytes: 192_000_000_000_000,
+            }
+        ]
     );
 }
 
@@ -533,7 +538,7 @@ fn a_new_server_is_one_line_with_its_datacenter_disks_and_size() {
 fn a_rule_a_share_and_a_state_are_lines_of_their_own() {
     let published = map_of(Rule::ONE_SERVER, &[&[4, 4, 4]]);
     let mut d = draft_on(&published);
-    d.map.rule = Rule::THREE_SERVERS;
+    d.map.set_rule(Rule::THREE_SERVERS);
     let a = first_disk(&d.map, 1);
     map::set_disk_weight(&mut d.map, a, 500).unwrap();
     let b = first_disk(&d.map, 2);
@@ -557,6 +562,43 @@ fn a_rule_a_share_and_a_state_are_lines_of_their_own() {
                 from: DiskState::In,
                 to: DiskState::Draining
             },
+        ]
+    );
+}
+
+/// What the operator signs besides servers and disks: who runs the cluster, who votes, whom apps ask first, where a server answers.
+#[test]
+fn the_operator_the_voters_and_an_address_are_lines_of_their_own() {
+    let published = map_of(Rule::THREE_SERVERS, &[&[2, 2, 2, 2]]);
+    let mut d = draft_on(&published);
+    map::set_operator(&mut d.map, " Nordlicht ").unwrap();
+    map::set_voters(&mut d.map, 3, &[1, 2, 4]).unwrap();
+    d.map.servers[1].cluster_addr = "10.0.7.7:9100".into();
+    assert_eq!(
+        changes(Some(&published), &d.map),
+        vec![
+            Change::Operator {
+                from: published.operator.clone(),
+                to: "Nordlicht".into()
+            },
+            Change::Voters {
+                servers: vec!["s1".into(), "s2".into(), "s4".into()]
+            },
+            Change::ServerMoves { name: "s2".into() },
+        ]
+    );
+    // the first of the servers leaves: another one votes, and apps ask another one first
+    let mut d = draft_on(&published);
+    map::remove_server(Some(&published), &mut d.map, 1, true).unwrap();
+    let others: Vec<String> = vec!["s2".into(), "s3".into(), "s4".into()];
+    assert_eq!(
+        changes(Some(&published), &d.map),
+        vec![
+            Change::Voters {
+                servers: others.clone()
+            },
+            Change::Seeds { servers: others },
+            Change::ServerLeaves { name: "s1".into() },
         ]
     );
 }
@@ -589,8 +631,10 @@ fn the_first_map_says_it_is_the_first_and_lists_what_joins() {
             rule: RuleChoice::ThreeServers
         }
     );
+    let three = vec!["s1".into(), "s2".into(), "s3".into()];
+    assert_eq!(lines[1], Change::Voters { servers: three });
     assert_eq!(
-        lines[1],
+        lines[2],
         Change::DcJoins {
             name: "dc1".into(),
             metro: String::new()
@@ -598,8 +642,8 @@ fn the_first_map_says_it_is_the_first_and_lists_what_joins() {
     );
     assert_eq!(
         lines.len(),
-        5,
-        "the first map, its datacenter, its three servers"
+        6,
+        "the first map, who votes, its datacenter, its three servers"
     );
 }
 
@@ -609,7 +653,7 @@ fn the_first_map_says_it_is_the_first_and_lists_what_joins() {
 fn a_rule_that_needs_three_servers_says_what_one_of_two_would_hold() {
     let published = map_of(Rule::ONE_SERVER, &[&[6, 6]]);
     let mut d = draft_on(&published);
-    d.map.rule = Rule::THREE_SERVERS;
+    d.map.set_rule(Rule::THREE_SERVERS);
     let ps = problems(Some(&published), Some(&d), None);
     assert!(
         ps.contains(&Problem::RuleNeedsServers {
@@ -634,7 +678,7 @@ fn a_draft_built_on_an_older_map_or_changing_nothing_cannot_be_applied() {
     let ps = problems(Some(&published), Some(&d), None);
     assert!(ps.contains(&Problem::NoChange) && ps.iter().any(Problem::blocks));
     d.base_epoch = 0;
-    d.map.rule = Rule::THREE_SERVERS;
+    d.map.set_rule(Rule::THREE_SERVERS);
     let mut newer = published.clone();
     newer.epoch = 2;
     let ps = problems(Some(&newer), Some(&d), None);
@@ -896,7 +940,7 @@ fn plan_of(published: &ClusterMap, d: &Draft, stored: u64) -> map::PlanDoc {
 fn a_change_that_raises_protection_needs_no_typed_word() {
     let published = map_of(Rule::ONE_SERVER, &[&[4, 4, 4]]);
     let mut d = draft_on(&published);
-    d.map.rule = Rule::THREE_SERVERS;
+    d.map.set_rule(Rule::THREE_SERVERS);
     let p = preview(
         Some(&published),
         &d,
@@ -916,7 +960,7 @@ fn a_change_that_raises_protection_needs_no_typed_word() {
 fn a_change_that_lowers_protection_needs_the_clusters_name_typed() {
     let published = map_of(Rule::THREE_SERVERS, &[&[4, 4, 4]]);
     let mut d = draft_on(&published);
-    d.map.rule = Rule::ONE_SERVER;
+    d.map.set_rule(Rule::ONE_SERVER);
     let p = preview(
         Some(&published),
         &d,
@@ -962,7 +1006,7 @@ fn a_disk_that_goes_out_unemptied_is_rebuilt_and_counts_as_lowering_protection()
 fn two_unsettled_map_versions_stop_a_change_that_moves_data() {
     let published = map_of(Rule::ONE_SERVER, &[&[4, 4, 4]]);
     let mut d = draft_on(&published);
-    d.map.rule = Rule::THREE_SERVERS;
+    d.map.set_rule(Rule::THREE_SERVERS);
     let p = preview(
         Some(&published),
         &d,

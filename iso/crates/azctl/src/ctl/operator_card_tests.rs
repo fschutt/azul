@@ -1,6 +1,8 @@
 use azul_crypto::limits::Limits;
 use azul_crypto::sig::{SigSet, VerifyKeys};
 
+use azlin_proto::placement::fixture;
+
 use super::*;
 
 fn words() -> Words {
@@ -17,7 +19,7 @@ fn keys() -> SigningKeys {
 }
 
 fn prices() -> Vec<(u32, String)> {
-    vec![(1, STANDARD.encode([7u8; 32]))]
+    vec![(1, fixture::map_key(1).public().to_string())]
 }
 
 /// The card read as the apps read it (azul's `operators.rs`): the body is what was signed, in the card's own domain, by the
@@ -45,7 +47,7 @@ fn a_card_is_signed_over_its_body_by_the_operator_of_its_link() {
         body,
         json!({"name": "Nordlicht Storage", "token_server": "https://token.nordlicht.example",
             "hosts": [".s3.nordlicht.example"], "contact": "support@nordlicht.example", "serial": 1_800_000_000,
-            "price_keys": [{"generation": 1, "alg": "ed25519", "key": STANDARD.encode([7u8; 32])}]})
+            "price_keys": [{"generation": 1, "suite": 3, "key": prices()[0].1}]})
     );
     assert_eq!(
         doc.link,
@@ -91,9 +93,8 @@ fn a_card_of_the_dev_environment_is_a_test_card_and_one_in_the_clear_is_none() {
 #[test]
 fn only_a_card_of_ones_own_carries_price_keys_over() {
     let keys = keys();
-    let old = MapKey::from_seed(1, [1; 32]);
-    let new = MapKey::from_seed(2, [2; 32]);
-    let public = |key: &MapKey| key.anchor().split_once(':').unwrap().1.to_string();
+    let (old, new) = (fixture::map_key(1), fixture::map_key(2));
+    let public = |key: &MapKey| key.public().to_string();
     let first = card(&keys, &words(), 5, &price_keys(&old, None), &mut OsRng).unwrap();
     let before = own_body(&keys, &first.text).expect("signed by this operator");
     assert_eq!(before["serial"], json!(5));
@@ -102,7 +103,7 @@ fn only_a_card_of_ones_own_carries_price_keys_over() {
         [(2, public(&new)), (1, public(&old))]
     );
     // The same generation again: this keychain's key, not the card's.
-    let other = MapKey::from_seed(1, [3; 32]);
+    let other = MapKey::generate(1, fixture::root().id()).unwrap();
     assert_eq!(price_keys(&other, Some(&before)), [(1, public(&other))]);
 
     let stranger = card(&super::tests::keys(), &words(), 9, &prices(), &mut OsRng).unwrap();
@@ -110,4 +111,28 @@ fn only_a_card_of_ones_own_carries_price_keys_over() {
     let mut changed: Value = serde_json::from_str(&first.text).unwrap();
     changed["body"] = json!(STANDARD.encode(br#"{"serial": 99}"#));
     assert!(own_body(&keys, &changed.to_string()).is_none() && own_body(&keys, "x").is_none());
+}
+
+/// A card with as many keys and hosts as it may name is one that an app reads; the oldest keys go when there are more.
+#[test]
+fn the_longest_card_is_one_that_an_app_reads() {
+    let keys = keys();
+    let mut words = words();
+    words.name = "N".repeat(40);
+    words.contact = "c".repeat(200);
+    words.hosts = (0..16)
+        .map(|at| format!(".{}.nordlicht{at}.example", "s".repeat(63)))
+        .collect();
+    let mut before = None;
+    for generation in 1..=5 {
+        let named = price_keys(&fixture::map_key(generation), before.as_ref());
+        assert_eq!(
+            named.len(),
+            usize::try_from(generation).unwrap().min(MAX_PRICE_KEYS)
+        );
+        assert_eq!(named[0].0, generation, "the newest first");
+        let doc = card(&keys, &words, i64::from(generation), &named, &mut OsRng).unwrap();
+        before = own_body(&keys, &doc.text);
+        assert!(before.is_some());
+    }
 }

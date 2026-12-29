@@ -35,6 +35,9 @@ use super::{keychain, map, out};
 const CARD_DOMAIN: &str = "azlin-operator-card-v1";
 const ID_WORDS: &[u8] = b"azlin-operator-id-v1";
 
+/// The most price keys of one card (the reader's limit): the current one, the next, and the one before. One is 3,500 characters long.
+const MAX_PRICE_KEYS: usize = 3;
+
 /// What the operator says of itself.
 #[derive(Debug, Clone, Default)]
 pub struct Words {
@@ -59,6 +62,9 @@ pub struct CardDoc {
     #[serde(skip)]
     pub text: String,
 }
+
+/// The card in the database is somebody else's.
+const NOT_OWN: &str = "the card in the database is not signed with this keychain's key: do not give it to anybody; `azctl operator-card publish` stores your own again";
 
 fn key_name(env: &str) -> String {
     secret_name(env, "operator-card-key")
@@ -144,8 +150,8 @@ pub fn card(
             "the token server is reached over https:// (--token-server https://token.example.com)"
         );
     }
-    if words.hosts.len() > 16 || prices.len() > 8 {
-        bail!("a card names at most 16 hosts and 8 price keys");
+    if words.hosts.len() > 16 || prices.len() > MAX_PRICE_KEYS {
+        bail!("a card names at most 16 hosts and {MAX_PRICE_KEYS} price keys");
     }
     let mut body = json!({ "name": name, "token_server": server, "serial": serial });
     if !words.contact.trim().is_empty() {
@@ -158,7 +164,9 @@ pub fn card(
     }
     body["price_keys"] = prices
         .iter()
-        .map(|(generation, key)| json!({ "generation": generation, "alg": "ed25519", "key": key }))
+        .map(|(generation, key)| {
+            json!({ "generation": generation, "suite": SUITE_STRONG_1024.0, "key": key })
+        })
         .collect::<Vec<Value>>()
         .into();
     let bytes = serde_json::to_vec(&body)?;
@@ -214,7 +222,7 @@ pub async fn stored(ctl: &Ctl, env: &str) -> anyhow::Result<Option<CardDoc>> {
     match keychain::seen(&key_name(env), "the operator card key")? {
         keychain::Seen::Found(entry, _) if own_body(&keys_from(&entry)?, &text).is_some() => {}
         keychain::Seen::Found(..) => {
-            return Err(refuse("the card in the database is not signed with this keychain's key: do not give it to anybody; `azctl operator-card publish` stores your own again"));
+            return Err(refuse(NOT_OWN));
         }
         keychain::Seen::Absent(_) => {
             return Err(refuse("this keychain holds no key of an operator's card, so nobody can say whose the card in the database is: run it on the computer that published it"));
@@ -262,15 +270,28 @@ fn own_body(keys: &SigningKeys, text: &str) -> Option<Value> {
     good.then(|| serde_json::from_slice(&body).ok()).flatten()
 }
 
+/// The name on the card that this keychain's key signed; none: no card was published, or this computer cannot check whose it is.
+/// The first map of a cluster takes it as the name of its operator.
+///
+/// # Errors
+/// The database or the keychain cannot be read, or the card stored now is signed by somebody else.
+pub async fn published_name(ctl: &Ctl, env: &str) -> anyhow::Result<Option<String>> {
+    let Some(text) = stored_text(ctl).await? else {
+        return Ok(None);
+    };
+    match keychain::seen(&key_name(env), "the operator card key")? {
+        keychain::Seen::Absent(_) => Ok(None),
+        keychain::Seen::Found(entry, _) => match own_body(&keys_from(&entry)?, &text) {
+            Some(body) => Ok(body["name"].as_str().map(str::to_string)),
+            None => Err(out::err(out::REFUSED, NOT_OWN)),
+        },
+    }
+}
+
 /// The price keys of a new card: this keychain's map key, then the ones the card before named, newest first, so a
 /// ladder signed before a rotation still checks. `before`: the body of that card, signed by this operator.
 fn price_keys(own: &MapKey, before: Option<&Value>) -> Vec<(u32, String)> {
-    let public = own
-        .anchor()
-        .split_once(':')
-        .map(|(_, key)| key.to_string())
-        .unwrap_or_default();
-    let mut keys = vec![(own.gen, public)];
+    let mut keys = vec![(own.gen, own.public().to_string())];
     for key in before
         .and_then(|body| body["price_keys"].as_array())
         .into_iter()
@@ -286,7 +307,7 @@ fn price_keys(own: &MapKey, before: Option<&Value>) -> Vec<(u32, String)> {
         }
     }
     keys.sort_by_key(|(generation, _)| std::cmp::Reverse(*generation));
-    keys.truncate(8);
+    keys.truncate(MAX_PRICE_KEYS);
     keys
 }
 

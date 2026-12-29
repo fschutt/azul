@@ -53,6 +53,18 @@ fn a_stored_map_key_reads_back_and_is_never_printed() {
     assert!(MapKey::from_entry(&entry.replacen(secret, "AAAA", 1)).is_err());
 }
 
+/// What lies open beside the key in the operator's keychain finds the key's row and gives nothing away.
+#[test]
+fn the_open_half_of_a_map_key_finds_its_row() {
+    let key = map_key(3);
+    let card = key.card();
+    assert_eq!(MapKeyCard::parse(&card.to_string()), Ok(card));
+    assert!(MapKeyCard::parse(&key.entry()).is_err());
+    assert!(vouched(&key, T0).is_of(&card));
+    let same_number = map_key_of(&root(), 3, 77);
+    assert!(!vouched(&same_number, T0).is_of(&card));
+}
+
 /// The same secret bytes make two keys: a root key that was stored as a map key by mistake signs no map of its own cluster.
 #[test]
 fn a_root_key_and_a_map_key_of_one_secret_are_two_keys() {
