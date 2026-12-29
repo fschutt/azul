@@ -26,9 +26,17 @@ azlin-contract = { path = "../contract" }
 azlin-creds = { path = "../creds" }
 # "There", "not there" and "not known" stay three answers over the wire.
 azlin-known = { path = "../known" }
+# The id and the readable name of a link.
+azlin-links = { path = "../links" }
 azlin-regbase = { path = "../regbase" }
 # The number of a restore.
 azlin-seams = { path = "../seams" }
 # How long a head may be.
 azlin-sync-node = { path = "../sync-node" }
 thiserror = "2"
+
+[dev-dependencies]
+# A test compares the limits here with those of the crates that write what is sent.
+azlin-chain = { path = "../chain" }
+azlin-spaces = { path = "../spaces" }
+azlin-teamlog = { path = "../teamlog" }

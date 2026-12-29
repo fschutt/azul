@@ -1,0 +1,402 @@
+//! One connection to one node.
+//!
+//! It has three states, and they are three types:
+//!
+//! 1. [`Unproven`]: the encryption stands, and who is on the other side is not known. This type has
+//!    no function that sends anything. It waits for the proof of the node on the one stream that the
+//!    node may open, and checks it against the id that the caller was looking for.
+//! 2. [`Proven`]: it is the node. The one thing that it takes is a `hello`: who we are.
+//! 3. [`Link`]: the node has let us in. Each question has a stream of its own.
+//!
+//! So whoever answers at the address with another key learns that some device called, and nothing
+//! more: no verb, no account, no credential.
+
+use std::{
+    sync::{Mutex, MutexGuard, Weak},
+    time::{Duration, Instant},
+};
+
+use azlin_contract::native::{ResponsePrefix, RESPONSE_PREFIX_BYTES};
+use azlin_mesh::proof::{self, Claim, NoProof, NotWanted, CLIENT_EXPORTER, EXPORTER_BYTES};
+use azlin_wire::{
+    question::{Answer, Answered, Ask},
+    verbs::{Hello, HelloAnswer},
+};
+use bytes::Bytes;
+use noq::{
+    Connecting, Connection, ReadError, ReadExactError, ReadToEndError, RecvStream, SendStream,
+    VarInt, WriteError,
+};
+
+use crate::{
+    fault::{Lost, NoLink},
+    node::NodeId,
+    turns::held,
+};
+
+/// The value that only the two ends of one connection know.
+pub(crate) type Exporter = [u8; EXPORTER_BYTES];
+
+/// Closes a connection without a reason. To a stranger the reason would tell what this device was
+/// looking for, and a node needs none.
+fn close(connection: &Connection) {
+    connection.close(VarInt::from_u32(0), b"");
+}
+
+/// A connection on which nobody has said who he is.
+pub(crate) struct Unproven {
+    connection: Connection,
+}
+
+impl Unproven {
+    /// Does the handshake with whoever is at the address.
+    pub(crate) async fn after(connecting: Connecting) -> Result<Unproven, NoLink> {
+        Ok(Unproven {
+            connection: connecting.await?,
+        })
+    }
+
+    /// Waits for the proof, and checks that this is the node `wanted`. The caller limits the time.
+    pub(crate) async fn prove(self, wanted: &NodeId) -> Result<Proven, NoLink> {
+        match self.proven(wanted).await {
+            Ok(exporter) => Ok(Proven {
+                connection: self.connection,
+                exporter,
+            }),
+            Err(why) => {
+                close(&self.connection);
+                Err(why)
+            }
+        }
+    }
+
+    async fn proven(&self, wanted: &NodeId) -> Result<Exporter, NoLink> {
+        let mut exporter = [0u8; EXPORTER_BYTES];
+        self.connection
+            .export_keying_material(&mut exporter, CLIENT_EXPORTER, &[])
+            .map_err(|_| NoLink::NoProof(NoProof::NotSigned))?;
+        let mut stream = self.connection.accept_uni().await?;
+        let bytes = match stream.read_to_end(proof::most_bytes()).await {
+            Ok(bytes) => bytes,
+            Err(ReadToEndError::TooLong) => return Err(NoLink::NoProof(NoProof::Malformed)),
+            Err(ReadToEndError::Read(ReadError::ConnectionLost(error))) => return Err(error.into()),
+            Err(ReadToEndError::Read(
+                ReadError::Reset(_) | ReadError::ClosedStream | ReadError::ZeroRttRejected,
+            )) => return Err(NoLink::Ended),
+        };
+        check(&bytes, wanted, &exporter)?;
+        Ok(exporter)
+    }
+}
+
+/// Whether `proof` is the proof of the node `wanted` for the connection with this `exporter`.
+fn check(proof: &[u8], wanted: &NodeId, exporter: &Exporter) -> Result<(), NoLink> {
+    let claim = Claim::read(proof).map_err(|why| match why {
+        NoProof::OtherForm => NoLink::OtherVersion,
+        NoProof::Malformed | NoProof::NotSigned => NoLink::NoProof(why),
+    })?;
+    claim
+        .check_for_client(wanted, exporter)
+        .map_err(|why| match why {
+            NotWanted::OtherServer => NoLink::OtherNode,
+            NotWanted::NoProof(why) => NoLink::NoProof(why),
+        })
+}
+
+/// A connection to a node that has proved which one it is, and that does not know us yet.
+pub(crate) struct Proven {
+    connection: Connection,
+    exporter: Exporter,
+}
+
+impl Proven {
+    /// The value to sign, for a device that says who it is on this connection.
+    pub(crate) const fn exporter(&self) -> &Exporter {
+        &self.exporter
+    }
+
+    /// Says `hello`. When the node does not let us in, the connection is closed.
+    pub(crate) async fn greet(
+        self,
+        hello: &Sending<Hello>,
+        time: Duration,
+    ) -> Result<Link, NoLink> {
+        let why = match exchange(&self.connection, hello, time).await {
+            Ok((Answered::Done(node), _)) => {
+                return Ok(Link {
+                    connection: self.connection,
+                    node,
+                    since: Instant::now(),
+                    usage: Mutex::new(Usage {
+                        running: 0,
+                        last: Instant::now(),
+                        is_over: false,
+                    }),
+                });
+            }
+            Ok((Answered::Refused(why), _)) => NoLink::Refused(why),
+            Err(Broke::Lost(Lost::Late)) => NoLink::Silent,
+            Err(Broke::NotSent | Broke::Lost(_)) => match self.connection.close_reason() {
+                Some(reason) => reason.into(),
+                None => NoLink::Ended,
+            },
+        };
+        close(&self.connection);
+        Err(why)
+    }
+}
+
+/// How a link is used, for its end when nobody uses it.
+struct Usage {
+    running: usize,
+    /// When the last question ended.
+    last: Instant,
+    /// It takes no question any more.
+    is_over: bool,
+}
+
+/// A connection to a node that has let us in.
+pub(crate) struct Link {
+    connection: Connection,
+    /// What the node said about itself at the beginning.
+    node: HelloAnswer,
+    since: Instant,
+    usage: Mutex<Usage>,
+}
+
+/// A question, ready to go out.
+#[derive(Clone, Debug)]
+pub(crate) struct Sending<Q> {
+    /// The fixed part and the header.
+    start: Bytes,
+    body: Bytes,
+    question: std::marker::PhantomData<fn(Q)>,
+}
+
+impl<Q: Ask> Sending<Q> {
+    /// None for fields that contradict each other, or a body that does not belong to them.
+    pub(crate) fn new(question: Q, body: Bytes) -> Option<Sending<Q>> {
+        question.body().fits(body.len() as u64).ok()?;
+        Some(Sending {
+            start: Bytes::from(question.start().ok()?),
+            body,
+            question: std::marker::PhantomData,
+        })
+    }
+}
+
+/// Why a question on a link has no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Broke {
+    /// It did not leave: the link was gone, or no stream was free in time.
+    NotSent,
+    /// It left, whole or in part.
+    Lost(Lost),
+}
+
+/// An answer as it came, with its body. It ended in an ordinary way, so nothing of it is missing.
+pub(crate) type Reply<A> = (Answered<A>, Vec<u8>);
+
+impl Link {
+    pub(crate) const fn node(&self) -> &HelloAnswer {
+        &self.node
+    }
+
+    /// Whether it takes another question.
+    pub(crate) fn is_good(&self, life: Duration) -> bool {
+        self.connection.close_reason().is_none()
+            && !self.usage().is_over
+            && self.since.elapsed() < life
+    }
+
+    pub(crate) fn close(&self) {
+        self.usage().is_over = true;
+        close(&self.connection);
+    }
+
+    fn usage(&self) -> MutexGuard<'_, Usage> {
+        held(&self.usage)
+    }
+
+    /// Closes it when nobody has used it for `idle`. Says how long it is until then, or `None` when
+    /// it is closed.
+    fn close_if_unused(&self, idle: Duration) -> Option<Duration> {
+        if self.connection.close_reason().is_some() {
+            return None;
+        }
+        let mut usage = self.usage();
+        let unused = if usage.running > 0 {
+            Duration::ZERO
+        } else {
+            usage.last.elapsed()
+        };
+        let left = idle.saturating_sub(unused);
+        if left.is_zero() {
+            // Under the same lock that a new question takes, so none begins on a link that ends.
+            usage.is_over = true;
+            close(&self.connection);
+            return None;
+        }
+        Some(left)
+    }
+
+    /// Asks one question and waits for its answer, for at most `time`.
+    pub(crate) async fn ask<Q: Ask>(
+        &self,
+        sending: &Sending<Q>,
+        time: Duration,
+    ) -> Result<Reply<Q::Answer>, Broke> {
+        let _busy = Busy::new(self).ok_or(Broke::NotSent)?;
+        exchange(&self.connection, sending, time).await
+    }
+}
+
+async fn exchange<Q: Ask>(
+    connection: &Connection,
+    sending: &Sending<Q>,
+    time: Duration,
+) -> Result<Reply<Q::Answer>, Broke> {
+    let end = tokio::time::Instant::now() + time;
+    let (send, mut answer) = match tokio::time::timeout_at(end, connection.open_bi()).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(_)) | Err(_) => return Err(Broke::NotSent),
+    };
+    let mut out = Outgoing {
+        stream: send,
+        is_whole: false,
+    };
+    let going = out.send(&sending.start, &sending.body);
+    let coming = read::<Q::Answer>(&mut answer);
+    let both = async {
+        tokio::pin!(going, coming);
+        // A node may answer before it has read the whole question, for example that a space is full.
+        // Then the rest does not go out.
+        tokio::select! {
+            biased;
+            reply = &mut coming => reply,
+            sent = &mut going => {
+                sent?;
+                coming.await
+            }
+        }
+    };
+    match tokio::time::timeout_at(end, both).await {
+        Ok(reply) => reply.map_err(Broke::Lost),
+        Err(_) => Err(Broke::Lost(Lost::Late)),
+    }
+}
+
+/// Counts a question on a link from its beginning to its end, whatever the end is.
+struct Busy<'a>(&'a Link);
+
+impl<'a> Busy<'a> {
+    fn new(link: &'a Link) -> Option<Busy<'a>> {
+        let mut usage = link.usage();
+        if usage.is_over {
+            return None;
+        }
+        usage.running += 1;
+        Some(Busy(link))
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut usage = self.0.usage();
+        usage.running = usage.running.saturating_sub(1);
+        usage.last = Instant::now();
+    }
+}
+
+/// The stream of a question on its way out.
+///
+/// The QUIC library ends a stream in the ordinary way when it is dropped. For a question that was
+/// given up in the middle that would be wrong: the node would see a short question and not a cut
+/// one. So whatever is not whole is reset.
+struct Outgoing {
+    stream: SendStream,
+    is_whole: bool,
+}
+
+impl Outgoing {
+    async fn send(&mut self, start: &Bytes, body: &Bytes) -> Result<(), Lost> {
+        let sent = async {
+            self.stream.write_chunk(start.clone()).await?;
+            if body.is_empty() {
+                return Ok(());
+            }
+            self.stream.write_chunk(body.clone()).await
+        }
+        .await;
+        match sent {
+            Ok(()) => {
+                // It fails only on a stream that the node has stopped: its answer is there then.
+                let _ = self.stream.finish();
+                self.is_whole = true;
+                Ok(())
+            }
+            // The node has read enough. Its answer says why.
+            Err(WriteError::Stopped(_)) => Ok(()),
+            Err(
+                WriteError::ConnectionLost(_)
+                | WriteError::ClosedStream
+                | WriteError::ZeroRttRejected,
+            ) => Err(Lost::Ended),
+        }
+    }
+}
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        if !self.is_whole {
+            let _ = self.stream.reset(VarInt::from_u32(0));
+        }
+    }
+}
+
+/// Reads an answer. Each length is compared with the most that this answer can have before memory
+/// is taken for it.
+async fn read<A: Answer>(stream: &mut RecvStream) -> Result<Reply<A>, Lost> {
+    let mut prefix = [0u8; RESPONSE_PREFIX_BYTES];
+    exactly(stream, &mut prefix).await?;
+    let prefix = ResponsePrefix::parse(&prefix).map_err(|_| Lost::Odd)?;
+    let mut header = vec![0u8; Answered::<A>::room(&prefix).map_err(|_| Lost::Odd)?];
+    exactly(stream, &mut header).await?;
+    let answer = Answered::<A>::decode(prefix.status, &header).map_err(|_| Lost::Odd)?;
+    let length = answer.body();
+    let most = usize::try_from(length.most()).map_err(|_| Lost::TooLong)?;
+    let body = stream
+        .read_to_end(most)
+        .await
+        .map_err(|error| match error {
+            ReadToEndError::TooLong => Lost::TooLong,
+            ReadToEndError::Read(error) => lost(&error),
+        })?;
+    length.fits(body.len() as u64).map_err(|_| Lost::Odd)?;
+    Ok((answer, body))
+}
+
+async fn exactly(stream: &mut RecvStream, into: &mut [u8]) -> Result<(), Lost> {
+    stream.read_exact(into).await.map_err(|error| match error {
+        ReadExactError::FinishedEarly(_) => Lost::Odd,
+        ReadExactError::ReadError(error) => lost(&error),
+    })
+}
+
+fn lost(error: &ReadError) -> Lost {
+    match error {
+        ReadError::Reset(_) => Lost::Cut,
+        ReadError::ConnectionLost(_) | ReadError::ClosedStream | ReadError::ZeroRttRejected => {
+            Lost::Ended
+        }
+    }
+}
+
+/// Closes a link that nobody has used for `idle`, and ends with it. One such task for each link: the
+/// packets that keep a connection alive would otherwise go on as long as the program runs.
+pub(crate) async fn close_when_unused(link: Weak<Link>, idle: Duration) {
+    while let Some(left) = link.upgrade().and_then(|link| link.close_if_unused(idle)) {
+        // A link in use has the whole time left, so this wakes no more often than once in `idle`.
+        tokio::time::sleep(left.max(Duration::from_millis(10))).await;
+    }
+}

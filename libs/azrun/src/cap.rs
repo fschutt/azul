@@ -19,6 +19,7 @@
 //! | `job-N` | one job | [`Allowance::start_cap`] |
 //! | `functions-N` | nobody: it holds the groups of the hosts of sandboxes, one host for each package that sites chose | [`Caps::functions`] |
 //! | `functions-N/p-M` | a host and all its sandboxes; one of them ends, not all | the same |
+//! | `functions-N/p-M` | the host of a program that a site brought, and its sandboxes; one of them ends | [`Caps::one_site_mib`] |
 //!
 //! A host compiles the program of its sandboxes before the first one is there. A sandbox has no group of its own: it sets limits for itself ([`crate::sys::split::limit_memory`]). They do not count a file in
 //! memory, but no file of such a process can grow at all ([`crate::sys::split::limit_files`]). Shared memory without a file counts for neither; the
@@ -53,6 +54,9 @@ static FUNCTIONS: &str = "functions-";
 const fn start_mib(processors: u64) -> u64 {
     1024 + 128 * if processors < 4 { 4 } else { processors }
 }
+
+/// The least MiB for the program that one site brought, with all its calls: four calls of the usual size at the same moment, with the engine beside each.
+const ONE_SITE_LEAST_MIB: u64 = 1024;
 
 /// How often and how long the removal of a group is tried while the kernel ends its processes.
 const REMOVE_TRIES: u32 = 25;
@@ -223,6 +227,8 @@ enum Ends {
     Together,
     /// The one with the most memory, the sandboxes before their host.
     OneOfThem,
+    /// The same, for the program that one site brought: its cap is its own, and the one of all server functions lies above it.
+    OneOfASite,
 }
 
 /// Makes a group with a cap for a process and what it starts, which may have `swap_mib` in the swap besides.
@@ -446,9 +452,13 @@ impl Caps {
         if let Some(cap) = all.cap_mib {
             fs::write(all.dir.join("memory.max"), (cap << 20).to_string())?;
         }
-        if ends == Ends::OneOfThem && all.dir.join("memory.swap.max").exists() {
-            // Several hosts have no more of the swap together than one.
-            fs::write(all.dir.join("memory.swap.max"), (numbers.swap_mib << 20).to_string())?;
+        let swap = match ends {
+            Ends::Together => None,
+            // Several hosts have no more of the swap together than one, which has as much as its memory.
+            Ends::OneOfThem | Ends::OneOfASite => all.cap_mib.filter(|_| all.dir.join("memory.swap.max").exists()),
+        };
+        if let Some(swap) = swap {
+            fs::write(all.dir.join("memory.swap.max"), (swap << 20).to_string())?;
         }
         fs::write(all.dir.join("cgroup.subtree_control"), "+memory")?;
         Ok(all)
@@ -464,7 +474,7 @@ impl Caps {
             let Some(all) = all.as_ref() else { return Err(io::ErrorKind::NotFound.into()) };
             let whose = match ends {
                 Ends::Together => Whose::App,
-                Ends::OneOfThem => Whose::Functions,
+                Ends::OneOfThem | Ends::OneOfASite => Whose::Functions,
             };
             let above = all.cap_mib.map(|cap_mib| Above::of(&all.dir, whose, cap_mib)).into_iter().chain(self.above_all(home)).collect();
             group_of_a_process(all.dir.join(format!("p-{}", all.next.fetch_add(1, Ordering::SeqCst))), numbers.cap_mib, numbers.swap_mib, ends, above)
@@ -487,7 +497,7 @@ impl Caps {
 
     /// What the server functions of all sites may hold together, in MiB: half of what the service gives, so that the apps keep the other half, and at
     /// least what the compiler needs, which is more than half on a small server.
-    fn functions_mib(&self) -> u64 {
+    pub(crate) fn functions_mib(&self) -> u64 {
         let half = self.slows_mib.or_else(room::total_mib).unwrap_or(0) / 2;
         half.max(start_mib(self.processors).min(self.slows_mib.unwrap_or(u64::MAX)))
     }
@@ -499,6 +509,22 @@ impl Caps {
         let cap = self.functions_mib();
         let mut all = self.functions.lock().unwrap_or_else(PoisonError::into_inner);
         self.one_more(&mut all, FUNCTIONS, &Numbers { all_mib: Some(cap), cap_mib: cap, swap_mib: cap }, Ends::OneOfThem, say)
+    }
+
+    /// What the program that one site brought may hold with all its calls, in MiB: a quarter of what the functions of all sites may.
+    #[must_use]
+    pub fn one_site_mib(&self) -> u64 {
+        let all = self.functions_mib();
+        (all / 4).max(ONE_SITE_LEAST_MIB).min(all)
+    }
+
+    /// The place for a process that works for the program of one site: its compiler, or its host with the sandboxes. It has a cap of its own below the one
+    /// of all server functions, and nothing in the swap: a site that takes too much meets its end there, before it slows the disk for the others.
+    #[must_use]
+    pub fn functions_of_one_site(&self, cap_mib: u64, say: &dyn Fn(&str)) -> Place {
+        let all_mib = self.functions_mib();
+        let mut all = self.functions.lock().unwrap_or_else(PoisonError::into_inner);
+        self.one_more(&mut all, FUNCTIONS, &Numbers { all_mib: Some(all_mib), cap_mib: cap_mib.min(all_mib), swap_mib: 0 }, Ends::OneOfASite, say)
     }
 
     fn place(&self, make: impl FnOnce() -> io::Result<Group>, say: &dyn Fn(&str)) -> Place {
@@ -699,7 +725,7 @@ impl Group {
         if now.met > told.met {
             let cap_mib = self.cap_mib.load(Ordering::SeqCst);
             return match self.ends {
-                Ends::Together => End::OwnCap { cap_mib },
+                Ends::Together | Ends::OneOfASite => End::OwnCap { cap_mib },
                 Ends::OneOfThem => End::FunctionsCap { cap_mib },
             };
         }

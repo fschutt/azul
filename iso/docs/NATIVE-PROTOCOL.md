@@ -35,7 +35,7 @@ each with the status a node answers):
 
 Every other bit is reserved: a request that sets one is answered `bad_request`. The 0-RTT flag is allowed
 only on `shard_put` (a shard is named by (pack id, position) and verified by its BLAKE3 hash, so a repeated write is
-harmless).
+harmless). For now a node refuses it there too, because data in 0-RTT goes out before the node has proven who it is.
 
 A frame that is not one is refused, and the status a node answers is part of the contract:
 
@@ -95,6 +95,8 @@ that is not in the table, the reserved range `0x06` included, is answered `unsup
 | `0x0208` | `log_append` | `0x02` space |
 | `0x0209` | `log_read` | `0x02` space |
 | `0x020a` | `retention_set` | `0x02` space |
+| `0x020b` | `space_chain_get` | `0x02` space |
+| `0x020c` | `space_history` | `0x02` space |
 | `0x0301` | `link_create` | `0x03` sharing |
 | `0x0302` | `link_update` | `0x03` sharing |
 | `0x0303` | `link_revoke` | `0x03` sharing |
@@ -150,7 +152,7 @@ counted from 0 (X-DELTA-W1S5-2).
 
 Retries are bounded: 5 attempts (**est.**), with jittered backoff; then the error surfaces. A lost
 connection or a timeout counts as **elsewhere** for verbs flagged idempotent; for the verbs
-`head_cas`, `log_append`, `team_log_append` the client first reads whether the write landed.
+`head_cas`, `log_append`, `team_log_append`, `device_remove`, `restore_as_of`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`, `link_update`, `space_promote` the client first reads whether the write landed.
 
 ## Limits
 

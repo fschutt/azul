@@ -69,6 +69,7 @@ fn code_text(code: &Code) -> String {
     match code {
         Code::Method { class, method } => format!("{class}::{method}"),
         Code::Function(name) => name.clone(),
+        Code::Module { file, function } => format!("{file}::{function}"),
     }
 }
 
@@ -76,6 +77,8 @@ fn is_code(code: &Code, found: &Func) -> bool {
     match code {
         Code::Method { class, method } => found.class.as_ref().is_some_and(|have| have.eq_ignore_ascii_case(class)) && found.name.eq_ignore_ascii_case(method),
         Code::Function(name) => found.class.is_none() && found.name.eq_ignore_ascii_case(name),
+        // Its code is in no PHP file.
+        Code::Module { .. } => false,
     }
 }
 

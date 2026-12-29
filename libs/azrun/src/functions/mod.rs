@@ -7,7 +7,9 @@
 //! - [`pool`]: the sandboxes that stand by, one process for one call;
 //! - [`direct`]: a sandbox that is none, a program of the machine, for the tests;
 //! - [`host`]: the sandboxes of the engine: one process has the engine and the compiled program and splits off a process for each sandbox;
-//! - `inside` (feature `sandbox`): that process itself.
+//! - `inside` (feature `sandbox`): that process itself;
+//! - [`own`]: the program that a site brings: its own host, its own folder and its limits;
+//! - [`turns`]: whose program is compiled now.
 
 pub mod direct;
 pub mod doors;
@@ -20,10 +22,12 @@ pub mod host;
 pub mod inside;
 #[cfg(any(test, all(feature = "sandbox", target_os = "linux")))]
 mod kept;
+pub mod own;
 pub mod pool;
 #[cfg(all(feature = "sandbox", target_os = "linux"))]
 pub mod readonly;
 pub mod set;
+pub mod turns;
 pub mod wire;
 
 /// The program that speaks the frames for PHP. The guest finds it under [`GUEST_FOLDER`].

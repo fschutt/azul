@@ -103,7 +103,8 @@ fn only_our_whole_config_lets_the_data_come() {
     let ours = Layout::default().text();
     let foreign = format!("{ours}\tfsmonitor = touch started\n");
     for (config, comes) in [(&ours, true), (&foreign, false)] {
-        let bed = Bed::new(&["b", "b/config"], &["b/HEAD", "b/refs/heads/main"]).with_config("b", config).knows(&["b/refs/heads/main"]);
+        // without `objects` the folder is no repository, and nothing in it is held
+        let bed = Bed::new(&["b", "b/config"], &["b/HEAD", "b/objects/x", "b/refs/heads/main"]).with_config("b", config).knows(&["b/objects/x", "b/refs/heads/main"]);
         let (stay, rows) = bed.files(vec![down("b/HEAD")]);
         let want = if comes { (vec![down("b/HEAD")], Vec::new()) } else { (Vec::new(), told(Code::RepositoryHeld, "b")) };
         assert_eq!((stay, rows), want, "{config}");

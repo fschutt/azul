@@ -119,10 +119,10 @@ fn judge_own_counter_drive_decides_by_epoch_only() {
             "served version {v}: the counter decides nothing"
         );
     }
-    // A first look takes a head of a higher epoch as it is: there is nothing of its own to heal.
+    // A head of a higher epoch waits for the announcement, at the first look too.
     assert_eq!(
         judge(&fresh, &served(3, 4, 7), None, None, space(S)),
-        Standing::Behind
+        Standing::UnannouncedEpoch
     );
     // The epoch of the baseline is the announced one: below it is a rollback, at it a first look.
     let notice = verified(3, 100, &[S]);
@@ -142,9 +142,9 @@ fn judge_own_counter_drive_decides_by_epoch_only() {
         judge(&paired, &served(2, 4, 7), None, Some(&newer), space(S)),
         Standing::Restored { epoch: epoch(4) }
     );
-    // The first look takes the head: the memory has a version then.
-    let after = fresh.after(&Standing::Behind, &served(3, 4, 7));
-    assert_eq!(after, seen(Some(3), 4));
+    // The first look takes the head: the memory has a version then, and the epoch of the pairing.
+    let after = paired.after(&Standing::Behind, &served(3, 3, 7));
+    assert_eq!(after, seen(Some(3), 3));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -345,9 +345,10 @@ fn the_memory_after_a_standing() {
             memory.after(&standing, &served(11, 2, 7)),
             seen(Some(11), 2)
         );
+        // A number in the answer of a server raises no epoch.
         assert_eq!(
             memory.after(&standing, &served(11, 5, 7)),
-            seen(Some(11), 5)
+            seen(Some(11), 2)
         );
     }
     // Restored takes the head and the epoch only when the epoch is above the remembered one.

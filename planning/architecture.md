@@ -629,9 +629,11 @@ The app then fetches the prices from that storage (`prices`, signed) and shows t
   take a first refresh[^refresh-token] or a signup claim.
 - **The full map goes only to credentialed callers.** A paying attacker still learns it; nothing in section 3 relies on
   it being secret.
-- **QUIC identity**[^quic] is the node's Ed25519 key[^ed25519] from the map (raw public key[^raw-public-key-tls],
-  pinned). No CA (certificate authority)[^certificate-authority], no ACME (Automatic Certificate Management
-  Environment)[^acme], no per-node DNS names.
+- **Who a node is.** The key of the TLS connection (a raw public key[^raw-public-key-tls]) proves nothing. The node proves
+  itself on its first stream[^quic] with a signature of suite 3 over the connection's exporter, a value that only the two
+  ends of this connection know. Before this proof was checked against the id from the map or from the `azlin://` text, the
+  device sends nothing about itself. No CA (certificate authority)[^certificate-authority], no ACME (Automatic
+  Certificate Management Environment)[^acme], no per-node DNS names.
 - **Profiles and anchors**: anchors are per profile. "Azlin" is the built-in profile with compiled-in anchors. A
   self-hosted cluster's anchors arrive with an invite, an MDM profile or the workspace pin (section 8.4), never from DNS
   alone. Profiles never share keys, connections or resumption tickets[^resumption-ticket].
@@ -821,6 +823,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - A request is `u16 verb | u16 flags | u32 header length | header (deterministic CBOR) | body`[^cbor].
   - A response is `u16 status | u32 header length | header | body`.
   - The flag bits are: idempotent[^idempotent], 0-RTT allowed[^0-rtt].
+  - The second flag is off for now. Data in 0-RTT goes out before the node has proven who it is (2.3), so a node answers
+    `bad_request` to it until a resumed connection has a proof of its own.
 - **Extension**: a header with a key that its verb does not have is refused with `bad_request`; nothing is skipped. A
   side sends a new field only after both sides named its feature in `hello`. `hello` returns `features` (`delta`,
   `teams`, `links.v2`, `lock`, `sso`, `watch.stream`, `p2p`, ...) and `limits`. The fields of every verb and of every
@@ -850,7 +854,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again.
 - **0x02 space**: `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`,
-  `space_rekey`, `log_append`, `log_read`, `retention_set`.
+  `space_rekey`, `log_append`, `log_read`, `retention_set`, `space_chain_get`, `space_history`.
+  - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
+    `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
+  - `space_history` says whether somebody who joins gets the older keys (5.4). It is no part of `space_rekey`: an app may
+    be allowed to change the key of a space, and nothing else about it.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_add`,
   `grant_remove`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `audit_config`, `is_member`.
@@ -879,8 +887,10 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 Retries are bounded: five attempts (est.), with jittered backoff[^jittered-backoff]. After the last attempt the error
 surfaces; in AzDrive it appears as a per-file problem (6.10 O1). For verbs flagged idempotent, a lost connection or a
-timeout counts as **elsewhere**. For the others (`head_cas`, `log_append`, `team_log_append`), the client first reads
-whether the write landed.
+timeout counts as **elsewhere**. For the others (`head_cas`, `log_append`, `team_log_append`, `device_remove`,
+`restore_as_of`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`,
+`link_update`, `space_promote`), the client first reads whether the write landed. Each of them would happen twice, or
+its repeat would get a `conflict` that comes from the client's own write.
 
 **Limits** (1.4 rule 4): `hello` returns them; the values come from the signed `node_config` and are read at start.
 Every default is an estimate (est.). There are eleven limits, each with its own behaviour at the limit:
@@ -987,8 +997,9 @@ flowchart TB
   allocation.
 - **Connection striping** uses 2-4 QUIC[^quic] connections per node, so that one client can use several server cores.
   Userspace QUIC is bound to one core per connection.
-- **0-RTT[^0-rtt] on resumption for shard verbs** saves the handshake round trip when the client reconnects. It is safe
-  because shard writes are idempotent[^idempotent] (2.5).
+- **0-RTT[^0-rtt] on resumption for shard verbs** saves the handshake round trip when the client reconnects. Shard writes
+  are idempotent[^idempotent] (2.5), so a repeat is harmless. It stays off until a resumed connection proves the node
+  (2.3).
 - **BBR[^bbr] and flow-control windows sized to the bandwidth-delay product (BDP)[^bdp]** give full rate on long, fat
   paths. This is a `noq`[^noq] option.
 - **UDP generic segmentation offload (GSO)[^gso] and generic receive offload (GRO)[^gro] on Linux, and batched send on

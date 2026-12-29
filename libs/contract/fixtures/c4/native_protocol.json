@@ -38,6 +38,8 @@
         ["0x0208", "log_append", "0x02 space", "8"],
         ["0x0209", "log_read", "0x02 space", "9"],
         ["0x020a", "retention_set", "0x02 space", "10"],
+        ["0x020b", "space_chain_get", "0x02 space", "11"],
+        ["0x020c", "space_history", "0x02 space", "12"],
         ["0x0301", "link_create", "0x03 sharing", "1"],
         ["0x0302", "link_update", "0x03 sharing", "2"],
         ["0x0303", "link_revoke", "0x03 sharing", "3"],

@@ -1,0 +1,233 @@
+//! Whether a question is asked again, where and when. No socket and no clock here.
+//!
+//! The class of a status decides, and it belongs to the status and not to the caller
+//! (planning/architecture.md 2.5), so every part of every app repeats in the same way:
+//!
+//! | what happened | what follows |
+//! |---|---|
+//! | no connection | another node, or the same after a wait |
+//! | no answer, and a repeat does no harm | another node |
+//! | no answer to `head_cas`, `log_append`, `team_log_append` | the caller first reads whether it was done |
+//! | `overloaded`, `lagging` | another node, or the leader |
+//! | `retry_after`, `not_ready` | the same after the wait that the node names |
+//! | `retry_after` because the node itself has to wait | it may have been done: as for no answer |
+//! | `map_stale` | the same after the newer map |
+//! | `conflict` and every fatal status | the caller hears it at once |
+//!
+//! One question is asked at most five times in all.
+
+use std::time::Duration;
+
+use azlin_contract::native::{Status, Verb};
+use azlin_wire::{
+    refuse::{Forbidden, Refusal, RetryAfter, WhyForbidden, WhyWait},
+    values::Wait,
+};
+use azul_crypto::Rng;
+
+use crate::{
+    fault::{Lost, NoLink, NotDone},
+    settings::Limits,
+};
+
+/// The first wait; each further one is twice as long, up to [`LONGEST`].
+const SHORTEST: Duration = Duration::from_millis(250);
+const LONGEST: Duration = Duration::from_secs(8);
+
+/// Which node hears the question next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum At {
+    Same,
+    Other,
+    /// The one that leads the metadata group.
+    Leader,
+    /// The same, after the client has fetched the newer map.
+    AfterNewMap,
+}
+
+/// What follows an attempt that did not bring what was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    Again {
+        at: At,
+        wait: Duration,
+    },
+    /// It may have been done, and a repeat could do it twice: read first.
+    Look(Lost),
+    Over(NotDone),
+}
+
+/// The attempts of one question.
+#[derive(Debug)]
+pub(crate) struct Attempts {
+    most: u32,
+    longest: Duration,
+    /// How many were made.
+    made: u32,
+    /// One of them left this device and got no answer, so it may have been done.
+    lost: Option<Lost>,
+}
+
+impl Attempts {
+    pub(crate) const fn new(limits: &Limits) -> Attempts {
+        Attempts {
+            most: limits.attempts,
+            longest: limits.wait,
+            made: 0,
+            lost: None,
+        }
+    }
+
+    /// After an attempt that never left this device.
+    pub(crate) fn no_link(&mut self, why: NoLink, rng: &mut dyn Rng) -> Next {
+        // The node has judged who we are, by the same statuses as for a question.
+        let judged = match &why {
+            NoLink::Refused(refusal) => Some((refusal.status(), wait_of(refusal))),
+            NoLink::TurnedAway(status) => Some((*status, None)),
+            _ => None,
+        };
+        if let Some((status, asked)) = judged {
+            return match place_after(status) {
+                Some(at) => self.again(at, asked, NotDone::NoNode(why), rng),
+                None => self.end(NotDone::NoNode(why)),
+            };
+        }
+        match why {
+            // No other node changes that.
+            NoLink::NoCredential | NoLink::NoneKnown => self.end(NotDone::NoNode(why)),
+            NoLink::OtherNode
+            | NoLink::NoProof(_)
+            | NoLink::Silent
+            | NoLink::Full
+            | NoLink::OtherVersion
+            | NoLink::Ended
+            | NoLink::Refused(_)
+            | NoLink::TurnedAway(_)
+            | NoLink::Network(_)
+            | NoLink::BadAddress => self.again(At::Other, None, NotDone::NoNode(why), rng),
+        }
+    }
+
+    /// After an attempt that left and got no answer. The verb says whether it may be repeated as it
+    /// was.
+    pub(crate) fn no_answer(&mut self, verb: Verb, lost: Lost, rng: &mut dyn Rng) -> Next {
+        // Also after a look has shown that it was not done yet: it may still be on its way.
+        self.lost = Some(lost);
+        if !verb.repeats_without_reading() {
+            self.made += 1;
+            return Next::Look(lost);
+        }
+        self.again(At::Other, None, NotDone::Unknown(lost), rng)
+    }
+
+    /// After a look has shown that a write that got no answer was not done, at least not yet. The
+    /// attempt itself was counted before.
+    pub(crate) fn not_there(&mut self, lost: Lost, rng: &mut dyn Rng) -> Next {
+        if self.made >= self.most {
+            return Next::Over(NotDone::Unknown(lost));
+        }
+        Next::Again {
+            at: At::Leader,
+            wait: self.pause(rng),
+        }
+    }
+
+    /// After an answer that is a refusal.
+    pub(crate) fn refused(&mut self, verb: Verb, why: Refusal, rng: &mut dyn Rng) -> Next {
+        if let Refusal::RetryAfter(RetryAfter {
+            why: WhyWait::Node, ..
+        }) = why
+        {
+            self.lost = Some(Lost::NotSaid);
+            if !verb.repeats_without_reading() {
+                self.made += 1;
+                return Next::Look(Lost::NotSaid);
+            }
+        }
+        if let Refusal::Forbidden(Forbidden {
+            why: WhyForbidden::Ended,
+        }) = why
+        {
+            return self.end(NotDone::NoRightAnyMore);
+        }
+        let Some(at) = place_after(why.status()) else {
+            return self.end(NotDone::Refused(why));
+        };
+        let asked = wait_of(&why);
+        let after = asked.unwrap_or(SHORTEST);
+        self.again(at, asked, NotDone::Later { why, after }, rng)
+    }
+
+    fn end(&mut self, why: NotDone) -> Next {
+        self.made += 1;
+        Next::Over(self.over(why))
+    }
+
+    fn again(&mut self, at: At, asked: Option<Duration>, end: NotDone, rng: &mut dyn Rng) -> Next {
+        self.made += 1;
+        let asked = asked.unwrap_or(Duration::ZERO);
+        // A wait that is longer than the caller wants to stand still is his to plan.
+        if self.made >= self.most || asked > self.longest {
+            return Next::Over(self.over(end));
+        }
+        Next::Again {
+            at,
+            wait: asked.max(self.pause(rng)),
+        }
+    }
+
+    /// "Nothing was done" is not true when an earlier attempt got lost. A refusal of the question
+    /// itself stays: the caller can do something with it, and what he does next finds out the rest.
+    fn over(&self, end: NotDone) -> NotDone {
+        match (self.lost, end) {
+            (Some(lost), NotDone::NoNode(_) | NotDone::Later { .. }) => NotDone::Unknown(lost),
+            (_, end) => end,
+        }
+    }
+
+    /// Half of the time is fixed and half is by chance, so that many devices that lost the same node
+    /// do not come back in the same moment.
+    fn pause(&self, rng: &mut dyn Rng) -> Duration {
+        let doubled = SHORTEST.saturating_mul(1u32 << self.made.saturating_sub(1).min(8));
+        let whole = doubled.min(LONGEST).min(self.longest);
+        let mut byte = [u8::MAX];
+        // Without randomness the wait is the whole one.
+        let _ = rng.fill(&mut byte);
+        whole / 2 + (whole / 2).mul_f64(f64::from(byte[0]) / 255.0)
+    }
+}
+
+/// Where the question goes after a refusal with this status. None: it is not repeated.
+const fn place_after(status: Status) -> Option<At> {
+    match status {
+        Status::MapStale => Some(At::AfterNewMap),
+        Status::Overloaded => Some(At::Other),
+        Status::Lagging => Some(At::Leader),
+        Status::RetryAfter | Status::NotReady => Some(At::Same),
+        Status::Ok
+        | Status::Conflict
+        | Status::NotFound
+        | Status::Forbidden
+        | Status::UnsupportedVerb
+        | Status::BadRequest
+        | Status::NotSealed
+        | Status::Revoked
+        | Status::QuotaExceeded
+        | Status::Locked
+        | Status::ClientTooOld => None,
+    }
+}
+
+/// The wait that a node asks for.
+fn wait_of(why: &Refusal) -> Option<Duration> {
+    let of = |wait: Wait| Some(Duration::from_millis(wait.get()));
+    match why {
+        Refusal::RetryAfter(why) => of(why.wait),
+        Refusal::NotReady(why) => of(why.wait),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "repeat_test.rs"]
+mod tests;

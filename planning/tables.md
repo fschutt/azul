@@ -215,7 +215,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 |---|---|
 | 0x00 session | `hello`, `ping`, `map`, `prices`, `refresh`, `watch`, `lockdown`, `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register` |
 | 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `locate` (direct shard reads), `delete`, `cancel` (D30), `object_list` |
-| 0x02 space | `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`, `space_rekey`, `log_append`, `log_read`, `retention_set` |
+| 0x02 space | `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`, `space_rekey`, `log_append`, `log_read`, `retention_set`, `space_chain_get`, `space_history` |
 | 0x03 sharing | `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_add`, `grant_remove`, `request_create`, `request_upload`, `request_revoke`, `inbox_list` |
 | 0x04 team | `team_log_append`, `team_log_get`, `entitlement_put`, `audit_config`, `is_member` |
 | 0x05 durability | `verify`, `lock_set`, `lock_get`, `legal_hold` |
@@ -270,7 +270,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | SIMD Reed-Solomon (`reed-solomon-simd`) and SIMD BLAKE3 | coding and hashing at memory speed | the `ec` layout moves into `azlin-proto`, one implementation for client and node |
 | Pipelined read -> compress -> encrypt -> code -> send, pooled aligned buffers | no stalls or per-chunk allocation | |
 | Connection striping: 2-4 QUIC connections per node | several server cores per client | userspace QUIC is bound to one core per connection (KIT: quinn 8.22 Gbit/s on one core) |
-| 0-RTT on resumption for shard verbs | no handshake round trip on reconnect | safe because shard writes are idempotent |
+| 0-RTT on resumption for shard verbs | no handshake round trip on reconnect | shard writes are idempotent; off until a resumed connection proves the node (2.3) |
 | BBR and BDP-sized flow-control windows | full rate on long, fat paths | a noq option |
 | UDP GSO/GRO on Linux, batched send on macOS | far fewer syscalls per gigabit | macOS batching in noq (unverified) uses a private API, so Apple builds ship without it |
 | Multipath QUIC (noq) | aggregate interfaces, survive network switches | not on the critical path |

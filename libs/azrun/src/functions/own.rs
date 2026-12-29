@@ -1,0 +1,393 @@
+//! The program that a site brings, from its file to a host that runs it.
+//!
+//! A stranger wrote this program, so nothing of it is shared with another site. Each version that brings one has
+//!
+//! - a host for itself, which reads the files of this version and no other, and has a memory cap of its own ([`Caps::functions_of_one_site`]);
+//! - a folder for its compiled program, which only its own compiler and its own host can write. A folder for all sites would let a compiler that was
+//!   broken open leave machine code there for another site.
+//!
+//! The program is compiled before the first host starts, by a process that does this and nothing else: it holds no secret, has no way to another file
+//! than the program and its folder, works behind everybody who serves a visitor, and is ended at its limits ([`ProgramLimits`]). The host and the folder go
+//! when the version ends.
+//!
+//! [`Caps::functions_of_one_site`]: crate::cap::Caps::functions_of_one_site
+
+use std::{
+    fs,
+    io::{self, BufRead, BufReader, Read},
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    process::{Child, ChildStdout, ExitStatus},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{channel, Receiver, RecvTimeoutError},
+        Arc, Mutex, TryLockError,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use rustix::process::{setpriority_process, Pid};
+use serde_json::{json, Value};
+
+use super::{
+    host::{locked, Host, Launch, Sandboxes},
+    pool::NoStart,
+};
+use crate::{cap::End, child, sys, walls::Walls};
+
+/// How often a compiler is looked at while it works.
+const LOOK_EVERY: Duration = Duration::from_millis(20);
+/// How long a compiler may take to end after its last word.
+const LAST_STEP: Duration = Duration::from_secs(2);
+/// The most bytes of what a compiler says.
+const MOST_WORDS: u64 = 64 * 1024;
+/// The most letters of a sentence about a program. Names from inside the program may stand in it.
+const MOST_WHY: usize = 500;
+/// How far a compiler stands behind the processes that serve visitors (`nice`).
+const BEHIND: i32 = 15;
+
+/// What the server gives for the program of a site before it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramLimits {
+    /// The most bytes of the file.
+    pub file_bytes: u64,
+    /// How long its compiler may take, and after that its host until it is ready.
+    pub compile_time: Duration,
+    /// The most memory of its compiler.
+    pub compile_bytes: u64,
+}
+
+impl Default for ProgramLimits {
+    fn default() -> ProgramLimits {
+        ProgramLimits { file_bytes: azlin_sdt::sitemeta_web::MODULE_MOST_BYTES, compile_time: Duration::from_secs(60), compile_bytes: 768 << 20 }
+    }
+}
+
+/// The last word of a compiler, one line of JSON on its output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Word {
+    Compiled,
+    /// The program is none that can run here: the same comes of the next try.
+    Broken(String),
+    /// Something else was in the way, for example a full disk.
+    Failed(String),
+}
+
+impl Word {
+    /// The line without its end.
+    #[cfg(any(test, all(feature = "sandbox", target_os = "linux")))]
+    pub(super) fn line(&self) -> String {
+        match self {
+            Word::Compiled => json!({ "compiled": true }),
+            Word::Broken(why) => json!({ "broken": why }),
+            Word::Failed(why) => json!({ "failed": why }),
+        }
+        .to_string()
+    }
+
+    fn read(line: &str) -> Option<Word> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        let why = |key: &str| Some(value.get(key)?.as_str()?.chars().map(|letter| if letter.is_control() { ' ' } else { letter }).take(MOST_WHY).collect::<String>());
+        if value.get("compiled").is_some() { Some(Word::Compiled) } else { why("broken").map(Word::Broken).or_else(|| why("failed").map(Word::Failed)) }
+    }
+}
+
+/// How the work of a compiler came to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Came {
+    /// The process ended.
+    Ended(End),
+    /// It was ended here, for its time or its memory.
+    TooLong,
+    TooMuch,
+    /// It was ended here, because the version ended.
+    Unneeded,
+}
+
+/// The signal with which the system ends a process at once.
+const KILLED: i32 = 9;
+
+fn killed(status: ExitStatus) -> bool {
+    std::os::unix::process::ExitStatusExt::signal(&status) == Some(KILLED)
+}
+
+/// What follows from the end of a compiler and its last word.
+fn verdict(called: &str, limits: &ProgramLimits, word: Option<Word>, came: Came) -> Result<(), NoStart> {
+    let memory = || NoStart::OverLimit(format!("compiling {called} took more memory than the {} MiB that a program of a site may take", limits.compile_bytes >> 20));
+    match (came, word) {
+        (Came::TooLong, _) => Err(NoStart::OverLimit(format!("compiling {called} took longer than the {} seconds that a program of a site may take", limits.compile_time.as_secs()))),
+        (Came::TooMuch, _) => Err(memory()),
+        (Came::Unneeded, _) => Err(over()),
+        (Came::Ended(_), Some(Word::Compiled)) => Ok(()),
+        (Came::Ended(_), Some(Word::Broken(why))) => Err(NoStart::Broken(format!("{called} cannot run: {why}"))),
+        (Came::Ended(_), Some(Word::Failed(why))) => Err(NoStart::Failed(format!("{called} was not compiled: {why}"))),
+        (Came::Ended(how), None) => Err(match how {
+            End::OwnCap { .. } => memory(),
+            // The memory of others was in the way, or somebody ended it by hand.
+            End::AppCap { .. } | End::FunctionsCap { .. } | End::AllAppsCap { .. } | End::ServerMemory => NoStart::Failed(format!("{called} was not compiled: {how}")),
+            End::Status(status) | End::CauseNotRead(Some(status)) if killed(status) => NoStart::Failed(format!("{called} was not compiled: {how}")),
+            End::Status(_) | End::CauseNotRead(_) | End::NotKnown => NoStart::Broken(format!("{called} cannot run: the compiler ended over it ({how})")),
+        }),
+    }
+}
+
+fn over() -> NoStart {
+    NoStart::Failed("this version has ended".to_string())
+}
+
+/// The folder of one version for its compiled program. It is removed when the last one who uses it is gone.
+#[derive(Debug)]
+pub(super) struct Folder(PathBuf);
+
+impl Folder {
+    fn new(path: PathBuf) -> Result<Folder, String> {
+        fs::DirBuilder::new().mode(0o700).create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Folder(path))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            if error.kind() != io::ErrorKind::NotFound {
+                eprintln!("azrun: the compiled program of a version that ended is still there: {}: {error}", self.0.display());
+            }
+        }
+    }
+}
+
+/// Makes the folder in which each version gets its own one, without what an earlier runner left there.
+pub(super) fn fresh(dir: &Path) -> Result<(), String> {
+    let wrong = |error: io::Error| format!("{}: {error}", dir.display());
+    match fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(wrong(error)),
+        Ok(()) | Err(_) => {}
+    }
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(wrong)
+}
+
+/// How far the program of a version is.
+enum Stand {
+    NotCompiled,
+    Compiled,
+    Runs(Arc<Host>),
+}
+
+/// The program of one version.
+pub(super) struct Own {
+    site: String,
+    tree: PathBuf,
+    module: PathBuf,
+    /// What the site calls it.
+    called: String,
+    folder: Arc<Folder>,
+    /// Held while the program is compiled and its host starts: whoever comes meanwhile waits for the same host.
+    stand: Mutex<Stand>,
+    over: AtomicBool,
+}
+
+impl Own {
+    pub(super) fn new(site: &str, tree: &Path, module: &str, called: &str, folder: PathBuf) -> Result<Own, String> {
+        Ok(Own {
+            site: site.to_string(),
+            tree: tree.to_path_buf(),
+            module: tree.join(module),
+            called: called.to_string(),
+            folder: Arc::new(Folder::new(folder)?),
+            stand: Mutex::new(Stand::NotCompiled),
+            over: AtomicBool::new(false),
+        })
+    }
+
+    /// Whether this is the program `module` of `tree`.
+    pub(super) fn is(&self, tree: &Path, module: &str) -> bool {
+        self.module == tree.join(module)
+    }
+
+    /// The host of this program, which is compiled and started when it is not there.
+    ///
+    /// # Errors
+    ///
+    /// [`NoStart`], with the name that the site has for the program, or with the limit that it went over.
+    pub(super) fn host(&self, with: &Sandboxes) -> Result<Arc<Host>, NoStart> {
+        let made = self.host_at(&mut locked(&self.stand), with);
+        // Whoever ended the version while this worked did not wait for it.
+        if self.over.load(Ordering::SeqCst) {
+            if let Stand::Runs(host) = &*locked(&self.stand) {
+                host.leave();
+            }
+            return Err(over());
+        }
+        made
+    }
+
+    /// Compiles the program, when it is not compiled yet.
+    ///
+    /// # Errors
+    ///
+    /// As [`Own::host`].
+    pub(super) fn make_ready(&self, with: &Sandboxes) -> Result<(), NoStart> {
+        let made = self.compiled(&mut locked(&self.stand), with);
+        if self.over.load(Ordering::SeqCst) { Err(over()) } else { made }
+    }
+
+    fn compiled(&self, stand: &mut Stand, with: &Sandboxes) -> Result<(), NoStart> {
+        match stand {
+            Stand::NotCompiled => {
+                self.compile(with)?;
+                *stand = Stand::Compiled;
+                Ok(())
+            }
+            Stand::Compiled | Stand::Runs(_) => Ok(()),
+        }
+    }
+
+    fn host_at(&self, stand: &mut Stand, with: &Sandboxes) -> Result<Arc<Host>, NoStart> {
+        match stand {
+            Stand::Runs(host) if !host.gone() => return Ok(Arc::clone(host)),
+            // What it had compiled is still there.
+            Stand::Runs(_) => *stand = Stand::Compiled,
+            Stand::NotCompiled | Stand::Compiled => self.compiled(stand, with)?,
+        }
+        let launch = self.to_serve(with);
+        let place = with.caps.functions_of_one_site(with.caps.one_site_mib(), &|refused| launch.say(refused));
+        let host = super::host::start_host(launch, place, Arc::clone(&with.caps), Arc::clone(&with.refusals), Some(Arc::clone(&self.folder)))?;
+        if let Err(why) = host.wait_ready(with.limits.compile_time) {
+            host.end();
+            // The compiled program may be damaged: the compiler looks at it again.
+            *stand = Stand::NotCompiled;
+            return Err(NoStart::Failed(why));
+        }
+        *stand = Stand::Runs(Arc::clone(&host));
+        Ok(host)
+    }
+
+    /// The process that compiles: it reads the program and writes the folder of this version.
+    fn to_compile(&self, with: &Sandboxes) -> Launch {
+        Launch {
+            who: format!("the compiler of {} ({})", self.site, self.called),
+            azrun: with.program.clone(),
+            words: vec!["--task".into(), "compile".into(), "--module".into(), self.module.clone().into(), "--cache".into(), self.folder.0.clone().into()],
+            home: self.folder.0.clone(),
+            walls: Walls { run: vec![with.program.clone()], read: vec![self.module.clone()], write: vec![self.folder.0.clone()], bind: Vec::new(), connect: Vec::new() },
+            landlock: with.landlock,
+        }
+    }
+
+    /// The host: it reads the tree of this version, and `/proc` for the memory of its own sandboxes.
+    fn to_serve(&self, with: &Sandboxes) -> Launch {
+        Launch {
+            who: format!("the engine of {} ({})", self.site, self.called),
+            azrun: with.program.clone(),
+            words: vec!["--module".into(), self.module.clone().into(), "--cache".into(), self.folder.0.clone().into(), "--socket".into(), with.socket.clone().into()],
+            home: self.folder.0.clone(),
+            walls: Walls { run: vec![with.program.clone()], read: vec![self.tree.clone(), "/proc".into()], write: vec![self.folder.0.clone()], bind: Vec::new(), connect: Vec::new() },
+            landlock: with.landlock,
+        }
+    }
+
+    /// The version has ended. Its host goes when the last call is over. This does not wait for a compiler that works: whoever started it ends it.
+    pub(super) fn over(&self) {
+        self.over.store(true, Ordering::SeqCst);
+        let stand = match self.stand.try_lock() {
+            Ok(stand) => stand,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if let Stand::Runs(host) = &*stand {
+            host.leave();
+        }
+    }
+
+    fn compile(&self, with: &Sandboxes) -> Result<(), NoStart> {
+        let limits = &with.limits;
+        let file = fs::symlink_metadata(&self.module).map_err(|error| format!("{}: {error}", self.module.display()))?;
+        if !file.is_file() {
+            return Err(NoStart::Broken(format!("{} is no file", self.called)));
+        }
+        if file.len() > limits.file_bytes {
+            return Err(NoStart::OverLimit(format!("{} has {} bytes, and a program of a site may have {}", self.called, file.len(), limits.file_bytes)));
+        }
+        let _turn = with.turns.wait(&self.site);
+        if self.over.load(Ordering::SeqCst) {
+            return Err(over());
+        }
+        let launch = self.to_compile(with);
+        let place = with.caps.functions_of_one_site(limits.compile_bytes >> 20, &|refused| launch.say(refused));
+        let mut begun = launch.begin(place, &with.caps, Arc::clone(&with.refusals))?;
+        // Its threads begin later and stand where it stands.
+        if let Err(error) = setpriority_process(Some(Pid::from_child(&begun.child)), BEHIND) {
+            launch.say(&format!("it does not stand behind the others: {error}"));
+        }
+        drop(begun.child.stdin.take());
+        let Some(output) = begun.child.stdout.take() else { return Err("the compiler has no output".to_string().into()) };
+        let (word, stopped) = self.watch(begun.child.id(), &words_of(output)?, limits);
+        let status = match stopped {
+            Some(_) => {
+                sys::signal_group(begun.child.id(), true);
+                begun.child.wait().ok()
+            }
+            None => by_itself(&mut begun.child),
+        };
+        verdict(&self.called, limits, word, stopped.unwrap_or_else(|| Came::Ended(begun.place.how(status))))
+    }
+
+    /// Waits for the last word of a compiler, or for the first limit that it goes over.
+    fn watch(&self, pid: u32, words: &Receiver<Word>, limits: &ProgramLimits) -> (Option<Word>, Option<Came>) {
+        let until = Instant::now() + limits.compile_time;
+        let mut last = None;
+        loop {
+            match words.recv_timeout(LOOK_EVERY) {
+                Ok(word) => last = Some(word),
+                Err(RecvTimeoutError::Disconnected) => return (last, None),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            // The system keeps the memory limit too, where the caps are in force: this one is for the others.
+            let stopped = if self.over.load(Ordering::SeqCst) {
+                Some(Came::Unneeded)
+            } else if child::rss_kib(pid).is_some_and(|kib| kib > limits.compile_bytes >> 10) {
+                Some(Came::TooMuch)
+            } else {
+                (Instant::now() >= until).then_some(Came::TooLong)
+            };
+            if stopped.is_some() {
+                return (last, stopped);
+            }
+        }
+    }
+}
+
+/// Reads what a compiler says. The channel closes when its output does.
+fn words_of(output: ChildStdout) -> Result<Receiver<Word>, String> {
+    let (tell, told) = channel();
+    thread::Builder::new()
+        .name("azrun-compiler-words".to_string())
+        .spawn(move || {
+            for word in BufReader::new(output.take(MOST_WORDS)).lines().map_while(Result::ok).filter_map(|line| Word::read(&line)) {
+                if tell.send(word).is_err() {
+                    return;
+                }
+            }
+        })
+        .map_err(|error| format!("cannot start a thread: {error}"))?;
+    Ok(told)
+}
+
+/// Waits for the end of a process whose output has ended. One that stays is ended.
+fn by_itself(child: &mut Child) -> Option<ExitStatus> {
+    let until = Instant::now() + LAST_STEP;
+    while Instant::now() < until {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => thread::sleep(Duration::from_millis(2)),
+            Err(_) => break,
+        }
+    }
+    sys::signal_group(child.id(), true);
+    child.wait().ok()
+}
+
+#[cfg(test)]
+#[path = "own_test.rs"]
+mod tests;
