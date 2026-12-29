@@ -20,15 +20,17 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
-    args, config, engines,
+    args, backup, config, engines,
     exit::{self, Failure},
     only_root::{self, NotRoots},
     perm,
-    platform::Os,
+    platform::{Account, Os, Platform},
     proc::ProcSpec,
     schedule::{self, Schedule},
     server,
-    snippets, spec, timefmt,
+    snippets, spec,
+    started::{self, StartsFor},
+    timefmt,
     units::{self, Change, Scope, UnitInput},
     Ctx,
 };
@@ -319,51 +321,81 @@ fn launchd_domain(cx: &Ctx<'_, '_>, scope: Scope) -> Result<String, Failure> {
     }
 }
 
-/// What a job of the system starts has to be safe from the other users of this computer: with a program or a `PATH` below the
-/// home folder of ada, ada is root at the next backup (S0040). Takes the folders of others out of the `PATH` and says so.
+/// Checks a job of the system: as whom it runs is written down, and the other users of this computer can change nothing that it
+/// starts. With a program or a `PATH` below the home folder of ada, ada is root at the next backup (S0040). Takes the folders of
+/// others out of the `PATH` and says so.
 ///
 /// # Errors
 ///
-/// A failure (77, `not-roots`) for a program, a job file or a word of the job that somebody else can change.
-fn for_root_alone(cx: &Ctx<'_, '_>, t: &mut Target, job_args: Option<&[String]>) -> Result<Vec<String>, Failure> {
-    if t.scope != Scope::System {
-        return Ok(Vec::new());
-    }
+/// A usage failure (64) without `--run-as`: root is no silent default. A failure (66) for a job file that is not there, and (77,
+/// `not-roots`) for a program, a job file or a word of the job that somebody else can change.
+fn for_the_system(cx: &Ctx<'_, '_>, t: &mut Target, job_args: Option<&[String]>) -> Result<Vec<String>, Failure> {
+    let Some(user) = t.run_as.clone() else {
+        return Err(Failure::usage(
+            "say as whom the job runs: --run-as USER, for example --run-as postgres. A job that needs root takes --run-as root",
+        ));
+    };
     let platform = &cx.parts.platform;
-    let runs_as = t.run_as.as_deref().map(|user| number_of(cx, user)).transpose()?;
-    let who = t.run_as.as_deref().unwrap_or("root");
+    let account = Account::of(number_of(cx, &user)?);
     let refused = |what: &str, why: &NotRoots| {
         Failure::new(
             exit::DENIED,
             "not-roots",
-            format!("{what} is run by {who}, and {why}. Put it in a folder that only root can change, for example /usr/local/bin, or give the job to its owner with --run-as USER"),
+            format!("{what} is run by {user}, and {why}. Put it in a folder that only root can change, for example /usr/local/bin, or give the job to its owner with --run-as USER"),
         )
     };
-    only_root::check(platform, &t.exe, runs_as).map_err(|why| refused("the program", &why))?;
-    only_root::check(platform, &job_path(t), runs_as).map_err(|why| refused("the job file", &why))?;
-    // `backup command -- sh /home/ada/dump.sh`: ada writes what the job starts
-    for word in job_args.filter(|args| args.get(1).is_some_and(|arg| arg == "command")).unwrap_or(&[]) {
-        let path = Path::new(word);
-        if path.is_absolute() && is_a_program(&platform.physical(path)) {
-            only_root::check(platform, path, runs_as).map_err(|why| refused(word, &why))?;
+    only_root::there(platform, &t.exe, account.own()).map_err(|why| refused("the program", &why))?;
+    let written = match job_args {
+        Some(args) => {
+            only_root::check(platform, &job_path(t), account.own()).map_err(|why| refused("the job file", &why))?;
+            args.to_vec()
         }
-    }
-    let kept = only_root::path_for_root(platform, t.path_var.as_deref(), runs_as);
+        None => {
+            let path = job_path(t);
+            let file = only_root::open(platform, &path, account.own()).map_err(|why| match why {
+                NotRoots::Missing(_) => job_missing(t),
+                NotRoots::Owner(..) | NotRoots::Writable(..) | NotRoots::NotRead(..) => refused("the job file", &why),
+            })?;
+            let bytes = perm::read_open_capped(&file, &path, READ_MAX)?;
+            backup::job_args(&String::from_utf8_lossy(&bytes), &path)?
+        }
+    };
+    check_started(platform, StartsFor::Job(account), &written)?;
+    let kept = only_root::path_for_root(platform, t.path_var.as_deref(), account.own());
     t.path_var = kept.path_var;
     Ok(kept.left_out.iter().map(|(folder, why)| format!("{folder} is not in the PATH of the job: {why}")).collect())
 }
 
-/// Whether there is a file at `path` that can be started.
-fn is_a_program(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+/// Whether the job may start everything that its arguments name: the command after `--`, `--pre` and `--post`.
+fn check_started(platform: &Platform, starts_for: StartsFor, words_of_job: &[String]) -> Result<(), Failure> {
+    let what = words_of_job.get(1).map_or("", String::as_str);
+    let Some(command) = spec::find(&format!("backup {what}")) else {
+        return Ok(());
+    };
+    let parsed = args::parse(command, words_of_job.get(2..).unwrap_or(&[]))?;
+    for flag in ["pre", "post"] {
+        if let Some(text) = parsed.value(flag) {
+            started::check_text(platform, starts_for, text)?;
+        }
     }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
+    if what == "command" {
+        started::check_command(platform, starts_for, &parsed.rest)?;
+    } else {
+        started::check_args(platform, starts_for, &parsed.rest)?;
     }
+    Ok(())
+}
+
+fn job_missing(t: &Target) -> Failure {
+    Failure::new(
+        exit::NOT_FOUND,
+        "job-missing",
+        format!(
+            "there is no job file {}. Give the backup after --, for example: azdrive hook install {} -- backup db postgres shop",
+            job_path(t).display(),
+            t.job
+        ),
+    )
 }
 
 /// The number of the user `user`.
@@ -815,7 +847,7 @@ fn warnings(cx: &Ctx<'_, '_>, t: &Target, root: bool) -> Vec<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Some(user) = &t.run_as {
+        if let Some(user) = t.run_as.as_deref().filter(|user| *user != "root") {
             let mode = fs::metadata(platform.physical(dir)).map(|m| m.permissions().mode()).unwrap_or(0o755);
             if mode & 0o005 == 0 {
                 out.push(format!(
@@ -912,7 +944,7 @@ fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
 ///
 /// A failure with the exit status of its cause: 64 for the arguments, 2 when no scheduler is
 /// there, 66 for a job that does not exist, 73 for a file that is not azdrive's, 77 without root for
-/// the system scope, 10 for a step that failed.
+/// the system scope and for a job that somebody else can change, 10 for a step that failed.
 pub fn install(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let job = job_name(cx, "hook install")?;
     let scope = scope_of(cx)?;
@@ -921,22 +953,17 @@ pub fn install(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     if let Some(args) = &job_args {
         check_job_args(args)?;
     }
-    let left_out = for_root_alone(cx, &mut t, job_args.as_deref())?;
+    let left_out = match t.scope {
+        Scope::System => for_the_system(cx, &mut t, job_args.as_deref())?,
+        Scope::User => Vec::new(),
+    };
     let root = t.scope == Scope::User || is_root(cx);
     let steps = install_steps(&t, job_args.as_deref())?;
     if job_args.is_none() {
         let have = cx.parts.platform.physical(&job_path(&t)).is_file()
             || cx.parts.platform.physical(&config::system_config_dir(&cx.parts.vars).join("jobs").join(format!("{}.job", t.job))).is_file();
         if !have {
-            return Err(Failure::new(
-                exit::NOT_FOUND,
-                "job-missing",
-                format!(
-                    "there is no job file {}. Give the backup after --, for example: azdrive hook install {} -- backup db postgres shop",
-                    job_path(&t).display(),
-                    t.job
-                ),
-            ));
+            return Err(job_missing(&t));
         }
     }
     let dry = !cx.parsed.has("yes");
@@ -1093,7 +1120,11 @@ pub fn print(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         scheduler,
         why: "named with --scheduler".to_string(),
         schedule,
-        run_as: cx.parsed.value("run-as").map(str::to_string),
+        // the printed unit says it, too, when the job is one of root
+        run_as: match scope {
+            Scope::System => Some(cx.parsed.value("run-as").unwrap_or("root").to_string()),
+            Scope::User => cx.parsed.value("run-as").map(str::to_string),
+        },
         exe,
         config_dir,
         state_dir,

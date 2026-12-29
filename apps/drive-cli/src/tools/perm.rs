@@ -28,6 +28,15 @@ pub fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, Failure> {
         }
         Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
     };
+    read_open_capped(&file, path, max)
+}
+
+/// Reads at most `max` bytes of a file that is open; `path` names it in a message.
+///
+/// # Errors
+///
+/// A failure (2) for one that is over the cap, (74) for a read error.
+pub fn read_open_capped(file: &fs::File, path: &Path, max: u64) -> Result<Vec<u8>, Failure> {
     let mut bytes = Vec::new();
     file.take(max + 1)
         .read_to_end(&mut bytes)

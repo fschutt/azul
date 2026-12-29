@@ -45,12 +45,14 @@ use super::{
     engines::{self, DbOptions, DumpPlan, Method},
     exit::{self, from_ops, Failure},
     files::LS_MAX,
-    keys, perm,
+    keys, only_root, perm,
     ping::{self, Kind},
+    platform::Account,
     proc::{ChildReader, ExitInfo, ProcSpec},
     proof,
     server::{self, Server},
     session,
+    started::{self, StartsFor},
     status::{self, RunRecord},
     timefmt, Ctx,
 };
@@ -119,7 +121,47 @@ pub(super) struct Common {
     pub(super) place: String,
     /// The set got its name from the database: another database may get the same name.
     pub(super) set_is_default: bool,
+    /// The commands of `--pre` and `--post` that a job of the system does not run, and why. The backup is made without them.
+    pub(super) left_out: Vec<String>,
 }
+
+impl Common {
+    /// Writes into the record of a run which commands were left out. Such a run counts as one that failed, so that the monitoring
+    /// tells it, and the record keeps the name of the backup that is stored.
+    pub(super) fn say_left_out(&self, record: &mut RunRecord) {
+        if self.left_out.is_empty() {
+            return;
+        }
+        let text = self.left_out.join(". ");
+        record.warning = Some(record.warning.take().map_or_else(|| text.clone(), |before| format!("{before}. {text}")));
+        if record.ok {
+            record.ok = false;
+            record.code = Some(LEFT_OUT.to_string());
+            record.error = Some(text);
+        }
+    }
+
+    /// Says which commands this run leaves out.
+    pub(super) fn warn_left_out(&self, cx: &mut Ctx<'_, '_>) {
+        for text in &self.left_out {
+            warn(cx, text);
+        }
+    }
+
+    /// How a run ends whose backup is stored: with an error when a command was left out.
+    pub(super) fn end(&self, cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
+        if self.left_out.is_empty() {
+            return Ok(());
+        }
+        if !cx.settings.json {
+            let _ = writeln!(cx.io.stderr, "azdrive: {}: the backup is stored, and a command of the job did not run", self.name);
+        }
+        Err(Failure::new(exit::FAILED, exit::REPORTED, ""))
+    }
+}
+
+/// The code in the record of a run that left a command out.
+static LEFT_OUT: &str = "command-left-out";
 
 pub(super) fn folder_of(settings: &Settings) -> Result<String, Failure> {
     let folder = settings.folder.as_deref().unwrap_or(FOLDER_DEFAULT).trim_matches('/').to_string();
@@ -136,16 +178,29 @@ pub(super) fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Resul
         )));
     }
     let folder = folder_of(cx.settings)?;
+    let mut left_out = Vec::new();
+    let mut command_of = |flag: &str| {
+        let text = cx.parsed.value(flag)?;
+        match started::check_text(&cx.parts.platform, cx.parts.starts_for, text) {
+            Ok(()) => Some(text.to_string()),
+            Err(why) => {
+                left_out.push(format!("The command of --{flag} did not run: {why}"));
+                None
+            }
+        }
+    };
+    let (pre, post) = (command_of("pre"), command_of("post"));
     Ok(Common {
         name,
         place: place_of(cx.settings, &folder, &set)?,
         set,
         folder,
         keep: keep_policy(cx.parsed)?,
-        pre: cx.parsed.value("pre").map(str::to_string),
-        post: cx.parsed.value("post").map(str::to_string),
+        pre,
+        post,
         source: None,
         set_is_default: false,
+        left_out,
     })
 }
 
@@ -746,15 +801,18 @@ fn run_backup(
         ..Track::default()
     };
     refuse_other_source(cx, common, base.as_deref())?;
+    common.warn_left_out(cx);
     let server = known_server(cx, common, &mut track);
     let result = pipeline(cx, common, server.as_ref(), started, &mut track, build);
     let finished = cx.parts.clock.now();
     let mut record = record_of(common, &track, started, finished, &result);
     record.source.clone_from(&common.source);
     record.place = Some(common.place.clone());
+    common.say_left_out(&mut record);
     finish(cx, common, &record, base.as_deref());
     let outcome = result?;
-    report_done(cx, common, &track, &record, &outcome)
+    report_done(cx, common, &record, &outcome)?;
+    common.end(cx)
 }
 
 /// `, left 3 alone (1.2 GiB)` for the backups the rules did not look at.
@@ -765,16 +823,16 @@ fn left_text(report: &PruneReport) -> String {
     }
 }
 
-fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, track: &Track, record: &RunRecord, outcome: &Outcome) -> Result<(), Failure> {
+fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, outcome: &Outcome) -> Result<(), Failure> {
     let report = &outcome.report;
     if cx.settings.json {
         cx.print_json(&json!({
             "ok": record.ok,
             "command": common.name,
-            "engine": track.engine,
+            "engine": record.engine,
             "set": common.set,
-            "kind": track.kind,
-            "tool": track.tool,
+            "kind": record.kind,
+            "tool": record.tool,
             "key": outcome.key,
             "bytes": report.bytes,
             "stored": report.stored,
@@ -786,7 +844,7 @@ fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, track: &Track, record: &Ru
             "kept": outcome.prune.as_ref().map(|p| p.kept.len()),
             "retention_error": outcome.prune_error,
             "damaged": outcome.damaged,
-            "warning": track.warning,
+            "warning": record.warning,
         }))?;
     } else {
         let id = report.key_id.as_deref().unwrap_or("");
@@ -1012,6 +1070,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     common.source = Some(source);
     common.set_is_default = set_is_default;
     run_backup(cx, &common, engine, move |cx, work_dir| {
+        started::check_args(&cx.parts.platform, cx.parts.starts_for, &extra)?;
         let password = match &password_file {
             Some(path) => Some(read_password(path)?),
             None => None,
@@ -1051,7 +1110,8 @@ pub fn command(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     if !cx.parsed.positionals.is_empty() {
         return Err(Failure::usage("backup command: the command comes after --, for example: azdrive backup command --set www -- tar -c ."));
     }
-    let Some((program, args)) = cx.parsed.rest.split_first() else {
+    let words = cx.parsed.rest.clone();
+    let Some((program, args)) = words.split_first() else {
         return Err(Failure::usage("backup command: give the command after --"));
     };
     let Some(set) = cx.parsed.value("set").map(str::to_string) else {
@@ -1070,7 +1130,8 @@ pub fn command(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         args: args.to_vec(),
         env: Vec::new(),
     };
-    run_backup(cx, &common, "command", move |_, _| {
+    run_backup(cx, &common, "command", |cx, _| {
+        started::check_command(&cx.parts.platform, cx.parts.starts_for, &words)?;
         Ok(DumpPlan {
             engine: "command".to_string(),
             kind,
@@ -1451,12 +1512,29 @@ pub fn job_args(text: &str, path: &Path) -> Result<Vec<String>, Failure> {
     Ok(args)
 }
 
+/// The `PATH` of a job for which no folder of its own is left.
+static PATH_OF_THE_SYSTEM: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// Takes the folders out of the `PATH` of this run that somebody else can put a program into, and says so. An azdrive before
+/// 0.5 wrote them into its units.
+fn keep_to_safe_folders(cx: &mut Ctx<'_, '_>, account: Account) {
+    let before = cx.parts.vars.get("PATH").cloned();
+    let kept = only_root::path_for_root(&cx.parts.platform, before.as_deref(), account.own());
+    for (folder, why) in &kept.left_out {
+        warn(cx, &format!("no program is started from {folder}, which is in the PATH of this job: {why}"));
+    }
+    let path = kept.path_var.unwrap_or_else(|| PATH_OF_THE_SYSTEM.to_string());
+    cx.parts.runner.keep_to(&path);
+    cx.parts.vars.insert("PATH".to_string(), path);
+}
+
 /// `azdrive backup run <job>`
 ///
 /// # Errors
 ///
 /// A failure (66) for a job that is not there, (78) for one that is writable by others or is not a
-/// job, and what the job's own command ends with.
+/// job, (77) for a job of the system in a place that somebody else can change, and what the job's own
+/// command ends with.
 pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let job = set_arg(cx, "backup run")?;
     if !status::valid_set(&job) {
@@ -1472,7 +1550,20 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         ));
     };
     perm::check_not_writable(&path, "it says what runs")?;
-    let text = String::from_utf8_lossy(&perm::read_capped(&path, JOB_FILE_MAX)?).to_string();
+    let platform = cx.parts.platform.clone();
+    let here = platform.logical(&path);
+    let starts_for = StartsFor::of_job(&platform, &here, &config::system_config_dir(&cx.settings.vars));
+    let bytes = match starts_for {
+        StartsFor::Person => perm::read_capped(&path, JOB_FILE_MAX)?,
+        StartsFor::Job(account) => {
+            let file = only_root::open(&platform, &here, account.own())
+                .map_err(|why| Failure::new(exit::DENIED, "not-roots", format!("the job file {} is not read: {why}", here.display())))?;
+            keep_to_safe_folders(cx, account);
+            perm::read_open_capped(&file, &path, JOB_FILE_MAX)?
+        }
+    };
+    cx.parts.starts_for = starts_for;
+    let text = String::from_utf8_lossy(&bytes).to_string();
     let mut args = job_args(&text, &path)?;
     // The flags of this run go in front of whatever the job says, right after `backup <command>`:
     // behind a `--` they would be arguments of the command the job runs.
@@ -1492,6 +1583,7 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let at = args.len().min(2);
     args.splice(at..at, inherited);
     let code = super::run(&args, &mut *cx.parts, &mut *cx.io);
+    cx.parts.starts_for = StartsFor::Person;
     if code == exit::OK {
         Ok(())
     } else {

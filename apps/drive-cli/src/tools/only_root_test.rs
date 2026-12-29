@@ -4,10 +4,10 @@ use std::{
     path::Path,
 };
 
-use super::{check, path_for_root, NotRoots};
+use super::{check, open, path_for_root, there, NotRoots};
 use crate::{
     testdir::TestDir,
-    tools::platform::{Os, Platform, RootIs},
+    tools::platform::{Account, Os, Platform, RootIs},
 };
 
 /// A disk below a folder of the test. Its owner, the user that runs the test, stands for root.
@@ -22,7 +22,7 @@ fn disk(dir: &TestDir) -> Platform {
         fs::set_permissions(root_dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
     }
     symlink("usr/bin", root_dir.join("bin")).unwrap();
-    Platform { os: Os::Linux, root: RootIs::owner_of(&root_dir), root_dir, exe: Path::new("/usr/bin/azdrive").to_path_buf() }
+    Platform { os: Os::Linux, root: RootIs::owner_of(&root_dir), account: Account::Root, root_dir, exe: Path::new("/usr/bin/azdrive").to_path_buf() }
 }
 
 fn chmod(platform: &Platform, path: &str, mode: u32) {
@@ -48,6 +48,19 @@ fn a_place_that_only_root_changes_is_taken_and_no_other() {
     // the program itself
     chmod(&platform, "/usr/bin/azdrive", 0o757);
     check(&platform, Path::new("/bin/azdrive"), None).unwrap_err();
+}
+
+/// ada makes a file tomorrow whose name stands in a job of today.
+#[test]
+fn a_name_that_is_not_there_is_no_place_for_a_program() {
+    let dir = TestDir::new("only-root-missing");
+    let platform = disk(&dir);
+    let why = there(&platform, Path::new("/usr/bin/tomorrow"), None).unwrap_err();
+    assert!(matches!(&why, NotRoots::Missing(at) if at == Path::new("/usr/bin/tomorrow")), "{why}");
+    assert_eq!(there(&platform, Path::new("/bin/azdrive"), None).unwrap(), Path::new("/usr/bin/azdrive"), "with its links followed");
+    open(&platform, Path::new("/bin/azdrive"), None).unwrap();
+    chmod(&platform, "/usr/bin/azdrive", 0o666);
+    open(&platform, Path::new("/bin/azdrive"), None).unwrap_err();
 }
 
 /// The files of this disk belong to one user. For a root with another number they are the files of a stranger.

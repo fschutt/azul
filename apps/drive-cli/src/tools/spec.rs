@@ -152,7 +152,7 @@ macro_rules! hook_flags {
                 long: "run-as",
                 short: None,
                 value: Some("USER"),
-                help: "system scope: the user the job runs as, for example postgres; default root",
+                help: "system scope: the user the job runs as, for example postgres; for root write root",
             },
             FlagSpec {
                 long: "exe",
@@ -855,6 +855,11 @@ Everything it writes carries the marker azdrive-hook v1 job=NAME. A file or a cr
 that lacks the marker belongs to somebody else and stays as it is. Running it again leaves the \
 files as they are. azdrive hook uninstall takes it all away. Times are the local time of the computer. \
 The job gets the PATH of the install, so the dump tools are found.\n\n\
+A job of the system names its user with --run-as; for root write --run-as root. Only root, or that user, may be able to \
+change what the job starts: the program after -- has its full path, and it, each argument with a / in it and every folder above \
+them belong to root or to that user. As root the job runs no text (sh -c) and no program that starts another one (env, sudo): \
+put such a command into a script that belongs to root. The same holds for --pre and --post. Each run checks this \
+again; a --pre or --post that does not pass is left out, and the run says so and ends with code 1.\n\n\
 The job runs from another folder than yours: files in the backup after -- take absolute paths. \
 A user hook of systemd runs only while the user is logged in, unless root runs \
 loginctl enable-linger USER.",

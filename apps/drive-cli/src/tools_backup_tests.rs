@@ -800,6 +800,69 @@ fn a_job_that_is_missing_or_not_a_backup_is_refused() {
     assert!(w.starts().is_empty());
 }
 
+/// Writes a job into the config folder of the system. From now on root runs this program.
+#[cfg(unix)]
+fn job_of_root(w: &mut World, name: &str, text: &str) {
+    w.write(&format!("root/etc/azdrive/jobs/{name}.job"), text.as_bytes());
+    let config_dir = text_of(&w.path("root/etc/azdrive"));
+    w.set("AZDRIVE_CONFIG_DIR", &config_dir);
+    w.parts.platform.account = crate::tools::platform::Account::Root;
+}
+
+/// Programs of the system, and `/home/ada`, where everybody writes.
+#[cfg(unix)]
+fn world_with_ada(name: &str) -> World {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world(name);
+    for program in ["/usr/bin/gen", "/bin/sh", "/home/ada/dump.sh"] {
+        w.program(program, tool(b"a line\n", ""));
+        w.write(&format!("root{program}"), b"");
+    }
+    fs::set_permissions(w.path("root/home/ada"), fs::Permissions::from_mode(0o777)).unwrap();
+    w
+}
+
+/// ada writes `dump.sh`. A job file of an older azdrive names it, or one that somebody wrote by hand: each run looks (S0040).
+#[cfg(unix)]
+#[test]
+fn a_run_of_a_job_of_root_starts_nothing_that_a_user_can_change() {
+    let mut w = world_with_ada("backup-job-root");
+    for (name, command) in [
+        ("script", "/bin/sh\n/home/ada/dump.sh"),
+        ("later", "/bin/sh\n/home/ada/tomorrow.sh"),
+        ("text", "/bin/sh\n-c\n/home/ada/dump.sh --all"),
+        ("name", "gen"),
+    ] {
+        job_of_root(&mut w, name, &format!("backup\ncommand\n--set\n{name}\n--\n{command}\n"));
+        let out = w.run(&["backup", "run", name], b"");
+        assert_eq!(out.code, 77, "{name}: {}", out.stderr);
+        let status = fs::read_to_string(w.path(&format!("state/status/{name}.json"))).unwrap();
+        assert!(status.contains("not-roots"), "{name}: the monitoring sees it: {status}");
+    }
+    assert!(w.starts().is_empty(), "nothing was started: {:?}", w.starts());
+
+    job_of_root(&mut w, "own", "backup\ncommand\n--set\nown\n--\n/usr/bin/gen\n");
+    let own = w.run(&["backup", "run", "own"], b"");
+    assert_eq!(own.code, 0, "{}", own.stderr);
+    assert_eq!(w.starts()[0].program, "/usr/bin/gen");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_of_a_user_before_a_backup_of_root_is_left_out_and_the_backup_is_made() {
+    let mut w = world_with_ada("backup-job-root-pre");
+    w.set("PATH", "/home/ada:/usr/bin");
+    job_of_root(&mut w, "nightly", "backup\ncommand\n--set\nnightly\n--pre\n/home/ada/dump.sh\n--\n/usr/bin/gen\n");
+    let out = w.run(&["backup", "run", "nightly"], b"");
+    assert_eq!(out.code, 1, "the backup is there, and the run says that something is missing: {}", out.stderr);
+    assert!(out.stderr.contains("The command of --pre did not run"), "{}", out.stderr);
+    assert_eq!(files_under(&w.bucket), [object("nightly", NOW, "raw")]);
+    assert!(w.starts().iter().all(|start| start.program == "/usr/bin/gen"), "{:?}", w.starts());
+    let status = fs::read_to_string(w.path("state/status/nightly.json")).unwrap();
+    assert!(status.contains("command-left-out"), "{status}");
+    assert_eq!(w.runner.kept_to.lock().unwrap().as_deref(), Some("/usr/bin"), "no program is searched in the folder of ada");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_job_that_others_can_change_is_refused() {

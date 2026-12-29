@@ -20,8 +20,9 @@ use crate::{
     tools::{
         self, perm,
         ping::Pinger,
-        platform::{Os, Platform, RootIs},
+        platform::{Account, Os, Platform, RootIs},
         proc::{Captured, ExitInfo, Feeding, ProcSpec, Runner, Running},
+        started::StartsFor,
         Io, Parts,
     },
     upload::{Handle, Opener},
@@ -89,6 +90,8 @@ pub struct FakeRunner {
     pub calls: Arc<Mutex<Vec<ProcSpec>>>,
     /// What each started program was fed on its standard input, in the order of the starts.
     pub fed: Arc<Mutex<Vec<(ProcSpec, Bytes)>>>,
+    /// The `PATH` that the run was told to keep to.
+    pub kept_to: Arc<Mutex<Option<String>>>,
 }
 
 /// Bytes that a pretend program was given, shared with the test.
@@ -224,6 +227,10 @@ impl Runner for FakeRunner {
     fn find(&self, program: &str) -> Option<PathBuf> {
         self.table.lock().unwrap().contains_key(program).then(|| PathBuf::from(format!("/usr/bin/{program}")))
     }
+
+    fn keep_to(&mut self, path: &str) {
+        *self.kept_to.lock().unwrap() = Some(path.to_string());
+    }
 }
 
 /// Every ping that was sent: the URL and the body. `fail` makes every ping fail.
@@ -326,9 +333,11 @@ impl World {
             platform: Platform {
                 os: Os::Linux,
                 root: RootIs::owner_of(&dir.join("home")),
+                account: Account::User(1000),
                 root_dir: dir.join("root"),
                 exe: PathBuf::from("/usr/local/bin/azdrive"),
             },
+            starts_for: StartsFor::Person,
             vars: tools::config::Vars::new(),
             host: "db1".to_string(),
         };

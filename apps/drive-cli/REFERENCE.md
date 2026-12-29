@@ -206,9 +206,11 @@ Use `azdrive backup prune SET --keep-daily 7 --dry-run` to see what would go. Ad
 ```bash
 azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7
 sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop
-sudo azdrive hook install www --at 04:00 --yes -- backup dir /srv/www --keep-daily 7
+sudo azdrive hook install www --run-as root --at 04:00 --yes -- backup dir /srv/www --keep-daily 7
 azdrive hook status
 ```
+
+A job of the system says with `--run-as` which user it runs as. What it starts has to belong to root or to this user, so that nobody else can put another program in its place; every run checks it again.
 
 Times are the local time of the computer. A user hook of systemd runs only while the user is logged in, and `loginctl enable-linger USER` (run by root) keeps it running.
 
@@ -724,6 +726,8 @@ Only --yes changes the computer. A dry run (the default) prints the files and th
 
 Everything it writes carries the marker azdrive-hook v1 job=NAME. A file or a crontab block that lacks the marker belongs to somebody else and stays as it is. Running it again leaves the files as they are. azdrive hook uninstall takes it all away. Times are the local time of the computer. The job gets the PATH of the install, so the dump tools are found.
 
+A job of the system names its user with --run-as; for root write --run-as root. Only root, or that user, may be able to change what the job starts: the program after -- has its full path, and it, each argument with a / in it and every folder above them belong to root or to that user. As root the job runs no text (sh -c) and no program that starts another one (env, sudo): put such a command into a script that belongs to root. The same holds for --pre and --post. Each run checks this again; a --pre or --post that does not pass is left out, and the run says so and ends with code 1.
+
 The job runs from another folder than yours: files in the backup after -- take absolute paths. A user hook of systemd runs only while the user is logged in, unless root runs loginctl enable-linger USER.
 
 Flags:
@@ -735,7 +739,7 @@ Flags:
 - `--scheduler systemd|cron|launchd`: use this scheduler; default: launchd on macOS, else systemd if it is there, else cron
 - `--system`: for the whole computer (needs root); the default for root
 - `--user`: for the current user only; the default for everyone else
-- `--run-as USER`: system scope: the user the job runs as, for example postgres; default root
+- `--run-as USER`: system scope: the user the job runs as, for example postgres; for root write root
 - `--exe PATH`: the absolute path of azdrive that the scheduler calls; default: this program
 
 Examples:
@@ -812,7 +816,7 @@ Flags:
 - `--scheduler systemd|cron|launchd`: use this scheduler; default: launchd on macOS, else systemd if it is there, else cron
 - `--system`: for the whole computer (needs root); the default for root
 - `--user`: for the current user only; the default for everyone else
-- `--run-as USER`: system scope: the user the job runs as, for example postgres; default root
+- `--run-as USER`: system scope: the user the job runs as, for example postgres; for root write root
 - `--exe PATH`: the absolute path of azdrive that the scheduler calls; default: this program
 
 Examples:

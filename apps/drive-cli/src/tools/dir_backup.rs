@@ -969,6 +969,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     if let Some(other) = backup::source_before(cx, &common) {
         warn(cx, &format!("the set {} held the backups of {other} until now. The keep rules count both folders as one. Give each folder a set of its own", common.set));
     }
+    common.warn_left_out(cx);
     let mut track = backup::Track::default();
     let server = backup::known_server(cx, &common, &mut track);
     let result = pipeline(cx, &common, server.as_ref(), &input, started);
@@ -977,8 +978,10 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     record.source.clone_from(&common.source);
     record.place = Some(common.place.clone());
     record.warning = track.warning;
+    common.say_left_out(&mut record);
     backup::finish(cx, &common, &record, ping.as_deref());
-    report(cx, &common, &record, &result?)
+    report(cx, &common, &record, &result?)?;
+    common.end(cx)
 }
 
 #[cfg(all(test, unix))]

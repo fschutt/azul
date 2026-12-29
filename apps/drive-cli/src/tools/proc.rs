@@ -124,6 +124,9 @@ pub trait Runner {
 
     /// Where `program` is on the search path, or `None`.
     fn find(&self, program: &str) -> Option<PathBuf>;
+
+    /// From now on programs are searched in the folders of `path` alone, by this runner and by every program it starts.
+    fn keep_to(&mut self, path: &str);
 }
 
 /// The reader of a started child: its standard output, and a failure at the end when the child
@@ -211,6 +214,8 @@ fn keep_tail(tail: &Mutex<Vec<u8>>, chunk: &[u8]) {
 pub struct SystemRunner {
     /// The value of `PATH` to search; `None` searches nothing but a path with a `/`.
     pub path: Option<String>,
+    /// The `PATH` of every child, when it is not the one of this program.
+    pub path_of_children: Option<String>,
 }
 
 struct SystemChild {
@@ -308,6 +313,9 @@ impl SystemRunner {
     fn command(&self, spec: &ProcSpec) -> Command {
         let mut command = Command::new(&spec.program);
         command.args(&spec.args);
+        if let Some(path) = &self.path_of_children {
+            command.env("PATH", path);
+        }
         for (name, value) in &spec.env {
             command.env(name, value);
         }
@@ -374,5 +382,10 @@ impl Runner for SystemRunner {
         std::env::split_paths(search)
             .map(|dir| dir.join(program))
             .find(|candidate| candidate.is_file())
+    }
+
+    fn keep_to(&mut self, path: &str) {
+        self.path = Some(path.to_string());
+        self.path_of_children = Some(path.to_string());
     }
 }

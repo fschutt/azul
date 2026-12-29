@@ -37,8 +37,11 @@ fn computer(name: &str, uid: &str) -> World {
     w.set("HOME", "/home/tester");
     w.set("USER", "tester");
     w.set("PATH", PATH);
-    for dir in ["run/systemd/system", "etc/systemd/system", "etc/cron.d", "etc/azdrive", "home/tester"] {
+    for dir in ["run/systemd/system", "etc/systemd/system", "etc/cron.d", "etc/azdrive", "home/tester", "usr/local/bin", "opt/my tools"] {
         fs::create_dir_all(w.path("root").join(dir)).unwrap();
+    }
+    for program in ["usr/local/bin/azdrive", "opt/my tools/azdrive"] {
+        fs::write(w.path("root").join(program), b"").unwrap();
     }
     w.program("id", tool(format!("{uid}\n").as_bytes()));
     w.program("systemctl", Program::default());
@@ -103,6 +106,11 @@ fn install(w: &mut World, extra: &[&str]) -> crate::tools_harness::Out {
     args.extend_from_slice(extra);
     args.extend_from_slice(job_args());
     w.run(&args, b"")
+}
+
+/// A job of the system says as whom it runs.
+fn install_for_root(w: &mut World, extra: &[&str]) -> crate::tools_harness::Out {
+    install(w, &[&["--run-as", "root"][..], extra].concat())
 }
 
 fn schedule_default() -> schedule::Schedule {
@@ -389,7 +397,7 @@ fn the_scheduler_is_chosen_by_what_the_computer_has() {
 #[test]
 fn a_dry_run_prints_the_plan_and_changes_nothing() {
     let mut w = root_computer("hook-dry");
-    let out = install(&mut w, &["--at", "03:15"]);
+    let out = install_for_root(&mut w, &["--at", "03:15"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let text = out.out();
     assert!(text.contains("azdrive hook install nightly: dry run, nothing is changed. Add --yes to do it."), "{text}");
@@ -434,7 +442,7 @@ fn files_below(dir: &Path) -> Vec<String> {
 fn a_dry_run_in_json_has_the_same_plan() {
     let mut w = root_computer("hook-dry-json");
     login_in(&w, "/etc/azdrive");
-    let out = install(&mut w, &["--json"]);
+    let out = install_for_root(&mut w, &["--json"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.is_empty());
     let v = out.json();
@@ -458,7 +466,7 @@ fn a_dry_run_in_json_has_the_same_plan() {
 fn yes_writes_the_files_and_runs_the_commands() {
     let mut w = root_computer("hook-yes");
     login_in(&w, "/etc/azdrive");
-    let out = install(&mut w, &["--yes"]);
+    let out = install_for_root(&mut w, &["--yes"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.is_empty(), "the report is on stderr");
     assert!(out.stderr.contains("wrote /etc/azdrive/jobs/nightly.job"), "{}", out.stderr);
@@ -482,17 +490,17 @@ fn yes_writes_the_files_and_runs_the_commands() {
 fn installing_twice_changes_nothing_and_a_new_schedule_replaces_only_what_it_must() {
     let mut w = root_computer("hook-twice");
     login_in(&w, "/etc/azdrive");
-    assert_eq!(install(&mut w, &["--yes"]).code, 0);
+    assert_eq!(install_for_root(&mut w, &["--yes"]).code, 0);
     let before = read(&w, "/etc/systemd/system/azdrive-nightly.timer");
-    let again = install(&mut w, &["--yes"]);
+    let again = install_for_root(&mut w, &["--yes"]);
     assert_eq!(again.code, 0, "{}", again.stderr);
     assert_eq!(again.stderr.matches("unchanged /").count(), 3, "{}", again.stderr);
     assert!(!again.stderr.contains("wrote "), "{}", again.stderr);
     assert_eq!(read(&w, "/etc/systemd/system/azdrive-nightly.timer"), before);
-    let dry = install(&mut w, &[]);
+    let dry = install_for_root(&mut w, &[]);
     assert!(dry.out().contains("(already as it should be)"), "{}", dry.out());
 
-    let changed = install(&mut w, &["--yes", "--every", "week", "--on", "mon", "--at", "04:00"]);
+    let changed = install_for_root(&mut w, &["--yes", "--every", "week", "--on", "mon", "--at", "04:00"]);
     assert_eq!(changed.code, 0, "{}", changed.stderr);
     assert!(read(&w, "/etc/systemd/system/azdrive-nightly.timer").contains("OnCalendar=Mon *-*-* 04:00:00\n"));
     assert!(changed.stderr.contains("unchanged /etc/azdrive/jobs/nightly.job"), "the job did not change: {}", changed.stderr);
@@ -506,7 +514,7 @@ fn a_file_that_azdrive_did_not_write_is_never_replaced_and_nothing_else_is_writt
     let theirs = at(&w, "/etc/systemd/system/azdrive-nightly.timer");
     fs::write(&theirs, "[Timer]\nOnCalendar=hourly\n").unwrap();
     for extra in [&["--yes"][..], &[][..]] {
-        let out = install(&mut w, extra);
+        let out = install_for_root(&mut w, extra);
         assert_eq!(out.code, 73, "{}", out.stderr);
         assert!(out.stderr.contains("azdrive-nightly.timer is there already, and azdrive did not write it"), "{}", out.stderr);
     }
@@ -514,13 +522,13 @@ fn a_file_that_azdrive_did_not_write_is_never_replaced_and_nothing_else_is_writt
     assert!(!at(&w, "/etc/azdrive/jobs/nightly.job").exists(), "the refusal came before the first file was written");
     assert!(!at(&w, "/etc/systemd/system/azdrive-nightly.service").exists());
     assert!(runs(&w).is_empty());
-    let json = install(&mut w, &["--json"]);
+    let json = install_for_root(&mut w, &["--json"]);
     assert_eq!(json.code, 73);
     assert_eq!(json.json()["code"], "not-ours");
 
     fs::remove_file(&theirs).unwrap();
     w.write("root/etc/azdrive/jobs/nightly.job", b"backup\ndb\nsqlite\n/x.db\n");
-    let job = install(&mut w, &["--yes"]);
+    let job = install_for_root(&mut w, &["--yes"]);
     assert_eq!(job.code, 73, "a job file somebody wrote is not replaced: {}", job.stderr);
     assert!(job.stderr.contains("nightly.job is there already"), "{}", job.stderr);
 }
@@ -530,12 +538,12 @@ fn a_hand_written_job_can_be_scheduled_without_being_written() {
     let mut w = root_computer("hook-own-job");
     login_in(&w, "/etc/azdrive");
     w.write("root/etc/azdrive/jobs/nightly.job", b"backup\ndb\nsqlite\n/x.db\n");
-    let out = w.run(&["hook", "install", "nightly", "--yes"], b"");
+    let out = w.run(&["hook", "install", "nightly", "--run-as", "root", "--yes"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(read(&w, "/etc/azdrive/jobs/nightly.job"), "backup\ndb\nsqlite\n/x.db\n", "it is left as it is");
     assert!(at(&w, "/etc/systemd/system/azdrive-nightly.timer").is_file());
 
-    let missing = w.run(&["hook", "install", "other", "--yes"], b"");
+    let missing = w.run(&["hook", "install", "other", "--run-as", "root", "--yes"], b"");
     assert_eq!(missing.code, 66, "{}", missing.stderr);
     assert!(missing.stderr.contains("Give the backup after --"), "{}", missing.stderr);
 }
@@ -543,10 +551,10 @@ fn a_hand_written_job_can_be_scheduled_without_being_written() {
 #[test]
 fn the_system_scope_needs_root_and_says_so_before_anything_happens() {
     let mut w = computer("hook-not-root", "1000");
-    let dry = install(&mut w, &["--system"]);
+    let dry = install_for_root(&mut w, &["--system"]);
     assert_eq!(dry.code, 0, "a dry run only says: {}", dry.stderr);
     assert!(dry.out().contains("warning: you are not root, so --yes is refused"), "{}", dry.out());
-    let out = install(&mut w, &["--system", "--yes"]);
+    let out = install_for_root(&mut w, &["--system", "--yes"]);
     assert_eq!(out.code, 77, "{}", out.stderr);
     assert!(out.stderr.contains("needs root") && out.stderr.contains("--user"), "{}", out.stderr);
     assert!(!at(&w, "/etc/azdrive/jobs/nightly.job").exists());
@@ -569,20 +577,56 @@ fn a_job_of_root_starts_nothing_that_a_user_can_change() {
     fs::set_permissions(ada.join("dump.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(&ada, fs::Permissions::from_mode(0o777)).unwrap();
 
-    let theirs = install(&mut w, &["--yes", "--exe", "/home/ada/bin/azdrive"]);
+    let theirs = install_for_root(&mut w, &["--yes", "--exe", "/home/ada/bin/azdrive"]);
     assert_eq!(theirs.code, exit::DENIED, "{}", theirs.stderr);
     assert!(theirs.stderr.contains("/home/ada/bin can be changed by others"), "{}", theirs.stderr);
-    let script = w.run(&["hook", "install", "nightly", "--yes", "--", "backup", "command", "--", "sh", "/home/ada/bin/dump.sh"], b"");
-    assert_eq!(script.code, exit::DENIED, "{}", script.stderr);
+    // the four ways past a look at files with the x bit: a script that is only read, one that comes later, a text, and `--pre`
+    fs::set_permissions(ada.join("dump.sh"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::create_dir_all(at(&w, "/bin")).unwrap();
+    fs::write(at(&w, "/bin/sh"), b"").unwrap();
+    for (job, says) in [
+        (&["--", "/bin/sh", "/home/ada/bin/dump.sh"][..], "/home/ada/bin can be changed by others"),
+        (&["--", "/bin/sh", "/home/ada/later/dump.sh"], "/home/ada/later is not there"),
+        (&["--", "/bin/sh", "-c", "/home/ada/bin/dump.sh --all"], "does not run a text"),
+        (&["--pre", "/home/ada/bin/dump.sh", "--", "/bin/sh", "/bin/sh"], "/home/ada/bin can be changed by others"),
+        (&["--post", "cd /home/ada && ./bin/dump.sh", "--", "/bin/sh", "/bin/sh"], "a text for a shell"),
+        (&["--", "dump"], "needs its full path"),
+    ] {
+        let args = [&["hook", "install", "nightly", "--run-as", "root", "--yes", "--", "backup", "command", "--set", "x"][..], job].concat();
+        let out = w.run(&args, b"");
+        assert_eq!(out.code, exit::DENIED, "{job:?}: {}", out.stderr);
+        assert!(out.stderr.contains(says), "{job:?} should say {says:?}: {}", out.stderr);
+    }
+    // and a job file that is there already
+    w.write("root/etc/azdrive/jobs/nightly.job", b"backup\ncommand\n--set\nx\n--\n/bin/sh\n/home/ada/bin/dump.sh\n");
+    let own = w.run(&["hook", "install", "nightly", "--run-as", "root", "--yes"], b"");
+    assert_eq!(own.code, exit::DENIED, "{}", own.stderr);
+    assert!(own.stderr.contains("/home/ada/bin can be changed by others"), "{}", own.stderr);
+    fs::remove_file(at(&w, "/etc/azdrive/jobs/nightly.job")).unwrap();
     assert!(runs(&w).is_empty(), "nothing was started: {:?}", runs(&w));
     assert!(!at(&w, "/etc/systemd/system/azdrive-nightly.service").exists());
 
     w.set("PATH", "/home/ada/bin:/usr/bin");
-    let out = install(&mut w, &["--yes"]);
+    let out = install_for_root(&mut w, &["--yes"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.contains("/home/ada/bin is not in the PATH of the job"), "{}", out.stderr);
     let unit = read(&w, "/etc/systemd/system/azdrive-nightly.service");
     assert!(unit.contains("Environment=PATH=/usr/bin\n"), "{unit}");
+}
+
+/// Root is no silent default: whoever wants it writes it.
+#[test]
+fn a_job_of_the_system_says_as_whom_it_runs() {
+    let mut w = root_computer("hook-run-as-whom");
+    login_in(&w, "/etc/azdrive");
+    let silent = install(&mut w, &["--yes"]);
+    assert_eq!(silent.code, exit::USAGE, "{}", silent.stderr);
+    assert!(silent.stderr.contains("--run-as root"), "{}", silent.stderr);
+    assert!(!at(&w, "/etc/systemd/system/azdrive-nightly.service").exists());
+
+    let written = install_for_root(&mut w, &["--yes"]);
+    assert_eq!(written.code, 0, "{}", written.stderr);
+    assert!(read(&w, "/etc/systemd/system/azdrive-nightly.service").contains("User=root\n"));
 }
 
 #[test]
@@ -714,7 +758,7 @@ fn root_without_systemd_gets_a_file_of_cron_d_with_the_user_column() {
     assert!(!at(&w, "/etc/systemd/system/azdrive-nightly.timer").exists());
     assert!(out.stderr.contains("installed nightly: cron (system), every day at 03:15"), "{}", out.stderr);
 
-    let forced = install(&mut w, &["--scheduler", "systemd"]);
+    let forced = install_for_root(&mut w, &["--scheduler", "systemd"]);
     assert_eq!(forced.code, 2, "systemd was asked for and is not running: {}", forced.stderr);
 }
 
@@ -723,7 +767,7 @@ fn no_scheduler_is_a_refusal_that_points_to_print() {
     let mut w = root_computer("hook-none");
     fs::remove_dir_all(at(&w, "/run/systemd/system")).unwrap();
     fs::remove_dir_all(at(&w, "/etc/cron.d")).unwrap();
-    let out = install(&mut w, &["--yes"]);
+    let out = install_for_root(&mut w, &["--yes"]);
     assert_eq!(out.code, 2, "{}", out.stderr);
     assert!(out.stderr.contains("azdrive hook print"), "{}", out.stderr);
     assert!(out.stderr.contains("backup run JOB"), "{}", out.stderr);
@@ -754,7 +798,7 @@ fn the_arguments_of_an_install_are_checked() {
         assert_eq!(out.code, 64, "{args:?}: {}", out.stderr);
         assert!(out.stderr.contains(word), "{args:?} should say {word:?}: {}", out.stderr);
     }
-    let comment = w.run(&["hook", "install", "x", "--", "backup", "command", "--set", "a", "--pre", "#x", "--", "tar"], b"");
+    let comment = w.run(&["hook", "install", "x", "--user", "--", "backup", "command", "--set", "a", "--pre", "#x", "--", "tar"], b"");
     assert_eq!(comment.code, 64, "{}", comment.stderr);
     assert!(runs(&w).is_empty());
 }
@@ -762,10 +806,10 @@ fn the_arguments_of_an_install_are_checked() {
 #[test]
 fn a_path_with_a_space_is_quoted_for_systemd_and_refused_for_cron_in_an_install() {
     let mut w = root_computer("hook-exe-space");
-    let out = install(&mut w, &["--yes", "--exe", "/opt/my tools/azdrive"]);
+    let out = install_for_root(&mut w, &["--yes", "--exe", "/opt/my tools/azdrive"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(read(&w, "/etc/systemd/system/azdrive-nightly.service").contains("ExecStart=\"/opt/my tools/azdrive\" backup run nightly\n"));
-    let cron = install(&mut w, &["--scheduler", "cron", "--exe", "/opt/my tools/azdrive"]);
+    let cron = install_for_root(&mut w, &["--scheduler", "cron", "--exe", "/opt/my tools/azdrive"]);
     assert_eq!(cron.code, 64, "{}", cron.stderr);
     assert!(cron.stderr.contains("--exe"), "{}", cron.stderr);
 }
@@ -802,7 +846,7 @@ fn status_text(timer: &str) -> Program {
 fn status_shows_the_hook_its_next_run_and_the_last_backup() {
     let mut w = root_computer("hook-status");
     login_in(&w, "/etc/azdrive");
-    assert_eq!(install(&mut w, &["--yes"]).code, 0);
+    assert_eq!(install_for_root(&mut w, &["--yes"]).code, 0);
     w.program(
         "systemctl",
         status_text("UnitFileState=enabled\nActiveState=active\nNextElapseUSecRealtime=Thu 2026-12-10 03:15:00 CET\nLastTriggerUSec=Wed 2026-12-09 03:15:01 CET\nResult=success\n"),
@@ -843,7 +887,7 @@ fn status_sees_the_cron_hooks_too_and_needs_no_root() {
     let mut w = root_computer("hook-status-cron");
     login_in(&w, "/etc/azdrive");
     fs::remove_dir_all(at(&w, "/run/systemd/system")).unwrap();
-    assert_eq!(install(&mut w, &["--yes", "--at", "04:20"]).code, 0);
+    assert_eq!(install_for_root(&mut w, &["--yes", "--at", "04:20"]).code, 0);
     fs::write(at(&w, "/etc/cron.d/azdrive-foreign"), "15 3 * * * root /bin/true\n").unwrap();
     w.program("id", tool(b"1000\n"));
     let block = "# BEGIN azdrive-hook v1 job=mine\n30 2 * * * /usr/local/bin/azdrive backup run mine --quiet\n# END azdrive-hook v1 job=mine\n";
@@ -860,7 +904,7 @@ fn status_sees_the_cron_hooks_too_and_needs_no_root() {
 fn uninstall_takes_away_what_install_made_and_nothing_else() {
     let mut w = root_computer("hook-uninstall");
     login_in(&w, "/etc/azdrive");
-    assert_eq!(install(&mut w, &["--yes"]).code, 0);
+    assert_eq!(install_for_root(&mut w, &["--yes"]).code, 0);
     w.write("root/etc/azdrive/jobs/other.job", b"backup\ndb\nsqlite\n/x.db\n");
     let before = runs(&w).len();
 
@@ -893,7 +937,7 @@ fn uninstall_takes_away_what_install_made_and_nothing_else() {
 fn uninstall_keeps_the_job_on_request_and_leaves_foreign_files_alone() {
     let mut w = root_computer("hook-uninstall-keep");
     login_in(&w, "/etc/azdrive");
-    assert_eq!(install(&mut w, &["--yes"]).code, 0);
+    assert_eq!(install_for_root(&mut w, &["--yes"]).code, 0);
     fs::write(at(&w, "/etc/systemd/system/azdrive-nightly.service"), "[Service]\nExecStart=/bin/true\n").unwrap();
     let out = w.run(&["hook", "uninstall", "nightly", "--yes", "--keep-job"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
@@ -907,7 +951,7 @@ fn uninstall_keeps_the_job_on_request_and_leaves_foreign_files_alone() {
 fn uninstall_needs_root_for_the_system_scope_and_a_failing_disable_does_not_leave_files_behind() {
     let mut w = root_computer("hook-uninstall-root");
     login_in(&w, "/etc/azdrive");
-    assert_eq!(install(&mut w, &["--yes"]).code, 0);
+    assert_eq!(install_for_root(&mut w, &["--yes"]).code, 0);
     w.program("id", tool(b"1000\n"));
     let denied = w.run(&["hook", "uninstall", "nightly", "--system", "--yes"], b"");
     assert_eq!(denied.code, 77, "{}", denied.stderr);
@@ -958,14 +1002,14 @@ fn a_failing_step_says_what_ran_and_how_to_go_on() {
             ..Program::default()
         },
     );
-    let out = install(&mut w, &["--yes"]);
+    let out = install_for_root(&mut w, &["--yes"]);
     assert_eq!(out.code, 10, "{}", out.stderr);
     assert!(out.stderr.contains("systemctl daemon-reload ended with status 1: Failed to enable unit: Access denied"), "{}", out.stderr);
     assert!(out.stderr.contains("Run the same command again"), "{}", out.stderr);
     assert!(at(&w, "/etc/systemd/system/azdrive-nightly.timer").is_file(), "the files that were written stay, they are azdrive's");
 
     w.program("systemctl", Program::default());
-    let again = install(&mut w, &["--yes"]);
+    let again = install_for_root(&mut w, &["--yes"]);
     assert_eq!(again.code, 0, "the second run goes on: {}", again.stderr);
 }
 

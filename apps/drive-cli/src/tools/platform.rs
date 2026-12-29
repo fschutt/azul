@@ -72,11 +72,53 @@ impl RootIs {
     }
 }
 
+/// The account that a job runs as, or that this program runs as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Account {
+    Root,
+    /// A user with this number.
+    User(u32),
+    /// Windows has no numbers for its users.
+    WithoutNumber,
+}
+
+impl Account {
+    /// The account with the number `number`. A second name for number 0 is root, too.
+    #[must_use]
+    pub fn of(number: u32) -> Account {
+        if number == 0 { Account::Root } else { Account::User(number) }
+    }
+
+    /// The account that this program runs as.
+    #[must_use]
+    pub fn current() -> Account {
+        #[cfg(unix)]
+        {
+            Account::of(azul_storage::scratch::user_number())
+        }
+        #[cfg(not(unix))]
+        {
+            Account::WithoutNumber
+        }
+    }
+
+    /// The user besides root whose files the account may start.
+    #[must_use]
+    pub fn own(self) -> Option<u32> {
+        match self {
+            Account::Root | Account::WithoutNumber => None,
+            Account::User(number) => Some(number),
+        }
+    }
+}
+
 /// This computer, as far as the hook commands care.
 #[derive(Clone, Debug)]
 pub struct Platform {
     pub os: Os,
     pub root: RootIs,
+    /// Who runs this program.
+    pub account: Account,
     /// The folder that stands for `/`; `/` itself outside of tests.
     pub root_dir: PathBuf,
     /// This program, as the scheduler must call it.
@@ -90,6 +132,7 @@ impl Platform {
         Platform {
             os: Os::current(),
             root: RootIs::SYSTEM,
+            account: Account::current(),
             root_dir: PathBuf::from("/"),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azdrive")),
         }
@@ -107,5 +150,14 @@ impl Platform {
         }
         let text = logical.to_string_lossy();
         self.root_dir.join(text.trim_start_matches(['/', '\\']))
+    }
+
+    /// The path of this computer for a file that a program opens as `physical`: the way back from [`Platform::physical`].
+    #[must_use]
+    pub fn logical(&self, physical: &Path) -> PathBuf {
+        match physical.strip_prefix(&self.root_dir) {
+            Ok(rest) => Path::new("/").join(rest),
+            Err(_) => physical.to_path_buf(),
+        }
     }
 }
