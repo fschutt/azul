@@ -121,3 +121,7 @@ pub(crate) fn check_placement(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "groups_test.rs"]
+mod groups_test;
