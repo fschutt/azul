@@ -16,7 +16,7 @@ use std::{
 
 use azlin_drop::{handover::to_hex, suite::Sha256Stream, DropSecret};
 use azul_storage::{
-    verbs::{stream::get_stream, Control, OpsErrorKind},
+    verbs::{stream::open_stream, Control, OpsErrorKind},
     Drive,
 };
 
@@ -484,7 +484,7 @@ pub fn replay(
             written: 0,
             error: None,
         };
-        let got = get_stream(drive, &pack_key(base, &pack.name), &mut cutter, Some(secret), false, &[], &Control::none());
+        let got = open_stream(drive, &pack_key(base, &pack.name), &mut cutter, secret, &Control::none());
         report.bytes += cutter.written;
         if let Some(e) = cutter.error.take() {
             let code = if e.kind() == io::ErrorKind::StorageFull { "disk-full" } else { "io" };

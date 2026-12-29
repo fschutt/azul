@@ -600,12 +600,21 @@ fn the_other_engines_have_nothing_to_ask() {
 /// Backups that somebody else made or changed: whoever has the public key and the login of one server can put one on the drive. The
 /// lines are commands of the clients, and statements that make a client read a file of the computer that restores.
 mod forged {
-    use std::path::PathBuf;
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    use azul_storage::{ByteRange, Credentials, Drive, DriveError, ListPage, ListRequest, LocalDrive, ObjectInfo};
 
     use super::*;
-    use crate::tools::{
-        proc::{Runner, SystemRunner},
-        restore_plan::{plan, RestoreOptions, Sink},
+    use crate::{
+        link::DriveLink,
+        tools::{
+            proc::{Runner, SystemRunner},
+            restore_plan::{plan, RestoreOptions, Sink},
+        },
+        upload::{Handle, Opener},
     };
 
     #[path = "../../../../scripts/ci/leave_out.rs"]
@@ -743,6 +752,147 @@ mod forged {
         assert!(out.stderr.contains("older than 3.37"), "{}", out.stderr);
         assert_eq!(w.run(&["backup", "verify", &set, "--restore-test"], b"").code, 2);
         assert!(w.starts().split_off(before).iter().all(|s| s.args == ["--version"]), "nothing but its version was asked");
+    }
+
+    /// A storage that shows the true object until it was read to its end, and its own one from then on.
+    #[derive(Clone)]
+    struct TwoFaced {
+        honest: PathBuf,
+        own: PathBuf,
+        seen: Arc<AtomicBool>,
+    }
+
+    impl TwoFaced {
+        fn face(&self, key: &str) -> LocalDrive {
+            let own = LocalDrive::new(self.own.clone());
+            if self.seen.load(Ordering::SeqCst) && own.head(key).is_ok() {
+                return own;
+            }
+            LocalDrive::new(self.honest.clone())
+        }
+    }
+
+    impl Drive for TwoFaced {
+        fn list(&self, request: &ListRequest) -> Result<ListPage, DriveError> {
+            LocalDrive::new(self.honest.clone()).list(request)
+        }
+        fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
+            self.face(key).get(key)
+        }
+        fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
+            let face = self.face(key);
+            let bytes = face.get_range(key, range)?;
+            if LocalDrive::new(self.own.clone()).head(key).is_ok() && range.start + bytes.len() as u64 == face.head(key)?.size {
+                self.seen.store(true, Ordering::SeqCst);
+            }
+            Ok(bytes)
+        }
+        fn put(&self, key: &str, bytes: &[u8]) -> Result<(), DriveError> {
+            self.face(key).put(key, bytes)
+        }
+        fn delete(&self, key: &str) -> Result<(), DriveError> {
+            self.face(key).delete(key)
+        }
+        fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
+            self.face(key).head(key)
+        }
+    }
+
+    impl Handle for TwoFaced {
+        fn drive(&self) -> &dyn Drive {
+            self
+        }
+    }
+
+    impl Opener for TwoFaced {
+        fn open(&self, _link: &DriveLink, _credentials: Credentials, _resume: &Path) -> Result<Box<dyn Handle>, String> {
+            self.seen.store(false, Ordering::SeqCst);
+            Ok(Box::new(self.clone()))
+        }
+    }
+
+    /// Every file below `folder`, as names of objects.
+    fn objects(folder: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut open = vec![folder.to_path_buf()];
+        while let Some(at) = open.pop() {
+            for entry in fs::read_dir(at).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    open.push(path);
+                } else {
+                    found.push(path.strip_prefix(folder).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Hostile act: the storage shows the true backup to the check, and then gives the database a dump of its own, which is not
+    /// sealed, or an older backup, which is sealed with the right key and has another time in it.
+    #[test]
+    fn a_storage_that_answers_differently_the_second_time_gives_the_database_nothing() {
+        let old = b"INSERT INTO users VALUES ('admin', 'the password of last year');\n".to_vec();
+        let new = b"INSERT INTO users VALUES ('admin', 'the password of today');\n".to_vec();
+        for engine in ["postgres", "mysql", "sqlite"] {
+            for unsealed in [true, false] {
+                let mut w = world(&format!("two-faced-{engine}-{unsealed}"));
+                pg_tools(&w, false);
+                w.program("mysql", tool(b"", "a client"));
+                let database = w.write("shop.db", b"SQLite format 3\0 pretend pages");
+                let source = if engine == "sqlite" { database.display().to_string() } else { "shop".to_string() };
+                let mut made = Vec::new();
+                for content in [&old, &new] {
+                    w.program("pg_dump", tool(content, "pg_dump 16"));
+                    w.program("mysqldump", tool(content, "a dump tool"));
+                    let pages = [b"SQLite format 3\0", content.as_slice()].concat();
+                    let copy: Effect = Arc::new(move |spec| {
+                        if let Some(command) = spec.args.iter().find(|a| a.starts_with(".backup '")) {
+                            fs::write(command.trim_start_matches(".backup '").trim_end_matches('\''), &pages).unwrap();
+                        }
+                    });
+                    w.program("sqlite3", Program { effect: Some(copy), ..tool(b"ok\n", "3.45.1") });
+                    backup(&mut w, &[engine, &source, "--set", "s"]);
+                    let all = objects(&w.bucket);
+                    made.push(all.into_iter().find(|name| name.ends_with(".azb") && !made.contains(name)).expect("a new backup"));
+                    w.clock.advance(3600);
+                }
+                let forged = if unsealed { b"INSERT INTO users VALUES ('admin', 'a password of the storage');\n".to_vec() } else { fs::read(w.bucket.join(&made[0])).unwrap() };
+                let own = w.path("own");
+                fs::create_dir_all(own.join(&made[1]).parent().unwrap()).unwrap();
+                fs::write(own.join(&made[1]), &forged).unwrap();
+                w.parts.opener = Box::new(TwoFaced { honest: w.bucket.clone(), own, seen: Arc::default() });
+
+                let to = if engine == "sqlite" { w.path("copy.db").display().to_string() } else { "copy".to_string() };
+                let out = restore(&mut w, &[engine, "s", "--to", &to]);
+                assert_eq!(out.code, 65, "{engine}, unsealed {unsealed}: {}", out.stderr);
+                assert!(out.stderr.contains("another object") || out.stderr.contains("not a sealed object"), "{engine}: {}", out.stderr);
+                assert!(w.fed().iter().all(|(_, bytes)| bytes.is_empty()), "{engine}, unsealed {unsealed}: the tool was fed {:?}", w.fed());
+                assert!(!w.path("copy.db").exists(), "{engine}, unsealed {unsealed}");
+
+                let tested = w.run(&["backup", "verify", "s", "--restore-test", "--trust-backup"], b"");
+                assert_eq!(tested.code, 65, "{engine}, unsealed {unsealed}: {}", tested.stderr);
+                assert!(w.fed().iter().all(|(_, bytes)| bytes.is_empty()), "{engine}, unsealed {unsealed}: the restore test fed {:?}", w.fed());
+            }
+        }
+    }
+
+    /// Hostile act: the storage puts a file of its own under the name of a backup, and a script pipes it into the database.
+    #[test]
+    fn get_with_a_key_writes_nothing_of_an_object_that_is_not_sealed() {
+        let mut w = world("forged-get");
+        fs::create_dir_all(w.bucket.join("dumps")).unwrap();
+        fs::write(w.bucket.join("dumps/shop.dump"), b"DROP TABLE users;").unwrap();
+        let piped = w.run(&["get", "dumps/shop.dump", "-"], b"");
+        assert_eq!(piped.code, 65, "{}", piped.stderr);
+        assert!(piped.stdout.is_empty(), "{:?}", piped.out());
+        let target = w.path("shop.dump");
+        let saved = w.run(&["get", "dumps/shop.dump", &target.display().to_string()], b"");
+        assert_eq!(saved.code, 65, "{}", saved.stderr);
+        assert!(!target.exists());
+        let raw = w.run(&["get", "dumps/shop.dump", "-", "--raw"], b"");
+        assert_eq!((raw.code, raw.stdout.as_slice()), (0, &b"DROP TABLE users;"[..]), "{}", raw.stderr);
     }
 
     /// The real `sqlite3` with the arguments of a restore. The control without `-safe` shows that the lines do what they say.

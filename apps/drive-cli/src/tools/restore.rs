@@ -4,7 +4,9 @@
 //! * The key is the owner's secret key, on the owner's machine. A backup host that holds only the
 //!   public key cannot restore.
 //! * The backup is checked first: every chunk opened and the trailer compared. Nothing reaches a
-//!   database from an object that does not check out.
+//!   database from an object that does not check out. The database gets the bytes from a second read,
+//!   and the storage can answer that one with another object. So the second read goes through the
+//!   [`Checked`] of the first, which lets only the same bytes pass.
 //! * Nothing is overwritten. A database or a file that is there is refused (73), unless the command
 //!   is given its name in full as `--overwrite-confirm NAME`. A dump of SQL goes only into a new
 //!   database or a new file.
@@ -18,8 +20,8 @@ use std::{fs, io::Write};
 use azlin_drop::DropSecret;
 use azul_storage::{
     verbs::{
-        stream::{get_stream, StreamGetReport},
-        verify::verify as verify_backup,
+        stream::{Checked, Opened},
+        verify::{verify as verify_backup, Verified},
         Control, OpsErrorKind,
     },
     Drive,
@@ -192,15 +194,17 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
     let key = backup_to_restore(cx, drive, &backup_arg, "restore db")?;
-    let report = verify_backup(drive, &key, &secret, &Control::none()).map_err(|e| from_ops(&e, "restore db"))?;
-    if !report.ok {
-        if !cx.settings.json {
-            for problem in &report.problems {
-                let _ = writeln!(cx.io.stderr, "azdrive: restore db: {}", super::plain(problem));
+    let (report, checked) = match verify_backup(drive, &key, &secret, &Control::none()).map_err(|e| from_ops(&e, "restore db"))? {
+        Verified::Sound { report, checked } => (report, checked),
+        Verified::WrongName { report } => {
+            if !cx.settings.json {
+                for problem in &report.problems {
+                    let _ = writeln!(cx.io.stderr, "azdrive: restore db: {}", super::plain(problem));
+                }
             }
+            return Err(Failure::new(exit::INTEGRITY, exit::REPORTED, ""));
         }
-        return Err(Failure::new(exit::INTEGRITY, exit::REPORTED, ""));
-    }
+    };
     let made = report.meta.engine.as_str();
     let same = made == engine || (matches!(made, "mysql" | "mariadb") && matches!(engine, "mysql" | "mariadb"));
     if !same {
@@ -237,7 +241,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         work_dir: work.path.clone(),
     };
     if engine == "mongodb" && options.kind == "archive" {
-        let found = archive_head(drive, &key, &secret, "restore db")?;
+        let found = archive_head(drive, &checked, &secret, "restore db")?;
         options.renames = vec![(archive_source(&found, &target)?, target.clone())];
     }
     let mut plan = restore_plan::plan(&options, &*cx.parts.runner)?;
@@ -283,8 +287,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let got = match (&plan.target, &plan.sink) {
         (Target::Path(path), Sink::File) => {
             let mut part = perm::PartFile::create(path, 0o600, there)?;
-            let got = get_stream(drive, &key, part.writer(), Some(&secret), false, &[], &Control::none())
-                .map_err(|e| from_ops(&e, "restore db"))?;
+            let got = checked.read(drive, part.writer(), &secret, &Control::none()).map_err(|e| from_ops(&e, "restore db"))?;
             remove_empty(path)?;
             part.commit()?;
             got
@@ -310,9 +313,9 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             let known = known_collations(cx, &plan);
             let fed = feed(cx, spec, "restore db", &left, &mut |mut stdin| {
                 if sql {
-                    return give_sql(drive, &key, &secret, &target, (&known, &mut replaced), stdin);
+                    return give_sql(drive, &checked, &secret, &target, (&known, &mut replaced), stdin);
                 }
-                get_stream(drive, &key, &mut *stdin, Some(&secret), false, &[], &Control::none()).map_err(|e| from_ops(&e, "restore db"))
+                checked.read(drive, &mut *stdin, &secret, &Control::none()).map_err(|e| from_ops(&e, "restore db"))
             });
             if let (true, Err(failure), Target::Database { drop, .. }) = (created, &fed, target_kind) {
                 if failure.code == NOT_IN_DUMP {
@@ -449,19 +452,22 @@ pub(super) static DUMP_REFUSED: &str = "dump-refused";
 static NOT_IN_DUMP: &str = "not-in-dump";
 
 /// What writes a backup into the standard input of a tool.
-type Give<'a> = &'a mut dyn FnMut(Box<dyn Write + Send>) -> Result<StreamGetReport, Failure>;
+type Give<'a> = &'a mut dyn FnMut(Box<dyn Write + Send>) -> Result<Opened, Failure>;
 
 /// Starts a tool and has `give` write its standard input.
-pub(super) fn feed(cx: &Ctx<'_, '_>, spec: &ProcSpec, what: &str, left: &str, give: Give<'_>) -> Result<StreamGetReport, Failure> {
+pub(super) fn feed(cx: &Ctx<'_, '_>, spec: &ProcSpec, what: &str, left: &str, give: Give<'_>) -> Result<Opened, Failure> {
     let program = spec.program.clone();
     let mut child = cx.parts.runner.start_feeding(spec).map_err(|e| tool_missing(&program, &e))?;
     // The input ends when `give` is done with it, so a tool that reads to its end can end.
     let result = give(child.take_stdin());
     let exit_info = child.wait().map_err(|e| Failure::io(&program, &e))?;
+    // The storage gave something that does not check out, and the tool got a part of the backup. Its
+    // words are about the missing rest, so the reason is said and not them.
+    let bad_backup = result.as_ref().is_err_and(|f| f.exit == exit::INTEGRITY);
     if result.as_ref().is_err_and(|f| f.code == DUMP_REFUSED || f.code == NOT_IN_DUMP) {
         return result;
     }
-    if !exit_info.success() {
+    if !exit_info.success() && !bad_backup {
         // A tool that ended early makes the write fail: its own words say why, the write's do not.
         return Err(restore_failed(&program, &exit_info, left));
     }
@@ -478,15 +484,15 @@ pub(super) fn feed(cx: &Ctx<'_, '_>, spec: &ProcSpec, what: &str, left: &str, gi
 /// statements of that one go on. One without the database that was asked for restores nothing.
 fn give_sql(
     drive: &dyn Drive,
-    key: &str,
+    checked: &Checked,
     secret: &DropSecret,
     target: &str,
     (known, replaced): (&[String], &mut Vec<String>),
     stdin: Box<dyn Write + Send>,
-) -> Result<StreamGetReport, Failure> {
+) -> Result<Opened, Failure> {
     let mut lines = SqlLines::new(stdin, Mode::Pick(target.to_string()));
     lines.known = known.to_vec();
-    let got = get_stream(drive, key, &mut lines, Some(secret), false, &[], &Control::none());
+    let got = checked.read(drive, &mut lines, secret, &Control::none());
     let end = lines.finish();
     replaced.clone_from(&lines.replaced);
     if let Some(why) = lines.refused {
@@ -517,9 +523,9 @@ fn give_sql(
 /// # Errors
 ///
 /// 65 for bytes that are no such archive, and what the drive answers.
-pub(super) fn archive_head(drive: &dyn Drive, key: &str, secret: &DropSecret, what: &str) -> Result<Vec<Collection>, Failure> {
+pub(super) fn archive_head(drive: &dyn Drive, checked: &Checked, secret: &DropSecret, what: &str) -> Result<Vec<Collection>, Failure> {
     let mut head = HeadReader::default();
-    let read = get_stream(drive, key, &mut head, Some(secret), false, &[], &Control::none());
+    let read = checked.read(drive, &mut head, secret, &Control::none());
     match (head.found, read) {
         (Some(found), _) => Ok(found),
         (None, Err(e)) if !matches!(e.kind, OpsErrorKind::Usage | OpsErrorKind::Io) => Err(from_ops(&e, what)),
