@@ -192,7 +192,7 @@ pub fn open(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Ope
             #[cfg(feature = "calamine")]
             {
                 if package.has("xl/workbook.bin") || is_ods(bytes) {
-                    // the reader of OpenDocument spreadsheets waits for the end tag of a table and never stops at the end of the text
+                    // a file whose elements do not close is refused with the part and the element, before the reader sees it
                     if is_ods(bytes) {
                         check_ods(bytes, limits)?;
                     }
@@ -214,9 +214,9 @@ fn is_ods(bytes: &[u8]) -> bool {
     package::read_part(bytes, "mimetype", 1 << 10).is_some_and(|m| String::from_utf8_lossy(&m).contains("opendocument.spreadsheet"))
 }
 
-/// The XML parts of an OpenDocument spreadsheet, checked for their shape before calamine reads them: its reader loops without end on a
-/// table that is never closed, so a file whose elements do not close is refused here, with the part and the element, and is never given
-/// to it.
+/// The XML parts of an OpenDocument spreadsheet, checked for their shape before calamine reads them: a file whose elements do not close is
+/// refused here, with the part and the element, and is never given to it. (Up to 0.38 its reader looped without end on a table that is
+/// never closed.)
 #[cfg(feature = "calamine")]
 fn check_ods(bytes: &[u8], limits: &Limits) -> Result<(), Refusal> {
     for part in ["content.xml", "styles.xml", "meta.xml"] {
@@ -235,7 +235,7 @@ fn from_calamine(bytes: &[u8], limits: &Limits) -> Result<Opened, Refusal> {
     if !is_ods(bytes) && bytes.len() as u64 > limits.max_legacy_sheet_bytes {
         return Err(Refusal::FileTooLarge { bytes: bytes.len() as u64, max: limits.max_legacy_sheet_bytes });
     }
-    // the reader reserves memory for the sheet size the file claims: a claim no sheet has is refused before it is believed
+    // a sheet size that no sheet has is refused before the reader opens the file
     if bytes.starts_with(&OLE_MAGIC) {
         crate::biff_dims::check_xls(bytes, limits)?;
     }

@@ -1,21 +1,23 @@
-//! The size an old `.xls` claims for its sheets, checked before the reader reserves memory for it.
+//! The size an old `.xls` claims for its sheets, checked before the reader opens the file.
 //!
 //! Every sheet of a workbook of the old binary format starts with a DIMENSIONS record: the first and the last row, the first and the last
-//! column. The reader (calamine) believes it and reserves one cell for each row and column the record names, before it reads a cell. The
-//! record is eight to twelve bytes; the reserve is as large as the writer says. A sheet of the format has at most 65,536 rows and 256 columns
-//! (sixteen million cells, 671 MB reserved), and a file that claims four billion rows by 65,535 columns asks for eleven petabytes: the
-//! allocation fails, and a failed allocation aborts the program, which no code can catch.
+//! column. The record is eight to twelve bytes, and a reader that believes it reserves one cell for each row and column it names, before it
+//! reads a cell. A sheet of the format has at most 65,536 rows and 256 columns (sixteen million cells, 671 MB reserved), and a file that
+//! claims four billion rows by 65,535 columns asks for eleven petabytes: the allocation fails, and a failed allocation aborts the program,
+//! which no code can catch. calamine did that up to 0.38; since 0.39 it reserves 8,192 cells at most and lets the rest grow with the cells
+//! it finds.
 //!
-//! So the claim is read here first, the way the reader reads it, and a claim larger than the memory the app gives an old workbook is a
-//! [`Refusal::SheetTooBig`]. The memory is the one [`Limits::max_legacy_sheet_bytes`] already stands for (the reader holds about seventy
-//! times the file's size), so the one setting that raises the limit on the size of an old workbook raises this one as well.
+//! The claim is still read here first, so a file that lies about its size gets a reason a person can read: a claim larger than the memory
+//! the app gives an old workbook is a [`Refusal::SheetTooBig`]. The memory is the one [`Limits::max_legacy_sheet_bytes`] already stands for
+//! (the reader holds about seventy times the file's size), so the one setting that raises the limit on the size of an old workbook raises
+//! this one as well.
 
 use crate::{
     cfb_map,
     package::{Limits, Refusal},
 };
 
-/// The bytes the reader reserves for one claimed cell: the size of its `Cell<Data>` (a test holds it to that).
+/// The bytes one cell takes in the reader: the size of its `Cell<Data>` (a test holds it to that).
 const CELL_BYTES: u64 = 40;
 
 /// What the reader holds in memory for each byte of an old workbook (measured on an 18 MiB file that took 1.3 GiB).
@@ -31,8 +33,8 @@ pub(crate) fn max_cells(limits: &Limits) -> u64 {
     limits.max_legacy_sheet_bytes.saturating_mul(MEMORY_PER_FILE_BYTE) / CELL_BYTES
 }
 
-/// The rows and the columns one DIMENSIONS record claims, counted the way the reader counts them (a last row before the first wraps
-/// round, as it does there, and is as large as a claim can be); `None` for a record of a length the reader refuses anyway.
+/// The rows and the columns one DIMENSIONS record claims; `None` for a record of a length the reader refuses anyway. A last row
+/// before the first wraps round and is as large as a claim can be.
 fn claim(data: &[u8]) -> Option<(u64, u64)> {
     let word = |at: usize| data.get(at..at + 2).map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])));
     let long = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
