@@ -41,7 +41,7 @@ fn database(dir: &TempDir) -> PathBuf {
             .await
             .expect("a new database file");
         for statement in SCRIPT {
-            sqlx::query(statement)
+            sqlx::query(*statement)
                 .execute(&pool)
                 .await
                 .expect(statement);

@@ -339,7 +339,8 @@ fn sqlite_is_a_copy_of_the_file_and_no_program_starts() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     let key = object("app", NOW, "sqlite");
     assert_eq!(files_under(&w.bucket), std::slice::from_ref(&key));
-    let back = w.write("back.db", &w.run(&["get", &key, "-"], b"").stdout);
+    let got = w.run(&["get", &key, "-"], b"");
+    let back = w.write("back.db", &got.stdout);
     assert_eq!(in_sqlite_file(&back, "SELECT a FROM t"), ["it's a row"]);
     assert_eq!(work_dirs_left(&w), 0, "the copy on the disk is removed");
     assert_eq!(fs::read(&db).unwrap(), before, "the live database is only read");
