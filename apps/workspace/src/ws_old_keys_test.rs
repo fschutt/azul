@@ -165,6 +165,25 @@ fn a_key_that_only_another_list_names_gets_its_account_too() {
     assert_eq!(held(&ws, RUNNER).expect("read").as_deref(), Some("login of runner"));
 }
 
+/// The list of AzCI names the key of Anna's server, and it is the same list for Ben. His sheet has the key too, and says that it may not be his.
+#[test]
+fn the_key_of_somebody_else_is_named_as_one() {
+    const NOT_YOURS: &str = "Your workspace does not use this key. It may belong to another account.";
+    let _english = crate::l10n::in_english();
+    let (mac, home, anna) = anna("old-keys-not-yours");
+    let nodes = home.path().join("azci/nodes");
+    std::fs::create_dir_all(&nodes).expect("a folder");
+    std::fs::write(nodes.join("web"), format!("login=me@203.0.113.7\nport=22\nkey=store:{SSH}\n")).expect("written");
+    let mut ws = mac.start(&home);
+    login(&mut ws, LoginAct::Create);
+    let warns = |ws: &Ws| said(ws).iter().filter(|text| *text == NOT_YOURS).count();
+    assert_eq!((troubles(&ws), warns(&ws)), (vec![(SSH, None), (HETZNER, None)], 1), "Ben");
+    login(&mut ws, LoginAct::SignOut);
+    login(&mut ws, LoginAct::Choose(anna));
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!((troubles(&ws), warns(&ws)), (vec![(SSH, None), (HETZNER, None)], 0), "Anna");
+}
+
 /// Anna presses "Not now", makes a recovery code and a backup, and wants to move to a new computer. The keys that wait are not in them. Each page on
 /// that way says so before she relies on it, and once she said that they are hers, the next backup has them.
 #[test]

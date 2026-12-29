@@ -12,11 +12,7 @@
 //! compare the two, and only then remove the old entry. Whatever fails before that leaves the old entry as it is, and the window says which key stays
 //! and why.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use azul::prelude::*;
 use azul_appkit::{commands::Choice, l10n::t, pieces};
@@ -182,10 +178,20 @@ pub(crate) enum Whom {
     All,
 }
 
+/// Which file names a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NamedBy {
+    /// One of the workspace of the account that signed in.
+    Workspace,
+    /// Only a list that all accounts of this computer have ([`Records`]): the key may be the one of another account.
+    Lists,
+}
+
 /// A key without an account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     name: String,
+    by: NamedBy,
     /// Why it stayed at the last try.
     trouble: Option<Stays>,
     whom: Whom,
@@ -219,7 +225,7 @@ impl Found {
 }
 
 /// The names under which an earlier version may have kept a key for the workspace in `dir`, and the ones that `records` name. Blocking: it reads files.
-fn names(home: &Path, dir: &Path, records: &Records, id: &str, limits: &Limits) -> BTreeSet<String> {
+fn names(home: &Path, dir: &Path, records: &Records, id: &str, limits: &Limits) -> BTreeMap<String, NamedBy> {
     // The access to providers has the same names in every workspace. The SSH keys of a workspace that cannot be read are found at a later sign-in.
     let workspace = admin_model::look(dir, limits).unwrap_or_else(|words| {
         log::note(home, "old keys", id, &format!("the workspace was not read: {}", words.key));
@@ -237,7 +243,9 @@ fn names(home: &Path, dir: &Path, records: &Records, id: &str, limits: &Limits) 
         log::note(home, "old keys", id, &format!("not read: {unread}"));
     }
     let shared = of_workspace.chain(of_code).filter(|(service, _)| service == SHARED).map(|(_, name)| name);
-    shared.chain(next_server).chain(beside.keys).filter(|name| account_key(name).is_some()).collect()
+    let own = shared.chain(next_server).map(|name| (name, NamedBy::Workspace));
+    // the later one counts for a name that is there twice
+    beside.keys.into_iter().map(|name| (name, NamedBy::Lists)).chain(own).filter(|(name, _)| account_key(name).is_some()).collect()
 }
 
 /// The account `id` signed in, and the person showed who they are: what an earlier version left without an account goes to it, or waits for an answer.
@@ -250,7 +258,7 @@ pub(crate) fn after_sign_in(job: &LoginJob, id: &str, accounts: &AccountsHere, l
     }
     // an error is no "it is not there"
     let is_there = |name: &String| !matches!(unnamed.quiet.get(name).map(|held| held.map(Zeroizing::new)), Ok(None));
-    let there: Vec<String> = names(&job.home, &job.dir, &unnamed.records, id, limits).into_iter().filter(is_there).collect();
+    let there: Vec<(String, NamedBy)> = names(&job.home, &job.dir, &unnamed.records, id, limits).into_iter().filter(|(name, _)| is_there(name)).collect();
     let known = accounts.all().map(|known| known.id().to_string());
     let known: Vec<String> = known.chain(account_remove::left_behind(&job.home, accounts)).collect();
     let whose = match accounts.old_keys() {
@@ -258,15 +266,15 @@ pub(crate) fn after_sign_in(job: &LoginJob, id: &str, accounts: &AccountsHere, l
         OldKeys::OfTheOnlyAccount | OldKeys::NeedAnAnswer => OldKeys::NeedAnAnswer,
     };
     let mut found = Found { rows: Vec::new(), whose, accounts: known, beside: Vec::new() };
-    for name in there {
+    for (name, by) in there {
         match whose {
-            OldKeys::NeedAnAnswer => found.rows.push(Row { name, trouble: None, whom: Whom::NotNow }),
+            OldKeys::NeedAnAnswer => found.rows.push(Row { name, by, trouble: None, whom: Whom::NotNow }),
             OldKeys::OfTheOnlyAccount => match give(unnamed.quiet.as_ref(), unnamed, &name, &To::one(id)) {
                 Ok(Went::Moved) => {}
                 Ok(Went::Beside) => found.beside.push(name),
                 Err(stays) => {
                     log::note(&job.home, "old keys", id, &format!("{name} has no account still: {stays:?}"));
-                    found.rows.push(Row { name, trouble: Some(stays), whom: Whom::Account(id.to_string()) });
+                    found.rows.push(Row { name, by, trouble: Some(stays), whom: Whom::Account(id.to_string()) });
                 }
             },
         }
@@ -472,6 +480,10 @@ fn row(ws: &Ws, app: &RefAny, at: usize, row: &Row) -> Dom {
     let is_signing = matches!(account_key(&row.name), Some((AccountKey::Signing, _)));
     if is_signing && found.accounts.len() > 1 && matches!(row.whom, Whom::Account(_)) {
         rows.push(plain(&t("azworkspace-old-keys-signing-one")).with_id(format!("workspace-old-keys-{at}-others")));
+    }
+    match (found.whose, row.by) {
+        (OldKeys::NeedAnAnswer, NamedBy::Lists) => rows.push(plain(&t("azworkspace-old-keys-not-yours")).with_id(format!("workspace-old-keys-{at}-not-yours"))),
+        (OldKeys::NeedAnAnswer, NamedBy::Workspace) | (OldKeys::OfTheOnlyAccount, NamedBy::Workspace | NamedBy::Lists) => {}
     }
     if let Some(stays) = &row.trouble {
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t(stays.words()))]).with_id(format!("workspace-old-keys-{at}-stays")));
