@@ -263,16 +263,33 @@ pub fn needs_terminal(line: &str) -> Option<String> {
         .find_map(|part| command_needing_terminal(part.split_whitespace().collect()))
 }
 
-/// Whether a program of `line` is git: before it starts, [`crate::git_start::may_start`] looks at the folder.
+/// The words behind each `git` that `line` starts. Before it starts, [`crate::git_start::may_start`] looks at the folder.
 #[must_use]
-pub fn starts_git(line: &str) -> bool {
-    line.split(['|', ';', '&', '(', ')', '{', '}', '`', '\n']).any(|part| {
+pub fn git_calls(line: &str) -> Vec<Vec<&str>> {
+    let mut calls = Vec::new();
+    for part in simple_commands(line) {
         let words: Vec<&str> = part.split_whitespace().collect();
-        program_and_words(&words).is_some_and(|(program, _)| {
+        if let Some((program, rest)) = program_and_words(&words) {
             let program = program_name(program).to_ascii_lowercase();
-            program.strip_suffix(".exe").unwrap_or(&program) == GIT
-        })
+            if program.strip_suffix(".exe").unwrap_or(&program) == GIT {
+                calls.push(rest.to_vec());
+            }
+        }
+    }
+    calls
+}
+
+/// Whether `line` goes to another folder before its programs run (`cd part && git status`).
+#[must_use]
+pub fn leaves_the_folder(line: &str) -> bool {
+    simple_commands(line).any(|part| {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        program_and_words(&words).is_some_and(|(program, _)| matches!(program, "cd" | "chdir" | "pushd"))
     })
+}
+
+fn simple_commands(line: &str) -> impl Iterator<Item = &str> {
+    line.split(['|', ';', '&', '(', ')', '{', '}', '`', '\n'])
 }
 
 /// The program of one simple command as it is typed, and the words after it. Variables set for the command (`EDITOR=x less file`) and launchers with

@@ -258,6 +258,14 @@ impl Repository {
         self.ask(limits.time, Index::Taken, move |opened, stop| changes_of(&opened.repository, &limits, new, renames, stop))
     }
 
+    /// The folders in the checkout that are repositories of their own, as the index has them. `.gitmodules` need not name them for git to go into them.
+    pub fn submodules(&self, limits: &Limits) -> Result<Vec<String>, NotKnown> {
+        self.ask(limits.time, Index::Taken, |opened, _| {
+            let index = opened.repository.index_or_empty().map_err(failed)?;
+            Ok(index.entries().iter().filter(|entry| entry.mode == gix::index::entry::Mode::COMMIT).map(|entry| entry.path(&index).to_string()).collect())
+        })
+    }
+
     /// The branches with the time of the last commit of each. One whose commit is not here has the time 0.
     pub fn tips(&self, limits: &Limits) -> Result<Vec<Tip>, NotKnown> {
         let branches: Vec<(String, String)> = self.branches().map(|(name, commit)| (name.to_string(), commit.to_string())).collect();

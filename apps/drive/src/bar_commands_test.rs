@@ -105,7 +105,7 @@ fn status_starts_no_program_and_the_other_git_commands_run_in_the_shell() {
     assert!(log.starts_with("git -c ") && log.ends_with(" log --oneline --graph --decorate -n 30"), "{log}");
     let Outcome::Git(fetch) = run("git", "fetch --all") else { panic!("these words are the person's") };
     assert!(fetch.starts_with("git -c ") && fetch.ends_with(" fetch --all"), "{fetch}");
-    assert!(crate::command_line::starts_git(&log) && crate::command_line::starts_git(&fetch));
+    assert!(crate::command_line::git_calls(&log).len() == 1 && crate::command_line::git_calls(&fetch).len() == 1);
 }
 
 #[test]
