@@ -9,7 +9,15 @@
 //! rights: a folder the user cannot write to is an error that names the package manager instead.
 
 use azlin_app_identity::AppIdentity;
-use std::path::{Path, PathBuf};
+use azlin_run_program::{
+    process::{Process, Runs},
+    Cap, End, Env, Output, Program, Run, Time, DESKTOP, NETWORK, SYSTEM,
+};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use azul_appkit::{
     anchors::{self, NoRootKey, UpdatePolicy},
@@ -523,16 +531,6 @@ impl PackageManager {
         }
     }
 
-    /// The file that shows it is installed, on `os`'s search path.
-    #[must_use]
-    pub fn program_file(self, os: Os) -> String {
-        if os == Os::Windows {
-            format!("{}.exe", self.program())
-        } else {
-            self.program().to_string()
-        }
-    }
-
     /// The commands that install `apps` through it, as the page shows them (the manager runs
     /// the same, [`PackageManager::install_runs`]); joined by `&&`.
     #[must_use]
@@ -560,21 +558,32 @@ pub fn shell_words(run: &[String]) -> String {
         .join(" ")
 }
 
+/// How a person tells Homebrew where a company keeps its copies, and how it installs.
+static HOMEBREW: &[&str] = &[
+    "HOMEBREW_API_DOMAIN", "HOMEBREW_ARTIFACT_DOMAIN", "HOMEBREW_BOTTLE_DOMAIN", "HOMEBREW_BREW_GIT_REMOTE", "HOMEBREW_CASK_OPTS",
+    "HOMEBREW_CORE_GIT_REMOTE", "HOMEBREW_CURLRC", "HOMEBREW_NO_AUTO_UPDATE", "HOMEBREW_NO_INSTALL_CLEANUP", "SUDO_ASKPASS",
+];
+
+/// A package manager that prints nothing for this long waits for something that does not come, for example for the end of another `brew`.
+const MANAGER_IS_STUCK: Duration = Duration::from_secs(30 * 60);
+
 /// Runs one of [`PackageManager::install_runs`]' commands and waits for it (on a worker
-/// thread): its output's lines, or why it failed (its exit and its last line). The package
+/// thread): its output's lines, or why it failed (how it ended and its last line). The package
 /// manager asks for its own rights (pkexec's dialog).
 pub fn run_command(run: &[String]) -> Result<Vec<String>, String> {
     let Some((program, args)) = run.split_first() else {
         return Ok(Vec::new());
     };
-    let out = azlin_start_mode::no_console_window(&mut std::process::Command::new(program))
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("{program}: {e}"))?;
-    let mut lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .chain(String::from_utf8_lossy(&out.stderr).lines())
+    let time = Time::NoLimit { because: "a download takes as long as the line of the person needs; `quiet` ends one that stands still" };
+    let ran = Run::new(Program::Usual(program.clone().into()), args, Env::ours(&[SYSTEM, NETWORK, DESKTOP, HOMEBREW]), time)
+        .out(Output::Kept(Cap::last(64 * 1024)))
+        .err(Output::Kept(Cap::last(64 * 1024)))
+        .quiet(MANAGER_IS_STUCK)
+        .run()
+        .map_err(|not| not.to_string())?;
+    let mut lines: Vec<String> = [ran.out.text(), ran.err.text()]
+        .iter()
+        .flat_map(|said| said.lines())
         .map(str::trim_end)
         .filter(|l| !l.is_empty())
         .map(String::from)
@@ -582,22 +591,18 @@ pub fn run_command(run: &[String]) -> Result<Vec<String>, String> {
     if lines.len() > 200 {
         lines.drain(..lines.len() - 200);
     }
-    if out.status.success() {
+    if ran.went_well() {
         Ok(lines)
     } else {
-        let last = lines.last().cloned().unwrap_or_default();
-        Err(match out.status.code() {
-            Some(code) => format!("{program} ended with {code}: {last}"),
-            None => format!("{program} was stopped: {last}"),
-        })
+        Err(format!("{program} {}: {}", ran.end, lines.last().map_or("", String::as_str)))
     }
 }
 
-/// The first package manager the search path `path_var` (`PATH`) has, in the order the
-/// platform's users expect: Homebrew on macOS; apt, dnf, pacman, then Flatpak on Linux;
-/// winget on Windows.
+/// The first package manager that this computer has, in the order the platform's users expect:
+/// Homebrew on macOS; apt, dnf, pacman, then Flatpak on Linux; winget on Windows. `has` says
+/// whether a program with this name is there.
 #[must_use]
-pub fn detect_package_manager(path_var: &str, os: Os) -> Option<PackageManager> {
+pub fn detect_package_manager(has: &dyn Fn(&str) -> bool, os: Os) -> Option<PackageManager> {
     let order: &[PackageManager] = match os {
         Os::MacOs => &[PackageManager::Homebrew],
         Os::Linux => &[
@@ -608,13 +613,7 @@ pub fn detect_package_manager(path_var: &str, os: Os) -> Option<PackageManager> 
         ],
         Os::Windows => &[PackageManager::Winget],
     };
-    let separator = if os == Os::Windows { ';' } else { ':' };
-    order.iter().copied().find(|pm| {
-        path_var
-            .split(separator)
-            .filter(|dir| !dir.is_empty())
-            .any(|dir| Path::new(dir).join(pm.program_file(os)).is_file())
-    })
+    order.iter().copied().find(|pm| has(pm.program()))
 }
 
 /// Who owns an installed copy of an app.
@@ -960,21 +959,6 @@ pub fn desktop_exec_quote(text: &str) -> String {
     out
 }
 
-/// `text` as the inside of a PowerShell single-quoted string: every character PowerShell takes
-/// for a single quote is doubled - the ASCII `'` and also U+2018, U+2019, U+201A and U+201B,
-/// which its parser treats the same way (doubling only the ASCII one let a path end the string).
-#[must_use]
-pub fn ps_quote(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        out.push(c);
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// Whether `text` holds a control character (a new line, a NUL): no quoting carries one into a
 /// line of an rc file or a key of a `.desktop` file.
 fn has_control_character(text: &str) -> bool {
@@ -1082,6 +1066,10 @@ pub fn desktop_file(entry: &AppEntry, identity: &AppIdentity, program: &Path) ->
     )
 }
 
+/// Makes a link in the Start menu. The two paths come in variables, so no character in them is read as part of the script.
+const MAKE_LINK: &str =
+    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AZLIN_LINK); $s.TargetPath = $env:AZLIN_TARGET; $s.Save()";
+
 impl Shortcut {
     /// Makes the shortcut. What failed, in words (a shortcut is a convenience: the app is
     /// installed either way).
@@ -1153,21 +1141,17 @@ impl Shortcut {
             }
             Shortcut::StartMenu { path, target } => {
                 mkdir(path)?;
-                let quote = |p: &Path| ps_quote(&p.display().to_string());
-                let script = format!(
-                    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); \
-                     $s.TargetPath = '{}'; $s.Save()",
-                    quote(path),
-                    quote(target)
-                );
-                let status = azlin_start_mode::no_console_window(&mut std::process::Command::new("powershell"))
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                    .status()
-                    .map_err(|e| format!("powershell: {e}"))?;
-                if status.success() {
+                let env = Env::ours(&[SYSTEM, &["PSModulePath"]]);
+                let words = ["-NoProfile", "-NonInteractive", "-Command", MAKE_LINK];
+                let ran = Run::new(Program::on_path("powershell"), words, env, Time::AtMost(Duration::from_secs(60)))
+                    .variable("AZLIN_LINK", path)
+                    .variable("AZLIN_TARGET", target)
+                    .run()
+                    .map_err(|not| not.to_string())?;
+                if ran.went_well() {
                     Ok(())
                 } else {
-                    Err(format!("powershell could not make {}", path.display()))
+                    Err(format!("{}: powershell {}: {}", path.display(), ran.end, ran.err.text().trim()))
                 }
             }
         }
@@ -1681,30 +1665,17 @@ pub fn pending_requests(azlin_dir: &Path) -> Vec<(String, ApplyRequest)> {
     out
 }
 
-/// Whether the process `pid` still runs (0: no process to wait for).
+/// Whether the app with the number `pid` still runs (0: no process to wait for).
 #[must_use]
-pub fn process_alive(pid: u32) -> bool {
+pub fn still_runs(pid: u32) -> Runs {
     if pid == 0 || pid == std::process::id() {
-        return false;
+        return Runs::No;
     }
-    #[cfg(target_os = "linux")]
-    {
-        Path::new(&format!("/proc/{pid}")).exists()
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
-    #[cfg(windows)]
-    {
-        azlin_start_mode::no_console_window(&mut std::process::Command::new("tasklist"))
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+    match Process::of(pid) {
+        Ok(_) => Runs::Yes,
+        // The apps run as this person, whose processes we may look at. So the number belongs to a process of someone else now.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::InvalidInput) => Runs::No,
+        Err(e) => Runs::NotKnown(e.kind()),
     }
 }
 
@@ -1714,13 +1685,16 @@ pub fn process_alive(pid: u32) -> bool {
 ///
 /// Why it could not be started.
 pub fn launch(binary: &Path) -> Result<(), String> {
-    std::process::Command::new(binary)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("{}: {e}", binary.display()))
+    let env = Env::WholeOfThePerson { because: "it is an app of the person, who had it open before the update" };
+    let time = Time::NoLimit { because: "the person closes it" };
+    let words: [&str; 0] = [];
+    let app = binary.display().to_string();
+    Run::new(Program::file(binary), words, env, time)
+        .leave(move |end| match end {
+            End::Code(0) => {}
+            end => eprintln!("[workspace] {app} {end}"),
+        })
+        .map_err(|not| not.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -2325,24 +2299,15 @@ mod model_tests {
 
     #[test]
     fn the_system_package_manager_is_found_in_the_order_each_platform_expects() {
-        let dir = TempDir::new("installmgr-path");
-        let bin = dir.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let path_var = format!("/nowhere:{}", bin.display());
-        assert_eq!(detect_package_manager(&path_var, Os::Linux), None);
-        std::fs::write(bin.join("flatpak"), "").unwrap();
-        assert_eq!(detect_package_manager(&path_var, Os::Linux), Some(PackageManager::Flatpak));
-        std::fs::write(bin.join("pacman"), "").unwrap();
-        assert_eq!(detect_package_manager(&path_var, Os::Linux), Some(PackageManager::Pacman));
-        std::fs::write(bin.join("dnf"), "").unwrap();
-        assert_eq!(detect_package_manager(&path_var, Os::Linux), Some(PackageManager::Dnf));
-        std::fs::write(bin.join("apt"), "").unwrap();
-        assert_eq!(detect_package_manager(&path_var, Os::Linux), Some(PackageManager::Apt));
-        assert_eq!(detect_package_manager(&path_var, Os::MacOs), None, "brew is macOS's");
-        let windows = format!("C:\\nowhere;{}", bin.display());
-        assert_eq!(detect_package_manager(&windows, Os::Windows), None);
-        std::fs::write(bin.join("winget.exe"), "").unwrap();
-        assert_eq!(detect_package_manager(&windows, Os::Windows), Some(PackageManager::Winget));
+        let with = |there: &[&str], os| detect_package_manager(&|name| there.contains(&name), os);
+        assert_eq!(with(&[], Os::Linux), None);
+        assert_eq!(with(&["flatpak"], Os::Linux), Some(PackageManager::Flatpak));
+        assert_eq!(with(&["flatpak", "pacman"], Os::Linux), Some(PackageManager::Pacman));
+        assert_eq!(with(&["flatpak", "pacman", "dnf"], Os::Linux), Some(PackageManager::Dnf));
+        assert_eq!(with(&["flatpak", "pacman", "dnf", "apt"], Os::Linux), Some(PackageManager::Apt));
+        assert_eq!(with(&["apt", "flatpak"], Os::MacOs), None, "brew is macOS's");
+        assert_eq!(with(&["brew"], Os::MacOs), Some(PackageManager::Homebrew));
+        assert_eq!(with(&["winget"], Os::Windows), Some(PackageManager::Winget));
     }
 
     /// The manager is a window over the system's package manager: it runs it itself, the
@@ -3083,18 +3048,13 @@ mod model_tests {
             })
             .expect("an rc line");
         assert!(line.starts_with("export PATH=\"$PATH\":'"), "{line}");
-        let out = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("PATH=/usr/bin:/bin; {line}; printf '%s' \"$PATH\""))
-            .output()
+        let script = format!("PATH=/usr/bin:/bin; {line}; printf '%s' \"$PATH\"");
+        let ran = Run::new(Program::on_path("sh"), ["-c", &script], Env::Empty, Time::AtMost(Duration::from_secs(60)))
+            .run()
             .expect("sh runs");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(ran.went_well(), "{}", ran.err.text());
         assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
+            ran.out.text(),
             format!("/usr/bin:/bin:{}", p.bin_dir().display()),
             "the folder is one word, appended last"
         );
@@ -3177,16 +3137,6 @@ mod model_tests {
         assert!(
             text.contains("\nExec=\"/home/a b/AzWriter\" %F\n"),
             "{text}"
-        );
-    }
-
-    #[test]
-    fn y9_powershell_quotes_double_every_quote_it_knows() {
-        assert_eq!(ps_quote("C:\\a b\\x"), "C:\\a b\\x");
-        assert_eq!(ps_quote("it's"), "it''s");
-        assert_eq!(
-            ps_quote("a\u{2018}b\u{2019}c\u{201A}d\u{201B}e"),
-            "a\u{2018}\u{2018}b\u{2019}\u{2019}c\u{201A}\u{201A}d\u{201B}\u{201B}e"
         );
     }
 
@@ -3274,8 +3224,8 @@ mod model_tests {
         let pending = pending_requests(&p.azlin_dir);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "azwriter");
-        assert!(!process_alive(0));
-        assert!(!process_alive(std::process::id()), "the manager never waits for itself");
+        assert_eq!(still_runs(0), Runs::No);
+        assert_eq!(still_runs(std::process::id()), Runs::No, "the manager never waits for itself");
     }
 
     /// AzKeys became AzPasswordManager: its former key, its registration folder and an "Update

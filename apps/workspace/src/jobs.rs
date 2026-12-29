@@ -2,6 +2,7 @@
 //! and the apps' "Update now". No callback waits on the network or the disk: each step's outcome
 //! comes back to the window as a write-back ([`Progress`], `crate::on_progress`).
 
+use azlin_run_program::process::Runs;
 use azul::{
     prelude::*,
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
@@ -365,8 +366,9 @@ fn install(
 /// that is a day old is void.
 fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, send: &mut dyn FnMut(Progress)) {
     for (key, request) in model::pending_requests(&fetching.places.azlin_dir) {
-        if model::process_alive(request.pid) {
-            continue;
+        match model::still_runs(request.pid) {
+            Runs::No => {}
+            Runs::Yes | Runs::NotKnown(_) => continue,
         }
         let Some(entry) = model::entry(&key) else {
             continue;

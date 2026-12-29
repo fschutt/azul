@@ -2861,6 +2861,7 @@ dependencies = [
  "azlin-mail-core",
  "azlin-mesh-requests",
  "azlin-page-approval",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-space-kit",
  "azlin-start-mode",

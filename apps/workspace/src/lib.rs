@@ -1158,10 +1158,9 @@ pub fn start() {
         ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
-    let package_manager = model::detect_package_manager(
-        &std::env::var("PATH").unwrap_or_default(),
-        places.os,
-    );
+    // An app that is started from the Finder has a PATH without Homebrew.
+    let is_there = |name: &str| azlin_run_program::find(name, azlin_run_program::Places::PathAndUsual).is_ok();
+    let package_manager = model::detect_package_manager(&is_there, places.os);
     let state = Manager {
         kit: kit_ref.clone(),
         wizard: wizard::Wizard::new(places.install_dir.to_string_lossy().into_owned(), package_manager),
