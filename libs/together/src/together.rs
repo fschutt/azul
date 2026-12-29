@@ -1295,7 +1295,7 @@ impl Together {
                         Ok(number) => {
                             self.window.added.insert(number);
                         }
-                        // It can be there all the same, and then its steps are found in it. The window hears why from `News::Trouble`.
+                        // drop: the line can be there all the same, and then its steps are found in it. The window hears why from `News::Trouble`.
                         Err(_) => {}
                     }
                 }

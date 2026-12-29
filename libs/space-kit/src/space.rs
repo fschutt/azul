@@ -1447,6 +1447,7 @@ impl Space {
                 // A stray key goes when it lies under the newest key, too.
                 let is_carried = folder == "k/" || parts.next().is_none_or(|stray| there.contains(format!("{newest}{stray}").as_str()));
                 if is_old && is_carried {
+                    // drop: a box that stays opens the old lines only, and the next change of the key takes it away
                     let _ = self.bucket.delete(key);
                 }
             }
