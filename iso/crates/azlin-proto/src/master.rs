@@ -316,30 +316,36 @@ pub fn key_id(pubkey_b64: &str) -> String {
     hex(&sha256(&raw))[..8].to_string()
 }
 
-/// The table `master_generations` is empty although this program holds a token master.
+/// The table `master_generations` names none of the token masters this program holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Emptied;
 
 impl std::fmt::Display for Emptied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the table master_generations is empty, and this program holds a token master")
+        f.write_str("the table master_generations names none of the token masters this program holds")
     }
 }
 
-/// Whether the control database names a generation, which azctl writes before the first row that is
-/// signed. azctl and the token server both ask this before they look at a signature.
+/// Whether the control database names one of the masters in `held`. azctl writes a master's row there
+/// before it signs the first row with it, and only adds rows. azctl and the token server both ask this before they look at a signature.
 ///
 /// Example of what it is for: the token server once took an empty table for a database from before
 /// the signatures, where every row counts. Whoever could write the database deleted the rows of the
 /// table, and from then on each server that he added got a token.
 ///
 /// # Errors
-/// The table is empty and `held` is not: somebody emptied it, or this is another database.
+/// None of `held` is listed: somebody emptied the table or put other keys there, or this is another
+/// database. A program that holds no master has nothing to compare, and its rows are checked by no key.
 pub fn published(held: &[MasterKey], rows: &[GenerationRow]) -> Result<(), Emptied> {
-    if rows.is_empty() && !held.is_empty() {
-        return Err(Emptied);
+    let listed = |m: &MasterKey| {
+        rows.iter()
+            .any(|r| r.gen == m.gen && r.pubkey == m.public_b64())
+    };
+    if held.is_empty() || held.iter().any(listed) {
+        Ok(())
+    } else {
+        Err(Emptied)
     }
-    Ok(())
 }
 
 /// One row of `master_generations`.

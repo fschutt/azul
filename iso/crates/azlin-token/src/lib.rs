@@ -735,9 +735,8 @@ pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterK
 /// nodes' rule: a generation counts from its listing in `master_generations` (`rows`, with its
 /// key) until its successor's activation plus the overlap. Only a successor this server holds,
 /// whose vouch verifies under the voucher's key, retires anything, so a Turso writer can neither
-/// retire a generation nor stretch one. Before generations (no rows), or when none of `held` is
-/// listed (a server not given the active generation: [`Service::current_master`] says so),
-/// every held master counts.
+/// retire a generation nor stretch one. A master that is not listed does not count, so with an empty
+/// table none does.
 pub fn counting_masters(
     held: &[MasterKey],
     rows: &[master::GenerationRow],
@@ -747,9 +746,6 @@ pub fn counting_masters(
         let key = m.public_b64();
         rows.iter().find(|r| r.gen == m.gen && r.pubkey == key)
     };
-    if rows.is_empty() || !held.iter().any(|m| listed(m).is_some()) {
-        return held.to_vec();
-    }
     // the activation of the next generation this server holds, its vouch checked
     let successor = |m: &MasterKey| -> Option<i64> {
         let vouched = |r: &&master::GenerationRow| {
