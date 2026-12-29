@@ -12,6 +12,7 @@
 //! - [`Repository`] finds the repository that a folder is in, and says its branch, its remotes and, with the feature `changes`, what changed in the checkout.
 //!   Only a folder with the name `.git` counts, or a file of this name that the other side confirms ([`place`]).
 //! - [`formatter::formatted`] gives a text to `rustfmt` or `gofmt`, in a folder of ours.
+//! - [`start::Before`] is for a fetch or a switch to another branch that the person asks for: the git of the person runs then, after a look at the settings.
 //! - [`is_repository_by_content`] is for a sync: git takes a folder for a repository by what it holds, whatever its name is.
 //!
 //! Nothing here opens a connection. The gate `scripts/ci/foreign_folder_gate.py` refuses `gix::open`, the program git and `rustfmt` in the other crates.
@@ -37,6 +38,8 @@ pub mod place;
 pub mod read;
 mod repository;
 pub mod settings;
+#[cfg(feature = "changes")]
+pub mod start;
 
 pub use place::{is_repository_by_content, Kind, NoPlace, Place};
 pub use read::{Fault, Folder, Is};
