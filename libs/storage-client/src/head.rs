@@ -13,6 +13,7 @@
 //! | is newer, and this device has new work too | [`HeadStep::Merge`] |
 //! | the storage was set back to a copy, and said so with its signature | [`HeadStep::Restored`] |
 //! | goes on without the entry that this device took last, whose author had lost the right to write | [`HeadStep::OursFell`] |
+//! | goes on without it too, and does not show another one that it names as the one before | [`HeadStep::NotShown`] |
 //! | was set back to a copy too, and before that a server had shown this device another history than the others | [`HeadStep::OnAnotherHistory`] |
 //! | is not to be believed | [`HeadStep::Refused`] |
 //! | something that decides cannot be read now | [`HeadStep::NotKnown`] |
@@ -56,6 +57,12 @@ pub trait History: Sync {
     /// [`Client::part`](crate::Client::part) asks the second one, so its
     /// [`Found::NotThere`](crate::Found::NotThere) can be passed on as it is. Whatever went wrong on the
     /// way is [`Read::NotKnown`].
+    ///
+    /// [`Why::Unreadable`] says that the seal does not open with the key that belongs to the entry.
+    /// When this device does not have that key yet, the reason is another one, for example
+    /// [`Why::NoAnswer`]. An entry that only a false one names is passed over when it is unreadable or
+    /// too long ([`HeadStep::NotShown`]). With every other reason the look ends, and a later one asks
+    /// again.
     fn opened(&self, entry: &EntryRef) -> impl Future<Output = Read<Vec<u8>>> + Send;
 
     /// Who may write in this space, from its signed member list and the signed log of the team.
@@ -291,6 +298,35 @@ pub enum HeadStep {
         ours: Ours,
         theirs: Theirs,
     },
+    /// The entry on which this device stands does not count any more, as with [`HeadStep::OursFell`].
+    /// And it names another one before it that the storage does not show, or that this device cannot
+    /// judge. Nobody else says that there is such a one. So the author of the false entry can have made it
+    /// up, and just as well a server can hide good work of somebody else. The person has to hear this.
+    ///
+    /// **The caller takes no file away, neither here nor in the storage.** He goes on from `common`, the
+    /// newest entry that both histories have, as with [`HeadStep::OnAnotherHistory`]: a file that is gone
+    /// here since then comes back. What this device has more than `common` stays, and the person sees it
+    /// before it is offered. Without a common entry everything on this device counts as new.
+    ///
+    /// Example: Anna adds `b.txt` with entry 3. Bob makes entry 4 on top of it, and Carl's computer takes
+    /// both with that one. Then Bob is taken out of the space, his entry falls, and the server says that
+    /// there is no entry 3. If Carl's computer left out all that has come with Bob's entry, `b.txt` would
+    /// be gone without a word.
+    ///
+    /// Every look says this until the files stand on `theirs`, as long as the entry is not shown.
+    NotShown {
+        /// The entry that is not shown.
+        entry: LogPoint,
+        /// Why it cannot be judged. It is not there, it has another hash than the false entry says, its
+        /// seal does not open, or it is too long: then something may be missing. With
+        /// [`Unknown::Newer`] a newer program has made it, and the person hears that an update may help.
+        why: log::NotTaken,
+        /// Why the entry on which this device stands does not count any more.
+        fell: log::Refusal,
+        common: Option<Checked>,
+        ours: Ours,
+        theirs: Theirs,
+    },
     /// The storage was set back to a copy, and this device already stood on another history than the
     /// others before that: a server had shown it something else. What the operator has signed is the
     /// true history. The person has to hear this.
@@ -462,6 +498,14 @@ pub(crate) struct Fell {
     pub(crate) why: log::Refusal,
     /// The newest entry that the history of this device and that of the storage both have.
     pub(crate) common: Option<Checked>,
+    pub(crate) not_shown: Option<NotShown>,
+}
+
+/// An entry that only a false one names, and that cannot be judged. It can be a good one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NotShown {
+    pub(crate) entry: LogPoint,
+    pub(crate) why: log::NotTaken,
 }
 
 /// An entry that this device took from another history than the one of the others, before the storage
@@ -533,12 +577,27 @@ pub(crate) fn step(accepted: Accepted) -> HeadStep {
     // Before the restore: what a false entry has changed is no work of this device, and is not to be
     // offered again as if it were.
     let (common, theirs) = match (stands, theirs) {
-        (Stands::Fell(Fell { why, common }), Some(theirs)) => {
-            return HeadStep::OursFell {
-                why,
+        (Stands::Fell(fell), Some(theirs)) => {
+            let Fell {
+                why: fell,
                 common,
-                ours,
-                theirs,
+                not_shown,
+            } = fell;
+            return match not_shown {
+                None => HeadStep::OursFell {
+                    why: fell,
+                    common,
+                    ours,
+                    theirs,
+                },
+                Some(NotShown { entry, why }) => HeadStep::NotShown {
+                    entry,
+                    why,
+                    fell,
+                    common,
+                    ours,
+                    theirs,
+                },
             };
         }
         (Stands::Misled(misled), Some(theirs)) => {

@@ -23,7 +23,7 @@ use azlin_known::Read;
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
     self as log, check, Checked, Deletions, EntryNumber, EntryRef, GoesOn, LookBack, Part, Parting,
-    Place, Remembered, ShownHead, Space, Taken, Walk,
+    PassedOver, Place, Remembered, ShownHead, Space, Taken, Walk,
 };
 use azlin_sync_node::{HeadValue, Version};
 use azlin_wire::{
@@ -40,7 +40,7 @@ use crate::{
     fault::{Lost, NotDone},
     head::{
         step, Accepted, At, Base, Common, Fell, Halt, HeadStep, History, Misled, Moved, NotReady,
-        Ours, Refusal, Stands, Theirs, Unsure,
+        NotShown, Ours, Refusal, Stands, Theirs, Unsure,
     },
     memory::{BadHead, Memory, Shown, Told, Tried, Weighed},
     node::NodeId,
@@ -884,14 +884,26 @@ async fn came_from<H: History>(
         }
         Walked::Not(missing) => missing,
     };
-    let (Part { common, ours: left }, note) = Box::pin(parted(beside, ours, theirs)).await?;
+    let (part, note) = Box::pin(parted(beside, ours, theirs)).await?;
+    let Part {
+        common,
+        ours: left,
+        passed_over,
+    } = part;
+    let not_shown = match passed_over {
+        Some(PassedOver::NotShown { entry, why }) => Some(NotShown { entry, why }),
+        // The author of a false entry has named rubbish as the one before it. No entry is missing.
+        Some(PassedOver::NoEntry(_)) | None => None,
+    };
     let ours = match (left, missing) {
+        // After a restore the entries of this device are not read, so none is passed over here.
         (log::Ours::Lost { epoch, deletions }, _) => Became::Lost {
             epoch,
             common,
             deletions,
         },
-        // Nobody has looked whether the entry that both have is the last one of the copy.
+        // Nobody has looked whether the entry that both have is the last one of the copy. An entry that
+        // is not shown needs no word here: this step takes no file away, and a restore loses entries.
         (log::Ours::Count | log::Ours::CountUpTo { .. }, Missing::SetBack { epoch }) => {
             Became::Lost {
                 epoch,
@@ -904,7 +916,11 @@ async fn came_from<H: History>(
             set_back_to,
             common,
         }),
-        (log::Ours::Fell(why), _) => Became::False(Fell { why, common }),
+        (log::Ours::Fell(why), _) => Became::False(Fell {
+            why,
+            common,
+            not_shown,
+        }),
         (log::Ours::Count | log::Ours::CountUpTo { .. }, Missing::Unexplained) => {
             return Err(Halt::Refused(Refusal::OtherHistory));
         }
@@ -1103,6 +1119,7 @@ async fn weigh<H: History>(
         (Some(on), Some(newest)) if on.entry() == newest.entry.entry() => newest_is,
         // The files of this device are older than its note, after a crash between the two. Or the
         // note was lost with the folder, and then what the program has written down stands for it.
+        // Older files have nothing from a false entry in the note, and so the step does not name it.
         (Some(on), _) => {
             let came = Box::pin(came_from(beside, on, theirs)).await?;
             note.get_or_insert(came.note);
