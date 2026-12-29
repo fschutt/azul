@@ -1264,7 +1264,11 @@ impl Dir<Made> {
     /// The folder `name` in it, made when missing. Only the walks of an [`MayMake`] key, the engine's
     /// own folders and the contained drive's folder that is made make folders; every one is counted by
     /// `names_gate`.
-    pub(crate) fn make_child(&self, name: &str) -> Result<Dir, BeneathError> {
+    ///
+    /// # Errors
+    ///
+    /// When something else stands at the name, or the folder cannot be made or opened.
+    pub fn make_child(&self, name: &str) -> Result<Dir, BeneathError> {
         self.step(name, Making::IfMissing)
     }
 
@@ -1351,7 +1355,8 @@ impl Dir<Made> {
 
     /// This folder as one that may only be looked at ([`Existing`]): the capability to make names in it is given up and
     /// never gained.
-    pub(crate) fn looked(self) -> Dir<Looked> {
+    #[must_use]
+    pub fn looked(self) -> Dir<Looked> {
         Dir {
             rel: self.rel,
             path: self.path,
