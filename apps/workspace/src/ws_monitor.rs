@@ -461,8 +461,8 @@ pub(crate) fn run(job: Job) -> Answer {
         Job::Look { sources, fetches, checks, ssh, now } => {
             let looked = sources.iter().map(|s| s.id()).collect();
             let collected = collect_parallel(&sources, &Context::at(now));
-            let fetched = fetches.into_iter().map(|f| (f.server.clone(), source_server::fetch(&*ssh, &f.target, &f.server, f.since))).collect();
-            let checked = checks.into_iter().map(|(server, target)| (server, source_server::check(&*ssh, &target))).collect();
+            let fetched = fetches.into_iter().map(|f| (f.server.clone(), source_server::fetch(&*ssh, &f.target, &f.server, f.since, now))).collect();
+            let checked = checks.into_iter().map(|(server, target)| (server, source_server::check(&*ssh, &target, now))).collect();
             Answer::Looked { collected, looked, fetched, checked, at: now }
         }
         Job::Install { server, target, ssh } => Answer::Installed { result: source_server::install(&*ssh, &target), server },

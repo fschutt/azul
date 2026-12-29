@@ -99,6 +99,7 @@ fn the_codes_of_the_refusals_are_the_codes_that_have_words() {
         Refusal::FileTail,
         Refusal::FileNewer(2),
         Refusal::LineSkipped,
+        Refusal::InFuture,
         Refusal::Io("x".to_string()),
     ];
     let codes: BTreeSet<&str> = all.iter().map(Refusal::code).collect();

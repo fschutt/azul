@@ -14,6 +14,9 @@ use crate::limits::Limits;
 /// Seconds since 1970.
 pub type Time = u64;
 
+/// How far a time from another machine may be ahead of our own clock, in seconds. Clocks differ by a few seconds, and a look takes a while.
+pub const AHEAD_MAX: Time = 5 * 60;
+
 /// What a series measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Kind {
@@ -176,6 +179,8 @@ pub enum Refusal {
     FileNewer(u8),
     /// A line of a dump could not be read and was left out.
     LineSkipped,
+    /// The time of a line is later than our own clock by more than [`AHEAD_MAX`], so the line was left out.
+    InFuture,
     /// The disk said no.
     Io(String),
 }
@@ -198,6 +203,7 @@ impl Refusal {
             Refusal::FileTail => "file-tail",
             Refusal::FileNewer(_) => "file-newer",
             Refusal::LineSkipped => "line-skipped",
+            Refusal::InFuture => "in-future",
             Refusal::Io(_) => "io",
         }
     }

@@ -237,3 +237,34 @@ fn the_file_is_private_to_its_user() {
     let mode = fs::metadata(dir.join("metrics.azm")).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 }
+
+/// A file of an older version can hold a point of the year 2100, which a server with a wrong clock had sent.
+#[test]
+fn a_file_that_holds_a_time_in_the_future_loses_no_history() {
+    let dir = TestDir::new("future");
+    let look = |v: f64| [sample("server.cpu.pct", &[("server", "web-1")], Kind::Gauge, v), sample("server.cpu.pct", &[("server", "web-2")], Kind::Gauge, v)];
+    let wrong = look(1.0)[0].key.clone();
+    let mut journal = open(&dir);
+    for m in 0..30u64 {
+        assert!(journal.record(T0 + m * 60, &look(m as f64)).is_empty());
+    }
+    journal.store.push(&wrong, Kind::Gauge, 4_102_444_800, 1.0).unwrap();
+    journal.compact(T0 + 30 * 60).unwrap();
+    // it is opened again before and after more looks, and once after the points have become old
+    let mut journal = open(&dir);
+    for m in 30..60u64 {
+        assert!(journal.record(T0 + m * 60, &look(m as f64)).is_empty());
+    }
+    let mut journal = open(&dir);
+    let now = T0 + 60 * 60;
+    assert_eq!(values(&journal.store, "server.cpu.pct", now).len(), 120);
+    assert_eq!(journal.store.newest(now), now - 60);
+    let later = T0 + 3 * 86_400;
+    assert!(journal.compaction_due(later));
+    journal.compact(later).unwrap();
+    let journal = open(&dir);
+    for (key, series) in journal.store.iter() {
+        let count: u32 = series.cells().iter().filter(|c| c.last_t < later).map(|c| c.count).sum();
+        assert_eq!(count, 60, "{}", key.text());
+    }
+}
