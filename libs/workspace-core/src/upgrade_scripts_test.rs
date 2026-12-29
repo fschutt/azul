@@ -113,7 +113,7 @@ impl Bed {
     }
 
     fn command(&self, script: &str) -> Command {
-        let mut script = script.replace("/etc/systemd/system/", &format!("{}/", self.at("unit").display())).replace("/run/azlin-upgrade.lock", &self.at("lock").display().to_string());
+        let mut script = script.replace("/etc/systemd/system/", &format!("{}/", self.at("unit").display())).replace("/run/azlin-upgrade", &self.at("lock").display().to_string());
         for (from, to) in [("/var/backups/azlin", "backups"), ("/var/lib/stalwart", "lib"), ("/etc/stalwart", "etc"), ("/opt/stalwart", "opt")] {
             script = script.replace(from, &self.at(to).display().to_string());
         }
@@ -302,14 +302,19 @@ fn a_script_waits_for_another_one_and_changes_nothing_when_it_cannot_begin() {
     let bed = Bed::copied();
     let before = bed.marker_text();
     // another script holds the lock
-    let mut other = Command::new("flock").arg("-F").arg(bed.at("lock")).args(["sleep", "30"]).spawn().unwrap();
+    fs::create_dir_all(bed.at("lock")).unwrap();
+    let mut other = Command::new("flock").arg("-F").arg(bed.at("lock/lock")).args(["sleep", "30"]).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let ran = bed.run(&rollback("0").replace("-w 60 ", "-w 1 "));
     assert!(ran.code == 34 && ran.said.contains("AZ-ERROR=busy"), "{}", ran.said);
     other.kill().unwrap();
     other.wait().unwrap();
+    // whoever can open the file of the lock can hold it, so its folder is closed, also one that was open before
+    fs::set_permissions(bed.at("lock"), fs::Permissions::from_mode(0o755)).unwrap();
+    bed.run(&rollback("0").replace("/var/backups/azlin", "/no-such-folder"));
+    assert_eq!(fs::metadata(bed.at("lock")).unwrap().permissions().mode() & 0o777, 0o700);
     // the lock cannot be made: an error at once, not a wait without an end
-    let ran = bed.run(&rollback("0").replace("/run/azlin-upgrade.lock", "/no-such-folder/lock"));
+    let ran = bed.run(&rollback("0").replace("/run/azlin-upgrade", "/proc/azlin-upgrade"));
     assert!(ran.code == 36 && ran.said.contains("AZ-ERROR=lock"), "{}", ran.said);
     // the way back is over: a second press that waited has nothing to do
     assert_eq!((bed.marker_text(), bed.starts().len()), (before.clone(), 0));

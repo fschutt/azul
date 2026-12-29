@@ -20,6 +20,7 @@ use crate::{
     checks::{worst, Check, Level},
     dns_records::DkimKey,
     limits::Limits,
+    mail_admin::why,
     server_files::{chosen_binaries, deliver_script, deliver_script_staged, local_file, stage_path_ok, ServerBinary, STAGE_PREFIX},
     ssh::{Output, SshTransport, Target},
     stalwart_plan::{
@@ -124,11 +125,11 @@ fn failure(step: StepId, output: &Output, secrets: &[&str], limits: &Limits) -> 
         "missing-tools" => Words::new("azworkspace-install-tools-missing").arg("tools", rest),
         "recovery-mode-not-up" => Words::new("azworkspace-install-recovery"),
         "archive" => Words::new("azworkspace-install-archive"),
-        _ => {
+        _ => why(output, || {
             let (detail, _) = crate::limits::cap_text(&last_line(&output.stderr, secrets), limits.name_chars * 2, "azworkspace-limit-name");
             let step_words = step.name();
             Words::new("azworkspace-install-failed").arg("step", step_words).arg("code", output.code).arg("detail", detail)
-        }
+        }),
     }
 }
 
@@ -352,7 +353,7 @@ pub fn apply_deliver(ssh: &dyn SshTransport, target: &Target, binaries: &[Server
     if files.is_empty() {
         return apply_script_step(ssh, target, &deliver_script(binaries, triple, Mode::Apply)?, limits);
     }
-    let make = ssh.run(target, &format!("d=$(mktemp -d {STAGE_PREFIX}XXXXXXXX) || exit 1\nchmod 0700 \"$d\"\necho \"AZ-STAGE=$d\"\n"), timeout(limits, 60))?;
+    let make = ssh.run(target, &format!("umask 077\nd=$(mktemp -d {STAGE_PREFIX}XXXXXXXX) || exit 1\nchmod 0700 \"$d\"\necho \"AZ-STAGE=$d\"\n"), timeout(limits, 60))?;
     let dir = values(&make.stdout, "AZ-STAGE", 200).first().map(|d| d.trim().to_string()).filter(|d| make.code == 0 && stage_path_ok(d));
     let Some(dir) = dir else {
         return Err(Words::new("azworkspace-deliver-stage-failed").arg("host", &target.host));
@@ -545,7 +546,7 @@ pub fn create_mailbox(
     let script = mailbox_script_for(&plan, &format!("{local_part}@{domain}"), password).ok_or_else(|| Words::new("azworkspace-install-script-unsafe"))?;
     let output = ssh.run(target, &script, timeout(limits, 120))?;
     if output.code != 0 {
-        return Err(Words::new("azworkspace-mail-failed").arg("address", format!("{local_part}@{domain}")).arg("detail", last_line(&output.stderr, &secrets)));
+        return Err(why(&output, || Words::new("azworkspace-mail-failed").arg("address", format!("{local_part}@{domain}")).arg("detail", last_line(&output.stderr, &secrets))));
     }
     Ok(if password.is_some() { None } else { parse_secret(&output.stdout, limits) })
 }

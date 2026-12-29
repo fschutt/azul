@@ -471,7 +471,7 @@ fn the_history_and_the_alerts_survive_a_restart_of_the_app_and_nobody_is_told_tw
     }, |_, _, events| told += events.iter().filter(|e| e.notify && e.kind == EventKind::Fired).count());
     assert_eq!(told, 2, "disk-85 and disk-95 fire, one tell each");
     let series = engine.store().len();
-    let newest = engine.store().high();
+    let newest = engine.store().newest(srv.now());
     engine.save_into(&mut monitor);
     // the workspace file: the saved part goes through JSON and back
     let workspace = Workspace { monitor: monitor.clone(), ..Workspace::default() };
@@ -481,7 +481,7 @@ fn the_history_and_the_alerts_survive_a_restart_of_the_app_and_nobody_is_told_tw
     drop(engine);
     let mut again = Engine::open(&file, &back.monitor);
     assert_eq!(again.store().len(), series);
-    assert_eq!(again.store().high(), newest);
+    assert_eq!(again.store().newest(srv.now()), newest);
     // the same minute is judged again: nothing new fires, nothing is told
     let events = again.judge(newest);
     assert!(events.is_empty(), "{events:?}");

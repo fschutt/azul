@@ -460,10 +460,11 @@ echo 'AZ-STATE=changed'
 
 /// One script of an upgrade works at a time: one that was left over after a lost connection may still copy. The lock is a `flock` held by
 /// a helper that ends with this script, however the script ends (its input is a pipe only this script holds open). Both files are in
-/// memory, so a full disk does not stop it.
+/// memory, so a full disk does not stop it. The lock lies in a folder of root: whoever can open a file for reading can also lock it, so in a
+/// folder that others can enter any account could keep the upgrade from beginning.
 const LOCK: &str = r#"T=$(mktemp -d -p /dev/shm 2>/dev/null || mktemp -d)
 mkfifo "$T/hold" "$T/said"
-$SUDO flock -E 34 -w @@LOCK_SECONDS@@ /run/azlin-upgrade.lock sh -c 'echo held; exec cat >/dev/null' < "$T/hold" > "$T/said" &
+$SUDO sh -c 'umask 077; mkdir -p /run/azlin-upgrade && chmod 0700 /run/azlin-upgrade && exec flock -E 34 -w @@LOCK_SECONDS@@ /run/azlin-upgrade/lock sh -c "echo held; exec cat >/dev/null"' < "$T/hold" > "$T/said" &
 HOLDER=$!
 exec 8> "$T/hold"
 SAID=''

@@ -26,6 +26,7 @@ use crate::{
     dns::normalize_name,
     dns_records::{mail_host, DkimAlgorithm, DkimKey},
     limits::Limits,
+    mail_admin::{place_of_password, Place, PUT_PASSWORD},
     stalwart_approved::Approved,
     stalwart_files::{self, Program, ReleaseFile},
     words::{redact_hex_runs, Outcome, Words},
@@ -351,15 +352,12 @@ pub const ADMIN_LINE: &str = r#"admin_line() {
 /// What stands in a mailbox plan where the server puts the password it made.
 pub const PASSWORD_PLACEHOLDER: &str = "@@PASSWORD@@";
 
-/// The first lines of every script: `$SUDO` is empty for root and `sudo -n` for another user.
-pub(crate) const PRELUDE: &str = "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n";
+/// The first lines of every script: `$SUDO` is empty for root and `sudo -n` for another user. What a script writes can be read by its own user
+/// alone. Example: the plan of a new mailbox, with the password in it. A file or folder that others have to read gets its mode by name
+/// (`install -m 0644`).
+pub(crate) const PRELUDE: &str = "umask 077\nset -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n";
 
-/// The tool, run on the server with the administrator's secret from its file (never from an
-/// argument).
-pub const CLI_FUNCTION: &str = r#"cli() {
-  $SUDO sh -c '. /etc/stalwart/cli.env && export STALWART_URL STALWART_USER STALWART_PASSWORD && exec /opt/stalwart/bin/stalwart-cli --no-color "$@"' cli "$@" </dev/null
-}
-"#;
+pub use crate::mail_admin::CLI_FUNCTION;
 
 /// The walls of the mail server, which reads letters from everyone: each line stands in its unit, and the short run in recovery mode has the same
 /// ones. A system call that is missing answers as in a kernel that has none.
@@ -425,6 +423,8 @@ if ! curl -s -o /dev/null http://127.0.0.1:8080/healthz/live; then
   $SUDO journalctl -u stalwart-recovery.service -n 20 --no-pager >&2 || true
   exit 30
 fi
+# something answers: it has to be the mail server
+mail_server_listens
 "#;
 
 const PROBE: &str = r#"set -u
@@ -536,9 +536,9 @@ MISSING=''
 for t in curl tar xz sha256sum openssl; do command -v "$t" >/dev/null 2>&1 || MISSING="$MISSING $t"; done
 if [ -n "$MISSING" ]; then
   if command -v apt-get >/dev/null 2>&1; then
-    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl xz-utils openssl ca-certificates tar coreutils >/dev/null
+    (umask 022; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl xz-utils openssl ca-certificates tar coreutils >/dev/null)
   elif command -v dnf >/dev/null 2>&1; then
-    $SUDO dnf install -y -q curl xz openssl ca-certificates tar coreutils >/dev/null
+    (umask 022; $SUDO dnf install -y -q curl xz openssl ca-certificates tar coreutils >/dev/null)
   else
     echo "AZ-ERROR=missing-tools:$MISSING" >&2
     exit 20
@@ -570,10 +570,12 @@ tar -xJf "$TMP/cli.tar.xz" -C "$TMP/c"
 S=$(find "$TMP/s" -type f -name stalwart | head -1)
 C=$(find "$TMP/c" -type f -name stalwart-cli | head -1)
 if [ -z "$S" ] || [ -z "$C" ]; then echo 'AZ-ERROR=archive' >&2; exit 22; fi
-$SUDO mkdir -p "$DIR"
+# the service runs the program as a user of its own, so the folders are open to all
+$SUDO install -d -m 0755 /opt/stalwart /opt/stalwart/releases "$DIR"
 $SUDO install -m 0755 "$S" "$DIR/stalwart"
 $SUDO install -m 0755 "$C" "$DIR/stalwart-cli"
 (cd "$DIR" && sha256sum stalwart stalwart-cli) | $SUDO tee "$DIR/SHA256SUMS" >/dev/null
+$SUDO chmod 0644 "$DIR/SHA256SUMS"
 # the download took a while: is it still allowed?
 if ! may_replace; then echo 'AZ-ERROR=not-held' >&2; exit 25; fi
 $SUDO ln -sfn "$DIR" /opt/stalwart/bin
@@ -665,6 +667,8 @@ fi
 "#;
 
 const CONFIGURE: &str = r#"@@PRELUDE@@@@CLI@@DOMAIN=@@DOMAIN@@
+# somebody else listens where the server is administered: this is said, and the server keeps running
+if [ "$(admin_port)" = other ]; then mail_server_listens; fi
 if [ "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" = active ] && cli query NetworkListener --json --fields name 2>/dev/null | grep -q '"https"'; then
   if [ "${MODE:-apply}" = check ]; then
     # done; the rest of the plan is read back, so that a listener or the domain taken away is seen
@@ -688,7 +692,6 @@ if [ "${MODE:-apply}" = check ]; then
 fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-chmod 0755 "$TMP"
 cat > "$TMP/with-certificate.ndjson" <<'PLAN'
 @@PLAN_WITH_CERTIFICATE@@PLAN
 cat > "$TMP/without-certificate.ndjson" <<'PLAN'
@@ -742,7 +745,8 @@ if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
 echo "SERVICE=$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)"
 CODE=000
 for _ in $(seq 1 @@WAIT@@); do
-  CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)
+  # an answer counts only when it comes from the mail server
+  if [ "$(admin_port)" = own ]; then CODE=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null); fi
   [ "$CODE" = 200 ] && break
   sleep 1
 done
@@ -1164,38 +1168,63 @@ pub fn health_script(spec: &Spec, keys: bool) -> String {
     )
 }
 
-/// The script that adds one mailbox: the plan goes in on the standard input of the tool. When the
-/// plan holds [`PASSWORD_PLACEHOLDER`], the server makes the password and the script prints it once
+/// The script that adds one mailbox: the plan goes in on the standard input of the tool. When a secret of the
+/// plan is [`PASSWORD_PLACEHOLDER`], the server makes the password and the script prints it once
 /// as `AZ-SECRET=...` after the tool has accepted the plan.
 #[must_use]
 pub fn mailbox_script(plan: &str) -> Option<String> {
-    build_mailbox_script(plan, "", "")
+    let password = match place_of_password(&objects(plan)?) {
+        Place::Nowhere => PasswordFrom::Plan,
+        Place::Once { .. } | Place::Several => PasswordFrom::Server,
+    };
+    build_mailbox_script(plan, password, "")
 }
 
 /// The same script, and when the mailbox is accepted it also writes the password into its file for
 /// the deliver side of `azdrive` (`/etc/azlin/mailboxes/<address>.secret`, owner `azlin-deliver`,
 /// mode 0600), if that user is on the server. `typed` is the password the user typed; without it the server's own
-/// password is written. `None` when the plan or the address is not safe to write into a script.
+/// password is written. `None` when the plan or the address is not safe to write into a script, or when the server shall make the password and
+/// the plan has no place or several places for it.
 #[must_use]
 pub fn mailbox_script_for(plan: &str, address: &str, typed: Option<&Secret>) -> Option<String> {
     let snippet = crate::server_files::mailbox_secret_snippet(address)?;
-    let define = typed.map(|secret| format!("PASSWORD={}\n", sh_quote(secret.expose()))).unwrap_or_default();
-    build_mailbox_script(plan, &define, &snippet)
+    build_mailbox_script(plan, typed.map_or(PasswordFrom::Server, PasswordFrom::Person), &snippet)
 }
 
-/// `define_password` goes before the plan is applied, `after_apply` after the tool accepted it.
-fn build_mailbox_script(plan: &str, define_password: &str, after_apply: &str) -> Option<String> {
-    heredoc_safe(plan).then(|| {
-        let generate = if plan.contains(PASSWORD_PLACEHOLDER) {
-            format!(
-                "{MAKE_SECRET}\nPASSWORD=$(make_secret)\nif [ \"${{#PASSWORD}}\" -lt 32 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi\nsed \"s/{PASSWORD_PLACEHOLDER}/$PASSWORD/g\" \"$TMP/mailbox.ndjson\" > \"$TMP/mailbox.new\"\nmv \"$TMP/mailbox.new\" \"$TMP/mailbox.ndjson\"\n"
-            )
-        } else {
-            String::new()
-        };
-        let print = if generate.is_empty() { "" } else { "echo \"AZ-SECRET=$PASSWORD\"\n" };
+/// Where the password of a plan comes from.
+#[derive(Clone, Copy)]
+enum PasswordFrom<'a> {
+    /// The plan is complete. Example: the plan of a relay, with the password of the relay in it.
+    Plan,
+    /// A person typed it. It is in the plan, and what follows the plan has it as `$PASSWORD`.
+    Person(&'a Secret),
+    /// The server makes it, and the script prints it once.
+    Server,
+}
+
+/// The objects of a plan, one on each line. `None`: a line is no JSON.
+fn objects(plan: &str) -> Option<Vec<serde_json::Value>> {
+    plan.lines().filter(|line| !line.trim().is_empty()).map(|line| serde_json::from_str(line).ok()).collect()
+}
+
+/// `after_apply` runs when the tool accepted the plan.
+fn build_mailbox_script(plan: &str, password: PasswordFrom<'_>, after_apply: &str) -> Option<String> {
+    let (plan, before_apply, print) = match password {
+        PasswordFrom::Plan => (plan.to_string(), String::new(), ""),
+        PasswordFrom::Person(typed) => (plan.to_string(), format!("PASSWORD={}\n", sh_quote(typed.expose())), ""),
+        PasswordFrom::Server => match place_of_password(&objects(plan)?) {
+            Place::Once { text, mark } => {
+                let make = format!(
+                    "{MAKE_SECRET}\nPASSWORD=$(make_secret)\nif [ \"${{#PASSWORD}}\" -lt 32 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi\n{PUT_PASSWORD}put_password '{mark}' \"$TMP/mailbox.ndjson\"\n"
+                );
+                (text, make, "echo \"AZ-SECRET=$PASSWORD\"\n")
+            }
+            Place::Nowhere | Place::Several => return None,
+        },
+    };
+    heredoc_safe(&plan).then(|| {
         format!(
-            "{PRELUDE}{CLI_FUNCTION}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0755 \"$TMP\"\ncat > \"$TMP/mailbox.ndjson\" <<'PLAN'\n{plan}PLAN\n{define_password}{generate}cli apply --file \"$TMP/mailbox.ndjson\"\n{after_apply}{print}echo 'AZ-STATE=changed'\n"
+            "{PRELUDE}{CLI_FUNCTION}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\ntrap 'exit 1' HUP INT TERM PIPE\ncat > \"$TMP/mailbox.ndjson\" <<'PLAN'\n{plan}PLAN\n{before_apply}cli apply --file \"$TMP/mailbox.ndjson\"\n{after_apply}{print}echo 'AZ-STATE=changed'\n"
         )
     })
 }
@@ -1285,7 +1314,7 @@ const RELOAD_SETTINGS: &str = "cli create Action/ReloadSettings --json '{}'\n";
 /// then reloads the settings so that the running server uses the plan.
 #[must_use]
 pub fn apply_script(plan: &str) -> Option<String> {
-    build_mailbox_script(plan, "", RELOAD_SETTINGS)
+    build_mailbox_script(plan, PasswordFrom::Plan, RELOAD_SETTINGS)
 }
 
 /// The script that starts the service again (it stops first, so a stuck one is replaced).
