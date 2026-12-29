@@ -1,7 +1,23 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::{own_box_program::Signature, scratch::Scratch};
+#[cfg(unix)]
+use crate::own_box_access::tests::Keeps;
+use crate::{own_box_access::tests::Table, own_box_program::Signature, scratch::Scratch};
+
+/// A folder that stands for `/` of a machine, with the access lists of its files.
+struct Bed {
+    root: Scratch,
+    lists: Table,
+}
+
+impl std::ops::Deref for Bed {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.root
+    }
+}
 
 /// A machine on which every folder of the system belongs to root.
 fn of_root(path: &Path) -> io::Result<Stood> {
@@ -23,7 +39,7 @@ fn home(root: &Path, user: &str) -> PathBuf {
 
 /// A folder that stands for `/` of an Ubuntu where a program needs a profile to make namespaces and users may give out no processors. Ada and Bob have the
 /// azci of one release.
-fn ubuntu(name: &str) -> Scratch {
+fn ubuntu(name: &str) -> Bed {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-box-setup-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let root = Scratch::new(root);
@@ -38,7 +54,17 @@ fn ubuntu(name: &str) -> Scratch {
     for user in ["ada", "bob"] {
         fs::write(home(&root, user), azci("1.0.0")).unwrap();
     }
-    root
+    Bed { root, lists: Table::default() }
+}
+
+fn account(name: &str, uid: u32) -> Account {
+    Account::new(name, uid).unwrap()
+}
+
+/// Which of the two accounts can start the copy.
+fn who(root: &Bed) -> Vec<&'static str> {
+    let access = own_box_access::of(&root.join(COPY), &root.lists).unwrap();
+    [("ada", 1000), ("bob", 1001)].into_iter().filter(|(_, uid)| access.lets(*uid, &[*uid])).map(|(name, _)| name).collect()
 }
 
 /// Every file below a folder with its text, and every folder.
@@ -57,12 +83,16 @@ fn tree(folder: &Path) -> BTreeMap<PathBuf, Option<String>> {
 }
 
 fn make() -> Way {
-    Way::Make { program: For::This, unsigned: Unsigned::Refused }
+    Way::Make { whom: Whom::WhoAsks, program: Which::This, open: Open::ToTheNamed, unsigned: Unsigned::Refused }
+}
+
+fn back() -> Way {
+    Way::TakeBack { whom: Whom::WhoAsks }
 }
 
 /// Goes one way for `user` on a machine where the release key signed every version without the word `own` in it: what it came to, the first two words of the commands, and what it said. `loginctl` does its work, and the command that
 /// begins with `broken` fails.
-fn goes(root: &Path, user: &str, uid: u32, way: Way, broken: &str) -> (Result<Vec<(Change, Taken)>, String>, Vec<String>, String) {
+fn goes(root: &Bed, user: &str, uid: u32, way: Way, broken: &str) -> (Result<Vec<(Change, Taken)>, String>, Vec<String>, String) {
     let (mut commands, mut said) = (Vec::new(), String::new());
     let mut run = |words: &[String]| {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -83,28 +113,29 @@ fn goes(root: &Path, user: &str, uid: u32, way: Way, broken: &str) -> (Result<Ve
 }
 
 /// The same with a machine whose folders belong to somebody.
-fn with(root: &Path, user: &str, uid: u32, look: &dyn Fn(&Path) -> io::Result<Stood>, way: Way, run: &mut dyn FnMut(&[String]) -> Result<(), String>, say: &mut dyn FnMut(&str)) -> Result<Vec<(Change, Taken)>, String> {
+fn with(root: &Bed, user: &str, uid: u32, look: &dyn Fn(&Path) -> io::Result<Stood>, way: Way, run: &mut dyn FnMut(&[String]) -> Result<(), String>, say: &mut dyn FnMut(&str)) -> Result<Vec<(Change, Taken)>, String> {
     let says = |program: &Path| String::from_utf8_lossy(&fs::read(program).unwrap()[20..]).into_owned();
     let version = |program: &Path| -> Result<String, String> { Ok(says(program)) };
     let signature = |_: &Path, program: &crate::update::Program| if says(&program.file).contains("own") { Signature::NotShown("no release has it".to_string()) } else { Signature::Good };
-    let mut machine = Machine { root, user, uid, look, patience: Duration::ZERO, run, say };
+    let accounts = [account(user, uid)];
+    let mut machine = Machine { root, user, uid, look, lists: &root.lists, patience: Duration::ZERO, run, say };
     match way {
-        Way::Make { program: _, unsigned } => {
+        Way::Make { whom: _, program: _, open, unsigned } => {
             let path = home(root, user);
             let original = Original { file: fs::File::open(&path).unwrap(), path };
-            machine.make(&Taking { original, unsigned, ask: Questions { signature: &signature, version: &version } }).map(|()| Vec::new())
+            machine.make_for(&accounts, &Taking { original, unsigned, open, ask: Questions { signature: &signature, version: &version } }).map(|()| Vec::new())
         }
-        Way::TakeBack => machine.take_back(),
+        Way::TakeBack { whom: _ } => machine.take_back(),
     }
 }
 
-fn made(root: &Path, user: &str, uid: u32) {
+fn made(root: &Bed, user: &str, uid: u32) {
     let (end, _, said) = goes(root, user, uid, make(), "");
     assert_eq!(end, Ok(Vec::new()), "{said}");
 }
 
-fn taken(root: &Path, user: &str, uid: u32) -> Vec<Taken> {
-    goes(root, user, uid, Way::TakeBack, "").0.unwrap().into_iter().map(|(_, taken)| taken).collect()
+fn taken(root: &Bed, user: &str, uid: u32) -> Vec<Taken> {
+    goes(root, user, uid, back(), "").0.unwrap().into_iter().map(|(_, taken)| taken).collect()
 }
 
 const DROP_IN: &str = "etc/systemd/system/user@.service.d/azci.conf";
@@ -122,14 +153,16 @@ fn the_way_back_leaves_the_machine_as_it_was() {
     // the version, the sha384 and the signature stand before everything else
     let sha384 = own_box_program::digest(&home(&root, "ada")).unwrap().unwrap();
     assert!(said.lines().next().is_some_and(|line| line.ends_with(&format!("azci: azci 1.0.0, sha384 {sha384}, signed by the release key"))), "{said}");
-    assert_eq!(said.lines().count(), 1 + CHANGES.len(), "{said}");
+    // and who can start the copy after the copy
+    assert!(said.contains("azci/azci: ada can start it, and no account can that you did not name\n"), "{said}");
+    assert_eq!(said.lines().count(), 2 + CHANGES.len(), "{said}");
     assert!([DROP_IN, LINGER, PROFILE_FILE, COPY].iter().all(|file| root.join(file).is_file()));
     assert_eq!(fs::read(root.join(COPY)).unwrap(), azci("1.0.0"));
     // a second time changes nothing, and the note still says that azci made it
     let after = tree(&root);
     made(&root, "ada", 1000);
     assert_eq!(tree(&root), after);
-    let (end, commands, said) = goes(&root, "ada", 1000, Way::TakeBack, "");
+    let (end, commands, said) = goes(&root, "ada", 1000, back(), "");
     let all = [Change::Processors, Change::Lingering, Change::Namespaces, Change::Program].map(|change| (change, Taken::Back)).to_vec();
     assert_eq!(exit_of(&all), 0);
     assert_eq!((end, commands), (Ok(all), ["systemctl daemon-reload", "loginctl disable-linger", "apparmor_parser --remove"].map(str::to_string).to_vec()));
@@ -174,6 +207,95 @@ fn a_program_that_somebody_else_than_root_can_write_or_swap_gets_no_profile() {
     }
 }
 
+/// Each program that can start the copy can make namespaces through it, whoever wrote that program. So the copy is for the accounts that the administrator
+/// named, and a newer one in its place is for the same ones.
+#[test]
+fn only_the_accounts_that_were_named_can_start_the_copy_and_an_update_keeps_them() {
+    let root = ubuntu("who");
+    made(&root, "ada", 1000);
+    assert_eq!(who(&root), ["ada"]);
+    #[cfg(unix)]
+    assert_eq!(stood(&root.join(COPY)).unwrap().mode, 0o750);
+    // the administrator names Bob too, with the same program, and then brings a newer one for Bob alone
+    made(&root, "bob", 1001);
+    assert_eq!(who(&root), ["ada", "bob"]);
+    fs::write(home(&root, "bob"), azci("1.1.0")).unwrap();
+    made(&root, "bob", 1001);
+    assert_eq!((fs::read(root.join(COPY)).unwrap(), who(&root)), (azci("1.1.0"), vec!["ada", "bob"]));
+    // what is taken back is taken from that account, and the copy stays for the other one
+    assert_eq!(taken(&root, "ada", 1000)[3], Taken::NeededBy("bob".to_string()));
+    assert_eq!(who(&root), ["bob"]);
+    // a line that the administrator wrote by hand stays too
+    let group = Access::Named(Named { users: [(1001, May::Start), (1002, May::Nothing)].into(), groups: [(27, May::Start)].into() });
+    own_box_access::give(&root.join(COPY), &group, &root.lists).unwrap();
+    fs::write(home(&root, "bob"), azci("1.2.0")).unwrap();
+    made(&root, "bob", 1001);
+    assert_eq!(own_box_access::of(&root.join(COPY), &root.lists), Ok(group));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_is_open_to_everybody_only_for_as_long_as_the_administrator_says_so() {
+    let everyone = || Way::Make { whom: Whom::WhoAsks, program: Which::This, open: Open::ToEveryone, unsigned: Unsigned::Refused };
+    let root = ubuntu("everyone");
+    made(&root, "ada", 1000);
+    let (end, _, said) = goes(&root, "bob", 1001, everyone(), "");
+    assert!(end.is_ok() && said.contains("every account of this machine can start it"), "{said}");
+    assert_eq!((who(&root), stood(&root.join(COPY)).unwrap().mode), (vec!["ada", "bob"], 0o755));
+    // the next time without the word: it is for those again for whom azci made the machine ready
+    let (end, _, said) = goes(&root, "bob", 1001, make(), "");
+    assert!(end.is_ok() && said.contains("From now on only these can: ada, bob"), "{said}");
+    assert_eq!((who(&root), stood(&root.join(COPY)).unwrap().mode), (vec!["ada", "bob"], 0o750));
+}
+
+/// Nothing is changed on such a machine, and the copy is not opened to everybody without a word.
+#[cfg(unix)]
+#[test]
+fn a_file_system_without_access_lists_is_said_and_only_everyone_opens_the_copy() {
+    let mut root = ubuntu("no-lists");
+    root.lists = Table::that(Keeps::None);
+    let before = tree(&root);
+    let (end, commands, _) = goes(&root, "ada", 1000, make(), "");
+    let why = end.unwrap_err();
+    assert!(why.contains("no access lists") && why.contains("--everyone"), "{why}");
+    assert_eq!((tree(&root), commands), (before, Vec::new()));
+    let everyone = Way::Make { whom: Whom::WhoAsks, program: Which::This, open: Open::ToEveryone, unsigned: Unsigned::Refused };
+    assert_eq!(goes(&root, "ada", 1000, everyone, "").0, Ok(Vec::new()));
+    assert_eq!(stood(&root.join(COPY)).unwrap().mode, 0o755);
+}
+
+#[test]
+fn several_accounts_are_named_in_one_line_and_the_program_is_looked_at_once() {
+    let root = ubuntu("several");
+    let accounts = [account("ada", 1000), account("bob", 1001)];
+    let asked = std::cell::Cell::new(0);
+    let signature = |_: &Path, _: &crate::update::Program| {
+        asked.set(asked.get() + 1);
+        Signature::Good
+    };
+    let (path, mut said) = (home(&root, "ada"), String::new());
+    let original = Original { file: fs::File::open(&path).unwrap(), path };
+    let (mut run, mut say) = (|_: &[String]| -> Result<(), String> { Ok(()) }, |line: &str| said.push_str(&format!("{line}\n")));
+    let mut machine = Machine { root: &root, user: "ada", uid: 1000, look: &of_root, lists: &root.lists, patience: Duration::ZERO, run: &mut run, say: &mut say };
+    let ask = Questions { signature: &signature, version: &|_| Ok("1.0.0".to_string()) };
+    machine.make_for(&accounts, &Taking { original, unsigned: Unsigned::Refused, open: Open::ToTheNamed, ask }).unwrap();
+    assert_eq!((who(&root), asked.get()), (vec!["ada", "bob"], 1));
+    assert!(["1000", "1001"].iter().all(|uid| root.join("var/lib/azci-native-box").join(uid).is_file()), "{said}");
+}
+
+/// What an account sees that types `azci native box` without sudo.
+#[test]
+fn an_account_sees_who_can_start_the_copy_and_what_the_administrator_types_for_it() {
+    let name_of = |uid: u32| (uid == 1000).then(|| "ada".to_string());
+    let access = Access::Named(Named { users: [(1000, May::Start), (1003, May::Start), (1004, May::Nothing)].into(), groups: [(27, May::Start)].into() });
+    let sudo = "sudo /usr/lib/azci/azci native box --for bob";
+    let said = who_may(Some(&access), true, &name_of, sudo);
+    assert_eq!(said, "/usr/lib/azci/azci makes the boxes of native jobs here. Who can start it: root, ada, the account 1003, the members of the group 27");
+    assert_eq!(who_may(Some(&access), false, &name_of, sudo), format!("{said}\nThis account cannot. The administrator of the machine changes that: {sudo}"));
+    assert!(who_may(Some(&Access::Everyone), true, &name_of, sudo).ends_with("every account of this machine can start it"));
+    assert!(who_may(None, false, &name_of, sudo).ends_with(sudo));
+}
+
 /// Where the system asks for no profile, azci makes its boxes itself: there is no copy, and nobody is asked for a signature.
 #[test]
 fn a_machine_that_asks_for_no_profile_gets_no_copy() {
@@ -195,7 +317,7 @@ fn a_program_that_no_release_names_is_taken_only_when_the_administrator_says_so(
     let sha384 = own_box_program::digest(&home(&root, "ada")).unwrap().unwrap();
     assert!(why.contains(&sha384) && why.contains("no release has it") && why.contains("--unsigned"), "{why}");
     assert_eq!((tree(&root), commands), (before, Vec::new()), "nothing was changed");
-    let (end, _, said) = goes(&root, "ada", 1000, Way::Make { program: For::This, unsigned: Unsigned::Taken }, "");
+    let (end, _, said) = goes(&root, "ada", 1000, Way::Make { whom: Whom::WhoAsks, program: Which::This, open: Open::ToTheNamed, unsigned: Unsigned::Taken }, "");
     assert_eq!(end, Ok(Vec::new()));
     assert!(said.lines().next().is_some_and(|line| line.contains("azci 1.0.0-own") && line.contains("NOT signed") && line.contains("no release has it")), "{said}");
     // the same program again: root took it already
@@ -230,14 +352,14 @@ fn a_newer_program_takes_the_place_of_the_copy_and_goes_with_the_last_user() {
 #[test]
 fn the_profile_for_a_program_in_the_home_of_a_user_goes() {
     let old = "profile azci-box-1000 /home/ada/.local/bin/azci flags=(unconfined) {\n  userns,\n}\n";
-    for way in [make(), Way::TakeBack] {
+    for way in [make(), back()] {
         let root = ubuntu("old-profile");
         put(&root.join(OLD_PROFILE), old).unwrap();
         put(&root.join("var/lib/azci-native-box/1000"), &Note { user: "ada".to_string(), changes: vec![(Change::Namespaces, Noted::Made(old.to_string()))] }.text()).unwrap();
         let (end, commands, said) = goes(&root, "ada", 1000, way.clone(), "");
         assert!(end.is_ok() && commands[0] == "apparmor_parser --remove" && said.contains("azci-box-1000 goes"), "{commands:?} {said}");
         assert!(!root.join(OLD_PROFILE).exists());
-        assert_eq!(root.join(PROFILE_FILE).exists(), way != Way::TakeBack);
+        assert_eq!(root.join(PROFILE_FILE).exists(), way != back());
     }
     // one that azci did not note is only named
     let root = ubuntu("old-profile-unknown");
@@ -267,7 +389,7 @@ fn what_somebody_changed_or_took_away_since_is_left_alone() {
     made(&root, "ada", 1000);
     fs::write(root.join(DROP_IN), "[Service]\nDelegate=yes\n").unwrap();
     fs::remove_file(root.join(LINGER)).unwrap();
-    let (end, commands, said) = goes(&root, "ada", 1000, Way::TakeBack, "");
+    let (end, commands, said) = goes(&root, "ada", 1000, back(), "");
     let all = end.unwrap();
     assert_eq!(all, [(Change::Processors, Taken::ChangedSince), (Change::Lingering, Taken::Gone), (Change::Namespaces, Taken::Back), (Change::Program, Taken::Back)]);
     assert_eq!((exit_of(&all), commands), (crate::end::LEFT_OUT_EXIT, vec!["apparmor_parser --remove".to_string()]));
@@ -283,7 +405,7 @@ fn what_somebody_changed_or_took_away_since_is_left_alone() {
 fn a_file_without_a_note_stays_and_the_exit_says_so() {
     let root = ubuntu("no-note");
     put(&root.join(PROFILE_FILE), "profile azci-box {}\n").unwrap();
-    let all = goes(&root, "ada", 1000, Way::TakeBack, "").0.unwrap();
+    let all = goes(&root, "ada", 1000, back(), "").0.unwrap();
     assert_eq!((all[2].clone(), exit_of(&all)), ((Change::Namespaces, Taken::NotNoted), crate::end::LEFT_OUT_EXIT));
     assert!(root.join(PROFILE_FILE).is_file() && !root.join("var/lib/azci-native-box").exists());
 }
@@ -321,7 +443,7 @@ fn a_profile_that_apparmor_does_not_hold_is_not_taken_out_of_it() {
     let root = ubuntu("not-loaded");
     made(&root, "ada", 1000);
     put(&root.join("sys/kernel/security/apparmor/profiles"), "azci-box-10001 (unconfined)\n1password (unconfined)\n").unwrap();
-    let (_, commands, _) = goes(&root, "ada", 1000, Way::TakeBack, "");
+    let (_, commands, _) = goes(&root, "ada", 1000, back(), "");
     assert_eq!(commands, ["systemctl daemon-reload", "loginctl disable-linger"]);
     assert!(!root.join(PROFILE_FILE).exists());
 }
@@ -332,7 +454,7 @@ fn a_note_that_nobody_can_read_stops_both_ways() {
     for text in ["", "{}", r#"{"user": "ada", "changes": {"kernel": null}}"#, r#"{"user": "ada", "changes": {"lingering": true}}"#] {
         put(&root.join("var/lib/azci-native-box/1000"), text).unwrap();
         let before = tree(&root);
-        for way in [make(), Way::TakeBack] {
+        for way in [make(), back()] {
             let (end, commands, _) = goes(&root, "ada", 1000, way, "");
             assert!(end.unwrap_err().contains("cannot be read") && commands.is_empty(), "{text}");
         }
@@ -356,16 +478,18 @@ fn the_profile_names_one_program_and_lets_it_make_namespaces() {
 #[test]
 fn only_these_words_ask_for_it() {
     let words = |text: &str| asked(&text.split(' ').map(str::to_string).collect::<Vec<_>>());
-    let newer = For::At(PathBuf::from("/home/ada/.local/bin/azci"));
-    assert_eq!((words("native box"), words("native box --undo")), (Some(make()), Some(Way::TakeBack)));
-    assert_eq!(words("native box --unsigned"), Some(Way::Make { program: For::This, unsigned: Unsigned::Taken }));
-    assert_eq!(words("native box --for /home/ada/.local/bin/azci"), Some(Way::Make { program: newer.clone(), unsigned: Unsigned::Refused }));
-    for both in ["native box --for /home/ada/.local/bin/azci --unsigned", "native box --unsigned --for /home/ada/.local/bin/azci"] {
-        let way = words(both).unwrap();
-        assert_eq!(way, Way::Make { program: newer.clone(), unsigned: Unsigned::Taken });
-        assert_eq!(format!("native box{}", way.flags()), "native box --for /home/ada/.local/bin/azci --unsigned");
+    let newer = Which::At(PathBuf::from("/home/ada/.local/bin/azci"));
+    let these = |names: &[&str]| Whom::These(names.iter().map(|name| name.to_string()).collect());
+    assert_eq!((words("native box"), words("native box --undo")), (Some(make()), Some(back())));
+    assert_eq!(make().flags(), "", "without a word more an account sees who can start the copy");
+    let all = Way::Make { whom: these(&["ada", "bob"]), program: newer, open: Open::ToEveryone, unsigned: Unsigned::Taken };
+    for line in ["native box --from /home/ada/.local/bin/azci --for ada --for bob --everyone --unsigned", "native box --unsigned --for ada --everyone --from /home/ada/.local/bin/azci --for bob"] {
+        let way = words(line).unwrap();
+        assert_eq!(way, all);
+        assert_eq!(format!("native box{}", way.flags()), "native box --from /home/ada/.local/bin/azci --for ada --for bob --everyone --unsigned");
     }
-    for other in ["native box more", "native box --for", "native", "box native", "native box --undo now", "native --undo box", "native box --unsigned --unsigned", "native box --undo --unsigned"] {
+    assert_eq!(words("native box --for ada --undo"), Some(Way::TakeBack { whom: these(&["ada"]) }));
+    for other in ["native box more", "native box --for", "native box --from", "native", "box native", "native box --undo now", "native --undo box", "native box --unsigned --unsigned", "native box --undo --unsigned", "native box --everyone --undo", "native box --undo --undo"] {
         assert_eq!(words(other), None, "{other}");
     }
 }

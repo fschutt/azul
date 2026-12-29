@@ -139,7 +139,7 @@ fn a_file_of_a_package_manager_is_not_replaced() {
     assert_eq!(owned_by(Path::new("/opt/homebrew/bin/azci")), Some("Homebrew"));
     assert_eq!(owned_by(Path::new("/nix/store/abc-azci/bin/azci")), Some("Nix"));
     assert_eq!(owned_by(Path::new("/snap/azci/current/azci")), Some("snap"));
-    assert_eq!(owned_by(Path::new(crate::own_box_program::PROGRAM)), Some("`sudo azci native box --for PATH`"));
+    assert_eq!(owned_by(Path::new(crate::own_box_program::PROGRAM)), Some("`sudo azci native box --from PATH`"));
     assert_eq!(owned_by(Path::new("/home/me/.local/bin/azci")), None);
     assert_eq!(owned_by(Path::new("/usr/local/bin/azci-not-a-link")), None);
 }

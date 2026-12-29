@@ -3,9 +3,10 @@
 //!
 //! Ubuntu lets a program without rights make namespaces only when AppArmor has a profile for it. The profile names a path: whatever lies there has the
 //! right, whoever starts it, and what it starts can have it too. So azci is copied to a place where only root writes, and the profile names that copy
-//! ([`crate::own_box_program`]). A folder above it that somebody else could write or swap stops the command ([`of_root_alone`]). The other two are
-//! settings of systemd: the services of the user go on when nobody is logged in, and the user may give out the processors. Each change is said before it
-//! is made, and what is there already is left alone.
+//! ([`crate::own_box_program`]). A folder above it that somebody else could write or swap stops the command ([`of_root_alone`]). Only the accounts that
+//! the administrator names can start the copy ([`crate::own_box_access`]): the one that typed sudo, or the ones behind `--for`. An update keeps them. The
+//! other two are settings of systemd: the services of the user go on when nobody is logged in, and the user may give out the processors. Each change is
+//! said before it is made, and what is there already is left alone.
 //!
 //! Both ways read one table ([`CHANGES`], [`Machine::row`]). A note of root ([`NOTES`]) says for each user what azci made and with which text, and what was there before: it is
 //! written before the change, so that a line that breaks off can be taken back too. The way back goes from the last change to the first and touches
@@ -20,7 +21,10 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::own_box_program::{self, Original, Questions, RootsCopy, Unsigned, PROGRAM};
+use crate::{
+    own_box_access::{self, Access, Account, Lists, May, Named, OfTheKernel},
+    own_box_program::{self, Original, Questions, RootsCopy, Unsigned, PROGRAM},
+};
 
 const RESTRICTED: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 const LOADED: &str = "/sys/kernel/security/apparmor/profiles";
@@ -37,26 +41,61 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// Which way the changes go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Way {
-    Make { program: For, unsigned: Unsigned },
-    TakeBack,
+    Make { whom: Whom, program: Which, open: Open, unsigned: Unsigned },
+    TakeBack { whom: Whom },
+}
+
+/// Whose jobs are meant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Whom {
+    /// Those of the account that typed sudo.
+    WhoAsks,
+    /// Those of the accounts with these names (`--for`).
+    These(Vec<String>),
+}
+
+/// Who may start the copy of azci.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// The accounts whose jobs are meant, and the ones that could start it before.
+    ToTheNamed,
+    /// `--everyone`: every account of the machine.
+    ToEveryone,
+}
+
+/// Which azci is copied to [`PROGRAM`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// The one that runs now.
+    This,
+    /// The one at this path. An azci that only root can write takes a newer one from the folder of a user so, and starts nothing of it as root.
+    At(PathBuf),
 }
 
 impl Way {
     /// The words that ask for it, after `native box`.
     fn flags(&self) -> String {
+        let these = |whom: &Whom| match whom {
+            Whom::WhoAsks => String::new(),
+            Whom::These(names) => names.iter().map(|name| format!(" --for {name}")).collect(),
+        };
         match self {
-            Way::Make { program, unsigned } => {
-                let named = match program {
-                    For::This => String::new(),
-                    For::At(path) => format!(" --for {}", path.display()),
+            Way::Make { whom, program, open, unsigned } => {
+                let from = match program {
+                    Which::This => String::new(),
+                    Which::At(path) => format!(" --from {}", path.display()),
+                };
+                let everyone = match open {
+                    Open::ToTheNamed => "",
+                    Open::ToEveryone => " --everyone",
                 };
                 let taken = match unsigned {
                     Unsigned::Refused => "",
                     Unsigned::Taken => " --unsigned",
                 };
-                format!("{named}{taken}")
+                format!("{from}{}{everyone}{taken}", these(whom))
             }
-            Way::TakeBack => " --undo".to_string(),
+            Way::TakeBack { whom } => format!(" --undo{}", these(whom)),
         }
     }
 }
@@ -292,11 +331,20 @@ fn put(path: &Path, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Which program becomes the copy of azci, and what is asked about it.
+/// Which program becomes the copy of azci, what is asked about it, and who may start it.
 struct Taking<'a> {
     original: Original,
     unsigned: Unsigned,
+    open: Open,
     ask: Questions<'a>,
+}
+
+/// The program that the place gets: judged, and open to those that it is for.
+struct Ready {
+    sha384: String,
+    access: Access,
+    /// The copy beside the place, until it is put there.
+    copy: Option<RootsCopy>,
 }
 
 /// The text of a file, or `None` when there is none.
@@ -317,7 +365,7 @@ fn remove(file: &Path, folder: Option<&Path>) -> Result<(), String> {
     }
 }
 
-/// The machine, and the user whose jobs run there.
+/// The machine, and the user whose jobs run there. With several of them the command goes through its table for one after the other.
 struct Machine<'a> {
     /// `/`; a test has a folder of its own.
     root: &'a Path,
@@ -325,12 +373,13 @@ struct Machine<'a> {
     uid: u32,
     /// Whose a path of the machine is: in a test nothing belongs to root.
     look: &'a dyn Fn(&Path) -> io::Result<Stood>,
+    lists: &'a dyn Lists,
     patience: Duration,
     run: &'a mut dyn FnMut(&[String]) -> Result<(), String>,
     say: &'a mut dyn FnMut(&str),
 }
 
-impl Machine<'_> {
+impl<'a> Machine<'a> {
     fn at(&self, path: &str) -> PathBuf {
         self.root.join(path.trim_start_matches('/'))
     }
@@ -360,7 +409,7 @@ impl Machine<'_> {
                 Row {
                     change,
                     holds: Holds::Text(profile()),
-                    gives: format!("{shown}: the program at {PROGRAM} may make namespaces, whoever starts it, and what it starts"),
+                    gives: format!("{shown}: the program at {PROGRAM} may make namespaces, and so may what it starts"),
                     ends: format!("{shown} is gone: the program at {PROGRAM} may make no namespaces"),
                     make: Some(words(&["apparmor_parser", "--replace", &shown])),
                     back: Back::ThenTheFile(words(&["apparmor_parser", "--remove", &shown])),
@@ -456,7 +505,7 @@ impl Machine<'_> {
         others.sort_unstable();
         for uid in others {
             let file = folder.join(format!("{PROFILE}-{uid}"));
-            (self.say)(&format!("{} is still there: it gives a right to a program in the home folder of the user {uid}. It goes when that user runs azci native box", file.display()));
+            (self.say)(&format!("{} is still there: it gives a right to a program in the home folder of the user {uid}. sudo azci native box --for NAME, with the name of that user, takes it away", file.display()));
         }
         Ok(())
     }
@@ -496,6 +545,72 @@ impl Machine<'_> {
         Ok(copy)
     }
 
+    /// Who may start the copy: the accounts that are meant now, and those that could start the one before. After `--everyone` those are the accounts that
+    /// the notes name.
+    fn access(&mut self, accounts: &[Account], open: Open) -> Result<Access, String> {
+        match open {
+            Open::ToEveryone => return Ok(Access::Everyone),
+            Open::ToTheNamed => {}
+        }
+        let place = self.at(PROGRAM);
+        let before = match own_box_program::digest(&place)? {
+            Some(_) => own_box_access::of(&place, self.lists)?,
+            None => Access::Named(Named::default()),
+        };
+        let mut named = match before {
+            Access::Named(named) => named,
+            Access::Everyone => {
+                let noted = self.notes_of_others()?.into_iter().filter(|(_, note)| note.of(Change::Lingering).is_some());
+                let mut users: Vec<(u32, String)> = noted.filter_map(|(file, note)| Some((file.file_name()?.to_str()?.parse().ok()?, note.user))).collect();
+                users.extend(accounts.iter().map(|account| (account.uid, account.name.clone())));
+                users.sort();
+                let names: Vec<&str> = users.iter().map(|(_, name)| name.as_str()).collect();
+                (self.say)(&format!("{}: until now every account of this machine could start it. From now on only these can: {}", place.display(), names.join(", ")));
+                Named { users: users.iter().map(|(uid, _)| (*uid, May::Start)).collect(), ..Named::default() }
+            }
+        };
+        named.users.extend(accounts.iter().map(|account| (account.uid, May::Start)));
+        Ok(Access::Named(named))
+    }
+
+    /// The program for the place, or `None` where the machine asks for none. Nothing of the machine is changed yet.
+    fn program(&mut self, accounts: &[Account], taking: &Taking) -> Result<Option<Ready>, String> {
+        if !self.is_needed(Change::Program)? {
+            return Ok(None);
+        }
+        let copy = self.copy(taking)?;
+        let access = self.access(accounts, taking.open)?;
+        copy.open_to(&access, self.lists)?;
+        Ok(Some(Ready { sha384: copy.sha384.clone(), access, copy: Some(copy) }))
+    }
+
+    /// Makes the machine ready for the jobs of each of these accounts. The program is looked at once.
+    fn make_for(&mut self, accounts: &'a [Account], taking: &Taking) -> Result<(), String> {
+        // before the first change: a machine that is half ready helps nobody
+        let mut program = self.program(accounts, taking)?;
+        for account in accounts {
+            (self.user, self.uid) = (account.name.as_str(), account.uid);
+            self.make(program.as_mut())?;
+        }
+        Ok(())
+    }
+
+    /// The account of this machine is not among those any more that may start the copy, which stays for others.
+    fn end_access(&mut self, copy: &Path) -> Result<(), String> {
+        let mut named = match own_box_access::of(copy, self.lists)? {
+            Access::Everyone => {
+                (self.say)(&format!("{}: every account of this machine can start it, so {} still can", copy.display(), self.user));
+                return Ok(());
+            }
+            Access::Named(named) => named,
+        };
+        if named.users.remove(&self.uid).is_some() {
+            own_box_access::give(copy, &Access::Named(named), self.lists)?;
+            (self.say)(&format!("{}: {} cannot start it any more", copy.display(), self.user));
+        }
+        Ok(())
+    }
+
     fn note_file(&self) -> PathBuf {
         self.at(NOTES).join(self.uid.to_string())
     }
@@ -504,18 +619,16 @@ impl Machine<'_> {
         text_of(file)?.map(|text| Note::read(&text).ok_or_else(|| format!("{}: this note of azci cannot be read, so nobody knows what azci changed", file.display()))).transpose()
     }
 
-    fn make(&mut self, taking: &Taking) -> Result<(), String> {
+    fn make(&mut self, mut program: Option<&mut Ready>) -> Result<(), String> {
         let file = self.note_file();
         let mut note = self.note(&file)?.unwrap_or(Note { user: self.user.to_string(), changes: Vec::new() });
-        // before the first change: a machine that is half ready helps nobody
-        let mut copy = if self.is_needed(Change::Program)? { Some(self.copy(taking)?) } else { None };
         put(&file, &note.text())?;
         self.end_the_old_profile(&file, &mut note)?;
         for change in CHANGES {
             let row = self.row(change);
             let wanted = match &row.holds {
                 Holds::Text(text) => Some(text.clone()),
-                Holds::Program => copy.as_ref().map(|copy| copy.sha384.clone()),
+                Holds::Program => program.as_ref().map(|program| program.sha384.clone()),
                 Holds::OfTheCommand => None,
             };
             match self.stands(&row, wanted.as_deref(), &note)? {
@@ -535,7 +648,7 @@ impl Machine<'_> {
                     match &row.holds {
                         Holds::Text(text) => put(&row.file, text)?,
                         Holds::Program => {
-                            if let Some(copy) = copy.take() {
+                            if let Some(copy) = program.as_mut().and_then(|program| program.copy.take()) {
                                 copy.put(&row.file)?;
                                 self.made_by_this_one(change)?;
                             }
@@ -545,8 +658,15 @@ impl Machine<'_> {
                 }
             }
             // before the profile gives it a right, and also when it was there
-            if change == Change::Program {
+            if let (Change::Program, Some(program)) = (change, program.as_ref()) {
                 of_root_alone(Path::new(PROGRAM), Entry::File, self.look)?;
+                if own_box_access::of(&row.file, self.lists)? != program.access {
+                    own_box_access::give(&row.file, &program.access, self.lists)?;
+                }
+                (self.say)(&match program.access {
+                    Access::Everyone => format!("{}: every account of this machine can start it", row.file.display()),
+                    Access::Named(_) => format!("{}: {} can start it, and no account can that you did not name", row.file.display(), self.user),
+                });
             }
             if let Some(command) = &row.make {
                 (self.run)(command)?;
@@ -568,11 +688,15 @@ impl Machine<'_> {
 
     /// The other users whose boxes need the change too, each with the file of the note about that user.
     fn others(&self, change: Change) -> Result<Vec<(PathBuf, Note)>, String> {
-        let mut all = Vec::new();
         match change {
-            Change::Lingering => return Ok(all),
-            Change::Program | Change::Namespaces | Change::Processors => {}
+            Change::Lingering => Ok(Vec::new()),
+            Change::Program | Change::Namespaces | Change::Processors => self.notes_of_others(),
         }
+    }
+
+    /// The notes about the other users, each with its file.
+    fn notes_of_others(&self) -> Result<Vec<(PathBuf, Note)>, String> {
+        let mut all = Vec::new();
         let folder = self.at(NOTES);
         let failed = |e: io::Error| crate::fsio::io_error(&folder, &e);
         let entries = match fs::read_dir(&folder) {
@@ -653,6 +777,12 @@ impl Machine<'_> {
                 Taken::ChangedSince => format!("{shown} stays: somebody changed it since azci wrote it"),
                 Taken::NotNoted => format!("{shown} stays: azci has no note that it made it"),
             });
+            // the copy stays for the others, and not for this account
+            match (change, &taken) {
+                (Change::Program, Taken::NeededBy(_) | Taken::WasBefore) => self.end_access(&row.file)?,
+                (Change::Program, Taken::Back | Taken::NeverMade | Taken::Gone | Taken::ChangedSince | Taken::NotNoted) => {}
+                (Change::Namespaces | Change::Lingering | Change::Processors, _) => {}
+            }
             // what stays because of somebody else keeps its line in the note
             match taken {
                 Taken::ChangedSince | Taken::NotNoted => {}
@@ -681,52 +811,62 @@ fn exit_of(all: &[(Change, Taken)]) -> u8 {
     if all.iter().any(|(_, taken)| stays(taken)) { crate::end::LEFT_OUT_EXIT } else { 0 }
 }
 
-/// Which azci is copied to [`PROGRAM`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum For {
-    /// The one that runs now.
-    This,
-    /// The one at this path. An azci that only root can write takes a newer one from the folder of a user so, and starts nothing of it as root.
-    At(PathBuf),
-}
-
 /// What the arguments ask for, if it is this: the command opens no folder of azci, since it runs as root for somebody else.
 pub fn asked(args: &[String]) -> Option<Way> {
+    enum Goes {
+        There,
+        Back,
+    }
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut rest = match words.as_slice() {
-        ["native", "box", "--undo"] => return Some(Way::TakeBack),
-        ["native", "box", rest @ ..] => rest,
-        _ => return None,
-    };
-    let (mut program, mut unsigned) = (For::This, Unsigned::Refused);
+    let ["native", "box", given @ ..] = words.as_slice() else { return None };
+    let mut rest = given;
+    let (mut goes, mut names, mut program, mut open, mut unsigned) = (Goes::There, Vec::new(), Which::This, Open::ToTheNamed, Unsigned::Refused);
     loop {
         rest = match rest {
-            [] => return Some(Way::Make { program, unsigned }),
-            ["--unsigned", more @ ..] if unsigned == Unsigned::Refused => {
-                unsigned = Unsigned::Taken;
+            [] => break,
+            ["--undo", more @ ..] if matches!(goes, Goes::There) => {
+                goes = Goes::Back;
                 more
             }
-            ["--for", path, more @ ..] if program == For::This => {
-                program = For::At(PathBuf::from(path));
+            ["--for", name, more @ ..] => {
+                names.push(name.to_string());
+                more
+            }
+            ["--from", path, more @ ..] if program == Which::This => {
+                program = Which::At(PathBuf::from(path));
+                more
+            }
+            ["--everyone", more @ ..] if open == Open::ToTheNamed => {
+                open = Open::ToEveryone;
+                more
+            }
+            ["--unsigned", more @ ..] if unsigned == Unsigned::Refused => {
+                unsigned = Unsigned::Taken;
                 more
             }
             _ => return None,
         };
     }
+    let whom = if names.is_empty() { Whom::WhoAsks } else { Whom::These(names) };
+    match goes {
+        Goes::There => Some(Way::Make { whom, program, open, unsigned }),
+        Goes::Back if program == Which::This && open == Open::ToTheNamed && unsigned == Unsigned::Refused => Some(Way::TakeBack { whom }),
+        Goes::Back => None,
+    }
 }
 
 /// Opens the program that is copied. What runs now is read from the running program itself: another one may lie at its path meanwhile.
-fn original(program: For, own: PathBuf) -> Result<Original, String> {
+fn original(program: Which, own: PathBuf) -> Result<Original, String> {
     let (path, file) = match program {
-        For::This => {
+        Which::This => {
             let file = fs::File::open("/proc/self/exe").map_err(|e| crate::fsio::io_error(&own, &e))?;
             (own, file)
         }
-        For::At(path) if path.is_absolute() && path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_))) => {
-            let file = crate::own_jail::opened(&path).map_err(|why| format!("{why}. --for takes the path of the program itself, without a link on the way"))?;
+        Which::At(path) if path.is_absolute() && path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_))) => {
+            let file = crate::own_jail::opened(&path).map_err(|why| format!("{why}. --from takes the path of the program itself, without a link on the way"))?;
             (path, file)
         }
-        For::At(path) => return Err(format!("{}: --for takes the whole path of the program", path.display())),
+        Which::At(path) => return Err(format!("{}: --from takes the whole path of the program", path.display())),
     };
     match file.metadata() {
         Ok(meta) if meta.is_file() => Ok(Original { path, file }),
@@ -735,26 +875,90 @@ fn original(program: For, own: PathBuf) -> Result<Original, String> {
     }
 }
 
+/// ` --for ada`, for the account that runs this: what the administrator has to add for it. Without a name in the system it is empty, and then the line is
+/// for whoever types it.
+pub fn for_this_account() -> String {
+    Account::name_of(crate::native_linux::current_uid()).and_then(|name| Account::named(&name).ok()).map_or(String::new(), |account| format!(" --for {}", account.name))
+}
+
+/// What `azci native box` says to an account that is not root: who may start the copy. `access` is `None` where there is no copy.
+fn who_may(access: Option<&Access>, may_this_one: bool, name_of: &dyn Fn(u32) -> Option<String>, sudo: &str) -> String {
+    let named = match access {
+        None => return format!("no account can start native jobs here yet. The administrator of the machine changes that once: {sudo}"),
+        Some(Access::Everyone) => return format!("{PROGRAM} makes the boxes of native jobs here, and every account of this machine can start it"),
+        Some(Access::Named(named)) => named,
+    };
+    let start = |may: &May| *may == May::Start;
+    let users = named.users.iter().filter(|(_, may)| start(may)).map(|(uid, _)| name_of(*uid).unwrap_or_else(|| format!("the account {uid}")));
+    let groups = named.groups.iter().filter(|(_, may)| start(may)).map(|(gid, _)| format!("the members of the group {gid}"));
+    let all: Vec<String> = ["root".to_string()].into_iter().chain(users).chain(groups).collect();
+    let mut said = format!("{PROGRAM} makes the boxes of native jobs here. Who can start it: {}", all.join(", "));
+    if !may_this_one {
+        said.push_str(&format!("\nThis account cannot. The administrator of the machine changes that: {sudo}"));
+    }
+    said
+}
+
+/// Shows who may start the copy of this machine.
+fn show(own: &Path) -> Result<u8, String> {
+    let place = Path::new(PROGRAM);
+    let access = match fs::symlink_metadata(place) {
+        Ok(_) => Some(own_box_access::of(place, &OfTheKernel)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(crate::fsio::io_error(place, &e)),
+    };
+    if access.is_none() && text_of(Path::new(RESTRICTED))?.is_none_or(|text| text.trim() != "1") {
+        crate::say("AppArmor asks for no profile on this machine, so every account makes the boxes of its native jobs with its own azci");
+        return Ok(0);
+    }
+    let may_this_one = access.as_ref().is_some_and(|access| access.lets(crate::native_linux::current_uid(), &own_box_access::own_groups()));
+    let program = if access.is_some() { place } else { own };
+    crate::say(&who_may(access.as_ref(), may_this_one, &Account::name_of, &format!("sudo {} native box{}", program.display(), for_this_account())));
+    Ok(0)
+}
+
+/// The accounts that are meant.
+fn accounts(whom: &Whom) -> Result<Vec<Account>, String> {
+    let names = match whom {
+        Whom::These(names) => return names.iter().map(|name| Account::named(name)).collect(),
+        Whom::WhoAsks => (std::env::var("SUDO_USER").ok(), std::env::var("SUDO_UID").ok().and_then(|uid| uid.parse::<u32>().ok())),
+    };
+    let (Some(name), Some(uid)) = names else { return Err("say whose jobs run here: --for NAME, or start it with sudo from that account".to_string()) };
+    Account::new(&name, uid).map(|account| vec![account]).map_err(|why| format!("{why}. --for NAME says whose jobs run here"))
+}
+
 pub fn command(way: Way) -> Result<u8, String> {
     if !cfg!(target_os = "linux") {
         return Err("only Linux makes these boxes".to_string());
     }
     let own = std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("where this program is: {e}"))?;
     if crate::native_linux::current_uid() != 0 {
+        // without a word more it changes nothing, so it needs no administrator
+        if way.flags().is_empty() {
+            return show(&own);
+        }
         return Err(format!("this is for the administrator of the machine: sudo {} native box{}", own.display(), way.flags()));
     }
-    let user = std::env::var("SUDO_USER").ok().filter(|user| !user.is_empty() && user != "root" && !user.starts_with(['.', '-']) && user.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
-    let uid = std::env::var("SUDO_UID").ok().and_then(|uid| uid.parse::<u32>().ok()).filter(|uid| *uid != 0);
-    let (Some(user), Some(uid)) = (user, uid) else { return Err("start it with sudo as the user whose jobs run here: it is for that user".to_string()) };
-    let mut machine = Machine { root: Path::new("/"), user: &user, uid, look: &stood, patience: PATIENCE, run: &mut run, say: &mut |text| crate::say(text) };
+    let accounts = accounts(match &way {
+        Way::Make { whom, .. } | Way::TakeBack { whom } => whom,
+    })?;
+    let Some(first) = accounts.first() else { return Err("nobody is named".to_string()) };
+    let mut machine = Machine { root: Path::new("/"), user: &first.name, uid: first.uid, look: &stood, lists: &OfTheKernel, patience: PATIENCE, run: &mut run, say: &mut |text| crate::say(text) };
     match way {
-        Way::Make { program, unsigned } => {
+        Way::Make { whom: _, program, open, unsigned } => {
             let ask = Questions { signature: &own_box_program::signature, version: &own_box_program::version };
-            machine.make(&Taking { original: original(program, own)?, unsigned, ask })?;
+            machine.make_for(&accounts, &Taking { original: original(program, own)?, unsigned, open, ask })?;
             crate::say("this machine is ready for the boxes of native jobs");
             Ok(0)
         }
-        Way::TakeBack => Ok(exit_of(&machine.take_back()?)),
+        Way::TakeBack { whom: _ } => {
+            let mut all = Vec::new();
+            for account in &accounts {
+                (machine.user, machine.uid) = (account.name.as_str(), account.uid);
+                all.extend(machine.take_back()?);
+            }
+            Ok(exit_of(&all))
+        }
     }
 }
 

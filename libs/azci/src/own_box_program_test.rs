@@ -52,11 +52,15 @@ fn the_copy_is_judged_and_not_the_file_that_it_was_made_from() {
     assert_eq!(said, format!("{}: azci 1.2.3, sha384 {}, signed by the release key", from.display(), digest(&copy.at).unwrap().unwrap()));
     let asked = asked.into_inner();
     assert_eq!((asked[0].0.as_path(), asked[0].1.as_slice(), asked[1].0.as_path(), asked[1].1.as_slice()), (from.as_path(), program("good").as_slice(), copy.at.as_path(), program("good").as_slice()));
-    // before the signature was looked at, nobody but root could read or start it
+    // whoever asks it opens it for that long, and until somebody is named nobody but root can read or start it
     #[cfg(unix)]
-    assert_eq!((asked[0].2, asked[1].2), (0o600, 0o755));
+    assert_eq!((asked[0].2, asked[1].2), (0o600, 0o600));
+    let (ada, lists) = (Access::Named(own_box_access::Named { users: [(1000, own_box_access::May::Start)].into(), ..Default::default() }), own_box_access::tests::Table::default());
+    copy.open_to(&ada, &lists).unwrap();
     copy.put(&place).unwrap();
-    assert_eq!(fs::read(&place).unwrap(), program("good"));
+    assert_eq!((fs::read(&place).unwrap(), own_box_access::of(&place, &lists)), (program("good"), Ok(ada)));
+    #[cfg(unix)]
+    assert_eq!(mode(&place), 0o750);
     assert_eq!(fs::read_dir(bed.join("lib")).unwrap().count(), 1);
 }
 

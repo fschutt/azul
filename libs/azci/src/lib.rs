@@ -204,6 +204,7 @@ mod nodes;
 mod offload;
 mod compile_room;
 mod own_box;
+mod own_box_access;
 mod own_box_program;
 mod own_box_setup;
 mod own_commit;

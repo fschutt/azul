@@ -98,6 +98,8 @@ pub enum NoBox {
     Closed { why: String, program: PathBuf },
     /// The same, and the copy of azci that may make boxes here ([`crate::own_box_program`]) is another build than this program.
     OtherCopy { why: String, program: PathBuf },
+    /// The same, and the administrator did not name this account for that copy ([`crate::own_box_access`]).
+    NotNamed { why: String },
     /// The free megabytes of the disk, and what is needed.
     Disk { free: u64, needs: u64 },
     FewFiles { percent: u64 },
@@ -362,10 +364,14 @@ impl fmt::Display for NoBox {
                 let cases: Vec<&str> = cases.iter().map(|case| case.words()).collect();
                 write!(f, "no native job runs here: in the last try of the box a job could {}. azci check --machine tries it again", cases.join(", "))
             }
-            NoBox::Closed { why, program } => write!(f, "{CLOSED} {why}. The administrator of the machine changes that once: sudo {} native box", program.display()),
+            NoBox::Closed { why, program } => write!(f, "{CLOSED} {why}. The administrator of the machine changes that once: sudo {} native box{}", program.display(), crate::own_box_setup::for_this_account()),
             NoBox::OtherCopy { why, program } => {
                 let copy = crate::own_box_program::PROGRAM;
-                write!(f, "{CLOSED} {why}. {copy} may make it here, and is another build of azci than this one. The administrator of the machine brings it up to date: sudo {copy} native box --for {}", program.display())
+                write!(f, "{CLOSED} {why}. {copy} may make it here, and is another build of azci than this one. The administrator of the machine brings it up to date: sudo {copy} native box --from {}{}", program.display(), crate::own_box_setup::for_this_account())
+            }
+            NoBox::NotNamed { why } => {
+                let copy = crate::own_box_program::PROGRAM;
+                write!(f, "{CLOSED} {why}. {copy} may make it here, and this account cannot start it. The administrator of the machine changes that: sudo {copy} native box{}", crate::own_box_setup::for_this_account())
             }
             NoBox::Disk { free, needs } => write!(f, "the disk has {free} MB free, and a native job needs {needs} MB: what it may still take and what stays free beside it"),
             NoBox::FewFiles { percent } => write!(f, "the disk has room for only {percent} percent of its files, and a native job starts at 10"),

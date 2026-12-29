@@ -398,7 +398,7 @@ pub fn owned_by(exe: &Path) -> Option<&'static str> {
     const OWNERS: [(&str, &str); 14] = [
         ("/usr/bin/", "the packages of the system"),
         ("/usr/sbin/", "the packages of the system"),
-        ("/usr/lib/azci/", "`sudo azci native box --for PATH`"),
+        ("/usr/lib/azci/", "`sudo azci native box --from PATH`"),
         ("/usr/lib/", "the packages of the system"),
         ("/bin/", "the packages of the system"),
         ("/opt/homebrew/", "Homebrew"),

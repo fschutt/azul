@@ -505,6 +505,7 @@ pub fn possible(store: &Path) -> Result<(), NoBox> {
     Err(match own_box_program::maker(&own, Path::new(own_box_program::PROGRAM))? {
         Maker::Itself | Maker::TheCopy => NoBox::Closed { why, program: own },
         Maker::ItselfBesideAnother => NoBox::OtherCopy { why, program: own },
+        Maker::ItselfBesideAClosed => NoBox::NotNamed { why },
     })
 }
 
@@ -513,7 +514,7 @@ fn maker_here() -> Result<PathBuf, String> {
     let (own, copy) = (std::env::current_exe().map_err(|e| e.to_string())?, Path::new(own_box_program::PROGRAM));
     Ok(match own_box_program::maker(&own, copy)? {
         Maker::TheCopy => copy.to_path_buf(),
-        Maker::Itself | Maker::ItselfBesideAnother => own,
+        Maker::Itself | Maker::ItselfBesideAnother | Maker::ItselfBesideAClosed => own,
     })
 }
 

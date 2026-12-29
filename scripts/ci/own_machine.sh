@@ -46,7 +46,7 @@ mkdir -p "$FOLDER"; FOLDER=$(realpath "$FOLDER"); CLONE=$FOLDER/$NAME
 # cron, systemd and the shell each read a path in their own way
 [[ $FOLDER$NAME =~ ^[A-Za-z0-9/._-]+$ ]] || stop "$FOLDER: take a folder of letters, digits, dots, - and _"
 command -v crontab > /dev/null || stop "no crontab on this machine"
-"$AZCI" __box-try 2> /dev/null || stop "this machine lets azci make no boxes. Its administrator types once: sudo $AZCI native box"
+"$AZCI" __box-try 2> /dev/null || stop "this machine lets azci make no boxes. Its administrator types once: sudo $AZCI native box --for $(id -un)"
 
 if [ ! -f "$FOLDER/machine.env" ]; then
   cat > "$FOLDER/machine.env" <<END
