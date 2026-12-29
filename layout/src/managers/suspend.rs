@@ -133,6 +133,8 @@ pub struct SuspendWatch {
     seen: Option<Moment>,
     /// Since when a picker of the app's own covers it: no suspension, unless it lasts too long.
     held: Option<Moment>,
+    /// The screen went dark and the app has not come back to it since.
+    dark: bool,
 }
 
 impl SuspendWatch {
@@ -153,19 +155,23 @@ impl SuspendWatch {
     }
 
     /// The app left the screen of a phone behind a picker that it opened itself. Its end is that of
-    /// [`SuspendCause::Background`].
-    pub fn own_picker_covers(&mut self, now: Moment) {
-        self.seen = Some(now);
-        if self.since.is_some() {
-            self.causes |= SuspendCause::Background.bit();
-        } else {
-            self.held = Some(now);
+    /// [`SuspendCause::Background`]. `true` when this suspends the app all the same: the screen is
+    /// off already.
+    pub fn own_picker_covers(&mut self, now: Moment) -> bool {
+        if self.dark || self.since.is_some() {
+            return self.begin(SuspendCause::Background, now);
         }
+        self.seen = Some(now);
+        self.held = Some(now);
+        false
     }
 
     /// The screen of a phone went dark. Told only for the picker: without one the app that leaves the
     /// screen is suspended anyway. `true` when this is what suspends the app.
+    ///
+    /// It can be told a moment before the app hears that it left the screen: kept until it is back.
     pub fn screen_went_off(&mut self, now: Moment) -> bool {
+        self.dark = true;
         self.held.is_some() && self.begin(SuspendCause::Background, now)
     }
 
@@ -196,6 +202,7 @@ impl SuspendWatch {
         if cause == SuspendCause::Background {
             let since = self.picker_counts_since(now);
             self.held = None;
+            self.dark = false;
             self.since = since.or(self.since);
         }
         self.seen = Some(now);
@@ -211,6 +218,7 @@ impl SuspendWatch {
     pub fn user_is_here(&mut self, now: Moment) -> Option<Duration> {
         self.causes = 0;
         self.held = None;
+        self.dark = false;
         self.seen = Some(now);
         self.since.take().map(|since| since.until(&now))
     }

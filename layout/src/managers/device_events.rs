@@ -371,7 +371,11 @@ impl SessionLog {
     /// [`Self::left_the_screen`] at a moment of the caller's clocks.
     pub fn left_the_screen_at(&self, cover: Cover, now: Moment) {
         self.with(|log| match cover {
-            Cover::OwnPicker => log.watch.own_picker_covers(now),
+            Cover::OwnPicker => {
+                if log.watch.own_picker_covers(now) {
+                    log.add(SessionChange::Suspended, None);
+                }
+            }
             Cover::AnythingElse => log.begin(SuspendCause::Background, now),
         });
     }

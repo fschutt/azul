@@ -117,7 +117,7 @@ fn a_user_at_the_app_ends_every_cause() {
 fn a_picker_of_the_apps_own_is_no_suspension() {
     let mut c = Clocks::new();
     let mut w = SuspendWatch::default();
-    w.own_picker_covers(c.run(1));
+    assert!(!w.own_picker_covers(c.run(1)));
     assert_eq!(w.lasting(c.run(60)), None);
     assert!(!w.picker_is_no_excuse(c.0));
     assert_eq!(
@@ -137,13 +137,13 @@ fn a_picker_that_is_open_for_too_long_counts_from_its_beginning() {
     // nobody looked meanwhile: the loop of a phone's app stands still off the screen
     let mut c = Clocks::new();
     let mut w = SuspendWatch::default();
-    w.own_picker_covers(c.run(1));
+    assert!(!w.own_picker_covers(c.run(1)));
     assert_eq!(w.lasting(c.run(121)), secs(121));
     assert_eq!(w.end(SuspendCause::Background, c.0), secs(121));
 
     // the loop runs on, with a service of the app
     let mut w = SuspendWatch::default();
-    w.own_picker_covers(c.run(1));
+    assert!(!w.own_picker_covers(c.run(1)));
     assert!(
         w.picker_is_no_excuse(c.run(121)),
         "suspended from here on, and told once"
@@ -157,7 +157,7 @@ fn a_picker_that_is_open_for_too_long_counts_from_its_beginning() {
 fn a_lock_or_a_sleep_behind_a_picker_counts_at_once() {
     let mut c = Clocks::new();
     let mut w = SuspendWatch::default();
-    w.own_picker_covers(c.run(1));
+    assert!(!w.own_picker_covers(c.run(1)));
     assert!(w.begin(SuspendCause::Lock, c.run(10)));
     assert_eq!(w.lasting(c.run(6)), secs(6));
     assert_eq!(
@@ -168,7 +168,7 @@ fn a_lock_or_a_sleep_behind_a_picker_counts_at_once() {
     assert_eq!(w.end(SuspendCause::Background, c.run(1)), secs(7));
 
     let mut w = SuspendWatch::default();
-    w.own_picker_covers(c.run(1));
+    assert!(!w.own_picker_covers(c.run(1)));
     c.sleep(30);
     assert_eq!(w.end(SuspendCause::Background, c.run(1)), secs(31));
 }
@@ -179,7 +179,7 @@ fn a_picker_ends_no_suspension_that_holds() {
     let mut c = Clocks::new();
     let mut w = SuspendWatch::default();
     assert!(w.begin(SuspendCause::Lock, c.run(1)));
-    w.own_picker_covers(c.run(1));
+    assert!(!w.own_picker_covers(c.run(1)));
     assert_eq!(
         w.end(SuspendCause::Lock, c.run(1)),
         None,
@@ -193,7 +193,7 @@ fn a_picker_ends_no_suspension_that_holds() {
 fn a_sleep_that_a_look_finds_behind_a_picker_counts_from_the_picker_on() {
     let mut c = Clocks::new();
     let mut w = SuspendWatch::default();
-    w.own_picker_covers(c.run(1));
+    assert!(!w.own_picker_covers(c.run(1)));
     c.run(20);
     assert!(!w.picker_is_no_excuse(c.0));
     assert_eq!(w.look(c.0), None);

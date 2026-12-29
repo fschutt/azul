@@ -533,7 +533,7 @@ public class AzulActivity extends NativeActivity {
 
     @Override
     protected void onStop() {
-        // Returns when the engine knows that the app is off the screen, and behind what.
+        // The engine may hear of it only after this has returned: a dark screen told before that is kept (SuspendWatch).
         super.onStop();
         hearScreenOff();
         AzulBackground.leave(this);

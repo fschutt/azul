@@ -228,3 +228,27 @@ fn a_dark_screen_without_a_picker_is_told_by_the_background_alone() {
         ]
     );
 }
+
+/// The power button while the picker opens: Android tells of the screen before the app hears that it left it.
+#[test]
+fn a_screen_that_is_dark_before_the_picker_covers_the_app_holds_nothing_back() {
+    let log = SessionLog::new();
+    let mut m = DeviceEventManager::new();
+    m.use_session_log(&log);
+    let t = start();
+    log.screen_went_off_at(t);
+    log.left_the_screen_at(Cover::OwnPicker, t);
+    log.suspend_at(SuspendCause::Background, false, later(t, 6));
+    assert_eq!(
+        heard(&mut m, &log),
+        vec![
+            (SessionChange::Suspended, 0),
+            (SessionChange::Resumed, 6000)
+        ]
+    );
+
+    // the next picker, with the screen on
+    log.left_the_screen_at(Cover::OwnPicker, later(t, 10));
+    log.suspend_at(SuspendCause::Background, false, later(t, 40));
+    assert!(heard(&mut m, &log).is_empty());
+}
