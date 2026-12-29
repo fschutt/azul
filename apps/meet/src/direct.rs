@@ -12,7 +12,12 @@
 //! More than two: whoever takes a newcomer into a call hands it the roster (everyone else's id,
 //! name and ticket) and tells the others to expect it. Each side is asked about each person that
 //! somebody else brings in ([`Newcomer`]): the newcomer dials nobody, and nobody lets the newcomer
-//! in, before the person at that computer said yes.
+//! in, before the person at that computer said yes. The two say to each other who they are, on their
+//! own connection, once their person said yes ([`DirectMsg::Joins`]): the name in the roster is a
+//! hint of the one who brings them, and nobody is in the call by it.
+//!
+//! A name is what a person claims, wherever it comes from. Only the safety words prove who it is, and
+//! they belong to two people: this side has other words with each person in the call.
 //!
 //! On the wire every direct-call message is a reliable message of kind [`KIND_DIRECT`]: the kind
 //! byte, a version byte, then JSON. This module is the pure part: the messages, the safety words,
@@ -29,7 +34,7 @@ pub const KIND_DIRECT: u8 = 9;
 /// Version byte of a direct-call message. Both sides of a call have the same one: a message of
 /// another version ends the call ([`Decoded::OtherVersion`]), so nobody can talk this side into a
 /// weaker check of who is calling.
-pub const DIRECT_VERSION: u8 = 2;
+pub const DIRECT_VERSION: u8 = 3;
 /// How many others a direct call has at most.
 pub const MOST_PEOPLE: usize = 8;
 /// How many people the others may ask this side about in one call. Those who were turned down
@@ -49,18 +54,18 @@ pub const RING_MS: u64 = 45_000;
 pub struct RosterPeer {
     /// The endpoint id: how a connection is recognised.
     pub id: String,
-    /// The name they gave.
+    /// The name that the sender knows them by: a hint, until they say their own ([`DirectMsg::Joins`]).
     pub name: String,
     /// Their ticket: how a newcomer dials them.
     pub ticket: String,
 }
 
-/// Somebody in a direct call, or on the way into one.
+/// Somebody in a direct call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
     /// Their endpoint and the address that leads to it.
     pub who: Reachable,
-    /// Their name.
+    /// Their name, as they said it themselves on their own connection. Two people can say the same one ([`same_name`]).
     pub name: String,
 }
 
@@ -88,6 +93,9 @@ pub enum DirectMsg {
     Roster { peers: Vec<RosterPeer> },
     /// To everyone else: a newcomer to expect. Its connection waits until the person said yes.
     Expect { peer: RosterPeer },
+    /// Between two people whom a third one brought together, on their own connection: the person here lets you in, and this is
+    /// their name. Both say it, and the two are in the call with each other once both did.
+    Joins { name: String },
 }
 
 /// The bytes of `msg` on the wire.
@@ -164,6 +172,24 @@ pub fn safety_words(a: &str, b: &str) -> String {
     let digest = azul_room_core::strong::direct_call_digest(a, b);
     let words: Vec<&str> = digest.iter().take(SAFETY_WORDS).map(|byte| WORDS[usize::from(*byte)]).collect();
     words.join(" ")
+}
+
+/// What a name is compared by: its letters and digits, in lower case, without what stands in brackets behind it.
+fn compared(name: &str) -> String {
+    let front = name.split(['(', '\u{ff08}']).next().filter(|front| !front.trim().is_empty()).unwrap_or(name);
+    let letters: String = front.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    if letters.is_empty() {
+        front.trim().to_string()
+    } else {
+        letters
+    }
+}
+
+/// Whether a person takes `one` and `other` for the same name. Everybody chooses their own: "Carl", "carl." and "Carl (1398f62c6d)"
+/// are one name here, else somebody would call themselves "Carl" with the id of Carl behind it.
+#[must_use]
+pub fn same_name(one: &str, other: &str) -> bool {
+    compared(one) == compared(other)
 }
 
 /// Which form of this computer's address the dialog shows.
@@ -300,20 +326,62 @@ pub struct Incoming {
     pub words: String,
 }
 
+/// The name of somebody whom a third one brings in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoesBy {
+    /// What the one who brings them calls them. It can be any name.
+    Hint(String),
+    /// What they call themselves, said on their own connection. This one counts.
+    Own(String),
+}
+
+impl GoesBy {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Hint(name) | Self::Own(name) => name,
+        }
+    }
+}
+
 /// Somebody whom a person in the call wants to bring in. Until this side's person said yes nothing
-/// is dialed, and a connection of theirs hears nothing and is not heard.
+/// is dialed, and a connection of theirs hears nothing and is not heard. They are in the call once
+/// both sides said yes ([`Newcomer::comes_in`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Newcomer {
-    /// Who it is, as the one who brings them says.
-    pub person: Person,
-    /// The name of the one in the call who brings them.
-    pub by: String,
+    /// Their endpoint, as the one who brings them says.
+    pub who: Reachable,
+    /// Their name.
+    pub name: GoesBy,
+    /// The one in the call who brings them.
+    pub by: Person,
     /// Who dials.
     pub way: Way,
     /// What this side's person said.
     pub answer: Answer,
-    /// Their connection, when it came before the answer.
-    pub waits_on: Option<u64>,
+    /// Their connection, once it stands.
+    pub connection: Option<u64>,
+}
+
+impl Newcomer {
+    /// They say their own name. The first one counts: it does not change any more while the person here reads it.
+    pub fn says(&mut self, name: String) {
+        match self.name {
+            GoesBy::Hint(_) => self.name = GoesBy::Own(name),
+            GoesBy::Own(_) => {}
+        }
+    }
+
+    /// Who comes into the call, and on which connection, once both sides said yes: this side's person, and theirs with the name.
+    #[must_use]
+    pub fn comes_in(&self) -> Option<(u64, Person)> {
+        match (self.answer, &self.name) {
+            (Answer::LetIn, GoesBy::Own(name)) => {
+                self.connection.map(|handle| (handle, Person { who: self.who.clone(), name: name.clone() }))
+            }
+            (Answer::LetIn, GoesBy::Hint(_)) | (Answer::Open | Answer::TurnedDown, _) => None,
+        }
+    }
 }
 
 /// Which side dials a newcomer.
@@ -366,6 +434,8 @@ pub struct Knock {
     pub handle: u64,
     pub id: String,
     pub since_ms: u64,
+    /// The name that a newcomer to the call said ([`DirectMsg::Joins`]) before the word of the one who brings them was here.
+    pub joins_as: Option<String>,
 }
 
 /// This device's direct calls.
@@ -391,8 +461,6 @@ pub struct DirectState {
     pub people: Vec<(u64, Person)>,
     /// Whom the others in the call want to bring in, and what this side's person said to it.
     pub newcomers: Vec<Newcomer>,
-    /// The safety words of the call with the first person in it, for the header.
-    pub words: String,
     /// What the last call came to, under the Call field; empty for nothing. It is said in the language of the layout pass.
     pub note: Text,
     /// The recent calls, newest first.
@@ -422,15 +490,28 @@ impl DirectState {
         }
     }
 
+    /// Whom the window can show with a name, and that name: those in the call, those on the way into it and the one who calls.
+    fn names(&self) -> impl Iterator<Item = (&Reachable, &str)> {
+        let inside = self.people.iter().map(|(_, person)| (&person.who, person.name.as_str()));
+        let coming = self.newcomers.iter().filter(|n| n.answer != Answer::TurnedDown).map(|n| (&n.who, n.name.name()));
+        let calling = self.incoming.iter().map(|call| (&call.who, call.name.as_str()));
+        inside.chain(coming).chain(calling)
+    }
+
     /// The name of the person with endpoint id `id` in the call, or of one who is brought into it.
     #[must_use]
-    pub fn name_of(&self, id: &str) -> Option<String> {
-        self.people
-            .iter()
-            .map(|(_, p)| p)
-            .chain(self.newcomers.iter().map(|n| &n.person))
-            .find(|p| p.who.is(id))
-            .map(|p| p.name.clone())
+    pub fn name_of(&self, id: &str) -> Option<&str> {
+        self.names().find(|(who, _)| who.is(id)).map(|(_, name)| name)
+    }
+
+    /// The names of all but the person with endpoint id `id`.
+    pub fn names_beside<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
+        self.names().filter(move |(who, _)| !who.is(id)).map(|(_, name)| name)
+    }
+
+    /// Whether the person with endpoint id `id` is in the call, or was asked about in it.
+    fn knows(&self, id: &str) -> bool {
+        self.people.iter().any(|(_, person)| person.who.is(id)) || self.newcomers.iter().any(|n| n.who.is(id))
     }
 
     /// Whether nobody else can come into the call.
@@ -439,30 +520,30 @@ impl DirectState {
         self.people.len() >= MOST_PEOPLE
     }
 
-    /// Somebody in the call, `by`, names `person` as one more: the person at this computer is
+    /// Somebody in the call, `by`, brings in `who` and calls them `hint`: the person at this computer is
     /// asked, once for each newcomer.
-    pub fn brings(&mut self, by: &str, person: Person, way: Way) -> Named {
+    pub fn brings(&mut self, by: &Person, who: Reachable, hint: String, way: Way) -> Named {
         let dialable = match way {
             Way::TheyDial => true,
-            Way::WeDial => person.who.address().len() <= MOST_TICKET_CHARS,
+            Way::WeDial => who.address().len() <= MOST_TICKET_CHARS,
         };
         if !dialable {
             return Named::NoAddress;
         }
-        if self.name_of(person.who.id()).is_some() {
+        if self.knows(who.id()) {
             return Named::Known;
         }
         if self.is_full() || self.newcomers.len() >= MOST_NEWCOMERS {
             return Named::TooMany;
         }
-        let by = by.to_string();
-        self.newcomers.push(Newcomer { person, by, way, answer: Answer::Open, waits_on: None });
+        let (name, by) = (GoesBy::Hint(hint), by.clone());
+        self.newcomers.push(Newcomer { who, name, by, way, answer: Answer::Open, connection: None });
         Named::Asked
     }
 
     /// The newcomer with endpoint id `id`.
     pub fn newcomer_mut(&mut self, id: &str) -> Option<&mut Newcomer> {
-        self.newcomers.iter_mut().find(|n| n.person.who.is(id))
+        self.newcomers.iter_mut().find(|n| n.who.is(id))
     }
 
     /// The newcomer the dialog asks about: the first without an answer.
@@ -482,7 +563,6 @@ impl DirectState {
         self.in_call = false;
         self.people.clear();
         self.newcomers.clear();
-        self.words.clear();
     }
 }
 
@@ -494,7 +574,6 @@ mod direct_safety_test;
 mod tests {
     use super::*;
     use crate::reachable::reachable_test::{at, ADA, BEN};
-
 
     #[test]
     fn the_safety_words_are_256_different_plain_words() {
@@ -521,11 +600,11 @@ mod tests {
     fn a_direct_call_knows_its_people_by_id_and_forgets_them_when_it_ends() {
         let mut state = DirectState::new(Vec::new());
         state.in_call = true;
-        state.people.push((7, Person { who: at(BEN), name: "Ben".into() }));
-        let ada = Person { who: at(ADA), name: "Ada".into() };
-        assert_eq!(state.brings("Ben", ada, Way::TheyDial), Named::Asked);
-        assert_eq!(state.name_of(&BEN.to_uppercase()).as_deref(), Some("Ben"));
-        assert_eq!(state.name_of(ADA).as_deref(), Some("Ada"), "a newcomer's name is known");
+        let ben = Person { who: at(BEN), name: "Ben".into() };
+        state.people.push((7, ben.clone()));
+        assert_eq!(state.brings(&ben, at(ADA), "Ada".into(), Way::TheyDial), Named::Asked);
+        assert_eq!(state.name_of(&BEN.to_uppercase()), Some("Ben"));
+        assert_eq!(state.name_of(ADA), Some("Ada"), "a newcomer's name is known");
         assert!(state.in_call_with(7) && !state.in_call_with(8));
         state.end_call();
         assert!(!state.in_call && state.people.is_empty() && state.newcomers.is_empty());

@@ -104,6 +104,8 @@ pub(crate) struct PersonView {
     pub speaking: bool,
     /// The safety code of the person's device (CRYPTO.md section 3), when known.
     pub code: Option<String>,
+    /// In a direct call: the safety words between this side and the person, in blocks (`code_blocks::words_text`).
+    pub words: Option<String>,
     /// The user compared it and marked the device verified.
     pub verified: bool,
     /// Whether the person is here (in the call) or on the way into it; `None`: waiting.
@@ -420,7 +422,7 @@ pub(crate) struct StageView {
     pub captions: Vec<(String, String)>,
     /// The controls are faded.
     pub idle: bool,
-    /// The people panel shows the safety codes.
+    /// The people panel shows the safety codes, in a direct call the safety words.
     pub codes: bool,
     pub fullscreen: bool,
     /// The time: "21:14".
@@ -431,8 +433,6 @@ pub(crate) struct StageView {
     pub scheduling: bool,
     /// The room page's facts stand at its side.
     pub facts: bool,
-    /// The safety words of a direct call.
-    pub words: String,
     /// The displays to choose from, and the one that is shared.
     pub displays: Vec<(u32, String)>,
     pub share_display: Option<u32>,

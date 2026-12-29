@@ -477,10 +477,17 @@ identifier hash of `azmeet/v2/direct-call\n`, the lower endpoint id, a new line,
 a new line (ids in lower case). The same two ids give the same words on both sides, whoever calls.
 The words show in four blocks of four words, as the safety code shows in groups.
 
+The words belong to two people. In a call of three, Ada has other words with Ben than with Carl, and
+the list of people shows the words with each of them. The words with Ben say nothing about Carl,
+whom Ben brought in: Ada compares hers with Carl, in the call. A name proves nothing, whoever says
+it. Everybody chooses their own, so two people with the same name are shown with a part of their
+endpoint id.
+
 Every call shows all sixteen, and nothing that the other side sends changes that. If it could,
 somebody between two callers would tell both that he shows four words, and find two keys that give
 the same four. The messages of a direct call have one version (`direct::DIRECT_VERSION`). A message
-of another version ends the call, and the window says that the other AzMeet is a different version.
+of another version, or one that does not read, ends the call, and the window says that the other
+AzMeet is a different version.
 
 ### The invite secret is 260 bits
 

@@ -194,18 +194,30 @@ window).
   else's id, name and ticket) and tells the others to expect them. Each of the others sees "Ben
   wants to bring in Carl" with the safety words, Admit and Decline, and the newcomer is asked the
   same about each person of the roster. Nothing is dialed before the yes, and a connection that
-  comes earlier waits without hearing anything. A call has at most eight others, and the people
+  comes earlier waits without hearing anything. Once the person at a computer said yes, it says so
+  on the connection between the two, with the name of its person (`joins`). The two are in the call
+  with each other when both said it. A call has at most eight others, and the people
   in it can ask about eight newcomers at most, so no program in a call can have this computer
   dial address after address. The id and the address of a person come from somebody else, so
   nobody is asked about, called or kept in the list before the address was read and names that id
   (`reachable.rs`; the same for hello and accept).
+- **Names and words.** A name is what a person claims. The name in the roster is a hint of the one
+  who brings somebody, and is shown in the question only until the newcomer says their own. So Ben
+  is trusted with one thing: that his friend is who he means. He can bring in Dora and call her
+  Carl, and Dora can call herself Carl too. Only the safety words show whether it is Carl. They
+  belong to two people, not to the call: the line that says who came in has the words with that
+  person, and the list of people shows the words with each of them ("Show safety words"). Two
+  people with the same name, or one with the name of this computer's person, are shown with the
+  beginning of their endpoint id behind it (`direct::same_name`).
 - **Recent calls.** The screen lists the last ten direct calls (who, when, which way) with Call
   again; they are kept in this device's settings (`meet/settings.json`, `direct_calls`), never
   sent anywhere.
 
 On the wire every direct-call message is a reliable iroh message of kind `9` (next to the media
 kinds; `8` is kept for chat records): the kind byte, a version byte, then JSON - `hello {name,
-ticket}`, `accept {name, ticket}`, `decline {busy}`, `roster {peers}`, `expect {peer}`. A taken
+ticket}`, `accept {name, ticket}`, `decline {busy}`, `roster {peers}`, `expect {peer}`, `joins
+{name}`. A message of another version, or one that does not read, ends the connection it came on,
+and the window says that the other AzMeet is a different version. A taken
 call puts the room session into the call stage with no room behind it: the call screen, the
 routing and the media run per connection as they do in a meeting, and nothing is announced,
 polled or left on a meetings service.

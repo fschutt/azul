@@ -52,7 +52,7 @@ fn a_message_of_a_version_with_fewer_words_is_no_call() {
     let hello = r#"{"t":"hello","name":"Ada","ticket":"endpointxyz","safety":1}"#;
     let accept = r#"{"t":"accept","name":"Ben","ticket":"endpointabc"}"#;
     for json in [hello, accept] {
-        for version in [0, 1, DIRECT_VERSION + 1] {
+        for version in [0, 1, 2, DIRECT_VERSION + 1] {
             assert_eq!(decode(&message(version, json)), Decoded::OtherVersion, "version {version}: {json}");
         }
     }
@@ -69,6 +69,7 @@ fn what_is_sent_reads_back() {
         DirectMsg::Decline { busy: true },
         DirectMsg::Roster { peers: vec![person(1)] },
         DirectMsg::Expect { peer: person(2) },
+        DirectMsg::Joins { name: "Carl".into() },
     ];
     for msg in messages {
         let bytes = encode(&msg);
@@ -93,15 +94,30 @@ fn people(count: usize) -> Vec<Person> {
 #[test]
 fn a_call_asks_about_a_few_people_and_about_each_once() {
     let mut call = DirectState { in_call: true, ..DirectState::default() };
-    let people = people(1001);
-    let asked = people[..1000].iter().filter(|person| call.brings("Ben", (*person).clone(), Way::WeDial) == Named::Asked).count();
+    let mut people = people(1002);
+    let ben = people.pop().expect("somebody who is in the call");
+    let brings = |call: &mut DirectState, n: usize, way: Way| call.brings(&ben, people[n].who.clone(), people[n].name.clone(), way);
+    let asked = (0..1000).filter(|n| brings(&mut call, *n, Way::WeDial) == Named::Asked).count();
     assert_eq!(asked, MOST_NEWCOMERS);
     // Who was turned down is not asked about again, and leaves no place for the next one.
     for newcomer in &mut call.newcomers {
         newcomer.answer = Answer::TurnedDown;
     }
-    assert_eq!(call.brings("Ben", people[0].clone(), Way::TheyDial), Named::Known);
-    assert_eq!(call.brings("Ben", people[1000].clone(), Way::TheyDial), Named::TooMany);
+    assert_eq!(brings(&mut call, 0, Way::TheyDial), Named::Known);
+    assert_eq!(brings(&mut call, 1000, Way::TheyDial), Named::TooMany);
     assert!(call.asks_about().is_none());
+}
+
+#[test]
+fn a_name_is_the_same_in_small_letters_with_a_dot_and_with_somebodys_id_behind_it() {
+    for other in ["carl", " CARL ", "Carl.", "C a r l", "Carl (1398f62c6d)", "carl\u{ff08}1398f62c6d\u{ff09}", "Carl\u{ad}"] {
+        assert!(same_name("Carl", other), "{other:?}");
+    }
+    for other in ["Carla", "Karl", "", "\u{1f642}"] {
+        assert!(!same_name("Carl", other), "{other:?}");
+    }
+    // names without a letter, and one that is all in brackets
+    assert!(same_name("\u{1f642}", "\u{1f642}") && !same_name("\u{1f642}", "\u{1f389}"));
+    assert!(same_name("(Carl)", "Carl") && !same_name("(Carl)", "(Ben)"));
 }
 

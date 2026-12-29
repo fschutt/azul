@@ -1402,13 +1402,13 @@ fn short_id(id: &str) -> &str {
 }
 
 /// The name to show for the peer with endpoint id `node_id`: its member's, from the signed
-/// announcement read last.
+/// announcement read last; in a direct call the one they said, told apart from the same name of somebody else.
 fn remote_name(s: &MeetState, node_id: &str) -> String {
     s.room
         .as_ref()
         .and_then(|room| room.peers.iter().find(|p| p.node_id == node_id))
         .map(|p| p.name.clone())
-        .or_else(|| s.direct.name_of(node_id))
+        .or_else(|| direct_call::name_in_call(s, node_id))
         .unwrap_or_else(|| short_id(node_id).to_string())
 }
 
@@ -1487,7 +1487,8 @@ fn knock_rows(s: &MeetState, chat: &chatroom::ChatRoom) -> Vec<ui::MemberRow> {
 }
 
 /// The people panel: this side, then everyone the meeting server lists with a member's signed
-/// announcement (and connected peers it no longer lists), each with its safety code.
+/// announcement (and connected peers it no longer lists), each with its safety code. In a direct call: everyone in it, each with
+/// the safety words between them and this side, then whom this side let in and who did not say yes yet.
 fn people(s: &MeetState) -> Vec<ui::PersonView> {
     let now = now_ms(s);
     let me = my_state(s);
@@ -1502,7 +1503,8 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
         muted: me.muted,
         deafened: me.deafened,
         speaking: call_ui::i_speak(s, now),
-        code: my_code,
+        code: my_code.filter(|_| !s.direct.in_call),
+        words: None,
         verified: false,
         presence: Some(nav::Presence::Here),
     }];
@@ -1518,6 +1520,7 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
             deafened: r.and_then(|r| r.state).is_some_and(|state| state.deafened),
             speaking: r.is_some_and(|r| call_ui::speaks(s, r.key, now)),
             code: member.map(|m| m.safety_code.clone()),
+            words: r.and_then(|r| direct_call::words_with(s, &r.node_id)),
             verified: device.is_some_and(|d| s.index.is_verified(d)),
             presence,
         }
@@ -1546,6 +1549,9 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
                     None,
                 ));
             }
+        }
+        for name in direct_call::awaited(s) {
+            rows.push(person(name, &t("azmeet-status-waiting"), None, None, None));
         }
     }
     rows
@@ -1990,7 +1996,6 @@ fn stage_view(s: &MeetState) -> ui::StageView {
         fullscreen: s.call.fullscreen,
         clock: format!("{:02}:{:02}", now.hour(), now.minute()),
         day: azul_appkit::l10n::short_date(now.date_naive(), now.date_naive()),
-        words: s.call.words.clone(),
         displays: s.call.displays.clone(),
         share_display: s.share_display,
         leaving: s.call.leaving.is_some() && s.call.leaving == s.open_room,

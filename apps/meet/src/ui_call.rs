@@ -1274,9 +1274,6 @@ fn details(view: &CallView, data: &RefAny, actions: &Actions, window: &Window) -
             .with_child(glyph(icon, 18, &format!("color: {QUIET}; width: 20px;")))
             .with_child(ui::text(words, "font-size: 0.875rem; flex-grow: 1; min-width: 0px;"))
     };
-    if !view.call.words.is_empty() {
-        rows.push(fact("verified_user", &t_args("azmeet-direct-words", &[("words", Arg::from(view.call.words.as_str()))])));
-    }
     rows.push(fact("lock", &t("azmeet-chat-encrypted")));
     if view.people.len() > 1 {
         rows.push(fact(

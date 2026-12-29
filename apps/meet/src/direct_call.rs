@@ -2,8 +2,8 @@
 //! recent calls are `direct.rs`.
 //!
 //! A connection comes up three ways. The one this side dialed for its call says hello at once.
-//! One of a person whom somebody in the call brings in joins when the person at this computer
-//! said yes, and waits until then. Any other, while this side is in no meetings-service meeting,
+//! One of a person whom somebody in the call brings in joins when the people on both sides said
+//! yes, and waits until then. Any other, while this side is in no meetings-service meeting,
 //! waits for its hello and then prompts. While this side
 //! is in such a meeting, a hello is answered "busy". Once a call is taken the connection is a
 //! peer like a meeting's (`accept_peer`), and the call screen, the routing and the media run as
@@ -99,7 +99,11 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
     if s.direct.in_call {
         if let Some(answer) = s.direct.newcomer_mut(node_id).map(|newcomer| newcomer.answer) {
             return Some(match answer {
-                Answer::LetIn => join(s, handle, node_id),
+                Answer::LetIn => {
+                    hold(s, handle, node_id);
+                    greet(s, handle, node_id);
+                    true
+                }
                 Answer::Open => {
                     hold(s, handle, node_id);
                     false
@@ -143,6 +147,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
         handle,
         id: node_id.to_string(),
         since_ms: now,
+        joins_as: None,
     });
     // Or a member of the room on the screen that this side has not heard of yet: the chat asks the service who it is.
     if s.chat_link.is_some() && !accepts_peers(s) {
@@ -151,13 +156,13 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
     Some(false)
 }
 
-/// The connection `handle` of a newcomer came before the answer about them: it is kept, and what
-/// it says about itself with it. It hears nothing meanwhile.
+/// The connection `handle` of a newcomer: it is kept, and what it says about itself with it, until
+/// they are in the call ([`join`]). It hears nothing before the person here lets them in.
 fn hold(s: &mut MeetState, handle: u64, node_id: &str) {
     let Some(newcomer) = s.direct.newcomer_mut(node_id) else {
         return;
     };
-    let before = newcomer.waits_on.replace(handle).filter(|older| *older != handle);
+    let before = newcomer.connection.replace(handle).filter(|older| *older != handle);
     if let Some(older) = before {
         s.pending.retain(|p| p.handle != older);
         disconnect(s, older);
@@ -167,27 +172,55 @@ fn hold(s: &mut MeetState, handle: u64, node_id: &str) {
     }
 }
 
-/// The newcomer `node_id`, whom the person at this computer lets in, is in the call on connection
-/// `handle`.
-fn join(s: &mut MeetState, handle: u64, node_id: &str) -> bool {
-    if s.direct.is_full() {
-        s.pending.retain(|p| p.handle != handle);
-        disconnect(s, handle);
+/// The person at this computer lets the newcomer `node_id` in, whose connection `handle` stands: they
+/// hear this side's name. They are in the call once theirs is here.
+fn greet(s: &mut MeetState, handle: u64, node_id: &str) {
+    send(s, handle, &DirectMsg::Joins { name: s.name.clone() });
+    join(s, node_id);
+}
+
+/// The person at the other end of connection `handle` lets this side in and says their name.
+fn on_joins(s: &mut MeetState, handle: u64, name: &str) -> bool {
+    let name = chatroom::clean_name(name);
+    // Faster than the word of the one who brings them.
+    if let Some(knock) = s.direct.knocks.iter_mut().find(|k| k.handle == handle) {
+        knock.joins_as = Some(name);
         return false;
     }
-    let Some(pos) = s.direct.newcomers.iter().position(|n| n.person.who.is(node_id)) else {
+    let Some(newcomer) = s.direct.newcomers.iter_mut().find(|n| n.connection == Some(handle)) else {
         return false;
     };
-    let person = s.direct.newcomers.remove(pos).person;
+    newcomer.says(name);
+    let id = newcomer.who.id().to_string();
+    // (not in yet: the question about them has their own name in it now)
+    join(s, &id);
+    true
+}
+
+/// The newcomer `node_id` is in the call, if the people on both sides said yes ([`direct::Newcomer::comes_in`]).
+/// True when they are.
+fn join(s: &mut MeetState, node_id: &str) -> bool {
+    let Some(pos) = s.direct.newcomers.iter().position(|n| n.who.is(node_id)) else {
+        return false;
+    };
+    let Some((handle, person)) = s.direct.newcomers[pos].comes_in() else {
+        return false;
+    };
+    if s.direct.is_full() {
+        turn_down(s, node_id);
+        return false;
+    }
+    s.direct.newcomers.remove(pos);
     println!("AZMEET_DIRECT_JOINED {}", person.name);
     eprintln!("[azmeet] {}: {} joined the direct call", s.name, person.name);
     s.direct.people.push((handle, person));
+    say_words(s, node_id);
     let waited = s.pending.iter().position(|p| p.handle == handle).map(|pos| s.pending.remove(pos));
-    let mut changed = accept_peer(s, handle, node_id.to_string());
+    accept_peer(s, handle, node_id.to_string());
     for bytes in waited.map(|p| p.held).unwrap_or_default() {
-        changed |= replay_held(s, handle, &bytes);
+        replay_held(s, handle, &bytes);
     }
-    changed
+    true
 }
 
 /// The person at this computer lets the newcomer `node_id` in: this side dials them, or takes the
@@ -197,9 +230,9 @@ fn let_in(s: &mut MeetState, node_id: &str) {
         return;
     };
     newcomer.answer = Answer::LetIn;
-    let (waits_on, way, who) = (newcomer.waits_on.take(), newcomer.way, newcomer.person.who.clone());
-    if let Some(handle) = waits_on {
-        join(s, handle, node_id);
+    let (connection, way, who) = (newcomer.connection, newcomer.way, newcomer.who.clone());
+    if let Some(handle) = connection {
+        greet(s, handle, node_id);
         return;
     }
     match way {
@@ -219,7 +252,7 @@ fn turn_down(s: &mut MeetState, node_id: &str) {
         return;
     };
     newcomer.answer = Answer::TurnedDown;
-    if let Some(handle) = newcomer.waits_on.take() {
+    if let Some(handle) = newcomer.connection.take() {
         s.pending.retain(|p| p.handle != handle);
         disconnect(s, handle);
     }
@@ -242,9 +275,9 @@ pub(crate) fn on_disconnected(s: &mut MeetState, handle: u64) -> bool {
         }
         changed = true;
     }
-    // A newcomer who hung up before the answer: nothing to ask any more, and not a second time.
-    if let Some(gone) = s.direct.newcomers.iter_mut().find(|n| n.waits_on == Some(handle)) {
-        gone.waits_on = None;
+    // A newcomer who hung up before both sides said yes: nothing to ask any more, and not a second time.
+    if let Some(gone) = s.direct.newcomers.iter_mut().find(|n| n.connection == Some(handle)) {
+        gone.connection = None;
         gone.answer = Answer::TurnedDown;
         changed = true;
     }
@@ -274,28 +307,40 @@ pub(crate) fn on_message(s: &mut MeetState, handle: u64, msg: DirectMsg) -> bool
         DirectMsg::Decline { busy } => on_declined(s, handle, busy),
         DirectMsg::Roster { peers } => on_roster(s, handle, peers),
         DirectMsg::Expect { peer } => on_expect(s, handle, peer),
+        DirectMsg::Joins { name } => on_joins(s, handle, &name),
     }
 }
 
-/// A direct-call message of another version on connection `handle`: a caller, or the one this side
-/// calls, has an AzMeet that does not check the call as this one does. There is no call with it.
-/// True when the window changes.
-pub(crate) fn on_other_version(s: &mut MeetState, handle: u64) -> bool {
-    if s.direct.in_call_with(handle) {
-        return false;
-    }
+/// A direct-call message on connection `handle` that this AzMeet does not understand: it has another version, or does not read.
+/// Nobody guesses what it says. The connection ends and the window says why, whoever it is: somebody who calls or is called, one
+/// who is brought in, one who is in the call. True when the window changes.
+pub(crate) fn on_not_understood(s: &mut MeetState, handle: u64) -> bool {
+    let newcomer = s.direct.newcomers.iter().find(|n| n.connection == Some(handle)).map(|n| n.who.id().to_string());
     let knocked = s.direct.knocks.iter().any(|k| k.handle == handle);
+    let calls = s.direct.incoming.as_ref().is_some_and(|call| call.handle == handle);
     let called = s.direct.outgoing.as_ref().is_some_and(|out| out.handle == Some(handle));
-    if !knocked && !called {
+    let inside = s.direct.in_call_with(handle);
+    if newcomer.is_none() && !knocked && !calls && !called && !inside {
         return false;
     }
-    s.direct.knocks.retain(|k| k.handle != handle);
-    if called {
-        s.direct.outgoing = None;
+    if let Some(id) = newcomer {
+        turn_down(s, &id);
     }
+    let in_call = s.direct.in_call;
+    on_disconnected(s, handle);
     s.chat_pending.retain(|(h, _)| *h != handle);
-    s.direct.note = Text::key("azmeet-direct-other-version");
     disconnect(s, handle);
+    if inside {
+        forget_peer(s, handle);
+        network_changed(s, false);
+        end_if_alone(s);
+    }
+    let why = Text::key("azmeet-direct-other-version");
+    if in_call {
+        s.notice = why;
+    } else {
+        s.direct.note = why;
+    }
     true
 }
 
@@ -406,6 +451,9 @@ fn on_expect(s: &mut MeetState, handle: u64, peer: RosterPeer) -> bool {
     if let Some(pos) = s.direct.knocks.iter().position(|k| who.is(&k.id)) {
         let knock = s.direct.knocks.remove(pos);
         hold(s, knock.handle, &knock.id);
+        if let Some((newcomer, name)) = s.direct.newcomer_mut(who.id()).zip(knock.joins_as) {
+            newcomer.says(name);
+        }
     }
     true
 }
@@ -415,7 +463,7 @@ fn bring(s: &mut MeetState, handle: u64, peer: &RosterPeer, way: Way) -> Option<
     if !s.direct.in_call {
         return None;
     }
-    let by = s.direct.people.iter().find(|(h, _)| *h == handle).map(|(_, p)| p.name.clone())?;
+    let by = s.direct.people.iter().find(|(h, _)| *h == handle).map(|(_, person)| person.clone())?;
     let who = match Reachable::claimed(s.endpoint.as_ref()?, &peer.id, &peer.ticket) {
         Claim::Fits(who) => who,
         // Carl's id with Dora's address: a yes to Carl would dial Dora.
@@ -427,8 +475,7 @@ fn bring(s: &mut MeetState, handle: u64, peer: &RosterPeer, way: Way) -> Option<
     if who.is(&own_id(s)) {
         return None;
     }
-    let person = Person { who: who.clone(), name: chatroom::clean_name(&peer.name) };
-    match s.direct.brings(&by, person, way) {
+    match s.direct.brings(&by, who.clone(), chatroom::clean_name(&peer.name), way) {
         Named::Asked => Some(who),
         Named::Known | Named::TooMany | Named::NoAddress => None,
     }
@@ -441,7 +488,6 @@ fn start_call(s: &mut MeetState, handle: u64, person: Person, words: String) -> 
         closing::call_begins(s);
         s.direct.in_call = true;
         s.direct.open = false;
-        s.direct.words = words.clone();
         kit::close_settings(&s.kit);
         if let Some(room) = s.room.as_mut() {
             room.enter_direct();
@@ -452,8 +498,6 @@ fn start_call(s: &mut MeetState, handle: u64, person: Person, words: String) -> 
         if devices_allowed() && !setting_on("AZMEET_TEST_PATTERN") {
             s.cam_on = false;
         }
-        s.call.words = code_blocks::words_text(&words);
-        s.notice = say("azmeet-direct-in-call", &[("words", Arg::from(code_blocks::words_text(&words).as_str()))]);
         s.link_status = String::from("in a direct call");
     }
     // They called too, and nobody answered that here: they are in the call now, so nothing asks any more.
@@ -467,7 +511,20 @@ fn start_call(s: &mut MeetState, handle: u64, person: Person, words: String) -> 
     eprintln!("[azmeet] {}: in a direct call with {}", s.name, person.name);
     let id = person.who.id().to_string();
     s.direct.people.push((handle, person));
+    say_words(s, &id);
     accept_peer(s, handle, id)
+}
+
+/// The line that says who came into the call, with the safety words between them and this side.
+fn say_words(s: &mut MeetState, id: &str) {
+    let Some(name) = name_in_call(s, id) else {
+        return;
+    };
+    let words = code_blocks::words_text(&direct::safety_words(&own_id(s), id));
+    s.notice = say(
+        "azmeet-direct-in-call",
+        &[("name", Arg::from(ui::person_name(&name).as_str())), ("words", Arg::from(words.as_str()))],
+    );
 }
 
 /// Every room tick: a connection that said no hello in time goes, and so does a call nobody
@@ -506,6 +563,44 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
 }
 
 // ==== What the window shows ====
+
+/// The name `name` of the person with endpoint id `id`, as the window shows it in a direct call. Everybody chooses their own, so two
+/// people can have the same one, or this side's: then the beginning of their id stands behind it.
+fn told_apart(s: &MeetState, id: &str, name: &str) -> String {
+    let shown = ui::person_name(name);
+    let taken = direct::same_name(&shown, &ui::person_name(&s.name))
+        || s.direct.names_beside(id).any(|other| direct::same_name(&shown, &ui::person_name(other)));
+    if taken {
+        format!("{shown} ({})", short_id(id))
+    } else {
+        name.to_string()
+    }
+}
+
+/// The name of the person with endpoint id `id` in the call, or of one who is brought into it, told apart from the others.
+pub(crate) fn name_in_call(s: &MeetState, id: &str) -> Option<String> {
+    s.direct.name_of(id).map(|name| told_apart(s, id, name))
+}
+
+/// The safety words between this side and the person with endpoint id `id` in the call, in blocks. Each two people in a call have
+/// their own.
+pub(crate) fn words_with(s: &MeetState, id: &str) -> Option<String> {
+    s.direct
+        .people
+        .iter()
+        .any(|(_, person)| person.who.is(id))
+        .then(|| code_blocks::words_text(&direct::safety_words(&own_id(s), id)))
+}
+
+/// The names of the newcomers whom this side let in and who did not say yes themselves yet: they are connected, nothing more.
+pub(crate) fn awaited(s: &MeetState) -> Vec<String> {
+    s.direct
+        .newcomers
+        .iter()
+        .filter(|n| n.answer == Answer::LetIn && n.connection.is_some())
+        .map(|n| told_apart(s, n.who.id(), n.name.name()))
+        .collect()
+}
 
 /// The direct-call screen's facts.
 pub(crate) fn view(s: &MeetState) -> ui::DirectView {
@@ -547,17 +642,17 @@ fn ringing_text(out: &Outgoing) -> String {
 pub(crate) fn incoming_view(s: &MeetState) -> Option<ui::IncomingView> {
     if let Some(call) = s.direct.incoming.as_ref() {
         return Some(ui::IncomingView {
-            name: ui::person_name(&call.name),
+            name: ui::person_name(&told_apart(s, call.who.id(), &call.name)),
             words: code_blocks::words_text(&call.words),
             comes: ui::Comes::Calls,
             question: Question::Call(call.handle),
         });
     }
     s.direct.asks_about().map(|newcomer| ui::IncomingView {
-        name: ui::person_name(&newcomer.person.name),
-        words: code_blocks::words_text(&direct::safety_words(&own_id(s), newcomer.person.who.id())),
-        comes: ui::Comes::BroughtBy(ui::person_name(&newcomer.by)),
-        question: Question::Newcomer(newcomer.person.who.id().to_string()),
+        name: ui::person_name(&told_apart(s, newcomer.who.id(), newcomer.name.name())),
+        words: code_blocks::words_text(&direct::safety_words(&own_id(s), newcomer.who.id())),
+        comes: ui::Comes::BroughtBy(ui::person_name(&told_apart(s, newcomer.by.who.id(), &newcomer.by.name))),
+        question: Question::Newcomer(newcomer.who.id().to_string()),
     })
 }
 
