@@ -48,14 +48,13 @@ A frame that is not one is refused, and the status a node answers is part of the
 | `truncated` | the frame ends before its prefix or its header | `bad_request` |
 | `unknown_status` | status 16 is not in the status table | `bad_request` |
 
-## The header and `crit`
+## The header
 
-The header is deterministic CBOR (RFC 8949 section 4.2): a map with unsigned-integer keys, read by
-`azlin-cbor`. **Unknown header keys are ignored.** Key 0 (`crit`) lists the keys the receiver must
-understand, or refuse: a request whose `crit` (key 0) names a key the receiver does not understand is
-refused `bad_request`. The keys of each verb's header, and of an error answer (the map epoch `map_stale`
-names, the alternatives `overloaded` lists, the delay `retry_after` gives), are the verb's unit's: the plan
-lists none (X-DELTA-W1S5-4).
+The header is deterministic CBOR (RFC 8949 section 4.2): a map with the numbers of its fields as keys, from 1.
+**A header with a key that its verb does not have is refused** with `bad_request`, and so is one that is not
+written in the one shortest way. A side sends a new field only after both sides named its feature in `hello`.
+The fields of each verb and of each refusal (the map epoch that `map_stale` names, the other servers that
+`overloaded` lists, the delay that `retry_after` gives) are the types of the crate `azlin-wire` (`libs/wire`).
 
 ## Verbs
 
@@ -85,6 +84,7 @@ that is not in the table, the reserved range `0x06` included, is answered `unsup
 | `0x0106` | `locate` | `0x01` data |
 | `0x0107` | `delete` | `0x01` data |
 | `0x0108` | `cancel` | `0x01` data |
+| `0x0109` | `object_list` | `0x01` data |
 | `0x0201` | `head_get` | `0x02` space |
 | `0x0202` | `head_cas` | `0x02` space |
 | `0x0203` | `head_history` | `0x02` space |
