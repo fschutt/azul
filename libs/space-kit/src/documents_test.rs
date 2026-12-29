@@ -447,6 +447,21 @@ fn a_line_that_names_what_will_be_there_tomorrow_says_nothing_to_anybody() {
     assert_eq!((texts(&mut anna)[3].clone(), texts(&mut w.doc(&w.ben))[3].clone()), (None, None));
 }
 
+/// Anna has typed "one", and everybody has the key of this line. Ben's program signs the word "never" about the line and about its key. Whoever opens the
+/// document after that reads "one" all the same.
+#[test]
+fn nobody_takes_the_line_of_somebody_else_away_with_a_word() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    let line = w.drive().get(&anna.line_at(1)).unwrap();
+    for file in [line.clone(), [&line[..], b"\0its key"].concat()] {
+        // drop: the list can refuse the word, and then it is not said
+        let _ = ben.append(&ChainOp::Never { files: vec![crate::places::file_hash(&file)] });
+    }
+    assert_eq!(texts(&mut w.doc(&w.ben)), [Some("one".to_string())]);
+}
+
 #[test]
 fn a_key_that_names_what_will_be_there_tomorrow_is_none_for_anybody() {
     let w = world(Role::Editor);
