@@ -283,6 +283,8 @@ pub enum Why {
     NotReached,
     /// Writing it failed (what the disk says).
     NotWritten(String),
+    /// It is a setting or a hook of a git repository, and git starts the programs that these name.
+    GitSettings,
     /// The page showed text outside the area the person recorded for the browser extension (how many characters).
     NotRecorded(u64),
     /// The browser extension waited for a text and the page showed none.
@@ -298,6 +300,8 @@ pub enum Why {
     /// A format of the service that is not read (`what` names the one that is).
     OtherFormat { wanted: &'static str },
     // From here on the item IS taken over, with a difference.
+    /// The folder is a git repository, and its `HEAD` has the name `_HEAD` here. So git reads nothing in it until the person has looked and renames the file.
+    GitHead,
     /// The repeat rule stays behind; the text of it is in the notes.
     RepeatAsText,
     /// The date could not be read; its text is in the notes.
@@ -336,7 +340,8 @@ impl Why {
     pub const fn is_lost(&self) -> bool {
         !matches!(
             self,
-            Why::RepeatAsText
+            Why::GitHead
+                | Why::RepeatAsText
                 | Why::DateAsText
                 | Why::RepeatUnknown
                 | Why::DateOrder
@@ -395,6 +400,8 @@ impl Why {
             Why::InUse => Phrase::new("azimport-why-in-use"),
             Why::NotReached => Phrase::new("azimport-why-not-reached"),
             Why::NotWritten(said) => Phrase::new("azimport-why-not-written").arg("said", said.as_str()),
+            Why::GitSettings => Phrase::new("azimport-why-git-settings"),
+            Why::GitHead => Phrase::new("azimport-why-git-head"),
             Why::OtherFormat { wanted } => Phrase::new("azimport-why-other-format").arg("wanted", *wanted),
             Why::RepeatAsText => Phrase::new("azimport-why-repeat-as-text"),
             Why::DateAsText => Phrase::new("azimport-why-date-as-text"),

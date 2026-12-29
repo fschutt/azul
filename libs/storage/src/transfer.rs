@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+use azlin_foreign_folder::incoming::Stays;
 use azul_crypto::hash::Blake3Hasher;
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +38,7 @@ use crate::{
     local::{beneath_error, source_bits},
     multipart::{in_parallel, STALE_AFTER_SECS},
     quarantine,
-    xfer::repositories::can_come_into,
+    xfer::repositories::{can_come, can_come_into},
     ByteRange, Drive, DriveError, ObjectInfo, Precondition,
 };
 
@@ -976,6 +977,45 @@ impl Read for EndLook<'_> {
             }
         }
         Ok(n)
+    }
+}
+
+/// Why [`put_new`] wrote nothing.
+#[derive(Debug)]
+pub enum NotPut {
+    /// git would read it as a setting of a repository, or it makes one of a folder that has such settings.
+    Git,
+    Drive(DriveError),
+}
+
+/// Writes a file that somebody else made, for example one of an export, under a name that is free. When the drive is a folder on this computer, git could read
+/// the file there. So [`can_come`] is asked before the first byte is written, and again after the last one, right before the file gets its name.
+///
+/// # Errors
+///
+/// [`NotPut`]: nothing has the name `key` because of this call.
+pub fn put_new(drive: &dyn Drive, key: &str, body: &mut dyn Read) -> Result<(), NotPut> {
+    let Some(path) = drive.local_path(key) else {
+        return drive.put_from_if(key, body, &Precondition::Absent).map(|_| ()).map_err(NotPut::Drive);
+    };
+    let ask = || {
+        can_come(&path).map_err(|why| match why {
+            Stays::Unreadable(why) => NotPut::Drive(DriveError::Io(why)),
+            Stays::Settings | Stays::Content | Stays::Link | Stays::Moved | Stays::LiesHere(_) => NotPut::Git,
+        })
+    };
+    ask()?;
+    let refused = Mutex::new(None);
+    let look = || {
+        ask().map_err(|why| {
+            *refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+            DriveError::Unsupported(String::from("git would read it"))
+        })
+    };
+    let put = drive.put_from_if(key, &mut EndLook::new(body, Some(&look)), &Precondition::Absent);
+    match refused.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        Some(why) => Err(why),
+        None => put.map(|_| ()).map_err(NotPut::Drive),
     }
 }
 

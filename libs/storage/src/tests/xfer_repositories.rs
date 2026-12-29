@@ -1,11 +1,17 @@
 //! Every member of a shared drive can write settings and hooks into a git repository on it, and git starts the programs that they name. These tests copy such
 //! a folder to this computer.
 
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
+
 use azlin_foreign_folder::carried::Layout;
 
 use super::{xfer_local::Versioned, TempDir};
 use crate::{
     ctl::Quiet,
+    transfer::{put_new, NotPut},
     xfer::{plan as make_plan, repositories::What, run, Item, Plan, Report},
     ByteRange, Drive, DriveError, Limit, LocalDrive,
 };
@@ -126,6 +132,15 @@ impl crate::DriveDelegate for WhileItComes {
 
 crate::delegate_drive!(WhileItComes);
 
+/// What a sync brings into `folder` besides the settings.
+fn bring_the_rest(folder: &Path) {
+    for way in ["HEAD", "objects/01/x", "refs/heads/main"] {
+        let path = folder.join(way);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "ref: refs/heads/main\n").unwrap();
+    }
+}
+
 /// A sync of the same folder brings the rest of the repository while a file is on its way. The question before the transfer knew nothing of it.
 #[test]
 fn a_setting_is_not_written_when_its_folder_became_a_repository_meanwhile() {
@@ -135,13 +150,7 @@ fn a_setting_is_not_written_when_its_folder_became_a_repository_meanwhile() {
         let key = format!("design/{name}");
         let top = bed.here.local_path("design").unwrap();
         let folder_here = top.clone();
-        let then = move || {
-            for way in ["HEAD", "objects/01/x", "refs/heads/main"] {
-                let path = folder_here.join(way);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, "ref: refs/heads/main\n").unwrap();
-            }
-        };
+        let then = move || bring_the_rest(&folder_here);
         let source = WhileItComes { files: drive(&[(key.clone(), vec![b'x'; size])]), then: Box::new(then) };
         let plan = make_plan(&source, &[folder("design/")], &bed.here, "", false, "Copy").unwrap();
         assert!(!bed.has("design/HEAD"), "it comes with the file and not before");
@@ -152,6 +161,24 @@ fn a_setting_is_not_written_when_its_folder_became_a_repository_meanwhile() {
         let parts: Vec<String> = left.filter(|name| name.starts_with('.')).collect();
         assert!(parts.is_empty(), "{name}, {size}: {parts:?}");
     }
+}
+
+/// The same for a file of an export, which comes from an archive and not from a drive.
+#[test]
+fn a_setting_of_an_export_is_not_written_when_its_folder_became_a_repository_meanwhile() {
+    struct Body(PathBuf);
+    impl Read for Body {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            bring_the_rest(&self.0);
+            Ok(0)
+        }
+    }
+    let bed = Bed::new("xfer-repository-export");
+    let put = put_new(&bed.here, "design/config", &mut Body(bed.here.local_path("design").unwrap()));
+    assert!(matches!(put, Err(NotPut::Git)), "{put:?}");
+    assert!(bed.has("design/HEAD") && !bed.has("design/config"));
+    assert!(matches!(put_new(&bed.here, "design/hooks/update", &mut [1u8].as_slice()), Err(NotPut::Git)));
+    assert!(put_new(&bed.here, "a.txt", &mut [1u8].as_slice()).is_ok());
 }
 
 /// The settings that a copy of single files brought before would be read as soon as the folder is a repository.

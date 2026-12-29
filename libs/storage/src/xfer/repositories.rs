@@ -15,6 +15,8 @@ use azlin_foreign_folder::{
     incoming::{self, inside, way_in, New, Repositories},
 };
 
+pub use azlin_foreign_folder::incoming::heads;
+
 use super::plan::{Plan, PlannedFile};
 use crate::{beneath::Dir, ops, ByteRange, Drive, DriveError, Precondition};
 
