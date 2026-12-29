@@ -37,7 +37,8 @@
 //!
 //! What stays open: by the number of a process everybody reads the command line and the environment of the other programs of the same user, and no
 //! profile closes that. So a program that got out of the engine can read a token that the person has in the environment of a program. The engine also
-//! reads the libraries, the settings of the system below `/System` and `/usr/share`, and the names, sizes and dates of all files.
+//! reads the libraries of macOS and of Homebrew and the names and certificates that a connection needs (`/etc/hosts`, `/etc/resolv.conf`, `/etc/ssl`).
+//! Of other folders it learns only that those above its own are there.
 //!
 //! # Windows
 //!
