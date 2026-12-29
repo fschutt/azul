@@ -17,6 +17,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+use azlin_local_account::signs::written_out;
 use azlin_secrets::{Keyring, Zeroizing};
 use serde_json::{json, Value};
 
@@ -130,9 +131,9 @@ fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
     }
     let text = |key: &str| request[key].as_str().map(str::to_string);
     let said = |key: &str| request["for"][key].as_str().map(str::to_string);
-    // the person reads them in one line with the rest of the question. A command is shown in quotes, with every sign that is not seen written out
-    let one_line = |key: &str| said(key).map(|text| crate::textfmt::one_line(&text, usize::MAX));
-    let purpose = match (said("command"), one_line("folder"), one_line("workflow"), one_line("repository")) {
+    // the person reads them with the rest of the question. A command is shown in quotes, and written out there
+    let written = |key: &str| said(key).map(|text| written_out(&text));
+    let purpose = match (said("command"), written("folder"), written("workflow"), written("repository")) {
         (Some(line), Some(folder), None, None) => For::Command { line, folder: PathBuf::from(folder) },
         (None, None, Some(what), Some(repository)) => For::Workflow { what, repository },
         (None, None, None, None) if request["for"].is_null() => For::NotSaid,
@@ -217,7 +218,7 @@ impl Asker {
 impl std::fmt::Display for Asker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Asker::Program(program) => f.write_str(&crate::textfmt::one_line(&program.display().to_string(), usize::MAX)),
+            Asker::Program(program) => f.write_str(&written_out(&program.display().to_string())),
             Asker::NotKnown => f.write_str("a program that this computer does not name"),
         }
     }

@@ -20,6 +20,7 @@ use std::{
     thread,
 };
 
+use azlin_local_account::signs::written_out;
 use azlin_secrets::{
     check_name, Access, JobScope, Keyring, Scope, Secrets, SecretsError, StoreEntry, StoreKind,
     Zeroizing, DEFAULT_KEY_ID, LOCAL_STORE, SECRETS_PER_JOB,
@@ -332,12 +333,11 @@ pub enum For {
 
 impl std::fmt::Display for For {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let line = |text: &str| crate::textfmt::one_line(text, usize::MAX);
         match self {
             For::NotSaid => f.write_str("a run that does not say what it is"),
-            // in quotes, and what a terminal would obey or not show is written out. A long one is cut in a dialog: the folder comes before it
-            For::Command { line: command, folder } => write!(f, "a command in {}: {command:?}", line(&folder.display().to_string())),
-            For::Workflow { what, repository } => write!(f, "{} of {}", line(what), line(repository)),
+            // in quotes, with every sign that a terminal obeys or a dialog draws in its own way as its number
+            For::Command { line, folder } => write!(f, "a command in {}: {}", written_out(&folder.display().to_string()), written_out(&format!("{line:?}"))),
+            For::Workflow { what, repository } => write!(f, "{} of {}", written_out(what), written_out(repository)),
         }
     }
 }
@@ -706,7 +706,7 @@ pub(crate) fn asked_for(wanted: &Wanted, more: &[String]) -> String {
         .into_iter()
         .filter_map(|(kind, name)| name.map(|name| format!("{kind} {name}")))
         .collect();
-    crate::textfmt::one_line(&if places.is_empty() { names } else { format!("{names} ({})", places.join(", ")) }, usize::MAX)
+    written_out(&if places.is_empty() { names } else { format!("{names} ({})", places.join(", ")) })
 }
 
 /// The check before a job takes secrets from the keyring: a person confirms it, whoever started the run (`person.rs`).

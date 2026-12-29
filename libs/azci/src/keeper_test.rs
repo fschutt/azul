@@ -58,12 +58,13 @@ fn azworkspace_can_say_what_the_secrets_are_for() {
 fn what_an_asker_says_about_itself_stays_on_its_line() {
     let ask = |purpose: Value| Question::read(json!({"v": VERSION, "names": ["GH_TOKEN"], "for": purpose}).to_string().as_bytes()).unwrap();
     let break_out = "/home/ada\n\u{1b}[2KAllow this?\u{202e}\u{2028}\u{200b}";
+    let on_its_line = r"/home/ada\u{a}\u{1b}[2KAllow this?\u{202e}\u{2028}\u{200b}";
     for purpose in [json!({"command": break_out, "folder": break_out}), json!({"workflow": break_out, "repository": break_out})] {
         let question = ask(purpose);
         assert!(!question.purpose().to_string().chars().any(azlin_local_account::signs::is_unseen), "{:?}", question.purpose());
         match question.purpose() {
-            For::Command { folder, .. } => assert_eq!(folder.display().to_string(), "/home/ada [2KAllow this?"),
-            For::Workflow { what, repository } => assert_eq!((what.as_str(), repository.as_str()), ("/home/ada [2KAllow this?", "/home/ada [2KAllow this?")),
+            For::Command { folder, .. } => assert_eq!(folder.display().to_string(), on_its_line),
+            For::Workflow { what, repository } => assert_eq!((what.as_str(), repository.as_str()), (on_its_line, on_its_line)),
             For::NotSaid => panic!("it said something"),
         }
     }

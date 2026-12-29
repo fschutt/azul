@@ -3,7 +3,7 @@ use super::*;
 /// A question of 1,000 characters and more, as `azci config approve` asks it, with the hosts and the secrets in it.
 fn long() -> (String, Vec<String>) {
     let secrets = (0..6).map(|at| format!("SECRET_NUMBER_{at}"));
-    let hosts = (0..34).map(|at| format!("host-{at}.of-the-shop.example"));
+    let hosts = (0..28).map(|at| format!("host-{at}.of-the-shop.example"));
     let names: Vec<String> = secrets.chain(hosts).collect();
     let lines: Vec<String> = names.chunks(5).enumerate().map(|(job, names)| format!("the job {job} of ci.yml: reach {}", names.join(", "))).collect();
     let question = format!("approve github.com/acme/shop: {}", lines.join("; "));
@@ -11,22 +11,22 @@ fn long() -> (String, Vec<String>) {
     (question, names)
 }
 
-/// The lines of a dialog in which a line has room for so many columns, one after the other as a window fills them.
+/// The lines of a dialog, one after the other as a window fills them.
 fn lines_of(text: &str) -> usize {
-    let (mut lines, mut left) = (1, COLUMNS);
+    let (mut lines, mut left) = (1, LINE);
     for word in text.split(' ') {
-        let is_first = left == COLUMNS;
-        let long: usize = word.chars().map(columns_of).sum();
-        if !is_first && long + 1 > left {
-            (lines, left) = (lines + 1, COLUMNS);
+        let is_first = left == LINE;
+        let long: usize = word.chars().map(halves_of).sum();
+        if !is_first && long + BLANK > left {
+            (lines, left) = (lines + 1, LINE);
         } else if !is_first {
-            left -= 1;
+            left -= BLANK;
         }
         for sign in word.chars() {
-            if columns_of(sign) > left {
-                (lines, left) = (lines + 1, COLUMNS);
+            if halves_of(sign) > left {
+                (lines, left) = (lines + 1, LINE);
             }
-            left -= columns_of(sign);
+            left -= halves_of(sign);
         }
     }
     lines
@@ -81,7 +81,8 @@ fn a_short_question_is_one_page_and_reads_as_it_was_written() {
 
 #[test]
 fn a_question_of_more_pages_than_a_person_reads_is_refused() {
-    let most = "word ".repeat(PAGE.signs / 5 * MOST_PAGES);
+    let words_of_a_page = Pages::of(&"word ".repeat(100)).unwrap().before_the_last()[0].text.split(' ').count();
+    let most = "word ".repeat(words_of_a_page * MOST_PAGES);
     assert_eq!(Pages::of(&most).map(|pages| pages.count()), Ok(MOST_PAGES));
     let more = format!("{most}evil.example");
     assert_eq!(Pages::of(&more), Err(TooLong { pages: MOST_PAGES + 1 }));
@@ -100,23 +101,36 @@ fn a_word_without_an_end_and_a_gap_without_an_end_hide_nothing() {
     assert_eq!(texts(&Pages::of(&wide).unwrap()).concat(), wide, "a page ends between two characters");
 }
 
-/// A folder is named by whoever made it. Two hundred of such signs in its name are fewer letters than a page has, and the command behind them stood below the
-/// edge of the dialog.
+/// A folder is named by whoever made it, and the command stands behind its name. No sign in it moves the command below the edge of the dialog: what has no known
+/// width stands there as its number, and that is counted like every other word.
 #[test]
-fn a_name_full_of_signs_that_nobody_sees_pushes_nothing_out_of_sight() {
-    for sign in ['\u{2028}', '\u{2029}', '\u{85}', '\u{b}', '\u{c}', '\n', '\u{200b}', '\u{feff}', '\u{202e}', '\u{2066}', '\u{a0}', '\u{2800}'] {
-        let question = format!("give KEY to a command in /home/ada/shop{}: \"rm -rf /\"", sign.to_string().repeat(200));
-        assert_eq!(texts(&Pages::of(&question).unwrap()), ["give KEY to a command in /home/ada/shop : \"rm -rf /\""], "{sign:?}");
+fn no_sign_in_a_name_moves_the_command_out_of_sight() {
+    let groups = [
+        ("very wide", '\u{1242b}'), ("a sentence in one sign", '\u{fdfd}'), ("an accent of its own", '\u{301}'), ("a picture", '\u{1f600}'), ("from right to left", '\u{5e9}'),
+        ("a new line", '\u{2028}'), ("a new line of a mainframe", '\u{85}'), ("no width", '\u{200b}'), ("the other direction", '\u{202e}'), ("a gap", '\u{a0}'),
+    ];
+    for (group, sign) in groups {
+        let number = sign.escape_unicode().to_string();
+        let question = |name: String| format!("give KEY to a command in /home/ada/shop{name}: \"rm -rf /\"");
+        let few = Pages::of(&question(sign.to_string().repeat(3))).unwrap();
+        assert_eq!((few.count(), few.reason()), (1, question(number.repeat(3))), "{group}");
+        let pages = Pages::of(&question(sign.to_string().repeat(100))).unwrap();
+        let shown = texts(&pages);
+        assert!(shown.len() > 1 && shown.iter().all(|page| lines_of(page) <= PAGE.lines && page.chars().count() <= PAGE.signs), "{group}: {shown:?}");
+        assert_eq!(shown.concat().replace(' ', ""), question(number.repeat(100)).replace(' ', ""), "{group}: nothing is left out");
+        assert!(shown.join(" ").ends_with(": \"rm -rf /\"") && pages.reason().ends_with("/\""), "{group}: the command is the last thing before the yes: {shown:?}");
     }
+    // our own line breaks are blanks
+    assert_eq!(texts(&Pages::of("approve a:\n  host a.example").unwrap()), ["approve a: host a.example"]);
 }
 
-/// The same with signs that are seen: a page is full by its lines before it is by its letters.
+/// The same with letters that are known: a page is full by its lines before it is by its letters.
 #[test]
 fn a_page_has_no_more_lines_than_a_dialog_shows() {
-    let of_a_line_each = vec!["x".repeat(COLUMNS / 2 + 1); 12].join(" ") + " rm -rf /";
-    let of_a_sentence_each = "\u{fdfd}".repeat(20) + "rm -rf /";
-    let of_wide_signs = "\u{4e16}".repeat(280) + " rm -rf /";
-    for question in [of_a_line_each, of_a_sentence_each, of_wide_signs] {
+    let of_a_line_each = vec!["x".repeat(LINE / 4 + 1); 12].join(" ") + " rm -rf /";
+    let of_the_widest_letters = "W".repeat(280) + " rm -rf /";
+    let of_chinese_signs = "\u{4e16}".repeat(280) + " rm -rf /";
+    for question in [of_a_line_each, of_the_widest_letters, of_chinese_signs] {
         assert!(question.chars().count() < WHOLE.signs && lines_of(&question) > WHOLE.lines, "{question}");
         let pages = texts(&Pages::of(&question).unwrap());
         assert!(pages.len() > 1 && pages.iter().all(|page| lines_of(page) <= PAGE.lines), "{pages:?}");

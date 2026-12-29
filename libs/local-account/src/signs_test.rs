@@ -28,3 +28,21 @@ fn what_a_person_reads_stays_as_it_is() {
         assert_eq!(seen(text).collect::<String>(), text);
     }
 }
+
+#[test]
+fn a_question_has_only_letters_whose_width_is_known() {
+    for (kind, signs) in OF_EACH_KIND {
+        for sign in signs {
+            assert_eq!(written_out(&format!("shop{sign}evil")), format!("shop\\u{{{:x}}}evil", u32::from(*sign)), "{kind}");
+        }
+    }
+    // very wide, an accent of its own, a picture, a letter that is written from right to left, one that no font has
+    for (sign, number) in [("\u{1242b}", "1242b"), ("\u{fdfd}", "fdfd"), ("\u{301}", "301"), ("\u{1f600}", "1f600"), ("\u{5e9}", "5e9"), ("\u{e000}", "e000")] {
+        assert_eq!(written_out(sign), format!("\\u{{{number}}}"));
+        assert_eq!(written_out(&written_out(sign)), written_out(sign));
+    }
+    for text in ["npm publish  --tag next \\n ~!", "Gr\u{fc}\u{df}e aus K\u{f6}ln", "\u{395}\u{3bb}\u{3bb}\u{3ac}\u{3b4}\u{3b1}", "\u{41a}\u{438}\u{457}\u{432}", "\u{4e16}\u{754c} \u{304b}\u{306a} \u{d55c}", "(\u{201e}x\u{201c}) \u{2013} \u{2026}"] {
+        assert_eq!(written_out(text), text);
+    }
+    assert_eq!(question("approve a:\n  host a.example\r\n\u{2028}"), "approve a: host a.example \\u{2028}");
+}

@@ -2,7 +2,10 @@
 //!
 //! A question holds words of others: the name of a folder, of a repository, of a program. A window draws some signs as a new line, some as nothing, and some
 //! turn the text around them. Two hundred of the first kind in the name of a folder put the command behind it below the edge of the window, and the person
-//! says yes to a question of which he saw the half. So a blank stands for each of them, and one blank for a row of them.
+//! says yes to a question of which he saw the half.
+//!
+//! A log and a name in a list get a blank for them ([`seen`]). A question is stricter ([`written_out`]): it holds only letters whose width is known, so it is known
+//! too how many lines it has. There is always one more sign that is wider than one thinks.
 
 /// A control character (the line breaks of old printers and of mainframes are some: U+000B, U+000C, U+0085), and the two signs that Unicode has for the end of a line
 /// and of a paragraph.
@@ -46,6 +49,53 @@ pub fn seen(text: &str) -> impl Iterator<Item = char> + '_ {
         in_a_row = is_a_gap;
         shown
     })
+}
+
+/// How wide a dialog draws a sign.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    /// In halves of the letter that is as wide as the letters of a sentence are on average.
+    Halves(usize),
+    NotKnown,
+}
+
+/// The letters that names in a question have. Measured with the font of macOS in 11 and 13 points, and rounded up; the widest of the last kind are \u{152} and \u{40a}.
+pub fn width(sign: char) -> Width {
+    match sign {
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => Width::Halves(4),
+        'A'..='Z' | '0'..='9' | '#' | '$' | '&' | '+' | '<'..='>' | '^' | '~' => Width::Halves(3),
+        ' '..='~' => Width::Halves(2),
+        // Japanese, Chinese and Korean
+        '\u{3001}' | '\u{3002}' | '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fc}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' => Width::Halves(4),
+        // the soft hyphen lies between the letters with accents
+        '\u{ad}' => Width::NotKnown,
+        // Latin letters with accents, and Cyrillic
+        '\u{a1}'..='\u{17f}' | '\u{218}'..='\u{21b}' | '\u{1e00}'..='\u{1eff}' | '\u{400}'..='\u{45f}' | '\u{48a}'..='\u{4ff}' => Width::Halves(5),
+        // Greek
+        '\u{370}'..='\u{3ff}' if sign.is_alphanumeric() => Width::Halves(5),
+        // the dashes, the quotation marks and the three dots of our own sentences
+        '\u{2010}'..='\u{2014}' | '\u{2018}'..='\u{201a}' | '\u{201c}'..='\u{201e}' | '\u{2026}' => Width::Halves(5),
+        _ => Width::NotKnown,
+    }
+}
+
+/// `text` with the number of every sign whose width is not known in its place: `shop\u{2028}evil`. So is a line break. What is written out stays as it is the
+/// second time.
+pub fn written_out(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for sign in text.chars() {
+        match width(sign) {
+            Width::Halves(_) => out.push(sign),
+            Width::NotKnown => out.extend(sign.escape_unicode()),
+        }
+    }
+    out
+}
+
+/// A whole question on one line: its own line breaks are blanks, and every other sign is [`written_out`]. The words of others in it are written out before they
+/// come into it.
+pub fn question(text: &str) -> String {
+    written_out(&text.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 #[cfg(test)]

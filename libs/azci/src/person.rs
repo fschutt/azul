@@ -18,7 +18,7 @@ use azlin_local_account::{
     Checked, HasPassword, OfTheSystem, Passwords, Way as PasswordWay,
 };
 
-use crate::{agent::Caller, textfmt::one_line};
+use crate::agent::Caller;
 
 /// A question waits so long.
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -38,10 +38,10 @@ pub struct Question {
 }
 
 impl Question {
+    /// Every sign whose width is not known is written out in both ([`signs::written_out`]), whoever wrote it.
     pub fn new(text: String, reason: &str) -> Question {
-        // its lines and the colours that `terminal::plain` takes out are control characters
-        let text = text.replace(|c: char| signs::is_unseen(c) && !c.is_control(), " ");
-        Question { text, reason: one_line(reason, usize::MAX), instead: "ask for less at once" }
+        let text = text.split('\n').map(signs::written_out).collect::<Vec<_>>().join("\n");
+        Question { text, reason: signs::question(reason), instead: "ask for less at once" }
     }
 
     pub fn or(self, instead: &'static str) -> Question {

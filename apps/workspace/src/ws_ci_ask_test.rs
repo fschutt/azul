@@ -40,7 +40,7 @@ fn the_question_names_the_program_that_asks_and_says_whose_word_the_rest_is() {
 /// The dialog of the system cuts a long question, and the window shows a few lines. The secret that is behind them has to stand on some page.
 #[test]
 fn every_secret_of_a_long_question_stands_on_a_page_before_the_yes() {
-    let names: Vec<String> = (0..60).map(|at| format!("SECRET_NUMBER_{at}")).collect();
+    let names: Vec<String> = (0..40).map(|at| format!("SECRET_NUMBER_{at}")).collect();
     let long = Asked { names: names.join(", "), ..asked(For::Workflow { what: "ci:push".to_string(), repository: "github.com/alice/shop".to_string() }) };
     let mut asking = Asking::new(&ws_look::say(&long.words()), Box::new(|| End::Given)).unwrap();
     let mut shown = Vec::new();
