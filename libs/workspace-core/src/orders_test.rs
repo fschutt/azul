@@ -2,7 +2,7 @@
 
 use std::{fs, os::unix::fs::PermissionsExt as _};
 
-use azlin_orders::{answer_line, Act, Ended, Number, OrderSet, Sealed, ServerId, Unsure};
+use azlin_orders::{answer_line, Act, Ended, Number, OrderSet, Sealed, ServerId, Unsure, Zeroizing};
 use azul_crypto::{
     rng::OsRng,
     sig::{default_suite, sig_keygen, SigningKeys},
