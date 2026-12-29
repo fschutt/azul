@@ -805,13 +805,7 @@ fn a_job_that_is_missing_or_not_a_backup_is_refused() {
 #[cfg(unix)]
 fn job_of_root(w: &mut World, name: &str, text: &str) {
     w.write(&format!("root/etc/azdrive/jobs/{name}.job"), text.as_bytes());
-    for (variable, file) in [("AZDRIVE_LINK", "link.json"), ("AZDRIVE_RECIPIENT", "recipient.pub")] {
-        let (from, to) = (PathBuf::from(&w.parts.vars[variable]), w.path(&format!("root/etc/azdrive/{file}")));
-        if from != to {
-            fs::copy(&from, &to).unwrap();
-            w.set(variable, &text_of(&to));
-        }
-    }
+    w.login_of_root();
     let config_dir = text_of(&w.path("root/etc/azdrive"));
     w.set("AZDRIVE_CONFIG_DIR", &config_dir);
     w.parts.platform.account = crate::tools::platform::Account::Root;

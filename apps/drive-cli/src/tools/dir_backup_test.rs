@@ -21,7 +21,7 @@ use azul_storage::{
 use super::*;
 use crate::{
     link::DriveLink,
-    tools::dir_pack::PackSource,
+    tools::{dir_pack::PackSource, platform::Account, started::StartsFor},
     tools_harness::{Out, World},
     upload::{Handle, Opener},
 };
@@ -842,6 +842,26 @@ fn a_backup_that_lacks_files_never_takes_the_place_of_a_whole_one() {
     assert_eq!((v["ok"].as_bool(), &v["missing"]), (Some(false), &serde_json::json!(["conf/secret.ini"])));
     let status = fs::read_to_string(w.path("state/status/www.json")).unwrap();
     assert!(status.contains("1 thing(s)") && !status.contains("secret.ini"), "every user can read it: {status}");
+}
+
+/// `--pre` is refused in a job of root: the folder is backed up without it, and no older backup goes for that one (S0040).
+#[test]
+fn a_backup_without_its_commands_takes_the_place_of_no_other() {
+    let (mut w, www) = world("dir-refused-pre");
+    good_backup(&mut w, &www, &[]);
+    w.clock.advance(DAY);
+    good_backup(&mut w, &www, &[]);
+    w.login_of_root();
+    w.parts.starts_for = StartsFor::Job(Account::Root);
+    w.clock.advance(DAY);
+    let out = backup(&mut w, &www, &["--keep-last", "1", "--pre", "freeze.sh"]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(out.stderr.contains("--pre: the program \"freeze.sh\" needs its full path"), "{}", out.stderr);
+    let count = |w: &mut World| w.run(&["backup", "list", "www", "--json"], b"").json_lines().len();
+    assert_eq!(count(&mut w), 3, "both old ones are still there");
+    w.clock.advance(DAY);
+    good_backup(&mut w, &www, &["--keep-last", "1"]);
+    assert_eq!(count(&mut w), 2, "the whole one, and the one that nobody counts with it");
 }
 
 #[test]

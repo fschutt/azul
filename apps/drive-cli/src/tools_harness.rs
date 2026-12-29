@@ -444,6 +444,25 @@ impl World {
         }
     }
 
+    /// Puts the login and the public key into the folder of the system, on the disk where the user of the test is root, and points the
+    /// run at them. A job of root takes them from nowhere else.
+    ///
+    /// # Panics
+    ///
+    /// When the files cannot be copied.
+    #[cfg(unix)]
+    pub fn login_of_root(&mut self) {
+        let folder = self.path("root/etc/azdrive");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (variable, file) in [("AZDRIVE_LINK", "link.json"), ("AZDRIVE_RECIPIENT", "recipient.pub")] {
+            let (from, to) = (PathBuf::from(&self.parts.vars[variable]), folder.join(file));
+            if from != to {
+                std::fs::copy(&from, &to).unwrap();
+                self.set(variable, &to.display().to_string());
+            }
+        }
+    }
+
     /// Makes a key pair with `azdrive keygen` in the test folder and points the run at it.
     ///
     /// # Panics
