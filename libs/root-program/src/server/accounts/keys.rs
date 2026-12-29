@@ -227,14 +227,39 @@ fn is_type(name: &[u8]) -> bool {
     [&b"ssh-"[..], b"ecdsa-", b"sk-", b"webauthn-"].iter().any(|begin| name.starts_with(begin))
 }
 
-/// The fingerprint, when the word is a public key: the length and the name of its type stand at its beginning.
+/// Takes the next part of a public key: four bytes with its length, then the part.
+fn part<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let (length, behind) = rest.split_first_chunk::<4>()?;
+    let (part, behind) = behind.split_at_checked(usize::try_from(u32::from_be_bytes(*length)).ok()?)?;
+    *rest = behind;
+    Some(part)
+}
+
+/// Whether these bytes are a whole public key: the name of its type, then its numbers. sshd takes no key that was cut off.
+fn is_whole(blob: &[u8]) -> bool {
+    let mut rest = blob;
+    let Some(name) = part(&mut rest).filter(|name| is_type(name)) else { return false };
+    if part(&mut rest).is_none_or(<[u8]>::is_empty) {
+        return false;
+    }
+    // behind its first number a certificate has fields of other forms, for example the time when it ends
+    if name.windows(6).any(|part| part == b"-cert-") {
+        return true;
+    }
+    while !rest.is_empty() {
+        if part(&mut rest).is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+/// The fingerprint, when the word is a whole public key.
 pub(super) fn print(word: &[u8]) -> Option<KeyPrint> {
     // sshd passes over the white space that does not part words
     let letters: Vec<u8> = word.iter().copied().filter(|byte| !matches!(byte, b'\r' | b'\n' | 0x0b | 0x0c)).collect();
     let blob = STANDARD.decode(letters).ok()?;
-    let (length, rest) = blob.split_first_chunk::<4>()?;
-    let name = rest.get(..usize::try_from(u32::from_be_bytes(*length)).ok()?)?;
-    if !is_type(name) {
+    if !is_whole(&blob) {
         return None;
     }
     // SSH prints the SHA-256 of a public key everywhere, also in the journal

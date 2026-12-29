@@ -29,7 +29,8 @@ fn a_line_is_read_as_sshd_reads_it() {
     ] {
         assert_eq!(prints(&line), clara(), "{line:?}");
     }
-    for line in [format!("ssh-ed25519 {}", &CLARA[..20]), format!("command=\"a ssh-ed25519 {CLARA}"), "ssh-ed25519".to_string(), format!("ed25519 {CLARA}")] {
+    // cut off behind the name of the type, and in the middle of the number
+    for line in [format!("ssh-ed25519 {}", &CLARA[..20]), format!("ssh-ed25519 {}", &CLARA[..40]), format!("command=\"a ssh-ed25519 {CLARA}"), "ssh-ed25519".to_string(), format!("ed25519 {CLARA}")] {
         assert_eq!(prints(&line), [None], "{line:?}");
     }
     assert!(prints(&format!("\n  \n# ssh-ed25519 {CLARA}\n")).is_empty());
