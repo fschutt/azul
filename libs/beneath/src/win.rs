@@ -297,7 +297,7 @@ pub fn means_no_acls(code: i32) -> bool {
 
 #[cfg(windows)]
 pub use sys::{
-    file_system_name, final_path, free_space, fstat, lstat, make_private, open_dir, rename,
+    file_system_name, final_path, free_space, fstat, info, lstat, make_private, open_dir, rename,
     resolved, stat,
 };
 
