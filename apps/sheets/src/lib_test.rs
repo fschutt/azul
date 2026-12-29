@@ -410,6 +410,9 @@ impl Drive for Disk {
     fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
         self.folder.head(key)
     }
+    fn local_path(&self, key: &str) -> Option<PathBuf> {
+        self.folder.local_path(key)
+    }
 }
 
 /// A window that writes workbooks into a data folder; what it writes was opened from the file `budget.xlsx`.
@@ -460,11 +463,26 @@ impl Desk {
         storage::back_to_origin(&self.drive, &self.seen, id, number).unwrap();
     }
 
-    /// Another device saves the workbook `id`: the folder has its two files.
-    fn elsewhere(&self, id: &str, bytes: &[u8]) {
-        let theirs = Sidecar { origin: self.sidecar.origin.clone(), origin_seen: Some(storage::mark_of(bytes)), ..Sidecar::titled("theirs") };
+    /// Another device saves the workbook `id`: the folder has its two files. Its sidecar says that the workbook came from the file `path` of
+    /// this computer, which is as it should be.
+    fn elsewhere_from(&self, path: &std::path::Path, id: &str, bytes: &[u8]) {
+        let mut theirs = serde_json::to_value(Sidecar::titled("theirs")).unwrap();
+        theirs["origin"] = path.display().to_string().into();
+        theirs["origin_seen"] = storage::mark_of(&std::fs::read(path).unwrap_or_default()).into();
+        theirs["ahead"] = true.into();
         self.drive.folder.put(&storage::xlsx_key(id), bytes).unwrap();
         self.drive.folder.put(&storage::sidecar_key(id), &serde_json::to_vec(&theirs).unwrap()).unwrap();
+    }
+
+    fn elsewhere(&self, id: &str, bytes: &[u8]) {
+        self.elsewhere_from(&self.path, id, bytes);
+    }
+
+    /// The person opens the workbook `id` from the list: the window sends what it read from now on.
+    fn open(&mut self, id: &str) {
+        let (_, sidecar, marks) = storage::load(&self.drive, id).unwrap();
+        storage::shown(&self.seen, id, marks);
+        self.sidecar = sidecar;
     }
 
     fn book(&self, id: &str) -> Vec<u8> {
@@ -624,23 +642,71 @@ fn what_another_device_says_about_the_file_does_not_let_a_save_write_over_it() {
     assert_eq!(desk.book(&posted.own.expect("its new id is given with the error too").0), b"mine and more");
 }
 
-/// The disk is full at one of the writes of a Save that finds the workbook of another device: `own.xlsx`, `own.json`, and `own.json` again
-/// once the file has the version too. The window goes on under the new id in every case, so nothing else can be opened under it.
+/// A workbook that arrived in the synced folder says that it came from a file of this computer. Whoever wrote it could name any file: a Save
+/// would write over that file, and "Don't Save" would copy it to where they can read it.
+#[test]
+fn a_workbook_that_arrived_names_no_file_of_this_computer() {
+    let mut desk = Desk::new("named");
+    let private = desk.root.join("private.txt");
+    std::fs::write(&private, b"private").unwrap();
+    for (id, step) in [("a", OriginStep::Later), ("b", OriginStep::Told), ("c", OriginStep::Write)] {
+        desk.elsewhere_from(&private, id, b"theirs");
+        desk.open(id);
+        assert_eq!((desk.sidecar.origin.as_deref(), desk.sidecar.ahead), (None, false), "{step:?}");
+        desk.dont_save(id);
+        assert_eq!(desk.book(id), b"theirs", "{step:?}: closed as it was opened");
+        assert!(desk.write(id, b"changed here", step).io.is_ok(), "{step:?}");
+        desk.dont_save(id);
+        assert_eq!(desk.book(id), b"changed here", "{step:?}: it has no file to go back to");
+        assert_eq!(std::fs::read(&private).unwrap(), b"private", "{step:?}");
+    }
+}
+
+/// The program was closed in between: what this computer knows of the file is still there, and not in the synced folder.
+#[test]
+fn the_file_of_a_workbook_is_known_again_the_next_day_on_this_computer_alone() {
+    let mut desk = Desk::new("next-day");
+    assert!(desk.write("w", b"draft", OriginStep::Later).io.is_ok());
+    let json = String::from_utf8(desk.drive.get(&storage::sidecar_key("w")).unwrap()).unwrap();
+    assert!(!json.contains("budget.xlsx"), "{json}");
+    let next_day = |desk: &mut Desk| {
+        desk.seen = Seen::default();
+        desk.written = Written::default();
+        desk.open("w");
+    };
+    next_day(&mut desk);
+    assert_eq!(desk.sidecar.origin, Some(desk.path.display().to_string()));
+    assert!(desk.sidecar.ahead && !desk.sidecar.apart, "the file does not have the draft");
+    assert!(desk.write("w", b"saved", OriginStep::Write).io.is_ok());
+    assert_eq!(desk.file(), b"saved");
+    // another device wrote since: its version is not in the file, and "Don't Save" does not put the file over it
+    desk.drive.folder.put(&storage::xlsx_key("w"), b"theirs").unwrap();
+    next_day(&mut desk);
+    assert!(!desk.sidecar.ahead && desk.sidecar.apart);
+    assert!(desk.write("w", b"theirs and mine", OriginStep::Later).io.is_ok());
+    desk.dont_save("w");
+    assert_eq!((desk.book("w"), desk.file()), (b"theirs and mine".to_vec(), b"saved".to_vec()));
+    assert!(desk.write("w", b"all of it", OriginStep::Write).io.is_ok());
+    assert_eq!(desk.file(), b"all of it", "the person saved");
+}
+
+/// The disk is full at one of the writes of a Save that finds the workbook of another device: `own.xlsx` and `own.json`. The window goes on
+/// under the new id in every case, so nothing else can be opened under it.
 #[test]
 fn a_full_disk_while_the_workbooks_part_loses_nothing() {
-    for room in 0..4 {
+    for room in 0..3 {
         let desk = Desk::new("full");
         assert!(desk.write("w", b"mine", OriginStep::Write).io.is_ok());
         desk.elsewhere("w", b"theirs");
         desk.drive.room.store(room, Ordering::SeqCst);
         let posted = desk.write("w", b"mine and more", OriginStep::Write);
-        assert_eq!(posted.io.is_ok(), room == 3, "room for {room}");
+        assert_eq!(posted.io.is_ok(), room == 2, "room for {room}");
         let (own, _) = posted.own.expect("the window has its new id also when the write failed");
         desk.drive.room.store(usize::MAX, Ordering::SeqCst);
         // "Don't Save" leaves what is here, unless the file has it
         assert!(desk.write(&own, b"typed since", OriginStep::Later).io.is_ok());
         desk.dont_save(&own);
-        let expected: &[u8] = if room == 3 { b"mine and more" } else { b"typed since" };
+        let expected: &[u8] = if room == 2 { b"mine and more" } else { b"typed since" };
         assert_eq!(desk.book(&own), expected, "room for {room}");
         assert!(desk.write(&own, b"the last", OriginStep::Write).io.is_ok(), "room for {room}: no other app changed the file");
         assert_eq!((desk.file(), desk.book(&own)), (b"the last".to_vec(), b"the last".to_vec()));
@@ -648,15 +714,21 @@ fn a_full_disk_while_the_workbooks_part_loses_nothing() {
     }
 }
 
+/// What this computer knows of the file cannot be written: the Save says so, and the next one goes on. The file is not taken for one that
+/// another app changed.
 #[test]
-fn a_file_this_app_wrote_is_no_change_of_another_app_when_the_disk_was_full_after_it() {
-    let desk = Desk::new("full-after");
+fn a_save_goes_on_after_the_word_about_its_file_could_not_be_written() {
+    let desk = Desk::new("no-word");
     assert!(desk.write("w", b"one", OriginStep::Write).io.is_ok());
-    // room for the workbook and its sidecar, not for the word that the file has it too
-    desk.drive.room.store(2, Ordering::SeqCst);
+    let word = desk.root.join("data").join(".azlin").join("opened-from");
+    let away = desk.root.join("away");
+    std::fs::rename(&word, &away).unwrap();
+    std::fs::write(&word, b"a file in the place of the folder").unwrap();
     assert!(desk.write("w", b"two", OriginStep::Write).io.is_err_and(|e| !e.kept));
-    assert_eq!(desk.file(), b"two");
-    desk.drive.room.store(usize::MAX, Ordering::SeqCst);
+    assert_eq!((desk.book("w"), desk.file()), (b"two".to_vec(), b"one".to_vec()));
+    std::fs::remove_file(&word).unwrap();
+    std::fs::rename(&away, &word).unwrap();
+    assert!(desk.stored("w").apart, "the word is about the workbook before this one");
     assert!(desk.write("w", b"three", OriginStep::Write).io.is_ok());
     assert_eq!((desk.file(), desk.stored("w").ahead), (b"three".to_vec(), false));
 }
