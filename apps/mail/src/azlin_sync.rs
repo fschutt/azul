@@ -3771,9 +3771,9 @@ mod tests {
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
             said[0].starts_with(
-                "The Azlin drive no longer lists 1 message you have, and it was left in its folder because the clock of this computer says"
+                "1 message is gone from the Azlin drive. It stays in its folder for now, because the clock of this computer says"
             ) && said[0].contains("more than a year after the last Send/Receive")
-                && said[0].ends_with("and it is kept on this computer for 90 days."),
+                && said[0].ends_with("this computer keeps it for 90 days."),
             "{said:?}"
         );
         let _language = azul_appkit::l10n::set_locale("de-DE");

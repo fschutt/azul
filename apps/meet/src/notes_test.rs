@@ -73,7 +73,9 @@ fn without_a_model_the_notes_are_key_sentences_and_say_so() {
     assert!(out.markdown.contains("## Tasks\n\n- Sam: I will send the budget to finance by Monday"));
     assert!(out.markdown.contains("## Open questions\n\n- Dana: Who is going to take care of the translations for the website?"));
     assert!(out.markdown.contains("## Links from the chat\n\n- https://example.org/plan.pdf\n- https://example.org/notes\n"));
-    assert!(out.markdown.trim_end().ends_with("_Key sentences extracted without AI generation._"));
+    let footer = azul_appkit::l10n::t("ai-summary-footer-extractive");
+    assert!(out.markdown.trim_end().ends_with(&format!("_{footer}_")), "{}", out.markdown);
+    assert!(footer.contains("without AI"), "{footer}");
     // the chat's link was found once, with no comma and no bracket
     assert_eq!(out.markdown.matches("https://example.org/plan.pdf").count(), 1);
 }
@@ -100,7 +102,7 @@ fn a_model_that_fails_leaves_the_key_sentences_and_the_reason() {
         let out = write("Launch", TRANSCRIPT, None, Writer::Model(&mut fake), &Limits::DEFAULT, &never, &mut |_| {}).unwrap();
         assert_eq!(out.source, Source::Extractive);
         assert_eq!(out.model_error, Some(key));
-        assert!(out.markdown.contains("Key sentences extracted without AI generation"));
+        assert!(out.markdown.contains(&azul_appkit::l10n::t("ai-summary-footer-extractive")), "{}", out.markdown);
         assert!(out.markdown.contains("- Dana: We will ship"));
     }
 }
@@ -138,7 +140,8 @@ fn the_german_notes_have_german_headings_and_footer() {
     let out = write("Start", TRANSCRIPT, None, Writer::KeySentences, &Limits::DEFAULT, &never, &mut |_| {}).unwrap();
     assert!(out.markdown.contains("## Entscheidungen"), "{}", out.markdown);
     assert!(out.markdown.contains("## Aufgaben"));
-    assert!(out.markdown.contains("ohne KI-Umformulierung"));
+    let footer = azul_appkit::l10n::t("ai-summary-footer-extractive");
+    assert!(out.markdown.contains(&footer) && footer.contains("ohne KI"), "{footer}: {}", out.markdown);
 }
 
 #[test]
