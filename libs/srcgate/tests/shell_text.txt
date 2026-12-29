@@ -114,9 +114,6 @@
 1 scripts/ci/ios_smoke.sh | SH057
 1 scripts/e2e_language_matrix.sh | SH057
 1 scripts/mesh_bed/bed.sh | SH056
-1 scripts/mesh_bed/mesh_app.py | SH054
-1 scripts/mesh_bed/mesh_azci.py | SH054
-2 scripts/mesh_bed/mesh_proxy.py | SH054
 1 scripts/native_optionals_smoke.sh | SH057
 1 scripts/rewrite_api_docs.py | SH058
 1 scripts/run_install_steps.py | SH059: stays

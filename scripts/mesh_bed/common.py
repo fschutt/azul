@@ -40,6 +40,17 @@ def ssh_args(node, port=SSH):
             "-o", "ConnectTimeout=15", "-o", "ControlMaster=auto", "-o", "ControlPersist=600", "-o", f"ControlPath={MUX}/{node}-{port}", "-p", str(port), LO[node]]
 
 
+PUT = 'IFS= read -r at && at=$HOME/$at && mkdir -p "$(dirname "$at")" && cat > "$at.new" && chmod 755 "$at.new" && mv "$at.new" "$at"'
+
+
+def put(node, source, target, timeout=300):
+    """The file `source` as a program on a server. `target` is its name below the home folder there: it is the first line of the input, and never in the text of the shell."""
+    with open(source, "rb") as f:
+        body = f.read()
+    r = subprocess.run(ssh_args(node) + [PUT], input=target.encode() + b"\n" + body, capture_output=True, timeout=timeout)
+    assert r.returncode == 0, r.stderr.decode(errors="replace")
+
+
 def on(node, script, timeout=300, port=SSH):
     """A bash script on a server, over the wire of the bed (its ssh port takes no fault). (exit code, stdout, stderr)."""
     return sh(ssh_args(node, port) + ["export XDG_RUNTIME_DIR=/run/user/$(id -u); cd ~/mesh-bed; " + script], timeout)
