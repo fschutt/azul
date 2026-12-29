@@ -864,6 +864,10 @@ pub struct ChatRoom {
     retry_at: u64,
     failures: u32,
     clock_offset: i64,
+    /// This device's clock when the room was last given the time (ms); none before that.
+    device_now: Option<u64>,
+    /// The date that the last record got here that was dated ahead of time ([`ChatRoom::date_of`]).
+    last_arrival: u64,
     last_record_ts: u64,
     /// The sizes the service holds a request to; the defaults until its answer lists its own.
     limits: ServiceLimits,
@@ -963,6 +967,8 @@ impl ChatRoom {
             retry_at: 0,
             failures: 0,
             clock_offset: 0,
+            device_now: None,
+            last_arrival: 0,
             last_record_ts: 0,
             limits: ServiceLimits::default(),
             message_v3: false,
@@ -1310,6 +1316,22 @@ impl ChatRoom {
         (now_ms as i64).saturating_add(self.clock_offset).max(0) as u64
     }
 
+    /// The date of a record whose writer dated it `written`: that one, unless it is still to come. Then the record is dated when it
+    /// arrived here, each one after the one before it, so that several keep their order.
+    ///
+    /// "Now" is the later one of this device's clock and the service's: a service that names a wrong time does not date messages back.
+    fn date_of(&mut self, written: u64) -> u64 {
+        let Some(here) = self.device_now else {
+            return written;
+        };
+        let now = here.max(self.server_now(here));
+        if written <= now.saturating_add(crate::limits::AHEAD_MS) {
+            return written;
+        }
+        self.last_arrival = now.max(self.last_arrival.saturating_add(1));
+        self.last_arrival
+    }
+
     /// The member whose device signed this iroh announcement, when one did.
     #[must_use]
     pub fn verify_peer(
@@ -1538,8 +1560,13 @@ impl ChatRoom {
 
     /// A record from a peer, through the checks a synced message goes through: listed (unnumbered
     /// until the Worker's copy numbers it), waiting for its key, or counted unreadable. With
-    /// whether it was new here (a peer passes on only what was new to it).
-    pub fn take_record(&mut self, me: &Identity, record: ChatRecord) -> (Changes, bool) {
+    /// whether it was new here (a peer passes on only what was new to it). `now_ms` is this device's clock.
+    pub fn take_record_at(&mut self, me: &Identity, record: ChatRecord, now_ms: u64) -> (Changes, bool) {
+        self.device_now = Some(now_ms);
+        self.take_record(me, record)
+    }
+
+    fn take_record(&mut self, me: &Identity, record: ChatRecord) -> (Changes, bool) {
         let mut changes = Changes::default();
         if record.room != self.room || self.knows(&record.id, &record.sender, &record.key_id) {
             return (changes, false);
@@ -1758,6 +1785,7 @@ impl ChatRoom {
     /// state as after `next_call`: the key is the one in flight, so no other request goes out
     /// until the answer comes or the request is given up on.
     pub fn next_work(&mut self, me: &Identity, now_ms: u64, sync_every_ms: u64, defer: bool) -> Option<Work> {
+        self.device_now = Some(now_ms);
         if let Some(at) = self.in_flight.as_ref().map(|(_, at)| *at) {
             if now_ms.saturating_sub(at) < STUCK_MS {
                 return None;
@@ -2471,6 +2499,7 @@ impl ChatRoom {
 
     fn set_clock(&mut self, server_now: u64, now_ms: u64) {
         self.clock_offset = server_now as i64 - now_ms as i64;
+        self.device_now = Some(now_ms);
     }
 
     /// A request failed: again later; `why` for the window (a key of AzMeet's resources, or
@@ -3145,8 +3174,9 @@ impl ChatRoom {
         // A copy of it that waits for another key waits for nothing now.
         self.waiting.retain(|(w, _)| w.id != m.id || w.sender != m.sender);
         let mine = m.sender == me.device();
+        let ts = self.date_of(plain.ts);
         self.hold(
-            plain.ts,
+            ts,
             ChatRecord {
                 room: self.room.clone(),
                 id: m.id.clone(),
@@ -3165,6 +3195,7 @@ impl ChatRoom {
             mine,
             entry: Entry {
                 name: clean_name(&plain.name),
+                ts,
                 ..plain
             },
         };
@@ -3256,6 +3287,10 @@ mod chatroom_key_job_test;
 #[cfg(test)]
 #[path = "chatroom_message_v3_test.rs"]
 mod chatroom_message_v3_test;
+
+#[cfg(test)]
+#[path = "chatroom_date_test.rs"]
+mod chatroom_date_test;
 
 #[cfg(test)]
 #[path = "chatroom_requeue_test.rs"]

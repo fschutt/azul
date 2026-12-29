@@ -95,11 +95,12 @@ pub(crate) fn on_record(s: &mut MeetState, endpoint: &IrohEndpoint, conn: u64, r
         return false;
     }
     let room = record.room.clone();
+    let now = crate::data_tree::wall_ms();
     let (changes, new) = {
         let (Some(me), Some(chat)) = (s.identity.as_ref(), s.chats.get_mut(&room)) else {
             return false;
         };
-        chat.take_record(me, record.clone())
+        chat.take_record_at(me, record.clone(), now)
     };
     for m in &changes.arrived {
         println!("AZMEET_PEER_CHAT {}: {}", member_name(&m.name), azul_appkit::said::words(&m.text));

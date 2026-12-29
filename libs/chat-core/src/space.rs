@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use azul_room_core::{crypto::is_id, entry::Kind};
+use azul_room_core::{crypto::is_id, entry::Kind, limits::AHEAD_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::limits::{MAX_SPACES, MAX_TEAMS};
@@ -104,7 +104,24 @@ pub struct Team {
     pub voice: Vec<Voice>,
 }
 
+/// What became of a read marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Moved,
+    Stays,
+}
+
 impl Space {
+    /// Moves the read marker to `end` ([`crate::log::Log::marker_at_end`]): forward, and back only from a time that is still to come.
+    pub fn read_to(&mut self, end: Marker, now_ms: u64) -> Mark {
+        let forward = (end.ts, end.id.as_str()) > (self.read.ts, self.read.id.as_str());
+        if !forward && self.read.ts <= now_ms.saturating_add(AHEAD_MS) {
+            return Mark::Stays;
+        }
+        self.read = end;
+        Mark::Moved
+    }
+
     /// `records` are of this conversation: the newest message or call among them is what the list is ordered by (a reaction, a picture of a
     /// person and what a conversation says of itself are none).
     pub fn heard<'a>(&mut self, records: impl IntoIterator<Item = &'a Record>) {
