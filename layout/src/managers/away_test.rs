@@ -259,16 +259,43 @@ fn a_sign_in_that_takes_too_long_holds_nothing_any_more() {
     );
 }
 
-/// The fingerprint, while the app still waits for a sign-in that nobody finished: that question ends as every other one.
+/// The fingerprint or a file dialog, while the app still waits for a sign-in that nobody finished: they end as every other one, also
+/// when the time of the sign-in runs out while they are open.
 #[test]
-fn a_forgotten_sign_in_makes_no_absence_of_a_question() {
+fn a_forgotten_sign_in_makes_no_absence_of_a_question_or_a_dialog() {
     let clock = Clock::new();
-    let mut watch = at_work(&clock, InFront::ThisProgram);
-    watch.sign_in_begins(clock.at(0));
-    watch.look(look(PAGE, true, InFront::ThisProgram), clock.at(200));
-    watch.question_opens();
-    watch.look(look(PAGE, false, InFront::AnotherProgram), clock.at(201));
-    watch.question_closes(clock.at(220));
-    watch.look(look(PAGE, true, InFront::ThisProgram), clock.at(220));
-    assert_eq!(watch.length(clock.at(230)), Duration::ZERO);
+    for opens in [110, 201] {
+        let mut watch = at_work(&clock, InFront::ThisProgram);
+        watch.sign_in_begins(clock.at(0));
+        watch.look(look(PAGE, true, InFront::ThisProgram), clock.at(10));
+        watch.question_opens();
+        watch.look(look(PAGE, false, InFront::AnotherProgram), clock.at(opens));
+        watch.question_closes(clock.at(opens + 20));
+        watch.look(look(PAGE, true, InFront::ThisProgram), clock.at(opens + 20));
+        assert_eq!(
+            watch.length(clock.at(opens + 30)),
+            Duration::ZERO,
+            "question at {opens}"
+        );
+
+        let mut watch = at_work(&clock, InFront::ThisProgram);
+        watch.sign_in_begins(clock.at(0));
+        watch.look(look(PAGE, true, InFront::ThisProgram), clock.at(10));
+        let open = Look {
+            dialog: ForeignDialog::Open,
+            ..look(PAGE, false, InFront::AnotherProgram)
+        };
+        watch.look(open, clock.at(opens));
+        // closed, and the focus is not back yet
+        watch.look(
+            look(PAGE, false, InFront::AnotherProgram),
+            clock.at(opens + 20),
+        );
+        watch.look(look(PAGE, true, InFront::ThisProgram), clock.at(opens + 20));
+        assert_eq!(
+            watch.length(clock.at(opens + 30)),
+            Duration::ZERO,
+            "dialog at {opens}"
+        );
+    }
 }

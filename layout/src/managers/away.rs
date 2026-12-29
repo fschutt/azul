@@ -38,6 +38,16 @@ pub enum ForeignDialog {
     None,
 }
 
+/// What kept an absence from beginning when it would have begun.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum HeldBy {
+    /// A question of the system or a dialog: when it closes, the person was at the app all the time.
+    #[default]
+    Question,
+    /// A sign-in in the browser alone: when it takes too long, the person was away since the browser came to the front.
+    SignIn,
+}
+
 /// What one window of the app sees when it looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Look {
@@ -68,6 +78,8 @@ pub struct AwayWatch {
     since: Option<Moment>,
     /// Since when he would be, without the question or the dialog that is open.
     held: Option<Moment>,
+    /// What it was at that moment.
+    held_by: HeldBy,
     /// The length of the last absence, once it is over. None is left when the focus goes the next time.
     last: Duration,
 }
@@ -152,12 +164,19 @@ impl AwayWatch {
             }
             return;
         }
-        let is_held =
-            self.questions > 0 || self.dialog == ForeignDialog::Open || self.is_signing_in(now);
+        let asks = self.questions > 0 || self.dialog == ForeignDialog::Open;
+        let is_held = asks || self.is_signing_in(now);
         if !self.was_here || self.since.is_some() {
             return;
         }
         let began = if is_held {
+            if self.held.is_none() {
+                self.held_by = if asks {
+                    HeldBy::Question
+                } else {
+                    HeldBy::SignIn
+                };
+            }
             let held = *self.held.get_or_insert(now);
             if held.until(&now) <= MOST_HELD {
                 return;
@@ -166,7 +185,7 @@ impl AwayWatch {
         } else {
             // a sign-in that took too long, or the end of a question
             self.held
-                .filter(|held| self.is_signing_in(*held))
+                .filter(|held| self.held_by == HeldBy::SignIn && self.is_signing_in(*held))
                 .unwrap_or(now)
         };
         self.held = None;
