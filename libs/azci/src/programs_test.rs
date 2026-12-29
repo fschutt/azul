@@ -3,8 +3,9 @@ use std::{collections::BTreeSet, fs, path::Path};
 /// Every program of the host that the source starts by its name or by its whole path, and what it does there. A program that is started by a variable
 /// (the compiler, the engine, the program of a step) is read from its own configuration. A new name is a decision, so it is added here
 /// with its reason.
-static PROGRAMS: [(&str, &str); 32] = [
+static PROGRAMS: [(&str, &str); 33] = [
     ("/usr/bin/osascript", "shows a desktop notice on macOS"),
+    ("/usr/bin/setpriv", "asks the copy of azci that makes boxes for its version, as a user who can do nothing"),
     ("/usr/sbin/sysctl", "tells whether azci is emulated on a Mac node (sysctl.proc_translated)"),
     ("bash", "runs the script of a step and of a regress case"),
     ("cmd", "runs a hook command on a Windows node"),
@@ -42,7 +43,12 @@ static PROGRAMS: [(&str, &str); 32] = [
 /// text after the closing quote starts with the second part. `ask("ps", &[..])` of the metrics and of the memory read, `ask(&["ufw", ..])`
 /// of the firewall and of the lingering check, `argv(&["systemctl", ..])`, `tolerant(&["netsh", ..])` and `step(&["ufw", ..])` of the steps
 /// that change a firewall, `vec!["launchctl".into(), ..]` of the service commands, `shown_by("notify-send", ..)` of a desktop notice.
-static FORMS: [(&str, &str); 11] = [
+/// The programs that libs/run-program starts are a `Program::file("...")` or `Program::on_path("...")` of it, also under another name.
+static FORMS: [(&str, &str); 15] = [
+    ("::file(\"", ""),
+    ("::on_path(\"", ""),
+    ("::usual(\"", ""),
+    ("::named(\"", ""),
     ("Command::new(\"", ""),
     ("shown_by(\"", ""),
     ("download_with(\"", ""),
