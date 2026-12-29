@@ -15,6 +15,8 @@ use std::{
     process::Command,
 };
 
+use azul_layout::own_folder::NewFolder;
+
 use super::{
     lift_settings::WebLiftSettings,
     symbol_table::{self, FnClass as SymFnClass},
@@ -681,9 +683,13 @@ pub struct RemillTranspiler {
     llvm_link: Option<PathBuf>,
     /// Resolved path to `wasm-ld` (ships with `lld`, not `llvm`).
     wasm_ld: Option<PathBuf>,
-    /// Output scratch directory; defaults to
-    /// `$TMPDIR/azul-web-transpiler-<pid>`. Created on first lift call.
+    /// The folder for the files of this transpiler, new and for this user only:
+    /// `$TMPDIR/azul-web-transpiler-<random word>`.
     scratch_dir: PathBuf,
+    /// Why the system made no scratch folder. Each lift then ends with this sentence.
+    scratch_refused: Option<String>,
+    /// Where lifted code is kept between two runs ([`lift_cache_root`]).
+    lift_cache: Option<PathBuf>,
     /// Per-`(canonical_addr, export_as)` cache of produced `.o` files so shared transitive
     /// dependencies lift once; keyed with `export_as` because roots export `callback` while
     /// dependencies export `__az_dep_<addr>`.
@@ -703,9 +709,12 @@ impl RemillTranspiler {
     /// When `settings.keep_scratch` (`AZ_REMILL_KEEP_SCRATCH=1`) is false, per-function
     /// intermediate files are deleted on drop.
     pub fn new(settings: WebLiftSettings) -> Self {
-        let scratch_dir = settings
-            .temp_dir
-            .join(format!("azul-web-transpiler-{}", std::process::id()));
+        let scratch = NewFolder::below(&settings.temp_dir, "azul-web-transpiler-");
+        let (scratch_dir, scratch_refused) = match scratch {
+            Ok(folder) => (folder.keep(), None),
+            // the system refuses each path with a NUL byte: a write that asks before `scratch_ready` fails too
+            Err(refused) => (PathBuf::from("\0"), Some(refused.to_string())),
+        };
         Self {
             remill_lift: discover_remill_lift(&settings),
             llc: discover_llc(&settings),
@@ -713,9 +722,22 @@ impl RemillTranspiler {
             llvm_link: discover_llvm_link(&settings),
             wasm_ld: discover_wasm_ld(&settings),
             scratch_dir,
+            scratch_refused,
+            lift_cache: lift_cache_root(&settings),
             object_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             engine_fingerprint: engine_fingerprint(&settings),
             settings,
+        }
+    }
+
+    /// An error for `fn_name` if there is no scratch folder.
+    fn scratch_ready(&self, fn_name: &str) -> Result<(), TranspileError> {
+        match &self.scratch_refused {
+            None => Ok(()),
+            Some(why) => Err(TranspileError {
+                fn_name: fn_name.to_string(),
+                reason: format!("no folder for the files of the lift: {why}"),
+            }),
         }
     }
 
@@ -815,10 +837,7 @@ impl RemillTranspiler {
         lift_addr: u64,
     ) -> Result<String, TranspileError> {
         let use_native = self.use_native_remill();
-        std::fs::create_dir_all(&self.scratch_dir).map_err(|e| TranspileError {
-            fn_name: fn_name.to_string(),
-            reason: format!("scratch dir: {e}"),
-        })?;
+        self.scratch_ready(fn_name)?;
         // SAFETY: caller asserts (fn_addr, fn_size) cover live .text
         // bytes (typically derived from the SymbolTable's exact
         // `next_symbol_addr - this_addr` slice).
@@ -838,27 +857,19 @@ impl RemillTranspiler {
         // Opt-in exact-bytes IR cache (`AZ_LIFT_CACHE=1`, subprocess path only).
         // Off by default because the key hashes post-rewrite machine bytes, `lift_addr`, and
         // `LIFT_CACHE_VERSION` without capturing LLVM/azul source revisions.
-        let cache_path = if !use_native && self.settings.lift_cache {
-            Some(lift_cache_path(
-                &self.settings,
-                self.engine_fingerprint,
-                &bytes,
-                lift_addr,
-            ))
-        } else {
-            None
-        };
+        let cache_dir = self.lift_cache.as_deref().filter(|_| !use_native);
+        let cache_path =
+            cache_dir.map(|dir| lift_cache_path(dir, self.engine_fingerprint, &bytes, lift_addr));
         // Relocation-canonical cache (checked before exact-bytes): survives rebuilds/rebases
         // via manifest-driven address translation; falls through on any translation failure.
         #[cfg(target_arch = "x86_64")]
-        let reloc_canon = if cache_path.is_some() {
-            reloc_canonicalize(&bytes, lift_addr, fn_addr, symbol_table::get())
-        } else {
-            None
-        };
+        let reloc_canon = cache_dir.and_then(|dir| {
+            let canon = reloc_canonicalize(&bytes, lift_addr, fn_addr, symbol_table::get())?;
+            Some((dir, canon))
+        });
         #[cfg(target_arch = "x86_64")]
-        if let Some(ref rc) = reloc_canon {
-            let (irp, mp) = reloc_cache_paths(&self.settings, self.engine_fingerprint, rc, fn_size);
+        if let Some((dir, ref rc)) = reloc_canon {
+            let (irp, mp) = reloc_cache_paths(dir, self.engine_fingerprint, rc, fn_size);
             if let (Ok(ir), Ok(man)) = (std::fs::read_to_string(&irp), std::fs::read_to_string(&mp))
             {
                 if let Some(translated) =
@@ -941,15 +952,12 @@ impl RemillTranspiler {
         let ir = self.lift_fn_fresh(fn_name, fn_addr, &bytes, lift_addr, &lifted_ir_path)?;
         // Store the freshly-lifted IR in the on-disk cache for future runs.
         if let Some(ref cp) = cache_path {
-            if let Some(parent) = cp.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
             let _ = std::fs::write(cp, &ir);
         }
         // Also populate the relocation-canonical cache using a second probe lift at another
         // address so address-derived tokens are identified by diffing without heuristics.
         #[cfg(target_arch = "x86_64")]
-        if let Some(ref rc) = reloc_canon {
+        if let Some((dir, ref rc)) = reloc_canon {
             let probe_addr = lift_addr.wrapping_add(0x4000_0000);
             let probe_path = self.scratch_dir.join(format!("{}.probe.ll", stem));
             if let Ok(probe_ir) =
@@ -965,11 +973,7 @@ impl RemillTranspiler {
                     fn_addr,
                     symbol_table::get(),
                 ) {
-                    let (irp, mp) =
-                        reloc_cache_paths(&self.settings, self.engine_fingerprint, rc, fn_size);
-                    if let Some(parent) = irp.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
+                    let (irp, mp) = reloc_cache_paths(dir, self.engine_fingerprint, rc, fn_size);
                     let _ = std::fs::write(&irp, &ir);
                     let _ = std::fs::write(&mp, manifest);
                 }
@@ -1058,10 +1062,7 @@ impl RemillTranspiler {
         } else {
             Some(self.tools(fn_name)?)
         };
-        std::fs::create_dir_all(&self.scratch_dir).map_err(|e| TranspileError {
-            fn_name: fn_name.to_string(),
-            reason: format!("scratch dir: {e}"),
-        })?;
+        self.scratch_ready(fn_name)?;
         // Stem scratch paths on `export_as` rather than `fn_name` because distinct canonical
         // addresses (e.g. monomorphized generics) can share one symbol name and otherwise overwrite
         // each other's `.o` files.
@@ -1174,6 +1175,7 @@ impl RemillTranspiler {
         // Reuse cached `.o` when `(patched_ir, helper_ir)` is byte-identical across walks.
         let obj_cache_file = obj_cache_path(
             &self.settings,
+            self.lift_cache.as_deref(),
             self.engine_fingerprint,
             &patched_ir,
             &helper_ir,
@@ -5143,10 +5145,7 @@ impl Transpiler for RemillTranspiler {
             });
         }
         let tools = self.tools("azul-mini")?;
-        std::fs::create_dir_all(&self.scratch_dir).map_err(|e| TranspileError {
-            fn_name: "azul-mini".into(),
-            reason: format!("scratch dir: {e}"),
-        })?;
+        self.scratch_ready("azul-mini")?;
 
         let mut object_paths: Vec<PathBuf> = Vec::with_capacity(functions.len());
         let mut exports: Vec<String> = Vec::with_capacity(functions.len());
@@ -5262,12 +5261,9 @@ impl Transpiler for RemillTranspiler {
             });
         }
 
-        // Ensure scratch dir exists before `emit_bump_helpers_object`, then bundle the
+        // `emit_bump_helpers_object` writes into the scratch folder. Then bundle the
         // snapshot/reset helpers (`@0x40020`) via `extra_objects` and `extra_exports_passthrough`.
-        std::fs::create_dir_all(&self.scratch_dir).map_err(|e| TranspileError {
-            fn_name: "azul-mini".into(),
-            reason: format!("scratch dir: {e}"),
-        })?;
+        self.scratch_ready("azul-mini")?;
         let bump_obj_path = self.emit_bump_helpers_object()?;
 
         // Cap mini-wasm transitive closure at 4096 functions to accommodate cascade and layout deps.
@@ -5380,10 +5376,7 @@ impl RemillTranspiler {
         raw_lifted_ir: &str,
         tag_with_alwaysinline_all: bool,
     ) -> Result<(String, String), TranspileError> {
-        std::fs::create_dir_all(&self.scratch_dir).map_err(|e| TranspileError {
-            fn_name: fn_name.to_string(),
-            reason: format!("scratch dir: {e}"),
-        })?;
+        self.scratch_ready(fn_name)?;
         let stem = sanitize_filename(export_as);
         let _ = std::fs::write(
             self.scratch_dir.join(format!(
@@ -6113,6 +6106,7 @@ pub fn preflight_report(settings: &WebLiftSettings) {
 /// Returns `None` when caching is disabled or per-function diagnostics are active.
 fn obj_cache_path(
     settings: &WebLiftSettings,
+    cache_dir: Option<&Path>,
     engine_fp: u64,
     patched_ir: &str,
     helper_ir: &str,
@@ -6120,9 +6114,7 @@ fn obj_cache_path(
     stem: &str,
     use_native: bool,
 ) -> Option<PathBuf> {
-    if !settings.lift_cache || settings.no_lift_cache {
-        return None;
-    }
+    let dir = cache_dir?;
     // AZ_WRITE_TRACE, AZ_READ_TRACE, AZ_REG_TRACE, AZ_LOG_SELFLOOP_VAL, AZ_LOG_STORES,
     // AZ_TAG_UNREACHABLE, AZ_FUEL: a fn one of them matches is instrumented, never cached.
     for t in settings.instrumentation_targets().into_iter().flatten() {
@@ -6163,32 +6155,38 @@ fn obj_cache_path(
             settings.full_cs_restore as u8,
         ],
     );
-    let dir = lift_cache_root(settings);
-    let _ = std::fs::create_dir_all(&dir);
     Some(dir.join(format!(
         "{:016x}_v{}_e{:x}.o",
         h, LIFT_CACHE_VERSION, engine_fp,
     )))
 }
 
-/// Root directory for on-disk lift caches (`AZ_LIFT_CACHE_DIR`, defaulting to `$TMPDIR/az-lift-cache`).
-fn lift_cache_root(settings: &WebLiftSettings) -> PathBuf {
-    match &settings.lift_cache_dir {
-        Some(p) => p.clone(),
-        None => settings.temp_dir.join("az-lift-cache"),
+/// The folder where lifted code is kept between two runs (`AZ_LIFT_CACHE=1`): the one that `AZ_LIFT_CACHE_DIR` names, else `azul-lift` in
+/// the cache folder of this user. What lies in it goes into the built page, so a folder that belongs to another user is not taken: the
+/// answer is `None`, and each function is lifted again.
+fn lift_cache_root(settings: &WebLiftSettings) -> Option<PathBuf> {
+    if !settings.lift_cache || settings.no_lift_cache {
+        return None;
+    }
+    let folder = match &settings.lift_cache_dir {
+        Some(named) => std::fs::create_dir_all(named)
+            .map(|()| named.clone())
+            .map_err(|e| format!("{}: {e}", named.display())),
+        None => azul_layout::own_folder::cache("lift").map_err(|refused| refused.to_string()),
+    };
+    match folder {
+        Ok(folder) => Some(folder),
+        Err(why) => {
+            eprintln!("[azul-web] lifted code is not kept for the next run: {why}");
+            None
+        }
     }
 }
 
 /// Exact-bytes on-disk cache path for `lift_fn` raw IR (keyed by rewritten bytes, synth
 /// `lift_addr`, cache version, and engine fingerprint; clear via `AZ_LIFT_CACHE_CLEAR=1`,
 /// disable via `AZ_NO_LIFT_CACHE=1`).
-fn lift_cache_path(
-    settings: &WebLiftSettings,
-    engine_fp: u64,
-    rewritten_bytes: &[u8],
-    lift_addr: u64,
-) -> PathBuf {
-    let dir = lift_cache_root(settings);
+fn lift_cache_path(dir: &Path, engine_fp: u64, rewritten_bytes: &[u8], lift_addr: u64) -> PathBuf {
     let key = format!(
         "{}_{:x}_v{}_e{:x}",
         super::fnv1a64_hex(rewritten_bytes),
@@ -6372,12 +6370,11 @@ fn reloc_canonicalize(
 /// lift address is deliberately NOT part of the key.
 #[cfg(target_arch = "x86_64")]
 fn reloc_cache_paths(
-    settings: &WebLiftSettings,
+    dir: &Path,
     engine_fp: u64,
     canon: &RelocCanon,
     fn_size: usize,
 ) -> (PathBuf, PathBuf) {
-    let dir = lift_cache_root(settings);
     let mut idents = String::new();
     for s in &canon.sites {
         idents.push_str(&s.ident);

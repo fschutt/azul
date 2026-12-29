@@ -183,8 +183,8 @@ use xmlwriter as _;
 // SIMD paths build (see the `jpeg` feature in Cargo.toml); the default features have `jpeg` now.
 #[cfg(feature = "jpeg")]
 use zune_jpeg as _;
-// `libc`: the probe feature's rusage/dladdr calls exist on unix only.
-#[cfg(all(feature = "probe", not(unix)))]
+// `libc`: the probe feature's rusage/dladdr calls and the owner check of `own_folder` exist on unix only.
+#[cfg(all(any(feature = "std", feature = "probe"), not(unix)))]
 use libc as _;
 
 /// Web-lift diagnostic marker: a volatile store of `val` to the absolute wasm
@@ -273,6 +273,9 @@ pub mod image;
 /// Image scaling lives in core (`RawImage::thumbnail` needs it); re-exported
 /// here so `azul_layout::image_scale::*` keeps working.
 pub use azul_core::image_scale;
+/// Folders that only this user can open: a cache that stays, and a new folder for one run.
+#[cfg(feature = "std")]
+pub mod own_folder;
 /// The ACTION JOURNAL: a bounded breadcrumb trail of dispatched callbacks,
 /// for problem reports and crash dumps. Off until enabled.
 #[cfg(feature = "std")]

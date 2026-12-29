@@ -3637,19 +3637,6 @@ fn data_home_in(platform: &crate::settings::PlatformEnv) -> Option<PathBuf> {
     )
 }
 
-/// Platform data directory for the updater's state
-/// (`update-state.json` + the staging area), keyed by app name, under the platform variables
-/// `platform` (the app's environment, read once at its start). Falls back to the shared
-/// temporary folder when the platform's folder is not set: fine for what is only a convenience
-/// (the problem reports), NOT for the marks that refuse a rollback or the staged update - see
-/// [`private_state_dir`].
-#[must_use]
-pub fn default_state_dir(platform: &crate::settings::PlatformEnv, app_name: &str) -> PathBuf {
-    data_home_in(platform)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(app_name)
-}
-
 /// The updater's state folder in the user's OWN data folder, or the reason there is none. The
 /// shared temporary folder is never a fallback: another user of the computer can make
 /// `/tmp/<app>` first, and the marks and the staged update in it would be theirs to choose

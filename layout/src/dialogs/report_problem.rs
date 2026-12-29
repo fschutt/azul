@@ -431,10 +431,10 @@ fn deliver(
 
 /// Disk fallback: `{data_dir}/{app}/problem-reports/report-<unix>[.-]*`.
 fn save_to_disk(env: &crate::appenv::AppEnv, attachments: &[(String, Vec<u8>)]) -> ReportStatus {
-    let dir = report_dir(&env.platform, &env.app_name);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return ReportStatus::Failed(format!("cannot create {}: {e}", dir.display()));
-    }
+    let dir = match folder_for_a_report(env) {
+        Ok(dir) => dir,
+        Err(e) => return ReportStatus::Failed(format!("cannot save the report: {e}")),
+    };
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -447,18 +447,35 @@ fn save_to_disk(env: &crate::appenv::AppEnv, attachments: &[(String, Vec<u8>)]) 
     ReportStatus::Done(format!("Report saved to {}.", dir.display()))
 }
 
+/// The folder a report is written into, for this user only: [`report_dir`], or a new folder with a
+/// random name in the folder for temporary files. The dialog shows the person which one it is.
+fn folder_for_a_report(
+    env: &crate::appenv::AppEnv,
+) -> Result<std::path::PathBuf, crate::own_folder::Refused> {
+    use crate::own_folder::{private, NewFolder};
+    match report_dir(&env.platform, &env.app_name) {
+        Some(dir) => private(&dir).map(|()| dir),
+        None => NewFolder::in_temp("azul-problem-report-").map(NewFolder::keep),
+    }
+}
+
 /// Where disk-fallback reports go (public so apps can point users at it): under the user's data
-/// folder as `platform` (the environment the app read once at its start) names it.
+/// folder as `platform` (the environment the app read once at its start) names it. `None` if it
+/// names none, and in a build without the updater, which is what reads it.
 #[must_use]
-pub fn report_dir(platform: &crate::settings::PlatformEnv, app_name: &str) -> std::path::PathBuf {
+pub fn report_dir(
+    platform: &crate::settings::PlatformEnv,
+    app_name: &str,
+) -> Option<std::path::PathBuf> {
     #[cfg(feature = "updater")]
     {
-        crate::updater::default_state_dir(platform, app_name).join("problem-reports")
+        let of_the_app = crate::updater::private_state_dir(platform, app_name).ok()?;
+        Some(of_the_app.join("problem-reports"))
     }
     #[cfg(not(feature = "updater"))]
     {
-        let _ = platform;
-        std::env::temp_dir().join(app_name).join("problem-reports")
+        let _ = (platform, app_name);
+        None
     }
 }
 
