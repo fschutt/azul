@@ -188,7 +188,9 @@ mod starting {
             open_file("relative/a.pdf"),
             Err(NotOpened::NotOnThisComputer(_))
         ));
-        let gone = std::env::temp_dir().join("azul-opener-is-not-there");
+        let gone = std::env::current_exe()
+            .unwrap()
+            .with_file_name("azul-opener-is-not-there");
         if !crate::run_mode::test_hooks().open_nothing {
             assert!(matches!(
                 open_file(&gone.to_string_lossy()),

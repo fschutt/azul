@@ -423,7 +423,7 @@ fn a_file_is_found_by_its_checkout() {
 #[test]
 fn a_link_that_leads_out_of_the_checkout_is_no_workflow_and_no_action_of_it() {
     use std::os::unix::fs::symlink;
-    let place = Scratch::new(std::env::temp_dir().join(format!("azci-workflow-links-{}", std::process::id())));
+    let place = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-workflow-links-{}", std::process::id())));
     let (root, folder) = (place.join("checkout"), place.join("checkout/.github/workflows"));
     for made in [&folder, &root.join("ci"), &root.join(".github/actions/a")] {
         fs::create_dir_all(made).unwrap();
