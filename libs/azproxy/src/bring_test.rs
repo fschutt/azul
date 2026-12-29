@@ -232,7 +232,7 @@ fn a_site_that_the_others_tell_is_taken_from_them_when_this_computer_has_no_buil
     let row = site("a.test", Some((7, 'a')), None, "staged", false);
     let picture = listing(vec![("fra1", Ok(vec![row])), ("new1", Ok(Vec::new()))]);
     for (kept, knows) in [(None, true), (Some(("/builds/a.sdt".into(), "cd".repeat(32))), true), (None, false)] {
-        let steps = plan(&picture, "new1", &|_| kept.clone(), &|_| None, &|_| knows);
+        let steps = plan(&picture, "new1", &|_| kept.clone(), &|_| None, &|_, _| true, &|_| knows);
         if knows {
             assert_eq!(steps, vec![Step::Wait { host: "a.test".to_string(), version: 7, from: "fra1".to_string(), acme: false, address: Address::Nowhere }]);
         } else {
