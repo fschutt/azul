@@ -547,6 +547,9 @@ fn k3_azctl_state_files_are_replaced_whole() {
     for (name, src, scratch) in [
         ("node_admin.rs", include_str!("node_admin.rs"), 0),
         ("map.rs", include_str!("map.rs"), 0),
+        ("map/keys.rs", include_str!("map/keys.rs"), 0),
+        // the file with the root key
+        ("map/root.rs", include_str!("map/root.rs"), 0),
         ("config.rs", include_str!("config.rs"), 0),
         ("servers.rs", include_str!("servers.rs"), 1),
         ("secrets.rs", include_str!("secrets.rs"), 2),
