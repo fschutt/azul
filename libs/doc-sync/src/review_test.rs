@@ -190,6 +190,37 @@ fn r3d_a_forged_snapshot_that_lets_go_of_too_much_is_found_out() {
     a_forged_snapshot_in_a_line_that_is_refused(|covers, digest| Line::Mark { covers, digest, floor: covers + 1 }, false);
 }
 
+/// The list of members has another history now, and the line in which site 1 wrote " gone" does not count by it. A snapshot from before still has the word.
+/// Whoever reads the log once more begins with the first line and not with that snapshot, and says that the snapshot is false. So site 2, who opens the
+/// document after that, does not read the word, either.
+#[test]
+fn r3e_a_snapshot_by_the_list_of_before_is_found_out_when_the_log_is_read_once_more() {
+    let mut w = World::new(40, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 5, ..Pace::default() });
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    w.shared.borrow_mut().log_up[2] = false;
+    write(&mut w, 1, 5, " gone");
+    rounds(&mut w, &[0, 2], 4, 5_000);
+    let line = w.shared.borrow().log.len() - 1;
+    for _ in 0..12 {
+        write(&mut w, 0, 0, "word ");
+        rounds(&mut w, &[2], 2, 5_000);
+    }
+    let named = |w: &World| w.shared.borrow().log.iter().filter(|e| matches!(Line::decode(&e.body), Ok(Line::Mark { .. }))).count();
+    assert!(named(&w) > 0 && !w.shared.borrow().store.is_empty() && text(w.replica(0)).ends_with("hello gone"));
+    w.shared.borrow_mut().log[line].body.clear();
+    for site in 0..2 {
+        w.sites[site].session.read_anew();
+    }
+    rounds(&mut w, &[2], 4, 5_000);
+    w.shared.borrow_mut().log_up[2] = true;
+    rounds(&mut w, &[], 4, 5_000);
+    for site in 0..3 {
+        assert_eq!(text(w.replica(site)), "word ".repeat(12) + "hello", "site {site}");
+    }
+}
+
 #[test]
 fn r4_who_may_only_comment_takes_no_text_back() {
     let mut w = World::new(35, 3);
