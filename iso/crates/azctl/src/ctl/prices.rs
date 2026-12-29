@@ -76,9 +76,9 @@ pub(super) async fn price_rows(
 }
 
 /// The signed ladders and price changes as the token server sees them, verified with the
-/// operator's own key chain ([`map::own_trust`]), and the rows that did not verify.
+/// operator's own key chain ([`map::trust_of_reader`]), and the rows that did not verify.
 pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>)> {
-    let trust = map::own_trust(ctl, env).await?;
+    let trust = map::trust_of_reader(ctl, env).await?;
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
     let ladders = price_rows(
         ctl,
@@ -152,7 +152,7 @@ pub async fn competitor_tables(
     ctl: &Ctl,
     env: &str,
 ) -> anyhow::Result<(Vec<Competitors>, Vec<RowRefusal>)> {
-    let trust = map::own_trust(ctl, env).await?;
+    let trust = map::trust_of_reader(ctl, env).await?;
     let rows = price_rows(
         ctl,
         "select version, body, hash, key_gen, sig, created_at from competitor_tables order by version desc limit 32",

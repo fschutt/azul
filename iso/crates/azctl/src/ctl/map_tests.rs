@@ -2133,7 +2133,7 @@ fn a_restored_database_gets_the_lost_maps_back_and_is_never_built_on() {
         ));
 
         // a map that does not check is an error, and none of the three
-        let forged = fixture::map_key_of(&fixture::root_of(2), 0, 1);
+        let forged = fixture::map_key_of(&fixture::root(), 0, 9);
         let mut third = second.successor(T0);
         third.operator = "Somebody else".into();
         map::publish(&ctl, &forged.sign(&third).unwrap())

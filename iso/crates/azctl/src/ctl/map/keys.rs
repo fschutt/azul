@@ -111,6 +111,19 @@ pub async fn own_trust(ctl: &Ctl, env: &str) -> anyhow::Result<MapTrust> {
     trust_from(ctl, &own_root(env)?).await
 }
 
+/// [`own_trust`] for whoever reads the price lists. A computer whose keychain has no map key knows no key: no list counts there, and each
+/// one that is in the database is shown as refused. Where nothing is signed yet, there is nothing to refuse, and the first plan can be
+/// made before there is a map key.
+///
+/// # Errors
+/// The keychain could not be read, or the database does not answer.
+pub async fn trust_of_reader(ctl: &Ctl, env: &str) -> anyhow::Result<MapTrust> {
+    match own_card_checked(env)? {
+        Some(card) => trust_from(ctl, &card.root).await,
+        None => Ok(MapTrust::default()),
+    }
+}
+
 /// [`own_trust`] for a root key that is known in another way: the person has just opened it.
 pub(super) async fn trust_from(ctl: &Ctl, root: &RootId) -> anyhow::Result<MapTrust> {
     let offered = key_rows(ctl).await?;
