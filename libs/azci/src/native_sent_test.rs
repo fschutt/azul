@@ -66,29 +66,29 @@ fn a_question_with_anything_strange_is_refused() {
 fn a_native_job_runs_only_when_all_of_it_holds() {
     let on = Applied { rule: Rule::default(), native: true, version: 7, me: "me".to_string(), keeper: "owner".to_string(), agent: false };
     let with_line = |_: &str| Ok(Some(approval(BTreeSet::from([Line::Native(Limits::small())]))));
-    assert_eq!(ask("make").admit(&on, OfMembers::Taken, "sender", &with_line), Ok(()));
+    assert_eq!(ask("make").may_run(&on, OfMembers::Taken, "sender", &with_line), Ok(()));
     // the switch is off, which is what a machine says about which nobody decided
     let off = Applied { native: false, ..on.clone() };
-    let why = ask("make").admit(&off, OfMembers::Taken, "sender", &with_line).unwrap_err();
+    let why = ask("make").may_run(&off, OfMembers::Taken, "sender", &with_line).unwrap_err();
     assert_eq!(why, Refusal::NativeOff { settings: 7 });
     // the person at the machine did not say yes: the last word is theirs
-    assert_eq!(ask("make").admit(&on, OfMembers::NotTaken, "sender", &with_line), Err(Refusal::NativeNotHere));
+    assert_eq!(ask("make").may_run(&on, OfMembers::NotTaken, "sender", &with_line), Err(Refusal::NativeNotHere));
     // the repository is not approved, its approval has no such line, or it cannot be read
     let nothing = |_: &str| Ok(None);
     let no_line = |_: &str| Ok(Some(approval(BTreeSet::new())));
     let broken = |_: &str| Err(Shut::NoRecord);
     for find in [&nothing as Find, &no_line, &broken] {
-        let why = ask("make").admit(&on, OfMembers::Taken, "sender", find).unwrap_err();
+        let why = ask("make").may_run(&on, OfMembers::Taken, "sender", find).unwrap_err();
         assert!(matches!(&why, Refusal::NativeLane { repository, .. } if repository == "acme/app") && why.to_string().contains("acme/app"), "{why}");
     }
     let other = if this_arch() == Arch::X64 { Arch::Arm64 } else { Arch::X64 };
-    let why = Ask { arch: other, ..ask("make") }.admit(&on, OfMembers::Taken, "sender", &with_line).unwrap_err();
+    let why = Ask { arch: other, ..ask("make") }.may_run(&on, OfMembers::Taken, "sender", &with_line).unwrap_err();
     assert_eq!(why, Refusal::Processor { wanted: other, here: this_arch() });
     // the sender is not one of those that are ticked, and work of this kind is off
     let few = Applied { rule: Rule { senders: Some(BTreeSet::from(["other".to_string()])), ..Rule::default() }, ..on.clone() };
-    assert!(ask("make").admit(&few, OfMembers::Taken, "sender", &with_line).is_err());
+    assert!(ask("make").may_run(&few, OfMembers::Taken, "sender", &with_line).is_err());
     let no_tests = Applied { rule: Rule { tests: false, ..Rule::default() }, ..on };
-    assert!(ask("cargo test").admit(&no_tests, OfMembers::Taken, "sender", &with_line).is_err());
+    assert!(ask("cargo test").may_run(&no_tests, OfMembers::Taken, "sender", &with_line).is_err());
 }
 
 #[test]

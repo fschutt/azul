@@ -532,6 +532,7 @@ dependencies = [
  "azlin-appkit-config",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-run-program",
  "azlin-storage",
  "base64 0.22.1",
  "getrandom 0.2.17",
@@ -906,6 +907,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-run-program"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-seams"
 version = "0.1.0"
 dependencies = [
@@ -921,6 +931,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-crypto",
+ "azlin-run-program",
  "base64 0.22.1",
  "hmac 0.12.1",
  "libc",
