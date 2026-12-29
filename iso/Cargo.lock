@@ -461,6 +461,7 @@ dependencies = [
  "azlin-beneath",
  "azlin-content",
  "azlin-creds",
+ "azlin-keys",
  "azlin-known",
  "azlin-mesh",
  "azlin-proto",
