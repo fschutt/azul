@@ -681,7 +681,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **The numbers of these keys never go back.** Each voter keeps two of them outside the registry's database: the
     highest number ever given out, and the lowest that may still sign. An example: the database is restored from last
     week's copy, in which a key is active that was revoked since. No voter opens that key, and the next one gets a
-    number above all that were given out. A voter without these two numbers opens no key.
+    number above all that were given out. The signed map names both numbers for each group, and they never fall from
+    one map to the next. A server takes them from the map that first names it in `meta_eligible` and raises them with
+    each entry it follows. A voter without them opens no key.
   - **A certificate alone is not enough.** A node also looks for the key in its copy of the registry: the same number,
     the same key, and in use. A voter that was removed may remember the identity key and certify a key of its own, but it
     cannot write the row.

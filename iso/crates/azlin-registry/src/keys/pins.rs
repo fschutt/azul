@@ -11,9 +11,17 @@
 //! the second number is not opened, a new key gets a number above the first one, and a voter that has no
 //! pins ([`Pinned::Missing`]) opens nothing: a missing pin is a refusal, never "everything is new".
 //!
-//! WHO KEEPS THEM: the program that holds the node's keys, in its own file, sealed to the node. It reads
-//! the registry with [`KeyPins::raised_by`] after each entry of this module and stores the result before
-//! it signs anything with a key it has not used before.
+//! WHERE THEY COME FROM: the signed cluster map has the two numbers of each metadata group, and they never
+//! fall from one map to the next. In the first map of a cluster they are zero. A server takes them from the
+//! map that first names it as one that may vote ([`KeyPins::of`]) and raises them with each newer map
+//! ([`KeyPins::raised_to`]). It also raises them after each entry of this module ([`KeyPins::raised_by`]),
+//! even while it only follows the log: when a voter dies at night, a server that followed takes its place,
+//! and no new map is signed for it. The map alone would be behind, because the credential key changes every
+//! 30 days without one. There is no other way to get pins, so a server that lost its file cannot begin again
+//! at zero by mistake.
+//!
+//! WHO KEEPS THEM: the program that holds the node's keys, in its own file, sealed to the node. It stores
+//! the raised numbers before it signs anything with a key it has not used before.
 
 use azlin_regbase::{KeyEpoch, MetaGroupId};
 
@@ -88,23 +96,11 @@ pub struct KeyPins {
 }
 
 impl KeyPins {
-    /// The pins of a group that is being founded right now: no key was ever made. It is called once in
-    /// the life of a group, by the first voter. A voter that has lost its pins must not call it, or an
-    /// old database would be good again.
+    /// The pins with these numbers. They are the ones that the signed cluster map names for the group: a
+    /// server takes them once, when a map first names it as one that may vote. The map is checked before,
+    /// and it is not older than the newest map the server has seen.
     ///
-    /// Seam: the founding of a group (S12, NODEKEYS).
-    pub const fn founding(group: MetaGroupId) -> KeyPins {
-        KeyPins {
-            group,
-            identity: EpochPin::NONE_YET,
-            credential: EpochPin::NONE_YET,
-        }
-    }
-
-    /// The pins of these numbers, for a voter that joins a group: another voter, or the signed map, says
-    /// which numbers were given out.
-    ///
-    /// Seam: a voter that joins (NODEKEYS), the tests.
+    /// Seam: NODEKEYS (the numbers of the map), the tests.
     pub const fn of(group: MetaGroupId, identity: EpochPin, credential: EpochPin) -> KeyPins {
         KeyPins {
             group,
@@ -129,7 +125,7 @@ impl KeyPins {
     /// These pins after a look at the group's rows: each number is the higher one of what was known and
     /// what the rows say. Rows of an older day change nothing, and rows of another group change nothing.
     ///
-    /// Caller: the voter after each applied entry of this module.
+    /// Caller: each server that may vote, after each applied entry of this module.
     pub fn raised_by(&self, rows: &KeyRows) -> KeyPins {
         if rows.group() != self.group {
             return *self;
@@ -138,6 +134,22 @@ impl KeyPins {
             group: self.group,
             identity: self.identity.raised(rows.pin_of(KeyKind::Identity)),
             credential: self.credential.raised(rows.pin_of(KeyKind::Credential)),
+        }
+    }
+
+    /// These pins after a look at a newer map, which names `named` for the group. An example: after the loss
+    /// of most servers the owner signs a map with numbers above everything that was ever given out, and a
+    /// server that is left must not give out a lower one. Numbers of another group change nothing.
+    ///
+    /// Seam: NODEKEYS, for each checked map that is newer than the last one.
+    pub fn raised_to(&self, named: &KeyPins) -> KeyPins {
+        if named.group != self.group {
+            return *self;
+        }
+        KeyPins {
+            group: self.group,
+            identity: self.identity.raised(named.identity),
+            credential: self.credential.raised(named.credential),
         }
     }
 }
@@ -178,8 +190,8 @@ impl Canon for KeyPins {
 /// Caller: every function that opens a key or plans a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pinned {
-    /// This voter has no pins: its file is gone, or nobody gave it any when it joined. It opens no key
-    /// and makes none.
+    /// This voter has no pins: its file is gone, or no map has given it any yet. It opens no key and makes
+    /// none.
     Missing,
     /// What it knows.
     Known(KeyPins),
