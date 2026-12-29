@@ -2474,19 +2474,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-routing"
-version = "0.1.0"
-dependencies = [
- "azlin-tls",
- "azlin-trust",
- "azul-core",
- "chrono",
- "flate2",
- "serde_json",
- "ureq",
-]
-
-[[package]]
 name = "azlin-root"
 version = "0.1.0"
 dependencies = [
@@ -2499,6 +2486,19 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-routing"
+version = "0.1.0"
+dependencies = [
+ "azlin-tls",
+ "azlin-trust",
+ "azul-core",
+ "chrono",
+ "flate2",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
