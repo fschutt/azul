@@ -396,25 +396,46 @@ enum Source {
     Places { logs: Option<Folder>, files: Option<Folder>, scratch: PathBuf, run: String },
 }
 
-/// Copies `from` to `name` in `to`, when it is the file of the row.
-fn hand_over(from: &Path, row: &FileRow, to: &Folder, name: &str) -> Result<(), String> {
-    let digest = sha384_of(from)?;
-    if digest != row.digest {
-        return Err(format!("{name}: the file is not the one the job made (its digest differs)"));
+/// The place that the files of a run go to.
+struct Target {
+    to: Folder,
+    /// On a disk: the names of everything that was brought there. The disk can take two artifacts for one, `Logs` and `logs` on a Mac, and the files of the
+    /// second one would write over those of the first.
+    names: Option<DiskNames>,
+}
+
+impl Target {
+    fn new(to: Folder) -> Target {
+        let names = match &to {
+            Folder::Disk(root) => Some(DiskNames::of(root)),
+            Folder::Drive { .. } => None,
+        };
+        Target { to, names }
     }
-    to.put_sealed(name, from, Whose::Person).map_err(|why| format!("{name}: {why}"))?;
-    if let Folder::Disk(root) = to {
-        // read again: what a full or a broken disk kept is not taken for the file
-        if sha384_of(&root.join(name))? != row.digest {
-            return Err(format!("{name}: the copy differs from the file"));
+
+    /// Copies `from` to `name`, when it is the file of the row and stands in the place of no other one.
+    fn hand_over(&mut self, from: &Path, row: &FileRow, name: &str) -> Result<(), String> {
+        if let Some(names) = &self.names {
+            names.check(name, disk_names::Kind::Single)?;
         }
+        let digest = sha384_of(from)?;
+        if digest != row.digest {
+            return Err(format!("{name}: the file is not the one the job made (its digest differs)"));
+        }
+        self.to.put_sealed(name, from, Whose::Person).map_err(|why| format!("{name}: {why}"))?;
+        if let Folder::Disk(root) = &self.to {
+            // read again: what a full or a broken disk kept is not taken for the file
+            if sha384_of(&root.join(name))? != row.digest {
+                return Err(format!("{name}: the copy differs from the file"));
+            }
+        }
+        self.names.as_mut().map_or(Ok(()), |names| names.placed(name))
     }
-    Ok(())
 }
 
 impl Source {
     /// Brings the log or the artifact to `to`; the names there start with the folder of the job.
-    fn bring(&self, job: &Value, artifact: Option<&Value>, to: &Folder) -> Result<usize, String> {
+    fn bring(&self, job: &Value, artifact: Option<&Value>, target: &mut Target) -> Result<usize, String> {
         let folder = job["folder"].as_str().filter(|f| ci_ask::is_folder_name(f)).ok_or("a job of the list has no folder")?;
         let Some(artifact) = artifact else {
             let row = row_of(&job["log"])?;
@@ -422,7 +443,7 @@ impl Source {
                 Source::Here(dir) => dir.join("logs").join(&row.path),
                 Source::Places { logs, .. } => self.fetch(logs.as_ref(), &row.path)?,
             };
-            hand_over(&from, &row, to, &row.path)?;
+            target.hand_over(&from, &row, &row.path)?;
             return Ok(1);
         };
         let name = artifact["name"].as_str().filter(|n| ci_ask::is_folder_name(n)).ok_or("an artifact of the list has no name")?;
@@ -442,33 +463,22 @@ impl Source {
             }
             _ => None,
         };
-        let (of_git, rows): (Vec<FileRow>, Vec<FileRow>) = rows.into_iter().partition(|row| matches!(to, Folder::Disk(_)) && step_place::names_git(&row.path));
+        let (of_git, rows): (Vec<FileRow>, Vec<FileRow>) = rows.into_iter().partition(|row| matches!(target.to, Folder::Disk(_)) && step_place::names_git(&row.path));
         if !of_git.is_empty() {
             eprintln!("AzCI: {folder}/{name}: {}", step_place::git_left_out(of_git.len()));
         }
-        let mut names = match to {
-            Folder::Disk(root) => Some(DiskNames::of(root)),
-            Folder::Drive { .. } => None,
-        };
         for row in &rows {
             let from = match (self, &unpacked) {
                 (_, Some(folder)) => folder.join(&row.path),
                 (Source::Here(dir), _) => dir.join("art").join(folder).join(name).join(&row.path),
                 (Source::Places { files, .. }, _) => self.fetch(files.as_ref(), &format!("{folder}/{name}/{}", row.path))?,
             };
-            let place = format!("{folder}/{name}/{}", row.path);
-            if let Some(names) = &names {
-                names.check(&place, disk_names::Kind::Single)?;
-            }
-            hand_over(&from, row, to, &place)?;
-            if let Some(names) = &mut names {
-                names.placed(&place)?;
-            }
+            target.hand_over(&from, row, &format!("{folder}/{name}/{}", row.path))?;
             if matches!((self, &unpacked), (Source::Places { files: Some(Folder::Drive { .. }), .. }, None)) {
                 let _ = fs::remove_file(&from);
             }
         }
-        if let (Folder::Disk(root), true) = (to, rows.is_empty()) {
+        if let (Folder::Disk(root), true) = (&target.to, rows.is_empty()) {
             fs::create_dir_all(root).map_err(|e| io_error(root, &e))?;
             step_place::make_below(root, &format!("{folder}/{name}"), Whose::Person)?;
         }
@@ -533,6 +543,7 @@ fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path, voucher: &
         run: run.to_string(),
     };
     let here = asked.from.is_none().then(|| Source::Here(dir.to_path_buf()));
+    let mut target = Target::new(to);
     let (mut count, mut missing) = (0, Vec::new());
     for job in jobs {
         if asked.logs && job["log_missing"] == true {
@@ -541,11 +552,11 @@ fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path, voucher: &
         let artifacts = job["artifacts"].as_array().into_iter().flatten().filter(|a| asked.name.as_deref().is_none_or(|name| a["name"] == name)).map(Some);
         let log = (asked.logs && job["log"].is_object()).then_some(None);
         for item in artifacts.filter(|_| !asked.logs || asked.name.is_some()).chain(log) {
-            let first = here.as_ref().map(|here| here.bring(job, item, &to));
+            let first = here.as_ref().map(|here| here.bring(job, item, &mut target));
             let brought = match first {
                 Some(Ok(files)) => Ok(files),
-                Some(Err(why)) => away.bring(job, item, &to).map_err(|other| if other.contains("sent it nowhere") { why } else { other }),
-                None => away.bring(job, item, &to),
+                Some(Err(why)) => away.bring(job, item, &mut target).map_err(|other| if other.contains("sent it nowhere") { why } else { other }),
+                None => away.bring(job, item, &mut target),
             };
             match brought {
                 Ok(files) => count += files,
@@ -557,9 +568,9 @@ fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path, voucher: &
         return Err(format!("run {run} has no artifact {name}"));
     }
     if asked.json {
-        crate::say_json(&json!({"v": 1, "ok": missing.is_empty(), "run": run.to_string(), "files": count, "to": to.name(), "missing": missing}));
+        crate::say_json(&json!({"v": 1, "ok": missing.is_empty(), "run": run.to_string(), "files": count, "to": target.to.name(), "missing": missing}));
     } else {
-        crate::say(&format!("{count} files of run {run} are in {}", to.name()));
+        crate::say(&format!("{count} files of run {run} are in {}", target.to.name()));
         missing.iter().for_each(|line| eprintln!("AzCI: {}", crate::terminal::plain(line)));
     }
     Ok(u8::from(!missing.is_empty()))

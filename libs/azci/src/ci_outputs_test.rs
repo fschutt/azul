@@ -275,6 +275,26 @@ fn an_artifact_with_two_names_that_are_one_on_this_disk_is_missing_and_not_half_
     assert_eq!(code, if both_came { 0 } else { 1 });
 }
 
+/// `Logs/x.txt` and `logs/x.txt` are one file on a Mac: the second one would have written over the first, and both would have counted as brought.
+#[test]
+fn two_artifacts_whose_names_are_one_on_this_disk_do_not_write_over_each_other() {
+    let store = store_in("two-artifacts");
+    let run = run_code().to_string();
+    let (place, got) = (store.root.join("place"), store.root.join("got"));
+    let mut artifacts = Vec::new();
+    for name in ["Logs", "logs"] {
+        let from = place.join(&run).join("j").join(name);
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("x.txt"), "x").unwrap();
+        artifacts.push(json!({"name": name, "files": [{"p": "x.txt", "s": 1, "h": sha384_of(&from.join("x.txt")).unwrap()}]}));
+    }
+    let list = json!({"v": 1, "run": run, "jobs": [{"id": "j", "folder": "j", "log": null, "artifacts": artifacts}]});
+    fs::write(place.join(&run).join(LIST), list.to_string()).unwrap();
+    let code = fetch(&store, &["--from", &place.display().to_string(), "--unsigned", "--to", &got.display().to_string()]).unwrap();
+    let both_came = fs::read_dir(got.join("j")).unwrap().count() == 2;
+    assert_eq!(code, if both_came { 0 } else { 1 });
+}
+
 /// `azci artifacts RUN --to out` in a checkout that holds the link `out/build -> ~/Library/LaunchAgents`, for a workflow whose job is called `build`.
 #[cfg(unix)]
 #[test]
