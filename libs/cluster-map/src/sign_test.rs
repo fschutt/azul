@@ -665,6 +665,27 @@ fn the_signature_of_another_document_is_none_of_a_map() {
     assert_eq!(judge(Purpose::Seeds, over_seeds), crossed);
 }
 
+/// Readers of other crates check a price list without this one: the apps do. The name it is signed for is therefore a part of the form.
+#[test]
+fn a_document_is_signed_for_the_name_that_the_apps_check() {
+    use azul_crypto::{registry::SUITE_STRONG_1024, sig, Policy};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let key = map_key(0);
+    let policy = Policy::strongest();
+    let signature = key.sign_document(b"a price list").expect("signs");
+    let signature = STANDARD.decode(signature).expect("base64");
+    let set = sig::SigSet::from_bytes(&signature, &policy.limits).expect("a set of signatures");
+    let public = STANDARD
+        .decode(key.public().to_string())
+        .expect("base64 of the public halves");
+    let keys = sig::VerifyKeys::from_bytes(SUITE_STRONG_1024, &public).expect("a public key");
+    let good =
+        |domain: &str| sig::verify(&policy, &keys, domain, b"a price list", &set).is_verified();
+    assert!(good("azlin-operator-document-v1"));
+    assert!(!good("azlin-map-v1") && !good("azlin-operator-card-v1"));
+}
+
 /// A server that takes a map can hand out its list of seeds: a row whose list is not signed, or signed as something else, is refused
 /// here and not by the first stranger who asks.
 #[test]

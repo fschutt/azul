@@ -32,6 +32,7 @@ fn the_map_reads_into_its_tree_with_the_draft_on_top_of_the_published_epoch() {
     let draft = d.draft.as_ref().expect("a draft");
     assert_eq!(draft.map.epoch, 4);
     assert_eq!(draft.map.servers.len(), 2);
+    assert_eq!(draft.map.rule().max_per_server, 6);
     assert_eq!(
         draft
             .map

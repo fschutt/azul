@@ -6,16 +6,27 @@
  "cluster": "eu1",
  "published": {
   "cluster": "eu1",
+  "operator": "Azlin",
+  "root": "abababababababababababababababababababababababababababababababababababababababababababababababab",
   "epoch": 3,
-  "prev": "abababababababababababababababababababababababababababababababab",
+  "prev": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
   "created_at": 1760413600,
+  "cluster_version": 1,
+  "placement_version": 1,
   "pg_bits": 14,
-  "rule": {
-   "max_per_dc": 6,
-   "max_per_server": 6,
-   "whole_dc": false,
-   "whole_server": false
-  },
+  "classes": [
+   {
+    "name": "standard",
+    "k": 4,
+    "m": 2,
+    "rule": {
+     "max_per_dc": 6,
+     "max_per_server": 6,
+     "whole_dc": false,
+     "whole_server": false
+    }
+   }
+  ],
   "dcs": [
    {
     "id": 1,
@@ -29,8 +40,12 @@
     "dc": 1,
     "name": "ams1-s1",
     "sign_pubkey": "x",
+    "link": "010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101",
+    "state": "member",
     "cluster_addr": "10.0.0.1:9001",
-    "public_url": "http://198.51.100.1:9000"
+    "udp": [
+     "198.51.100.1:12611"
+    ]
    }
   ],
   "disks": [
@@ -131,28 +146,42 @@
     "weight_milli": 1000
    }
   ],
-  "meta_voters": [
+  "voters": 1,
+  "meta_eligible": [],
+  "groups": [],
+  "payments": [],
+  "seeds": [
    1
   ]
  },
- "published_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+ "published_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
  "key_gen": 0,
  "draft": {
   "v": 1,
   "base_epoch": 3,
-  "base_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
   "map": {
    "cluster": "eu1",
+   "operator": "Azlin",
+   "root": "abababababababababababababababababababababababababababababababababababababababababababababababab",
    "epoch": 4,
-   "prev": "abababababababababababababababababababababababababababababababab",
+   "prev": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
    "created_at": 1760413600,
+   "cluster_version": 1,
+   "placement_version": 1,
    "pg_bits": 14,
-   "rule": {
-    "max_per_dc": 6,
-    "max_per_server": 6,
-    "whole_dc": false,
-    "whole_server": false
-   },
+   "classes": [
+    {
+     "name": "standard",
+     "k": 4,
+     "m": 2,
+     "rule": {
+      "max_per_dc": 6,
+      "max_per_server": 6,
+      "whole_dc": false,
+      "whole_server": false
+     }
+    }
+   ],
    "dcs": [
     {
      "id": 1,
@@ -166,16 +195,24 @@
      "dc": 1,
      "name": "ams1-s1",
      "sign_pubkey": "x",
+     "link": "010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101",
+     "state": "member",
      "cluster_addr": "10.0.0.1:9001",
-     "public_url": "http://198.51.100.1:9000"
+     "udp": [
+      "198.51.100.1:12611"
+     ]
     },
     {
      "id": 4,
      "dc": 1,
      "name": "ams1-s2",
      "sign_pubkey": "y",
+     "link": "040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404",
+     "state": "member",
      "cluster_addr": "10.0.0.4:9001",
-     "public_url": "http://198.51.100.4:9000"
+     "udp": [
+      "198.51.100.4:12611"
+     ]
     }
    ],
    "disks": [
@@ -364,8 +401,13 @@
      "weight_milli": 1000
     }
    ],
-   "meta_voters": [
-    1
+   "voters": 1,
+   "meta_eligible": [],
+   "groups": [],
+   "payments": [],
+   "seeds": [
+    1,
+    4
    ]
   },
   "pending": [],

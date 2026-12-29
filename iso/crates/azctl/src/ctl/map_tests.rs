@@ -7,8 +7,10 @@ use azlin_proto::inventory::{
     disk_tag, BurnInRecord, BurnInResult, DiskRole, InvDisk, Inventory, Nic, SmartSummary,
 };
 use azlin_proto::keys::Seed;
+use azlin_proto::placement::fixture;
 use azlin_proto::placement::gate::Evidence;
-use azlin_proto::placement::map::{DiskId, DiskState, Server};
+use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, Rule, Server};
+use azlin_proto::placement::sign::{MapKey, MapMemory, MapRow};
 
 use super::map::{self, Draft};
 use super::servers;
@@ -79,7 +81,7 @@ fn inventory(seed: &Seed, models: &[&str]) -> (Inventory, BTreeMap<String, Strin
 }
 
 fn draft_with_server(seed: &Seed) -> Draft {
-    let mut d = Draft::on(None, "eu1", T0);
+    let mut d = Draft::first(fixture::first("eu1", Rule::ONE_SERVER, T0));
     let dc = map::ensure_dc(&mut d.map, "ams1", "ams");
     map::put_server(
         &mut d.map,
@@ -88,9 +90,8 @@ fn draft_with_server(seed: &Seed) -> Draft {
             dc,
             name: "ams1-s1".into(),
             sign_pubkey: azlin_proto::b64(seed.identity().verifying_key().as_bytes()),
-            state: Default::default(),
             cluster_addr: "10.0.0.7:9001".into(),
-            public_url: String::new(),
+            ..fixture::server(7, dc)
         },
     )
     .unwrap();
@@ -197,7 +198,7 @@ fn a_server_is_removed_only_after_a_published_drain() {
         k.state = DiskState::In;
     }
     let published = d.map.clone();
-    let mut next = Draft::on(Some(&published), "eu1", T0);
+    let mut next = Draft::on(&published, T0);
     assert!(
         map::remove_server(Some(&published), &mut next.map, 7, false).is_err(),
         "still in"
@@ -209,14 +210,14 @@ fn a_server_is_removed_only_after_a_published_drain() {
         .iter()
         .all(|k| k.state == DiskState::Draining));
     let drained = next.map.clone();
-    let mut after = Draft::on(Some(&drained), "eu1", T0);
+    let mut after = Draft::on(&drained, T0);
     assert_eq!(
         map::remove_server(Some(&drained), &mut after.map, 7, false).unwrap(),
         6
     );
     assert!(after.map.disks.iter().all(|k| k.state == DiskState::Out));
     // a dead server goes at once with --force
-    let mut dead = Draft::on(Some(&published), "eu1", T0);
+    let mut dead = Draft::on(&published, T0);
     assert_eq!(
         map::remove_server(Some(&published), &mut dead.map, 7, true).unwrap(),
         6
@@ -225,13 +226,13 @@ fn a_server_is_removed_only_after_a_published_drain() {
     for removed in [&after.map, &dead.map] {
         use azlin_proto::placement::ServerState;
         assert_eq!(removed.server(7).unwrap().state, ServerState::Removed);
-        assert!(!removed.meta_voters.contains(&7));
+        assert!(!removed.voting().contains(&7) && !removed.seeds.contains(&7));
         removed.validate().expect("a map that can be published");
         let mut still_in = removed.clone();
         still_in.disks[0].state = DiskState::In;
         assert!(still_in.validate().is_err(), "a removed server with a disk");
         let mut votes = removed.clone();
-        votes.meta_voters.push(7);
+        votes.meta_eligible.push(7);
         assert!(votes.validate().is_err(), "a removed server that votes");
     }
 }
@@ -244,29 +245,117 @@ fn the_plan_says_when_a_removed_server_has_to_run_on() {
         let seed = Seed([3; 32]);
         let mut published = draft_with_server(&seed).map;
         for id in servers {
-            let one = Server {
-                id: *id,
-                name: format!("s{id}"),
-                cluster_addr: format!("10.0.0.{id}:9001"),
-                ..published.servers[0].clone()
-            };
-            map::put_server(&mut published, one).unwrap();
+            let dc = published.servers[0].dc;
+            map::put_server(&mut published, fixture::server(*id, dc)).unwrap();
         }
-        let mut next = Draft::on(Some(&published), "eu1", T0);
+        let mut next = Draft::on(&published, T0);
         map::remove_server(Some(&published), &mut next.map, 7, true).unwrap();
         map::plan_doc(Some(&published), &next, &[], 0, 1).changes
     };
     let two = line(&[8]);
-    assert_eq!(two.len(), 1, "{two:?}");
     assert!(
-        two[0].contains("(7) is removed: if it still runs and was not replaced, leave it on until"),
+        two.iter().any(|l| l
+            .contains("(7) is removed: if it still runs and was not replaced, leave it on until")),
         "{two:?}"
     );
+    // it voted with both others: they are a majority without it
     let three = line(&[8, 9]);
     assert_eq!(
         three,
-        ["server ams1-s1 (7) is removed: the others let it in no more"]
+        [
+            "server 8 votes from now on, alone",
+            "apps ask first: server 8, 9",
+            "server ams1-s1 (7) is removed: the others let it in no more",
+        ]
     );
+}
+
+/// One server that votes alone among three stops the cluster when it stops. So the third server makes three voters, in one
+/// datacenter too, and the operator signs a plan that names them. Five vote only by his word.
+#[test]
+fn three_servers_vote_as_soon_as_there_are_three() {
+    let mut published = draft_with_server(&Seed([3; 32])).map;
+    let dc = published.servers[0].dc;
+    let mut join = |id: u32| {
+        let before = published.clone();
+        let mut next = Draft::on(&before, T0);
+        map::put_server(&mut next.map, fixture::server(id, dc)).unwrap();
+        published = next.map.clone();
+        let plan = map::plan_doc(Some(&before), &next, &[], 0, 1).changes;
+        (published.voting(), plan)
+    };
+    assert_eq!(join(8).0, [7]);
+    let (voting, plan) = join(9);
+    assert_eq!(voting, [7, 8, 9]);
+    assert!(
+        plan.contains(&"3 servers vote from now on: 7, 8, 9".to_string()),
+        "{plan:?}"
+    );
+    for id in [10, 11, 12] {
+        let (voting, plan) = join(id);
+        assert_eq!(voting, [7, 8, 9]);
+        assert!(!plan.iter().any(|l| l.contains("vote")), "{plan:?}");
+    }
+    let mut five = published.clone();
+    map::set_voters(&mut five, 5, &[]).unwrap();
+    assert_eq!(five.voting().len(), 5);
+    assert!(
+        map::set_voters(&mut five, 2, &[]).is_err(),
+        "no majority of two"
+    );
+    assert!(
+        map::set_voters(&mut five, 3, &[7, 8]).is_err(),
+        "two for three votes"
+    );
+    assert!(
+        map::set_voters(&mut five, 1, &[77]).is_err(),
+        "no server of it"
+    );
+    // five stay five when another server joins, and are three when only four are left
+    map::put_server(&mut five, fixture::server(13, dc)).unwrap();
+    assert_eq!(five.voting().len(), 5);
+    let before = five.clone();
+    for id in [11, 12, 13] {
+        map::remove_server(Some(&before), &mut five, id, true).unwrap();
+    }
+    assert_eq!(five.voting(), [7, 8, 9]);
+}
+
+/// S0573: a server that was removed does not come back, and its number and its keys go to no other machine.
+#[test]
+fn a_removed_server_is_not_put_back() {
+    let mut d = draft_with_server(&Seed([3; 32])).map;
+    let dc = d.servers[0].dc;
+    for id in [8, 9] {
+        map::put_server(&mut d, fixture::server(id, dc)).unwrap();
+    }
+    map::remove_server(None, &mut d, 9, true).unwrap();
+    let refused = |s: Server| {
+        let before = d.clone();
+        let mut next = d.clone();
+        let why = map::put_server(&mut next, s).expect_err("it is refused");
+        assert_eq!(next, before, "a refusal changes nothing");
+        format!("{why:#}")
+    };
+    let why = refused(fixture::server(9, dc));
+    assert!(why.contains("a removed server never comes back"), "{why}");
+    // another machine under the number of a server, removed or not
+    for id in [8, 9] {
+        let why = refused(Server {
+            id,
+            ..fixture::server(20, dc)
+        });
+        assert!(
+            why.contains("removed") || why.contains("other keys"),
+            "{why}"
+        );
+    }
+    // the removed server with a new number
+    let why = refused(Server {
+        id: 21,
+        ..fixture::server(9, dc)
+    });
+    assert!(why.contains("has the key of server"), "{why}");
 }
 
 /// TESTREVIEW27 (map_tests.rs:190): a removal was allowed as soon as the drain was published.
@@ -282,12 +371,12 @@ fn taking_a_draining_disk_out_waits_for_its_drain_to_settle() {
         k.state = DiskState::In;
     }
     let published = d.map.clone();
-    let mut next = Draft::on(Some(&published), "eu1", T0);
+    let mut next = Draft::on(&published, T0);
     assert_eq!(map::drain_server(&mut next.map, 7).unwrap(), 6);
     let draining = next.map.clone();
     // the drain itself moves shards: it is not a drained-out disk
     assert!(map::drained_out(Some(&published), &draining).is_empty());
-    let mut after = Draft::on(Some(&draining), "eu1", T0);
+    let mut after = Draft::on(&draining, T0);
     assert_eq!(
         map::remove_server(Some(&draining), &mut after.map, 7, false).unwrap(),
         6
@@ -324,7 +413,7 @@ fn a_draft_that_drops_a_disk_or_burns_in_one_with_data_is_never_signed() {
     let published = d.map.clone();
     let disk = published.disks[2].id;
     let plan_of = |change: &dyn Fn(&mut Draft)| {
-        let mut next = Draft::on(Some(&published), "eu1", T0);
+        let mut next = Draft::on(&published, T0);
         change(&mut next);
         map::plan_doc(
             Some(&published),
@@ -372,7 +461,9 @@ fn map_apply_refuses_a_draining_disk_out_until_its_drain_settles() {
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
     super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let (key, _) = map::key_init(&ctl, "trial").await.unwrap();
+        let (key, _) = map::key_init_with(&ctl, "trial", map::Root::Open(&fixture::root()))
+            .await
+            .unwrap();
         let seed = Seed([7; 32]);
         let mut d = draft_with_server(&seed);
         let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 8]);
@@ -390,7 +481,7 @@ fn map_apply_refuses_a_draining_disk_out_until_its_drain_settles() {
         map::publish(&ctl, &key.sign(&draining).unwrap())
             .await
             .unwrap();
-        let mut out = Draft::on(Some(&draining), "eu1", T0);
+        let mut out = Draft::on(&draining, T0);
         map::set_disk_state(&mut out.map, disk, DiskState::Out).unwrap();
         map::save_draft("trial", &out).unwrap();
         let apply = || {
@@ -915,20 +1006,43 @@ fn the_epochs_above_the_lowest_settled_one_are_unsettled() {
     );
 }
 
+/// The maps 1 to `n` of a cluster with their rows; each `tweak` gives another history.
+fn chain(n: u64, tweak: i64) -> Vec<(MapRow, ClusterMap)> {
+    let mut out = Vec::new();
+    let mut map = fixture::first("eu1", Rule::ONE_SERVER, T0 + tweak);
+    for _ in 0..n {
+        let next = map.successor(T0);
+        out.push((fixture::map_key(0).sign(&map).unwrap(), map));
+        map = next;
+    }
+    out
+}
+
 /// DOCS27 #6: a control database restored from an export older than the last `map apply` holds
 /// an older epoch than the servers. The epochs this computer kept are published again only when
 /// it kept every one between the two; the ones it lacks are named.
 #[test]
 fn the_epochs_a_restored_database_lacks_are_named_until_every_one_is_kept() {
-    assert_eq!(map::missing_epochs(4, 7, &[5, 6, 7]), Vec::<u64>::new());
-    assert_eq!(map::missing_epochs(4, 7, &[5, 7]), vec![6]);
-    assert_eq!(map::missing_epochs(4, 7, &[]), vec![5, 6, 7]);
-    assert_eq!(
-        map::missing_epochs(7, 7, &[]),
-        Vec::<u64>::new(),
-        "not behind"
-    );
-    assert_eq!(map::missing_epochs(0, 1, &[1]), Vec::<u64>::new());
+    let (ours, fork) = (chain(7, 0), chain(7, 1));
+    let back = |have, theirs, held: Option<&MapMemory>, kept: &[&(MapRow, ClusterMap)]| {
+        let copy = |epoch: u64| kept.iter().find(|(row, _)| row.epoch == epoch);
+        map::way_back(have, theirs, held, |epoch| {
+            copy(epoch).map(|both| (*both).clone())
+        })
+        .map(|rows| rows.iter().map(|r| r.epoch).collect::<Vec<u64>>())
+    };
+    let [e1, e5, e6, e7] = [&ours[0], &ours[4], &ours[5], &ours[6]];
+    assert_eq!(back(4, 7, None, &[e5, e6, e7]), Ok(vec![5, 6, 7]));
+    assert_eq!(back(4, 7, None, &[e5, e7]), Err(vec![6]));
+    assert_eq!(back(4, 7, None, &[]), Err(vec![5, 6, 7]));
+    assert_eq!(back(7, 7, None, &[]), Ok(vec![]), "not behind");
+    assert_eq!(back(0, 1, None, &[e1]), Ok(vec![1]));
+    // a copy of a map that lost a race, which no server has: it is not the one that epoch 7 names
+    assert_eq!(back(4, 7, None, &[e5, &fork[5], e7]), Err(vec![6]));
+    // nor is it the newest one that this computer has seen
+    let held = MapMemory::of(&e7.0, &e7.1);
+    assert_eq!(back(4, 7, Some(&held), &[e5, e6, e7]), Ok(vec![5, 6, 7]));
+    assert_eq!(back(4, 7, Some(&held), &[e5, e6, &fork[6]]), Err(vec![7]));
     // a record lives under the environment, one file per cluster and epoch
     assert!(map::records_dir("trial").ends_with("trial/maps"));
 }
@@ -974,7 +1088,6 @@ impl super::keychain::KeyStore for Flaky {
 /// keychain that cannot keep it publishes nothing), and the re-run finishes the rotation.
 #[test]
 fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishes() {
-    use azlin_proto::placement::sign::MapKey;
     use std::sync::Arc;
     let store = Arc::new(Flaky::default());
     let keys = Arc::new(super::keychain::Keyring::new(store.clone()));
@@ -999,11 +1112,17 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
             .apply_schema(super::control::SCHEMA_SQL)
             .await
             .unwrap();
-        let (g0, made) = map::key_init(&ctl, "trial").await.unwrap();
+        let (g0, made) = map::key_init_with(&ctl, "trial", map::Root::Open(&fixture::root()))
+            .await
+            .unwrap();
         assert!(made && g0.gen == 0);
         // the new key cannot be kept: nothing is published, the current key stays g0
         *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key-g1"));
-        assert!(map::key_rotate(&ctl, "trial").await.is_err());
+        assert!(
+            map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
+                .await
+                .is_err()
+        );
         let rows = map::key_rows(&ctl).await.unwrap();
         assert!(
             rows.iter().all(|r| r.gen == 0),
@@ -1012,7 +1131,11 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
         assert_eq!(map::map_key("trial").map(|k| k.gen), Some(0));
         // kept, published, then the current key's write fails
         *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key"));
-        assert!(map::key_rotate(&ctl, "trial").await.is_err());
+        assert!(
+            map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
+                .await
+                .is_err()
+        );
         // the fault fired after the publish: generation 1 is published, the current key is g0
         let rows = map::key_rows(&ctl).await.unwrap();
         let g1 = rows
@@ -1030,13 +1153,15 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
             .collect();
         assert!(
             held.iter()
-                .any(|k| k.gen == 1 && k.public_b64() == g1.pubkey),
+                .any(|k| k.gen == 1 && k.public().to_string() == g1.pubkey),
             "the published generation 1's key is kept nowhere"
         );
         // the keychain back: the re-run finishes the rotation with that key
         *store.refuse.lock().unwrap() = None;
-        let k = map::key_rotate(&ctl, "trial").await.unwrap();
-        assert_eq!((k.gen, k.public_b64()), (1, g1.pubkey.clone()));
+        let k = map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
+            .await
+            .unwrap();
+        assert_eq!((k.gen, k.public().to_string()), (1, g1.pubkey.clone()));
         assert_eq!(map::map_key("trial").map(|k| k.gen), Some(1));
         assert_eq!(map::key_rows(&ctl).await.unwrap().len(), 2);
     });
@@ -1048,7 +1173,6 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
 /// and the name keeps what it held.
 #[test]
 fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing() {
-    use azlin_proto::placement::sign::MapKey;
     use std::sync::Arc;
     let store = Arc::new(Flaky::default());
     let keys = Arc::new(super::keychain::Keyring::new(store.clone()));
@@ -1073,10 +1197,16 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
             .apply_schema(super::control::SCHEMA_SQL)
             .await
             .unwrap();
-        map::key_init(&ctl, "trial").await.unwrap();
+        map::key_init_with(&ctl, "trial", map::Root::Open(&fixture::root()))
+            .await
+            .unwrap();
         // cut off after the publish: generation 1's row is in, the current key is still g0
         *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key"));
-        assert!(map::key_rotate(&ctl, "trial").await.is_err());
+        assert!(
+            map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
+                .await
+                .is_err()
+        );
         *store.refuse.lock().unwrap() = None;
         let rows = || async { map::key_rows(&ctl).await.unwrap().len() };
         assert_eq!(rows().await, 2, "generation 1 published");
@@ -1084,13 +1214,16 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
         let current = super::config::secret_name("trial", "map-key");
         let current_before = store.items.lock().unwrap().get(&current).cloned();
         // the kept key gone, then another key under its name
-        let other = MapKey::generate(1).entry();
+        let other = fixture::map_key_of(&fixture::root(), 1, 9)
+            .entry()
+            .to_string();
         for held in [None, Some(other.clone())] {
             match &held {
                 None => drop(store.items.lock().unwrap().remove(&kept)),
                 Some(k) => drop(store.items.lock().unwrap().insert(kept.clone(), k.clone())),
             }
-            let refused = map::key_rotate(&ctl, "trial").await;
+            let refused =
+                map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root())).await;
             let why = refused.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(why.contains("does not hold its key"), "{held:?}: {why}");
             assert_eq!(
@@ -1117,14 +1250,16 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
 /// cluster `eu1` signed with it; `f` gets the epoch.
 fn with_a_published_epoch<F, Fut>(dir: &std::path::Path, f: F)
 where
-    F: FnOnce(super::control::Ctl, azlin_proto::placement::map::ClusterMap) -> Fut,
+    F: FnOnce(super::control::Ctl, ClusterMap) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
     super::schema::tests::with_db_vars(dir, "trial", &vars, |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let (key, _) = map::key_init(&ctl, "trial").await.unwrap();
+        let (key, _) = map::key_init_with(&ctl, "trial", map::Root::Open(&fixture::root()))
+            .await
+            .unwrap();
         let seed = Seed([7; 32]);
         let mut d = draft_with_server(&seed);
         let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 8]);
@@ -1151,9 +1286,15 @@ fn wo_9_a_map_key_rotation_keeps_the_epoch_it_re_signed_with_the_new_key() {
     let dir = tempfile::tempdir().unwrap();
     with_a_published_epoch(dir.path(), |ctl, first| async move {
         // a cluster with no map: a new generation, no epoch, nothing kept
-        let none = super::setup::map_key_rotate(&ctl, "trial", "us1", false)
-            .await
-            .unwrap();
+        let none = super::setup::map_key_rotate_with(
+            &ctl,
+            "trial",
+            "us1",
+            map::Root::Open(&fixture::root()),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(none.result["gen"], 1);
         assert!(none.result["resigned_epoch"].is_null(), "{:?}", none.result);
         assert!(
@@ -1161,9 +1302,15 @@ fn wo_9_a_map_key_rotation_keeps_the_epoch_it_re_signed_with_the_new_key() {
             "something was kept for an epoch that does not exist"
         );
         // a cluster with one: the next epoch, signed with generation 2, published and kept
-        let a = super::setup::map_key_rotate(&ctl, "trial", "eu1", false)
-            .await
-            .unwrap();
+        let a = super::setup::map_key_rotate_with(
+            &ctl,
+            "trial",
+            "eu1",
+            map::Root::Open(&fixture::root()),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(a.result["gen"], 2);
         assert_eq!(a.result["resigned_epoch"], first.epoch + 1);
         assert!(
@@ -1199,9 +1346,15 @@ fn wo_9_an_epoch_that_cannot_be_kept_is_a_warning_and_stands_published() {
             b"a file where the folder for the epochs should be",
         )
         .unwrap();
-        let a = super::setup::map_key_rotate(&ctl, "trial", "eu1", false)
-            .await
-            .expect("a publish that happened is not undone by a copy that failed");
+        let a = super::setup::map_key_rotate_with(
+            &ctl,
+            "trial",
+            "eu1",
+            map::Root::Open(&fixture::root()),
+            false,
+        )
+        .await
+        .expect("a publish that happened is not undone by a copy that failed");
         let epoch = first.epoch + 1;
         assert!(
             a.warnings
@@ -1229,7 +1382,7 @@ fn apply_publishes_only_the_previewed_draft() {
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
     super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let previewed = Draft::on(None, "eu1", 1_000);
+        let previewed = Draft::first(fixture::first("eu1", Rule::ONE_SERVER, 1_000));
         map::save_draft("trial", &previewed).unwrap();
         let shown = map::draft_hash(&previewed);
         assert_eq!(
@@ -1277,7 +1430,7 @@ fn x_ar1_18_the_typed_map_apply_publishes_nothing_for_a_request_without_the_prev
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
     super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let previewed = Draft::on(None, "eu1", 1_000);
+        let previewed = Draft::first(fixture::first("eu1", Rule::ONE_SERVER, 1_000));
         map::save_draft("trial", &previewed).unwrap();
         let shown = map::draft_hash(&previewed);
         let published = || async {
@@ -1461,17 +1614,15 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
     let dir = tempfile::tempdir().unwrap();
     super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let mut published = Draft::on(None, "eu1", T0).map;
+        let mut published = fixture::first("eu1", Rule::ONE_SERVER, T0);
         let dc = map::ensure_dc(&mut published, "ams1", "ams");
         for id in 1..=3u32 {
             published.servers.push(Server {
                 id,
                 dc,
                 name: format!("ams1-s{id}"),
-                sign_pubkey: String::new(),
-                state: Default::default(),
                 cluster_addr: format!("10.0.0.{id}:9001"),
-                public_url: String::new(),
+                ..fixture::server(id, dc)
             });
         }
         published.epoch = 5;
@@ -1625,7 +1776,9 @@ fn x_delta_ops_cmd_19_an_epoch_is_kept_before_it_is_published_and_stays_when_the
     let fail = super::faulty_db_tests::fail_from("insert into cluster_maps", 0);
     super::faulty_db_tests::with_faulty_db(dir.path(), "trial", &vars, fail, |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let (key, _) = map::key_init(&ctl, "trial").await.unwrap();
+        let (key, _) = map::key_init_with(&ctl, "trial", map::Root::Open(&fixture::root()))
+            .await
+            .unwrap();
         let seed = Seed([7; 32]);
         let mut d = draft_with_server(&seed);
         let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 8]);
@@ -1804,32 +1957,94 @@ fn x_delta_ops_cmd_19_a_publish_that_works_keeps_the_row_it_published() {
     });
 }
 
-/// The map key was changed because somebody had the older one. The row in the database says since
-/// when the new key is in use, and the older one ends some hours after that. Whoever writes the table
-/// puts the time far ahead, to keep the older key good: azctl takes the time only with the older
-/// key's vouch over it.
+/// This computer remembers every map key that it has seen. Whoever can write the table `map_keys` keeps no older key good with it:
+/// not with a later time, not with a deleted row. And a key of his own is none.
 #[test]
-fn a_changed_time_in_the_table_keeps_no_older_map_key_good() {
-    use azlin_proto::placement::sign::MapKey;
-    let (old, new) = (MapKey::from_seed(0, [1; 32]), MapKey::from_seed(1, [2; 32]));
-    let io = crate::Io::new(std::io::sink(), std::io::sink())
-        .with_var("AZLIN_SECRET_TRIAL_MAP_KEY_G0", old.entry())
-        .with_var("AZLIN_SECRET_TRIAL_MAP_KEY", new.entry());
-    let (_run, _entered) = crate::ctx::begin(io);
-    let ends = |row: azlin_proto::master::GenerationRow| {
-        map::own_trust("trial", &[old.root_row(1), row])
-            .expect("two keys")
-            .retires_at(0, 100)
-    };
-    let row = old.vouch(&new, 5_000);
-    assert_eq!(ends(row.clone()), Some(5_100));
-    let changed = azlin_proto::master::GenerationRow {
-        activated_at: 9_000_000_000,
-        ..row
-    };
-    assert_eq!(
-        ends(changed),
-        Some(100),
-        "a time without a vouch counts as none"
-    );
+fn a_changed_row_in_the_table_keeps_no_older_map_key_good() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, _| async move {
+        let root = fixture::root();
+        map::key_rotate_with(&ctl, "trial", map::Root::Open(&root))
+            .await
+            .unwrap();
+        let ends = || async { map::own_trust(&ctl, "trial").await.unwrap().retires_at(0) };
+        let end = ends().await.expect("a newer key is there");
+        for sql in [
+            "update map_keys set activated_at = 9000000000 where gen = 1",
+            "delete from map_keys where gen = 1",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+            assert_eq!(ends().await, Some(end), "{sql}");
+        }
+        let his = fixture::root_of(2);
+        let row = fixture::vouched_by(&his, &fixture::map_key_of(&his, 2, 1), 0);
+        ctl.client
+            .execute(
+                "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, 0)",
+                azlin_proto::args![row.gen, row.pubkey.as_str(), row.vouch.as_str(), row.activated_at],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            map::own_trust(&ctl, "trial").await.unwrap().newest(),
+            Some(1)
+        );
+    });
+}
+
+/// "There is no map", "here is the map" and "the database lost newer maps" are three answers. A step that builds on the map stops at
+/// the third, and `map apply` puts the lost maps back from the copies of this computer, so the servers and the database agree again.
+#[test]
+fn a_restored_database_gets_the_lost_maps_back_and_is_never_built_on() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let look = || async { map::look(&ctl, "trial", "eu1").await.unwrap() };
+        assert!(matches!(
+            map::look(&ctl, "trial", "us1").await.unwrap(),
+            map::Published::NoMap
+        ));
+        assert!(matches!(look().await, map::Published::Map(both) if both.1 == first));
+        let key = map::map_key("trial").unwrap();
+        let second = first.successor(T0);
+        map::publish(&ctl, &key.sign(&second).unwrap())
+            .await
+            .unwrap();
+        assert!(matches!(look().await, map::Published::Map(both) if both.1 == second));
+
+        // a backup from the day of epoch 1 is restored
+        ctl.client
+            .execute("delete from cluster_maps where epoch = 2", vec![])
+            .await
+            .unwrap();
+        assert!(matches!(
+            look().await,
+            map::Published::Lost { have: 1, seen: 2 }
+        ));
+        let why = map::draft(&ctl, "trial", "eu1").await.expect_err("epoch 1");
+        assert!(format!("{why:#}").contains("has seen epoch 2"), "{why:#}");
+        let why = map::apply(&ctl, "trial", "eu1", 1, true, false, false, None)
+            .await
+            .expect_err("nothing is built on epoch 1");
+        assert!(format!("{why:#}").contains("published again"), "{why:#}");
+        assert!(matches!(look().await, map::Published::Map(both) if both.1 == second));
+
+        // nothing is left of the cluster: that is not a cluster without a map either
+        ctl.client
+            .execute("delete from cluster_maps", vec![])
+            .await
+            .unwrap();
+        assert!(matches!(
+            look().await,
+            map::Published::Lost { have: 0, seen: 2 }
+        ));
+
+        // a map that does not check is an error, and none of the three
+        let forged = fixture::map_key_of(&fixture::root_of(2), 0, 1);
+        let mut third = second.successor(T0);
+        third.operator = "Somebody else".into();
+        map::publish(&ctl, &forged.sign(&third).unwrap())
+            .await
+            .unwrap();
+        assert!(map::look(&ctl, "trial", "eu1").await.is_err());
+    });
 }

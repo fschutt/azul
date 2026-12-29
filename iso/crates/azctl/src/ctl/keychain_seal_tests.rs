@@ -9,6 +9,7 @@
 //! item answered, which is where a read-modify-write is open. The tests of the sites
 //! (`approvers_tests.rs`, `map_tests.rs`) use it through the production functions.
 
+use azlin_proto::placement::fixture;
 use std::sync::{Arc, Mutex};
 
 use super::tests::{Counting, LOCKED};
@@ -363,7 +364,6 @@ fn x_delta_struct_kit_8_a_public_witness_looks_again_at_the_public_half_and_asks
 fn x_delta_struct_kit_8_map_key_init_does_not_write_over_a_key_another_azctl_made_since_its_read() {
     use super::super::config::secret_name;
     use super::super::faulty_db_tests::{fail_from, with_faulty_db_keys};
-    use azlin_proto::placement::sign::MapKey;
     let store = Racing::new();
     let keys = Arc::new(Keyring::new(store.clone()));
     let dir = tempfile::tempdir().unwrap();
@@ -377,12 +377,16 @@ fn x_delta_struct_kit_8_map_key_init_does_not_write_over_a_key_another_azctl_mad
         move |ctl| async move {
             ctl.apply_schema().await.unwrap();
             let name = secret_name("trial", "map-key");
-            let theirs = MapKey::generate(0).entry();
+            let theirs = fixture::map_key(0).entry();
             // the other azctl makes its map key right after this run's read answered "none"
             held.then_another_run_sets(&name, &name, &theirs);
-            let e = super::super::map::key_init(&ctl, "trial")
-                .await
-                .expect_err("a map key another azctl made since the read is not written over");
+            let e = super::super::map::key_init_with(
+                &ctl,
+                "trial",
+                super::super::map::Root::Open(&fixture::root()),
+            )
+            .await
+            .expect_err("a map key another azctl made since the read is not written over");
             assert!(
                 format!("{e:#}").contains("was made by another run since"),
                 "{e:#}"
@@ -403,7 +407,13 @@ fn x_delta_struct_kit_8_map_key_init_does_not_write_over_a_key_another_azctl_mad
                 "no row was published for a key this run did not make"
             );
             // the run again keeps the key that is there, as `key_init` always did
-            let (again, made) = super::super::map::key_init(&ctl, "trial").await.unwrap();
+            let (again, made) = super::super::map::key_init_with(
+                &ctl,
+                "trial",
+                super::super::map::Root::Open(&fixture::root()),
+            )
+            .await
+            .unwrap();
             assert!(!made);
             assert_eq!(again.entry(), theirs);
         },

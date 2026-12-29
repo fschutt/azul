@@ -1,6 +1,7 @@
 //! The pure parts of `azctl check` and `azctl repair status`.
 
 use super::*;
+use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 
 fn row(node: &str, disk: &str, state: &str, pending: i64, temp: Option<i64>) -> DiskRow {
@@ -120,7 +121,7 @@ fn the_check_text_leads_with_the_verdict_and_explains_what_is_not_green() {
 }
 
 fn three_servers() -> ClusterMap {
-    let mut m = ClusterMap::first("eu1", Rule::THREE_SERVERS, 0);
+    let mut m = fixture::first("eu1", Rule::THREE_SERVERS, 0);
     m.dcs.push(Dc {
         id: 1,
         name: "ams1".into(),
@@ -131,10 +132,7 @@ fn three_servers() -> ClusterMap {
             id: s,
             dc: 1,
             name: format!("s{s}"),
-            sign_pubkey: String::new(),
-            state: Default::default(),
-            cluster_addr: String::new(),
-            public_url: String::new(),
+            ..fixture::server(s, 1)
         });
         for k in 0..4u32 {
             let id = (s - 1) * 4 + k + 1;

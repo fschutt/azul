@@ -9,7 +9,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response};
 
-use azlin_token::{Request as TokRequest, Service};
+use azlin_token::{MapRoot, Request as TokRequest, Service};
 
 pub struct Opts {
     pub listen: String,
@@ -40,10 +40,10 @@ pub struct Opts {
     /// `--cash-mail-to`: a file or the JSON itself, `{"name", "lines": [..]}`, the operator's postal
     /// address for cash by post (the Worker's `CASH_MAIL_TO`). Without both, no cash payments.
     pub cash_mail_to: Option<String>,
-    /// `--map-key` (repeatable, or comma-separated): the operator's map key anchors, as node.toml's
-    /// `[map] keys` (the Worker's `MAP_KEYS`). Only price ladders and maps that key signed count;
-    /// a dev server trusts the first key `map_keys` lists.
-    pub map_keys: Vec<String>,
+    /// `--map-root`: the name of the operator's root key, as node.toml's `[map] root` (the Worker's `MAP_ROOT`). Only price
+    /// ladders and maps count that a map key signed for which this key vouches; a dev server without it believes the root key
+    /// that the first row of `map_keys` names.
+    pub map_root: MapRoot,
     /// `--cluster`: the cluster whose signed map sizes the capacity gate (the Worker's `CLUSTER`).
     pub cluster: String,
     /// `--acme-account-key`: a file or the value, the ACME account key (base64 PKCS#8, the
@@ -89,7 +89,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         webhook_secret: None,
         cash_key: None,
         cash_mail_to: None,
-        map_keys: Vec::new(),
+        map_root: MapRoot::NotNamed,
         cluster: String::new(),
         acme_account_key: None,
         acme_directory: None,
@@ -166,13 +166,14 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 );
                 i += 1;
             }
-            "--map-key" => {
-                let v = secret_text("--map-key", &next()?, Text::Strict)?;
-                o.map_keys.extend(
-                    v.split(',')
-                        .map(|k| k.trim().to_string())
-                        .filter(|k| !k.is_empty()),
-                );
+            "--map-root" => {
+                let v = next()?;
+                o.map_root = match MapRoot::read(&v) {
+                    MapRoot::Unreadable => {
+                        anyhow::bail!("--map-root: no name of a root key: {v}")
+                    }
+                    read @ (MapRoot::NotNamed | MapRoot::Named(_)) => read,
+                };
                 i += 1;
             }
             "--cluster" => {
@@ -584,11 +585,11 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         .save()
         .map_err(|e| anyhow::anyhow!("token config: {e}"))?;
     let prices = azlin_token::PriceConfig {
-        map_keys: o.map_keys.clone(),
+        map_root: o.map_root,
         cluster: o.cluster.clone(),
     };
-    if prices.map_keys.is_empty() && !o.dev {
-        log::warn!("no --map-key: no price ladder counts, nothing is sold");
+    if prices.map_root == MapRoot::NotNamed && !o.dev {
+        log::warn!("no --map-root: no price ladder counts, nothing is sold");
     }
     let dev_server = o.dev && azlin_token::dev_allowed(&config.base_url);
     let renewal = renewer(&o, dev_server)?;

@@ -155,7 +155,7 @@ impl AckCheck {
     pub fn with_skip(map: &ClusterMap, out: &OutSet, skip: OutSet) -> AckCheck {
         AckCheck {
             placer: Placer::with_out(map, out),
-            rule: map.rule,
+            rule: map.rule(),
             keys: ServerKeys::of(map),
             epoch: map.epoch,
             skip,

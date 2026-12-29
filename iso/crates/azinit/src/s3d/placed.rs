@@ -2,7 +2,7 @@
 //! commits objects with their shards' receipts.
 //!
 //! - [`meta_paths`]: where the metadata group keeps its files (the SSD, a mirror of the Raft log).
-//! - [`map_voters`]: the metadata group's voters are the map's `meta_voters`, or all its servers.
+//! - [`map_voters`]: the metadata group's voters are as many servers as the map says, of those that may vote.
 //! - [`MapCache`]: the newest verified map, prepared for placing and checking receipts; the shard
 //!   RPCs check puts against it.
 //! - [`try_open`]: once the map names this server's disks, their shard store opens and the node
@@ -34,6 +34,7 @@ use azlin_proto::node_toml::MetaToml;
 use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerState};
+use azlin_proto::placement::names::MapHash;
 use azlin_proto::raft::{
     ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, QuotaCheck, RaftRequest, RaftResponse,
     SESSION_SECS,
@@ -149,31 +150,16 @@ fn first_holding<'a>(
     Ok(None)
 }
 
-/// The metadata group's voters as the map names them, at their servers' cluster addresses; when
-/// it names none, every server of the cluster. So a server added after the first map waits for the
-/// group's leader to add it, and never forms a group of its own from its one-node block. None
-/// when the map lists no server (the block's rows decide then) or names a voter it does not
-/// list: a voter set with a member nobody can reach would never elect a leader.
+/// The metadata group's voters as the map gives them, at their servers' cluster addresses: as many as it says, of the servers that may
+/// vote, one of each datacenter first ([`ClusterMap::voting`]). So a server added after the first map waits for the group's leader to
+/// add it, and never forms a group of its own from its one-node block. None when the map lists no server: the block's rows decide then.
 pub fn map_voters(map: &ClusterMap) -> Option<BTreeMap<u64, BasicNode>> {
-    let named: Vec<u32> = if map.meta_voters.is_empty() {
-        map.members().map(|s| s.id).collect()
-    } else {
-        map.meta_voters.clone()
-    };
-    if named.is_empty() {
-        return None;
-    }
     let mut out = BTreeMap::new();
-    for v in &named {
-        let s = map.server(*v)?;
-        out.insert(
-            u64::from(s.id),
-            BasicNode {
-                addr: s.cluster_addr.clone(),
-            },
-        );
+    for id in map.voting() {
+        let addr = map.server(id)?.cluster_addr.clone();
+        out.insert(u64::from(id), BasicNode { addr });
     }
-    Some(out)
+    (!out.is_empty()).then_some(out)
 }
 
 /// Where to dial a server the block's node rows do not know (another block's, or one the map
@@ -534,11 +520,9 @@ impl ingest::Views for Arc<MapCache> {
 }
 
 impl MapView for MapCache {
-    fn current(&self) -> Option<(u64, [u8; 32])> {
+    fn current(&self) -> Option<(u64, MapHash)> {
         let cur = self.state.current()?;
-        let hash = azlin_proto::hex_decode(&cur.memory.hash)
-            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())?;
-        Some((cur.map.epoch, hash))
+        Some((cur.map.epoch, cur.memory.hash))
     }
 
     fn pg_of(&self, chunk: &[u8; 16]) -> u32 {

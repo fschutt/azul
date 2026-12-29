@@ -1002,6 +1002,7 @@ dependencies = [
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-contract",
  "azlin-crypto",
  "azlin-pair",

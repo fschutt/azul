@@ -3,6 +3,7 @@
 //! looks. No node is asked: the nodes' answers are the documents they send.
 
 use azlin_proto::admin_doc::{DiskMove, DiskUsage, DisksDoc, MoveState as AdminMove};
+use azlin_proto::placement::fixture;
 
 use super::*;
 use crate::ctl::sites::disk_status_from;
@@ -244,7 +245,7 @@ fn the_document_adds_up_its_nodes_and_its_state_is_the_busiest() {
 /// disk is out.
 fn three_servers(epoch: u64) -> ClusterMap {
     use azlin_proto::placement::map::{Dc, Disk, Rule, Server};
-    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+    let mut m = fixture::first("eu1", Rule::ONE_SERVER, 0);
     m.epoch = epoch;
     m.dcs.push(Dc {
         id: 1,
@@ -257,9 +258,8 @@ fn three_servers(epoch: u64) -> ClusterMap {
             dc: 1,
             name: format!("n{id}"),
             sign_pubkey: format!("key{id}"),
-            state: Default::default(),
             cluster_addr: format!("10.0.0.{id}:9100"),
-            public_url: String::new(),
+            ..fixture::server(id, 1)
         });
         m.disks.push(Disk {
             id,
@@ -487,18 +487,24 @@ fn k8_5_a_pg_report_is_judged_on_the_control_database_s_clock() {
 #[test]
 fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
     use azlin_proto::pghealth::PgHealth;
-    use azlin_proto::placement::map::{DiskState, Server};
+    use azlin_proto::placement::map::{DiskState, Rule, Server};
     let dir = tempfile::tempdir().unwrap();
     let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
     super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let (key, _) = super::super::map::key_init(&ctl, "trial").await.unwrap();
+        let (key, _) = super::super::map::key_init_with(
+            &ctl,
+            "trial",
+            super::super::map::Root::Open(&fixture::root()),
+        )
+        .await
+        .unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
-        let mut first = super::super::map::Draft::on(None, "eu1", now).map;
+        let mut first = fixture::first("eu1", Rule::ONE_SERVER, now);
         let dc = super::super::map::ensure_dc(&mut first, "ams1", "ams");
         for id in [7u32, 8] {
             super::super::map::put_server(
@@ -508,9 +514,8 @@ fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
                     dc,
                     name: format!("s{id}"),
                     sign_pubkey: format!("key{id}"),
-                    state: Default::default(),
                     cluster_addr: format!("10.0.0.{id}:9001"),
-                    public_url: String::new(),
+                    ..fixture::server(id, dc)
                 },
             )
             .unwrap();

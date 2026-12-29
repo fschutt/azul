@@ -98,9 +98,16 @@ async fn one_cluster_as_two(ctl: &Ctl) -> (Moving, Shared) {
 
 /// Signs and publishes the map of `cluster` after `on` that lists `servers`.
 async fn publish(ctl: &Ctl, cluster: &str, on: Option<&ClusterMap>, servers: &[u32]) -> ClusterMap {
-    use azlin_proto::placement::map::Server;
-    let (key, _) = map::key_init(ctl, "trial").await.unwrap();
-    let mut next = map::Draft::on(on, cluster, 1_000).map;
+    use azlin_proto::placement::fixture;
+    use azlin_proto::placement::map::{Rule, Server};
+    let root = fixture::root();
+    let (key, _) = map::key_init_with(ctl, "trial", map::Root::Open(&root))
+        .await
+        .unwrap();
+    let mut next = match on {
+        Some(before) => map::Draft::on(before, 1_000).map,
+        None => fixture::first(cluster, Rule::ONE_SERVER, 1_000),
+    };
     let dc = map::ensure_dc(&mut next, "ams1", "ams");
     for id in servers {
         let seed = azlin_proto::keys::Seed([u8::try_from(*id).unwrap(); 32]);
@@ -109,9 +116,8 @@ async fn publish(ctl: &Ctl, cluster: &str, on: Option<&ClusterMap>, servers: &[u
             dc,
             name: format!("s{id}"),
             sign_pubkey: azlin_proto::b64(seed.identity().verifying_key().as_bytes()),
-            state: Default::default(),
             cluster_addr: format!("10.0.0.{id}:9001"),
-            public_url: String::new(),
+            ..fixture::server(*id, dc)
         };
         map::put_server(&mut next, server).unwrap();
     }

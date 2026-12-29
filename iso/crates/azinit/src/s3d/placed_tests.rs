@@ -4,18 +4,24 @@
 use std::path::{Path, PathBuf};
 
 use azlin_proto::node_toml::MetaToml;
-use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server, ServerState};
-use azlin_proto::placement::sign::{MapKey, MapRow};
+use azlin_proto::placement::fixture::{self, map_key, root, vouched};
+use azlin_proto::placement::map::{
+    ClusterMap, Dc, Disk, DiskState, Rule, Server, ServerState, VoterCount,
+};
+use azlin_proto::placement::names::RootId;
+use azlin_proto::placement::sign::map_hash;
 use azlin_proto::placement::{pg_of, Placer};
 use azlin_proto::raft::{ChunkRef, ObjectMeta, PartMeta, QuotaCheck, RaftRequest};
 
 use super::*;
 use crate::s3d::cluster::shards::MapView;
+use crate::s3d::map::{Current, MapState};
+use crate::s3d::BuildKind;
 
 const T0: i64 = 1_760_000_000;
 
 fn map(servers: u32) -> ClusterMap {
-    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, T0);
+    let mut m = fixture::first("eu1", Rule::ONE_SERVER, T0);
     m.dcs.push(Dc {
         id: 1,
         name: "ams1".into(),
@@ -27,10 +33,8 @@ fn map(servers: u32) -> ClusterMap {
             id: s,
             dc: 1,
             name: format!("s{s}"),
-            sign_pubkey: String::new(),
-            state: Default::default(),
             cluster_addr: format!("10.0.0.{s}:9001"),
-            public_url: String::new(),
+            ..fixture::server(s, 1)
         });
         for _ in 0..12 {
             disk += 1;
@@ -44,7 +48,7 @@ fn map(servers: u32) -> ClusterMap {
             });
         }
     }
-    m.meta_voters = vec![1];
+    m.meta_eligible = vec![1];
     m
 }
 
@@ -179,10 +183,12 @@ fn a_mirror_named_in_node_toml_wins() {
     );
 }
 
+/// Two servers may vote and three shall: only the two do, at their cluster addresses.
 #[test]
-fn the_raft_voters_are_the_maps_meta_voters_at_their_cluster_addresses() {
+fn the_raft_voters_are_the_servers_that_may_vote_at_their_cluster_addresses() {
     let mut m = map(3);
-    m.meta_voters = vec![1, 3];
+    m.meta_eligible = vec![1, 3];
+    m.voters = VoterCount::Three;
     let v = map_voters(&m).expect("voters");
     let got: Vec<(u64, String)> = v.iter().map(|(id, n)| (*id, n.addr.clone())).collect();
     assert_eq!(
@@ -194,50 +200,27 @@ fn the_raft_voters_are_the_maps_meta_voters_at_their_cluster_addresses() {
     );
 }
 
-#[test]
-fn a_map_naming_an_unknown_voter_or_no_server_gives_none() {
-    let mut m = map(1);
-    m.meta_voters = vec![1, 9];
-    assert!(
-        map_voters(&m).is_none(),
-        "never a voter set without an address"
-    );
-    let mut empty = map(0);
-    empty.meta_voters.clear();
-    assert!(map_voters(&empty).is_none(), "the block's rows decide then");
-}
-
-/// A map that names no voters makes every server it lists a voter. A server registered after
-/// the first map (its own one-node block, as `server add` makes it) then waits for the group's
+/// The voters of a map that names nobody: as many of its servers as it says. A server registered after
+/// the first map (its own one-node block, as `server add` makes it) waits for the group's
 /// leader to add it, instead of forming a metadata group of its own from its block's rows: a
-/// second group would split the cluster's metadata. From three servers the group survives one.
+/// second group would split the cluster's metadata. A map without a server leaves it to the block's rows.
 #[test]
-fn a_map_without_named_voters_makes_every_server_a_voter() {
-    let mut m = map(3);
-    m.meta_voters.clear();
-    let v = map_voters(&m).expect("voters");
-    assert_eq!(v.keys().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
-    let mut one = map(1);
-    one.meta_voters.clear();
-    assert_eq!(
-        map_voters(&one).map(|v| v.len()),
-        Some(1),
-        "stage 0: the one server"
-    );
+fn a_map_that_names_no_voters_takes_as_many_servers_as_it_says() {
+    let voters = |servers: u32, count: VoterCount| {
+        let mut m = map(servers);
+        m.meta_eligible.clear();
+        m.voters = count;
+        map_voters(&m).map(|v| v.keys().copied().collect::<Vec<_>>())
+    };
+    assert_eq!(voters(4, VoterCount::Three), Some(vec![1, 2, 3]));
+    assert_eq!(voters(3, VoterCount::One), Some(vec![1]));
+    assert_eq!(voters(0, VoterCount::One), None);
 }
 
 fn loaded(m: &ClusterMap) -> (tempfile::TempDir, Arc<MapCache>) {
     let dir = tempfile::tempdir().unwrap();
-    let key = MapKey::generate(0);
-    let row: MapRow = key.sign(m).unwrap();
-    let state = Arc::new(crate::s3d::map::MapState::load(
-        "eu1",
-        vec![key.pin(0)],
-        false,
-        Some(dir.path().to_path_buf()),
-    ));
-    assert_eq!(state.judge(&[key.root_row(T0)], &[row], T0).took, Some(1));
-    (dir, Arc::new(MapCache::new(state, None)))
+    let state = judged_state(m, dir.path());
+    (dir, Arc::new(MapCache::new(Arc::new(state), None)))
 }
 
 #[test]
@@ -245,11 +228,7 @@ fn the_shard_rpcs_see_the_maps_epoch_and_hash() {
     let m = map(1);
     let (_d, cache) = loaded(&m);
     let (epoch, hash) = cache.current().expect("a map");
-    assert_eq!(epoch, 1);
-    assert_eq!(
-        azlin_proto::hex(&hash),
-        azlin_proto::placement::sign::map_hash_hex(&m)
-    );
+    assert_eq!((epoch, hash), (1, map_hash(&m)));
 }
 
 #[test]
@@ -456,9 +435,8 @@ fn a_removed_map_server_is_not_trusted_any_more() {
         dc: 1,
         name: "s3".into(),
         sign_pubkey: k3,
-        state: Default::default(),
         cluster_addr: "10.0.0.3:9001".into(),
-        public_url: String::new(),
+        ..fixture::server(3, 1)
     });
     for d in m.disks.iter_mut().filter(|d| d.server != 3) {
         d.state = DiskState::Out;
@@ -471,7 +449,8 @@ fn a_removed_map_server_is_not_trusted_any_more() {
         vec![2],
         "and one that the map does not list was not removed"
     );
-    m.meta_voters.clear();
+    m.meta_eligible.clear();
+    m.voters = VoterCount::Three;
     let voters: Vec<u64> = map_voters(&m).unwrap().keys().copied().collect();
     assert_eq!(voters, vec![1, 3], "nobody waits for its vote");
     let judged = judge_servers(&m, 1, &[(3, true)], &BTreeMap::new(), &BTreeMap::new(), T0);
@@ -658,12 +637,16 @@ fn k4_3_a_new_leader_counts_a_dead_server_down_from_the_tables_time() {
     assert_eq!(skewed.get(&3), Some(&T0));
 }
 
+fn load(root: Option<RootId>, dir: Option<&Path>) -> MapState {
+    MapState::load("eu1", root, BuildKind::Release, dir.map(Path::to_path_buf))
+}
+
 /// A map state that took `m` (signed and judged), kept in `dir`.
-fn judged_state(m: &ClusterMap, dir: &Path) -> crate::s3d::map::MapState {
-    let key = MapKey::generate(0);
-    let row: MapRow = key.sign(m).unwrap();
-    let state = crate::s3d::map::MapState::load("eu1", vec![key.pin(0)], false, Some(dir.into()));
-    assert_eq!(state.judge(&[key.root_row(T0)], &[row], T0).took, Some(1));
+fn judged_state(m: &ClusterMap, dir: &Path) -> MapState {
+    let key = map_key(0);
+    let state = load(Some(root().id()), Some(dir));
+    let report = state.judge(&[vouched(&key, T0)], &[key.sign(m).unwrap()], T0);
+    assert_eq!(report.took, Some(1), "{:?}", report.refused);
     state
 }
 
@@ -682,7 +665,7 @@ fn k4_7_the_block_path_is_decided_only_without_shard_disks_of_this_server() {
     );
     assert!(block_path_is_mine(Some(&state), 9), "no disk of server 9");
     // a block cluster: no map at all
-    let none = crate::s3d::map::MapState::load("eu1", Vec::new(), false, None);
+    let none = load(Some(root().id()), None);
     assert!(block_path_is_mine(Some(&none), 2));
     assert!(block_path_is_mine(None, 2));
     // a map whose cached copy no longer checks out: only its memory is left, nothing is decided
@@ -691,8 +674,7 @@ fn k4_7_the_block_path_is_decided_only_without_shard_disks_of_this_server() {
         serde_json::from_slice(&std::fs::read(&cached).unwrap()).unwrap();
     f["row"]["body"] = serde_json::Value::String("{}".into());
     std::fs::write(&cached, serde_json::to_vec(&f).unwrap()).unwrap();
-    let damaged =
-        crate::s3d::map::MapState::load("eu1", Vec::new(), false, Some(dir.path().into()));
+    let damaged = load(Some(root().id()), Some(dir.path()));
     assert!(damaged.current().is_none() && damaged.memory().is_some());
     assert!(!block_path_is_mine(Some(&damaged), 2));
 }
@@ -1053,7 +1035,7 @@ fn round2_a_map_whose_disks_none_mount_here_is_the_paged_disks_missing_event() {
 /// A [`LivenessSide`] that records what the turn does; its proposal waits for a leader forever
 /// while `hang`.
 struct FakeLiveness {
-    cur: Arc<crate::s3d::map::Current>,
+    cur: Arc<Current>,
     own: Vec<(Subject, Liveness)>,
     /// The group's committed table.
     committed: Mutex<Vec<(Subject, Liveness)>>,
@@ -1072,18 +1054,10 @@ struct FakeLiveness {
 
 impl FakeLiveness {
     fn new(m: &ClusterMap, hang: bool) -> FakeLiveness {
-        let row = MapKey::generate(0).sign(m).unwrap();
+        let key = map_key(0);
+        let cur = Current::of(key.sign(m).unwrap(), m.clone(), vouched(&key, T0));
         FakeLiveness {
-            cur: Arc::new(crate::s3d::map::Current {
-                row,
-                map: m.clone(),
-                memory: azlin_proto::placement::sign::MapMemory {
-                    cluster: "eu1".into(),
-                    epoch: m.epoch,
-                    hash: String::new(),
-                    key_gen: None,
-                },
-            }),
+            cur: Arc::new(cur.unwrap()),
             own: vec![(
                 Subject::Server(1),
                 Liveness::Maintenance { until: T0 + 600 },
@@ -1113,7 +1087,7 @@ impl LivenessSide for FakeLiveness {
     fn draining(&self) -> bool {
         false
     }
-    fn current(&self) -> Option<Arc<crate::s3d::map::Current>> {
+    fn current(&self) -> Option<Arc<Current>> {
         Some(self.cur.clone())
     }
     fn me(&self) -> Option<u32> {
@@ -1218,7 +1192,7 @@ async fn the_first_overlay_is_in_before_the_report_is_proposed() {
 /// Stage 1': three servers, each in a datacenter of its own.
 fn three_datacenters() -> ClusterMap {
     let mut m = map(3);
-    m.rule = Rule::THREE_DCS_ONE_SERVER;
+    m.set_rule(Rule::THREE_DCS_ONE_SERVER);
     for (i, s) in m.servers.iter_mut().enumerate() {
         s.dc = u32::try_from(i).unwrap() + 1;
     }

@@ -6,6 +6,7 @@
 use std::fmt;
 
 use azlin_proto::outcome::{Classified, Failure};
+use azlin_proto::placement::names::MapHash;
 use azlin_proto::receipt::Receipt;
 use azlin_proto::shard::PutReply;
 
@@ -32,7 +33,7 @@ pub enum NotStored {
     /// The server holds a newer map, of this epoch: the write is placed again under that one.
     StaleMap {
         epoch: u64,
-        hash: [u8; 32],
+        hash: MapHash,
     },
     /// The disk is not the server's, or no place for this position.
     NotCandidate,
