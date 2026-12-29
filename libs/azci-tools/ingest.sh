@@ -1042,10 +1042,32 @@ def smoke_ca(t, path):
     return not wrong, {"smoke": f"libs/azci-tools/ca-bundle/make.py: {held} authorities, none of dropped.json"}
 
 
+NAMED_FILE = re.compile(r'(?:\bpath\s*=\s*|\binclude(?:_str|_bytes)?!\s*\(\s*)"([^"]+)"')
+
+
+def files_beside(crate):
+    """The files of the repository outside of `crate` that its sources name, for example `#[path = "../../../scripts/ci/leave_out.rs"] mod leave_out;`, and
+    the ones that those name in turn. The crate is compiled as a copy, and the names lead to the same place there."""
+    found, todo = set(), sorted((REPO / crate).rglob("*.rs"))
+    while todo:
+        source = todo.pop()
+        for name in NAMED_FILE.findall(source.read_text(encoding="utf-8")):
+            named = pathlib.Path(os.path.normpath(source.parent / name))
+            if named.is_file() and REPO in named.parents and REPO / crate not in named.parents and named not in found:
+                found.add(named)
+                if named.suffix == ".rs":
+                    todo.append(named)
+    return sorted(found)
+
+
 def build(t):
     """The crate's test binaries as one .tar.gz of wasm modules. The crate has no dependencies, so cargo needs no network for it."""
     crate = pathlib.Path(os.environ["AZCI_WORK"]) / t["crate"]
     shutil.copytree(REPO / t["crate"], crate, dirs_exist_ok=True)
+    for named in files_beside(t["crate"]):
+        copy = pathlib.Path(os.environ["AZCI_WORK"]) / named.relative_to(REPO)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(named, copy)
     with open(crate / "Cargo.toml", "a") as f:  # a copy: its own workspace, outside ours
         f.write("\n[workspace]\n\n[profile.release]\nstrip = true\ndebug-assertions = true\noverflow-checks = true\n")
     p = command(["cargo", "test", "--release", "--no-run", "--offline", "--target", "wasm32-wasmer-wasi"], cwd=crate, env=wasix_env(crate / "target"))
