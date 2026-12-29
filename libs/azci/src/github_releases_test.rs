@@ -79,3 +79,20 @@ fn a_file_that_is_cut_is_no_file_of_the_release() {
     assert_eq!(upload(&bed, &id, "a", b"").status, 201, "an empty file is one");
     assert_eq!(upload(&bed, &json!(1), "a", b"x").status, 404);
 }
+
+#[test]
+fn two_files_of_a_release_that_are_one_on_this_disk_are_told_and_the_first_one_stays() {
+    let bed = bed("one-place");
+    std::fs::write(bed.root.join("asked"), "").unwrap();
+    let one = std::fs::symlink_metadata(bed.root.join("ASKED")).is_ok();
+    let id = bed.call("POST", "/releases", &json!({"tag_name": "v1"})).json()["id"].clone();
+    assert_eq!(upload(&bed, &id, "app.txt", b"first").status, 201);
+    let second = upload(&bed, &id, "App.txt", b"second");
+    if one {
+        let why = second.json()["message"].as_str().unwrap().to_string();
+        assert!(second.status == 500 && why.contains("\"app.txt\" and \"App.txt\" cannot both be here"), "{why}");
+    } else {
+        assert_eq!(second.status, 201);
+    }
+    assert_eq!(bed.fetch("https://github.com/acme/site/releases/download/v1/app.txt", &[]), b"first");
+}

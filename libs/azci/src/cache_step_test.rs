@@ -1068,4 +1068,29 @@ fn an_output_or_a_manifest_behind_a_link_is_not_read() {
     }
     let why = manifests_of(&work, &["x/s/Cargo.toml".to_string()]).unwrap_err();
     assert!(why.contains("through a link") && !why.contains("hush-hush"), "{why}");
+    // a key that is made of a file of the person says what is in it
+    assert!(file_hash(&work, "x/s/Cargo.toml").unwrap_err().contains("is a link"));
+    // the link itself is a dependency: it is what it names
+    assert!(file_hash(&work, "x/s").is_ok());
+}
+
+#[test]
+fn two_files_of_an_archive_that_are_one_on_this_disk_are_refused_with_both_names() {
+    let bed = Scratch::for_test("step-two-names");
+    let (from, out) = (bed.join("from"), bed.join("out"));
+    fs::create_dir(&from).unwrap();
+    let files: Vec<FileInfo> = ["Read.me", "read.me"]
+        .into_iter()
+        .map(|name| {
+            fs::write(from.join(name), "the same text").unwrap();
+            FileInfo { path: name.to_string(), hash: cache::file_id(HashRole::Content, &from.join(name)).unwrap(), size: 13, mode: 0o644 }
+        })
+        .collect();
+    let archive = bed.join("a.azs");
+    write_archive(&from, &files, &archive).unwrap();
+    let entry = StepEntry::parse(&format!("{ENTRY_LABEL}\nname a\nkey 1-abcdef0123456789\narchive 1-abcdef0123456789 1\nsigner s\nsig 00\n")).unwrap();
+    match unpack(&archive, &out, &StepEntry { files, ..entry }) {
+        Ok(()) => assert_eq!(fs::read_dir(&out).unwrap().count(), 2),
+        Err(why) => assert!(why.contains("\"Read.me\" and \"read.me\""), "{why}"),
+    }
 }

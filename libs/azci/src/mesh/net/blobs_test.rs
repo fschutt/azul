@@ -101,8 +101,53 @@ fn nothing_is_written_through_a_link() {
     let id = store.put(b"x").unwrap();
     let manifest = Manifest { entries: vec![Entry { path: "door/file".to_string(), id, size: 1, exec: false, link: None }] };
     let error = materialize(&manifest, &store, &out).unwrap_err();
-    assert!(error.contains("goes through a link"), "{error}");
+    assert!(error.contains("a symbolic link or a file is where a folder belongs"), "{error}");
     assert!(!elsewhere.join("file").exists());
+}
+
+#[test]
+fn two_names_of_a_list_that_are_one_on_this_disk_are_refused_with_both_names() {
+    let (keep, out) = (scratch("blobs-names-store"), scratch("blobs-names"));
+    let store = BlobStore::open(keep.to_path_buf()).unwrap();
+    let entry = |path: &str, text: &str| Entry { path: path.to_string(), id: store.put(text.as_bytes()).unwrap(), size: text.len() as u64, exec: false, link: None };
+    let manifest = Manifest { entries: vec![entry("a/Read.me", "first"), entry("a/read.me", "second")] };
+    match materialize(&manifest, &store, &out) {
+        Ok(()) => assert_eq!(fs::read_to_string(out.join("a/read.me")).unwrap(), "second"),
+        Err(why) => assert!(why.contains("\"a/Read.me\" and \"a/read.me\""), "{why}"),
+    }
+    assert_eq!(fs::read_to_string(out.join("a/Read.me")).unwrap(), "first");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_of_a_list_is_not_the_way_of_a_file_below_its_other_name() {
+    let (keep, bed) = (scratch("blobs-other-name-store"), scratch("blobs-other-name"));
+    let store = BlobStore::open(keep.to_path_buf()).unwrap();
+    let out = bed.join("out");
+    for folder in [&out, &bed.join("home")] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(bed.join("home/key"), "of the person").unwrap();
+    let id = store.put(b"of a stranger").unwrap();
+    let link = Entry { path: "AB".to_string(), id: String::new(), size: 0, exec: false, link: Some("../home".to_string()) };
+    let file = Entry { path: "Ab/key".to_string(), id, size: 13, exec: false, link: None };
+    if let Err(why) = materialize(&Manifest { entries: vec![link, file] }, &store, &out) {
+        assert!(why.contains("\"AB\" and \"Ab/key\""), "{why}");
+    }
+    assert_eq!(fs::read_to_string(bed.join("home/key")).unwrap(), "of the person");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_behind_a_link_does_not_come_on_the_list() {
+    let bed = scratch("blobs-behind");
+    for folder in ["home", "top"] {
+        fs::create_dir(bed.join(folder)).unwrap();
+    }
+    fs::write(bed.join("home/key"), "of the person").unwrap();
+    std::os::unix::fs::symlink("../home", bed.join("top/keys")).unwrap();
+    let why = build_manifest(&bed.join("top"), &["keys/key".to_string()]).unwrap_err();
+    assert!(why.contains("is a link"), "{why}");
 }
 
 #[test]

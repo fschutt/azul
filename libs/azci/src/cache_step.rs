@@ -40,6 +40,7 @@ use crate::{
     cache_meta,
     cache_trust::{self, Pool, Signing, Trust, DOMAIN_STEP},
     clock::ago,
+    disk_names::{DiskNames, Kind},
     git::Repository,
     job_run::glob_match,
     standing::KeptFor,
@@ -75,6 +76,8 @@ const OF_REF: char = '#';
 const MOST_ENTRY_BYTES: u64 = 64 << 20;
 /// The longest path in an entry.
 const MOST_PATH_BYTES: usize = 1024;
+/// The largest `Cargo.toml` that is read.
+const MOST_MANIFEST_BYTES: u64 = 4 << 20;
 
 /// The refs whose pushes write entries of scope `push`, as globs; `AZCI_STEP_PROTECTED` replaces them.
 pub static PROTECTED: [&str; 3] = ["refs/heads/main", "refs/heads/master", "refs/tags/*"];
@@ -523,24 +526,22 @@ fn list_files(root: &Path) -> Result<Vec<String>, String> {
 }
 
 fn file_hash(root: &Path, path: &str) -> Result<String, String> {
-    let full = root.join(path);
-    let meta = fs::symlink_metadata(&full).map_err(|e| io_err(&full, e))?;
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(&full).map_err(|e| io_err(&full, e))?;
-        return Ok(cache::id_of(HashRole::Content, &[b"link:".as_slice(), target.to_string_lossy().as_bytes()]));
+    match step_read::below(root, path)? {
+        Stands::File(open) => cache::id_of_reader(HashRole::Content, open.bytes()).map_err(|e| io_err(&root.join(path), e)),
+        Stands::Link(target) => Ok(cache::id_of(HashRole::Content, &[b"link:".as_slice(), target.to_string_lossy().as_bytes()])),
+        Stands::Folder(_) | Stands::Nothing => Err(format!("{path}: no file is there any more")),
+        Stands::Other(shown) => Err(step_read::no_file(&shown)),
     }
-    cache::file_id(HashRole::Content, &full).map_err(|e| io_err(&full, e))
 }
 
 /// The manifests of the checkout: the folder of each (empty for the root) and its table.
 fn manifests_of(root: &Path, all: &[String]) -> Result<Vec<(String, toml::Table)>, String> {
     let mut found = Vec::new();
     for path in all.iter().filter(|p| *p == "Cargo.toml" || p.ends_with("/Cargo.toml")) {
-        let full = root.join(path);
         if crate::step_place::link_on_the_way(root, path).is_some() {
             return Err(format!("{path} is reached through a link: only the files of the checkout are read"));
         }
-        let text = fs::read_to_string(&full).map_err(|e| io_err(&full, e))?;
+        let text = step_read::file(root, path)?.text(MOST_MANIFEST_BYTES)?;
         let table: toml::Table = toml::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
         found.push((path.trim_end_matches("Cargo.toml").trim_end_matches('/').to_string(), table));
     }
@@ -948,7 +949,8 @@ fn write_archive(root: &Path, files: &[FileInfo], to: &Path) -> Result<(), Strin
     out.flush().map_err(fail)
 }
 
-/// Reads an archive into `into`, file after file as the entry lists them, and checks the size and the hash of each.
+/// Reads an archive into the new folder `into`, file after file as the entry lists them, and checks the size and the hash of each. It has files only, so there
+/// is no link to write through; two names that are one on this disk are refused.
 fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> {
     let fail = |e: io::Error| io_err(archive, e);
     let mut input = io::BufReader::new(fs::File::open(archive).map_err(fail)?);
@@ -958,6 +960,7 @@ fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> 
         return Err("the archive is of another format".to_string());
     }
     let mut unpacker = zstd::bulk::Decompressor::new().map_err(|e| format!("zstd: {e}"))?;
+    let mut names = DiskNames::of(into);
     for expected in &entry.files {
         let mut kind = [0u8; 1];
         input.read_exact(&mut kind).map_err(fail)?;
@@ -975,6 +978,7 @@ fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> 
         if path != expected.path.as_bytes() || size != expected.size || mode != expected.mode {
             return Err(format!("the archive holds {} where the entry lists {}", String::from_utf8_lossy(&path), expected.path));
         }
+        names.check(&expected.path, Kind::Single)?;
         let target = into.join(&expected.path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
@@ -1006,6 +1010,7 @@ fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> 
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&target, fs::Permissions::from_mode(expected.mode & 0o777)).map_err(|e| io_err(&target, e))?;
         }
+        names.placed(&expected.path)?;
     }
     let mut end = [0u8; 1];
     input.read_exact(&mut end).map_err(fail)?;

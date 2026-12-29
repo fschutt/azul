@@ -1535,6 +1535,24 @@ fn a_workflow_for_master_starts_for_master_and_for_nothing_else() {
 }
 
 #[test]
+fn two_workflows_that_are_one_on_this_disk_are_told_and_neither_is_left_out_without_a_word() {
+    let (root, work) = remote_with_workflows("one-place");
+    fs::write(root.join("asked"), "").unwrap();
+    let one = fs::symlink_metadata(root.join("ASKED")).is_ok();
+    // the work folder of this test could not hold both on such a disk: the second one goes into the commit only
+    let blob = git(&work, &["rev-parse", "HEAD:.github/workflows/tags.yml"]);
+    git(&work, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},.github/workflows/Release.yml")]);
+    let commit = git(&work, &["commit-tree", &git(&work, &["write-tree"]), "-m", "two"]);
+    let found = RealGit::new(work, root.join("scratch")).workflows(&commit, "push", &RunRef::parse("refs/heads/master").unwrap());
+    if one {
+        let why = found.unwrap_err();
+        assert!(why.contains("\"Release.yml\" and \"release.yml\" cannot both be here"), "{why}");
+    } else {
+        assert_eq!(found.unwrap().unwrap().started.len(), 1);
+    }
+}
+
+#[test]
 fn a_pull_request_of_a_fork_is_told_its_base() {
     let (root, work) = remote_with_workflows("fork");
     struct Forge<'a>(&'a RealGit, FakeGit);
