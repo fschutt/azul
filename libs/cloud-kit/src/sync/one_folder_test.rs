@@ -227,6 +227,27 @@ fn a_folder_follows_when_the_last_file_of_the_old_name_is_gone() {
     }
 }
 
+/// The drive had two folders that this disk takes for one, each with a file `a.txt`, and somebody deleted the first. The entry that stays says which version the
+/// file here comes from. When it says the wrong one, a change that the person made goes up over the other file.
+#[test]
+fn a_file_that_can_come_from_either_of_two_folders_has_no_entry() {
+    for (was, now) in PAIRS.into_iter().chain(FORMS) {
+        for (here, known) in [("the first", Some("the first")), ("the second", Some("the second")), ("changed here", None)] {
+            let (first, second) = (format!("{was}/a.txt"), format!("{now}/a.txt"));
+            let mut bed = Bed::new(was, &[&second]).scanned(&[was], &[&first]).knows(&[&first, &second]);
+            if !bed.opens(now) {
+                continue;
+            }
+            bed.base.get_mut(&first).unwrap().hash = "the first".to_string();
+            bed.base.get_mut(&second).unwrap().hash = "the second".to_string();
+            bed.scan.files.get_mut(&first).unwrap().hash = here.to_string();
+            assert_eq!(bed.follow(Disk::Changes).moved, [(was.to_string(), now.to_string())]);
+            assert_eq!(bed.base.get(&second).map(|entry| entry.hash.as_str()), known, "{was:?} to {now:?}, {here}");
+            assert_eq!(bed.base.len(), known.iter().len());
+        }
+    }
+}
+
 /// A pass stopped after it renamed the folder, and before it saved its state.
 #[test]
 fn a_state_with_the_old_letters_follows_the_folder_that_has_the_new_ones() {

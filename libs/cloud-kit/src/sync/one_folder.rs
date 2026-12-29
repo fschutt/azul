@@ -274,10 +274,19 @@ fn rename_in_state(index: &mut LocalIndex, scan: &Scan, remote: &RemoteIndex, wa
     index.files = stay;
     for (key, entry) in files {
         let key = new(&key);
-        // Earlier versions brought the files of two folders here. Of two entries for one place the one counts whose file lies there.
-        let lies_there = scan.files.get(&key).is_some_and(|file| file.hash == entry.hash);
-        if lies_there || !index.files.contains_key(&key) {
-            index.files.insert(key, entry);
+        // The drive had two folders with these letters, and this state has the files of both. Of two entries for one place the one counts whose file lies there.
+        let here = scan.files.get(&key).map(|file| file.hash.as_str());
+        let is_here = |entry: &BaseEntry| here == Some(entry.hash.as_str());
+        match index.files.get(&key) {
+            Some(other) if !is_here(&entry) => {
+                // The person changed the file, and nobody knows which of the two it was. Without an entry both versions stay, one as a conflict copy.
+                if here.is_some() && !is_here(other) {
+                    index.files.remove(&key);
+                }
+            }
+            Some(_) | None => {
+                index.files.insert(key, entry);
+            }
         }
     }
     let (folders, stay): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut index.folders).into_iter().partition(|(key, _)| new(key) != *key);
