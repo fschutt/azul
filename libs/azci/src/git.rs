@@ -33,6 +33,8 @@ pub static FETCH: [&str; 4] = ["fetch", "--quiet", "--no-recurse-submodules", "-
 /// The most that is read of a settings file, and of the small files that name a folder or a commit.
 const LARGEST_SETTINGS: u64 = 4 << 20;
 const LARGEST_NAME: u64 = 16 << 10;
+/// The most addresses of the remotes of one repository. A rule of the settings can make a long one of each: `insteadOf`.
+const MOST_ADDRESSES: usize = 10_000;
 /// What another git left behind that was ended while it wrote a ref of azci.
 const STALE: Duration = Duration::from_secs(60);
 /// The parts of a split index that are taken along.
@@ -394,9 +396,9 @@ fn of_the_person(folder: &Path, real: &Settings) -> Result<Settings, Trouble> {
 fn question_of_the_person(folder: &Path, real: &Settings) -> Result<(Shadow, Command), Trouble> {
     let shadow = Shadow::new()?;
     let mut known = Settings::default();
-    for (remote, all) in real.by_part("remote") {
-        all.iter().filter(|one| one.name == "url").filter_map(|one| one.value.as_deref()).for_each(|url| known.put("remote", Some(remote), "url", url));
-    }
+    // git asks for the addresses of all remotes together, and prints the name of the remote before each
+    let urls = real.0.iter().filter(|one| one.section == "remote" && one.part.is_some() && one.name == "url").filter_map(|one| one.value.as_deref());
+    urls.for_each(|url| known.put("remote", Some("any"), "url", url));
     shadow.filled(&known, None, "ref: refs/heads/main\n")?;
     let refs = shadow.0.join("refs");
     fs::create_dir(&refs).map_err(broken(&refs))?;
@@ -836,7 +838,7 @@ impl Repository {
 
     /// Whether it was cloned without all of its files.
     pub fn is_partial(&self) -> bool {
-        self.settings.last("extensions", None, "partialclone").is_some() || self.remotes().iter().any(|remote| self.settings.is_on("remote", Some(remote), "promisor") == Some(true))
+        self.settings.last("extensions", None, "partialclone").is_some() || self.has_remote("promisor", |one| one.is_on() == Some(true))
     }
 
     /// Whether it was cloned without its whole history (`--depth`).
@@ -846,7 +848,12 @@ impl Repository {
 
     /// Whether it was cloned without the folders of its commits (`--filter=tree:0`).
     pub fn lacks_folders(&self) -> bool {
-        self.remotes().iter().any(|remote| self.settings.last("remote", Some(remote), "partialclonefilter").is_some_and(|filter| filter.starts_with("tree:")))
+        self.has_remote("partialclonefilter", |one| one.value.as_deref().is_some_and(|filter| filter.starts_with("tree:")))
+    }
+
+    /// Whether the setting `name` of some remote is such a one. Of several for one remote the last one counts.
+    fn has_remote(&self, name: &str, is_such: impl Fn(&Setting) -> bool) -> bool {
+        self.settings.by_part("remote").iter().any(|(_, all)| all.iter().rev().find(|one| one.name == name).is_some_and(|one| is_such(one)))
     }
 
     /// A failure of git here: in a clone that lacks files it says so.
@@ -924,6 +931,9 @@ fn settings_in(common: &Path, folder: &Path) -> Result<Settings, Trouble> {
     let mut settings = Settings(read(common.join("config"))?);
     if settings.is_on("extensions", None, "worktreeconfig") == Some(true) {
         settings.0.extend(read(folder.join("config.worktree"))?);
+    }
+    if settings.0.iter().filter(|one| one.section == "remote" && ["url", "pushurl"].contains(&one.name.as_str())).count() > MOST_ADDRESSES {
+        return Err(Trouble::Broken { at: common.join("config"), why: format!("the remotes have more than {MOST_ADDRESSES} addresses") });
     }
     Ok(settings)
 }

@@ -7,6 +7,8 @@ use std::{collections::HashMap, fmt, ops::Deref, sync::Arc};
 
 /// The longest name of a section and of a part. A part can be a path or an address. Names are compared at every look for a setting.
 const LONGEST_NAME: usize = 4_096;
+/// The most settings of one file. A repository with 20,000 branches that an editor has written its notes for stays below it.
+const MOST_SETTINGS: usize = 100_000;
 
 /// What stands above settings: `remote` or `origin` of `[remote "origin"]`. All settings below one line have the same text and not a copy each, because a file
 /// of 1 MB can have one name of 500 KB with 260,000 short lines below it.
@@ -63,6 +65,17 @@ pub struct Setting {
     pub value: Option<String>,
 }
 
+impl Setting {
+    /// `None`: it is neither on nor off.
+    pub fn is_on(&self) -> Option<bool> {
+        match self.value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None | Some("true" | "yes" | "on" | "1") => Some(true),
+            Some("" | "false" | "no" | "off" | "0") => Some(false),
+            Some(_) => None,
+        }
+    }
+}
+
 /// Settings in the order in which they were read: of two for one thing the later one counts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings(pub Vec<Setting>);
@@ -83,6 +96,7 @@ pub enum Wrong {
     Name,
     /// A quote without its end, or `\` before a sign that has no meaning there.
     Value,
+    TooMany,
 }
 
 impl fmt::Display for Fault {
@@ -92,6 +106,7 @@ impl fmt::Display for Fault {
             Wrong::LongName => "the name of a section is too long",
             Wrong::Name => "no name of a setting",
             Wrong::Value => "a value that does not end or is no text",
+            Wrong::TooMany => "more settings than a repository has",
         };
         write!(to, "line {}: {what}", self.line)
     }
@@ -246,6 +261,9 @@ impl Settings {
                         }
                         Some(_) => return Err(signs.fault(Wrong::Name)),
                     };
+                    if found.len() == MOST_SETTINGS {
+                        return Err(signs.fault(Wrong::TooMany));
+                    }
                     found.push(Setting { section, part, name, value });
                 }
                 _ => return Err(signs.fault(Wrong::Name)),
@@ -278,12 +296,7 @@ impl Settings {
 
     /// Whether a setting is on. `None`: it is not there, or it is neither on nor off.
     pub fn is_on(&self, section: &str, part: Option<&str>, name: &str) -> Option<bool> {
-        let one = *self.all(section, part, name).last()?;
-        match one.value.as_deref().map(str::to_ascii_lowercase).as_deref() {
-            None | Some("true" | "yes" | "on" | "1") => Some(true),
-            Some("" | "false" | "no" | "off" | "0") => Some(false),
-            Some(_) => None,
-        }
+        self.all(section, part, name).last()?.is_on()
     }
 
     /// The names of the parts of a section, each once, in their order: the remotes for `remote`.

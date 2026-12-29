@@ -392,15 +392,19 @@ fn the_settings_of_the_person_for_this_repository_count_and_those_for_another_on
         fs::create_dir_all(folder).unwrap();
     }
     let all = format!(
-        "[user]\n\tname = a\n[includeIf \"gitdir:{0}/work/\"]\n\tpath = work.inc\n[includeIf \"gitdir:{0}/elsewhere/\"]\n\tpath = elsewhere.inc\n",
+        "[user]\n\tname = a\n[includeIf \"gitdir:{0}/work/\"]\n\tpath = work.inc\n[includeIf \"gitdir:{0}/elsewhere/\"]\n\tpath = elsewhere.inc\n[includeIf \"hasconfig:remote.*.url:https://git.example/**\"]\n\tpath = host.inc\n",
         bench.0.display().to_string().replace('\\', "/")
     );
     fs::write(home.join(".gitconfig"), all).unwrap();
     for name in ["work", "elsewhere"] {
         fs::write(home.join(format!("{name}.inc")), format!("[credential]\n\tusername = {name}\n")).unwrap();
     }
+    fs::write(home.join("host.inc"), "[user]\n\temail = a@git.example\n").unwrap();
     let said = |repo: &Path| {
         repository(repo);
+        if repo == work {
+            plain_git(repo, &["remote", "add", "second", "https://git.example/shop"]);
+        }
         // a program in the settings of the repository is no setting of the person, and git does not see it here
         plain_git(repo, &["config", "credential.helper", "!false"]);
         let open = Repository::at(repo).unwrap();
@@ -413,6 +417,38 @@ fn the_settings_of_the_person_for_this_repository_count_and_those_for_another_on
     let (of_work, of_other) = (said(&work), said(&other));
     assert_eq!((of_work.last("user", None, "name"), of_work.last("credential", None, "username"), of_work.last("credential", None, "helper")), (Some("a"), Some("work"), None));
     assert_eq!((of_other.last("user", None, "name"), of_other.last("credential", None, "username")), (Some("a"), None));
+    // the address of the second remote counts too, and git hears no name of a remote: it would print a long one before each address
+    assert_eq!((of_work.last("user", None, "email"), of_other.last("user", None, "email")), (Some("a@git.example"), None));
+    assert_eq!(of_work.parts("remote"), ["any"]);
+}
+
+#[test]
+fn a_repository_with_too_many_addresses_is_refused() {
+    let bench = Bench::new("addresses");
+    let repo = bench.0.join("repo");
+    repository(&repo);
+    let opened = |count: usize| {
+        fs::write(repo.join(".git/config"), format!("[remote \"a\"]\n{}", "url=a\n".repeat(count))).unwrap();
+        Repository::at(&repo).map(|_| ())
+    };
+    assert_eq!(opened(MOST_ADDRESSES), Ok(()));
+    assert!(matches!(opened(MOST_ADDRESSES + 1), Err(Trouble::Broken { .. })));
+}
+
+/// Of two values for one remote the later one counts, and each remote is asked.
+#[test]
+fn a_clone_without_its_folders_is_known_by_any_of_its_remotes() {
+    let bench = Bench::new("filter");
+    let repo = bench.0.join("repo");
+    repository(&repo);
+    let lacks = |of_b: &str| {
+        fs::write(repo.join(".git/config"), format!("[remote \"a\"]\npartialclonefilter = blob:none\npromisor = no\n[remote \"b\"]\n{of_b}")).unwrap();
+        let open = Repository::at(&repo).unwrap();
+        (open.lacks_folders(), open.is_partial())
+    };
+    assert_eq!(lacks("partialclonefilter = tree:0\npromisor\n"), (true, true));
+    assert_eq!(lacks("partialclonefilter = tree:0\npartialclonefilter = blob:none\npromisor\npromisor = false\n"), (false, false));
+    assert_eq!(lacks(""), (false, false));
 }
 
 /// git writes the times of files into the index when it only looks at them.

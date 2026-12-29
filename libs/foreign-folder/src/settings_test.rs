@@ -31,6 +31,9 @@ fn what_is_no_settings_file_is_refused_with_its_line() {
     let named = |bytes: usize| Settings::read(&format!("[core]\n[url \"{0}\"]\n[{0}]\n", "n".repeat(bytes))).map(|_| ());
     assert_eq!(named(LONGEST_NAME), Ok(()));
     assert_eq!(named(LONGEST_NAME + 1), Err(Fault { line: 2, what: Wrong::LongName }));
+    let many = |count: usize| Settings::read(&format!("[core]\n{}", "a\n".repeat(count))).map(|all| all.0.len());
+    assert_eq!(many(MOST_SETTINGS), Ok(MOST_SETTINGS));
+    assert_eq!(many(MOST_SETTINGS + 1).unwrap_err().what, Wrong::TooMany);
 }
 
 #[test]
