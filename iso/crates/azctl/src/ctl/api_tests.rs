@@ -825,6 +825,106 @@ fn x_delta_ops_cmd_1_bucket_sweep_is_refused_while_a_move_of_the_bucket_holds_it
     });
 }
 
+/// A trial database on a port of its own with its schema, and `azctl` run on it from a computer with
+/// a keychain of its own.
+struct Trial {
+    dir: tempfile::TempDir,
+    url: String,
+    rt: tokio::runtime::Runtime,
+}
+
+impl Trial {
+    fn new() -> Trial {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let url = rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+            tokio::spawn(crate::localdb::serve(listener, db));
+            format!("libsql://{addr}?tls=0")
+        });
+        let trial = Trial {
+            dir: tempfile::tempdir().unwrap(),
+            url,
+            rt,
+        };
+        trial.rt.block_on(async {
+            trial.ctl().apply_schema().await.unwrap();
+        });
+        trial
+    }
+
+    fn ctl(&self) -> super::super::control::Ctl {
+        super::super::control::Ctl::with_token(&self.url, None, "trial")
+    }
+
+    /// One statement, written by somebody who can reach the database.
+    fn sql(&self, sql: &str) {
+        self.rt.block_on(async {
+            let done = self.ctl().client.execute(sql, vec![]).await;
+            done.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        });
+    }
+
+    /// `azctl --env trial --json` and `command`: its exit code, its output and its messages.
+    fn azctl(&self, command: &[&str]) -> (i32, String, String) {
+        let (io, out, err) = io_in(self.dir.path());
+        let io = io.with_var("AZLIN_TURSO_URL", self.url.clone());
+        let mut args = vec!["ctl", "--env", "trial", "--json"];
+        args.extend(command);
+        let code = crate::run(args.iter().map(|a| a.to_string()).collect(), io);
+        (code, out.text(), err.text())
+    }
+
+    /// The document of `secrets status`, which cannot tell the tiers here, and why it cannot.
+    fn status_without_tiers(&self) -> (serde_json::Value, String) {
+        let (code, out, err) = self.azctl(&["secrets", "status"]);
+        assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
+        let doc: serde_json::Value = serde_json::from_str(out.trim())
+            .unwrap_or_else(|e| panic!("one document on stdout ({e}): {out:?}"));
+        assert_eq!(doc["issuer_year_complete"], false, "{doc}");
+        let why = doc["issuer_tiers_error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the refusal is a field of the status: {doc}"))
+            .to_string();
+        (doc, why)
+    }
+}
+
+/// A signed price that nothing vouches for.
+const PLANTED_PRICE: &str = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(7, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
+
+/// A new computer: the database has servers, clusters and prices, and this keychain has none of the
+/// keys that check them. `secrets status` is the command that has to say so, and it ended with the
+/// first missing key. A price table that is gone is a line of it too.
+#[test]
+fn secrets_status_ends_with_a_report_and_names_each_missing_key() {
+    let trial = Trial::new();
+    trial.sql("insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://b1.test', 'x', 2, 1, 'local', 1)");
+    trial.sql("insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(1, 1, 0, 'n1', 'x', 'x', '203.0.113.1:7000', 'https://n1.test', 1)");
+    trial.sql(PLANTED_PRICE);
+    let (doc, why) = trial.status_without_tiers();
+    assert!(
+        why.contains("no map key of trial") && why.contains("trial/map-key"),
+        "{why}"
+    );
+    assert_eq!(doc["token_master"]["present"], false, "{doc}");
+    let rows = doc["rows_error"].as_str().unwrap_or_default();
+    assert!(rows.contains("no token master for trial"), "{doc}");
+    assert_eq!(doc["node_trust"], serde_json::json!([]), "{doc}");
+    assert_eq!(doc["block_secrets"], serde_json::json!([]), "{doc}");
+    trial.sql("drop table price_ladders");
+    let (_, why) = trial.status_without_tiers();
+    assert!(
+        why.contains("price_ladders") && why.contains("azctl schema apply"),
+        "{why}"
+    );
+}
+
 /// SCHEMA-MONEY2-19: when the keychain's map key is not the database's root, every signed price
 /// ladder is refused, `ladder_tier_ids` answers a refusal, and `?` carried it out of `secrets
 /// status` - the one diagnostic that would show why (the generations, the node tokens, the chain)
@@ -832,46 +932,15 @@ fn x_delta_ops_cmd_1_bucket_sweep_is_refused_while_a_move_of_the_bucket_holds_it
 /// the issuer year as not complete (unknown is not complete), and the rest stands.
 #[test]
 fn x_delta_schema_money2_19_secrets_status_reports_refused_ladders_as_a_field_not_a_failure() {
-    use super::super::control::Ctl;
-    let dir = tempfile::tempdir().unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let url = rt.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
-        tokio::spawn(crate::localdb::serve(listener, db));
-        format!("libsql://{addr}?tls=0")
-    });
-    rt.block_on(async {
-        let ctl = Ctl::with_token(&url, None, "trial");
-        ctl.apply_schema().await.unwrap();
-        // a signed row nothing vouches for: this environment's key chain refuses it
-        let row = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(7, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
-        ctl.client.execute(row, vec![]).await.unwrap();
-    });
-    let status = |extra: &[&str]| {
-        let (io, out, err) = io_in(dir.path());
-        let io = io.with_var("AZLIN_TURSO_URL", url.clone());
-        let mut args = vec!["ctl", "--env", "trial", "--json", "secrets"];
-        args.extend(extra);
-        let code = crate::run(args.iter().map(|a| a.to_string()).collect(), io);
-        (code, out.text(), err.text())
-    };
-    // a store of this computer's own, so `issuer-keys` reaches the tiers (no stored keys yet)
-    let (code, out, err) = status(&["init", "--local"]);
-    assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
-    let (code, out, err) = status(&["status"]);
-    assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
-    let doc: serde_json::Value = serde_json::from_str(out.trim())
-        .unwrap_or_else(|e| panic!("one document on stdout ({e}): {out:?}"));
-    assert_eq!(doc["issuer_year_complete"], false, "{doc}");
-    let why = doc["issuer_tiers_error"]
-        .as_str()
-        .unwrap_or_else(|| panic!("the refusal is a field of the status: {doc}"));
+    let trial = Trial::new();
+    trial.sql(PLANTED_PRICE);
+    // a store of this computer's own, so `issuer-keys` reaches the tiers (no stored keys yet), and a
+    // map key that did not sign the row
+    for command in [&["secrets", "init", "--local"][..], &["map", "key", "init"]] {
+        let (code, out, err) = trial.azctl(command);
+        assert_eq!(code, 0, "{command:?}: stdout {out:?} stderr {err:?}");
+    }
+    let (doc, why) = trial.status_without_tiers();
     assert!(
         why.contains("1 signed price ladder row(s) do not verify") && why.contains("version 7"),
         "{why}"
@@ -880,7 +949,7 @@ fn x_delta_schema_money2_19_secrets_status_reports_refused_ladders_as_a_field_no
     assert!(doc["generations"].is_array(), "{doc}");
     assert!(doc["token_master"].is_object(), "{doc}");
     // and `issuer-keys`, which needs the tiers, still refuses (a plan: it changes nothing)
-    let (code, out, err) = status(&["issuer-keys", "--dry-run"]);
+    let (code, out, err) = trial.azctl(&["secrets", "issuer-keys", "--dry-run"]);
     assert_eq!(
         code, 1,
         "the keys of unknown tiers are not made: {out:?} {err:?}"

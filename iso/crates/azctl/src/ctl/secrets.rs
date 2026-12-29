@@ -1512,6 +1512,10 @@ pub struct StatusDoc {
     /// have no `changed_at`).
     pub repo_error: Option<String>,
     pub token_master: TokenMaster,
+    /// Why no server and no cluster is listed: this computer has no token master to check their rows
+    /// with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows_error: Option<String>,
     /// `master_generations` as the chain judges them (§4.9).
     pub generations: Vec<GenerationState>,
     pub jwt_seed: Present,
@@ -1525,9 +1529,10 @@ pub struct StatusDoc {
     /// told ([`StatusDoc::issuer_tiers_error`]): unknown is not complete.
     pub issuer_year_complete: bool,
     /// Why the tiers that need an issuer key could not be told: the signed price ladders do not
-    /// verify with this environment's key chain (`refused`). The rest of the status stands: it is
-    /// the diagnostic that shows why (the generations, the node tokens, the chain); only
-    /// `secrets issuer-keys` fails on it (SCHEMA-MONEY2-19).
+    /// verify with this environment's key chain, this computer has no map key to check them with, or
+    /// they did not read. The rest of the status stands: it is the diagnostic that shows why (the
+    /// generations, the node tokens, the chain); only `secrets issuer-keys` fails on it
+    /// (SCHEMA-MONEY2-19).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issuer_tiers_error: Option<String>,
     pub access_keys: AccessKeys,
@@ -1669,6 +1674,21 @@ fn this_year() -> i64 {
     azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0
 }
 
+/// The rows of `read`. On a computer without the token master there are none that it could check, and
+/// `why` says so: a status goes on without them. Any other failure stays one.
+fn rows_or_no_key<T>(
+    read: anyhow::Result<Vec<T>>,
+    why: &mut Option<String>,
+) -> anyhow::Result<Vec<T>> {
+    match read {
+        Err(e) if out::kind_of(&e) == out::NOT_CONFIGURED => {
+            why.get_or_insert_with(|| format!("{e:#}"));
+            Ok(Vec::new())
+        }
+        read => read,
+    }
+}
+
 pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc> {
     let ops = super::ops::Ops::new(cfg.clone(), env.to_string())?;
     let ctl = &ops.ctl;
@@ -1684,7 +1704,8 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         .await?
         .first()
         .and_then(|r| num(r, "at"));
-    let nodes = ctl.nodes(None).await?;
+    let mut rows_error = None;
+    let nodes = rows_or_no_key(ctl.nodes(None).await, &mut rows_error)?;
     // a database from before the columns shows no ends
     let sealed = ctl
         .client
@@ -1733,7 +1754,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
     let generations = generation_states(&gens, t, overlap);
     let pending = !super::env::Env::of(env).is_dev() && next.is_some();
     let mut block_secrets = Vec::new();
-    for b in ctl.blocks().await? {
+    for b in rows_or_no_key(ctl.blocks().await, &mut rows_error)? {
         let rows = ctl
             .rows(
                 "select epoch, not_after from block_secrets where block_id = ? order by epoch",
@@ -1767,13 +1788,15 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         .iter()
         .map(|k| (k.tier.clone(), k.year))
         .collect();
-    // the tiers of the signed ladders: each needs an issuer key for the year. A refusal (the
-    // ladders do not verify with this environment's key chain) is a field of the status, not the
-    // end of it; a book that could not be read stops it, as every other read does
+    // the tiers of the signed ladders: each needs an issuer key for the year. When they cannot be
+    // told (no map key on this computer, ladders that do not verify, a table that is missing), the
+    // reason is a field of the status, not the end of it
     let (tier_ids, issuer_tiers_error) = match super::prices::ladder_tier_ids(ctl, env).await {
         Ok(ids) => (ids, None),
-        Err(e) if out::kind_of(&e) == out::REFUSED => (Vec::new(), Some(format!("{e:#}"))),
-        Err(e) => return Err(e),
+        Err(e) => {
+            let why = azlin_proto::scrub::scrub_secrets(&format!("{e:#}"));
+            (Vec::new(), Some(why))
+        }
     };
     let tiers: Vec<&str> = tier_ids.iter().map(String::as_str).collect();
     let active = ctl
@@ -1817,6 +1840,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
             generation: master.as_ref().map(|m| m.gen),
             pending,
         },
+        rows_error,
         generations,
         jwt_seed: Present {
             present: keychain::public(&config::secret_name(env, "jwt-seed")).is_some(),
@@ -1862,6 +1886,9 @@ pub fn status_text(d: &StatusDoc) -> String {
         },
         when(d.token_master.rotated_at)
     ));
+    if let Some(why) = &d.rows_error {
+        out.push_str(&format!("  {why}\n"));
+    }
     if d.token_master.pending {
         out.push_str("  an unfinished rotation: `azctl secrets rotate token-master` finishes it\n");
     }
