@@ -349,12 +349,12 @@ fn a_run_in_which_no_case_was_started_is_red_and_a_skip_beside_a_case_that_held_
     assert_eq!(exit_code(&skipped, false), 1, "a run that started nothing has checked nothing");
     assert_eq!(exit_code(&[], false), 1);
     assert_eq!(rows_json(&skipped, &engines, false)["exit"], 1);
-    assert!(matrix_text(&skipped, &engines).contains("no case was started"), "{}", matrix_text(&skipped, &engines));
+    assert!(matrix_text(&skipped, &engines).contains("no case was checked"), "{}", matrix_text(&skipped, &engines));
 
     let both = run_all(&dir, &["elsewhere".to_string(), "here".to_string()], &engines, &ctx);
     assert_eq!(exit_code(&both, false), 0, "a SKIP does not fail a run that looked at something");
     assert_eq!(exit_code(&both, true), 1, "but a strict one");
-    assert!(!matrix_text(&both, &engines).contains("no case was started"));
+    assert!(!matrix_text(&both, &engines).contains("no case was checked"));
 }
 
 #[test]

@@ -26,7 +26,7 @@ embedded="$base/azci-wasmer"
 
 note() { printf '== %s\n' "$1"; }
 
-# 1 says that a case failed or that none was started: the comparison below shows it. Any other code means that the cases did not run, and the script ends with it.
+# 1 says that a case failed or that none was checked: the comparison below shows it. Any other code means that the cases did not run, and the script ends with it.
 cases_with() {
   local engine="$1" to="$2" code=0; shift 2
   "$azci" regress run --json --dir "$cases" --engine "$engine" "$@" > "$to" || code=$?
