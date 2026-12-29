@@ -27,6 +27,8 @@ pub enum Sshd {
     Usual,
     /// Something else in its settings lets one account in with a password, whatever the addition says.
     StillPassword,
+    /// It lets in with a password whoever these words are about.
+    PasswordFor(&'static str),
     /// A key alone is not enough.
     KeyAndPassword,
     /// It refuses the settings when the addition is there.
@@ -44,6 +46,8 @@ pub enum Updating {
 pub struct Server {
     pub place: RefCell<Option<Place>>,
     pub sshd: Cell<Sshd>,
+    /// Where its settings let sshd listen.
+    pub sshd_ports: RefCell<BTreeSet<u16>>,
     /// What the kernel has as rules.
     pub kernel: RefCell<Option<String>>,
     pub updating: Cell<Updating>,
@@ -66,10 +70,16 @@ impl Server {
             return if added && self.sshd.get() == Sshd::RefusesAddition { Answered::Badly } else { Answered::Well(String::new()) };
         }
         let ["-T", "-C", who] = words else { panic!("{words:?}") };
-        let password = if !added || (self.sshd.get() == Sshd::StillPassword && who.starts_with("user=bob,")) { "yes" } else { "no" };
+        let let_in = match self.sshd.get() {
+            Sshd::StillPassword => who.starts_with("user=bob,"),
+            Sshd::PasswordFor(words) => who.contains(words),
+            Sshd::Usual | Sshd::KeyAndPassword | Sshd::RefusesAddition => false,
+        };
+        let password = if !added || let_in { "yes" } else { "no" };
         let needs = if self.sshd.get() == Sshd::KeyAndPassword { "publickey,password" } else { "any" };
+        let listens: String = self.sshd_ports.borrow().iter().map(|port| format!("port {port}\nlistenaddress [::]:{port}\nlistenaddress 0.0.0.0:{port}\n")).collect();
         Answered::Well(format!(
-            "port 22\nhostbasedauthentication no\npubkeyauthentication yes\npasswordauthentication {password}\nkbdinteractiveauthentication {password}\nauthenticationmethods {needs}\n"
+            "{listens}hostbasedauthentication no\npubkeyauthentication yes\npasswordauthentication {password}\nkbdinteractiveauthentication {password}\nauthenticationmethods {needs}\n"
         ))
     }
 
@@ -86,7 +96,11 @@ impl Server {
                 *self.kernel.borrow_mut() = Some(fs::read_to_string(path).unwrap());
                 Answered::Well(String::new())
             }
-            ["list", ..] => self.kernel.borrow().clone().map_or(Answered::Badly, Answered::Well),
+            // only this chain, as `nft` shows it
+            ["list", "chain", "inet", "azlin_root", "input"] => self.kernel.borrow().as_deref().map_or(Answered::Badly, |rules| {
+                let (chain, _) = rules.split_once("\tchain input {").unwrap().1.split_once("\t}\n").unwrap();
+                Answered::Well(format!("table inet azlin_root {{\n\tchain input {{{chain}\t}}\n}}\n"))
+            }),
             other => panic!("{other:?}"),
         }
     }
@@ -165,6 +179,7 @@ impl Bed {
         let server = Rc::new(Server {
             place: RefCell::new(None),
             sshd: Cell::new(Sshd::Usual),
+            sshd_ports: RefCell::new(BTreeSet::from([22])),
             kernel: RefCell::new(None),
             updating: Cell::new(Updating::NotInstalled),
             fails: RefCell::default(),
