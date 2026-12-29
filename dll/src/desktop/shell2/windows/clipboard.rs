@@ -119,11 +119,24 @@ pub fn write_copy(copy: &ClipboardCopy) -> Published {
     .unwrap_or(Published::Refused)
 }
 
-/// What Windows took of a copy. The marks are formats like the text, but a clipboard with only the marks holds no copy.
+/// The plain text among the formats of a copy.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum PlainText {
+    /// A copied picture or file has none.
+    #[default]
+    NotInTheCopy,
+    Landed,
+    Lost,
+}
+
+/// What Windows took of a copy. The marks are formats like the text, but a clipboard with only the marks holds no copy. And a
+/// text without its plain form cannot be pasted into every program: a cut must not delete it, whatever became of the formatted
+/// one.
 #[derive(Default)]
 struct Landed {
     flavours: usize,
     lost_marks: usize,
+    plain_text: PlainText,
 }
 
 impl Landed {
@@ -133,13 +146,20 @@ impl Landed {
             (true, false) => self.lost_marks += 1,
             (false, false) | (true, true) => {}
         }
+        if Flavor::from_windows_name(native) == Flavor::PlainText {
+            self.plain_text = if took {
+                PlainText::Landed
+            } else {
+                PlainText::Lost
+            };
+        }
     }
 
     const fn answer(&self) -> Published {
-        match (self.flavours, self.lost_marks) {
-            (0, _) => Published::Refused,
-            (_, 0) => Published::Done,
-            _ => Published::Unmarked,
+        match (self.plain_text, self.flavours, self.lost_marks) {
+            (PlainText::Lost, _, _) | (_, 0, _) => Published::Refused,
+            (PlainText::Landed | PlainText::NotInTheCopy, _, 0) => Published::Done,
+            (PlainText::Landed | PlainText::NotInTheCopy, _, _) => Published::Unmarked,
         }
     }
 }
@@ -189,6 +209,31 @@ mod tests {
         assert_eq!(answer(true, true), Published::Done);
         assert_eq!(answer(true, false), Published::Unmarked);
         assert_eq!(answer(false, true), Published::Refused);
+    }
+
+    /// Windows took the formatted text and refused the plain one (no memory for it, for example). Most programs paste the plain
+    /// one, so a cut keeps its text.
+    #[test]
+    fn a_cut_is_refused_when_only_the_formatted_text_landed() {
+        let answer = |formats: &[(&str, bool)]| {
+            let mut landed = Landed::default();
+            for (native, took) in formats {
+                landed.count(native, *took);
+            }
+            landed.answer()
+        };
+        let (rich, html, plain) = ("Rich Text Format", "HTML Format", "CF_UNICODETEXT");
+        assert_eq!(
+            answer(&[(rich, true), (html, true), (plain, false)]),
+            Published::Refused
+        );
+        assert_eq!(
+            answer(&[(rich, false), (html, false), (plain, true)]),
+            Published::Done
+        );
+        // A picture and a list of files have no plain text to wait for.
+        assert_eq!(answer(&[("CF_DIB", true)]), Published::Done);
+        assert_eq!(answer(&[("CF_HDROP", false)]), Published::Refused);
     }
 
     /// Ensures predefined format names round-trip with `Flavor::from_windows_name`
