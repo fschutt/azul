@@ -115,7 +115,8 @@ fn a1_7_the_head_names_the_fetch_time_and_no_age_and_a_check_its_own_time() {
     );
 }
 
-/// The words that the section `section` of the Keys page shows for azctl's answer `status`.
+/// What the section `section` of the Keys page shows for azctl's answer `status`: a word of the
+/// resources as its key (the window looks the word up when it draws), a sentence of azctl as it is.
 fn keys_words(section: usize, status: &serde_json::Value) -> Vec<String> {
     let mut s = crate::tests::windowless();
     s.page = Page::Keys;
@@ -136,15 +137,17 @@ fn the_keys_page_says_why_no_server_is_listed_and_nothing_green_about_their_toke
     for list in ["node_admin_tokens", "node_trust", "block_secrets", "node_tokens"] {
         status[list] = serde_json::json!([]);
     }
-    let green = t("azctl-keys-none-ending");
+    let (green, none) = ("azctl-keys-none-ending", "azctl-word-none");
+    let shows = |words: &[String], word: &str| words.iter().any(|w| w == word);
     let no_servers = keys_words(place::KEYS_TOKENS, &status);
-    assert!(no_servers.contains(&green), "no servers, so no token ends: {no_servers:?}");
+    assert!(shows(&no_servers, green), "no servers, so no token ends: {no_servers:?}");
+    assert!(shows(&no_servers, none), "an empty list: {no_servers:?}");
 
     let why = "this computer's keychain holds no token master to check the signatures of the servers with";
     status["rows_error"] = serde_json::json!(why);
     let tokens = keys_words(place::KEYS_TOKENS, &status);
-    assert!(!tokens.contains(&green), "green although no server was checked: {tokens:?}");
-    assert!(!tokens.contains(&t("azctl-word-none")), "an empty list says there are none: {tokens:?}");
+    assert!(!shows(&tokens, green), "green although no server was checked: {tokens:?}");
+    assert!(!shows(&tokens, none), "an empty list says there are none: {tokens:?}");
     for (section, shown) in [
         ("tokens", tokens),
         ("keys", keys_words(place::KEYS_KEYS, &status)),
