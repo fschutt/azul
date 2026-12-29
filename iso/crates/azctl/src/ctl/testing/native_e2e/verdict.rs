@@ -18,7 +18,11 @@
 //! reader has seen once counts as confirmed from then on. An earlier one is no loss by itself: a node that
 //! does not lead its group may be late, and says so. The reader has to look again, and in a few seconds the
 //! right one has to be there.
+//!
+//! A head names an entry of the log, and the entry is stored in pieces like a pack. So while a node is down a
+//! reader may see the number of the head and not get its entry. The number has to be right also then.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -143,6 +147,27 @@ pub enum HeadIs {
     Late,
 }
 
+/// What a reader saw of the head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shown<'a> {
+    /// The head with its entry; none: the space has no head.
+    Read(Option<&'a Head>),
+    /// The number only: the storage cannot give the entry now.
+    Unread { number: u64 },
+}
+
+impl<'a> Shown<'a> {
+    /// What this line says about the head; none when it is about something else.
+    pub fn of(told: &'a Told) -> Option<Shown<'a>> {
+        match told {
+            Told::HeadIs { head } => Some(Shown::Read(head.as_ref())),
+            Told::HeadUnread { number } => Some(Shown::Unread { number: *number }),
+            _ => None,
+        }
+    }
+}
+
 /// Everything that clients were told in one run.
 #[derive(Debug, Default)]
 pub struct Ledger {
@@ -195,6 +220,7 @@ impl Ledger {
             }
             // what a reader found is judged by `judge_head` and `judge_pack`; a failure is no promise
             Told::HeadIs { .. }
+            | Told::HeadUnread { .. }
             | Told::Read { .. }
             | Told::NotThere { .. }
             | Told::TriesAgain { .. }
@@ -259,11 +285,37 @@ impl Ledger {
         }
     }
 
-    /// Compares the head that was found with those it may be.
+    /// Compares what a reader saw of the head with what it may be.
     ///
     /// # Errors
-    /// [`Wrong::Head`]: it is none that ever was one.
-    pub fn judge_head(&mut self, found: Option<&Head>) -> Result<HeadIs, Wrong> {
+    /// [`Wrong::Head`]: it is none that ever was one. [`Wrong::Lost`]: all nodes run, and its entry cannot be
+    /// read.
+    pub fn judge_head(&mut self, shown: Shown<'_>, up: Up) -> Result<HeadIs, Wrong> {
+        match (shown, up) {
+            (Shown::Read(head), _) => self.judge_read(head),
+            (Shown::Unread { number }, Up::AllButOne) => self.judge_number(number),
+            (Shown::Unread { number }, Up::All) => Err(Wrong::Lost(format!(
+                "the head {number} is there, and its entry cannot be read while all nodes run"
+            ))),
+        }
+    }
+
+    fn judge_number(&mut self, number: u64) -> Result<HeadIs, Wrong> {
+        if let Some(asked) = self.asked.clone().filter(|asked| asked.number == number) {
+            // only one writer works in a space of the test, so nobody else can have made it
+            self.is_now(asked);
+        }
+        match number.cmp(&self.moves()) {
+            Ordering::Equal => Ok(HeadIs::Right),
+            Ordering::Less => Ok(HeadIs::Late),
+            Ordering::Greater => Err(Wrong::Head(format!(
+                "the storage names the head {number}, confirmed {:?}, asked for {:?}",
+                self.head, self.asked
+            ))),
+        }
+    }
+
+    fn judge_read(&mut self, found: Option<&Head>) -> Result<HeadIs, Wrong> {
         if found == self.head.as_ref() {
             return Ok(HeadIs::Right);
         }

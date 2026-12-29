@@ -2,9 +2,20 @@
 //!
 //! The same number gives the same bytes, so a client that was started again goes on with the same pack and
 //! needs no copy of it. The keys come from the number too, and what is in the packs is worth nothing.
+//!
+//! An entry of the log lies in a pack of its own ([`seal_entry`]). Its keys come from the number and the hash
+//! of the entry, which every reader has from the head.
 
-use azlin_content::pack::{AddOutcome, PackBuilder, PackGeometry, SealKey, SealedPack};
-use azlin_content::{seal_chunk, CompressPolicy, KChunk, PackClass, StoredOnly};
+use azlin_client::EntryRef;
+use azlin_content::chunk::blob;
+use azlin_content::pack::{
+    chunk_range, rebuild_entries, AddOutcome, PackBuilder, PackGeometry, PackHeader, SealKey,
+    SealedPack,
+};
+use azlin_content::{
+    open_chunk, seal_chunk, seal_stored, ChunkLen, Codec, CompressPolicy, Full, KChunk, OpenAs,
+    PackClass, PackLen, StoredOnly,
+};
 use azlin_keys::{Entropy, EntropyError, Epoch, Secret, SpaceId};
 
 /// The length of a chunk of the test.
@@ -17,6 +28,14 @@ impl FromNumber {
     fn of(pack: u32, what: &str) -> FromNumber {
         let mut hash = blake3::Hasher::new_derive_key("azctl test native, bytes of a pack");
         hash.update(&pack.to_le_bytes()).update(what.as_bytes());
+        FromNumber(hash.finalize_xof())
+    }
+
+    /// The same for the pack of an entry.
+    fn of_entry(entry: &EntryRef, what: &str) -> FromNumber {
+        let mut hash = blake3::Hasher::new_derive_key("azctl test native, keys of an entry");
+        hash.update(entry.value().as_bytes())
+            .update(what.as_bytes());
         FromNumber(hash.finalize_xof())
     }
 
@@ -66,6 +85,61 @@ pub fn seal(space: SpaceId, pack: u32, bytes: u64) -> Result<SealedPack, String>
     builder
         .finish(true, &mut FromNumber::of(pack, "nonce"))
         .map_err(|e| fault(&e))
+}
+
+fn entry_seal(entry: &EntryRef) -> SealKey {
+    SealKey {
+        epoch: Epoch::FIRST,
+        key: FromNumber::of_entry(entry, "seal key").secret(),
+    }
+}
+
+/// Seals an entry of the log. The hash of the bytes stands in `entry`, so the same entry gives the same pack
+/// and no key is used for two contents.
+///
+/// # Errors
+/// The sentence of libs/content.
+pub fn seal_entry(space: SpaceId, entry: &EntryRef, bytes: &[u8]) -> Result<SealedPack, String> {
+    let fault = |why: &dyn std::fmt::Debug| format!("the entry {entry:?}: {why:?}");
+    let full = Full::from_secret(FromNumber::of_entry(entry, "chunk key").secret());
+    let id = full.chunk_id();
+    let sealed = seal_stored(&space, &full, &id, Codec::Stored, bytes).map_err(|e| fault(&e))?;
+    let class = PackClass::Repository;
+    let geometry = PackGeometry::DEFAULT;
+    let seal_key = entry_seal(entry);
+    let mut builder = PackBuilder::new(space, class, seal_key, geometry, Default::default());
+    match builder.add(id, &sealed).map_err(|e| fault(&e))? {
+        AddOutcome::Fits => {}
+        full @ (AddOutcome::Full | AddOutcome::TooBigForAnyPack) => return Err(fault(&full)),
+    }
+    builder
+        .finish(true, &mut FromNumber::of_entry(entry, "nonce"))
+        .map_err(|e| fault(&e))
+}
+
+/// Opens [`seal_entry`].
+///
+/// # Errors
+/// These bytes are not the pack of this entry in this space.
+pub fn open_entry(space: SpaceId, entry: &EntryRef, pack: &[u8]) -> Result<Vec<u8>, String> {
+    let fault = |why: &dyn std::fmt::Debug| format!("the entry {entry:?}: {why:?}");
+    let chunks = rebuild_entries(pack, &space, &entry_seal(entry)).map_err(|e| fault(&e))?;
+    let [chunk] = chunks.as_slice() else {
+        return Err(fault(&chunks.len()));
+    };
+    let length = PackLen::from_len(pack.len()).ok_or_else(|| fault(&pack.len()))?;
+    let header = PackHeader::parse(pack, length).map_err(|e| fault(&e))?;
+    let range = chunk_range(chunk, &header).map_err(|e| fault(&e))?;
+    let range = range.start.as_usize()..range.end.as_usize();
+    let sealed = pack.get(range).ok_or_else(|| fault(&chunk.length))?;
+    let full = Full::from_secret(FromNumber::of_entry(entry, "chunk key").secret());
+    let plain = sealed.len().checked_sub(blob::OVERHEAD);
+    let plain = plain.and_then(ChunkLen::from_len);
+    let plain = plain.ok_or_else(|| fault(&sealed.len()))?;
+    // the hash of the bytes is compared by the client library
+    let who = OpenAs::Share;
+    let opened = open_chunk(&space, &full, &chunk.id, sealed, plain, who, &StoredOnly);
+    opened.map(|bytes| bytes.to_vec()).map_err(|e| fault(&e))
 }
 
 #[cfg(test)]

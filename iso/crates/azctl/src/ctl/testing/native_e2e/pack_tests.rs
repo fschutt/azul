@@ -2,6 +2,7 @@
 
 use super::*;
 use azlin_content::pack::check_new_pack;
+use azlin_sync_node::HeadValue;
 
 const SPACE: SpaceId = SpaceId::from_bytes([7; 16]);
 
@@ -25,4 +26,37 @@ fn a_pack_of_the_plan_is_one_that_a_node_takes() {
         seal(SPACE, 1, 5_000_000).is_err(),
         "more than one pack holds"
     );
+}
+
+fn entry(number: u8, hash: u8) -> EntryRef {
+    let bytes = [&[0, 0, 0, 0, 0, 0, 0, number][..], &[hash; 48]].concat();
+    EntryRef::of(&HeadValue::new(bytes)).unwrap()
+}
+
+/// A reader has only the head, and that is enough to open the entry. Under another head, in another space or
+/// with another byte it stays shut.
+#[test]
+fn an_entry_opens_with_its_own_head_and_with_no_other() {
+    let bytes: Vec<u8> = (0..7_600u32).map(|n| (n % 251) as u8).collect();
+    let pack = seal_entry(SPACE, &entry(3, 9), &bytes).unwrap();
+    check_new_pack(pack.bytes(), pack.len()).unwrap();
+    let again = seal_entry(SPACE, &entry(3, 9), &bytes).unwrap();
+    assert_eq!(
+        pack.bytes(),
+        again.bytes(),
+        "a second try is the same object"
+    );
+
+    let opened = |space, entry: &EntryRef, pack: &[u8]| open_entry(space, entry, pack);
+    assert_eq!(opened(SPACE, &entry(3, 9), pack.bytes()), Ok(bytes));
+    assert!(opened(SPACE, &entry(4, 9), pack.bytes()).is_err());
+    assert!(opened(SPACE, &entry(3, 8), pack.bytes()).is_err());
+    let elsewhere = SpaceId::from_bytes([8; 16]);
+    assert!(opened(elsewhere, &entry(3, 9), pack.bytes()).is_err());
+    for at in [0, 30, pack.bytes().len() / 2, pack.bytes().len() - 1] {
+        let mut changed = pack.bytes().to_vec();
+        changed[at] ^= 1;
+        assert!(opened(SPACE, &entry(3, 9), &changed).is_err(), "byte {at}");
+    }
+    assert!(opened(SPACE, &entry(3, 9), &[]).is_err());
 }

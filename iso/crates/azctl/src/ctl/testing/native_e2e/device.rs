@@ -13,23 +13,27 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use azlin_client::{
-    Account, Client, ClientSettings, Found, HeadStep, Limits, Moved, NoCredential, NoLink, NodeAt,
-    NodeId, NotDone, Survivor, Uploads,
+    Account, Base, Client, ClientSettings, Draft, EntryRef, Found, Gap, HeadStep, History, Holder,
+    Introduction, Limits, Moved, NoCredential, NoLink, NodeAt, NodeId, NotDone, Ours, Survivor,
+    Unsure, Uploads,
 };
 use azlin_content::PackId;
 use azlin_creds::refresh::RefreshRequest;
+use azlin_keys::{Epoch, OsEntropy};
+use azlin_known::{Read, Why};
 use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::open::Anchors;
 use azlin_regbase::{
     sign_hello_proof, AccountId, Challenge, ClientVersion, DeviceId, DocumentKey, Exporter,
     HelloFrom, SpaceId,
 };
-use azlin_wire::values::{CredentialBytes, PublicKey, Signatures};
-use azlin_wire::verbs::{HelloBody, Platform, Proof};
+use azlin_wire::ids::ObjectName;
+use azlin_wire::values::CredentialBytes;
+use azlin_wire::verbs::Platform;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
-use super::marks::{Marks, Newest};
+use super::entries::{no_entry, root_of, Named, Newest, Stands, Work, Writers, ENTRY, ENTRY_MOST};
 use super::orders::{
     Device, Failure, FailureKind, KnownNode, Line, Orders, Pause, Signs, Step, Told, GAVE_UP, GO,
 };
@@ -80,8 +84,10 @@ pub async fn run(path: &Path) -> anyhow::Result<i32> {
 struct Process {
     orders: Orders,
     client: Client,
+    person: Arc<Person>,
     space: SpaceId,
     newest: Newest,
+    writers: Writers,
     voice: Voice,
 }
 
@@ -122,9 +128,11 @@ impl Process {
                 waited: AtomicBool::new(false),
             })),
         };
-        let newest = Newest::open(orders.folder.join("newest")).map_err(anyhow::Error::msg)?;
+        let newest = Newest::open(&orders.folder).map_err(anyhow::Error::msg)?;
+        let writers = Writers::read(&orders.writers).map_err(anyhow::Error::msg)?;
+        let person = Arc::new(Person::read(&orders.device)?);
         let client = Client::start(settings).await?;
-        client.sign_in(Arc::new(Person::read(&orders.device)?));
+        client.sign_in(Arc::<Person>::clone(&person));
         if is_new {
             // a device joins a space once. A folder that lost its note would be a fault, and stay one
             client.join(space, None).await?;
@@ -132,8 +140,10 @@ impl Process {
         Ok(Process {
             orders,
             client,
+            person,
             space,
             newest,
+            writers,
             voice,
         })
     }
@@ -153,10 +163,22 @@ impl Process {
             match tried {
                 Try::Done(()) => return Ok(()),
                 Try::Never(why) => return Err(why),
-                Try::Again(why) if Instant::now() >= deadline => return Err(why),
+                Try::Again(why) if Instant::now() >= deadline => return self.gives_up(step, why),
                 Try::Again(why) => self.voice.say(Told::TriesAgain { why }),
             }
             tokio::time::sleep(BETWEEN_TRIES).await;
+        }
+    }
+
+    /// The patience with a step is over. What the storage said of the head until then is an answer too, and
+    /// the next step may work.
+    fn gives_up(&self, step: &Step, why: Failure) -> Result<(), Failure> {
+        match (step, &why.kind) {
+            (Step::ReadHead, FailureKind::HeadUnread { number }) => {
+                self.voice.say(Told::HeadUnread { number: *number });
+                Ok(())
+            }
+            _ => Err(why),
         }
     }
 
@@ -184,74 +206,140 @@ impl Process {
     }
 
     async fn move_head(&self, mark: u32) -> Try<()> {
-        let step = match self.client.look(self.space, None, &self.newest).await {
+        let step = match self.client.look(self.space, None, &self.log()).await {
             Ok(step) => step,
             Err(why) => return tried(&why),
         };
-        // what the storage has, what this device has, and what the next head is made against
-        let (known, base) = match step {
-            HeadStep::NoneYet(base) => (self.newest.marks(), base),
-            HeadStep::Same(base) => {
-                let marks = self.newest.marks();
-                if let Some(marks) = marks.as_ref().filter(|marks| marks.0.contains(&mark)) {
-                    // the answer to an earlier try was lost, and the head was moved
-                    self.voice.say(Told::HeadMoved { head: marks.head() });
-                    return Try::Done(());
-                }
-                (marks, base)
+        let unsent = match self.newest.stands() {
+            Some(Stands::Unsent(work)) if work.mark == mark => Some(work),
+            Some(Stands::Unsent(_) | Stands::At(_)) | None => None,
+        };
+        // what the next head is made against
+        let base = match (step, unsent) {
+            // the answer to an earlier try was lost, and the head was moved
+            (HeadStep::Same(_) | HeadStep::Forward { .. }, Some(work)) => {
+                return self.head_moved(work.made);
             }
-            HeadStep::Forward { theirs } => (Some(theirs.commit().clone()), *theirs.base()),
-            HeadStep::Ahead { ours, theirs } => (Some(ours), *theirs.base()),
-            HeadStep::Merge { ours, theirs } => (Some(theirs.commit().and(&ours)), *theirs.base()),
-            other @ (HeadStep::Restored { .. } | HeadStep::Refused(_) | HeadStep::NotKnown(_)) => {
+            (HeadStep::NoneYet(base) | HeadStep::Same(base), _) => base,
+            (
+                HeadStep::Forward { theirs }
+                | HeadStep::Ahead { theirs, .. }
+                | HeadStep::Merge { theirs, .. },
+                _,
+            ) => *theirs.base(),
+            (HeadStep::NotKnown(why), _) => return unsure(&why),
+            (other @ (HeadStep::Restored { .. } | HeadStep::Refused(_)), _) => {
                 return Try::Never(ours(format!("the head: {other:?}")));
             }
         };
-        let next = match known {
-            Some(marks) => marks.with(mark),
-            None => Marks(vec![mark]),
+        let after = base.entry().map(Named);
+        let work = match unsent {
+            // the entry of the first try, since another signature would make another entry
+            Some(work) if work.after == after => work,
+            Some(_) | None => match self.make(mark, &base) {
+                Ok(work) => work,
+                Err(why) => return Try::Never(ours(why)),
+            },
         };
-        if let Err(why) = self.newest.is_now(&next) {
-            return Try::Never(ours(why));
+        if let Err(not_stored) = self.store_entry(work.made).await {
+            return not_stored;
         }
-        self.voice.say(Told::HeadAsked { head: next.head() });
-        let moved = self
-            .client
-            .move_head(&base, &next.value(), None, &self.newest);
+        let head = work.made.head();
+        self.voice.say(Told::HeadAsked { head });
+        let log = self.log();
+        let moved = self.client.move_head(&base, &work.made.0, None, &log);
         match moved.await {
-            Ok(Moved::Yes(_) | Moved::Under(_)) => {
-                self.voice.say(Told::HeadMoved { head: next.head() });
-                Try::Done(())
-            }
+            Ok(Moved::Yes(_) | Moved::Under(_)) => self.head_moved(work.made),
+            Ok(Moved::No(HeadStep::NotKnown(why))) => unsure(&why),
             Ok(Moved::No(step)) => Try::Again(ours(format!("another head stands there: {step:?}"))),
-            Ok(Moved::NotOurs) => Try::Never(ours("the head is not our newest state".to_string())),
+            // nobody removes a member here, and the entry was made for this base
+            Ok(not @ (Moved::OldKey { .. } | Moved::NotSent(_))) => {
+                Try::Never(ours(format!("the head was not moved: {not:?}")))
+            }
             Err(why) => tried(&why),
         }
     }
 
+    /// Makes the entry that comes after `base` and writes it down, before anybody else hears of it.
+    fn make(&self, mark: u32, base: &Base) -> Result<Work, String> {
+        let draft = Draft {
+            space: self.space,
+            number: base.next_number().ok_or("the log is full")?,
+            after: base.entry(),
+            root: root_of(mark),
+            restores: base.restores(),
+            key: Epoch::FIRST,
+        };
+        let made = draft.signed(|text| self.person.signs_entry(text))?;
+        let (entry, bytes) = made.ok_or("an entry of the test is too long")?;
+        let work = Work {
+            mark,
+            after: base.entry().map(Named),
+            made: Named(entry),
+        };
+        self.newest.keep(work.made, &bytes)?;
+        self.newest.is_now(Stands::Unsent(work))?;
+        Ok(work)
+    }
+
+    /// Stores an entry that this device has made. A second time it is there already, and nothing is sent.
+    async fn store_entry(&self, entry: Named) -> Result<(), Try<()>> {
+        let own = |why: String| Try::Never(ours(why));
+        let bytes = match self.newest.made(entry) {
+            Read::Known(bytes) => bytes,
+            other @ (Read::NotThere | Read::NotKnown(_)) => {
+                return Err(own(format!("the entry of this device: {other:?}")));
+            }
+        };
+        let sealed = pack::seal_entry(self.space, &entry.0, &bytes).map_err(own)?;
+        let name = entry.object().map_err(own)?;
+        let stored = self.client.store_object(self.space, name, sealed).await;
+        stored.map(|_| ()).map_err(|why| tried(&why))
+    }
+
+    /// The storage has confirmed that a head named this entry of ours.
+    fn head_moved(&self, entry: Named) -> Try<()> {
+        if let Err(why) = self.newest.is_now(Stands::At(entry)) {
+            return Try::Never(ours(why));
+        }
+        let head = entry.head();
+        self.voice.say(Told::HeadMoved { head });
+        Try::Done(())
+    }
+
     async fn read_head(&self) -> Try<()> {
-        let step = match self.client.look(self.space, None, &self.newest).await {
+        let step = match self.client.look(self.space, None, &self.log()).await {
             Ok(step) => step,
             Err(why) => return tried(&why),
         };
-        let head = match step {
+        let entry = match step {
             HeadStep::NoneYet(_) => None,
-            HeadStep::Same(_) => self.newest.marks(),
+            HeadStep::Same(base) => base.entry(),
             HeadStep::Forward { theirs }
             | HeadStep::Ahead { theirs, .. }
             | HeadStep::Merge { theirs, .. }
             | HeadStep::Restored {
                 theirs: Survivor::Head(theirs),
                 ..
-            } => Some(theirs.commit().clone()),
-            other @ (HeadStep::Restored { .. } | HeadStep::Refused(_) | HeadStep::NotKnown(_)) => {
+            } => Some(*theirs.entry().entry()),
+            HeadStep::NotKnown(why) => return unsure(&why),
+            other @ (HeadStep::Restored { .. } | HeadStep::Refused(_)) => {
                 return Try::Never(ours(format!("the head: {other:?}")));
             }
         };
         self.voice.say(Told::HeadIs {
-            head: head.map(|marks| marks.head()),
+            head: entry.map(|entry| Named(entry).head()),
         });
         Try::Done(())
+    }
+
+    fn log(&self) -> Log<'_> {
+        Log {
+            client: &self.client,
+            space: self.space,
+            newest: &self.newest,
+            writers: &self.writers,
+        }
     }
 
     async fn read(&self, id: &str, into: &Path) -> Try<()> {
@@ -271,6 +359,71 @@ impl Process {
                 Try::Done(())
             }
             Err(why) => tried(&why),
+        }
+    }
+}
+
+/// The log of the space, as the client library asks for it.
+struct Log<'a> {
+    client: &'a Client,
+    space: SpaceId,
+    newest: &'a Newest,
+    writers: &'a Writers,
+}
+
+impl History for Log<'_> {
+    type Members = Writers;
+
+    async fn ours(&self) -> Read<Ours> {
+        self.newest.ours()
+    }
+
+    /// An entry of this device comes from its own folder, and every other one from the storage.
+    async fn opened(&self, entry: &EntryRef) -> Read<Vec<u8>> {
+        let made = self.newest.made(Named(*entry));
+        if made != Read::NotThere {
+            return made;
+        }
+        let Ok(name) = Named(*entry).object() else {
+            return Read::NotKnown(Why::Unreadable);
+        };
+        let object = ObjectName::Repository { name };
+        let read = self.client.part(self.space, object, 0, ENTRY_MOST).await;
+        let part = match read {
+            Ok(Found::Here(part)) => part,
+            Ok(Found::NotThere) => return Read::NotThere,
+            Err(why) => return no_entry(&why),
+        };
+        if part.whole > ENTRY_MOST {
+            return Read::NotKnown(Why::TooLong { most: ENTRY_MOST });
+        }
+        match pack::open_entry(self.space, entry, &part.bytes) {
+            Ok(bytes) => Read::Known(bytes),
+            Err(_) => Read::NotKnown(Why::Unreadable),
+        }
+    }
+
+    fn members(&self) -> &Writers {
+        self.writers
+    }
+}
+
+/// What it means for the next try that something about a head cannot be read.
+fn unsure<T>(why: &Unsure) -> Try<T> {
+    match why {
+        // too few of its pieces are there now, or no node answered
+        Unsure::Entry {
+            number,
+            gap: Gap::NotKnown(Why::NoAnswer | Why::Refused),
+        } => Try::Again(Failure {
+            kind: FailureKind::HeadUnread {
+                number: number.get(),
+            },
+            text: why.to_string(),
+        }),
+        // the storage names an entry that it does not have, or gives other bytes for it
+        Unsure::Entry { .. } | Unsure::Ours(_) | Unsure::Memory(_) | Unsure::NeverJoined => {
+            Try::Never(ours(format!("the head: {why}")))
         }
     }
 }
@@ -305,6 +458,7 @@ fn tried<T>(why: &NotDone) -> Try<T> {
             let status = refusal.status().name().to_string();
             Try::Never(failure(FailureKind::Refused(status)))
         }
+        NotDone::NoRightAnyMore => Try::Never(failure(FailureKind::NoRightAnyMore)),
         NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::Unknown(_) | NotDone::NoMapYet => {
             Try::Again(failure(FailureKind::NoAnswer))
         }
@@ -401,25 +555,28 @@ impl Person {
     }
 }
 
+impl Person {
+    /// The public key and the signature of this device over the text of an entry.
+    fn signs_entry(&self, text: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let signature = self.key.sign(&ENTRY, text, &mut OsEntropy);
+        let signature = signature.map_err(|e| format!("the signature of an entry: {e:?}"))?;
+        let signer = self.key.public().to_bytes();
+        Ok((signer, signature.as_bytes().to_vec()))
+    }
+}
+
 impl Account for Person {
-    fn hello(&self, exporter: &Exporter) -> Result<HelloBody, NoCredential> {
+    fn hello(&self, exporter: &Exporter) -> Result<Introduction, NoCredential> {
         let exporter = match self.signs {
             Signs::ThisConnection => *exporter,
             // no two connections have the same one, so this one belongs to none
             Signs::AnotherConnection => Exporter::from_bytes(exporter.as_bytes().map(|byte| !byte)),
         };
         let from = HelloFrom::Device(self.id);
-        let rng = &mut azlin_keys::OsEntropy;
-        let proof = sign_hello_proof(&from, &self.account, &exporter, &self.key, rng);
-        let proof = proof.map_err(|_| NoCredential)?;
-        let public = PublicKey::new(proof.public.to_bytes()).ok_or(NoCredential)?;
-        let signatures = Signatures::new(proof.signature.as_bytes().to_vec());
-        Ok(HelloBody {
+        let proof = sign_hello_proof(&from, &self.account, &exporter, &self.key, &mut OsEntropy);
+        Ok(Introduction {
             credential: CredentialBytes::new(self.credential.clone()).ok_or(NoCredential)?,
-            proof: Proof::Key {
-                public,
-                signatures: signatures.ok_or(NoCredential)?,
-            },
+            holder: Holder::Key(proof.map_err(|_| NoCredential)?),
         })
     }
 

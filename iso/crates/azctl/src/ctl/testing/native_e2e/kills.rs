@@ -50,7 +50,8 @@ const BEFORE_THE_PACK: u64 = 30_000;
 const COMMIT_ASKS: u64 = 80;
 /// How long the test listens after a kill for an answer that came before it.
 const LISTEN: Duration = Duration::from_millis(200);
-/// With this many kills between a commit and its answer, one at least has to come after the commit.
+/// With this many kills between a commit and its answer, one at least has to come after the commit. With this
+/// many readers while a node is down, one at least has to get an answer.
 const ENOUGH: usize = 10;
 
 /// One round: every kill of the plan, on a new space.
@@ -71,12 +72,15 @@ pub async fn round(bench: &mut Bench<'_>, round: u32, args: &Args) -> Result<Evi
         name,
         space,
     };
-    let mut unanswered = Vec::new();
+    let (mut unanswered, mut with_one_down) = (Vec::new(), Vec::new());
     for kill in plan(seed, args.kills) {
         let found = run.kill(&kill).await;
         let found = found.map_err(|why| format!("seed {seed}, kill {}: {why}", kill.number))?;
         if kill.when == When::BeforeTheAnswer {
             unanswered.push(found);
+        }
+        if kill.back == Back::AfterTheClient {
+            with_one_down.push(found);
         }
     }
     run.every_pack_from_every_node().await?;
@@ -90,13 +94,23 @@ pub async fn round(bench: &mut Bench<'_>, round: u32, args: &Args) -> Result<Evi
             unanswered.len()
         ));
     }
+    let waited = with_one_down
+        .iter()
+        .filter(|found| **found == Outcome::WaitsForItsNode)
+        .count();
+    if with_one_down.len() >= ENOUGH && waited == with_one_down.len() {
+        return Err(format!(
+            "seed {seed}: none of {waited} readers got an answer while a node was down: three servers have to go on with two"
+        ));
+    }
     for (_, _, kept) in run.ledger.packs() {
         std::fs::remove_file(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     }
     let kills = usize::try_from(args.kills).map_err(|e| e.to_string())?;
     let detail = format!(
-        "nothing that was confirmed was lost; {committed} of {} unanswered commits had happened (seed {seed})",
-        unanswered.len()
+        "nothing that was confirmed was lost; {committed} of {} unanswered commits had happened, and {waited} of {} packs waited for the node that was down (seed {seed})",
+        unanswered.len(),
+        with_one_down.len()
     );
     Evidence::looked(kills, "kills", detail)
 }
@@ -189,6 +203,7 @@ impl Round<'_, '_> {
             nodes: wires.known.clone(),
             device: self.writer.clone(),
             space: self.space.to_string(),
+            writers: vec![self.writer.public.clone()],
             patience_secs: WRITER_PATIENCE.as_secs(),
             connect_ms: millis(WRITER_CONNECT),
             attempts: None,
@@ -331,7 +346,9 @@ impl Round<'_, '_> {
         from: Reach<'_>,
     ) -> Result<Vec<Outcome>, String> {
         let device = self.bench.keys.device(self.space, Flaw::None)?;
-        let mut orders = self.bench.orders(&device, name, self.space, vec![])?;
+        let mut orders = self
+            .bench
+            .orders(&device, &self.writer, name, self.space, vec![])?;
         if up == Up::AllButOne {
             orders.patience_secs = READER_PATIENCE.as_secs();
         }

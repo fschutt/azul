@@ -213,6 +213,7 @@ impl Keys {
             account: self.account(),
             id: device.to_string(),
             seed: BASE64.encode(key.secret().as_slice()),
+            public: BASE64.encode(key.public().to_bytes()),
             signs: match flaw {
                 Flaw::None | Flaw::RanOut | Flaw::OtherKey => Signs::ThisConnection,
                 Flaw::OtherConnection => Signs::AnotherConnection,

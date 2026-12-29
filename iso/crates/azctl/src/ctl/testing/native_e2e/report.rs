@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use super::nodes::Locks;
-use super::orders::{Head, Line};
+use super::orders::Line;
 use super::plan::Kill;
 use super::relay::Passed;
-use super::verdict::{Found, Outcome, Up};
+use super::verdict::{Found, Outcome, Shown, Up};
 
 /// One thing that happened.
 #[derive(Debug, Serialize)]
@@ -49,17 +49,14 @@ pub enum Event<'a> {
     },
     /// A killed node serves again.
     Back { node: &'a str, after_ms: u128 },
-    /// A second client has read the head.
+    /// A second client was shown the right head, with its entry or without.
     HeadFound {
         client: &'a str,
         up: Up,
-        head: Option<&'a Head>,
+        head: Shown<'a>,
     },
     /// A second client was shown a head that was there before the confirmed one, and looks again.
-    HeadLate {
-        client: &'a str,
-        head: Option<&'a Head>,
-    },
+    HeadLate { client: &'a str, head: Shown<'a> },
     /// A second client has read a pack.
     PackFound {
         client: &'a str,

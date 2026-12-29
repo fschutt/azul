@@ -35,6 +35,8 @@ pub struct Orders {
     pub device: Device,
     /// The space it works in, in hexadecimal digits.
     pub space: String,
+    /// The public keys of the devices whose entries count in this space, in base64.
+    pub writers: Vec<String>,
     /// How long the client tries one step again before it gives up.
     pub patience_secs: u64,
     /// How long a node may take for a new connection, in milliseconds.
@@ -64,6 +66,8 @@ pub struct Device {
     pub id: String,
     /// The seed of the device's key, in base64.
     pub seed: String,
+    /// The public half of the same key, in base64.
+    pub public: String,
     pub signs: Signs,
 }
 
@@ -95,7 +99,8 @@ pub enum Step {
         kept: PathBuf,
         pause: Pause,
     },
-    /// Moves the head of the space one number up, to a content that is made from the number `mark`.
+    /// Moves the head of the space one number up, to a new entry of its log. What the entry stands for is
+    /// made from the number `mark`.
     MoveHead { mark: u32 },
     /// Asks for the head.
     ReadHead,
@@ -134,8 +139,11 @@ pub enum Told {
     HeadAsked { head: Head },
     /// The head was moved to this one.
     HeadMoved { head: Head },
-    /// The answer to a question for the head; none: the space has none yet.
+    /// The answer to a question for the head; none: the space has none yet. The client has read the entry
+    /// that the head names, and a device of the space has signed it.
     HeadIs { head: Option<Head> },
+    /// The head has this number, and the storage cannot give its entry now.
+    HeadUnread { number: u64 },
     /// The pack was read, and the file has its bytes.
     Read { id: String },
     /// The storage says that there is no such pack.
@@ -150,7 +158,7 @@ pub enum Told {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Head {
     pub number: u64,
-    /// The hash of its bytes, in hexadecimal digits.
+    /// The hash of the entry that it names, in hexadecimal digits.
     pub hash: String,
 }
 
@@ -172,8 +180,12 @@ pub enum FailureKind {
     TurnedAway(String),
     /// A node refused the question, with this status.
     Refused(String),
+    /// A node says that a right of this device in the space has ended.
+    NoRightAnyMore,
     /// No node could be reached, or no answer came: it may work the next time.
     NoAnswer,
+    /// The head has this number, and its entry cannot be read now.
+    HeadUnread { number: u64 },
     /// Something else, for example the disk of the client.
     Other,
 }

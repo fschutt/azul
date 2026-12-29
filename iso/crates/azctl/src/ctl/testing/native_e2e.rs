@@ -2,8 +2,9 @@
 //!
 //! Three tests, each `--rounds` times:
 //!
-//! 1. `a_pack_goes_in_and_comes_back`: a client stores a pack, commits it, moves the head and ends. A second
-//!    client on another device reads both. Every byte is the same.
+//! 1. `a_pack_goes_in_and_comes_back`: a client stores a pack, commits it, moves the head to a new signed entry
+//!    of the log and ends. A second client on another device reads the pack and the entry. Every byte is the
+//!    same.
 //! 2. `a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged`: three servers, and one gets SIGKILL
 //!    in the middle of an upload, `--kills` times ([`kills`]). What the client was told is there afterwards, and
 //!    what it was not told is there whole or not at all.
@@ -24,9 +25,9 @@
 
 pub mod client;
 pub mod device;
+pub mod entries;
 pub mod keys;
 pub mod kills;
-pub mod marks;
 pub mod nodes;
 pub mod orders;
 pub mod pack;
@@ -49,7 +50,7 @@ use nodes::{Locks, Nodes};
 use orders::{Device, FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
 use relay::{Passed, Passes, Relay};
 use report::{Event, Files};
-use verdict::{kept_at, Found, HeadIs, Ledger, Outcome, Up};
+use verdict::{kept_at, Found, HeadIs, Ledger, Outcome, Shown, Up};
 
 use super::Suite;
 use crate::ctl::dev;
@@ -268,10 +269,12 @@ impl Bench<'_> {
         end
     }
 
-    /// The orders of a client that speaks with the nodes at their own addresses.
+    /// The orders of a client that speaks with the nodes at their own addresses. `writer` is the device whose
+    /// entries count in the space.
     fn orders(
         &self,
         device: &Device,
+        writer: &Device,
         folder: &str,
         space: SpaceId,
         steps: Vec<Step>,
@@ -282,6 +285,7 @@ impl Bench<'_> {
             nodes: self.known()?,
             device: device.clone(),
             space: space.to_string(),
+            writers: vec![writer.public.clone()],
             patience_secs: PATIENCE.as_secs(),
             connect_ms: millis(CONNECT),
             attempts: None,
@@ -322,13 +326,10 @@ impl Bench<'_> {
                 Ok(())
             };
             let end = self.client(name, &orders, hear).await?;
-            let head = told.iter().find_map(|told| match told {
-                Told::HeadIs { head } => Some(head.as_ref()),
-                _ => None,
-            });
+            let head = told.iter().find_map(Shown::of);
             let head =
                 head.ok_or_else(|| wrong(format!("{name} could not read the head: {end:?}")))?;
-            let judged = ledger.judge_head(head);
+            let judged = ledger.judge_head(head, up);
             match judged.map_err(|why| wrong(format!("{name}: {why}")))? {
                 HeadIs::Right => {
                     self.files.say(&Event::HeadFound {
@@ -384,7 +385,7 @@ impl Bench<'_> {
         let steps = vec![store, Step::MoveHead { mark: round }];
         let device = self.keys.device(space, Flaw::None)?;
         let writes = format!("{name}-writes");
-        let orders = self.orders(&device, &writes, space, steps)?;
+        let orders = self.orders(&device, &device, &writes, space, steps)?;
         let end = self
             .client(&writes, &orders, |line| {
                 ledger
@@ -394,9 +395,9 @@ impl Bench<'_> {
             .await?;
         all_done(&writes, &end)?;
         // another device, another process, and nothing in common with the first one but the space
-        let device = self.keys.device(space, Flaw::None)?;
+        let reader = self.keys.device(space, Flaw::None)?;
         let reads = format!("{name}-reads");
-        let orders = self.orders(&device, &reads, space, vec![])?;
+        let orders = self.orders(&reader, &device, &reads, space, vec![])?;
         let packs = ledger.packs();
         let found = self
             .look(&reads, orders, &packs, &mut ledger, Up::All)
@@ -428,7 +429,7 @@ impl Bench<'_> {
         };
         let writes = format!("{name}-right");
         let steps = vec![store(0), Step::MoveHead { mark: 0 }];
-        let orders = self.orders(&right, &writes, space, steps)?;
+        let orders = self.orders(&right, &right, &writes, space, steps)?;
         let hear = |line: &Line| {
             ledger
                 .hear(&line.told, &kept)
@@ -483,7 +484,7 @@ impl Bench<'_> {
             ];
             for (what, step) in steps {
                 let client = format!("{name}-{case}-{what}");
-                let orders = self.orders(device, &client, space, vec![step])?;
+                let orders = self.orders(device, &right, &client, space, vec![step])?;
                 let mut told = Vec::new();
                 let end = self
                     .client(&client, &orders, |line| {
@@ -510,7 +511,7 @@ impl Bench<'_> {
         // and none of it has left a trace: the pack of the right device is there, theirs are not, and the
         // head is where it was
         let reads = format!("{name}-reads");
-        let orders = self.orders(&right, &reads, space, vec![])?;
+        let orders = self.orders(&right, &right, &reads, space, vec![])?;
         let packs = ledger.packs();
         let found = self
             .look(&reads, orders, &packs, &mut ledger, Up::All)
@@ -546,7 +547,7 @@ impl Bench<'_> {
                 .await
                 .map_err(|e| format!("the relay: {e}"))?;
             let client = format!("{name}-{case}");
-            let mut orders = self.orders(right, &client, space, vec![Step::ReadHead])?;
+            let mut orders = self.orders(right, right, &client, space, vec![Step::ReadHead])?;
             orders.attempts = Some(1);
             orders.nodes = vec![KnownNode {
                 id,
@@ -586,6 +587,7 @@ fn is_an_answer(told: &Told) -> bool {
         | Told::Committed { .. }
         | Told::HeadMoved { .. }
         | Told::HeadIs { .. }
+        | Told::HeadUnread { .. }
         | Told::Read { .. }
         | Told::NotThere { .. } => true,
         Told::Sealed { .. }

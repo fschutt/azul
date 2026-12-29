@@ -10,6 +10,10 @@ fn head(number: u64) -> Head {
     }
 }
 
+fn read(head: Option<&Head>) -> Shown<'_> {
+    Shown::Read(head)
+}
+
 /// A ledger of one client that sealed the pack 1 and heard `told` after it.
 fn after(told: &[Told]) -> Ledger {
     let mut ledger = Ledger::default();
@@ -69,9 +73,10 @@ fn what_was_seen_once_may_not_be_gone_the_next_time() {
     assert!(matches!(judged, Err(Wrong::Lost(_))), "{judged:?}");
 
     let mut ledger = after(&[Told::HeadAsked { head: head(1) }]);
-    assert_eq!(ledger.judge_head(None), Ok(HeadIs::Right));
-    assert_eq!(ledger.judge_head(Some(&head(1))), Ok(HeadIs::Right));
-    assert_eq!(ledger.judge_head(None), Ok(HeadIs::Late));
+    let mut judge = |found: Option<&Head>| ledger.judge_head(read(found), Up::All);
+    assert_eq!(judge(None), Ok(HeadIs::Right));
+    assert_eq!(judge(Some(&head(1))), Ok(HeadIs::Right));
+    assert_eq!(judge(None), Ok(HeadIs::Late));
 }
 
 #[test]
@@ -82,7 +87,7 @@ fn the_head_is_the_confirmed_one_or_the_one_that_was_asked_for() {
         Told::HeadAsked { head: head(2) },
     ];
     for may in [1, 2] {
-        let judged = after(&moved).judge_head(Some(&head(may)));
+        let judged = after(&moved).judge_head(read(Some(&head(may))), Up::All);
         assert_eq!(judged, Ok(HeadIs::Right));
     }
     let same_number = Head {
@@ -90,7 +95,7 @@ fn the_head_is_the_confirmed_one_or_the_one_that_was_asked_for() {
         hash: "00".to_string(),
     };
     for never in [head(3), same_number] {
-        let judged = after(&moved).judge_head(Some(&never));
+        let judged = after(&moved).judge_head(read(Some(&never)), Up::All);
         assert!(
             matches!(judged, Err(Wrong::Head(_))),
             "{never:?}: {judged:?}"
@@ -101,10 +106,36 @@ fn the_head_is_the_confirmed_one_or_the_one_that_was_asked_for() {
     ledger
         .hear(&Told::HeadMoved { head: head(2) }, Path::new("/kept"))
         .unwrap();
+    let mut judge = |found: Option<&Head>| ledger.judge_head(read(found), Up::All);
     for past in [None, Some(&head(1))] {
-        assert_eq!(ledger.judge_head(past), Ok(HeadIs::Late), "{past:?}");
+        assert_eq!(judge(past), Ok(HeadIs::Late), "{past:?}");
     }
-    assert_eq!(ledger.judge_head(Some(&head(2))), Ok(HeadIs::Right));
+    assert_eq!(judge(Some(&head(2))), Ok(HeadIs::Right));
+}
+
+/// While a node is down the entry of a head may wait for it. The number may not: it is right, late or wrong as
+/// ever. And once all nodes run, the entry has to be there.
+#[test]
+fn a_head_without_its_entry_is_excused_by_a_node_that_is_down_and_its_number_is_not() {
+    let moved = [
+        Told::HeadAsked { head: head(1) },
+        Told::HeadMoved { head: head(1) },
+        Told::HeadAsked { head: head(2) },
+    ];
+    let judge = |number, up| after(&moved).judge_head(Shown::Unread { number }, up);
+    for may in [1, 2] {
+        assert_eq!(judge(may, Up::AllButOne), Ok(HeadIs::Right));
+        let judged = judge(may, Up::All);
+        assert!(matches!(judged, Err(Wrong::Lost(_))), "{judged:?}");
+    }
+    let judged = judge(3, Up::AllButOne);
+    assert!(matches!(judged, Err(Wrong::Head(_))), "{judged:?}");
+
+    // the second one was seen, so the first one is the past from then on
+    let mut ledger = after(&moved);
+    let mut judge = |number| ledger.judge_head(Shown::Unread { number }, Up::AllButOne);
+    assert_eq!(judge(2), Ok(HeadIs::Right));
+    assert_eq!(judge(1), Ok(HeadIs::Late));
 }
 
 /// Only "not now" is excused by a node that is down. "Not there" and other bytes are not.
