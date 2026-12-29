@@ -47,7 +47,7 @@ impl System {
 
     /// The system this code runs on.
     #[must_use]
-    pub fn here() -> System {
+    pub const fn here() -> System {
         if cfg!(windows) {
             System::Windows
         } else if cfg!(any(target_os = "macos", target_os = "ios")) {

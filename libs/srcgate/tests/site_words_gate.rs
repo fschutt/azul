@@ -75,7 +75,7 @@ static BUDGET: &[Allow] = &[
     Allow::exactly("doc/templates/azul-search.js", "script text", 16, "script text of a page that is not extracted yet"),
     Allow::exactly("doc/templates/copy-button.js", "script text", 1, "script text of a page that is not extracted yet"),
     Allow::exactly("doc/templates/docs-widgets.js", "script text", 7, "script text of a page that is not extracted yet"),
-    Allow::exactly("doc/templates/example-blocks.js", "script text", 5, "script text of a page that is not extracted yet"),
+    Allow::exactly("doc/templates/example-blocks.js", "script text", 4, "script text of a page that is not extracted yet"),
     Allow::exactly("doc/templates/notify.js", "script text", 3, "the sign-up and its consent text stay English with lang=en"),
     Allow::exactly("doc/templates/site-nav.js", "script text", 19, "script text of a page that is not extracted yet"),
 ];

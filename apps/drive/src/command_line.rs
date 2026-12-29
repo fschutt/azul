@@ -12,6 +12,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use azul_storage::key::System;
+
 /// What the text after `/sh` is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellLine {
@@ -112,10 +114,9 @@ impl Platform {
     /// The system this build runs on.
     #[must_use]
     pub const fn this() -> Platform {
-        if cfg!(windows) {
-            Platform::Windows
-        } else {
-            Platform::Unix
+        match System::here() {
+            System::Windows => Platform::Windows,
+            System::Macos | System::Linux => Platform::Unix,
         }
     }
 }

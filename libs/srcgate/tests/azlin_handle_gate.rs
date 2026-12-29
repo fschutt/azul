@@ -270,10 +270,11 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/mail-core/src/mail_drive.rs",
         PLAIN_OPENED,
-        3,
+        4,
         "`receive_drops` (the drive's key and drop files, read in the plain bucket and filed into the encrypted drive), \
          `read_settings_file` (the files of `.azlin/mail/settings/`, read in the plain bucket: they hold no secret \
-         and the Workspace app puts them there with the drive's credentials; nothing is written) and `open` (the bucket goes \
+         and the Workspace app puts them there with the drive's credentials), `write_settings_file` (the same files, for example the address of the \
+         team's mail server; a name outside of that folder is refused) and `open` (the bucket goes \
          under the encryption's gate in the same statement)",
     ),
     Allow::exactly(

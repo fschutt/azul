@@ -294,7 +294,7 @@ impl Hub {
         let roster = Arc::new(RwLock::new(Arc::new(Roster::read(&store, &own, &Roster::default()).0)));
         let looks = Arc::clone(&roster);
         let members: Members = Arc::new(move |network, link| looks.read().unwrap_or_else(PoisonError::into_inner).member(network, link));
-        let me = Me::new(store.link_key()?, Arc::new(azlin_tls::strict_provider()), members).map_err(|why| Failure::config("link-key", why.to_string()))?;
+        let me = super::me_of(&store, members)?;
         let mut boot = [0u8; 8];
         if OsRng.fill(&mut boot).is_err() {
             boot = clock().to_be_bytes();
