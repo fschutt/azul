@@ -11,7 +11,7 @@
 //! write-unsigned DISK        the same with a list that another key signed, which has to be refused
 //! write-cut DISK             the same, and only half of the image follows, which has to be refused
 //! clear DISK [may-go]        empties a disk, and ends the arrays, volumes and swap that the list shows on it
-//! settings                   writes node.json
+//! settings [CARD]            writes node.json. CARD is the number of the network card in it, and without one it is 96:00:03:a1:b2:c3
 //! restart                    starts the server again
 //! ```
 //!
@@ -47,7 +47,10 @@ use azul_crypto::{
 const HELP: &str = "setup-trial USER@HOST --port N --key FILE --work DIR --program FILE --image FILE take|look|list|write|write-changed|write-unsigned|write-cut|clear|settings|restart [DISK] [..]";
 /// How long one order may take. Without help from the processor a virtual machine is slow.
 const LIMIT: Duration = Duration::from_secs(1200);
-const SETTINGS: &str = r#"{"v":1,"join_code":"azlin-join-v1:of-the-trial","net":[{"card":"96:00:03:a1:b2:c3","fixed":[{"addr":"203.0.113.7/24","gw":"203.0.113.1"}]}]}"#;
+const SETTINGS: &str = r#"{"v":1,"join_code":"azlin-join-v1:of-the-trial","net":[{"card":"CARD","fixed":[{"addr":"203.0.113.7/24","gw":"203.0.113.1"}]}]}"#;
+
+/// The network card of the virtual machine.
+const CARD: &str = "96:00:03:a1:b2:c3";
 
 /// What a virtual machine needs.
 static DRIVERS: [&str; 2] = ["ahci", "virtio-pci"];
@@ -293,17 +296,8 @@ impl Trial {
             }),
             ["clear", disk] => self.clear(disk, OldNode::None),
             ["clear", disk, "may-go"] => self.clear(disk, OldNode::MayGo),
-            ["settings"] => {
-                let node: NodeJson =
-                    serde_json::from_str(SETTINGS).map_err(|error| error.to_string())?;
-                self.give(
-                    Order::FirstSettings {
-                        image: self.read("image.json")?,
-                        node,
-                    },
-                    &[],
-                )
-            }
+            ["settings"] => self.settings(CARD),
+            ["settings", card] => self.settings(card),
             ["restart"] => self.give(
                 Order::Restart {
                     image: self.read("image.json")?,
@@ -312,6 +306,18 @@ impl Trial {
             ),
             _ => Err(HELP.into()),
         }
+    }
+
+    fn settings(&self, card: &str) -> Text<()> {
+        let node: NodeJson = serde_json::from_str(&SETTINGS.replace("CARD", card))
+            .map_err(|error| error.to_string())?;
+        self.give(
+            Order::FirstSettings {
+                image: self.read("image.json")?,
+                node,
+            },
+            &[],
+        )
     }
 
     fn look(&self, drivers: &[&str]) -> Text<()> {
