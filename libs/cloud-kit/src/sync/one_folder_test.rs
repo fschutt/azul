@@ -2,7 +2,7 @@ use azul_storage::{beneath::Root, testing::TempDir};
 
 use super::*;
 use crate::sync::{
-    local::LocalFile,
+    local::{LocalFile, Why},
     remote::{RemoteFile, RemoteFolder},
     FolderTombstone, Tombstone,
 };
@@ -227,12 +227,28 @@ fn a_folder_follows_when_the_last_file_of_the_old_name_is_gone() {
     }
 }
 
-/// The drive had two folders that this disk takes for one, each with a file `a.txt`, and somebody deleted the first. The entry that stays says which version the
-/// file here comes from. When it says the wrong one, a change that the person made goes up over the other file.
+/// What a pass finds of a file.
+#[derive(Clone, Copy, Debug)]
+enum Here {
+    Bytes(&'static str),
+    /// The person saved it moments ago, or an app has it locked.
+    Unread,
+    Gone,
+}
+
+/// The drive had folders that this disk takes for one, each with a file `a.txt`, and one of them is left. The entry that stays says which version the file here
+/// comes from. When it says the wrong one, a change that the person made goes up over the other file, or a file that they deleted here takes the other one with it.
 #[test]
 fn a_file_that_can_come_from_either_of_two_folders_has_no_entry() {
+    let cases = [
+        (Here::Bytes("the first"), Some("the first")),
+        (Here::Bytes("the second"), Some("the second")),
+        (Here::Bytes("changed here"), None),
+        (Here::Unread, None),
+        (Here::Gone, None),
+    ];
     for (was, now) in PAIRS.into_iter().chain(FORMS) {
-        for (here, known) in [("the first", Some("the first")), ("the second", Some("the second")), ("changed here", None)] {
+        for (here, known) in cases {
             let (first, second) = (format!("{was}/a.txt"), format!("{now}/a.txt"));
             let mut bed = Bed::new(was, &[&second]).scanned(&[was], &[&first]).knows(&[&first, &second]);
             if !bed.opens(now) {
@@ -240,11 +256,42 @@ fn a_file_that_can_come_from_either_of_two_folders_has_no_entry() {
             }
             bed.base.get_mut(&first).unwrap().hash = "the first".to_string();
             bed.base.get_mut(&second).unwrap().hash = "the second".to_string();
-            bed.scan.files.get_mut(&first).unwrap().hash = here.to_string();
+            match here {
+                Here::Bytes(hash) => bed.scan.files.get_mut(&first).unwrap().hash = hash.to_string(),
+                Here::Unread | Here::Gone => bed.scan.files.clear(),
+            }
+            if matches!(here, Here::Unread) {
+                bed.scan.unknown = [(first.clone(), Why::Settling)].into();
+            }
             assert_eq!(bed.follow(Disk::Changes).moved, [(was.to_string(), now.to_string())]);
-            assert_eq!(bed.base.get(&second).map(|entry| entry.hash.as_str()), known, "{was:?} to {now:?}, {here}");
+            assert_eq!(bed.base.get(&second).map(|entry| entry.hash.as_str()), known, "{was:?} to {now:?}, {here:?}");
             assert_eq!(bed.base.len(), known.iter().len());
         }
+    }
+}
+
+/// The file of the folder that is left lies only on the drive, and the person deleted the other one here.
+#[test]
+fn a_file_that_lies_only_on_the_drive_keeps_its_entry() {
+    let mut bed = Bed::new("Photos", &["photos/a.txt"]).scanned(&["Photos"], &[]).knows(&["Photos/a.txt", "photos/a.txt"]);
+    if bed.opens("photos") {
+        bed.base.get_mut("photos/a.txt").unwrap().cloud_only = true;
+        assert_eq!(bed.follow(Disk::Changes).moved, [("Photos".to_string(), "photos".to_string())]);
+        assert!(bed.base.len() == 1 && bed.base["photos/a.txt"].cloud_only, "{:?}", bed.base);
+    }
+}
+
+#[test]
+fn of_three_folders_the_file_has_no_entry_either() {
+    let names = ["PHOTOS/a.txt", "Photos/a.txt", "photos/a.txt"];
+    let mut bed = Bed::new("PHOTOS", &["photos/a.txt"]).scanned(&["PHOTOS"], &["PHOTOS/a.txt"]).knows(&names);
+    if bed.opens("photos") {
+        for (name, entry) in &mut bed.base {
+            entry.hash.clone_from(name);
+        }
+        bed.scan.files.get_mut("PHOTOS/a.txt").unwrap().hash = "changed here".to_string();
+        assert_eq!(bed.follow(Disk::Changes).names.len(), 2);
+        assert!(bed.base.is_empty(), "{:?}", bed.base);
     }
 }
 

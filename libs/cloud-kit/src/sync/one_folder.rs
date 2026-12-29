@@ -250,10 +250,9 @@ pub(super) fn follow(tree: &Root, policy: &names::Policy, disk: Disk, index: &mu
                 moved_scan(scan, &|key| folders::moved(key, &moved));
                 done.moved.extend(moved);
             }
-            for was in folder.base.into_iter().filter(|was| *was != name) {
-                rename_in_state(index, scan, remote, &was, &name);
-                done.names.push((was, name.clone()));
-            }
+            let was: Vec<String> = folder.base.into_iter().filter(|was| *was != name).collect();
+            rename_in_state(index, scan, remote, &was, &name);
+            done.names.extend(was.into_iter().map(|was| (was, name.clone())));
         }
     }
 }
@@ -266,29 +265,20 @@ fn rename(tree: &Root, policy: &names::Policy, disk: Disk, here: &str, name: &st
     }
 }
 
-/// The state of the last pass, with the folder `was` under the name `now`.
-fn rename_in_state(index: &mut LocalIndex, scan: &Scan, remote: &RemoteIndex, was: &str, now: &str) {
-    let moved = [(was.to_string(), now.to_string())];
+/// The state of the last pass, with the folders `was` under the one name `now`.
+fn rename_in_state(index: &mut LocalIndex, scan: &Scan, remote: &RemoteIndex, was: &[String], now: &str) {
+    let moved: Vec<(String, String)> = was.iter().map(|was| (was.clone(), now.to_string())).collect();
     let new = |key: &str| folders::moved(key, &moved);
-    let (files, stay): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut index.files).into_iter().partition(|(key, _)| new(key) != *key);
-    index.files = stay;
+    let (files, mut stay): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut index.files).into_iter().partition(|(key, _)| new(key) != *key);
+    let mut places: BTreeMap<String, Vec<BaseEntry>> = BTreeMap::new();
     for (key, entry) in files {
         let key = new(&key);
-        // The drive had two folders with these letters, and this state has the files of both. Of two entries for one place the one counts whose file lies there.
-        let here = scan.files.get(&key).map(|file| file.hash.as_str());
-        let is_here = |entry: &BaseEntry| here == Some(entry.hash.as_str());
-        match index.files.get(&key) {
-            Some(other) if !is_here(&entry) => {
-                // The person changed the file, and nobody knows which of the two it was. Without an entry both versions stay, one as a conflict copy.
-                if here.is_some() && !is_here(other) {
-                    index.files.remove(&key);
-                }
-            }
-            Some(_) | None => {
-                index.files.insert(key, entry);
-            }
-        }
+        let of_now = stay.remove(&key);
+        let entries = places.entry(key).or_default();
+        entries.extend(of_now.into_iter().chain([entry]));
     }
+    stay.extend(places.into_iter().filter_map(|(key, entries)| entry_of(scan, &key, entries).map(|entry| (key, entry))));
+    index.files = stay;
     let (folders, stay): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut index.folders).into_iter().partition(|(key, _)| new(key) != *key);
     index.folders = stay;
     for (key, folder) in folders {
@@ -297,6 +287,25 @@ fn rename_in_state(index: &mut LocalIndex, scan: &Scan, remote: &RemoteIndex, wa
         index.folders.entry(key).or_insert(BaseFolder { id, ..folder });
     }
     index.kept = std::mem::take(&mut index.kept).into_iter().map(|key| new(&key)).collect();
+}
+
+/// The entry that says from which version the file at `key` comes. There is more than one when the drive had several folders with these letters, each with a file
+/// of this name. That of the folder which the drive has now is the first. `None`: nobody knows it. Then the file here and the one on the drive both stay, one as a
+/// conflict copy when they are not the same.
+fn entry_of(scan: &Scan, key: &str, mut entries: Vec<BaseEntry>) -> Option<BaseEntry> {
+    if entries.len() < 2 {
+        return entries.pop();
+    }
+    // An app has the file locked, or the person saved it moments ago: this pass has not read it, and the next one finds only what stays here.
+    if scan.hides(key) {
+        return None;
+    }
+    match scan.files.get(key) {
+        Some(file) => entries.into_iter().filter(|entry| entry.hash == file.hash).max_by_key(|entry| !entry.cloud_only),
+        // The person deleted one of them here, and the file on the drive can be the other one.
+        None if entries.iter().filter(|entry| !entry.cloud_only).count() > 1 => None,
+        None => entries.into_iter().next(),
+    }
 }
 
 /// What the drive says of deleted files and folders in the folders `names`, also under the new names of those. The folder here has its new name already. Without this
