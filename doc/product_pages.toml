@@ -121,7 +121,7 @@ href = "/pages/proxy/docs"
 
 [[page.feature]]
 name = "Start your site"
-text = "In AzDrive, right-click and choose New folder from template. Pick a static site or one for Vite, Astro, SvelteKit or Next.js, and the new folder holds the files to start from."
+text = "In AzDrive, right-click and choose New from template. Pick HTML, React, Astro, SvelteKit or Next.js, and the new folder holds the files to start from."
 
 [[page.feature]]
 name = "Put it online"
