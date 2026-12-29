@@ -25,5 +25,5 @@
 <rect x="640" y="90" width="250" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="765.0" y="112.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Live DNS check</text>
 <text x="765.0" y="130.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Found, Waiting, Missing,</text>
-<text x="765.0" y="148.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Needs a change</text>
+<text x="765.0" y="148.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Wrong value</text>
 </svg>

@@ -6,7 +6,7 @@ The Websites section of AzWorkspace lists the websites of your company, shows ho
 
 ## How it works
 
-A website is a `.sdt` file that you copied into the folder `~/.azlin/pages`. Your own servers serve it under your address. They keep the files in memory, ready to send.
+A website is a folder of finished pages or a `.sdt` file on this computer. Workspace sends it to your own servers, and they serve it under your address. They keep the files in memory, ready to send.
 
 The sub-pages of Websites are rows in the sidebar: Requests, Visitors, Load, Statistics, Versions, Health, Changes and Deploy keys. On a phone the list is the page, and the open website is a bottom sheet. A button that cannot work now is dim, and one line says why. The sheets of a deploy, a rollout and a preview show the command of the program that does the same.
 
@@ -14,13 +14,13 @@ The page says what the servers hold from the last look. Check now asks the serve
 
 ## Set up
 
-1. Copy the `.sdt` file into `~/.azlin/pages`.
+1. In Websites choose Add website. Type a file name, for example `Site.sdt`, and a name for the website. The name is optional, and the name of the file is used when you leave it empty. The file name must end in `.sdt` and must have no folder path.
 
-2. In Websites choose Add website. Type the file name, for example `Site.sdt`, and a name for the website. The name is optional, and the name of the file is used when you leave it empty. The file name must end in `.sdt` and must have no folder path.
+2. In Servers choose Add server, the way you added the mail server, and pick Websites as its purpose. Then open the website, turn the server on under Servers, choose Set address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS records for it, with a Copy DNS records button. Put them in the DNS of your domain.
 
-3. In Servers choose Add server, the way you added the mail server, and pick Websites as its purpose. Then open the website, turn the server on under Servers, choose Set address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS records for it, with a Copy DNS records button. Put them in the DNS of your domain.
+3. Put a version on the servers: open the website and choose Deploy. Choose Folder or Website file (.sdt) and type the path. The first version goes live right away. For a later version choose Upload without going live, and the servers hold the version while visitors keep the live one.
 
-4. Put a version on the servers: open the website and choose Deploy. Choose Folder or Website file (.sdt) and type the path. The first version goes live right away. For a later version choose Upload without going live, and the servers hold the version while visitors keep the live one.
+A `.sdt` file that is finished goes there in one step: choose Open website file, pick it, type the address and choose Deploy website.
 
 <!-- scene: pages-workspace-rollout -->
 <!-- scene: pages-workspace-monitor -->
