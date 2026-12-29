@@ -98,7 +98,7 @@ fn a_command_needs_the_repositories_of_the_lock_file_above_its_package() {
 
 #[test]
 fn a_lock_file_is_read_once_for_all_commands_and_there_is_an_end_of_the_folders() {
-    let root = crate::scratch::Scratch::new(std::env::temp_dir().join(format!("azci-cargo-git-once-{}", std::process::id())));
+    let root = azul_testroom::Room::new("azci-cargo-git-once");
     std::fs::create_dir_all(root.join("tools/one")).unwrap();
     std::fs::write(root.join("Cargo.lock"), LOCK).unwrap();
     let mut locks = Locks::default();
