@@ -502,6 +502,34 @@ fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_i
     assert!(matches!(uses_act("actions/download-artifact", "v4", &with, &root, &dircache::Listing::new(Path::new("."))), Act::NoRun(_)));
 }
 
+/// A step that publishes is not started, however it starts its script.
+#[test]
+fn a_script_that_publishes_is_found_behind_the_options_of_its_shell() {
+    let root = scratch("publisher-options");
+    fs::write(root.join("ship.sh"), "echo building\ngh release create v1 --notes x\n").unwrap();
+    // a file of this name does not hide the program
+    fs::write(root.join("gh"), "echo nothing\n").unwrap();
+    for line in [
+        "bash -o pipefail ship.sh",
+        "bash -euo pipefail ship.sh",
+        "bash -O globstar ship.sh",
+        "bash --rcfile f ship.sh",
+        "/bin/bash -e ship.sh",
+        "dash ship.sh",
+        "bash < ship.sh",
+        "bash -ec 'gh release create v1 --notes x'",
+        "bash -o pipefail -c \"bash -e ship.sh\"",
+        "gh release create v1 --notes x",
+    ] {
+        let sends = publishers_in(&root, line, Shell::Bash, 0).unwrap_or_else(|| panic!("{line}: nothing was found"));
+        assert!(sends.why.contains("gh release create") && sends.gh, "{line}: {}", sends.why);
+        assert!(calls_github(&root, line, Shell::Bash, 0), "{line}");
+    }
+    for line in ["bash -o pipefail other.sh", "bash -c 'echo gh release create'", "bash --version"] {
+        assert!(publisher_in(&root, line, Shell::Bash, 0).is_none(), "{line}");
+    }
+}
+
 /// A pull request run has left an artifact, and a job of main asks for it by its run. An artifact of the same name in its own run does not stand in.
 #[test]
 fn a_download_names_another_run_and_gets_no_file() {

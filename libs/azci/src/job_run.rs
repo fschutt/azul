@@ -270,6 +270,33 @@ fn script_below(root: &Path, path: &str) -> Option<String> {
     crate::step_read::text_inside(root, path, shell::LARGEST_SCRIPT as u64)
 }
 
+/// A script that a command of another one starts.
+struct Started {
+    /// The file of the checkout that it stands in; none for the text of `bash -c`.
+    file: Option<String>,
+    text: String,
+    shell: Shell,
+}
+
+/// The script that a command starts: `bash -o pipefail x.sh`, `bash -c TEXT`, `./x.sh`. `None` when it starts none, when the checkout does not have it, and
+/// when scripts start scripts too deep.
+fn started(root: &Path, command: &shell::Command, kind: Shell, depth: usize) -> Option<Started> {
+    if command.kind != shell::Kind::Program || depth >= DEEPEST_SCRIPT {
+        return None;
+    }
+    let (file, shell) = match command.script() {
+        shell::Script::Text(text) => return Some(Started { file: None, text, shell: Shell::Bash }),
+        shell::Script::File(file) => (file, Shell::Bash),
+        // a file `gh` of the checkout is not the program `gh`
+        shell::Script::NoShell if command.program.contains('/') => (command.program.as_str(), kind),
+        shell::Script::NoShell | shell::Script::Input => return None,
+    };
+    if !plain_relative(file) {
+        return None;
+    }
+    Some(Started { file: Some(file.to_string()), text: script_below(root, file)?, shell })
+}
+
 /// [`publisher_in`] with more about it.
 fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<Sends> {
     let functions = step_class::functions_of(script);
@@ -282,6 +309,19 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
     let (mut gh, mut more) = (false, false);
     for command in shell::commands(script, kind) {
         gh |= shell::program_base(&command.program) == "gh";
+        if let Some(started) = started(root, &command, kind, depth) {
+            match publishers_in(root, &started.text, started.shell, depth + 1) {
+                Some(sends) => {
+                    gh |= sends.gh;
+                    more |= sends.more;
+                    let first = if sends.github { &mut to_github } else { &mut elsewhere };
+                    first.get_or_insert(started.file.map_or(sends.why.clone(), |file| format!("{file}: {}", sends.why)));
+                }
+                // a script that sends nothing does something else
+                None => more = true,
+            }
+            continue;
+        }
         match step_class::judge(&command, &cx) {
             Some(judgement) if judgement.class == Some(Class::Publisher) => {
                 let why = format!("{}: {}", command.text(), judgement.why);
@@ -289,22 +329,7 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
                 first.get_or_insert(why);
             }
             Some(_) => more |= !step_class::is_shell_work(&command),
-            None => {
-                // `bash script.sh`, `./script.sh`
-                let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
-                let called = word.filter(|w| command.kind == shell::Kind::Program && depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| Some((path, script_below(root, path)?)));
-                match called.map(|(path, text)| (path, publishers_in(root, &text, kind, depth + 1))) {
-                    Some((path, Some(sends))) => {
-                        gh |= sends.gh;
-                        more |= sends.more;
-                        let first = if sends.github { &mut to_github } else { &mut elsewhere };
-                        first.get_or_insert(format!("{path}: {}", sends.why));
-                    }
-                    // a script that sends nothing does something else
-                    Some((_, None)) => more = true,
-                    None => more |= !functions.contains(&command.program) && !step_class::is_shell_work(&command),
-                }
-            }
+            None => more |= !functions.contains(&command.program) && !step_class::is_shell_work(&command),
         }
     }
     let github = elsewhere.is_none();
@@ -318,9 +343,8 @@ fn asks_github(root: &Path, plan: &Plan) -> bool {
 
 fn calls_github(root: &Path, script: &str, kind: Shell, depth: usize) -> bool {
     shell::commands(script, kind).iter().any(|command| {
-        let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
-        let started = word.filter(|w| depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| crate::step_read::text_inside(root, path, 1 << 20));
-        crate::door_reach::is_github_call(command, &|| own_name(root)) || started.is_some_and(|text| calls_github(root, &text, kind, depth + 1))
+        crate::door_reach::is_github_call(command, &|| own_name(root))
+            || started(root, command, kind, depth).is_some_and(|started| calls_github(root, &started.text, started.shell, depth + 1))
     })
 }
 

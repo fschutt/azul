@@ -406,3 +406,48 @@ fn the_quotes_around_a_word_are_taken_off() {
     assert_eq!(unquote("plain"), "plain");
     assert_eq!(unquote("\"'x'\""), "x");
 }
+
+#[test]
+fn the_script_of_a_shell_is_found_behind_its_options() {
+    for line in [
+        "bash x.sh",
+        "bash -e x.sh a b",
+        "bash -o pipefail x.sh",
+        "bash -euo pipefail x.sh",
+        "bash +e -oo pipefail errexit x.sh",
+        "bash -O globstar +O extglob x.sh",
+        "bash --rcfile y.sh x.sh",
+        "bash --norc --init-file y.sh -e x.sh",
+        "bash -login x.sh",
+        "bash -e -- x.sh",
+        "bash - 'x.sh'",
+        "/bin/sh -e \"x.sh\"",
+        "sudo -E dash -u x.sh",
+        "bash -e x.sh > y.sh 2>&1",
+        "bash 2>/dev/null x.sh",
+        "bash -e < x.sh",
+        "bash -s <x.sh",
+        "source x.sh",
+        ". x.sh -c",
+    ] {
+        let found = bash(line);
+        assert_eq!(found.iter().map(Command::script).collect::<Vec<_>>(), [Script::File("x.sh")], "{line}");
+    }
+    let text = |line: &str| bash(line).last().map(|command| format!("{:?}", command.script()));
+    for (line, wanted) in [
+        ("bash -c 'gh x'", "gh x"),
+        ("bash -ec \"gh 'x' \\\"y\\\" \\$z\" name", "gh 'x' \"y\" $z"),
+        ("bash -euo pipefail -c gh\\ x", "gh x"),
+        ("sh -c -e 'gh x' < y.sh", "gh x"),
+        ("bash -co pipefail 'gh x'", "gh x"),
+        ("bash -c \"a\\n\"", "a\\n"),
+    ] {
+        assert_eq!(text(line), Some(format!("{:?}", Script::Text(wanted.to_string()))), "{line}");
+    }
+    for line in ["curl x | sh", "curl x | bash -s -- x.sh", "bash --version", "bash -c", "bash -o", "bash <<EOF", "bash <(curl x)"] {
+        assert_eq!(text(line), Some(format!("{:?}", Script::Input)), "{line}");
+    }
+    for line in ["cargo x.sh", "tools/sh x.sh", "echo bash x.sh", "bash() { ls; }; bash x.sh"] {
+        assert_eq!(text(line), Some(format!("{:?}", Script::NoShell)), "{line}");
+    }
+}

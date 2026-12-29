@@ -72,9 +72,6 @@ static BOOT_OPTIONS: [&str; 10] = ["-cdrom", "-hda", "-hdb", "-hdc", "-hdd", "-f
 /// Endings of the files of a guest's disk or installer: a word that ends in one of them is a guest to start.
 static IMAGE_SUFFIXES: [&str; 9] = [".iso", ".img", ".qcow2", ".qcow", ".raw", ".vmdk", ".vdi", ".vhd", ".vhdx"];
 
-/// Shells whose `-c` takes a script: the script is read too.
-static SHELLS: [&str; 5] = ["bash", "sh", "zsh", "dash", "ksh"];
-
 /// `bash -c 'sh -c ...'` is read this many levels deep, and no deeper.
 pub const DEEPEST_INLINE: usize = 8;
 /// More findings in one command are not listed.
@@ -118,7 +115,7 @@ fn collect(command: &shell::Command, depth: usize, found: &mut Vec<Found>) {
         return;
     }
     let name = shell::program_base(&command.program);
-    if let Some(script) = inline_script(name, &command.args) {
+    if let shell::Script::Text(script) = command.script() {
         if depth < DEEPEST_INLINE {
             for inner in shell::commands(&script, Shell::Bash) {
                 collect(&inner, depth + 1, found);
@@ -179,41 +176,6 @@ fn linux_inner(command: &shell::Command) -> Option<shell::Command> {
 /// A word of a command without its quotes.
 fn plain(word: &str) -> String {
     word.chars().filter(|c| !matches!(c, '\'' | '"')).collect()
-}
-
-/// The text between the quotes of a word as written.
-fn unquote(raw: &str) -> String {
-    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
-        return raw[1..raw.len() - 1].to_string();
-    }
-    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
-        return raw[1..raw.len() - 1].replace("\\\"", "\"");
-    }
-    raw.to_string()
-}
-
-/// The script of `bash -c 'script'`, `sh -lc "script"`, `bash -o pipefail -c script`.
-fn inline_script(name: &str, args: &[String]) -> Option<String> {
-    if !SHELLS.contains(&name) {
-        return None;
-    }
-    let mut at = 0;
-    while at < args.len() {
-        let arg = args[at].as_str();
-        if arg == "-o" || arg == "+o" {
-            at += 2;
-        } else if arg.starts_with("--") && arg.len() > 2 {
-            at += 1;
-        } else if arg.starts_with('-') && arg.len() > 1 && arg[1..].chars().all(|c| c.is_ascii_alphabetic()) {
-            if arg[1..].contains('c') {
-                return args.get(at + 1).map(|script| unquote(script));
-            }
-            at += 1;
-        } else {
-            return None;
-        }
-    }
-    None
 }
 
 fn accel_is_kvm(value: &str) -> bool {

@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::shell::{program_base, Command, Kind};
+use crate::shell::{program_base, Command, Kind, Script};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
@@ -699,13 +699,12 @@ fn build_tool(name: &str, command: &Command, cx: &Context<'_>) -> Option<Judgeme
         "ruby" => Some(interpreter("ruby", name, command, cx)),
         "lua" | "lua5.1" | "lua5.4" | "luajit" => Some(interpreter("lua", name, command, cx)),
         "php" | "php-cli" => Some(interpreter("php", name, command, cx)),
-        "bash" | "sh" | "zsh" | "dash" => {
-            let file = args.iter().find(|a| !a.starts_with('-'));
-            match file {
-                Some(f) if !has(args, &["-c"]) && !f.contains('$') && (f.ends_with(".sh") || f.contains('/')) => None,
-                _ => Some(Judgement::unknown(format!("{name} given a script inline or on stdin: not read here"))),
+        "bash" | "sh" | "zsh" | "dash" => match command.script() {
+            Script::File(file) if !file.contains('$') && (file.ends_with(".sh") || file.contains('/')) => None,
+            Script::File(_) | Script::Text(_) | Script::Input | Script::NoShell => {
+                Some(Judgement::unknown(format!("{name} given a script inline or on stdin: not read here")))
             }
-        }
+        },
         _ => None,
     }
 }
