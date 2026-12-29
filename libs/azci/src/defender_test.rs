@@ -28,7 +28,7 @@ fn a_process_of_the_job_is_named_by_its_program() {
 
 #[test]
 fn what_belongs_to_others_is_not_told() {
-    for path in [r"file:_C:\ProgramData\Azlin\azci\jobs\j24-pzsh-z4cd\work\x.exe", r"file:_C:\ProgramData\Azlin\azci\jobs\other\work\x.exe", "", "file:_", "ä; ö:_ü"] {
+    for path in [r"file:_C:\ProgramData\Azlin\azci\jobs\j24-pzsh-z4cd\work\x.exe", r"file:_C:\ProgramData\Azlin\azci\jobs\other\work\x.exe", "", "file:_", "\u{e4}; \u{f6}:_\u{fc}"] {
         assert_eq!(read(&event("T", path), JOB), [], "{path}");
     }
     for broken in ["", "<Event>", "<Data Name='Threat Name'>x", "<Data Name='Path'>file:_C:\\x</Data>"] {

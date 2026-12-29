@@ -261,7 +261,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--node", "NAME", "the machine of your network that runs it"),
             ("--with", "PATH", "a file or a folder below this folder that goes along, under the same name; once for each"),
             ("--var", "NAME=VALUE", "a variable of the program; once for each"),
-            ("--ability", "dotnet", "for PowerShell and other .NET programs on Windows, which hang without it: they get COM and event records of Windows"),
+            ("--ability", "dotnet", "for PowerShell and other .NET programs on Windows, while nobody is signed in there: they get COM and event records of Windows"),
             ("--timeout", "T", "how long it may run (30m), at most 5 hours"),
             ("--out", "DIR", "the files that the program wrote are copied there"),
         ],
@@ -1479,6 +1479,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--id", "SHORT", "with server: the short id of the network, in place of typing it when azci asks"),
             ("--folder", "FOLDER", "with server: where azci keeps its program, keys and jobs, in place of %ProgramData%\\Azlin"),
             ("--close", "DOOR", "with server: closes rdp or winrm in the firewall, after a yes at the terminal"),
+            ("--defender", "HOW", "with server: jobs-left-out lets Defender leave out the folder of the jobs, after a yes; full takes that back"),
             ("--user", "NAME", "with setup: the user the lines make (azci-node)"),
         ],
         notes: &[

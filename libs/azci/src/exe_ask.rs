@@ -287,6 +287,14 @@ impl Ability {
         [Ability::DotNet].into_iter().find(|there| there.word() == word)
     }
 
+    /// Whether it opens services that run as the person at the screen, so that a program has it only while no person is signed in.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn only_without_a_person(self) -> bool {
+        match self {
+            Ability::DotNet => true,
+        }
+    }
+
     /// The line in the log of the job.
     pub fn said(self) -> &'static str {
         match self {

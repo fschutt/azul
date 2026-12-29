@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     ptr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use windows_sys::Win32::{
@@ -56,6 +56,7 @@ use crate::{
     exe_box::{First, Most, Plan},
     exe_account_windows,
     exe_container_windows::{self, Container},
+    exe_screen_windows::{self, Screen},
     exe_look_windows, exe_words,
     fsio::{self, io_error},
     own_end::Left,
@@ -142,6 +143,18 @@ pub struct Raised {
     _desktop: Desktop,
     /// One program at a time: what is left of it is found by its account.
     _alone: fs::File,
+    /// For a program that runs only while no person is signed in: when that was asked last.
+    person_asked: Option<Instant>,
+}
+
+/// How often it is asked whether a person signed in.
+const ASK_EVERY: Duration = Duration::from_secs(1);
+
+fn no_person() -> Result<(), String> {
+    match exe_screen_windows::now()? {
+        Screen::Free => Ok(()),
+        Screen::Person => Err("somebody is signed in at this machine, and with --ability dotnet the program could start a service of Windows under that account. Sign out there, then start it again".to_string()),
+    }
 }
 
 /// How much of all processors together the program gets, in hundredths of a percent: all but one of them, and half of a single one.
@@ -379,6 +392,12 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
+    let person_asked = if plan.abilities.iter().any(|ability| ability.only_without_a_person()) {
+        no_person()?;
+        Some(Instant::now())
+    } else {
+        None
+    };
     let alone = fsio::lock_file_for(&account_lock()?, FOR_A_LOOK)?.ok_or("another program of another machine runs here, and there is one at a time")?;
     // what an azci left that was killed goes, and this program gets a new account
     if exe_look_windows::left() == Left::Programs {
@@ -397,7 +416,7 @@ pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
     // the first process starts in a folder that is open to it: that of the system
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
     let program = start(&account, &object, &desktop, &me, &line, &variables(plan, &account), Path::new(&system), &log)?;
-    Ok(Raised { object, program, _desktop: desktop, _alone: alone })
+    Ok(Raised { object, program, _desktop: desktop, _alone: alone, person_asked })
 }
 
 /// The job object of a killed azci is gone with it. What stands in none is ended by the next program and by this.
@@ -436,7 +455,15 @@ impl Raised {
     pub fn look(&mut self) -> Result<First, String> {
         // SAFETY: the handle is open.
         match unsafe { WaitForSingleObject(self.program.0, 0) } {
-            WAIT_TIMEOUT => Ok(First::Runs),
+            WAIT_TIMEOUT => {
+                if self.person_asked.is_some_and(|asked| asked.elapsed() >= ASK_EVERY) {
+                    if let Err(why) = no_person() {
+                        return Ok(First::Over(why));
+                    }
+                    self.person_asked = Some(Instant::now());
+                }
+                Ok(First::Runs)
+            }
             // the 32 bits as they are: a crash is a large number (0xC0000005), and 0 is 0 only
             WAIT_OBJECT_0 => Ok(match code(&self.program)? {
                 exe_container_windows::NOT_STARTED => First::NotStarted("the lines above say why".to_string()),
