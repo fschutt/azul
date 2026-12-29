@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{OffsiteAudit, OffsiteStatus, RestoreReport, RestoreState};
+use azlin_proto::control::Node;
 use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::units::{OperatorClock, UnixSecs};
 use serde::Serialize;

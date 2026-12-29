@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use azinit::util::{human_bytes, now};
+use azlin_proto::control::Node;
 use azlin_proto::disklife::burnin::Progress;
 use azlin_proto::disklife::{DiskRow, Lifecycle, SignedRow};
 use azlin_proto::placement::DiskState;

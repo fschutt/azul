@@ -14,6 +14,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use age::secrecy::ExposeSecret;
+use azlin_proto::control::Block;
 use azlin_proto::keys::BoxKey;
 use azlin_proto::master::{GenerationRow, MasterKey};
 use azlin_proto::sealed_file::Recipients;

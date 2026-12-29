@@ -67,23 +67,6 @@ fn failed<T>(r: anyhow::Result<T>, what: &str) -> anyhow::Error {
     }
 }
 
-/// [`with_keys_db`] with more variables of the run.
-fn with_keys_db_vars<F, Fut>(fail: Fail, extra: &[(&str, String)], f: F)
-where
-    F: FnOnce(Ctl, Arc<Counting>) -> Fut,
-    Fut: std::future::Future<Output = ()>,
-{
-    let store = Arc::new(Counting::default());
-    let keys = Arc::new(Keyring::new(store.clone()));
-    let dir = tempfile::tempdir().unwrap();
-    let mut vars = vec![("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
-    vars.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
-    let held = store.clone();
-    with_faulty_db_keys(dir.path(), "trial", &vars, fail, Some(keys), move |ctl| {
-        f(ctl, held)
-    });
-}
-
 /// `f` with a stand-in database and a key store that HOLDS the token master `g0` (and nothing
 /// stands in through the environment), so the keychain's outcome of a rotation is seen.
 fn with_masters_in_store<F, Fut>(f: F)
@@ -886,9 +869,10 @@ fn c1_2_an_interrupted_rotation_finished_signs_what_the_activation_owed() {
     with_masters_in_store(|ctl, store| async move {
         let (g0, g1) = (MasterKey::new(0, [3; 32]), MasterKey::new(1, [4; 32]));
         a_block_and_a_node(&ctl).await;
-        assert!(
-            ctl.ensure_generations(&g0).await.unwrap().is_some(),
-            "the root"
+        assert_eq!(
+            ctl.ensure_generations(&g0).await.unwrap(),
+            None,
+            "the root is there since the first cluster"
         );
         // the interrupted run: generation 1 is active, the passes never ran
         let activated_at = azinit::util::now() - 3_600;
@@ -1257,74 +1241,42 @@ fn c1_3_a_keychain_that_cannot_be_read_changes_nothing_about_the_adoption() {
     });
 }
 
-/// C1-3, the controls: the root's publication DOES adopt (the legitimate moment) and records it
-/// as a signed `node_config` row; `AZLIN_ADOPT_ROWS=1` adopts in trial.
+/// The first cluster of a new database writes the root, before the first row that is signed. No
+/// later run signs a row because it was found without a signature: a row that somebody planted
+/// stays without one, and where the database names no generation any more, the root is not written
+/// a second time over his rows.
 #[test]
-fn c1_3_the_root_adopts_and_records_it_signed_and_the_variable_adopts_in_trial() {
+fn c1_3_the_root_is_written_once_and_no_run_signs_a_row_it_found_unsigned() {
     with_keys_db(never(), |ctl, _store| async move {
         a_block_and_a_node(&ctl).await;
-        // a row from before the signatures
-        ctl.client
-            .execute(
-                "insert into node_config(key, value, version) values('legacy', 'x', 1)",
-                vec![],
-            )
-            .await
-            .unwrap();
-        let note = ctl
+        assert_eq!(ctl.generations().await.unwrap().len(), 1, "the root");
+        assert_eq!(ctl.ensure_generations(&master()).await.unwrap(), None);
+        for sql in [
+            "insert into node_config(key, value, version) values('planted', 'x', 1)",
+            "drop trigger master_generations_never_deleted",
+            "delete from master_generations",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        let e = ctl
             .ensure_generations(&master())
             .await
-            .unwrap()
-            .expect("the root is published");
-        assert!(!note.contains("could not be recorded"), "{note}");
-        let legacy = ctl
+            .expect_err("somebody emptied the table and wrote a row");
+        assert_eq!(super::super::out::kind_of(&e), super::super::out::REFUSED);
+        assert!(ctl.generations().await.unwrap().is_empty());
+        let planted = ctl
             .client
-            .query("select sig from node_config where key = 'legacy'", vec![])
+            .query("select sig from node_config where key = 'planted'", vec![])
             .await
             .unwrap();
-        assert!(
-            legacy.first().and_then(|r| r.opt_str("sig")).is_some(),
-            "the root adopts the rows from before"
-        );
-        let recorded = ctl
-            .client
-            .query(
-                "select value, sig from node_config where key = ?",
-                args![ROWS_ADOPTED_KEY],
-            )
+        assert_eq!(planted.first().and_then(|r| r.opt_str("sig")), None);
+        // without the planted row the root is written again
+        ctl.client
+            .execute("delete from node_config where key = 'planted'", vec![])
             .await
             .unwrap();
-        let r = recorded.first().expect("the adoption is recorded");
-        assert!(r.opt_str("sig").is_some(), "signed");
-        assert!(
-            r.str("value").parse::<i64>().is_ok(),
-            "when: {}",
-            r.str("value")
-        );
+        assert!(ctl.ensure_generations(&master()).await.unwrap().is_some());
     });
-    // the variable adopts in trial
-    with_keys_db_vars(
-        never(),
-        &[("AZLIN_ADOPT_ROWS", "1".to_string())],
-        |ctl, _store| async move {
-            a_block_and_a_node(&ctl).await;
-            ctl.ensure_generations(&master()).await.unwrap();
-            ctl.client
-                .execute(
-                    "insert into node_config(key, value, version) values('late', 'x', 1)",
-                    vec![],
-                )
-                .await
-                .unwrap();
-            ctl.resign().await.unwrap();
-            let rows = ctl
-                .client
-                .query("select sig from node_config where key = 'late'", vec![])
-                .await
-                .unwrap();
-            assert!(rows.first().and_then(|r| r.opt_str("sig")).is_some());
-        },
-    );
 }
 
 /// X-AR1-7: `block rekey` is one run per block. While another run holds the block's lease the
@@ -1450,13 +1402,12 @@ async fn desired_release(ctl: &Ctl) -> Option<String> {
 /// X-AR1-6: a rollout signs every row the nodes trust with the keychain's generation; a rotation
 /// that retires one meanwhile would leave rows signed by the generation it retires. The rollout
 /// refuses to start beside a rotation - before it signs or sets anything - and runs once the
-/// rotation ended. (A planted unsigned row, which `AZLIN_ADOPT_ROWS=1` would let a signing run
-/// sign, shows whether the signing ran.)
+/// rotation ended. (A trigger that counts the signatures written into `node_config` shows whether the
+/// signing ran.)
 #[test]
 fn x_ar1_6_a_rollout_does_not_start_beside_a_rotation_and_signs_nothing() {
-    with_keys_db_vars(
+    with_keys_db(
         never(),
-        &[("AZLIN_ADOPT_ROWS", "1".to_string())],
         |ctl, _store| async move {
             crate::ctx::set_var("AZLIN_TURSO_URL", &ctl.url);
             a_block_and_a_node(&ctl).await;
@@ -1476,9 +1427,10 @@ fn x_ar1_6_a_rollout_does_not_start_beside_a_rotation_and_signs_nothing() {
                 )
                 .await
                 .unwrap();
+            ctl.node_config_set("a-row-of-ours", "x").await.unwrap();
             ctl.client
                 .execute(
-                    "insert into node_config(key, value, version) values('planted', 'x', 1)",
+                    "create trigger count_signing after update of sig on node_config begin insert or replace into service_status(service, reported_at, token_until) values('signing', 1, 1); end",
                     vec![],
                 )
                 .await
@@ -1486,11 +1438,10 @@ fn x_ar1_6_a_rollout_does_not_start_beside_a_rotation_and_signs_nothing() {
             let signed = |ctl: &Ctl| {
                 let c = ctl.client.clone();
                 async move {
-                    c.query("select sig from node_config where key = 'planted'", vec![])
+                    c.query("select 1 as n from service_status where service = 'signing'", vec![])
                         .await
                         .unwrap()
                         .first()
-                        .and_then(|r| r.opt_str("sig"))
                         .is_some()
                 }
             };
