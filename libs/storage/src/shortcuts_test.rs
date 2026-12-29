@@ -38,6 +38,10 @@ fn an_icon_or_a_target_on_another_computer_is_found() {
         let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><libraryDescription xmlns=\"http://schemas.microsoft.com/windows/2009/library\"><url>{way}</url></libraryDescription>");
         assert_eq!(found("a.library-ms", xml.as_bytes()), to("evil"), "{way}");
     }
+    // A name that only begins like an address of this computer, and a line that ends with a carriage return alone.
+    assert_eq!(found("a.url", br"IconFile=\\127.example.org\s\a.ico"), to("127.example.org"));
+    assert_eq!(found("a.url", br"IconFile=\\127.0.0.1\s\a.ico"), Leads::Here);
+    assert_eq!(found("a.url", b"URL=http://a\rIconFile=\\\\evil\\s\\a.ico"), to("evil"));
     assert_eq!(found("a.url", b"IconFile=\\\\?\\GLOBALROOT\\Device\\Mup\\evil\\s"), to("GLOBALROOT"));
     // In a `.lnk` a text begins at any byte, and the one before it is its length: here 65, an `A`.
     for front in [&b"L\0\0\0A\0"[..], b"L\0\0\0\0A\0"] {
