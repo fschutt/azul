@@ -25,7 +25,7 @@ use crate::{
     callers::Listens,
     compiled,
     host_panic::{new_tag, TAG_ENV},
-    mounts::{make_private_dir, MountPath},
+    mounts::{self, make_private_dir, MountPath},
     plan::{expand, Plan},
     walls::{self, Walls},
     ways,
@@ -37,9 +37,18 @@ use crate::{
 pub enum Engine {
     /// Wasmer: `program` is the engine, `tools` the folder with the packages of the tools store (one file for each digest of
     /// `[run].runtime`, named by the hexadecimal digits), `compiler` is `cranelift`, `llvm` or `singlepass`.
-    Wasmer { program: PathBuf, tools: PathBuf, compiler: String, cache: PathBuf },
+    Wasmer { program: PathBuf, tools: PathBuf, compiler: String, cache: PathBuf, landlock: Landlock },
     /// A program of this machine, without a sandbox.
     Direct,
+}
+
+/// What the owner of the machine says about a kernel without Landlock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landlock {
+    /// No app starts there.
+    Needed,
+    /// Apps start all the same (`azrun serve --without-landlock`): every website of the machine is his own.
+    GoWithout,
 }
 
 /// A process to start.
@@ -73,19 +82,40 @@ pub static URL_NAME: &str = "DATABASE_URL";
 /// Whether the engine of this machine is built without the N-API (`napi-v8`): it is for ARM on Linux.
 const NO_NAPI: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
 
-/// Whether code outside of the sandbox of the engine may run on a kernel that keeps an app like this.
-fn may_leave_the_sandbox(kept: Kept) -> Result<(), String> {
+/// What the kernel keeps the apps of this engine to.
+pub(crate) fn kept(engine: &Engine) -> Kept {
+    match engine {
+        Engine::Direct => Kept::NotAsked,
+        Engine::Wasmer { landlock, .. } => match (Kept::of_landlock(crate::sys::landlock_version()), landlock) {
+            (Kept::EngineOnly, Landlock::GoWithout) => Kept::EngineAgreed,
+            (kept, Landlock::Needed | Landlock::GoWithout) => kept,
+        },
+    }
+}
+
+/// Whether an app may start where the kernel keeps it like this. The engine alone does not keep an app to its files: a package of the guest can name a
+/// folder of the machine, with the secrets of the other sites in it.
+///
+/// # Errors
+///
+/// What the server needs.
+pub(crate) fn may_start(kept: Kept) -> Result<(), NoLine> {
     match kept {
-        Kept::NotAsked | Kept::Files | Kept::FilesAndPorts => Ok(()),
-        Kept::EngineOnly => Err("the tool node runs only where the kernel keeps an app in its folders (Landlock, Linux 5.13 or newer): take the tool node-quickjs on this server".to_string()),
+        Kept::NotAsked | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts => Ok(()),
+        // Another system than Linux has no such walls: there a person tries a site of his own.
+        Kept::EngineOnly if !cfg!(target_os = "linux") => Ok(()),
+        Kept::EngineOnly => Err("no app starts on this server: it has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on. On a machine whose websites are all your own: azrun serve --without-landlock".into()),
     }
 }
 
 /// The folder that an app writes its compiled code to ([`crate::compiled`]): of its version alone, so nothing that it puts there is run by the next
 /// one or by another site.
 pub(crate) fn code_folder(run_dir: &Path) -> PathBuf {
-    run_dir.join("code")
+    mounts::own(run_dir).join(CODE)
 }
+
+/// Its name in the folder that the app may write ([`mounts::own`]).
+pub(crate) static CODE: &str = "code";
 
 /// Takes that folder away. The app may have put a file or a link in its place: a link goes, and what it leads to stays.
 ///
@@ -110,13 +140,7 @@ fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Res
     match needs {
         Needs::Nothing => {}
         Needs::Napi if NO_NAPI => return Err("the tool node needs a part that the engine has on x86-64 only: take the tool node-quickjs on this server".into()),
-        Needs::Napi => {
-            // Another system than Linux has no such walls: there a person tries a site of his own.
-            if cfg!(target_os = "linux") {
-                may_leave_the_sandbox(Kept::of_landlock(crate::sys::landlock_version()))?;
-            }
-            argv.push("--experimental-napi".to_string());
-        }
+        Needs::Napi => argv.push("--experimental-napi".to_string()),
     }
     Ok(argv)
 }
@@ -124,7 +148,7 @@ fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Res
 /// The line of the process that compiles the package of `plan` into the folder for all sites, and that folder: its program says its version, and
 /// nothing of the site is there but the name of the program. `None` for an app that brings its program itself, and for one without an engine.
 pub(crate) fn compile_line(engine: &Engine, plan: &Plan) -> Option<(Line, PathBuf)> {
-    let (Engine::Wasmer { program, tools, compiler, cache }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
+    let (Engine::Wasmer { program, tools, compiler, cache, .. }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
     let name = plan.run.command.first().filter(|name| name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))?;
     let (store, package) = (compiled::store(cache), package_file(tools, sha256));
     let mut argv = first_words(program, compiler, &ways::rules(None, &[]), plan.run.program.needs()).ok()?;
@@ -177,7 +201,7 @@ impl From<&str> for NoLine {
 }
 
 /// The line that starts `command` (the command of `[run]`, or of a job) for this plan. `listens` is `None` for a job. `secrets_dir` is
-/// the folder with one 0400 file for each secret; `run_dir` is the home of the process (its `HOME` and temporary folder).
+/// the folder with one 0400 file for each secret; `run_dir` is the folder of the running version ([`mounts::run_dir`]).
 ///
 /// # Errors
 ///
@@ -234,7 +258,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             env.extend(hidden);
             Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
         }
-        Engine::Wasmer { program, tools, compiler, cache } => {
+        Engine::Wasmer { program, tools, compiler, cache, .. } => {
             let mut argv = first_words(program, compiler, &ways::rules(listens, &ways::doors(plan)), plan.run.program.needs())?;
             for mount in mounts {
                 argv.push("--volume".to_string());
@@ -244,7 +268,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             argv.push(format!("{}:/run/secrets", secrets_dir.display()));
             if port.is_some() && crate::phpwire::may_have_workers(plan) {
                 argv.push("--volume".to_string());
-                argv.push(format!("{}:{}", run_dir.join("sessions").display(), crate::phpwire::SESSIONS));
+                argv.push(format!("{}:{}", mounts::own(run_dir).join("sessions").display(), crate::phpwire::SESSIONS));
             }
             argv.push("--cwd".to_string());
             argv.push(plan.run.workdir.clone());
@@ -293,7 +317,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
                 Program::Package { .. } => walls.read.push(compiled::store(cache)),
                 Program::Module(_) => {}
             }
-            Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag), walls: Some(walls) })
+            Ok(Line { argv, env, cwd: Some(mounts::own(run_dir)), panic_tag: Some(tag), walls: Some(walls) })
         }
     }
 }
@@ -307,11 +331,11 @@ pub fn forget(run_dir: &Path) {
     let _ = clear_code(run_dir);
     for name in ENV_FILES {
         // drop: a version without secrets has none of them, and one that stays is as closed as it was before
-        let _ = std::fs::remove_file(run_dir.join(name));
+        let _ = std::fs::remove_file(mounts::given(run_dir).join(name));
     }
 }
 
-/// Writes the variables that hold a secret into a file of the run folder, for the engine to give them to the guest. The server and a job have
+/// Writes the variables that hold a secret into a file that the app may read and not change, for the engine to give them to the guest. The server and a job have
 /// a file each: the variables with the port of the server are not in the one of a job.
 fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> Result<PathBuf, String> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
@@ -319,15 +343,16 @@ fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> R
     for (name, value) in hidden {
         text.push_str(&format!("{name}=\"{}\"\n", quoted(value)));
     }
-    let file = run_dir.join(ENV_FILES[usize::from(port.is_none())]);
+    let given = mounts::given(run_dir);
+    let file = given.join(ENV_FILES[usize::from(port.is_none())]);
     // The next start of an app that ended needs no room on the disk.
     if std::fs::read(&file).is_ok_and(|have| have == text.as_bytes()) {
         return Ok(file);
     }
     // Jobs start side by side: each writes a file of its own, and the last one to take the name has the same text as the others.
-    let fresh = run_dir.join(format!("env-{}", new_tag()?));
+    let fresh = given.join(format!("env-{}", new_tag()?));
     let say = |error: std::io::Error| format!("{}: {error}", file.display());
-    std::fs::create_dir_all(run_dir).map_err(say)?;
+    make_private_dir(&given).map_err(say)?;
     let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o400).open(&fresh).and_then(|mut to| to.write_all(text.as_bytes())).and_then(|()| std::fs::rename(&fresh, &file));
     if let Err(error) = written {
         // drop: the first error is the one to tell, and the folder goes with the version
@@ -388,13 +413,15 @@ fn usual_names(plain: &mut Vec<(String, String)>, hidden: &mut Vec<(String, Stri
     }
 }
 
-/// The environment every process gets: a path, a home and a temporary folder inside the run folder, and the clock set to UTC.
+/// The environment every process gets: a path, a home and a temporary folder inside the folder that it may write, and the clock set to UTC.
 fn base_env(run_dir: &Path) -> Vec<(String, String)> {
+    let own = mounts::own(run_dir);
     vec![
         ("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string()),
-        ("HOME".to_string(), run_dir.display().to_string()),
-        ("TMPDIR".to_string(), run_dir.join("tmp").display().to_string()),
+        ("HOME".to_string(), own.display().to_string()),
+        ("TMPDIR".to_string(), own.join("tmp").display().to_string()),
         ("LANG".to_string(), "C.UTF-8".to_string()),
+        (azlin_service_parent::GUEST_ZONE.0.to_string(), azlin_service_parent::GUEST_ZONE.1.to_string()),
     ]
 }
 

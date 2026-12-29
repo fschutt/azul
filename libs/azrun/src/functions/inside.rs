@@ -6,7 +6,7 @@
 //! - The process is split while it has one thread, before the engine starts any. That is why each sandbox starts its program anew: a program
 //!   that has started already has threads. It is also what makes two sandboxes two: each has its own random numbers and addresses.
 //! - A sandbox sees the files of its package and the server tree of the site ([`ReadOnly`]), and the rest is in its own memory: `/tmp`, and the
-//!   PHP file of the runner. It has no network but [`Doors`] and a limit for its memory that the system keeps. Behind these walls of the
+//!   PHP file of the runner. It has no network but [`Doors`], and it opens no socket of any kind itself, and a limit for its memory that the system keeps. Behind these walls of the
 //!   engine stand the ones of the kernel ([`split::confine`]): the process itself can change no file of the machine, read none but the tree,
 //!   and open no TCP connection.
 
@@ -21,11 +21,10 @@ use std::{
     },
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use virtual_fs::FileSystem as _;
 use virtual_net::{tcp_pair::TcpSocketHalf, NetworkError, UnsupportedVirtualNetworking, VirtualNetworking, VirtualTcpSocket};
 use wasmer::{
@@ -45,9 +44,10 @@ use wasmer_wasix::{
     PluggableRuntime,
 };
 
-use super::{kept::Kept, readonly::ReadOnly, GUEST_FOLDER, PHP_PROGRAM};
+use super::{doors::Word, kept::Kept, readonly::ReadOnly, GUEST_FOLDER, PHP_PROGRAM};
 use crate::{
     child,
+    engine::Landlock,
     sys::split::{self, Side},
 };
 
@@ -61,31 +61,28 @@ const GUEST_THREADS: usize = 16;
 const FILES: u64 = 512;
 /// The bytes in flight in each direction of a connection.
 const BUFFER: usize = 64 * 1024;
-/// How long the proxy may take to connect to a host.
-const REACH_WAIT: Duration = Duration::from_secs(15);
 
 /// A place that a program in a sandbox can connect to.
 #[derive(Clone, Debug)]
 struct Door {
     host: String,
     port: u16,
-    socket: PathBuf,
-    /// The first line for the other side, which answers it with a line; `None` for a socket that is the place itself.
-    hello: Option<String>,
 }
 
 /// The network of a sandbox: the places that the function of the call may use, and nothing else. A name has an address that exists only
-/// here, and a connection to it is one to a socket of the proxy. There is no way to another address, not even to the machine itself.
+/// here, and a connection to it is one that the runner made ([`super::doors`]). There is no way to another address, not even to the machine itself.
 #[derive(Clone, Debug)]
 struct Doors {
     doors: Arc<Mutex<Vec<Door>>>,
+    /// The way on which the runner gives the connections: one question after the other.
+    way: Arc<Mutex<UnixStream>>,
     /// Where the connections are made and copied: the thread of the program that asks for one is no part of it.
     tasks: tokio::runtime::Handle,
 }
 
 impl Doors {
-    fn new(tasks: tokio::runtime::Handle) -> Doors {
-        Doors { doors: Arc::default(), tasks }
+    fn new(tasks: tokio::runtime::Handle, way: UnixStream) -> Doors {
+        Doors { doors: Arc::default(), way: Arc::new(Mutex::new(way)), tasks }
     }
 
     fn list(&self) -> Vec<Door> {
@@ -119,34 +116,22 @@ impl VirtualNetworking for Doors {
         let doors = self.list();
         let at = (0..doors.len()).find(|&at| doors[at].port == peer.port() && address_of(&doors, at) == peer.ip()).ok_or(NetworkError::ConnectionRefused)?;
         let door = doors[at].clone();
-        let guest = self.tasks.spawn(open(door, local, peer)).await.map_err(|_| NetworkError::ConnectionReset)??;
+        let guest = self.tasks.spawn(open(Arc::clone(&self.way), door, local, peer)).await.map_err(|_| NetworkError::ConnectionReset)??;
         Ok(Box::new(guest))
     }
 }
 
-/// Opens the socket behind a door and passes the bytes between it and the program.
-async fn open(door: Door, local: SocketAddr, peer: SocketAddr) -> virtual_net::Result<TcpSocketHalf> {
-    let mut out = tokio::net::UnixStream::connect(&door.socket).await.map_err(|_| NetworkError::ConnectionRefused)?;
-    if let Some(hello) = &door.hello {
-        let said = async {
-            out.write_all(hello.as_bytes()).await?;
-            let mut answer = Vec::new();
-            // Byte by byte: what follows the line belongs to the program.
-            while answer.last() != Some(&b'\n') && answer.len() < 1024 {
-                answer.push(out.read_u8().await?);
-            }
-            std::io::Result::Ok(answer)
-        };
-        match tokio::time::timeout(REACH_WAIT, said).await {
-            Ok(Ok(answer)) if answer == b"ok\n" => {}
-            Ok(Ok(answer)) => {
-                eprintln!("{}:{} cannot be reached: {}", door.host, door.port, String::from_utf8_lossy(&answer).trim_end());
-                return Err(NetworkError::ConnectionRefused);
-            }
-            Ok(Err(_)) => return Err(NetworkError::ConnectionReset),
-            Err(_) => return Err(NetworkError::TimedOut),
-        }
-    }
+/// Asks the runner for the connection behind a door, and passes the bytes between it and the program.
+async fn open(way: Arc<Mutex<UnixStream>>, door: Door, local: SocketAddr, peer: SocketAddr) -> virtual_net::Result<TcpSocketHalf> {
+    // drop: the way is one line and one answer, and a panic between them ends the sandbox
+    let asked = tokio::task::spawn_blocking(move || super::doors::ask(&way.lock().unwrap_or_else(PoisonError::into_inner), &door.host, door.port)).await.map_err(|_| NetworkError::ConnectionReset)?;
+    let out = match asked {
+        Ok(Ok(connection)) => connection,
+        Ok(Err(Word::TimedOut)) => return Err(NetworkError::TimedOut),
+        Ok(Err(Word::Refused | Word::Open)) => return Err(NetworkError::ConnectionRefused),
+        Err(_) => return Err(NetworkError::ConnectionReset),
+    };
+    let out = out.set_nonblocking(true).and_then(|()| tokio::net::UnixStream::from_std(out)).map_err(|_| NetworkError::ConnectionReset)?;
     let (guest, host) = TcpSocketHalf::channel(BUFFER, local, peer);
     tokio::spawn(async move {
         let (mut from_out, mut to_out) = out.into_split();
@@ -180,17 +165,18 @@ impl PackageLoader for OnlyThisPackage {
 }
 
 /// The command line of the host.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Args {
     package: PathBuf,
     program: String,
     cache: PathBuf,
     socket: PathBuf,
+    landlock: Landlock,
 }
 
 impl Args {
     fn parse(words: &[String]) -> Result<Args, String> {
-        let mut args = Args::default();
+        let mut args = Args { package: PathBuf::new(), program: String::new(), cache: PathBuf::new(), socket: PathBuf::new(), landlock: Landlock::Needed };
         let mut rest = words.iter();
         while let Some(word) = rest.next() {
             let value = rest.next().ok_or_else(|| format!("{word} needs a value"))?;
@@ -199,6 +185,7 @@ impl Args {
                 "--program" => args.program.clone_from(value),
                 "--cache" => args.cache = value.into(),
                 "--socket" => args.socket = value.into(),
+                "--landlock" if value == "without" => args.landlock = Landlock::GoWithout,
                 _ => return Err(format!("{word} is no flag of the sandbox host")),
             }
         }
@@ -289,21 +276,19 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value.get(key).and_then(Value::as_str).ok_or_else(|| format!("the order to start has no {key}"))
 }
 
+/// The places in the list `key` of an order: `[["127.0.0.1", 3306]]`.
+fn places(order: &Value, key: &str) -> Vec<Door> {
+    let door = |to: &Value| Some(Door { host: to.get(0)?.as_str()?.to_ascii_lowercase(), port: u16::try_from(to.get(1)?.as_u64()?).ok()? });
+    order.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(door).collect()
+}
+
 /// Answers the runner, which says before the call what the function of the call may use.
-fn obey(control: UnixStream, order: &Value, doors: &Doors, own: &Memory) {
-    let (site, version) = (order.get("site").cloned().unwrap_or(Value::Null), order.get("version").cloned().unwrap_or(Value::Null));
-    let reach_socket = order.get("reach_socket").and_then(Value::as_str).map(PathBuf::from);
+fn obey(control: UnixStream, doors: &Doors, own: &Memory) {
     let Ok(mut back) = control.try_clone() else { return };
     for line in BufReader::new(control).lines() {
         let Ok(line) = line else { return };
         let Ok(grant) = serde_json::from_str::<Value>(&line) else { return };
-        let function = grant.get("function").cloned().unwrap_or(Value::Null);
-        let reach = grant.get("reach").and_then(Value::as_array).into_iter().flatten().filter_map(|to| {
-            let (host, port) = (to.get(0)?.as_str()?.to_ascii_lowercase(), u16::try_from(to.get(1)?.as_u64()?).ok()?);
-            let hello = format!("{}\n", json!({ "site": site, "version": version, "function": function, "host": host, "port": port }));
-            Some(Door { host, port, socket: reach_socket.clone()?, hello: Some(hello) })
-        });
-        doors.add(reach);
+        doors.add(places(&grant, "reach"));
         let memory = grant.get("memory_bytes").and_then(Value::as_u64).unwrap_or(0);
         let done = own.allow(memory.saturating_add(SLACK_BYTES));
         if back.write_all(if done.is_ok() { b"ok\n" } else { b"no\n" }).is_err() {
@@ -312,19 +297,34 @@ fn obey(control: UnixStream, order: &Value, doors: &Doors, own: &Memory) {
     }
 }
 
+/// What a guest that got out of its engine would try first, tried from here: each try and what came of it, for the test that reads the log. A try
+/// that comes through is harmless: it opens a port or makes an empty file.
+#[cfg(feature = "real-engine-tests")]
+fn try_the_walls(when: &str, args: &Args) {
+    let tries: [(&str, std::io::Result<()>); 7] = [
+        ("socket-of-the-runner", UnixStream::connect(&args.socket).map(drop)),
+        ("tcp", std::net::TcpListener::bind("127.0.0.1:0").map(drop)),
+        ("udp", std::net::UdpSocket::bind("127.0.0.1:0").map(drop)),
+        ("file-of-the-system", fs::read("/etc/passwd").map(drop)),
+        ("package", fs::read(&args.package).map(drop)),
+        // Without a byte in it: the limit for the size of a file is 0 here, and the system ends a process that goes over it (signal 25).
+        ("new-file", fs::File::create(args.cache.join("tried")).map(drop)),
+        ("program", std::process::Command::new("/bin/true").status().map(drop)),
+    ];
+    for (what, done) in tries {
+        eprintln!("tried {when} {what}: {}", done.map_or_else(|error| error.raw_os_error().map_or_else(|| error.to_string(), |code| format!("error {code}")), |()| "OPEN".to_string()));
+    }
+}
+
 /// The life of a sandbox, in the child. Gives the exit code of the program.
 fn live(loaded: &Loaded, args: &Args, order: &Value) -> Result<i32, String> {
     let id = text(order, "start")?;
-    // When the memory of the machine ends, the kernel takes this process, and not the runner or an app of a site.
-    if let Err(error) = fs::write("/proc/self/oom_score_adj", "1000") {
-        eprintln!("the sandbox cannot be marked as the first to end: {error}");
-    }
     let connect = |kind: char| -> Result<UnixStream, String> {
         let mut stream = UnixStream::connect(&args.socket).map_err(|error| format!("the runner cannot be reached: {error}"))?;
         stream.write_all(format!("{id}{kind}").as_bytes()).map_err(|error| format!("the runner cannot be reached: {error}"))?;
         Ok(stream)
     };
-    let (io, err, control) = (connect('i')?, connect('e')?, connect('c')?);
+    let (io, err, control, way) = (connect('i')?, connect('e')?, connect('c')?, connect('d')?);
     split::stdio(&io, &err).map_err(|error| error.to_string())?;
     drop((io, err));
     let most = order.get("memory_bytes").and_then(Value::as_u64).unwrap_or(0);
@@ -332,20 +332,22 @@ fn live(loaded: &Loaded, args: &Args, order: &Value) -> Result<i32, String> {
     split::limit_files(FILES).map_err(|error| format!("the limits of the sandbox cannot be set: {error}"))?;
     own.allow(ENGINE_BYTES.saturating_add(most))?;
     let tree = PathBuf::from(text(order, "tree")?);
+    #[cfg(feature = "real-engine-tests")]
+    try_the_walls("before", args);
     // While this process has one thread: the others get the walls from it.
-    if split::confine(&tree).map_err(|error| format!("the walls of the sandbox cannot be set: {error}"))? == 0 {
-        eprintln!("this kernel has no Landlock: the sandbox has the walls of the engine only");
+    if split::confine(&tree).map_err(|error| format!("the walls of the sandbox cannot be set: {error}"))? == 0 && args.landlock == Landlock::Needed {
+        return Err("this kernel has no Landlock: no server function runs without the walls of the kernel".to_string());
     }
+    #[cfg(feature = "real-engine-tests")]
+    try_the_walls("behind", args);
 
     let tasks = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(32).enable_all().build().map_err(|error| error.to_string())?;
     let _inside = tasks.enter();
-    let doors = Doors::new(tasks.handle().clone());
-    doors.add(order.get("doors").and_then(Value::as_array).into_iter().flatten().filter_map(|door| {
-        Some(Door { host: door.get("host")?.as_str()?.to_string(), port: u16::try_from(door.get("port")?.as_u64()?).ok()?, socket: door.get("socket")?.as_str()?.into(), hello: None })
-    }));
+    let doors = Doors::new(tasks.handle().clone(), way);
+    doors.add(places(order, "doors"));
     {
-        let (order, doors) = (order.clone(), doors.clone());
-        std::thread::Builder::new().name("control".to_string()).spawn(move || obey(control, &order, &doors, &own)).map_err(|error| error.to_string())?;
+        let doors = doors.clone();
+        std::thread::Builder::new().name("control".to_string()).spawn(move || obey(control, &doors, &own)).map_err(|error| error.to_string())?;
     }
 
     let cache = SharedCache::new();

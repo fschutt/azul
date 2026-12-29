@@ -209,6 +209,7 @@ pub static TEMPLATES: [Template; 22] = [
         files: &[
             TemplateFile { path: "azproxy.json", text: include_str!("../templates/php/azproxy.json") },
             TemplateFile { path: "app/index.php", text: include_str!("../templates/php/app/index.php") },
+            TemplateFile { path: "app/azrun-router.php", text: include_str!("../templates/php/app/azrun-router.php") },
         ],
         next: &[DEPLOY_NEXT],
         needs_runner: true,

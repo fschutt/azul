@@ -22,6 +22,11 @@
 //! there, also one that got in through a hole, and what it wrote would go on after the hole is closed. So the proxy writes into the worker which
 //! versions count ([`desk`]): the list of a version has to have that hash, and each file the hash that the list names.
 //!
+//! After a break-in a worker of somebody else may live on in the browsers of visitors, at an address of its own, and it decides what they see of the
+//! site. No page can get past it, but the browser itself asks the server for the script of that worker after each page. So after the owner's word `clean`
+//! the first such request of a browser is answered with `Clear-Site-Data: "storage"` ([`cleared`]): the browser then removes every worker of the site and
+//! all that its pages have written there, but no cookie. A worker that the site has of its own comes back with the next page.
+//!
 //! The owner's word ([`switch::Order`]) comes to the proxy as a signed record.
 
 #[cfg(feature = "server")]
@@ -39,7 +44,7 @@ use crate::{
 };
 
 #[cfg(feature = "server")]
-pub use desk::{answer, farewell, head_lines, mark, Desk};
+pub use desk::{answer, cleared, farewell, head_lines, mark, Desk};
 
 /// The paths of this module, and the folders whose files a version holds for the browser.
 pub const VERSION_PATH: &str = "/_azl/version";

@@ -1,3 +1,6 @@
+& { # PowerShell reads this block up to its last line before it runs any of it. A download of this script that breaks off has no last
+# line, so PowerShell reports the missing } and the install does not begin.
+#
 # install.ps1 installs one Azlin program (azci or azproxy) from a signed manifest, as the current user.
 #
 #   irm https://ci.azlin.io/install.ps1 | iex       installs azci
@@ -23,24 +26,30 @@
 #   When that run stops on an illegal instruction, the script says so in one line and takes the next lower level.
 # - Windows has a call for some features only. The levels and the features that are asked are written into this script from
 #   libs/azci/src/artifact.rs, where they exist once; the run of the file decides for the others.
-# - A manifest of format 1, and every file line without a level (arm64), names one file for the platform. The script installs it
-#   as it is and does not run it.
+# - A manifest of format 1, and every file line without a level (arm64), names one file for the platform.
+# - Every build is run once with --version before it is installed. A build that does not start on this machine, or that does not
+#   answer within a minute, is refused, and the program that was installed before stays.
+#
+# Time limits:
+# - A server that does not answer, or sends no data, for 30 seconds is given up after two more tries. A connection that breaks is
+#   tried again twice. Each try ends after an hour at the latest.
+# - A download is stopped when the file grows larger than it may be.
+# - azlin-verify and the first run of the program have a minute each.
 #
 # Changes on this machine:
 # - It creates the install folder if it is missing and writes <program>.exe there. The default folder is
 #   %LOCALAPPDATA%\Programs\azlin. When the manifest has a serial, it also writes the file .<program>.serial
 #   in the same folder.
+# - A program that runs while it is updated goes on: its file is renamed to .<program>.old-<number>, and the next install removes it.
 # - It makes a temporary folder in the temp path (%TEMP% on Windows) and removes it when the script ends.
 # - It runs as the current user and needs no administrator rights.
 # - It does not edit the PATH, the registry or a profile. If the install folder is not on the PATH, it prints
 #   a hint.
 # - It adds TLS 1.2 to the protocols that the current PowerShell session allows.
-# - It runs one downloaded program, azlin-verify, which reads the public key, the manifest and the signature,
+# - It runs the downloaded program azlin-verify, which reads the public key, the manifest and the signature,
 #   prints one line and contacts no one. It runs only after its SHA-256 matches the one in this script.
-# - For a file line with a processor level it also runs the downloaded program once with --version, after its size and SHA-256
-#   match the manifest. A file line without a level is never run.
-# - Started with iex, it leaves variables and functions in the session. Their names contain Azlin, so they do
-#   not clash with yours.
+# - It runs the program to install once with --version, after its size and SHA-256 match the manifest.
+# - Started with iex, it leaves the two variables AzlinStep and AzlinCode in the session.
 #
 # Chain of trust:
 # - TLS protects the connection to the host that served this script. Downloads are requested over https.
@@ -75,7 +84,7 @@
 # Exit status:
 # - 0 means the program is installed. 1 means an unexpected failure.
 # - 2 means this system or this copy cannot install (unsupported system, unfilled template, a processor that runs none of the files
-#   of the manifest).
+#   of the manifest, a program that does not start here).
 # - 3 means a file could not be fetched. 5 means a file could not be written into the install folder.
 # - 4 means a check failed (signature, SHA-256, size, manifest, age of the manifest or serial). The install folder is unchanged.
 # - A script that runs as a file ends with this status. Started with iex, it does not close your window.
@@ -109,7 +118,11 @@ function Write-AzlinStep([string]$Text) { $script:AzlinStep = $script:AzlinStep 
 function Stop-AzlinInstall([int]$ExitCode, [string]$Text) { throw ('AZLIN:{0}:{1}' -f $ExitCode, $Text) }
 
 # Get-AzlinSha256 returns the SHA-256 of a file as lowercase hex.
-function Get-AzlinSha256([string]$Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower() }
+function Get-AzlinSha256([string]$Path) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $stream = [System.IO.File]::OpenRead($Path)
+  try { return ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() } finally { $stream.Dispose() }
+}
 
 # A serial is 1 to 20 digits. That can exceed integer arithmetic, so serials are compared as digit strings.
 # Test-AzlinSerial succeeds when the text is 1 to 20 digits, with no other character and no trailing newline.
@@ -148,22 +161,102 @@ function Get-AzlinMissing($Baseline) {
   return ,$lacking
 }
 
-# Get-AzlinFile copies the file Name from the source to Dest. A file that cannot be fetched ends the install
-# with status 3.
-# - An https source is downloaded with Invoke-WebRequest.
+# Save-AzlinAddress downloads one https address into the file Dest. It throws an error with the reason when the server does not
+# answer or sends no data for 30 seconds, when the connection breaks, when the file is larger than Most bytes, and after an hour.
+function Save-AzlinAddress([string]$Address, [string]$Dest, [long]$Most) {
+  $silence = 30000
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  $request = [System.Net.WebRequest]::Create($Address)
+  $request.Timeout = $silence
+  $request.UserAgent = 'azlin-install'
+  $response = $null
+  $file = $null
+  try {
+    $response = $request.GetResponse()
+    if ($response.ResponseUri.Scheme -ne 'https') { throw 'the server sends to an address that is not https' }
+    $stream = $response.GetResponseStream()
+    $file = [System.IO.File]::Create($Dest)
+    $buffer = New-Object byte[] 65536
+    [long]$total = 0
+    while ($true) {
+      $read = $stream.ReadAsync($buffer, 0, $buffer.Length)
+      if (-not $read.Wait($silence)) { throw 'the server sent no data for 30 seconds' }
+      if ($read.Result -eq 0) { break }
+      $total += $read.Result
+      if ($total -gt $Most) { throw ('the file is larger than the ' + $Most + ' bytes that it may have') }
+      if ($clock.Elapsed.TotalMinutes -gt 60) { throw 'it took longer than an hour' }
+      $file.Write($buffer, 0, $read.Result)
+    }
+    if ($response.ContentLength -ge 0 -and $total -ne $response.ContentLength) { throw 'the connection broke before the file was complete' }
+  } finally {
+    if ($file) { $file.Dispose() }
+    # Abort ends a read that still waits for the server.
+    $request.Abort()
+    if ($response) { $response.Close() }
+  }
+}
+# Get-AzlinFile copies the file Name from the source to Dest. Most is the largest size that the file may have. A file that cannot
+# be fetched ends the install with status 3.
+# - An https source is downloaded. It is tried three times, except when the server says that it does not have the file (a status of
+#   400 to 499) and when the file is too large.
 # - A folder source is copied.
-function Get-AzlinFile([string]$Source, [string]$Name, [string]$Dest) {
+function Get-AzlinFile([string]$Source, [string]$Name, [string]$Dest, [long]$Most) {
   if ($Source.StartsWith('https://')) {
-    try {
-      Invoke-WebRequest -Uri ($Source + '/' + $Name) -OutFile $Dest -UseBasicParsing
-    } catch {
-      Stop-AzlinInstall 3 ('download failed: ' + $Source + '/' + $Name + ': ' + $_.Exception.Message)
+    for ($attempt = 1; $true; $attempt++) {
+      try {
+        Save-AzlinAddress ($Source + '/' + $Name) $Dest $Most
+        return
+      } catch {
+        $cause = $_.Exception.GetBaseException()
+        $why = $cause.Message
+        $final = $why.StartsWith('the file is larger') -or $why.StartsWith('it took longer')
+        for ($error1 = $_.Exception; $null -ne $error1; $error1 = $error1.InnerException) {
+          if ($error1 -is [System.Net.WebException]) {
+            $why = $error1.Message
+            if ($null -ne $error1.Response -and [int]$error1.Response.StatusCode -ge 400 -and [int]$error1.Response.StatusCode -lt 500) { $final = $true }
+          }
+        }
+        if ($final -or $attempt -ge 3) { Stop-AzlinInstall 3 ('download failed: ' + $Source + '/' + $Name + ': ' + $why) }
+        Write-AzlinNote ('azlin install: ' + $why + '; fetching ' + $Name + ' again (try ' + ($attempt + 1) + ' of 3)')
+        Start-Sleep -Seconds 1
+      }
     }
   } else {
     $from = Join-Path $Source $Name
     if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { Stop-AzlinInstall 3 ('not in the local source: ' + $from) }
     Copy-Item -LiteralPath $from -Destination $Dest
   }
+}
+
+# Invoke-AzlinProgram runs a program without input for at most Seconds. It returns TimedOut, Code (the exit status) and Said (the
+# first line of its standard error). Both outputs are read at the same time, so that a program that writes much to one of them does
+# not wait for the script. A program that takes longer is stopped with the processes that it started.
+function Invoke-AzlinProgram([string]$Path, [string]$Arguments, [int]$Seconds) {
+  $start = New-Object System.Diagnostics.ProcessStartInfo
+  $start.FileName = $Path
+  $start.Arguments = $Arguments
+  $start.UseShellExecute = $false
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $process = [System.Diagnostics.Process]::Start($start)
+  $process.StandardInput.Close()
+  $output = $process.StandardOutput.ReadToEndAsync()
+  $errors = $process.StandardError.ReadToEndAsync()
+  if (-not $process.WaitForExit($Seconds * 1000)) {
+    # Kill($true) stops the whole tree and exists in PowerShell 7. Windows PowerShell 5.1 has taskkill for it.
+    try { $process.Kill($true) } catch {
+      $ErrorActionPreference = 'Continue'
+      try { & taskkill.exe /T /F /PID $process.Id 2>&1 | Out-Null } catch { }
+      try { $process.Kill() } catch { }
+    }
+    return @{ TimedOut = $true; Code = -1; Said = '' }
+  }
+  # The text is complete when every process that got the output has ended. Five seconds are enough for the program itself.
+  [void]$output.Wait(5000)
+  $said = ''
+  if ($errors.Wait(5000)) { $said = (($errors.Result -split "`n")[0]).Trim() }
+  return @{ TimedOut = $false; Code = $process.ExitCode; Said = $said }
 }
 
 # Install-Azlin runs the five steps. Its variables are local, so they do not stay in the session when the
@@ -225,7 +318,9 @@ function Install-Azlin {
       if ($here -and (Test-Path -LiteralPath (Join-Path (Join-Path $here $AzlinProgram) 'manifest') -PathType Leaf)) { $source = $here } else { $source = $AzlinToolsSource }
     }
     # A folder may be given as a file:// address.
+    # The address of C:\tools is file:///C:/tools, with a third slash before the drive.
     if ($source.StartsWith('file://')) { $source = $source.Substring(7) }
+    if ($source -match '^/[A-Za-z]:') { $source = $source.Substring(1) }
     # Accept only an https address or a folder with a full path. Plain http and relative folders are rejected.
     if (-not ($source.StartsWith('https://') -or [System.IO.Path]::IsPathRooted($source))) {
       Stop-AzlinInstall 2 ('the source must be an https address or a folder with a full path: ' + $source)
@@ -242,9 +337,9 @@ function Install-Azlin {
     $manifestPath = Join-Path $tmp 'manifest'
     $sigPath = Join-Path $tmp 'manifest.sig'
     $verifyPath = Join-Path $tmp ('azlin-verify' + $exe)
-    Get-AzlinFile $source ($AzlinProgram + '/manifest') $manifestPath
-    Get-AzlinFile $source ($AzlinProgram + '/manifest.sig') $sigPath
-    Get-AzlinFile $source ('azlin-verify-' + $platform + $exe) $verifyPath
+    Get-AzlinFile $source ($AzlinProgram + '/manifest') $manifestPath 1048576
+    Get-AzlinFile $source ($AzlinProgram + '/manifest.sig') $sigPath 1048576
+    Get-AzlinFile $source ('azlin-verify-' + $platform + $exe) $verifyPath 67108864
 
     # step 3: the check tool must match the SHA-256 in this script before it runs. This protects against a
     # replaced check tool, which could report any signature as valid.
@@ -255,20 +350,10 @@ function Install-Azlin {
     # Run the check tool with the public key, the manifest and the signature, and read its output.
     # - A tool that cannot start ends the install with status 2.
     # - A non-zero exit status of the tool means the signature did not verify, and the manifest is not read.
-    $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = $verifyPath
-    $start.Arguments = $AzlinPublicKey + ' "' + $manifestPath + '" "' + $sigPath + '"'
-    $start.UseShellExecute = $false
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    try { $verifyProcess = [System.Diagnostics.Process]::Start($start) } catch { Stop-AzlinInstall 2 ('cannot run the check tool: ' + $_.Exception.Message) }
-    $verifyOut = $verifyProcess.StandardOutput.ReadToEnd()
-    $verifyErr = $verifyProcess.StandardError.ReadToEnd()
-    $verifyProcess.WaitForExit()
-    if ($verifyProcess.ExitCode -ne 0) {
-      $firstLine = ($verifyErr -split "`n")[0].Trim()
-      Stop-AzlinInstall 4 ('the signature of the manifest is not good: ' + $firstLine)
-    }
+    $verifyArguments = $AzlinPublicKey + ' "' + $manifestPath + '" "' + $sigPath + '"'
+    try { $verify = Invoke-AzlinProgram $verifyPath $verifyArguments 60 } catch { Stop-AzlinInstall 2 ('cannot run the check tool: ' + $_.Exception.GetBaseException().Message) }
+    if ($verify.TimedOut) { Stop-AzlinInstall 2 'the check tool azlin-verify gave no answer within a minute' }
+    if ($verify.Code -ne 0) { Stop-AzlinInstall 4 ('the signature of the manifest is not good: ' + $verify.Said) }
 
     # The signature verified, so the manifest can be read. Each field is checked before it is used.
     # The first line must name the manifest format: 1 (one file for each platform) or 2 (the file lines of an x86_64 platform name a
@@ -305,7 +390,7 @@ function Install-Azlin {
     if ($maxAge -cnotmatch '^[0-9]{1,5}\z' -or [int]$maxAge -lt 1) { Stop-AzlinInstall 2 ('AZLIN_INSTALL_MAX_AGE_DAYS is 1 to 99999 days, and it is ' + "'" + $maxAge + "'") }
     if ($null -eq $manifestIssued) { Stop-AzlinInstall 4 'the manifest has no issued time, so its age is unknown: fetch the current manifest from the publisher' }
     if ($manifestIssued -cnotmatch '^[0-9]{1,12}\z') { Stop-AzlinInstall 4 'the manifest has an issued time that is not digits (1 to 12)' }
-    $nowSeconds = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $nowSeconds = [int64][Math]::Floor(([DateTime]::UtcNow - (New-Object DateTime 1970, 1, 1)).TotalSeconds)
     $issuedSeconds = [int64]$manifestIssued
     if ($issuedSeconds -gt ($nowSeconds + 172800)) { Stop-AzlinInstall 4 'the manifest is issued in the future: check the date and time of this machine' }
     $ageDays = [int64][Math]::Floor(($nowSeconds - $issuedSeconds) / 86400)
@@ -323,7 +408,7 @@ function Install-Azlin {
       if ($words.Count -eq 6) { $buildLevel = $words[5]; $levelCount = $levelCount + 1 }
       if ($words[2] -notmatch '^[^/\\.][^/\\]*$') { Stop-AzlinInstall 4 ('the manifest names a file that is not a plain name: ' + $words[2]) }
       if ($words[3] -cnotmatch '^[0-9a-f]{64}$') { Stop-AzlinInstall 4 'the manifest has a sha256 that is not 64 hex digits' }
-      if ($words[4] -notmatch '^[0-9]+$') { Stop-AzlinInstall 4 'the manifest has a size that is not a number' }
+      if ($words[4] -notmatch '^[0-9]{1,12}$') { Stop-AzlinInstall 4 'the manifest has a size that is not a number (1 to 12 digits)' }
       if ($buildLevel -ne '-' -and $buildLevel -cnotmatch '^[a-z0-9-]{1,20}$') { Stop-AzlinInstall 4 ('the manifest names a processor level that is not a name: ' + $buildLevel) }
       $builds += ,@($words[2], $words[3], $words[4], $buildLevel)
     }
@@ -387,8 +472,8 @@ function Install-Azlin {
     }
 
     # step 4: fetch the program and compare its size and SHA-256 with the manifest. A damaged or replaced file
-    # fails here, before anything is installed. A build with a processor level is also run once with --version. When it stops on an
-    # illegal instruction (the status 0xC000001D on Windows, 132 on Unix), the next build of $try is taken, the next lower level.
+    # fails here, before anything is installed. The build is then run once with --version. When it stops on an illegal instruction
+    # (the status 0xC000001D on Windows, 132 on Unix), the next build of $try is taken, the next lower level.
     if ($try[0][3] -eq '-') { Write-AzlinStep ('fetching ' + $AzlinProgram + ' ' + $version + ' for ' + $platform + ' and checking its sha256') }
     else { Write-AzlinStep ('fetching ' + $AzlinProgram + ' ' + $version + ' for ' + $platform + ' (' + $try[0][3] + ') and checking its sha256') }
     $programPath = Join-Path $tmp ('program' + $exe)
@@ -397,32 +482,24 @@ function Install-Azlin {
     foreach ($build in $try) {
       $file = $build[0]; $wantSha = $build[1]; $wantSize = $build[2]; $level = $build[3]
       if ($null -ne $failed) { Write-AzlinNote ('azlin install: ' + $AzlinProgram + ' for ' + $failed + ' stopped on an illegal instruction; taking ' + $level) }
-      Get-AzlinFile $source ($AzlinProgram + '/' + $file) $programPath
+      Get-AzlinFile $source ($AzlinProgram + '/' + $file) $programPath ([long]$wantSize)
       $gotSize = (Get-Item -LiteralPath $programPath).Length
       if ([string]$gotSize -ne $wantSize) { Stop-AzlinInstall 4 ($file + ' has ' + $gotSize + ' bytes, the manifest says ' + $wantSize) }
       $got = Get-AzlinSha256 $programPath
       if ($got -ne $wantSha) { Stop-AzlinInstall 4 ($file + ' has the sha256 ' + $got + ', the manifest says ' + $wantSha) }
-      if ($level -eq '-') { $chosen = $true; break }
       if ($unixHost) { & chmod 755 $programPath }
-      $run = New-Object System.Diagnostics.ProcessStartInfo
-      $run.FileName = $programPath
-      $run.Arguments = '--version'
-      $run.UseShellExecute = $false
-      $run.RedirectStandardOutput = $true
-      $run.RedirectStandardError = $true
-      try { $runProcess = [System.Diagnostics.Process]::Start($run) } catch { Stop-AzlinInstall 2 ('cannot run ' + $AzlinProgram + ' for ' + $level + ': ' + $_.Exception.Message) }
-      $runOut = $runProcess.StandardOutput.ReadToEnd()
-      $runErr = $runProcess.StandardError.ReadToEnd()
-      $runProcess.WaitForExit()
-      $code = $runProcess.ExitCode
-      if ($code -eq 0) { $chosen = $true; break }
-      if ($code -eq -1073741795 -or $code -eq 132) { $failed = $level; continue }
-      Stop-AzlinInstall 2 ($AzlinProgram + ' for ' + $level + ' stops with exit ' + $code + ' when it runs here: ' + (($runErr -split "`n")[0]).Trim())
+      $name = if ($level -eq '-') { $platform } else { $level }
+      try { $run = Invoke-AzlinProgram $programPath '--version' 60 } catch { Stop-AzlinInstall 2 ('cannot run ' + $AzlinProgram + ' for ' + $name + ': ' + $_.Exception.GetBaseException().Message) }
+      if ($run.TimedOut) { Stop-AzlinInstall 2 ($AzlinProgram + ' for ' + $name + ' gave no answer to --version within a minute, so it was not installed') }
+      if ($run.Code -eq 0) { $chosen = $true; break }
+      if ($run.Code -eq -1073741795 -or $run.Code -eq 132) { $failed = $name; continue }
+      Stop-AzlinInstall 2 ($AzlinProgram + ' for ' + $name + ' stops with exit ' + $run.Code + ' when it runs here: ' + $run.Said)
     }
     if (-not $chosen) { Stop-AzlinInstall 2 ('this processor runs no build of ' + $AzlinProgram + ': ' + $failed + ' stopped on an illegal instruction') }
 
     # step 5: put the program in place. It is copied under a .new name in the install folder and then
-    # renamed, so the final name never holds a half-written program.
+    # renamed, so the final name never holds a half-written program. Windows does not overwrite the file of a program that runs,
+    # but it renames it. The installed file is therefore moved aside first, and moved back when the new one cannot take its place.
     Write-AzlinStep ('installing into ' + $destDir)
     try {
       New-Item -ItemType Directory -Path $destDir -Force | Out-Null
@@ -430,7 +507,19 @@ function Install-Azlin {
       Copy-Item -LiteralPath $programPath -Destination $staged -Force
       if ($unixHost) { & chmod 755 $staged }
       $final = Join-Path $destDir ($AzlinProgram + $exe)
-      Move-Item -LiteralPath $staged -Destination $final -Force
+      # The files that earlier installs moved aside. One that still runs cannot be removed and stays until the next install.
+      Get-ChildItem -LiteralPath $destDir -Force -Filter ('.' + $AzlinProgram + '.old-*') | Remove-Item -Force -ErrorAction SilentlyContinue
+      if ($onWindows -and (Test-Path -LiteralPath $final -PathType Leaf)) {
+        $aside = Join-Path $destDir ('.' + $AzlinProgram + '.old-' + [Guid]::NewGuid().ToString('N'))
+        Move-Item -LiteralPath $final -Destination $aside
+        try { Move-Item -LiteralPath $staged -Destination $final } catch {
+          Move-Item -LiteralPath $aside -Destination $final
+          throw
+        }
+        Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+      } else {
+        Move-Item -LiteralPath $staged -Destination $final -Force
+      }
     } catch {
       Stop-AzlinInstall 5 ('cannot put the program in place: ' + $_.Exception.Message)
     }
@@ -481,4 +570,5 @@ if ($PSCommandPath) {
   exit $script:AzlinCode
 } elseif ($script:AzlinCode -ne 0) {
   $global:LASTEXITCODE = $script:AzlinCode
+}
 }

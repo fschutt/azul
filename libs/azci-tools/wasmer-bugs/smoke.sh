@@ -109,7 +109,7 @@ fi
 
 # the node tool needs Wasmer's N-API, which is not a default feature
 read -r url want < <(python3 -c 'import json, sys; s = next(t["source"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == "node"); print(s["url"], s["sha256"])' "$BUGS/../tools.json")
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$D/node.webc" "$url"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$D/node.webc" "$url"
 python3 -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$D/node.webc" "$want"
 result "the node tool is the file that tools.json names" $?
 got="$("$W" run --experimental-napi "$D/node.webc" --entrypoint node -- -e 'console.log(6 * 7)' 2>&1 | tail -n 1)"

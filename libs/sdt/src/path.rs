@@ -79,27 +79,171 @@ fn is_ssh_key(name: &str) -> bool {
     }
 }
 
+/// What the name of a file or of one of its folders says it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretName {
+    /// `.env`: the settings of a program with its passwords.
+    Env,
+    /// `.env.production` and all others of the family but the examples.
+    EnvOf,
+    /// The folder of a version control: every version of the source.
+    Git,
+    Svn,
+    Hg,
+    /// `*.pem`: a key, or certificates that everybody may read.
+    Pem,
+    /// `id_ed25519` and its like.
+    SshKey,
+    /// `*.key`: a key, or something else with that name (a talk of Keynote).
+    KeyFile,
+    /// `*.p12`, `*.jks` and their like: a box of keys.
+    KeyBox,
+    /// `config.php.bak`, `settings.yml~`, `.index.php.swp`: the source of a program under a name that no server runs.
+    SourceCopy,
+}
+
+impl SecretName {
+    /// The rule, as a person reads it.
+    #[must_use]
+    pub fn pattern(self) -> &'static str {
+        match self {
+            SecretName::Env => ".env",
+            SecretName::EnvOf => ".env.*",
+            SecretName::Git => ".git/",
+            SecretName::Svn => ".svn/",
+            SecretName::Hg => ".hg/",
+            SecretName::Pem => "*.pem",
+            SecretName::SshKey => "id_*",
+            SecretName::KeyFile => "*.key",
+            SecretName::KeyBox => "*.p12, *.pfx, *.jks, *.keystore, *.ppk, *.kdbx",
+            SecretName::SourceCopy => "a copy of a source file: *.php.bak, *.php~, .*.php.swp",
+        }
+    }
+
+    /// Whether what the file holds can show that it is no secret.
+    #[must_use]
+    pub fn is_judged_by_content(self) -> bool {
+        match self {
+            SecretName::Pem | SecretName::SshKey | SecretName::KeyFile => true,
+            SecretName::Env | SecretName::EnvOf | SecretName::Git | SecretName::Svn | SecretName::Hg | SecretName::KeyBox | SecretName::SourceCopy => false,
+        }
+    }
+
+    /// Whether a library may bring such a file, for its tests or by an oversight of its makers.
+    #[must_use]
+    pub fn comes_with_libraries(self) -> bool {
+        match self {
+            SecretName::Pem | SecretName::KeyFile | SecretName::KeyBox | SecretName::SourceCopy => true,
+            SecretName::Env | SecretName::EnvOf | SecretName::Git | SecretName::Svn | SecretName::Hg | SecretName::SshKey => false,
+        }
+    }
+}
+
+/// The names that PHP runs: a file with one of these extensions is never sent as bytes by us.
+#[must_use]
+pub fn runs_as_code(name: &str) -> bool {
+    matches!(extension(name).as_str(), "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "pht" | "phps" | "phar" | "inc")
+}
+
+/// What stands after the last dot, in small letters.
+fn extension(name: &str) -> String {
+    name.rsplit_once('.').map_or("", |(_, extension)| extension).to_ascii_lowercase()
+}
+
+/// Whether a file of this name is the source or the settings of a program that runs on a server. A script or a style of a page is none: every
+/// visitor reads it anyway.
+fn is_source(name: &str) -> bool {
+    runs_as_code(name)
+        || matches!(
+            extension(name).as_str(),
+            "asp" | "aspx" | "ashx" | "cfg" | "cgi" | "cnf" | "conf" | "config" | "cs" | "env" | "go" | "ini" | "java" | "jsp" | "lua" | "pl" | "properties" | "py" | "rb" | "rs" | "sh" | "sql" | "toml" | "vb" | "yaml" | "yml"
+        )
+}
+
+/// Whether a file is a copy of a source file that an editor or a person made: `config.php.bak`, `db.php~`, `.index.php.swp`, `a.php.old2`, `a.php_old`.
+fn is_source_copy(name: &str) -> bool {
+    static ENDINGS: [&str; 9] = ["bak", "backup", "old", "orig", "save", "sav", "copy", "swp", "swo"];
+    let copy = |word: &str| ENDINGS.contains(&word.trim_end_matches(|sign: char| sign.is_ascii_digit()));
+    if let Some(source) = name.strip_suffix('~') {
+        return is_source(source);
+    }
+    let Some((stem, last)) = name.rsplit_once('.') else { return false };
+    let last = last.to_ascii_lowercase();
+    if copy(&last) {
+        return is_source(stem);
+    }
+    // `config.php_old`, `config.php-bak`.
+    last.split_once(['_', '-']).is_some_and(|(source, rest)| copy(rest) && is_source(&format!("{stem}.{source}")))
+}
+
+/// Whether a file is one of the family of `.env`. `None`: it is not. The examples hold the names of the settings and no values.
+fn env_file(name: &str) -> Option<EnvFile> {
+    let rest = name.get(..4).filter(|start| start.eq_ignore_ascii_case(".env")).and_then(|_| name.get(4..))?;
+    match rest.chars().next() {
+        None => Some(EnvFile::Own),
+        Some('.' | '-' | '_' | '~') => Some(if matches!(extension(name).as_str(), "example" | "sample" | "template" | "dist") { EnvFile::Example } else { EnvFile::Other }),
+        Some(_) => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnvFile {
+    Own,
+    Other,
+    Example,
+}
+
+fn is_key_box(name: &str) -> bool {
+    matches!(extension(name).as_str(), "p12" | "pfx" | "jks" | "keystore" | "ppk" | "kdbx")
+}
+
 /// Why the builder refuses this path unless the owner names it (section 2.6, rule 3): a folder or a
 /// file whose name says it holds a secret. `None` for every other path.
 #[must_use]
-pub fn secret_name(path: &str) -> Option<&'static str> {
-    // The packager lets a file with one of these two names in when it holds no key, so a `.env` in such a folder has to be called a `.env`.
-    let (mut pem, mut key) = (None, None);
+pub fn secret_name(path: &str) -> Option<SecretName> {
+    // Some names are judged by what the file holds, so one of them on the way hides none that is refused by its name alone.
+    let (mut sure, mut pem, mut key, mut file) = (None, None, None, None);
     for segment in path.split('/') {
-        if segment == ".env" {
-            return Some(".env");
+        match env_file(segment) {
+            Some(EnvFile::Own) => return Some(SecretName::Env),
+            Some(EnvFile::Other) => return Some(SecretName::EnvOf),
+            Some(EnvFile::Example) | None => {}
         }
-        if segment == ".git" {
-            return Some(".git/");
+        match segment {
+            ".git" => return Some(SecretName::Git),
+            ".svn" => return Some(SecretName::Svn),
+            ".hg" => return Some(SecretName::Hg),
+            _ => {}
         }
         if segment.ends_with(".pem") {
-            pem = Some("*.pem");
+            pem = Some(SecretName::Pem);
         }
         if is_ssh_key(segment) {
-            key = Some("id_*");
+            key = Some(SecretName::SshKey);
+        } else if is_key_box(segment) {
+            sure = Some(SecretName::KeyBox);
+        } else if is_source_copy(segment) {
+            sure = Some(SecretName::SourceCopy);
+        } else if extension(segment) == "key" {
+            file = Some(SecretName::KeyFile);
         }
     }
-    pem.or(key)
+    sure.or(pem).or(key).or(file)
+}
+
+/// Whether no visitor ever gets what lies at this address (decoded, starting with `/`), whatever a package holds there and whoever would send it: the
+/// settings of a program, the folder of a version control, a box of keys, the files with which Apache is set up, and the source of a program under a
+/// name that no server runs (`config.inc`, `index.php.bak`). The app of the site still reads such a file from its folder.
+#[must_use]
+pub fn never_sent(address: &str) -> bool {
+    address.split('/').any(|segment| {
+        env_file(segment).is_some()
+            || [".git", ".svn", ".hg"].iter().any(|folder| segment.eq_ignore_ascii_case(folder))
+            || segment.get(..3).is_some_and(|start| start.eq_ignore_ascii_case(".ht"))
+            || is_key_box(segment)
+            || is_source_copy(segment)
+            || matches!(extension(segment).as_str(), "inc" | "phps")
+    })
 }
 
 /// The `Content-Type` of a file by its extension. `text/*` carries `charset=utf-8`; `.wasm` is

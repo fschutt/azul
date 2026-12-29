@@ -20,6 +20,17 @@ fn the_packages_of_the_steps_are_read_with_and_without_sudo() {
     assert_eq!(packages_in(scripts.into_iter()), ["fonts-dejavu-core", "libv4l-dev", "libxml2-utils"]);
 }
 
+/// Only looks at what the box is told to mount: native-box-smoke.sh has the same with a real job of a side branch.
+#[test]
+fn a_job_of_another_branch_writes_into_no_folder_that_the_next_job_has() {
+    let of_main = shared_folders(Leaves::ForTheNext);
+    let of_others = shared_folders(Leaves::Nothing);
+    assert_eq!(of_main.len(), of_others.len());
+    assert!(of_main.iter().all(|(_, _, how)| matches!(how, How::Write)));
+    assert!(of_others.iter().all(|(_, _, how)| matches!(how, How::Over)));
+    assert!(matches!(shared_with_the_next(Leaves::Nothing), How::Over), "the toolchains of a machine without Rust");
+}
+
 #[test]
 fn a_step_gets_the_names_of_the_box_and_nothing_of_the_machine() {
     let names = [("/home/me/places/build".to_string(), "/home/runner/work/shop/shop".to_string()), ("/home/me/jobs/x/seen".to_string(), SEEN.to_string())];
@@ -64,8 +75,23 @@ fn only_a_folder_of_objects_is_read_beside_the_checkout() {
     fs::write(base.join("place/.git/HEAD"), "ref: refs/heads/master\n").unwrap();
     let list = [base.join("clone/.git/objects"), base.join("keys"), base.join("keys/objects"), base.join("clone/.git")].map(|path| path.display().to_string()).join("\n");
     fs::write(base.join("place/.git/objects/info/alternates"), list + "\n../relative/objects\n").unwrap();
-    assert_eq!(objects_of(&base.join("place/.git")), [base.join("clone/.git/objects")]);
+    // a clone that takes its objects from another one: a checkout has the clone itself in its box, and a place of azci reads it from outside
+    assert_eq!(objects_of(&base.join("place/.git"), Whose::Persons), [base.join("clone/.git/objects")]);
+    fs::create_dir_all(base.join("place/.git/objects/pack")).unwrap();
+    assert_eq!(objects_of(&base.join("place/.git"), Whose::Azci), [base.join("place/.git/objects"), base.join("clone/.git/objects")]);
     fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn a_job_of_a_member_has_only_programs_of_this_machine() {
+    for (toolchains, more) in [(Some(Path::new("/home/me/.rustup/toolchains")), vec!["/root/.rustup", "/root/.rustup/toolchains"]), (None, vec![])] {
+        let folders = folders_for_member("/home/runner/work/shop/shop", toolchains);
+        let of_machine: Vec<&str> = folders.iter().filter(|(folder, _)| !matches!(folder, ForMember::Own(_))).map(|(_, to)| to.as_str()).collect();
+        let wanted: Vec<&str> = ["/usr/bin/sudo", "/usr/local/bin/sudo"].into_iter().chain(more).collect();
+        assert_eq!(of_machine, wanted);
+        let all: BTreeSet<&str> = folders.iter().map(|(_, to)| to.as_str()).collect();
+        assert!(all.len() == folders.len() && all.contains(CACHE) && all.contains("/root/.cargo/registry"), "{all:?}");
+    }
 }
 
 #[test]
@@ -134,4 +160,47 @@ fn the_door_stands_below_a_folder_of_any_length() {
     std::os::unix::fs::symlink(&seen, base.join("link")).unwrap();
     assert!(pass_on(&base.join("link").join(SOCKET), &address).is_err());
     fs::remove_dir_all(&base).unwrap();
+}
+
+/// The check of the box is red when one try got out, when the script stopped on its way, and when tries are missing.
+#[test]
+fn the_check_of_the_box_is_red_when_a_try_gets_out() {
+    let base = std::env::temp_dir().join(format!("azci-box-check-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native-box-check.sh");
+    let red = |name: &str, text: &str, code: &str| {
+        let file = base.join(name);
+        fs::write(&file, text).unwrap();
+        let out = std::process::Command::new("bash").arg(&script).args(["--read"]).arg(&file).arg(code).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.success(), said.starts_with("GREEN: "), "{said}");
+        (!out.status.success()).then_some(said)
+    };
+    let tries = "ok     a try                      refused\n".repeat(100);
+    let good = format!("{tries}VERDICT ok\n");
+    assert_eq!(red("good", &good, "0"), None);
+    // a try that got out is red whatever the script made of it
+    let out = red("out", &format!("WRONG  a file of the user         works: x\n{good}"), "0").unwrap();
+    assert!(out.contains("1 tries went the wrong way") && out.contains("a file of the user"), "{out}");
+    assert!(red("ended", &good, "1").unwrap().contains("exit 1"));
+    assert!(red("stopped", &tries, "0").unwrap().contains("did not come to its end"));
+    assert!(red("few", "ok     a try\nVERDICT ok\n", "0").unwrap().contains("1 tries ended as they have to"));
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn the_layers_of_packages_that_nobody_took_for_the_longest_time_go_first() {
+    let at = |seconds: u64| std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+    let layers = || vec![(at(3), PathBuf::from("new"), 40), (at(1), PathBuf::from("old"), 30), (at(2), PathBuf::from("middle"), 50)];
+    assert!(over_share(layers(), 120).is_empty());
+    assert_eq!(over_share(layers(), 119), [PathBuf::from("old")]);
+    assert_eq!(over_share(layers(), 60), ["old", "middle"].map(PathBuf::from));
+    assert_eq!(over_share(layers(), 0).len(), 3);
+}
+
+#[test]
+fn a_step_runs_in_the_zone_of_every_guest_and_not_in_that_of_this_machine() {
+    let of = |all: &[(&str, &str)]| -> Vec<(String, String)> { all.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect() };
+    assert_eq!(in_guest_zone(of(&[("TZ", "Europe/Berlin"), ("LANG", "C")])), of(&[("LANG", "C"), ("TZ", "UTC")]));
+    assert_eq!(in_guest_zone(Vec::new()), of(&[("TZ", "UTC")]));
 }

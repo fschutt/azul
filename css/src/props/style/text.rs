@@ -4735,11 +4735,11 @@ mod autotest_generated {
         );
         assert_eq!(
             StyleTextIndent::pt(f32::MAX).inner.number.number(),
-            25_165_824_000, // the same length in points
+            crate::props::basic::pixel::MAX_LENGTH_NUMBER / 4 * 3, // the same length in points
         );
         assert_eq!(
             StyleTextIndent::pt(-f32::MAX).inner.number.number(),
-            -25_165_824_000, // the same length in points
+            -crate::props::basic::pixel::MAX_LENGTH_NUMBER / 4 * 3, // the same length in points
         );
 
         // Sub-precision magnitudes collapse to zero rather than trapping.

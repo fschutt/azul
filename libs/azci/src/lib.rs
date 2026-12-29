@@ -16,8 +16,10 @@ mod action_files;
 mod action_js;
 mod action_live;
 mod action_meta;
+mod action_tags;
 mod advise;
 pub mod approval;
+mod as_data;
 mod apt;
 mod agent;
 mod agentcfg;
@@ -59,6 +61,8 @@ mod context_pack;
 mod encoding;
 mod end;
 mod engine;
+mod engine_cache;
+mod engine_lock;
 pub mod engine_embedded;
 mod event;
 mod expr;
@@ -75,6 +79,11 @@ mod forge_status;
 /// The one file that starts git, and the reader of its settings.
 mod git;
 mod git_config;
+/// Repositories without the program: what is fetched, the files of a commit, and the packages that cargo takes from git.
+mod git_files;
+mod git_packages;
+mod git_tree;
+mod git_wire;
 mod github;
 mod ghwatch;
 mod hook;
@@ -85,6 +94,7 @@ pub mod install;
 #[cfg(feature = "install")]
 pub mod install_ask;
 mod inventory;
+mod person;
 mod plan;
 pub mod job;
 mod job_run;
@@ -146,6 +156,18 @@ mod login_keychain;
 mod location;
 mod loopback;
 mod lost;
+#[allow(dead_code)]
+pub mod lock_cases;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod lock_acts;
+mod lock_linux;
+mod lock_mac;
+#[allow(dead_code)]
+mod lock_tries;
+pub mod lock_told;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod lock_try;
+mod lock_windows;
 mod retention;
 pub mod refusal;
 pub mod rights;
@@ -162,6 +184,7 @@ mod metrics_report;
 mod metrics_db;
 mod native;
 mod native_linux;
+mod native_sent;
 mod native_policy;
 mod native_setup;
 pub mod node;
@@ -178,13 +201,13 @@ mod nodes;
 mod offload;
 mod compile_room;
 mod own_box;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-mod own_filter;
 mod own_box_setup;
 mod own_end;
 mod own_jail;
 mod own_lane;
+mod own_leave;
 mod own_limits;
+mod own_size;
 mod own_sources;
 mod pack;
 mod landlock;
@@ -197,6 +220,7 @@ mod python_reads;
 mod ready;
 mod regress;
 mod remote;
+mod release_files;
 pub mod replicate;
 mod repo_steps;
 mod replicate_schema;
@@ -208,6 +232,8 @@ pub mod runs_view;
 pub mod runs_answer;
 pub mod rustc_cache;
 mod rustc_flags;
+mod rust_target;
+mod cargo_git;
 mod rustc_measure;
 mod rustc_toolchain;
 mod secrets;
@@ -233,13 +259,16 @@ mod system;
 pub mod terminal;
 mod verdict;
 mod static_reading;
+mod standing;
 pub mod stats;
 pub mod stats_cmd;
 mod step_class;
 mod step_adapter;
 mod step_place;
 mod step_plan;
+mod step_read;
 mod stepwise;
+mod tag_wait;
 mod tool_use;
 mod tool_version;
 mod trace_cmd;
@@ -366,7 +395,7 @@ pub static ASKS_FOR_A_START: [i32; 1] = [STARTS_AGAIN as i32];
 pub fn keeps_running(first: Option<&std::ffi::OsStr>, second: Option<&std::ffi::OsStr>) -> bool {
     let word = |word: Option<&std::ffi::OsStr>| word.and_then(std::ffi::OsStr::to_str).unwrap_or_default().to_string();
     match word(first).as_str() {
-        "__serve" | "__ci-watch" => true,
+        "__serve" | "__ci-watch" | "__alert" => true,
         "mesh" => word(second) == "serve",
         _ => false,
     }
@@ -391,6 +420,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_jail::try_it(),
+        // `azci __lock-acts` runs inside a job's box and tries to get out of it, for example by opening a key of the person
+        Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
@@ -428,7 +459,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         "gui" => return gui_command(store.clone(), rest),
         "run" => return run_form(&store, rest, given),
-        "mesh" | "join" | "leave" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "__serve" | "__join" => return mesh::command(&store, name, rest),
+        "mesh" | "join" | "leave" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "alert" | "__serve" | "__alert" | "__join" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
         "node" => node::command(&store, rest)?,
         "install" if rest.iter().any(|a| a == "--ssh" || a == "--lan") => return mesh::verbs::install(&store, rest),
@@ -446,6 +477,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "export" => return export::command(rest),
         "check" => return check::command(rest),
         "__runs" => return runs_answer::command(&store, rest),
+        "__person" => return Ok(person::window::command()),
         "__ci-watch" => return ci_watch::serve(&store, rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),
@@ -459,6 +491,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "stats" => return stats_cmd::command(&store, rest),
         // what the cache of another machine calls over ssh: the request on stdin, the answer on stdout
         "__cache" => cache_cmd::serve_stdio(rest)?,
+        lock_try::WORD => return lock_try::command(&store.root),
         "__facts" => say(plan::facts_text().trim_end()),
         // how many jobs are preparing or running here: `node update` asks before it replaces the program
         "__running" => say(&update::running_here(&store).to_string()),
@@ -559,6 +592,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         "wait" => return follow::wait_command(&store, rest),
         "watch" if ci_run::run_of(&store, rest).is_some() => return ci_run::watch_run(&store, rest),
+        #[cfg(feature = "mesh")]
+        "watch" if rest.iter().any(|word| word == "--alerts") => return mesh::net::alert_net::follow(&store, rest),
         "watch" => return follow::watch_command(&store, rest),
         "skill" => follow::skill("skill", rest)?,
         "install" if rest.first().is_some_and(|a| a == "claude") => {
@@ -577,6 +612,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             let run = ci_run::run_of(&store, rest).ok_or("which run?")?;
             let stopped = ci_run::cancel_run(&store, run)?;
             say(&format!("run {run} stopped: {stopped} jobs"));
+        }
+        "cancel" if rest.iter().any(|a| a.starts_with(tag_wait::TAGS)) => {
+            let left = tag_wait::leave(&store, &runner::checkout_root()?, rest)?;
+            say(&format!("left as they are: {}", left.into_iter().collect::<Vec<_>>().join(", ")));
         }
         "cancel" => {
             let job = job_named(&store, rest)?;
@@ -794,6 +833,9 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
     if run.out.is_some() && node.is_none() {
         return Err("--out is for a job on a member of the mesh (--node NAME): the files of a job here are in its work folder".to_string());
     }
+    if let Some(out) = &run.out {
+        step_place::named_results(out).map_err(|why| format!("--out {why}"))?;
+    }
     if node.is_none() && run.arch != plan::this_arch() {
         return Err(format!("the command is for {}, and this machine is {}. {}: --node any picks one", plan::arch_name(run.arch), plan::arch_name(plan::this_arch()), processor::who_has(store, run.arch)));
     }
@@ -803,14 +845,19 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
     }
     let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
     if run.native {
-        if node.is_some() || run.out.is_some() {
-            return Err("--native runs the command on this machine, in this folder: --node and --out are for another one".to_string());
+        if run.out.is_some() {
+            return Err("--out copies the files of a job in WASM: the files that a native command writes stay where it ran".to_string());
         }
         if !run.wanted.names.is_empty() || !run.tools.is_empty() || !run.spec.packages.is_empty() || native_linux::is_step(&run.spec.command) {
             return Err("--native runs the command with the programs of this machine and without secrets: --secret, --tool, --use and @linux are not for it".to_string());
         }
-        own_lane::admitted(&store.root, &here)?;
     }
+    // the other machine asks all of it again; here it says at once what is missing
+    let native = if run.native { Some(own_lane::admitted(&store.root, &here)?) } else { None };
+    let question = match (&native, node) {
+        (Some(of), Some(_)) => Some(native_sent::question(store, of, run.arch, &run.spec.command)?),
+        (Some(_) | None, _) => None,
+    };
     let (config, config_notes) = agentcfg::Config::load(&store.root);
     for note in &config_notes {
         eprintln!("AzCI: {note}");
@@ -825,7 +872,9 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
         runner::announced(store)?;
     }
     let checkout = runner::checkout_root()?;
-    github::add(&mut run.spec.variables, &checkout);
+    if !(run.native && node.is_some()) {
+        github::add(&mut run.spec.variables, &checkout);
+    }
     if !run.native {
         run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
     }
@@ -846,7 +895,13 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
             runner::note_repo(&job, &checkout)?;
             job
         }
-        Some(goes) => remote::prepare(store, goes, &run.spec, run.out.as_deref(), &checkout)?,
+        Some(goes) => {
+            let job = remote::prepare(store, goes, &run.spec, run.out.as_deref(), &checkout)?;
+            if let Some(question) = &question {
+                native_sent::note_question(&job, question).map_err(|why| runner::failed(&job, why))?;
+            }
+            job
+        }
     };
     // the wish is in the job folder, flushed, before the job starts
     if let Some(intent) = &intent {
@@ -1013,19 +1068,18 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
         return run_form(store, args, given);
     }
     let mut run = parse_run(args)?;
-    if run.native {
-        let (wanted, own) = (plan::arch_name(run.arch), plan::arch_name(plan::this_arch()));
-        if wanted != own {
-            return Err(format!("the command is for {wanted}, and a native command runs on the machine that starts it, which is {own}. {}", processor::who_has(store, run.arch)));
-        }
-        eprintln!("AzCI: on here: a native command runs on the machine that starts it");
-        return crate::run(store, args, None, given);
-    }
     run.wanted.given = given.clone();
     // the tools add the secrets that they read
     tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?;
     let command = &run.spec.command;
     let mut here = plan::local_report();
+    let job = if run.native { plan::PlanJob::in_a_box(command, run.arch) } else { plan::PlanJob::in_wasm(command, run.arch) };
+    if run.native {
+        match own_box::possible(&store.root) {
+            Ok(()) => here.native = true,
+            Err(why) => here.state = plan::State::Refuses(why.to_string()),
+        }
+    }
     if run.out.is_some() {
         here.state = plan::State::Refuses("--out copies the files of a job on another machine".to_string());
     } else if let Err(why) = rights::admit(rights::Asked::By(rights::Origin::Here), command) {
@@ -1044,7 +1098,6 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
         }
         nodes.push(report);
     }
-    let job = plan::PlanJob::in_wasm(command, run.arch);
     let (at, why) = plan::best(&job, &nodes).map_err(|why| format!("no machine takes the job:\n  {}", terminal::plain(&why.join("\n  "))))?;
     eprintln!("AzCI: on {}: {}", terminal::plain(&nodes[at].name), terminal::plain(&why));
     if at == 0 {
@@ -1059,7 +1112,8 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
 
 /// Whether a member takes the command with its secrets, as far as this machine knows: the member decides again.
 fn member_takes(name: &str, report: &plan::NodeReport, run: &Run) -> Result<(), refusal::Refusal> {
-    report.takes.takes(&rights::kinds_of(&run.spec.command))?;
+    let kinds = rights::kinds_of(&run.spec.command);
+    if run.native { report.takes.takes_native(&kinds) } else { report.takes.takes(&kinds) }?;
     let denied = rights::of_machine(name)?.denied(run.wanted.names.iter().map(String::as_str));
     denied.into_iter().next().map_or(Ok(()), |(_, why)| Err(why))
 }
@@ -1072,10 +1126,10 @@ fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::G
             if run.json || run.and_wait || run.attach || run.out.is_some() {
                 return Err("--json, --and-wait, --attach and --out are for a job on this machine or on a member of the mesh: on an ssh node `azci run` prints the code, and `azci wait CODE --node NAME` waits".to_string());
             }
-            update::refresh(store, node);
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
             // unsealed here: the node needs no key. Before anything is sent: a node that may not see them gets no job
             let secrets = secrets_of(&run.wanted, Some(&node.name))?;
+            update::refresh(store, node);
             tool_use::give(node, store, &run.spec.tools)?;
             let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
             say(&code);
@@ -1198,7 +1252,7 @@ fn get(store: &Store, args: &[String]) -> Result<(), String> {
     if to.is_dir() {
         to.push(from.file_name().ok_or("the file has no name")?);
     }
-    fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    step_place::copy_to(&from, &to)?;
     say(&to.display().to_string());
     Ok(())
 }
@@ -1603,3 +1657,7 @@ fn split_steps(store: &Store, args: &[String], given: &secrets::Given) -> Result
 #[cfg(test)]
 #[path = "programs_test.rs"]
 mod programs_tests;
+
+#[cfg(test)]
+#[path = "get_test.rs"]
+mod get_tests;

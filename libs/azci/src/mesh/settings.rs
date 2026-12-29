@@ -75,6 +75,8 @@ pub struct Settings {
     /// `[jobs] third_party`: whether the person asked for native jobs of repositories that are not the owner's. The node refuses them all the same
     /// (`native_policy::may_start_natively`) and says so where the option is set.
     pub jobs_third_party: Option<bool>,
+    /// `[jobs] engine_lock`: `off` lets the engine of WASM jobs run without its lock (`engine_lock.rs`). For a machine that runs only its owner's code.
+    pub jobs_engine_lock: Option<crate::engine_lock::Setting>,
     /// `[cache] lane`: `wasm` on a node that compiles in the WASM lane only, `native` on one that compiles natively. The entries this
     /// node makes name it.
     pub cache_lane: Option<String>,
@@ -258,6 +260,11 @@ pub fn parse(text: &str, name: &str) -> Settings {
                 settings.jobs_third_party = Some(on);
             }
             Some(None) => eprintln!("AzCI: {name}: [jobs] third_party must be true or false, ignored"),
+            None => {}
+        }
+        match jobs.get("engine_lock").map(|v| v.as_str().and_then(crate::engine_lock::Setting::parse)) {
+            Some(Some(setting)) => settings.jobs_engine_lock = Some(setting),
+            Some(None) => eprintln!("AzCI: {name}: [jobs] engine_lock is \"on\" or \"off\", ignored: the lock stays on"),
             None => {}
         }
         match jobs.get("max_mb").map(toml::Value::as_integer) {

@@ -25,7 +25,7 @@ fn web(text: &str) -> Web {
 }
 
 fn refused(text: &str, code: &str, place: &str, part: &str) {
-    let error = sitefile::parse(text, "0.3.0").expect_err(text);
+    let error = sitefile::parse(text, crate::pack::AZPROXY_VERSION).expect_err(text);
     assert_eq!(error.code, code, "{error}\n{text}");
     assert!(error.detail.contains(&format!(", {place}: ")), "{place} is not the place in {}", error.detail);
     assert!(error.detail.contains(part), "{part:?} is not in {}", error.detail);
@@ -295,8 +295,8 @@ fn a_site_says_which_kinds_of_database_it_can_use() {
     let of = |text: &str| sitefile::parse(text, crate::pack::AZPROXY_VERSION).unwrap().meta.databases();
     assert_eq!(of(&site(r#", "databases": ["libsql", "mysql"]"#, "")), [DatabaseKind::LibSql, DatabaseKind::MySql]);
     assert!(of(&site("", "")).is_empty(), "no part of it uses a database");
-    assert_eq!(of(&site("", r#", "relay": {}"#)), DatabaseKind::ALL, "its pages take either");
-    assert_eq!(of(&site(r#", "databases": ["libsql"]"#, r#", "relay": {}"#)), [DatabaseKind::LibSql]);
+    assert_eq!(of(&app(r#""relay": {}"#)), DatabaseKind::ALL, "its pages take either");
+    assert_eq!(of(&app(r#""relay": {}"#).replace(r#""kind""#, r#""databases": ["libsql"], "kind""#)), [DatabaseKind::LibSql]);
     refused(&site(r#", "databases": []"#, ""), "sdt-toml-value", "site.databases", "at least one");
     refused(&site(r#", "databases": ["postgres"]"#, ""), "sdt-toml-value", "site.databases", "libsql (Turso)");
     refused(&site(r#", "databases": ["mysql", "mysql"]"#, ""), "sdt-toml-value", "site.databases", "twice");

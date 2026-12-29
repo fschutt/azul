@@ -30,10 +30,46 @@ fn a_process_can_be_marked_as_the_first_to_end() {
         fs::read_to_string(format!("/proc/{}/oom_score_adj", child.id())).unwrap()
     };
     let marks = (mark(Mark::OfAnApp), mark(Mark::OneOfSeveral));
+    let ours = child_ends_first(child.id(), std::process::id(), Mark::OfAnApp);
+    // What a host of sandboxes that somebody broke into would name: a process that it has not started, such as the runner.
+    let theirs = child_ends_first(std::process::id(), child.id(), Mark::OneOfSeveral).unwrap_err();
     let _ = child.kill();
     let _ = child.wait();
+    ours.unwrap();
+    assert_eq!(theirs.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!((marks.0.trim(), marks.1.trim()), ("800", "1000"), "one of several ends before the only one of another app");
     assert!(free_mib().unwrap() <= total_mib().unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_with_a_name_that_is_no_text_is_seen_like_any_other() {
+    use std::os::unix::{ffi::OsStrExt, process::CommandExt};
+    let scratch = crate::testkit::Scratch::new("room-name");
+    let program = scratch.path().join(std::ffi::OsStr::from_bytes(b"a\xff) S 1"));
+    std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+    let mut child = std::process::Command::new(&program).arg0("sleep").arg("30").spawn().unwrap();
+    let name = || fs::read(format!("/proc/{}/comm", child.id())).unwrap();
+    // `spawn` may return a moment before the system has set the name and counted the memory.
+    let until = Instant::now() + Duration::from_secs(10);
+    while (name() != b"a\xff) S 1\n" || crate::child::rss_kib(child.id()) == Some(0)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let name = name();
+    let marked = child_ends_first(child.id(), std::process::id(), Mark::OneOfSeveral);
+    let (started, memory) = (crate::leftover::started_at(child.id()), crate::child::rss_kib(child.id()));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(name, b"a\xff) S 1\n", "the system took the name");
+    marked.unwrap();
+    assert!(started.is_some() && memory.is_some_and(|kib| kib > 0), "{started:?} {memory:?}");
+}
+
+#[test]
+fn the_parent_of_a_process_is_read_behind_its_name() {
+    assert_eq!(parent_of("4711 (sleep) S 4700 4711 4700 0"), Some(4700));
+    assert_eq!(parent_of("4711 (a) S 1) S 4700 4711"), Some(4700), "a name that looks like the fields behind it");
+    assert_eq!((parent_of("4711 (sleep"), parent_of("")), (None, None));
 }
 
 #[test]

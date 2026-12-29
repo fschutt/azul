@@ -15,7 +15,7 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::{Command, ExitCode},
 };
 
 use serde_json::Value;
@@ -23,6 +23,7 @@ use serde_json::Value;
 use crate::{
     artifact::Machine,
     engine::Runtime,
+    engine_lock::{Reach, Start},
     job::Store,
     replicate,
     runtime::{MANIFEST, WASMER_VERSION},
@@ -173,20 +174,11 @@ impl WasmerEmbedded {
         Ok(WasmerEmbedded { cache: store.root.join("engine").join(cache_name(ENGINE_PATCH_SET, baseline)), program })
     }
 
-    /// The process that runs the engine, without arguments.
-    fn start(&self) -> Command {
-        let mut command = Command::new(&self.program);
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::arg0(&mut command, ARG0);
-        crate::private::like_the_user(&mut command);
-        command
-    }
 }
 
 impl Runtime for WasmerEmbedded {
-    fn version(&self) -> Option<String> {
-        let out = self.start().arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    fn version(&self) -> Result<String, String> {
+        crate::engine::version_of(self)
     }
 
     /// It is asked like the one of the store, but not for N-API: it has none (V8 is a download at build time, `engine::select_for`), and its help
@@ -195,13 +187,11 @@ impl Runtime for WasmerEmbedded {
         if feature == "napi" {
             return Ok(false);
         }
-        crate::engine::knows(self.start(), feature)
+        crate::engine::knows(self, feature)
     }
 
-    fn command(&self, args: &[String]) -> Command {
-        let mut command = self.start();
-        command.args(args).env("WASMER_CACHE_DIR", &self.cache);
-        command
+    fn command(&self, args: &[String], reach: &Reach) -> Result<Start, String> {
+        Start::new(&self.program, args, Some(ARG0), reach)
     }
 
     fn program(&self) -> &Path {

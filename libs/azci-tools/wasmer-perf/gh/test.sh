@@ -16,7 +16,7 @@ chmod +x "$T/bin/gh"
 export PATH="$T/bin:$PATH"
 python3 -B "$HERE/mock_github.py" "$PORT" "$GH_TOKEN" "$T/requests.log" &
 MOCK=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.3; done
+for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -m 5 -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.3; done
 FAILS=0
 check() { # check <name> <expected> <actual>
   if [ "$2" = "$3" ]; then echo "RESULT | gh | $1 | ok"; else echo "RESULT | gh | $1 | FAIL | expected [$2] got [$3]"; FAILS=$((FAILS + 1)); fi

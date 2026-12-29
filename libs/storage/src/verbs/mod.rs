@@ -201,7 +201,9 @@ impl From<DriveError> for OpsError {
                 };
                 (kind, Some(service.status), Some(service.code.clone()), service.retry_after)
             }
-            DriveError::Transport(_) => (OpsErrorKind::TryLater, None, None, None),
+            DriveError::Transport(_) | DriveError::NotArrived { .. } => {
+                (OpsErrorKind::TryLater, None, None, None)
+            }
             DriveError::Io(_) => (OpsErrorKind::Io, None, None, None),
             DriveError::Protocol(_) => (OpsErrorKind::Other, None, None, None),
             DriveError::Unsupported(_) => (OpsErrorKind::Unsupported, None, None, None),

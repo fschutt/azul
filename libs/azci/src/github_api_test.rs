@@ -36,7 +36,7 @@ pub fn bed(name: &str) -> Bed {
     facts.set("sha", git(&work, &["rev-parse", "HEAD"]));
     let (base, head) = (git(&work, &["rev-parse", "main"]), git(&work, &["rev-parse", "change"]));
     facts.event = Some(json!({"pull_request": {"number": 7, "title": "A change", "labels": [{"name": "old"}], "base": {"sha": base, "ref": "main"}, "head": {"sha": head, "ref": "change"}}}));
-    let local = Local { store, clone: work.clone(), root: work, repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|file, reference, inputs| Ok(format!("{file}|{reference}|{inputs:?}"))) };
+    let local = Local { store, clone: work.clone(), root: work, repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, kept_for: crate::standing::KeptFor::Main, run: Some("run-1".to_string()), dispatch: Box::new(|file, reference, inputs| Ok(format!("{file}|{reference}|{inputs:?}"))) };
     Bed { root, local }
 }
 
@@ -44,7 +44,7 @@ pub fn bed(name: &str) -> Bed {
 pub fn again(root: &Path) -> Bed {
     let mut facts = Facts::default();
     facts.set("sha", git(&root.join("work"), &["rev-parse", "HEAD"]));
-    let local = Local { store: Store::open_at(root.join("store")).unwrap(), root: root.join("work"), clone: root.join("work"), repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|_, _, _| Err("no".to_string())) };
+    let local = Local { store: Store::open_at(root.join("store")).unwrap(), root: root.join("work"), clone: root.join("work"), repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, kept_for: crate::standing::KeptFor::Main, run: Some("run-1".to_string()), dispatch: Box::new(|_, _, _| Err("no".to_string())) };
     Bed { root: Scratch::new(root.join("again")), local }
 }
 
@@ -118,7 +118,7 @@ impl Bed {
     /// A run of the store with one job that has an artifact, as `azci run` leaves it.
     pub fn run(&self, branch: &str, end: Final, artifact: &str) -> Code {
         let (code, dir) = crate::ci_run::new_run(&self.local.store).unwrap();
-        crate::runs_view::note_run(&dir, "ci:push", &self.local.root, Some(branch), &["build"], json!({"origin": "github.com/acme/site", "sha": "abc", "event_name": "push", "files": [".github/workflows/ci.yml"], "name": "The CI"}));
+        crate::runs_view::note_run(&dir, "ci:push", &self.local.root, Some(branch), &["build"], json!({"kept_for": if branch == "main" { KeptFor::Main } else { KeptFor::Side(format!("refs/heads/{branch}")) }, "origin": "github.com/acme/site", "sha": "abc", "event_name": "push", "files": [".github/workflows/ci.yml"], "name": "The CI"}));
         let art = crate::ci_run::art_of(&dir, "build").join(artifact);
         fs::create_dir_all(&art).unwrap();
         fs::write(art.join("out.txt"), format!("made by {branch}")).unwrap();
@@ -234,10 +234,13 @@ fn a_call_that_the_workflow_asked_no_right_for_is_refused() {
     assert_eq!(bed.call("POST", "/issues/7/comments", &json!({"body": "x"})).status, 201);
     bed.local.rights = Rights::Writes(vec!["contents".to_string()]);
     assert_eq!((release(&bed, "v1").status, release(&bed, "v2").unknown), (201, None));
-    // nobody knows here what GitHub does for a workflow that says nothing
+    // a workflow without `permissions:` may read; a write and the start of a run are refused
     bed.local.rights = Rights::Unsaid;
-    let got = release(&bed, "v3");
-    assert!(got.status == 201 && got.wrote.is_some() && got.unknown.unwrap().contains("rights of the token"));
+    assert_eq!(bed.call("GET", "/releases", &Value::Null).status, 200);
+    for (path, body) in [("/releases", json!({"tag_name": "v3"})), ("/issues/7/comments", json!({"body": "x"})), ("/actions/workflows/ci.yml/dispatches", json!({"ref": "main"}))] {
+        let got = bed.call("POST", path, &body);
+        assert_eq!((got.status, got.wrote, got.unknown.as_deref()), (403, None, Some(UNSAID)), "{path}");
+    }
 }
 
 #[test]

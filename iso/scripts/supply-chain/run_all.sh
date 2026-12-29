@@ -147,6 +147,9 @@ if command -v cargo-deny >/dev/null; then
     echo "-- $w"
     (cd "$w" && cargo deny --locked check 2>&1 | tail -20) || rc=1
   done
+  # The fuzz crate has a lock of its own and uses iso/deny.toml. It is never shipped: advisories only.
+  echo "-- fuzz"
+  (cd fuzz && cargo deny --locked check advisories 2>&1 | tail -20) || rc=1
 else
   missing "cargo-deny not installed (cargo install cargo-deny --locked)"
 fi
@@ -164,6 +167,12 @@ if command -v cargo-audit >/dev/null; then
 else
   missing "cargo-audit not installed (cargo install cargo-audit --locked)"
 fi
+
+step "5b   Advisories that RustSec does not have (OSV; the locks of iso and AzCtl)"
+# cargo-deny and cargo-audit read RustSec. OSV adds what is published at GitHub only.
+python3 "$AZUL_SC/osv_guard.py" --lock iso/Cargo.lock --lock iso/azworker/token/Cargo.lock \
+  --lock iso/azworker/watcher/Cargo.lock --lock iso/fuzz/Cargo.lock --lock apps/azctl/Cargo.lock \
+  --json "$REPORTS/osv.json" || rc=1
 
 step "6/6  cargo-vet (per-version audit state)"
 # The store is iso/supply-chain. `cargo vet` rewrites config.toml and drops every comment, so the
@@ -184,10 +193,10 @@ else
   missing "cargo-vet not set up for iso (cargo vet init), or not installed: skipped"
 fi
 
-step "extra  The token issuer's RSA (RUSTSEC-2023-0071 is ignored only while these hold)"
-# The issuer signs client-supplied blinded messages through `rsa`. The ignore in deny.toml rests
-# on the Randomized (blinded) variant and on there being no fixed release; either changing is a
-# finding, so it is checked on every run, not remembered.
+step "extra  The token issuer's RSA (RUSTSEC-2023-0071 is fixed in rsa 0.10.0 and stays fixed)"
+# The issuer signs client-supplied blinded messages through `rsa`. Every lock of iso holds the
+# constant-time release, the issuer's key stays the Randomized (blinded) variant, and no deny.toml
+# ignores the advisory again: checked on every run, not remembered.
 python3 "$HERE/n19_triggers.py" || rc=1
 
 if [ "$COOLDOWN" = 1 ]; then

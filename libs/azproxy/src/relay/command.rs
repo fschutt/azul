@@ -712,7 +712,13 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
             store::save_config(&relay_dir, &cfg).map_err(refused)?;
             note(changes::what::DATABASE, &cfg.alias, &format!("{}, {}, TLS {}", cfg.engine.word(), cfg.who_may_write.word(), cfg.tls.word()));
             let changes = if first && cfg.mode == RelayMode::Text { format!(". {FIRST_BIND}") } else { String::new() };
-            done(out, format!("{host} uses {} ({}, TLS {}){changes}", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
+            let live = match crate::control::database_came(&site) {
+                Ok(Some(version)) => format!(". Version {version} waited for it and goes live"),
+                Ok(None) => String::new(),
+                // The database is set all the same.
+                Err(failure) => format!(". The version that waits for it could not go live: {}", failure.message),
+            };
+            done(out, format!("{host} uses {} ({}, TLS {}){changes}{live}", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
         }
         "unbind" => {
             let unsure = unbind(&root, &relay_dir, host)?;

@@ -90,7 +90,7 @@ pub fn put(store: &Store, place: &Folder, name: &str, file: &Path, bytes: u64) -
     }
     let when_full = settings::load(store).storage_when_full.unwrap_or_default();
     for round in 0.. {
-        match place.put_sealed(name, file) {
+        match place.put_sealed(name, file, crate::step_place::Whose::Azci) {
             Ok(()) => break,
             Err(PutError::Other(why)) => return Err(why),
             Err(PutError::Full(why)) => {

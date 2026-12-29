@@ -7,6 +7,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The text that the system gives about a process, such as `/proc/4711/status`. It holds the name of the process, and a process may choose its name:
+/// `prctl(PR_SET_NAME, "\xff")` is allowed and is no UTF-8. Such bytes come out as `U+FFFD`, so that the process cannot hide its other lines this way.
+///
+/// # Errors
+///
+/// The error of the system, for example when the process has ended.
+pub(crate) fn text_of(path: impl AsRef<Path>) -> io::Result<String> {
+    fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The MiB of a line `NAME: N kB` of `/proc/meminfo`.
 fn field(meminfo: &str, name: &str) -> Option<u64> {
     meminfo.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?.split_whitespace().next()?.parse::<u64>().ok().map(|kib| kib / 1024)
@@ -169,6 +179,28 @@ impl Mark {
 /// The error of the system: one without this mark has another rule, and a process that has ended already needs none.
 pub fn ends_first(pid: u32, mark: Mark) -> io::Result<()> {
     fs::write(format!("/proc/{pid}/oom_score_adj"), mark.number())
+}
+
+/// As [`ends_first`], for a process that another one names: it is marked only when it is a child of `parent`. A host of sandboxes that somebody broke
+/// into could name the runner itself, and the system would end the runner first when the memory runs out.
+///
+/// # Errors
+///
+/// `PermissionDenied` for a process that is no child of `parent`, else the error of the system.
+pub fn child_ends_first(pid: u32, parent: u32, mark: Mark) -> io::Result<()> {
+    // The open folder stays the one of this process. When it ends and its number goes to another one, the reads and writes below fail.
+    let folder = fs::File::open(format!("/proc/{pid}"))?;
+    let at = |name: &str| format!("/proc/self/fd/{}/{name}", std::os::fd::AsRawFd::as_raw_fd(&folder));
+    let text = text_of(at("stat"))?;
+    if parent_of(&text) != Some(parent) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("process {pid} was not started by process {parent}")));
+    }
+    fs::write(at("oom_score_adj"), mark.number())
+}
+
+/// The parent in the text of `/proc/PID/stat`: `4711 (name) S 4700 ...`. The name may hold anything, also `)`: the fields are counted after the last one.
+fn parent_of(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
 #[cfg(test)]

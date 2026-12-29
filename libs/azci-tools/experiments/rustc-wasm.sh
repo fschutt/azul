@@ -32,7 +32,7 @@ WASMTIME36="$ROOT/engines/wasmtime-v36.0.24-x86_64-linux/wasmtime"
 "$WASMTIME" --version
 "$WASMER" run --help | grep -E -- '--(v8|cranelift|singlepass|stack-size|enable-)' || true
 STACK=()
-"$WASMER" run --help | grep -q -- '--stack-size' && STACK=(--stack-size 33554432)
+grep -q -- '--stack-size' <<< "$("$WASMER" run --help)" && STACK=(--stack-size 33554432)
 ulimit -s unlimited || true
 
 # engine <engine> <module> [hostdir:guestdir ...] -- [args ...]

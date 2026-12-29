@@ -241,9 +241,9 @@ fn check_inputs(build: &Build, inputs: &[Input], order: &[usize], limits: &Limit
     for &index in order {
         let input = &inputs[index];
         check_path(&input.path, limits.path_bytes)?;
-        if let Some(pattern) = secret_name(&input.path) {
+        if let Some(name) = secret_name(&input.path) {
             if !build.allow.contains(&input.path) {
-                return Err(SdtError::secret_name(&input.path, pattern));
+                return Err(SdtError::secret_name(&input.path, name.pattern()));
             }
         }
         if previous == Some(input.path.as_str()) {

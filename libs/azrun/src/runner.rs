@@ -32,12 +32,14 @@ use crate::{
         set::FunctionSet,
     },
     gate::Gate,
-    instance::{Context, Instance, Refusal, SiteShared, State, Wish},
+    instance::{Context, Entered, Instance, Refusal, SiteShared, State, Wish},
     jobs::{self, Schedule},
     logs::Logs,
     mounts,
+    notes::Notes,
     outside::Outside,
     plan::{Announce, Mode, Plan, RelayLink},
+    refusals::Refusals,
     setup::Order,
     stands::Stands,
     words::Kept,
@@ -105,6 +107,8 @@ pub struct Runner {
     paused: Mutex<BTreeMap<String, Instant>>,
     /// The log of each site that has an app or server functions: one for both.
     books: Mutex<BTreeMap<String, Arc<Logs>>>,
+    /// What the kernel refused the engine of the server functions, for all sites together: they share it.
+    refusals: Arc<Refusals>,
     /// The sandboxes of the server functions, made when the first site has some.
     pools: Mutex<Option<Arc<Pools>>>,
     stopped: Mutex<bool>,
@@ -134,6 +138,15 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What a request finds at its app.
+#[must_use]
+pub enum Entry {
+    /// The app lets it in. What happens to the process from now on is no reason to send it away; it still needs a place of the app.
+    Entered(Entered),
+    /// The app takes no request now, and this is what the visitor is told. Its uploaded files can still be sent.
+    Closed(Arc<Instance>, Refusal),
+}
+
 /// The proxy tells a runner that has just started of every site within seconds. A site that is still unknown after this is not coming.
 const ANNOUNCED_BY: Duration = Duration::from_secs(30);
 
@@ -146,9 +159,9 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
+        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), refusals: Arc::default(), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
         let housekeeping = Arc::clone(&runner);
-        let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || housekeeping.housekeeping());
+        crate::fault::begun("azrun", "the housekeeping", thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || crate::fault::again("azrun", "the housekeeping", &|| *locked(&housekeeping.stopped), &mut || housekeeping.housekeeping())));
         runner
     }
 
@@ -163,10 +176,7 @@ impl Runner {
 
     /// What the kernel keeps the apps of this runner to.
     pub fn walls(&self) -> Kept {
-        match self.ctx.engine {
-            Engine::Direct => Kept::NotAsked,
-            Engine::Wasmer { .. } => Kept::of_landlock(crate::sys::landlock_version()),
-        }
+        crate::engine::kept(&self.ctx.engine)
     }
 
     /// Why this runner runs no server functions; `None` when it does. The engine for them is in the program with the feature `sandbox`; without
@@ -175,7 +185,7 @@ impl Runner {
         if self.ctx.engine != Engine::Direct && !cfg!(all(feature = "sandbox", target_os = "linux")) {
             return Some("this azrun was built without the engine for server functions (cargo build --features sandbox)".to_string());
         }
-        None
+        crate::engine::may_start(self.walls()).err().map(|why| why.to_string())
     }
 
     /// The sandboxes of the server functions.
@@ -194,9 +204,9 @@ impl Runner {
         let limits = &self.ctx.limits;
         let starter: Arc<dyn Start> = match &self.ctx.engine {
             Engine::Direct => Arc::new(Direct::new()),
-            Engine::Wasmer { tools, cache, .. } => {
+            Engine::Wasmer { tools, cache, landlock, .. } => {
                 let program = std::env::current_exe().map_err(|error| ApiError::new(500, format!("azrun does not find itself: {error}")))?;
-                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps)).map_err(|why| ApiError::new(500, why))?)
+                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps), Arc::clone(&self.refusals), *landlock).map_err(|why| ApiError::new(500, why))?)
             }
         };
         let made = Pools::start(
@@ -349,7 +359,7 @@ impl Runner {
         existing.stop();
         let (runner, existing) = (Arc::clone(self), Arc::clone(existing));
         let wait = Duration::from_secs(self.ctx.limits.kill_after_seconds + 5);
-        let _ = thread::Builder::new().name(format!("azrun-anew-v{version}")).spawn(move || {
+        crate::fault::begun("azrun", "a new start of one version", thread::Builder::new().name(format!("azrun-anew-v{version}")).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "a new start of one version", || {
             if !existing.wait_ended(wait) {
                 existing.logs().line("runner", &format!("v{version} did not end within {} seconds: it starts anew when it is announced again", wait.as_secs()));
                 return;
@@ -362,7 +372,7 @@ impl Runner {
             if let Err(error) = runner.add(plan) {
                 existing.logs().line("runner", &format!("v{version} did not start anew: {}", error.text));
             }
-        });
+        })));
     }
 
     /// A thread that waits for a version announced as live to be healthy, then switches to it.
@@ -370,7 +380,7 @@ impl Runner {
         let runner = Arc::clone(self);
         let site = site.to_string();
         let wait = Duration::from_secs(instance.plan.run.limits.start_seconds + 60);
-        let _ = thread::Builder::new().name(format!("azrun-activate-v{version}")).spawn(move || {
+        crate::fault::begun("azrun", "the switch to one version", thread::Builder::new().name(format!("azrun-activate-v{version}")).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the switch to one version", || {
             if let Err(why) = instance.wait_ready(wait) {
                 instance.logs().line("runner", &format!("v{version} did not become live: {why}"));
                 return;
@@ -381,7 +391,7 @@ impl Runner {
                     instance.logs().line("runner", &format!("v{version} is healthy and the switch failed: {}", error.text));
                 }
             }
-        });
+        })));
     }
 
     /// Makes a ready version the live one of its site.
@@ -505,12 +515,9 @@ impl Runner {
         Ok(instance.view())
     }
 
-    /// The instance that serves a request: the live version, or the version the proxy names (a preview).
-    ///
-    /// # Errors
-    ///
-    /// A [`Refusal`] with the status, the `Retry-After` and the sentence for the visitor.
-    pub fn lookup(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
+    /// The instance a request is for: the live version, or the version the proxy names (a preview). Whether the app takes the request is not
+    /// asked here: [`Runner::enter`] does both in one step.
+    fn find(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
         let sites = locked(&self.sites);
         let Some(site) = sites.get(site_name) else {
             return Err(Refusal { status: 503, retry_after: Some(5), text: format!("{site_name} is not announced to the runner yet: try again in a moment"), app: Stands::NotKnown });
@@ -536,36 +543,46 @@ impl Runner {
         }
     }
 
-    /// [`Runner::lookup`], but while the app starts the request waits, `patience` at most: a visitor gets the page a moment later instead of a
-    /// sentence that asks to try again. An app that failed is not waited for.
+    /// [`Runner::find`] for a test, which looks at an instance and sends no request.
+    #[cfg(test)]
+    pub(crate) fn lookup(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
+        self.find(site_name, version)
+    }
+
+    /// Finds the app of a request and has the request let in, in one step: an app whose process ends a moment later still owes this request its
+    /// next process. While the app starts the request waits, `patience` at most: a visitor gets the page a moment later instead of a sentence that
+    /// asks to try again. An app that failed is not waited for.
     ///
     /// # Errors
     ///
-    /// As [`Runner::lookup`].
-    pub fn lookup_patiently(&self, site_name: &str, version: Option<u64>, patience: Duration) -> Result<Arc<Instance>, Refusal> {
+    /// A [`Refusal`] with the status, the `Retry-After` and the sentence for the visitor, when there is no such app.
+    pub fn enter(&self, site_name: &str, version: Option<u64>, patience: Duration) -> Result<Entry, Refusal> {
         let until = Instant::now() + patience;
         let mut place = None;
         loop {
-            let found = self.lookup(site_name, version);
-            if Instant::now() >= until || !self.is_coming(site_name, &found) {
-                return found;
+            let entry = self.find(site_name, version).map(|instance| match instance.enter() {
+                Ok(entered) => Entry::Entered(entered),
+                Err(refusal) => Entry::Closed(instance, refusal),
+            });
+            let coming = match &entry {
+                Ok(Entry::Entered(_)) => false,
+                Ok(Entry::Closed(_, refusal)) | Err(refusal) => self.is_coming(site_name, refusal.app),
+            };
+            if !coming || Instant::now() >= until {
+                return entry;
             }
             if place.is_none() {
                 place = Waits::take(&self.waiting, self.ctx.limits.start_waiting);
             }
             if place.is_none() {
-                return found;
+                return entry;
             }
             thread::sleep(Duration::from_millis(50));
         }
     }
 
-    /// Whether what [`Runner::lookup`] found will soon be an app that answers.
-    fn is_coming(&self, site_name: &str, found: &Result<Arc<Instance>, Refusal>) -> bool {
-        let stands = match found {
-            Ok(instance) => instance.stands(),
-            Err(refusal) => refusal.app,
-        };
+    /// Whether an app that stands like this will soon be one that answers.
+    fn is_coming(&self, site_name: &str, stands: Stands) -> bool {
         match stands {
             Stands::Starting => true,
             // A runner that has just started is told of its sites one after the other.
@@ -608,6 +625,8 @@ impl Runner {
                 "wanted_live": site.wanted_live,
                 "versions": versions,
                 "folders": folders,
+                // What the kernel refused the engines of its apps ([`crate::refusals`]).
+                "refused": site.shared.logs.refusals.view(),
                 "gate": { "places": gate.total(), "free": gate.free(), "waiting": gate.waiting() },
             });
             list.insert(name.clone(), site_json);
@@ -620,6 +639,7 @@ impl Runner {
             "server_functions": self.why_no_functions().is_none(),
             "no_functions": self.why_no_functions(),
             "functions": functions,
+            "functions_refused": self.refusals.view(),
             "version": crate::VERSION,
             // What the kernel keeps the apps to ([`Kept::word`]).
             "walls": self.walls().word(),
@@ -648,7 +668,7 @@ impl Runner {
         if !plain_name(site_name) || !plain_name(folder) {
             return Err(ApiError::new(400, "the call names no folder of a site"));
         }
-        Ok(Folder { path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder), keep_free: crate::files::KEEP_FREE })
+        Ok(Folder { path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder), notes: Notes::of(&self.ctx.home, site_name, folder), keep_free: crate::files::KEEP_FREE })
     }
 
     /// Whether a persistent folder of a site holds a file. The site need not be announced: a server that joins a network says so of the
@@ -731,7 +751,7 @@ impl Runner {
         }
     }
 
-    fn housekeeping(self: Arc<Runner>) {
+    fn housekeeping(self: &Arc<Runner>) {
         let mut next_quota = Instant::now() + Duration::from_secs(60);
         loop {
             {
@@ -777,9 +797,12 @@ impl Runner {
             }
             if check_quotas {
                 if let Some(instance) = site.live.and_then(|number| site.versions.get(&number)) {
-                    for (folder, check) in mounts::check_quotas(instance.mounts(), self.ctx.limits.quota_walk_entries) {
+                    for (folder, check) in mounts::check_quotas(&self.ctx.home, name, instance.mounts(), self.ctx.limits.quota_walk_entries) {
                         if check.over {
                             site.shared.logs.line("runner", &format!("the folder {folder} holds {} MiB and its quota is over: writes to it are refused until it is below", check.usage.bytes / (1024 * 1024)));
+                        }
+                        if let Err(error) = check.told {
+                            site.shared.logs.line("runner", &format!("the app does not hear whether the folder {folder} is full: {error}"));
                         }
                     }
                 }

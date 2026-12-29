@@ -1,6 +1,8 @@
 # The gates of the source that `own_ci.py gates` runs for each push: `name | command`, from the top of the repository, in bash.
 # They are the commands of the jobs content_state_lint, check_crates and tools-list-check of .github/workflows, each one with a name of its own.
 release-contracts | python3 scripts/preflight_contracts.py
+registry-mirrors | python3 scripts/test_registry_mirrors.py
+recipes | bash libs/azci-tools/recipe-common-test.sh && for t in env go publisher download; do python3 -I "libs/azci-tools/ingest-$t-test.py" "$(mktemp -d)" || exit 1; done
 demo-apps | python3 scripts/app_meta_check.py && python3 scripts/demo_apps.py check && python3 scripts/test_app_meta.py && python3 scripts/test_demo_apps.py
 site-screens | python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
 dead-links | python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_check_documented_downloads.py && python3 scripts/test_check_site_links.py
@@ -18,6 +20,8 @@ offered-apps | python3 scripts/offered.py check
 desktop-packages | python3 scripts/windows_schemas.py fetch "$RUNNER_TEMP/schemas" && python3 scripts/test_desktop_packages.py --schemas "$RUNNER_TEMP/schemas"
 job-graph | python3 scripts/ci/check_job_graph.py check && python3 scripts/test_check_job_graph.py
 git-in-one-place | python3 scripts/ci/git_gate.py
+shell-limits | python3 scripts/ci/shell_gate.py
+https-lines | python3 scripts/ci/https_lines_gate.py
 public-tree | python3 scripts/check_public_tree.py --self-test && python3 scripts/check_public_tree.py
 panic-surface | python3 scripts/panic_surface.py
 workspace-test-coverage | bash scripts/workspace_test_coverage.sh

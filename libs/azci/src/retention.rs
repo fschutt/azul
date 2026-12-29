@@ -29,7 +29,7 @@ use crate::{
     job::{Job, Store},
     log_keep,
     mesh::settings::{self, WhenFull},
-    process_id::{note_down, note_in, Alive, Note},
+    process_id::{note_down, note_in, Note, Runs},
 };
 
 /// How many failed jobs keep their work folder by default.
@@ -141,12 +141,12 @@ impl Drop for Hold {
     }
 }
 
-/// Whether a process that is alive holds the files of the job. They stay as well when nobody can say whether it is alive.
+/// Whether a process that is alive holds the files of the job. They also stay when the system does not say whether it is alive.
 pub fn held(job: &Job) -> bool {
     match note_in(&job.dir.join("held")) {
-        Note::Named(process) => match process.now() {
-            Alive::Same | Alive::NotKnown(_) => true,
-            Alive::Gone => false,
+        Note::Named(process) => match process.runs() {
+            Runs::Yes | Runs::NotKnown(_) => true,
+            Runs::No => false,
         },
         Note::NotThere => false,
         Note::NotKnown(_) => true,

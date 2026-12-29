@@ -216,10 +216,8 @@ pub fn memory_bytes() -> Option<u64> {
 /// When the process `pid` started, as a word that is the same for every question about one process and differs for a later process with
 /// the same number. `None` when there is no such process or the system does not say; [`crate::process_id`] keeps the two apart.
 pub fn started(pid: u32) -> Option<String> {
-    match crate::process_id::born(pid) {
-        crate::process_id::Born::At(since) => Some(since),
-        crate::process_id::Born::NoProcess | crate::process_id::Born::NotKnown(_) => None,
-    }
+    // drop: the two answers are one here, see above
+    crate::process_id::moment(pid).ok()
 }
 
 /// The program that `command` starts ends when the thread that starts it ends, so also when this process is killed. A guest that turns for ever

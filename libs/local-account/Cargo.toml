@@ -1,0 +1,25 @@
+[package]
+name = "azlin-local-account"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Is the person of the local account there? The dialog of the system (Touch ID or the password, macOS), or the password of the
+    account, typed at the terminal or in a window and checked by PAM (Linux). For AzCI and AzWorkspace. No libazul.
+"""
+publish = false
+
+[dependencies]
+# A password is zeroed when it is dropped.
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The dialog of macOS (LocalAuthentication): the versions azul uses (Cargo.lock has them).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.0"
+block2 = "0.6.0"
+objc2-foundation = { version = "0.3.0", default-features = false, features = ["std", "NSString", "NSError"] }
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "block2"] }

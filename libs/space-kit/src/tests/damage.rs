@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     chain::{chain_test, ChainOp},
+    keys::SecretKeys,
     people::{people_test, PeopleOp, Rank, ENTRIES_MAX, OPEN_INVITES_MAX, OWNERS_ENTRIES},
     util::{hex, now},
 };
@@ -420,4 +421,48 @@ fn the_last_entries_are_for_what_an_owner_does() {
     office.owner.inner.append(&PeopleOp::RemoveMember { member: hex(office.ben.inner.me.member.as_bytes()) }, None).unwrap();
     assert!(office.ben.members().is_err());
     assert!(people.next < ENTRIES_MAX && ENTRIES_MAX - people.next <= OWNERS_ENTRIES);
+}
+
+/// Anna's device keeps its keys if somebody without the right to do so tries to remove her. Example: Carl is a plain member and writes the entry "remove Anna"
+/// into the folder. The other cases are a damaged last entry, a deleted last entry, an entry of another account, an unknown key, a removed administrator,
+/// and an administrator who replaces the entry of his own removal.
+#[test]
+fn a_list_that_does_not_hold_makes_nobody_forget_a_key() {
+    for how in ["rubbish at the end", "the last one gone", "the first of another account", "a foreign key", "a plain member", "somebody who is out", "another history"] {
+        let office = office();
+        let carl = Computer::new(office.dir.path(), "carl").join(&office.owner.invite_member("carl").unwrap()).unwrap();
+        let of_before = office.people();
+        office.owner.remove_member("ben", true).unwrap();
+        // Anna's computer has read the whole list, including the removal of Ben.
+        assert_eq!(office.anna.members().unwrap().len(), 3, "{how}");
+        let drive = office.drive();
+        let files = office.files("people");
+        let takes_anna_out = || PeopleOp::RemoveMember { member: hex(office.anna.inner.me.member.as_bytes()) };
+        match how {
+            "rubbish at the end" => std::fs::write(files.last().unwrap(), b"rubbish").unwrap(),
+            "the last one gone" => std::fs::remove_file(files.last().unwrap()).unwrap(),
+            "the first of another account" => {
+                let elsewhere = folder();
+                Computer::new(elsewhere.path(), "x").connect().unwrap();
+                std::fs::copy(elsewhere.path().join("people").join(files[0].file_name().unwrap()), &files[0]).unwrap();
+            }
+            "a foreign key" => people_test::append_at(&drive, &office.people(), &SecretKeys::generate().unwrap(), now(), takes_anna_out()),
+            "a plain member" => people_test::append_at(&drive, &office.people(), &carl.inner.me.keys, now(), takes_anna_out()),
+            "somebody who is out" => people_test::append_at(&drive, &office.people(), &office.ben.inner.me.keys, now(), takes_anna_out()),
+            _ => {
+                // Ben was an administrator until his removal. He deletes that entry and writes "remove Anna" in its place.
+                for file in &files[usize::try_from(of_before.next).unwrap()..] {
+                    std::fs::remove_file(file).unwrap();
+                }
+                people_test::append_at(&drive, &of_before, &office.ben.inner.me.keys, now(), takes_anna_out());
+            }
+        }
+        // Check the running program and one that is started now.
+        let started = office.annas_pc.connect();
+        for anna in std::iter::once(&office.anna).chain(&started) {
+            assert!(anna.forget_device().is_err(), "{how}");
+        }
+        let entry = crate::service::entry_of(&office.annas_pc.service);
+        assert!(office.annas_pc.keyring.get(&entry).unwrap().is_some(), "{how}: the keys are there");
+    }
 }

@@ -158,8 +158,8 @@ fingerprint="$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $
 login="$(id -un)@127.0.0.1"
 
 step "Pebble and its DNS, from the release v2.10.3, checked against the SHA-256 of the files"
-curl -fsSL -o "$base/pebble.tar.gz" https://github.com/letsencrypt/pebble/releases/download/v2.10.3/pebble-linux-amd64.tar.gz
-curl -fsSL -o "$base/challtestsrv.tar.gz" https://github.com/letsencrypt/pebble/releases/download/v2.10.3/pebble-challtestsrv-linux-amd64.tar.gz
+curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$base/pebble.tar.gz" https://github.com/letsencrypt/pebble/releases/download/v2.10.3/pebble-linux-amd64.tar.gz
+curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$base/challtestsrv.tar.gz" https://github.com/letsencrypt/pebble/releases/download/v2.10.3/pebble-challtestsrv-linux-amd64.tar.gz
 printf '%s  %s\n' 7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2 "$base/pebble.tar.gz" 00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6 "$base/challtestsrv.tar.gz" | sha256sum -c -
 tar -xzf "$base/pebble.tar.gz" -C "$base/pebble"
 tar -xzf "$base/challtestsrv.tar.gz" -C "$base/challtestsrv"
@@ -213,8 +213,8 @@ install_both "$other_redirect"
 for unit in azproxy.service azproxy-two.service; do
   test "$(systemctl is-active "$unit")" = active || die "$unit is not active"
 done
-good "$base/network.log" "$azproxy" network create main one two
-has 'network main: made, epoch 0, 2 proxies: one, two' "$base/network.log"
+good "$base/network.log" "$azproxy" network add main two
+has 'network main: added two. 2 proxies now, epoch 0.' "$base/network.log"
 # the servers trust the root of the test authority for their authority
 for root in /var/lib/azproxy /var/lib/azproxy-two; do
   user="$(basename "$root")"
@@ -226,7 +226,7 @@ step "the terms are shown and nothing is made without --accept-terms"
 refused "$base/terms.log" "$azproxy" cert "$host" --acme --network main --acme-directory "$directory"
 has 'has terms of service' "$base/terms.log"
 has '--accept-terms' "$base/terms.log"
-if ls "$AZPROXY_HOME/acme" | grep -q '^account-'; then fail "an account key was made before the terms were accepted"; fi
+if grep -q '^account-' <<< "$(ls "$AZPROXY_HOME/acme")"; then fail "an account key was made before the terms were accepted"; fi
 
 step "a redirect listener that is not on port 80: every server is named and nothing is written anywhere"
 refused "$base/wrong-port.log" "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$directory" --wait 30
@@ -270,7 +270,7 @@ hasnt 'PRIVATE KEY' "$base/cert1.log"
 has 'you agreed to the terms of service' "$base/cert1.log"
 has 'one: ' "$base/cert1.log"
 has 'two: ' "$base/cert1.log"
-tail -n 1 "$base/cert1.log" | grep -q '^Next: azproxy status --network main' || fail "the last line is not the next step: $(tail -n 1 "$base/cert1.log")"
+grep -q '^Next: azproxy status --network main' <<< "$(tail -n 1 "$base/cert1.log")" || fail "the last line is not the next step: $(tail -n 1 "$base/cert1.log")"
 for root in /var/lib/azproxy /var/lib/azproxy-two; do
   user="$(basename "$root")"
   sudo test -f "$root/sites/$host/tls/bundle.pem" || fail "$root has no certificate for $host"

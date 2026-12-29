@@ -8,6 +8,8 @@ use crate::{
     localserve,
     serve_command::serve_file,
 };
+#[cfg(feature = "install")]
+use crate::scripted::{output, Scripted};
 
 fn words(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()
@@ -687,7 +689,7 @@ fn the_help_of_the_new_commands_is_there() {
     assert!(go(&env, "help deploy").1.starts_with("azproxy deploy [FOLDER | FILE.sdt | LINK]"));
     assert!(go(&env, "accept --help").1.starts_with("azproxy accept FILE"));
     let overview = go(&env, "help").1;
-    assert!(overview.contains("azproxy deploy my-site.sdt --proxy NAME --acme --accept-terms"), "{overview}");
+    assert!(overview.contains("azproxy deploy my-site --site HOST --acme --accept-terms"), "{overview}");
     assert!(go(&env, "help follow").1.contains("See also: azproxy deploy LINK --proxy NAME does the same"));
     assert!(go(&env, "help deploy").1.contains("LINK is the whole link of a public page"));
 }
@@ -907,7 +909,7 @@ mod cert_acme {
             (format!("cert example.test --acme --root {root} --cert c"), "not both"),
             (format!("cert example.test --acme --root {root} --key k"), "not both"),
             ("cert --acme --network main".to_string(), "say the host"),
-            ("cert example.test --acme".to_string(), "say which servers"),
+            ("cert example.test --acme".to_string(), "there is no server yet"),
             ("cert example.test --acme --proxy a --network b".to_string(), "only one of them"),
             (format!("cert example.test --acme --root {root} --network b"), "only one of them"),
             ("cert example.test --acme --network main --site other.test".to_string(), "the host is example.test and --site says other.test"),
@@ -961,7 +963,7 @@ mod cert_acme {
             ("acme", "azproxy acme off HOST"),
             ("acme off", "azproxy acme off HOST"),
             ("acme on example.test --network main", "azproxy acme off HOST"),
-            ("acme off example.test", "acme off: say which servers"),
+            ("acme off example.test", "acme off: there is no server yet"),
             ("acme off Example.Test --network main", "is not a host name"),
         ] {
             let (code, out, err) = go(&env, line);
@@ -981,10 +983,10 @@ mod cert_acme {
         // The same host twice is one host: the command goes on to the next check (here: no servers).
         let (code, _, err) = go(&env, "cert example.test --acme --site example.test");
         assert_eq!(code, 64);
-        assert!(err.contains("say which servers"), "{err}");
+        assert!(err.contains("there is no server yet"), "{err}");
         let (code, _, err) = go(&env, "cert --acme --site example.test");
         assert_eq!(code, 64);
-        assert!(err.contains("say which servers"), "the flag alone is the host too: {err}");
+        assert!(err.contains("there is no server yet"), "the flag alone is the host too: {err}");
     }
 
     fn config_with_https(dir: &TempDir, redirect_port: Option<u16>) -> std::path::PathBuf {
@@ -1249,7 +1251,7 @@ fn a_site_is_taken_away_only_after_the_answer_yes_and_the_folder_is_kept() {
     let failure = result.unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (2, "not-confirmed"));
     assert_eq!(asked.len(), 1, "it asks once");
-    assert!(asked[0].contains("a.example.org") && asked[0].contains("only a token of its DNS zone is deleted"), "{asked:?}");
+    assert!(asked[0].contains("a.example.org") && asked[0].starts_with("Take the site "), "{asked:?}");
     assert_eq!(store.site_names(), ["a.example.org"], "nothing changed");
     assert!(!dir.path().join("home").join("issued").exists(), "nothing was signed");
     let (result, out, asked) = site_with(&env, &format!("remove a.example.org {root_flag}"), true);
@@ -1572,7 +1574,7 @@ fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server(
         asked.push(question.to_string());
         false
     };
-    let refused = remove_command(&parsed, &env, &mut no, &mut Vec::<u8>::new(), &mut Vec::<u8>::new()).unwrap_err();
+    let refused = remove_over(&Scripted::new(1), &parsed, &env, &mut no, &mut Vec::<u8>::new(), &mut Vec::<u8>::new()).unwrap_err();
     assert_eq!((refused.exit, refused.code.as_str()), (2, "not-confirmed"));
     assert!(asked[0].ends_with("It leaves the network main and its proxy list."), "{asked:?}");
     assert_eq!(home.names(), ["web"]);
@@ -1581,7 +1583,7 @@ fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server(
     let (code, out, err) = go(&env, "remove web --forget --yes --json");
     assert_eq!(code, 0, "{err}");
     let json: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!((json["name"].as_str(), json["stopped"].as_str()), (Some("web"), Some("not-asked")));
+    assert_eq!((json["name"].as_str(), json["state"].as_str()), (Some("web"), Some("forgotten")));
     assert_eq!(json["networks_left"], serde_json::json!(["main"]));
     assert!(err.contains("network main: web left, 0 servers now"), "{err}");
     assert!(home.names().is_empty());
@@ -1695,9 +1697,19 @@ fn a_removal_that_the_others_do_not_hear_of_stops_before_the_server_and_can_be_s
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, format!("{}sig 00\n", list.body())).unwrap();
     assert!(crate::proxylist::saved(&home, "main").unwrap().list().is_some(), "the file of the list is where this test puts it");
+    // The server is looked at first. When it does not answer, the command ends and all settings stay as they were.
+    let (code, _, err) = go(&env, "remove web --yes");
+    assert_ne!(code, 0);
+    assert!(err.contains("Nothing was changed. Next: azproxy remove web --forget"), "{err}");
+    assert_eq!(home.network("main").unwrap().members, ["eu", "web"]);
+    let parsed = args::parse(help::find("remove").unwrap(), &words("web --yes")).unwrap();
     for _ in 0..2 {
-        let (code, _, err) = go(&env, "remove web --yes");
-        assert_ne!(code, 0);
+        let mut ssh = Scripted::new(1).answering(vec![output(0, "HAS=unit\nHAS=program\nLOOKED=yes\n", "")]);
+        ssh.key.line = crate::scripted::ed25519_line("192.0.2.1", 22, 1);
+        azworkspace_core::ssh::pin(&home.known_hosts(), &ssh.key).unwrap();
+        let mut err = Vec::<u8>::new();
+        let failure = remove_over(&ssh, &parsed, &env, &mut |_| false, &mut Vec::<u8>::new(), &mut err).unwrap_err();
+        let err = format!("{}{}", String::from_utf8(err).unwrap(), failure.message);
         assert!(err.contains("still runs as before") && err.contains("Next: azproxy remove web   (the same command again"), "{err}");
         assert_eq!(home.names(), ["eu", "web"], "the server stays in the list of this computer");
         assert_eq!(still_in(&home, "web"), ["main"], "the network is tried again, though the file here does not name it any more");
@@ -1716,32 +1728,30 @@ fn a_removal_that_the_others_do_not_hear_of_stops_before_the_server_and_can_be_s
 
 #[cfg(feature = "install")]
 #[test]
-fn remove_uninstall_needs_the_server_and_cannot_be_forgotten_at_once() {
+fn remove_shows_what_goes_before_it_asks_and_an_empty_server_is_no_question() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
-    let (code, _, err) = go(&env, "remove web --uninstall --forget --yes");
-    assert_eq!(code, 64);
-    assert!(err.contains("--uninstall deletes on the server"), "{err}");
     let home = Home::new(env.home.clone().unwrap());
     let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], link: crate::fixtures::link(1), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
-    // The question names what is deleted, and without an answer nothing happens.
-    let parsed = args::parse(help::find("remove").unwrap(), &words("web --uninstall")).unwrap();
-    let mut asked = Vec::new();
-    let refused = remove_command(
-        &parsed,
-        &env,
-        &mut |question| {
-            asked.push(question.to_string());
-            false
-        },
-        &mut Vec::<u8>::new(),
-        &mut Vec::<u8>::new(),
-    )
-    .unwrap_err();
+    let parsed = args::parse(help::find("remove").unwrap(), &words("web")).unwrap();
+    let ssh = Scripted::new(1).answering(vec![output(0, "HAS=unit\nHAS=folder\nLOOKED=yes\n", "")]);
+    azworkspace_core::ssh::pin(&home.known_hosts(), &ssh.key).unwrap();
+    let (mut out, mut asked) = (Vec::<u8>::new(), Vec::new());
+    let mut no = |question: &str| {
+        asked.push(question.to_string());
+        false
+    };
+    let refused = remove_over(&ssh, &parsed, &env, &mut no, &mut out, &mut Vec::<u8>::new()).unwrap_err();
     assert_eq!((refused.exit, refused.code.as_str()), (2, "not-confirmed"));
-    assert!(asked.len() == 1 && asked[0].contains("Delete azproxy on u@example.org: azproxy.service") && asked[0].contains("/var/lib/azproxy") && asked[0].contains("cannot be undone"), "{asked:?}");
-    assert_eq!(home.names(), ["web"]);
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("the service azproxy.service") && out.contains("/var/lib/azproxy"), "{out}");
+    assert!(asked.len() == 1 && asked[0].contains("Take azproxy away from u@example.org?"), "{asked:?}");
+    assert_eq!((home.names(), ssh.scripts().len()), (vec!["web".to_string()], 1), "it was only looked at");
+    let ssh = Scripted::new(1).answering(vec![output(0, "LOOKED=yes\n", ""), output(0, "LOOKED=yes\n", "")]);
+    let done = remove_over(&ssh, &parsed, &env, &mut |question| panic!("{question}"), &mut Vec::<u8>::new(), &mut Vec::<u8>::new());
+    assert_eq!(done.unwrap(), 0);
+    assert!(home.names().is_empty());
 }
 
 #[test]
@@ -1855,9 +1865,16 @@ fn a_deploy_says_what_is_missing_when_it_cannot_find_out_for_itself() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (home, _site) = deploy_bench(&dir, &env, &[]);
+    let (alone, _) = scope_of(&env, &home, "").unwrap();
+    assert_eq!((alone.value("proxy"), alone.value("network")), (Some("web"), None), "the only server needs no network");
+    let mut second = home.record("web").unwrap();
+    second.name = "web2".to_string();
+    home.save_record(&second).unwrap();
     let error = scope_of(&env, &home, "").unwrap_err();
     assert_eq!(error.exit, 64);
-    assert!(error.message.contains("there is no network yet") && error.message.contains("azproxy network create") && error.message.contains("--proxy NAME"), "{}", error.message);
+    assert!(error.message.contains("say which server: --proxy NAME (web, web2), or put them into one network: azproxy network create main web web2"), "{}", error.message);
+    let none = Home::new(dir.path().join("nobody"));
+    assert!(scope_of(&env, &none, "").unwrap_err().message.contains("there is no server yet. Next: azproxy install USER@HOST"));
 
     let dir = TempDir::new("azproxy-cli");
     let env = self::env(&dir);
@@ -2173,10 +2190,9 @@ fn a_share_without_numbers_finds_the_site_and_the_versions_on_the_servers_and_sa
 fn a_share_that_is_not_told_which_servers_says_so_before_it_asks_anybody() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
-    let (_home, _site) = deploy_bench(&dir, &env, &[]);
     let (code, _, err) = go(&env, "deploy --percent 5 --site a.test");
     assert_eq!(code, 64);
-    assert!(err.contains("say which servers: --network NAME, --proxy NAME or --root DIR") && err.contains("azproxy network create"), "{err}");
+    assert!(err.contains("there is no server yet. Next: azproxy install USER@HOST"), "{err}");
     let dir = TempDir::new("azproxy-cli");
     let env = self::env(&dir);
     let (home, site) = deploy_bench(&dir, &env, &["east", "west"]);
@@ -2268,7 +2284,7 @@ fn the_help_of_deploy_names_the_certificate_flags_and_the_first_run_orders_the_c
         assert!(text.contains(word), "{word}: {text}");
     }
     let (_, first, _) = go(&env, "help");
-    assert!(first.contains("azproxy deploy my-site.sdt --proxy NAME --acme --accept-terms"), "{first}");
+    assert!(first.contains("azproxy deploy my-site --site HOST --acme --accept-terms"), "{first}");
     assert!(!first.contains("azproxy cert HOST --acme"), "the order of the certificate is a part of the deploy now: {first}");
 }
 
@@ -2895,7 +2911,7 @@ fn the_dns_token_comes_on_the_standard_input_and_is_checked_before_anything_is_d
     let with = Env { stdin: Some(Input::new(token_in)), ..plain.clone() };
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --token -");
     assert_eq!(code, 64);
-    assert!(err.contains("give --network NAME"), "{err}");
+    assert!(err.contains("the network main has no DNS name yet: give it once with --dns NAME"), "the first server makes the network: {err}");
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --network main --token -");
     assert_eq!(code, 64);
     assert!(err.contains("has no DNS name yet"), "{err}");
@@ -2991,7 +3007,7 @@ fn check_names_the_site_it_needs_and_the_network_it_cannot_guess() {
     assert!(String::from_utf8_lossy(&err).contains("azproxy check --site HOST"), "{}", String::from_utf8_lossy(&err));
     let mut err = Vec::new();
     assert_eq!(run(&words("check --site pages.test"), &env, &mut out, &mut err), 64);
-    assert!(String::from_utf8_lossy(&err).contains("there is no network yet"), "{}", String::from_utf8_lossy(&err));
+    assert!(String::from_utf8_lossy(&err).contains("there is no server yet"), "{}", String::from_utf8_lossy(&err));
 }
 
 /// A server that was off when the owner took a site from the network shows it still: the next install must not sign it back.
@@ -3044,4 +3060,17 @@ fn an_order_may_be_on_a_server_that_failed_after_it_took_the_records() {
     // It began here and failed: nobody waits for it, and the file stays.
     let here = row(exit::FAILED, "disk");
     assert!(!may_carry_out(&here) && !is_without_it(&here));
+}
+
+/// Whoever has servers sees them and no beginning; whoever has none hears how to get one.
+#[cfg(feature = "install")]
+#[test]
+fn the_bare_command_shows_the_servers_there_are() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    assert!(go(&env, "").1.contains("azproxy install USER@HOST"), "the beginning");
+    deploy_bench(&dir, &env, &[]);
+    let (code, text, _) = go(&env, "");
+    assert!(code == 0 && text.contains("web") && text.contains("example.org") && text.contains("The seven verbs:"), "{text}");
+    assert!(!text.contains("azproxy install USER@HOST"), "{text}");
 }

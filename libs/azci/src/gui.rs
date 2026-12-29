@@ -3,13 +3,16 @@
 
 use std::collections::HashSet;
 
+use azlin_watch::board::Board;
+use azlin_watch_ui::Wish;
 use azul::{
     dialog::{ExportResult, FileDialog},
+    dom::ClipboardContent,
     notification::Notification,
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
     time::SystemTimeDiff,
-    vec::U8Vec,
+    vec::{StyledTextRunVec, U8Vec},
     widgets::{Button, ButtonType},
     window::PlatformCapability,
 };
@@ -75,6 +78,8 @@ struct Ui {
     told: HashSet<String>,
     /// Decisions made with a button whose answer has not come back yet, by the name of the request.
     asked: Vec<String>,
+    /// What the watch of the servers found, as this computer knows it.
+    alerts: Board,
     /// Whether the system shows notifications (asked once) and whether `ci.toml` leaves them on.
     notify: bool,
 }
@@ -102,6 +107,16 @@ impl Ui {
         changed |= joins != self.joins;
         self.joins = joins;
         if with_files {
+            match alerts_now() {
+                Ok(board) => {
+                    changed |= board != self.alerts;
+                    self.alerts = board;
+                }
+                Err(why) => {
+                    changed |= why != self.message;
+                    self.message = why;
+                }
+            }
             let mut all = job.map_or_else(Vec::new, |j| j.files());
             all.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.path.cmp(&b.path)));
             let count = all.len();
@@ -180,6 +195,28 @@ fn open_joins() -> Vec<Value> {
     return crate::mesh::net::cli::open_requests_now();
     #[cfg(not(feature = "mesh"))]
     Vec::new()
+}
+
+/// What the watch found; an empty board on a computer in no network. Without the feature `mesh` there is none.
+fn alerts_now() -> Result<Board, String> {
+    #[cfg(feature = "mesh")]
+    return crate::mesh::net::alert_net::board().map(Option::unwrap_or_default);
+    #[cfg(not(feature = "mesh"))]
+    Ok(Board::default())
+}
+
+/// What `azci alert WORDS` says.
+fn alert_words(store: &Store, words: [&str; 2]) -> Result<String, String> {
+    #[cfg(feature = "mesh")]
+    return crate::mesh::net::alert_net::said(store, &words.map(str::to_string)).map(|lines| lines.join("\n"));
+    #[cfg(not(feature = "mesh"))]
+    Err(format!("this build has no mesh: {} {words:?}", store.root.display()))
+}
+
+/// The data of a button of the list of alerts.
+struct PickAlert {
+    ui: RefAny,
+    wish: Wish,
 }
 
 /// The data of a button of the panel of requests to join.
@@ -281,6 +318,11 @@ extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     if !ui.joins.is_empty() {
         content.add_child(join_panel(&ui, &handle));
     }
+    if !ui.alerts.alerts.is_empty() {
+        let on = |wish: Wish| -> (RefAny, azlin_watch_ui::Click) { (RefAny::new(PickAlert { ui: handle.clone(), wish }), on_alert) };
+        let list = azlin_watch_ui::list(&ui.alerts, &|word| word.english().to_string(), &on);
+        content.add_child(column("flex-shrink: 0; max-height: 240px; overflow-y: auto; padding: 8px; border-bottom: 1px solid #8888;").with_child(list));
+    }
     content.add_child(
         row("flex-grow: 1; min-height: 0px;")
             .with_child(jobs)
@@ -357,6 +399,42 @@ extern "C" fn on_join_decide(mut data: RefAny, _info: CallbackInfo) -> Update {
     {
         let _ = (&request, verb);
         ui.message = "this build has no mesh".to_string();
+    }
+    Update::RefreshDom
+}
+
+/// Text for the clipboard.
+fn plain_clip(text: &str) -> ClipboardContent {
+    ClipboardContent {
+        plain_text: text.into(),
+        styled_runs: StyledTextRunVec::create(),
+        html: azul::option::OptionString::None,
+        files: azul::vec::StringVec::create(),
+        image: azul::option::OptionU8Vec::None,
+        link: azul::option::OptionString::None,
+        concealed: false,
+    }
+}
+
+extern "C" fn on_alert(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let picked = data.downcast_ref::<PickAlert>().map(|p| (p.ui.clone(), p.wish.clone()));
+    let Some((mut handle, wish)) = picked else {
+        return Update::DoNothing;
+    };
+    let Some(mut ui) = handle.downcast_mut::<Ui>() else {
+        return Update::DoNothing;
+    };
+    let done = match &wish {
+        Wish::CopyPrompt { alert } => alert_words(&ui.store, ["prompt", alert]).map(|prompt| {
+            info.set_clipboard_content(plain_clip(&prompt));
+            "prompt copied".to_string()
+        }),
+        Wish::Seen { alert } => alert_words(&ui.store, ["seen", alert]),
+    };
+    ui.message = done.unwrap_or_else(|why| why);
+    match alerts_now() {
+        Ok(board) => ui.alerts = board,
+        Err(why) => ui.message = why,
     }
     Update::RefreshDom
 }
@@ -501,6 +579,7 @@ pub fn open(store: Store) {
         ticks: 0,
         joins: Vec::new(),
         told: HashSet::new(),
+        alerts: Board::default(),
         asked: Vec::new(),
         notify,
     };

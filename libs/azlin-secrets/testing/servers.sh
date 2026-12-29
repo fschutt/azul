@@ -9,7 +9,7 @@ VAULT_VERSION=1.18.3
 
 wait_for() {
     for _ in $(seq 1 90); do
-        if curl -s -o /dev/null "$1"; then return 0; fi
+        if curl -s -m 5 -o /dev/null "$1"; then return 0; fi
         sleep 1
     done
     echo "no answer from $1" >&2
@@ -30,7 +30,7 @@ start_vault() {
             Darwin-x86_64) build=darwin_amd64 ;;
             *) echo "no vault for this system" >&2; return 1 ;;
         esac
-        curl -sSfL -o "$1/vault.zip" \
+        curl -sSfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$1/vault.zip" \
             "https://releases.hashicorp.com/vault/$VAULT_VERSION/vault_${VAULT_VERSION}_$build.zip"
         unzip -q -o "$1/vault.zip" vault -d "$1"
     fi

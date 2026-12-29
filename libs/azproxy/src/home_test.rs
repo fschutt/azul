@@ -355,3 +355,32 @@ fn a_damaged_place_file_is_a_config_failure_and_a_write_waits_for_the_lock() {
     home.save_place("web", &place).unwrap();
     assert_eq!(home.place("web").unwrap(), Some(place));
 }
+
+#[test]
+fn programs_that_change_one_network_at_once_undo_nothing() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    assert!(home.make_network(&Network::new("main").unwrap()).unwrap());
+    assert!(!home.make_network(&Network::new("main").unwrap()).unwrap(), "one that is there is not made empty");
+    std::thread::scope(|scope| {
+        for at in 0..8 {
+            let home = Home::new(dir.path());
+            scope.spawn(move || home.change_network("main", |network| network.add(&format!("web{at}")).map_err(|error| proxy_failure(&error))).unwrap());
+        }
+    });
+    assert_eq!(home.network("main").unwrap().members.len(), 8);
+    assert!(home.change_network("main", |network| { network.members.clear(); Err::<(), _>(Failure::usage("no")) }).is_err());
+    assert_eq!(home.network("main").unwrap().members.len(), 8, "a change that failed is not written");
+}
+
+#[test]
+fn a_network_is_changed_by_one_program_after_the_other() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path()).with_program("azproxy test").with_lock_wait(Duration::from_millis(1));
+    let turn = home.turn("main").unwrap();
+    let busy = home.turn("main").unwrap_err();
+    assert!(busy.exit == 75 && busy.message.contains("the network main is being changed") && busy.message.contains("azproxy test"), "{}", busy.message);
+    assert!(home.turn("other").is_ok() && home.lock().is_ok(), "other networks, and short writes, do not wait for it");
+    drop(turn);
+    assert!(home.turn("main").is_ok());
+}

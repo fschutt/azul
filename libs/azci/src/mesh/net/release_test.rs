@@ -230,6 +230,30 @@ fn a_record_that_is_taken_over_does_not_replace_a_newer_one() {
     assert_eq!(load(&home, &owner.verify, "x86_64-unknown-linux-musl").unwrap().unwrap().1.version, "0.4.0");
 }
 
+#[test]
+fn a_release_that_did_not_start_leaves_the_record_as_it_was() {
+    let (home, owner, file, _kept) = founded("release-take-off");
+    let target = "x86_64-unknown-linux-musl";
+    let held = || load(&home, &owner.verify, target).unwrap();
+    let take = |version: &str, id: &str| {
+        let new = Release { id: format!("sha384:{}", id.repeat(48)), ..release(version) };
+        assert_eq!(keep(&home, &new.sign(&owner).unwrap(), &new, Some(&file)), Ok(true));
+        new
+    };
+    // the first release that this machine sees
+    let first = take("0.3.0", "ab");
+    take_off(&home, &first, None).unwrap();
+    assert!(held().is_none() && !blob_file(&home, &first.id).is_file());
+    // one before it is there again, with its file
+    let good = take("0.4.0", "cd");
+    let before = held();
+    let bad = take("0.5.0", "ef");
+    assert_eq!(held().unwrap().1, bad);
+    take_off(&home, &bad, before.as_ref()).unwrap();
+    assert_eq!(held(), before);
+    assert!(blob_file(&home, &good.id).is_file() && !blob_file(&home, &bad.id).is_file());
+}
+
 #[cfg(unix)]
 mod swap {
     use super::*;

@@ -21,12 +21,17 @@
 #[cfg(all(feature = "runner", not(unix)))]
 compile_error!("the app runner (feature `runner`) starts programs of a server with Linux: take this crate with `default-features = false` for another system");
 
+pub mod address;
 #[cfg(feature = "runner")]
 pub mod api;
+#[cfg(feature = "runner")]
+pub mod bodies;
 #[cfg(feature = "runner")]
 pub mod bridge;
 #[cfg(feature = "runner")]
 pub mod callers;
+#[cfg(feature = "runner")]
+pub mod caller;
 #[cfg(feature = "runner")]
 pub mod cap;
 #[cfg(feature = "runner")]
@@ -67,7 +72,11 @@ pub mod logs;
 #[cfg(feature = "runner")]
 pub mod mounts;
 #[cfg(feature = "runner")]
+pub mod notes;
+#[cfg(feature = "runner")]
 pub mod outside;
+#[cfg(feature = "runner")]
+pub mod passes;
 #[cfg(feature = "runner")]
 pub mod people;
 #[cfg(feature = "runner")]
@@ -80,6 +89,8 @@ pub mod plan;
 pub mod ports;
 #[cfg(feature = "runner")]
 pub mod quota;
+#[cfg(feature = "runner")]
+pub mod refusals;
 #[cfg(feature = "runner")]
 pub mod room;
 #[cfg(feature = "runner")]

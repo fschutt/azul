@@ -65,7 +65,7 @@ fn the_failed_scene_has_a_step_that_stopped_with_its_reason() {
 fn the_limited_scene_is_a_member_who_acts() {
     let mut ws = window();
     scene(&mut ws, "drive-limited").expect("a scene");
-    assert!(state(&ws)["actor"].as_str().is_some_and(|actor| actor.starts_with("ben@")));
+    assert_eq!(state(&ws)["actor"], ws.workspace.key_of("ben@example.org").as_str());
     assert!(!ws.may_change_drive());
 }
 

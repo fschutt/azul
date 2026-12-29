@@ -6,7 +6,7 @@
 //
 // Who sets the site up stands in the table azl_setup of the database, in one row for each site, before anything else is made. So it happens
 // once, also when two servers start at the same moment, and one that was cut off goes on from the beginning. Only then are tables dropped, and
-// only its own half-made ones: they were not there when it began, and the row names them or they are empty. While a setup runs, the data of the
+// only its own half-made ones: they were not there when it began, and the row names them. While a setup runs, the data of the
 // site carries a mark. A site that works and has none was brought by somebody else, and is left as it is.
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
@@ -73,10 +73,10 @@ interface AzlApp
     public function unmark(): void;
 
     /**
-     * Makes the site, with the mark in it before anything else is written. `$fresh`: the database was empty. `$seen` writes down that the
-     * tables there are now came from this setup, and ends it when another server has taken it over. Returns the sentence for the owner.
+     * Makes the site, with the mark in it before anything else is written. `$fresh`: the database was empty. `$tables` gets every statement
+     * before it runs. Returns the sentence for the owner.
      */
-    public function make(array $values, array $secrets, bool $fresh, callable $seen): string;
+    public function make(array $values, array $secrets, bool $fresh, AzlTables $tables): string;
 
     /**
      * Gives an admin a new password. Returns the sentence for the owner. Hands `$stands` to azl_write, which writes the password.
@@ -257,6 +257,59 @@ final class AzlMark
 }
 
 /**
+ * The tables that a setup makes. An app hands every statement to `before` ahead of running it: the name of a new table is in the row before the
+ * table is there. So a server can die at any moment, and the next one knows whose each table is. A table that was there already, or that comes
+ * from another program meanwhile, is never written down.
+ */
+final class AzlTables
+{
+    private const NAME = '((?:[`"]?[\w$-]+[`"]?\s*\.\s*)?[`"]?[\w$-]+[`"]?)';
+
+    private array $made = [];
+
+    /** `$fresh`: the database was empty. Of a site that was there before the setup no table is ever dropped, so none is written down. */
+    public function __construct(private AzlDb $db, private AzlMark $mark, private string $id, private string $holder, private bool $fresh)
+    {
+        $mark->made($id, $holder, []);
+    }
+
+    public function before(string $sql): void
+    {
+        if (preg_match('/^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?' . self::NAME . '/i', $sql, $found)) {
+            $this->add([$found[1]]);
+        } elseif (preg_match('/^\s*(?:RENAME\s+TABLE|ALTER\s+TABLE)\b/i', $sql) && preg_match_all('/' . self::NAME . '\s+(?:RENAME\s+)?(?:TO|AS)\s+' . self::NAME . '/i', $sql, $pairs, PREG_SET_ORDER)) {
+            $this->add(array_column(array_filter($pairs, fn ($pair) => in_array(self::plain($pair[1]), $this->made, true)), 2));
+        }
+    }
+
+    /** Ends the setup when another server has taken it over. */
+    public function hold(): void
+    {
+        $this->mark->hold($this->id, $this->holder);
+    }
+
+    /** The name without quotes and without the one of the database, in small letters: some servers write it so. */
+    private static function plain(string $name): string
+    {
+        $parts = explode('.', $name);
+        return strtolower(trim(end($parts), " \n\r\t`\""));
+    }
+
+    private function add(array $names): void
+    {
+        $new = array_diff(array_map(self::plain(...), $names), $this->made);
+        if (!$this->fresh || $new === []) {
+            return;
+        }
+        $new = array_diff($new, array_map('strtolower', $this->db->tables()));
+        if ($new !== []) {
+            $this->made = [...$this->made, ...array_values($new)];
+            $this->mark->made($this->id, $this->holder, $this->made);
+        }
+    }
+}
+
+/**
  * The tables of this site. With `wp_` and `wp_blog_` in one database, the second site has the tables that begin with the longer word: the first
  * neither counts them nor drops them.
  */
@@ -305,8 +358,7 @@ function azl_unmark(AzlApp $app): void
     }
 }
 
-/** `$cut` is what to do when the setup ends in the middle, also by an app that ends the process: it writes down the tables made so far. */
-function azl_setup(AzlApp $app, AzlDb $db, array $input, ?Closure &$cut): array
+function azl_setup(AzlApp $app, AzlDb $db, array $input): array
 {
     [$id, $holder, $values, $secrets] = [(string) $input['id'], (string) $input['holder'], $input['values'], $input['secrets']];
     $mark = azl_mark($app, $db);
@@ -342,10 +394,7 @@ function azl_setup(AzlApp $app, AzlDb $db, array $input, ?Closure &$cut): array
         azl_drop($app, $db, azl_left($app, $db, $row, azl_own($app, $db)), static fn () => $mark->hold($id, $holder));
         $fresh = $row['fresh'] === '1';
     }
-    // Of a site that was there before the setup no table is ever dropped, so none is written down.
-    $cut = static fn () => $mark->made($id, $holder, $fresh ? azl_own($app, $db) : []);
-    $said = $app->make($values, $secrets, $fresh, $cut);
-    $cut = null;
+    $said = $app->make($values, $secrets, $fresh, new AzlTables($db, $mark, $id, $holder, $fresh));
     if (!$app->is_site(azl_own($app, $db))) {
         return [AZL_FAILED, 'the setup ran, and the site is not there'];
     }
@@ -423,16 +472,17 @@ function azl_name(string $table): string
 }
 
 /**
- * Of the tables that are there after a setup was cut off, the ones that it made. A table that holds something, and that the setup did not write
- * down, or in a site without the mark, can be somebody else's: then nothing is dropped, and the owner is asked.
+ * The tables that are there after a setup was cut off, when it made all of them. One that it did not write down, or that holds something in a
+ * site without the mark, can be somebody else's: then nothing is dropped, and the owner is asked.
  */
 function azl_left(AzlApp $app, AzlDb $db, array $row, array $own): array
 {
     if ($row['fresh'] !== '1') {
         return [];
     }
-    $full = array_filter($own, static fn ($table) => $db->rows('SELECT 1 FROM ' . azl_name($table) . ' LIMIT 1') !== []);
-    $others = array_values($app->is_marked($own) ? array_diff($full, $row['made']) : $full);
+    $is_marked = $app->is_marked($own);
+    $is_other = static fn ($table) => !in_array(strtolower((string) $table), $row['made'], true) || (!$is_marked && $db->rows('SELECT 1 FROM ' . azl_name($table) . ' LIMIT 1') !== []);
+    $others = array_values(array_filter($own, $is_other));
     if ($others !== []) {
         throw new AzlEnd('a setup of this site was cut off, and it did not make these tables: ' . implode(', ', array_slice($others, 0, 3)) . (count($others) > 3 ? ' and ' . (count($others) - 3) . ' more' : '') . '. Nothing was dropped: give the site an empty database, or bring back all of the site that was there');
     }
@@ -495,13 +545,8 @@ function azl_text(array $values, string $name, string $else): string
 function azl_main(AzlApp $app): void
 {
     $code = AZL_FAILED;
-    $cut = null;
     // An app that ends the process by itself, with a page about its trouble, has not set anything up.
-    register_shutdown_function(static function () use (&$code, &$cut): void {
-        try {
-            $cut === null || $cut();
-        } catch (Throwable) {
-        }
+    register_shutdown_function(static function () use (&$code): void {
         exit($code);
     });
     $input = json_decode((string) stream_get_contents(STDIN), true);
@@ -519,7 +564,7 @@ function azl_main(AzlApp $app): void
     try {
         $db = $app->open($input['do'], $input['values']);
         if ($input['do'] === 'setup') {
-            [$end, $said] = azl_setup($app, $db, $input, $cut);
+            [$end, $said] = azl_setup($app, $db, $input);
         } else {
             [$end, $said] = azl_stand($app, $db, azl_mark($app, $db)->read());
             if ($input['do'] === 'password') {

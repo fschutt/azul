@@ -68,6 +68,11 @@ fn a_look_changes_nothing_on_the_server() {
             assert!(!text.contains(word), "{word}: {text}");
         }
     }
+    // files in the folder of the proxy are opened as its user; root only checks whether they exist
+    let text = look_script(&Instance::default()).unwrap() + &adopt_script(&Instance::default()) + &list_script(&Instance::default(), "main");
+    for step in text.split("$SUDO ").skip(1).map(|step| step.lines().next().unwrap_or_default()) {
+        assert!(step.starts_with("test ") || !step.split('|').next().unwrap_or_default().contains("$ROOT"), "{step}");
+    }
     assert!(!look_script(&Instance::default().in_mode(Mode::User)).unwrap().contains("AZRUN"), "a service of the user has no runner");
 }
 
@@ -263,11 +268,11 @@ fn a_server_that_leaves_is_in_no_network_and_may_come_back_with_a_new_key() {
     // the same address with another host key: it is confirmed like any new server, and vps1 keeps its key
     let again = Scripted::on("203.0.113.11", 22, 9).answering(vec![output(0, &answer(&public(), "", ""), "")]);
     adopt_at(&again, &home, &Address { login: "root@203.0.113.11".to_string(), ..address(&again) }, &Instance::default(), Some("vps2"), NOW).unwrap();
-    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).len(), 1);
+    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).unwrap().len(), 1);
     assert_eq!(leave(&nobody, &home, "nobody", NOW).unwrap_err().code, "unknown-proxy");
     // a host that another proxy of this computer uses keeps its key
     forget_host(&home, "203.0.113.10", 22).unwrap();
-    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).len(), 1);
+    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).unwrap().len(), 1);
 }
 
 /// Reader's point 3 of 23 December: the sentence told the person to type the same command again, which would have asked nobody.

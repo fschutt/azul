@@ -4,6 +4,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+use azul_testroom::CLOSED_PORT;
 use serde_json::json;
 
 use super::super::{bed::*, plan::{Plan, Who as Allowed}, Most, Rates, Times};
@@ -92,6 +93,10 @@ fn a_page_that_never_reads_loses_the_stream_and_then_the_socket() {
     for id in 1..=8 {
         let mut sql = Sql::open(&mut page, id);
         sql.ask(&format!("CALL az_{}('a')", handle(3)));
+    }
+    // A system may hold more for one connection than all eight answers, if it is let.
+    rustix::net::sockopt::set_socket_recv_buffer_size(&page.stream, 4096).unwrap();
+    for id in 1..=8 {
         page.send(WINDOW, id, &100_000_000u32.to_be_bytes());
     }
     until("the socket is gone", || running.sites.line().sockets() == 1);
@@ -125,9 +130,8 @@ fn a_connection_goes_where_the_file_says_and_both_ends_can_end_it() {
 #[test]
 fn what_the_file_does_not_name_is_refused_without_a_reason() {
     let port = far(|_| {});
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut bed = tcp(port);
-    bed.plan.tcp.extend([target("mine", port, Allowed::User), target("shut", closed, Allowed::Anyone)]);
+    bed.plan.tcp.extend([target("mine", port, Allowed::User), target("shut", CLOSED_PORT, Allowed::Anyone)]);
     let running = bed.start();
     let mut page = Page::new(&running, None);
     let cases = [
@@ -401,6 +405,16 @@ fn half_a_frame_and_a_silent_client_do_not_stay() {
     assert_eq!(alive.next(), Got::Pong(b"are you there".to_vec()));
 }
 
+/// The look at the sockets comes late here, as on a computer that stood still: whoever was not asked yet is asked, and not dropped.
+#[test]
+fn nobody_is_dropped_for_an_answer_before_he_was_asked() {
+    let quick = Times { ping: seconds(1), pong: Duration::from_millis(1), ..times() };
+    let running = Bed { most: Most { times: quick, ..Most::default() }, ..Bed::default() }.start();
+    let mut page = Page::new(&running, None);
+    assert_eq!(page.next(), Got::Ping);
+    assert_eq!(page.next(), Got::Gone);
+}
+
 #[test]
 fn a_socket_that_nobody_needs_is_closed() {
     let running = Bed { most: Most { times: Times { idle: seconds(2), ..times() }, ..Most::default() }, ..Bed::default() }.start();
@@ -441,13 +455,12 @@ fn a_line_on_which_nothing_happens_costs_nothing() {
         stream.shutdown(Shutdown::Write).unwrap();
         thread::sleep(seconds(30));
     });
-    let nobody = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let functions: super::super::Functions = Arc::new(|_, _, _, _, _| {
         thread::sleep(seconds(5));
         Ok(b"{}".to_vec())
     });
     let mut bed = tcp(port);
-    bed.plan.udp = vec![target("nobody", nobody, Allowed::Anyone)];
+    bed.plan.udp = vec![target("nobody", CLOSED_PORT, Allowed::Anyone)];
     let running = Bed { functions: Some(functions), ..bed }.start();
     let mut page = Page::new(&running, None);
     page.gives_credit = false;

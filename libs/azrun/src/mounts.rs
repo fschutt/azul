@@ -9,15 +9,22 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs,
-    io,
+    io::{self, Read},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
 use azlin_sdt::sitemeta_run::{MountSource, PreviewMode};
+use azul_storage::beneath::{
+    theirs::{self, Refused, Step},
+    Kind,
+};
 
 use crate::{
+    files::MOST_FILES,
+    notes::{self, Notes},
     plan::{Mode, Plan},
     quota,
 };
@@ -45,13 +52,16 @@ pub struct Persist {
     pub behind: Option<PathBuf>,
 }
 
+/// The mode of a folder that the runner makes.
+pub const PRIVATE: u32 = 0o750;
+
 /// Makes a folder with mode 0750 (and its parents).
 ///
 /// # Errors
 ///
 /// The error of the file system.
 pub fn make_private_dir(path: &Path) -> io::Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o750).create(path)
+    fs::DirBuilder::new().recursive(true).mode(PRIVATE).create(path)
 }
 
 /// The folder of a persistent mount of the live site: `home/mounts/SITE/NAME`, or `NAME@vN` for a mount whose scope is the version.
@@ -59,6 +69,30 @@ pub fn make_private_dir(path: &Path) -> io::Result<()> {
 pub fn live_folder(home: &Path, site: &str, name: &str, version: u64, per_version: bool) -> PathBuf {
     let leaf = if per_version { format!("{name}@v{version}") } else { name.to_string() };
     home.join("mounts").join(site).join(leaf)
+}
+
+/// The folder of a version while it runs: `home/apps/SITE/vN`. The runner alone writes there. The app gets two folders in it:
+///
+/// - [`own`]: it may write everything there (its home, temporary files, PHP sessions, the code that its engine compiled);
+/// - [`given`]: it may read there (its secrets, its variables).
+///
+/// What the runner writes down for itself lies beside the two, for example which processes it started. So the app cannot put a link where the
+/// runner writes, and cannot tell it to end a process of another site.
+#[must_use]
+pub fn run_dir(home: &Path, site: &str, version: u64) -> PathBuf {
+    home.join("apps").join(site).join(format!("v{version}"))
+}
+
+/// The folder in the one of a running version that the app may write ([`run_dir`]).
+#[must_use]
+pub fn own(run_dir: &Path) -> PathBuf {
+    run_dir.join("own")
+}
+
+/// The folder in the one of a running version that the app may read ([`run_dir`]).
+#[must_use]
+pub fn given(run_dir: &Path) -> PathBuf {
+    run_dir.join("given")
 }
 
 /// Where the files go that were replaced or taken away in a folder that every server has ([`crate::files`]).
@@ -73,34 +107,44 @@ pub fn preview_folder(home: &Path, site: &str, version: u64, name: &str) -> Path
     home.join("previews").join(site).join(format!("v{version}")).join(name)
 }
 
-/// Copies a folder, at most `max_bytes` of files and `max_entries` entries; a link is skipped.
+/// Copies a folder, at most `max_bytes` of files and `max_entries` entries; a link is skipped. The app of the live site may change the folder
+/// meanwhile: what is gone when its turn comes is skipped too.
 ///
 /// # Errors
 ///
 /// A sentence when the copy would pass a cap, or the error of the file system.
 pub fn copy_tree(from: &Path, to: &Path, max_bytes: u64, max_entries: usize) -> Result<(), String> {
+    let wrong = |at: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", at.display());
+    let too_many = |what: String| format!("{} holds more than {what}: the copy for a preview stops here", from.display());
+    make_private_dir(to).map_err(|error| wrong(to, &error))?;
+    let copy = theirs::Folder::open(to).map_err(|refused| wrong(to, &refused))?;
+    let mut walk = theirs::Folder::open(from).and_then(|live| live.walk(max_entries)).map_err(|refused| wrong(from, &refused))?;
     let mut bytes = 0u64;
-    let mut entries = 0usize;
-    let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
-    while let Some((source, target)) = pending.pop() {
-        make_private_dir(&target).map_err(|error| format!("{}: {error}", target.display()))?;
-        let Ok(read) = fs::read_dir(&source) else { continue };
-        for entry in read.flatten() {
-            entries += 1;
-            if entries > max_entries {
-                return Err(format!("{} holds more than {max_entries} entries: the copy for a preview stops here", from.display()));
-            }
-            let Ok(kind) = entry.file_type() else { continue };
-            let destination = target.join(entry.file_name());
-            if kind.is_dir() {
-                pending.push((entry.path(), destination));
-            } else if kind.is_file() {
-                bytes += entry.metadata().map_or(0, |meta| meta.len());
+    while let Some(step) = walk.step() {
+        let entry = match step {
+            Step::Entry(entry) => entry,
+            Step::Unreadable(at, error) => return Err(wrong(&from.join(at), &error)),
+            Step::TooDeep(at) => return Err(wrong(&from.join(at), &"the folder lies too deep in the others")),
+            Step::TooMany => return Err(too_many(format!("{max_entries} entries"))),
+        };
+        let target = to.join(&entry.path);
+        let folders = entry.path.parent().into_iter().flatten();
+        match entry.stat.kind {
+            Kind::Dir => copy.below_made(&entry.path, PRIVATE).map(drop).map_err(|refused| wrong(&target, &refused))?,
+            Kind::File => {
+                let (mut file, stat) = match entry.folder.read(&entry.name) {
+                    Err(Refused::Missing | Refused::Another) => continue,
+                    file => file.map_err(|refused| wrong(&from.join(&entry.path), &refused))?,
+                };
+                bytes = bytes.saturating_add(stat.size);
                 if bytes > max_bytes {
-                    return Err(format!("{} holds more than {} MiB: the copy for a preview stops here", from.display(), max_bytes / (1024 * 1024)));
+                    return Err(too_many(format!("{} MiB", max_bytes / (1024 * 1024))));
                 }
-                fs::copy(entry.path(), &destination).map_err(|error| format!("{}: {error}", destination.display()))?;
+                let mut made = copy.below_made(folders, PRIVATE).and_then(|at| at.new_file(&entry.name, 0o640)).map_err(|refused| wrong(&target, &refused))?;
+                // No more than was counted, should the app write to it meanwhile.
+                io::copy(&mut Read::by_ref(&mut file).take(stat.size), &mut made).map_err(|error| wrong(&target, &error))?;
             }
+            Kind::Link | Kind::Fifo | Kind::Socket | Kind::Device | Kind::Other => {}
         }
     }
     Ok(())
@@ -136,6 +180,12 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
             }
         }
     }
+    // The app reads here which of its folders are full. A folder of a preview has no quota.
+    if paths.iter().any(|path| path.persist.as_ref().is_some_and(|persist| persist.live)) {
+        let host = notes::full_folder(home, &plan.site);
+        make_private_dir(&host).map_err(|error| format!("{}: {error}", host.display()))?;
+        paths.push(MountPath { guest: notes::GUEST_FULL.to_string(), host, persist: None });
+    }
     Ok(paths)
 }
 
@@ -151,7 +201,7 @@ pub fn drop_preview(home: &Path, site: &str, version: u64) {
 /// A sentence for a folder or a file that cannot be written.
 pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
-    let dir = run_dir.join("secrets");
+    let dir = given(run_dir).join("secrets");
     let _ = fs::remove_dir_all(&dir);
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for (name, value) in &plan.secrets {
@@ -183,11 +233,10 @@ pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
 pub fn clear_stale_locks(paths: &[MountPath]) -> usize {
     let mut removed = 0;
     for path in paths.iter().filter(|path| path.persist.is_some()) {
-        let Ok(entries) = fs::read_dir(&path.host) else { continue };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(stem) = name.strip_suffix(".lock").filter(|stem| !stem.is_empty()) else { continue };
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) && is_sqlite_file(&path.host.join(stem)) && fs::remove_dir(entry.path()).is_ok() {
+        let Ok(folder) = theirs::Folder::open(&path.host) else { continue };
+        for name in folder.names(MOST_FILES).map(|found| found.names).unwrap_or_default() {
+            let Some(database) = name.to_str().and_then(|name| name.strip_suffix(".lock")) else { continue };
+            if folder.look(&name).is_ok_and(|stat| stat.kind == Kind::Dir) && is_sqlite_file(&folder, database).is_some() && folder.remove_folder(&name).is_ok() {
                 removed += 1;
             }
         }
@@ -199,48 +248,52 @@ pub fn clear_stale_locks(paths: &[MountPath]) -> usize {
 /// that the file had then: when another process has made it longer, every request of it fails until it starts again.
 #[must_use]
 pub fn databases(paths: &[MountPath]) -> BTreeMap<PathBuf, u64> {
-    let exclusive = paths.iter().filter(|path| path.persist.as_ref().is_some_and(|persist| persist.exclusive));
-    let files = exclusive.filter_map(|path| fs::read_dir(&path.host).ok()).flat_map(|entries| entries.flatten().map(|entry| entry.path()));
-    files.filter(|file| is_sqlite_file(file)).filter_map(|file| fs::metadata(&file).ok().map(|meta| (file, meta.len()))).collect()
+    let mut found = BTreeMap::new();
+    for path in paths.iter().filter(|path| path.persist.as_ref().is_some_and(|persist| persist.exclusive)) {
+        let Ok(folder) = theirs::Folder::open(&path.host) else { continue };
+        for name in folder.names(MOST_FILES).map(|found| found.names).unwrap_or_default() {
+            if let Some(length) = is_sqlite_file(&folder, &name) {
+                found.insert(path.host.join(&name), length);
+            }
+        }
+    }
+    found
 }
 
-fn is_sqlite_file(path: &Path) -> bool {
-    use std::io::Read;
+/// The length of the file `name` when it starts as a SQLite file.
+fn is_sqlite_file(folder: &theirs::Folder, name: impl AsRef<OsStr>) -> Option<u64> {
+    let (mut file, stat) = folder.read(name).ok()?;
     let mut head = [0u8; 16];
-    fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0"
+    file.read_exact(&mut head).ok()?;
+    (&head == b"SQLite format 3\0").then_some(stat.size)
 }
 
 /// Whether a file (or a link) lies in the folder, however deep. A folder that is not there has none. One that cannot be read is an error:
-/// nobody may take it for empty. After `max_entries` folders without a file it counts as one with files.
+/// nobody may take it for empty. After `max_entries` folders without a file, or very deep in it, it counts as one with files.
 ///
 /// # Errors
 ///
 /// The error of the file system.
 pub fn has_files(folder: &Path, max_entries: usize) -> io::Result<bool> {
-    let mut pending = vec![folder.to_path_buf()];
-    let mut seen = 0usize;
-    while let Some(at) = pending.pop() {
-        let entries = match fs::read_dir(&at) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            entries => entries?,
-        };
-        for entry in entries {
-            let entry = entry?;
-            seen += 1;
-            if entry.file_type()?.is_dir() && seen <= max_entries {
-                pending.push(entry.path());
-            } else if entry.file_name() != quota::FULL_MARKER && entry.file_name() != crate::files::MARK {
-                return Ok(true);
-            }
+    let mut walk = match theirs::Folder::open(folder) {
+        Err(Refused::Missing) => return Ok(false),
+        folder => folder?.walk(max_entries)?,
+    };
+    while let Some(step) = walk.step() {
+        match step {
+            Step::Entry(entry) if entry.stat.kind == Kind::Dir => {}
+            Step::Entry(_) | Step::TooDeep(_) | Step::TooMany => return Ok(true),
+            Step::Unreadable(_, error) => return Err(error),
         }
     }
     Ok(false)
 }
 
-/// The quota check of every persistent folder of the live site. Returns the marker state of each folder.
+/// The quota check of every persistent folder of the live site. Returns what was found for each folder.
 #[must_use]
-pub fn check_quotas(paths: &[MountPath], max_entries: usize) -> Vec<(String, quota::Check)> {
-    paths.iter().filter_map(|path| path.persist.as_ref().filter(|persist| persist.live).map(|persist| (persist.name.clone(), quota::check(&path.host, persist.quota_mb, max_entries)))).collect()
+pub fn check_quotas(home: &Path, site: &str, paths: &[MountPath], max_entries: usize) -> Vec<(String, quota::Check)> {
+    let live = paths.iter().filter_map(|path| path.persist.as_ref().filter(|persist| persist.live).map(|persist| (path, persist)));
+    live.map(|(path, persist)| (persist.name.clone(), quota::check(&path.host, &Notes::of(home, site, &persist.name), persist.quota_mb, max_entries))).collect()
 }
 
 #[cfg(test)]

@@ -233,7 +233,7 @@ fn the_docs_say_nothing_that_the_pages_of_the_products_may_not() {
 #[test]
 fn a_command_in_a_code_block_has_its_copy_button_and_the_html_is_escaped() {
     let html = page("pages/proxy/docs");
-    assert!(html.contains("<pre><code>curl -fsSL proxy.azlin.io/install.sh | bash\n</code></pre>"), "a command is a block of code");
+    assert!(html.contains("<pre><code>curl -fsSL https://proxy.azlin.io/install.sh | bash\n</code></pre>"), "a command is a block of code");
     assert!(html.contains("azproxy package my-site my-site.sdt\n"), "the first page is packaged in the first run");
     let ci = page("ci/docs");
     assert!(ci.contains("-- &#39;&lt;cmd&gt;&#39;") || ci.contains("-- '&lt;cmd&gt;'"), "the angle brackets of a command are escaped");

@@ -44,7 +44,7 @@ package() {
   unpacked="$WORK/unpacked"
   rm -rf "${file:?}" "${unpacked:?}"
   mkdir -p "$unpacked"
-  curl -fsSL --proto '=https' --retry 3 -o "$file" "$url"
+  curl -fsSL --proto '=https' --retry 3 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$file" "$url"
   echo "$sha  $file" | sha256sum -c - >/dev/null || { echo "setup_sdk: $url is not the expected file" >&2; exit 3; }
   case "$url" in
     *.zip) unzip -q "$file" -d "$unpacked" ;;

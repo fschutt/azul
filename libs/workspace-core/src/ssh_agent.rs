@@ -25,7 +25,7 @@ use azlin_run_program::{self as run, Env, Program, Run, Running, Time, SYSTEM};
 
 use crate::{
     policy::{choose_kex, KexList, PeerRule},
-    ssh::{run_program_env, HostKey, OpenSsh, Output, SshTransport, Target},
+    ssh::{run_program_env, HostKey, KeyKind, OpenSsh, Output, SshTransport, Target},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
@@ -176,6 +176,14 @@ impl AgentSsh {
 impl SshTransport for AgentSsh {
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
         self.ssh.scan_host_key(host, port)
+    }
+
+    fn scan_host_keys(&self, host: &str, port: u16) -> Outcome<Vec<HostKey>> {
+        self.ssh.scan_host_keys(host, port)
+    }
+
+    fn scan_host_keys_of(&self, host: &str, port: u16, kinds: &[KeyKind]) -> Outcome<Vec<HostKey>> {
+        self.ssh.scan_host_keys_of(host, port, kinds)
     }
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {

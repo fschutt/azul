@@ -241,6 +241,8 @@ impl Services {
 
     /// The stand-ins: nothing leaves this computer.
     pub(crate) fn sample() -> Services {
+        #[cfg(test)]
+        crate::l10n::in_english_as_a_callback();
         let backends = crate::ws_backends::Backends::sample(azul_appkit::update::unix_now());
         let world = crate::ws_vm_fakes::VmWorld::new();
         let buy_world = crate::ws_buy_fakes::BuyWorld::new();
@@ -1479,6 +1481,7 @@ impl Ws {
         lines.extend(crate::ws_sync::lines(self));
         lines.extend(crate::ws_host_pages::lines(self));
         lines.extend(crate::ws_mail_work::lines(self));
+        lines.extend(crate::ws_vm_picker::lines(self));
         lines.extend(crate::ws_buy::lines(self));
         lines.extend(crate::ws_host_deploy::lines(self));
         lines.extend(crate::ws_host_mesh::lines(self));

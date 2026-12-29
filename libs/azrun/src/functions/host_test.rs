@@ -56,6 +56,14 @@ final class Test {
 }
 "#;
 
+#[test]
+fn one_host_serves_the_trees_of_all_sites() {
+    let of = |tree: &str| trees_of(Path::new(tree)).display().to_string();
+    assert_eq!(of("/var/lib/azproxy/sites/shop.test/versions/3-ab/tree"), "/var/lib/azproxy/sites");
+    assert_eq!(of("/var/lib/azproxy/versions/3-ab/tree"), "/var/lib/azproxy/versions");
+    assert_eq!(of("/home/me/shop"), "/home/me/shop");
+}
+
 struct Rig {
     pools: Arc<Pools>,
     logs: Arc<Logs>,
@@ -77,7 +85,7 @@ impl Rig {
         // The compiled program is kept between the tests, as a runner keeps it.
         let cache = std::env::temp_dir().join("azrun-engine-test-cache");
         std::fs::create_dir_all(&cache).unwrap();
-        let sandboxes = Sandboxes::new(&dir.path().join("home"), PathBuf::from(from_env("AZRUN_TEST_PROGRAM")), PathBuf::from(from_env("AZRUN_TEST_TOOLS")), cache, Arc::default()).unwrap();
+        let sandboxes = Sandboxes::new(&dir.path().join("home"), PathBuf::from(from_env("AZRUN_TEST_PROGRAM")), PathBuf::from(from_env("AZRUN_TEST_TOOLS")), cache, Arc::default(), Arc::default(), Landlock::Needed).unwrap();
         let methods = ["echo", "leave", "seen", "loop", "eat", "eat_files", "connect", "hold", "prints", "throws", "refuses", "ends", "price", "hook"];
         let functions = methods
             .iter()
@@ -119,14 +127,16 @@ impl Rig {
 
     fn until_ready(&self, count: u64) {
         let until = Instant::now() + Duration::from_secs(400);
-        while self.pools.view(None)["sites"]["shop.test"]["versions"][0]["ready"].as_u64().unwrap() < count {
-            assert!(Instant::now() < until, "{} {}", self.pools.view(None), self.log());
+        let told = |key: &str| self.pools.view(None)["sites"]["shop.test"]["versions"][0][key].as_u64().unwrap();
+        while told("ready") < count {
+            // One that does not start three times will not start in the next minutes either: its reason is in the log now.
+            assert!(Instant::now() < until && told("start_failed") < 3, "{} {}", self.pools.view(None), self.log());
             thread::sleep(Duration::from_millis(5));
         }
     }
 
     fn done(&self, name: &str, input: &Value) -> Result<Done, Failure> {
-        self.pools.call(&Call { site: "shop.test", version: 1, name, input, identity: &json!({ "sub": "u7" }), hook: None, until: Instant::now() + Duration::from_secs(60) })
+        self.pools.call(&Call { site: "shop.test", version: 1, name, input, identity: &json!({ "sub": "u7" }), hook: None, until: Instant::now() + PATIENCE })
     }
 
     fn call(&self, name: &str, input: &Value) -> Result<Value, Failure> {
@@ -150,8 +160,12 @@ impl Drop for Rig {
     }
 }
 
+/// How long a call of these tests may wait. 200 calls took 59 seconds on an ARM server with 2 cores that compiled other programs meanwhile, and with a limit
+/// of 60 seconds the last ones were refused there. The tests ask whether every call gets its answer, not how fast.
+const PATIENCE: Duration = Duration::from_secs(300);
+
 fn limits() -> PoolLimits {
-    PoolLimits { queue_wait: Duration::from_secs(60), start_wait: Duration::from_secs(60), ..PoolLimits::default() }
+    PoolLimits { queue_wait: PATIENCE, start_wait: PATIENCE, ..PoolLimits::default() }
 }
 
 /// A place that a function connects to: it answers each line, and counts the connections that are open.
@@ -269,6 +283,23 @@ fn engine_there_is_no_network_but_the_doors() {
     assert!(outside.accept().is_err(), "a function came through to a port of the machine");
 }
 
+/// The program of the test tries it itself, at the place where a guest would be that got out of its engine (`inside::try_the_walls`).
+#[test]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
+fn engine_behind_its_walls_a_sandbox_reaches_nothing() {
+    let rig = Rig::started(limits(), |_, _| ());
+    let log = rig.log();
+    assert!(log.contains("tried before socket-of-the-runner: OPEN"), "AZRUN_TEST_PROGRAM is built without real-engine-tests? {log}");
+    // The host has no network and no other program either.
+    for what in ["tcp", "udp", "file-of-the-system", "program"] {
+        assert!(log.contains(&format!("tried before {what}: error ")), "{what}: {log}");
+    }
+    for what in ["socket-of-the-runner", "tcp", "udp", "file-of-the-system", "package", "new-file", "program"] {
+        assert!(log.contains(&format!("tried behind {what}: error ")), "{what}: {log}");
+    }
+    assert!(!log.lines().any(|line| line.contains("tried behind") && line.contains("OPEN")), "{log}");
+}
+
 #[test]
 #[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_an_open_connection_ends_with_its_call() {
@@ -309,7 +340,7 @@ fn engine_a_webhook_checks_its_signature_over_the_raw_body() {
     let body = b"{\"id\": \"evt_1\",\r\n \"n\":1.50}\0\xff";
     let hook = |signature: &str| {
         let headers = json!({ "x-signature": signature });
-        rig.pools.call(&Call { site: "shop.test", version: 1, name: "test.hook", input: &json!({}), identity: &json!({}), hook: Some((&headers, body)), until: Instant::now() + Duration::from_secs(60) }).unwrap()
+        rig.pools.call(&Call { site: "shop.test", version: 1, name: "test.hook", input: &json!({}), identity: &json!({}), hook: Some((&headers, body)), until: Instant::now() + PATIENCE }).unwrap()
     };
     // hash_hmac('sha256', body, 'sk-test-0123456789'), made with another program (python3 hmac).
     let good = hook(&from_env("AZRUN_TEST_SIGNATURE"));

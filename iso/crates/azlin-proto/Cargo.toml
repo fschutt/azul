@@ -43,7 +43,7 @@ chacha20poly1305 = { version = "=0.10.1", default-features = false, features = [
 # is azlin-crypto's, through azlin-pair. Already in Cargo.lock (age and hpke pull it in) and exempted in supply-chain/config.toml.
 # Optional, so the Workers, which never verify an approval, do not build it and their lock files keep
 # without it; azinit and azctl turn it on.
-p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "pkcs8"], optional = true }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"], optional = true }
 # The statement a phone signs, the approver list and the check of its signature (src/approval.rs): without the
 # protocol, so a server gets no transport and no random source by it.
 azlin-pair = { path = "../azlin-pair", default-features = false, optional = true }

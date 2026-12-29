@@ -163,6 +163,13 @@ fn collected_at(shape: &Shape, t: Time, start: Time, end: Time, index: u64) -> C
                 out.put(&limits, "mail.port.closed", &[("server", server), ("port", port), ("from", "server")], Kind::State, 0.0);
                 out.put(&limits, "mail.port.closed", &[("server", server), ("port", port), ("from", "app")], Kind::State, 0.0);
             }
+            for domain in &shape.domains {
+                let of = &[("server", server), ("domain", domain.as_str())];
+                out.put(&limits, "mail.rep.rdns.failed", of, Kind::State, 0.0);
+                out.put(&limits, "mail.rep.listed.count", of, Kind::Gauge, 0.0);
+                out.put(&limits, "mail.rep.bounce.percent", of, Kind::Gauge, 0.4 + 0.5 * at(15));
+                out.put(&limits, "mail.rep.dmarc.pass.percent", of, Kind::Gauge, 99.0 + 0.8 * at(16));
+            }
             out.put(&limits, "drive.spool.bytes", one, Kind::Gauge, 14.0e6 + 6.0e6 * at(11));
             out.put(&limits, "drive.spool.files", one, Kind::Gauge, (3.0 + 5.0 * at(12)).floor());
             out.put(&limits, "drive.unsynced.oldest.seconds", one, Kind::Gauge, 40.0 + 260.0 * at(13));
@@ -188,6 +195,10 @@ fn collected_at(shape: &Shape, t: Time, start: Time, end: Time, index: u64) -> C
         out.put(&limits, "pages.cert.days", one, Kind::Gauge, 61.0 + (age / DAY) as f64);
         out.put(&limits, "pages.response.ms", one, Kind::Gauge, 28.0 + 9.0 * noise(index, 90 + salt as u64));
         out.put(&limits, "pages.requests.minute", one, Kind::Gauge, busy * (40.0 + 12.0 * noise(index, 93 + salt as u64)) / (1 + salt) as f64);
+    }
+    for member in ["build-1", "web-1"] {
+        out.put(&limits, "watch.alert", &[("member", member)], Kind::State, 0.0);
+        out.put(&limits, "watch.silent", &[("member", member)], Kind::State, 0.0);
     }
     let one = &[("runner", "build-1")];
     out.put(&limits, "runner.offline", one, Kind::State, 0.0);

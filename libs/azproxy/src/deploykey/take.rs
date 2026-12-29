@@ -185,6 +185,7 @@ pub(crate) fn put_live(site: &Store, name: &str) -> Result<(), Failure> {
         }
         site.set_current(name)?;
         plan.rollout = None;
+        site.note_waits(None)?;
         Ok(())
     })
 }

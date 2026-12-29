@@ -1,6 +1,6 @@
 [package]
 name = "azlin-azproxy"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
@@ -20,7 +20,7 @@ publish = false
 [features]
 default = ["install", "server"]
 # Serving sites and running their apps: `serve`, `sync` and all that they need. It is for Linux and macOS; without it these commands say so.
-server = ["azlin-azrun/runner", "dep:azlin-webauthn", "dep:mio", "dep:rustix", "dep:azlin-service-parent", "dep:azlin-contain"]
+server = ["azlin-azrun/runner", "dep:azlin-webauthn", "dep:mio", "dep:rustix", "dep:azlin-service-parent"]
 # Reaching servers over ssh: `install`, `connect`, `package`, `deploy` and the others that run on the computer of the owner.
 install = ["dep:azlin-workspace-core", "smaller"]
 # The pictures of a site in smaller forms when it is packed. The program of a server gives them and never makes them.
@@ -77,7 +77,7 @@ azlin-crypto = { path = "../crypto", default-features = false, features = ["os-r
 # The process above `azproxy serve`, which starts it again after a crash (nothing under systemd: the unit does that).
 azlin-service-parent = { path = "../service-parent", optional = true }
 # A panic in the work for one visitor or one site is an error of that work and not the end of the proxy with all its sites.
-azlin-contain = { path = "../contain", optional = true }
+azlin-contain = { path = "../contain" }
 # Who may visit a site (src/visitor/): the check of a passkey's answer and of the ID token of the owner's identity provider.
 azlin-webauthn = { path = "../webauthn", optional = true }
 azlin-idtoken = { path = "../idtoken" }
@@ -86,6 +86,8 @@ azlin-idtoken = { path = "../idtoken" }
 azlin-workspace-core = { path = "../workspace-core", optional = true }
 # What came of a command that several servers got: one row for each, and none can be left out.
 azlin-mesh = { path = "../mesh" }
+# The watch of a server and its alerts (`azproxy alert`), the same crate as in azci.
+azlin-watch = { path = "../watch" }
 # The pictures as AVIF and WebP, for `package` and `deploy` on the computer of the owner.
 azlin-optimize = { path = "../optimize", features = ["site"], optional = true }
 # A program that is started for its output (`git`, `tasklist`) opens no console window beside AzWorkspace on Windows.
@@ -125,6 +127,12 @@ azlin-trust = { path = "../trust", features = ["testing"] }
 azlin-tls-server = { path = "../tls-server", features = ["testing"] }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 azlin-storage = { path = "../storage", features = ["testing"] }
+# A folder and a closed port of each test alone.
+azlin-testroom = { path = "../testroom" }
+
+# A page that takes little: the size of the buffer of its connection.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "net"] }
 
 [lib]
 name = "azproxy"

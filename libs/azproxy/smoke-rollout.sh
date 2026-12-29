@@ -224,8 +224,8 @@ PY
 echo "== two proxies on one server and a network of them"
 "$azproxy" install --ssh "$login" --key "$base/key" --name one --port "$port1" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install1.log"
 "$azproxy" install --ssh "$login" --key "$base/key" --name two --instance two --port "$port2" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install2.log"
-"$azproxy" network create main one two 2>&1 | tee "$base/network.log"
-has 'network main: made, epoch 0, 2 proxies: one, two' "$base/network.log"
+"$azproxy" network add main two 2>&1 | tee "$base/network.log"
+has 'network main: added two. 2 proxies now, epoch 0.' "$base/network.log"
 for proxy in one two; do
   "$azproxy" set poll-seconds=5 --proxy "$proxy" 2>&1 | tee "$base/set-$proxy.log"
   has 'the proxy was restarted and reads the new settings' "$base/set-$proxy.log"
@@ -252,7 +252,7 @@ printf '<h1>s two</h1>' > "$base/s/index.html"
 "$azproxy" deploy "$base/s" --version 2 --percent 0 2>&1 | tee "$base/deploy-s2.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-s2.log"
 has 's.test: v2 is on the servers and nobody sees it yet; everybody still sees v1' "$base/deploy-s2.log"
-tail -n 1 "$base/deploy-s2.log" | grep -q '^Next: azproxy preview --site s.test --network main' || { echo "FAIL: the last line of the second deploy"; exit 1; }
+grep -q '^Next: azproxy preview --site s.test --network main' <<< "$(tail -n 1 "$base/deploy-s2.log")" || { echo "FAIL: the last line of the second deploy"; exit 1; }
 test -f "$AZPROXY_HOME/builds/s.test.sdt" || { echo "FAIL: a deploy keeps no file in the folder of azproxy"; exit 1; }
 sleep 12
 same_on_both s.test '<h1>s one</h1>'
@@ -400,7 +400,7 @@ has 'version 3: https://v.test/?azp-preview=' "$base/v-preview.log"
 (cd "$base/v" && "$azproxy" deploy --percent 5 2>&1) | tee "$base/v-rollout5.log"
 has 'v.test: v3 to 5 of every 100 visitors, v1 to the rest' "$base/v-rollout5.log"
 has 'one: applied rollout seq' "$base/v-rollout5.log"
-tail -n 1 "$base/v-rollout5.log" | grep -q '^Next: azproxy deploy --percent 25 --site v.test' || { echo "FAIL: the last line of rollout 5"; exit 1; }
+grep -q '^Next: azproxy deploy --percent 25 --site v.test' <<< "$(tail -n 1 "$base/v-rollout5.log")" || { echo "FAIL: the last line of rollout 5"; exit 1; }
 status_has '5% of the visitors get version 3, the rest get version 1' v.test 60
 (cd "$base/v" && "$azproxy" deploy --percent 100 2>&1) | tee "$base/v-rollout100.log"
 has 'v.test: v3 is live for everybody' "$base/v-rollout100.log"

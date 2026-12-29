@@ -21,6 +21,7 @@ use crate::{
     git,
     github_api::{broken, Local, Said},
     github_kept::REFS,
+    github_rights::May,
 };
 
 /// The repository that takes the pushes, in the folder of what this repository has here.
@@ -370,8 +371,12 @@ impl Local {
         if login == Some(false) || (pushes && login.is_none() && self.no_login && !asked.person) {
             return Ok(Provided::whole(text(401, "Invalid username or token.").with("WWW-Authenticate", "Basic realm=\"GitHub\"")));
         }
-        if pushes && (self.pull || (!asked.person && self.rights.may_write(&["contents"]) == Some(false))) {
-            return Ok(Provided::whole(text(403, &format!("Permission to {}.git denied to github-actions[bot].", self.repository))));
+        let may = if !pushes { May::Yes } else if self.pull { May::No } else if asked.person { May::OfAPerson } else { self.rights.may_write(&["contents"]) };
+        let denied = || Ok(Provided::whole(text(403, &format!("Permission to {}.git denied to github-actions[bot].", self.repository))));
+        match may {
+            May::No => return denied(),
+            May::Unsaid => return crate::github_api::but(denied(), crate::github_rights::UNSAID),
+            May::Yes | May::OfAPerson => {}
         }
         let folder = self.folder();
         crate::private::make_folder(&folder).map_err(|e| broken(crate::fsio::io_error(&folder, &e)))?;
@@ -384,9 +389,7 @@ impl Local {
         if held.is_none() {
             return Err(Answer::error(503, "azci: other jobs of this repository push and fetch for too long"));
         }
-        let said = self.serviced(asked, service, input)?;
-        // GitHub allows a push by the settings of the repository when the workflow says nothing
-        if said.wrote.is_some() && !asked.person && self.rights.may_write(&["contents"]).is_none() { crate::github_api::but(Ok(said), crate::github_api::ALLOWED) } else { Ok(said) }
+        self.serviced(asked, service, input)
     }
 
     fn serviced(&self, asked: &Asked<'_>, service: &str, input: Option<File>) -> Said {

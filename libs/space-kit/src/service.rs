@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::{
     keys::{id16, SecretKeys, StoredKeys},
     people::{InviteState, People, PeopleOp, Rank, INVITE_SECS},
-    places::Kept,
+    places::{Added, Kept},
     space::{Ended, KeyNote, Space},
     uploads,
     util::{b64, conflict, corrupt, denied, hex, invalid, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, Result},
@@ -533,6 +533,39 @@ impl Service {
         Service::known(host, &stored, people)
     }
 
+    /// Deletes the keys of this device and its copies of the account and the spaces, after the device was removed from the account. It can join again with
+    /// a new code, and then gets new keys. If the function returns an error, call it again: parts that are already deleted are skipped.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` if the device is still in the account, also during a lockdown. `Conflict` if the list of the account has two different histories and no
+    /// owner has decided which one is right. Also the errors of the drive, the keyring and the disk.
+    pub fn forget_device(&self) -> Result<()> {
+        let inner = &self.inner;
+        let mut people = inner.lock();
+        people.refresh(inner.host.drive.as_ref())?;
+        if !people.is_removed(&inner.me.keys.id) {
+            return Err(denied("this device is still in the account"));
+        }
+        // If the list has two histories, the device may still be a member in the other one, so it keeps its keys until an owner has decided.
+        people.is_mended()?;
+        if people.is_forked() {
+            return Err(conflict(String::from("the list of the account, which has two histories")));
+        }
+        let host = &inner.host;
+        let entry = entry_of(&host.service);
+        let kept = host.state.join(format!("kept-{}", entry.rsplit('/').next().unwrap_or(&entry)));
+        let cache = host.cache.as_ref().map(|dir| dir.join(hex(inner.me.account.as_bytes())));
+        for folder in std::iter::once(kept).chain(cache) {
+            match std::fs::remove_dir_all(&folder) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(DriveError::Io(format!("{}: {e}", folder.display()))),
+                Ok(()) | Err(_) => {}
+            }
+        }
+        // Delete the keys last: they are needed to connect, and so to call this function again after an error.
+        host.keyring.delete(&entry).map_err(keyring)
+    }
+
     /// The connection of a device that has the keys `stored`.
     fn known(host: Host, stored: &Stored, people: People) -> Result<Service> {
         if stored.account != hex(people.account.as_bytes()) {
@@ -736,17 +769,26 @@ impl Service {
         };
         save_stored(&host, &stored)?;
         let joined = PeopleOp::Join { invite: id, keys: keys.public.clone() };
-        if let Err(e) = people.append(host.drive.as_ref(), &joined, &keys, Some(&invite)) {
-            // A drive that sends a write again can refuse the second one because the first is there.
-            let in_already = People::load(host.drive.as_ref(), Kept::default())?.is_some_and(|people| people.devices.contains_key(&keys.id));
-            if !in_already {
-                if matches!(e, DriveError::Denied { .. }) {
+        // A drive that sends a write again can refuse the second one because the first is there.
+        let is_in = || -> Result<bool> {
+            Ok(People::load(host.drive.as_ref(), Kept::default())?.is_some_and(|people| people.devices.contains_key(&keys.id)))
+        };
+        match people.say(host.drive.as_ref(), &joined, &keys, Some(&invite)) {
+            Ok(Added::Done) => {}
+            Ok(Added::Refused(why)) => {
+                if !is_in()? {
                     // drop: somebody else was a moment earlier; the refusal is the answer, also when they cannot be told
                     let _ = crate::codes::note_second_use(host.drive.as_ref(), &people, &invite);
                     // Not in, for good. The refusal is what matters, not an entry that stays.
                     let _ = host.keyring.delete(&entry_of(&host.service));
+                    return Err(why);
                 }
-                return Err(e);
+            }
+            // The drive refused the entry, or gave no answer. The keys stay: the same code goes on with them when the drive takes entries again.
+            Err(why) => {
+                if !is_in()? {
+                    return Err(why);
+                }
             }
         }
         for (space, sealed) in &package.spaces {
@@ -1560,23 +1602,32 @@ impl Inner {
         let mut waits = Ok(());
         for (key, what) in again {
             let mut people = self.people()?;
-            let mut said = Ok(());
-            if people.is_to_say_again(&what) {
-                said = people.append(self.host.drive.as_ref(), &what, &self.me.keys, None);
-            }
-            let is_done = crate::places::is_settled(&said) && !(said.is_err() && people.waits_for_another_device(&what));
-            waits = waits.and(if is_done { people.kept.forget(&key) } else { said });
+            let said = if people.is_to_say_again(&what) { people.say(self.host.drive.as_ref(), &what, &self.me.keys, None) } else { Ok(Added::Done) };
+            waits = waits.and(match said {
+                Ok(Added::Refused(why)) if people.refuses_for_now(&what) => Err(why),
+                Ok(Added::Done | Added::Refused(_)) => people.kept.forget(&key),
+                Err(why) => Err(why),
+            });
         }
         waits
     }
 
     /// Appends `what` to the people log and answers its number.
     pub(crate) fn append(&self, what: &PeopleOp, second: Option<&SecretKeys>) -> Result<u64> {
+        let (added, number) = self.say(what, second)?;
+        added.done().map(|()| number)
+    }
+
+    /// [`Inner::append`] for a caller who has to know whether the rules refused it. The number is that of the newest entry.
+    pub(crate) fn say(&self, what: &PeopleOp, second: Option<&SecretKeys>) -> Result<(Added, u64)> {
         self.say_again();
         let mut people = self.people()?;
-        people.append(self.host.drive.as_ref(), what, &self.me.keys, second)?;
-        self.remember(&people)?;
-        Ok(people.next - 1)
+        let added = people.say(self.host.drive.as_ref(), what, &self.me.keys, second)?;
+        match added {
+            Added::Done => self.remember(&people)?,
+            Added::Refused(_) => {}
+        }
+        Ok((added, people.next - 1))
     }
 
     fn invite(

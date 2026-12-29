@@ -288,25 +288,23 @@ fn a_request_that_the_memory_does_not_answer_has_a_thread_and_the_connection_com
 #[test]
 fn more_requests_that_need_a_thread_than_allowed_get_a_503_and_pages_from_memory_go_on() {
     let bed = bed(Limits { requests: 1, ..Limits::default() });
-    // A head that is announced longer than it is keeps nobody; a request with a body that does not come holds the one thread.
-    let mut holder = bed.connect();
-    holder.write_all(format!("GET /static/a.css HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 5\r\n\r\n").as_bytes()).unwrap();
-    // It is answered, and its thread reads what else comes for a second.
+    // A request with a body that does not come holds the one thread: it is answered, and its thread reads for a second what else comes. On a machine with
+    // much to do that second can be over before the next request is looked at, so both are asked again until they meet.
     let mut refused = String::new();
-    for _ in 0..20 {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !refused.starts_with("HTTP/1.1 503") && Instant::now() < until {
+        let mut holder = bed.connect();
+        holder.write_all(format!("GET /static/a.css HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 5\r\n\r\n").as_bytes()).unwrap();
+        let _ = holder.read(&mut [0u8; 12]);
         let mut stream = bed.connect();
         stream.write_all(format!("GET /static/b.js HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
         refused.clear();
         let _ = stream.read_to_string(&mut refused);
-        if refused.starts_with("HTTP/1.1 503") {
-            break;
-        }
     }
     assert!(refused.starts_with("HTTP/1.1 503") && refused.contains("its setting busy-requests"), "{refused}");
     let mut stream = bed.connect();
     stream.write_all(&request("/a")).unwrap();
     assert_eq!(answer(&mut stream).1, 5);
-    drop(holder);
     bed.finish();
 }
 
@@ -627,6 +625,25 @@ fn a_client_of_http_2_that_goes_silent_in_the_middle_of_its_headers_is_dropped()
     let began = Instant::now();
     let _ = stream.read_to_end(&mut rest);
     assert!(began.elapsed() < Duration::from_secs(15), "{:?}", began.elapsed());
+    bed.finish();
+}
+
+/// No room for an answer at first, and then one byte of it now and then: each byte is progress, and the page would be held for weeks.
+#[test]
+fn a_client_of_http_2_that_makes_room_byte_by_byte_is_dropped() {
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let bed = start(Limits { write_seconds: 1, read_seconds: 600, keep_alive_seconds: 600, ..Limits::default() }, Some(&made));
+    let mut client = Sealer::speaking(&bed, &made, b"h2");
+    let first = [crate::h2::PREFACE.to_vec(), frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]), frame(1, 4 | 1, 1, &asking("GET", "/large", &[]))].concat();
+    let sealed = client.seal(&first);
+    client.sock.write_all(&sealed).unwrap();
+    let began = Instant::now();
+    while bed.watch.open() > 0 && began.elapsed() < Duration::from_secs(15) {
+        let more = client.seal(&frame(8, 0, 1, &1u32.to_be_bytes()));
+        let _ = client.sock.write_all(&more);
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     bed.finish();
 }
 

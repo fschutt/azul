@@ -36,10 +36,25 @@ fn the_file_is_kept_and_one_that_cannot_be_read_is_an_error_and_stays() {
     save(dir.path(), &file).unwrap();
     assert_eq!(load(dir.path()), Ok(Some(file.clone())));
     assert_eq!(file.me(), Some(("person-2".to_string(), Role::Admin)));
-    assert_eq!(TeamFile { ended: true, ..file }.me(), None);
+    for standing in [Standing::Closed, Standing::Out] {
+        assert_eq!(TeamFile { standing, ..file.clone() }.me(), None);
+    }
     for text in ["", "{}", "[1]"] {
         std::fs::write(dir.path().join(FILE), text).unwrap();
         assert_eq!(load(dir.path()).unwrap_err().key, "azworkspace-team-not-read", "{text}");
         assert!(dir.path().join(FILE).exists());
     }
+}
+
+#[test]
+fn a_file_that_does_not_say_how_the_person_stands_is_not_read() {
+    let dir = azul_storage::testing::TempDir::new("team-file-standing");
+    let file = shared();
+    save(dir.path(), &file).unwrap();
+    assert_eq!(load(dir.path()).unwrap(), Some(file));
+    let path = dir.path().join(FILE);
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(value.as_object_mut().unwrap().remove("standing").is_some());
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    assert_eq!(load(dir.path()).unwrap_err().key, "azworkspace-team-not-read");
 }

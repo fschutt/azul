@@ -66,6 +66,26 @@ fn a_machine_alone_keeps_what_it_signed_and_nothing_else() {
 }
 
 #[test]
+fn every_reader_refuses_a_home_that_a_job_can_write_to() {
+    let folder = crate::mesh::net::scratch_home("approved-place");
+    // the same record beside a checkout and in one: a job in the checkout could put an older one back, with its number
+    std::fs::create_dir_all(folder.join("site/.git/objects")).unwrap();
+    std::fs::create_dir_all(folder.join("site/.git/refs")).unwrap();
+    std::fs::write(folder.join("site/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let line = approval(SITE, "a.example");
+    for (at, counts) in [("beside", true), ("site/home", false)] {
+        let (store, home) = (Store { root: folder.join("store") }, Home::at(folder.join(at)));
+        assert_eq!(keep(&store, &home, SITE, None, Some(&line)), Ok(Kept::Here));
+        let found = find_at(&home, &|| Ok(home.clone()), SITE);
+        if counts {
+            assert_eq!(found, Ok(Some(line.clone())));
+        } else {
+            assert!(is_shut(found, |fault| matches!(fault, Fault::System(why) if why.contains("in a checkout"))), "{at}");
+        }
+    }
+}
+
+#[test]
 fn the_record_of_another_machine_does_not_count() {
     let ((_one, store, here), (_two, _, there)) = (alone("here"), alone("there"));
     assert_eq!(keep(&store, &there, SITE, None, Some(&approval(SITE, "evil.example"))), Ok(Kept::Here));

@@ -60,7 +60,7 @@ for WTAG in "$LATEST" v46.0.3; do
               "-W threads=y,shared-memory=y,unknown-imports-trap=y,max-wasm-stack=268435456"; do
     r="$(python3 -I "$HERE/engine-run.py" wasmtime "$T/cmd-version.json" 1 "wasmtime $WTAG --version [$opts]" "${KV[@]}" wasmtime="$WT" wtopts="$opts")"
     echo "$r" | cut -c1-420
-    if echo "$r" | grep -q 'exit 0'; then WTOK="$opts"; break; fi
+    if grep -q 'exit 0' <<< "$r"; then WTOK="$opts"; break; fi
   done
   [ -n "$WTOK" ] && break
 done

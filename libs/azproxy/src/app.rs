@@ -36,10 +36,11 @@ use azrun::{
 use crate::{
     answers::Answers,
     app_jobs::{self, JobState},
+    coming::Coming,
     config::{Config, NetworkPages, DEFAULT_ROOT},
     edge::At,
     firstrun,
-    http,
+    http::{self, HostSaid},
     kept::{
         self,
         ask::Ask,
@@ -68,7 +69,7 @@ use crate::{
     server::{Mode, Shared, Stands, WhoseApp, Wire},
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site, SiteFile},
-    sites::{Route, Sites},
+    sites::{Caller, Route, Sites},
     store::Store,
     traffic::{Fault, Way},
 };
@@ -151,7 +152,7 @@ pub(crate) fn standing(shared: &Shared, now: u64) -> Vec<(Arc<Site>, Stands)> {
 
 /// External DB credentials/URLs are never auto-generated; they must be set: `azproxy set --site HOST --secret NAME --network NAME`.
 pub(crate) fn is_external_db_secret(name: &str) -> bool {
-    matches!(name, "DB_URL" | "DB_TOKEN" | "DB_PASSWORD" | "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
+    crate::takeaway::is_database_password(name)
 }
 
 /// Why an app does not get its secrets.
@@ -939,7 +940,7 @@ impl App for OwnApp {
             Asks::Version(version) => Some(version),
             Asks::Nobody => return Answer::default(),
         };
-        let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None, ahead: None, patient: false };
+        let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), pause: Duration::ZERO, add_headers: &added, error_page: None, ahead: None, patient: false };
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
         let missed = missed(&self.shared);
         let began = Instant::now();
@@ -1068,7 +1069,7 @@ fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, s
 /// redirected; a path of `preview_only` is one for a visitor with a preview link only). `None` for everything else, which the proxy
 /// answers as it always did.
 #[must_use]
-pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>, address: Option<IpAddr>, now: u64) -> Option<Claim> {
+pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>, address: Option<IpAddr>, local: Option<IpAddr>, now: u64) -> Option<Claim> {
     if matches!(mode, Mode::Redirect { .. }) {
         return None;
     }
@@ -1087,7 +1088,16 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     if doubled {
         request.target = format!("/{}", request.target.trim_start_matches('/'));
     }
-    let host = request.header("Host")?.split(':').next()?.to_ascii_lowercase();
+    // The app receives the header unchanged, so the whole value is judged: a browser that follows `https://site.example:@evil.example/` goes to
+    // evil.example. A request with two Host headers gets a 400 from the listener, because the app might use the other one.
+    let mut hosts = request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("host"));
+    let (Some((_, header)), None) = (hosts.next(), hosts.next()) else { return None };
+    let said = http::host_said(header)?;
+    let host = match &said {
+        HostSaid::Name(name) => name.clone(),
+        HostSaid::Address(IpAddr::V4(address)) => address.to_string(),
+        HostSaid::Address(IpAddr::V6(address)) => format!("[{address}]"),
+    };
     let shared = match mode {
         Mode::Tls { .. } => {
             let name = server_name?;
@@ -1097,8 +1107,9 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
             sites.get(name)?
         }
         _ => match sites.route_plain(Some(host.as_str())) {
-            Route::Site(shared) => shared,
-            _ => return None,
+            Route::Site(shared) if sites.asks_app(&said, local, Caller::of(address, head)) => shared,
+            // The listener gives the page for a foreign name then.
+            Route::Site(_) | Route::Nobody | Route::Foreign => return None,
         },
     };
     // The path as the proxy reads it for a file, decoded and made plain: the request is asked as a GET for that (a head, as `read_head`
@@ -1169,12 +1180,12 @@ fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: i
 /// The wire seen from the two sides of the relay, one after the other: the reader and the writer both borrow it for the length of one call.
 struct WireReader<'a, 'b> {
     wire: &'a RefCell<&'b mut Wire>,
-    seconds: u64,
+    coming: Coming,
 }
 
 impl Read for WireReader<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.wire.borrow_mut().read_by(buf, Instant::now() + Duration::from_secs(self.seconds))
+        self.coming.read(&mut self.wire.borrow_mut(), buf)
     }
 }
 
@@ -1256,9 +1267,9 @@ enum Next {
 }
 
 /// Passes the request of a claim to the runner and writes the answer. `rest` is what the client sent after the head (the start of its body),
-/// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one of the claim. Returns whether
+/// `coming` how long the proxy waits for the rest. The version that answers is the one of the claim. Returns whether
 /// the answer came to its end: the connection of one that did not is broken off.
-pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) -> bool {
+pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, coming: Coming, now: u64) -> bool {
     claim.shared.touch(now);
     let started = Instant::now();
     // Who may see it is asked here, where the request is passed on, about the very request that the app gets.
@@ -1300,7 +1311,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     }
     if claim.shared.kept.is_down() || is_away(&claim.shared) {
         let cell = RefCell::new(&mut *wire);
-        let sent = Sent::unasked(&claim.request, secure, &mut Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
+        let sent = Sent::unasked(&claim.request, secure, &mut Cursor::new(rest).chain(WireReader { wire: &cell, coming }));
         return refuse(in_outage(claim, &site, head, private, secure, &sent, &|| ask_limits(At::App), now), Way::Cache, wire);
     }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
@@ -1387,13 +1398,14 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         https: secure,
         body_cap: run.limits.body_mb.saturating_mul(1024 * 1024),
         wait: Duration::from_secs(run.limits.request_seconds.saturating_add(5)),
+        pause: coming.pause(),
         add_headers: &added,
         error_page: page.as_deref(),
         ahead: None,
         patient: false,
     };
     let cell = RefCell::new(&mut *wire);
-    let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
+    let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, coming }));
     let mut writer = numbers::look::Look::new(WireWriter { wire: &cell }, started);
     let mut outlet = outage::Outlet::new(&mut writer, &claim.request, &added, || missed(&claim.shared));
     let Ran { relayed, same } = match (next, asks) {

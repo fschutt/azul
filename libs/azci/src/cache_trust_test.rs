@@ -932,7 +932,7 @@ fn a_trust_with_a_signer_process_gets_its_entries_signed_there_and_holds_no_key_
     let keys = signing.verify_keys();
     let served = socket.clone();
     std::thread::spawn(move || {
-        let _ = crate::cache_signer::serve(&served, &signing);
+        let _ = crate::cache_signer::serve(&served, &signing, crate::cache_signer::Askers::SameUser);
     });
     for _ in 0..200 {
         if socket.exists() {

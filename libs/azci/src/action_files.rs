@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 
-use crate::{fsio, step_place};
+use crate::step_read::{self, Stands};
 
 /// The files, below the folder of the job. The first three are the ones that the wrapper of a `run` step names.
 pub static OUTPUT: &str = ".azci-github-output";
@@ -79,16 +79,14 @@ pub fn pairs(text: &str) -> Result<Vec<(String, String)>, String> {
 
 /// The text of a file that a step wrote, and the file is taken away: the next step starts with none. Empty when there is none.
 pub fn take(work: &Path, file: &str) -> Result<String, String> {
-    if let Some(link) = step_place::link_on_the_way(work, file) {
-        return Err(format!("{} is a link", link.strip_prefix(work).unwrap_or(&link).display()));
-    }
-    let path = work.join(file);
-    if fs::symlink_metadata(&path).is_err() {
-        return Ok(String::new());
-    }
-    let text = fsio::read_text_capped_as(&path, file, MOST_BYTES);
-    let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
-    gone.map_err(|e| format!("{file}: {e}"))?;
+    let text = match step_read::below(work, file) {
+        Ok(Stands::Nothing) => return Ok(String::new()),
+        Ok(Stands::File(open)) => open.text(MOST_BYTES),
+        Ok(Stands::Folder(_) | Stands::Other(_)) => Err(format!("{file}: not a regular file")),
+        Ok(Stands::Link(_)) => Err(format!("{file} is a link")),
+        Err(why) => Err(why),
+    };
+    step_read::remove_below(work, file)?;
     text
 }
 

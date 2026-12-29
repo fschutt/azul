@@ -167,6 +167,38 @@ pub fn plain_lines(text: &str) -> String {
     text.chars().filter(|c| *c == '\n' || *c == '\t' || !(c.is_control() || crate::mesh::is_bidi(*c))).collect()
 }
 
+/// The kind of a host key, as `ssh-keyscan -t` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyKind {
+    Ed25519,
+    Ecdsa,
+    Rsa,
+}
+
+impl KeyKind {
+    /// Every kind, the best one first.
+    pub const ALL: [KeyKind; 3] = [KeyKind::Ed25519, KeyKind::Ecdsa, KeyKind::Rsa];
+
+    /// The kind of the algorithm in a line of `known_hosts`; `None` for one that is not asked for.
+    #[must_use]
+    pub fn of(algorithm: &str) -> Option<KeyKind> {
+        match algorithm {
+            "ssh-ed25519" => Some(KeyKind::Ed25519),
+            "ssh-rsa" => Some(KeyKind::Rsa),
+            name if name.starts_with("ecdsa-") => Some(KeyKind::Ecdsa),
+            _ => None,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            KeyKind::Ed25519 => "ed25519",
+            KeyKind::Ecdsa => "ecdsa",
+            KeyKind::Rsa => "rsa",
+        }
+    }
+}
+
 /// Runs commands on a server and reads its host key.
 pub trait SshTransport: Send + Sync {
     /// The host key `host:port` shows.
@@ -183,6 +215,18 @@ pub trait SshTransport: Send + Sync {
     /// As [`SshTransport::scan_host_key`].
     fn scan_host_keys(&self, host: &str, port: u16) -> Outcome<Vec<HostKey>> {
         self.scan_host_key(host, port).map(|key| vec![key])
+    }
+
+    /// The keys of these kinds that the server shows; none when it answers and has no key of them. Each kind costs a connection on which nobody
+    /// signs in, and a server counts those against the address they come from (`PerSourcePenalties` of OpenSSH 9.8) until it hangs up on it.
+    /// A transport that cannot ask for less reads every key.
+    ///
+    /// # Errors
+    ///
+    /// As [`SshTransport::scan_host_key`].
+    fn scan_host_keys_of(&self, host: &str, port: u16, kinds: &[KeyKind]) -> Outcome<Vec<HostKey>> {
+        let _ = kinds;
+        self.scan_host_keys(host, port)
     }
 
     /// Runs `script` (the text goes to the standard input of `sh -s`) on the server, for at most
@@ -531,6 +575,10 @@ impl SshTransport for PolicySsh {
         self.ssh.scan_host_keys(host, port)
     }
 
+    fn scan_host_keys_of(&self, host: &str, port: u16, kinds: &[KeyKind]) -> Outcome<Vec<HostKey>> {
+        self.ssh.scan_host_keys_of(host, port, kinds)
+    }
+
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         self.ssh.run_with(target, script, timeout, Some(&self.kex), &[])
     }
@@ -547,6 +595,11 @@ impl SshTransport for OpenSsh {
     }
 
     fn scan_host_keys(&self, host: &str, port: u16) -> Outcome<Vec<HostKey>> {
+        let keys = self.scan_host_keys_of(host, port, &KeyKind::ALL)?;
+        if keys.is_empty() { Err(Words::new("azworkspace-ssh-unreachable").arg("host", host).arg("port", port)) } else { Ok(keys) }
+    }
+
+    fn scan_host_keys_of(&self, host: &str, port: u16, kinds: &[KeyKind]) -> Outcome<Vec<HostKey>> {
         if !valid_host(host, &self.limits) {
             return Err(Words::new("azworkspace-ssh-host-invalid"));
         }
@@ -556,7 +609,7 @@ impl SshTransport for OpenSsh {
             "-p".to_string(),
             port.to_string(),
             "-t".to_string(),
-            "ed25519,ecdsa,rsa".to_string(),
+            kinds.iter().map(|kind| kind.word()).collect::<Vec<_>>().join(","),
             host.to_string(),
         ];
         let unreachable = || Words::new("azworkspace-ssh-unreachable").arg("host", host).arg("port", port);
@@ -576,13 +629,10 @@ impl SshTransport for OpenSsh {
                 Some(HostKey { line: line.to_string(), algorithm, fingerprint })
             })
             .collect();
-        let rank = |k: &HostKey| match k.algorithm.as_str() {
-            "ssh-ed25519" => 0,
-            a if a.starts_with("ecdsa-") => 1,
-            _ => 2,
-        };
-        keys.sort_by_key(rank);
-        if keys.is_empty() { Err(unreachable()) } else { Ok(keys) }
+        keys.sort_by_key(|key| KeyKind::ALL.iter().position(|kind| KeyKind::of(&key.algorithm) == Some(*kind)).unwrap_or(KeyKind::ALL.len()));
+        // The line with the greeting of the server (on the standard error, in older programs on the output) says that it is there.
+        let greeted = [text.as_ref(), String::from_utf8_lossy(&raw.stderr).as_ref()].iter().any(|said| said.contains("SSH-2.0"));
+        if keys.is_empty() && !greeted { Err(unreachable()) } else { Ok(keys) }
     }
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
@@ -599,6 +649,14 @@ impl SshTransport for OpenSsh {
 impl SshTransport for Box<dyn SshTransport> {
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
         (**self).scan_host_key(host, port)
+    }
+
+    fn scan_host_keys(&self, host: &str, port: u16) -> Outcome<Vec<HostKey>> {
+        (**self).scan_host_keys(host, port)
+    }
+
+    fn scan_host_keys_of(&self, host: &str, port: u16, kinds: &[KeyKind]) -> Outcome<Vec<HostKey>> {
+        (**self).scan_host_keys_of(host, port, kinds)
     }
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
@@ -620,32 +678,43 @@ pub fn known_host_name(host: &str, port: u16) -> String {
     }
 }
 
+/// The size limit for a `known_hosts` file.
+const KNOWN_HOSTS_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Reads the `known_hosts` file. A missing file gives an empty text. If reading fails, the caller has to stop: treating it as empty would
+/// make every known server look new and would overwrite the stored keys.
+fn known_hosts_text(known_hosts: &Path) -> Outcome<String> {
+    crate::known::text_of(known_hosts, KNOWN_HOSTS_BYTES)
+        .or_empty(String::new())
+        .map_err(|why| Words::new("azworkspace-ssh-known-hosts-unread").arg("file", known_hosts.display()).arg("why", why))
+}
+
 /// The lines pinned for `host:port` in the `known_hosts` file (none when there is no file or no
 /// line for the host).
-fn pinned_lines(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
+fn pinned_lines(known_hosts: &Path, host: &str, port: u16) -> Outcome<Vec<String>> {
     let name = known_host_name(host, port);
-    let Ok(text) = fs::read_to_string(known_hosts) else {
-        return Vec::new();
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|line| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|h| h == name)))
-        .map(str::to_string)
-        .collect()
+    let of_host = |line: &&str| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|h| h == name));
+    Ok(known_hosts_text(known_hosts)?.lines().map(str::trim).filter(of_host).map(str::to_string).collect())
 }
 
 /// The fingerprints pinned for `host:port` in the `known_hosts` file (none when there is no file
 /// or no line for the host).
-#[must_use]
-pub fn pinned_fingerprints(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
-    pinned_lines(known_hosts, host, port).iter().filter_map(|line| fingerprint_of_line(line).ok()).collect()
+///
+/// # Errors
+///
+/// `azworkspace-ssh-known-hosts-unread` when the file is there and cannot be read.
+pub fn pinned_fingerprints(known_hosts: &Path, host: &str, port: u16) -> Outcome<Vec<String>> {
+    Ok(pinned_lines(known_hosts, host, port)?.iter().filter_map(|line| fingerprint_of_line(line).ok()).collect())
 }
 
 /// The public key blobs pinned for `host:port` in the `known_hosts` file: what a transport that
 /// checks the host key itself compares the server's key with, byte for byte.
-#[must_use]
-pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Vec<Vec<u8>> {
-    pinned_lines(known_hosts, host, port).iter().filter_map(|line| blob_of_line(line).ok()).collect()
+///
+/// # Errors
+///
+/// As [`pinned_fingerprints`].
+pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Outcome<Vec<Vec<u8>>> {
+    Ok(pinned_lines(known_hosts, host, port)?.iter().filter_map(|line| blob_of_line(line).ok()).collect())
 }
 
 /// Writes the key the user confirmed into the workspace's `known_hosts` (once: the same line is
@@ -653,10 +722,11 @@ pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Vec<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// `azworkspace-ssh-key-write-failed` when the file cannot be written.
+/// `azworkspace-ssh-key-write-failed` when the file cannot be written, `azworkspace-ssh-known-hosts-unread` when it cannot be read. The file is left
+/// unchanged in both cases.
 pub fn pin(known_hosts: &Path, key: &HostKey) -> Outcome<()> {
     let failed = || Words::new("azworkspace-ssh-key-write-failed").arg("folder", known_hosts.display());
-    let mut text = fs::read_to_string(known_hosts).unwrap_or_default();
+    let mut text = known_hosts_text(known_hosts)?;
     if text.lines().any(|l| l.trim() == key.line.trim()) {
         return Ok(());
     }
@@ -675,10 +745,11 @@ pub fn pin(known_hosts: &Path, key: &HostKey) -> Outcome<()> {
 ///
 /// # Errors
 ///
-/// `azworkspace-ssh-key-write-failed` when the file cannot be written.
+/// `azworkspace-ssh-key-write-failed` when the file cannot be written, `azworkspace-ssh-known-hosts-unread` when it cannot be read. The file is left
+/// unchanged in both cases.
 pub fn unpin(known_hosts: &Path, host: &str, port: u16) -> Outcome<()> {
     let name = known_host_name(host, port);
-    let Ok(text) = fs::read_to_string(known_hosts) else { return Ok(()) };
+    let text = known_hosts_text(known_hosts)?;
     let of_host = |line: &str| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|one| one == name));
     if !text.lines().any(of_host) {
         return Ok(());
@@ -702,14 +773,20 @@ pub enum HostTrust {
     Changed { pinned: Vec<String>, seen: HostKey },
 }
 
-/// Reads the server's key and compares it with `known_hosts`.
+/// Reads the server's key and compares it with `known_hosts`. A server with a confirmed key is asked for keys of that kind alone, and
+/// for all of them only when it has none: only a new server, or one with other keys, costs a connection for each kind.
 ///
 /// # Errors
 ///
-/// The server cannot be reached or shows no key.
+/// The server cannot be reached or shows no key, or `known_hosts` cannot be read.
 pub fn check_host_key(ssh: &dyn SshTransport, known_hosts: &Path, host: &str, port: u16) -> Outcome<HostTrust> {
-    let mut shown = ssh.scan_host_keys(host, port)?;
-    let pinned = pinned_fingerprints(known_hosts, host, port);
+    let lines = pinned_lines(known_hosts, host, port)?;
+    let pinned: Vec<String> = lines.iter().filter_map(|line| fingerprint_of_line(line).ok()).collect();
+    let kinds: Vec<KeyKind> = KeyKind::ALL.into_iter().filter(|kind| lines.iter().any(|line| line.split_whitespace().nth(1).and_then(KeyKind::of) == Some(*kind))).collect();
+    let mut shown = if kinds.is_empty() { Vec::new() } else { ssh.scan_host_keys_of(host, port, &kinds)? };
+    if shown.is_empty() {
+        shown = ssh.scan_host_keys(host, port)?;
+    }
     // the person may have confirmed a key that is not the best one the server has
     if let Some(at) = shown.iter().position(|key| pinned.contains(&key.fingerprint)) {
         return Ok(HostTrust::Pinned { fingerprint: shown.swap_remove(at).fingerprint });

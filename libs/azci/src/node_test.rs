@@ -279,7 +279,7 @@ fn a_host_key_that_was_confirmed_in_the_store_is_the_only_one_ssh_takes() {
     // no file, and a file with other hosts or the same host on another port: the rule of the user's own file
     let open = Node::load(&store, "web1").unwrap();
     assert_eq!(open.pins, None);
-    assert!(has(&args_of(&open.ssh("true")), "StrictHostKeyChecking=accept-new"));
+    assert!(has(&args_of(&open.ssh("true")), "StrictHostKeyChecking=yes"));
     fs::write(root.join("known_hosts"), "web1.example ssh-ed25519 AAAA\n[other]:2222 ssh-ed25519 AAAA\n").unwrap();
     assert_eq!(Node::load(&store, "web1").unwrap().pins, None);
 

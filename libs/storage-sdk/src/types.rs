@@ -46,6 +46,8 @@ pub enum SyncErrorKind {
     InvalidConfig,
     /// Someone else changed it, or it exists and was not to be replaced.
     Conflict,
+    /// A file that another one names is still on its way to the drive. Try again later.
+    NotArrived,
     /// What came back is not what was stored.
     Corrupt,
     /// The call was told to stop.

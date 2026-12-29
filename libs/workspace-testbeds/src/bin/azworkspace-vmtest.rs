@@ -32,7 +32,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{Env, Program, Run, Time, NETWORK, SYSTEM};
+use azlin_run_program::{Env, Program, Time, NETWORK, SYSTEM};
 use azworkspace_core::{
     admin_model::Install,
     checks::Level,
@@ -287,7 +287,7 @@ fn download_local(list: &[ServerBinary], triple: &str, dir: &Path) -> Result<Vec
         let words = ["-fsSL", "--retry", "3", "--max-time", "900", "-o"].map(OsStr::new).into_iter().chain([path.as_os_str(), OsStr::new(&binary.url)]);
         // four tries of 15 minutes
         let limit = Time::AtMost(Duration::from_secs(4 * 900 + 60));
-        let ran = Run::new(Program::on_path("curl"), words, Env::ours(&[SYSTEM, NETWORK]), limit).run().map_err(|e| e.to_string())?;
+        let ran = azlin_run_program::Run::new(Program::on_path("curl"), words, Env::ours(&[SYSTEM, NETWORK]), limit).run().map_err(|e| e.to_string())?;
         if !ran.went_well() {
             return Err(format!("the download of {}: curl {}: {}", binary.url, ran.end, ran.err.text().trim()));
         }

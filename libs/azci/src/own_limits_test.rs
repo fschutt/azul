@@ -24,6 +24,16 @@ fn a_setting_names_some_limits_and_a_machine_gives_no_more_than_it_has() {
 }
 
 #[test]
+fn a_job_that_gets_less_than_it_asks_for_is_told_so_at_its_start() {
+    let line = Limits::small().with("cpus=6 memory=7168 disk=14336 minutes=240").unwrap();
+    let on = |cpus, memory| line.beside(line.at_least(Limits::small()).within(Limits::most(cpus, memory)));
+    assert_eq!(on(8, 16_000), Size::AsAsked);
+    assert_eq!(on(4, 16_000), Size::Less(vec![Less { what: What::Cpus, asked: 6, got: 3 }]));
+    let told = on(2, 4_000).at_the_start().unwrap();
+    assert!(told.ends_with("It gets: cpus 1 instead of 6, memory 2000 instead of 7168 MB"), "{told}");
+}
+
+#[test]
 fn the_slice_has_half_of_the_memory_and_gives_way() {
     let text = slice_text(16_000, 8);
     for line in ["MemoryMax=8000M", "MemorySwapMax=0", "CPUQuota=600%", "CPUWeight=20", "IOWeight=20"] {
@@ -37,19 +47,39 @@ fn a_box_waits_for_room_and_an_azci_that_is_gone_holds_none() {
     let base = folder("room");
     let half = memory_mb().unwrap() / 2;
     let some = |part: u64| Limits { memory: half * part / 10, ..Limits::small() };
-    let first = room(&base, "one", some(6), &|| false, &mut |_| {}).unwrap();
-    let second = room(&base, "two", some(4), &|| false, &mut |_| {}).unwrap();
+    let first = room(&base, "one", some(6), For::Person, &|| false, &mut |_| {}).unwrap();
+    let second = room(&base, "two", some(4), For::Person, &|| false, &mut |_| {}).unwrap();
     let mut said = Vec::new();
-    let why = room(&base, "three", some(1), &|| true, &mut |line| said.push(line.to_string())).err().unwrap();
+    let why = room(&base, "three", some(1), For::Person, &|| true, &mut |line| said.push(line.to_string())).err().unwrap();
     assert_eq!(why, NoBox::Cancelled);
     drop(second);
-    let third = room(&base, "three", some(1), &|| true, &mut |_| {}).unwrap();
+    let third = room(&base, "three", some(1), For::Person, &|| true, &mut |_| {}).unwrap();
     drop((first, third));
     // a file that nobody holds, of an azci that was killed
     fs::write(base.join("gone.wants"), half.to_string()).unwrap();
     // one box alone starts also when it wants everything
-    drop(room(&base, "four", some(10), &|| true, &mut |_| {}).unwrap());
+    drop(room(&base, "four", some(10), For::Person, &|| true, &mut |_| {}).unwrap());
     assert!(!base.join("gone.wants").exists() && !base.join("four.wants").exists());
+}
+
+#[test]
+fn a_job_of_another_member_leaves_the_last_place_and_does_not_wait_for_ever() {
+    let base = folder("member-room");
+    let small = Limits::small().memory;
+    let member = For::Member { wait: std::time::Duration::ZERO };
+    let ask = |name: &str, all: u64, whom: For| room_in(all, &base, name, small, whom, std::time::Duration::from_millis(1), &|| false, &mut |_| {});
+    // one place: it is the person's, also while nobody has it
+    assert_eq!(ask("sent", small, member).err(), Some(NoBox::LastIsThePersons { all: small, needs: 2 * small }));
+    drop(ask("own", small, For::Person).unwrap());
+    // two places: the second one stays free beside a job of a member, and is there for the person at once
+    let sent = ask("sent", 2 * small, member).unwrap();
+    assert_eq!(ask("more", 2 * small, member).err(), Some(NoBox::NoMemoryFor { minutes: 0 }));
+    let own = ask("own", 2 * small, For::Person).unwrap();
+    drop(sent);
+    // the person's job has one, and the other one is still not for a member
+    assert_eq!(ask("sent", 2 * small, member).err(), Some(NoBox::NoMemoryFor { minutes: 0 }));
+    drop(own);
+    drop(ask("sent", 2 * small, member).unwrap());
 }
 
 #[test]

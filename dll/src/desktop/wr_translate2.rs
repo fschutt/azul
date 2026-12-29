@@ -51,7 +51,10 @@ pub use webrender::{
     Renderer as WrRenderer,
 };
 
-use crate::{desktop::shell2::common::debug_server::LogCategory, log_debug, log_info};
+use crate::{
+    desktop::shell2::common::{debug_server::LogCategory, window_target::WindowTarget},
+    log_debug, log_info,
+};
 
 /// Asynchronous hit tester that can be in "requested" or "resolved" state
 pub enum AsyncHitTester {
@@ -4004,29 +4007,22 @@ fn renew_gl_textures<'a>(layout_window: &LayoutWindow, images: impl Iterator<Ite
 
 /// Run changed GL render callbacks (`LayoutWindow::prepare_frame_gl`) before resource registration
 /// or translation; returns `true` if any display list was rebuilt.
+///
+/// The window's framebuffer is bound again when the callbacks are done, whatever they left bound
+/// ([`WindowTarget`]).
 #[must_use]
-fn prepare_frame_content_gl(
+pub(crate) fn prepare_frame_content_gl(
     layout_window: &mut LayoutWindow,
     gl_context: &azul_core::gl::OptionGlContextPtr,
 ) -> bool {
+    let Some(gl) = gl_context.as_ref() else {
+        return layout_window.prepare_frame_gl(gl_context);
+    };
     // The window's own context is current here: what its handles put down can go.
-    if let Some(gl) = gl_context.as_ref() {
-        gl.delete_discarded();
-    }
+    gl.delete_discarded();
+    let target = WindowTarget::save(gl);
     let lists_rebuilt = layout_window.prepare_frame_gl(gl_context);
-
-    // Flush callback GL commands and reset GL bindings before WebRender samples the textures.
-    #[cfg(feature = "gl_context_loader")]
-    if let Some(gl) = gl_context.as_ref() {
-        use gl_context_loader::gl;
-        gl.flush();
-        gl.bind_framebuffer(gl::FRAMEBUFFER, 0);
-        gl.bind_texture(gl::TEXTURE_2D, 0);
-        gl.bind_renderbuffer(gl::RENDERBUFFER, 0);
-        gl.disable(gl::FRAMEBUFFER_SRGB);
-        gl.disable(gl::MULTISAMPLE);
-        gl.use_program(0);
-    }
+    target.restore(gl);
     lists_rebuilt
 }
 

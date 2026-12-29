@@ -29,6 +29,7 @@
 //! `ci_net` (the members a workflow run spreads over), `exec` (the runner
 //! behind a seam), `serve` (the serving machine), `client` (this machine's side), `cli` (the words), `limits` (every cap).
 
+pub mod alert_net;
 pub mod approved;
 pub mod blobs;
 pub mod ci_net;
@@ -64,6 +65,15 @@ pub mod util;
 #[cfg(test)]
 pub(crate) fn scratch(name: &str) -> crate::scratch::Scratch {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-mesh-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    crate::scratch::Scratch::new(path)
+}
+
+/// A folder for the home of a machine that is asked for approvals. It lies outside of this checkout: azci reads no approval from a home in one.
+#[cfg(test)]
+pub(crate) fn scratch_home(name: &str) -> crate::scratch::Scratch {
+    let path = std::env::temp_dir().join(format!("azci-mesh-home-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
     crate::scratch::Scratch::new(path)

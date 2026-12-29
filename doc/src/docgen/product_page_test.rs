@@ -544,14 +544,14 @@ fn the_headlines_are_checked_against_the_site_map_and_for_their_keys() {
 
 /// The one-liner that installs azci and the one that installs azproxy: each program has its own host, with
 /// `install.sh` for bash and `install.ps1` for PowerShell.
-const AZCI_ONE_LINER: &str = "curl -fsSL ci.azlin.io/install.sh | bash";
-const AZCI_POWERSHELL: &str = "irm ci.azlin.io/install.ps1 | iex";
-const AZPROXY_ONE_LINER: &str = "curl -fsSL proxy.azlin.io/install.sh | bash";
-const AZPROXY_POWERSHELL: &str = "irm proxy.azlin.io/install.ps1 | iex";
+const AZCI_ONE_LINER: &str = "curl -fsSL https://ci.azlin.io/install.sh | bash";
+const AZCI_POWERSHELL: &str = "irm https://ci.azlin.io/install.ps1 | iex";
+const AZPROXY_ONE_LINER: &str = "curl -fsSL https://proxy.azlin.io/install.sh | bash";
+const AZPROXY_POWERSHELL: &str = "irm https://proxy.azlin.io/install.ps1 | iex";
 
 /// The read-first form: download the script, look at it, run it.
-const AZCI_READ_FIRST: [&str; 3] = ["curl -fsSLo install.sh ci.azlin.io/install.sh", "less install.sh", "bash install.sh"];
-const AZPROXY_READ_FIRST: [&str; 3] = ["curl -fsSLo install.sh proxy.azlin.io/install.sh", "less install.sh", "bash install.sh"];
+const AZCI_READ_FIRST: [&str; 3] = ["curl -fsSLo install.sh https://ci.azlin.io/install.sh", "less install.sh", "bash install.sh"];
+const AZPROXY_READ_FIRST: [&str; 3] = ["curl -fsSLo install.sh https://proxy.azlin.io/install.sh", "less install.sh", "bash install.sh"];
 
 /// Every command line of the install that a page of WASM CI or Page Proxy shows, besides the program names the docs and pages already name.
 const INSTALL_LINES: [&str; 10] = [

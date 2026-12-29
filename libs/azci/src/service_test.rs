@@ -31,6 +31,18 @@ fn a_systemd_unit_runs_the_program_in_the_folder_and_keeps_it_running() {
 }
 
 #[test]
+fn a_service_gets_no_new_rights_and_makes_no_namespace_unless_it_makes_boxes() {
+    let mut u = unit();
+    let text = unit_text(Manager::Systemd, &u);
+    for line in ["NoNewPrivileges=yes", "SystemCallArchitectures=native", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK", "RestrictNamespaces=yes"] {
+        assert!(text.split_once("[Service]\n").unwrap().1.lines().any(|there| there == line), "{line}: {text}");
+    }
+    u.args.push("--native".to_string());
+    let text = unit_text(Manager::Systemd, &u);
+    assert!(text.contains("\nNoNewPrivileges=yes\n") && !text.contains("RestrictNamespaces"), "{text}");
+}
+
+#[test]
 fn what_keeps_running_is_told_by_its_first_words() {
     let keeps = |words: &[&str]| crate::keeps_running(words.first().map(std::ffi::OsStr::new), words.get(1).map(std::ffi::OsStr::new));
     // the first word of the unit above, and of every other service of AzCI

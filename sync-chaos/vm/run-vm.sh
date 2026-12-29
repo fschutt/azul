@@ -54,8 +54,8 @@ done
 mkdir -p "$CACHE" "$OUT"
 base="https://cloud.debian.org/images/cloud/bookworm/latest"
 if [ ! -f "$CACHE/$img" ]; then
-  curl -fsSL -A 'azul-supply-chain-gate (+https://github.com/fschutt/azul)' -o "$CACHE/$img.part" "$base/$img"
-  curl -fsSL -A 'azul-supply-chain-gate (+https://github.com/fschutt/azul)' -o "$CACHE/SHA512SUMS" "$base/SHA512SUMS"
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -A 'azul-supply-chain-gate (+https://github.com/fschutt/azul)' -o "$CACHE/$img.part" "$base/$img"
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -A 'azul-supply-chain-gate (+https://github.com/fschutt/azul)' -o "$CACHE/SHA512SUMS" "$base/SHA512SUMS"
   want="$(grep " $img\$" "$CACHE/SHA512SUMS" | cut -d' ' -f1)"
   got="$(sha512sum "$CACHE/$img.part" | cut -d' ' -f1)"
   [ -n "$want" ] && [ "$want" = "$got" ] || { echo "the image's SHA-512 does not match SHA512SUMS" >&2; exit 1; }

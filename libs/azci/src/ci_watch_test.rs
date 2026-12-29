@@ -160,7 +160,7 @@ struct FakeRuns {
     stopped: RefCell<Vec<Code>>,
     /// The runs whose process ended without a summary.
     died: RefCell<BTreeMap<Code, WentAway>>,
-    /// The runs of which nobody can say whether they go, and why.
+    /// The runs whose state cannot be read, and why.
     silent: RefCell<BTreeMap<Code, String>>,
 }
 
@@ -195,11 +195,11 @@ impl Runs for FakeRuns {
 }
 
 fn watch<'a>(git: &'a FakeGit, runs: &'a FakeRuns, word: &str) -> Watch<'a> {
-    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] }
+    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] }
 }
 
 fn watch_accepting<'a>(git: &'a FakeGit, runs: &'a FakeRuns, word: &str, accept: &'a Accepted) -> Watch<'a> {
-    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept, let_finish: false, only: &[], files: &[] }
+    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept, let_finish: false, only: &[], files: &[], extra: &[] }
 }
 
 fn accounts(names: &[&str]) -> Accepted {
@@ -480,7 +480,7 @@ fn a_damaged_state_file_runs_what_it_does_not_show_and_stays_under_another_name(
 fn a_state_file_that_cannot_be_read_is_no_first_look() {
     let root = scratch("unreadable");
     let (_, git) = a_state_file(&root);
-    // a folder and a link that leads nowhere: no user can read them, root neither
+    // a folder and a link without a target: reading them fails for every user, also for root
     let mut places = vec![root.join("folder.state")];
     fs::create_dir(&places[0]).unwrap();
     #[cfg(unix)]
@@ -496,16 +496,91 @@ fn a_state_file_that_cannot_be_read_is_no_first_look() {
     }
 }
 
+/// A watcher that starts with a damaged state file and makes one look: a branch with a new commit, and the tag `v1`, which may be an old release.
+fn after_a_damaged_file(file: &Path, git: &FakeGit, runs: &FakeRuns) -> (State, Vec<String>) {
+    fs::write(file, "").unwrap();
+    let (mut state, _) = State::load(file).state(file);
+    let lines = round(&watch(git, runs, "ci:push"), &mut state, file).unwrap().lines;
+    (state, lines)
+}
+
 #[test]
-fn a_tag_that_a_damaged_file_does_not_show_is_named_and_not_run() {
+fn after_a_damaged_file_the_branches_run_and_the_tag_waits_until_somebody_decides() {
     let root = scratch("damaged-tag");
     let (file, git) = a_state_file(&root);
-    fs::write(&file, "").unwrap();
-    let (_, lines) = started_with(&file, &git);
-    assert!(lines.iter().any(|line| line.starts_with("1 tag may be new and may be old") && line.contains("refs/tags/v1")), "{lines:?}");
-    // the doubt lasts over a restart until a look has named the tags
-    let (state, _) = State::load(&file).state(&file);
-    assert_eq!(read_back(&state.to_text()).tags, Tags::InDoubt);
+    let v1 = git.refs.borrow()["refs/tags/v1"].clone();
+    let runs = FakeRuns::default();
+    let (mut state, lines) = after_a_damaged_file(&file, &git, &runs);
+    // the message has the tag, its commit and the command
+    let command = format!("git fetch origin refs/tags/v1 && azci run ci:push --ref {v1} --as refs/tags/v1");
+    assert!(lines.iter().any(|line| line.starts_with(&format!("refs/tags/v1 at commit {v1} waits")) && line.contains(&command) && line.contains("azci cancel refs/tags/v1")), "{lines:?}");
+    let started = || runs.refs.borrow().iter().map(|at| at.full().to_string()).collect::<Vec<_>>();
+    assert_eq!(started(), ["refs/heads/dev", "refs/heads/main"], "branches go on as usual");
+    // looks and restarts of the watcher do not end the wait, and a new commit of a branch runs meanwhile
+    for n in [7, 8] {
+        state = read_back(&fs::read_to_string(&file).unwrap());
+        assert_eq!(state.waiting["refs/tags/v1"].command, command);
+        git.set("refs/heads/dev", sha(n));
+        round(&watch(&git, &runs, "ci:push"), &mut state, &file).unwrap();
+    }
+    assert_eq!(started(), ["refs/heads/dev", "refs/heads/main", "refs/heads/dev", "refs/heads/dev"]);
+    // a new tag is no doubt: it runs
+    git.set("refs/tags/v2", sha(5));
+    runs.going.borrow_mut().clear();
+    round(&watch(&git, &runs, "ci:push"), &mut state, &file).unwrap();
+    assert_eq!(started().last().map(String::as_str), Some("refs/tags/v2"));
+    assert_eq!(state.waiting.keys().collect::<Vec<_>>(), ["refs/tags/v1"]);
+}
+
+#[test]
+fn a_waiting_tag_that_is_moved_runs_and_one_that_is_taken_away_waits_no_more() {
+    let root = scratch("moved-tag");
+    let (file, git) = a_state_file(&root);
+    let runs = FakeRuns::default();
+    let (mut state, _) = after_a_damaged_file(&file, &git, &runs);
+    runs.going.borrow_mut().clear();
+    git.set("refs/tags/v1", sha(6));
+    round(&watch(&git, &runs, "ci:push"), &mut state, &file).unwrap();
+    assert_eq!(runs.refs.borrow().last().map(|at| at.full().to_string()).as_deref(), Some("refs/tags/v1"));
+    assert!(state.waiting.is_empty());
+    let (mut state, _) = after_a_damaged_file(&file, &git, &runs);
+    assert_eq!(state.waiting.len(), 1);
+    git.refs.borrow_mut().remove("refs/tags/v1");
+    round(&watch(&git, &runs, "ci:push"), &mut state, &file).unwrap();
+    assert!(state.waiting.is_empty());
+}
+
+/// The file is damaged a second time and loses the line of the tag: the tag waits again and does not count as seen.
+#[test]
+fn a_waiting_tag_whose_line_is_lost_waits_again() {
+    let root = scratch("damaged-twice");
+    let (file, git) = a_state_file(&root);
+    let runs = FakeRuns::default();
+    let (state, _) = after_a_damaged_file(&file, &git, &runs);
+    let text: String = state.to_text().lines().filter(|line| !line.starts_with("waits") && *line != "end").map(|line| format!("{line}\n")).collect();
+    assert!(!text.contains("refs/tags/v1"), "{text}");
+    fs::write(&file, text).unwrap();
+    let (mut state, _) = State::load(&file).state(&file);
+    look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+    assert_eq!(state.waiting.keys().collect::<Vec<_>>(), ["refs/tags/v1"]);
+}
+
+/// `--only main` leaves the tags out. Without the option they are noted at the next look, and none of them is built.
+#[test]
+fn the_old_tags_run_nothing_when_only_is_taken_away() {
+    let (git, runs) = (FakeGit::default(), FakeRuns::default());
+    git.set("refs/heads/main", sha(1));
+    git.set("refs/tags/v1", sha(2));
+    let only = ["main".to_string()];
+    let mut state = State::default();
+    for _ in 0..2 {
+        look(&Watch { only: &only, ..watch(&git, &runs, "ci:push") }, &mut state).unwrap();
+    }
+    look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+    assert!(runs.started.borrow().is_empty());
+    git.set("refs/tags/v2", sha(3));
+    look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+    assert_eq!(told(&runs), ["--as refs/tags/v2"]);
 }
 
 /// The accounts decide whose code runs, and a refused head is shown as seen: a damaged file is no proof of either.
@@ -548,7 +623,7 @@ fn a_run_whose_number_another_program_has_now_does_not_go() {
     let folder = runs.folder(c(7));
     fs::create_dir_all(&folder).unwrap();
     let here = std::process::id();
-    for (text, going) in [(crate::process_id::Process::line_of(here), Going::Yes), (format!("{here} 1"), Going::No), (String::new(), Going::Yes)] {
+    for (text, going) in [(crate::process_id::line_of(here), Going::Yes), (format!("{here} 1"), Going::No), (String::new(), Going::Yes)] {
         fs::write(folder.join("run.pid"), &text).unwrap();
         assert_eq!(runs.going(c(7)), going, "{text:?}");
     }
@@ -630,7 +705,7 @@ fn a_new_commit_pushed_to_a_local_bare_repository_is_seen_and_run_once() {
     git(&work, &["commit", "--quiet", "-m", "one"]);
     git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), FakeRuns::default());
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] };
     let mut state = State::default();
     let first = look(&w, &mut state).unwrap();
     assert!(first[0].contains("1 branch and 0 tags are there"), "{first:?}");
@@ -1065,7 +1140,7 @@ fn a_run_that_dies_before_it_writes_its_summary_frees_its_place_among_the_two() 
         git.set(&pull(n), sha(1));
     }
     let mut state = State::default();
-    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &git, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &git, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] };
     look(&w, &mut state).unwrap();
     for n in 1..=4 {
         git.set(&pull(n), sha(2));
@@ -1435,7 +1510,7 @@ fn told(runs: &FakeRuns) -> Vec<String> {
 fn a_workflow_for_master_starts_for_master_and_for_nothing_else() {
     let (root, work) = remote_with_workflows("for-master");
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), FakeRuns::default());
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] };
     let mut state = State::default();
     look(&w, &mut state).unwrap();
     // another branch: no workflow is for it, and no run is made
@@ -1496,7 +1571,7 @@ fn a_pull_request_of_a_fork_is_told_its_base() {
     let forge = Forge(&real, owned());
     let runs = FakeRuns::default();
     let accept = accounts(&["owner", "guest"]);
-    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &forge, runs: &runs, accept: &accept, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &forge, runs: &runs, accept: &accept, let_finish: false, only: &[], files: &[], extra: &[] };
     let mut state = State::default();
     look(&w, &mut state).unwrap();
     forge.1.authors.borrow_mut().insert(pull(7), "guest".to_string());
@@ -1684,7 +1759,7 @@ fn three_pushes_show_pending_then_red_then_green() {
     let exe = root.join("fake-azci");
     crate::scratch::write_exe(&exe, "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --run ] && run=$2; shift; done\necho $$ > \"$AZCI_HOME/ci/$run/run.pid\"\nwhile [ ! -e \"$AZCI_HOME/ci/$run/go\" ]; do sleep 0.05; done\n[ -e \"$AZCI_HOME/ci/$run/next.json\" ] && mv \"$AZCI_HOME/ci/$run/next.json\" \"$AZCI_HOME/ci/$run/run.json\"\nexit 0\n").unwrap();
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), RealRuns::new(exe, work.clone(), store.clone(), Vec::new()));
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[] };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[], files: &[], extra: &[] };
     let host = Host { place: place.clone(), door: Box::new(Rest::new(&place, Some(Zeroizing::new("t".to_string()))).unwrap()) };
     let mut state = State { telling: Some(Telling::default()), ..State::default() };
     look(&w, &mut state).unwrap();

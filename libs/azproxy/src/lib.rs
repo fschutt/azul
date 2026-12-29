@@ -47,6 +47,7 @@ pub mod address;
 pub mod adopt;
 pub mod answers;
 #[cfg(feature = "server")]
+pub mod alert;
 pub mod app;
 pub mod app_database;
 pub mod app_jobs;
@@ -62,8 +63,11 @@ pub mod catchup;
 pub mod changes;
 pub mod check;
 pub mod certs;
+pub mod certshare;
 pub mod cli;
 pub mod clock;
+#[cfg(feature = "server")]
+pub mod coming;
 pub mod commands;
 pub mod config;
 pub mod connect;
@@ -96,7 +100,6 @@ pub mod http2;
 pub mod app_install;
 #[cfg(feature = "install")]
 pub mod install;
-#[cfg(feature = "install")]
 pub mod server_program;
 #[cfg(feature = "install")]
 pub mod fleet;
@@ -128,6 +131,8 @@ pub mod memory;
 pub mod folders;
 #[cfg(feature = "server")]
 pub mod localserve;
+#[cfg(feature = "install")]
+pub mod farewell;
 pub mod machines;
 pub mod mesh;
 pub mod networks;
@@ -194,6 +199,7 @@ pub mod streams;
 pub mod strict;
 #[cfg(feature = "server")]
 pub mod sync;
+pub mod takeaway;
 pub mod tickets;
 pub mod tls;
 pub mod traffic;

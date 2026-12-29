@@ -10,7 +10,7 @@ use super::super::common::{
     app_shared::AppShared, debug_server::LogCategory, event::SharedUndoManager,
 };
 use super::linux_settings::LinuxSettings;
-use crate::{desktop::platform_settings::PlatformEnv, log_debug};
+use crate::log_debug;
 
 /// Shared resources (`Arc`) passed to each Linux window for font cache, app data, system style, and icons.
 #[derive(Clone)]
@@ -54,13 +54,6 @@ impl AppResources {
     #[must_use]
     pub fn linux(&self) -> &LinuxSettings {
         &self.app_shared.settings().linux
-    }
-
-    /// The platform lookups the app read at its start (`AppSettings::platform`): the session,
-    /// the desktop, the user's directories.
-    #[must_use]
-    pub fn platform(&self) -> &PlatformEnv {
-        &self.app_shared.settings().platform
     }
 
     /// Create new shared resources

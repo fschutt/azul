@@ -159,7 +159,7 @@ case "$step" in
     remote remove-entries "$@"
     ;;
   check)
-    curl -fsS https://cache.azlin.io/v2/status.json
+    curl -fsS -m 60 https://cache.azlin.io/v2/status.json
     echo
     "$AZCI" cache stats
     ;;

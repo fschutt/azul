@@ -8,7 +8,7 @@
 //! This is what the window offers. It holds nobody who changes the program: what holds then is a key (the control key of the pages, the owner key
 //! of the runners, a token, an SSH login).
 
-use azworkspace_core::{admin_model::Action, words::Words};
+use azworkspace_core::{admin_model::Action, team_file::Standing, words::Words};
 
 use crate::{
     ws::{Field, Ws}, ws_guide::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
@@ -181,7 +181,7 @@ fn vm(act: &VmAct) -> Need {
         // the key of the server is made with the first two
         VmAct::Open(_) | VmAct::Own | VmAct::MakeKey | VmAct::Add | VmAct::LogIn | VmAct::Install => servers("azworkspace-vmp-not-allowed"),
         VmAct::AskEnd(_) | VmAct::End(_) | VmAct::Gone(_) => servers("azworkspace-vmp-end-not-allowed"),
-        VmAct::Load | VmAct::Start | VmAct::Role(_) | VmAct::SortBy(_) | VmAct::Next | VmAct::Back | VmAct::SignIn(_) | VmAct::Task(_) | VmAct::More | VmAct::Done | VmAct::CloseSheet | VmAct::Light { .. } => Need::Person,
+        VmAct::Load | VmAct::LookNames | VmAct::Start | VmAct::Role(_) | VmAct::SortBy(_) | VmAct::Next | VmAct::Back | VmAct::SignIn(_) | VmAct::Task(_) | VmAct::More | VmAct::Done | VmAct::CloseSheet | VmAct::Light { .. } => Need::Person,
     }
 }
 
@@ -223,7 +223,7 @@ fn pages(act: &PagesAct) -> Need {
 fn monitor(act: &MonitorAct) -> Need {
     match act {
         MonitorAct::Tick | MonitorAct::Refresh | MonitorAct::Tell(_) | MonitorAct::Range(_) | MonitorAct::Dashboard(_) | MonitorAct::RenameCancel | MonitorAct::EditorCancel | MonitorAct::Csv(_) | MonitorAct::CsvAll => Need::Person,
-        MonitorAct::Alerts(_) | MonitorAct::Fold(_) | MonitorAct::Go(_) | MonitorAct::Rule(RuleAct::Cancel) => Need::Person,
+        MonitorAct::Alerts(_) | MonitorAct::Fold(_) | MonitorAct::Watch(_) | MonitorAct::Go(_) | MonitorAct::Rule(RuleAct::Cancel) => Need::Person,
         MonitorAct::ExportDashboard | MonitorAct::ImportCancel | MonitorAct::ExportCopy | MonitorAct::ExportSave | MonitorAct::ExportClose => Need::Person,
         MonitorAct::AutoRefresh(_) | MonitorAct::NewDashboard | MonitorAct::CopyDashboard | MonitorAct::DeleteDashboard | MonitorAct::RenameOpen | MonitorAct::RenameSave | MonitorAct::PanelNew | MonitorAct::PanelEdit(_) => Need::Right(Action::Write, ANY),
         MonitorAct::PanelCopy(_) | MonitorAct::PanelDelete(_) | MonitorAct::PanelMove(..) | MonitorAct::PanelPlace(..) | MonitorAct::Arrange(_) | MonitorAct::EditorSave | MonitorAct::ImportOpen | MonitorAct::ImportApply => Need::Right(Action::Write, ANY),
@@ -244,7 +244,11 @@ impl Ws {
             if !self.is_of_the_team() {
                 return Words::new("azworkspace-team-other-account");
             }
-            return if file.state.read == 0 { Words::new("azworkspace-team-waiting").arg("code", azworkspace_core::account::short_id(&file.member)) } else { Words::new("azworkspace-team-ended") };
+            return match file.standing {
+                Standing::In if file.state.read == 0 => Words::new("azworkspace-team-waiting").arg("code", azworkspace_core::account::short_id(&file.member)),
+                Standing::In | Standing::Closed => Words::new("azworkspace-team-ended"),
+                Standing::Out => Words::new("azworkspace-team-out"),
+            };
         }
         Words::new("azworkspace-who-unknown").arg("code", self.login.account_label().unwrap_or_default())
     }

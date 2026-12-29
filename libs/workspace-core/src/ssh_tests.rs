@@ -14,7 +14,7 @@ use azul_storage::testing::TempDir;
 use crate::{
     limits::Limits,
     ssh::{
-        check_host_key, classify_ssh_failure, known_host_name, let_in, option_value, pin, pinned_fingerprints, plain_lines, valid_host, valid_user, validate,
+        check_host_key, classify_ssh_failure, known_host_name, let_in, option_value, pin, pinned_fingerprints, plain_lines, unpin, valid_host, valid_user, validate,
         HostKey, HostKeyRecord, HostTrust, LetIn, OpenSsh, Output, PolicySsh, SshTransport, Target,
     },
     ssh_keys::{fingerprint_of_line, generate},
@@ -143,7 +143,7 @@ fn a_confirmed_key_is_pinned_once_and_recognised_afterwards() {
     pin(&known, &key).unwrap();
     let text = fs::read_to_string(&known).unwrap();
     assert_eq!(text.lines().count(), 1, "pinned twice: {text}");
-    assert_eq!(pinned_fingerprints(&known, "mail.example.org", 22), vec![key.fingerprint.clone()]);
+    assert_eq!(pinned_fingerprints(&known, "mail.example.org", 22), Ok(vec![key.fingerprint.clone()]));
     let shows = Shows(Mutex::new(Some(key.clone())));
     let trust = check_host_key(&shows, &known, "mail.example.org", 22).unwrap();
     assert_eq!(trust, HostTrust::Pinned { fingerprint: key.fingerprint });
@@ -182,7 +182,23 @@ fn a_key_pinned_for_one_server_does_not_vouch_for_another() {
     let trust = check_host_key(&shows, &known, "other.example.org", 22).unwrap();
     assert_eq!(trust, HostTrust::New(other));
     // and the same name on another port is another server
-    assert!(pinned_fingerprints(&known, "mail.example.org", 2222).is_empty());
+    assert_eq!(pinned_fingerprints(&known, "mail.example.org", 2222), Ok(Vec::new()));
+}
+
+#[test]
+fn known_servers_that_cannot_be_read_are_not_forgotten() {
+    let dir = TempDir::new("ssh-unread");
+    let known = dir.path().join("known_hosts");
+    let key = host_key("mail.example.org");
+    // bytes that are not UTF-8, as after a disk error
+    let damaged = [b"mail.example.org ssh-ed25519 ".as_slice(), &[0xff, 0xfe, b'\n']].concat();
+    fs::write(&known, &damaged).unwrap();
+    let shows = Shows(Mutex::new(Some(key.clone())));
+    let unread = "azworkspace-ssh-known-hosts-unread";
+    assert_eq!(check_host_key(&shows, &known, "mail.example.org", 22).unwrap_err().key, unread, "not a new server");
+    assert_eq!(pin(&known, &key).unwrap_err().key, unread);
+    assert_eq!(unpin(&known, "mail.example.org", 22).unwrap_err().key, unread);
+    assert_eq!(fs::read(&known).unwrap(), damaged, "the file stays as it is");
 }
 
 #[test]
@@ -318,6 +334,35 @@ fn the_host_key_is_read_from_ssh_keyscan_and_ed25519_comes_first() {
     assert_eq!(key.algorithm, "ssh-ed25519");
     assert_eq!(key.line, ed);
     assert!(key.fingerprint.starts_with("SHA256:"));
+}
+
+/// Each kind is a connection on which nobody signs in, and a server that counts those hangs up after some of them.
+#[cfg(unix)]
+#[test]
+fn a_known_server_is_asked_for_the_confirmed_kind_of_key_alone() {
+    let dir = TempDir::new("ssh-scan-kinds");
+    let (asked, known) = (dir.path().join("asked"), dir.path().join("known_hosts"));
+    let ed = scanned_line("mail.example.org");
+    let says = |answer: &str| with_programs("unused".to_string(), program(&dir, "ssh-keyscan", &format!("echo \"$6\" >> '{}'\necho '# mail.example.org:22 SSH-2.0-OpenSSH' >&2\n{answer}", asked.display())));
+    let took = || {
+        let text = fs::read_to_string(&asked).unwrap_or_default();
+        fs::write(&asked, "").unwrap();
+        text
+    };
+    let shows = says(&format!("echo '{ed}'"));
+    let HostTrust::New(key) = check_host_key(&shows, &known, "mail.example.org", 22).unwrap() else { panic!("nobody confirmed it yet") };
+    assert_eq!(took(), "ed25519,ecdsa,rsa\n");
+    pin(&known, &key).unwrap();
+    assert_eq!(check_host_key(&shows, &known, "mail.example.org", 22), Ok(HostTrust::Pinned { fingerprint: key.fingerprint.clone() }));
+    // A tool hands its transport on in a box.
+    let boxed: Box<dyn SshTransport> = Box::new(shows);
+    assert_eq!(check_host_key(&boxed, &known, "mail.example.org", 22), Ok(HostTrust::Pinned { fingerprint: key.fingerprint }));
+    assert_eq!(took(), "ed25519\ned25519\n");
+    // The server answers and has another kind now: that is a change, and no server that cannot be reached.
+    let rsa = "mail.example.org ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC7";
+    let changed = says(&format!("case \"$6\" in *rsa*) echo '{rsa}' ;; esac"));
+    assert!(matches!(check_host_key(&changed, &known, "mail.example.org", 22), Ok(HostTrust::Changed { seen, .. }) if seen.algorithm == "ssh-rsa"));
+    assert_eq!(took(), "ed25519\ned25519,ecdsa,rsa\n");
 }
 
 #[cfg(unix)]

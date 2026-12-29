@@ -389,6 +389,10 @@ impl<S: Read + Write> Page<S> {
         while at < bytes.len() {
             let credit = *self.credit.entry(id).or_insert(65_536);
             if credit == 0 {
+                // It may have been closed while an earlier call waited: then no credit comes any more.
+                if self.later.iter().any(|got| matches!(got, Got::Frame { kind: CLOSE, id: of, .. } if *of == id)) {
+                    return;
+                }
                 let got = self.read();
                 assert!(!matches!(got, Got::Gone | Got::Closed(..)), "{got:?}");
                 let over = matches!(got, Got::Frame { kind: CLOSE, id: of, .. } if of == id);

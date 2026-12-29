@@ -144,3 +144,60 @@ fn a_query_value_is_found_by_its_key() {
     let request = parse("GET /v1/state?site=a.test&lines=20 HTTP/1.1\r\n\r\n").unwrap();
     assert_eq!((request.query_value("site"), request.query_value("lines"), request.query_value("x")), (Some("a.test"), Some("20"), None));
 }
+
+/// One byte at a time, and a rest before each.
+struct Drops(u32, Duration);
+
+impl Read for Drops {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.0 == 0 {
+            return Ok(0);
+        }
+        self.0 -= 1;
+        std::thread::sleep(self.1);
+        buffer[0] = b'a';
+        Ok(1)
+    }
+}
+
+/// A sink that takes its time.
+struct Rests(Duration);
+
+impl Write for Rests {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        std::thread::sleep(self.0);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_body_that_comes_in_drops_ends_and_one_that_waits_for_the_other_side_does_not() {
+    let mut drops = io::BufReader::new(Drops(10_000, Duration::from_millis(5)));
+    let error = copy_fixed(&mut Paced::new(&mut drops, Duration::from_millis(100), Instant::now), 10_000, &mut Vec::new()).unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    assert!(drops.get_ref().0 > 9_900, "it ended after a moment");
+    let mut quick = io::Cursor::new(vec![0u8; 100_000]);
+    copy_fixed(&mut Paced::new(&mut quick, Duration::from_millis(100), Instant::now), 100_000, &mut Rests(Duration::from_millis(30))).unwrap();
+}
+
+#[test]
+fn what_came_fast_does_not_pay_for_a_trickle_behind_it() {
+    let mut pace = Pace::new(Duration::from_secs(10));
+    pace.came(Duration::from_millis(1), 1024 * 1024);
+    assert_eq!(pace.left(), Duration::from_secs(10), "never more than the first time");
+    pace.came(Duration::from_secs(4), 8 * 1024);
+    assert!((Duration::from_millis(6990)..=Duration::from_secs(7)).contains(&pace.left()), "{:?}", pace.left());
+    pace.came(Duration::from_secs(9), 1);
+    assert_eq!(pace.left(), Duration::ZERO);
+    pace.came(Duration::ZERO, 1024 * 1024);
+    assert_eq!(pace.left(), Duration::ZERO, "it is over");
+
+    let mut both = io::BufReader::new(Cursor::new(vec![0u8; 1024 * 1024]).chain(Drops(10_000, Duration::from_millis(5))));
+    let error = copy_fixed(&mut Paced::new(&mut both, Duration::from_millis(100), Instant::now), 1024 * 1024 + 10_000, &mut Vec::new()).unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    assert!(both.get_ref().get_ref().1.0 > 9_900, "it ended after a moment");
+}

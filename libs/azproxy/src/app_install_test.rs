@@ -98,6 +98,9 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
         "if ! id -nG azproxy | tr ' ' '\\n' | grep -qx azrun; then",
         "$SUDO usermod -aG azrun azproxy",
         &format!("for H in {} {}; do", tools[0], tools[1]),
+        // the package folder belongs to the user of the runner, so every write there has to run as that user
+        "package \"$STAGE/tool-$N\" \"$RHOME/tools\" \"$H\"",
+        "cat \"$1\" | $AS sh -c 'umask 027; cat > \"$1.part\"",
         "AZ-ERROR=checksum",
         "AZ-ERROR=binary-does-not-run",
         "AZ-ERROR=link",
@@ -106,6 +109,8 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
     ] {
         assert!(script.contains(line), "{line}\n{script}");
     }
+
+    assert!(!script.lines().any(|line| line.contains("$SUDO") && line.contains("$RHOME/tools/")), "{script}");
 
     let blog = Instance::new(Some("blog")).unwrap();
     let blog_names = Names::new(Some("blog")).unwrap();
@@ -188,7 +193,8 @@ fn a_runner_program_for_another_cpu_is_refused_before_it_is_copied() {
     assert!(failure.message.contains("is built for aarch64 and the server is x86_64"), "{}", failure.message);
     let copies = bench.ssh.copies.lock().unwrap().clone();
     assert!(copies.is_empty(), "the files are read as soon as the CPU is known, so not even the program of the proxy was copied: {copies:?}");
-    assert_eq!(bench.ssh.scripts.lock().unwrap().len(), 1, "only the question of what the server is was asked");
+    assert_eq!(bench.ssh.scripts.lock().unwrap().len(), 2, "what the server is was asked, and the empty folder is gone again");
+    assert!(bench.ssh.scripts.lock().unwrap()[1].starts_with("rm -rf -- '/tmp/azlin-stage.azproxy-"));
 }
 
 #[test]

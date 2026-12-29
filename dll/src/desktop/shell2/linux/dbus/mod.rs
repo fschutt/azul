@@ -1,10 +1,10 @@
-//! DBus dynamic loading module
-//!
-//! Provides runtime loading of libdbus-1.so for GNOME menu integration
-//! without requiring compile-time linking.
+//! libdbus-1.so, loaded when the program first talks to the session bus: a program that is linked
+//! against it would not start on a computer without it.
 
 pub mod dlopen;
+mod shared;
 
+pub use shared::get_shared_dbus_lib;
 pub use dlopen::{
     DBusConnection, DBusError, DBusLib, DBusMessage, DBusMessageIter, DBusObjectPathVTable,
     DBusPendingCall, DBUS_MESSAGE_TYPE_ERROR, DBUS_TIMEOUT_USE_DEFAULT,
@@ -68,34 +68,4 @@ pub unsafe fn connection_fd(lib: &DBusLib, conn: *mut DBusConnection) -> Option<
     let mut fd: core::ffi::c_int = -1;
     let ok = unsafe { (lib.dbus_connection_get_unix_fd)(conn, &mut fd) } != 0;
     (ok && fd >= 0).then_some(fd)
-}
-
-/// Returns `true` if `com.canonical.AppMenu.Registrar` (KDE Global Menu, Unity, appmenu-gtk-module)
-/// currently owns a name on the D-Bus session bus.
-///
-/// Used on Linux/X11 to choose between exporting menus over D-Bus vs. rendering an in-window menu bar
-/// (returns `false` -> in-window fallback on XFCE, bare WMs, or if D-Bus is unreachable).
-pub fn native_global_menu_available() -> bool {
-    use core::ffi::c_char;
-
-    let lib = match dlopen::DBusLib::new() {
-        Ok(l) => l,
-        Err(_) => return false,
-    };
-    unsafe {
-        let mut err: DBusError = core::mem::zeroed();
-        (lib.dbus_error_init)(&mut err);
-        let conn = (lib.dbus_bus_get)(DBUS_BUS_SESSION, &mut err);
-        if conn.is_null() {
-            (lib.dbus_error_free)(&mut err);
-            return false;
-        }
-        let name = b"com.canonical.AppMenu.Registrar\0";
-        let has = (lib.dbus_bus_name_has_owner)(conn, name.as_ptr() as *const c_char, &mut err);
-        // `dbus_bus_get` hands back a shared, ref-counted connection -- balance our ref.
-        (lib.dbus_connection_unref)(conn);
-        let errored = (lib.dbus_error_is_set)(&err) != 0;
-        (lib.dbus_error_free)(&mut err);
-        !errored && has != 0
-    }
 }

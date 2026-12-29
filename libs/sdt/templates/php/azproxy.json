@@ -8,7 +8,7 @@
       "version": "8.3.38",
       "sha256": "sha256-c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c"
     },
-    "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app"],
+    "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app", "/app/azrun-router.php"],
     "port": "auto",
     "workdir": "/app",
     "network": "loopback",

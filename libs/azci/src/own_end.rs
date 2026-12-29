@@ -8,7 +8,7 @@ use std::{fmt, num::NonZeroU8, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{azci_approve::NotNative, git::Trouble, system};
+use crate::{azci_approve::NotNative, git::Trouble, refusal::Refusal, system};
 
 /// How a step of a native job ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub enum BoxEnd {
     Limit(Limit),
     /// Somebody asked for the end of the job.
     Cancelled,
+    /// Another machine sent it, and what let it run here was taken back while it ran: a switch, the approval, or the sender's place in the network.
+    TakenBack(Refusal),
     /// No program of it ran.
     NotStarted(NotStarted),
     /// It was started, and nobody knows how it ended: it can have done all of its work, a part, or nothing.
@@ -90,6 +92,8 @@ pub enum NoBox {
     Cgroups,
     /// The limits of all jobs together could not be set.
     Limits(String),
+    /// The last test of the box on this machine got through these locks, so it starts no job.
+    LetThrough(Vec<crate::lock_cases::Case>),
     /// The administrator of the machine has to open it once for this program.
     Closed { why: String, program: PathBuf },
     /// The free megabytes of the disk, and what is needed.
@@ -97,6 +101,10 @@ pub enum NoBox {
     FewFiles { percent: u64 },
     /// The job was cancelled while it waited for room beside the others.
     Cancelled,
+    /// The memory was taken by other jobs for as long as a job of another member waits.
+    NoMemoryFor { minutes: u64 },
+    /// A job of another member would take the last place, which is the person's: the megabytes of all native jobs, and what it needs with that place free.
+    LastIsThePersons { all: u64, needs: u64 },
     /// It stood, and is no more what it was.
     Lost(Lost),
     /// The folder of azci lies in a checkout: an earlier job can have written there.
@@ -266,7 +274,7 @@ impl BoxEnd {
             BoxEnd::Code(code) => Some(i32::from(code.get())),
             BoxEnd::Limit(Limit::Memory { .. }) => Some(137),
             BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => Some(system::LIMIT_EXIT),
-            BoxEnd::Cancelled => Some(130),
+            BoxEnd::Cancelled | BoxEnd::TakenBack(_) => Some(130),
             BoxEnd::NotStarted(_) => Some(127),
             BoxEnd::Signal(_) | BoxEnd::NoAnswer(_) => None,
         }
@@ -279,6 +287,7 @@ impl BoxEnd {
             BoxEnd::Signal(signal) => Some(format!("signal {} ended it", system::signal_text(*signal))),
             BoxEnd::Limit(limit) => Some(limit.to_string()),
             BoxEnd::Cancelled => Some("it was cancelled".to_string()),
+            BoxEnd::TakenBack(why) => Some(format!("azci ended it, because it may not run here any more: {why}")),
             BoxEnd::NotStarted(why) => Some(why.to_string()),
             BoxEnd::NoAnswer(why) => Some(why.to_string()),
         }
@@ -347,10 +356,16 @@ impl fmt::Display for NoBox {
             NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),
             NoBox::Cgroups => write!(f, "{CLOSED} its limits need cgroups of version 2"),
             NoBox::Limits(why) => write!(f, "{CLOSED} {why}"),
+            NoBox::LetThrough(cases) => {
+                let cases: Vec<&str> = cases.iter().map(|case| case.words()).collect();
+                write!(f, "no native job runs here: in the last try of the box a job could {}. azci check --machine tries it again", cases.join(", "))
+            }
             NoBox::Closed { why, program } => write!(f, "{CLOSED} {why}. The administrator of the machine changes that once: sudo {} native box", program.display()),
             NoBox::Disk { free, needs } => write!(f, "the disk has {free} MB free, and a native job needs {needs} MB: what it may still take and what stays free beside it"),
             NoBox::FewFiles { percent } => write!(f, "the disk has room for only {percent} percent of its files, and a native job starts at 10"),
             NoBox::Cancelled => f.write_str("the job was cancelled while it waited for room on this machine"),
+            NoBox::NoMemoryFor { minutes } => write!(f, "the memory for native jobs was taken for {minutes} minutes, and a job of another machine waits no longer"),
+            NoBox::LastIsThePersons { all, needs } => write!(f, "a job of another machine needs {needs} MB of memory here, with room for one job of this machine beside it, and all native jobs together have {all} MB"),
             NoBox::Lost(why) => why.fmt(f),
             NoBox::StoreInCheckout { store, top } => {
                 write!(f, "the job gets no box, because the folder of azci, {}, lies in the checkout {}, and an earlier job can have written there. Give AZCI_HOME another folder", store.display(), top.display())

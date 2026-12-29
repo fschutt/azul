@@ -550,6 +550,13 @@ impl Access {
         Ok(Access { site: site.to_string(), servers, serial: now, issued: now, signed_out: 0, settings, subject_key: fresh(rng)?, keys: vec![SiteKey { from: 0, secret: fresh(rng)? }] })
     }
 
+    /// Which settings these are, whatever they say now: two sites of one name that began apart have two. It does not reveal the key.
+    #[must_use]
+    pub fn family(&self) -> String {
+        let text = [b"azproxy-access-family 1\0".as_slice(), self.subject_key.as_slice()].concat();
+        azlin_sdt::text::hex(&azul_crypto::hash::blake3_256(&Zeroizing::new(text))[..8])
+    }
+
     /// The next one, with other settings. The keys stay.
     #[must_use]
     pub fn with_settings(&self, settings: Settings, now: u64) -> Access {

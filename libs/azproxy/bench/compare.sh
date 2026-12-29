@@ -70,7 +70,7 @@ turn() { # old or new: one start, every case once
   PROXY=$!
   for _ in $(seq 100); do
     running "$PROXY" || break
-    curl -sk --resolve "$HOST:$((P + 1)):127.0.0.1" "https://$HOST:$((P + 1))/200k" -o /dev/null -D - 2>/dev/null | grep -i '^age:' > /dev/null && { ok=1; break; }
+    curl -sk -m 30 --resolve "$HOST:$((P + 1)):127.0.0.1" "https://$HOST:$((P + 1))/200k" -o /dev/null -D - 2>/dev/null | grep -i '^age:' > /dev/null && { ok=1; break; }
     sleep 0.3
   done
   [ -n "$ok" ] || { echo "$1 gives no page from memory:" >&2; tail -5 "$O/logs/azproxy.log" >&2; return 1; }

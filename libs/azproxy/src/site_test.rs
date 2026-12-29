@@ -584,3 +584,24 @@ fn load_with_budget_and_without_bodies_preserve_the_index() {
     assert_eq!(stripped.files().len(), full.files().len());
     assert_eq!(stripped.memory_bytes(), full.memory_bytes());
 }
+
+/// A package from before the packer refused such files: they lie in it, and nobody gets them, whether we send the files or PHP does.
+#[test]
+fn the_settings_and_the_source_in_an_old_package_are_sent_to_nobody() {
+    let secret = [".env", ".env.production", ".git/config", ".htpasswd", "config.inc", "index.php.bak", "lib/.db.php.swp", "shop.p12"];
+    let files: Vec<&str> = secret.iter().copied().chain(["index.html", "a.css", ".well-known/security.txt"]).collect();
+    for name in ["static", "php"] {
+        let dir = TempDir::new("azproxy-site");
+        let site = of_template(&dir, name, &files);
+        for path in secret {
+            assert_eq!(answer(&site, &format!("/{path}")), "403", "{name}: {path}");
+        }
+        assert_eq!((answer(&site, "/a.css").as_str(), answer(&site, "/.well-known/security.txt").as_str()), ("200 a.css", "200 .well-known/security.txt"), "{name}");
+    }
+    // PHP may hold a file that is not in the package: in the folder where the app writes.
+    let dir = TempDir::new("azproxy-site");
+    assert_eq!(answer(&of_template(&dir, "php", &["index.html"]), "/uploads/config.inc"), "403");
+    // Where no such file is, the address is one like all others.
+    let dir = TempDir::new("azproxy-site");
+    assert_ne!(answer(&of_template(&dir, "static", &["index.html"]), "/src/config.inc"), "403");
+}

@@ -116,6 +116,8 @@ impl Space {
                 Some(known) => known.clone(),
                 None => match self.look_at_held(&ready, &key) {
                     Err(e) if of_the_drive(&e) => return Err(e),
+                    // Its key is still on its way. The next call looks at it again.
+                    Err(DriveError::NotArrived { .. }) => continue,
                     // Rubbish that somebody left there. It is not read again.
                     file => file.ok().flatten(),
                 },

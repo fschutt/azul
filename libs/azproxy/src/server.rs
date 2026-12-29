@@ -46,7 +46,7 @@ use crate::{
     rates::{self, Call, May},
     rollout::{self, Chosen, Picture, Visit},
     site::Site,
-    sites::{Route, Sites},
+    sites::{Caller, Route, Sites},
     tls::{Certificates, TlsConfig, TlsStream},
 };
 
@@ -1082,6 +1082,8 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
 /// The answer of the plain listener: the site the `Host` names (or the only site), a 421 otherwise.
 fn plain_site(sites: &Sites, request: &http::Request, visit: &Visit<'_>, nobody: &Nobody<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     match sites.route_plain(request.host.as_deref()) {
+        // A lone site answers every host, but its app does not ([`Sites::asks_app`]).
+        Route::Site(shared) if request.host.as_deref().is_some_and(|host| http::host_said(host).is_none_or(|said| !sites.asks_app(&said, nobody.local.map(|local| local.ip()), nobody.caller))) && shared.get().is_some_and(|site| site.meta.as_ref().is_some_and(|meta| meta.run.is_some())) => (nobody.page(request.host.as_deref(), now), None),
         Route::Site(shared) => from_site(&shared, request, visit, now),
         Route::Nobody => (http::respond(None, request, now), None),
         Route::Foreign => (nobody.page(request.host.as_deref(), now), None),
@@ -1093,6 +1095,7 @@ struct Nobody<'a> {
     check: &'a crate::unknown::HostCheck,
     local: Option<SocketAddr>,
     client: Option<IpAddr>,
+    caller: Caller,
 }
 
 impl Nobody<'_> {
@@ -1386,11 +1389,25 @@ impl Lane {
                 return Some(Line { wire, rest, served, server_name, set, origin });
             }
         }
+        // Everything from here on may wait for a body. One address has only a part of the threads for that.
+        let coming = match crate::coming::Coming::begin(sites.bodies(), head.as_deref().unwrap_or_default(), rest.len(), address, limits) {
+            Ok(coming) => coming,
+            Err(why) => {
+                // The connection closes without reading the rest, so the thread is free at once.
+                // drop: a visitor who has gone hears no refusal
+                let _ = http::write_response(&mut wire, &crate::coming::refusal(why, limits, now), None);
+                wire.finish();
+                return None;
+            }
+        };
         // The sign-in answers its own paths on every site, before the app and the files.
         let mut taken = None;
         if let Ok(head) = &head {
             let door = crate::visitor::front::Door { listener: mode, sites, server_name: server_name.as_deref(), address, port: local.map(|address| address.port()), read_seconds: limits.read_seconds, now };
             taken = crate::visitor::front::own(head, &mut rest, &mut wire, &door);
+        }
+        if let (Ok(head), None) = (&head, &taken) {
+            taken = crate::webclient::cleared(head, mode, sites, server_name.as_deref(), now).map(|response| (response, false));
         }
         // An upload with a deploy key, on every site too. The connection ends after it.
         if let (Ok(head), None) = (&head, &taken) {
@@ -1412,9 +1429,9 @@ impl Lane {
         }
         // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
         if let (Ok(head), None) = (&head, &taken) {
-            if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), address, now) {
+            if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), address, local.map(|local| local.ip()), now) {
                 // An answer that broke off ends without the closing message of TLS, so the visitor does not take a part for the whole.
-                if crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now) {
+                if crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), coming, now) {
                     wire.finish();
                 }
                 return None;
@@ -1437,7 +1454,7 @@ impl Lane {
                     keep = request.keep_alive && served + 1 < MOST_REQUESTS_PER_CONNECTION;
                     let extras = http::extras(&head);
                     let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
-                    let nobody = Nobody { check, local, client: address };
+                    let nobody = Nobody { check, local, client: address, caller: Caller::of(address, &head) };
                     match mode {
                         Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, &nobody, now), None),
                         Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, &nobody, now),
@@ -1582,6 +1599,7 @@ impl Server {
         }
         let slot = Slot(Arc::clone(&self.draining));
         let _ = thread::Builder::new().name("azproxy-refused".to_string()).spawn(move || {
+            // Only reads bytes and counts them, which cannot panic: so it runs without the guard against faults that other threads have.
             let _slot = slot;
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let (deadline, mut sink, mut total) = (Instant::now() + Duration::from_secs(1), [0u8; 4096], 0usize);
@@ -1638,6 +1656,7 @@ impl Server {
 
     /// One accepting thread. The one that sees the flag of [`Stop`] wakes the next before it ends.
     fn accept_from(&self, listener: &TcpListener, lane: &Arc<Lane>) {
+        let wall = azlin_contain::Wall::new();
         for stream in listener.incoming() {
             if self.stop.load(Ordering::SeqCst) {
                 wake(self.addr());
@@ -1647,46 +1666,52 @@ impl Server {
                 thread::sleep(Duration::from_millis(50));
                 continue;
             };
-            let peer = stream.peer_addr().ok().map(|peer| peer.ip());
-            // The links of the other servers of the network are not visitors: they have a cap of their own, and a flood of visitors on this
-            // port does not keep them out. What is over that cap counts as a visitor.
-            let of_server = matches!(self.mode, Mode::Redirect { .. }) && peer.is_some_and(|ip| self.sites.hub().is_some_and(|hub| hub.is_server_at(ip)));
-            if let Some(held) = peer.filter(|_| of_server).and_then(|ip| AddressCounts::enter(&self.server_links, ip, MOST_SERVER_LINKS)) {
-                let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: None, _own: Some(held) };
-                lane.link(stream, origin);
-                continue;
+            // A connection that this program has a fault with is closed, and the next one is taken.
+            crate::fault::hold(&wall, "the arrival of one connection", || self.arrived(stream, lane));
+        }
+    }
+
+    /// Counts a new connection and hands it on.
+    fn arrived(&self, stream: TcpStream, lane: &Arc<Lane>) {
+        let peer = stream.peer_addr().ok().map(|peer| peer.ip());
+        // The links of the other servers of the network are not visitors: they have a cap of their own, and a flood of visitors on this
+        // port does not keep them out. What is over that cap counts as a visitor.
+        let of_server = matches!(self.mode, Mode::Redirect { .. }) && peer.is_some_and(|ip| self.sites.hub().is_some_and(|hub| hub.is_server_at(ip)));
+        if let Some(held) = peer.filter(|_| of_server).and_then(|ip| AddressCounts::enter(&self.server_links, ip, MOST_SERVER_LINKS)) {
+            let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: None, _own: Some(held) };
+            lane.link(stream, origin);
+            return;
+        }
+        let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        let slot = Slot(Arc::clone(&self.active));
+        if count > self.limits.connections {
+            // A TLS client cannot read a plain answer, so over HTTPS the connection is closed without a sentence.
+            if !self.mode.is_tls() {
+                self.refuse(stream, &self.limits.connections_sentence());
             }
-            let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-            let slot = Slot(Arc::clone(&self.active));
-            if count > self.limits.connections {
-                // A TLS client cannot read a plain answer, so over HTTPS the connection is closed and nothing else.
-                if !self.mode.is_tls() {
-                    self.refuse(stream, &self.limits.connections_sentence());
-                }
-                drop(slot);
-                continue;
-            }
-            // A balancer's own address is not a visitor: its connections are counted by the address in their PROXY header, in the thread
-            // of the connection (the header has not arrived yet).
-            let behind = peer.is_some_and(|ip| self.trusted.contains(ip)).then(|| Arc::clone(&self.per_address));
-            let own = match peer {
-                Some(ip) if behind.is_none() => match AddressCounts::enter(&self.per_address, ip, self.limits.per_address) {
-                    Some(held) => Some(held),
-                    None => {
-                        if !self.mode.is_tls() {
-                            self.refuse(stream, &self.limits.per_address_sentence());
-                        }
-                        drop(slot);
-                        continue;
+            drop(slot);
+            return;
+        }
+        // A balancer's own address is not a visitor: its connections are counted by the address in their PROXY header, in the thread
+        // of the connection (the header has not arrived yet).
+        let behind = peer.is_some_and(|ip| self.trusted.contains(ip)).then(|| Arc::clone(&self.per_address));
+        let own = match peer {
+            Some(ip) if behind.is_none() => match AddressCounts::enter(&self.per_address, ip, self.limits.per_address) {
+                Some(held) => Some(held),
+                None => {
+                    if !self.mode.is_tls() {
+                        self.refuse(stream, &self.limits.per_address_sentence());
                     }
-                },
-                _ => None,
-            };
-            let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: Some(slot), _own: own };
-            if let Err(stream) = lane.begin(stream, origin, behind) {
-                if !self.mode.is_tls() {
-                    self.refuse(stream, &self.limits.requests_sentence());
+                    drop(slot);
+                    return;
                 }
+            },
+            _ => None,
+        };
+        let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: Some(slot), _own: own };
+        if let Err(stream) = lane.begin(stream, origin, behind) {
+            if !self.mode.is_tls() {
+                self.refuse(stream, &self.limits.requests_sentence());
             }
         }
     }

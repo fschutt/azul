@@ -50,6 +50,7 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
         print: None,
         secrets: Vec::new(),
         pages: None,
+        targets: Vec::new(),
     }
 }
 
@@ -626,6 +627,23 @@ fn a_step_name_with_an_escape_sequence_reaches_the_summary_as_plain_text() {
     let named = Entry { id: format!("build{clip}\u{1b}[31m"), ..entry("x", &[]) };
     let plan = dry_text("ci:push", &[named], 2, &["here"], &Memo::default(), true);
     assert!(!plan.contains('\u{1b}') && !plan.contains('\u{7}'), "{plan:?}");
+}
+
+#[test]
+fn a_job_that_failed_on_a_smaller_machine_than_it_asks_for_says_so_in_the_run() {
+    let less = json!([{"what": "memory", "asked": 7168, "got": 4000}]);
+    for (step, passed) in [(StepEnd::OutOfMemory, false), (StepEnd::JobTimedOut, false), (StepEnd::Failed, false), (StepEnd::Passed, true)] {
+        let mut doc = report(&[("Test", step, "why")]);
+        let before = outcome_of(Some(i32::from(!passed)), &doc.to_string(), "").end;
+        doc["less"] = less.clone();
+        let end = outcome_of(Some(i32::from(!passed)), &doc.to_string(), "").end;
+        assert_eq!(end.standing(), before.standing());
+        if passed {
+            assert_eq!(end, before);
+        } else {
+            assert_eq!(end.reason(), format!("{}; ran with less than asked for: memory 4000 instead of 7168 MB", before.reason()));
+        }
+    }
 }
 
 #[test]
@@ -1490,7 +1508,7 @@ fn cancel_stops_the_processes_of_the_run_and_marks_the_jobs() {
     let dir = store.root.join("ci").join(c(1).to_string());
     fs::create_dir_all(&dir).unwrap();
     let mut child = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
-    fs::write(dir.join("test.pid"), crate::process_id::Process::line_of(child.id())).unwrap();
+    fs::write(dir.join("test.pid"), crate::process_id::line_of(child.id())).unwrap();
     // a big log and a link in the folder of the run are skipped
     big_log(&dir.join("test.log"), 24);
     std::os::unix::fs::symlink("/etc/passwd", dir.join("link.pid")).unwrap();
@@ -1612,10 +1630,9 @@ fn a_job_with_step_cache_lines_is_run_and_the_store_is_asked_for_the_tools_of_it
 }
 
 #[test]
-fn a_job_with_a_multi_line_argument_is_blocked_and_the_reason_names_the_step_and_the_program() {
+fn a_job_with_a_multi_line_argument_runs() {
     let entries = planned(include_str!("../testdata/multi-line-steps.yml"));
-    let Fate::Block(why) = fate(&entries, "test_lib_e2e_build") else { panic!("{:?}", fate(&entries, "test_lib_e2e_build")) };
-    assert!(why.contains("step 1") && why.contains("a multi-line argument of python3 is cut at the first line in the WASM lane"), "{why}");
+    assert_eq!(fate(&entries, "test_lib_e2e_build"), &Fate::Run);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1961,7 +1978,7 @@ fn a_run_that_a_job_starts_is_told_only_when_it_has_begun() {
     let exe = dir.join("azci");
     let start = |text: &str, family: Option<&str>| {
         crate::scratch::write_exe(&exe, &format!("#!/bin/sh\n{text}\n")).unwrap();
-        start_with(&exe, &store, &dir, ".github/workflows/second.yml", "refs/heads/main", &[("mode".to_string(), "fast and = good".to_string())], 2, family)
+        start_with(&exe, &store, &dir, ".github/workflows/second.yml", "refs/heads/main", &[("mode".to_string(), "fast and = good".to_string())], &KeptFor::Side("refs/heads/feature".to_string()), 2, family)
     };
     let why = start("echo first; echo 'there is no plan' >&2; exit 3", None).unwrap_err();
     assert!(why.contains("did not start: there is no plan"), "{why}");
@@ -1970,6 +1987,14 @@ fn a_run_that_a_job_starts_is_told_only_when_it_has_begun() {
     let folder = store.root.join("ci").join(&run);
     assert_eq!(fs::read_to_string(folder.join("said")).unwrap().trim(), format!("run .github/workflows/second.yml --run {run} --ref refs/heads/main 2 {run}"));
     assert_eq!(given_inputs(&folder).unwrap(), Some(vec!["mode=fast and = good".to_string()]), "the inputs are on no command line");
+    // whatever branch it is for: with inputs of a side branch it gets no secret, and what it keeps is kept for that one
+    let side = KeptFor::Side("refs/heads/feature".to_string());
+    assert_eq!(held_down(Stands::Main, KeptFor::Main, starter(&folder).unwrap()), (Stands::StartedBelow, side.clone()));
+    assert!(!Stands::StartedBelow.gives_secrets() && !side.is_main());
+    assert_eq!(held_down(Stands::Main, KeptFor::Main, starter(&store.root).unwrap()), (Stands::Main, KeptFor::Main), "a person started it");
+    assert_eq!(held_down(Stands::Main, KeptFor::Main, Some(KeptFor::Main)), (Stands::Main, KeptFor::Main));
+    fs::write(folder.join(STARTER_FILE), "{").unwrap();
+    assert!(starter(&folder).is_err(), "a mark that cannot be read is not the word of a person");
     // the jobs of one family start so many runs and no more, in whatever run of it they are
     let begin = "echo '{}' > \"$AZCI_HOME/ci/$4/about.json\"";
     for _ in 0..MOST_STARTS {
@@ -2016,4 +2041,13 @@ fn a_job_that_deploys_its_own_pages_runs_when_the_run_has_a_place_for_them() {
     let fate = |pages: bool| fate_of(&flow, &flow.jobs[0], None, &Listing::new(&root).with_pages(pages));
     // without a place the job runs too: its pages stay here, and its verdict says so
     assert_eq!((fate(true), fate(false)), (Fate::Run, Fate::Run));
+}
+
+#[test]
+fn a_run_says_that_an_engine_is_not_here_yet_and_never_that_it_gives_no_network() {
+    assert_eq!(no_door_line(&Has::Here), None);
+    let coming = no_door_line(&Has::WithTheRun).unwrap();
+    assert!(coming.contains("not on this machine yet") && !coming.contains("no network"), "{coming}");
+    assert!(no_door_line(&Has::No).unwrap().contains("gives a job in WASM no network"));
+    assert!(no_door_line(&Has::NotKnown("it did not start".to_string())).unwrap().contains("it did not start"));
 }

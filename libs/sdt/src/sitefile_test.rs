@@ -98,8 +98,13 @@ fn the_templates_are_the_old_ones_in_the_new_form() {
         // What is new in them on purpose: the kind php with its pages, and no min_azproxy written by hand.
         if name == "php" || name == "wordpress" || name == "laravel" {
             assert!(now.meta.web.php.is_some() && now.meta.site.kind == Kind::Wasix, "{name}");
-            assert_eq!(now.meta.min_azproxy.as_deref(), Some(if name == "wordpress" { "0.3.2" } else { "0.3.0" }), "{name}: raised by the packager");
+            assert_eq!(now.meta.min_azproxy.as_deref(), Some(if name == "php" { "0.3.0" } else { "0.3.2" }), "{name}: raised by the packager");
             before.web = now.meta.web.clone();
+        }
+        // The router that sends no source file as text.
+        if let Some((now, before)) = now.meta.run.as_ref().zip(before.run.as_mut()).filter(|_| name == "php") {
+            assert_eq!(now.command.last().map(String::as_str), Some("/app/azrun-router.php"));
+            before.command.clone_from(&now.command);
         }
         // The proxy knows no cookie of WordPress by itself.
         if let Some((now, before)) = now.meta.run.as_ref().zip(before.run.as_mut()).filter(|_| name == "wordpress") {
@@ -225,7 +230,7 @@ fn the_format_and_a_newer_file_are_looked_at_before_the_names() {
     refused("{ \"format\": 2, \"new_key\": 1 }", "sdt-toml-version", "azproxy.json line 1, format: write \"format\": 3");
     refused("{ \"format\": \"3\" }", "sdt-toml-version", "azproxy.json line 1, format: write \"format\": 3");
     refused("{ \"new_key\": 1, \"format\": 4 }", "sdt-toml-version", "azproxy.json line 1, format: this azproxy reads format 3, and the file has 4: azproxy update");
-    refused("{ \"new_key\": 1, \"min_azproxy\": \"0.4.0\", \"format\": 3 }", "sdt-toml-version", "azproxy.json line 1, min_azproxy: the file asks for azproxy 0.4.0, and this one is 0.3.2: azproxy update");
+    refused("{ \"new_key\": 1, \"min_azproxy\": \"0.4.0\", \"format\": 3 }", "sdt-toml-version", "azproxy.json line 1, min_azproxy: the file asks for azproxy 0.4.0, and this one is 0.3.3: azproxy update");
     refused(&site("\"$schema\": 1"), "sdt-toml-type", "azproxy.json line 4, $schema: $schema is the address or the path of the schema, as text");
 }
 

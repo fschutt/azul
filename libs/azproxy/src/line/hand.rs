@@ -162,8 +162,8 @@ impl Hand {
         let poll = Poll::new()?;
         let inbox = Arc::new(Inbox { notes: Mutex::default(), waker: Waker::new(poll.registry(), WAKE)? });
         let count = Arc::new(AtomicUsize::new(0));
-        let work = Work { poll, inbox: Arc::clone(&inbox), core: Arc::clone(core), count: Arc::clone(&count), sockets: HashMap::new(), far: HashMap::new(), last: WAKE.0, again: Vec::new(), buffer: vec![0; PIECE], connections: AtomicU32::new(0), wall: azlin_contain::Wall::new() };
-        thread::Builder::new().name(format!("azl-line-{number}")).spawn(move || work.run())?;
+        let mut work = Work { poll, inbox: Arc::clone(&inbox), core: Arc::clone(core), count: Arc::clone(&count), sockets: HashMap::new(), far: HashMap::new(), last: WAKE.0, again: Vec::new(), buffer: vec![0; PIECE], connections: AtomicU32::new(0), wall: azlin_contain::Wall::new() };
+        thread::Builder::new().name(format!("azl-line-{number}")).spawn(move || crate::fault::again("the WebSockets of one thread", &|| false, &mut || work.run()))?;
         Ok(Hand { inbox, count })
     }
 
@@ -267,7 +267,8 @@ struct Socket {
     statements: usize,
     frames: u32,
     heard: Instant,
-    asked: bool,
+    /// When the ping was sent whose answer has not come yet.
+    asked: Option<Instant>,
     moved: Instant,
     inside: Option<Instant>,
     busy: Instant,
@@ -368,7 +369,7 @@ fn read_opening(text: &[u8]) -> Option<Opening> {
 }
 
 impl Work {
-    fn run(mut self) {
+    fn run(&mut self) {
         let mut events = Events::with_capacity(1024);
         let mut ticked = Instant::now();
         loop {
@@ -403,12 +404,22 @@ impl Work {
             let notes = std::mem::take(&mut *self.inbox.notes.lock().unwrap_or_else(PoisonError::into_inner));
             for note in notes {
                 match note {
-                    Note::New(entry) => due.extend(self.add(*entry)),
+                    Note::New(entry) => match self.wall.clone().hold(|| self.add(*entry)) {
+                        Ok(added) => due.extend(added),
+                        Err(fault) => {
+                            crate::fault::say(&"one new WebSocket", &fault);
+                            self.count.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    },
                     Note::Answer { socket: id, stream, statement, answer } => {
                         // A socket that is gone meanwhile: the connection or the rows are dropped here.
                         if let Some(mut socket) = self.sockets.remove(&id) {
                             socket.statements -= usize::from(statement);
-                            self.answer(id, &mut socket, stream, answer);
+                            if let Err(fault) = self.wall.clone().hold(|| self.answer(id, &mut socket, stream, answer)) {
+                                crate::fault::say(&"one WebSocket", &fault);
+                                self.gone(id, socket);
+                                continue;
+                            }
                             self.sockets.insert(id, socket);
                             due.push(id);
                         }
@@ -551,7 +562,7 @@ impl Work {
             statements: 0,
             frames: 0,
             heard: now,
-            asked: false,
+            asked: None,
             moved: now,
             inside: None,
             busy: now,
@@ -688,7 +699,7 @@ impl Work {
                     *left -= count;
                     socket.work += 1;
                     socket.heard = Instant::now();
-                    socket.asked = false;
+                    socket.asked = None;
                     socket.is.site.numbers.bytes_in.fetch_add(count as u64, Ordering::Relaxed);
                     if !socket.deaf {
                         socket.reader.push(&self.buffer[..count]);
@@ -1336,11 +1347,13 @@ impl Work {
             return if now >= until { Stay::Gone } else { Stay::Yes };
         }
         let quiet = now - socket.heard;
-        if (quiet >= times.ping + times.pong) || (socket.pending() > 0 && now - socket.moved >= times.stall) {
+        // `pong` counts from the moment of the ping. After a pause of the whole computer, such as a virtual machine that was moved, every connection
+        // has been quiet for long: each one gets its ping first, and then the time to answer.
+        if socket.asked.is_some_and(|since| now - since >= times.pong) || (socket.pending() > 0 && now - socket.moved >= times.stall) {
             return Stay::Gone;
         }
-        if quiet >= times.ping && !socket.asked {
-            socket.asked = true;
+        if quiet >= times.ping && socket.asked.is_none() {
+            socket.asked = Some(now);
             ws::write_head(&mut socket.out, ws::PING, 0);
         }
         if socket.inside.is_some_and(|since| now - since >= times.frame) {

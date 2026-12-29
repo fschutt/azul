@@ -5,9 +5,8 @@
 //!   them and nobody else does.
 //! - [`Link`] is the call side of the socket: announce a version, switch, stop, restart, ask for the state and the log.
 //! - [`relay`] passes one request of a visitor to the runner and the answer back. It sets the headers the app needs from what the
-//!   proxy knows (the address of the visitor, https or http, the host), removes what the visitor must not decide (`X-Forwarded-*`,
-//!   `Forwarded`, `X-Real-IP`, `Range`, the `If-*` headers except `If-None-Match` and `If-Modified-Since`, the cookies `azp-bucket`,
-//!   `azp-preview` and `azp-fresh`), streams the body (a chunked body is sent on in chunks, counted against the limit of the site), and shows
+//!   proxy knows (the address of the visitor, https or http, the host), removes what the visitor must not decide ([`crate::passes`], and the cookies `azp-bucket`,
+//!   `azp-clean`, `azp-preview` and `azp-fresh`), streams the body (a chunked body is sent on in chunks, counted against the limit of the site), and shows
 //!   the page of the site for an answer that the runner made itself (it carries `X-Azrun-Refusal`).
 
 use std::{
@@ -19,7 +18,7 @@ use std::{
         net::UnixStream,
     },
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azlin_sdt::{
@@ -430,6 +429,14 @@ pub static EVERYBODY: &str = "X-Azproxy-Everybody";
 pub static AHEAD: &str = "X-Azproxy-Ahead";
 /// Says that the request may wait for an app that starts ([`Visit::patient`]).
 pub static PATIENT: &str = "X-Azrun-Patient";
+/// The seconds of [`Visit::pause`], for a request with a body.
+pub static PAUSE: &str = "X-Azrun-Pause";
+
+/// The time that the proxy gives the body of `request`, as the runner reads it from the head. `None` when the head does not say it in whole seconds.
+#[must_use]
+pub fn pause_of(request: &Request) -> Option<Duration> {
+    request.header(PAUSE)?.parse().ok().map(Duration::from_secs)
+}
 
 /// What the proxy knows about one request of a visitor.
 #[derive(Clone, Copy)]
@@ -443,6 +450,9 @@ pub struct Visit<'a> {
     pub body_cap: u64,
     /// How long the proxy waits for the runner to answer (`request_seconds` of the site and a margin).
     pub wait: Duration,
+    /// The longest pause in the body of the request (`read-seconds` of the proxy). It goes to the runner with the request, so that both end a body at
+    /// the same moment: at 60, an upload that stops for 45 seconds and then goes on arrives whole.
+    pub pause: Duration,
     /// Headers of the site that are added to the answer (`[[header]]`).
     pub add_headers: &'a [(String, String)],
     /// The page the site shows when the runner cannot serve (its `error_503`).
@@ -479,18 +489,6 @@ pub struct Relayed {
     pub whole: bool,
 }
 
-fn drop_from_request(name: &str) -> bool {
-    // PHP has one name for `X-Forwarded-For`, `X_Forwarded_For` and `X-Forwarded.For`.
-    let lower = name.to_ascii_lowercase().replace(|sign: char| !sign.is_ascii_alphanumeric(), "-");
-    ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "expect", "host", "cookie", "accept-encoding", "forwarded", "x-real-ip", "via", "range", "x-request-id"]
-        .contains(&lower.as_str())
-        || lower.starts_with("x-forwarded-")
-        || lower.starts_with("x-azrun-")
-        || lower.starts_with("x-azproxy-")
-        || (lower.starts_with("if-") && lower != "if-none-match" && lower != "if-modified-since")
-        || lower.starts_with("proxy-")
-}
-
 /// The Cookie header without the cookies of the proxy; `None` when none is left.
 fn clean_cookies(request: &Request) -> Option<String> {
     let kept: Vec<&str> = request
@@ -499,7 +497,7 @@ fn clean_cookies(request: &Request) -> Option<String> {
         .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
         .flat_map(|(_, value)| value.split(';'))
         .map(str::trim)
-        .filter(|cookie| !cookie.is_empty() && !["azp-bucket", "azp-preview", "azp-fresh"].contains(&cookie.split('=').next().unwrap_or("").trim()))
+        .filter(|cookie| !cookie.is_empty() && !["azp-bucket", "azp-clean", "azp-preview", "azp-fresh"].contains(&cookie.split('=').next().unwrap_or("").trim()))
         .collect();
     if kept.is_empty() {
         None
@@ -524,7 +522,7 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     let mut head = format!("{} {} HTTP/1.1\r\n", request.method, request.target);
     head.push_str(&format!("Host: {host}\r\n"));
     for (name, value) in &request.headers {
-        if !drop_from_request(name) && !value.contains(['\r', '\n', '\0']) {
+        if crate::passes::passes(name, request) && !value.contains(['\r', '\n', '\0']) {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
     }
@@ -549,6 +547,9 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     if visit.peer == RENDERER {
         head.push_str(&format!("{EVERYBODY}: 1\r\n"));
     }
+    if *body != Framing::None {
+        head.push_str(&format!("{PAUSE}: {}\r\n", visit.pause.as_secs()));
+    }
     match body {
         Framing::None => {}
         Framing::Fixed(length) => head.push_str(&format!("Content-Length: {length}\r\n")),
@@ -556,6 +557,11 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     }
     head.push_str("Connection: close\r\n\r\n");
     head
+}
+
+/// The body of the visitor, which is waited for as long as `visit` says.
+fn body_of<'a, R: BufRead, C: Fn() -> Instant>(reader: &'a mut R, visit: &Visit<'_>, now: C) -> http::Paced<'a, R, C> {
+    http::Paced::new(reader, visit.pause, now)
 }
 
 fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, visit: &Visit<'_>) -> Relayed {
@@ -627,12 +633,13 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
     if out.write_all(runner_head(request, visit, &framing).as_bytes()).is_err() {
         return refuse_as(marked, writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit, Stands::NotKnown);
     }
+    let mut body = body_of(reader, visit, Instant::now);
     let sent = match framing {
         Framing::None => Ok(()),
-        Framing::Fixed(length) => http::copy_fixed(reader, length, &mut out),
+        Framing::Fixed(length) => http::copy_fixed(&mut body, length, &mut out),
         Framing::Chunked => {
             let mut chunks = http::Chunks::new(&mut out);
-            http::read_chunked(reader, visit.body_cap, &mut chunks).and_then(|_| chunks.end().map_err(ReadError::Io))
+            http::read_chunked(&mut body, visit.body_cap, &mut chunks).and_then(|_| chunks.end().map_err(ReadError::Io))
         }
     };
     match sent {

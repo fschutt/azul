@@ -2,18 +2,18 @@ use super::*;
 
 #[test]
 fn this_process_is_the_same_at_every_question() {
-    let here = Process::here().unwrap();
-    assert_eq!(here.number, std::process::id());
-    assert_eq!(here.now(), Alive::Same);
-    assert_eq!(Process::parse(&here.text()), Ok(here));
+    let here = Process::of(std::process::id()).unwrap();
+    assert_eq!(here.number(), std::process::id());
+    assert_eq!(here.runs(), Runs::Yes);
+    assert_eq!(here.to_string().parse(), Ok(here));
 }
 
 /// What a restart does: the number is in use again, by another program.
 #[test]
 fn a_number_that_another_process_has_now_is_a_process_that_is_gone() {
-    let here = Process::here().unwrap();
-    let earlier = Process { since: format!("{}0", here.since), ..here };
-    assert_eq!(earlier.now(), Alive::Gone);
+    let here = Process::of(std::process::id()).unwrap();
+    let earlier = Process { moment: format!("{}0", here.moment), ..here };
+    assert_eq!(earlier.runs(), Runs::No);
 }
 
 #[test]
@@ -23,16 +23,16 @@ fn a_process_that_ended_is_gone_and_no_answer_is_its_own_answer() {
     let number = child.id();
     child.wait().unwrap();
     drop(child);
-    let ended = Process { number, since: "1".to_string() };
-    assert_eq!(ended.now(), Alive::Gone);
-    assert_eq!(ended.against(Born::NoProcess), Alive::Gone);
-    assert_eq!(ended.against(Born::NotKnown("denied".to_string())), Alive::NotKnown("denied".to_string()));
+    let ended = Process { number, moment: "1".to_string() };
+    assert_eq!(ended.runs(), Runs::No);
+    assert_eq!(ended.against(Err(io::ErrorKind::NotFound.into())), Runs::No);
+    assert_eq!(ended.against(Err(io::ErrorKind::PermissionDenied.into())), Runs::NotKnown(io::ErrorKind::PermissionDenied));
 }
 
 #[test]
 fn a_number_without_a_start_names_nobody() {
     for text in ["", "12", "12 ", "x 1", "12 1 2", "-1 5"] {
-        assert!(Process::parse(text).is_err(), "{text:?}");
+        assert!(text.parse::<Process>().is_err(), "{text:?}");
     }
 }
 
@@ -47,7 +47,7 @@ fn a_note_that_is_missing_and_one_that_cannot_be_read_are_two_answers() {
     std::fs::write(&file, "77").unwrap();
     assert!(matches!(note_in(&file), Note::NotKnown(_)));
     assert!(matches!(note_in(&folder), Note::NotKnown(_)), "a folder is no note");
-    let here = Process::here().unwrap();
-    std::fs::write(&file, here.text()).unwrap();
+    let here = Process::of(std::process::id()).unwrap();
+    std::fs::write(&file, here.to_string()).unwrap();
     assert_eq!(note_in(&file), Note::Named(here));
 }

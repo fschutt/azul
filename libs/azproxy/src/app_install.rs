@@ -127,6 +127,7 @@ fn holds_a_runner(folder: &Path) -> bool {
 ///
 /// As [`program`].
 fn of_release(source: &ServerSource, release: &Release, triple: &str) -> Result<Files, Failure> {
+    release.has_all(&[Part::Runner, Part::Engine, Part::Php], triple)?;
     let [azrun, engine, php] = [Part::Runner, Part::Engine, Part::Php].map(|part| program(source, release, part, triple));
     Ok(Files { azrun: azrun?, engine: engine?, tools: vec![php?] })
 }
@@ -220,7 +221,8 @@ pub fn runner_script(stage: &str, azrun_sha: &str, engine_sha: &str, tools: &[St
         String::new()
     } else {
         format!(
-            "N=0\nfor H in {list}; do\n  N=$((N + 1))\n  GOT=$(sha256sum \"$STAGE/tool-$N\" | awk '{{ print $1 }}')\n  if [ \"$GOT\" != \"$H\" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi\n  if ! $SUDO cmp -s \"$STAGE/tool-$N\" \"$RHOME/tools/$H\" 2>/dev/null; then\n    $SUDO install -m 0640 -o {user} -g {user} \"$STAGE/tool-$N\" \"$RHOME/tools/$H.part\"\n    $SUDO mv -f \"$RHOME/tools/$H.part\" \"$RHOME/tools/$H\"\n    CHANGED=1\n  fi\ndone\n",
+            "{package}N=0\nfor H in {list}; do\n  N=$((N + 1))\n  GOT=$(sha256sum \"$STAGE/tool-$N\" | awk '{{ print $1 }}')\n  if [ \"$GOT\" != \"$H\" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi\n  if [ \"$($AS sha256sum \"$RHOME/tools/$H\" 2>/dev/null | cut -c1-64)\" != \"$H\" ]; then\n    if ! package \"$STAGE/tool-$N\" \"$RHOME/tools\" \"$H\"; then echo 'AZ-ERROR=disk' >&2; exit 49; fi\n    CHANGED=1\n  fi\ndone\n",
+            package = crate::upgrade::package_function("$AS"),
             list = tools.join(" ")
         )
     };
@@ -374,6 +376,7 @@ pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut 
     let stage = format!("/tmp/azlin-stage.azrun-{}", hex_token(rng, 8)?);
     // The runner is a service of the system, whatever the proxy is.
     parse_probe(&remote.run_ok(&probe_script(&stage, &Instance::default()), SCRIPT_SECONDS, "asking the server for a private folder")?, Mode::System)?;
+    let mut staged = crate::remote::Stage::new(remote, &stage);
     on(&Event::Note(format!("the app runner: copying azrun, the engine and {} package{} to the server", tools.len(), if tools.len() == 1 { "" } else { "s" })));
     remote.copy(&files.azrun, &format!("{stage}/azrun"))?;
     remote.copy(&files.engine, &format!("{stage}/wasmer"))?;
@@ -381,6 +384,7 @@ pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut 
         remote.copy(file, &format!("{stage}/tool-{}", at + 1))?;
     }
     on(&Event::Note(format!("the app runner: installing the service {}, its user and the group of the proxy", names.service())));
+    staged.is_taken();
     let done = remote.run_ok(&runner_script(&stage, azrun_sha, engine_sha, tools, *memory, instance, &names), SCRIPT_SECONDS, "installing the app runner")?;
     let value = |name: &str| pick(&done, name).unwrap_or_default();
     if value("RUNNER") != "active" || value("SOCKET") != "present" || value("PROXY") != "active" {

@@ -2,6 +2,7 @@
 //! secret replaced), its memory read from `/proc`, and ended by a signal to the whole group.
 
 use std::{
+    cell::RefCell,
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
@@ -18,6 +19,7 @@ use crate::{
     host_panic::Watch,
     leftover::Note,
     logs::{redact, Logs},
+    refusals::Heard,
     setup::Talk,
     sys,
 };
@@ -32,6 +34,17 @@ pub struct Spawned {
     note: Option<Note>,
     /// The control group with its memory cap, or why there is none.
     place: Place,
+    /// Counts what the kernel refuses the process, until this goes away.
+    _refused: Option<sys::Watching>,
+}
+
+/// Counts for the site of `logs`; its log has the first one of each kind.
+fn refusals_of(logs: &Arc<Logs>) -> impl FnMut(azlin_syscalls::Refused) + Send + 'static {
+    let logs = Arc::clone(logs);
+    move |refused| match logs.refusals.heard(refused) {
+        Heard::First => logs.line("runner", &format!("the engine asked for {refused}, which it never needs, and was refused: somebody may have broken out of the app")),
+        Heard::Again => {}
+    }
 }
 
 /// Reads a stream into the log, line by line. With `watch`, each line is looked at from its first character for the host panic of
@@ -81,6 +94,7 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
 /// As [`spawn`].
 pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, place: Place, caps: &Caps, talk: Option<&Talk>) -> io::Result<Spawned> {
     let (program, args) = line.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an empty command"))?;
+    let heard: RefCell<Option<sys::Ear>> = RefCell::new(None);
     let start = |group: Option<&Group>| -> io::Result<Child> {
         let mut command = Command::new(program);
         let stdin = if talk.is_some() { Stdio::piped() } else { Stdio::null() };
@@ -93,11 +107,23 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
         if let Some(group) = group {
             group.enter(&mut command)?;
         }
-        let rules = line.walls.as_ref().map_or(Ok(None), sys::rules)?;
+        let (rules, ear) = line.walls.as_ref().map(|walls| sys::rules(walls, azlin_syscalls::Who::Engine)).transpose()?.unzip();
         sys::own_group(&mut command, rules);
-        command.spawn()
+        let child = command.spawn()?;
+        *heard.borrow_mut() = ear;
+        Ok(child)
     };
     let (mut child, place) = place.start(caps, start, &|refused| logs.line("runner", refused))?;
+    let refused = match heard.take().map(|ear| ear.count(child.id(), refusals_of(logs))) {
+        None => None,
+        Some(Ok(watching)) => Some(watching),
+        // Without the watch the app gets no port, so its start ends here, with the reason.
+        Some(Err(error)) => {
+            sys::signal_group(child.id(), true);
+            child.wait()?;
+            return Err(io::Error::new(error.kind(), format!("the walls of the app: {error}")));
+        }
+    };
     if let Err(error) = crate::room::ends_first(child.id(), crate::room::Mark::OfAnApp) {
         logs.line("runner", &format!("process {} is not marked as the first that ends when the memory of the server runs out: {error}", child.id()));
     }
@@ -118,7 +144,7 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
         // drop: a step that ended before it read its input is judged by the code it ended with
         let _ = stdin.write_all(&talk.input);
     }
-    Ok(Spawned { child, readers, watch, note: None, place })
+    Ok(Spawned { child, readers, watch, note: None, place, _refused: refused })
 }
 
 impl Spawned {
@@ -245,7 +271,7 @@ impl Drop for Spawned {
 /// The resident memory of a process in KiB, read from `/proc/PID/status`.
 #[must_use]
 pub fn rss_kib(pid: u32) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let text = crate::room::text_of(format!("/proc/{pid}/status")).ok()?;
     let line = text.lines().find(|line| line.starts_with("VmRSS:"))?;
     line.split_whitespace().nth(1)?.parse().ok()
 }

@@ -130,6 +130,20 @@ impl Seen {
         }
     }
 
+    /// The files that `release` does not have for the processor of this server and that its programs need, by name: with the app runner of a release
+    /// goes its engine. Empty for a processor that no release has programs for ([`Standing::Unknown`]).
+    #[must_use]
+    pub fn lacks(&self, release: &Release) -> Vec<&'static str> {
+        let mut parts = Vec::new();
+        if self.azproxy.is_some() {
+            parts.push(Part::Proxy);
+        }
+        if self.azrun.is_some() {
+            parts.extend([Part::Runner, Part::Engine]);
+        }
+        release.lacks(&parts, &self.triple)
+    }
+
     /// Whether a program of the server is not the one of `release`.
     #[must_use]
     pub fn outdated(&self, release: &Release) -> bool {
@@ -180,7 +194,8 @@ pub(crate) fn query_of(instance: &Instance) -> &'static str {
     }
 }
 
-/// The script that reads what the server runs. It changes nothing.
+/// The script that reads what the server runs. It only reads. Files in the folder of the proxy or of the runner are
+/// read with the rights of the user of that service.
 ///
 /// # Errors
 ///
@@ -200,9 +215,9 @@ az_program AZPROXY {binary} {service}
   fi
 done
 echo "SERIAL=$($SUDO cat {binary}.serial 2>/dev/null | head -n 1)"
-$SUDO ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
-for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
-  echo "LIST=${{F%.txt}} $($SUDO sed -n 's/^issued //p' "$ROOT/proxylist/$F" | head -n 1)"
+$AS ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
+for F in $($AS ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+  echo "LIST=${{F%.txt}} $($AS sed -n 's/^issued //p' "$ROOT/proxylist/$F" | head -n 1)"
 done
 "#,
         privilege = instance.privilege(),
@@ -212,7 +227,7 @@ done
         service = instance.service(),
         // the app runner is a service of the system: a proxy that is a service of the user has none
         runner_line = match instance.mode() {
-            Mode::System => format!("if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $SUDO ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", azrun::unit::BINARY_PATH, service = names.service(), home = names.home()),
+            Mode::System => format!("{runner_as}if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $RAS ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", azrun::unit::BINARY_PATH, runner_as = crate::upgrade::runner_as(&names.user()), service = names.service(), home = names.home()),
             Mode::User => String::new(),
         },
     ))
@@ -376,11 +391,11 @@ if ! $SUDO test -f "$ROOT/bridge.key" || ! $SUDO test -f "$ROOT/link.key"; then 
 echo "VERSION=$("$BIN" version | head -n 1)"
 for K in bind port https-bind redirect-port; do echo "$K=$($SUDO sed -n "s/^$K //p" "$CONF" | head -n 1)"; done
 $AS "$BIN" keygen --root "$ROOT" | grep -E '^(BRIDGE_PUBLIC|LINK_ID)='
-$SUDO cat "$ROOT/control/owner.pub" 2>/dev/null | tr '\n' ' ' | sed 's/^/OWNER=/'
+$AS cat "$ROOT/control/owner.pub" 2>/dev/null | tr '\n' ' ' | sed 's/^/OWNER=/'
 echo
-for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+for F in $($AS ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
   printf '\nLISTED=%s\n' '{LIST_MARK}'
-  $SUDO sed 's/^/LISTED=/' "$ROOT/proxylist/$F" | head -n {lines}
+  $AS sed 's/^/LISTED=/' "$ROOT/proxylist/$F" | head -n {lines}
 done
 "#,
         privilege = instance.privilege(),
@@ -416,7 +431,7 @@ if ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
 F="$ROOT/proxylist/{network}.txt"
 if $SUDO test -f "$F"; then
   echo 'LISTED={LIST_MARK}'
-  $SUDO sed 's/^/LISTED=/' "$F" | head -n {lines}
+  $AS sed 's/^/LISTED=/' "$F" | head -n {lines}
 fi
 printf '\nLIST_READ=yes\n'
 "#,
@@ -548,19 +563,17 @@ fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &I
 ///
 /// A damaged record of the network (78), more members than a network has (2), the disk (74).
 pub fn join(home: &Home, list: &ProxyList) -> Result<Network, Failure> {
-    let failed = |error: &azlin_sdt::SdtError| proxy_failure(error);
-    let there = home.network_names().contains(&list.network);
-    let mut network = if there { home.network(&list.network)? } else { Network::new(&list.network).map_err(|error| failed(&error))? };
+    let _turn = home.turn(&list.network)?;
+    let _is_new = home.make_network(&Network::new(&list.network).map_err(|error| proxy_failure(&error))?)?;
     let mine = proxylist::saved(home, &list.network)?.list().filter(|mine| mine.serial >= list.serial);
-    let before = network.members.len();
-    for member in &mine.as_ref().unwrap_or(list).members {
-        if home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == member.id) {
-            network.add(&member.name).map_err(|error| failed(&error))?;
+    let (network, ()) = home.change_network(&list.network, |network| {
+        for member in &mine.as_ref().unwrap_or(list).members {
+            if home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == member.id) {
+                network.add(&member.name).map_err(|error| proxy_failure(&error))?;
+            }
         }
-    }
-    if !there || network.members.len() != before {
-        home.save_network(&network)?;
-    }
+        Ok(())
+    })?;
     Ok(network)
 }
 
@@ -578,10 +591,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
         let caught = proxylist::catch_up(ssh, home, &network, About::Without(name), now, &mut std::io::sink(), &mut std::io::sink())?;
         // whatever stops the rest, the next list that is signed goes without it
         proxylist::will_leave(home, &network, &[name])?;
-        let mut members = home.network(&network)?;
-        if members.remove(name).map_err(|error| proxy_failure(&error))? {
-            home.save_network(&members)?;
-        }
+        let (members, _) = home.change_network(&network, |members| members.remove(name).map_err(|error| proxy_failure(&error)))?;
         // the servers that stay, the ones without a login here too; a list that was never signed is known to no server
         let stay: Vec<String> = proxylist::members(home, &network).into_iter().filter(|server| server != name).collect();
         if !stay.is_empty() && (proxylist::saved(home, &network)? != Kept::Nothing || matches!(caught.found, proxylist::Found::Nobody(_))) {
@@ -596,7 +606,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
             }
         }
     }
-    remove(ssh, home, name, How::Forget, now)?;
+    remove(ssh, home, name, How::Forget, None, now)?;
     let (_, host) = split_login(&record.login)?;
     forget_host(home, host, record.ssh_port)?;
     missed.sort();
