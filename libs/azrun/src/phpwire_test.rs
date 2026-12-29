@@ -302,7 +302,7 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
     assert!(nothing.contains(" -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=") && !nothing.contains("azl.first") && !nothing.contains("open_basedir=\""), "{nothing}");
     // PHP fills in a variable of the settings file in the word too.
     let filled = argv(&with_mail(&scratch.path().join("filled"), "open_basedir = ${BASE}:/tmp\n"), scratch.path(), &owned(&["php", "-c", "/app/azrun.ini", "x.php"])).0;
-    assert!(filled.contains(" -d open_basedir=\"${BASE}:/tmp:/run/secrets/azl-prepend.php\" x.php"), "{filled}");
+    assert!(filled.contains(" -d open_basedir=\"${BASE}:/tmp:/run/secrets/azl-prepend.php:/run/full\" x.php"), "{filled}");
     // Variables alone can be nothing, and that is no limit. With the files of the runner behind it, it would keep PHP out of the app.
     for alone in ["${BASE}", "\"${BASE}\"", "${A}${B:-}"] {
         let mut plan = with_mail(&scratch.path().join("alone"), &format!("open_basedir = {alone}\n"));
