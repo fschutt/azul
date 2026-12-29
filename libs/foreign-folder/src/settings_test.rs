@@ -47,6 +47,35 @@ fn what_is_written_is_read_as_the_same() {
     assert_eq!(read.last("core", None, "fsmonitor"), None);
 }
 
+/// With a copy for each line these 200 KB of text are 400 MB in memory.
+#[test]
+fn what_stands_above_many_settings_is_kept_once_and_written_once() {
+    let name = "n".repeat(4_000);
+    let text = format!("[submodule \"{name}\"]\n{}", "a\n".repeat(100_000));
+    let read = Settings::read(&text).unwrap();
+    let mut put = Settings::default();
+    for _ in 0..100_000 {
+        put.put("submodule", Some(&name), "a", "true");
+    }
+    for settings in [read, put] {
+        assert_eq!(settings.0.len(), 100_000);
+        let part = |one: &Setting| one.part.clone().unwrap().0;
+        let first = &settings.0[0];
+        assert!(settings.0.iter().all(|one| Arc::ptr_eq(&one.section.0, &first.section.0) && Arc::ptr_eq(&part(one), &part(first))));
+        assert_eq!(settings.written().len(), "[submodule \"\"]\n".len() + 4_000 + 100_000 * "\ta = \"true\"\n".len());
+    }
+}
+
+/// A setting that is left out does not take the line above it along.
+#[test]
+fn each_setting_is_written_below_its_own_name() {
+    let mut settings = Settings::default();
+    for (part, name) in [(Some("a"), "x"), (Some("a"), "y"), (Some("b"), "no name"), (Some("b"), "z"), (None, "z"), (Some("a"), "x")] {
+        settings.put("s", part, name, "1");
+    }
+    assert_eq!(settings.written(), "[s \"a\"]\n\tx = \"1\"\n\ty = \"1\"\n[s \"b\"]\n\tz = \"1\"\n[s]\n\tz = \"1\"\n[s \"a\"]\n\tx = \"1\"\n");
+}
+
 #[test]
 fn what_git_prints_is_read_with_points_in_the_middle() {
     let settings = Settings::listed("core.bare\nfalse\0credential.https://git.host.helper\nstore\0url.git@host:.insteadOf\ngh:\0core.filemode\0http.extraheader\na: b\nc\0");

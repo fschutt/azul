@@ -3,14 +3,57 @@
 //!
 //! An `include.path` is not followed: it can name any file of the machine.
 
-use std::fmt;
+use std::{fmt, ops::Deref, sync::Arc};
+
+/// What stands above settings: `remote` or `origin` of `[remote "origin"]`. All settings below one line have the same text and not a copy each, because a file
+/// of 1 MB can have one name of 500 KB with 260,000 short lines below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shared(Arc<str>);
+
+impl Shared {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for Shared {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Shared {
+    fn from(text: String) -> Shared {
+        Shared(text.into())
+    }
+}
+
+impl From<&str> for Shared {
+    fn from(text: &str) -> Shared {
+        Shared(text.into())
+    }
+}
+
+impl PartialEq<&str> for Shared {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl fmt::Display for Shared {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        to.write_str(self)
+    }
+}
 
 /// One `name = value` below `[section "part"]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setting {
     /// In small letters.
-    pub section: String,
-    pub part: Option<String>,
+    pub section: Shared,
+    pub part: Option<Shared>,
     /// In small letters.
     pub name: String,
     /// `None`: the name stands alone, which means true.
@@ -165,12 +208,15 @@ impl Settings {
     pub fn read(text: &str) -> Result<Settings, Fault> {
         let mut signs = Signs { rest: text.trim_start_matches('\u{feff}').chars().peekable(), line: 1 };
         let mut found = Vec::new();
-        let mut at: Option<(String, Option<String>)> = None;
+        let mut at: Option<(Shared, Option<Shared>)> = None;
         while let Some(sign) = signs.next() {
             match sign {
                 sign if is_blank(sign) => {}
                 '#' | ';' => signs.to_the_end_of_the_line(),
-                '[' => at = Some(signs.section()?),
+                '[' => {
+                    let (section, part) = signs.section()?;
+                    at = Some((section.into(), part.map(Shared::from)));
+                }
                 sign if sign.is_ascii_alphabetic() => {
                     let Some((section, part)) = at.clone() else { return Err(signs.fault(Wrong::Name)) };
                     let mut name = sign.to_ascii_lowercase().to_string();
@@ -206,8 +252,8 @@ impl Settings {
             let (full, value) = one.split_once('\n').map_or((one, None), |(full, value)| (full, Some(value.to_string())));
             let (section, rest) = full.split_once('.')?;
             // the part may have points of its own
-            let (part, name) = rest.rsplit_once('.').map_or((None, rest), |(part, name)| (Some(part.to_string()), name));
-            Some(Setting { section: section.to_ascii_lowercase(), part, name: name.to_ascii_lowercase(), value })
+            let (part, name) = rest.rsplit_once('.').map_or((None, rest), |(part, name)| (Some(Shared::from(part)), name));
+            Some(Setting { section: section.to_ascii_lowercase().into(), part, name: name.to_ascii_lowercase(), value })
         };
         Settings(text.split('\0').filter_map(of).collect())
     }
@@ -244,22 +290,30 @@ impl Settings {
     }
 
     pub fn put(&mut self, section: &str, part: Option<&str>, name: &str, value: &str) {
-        self.0.push(Setting { section: section.to_string(), part: part.map(str::to_string), name: name.to_string(), value: Some(value.to_string()) });
+        let above = self.0.last().filter(|one| one.section == section && one.part.as_deref() == part).map(|one| (one.section.clone(), one.part.clone()));
+        let (section, part) = above.unwrap_or_else(|| (section.into(), part.map(Shared::from)));
+        self.0.push(Setting { section, part, name: name.to_string(), value: Some(value.to_string()) });
     }
 
-    /// The settings as a file that git reads as exactly these. One that no file can hold is left out.
+    /// The settings as a file that git reads as exactly these. One that no file can hold is left out. What stands above several settings in a row is written
+    /// once.
     pub fn written(&self) -> String {
         let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
         let is_name = |text: &str| text.starts_with(|sign: char| sign.is_ascii_alphabetic()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         let mut out = String::new();
+        let mut above = None;
         for one in &self.0 {
             let part = one.part.as_deref().unwrap_or("");
             let value = one.value.as_deref().unwrap_or("true");
             if !is_name(&one.section) || !is_name(&one.name) || part.contains(['\n', '\0']) || value.contains('\0') {
                 continue;
             }
-            let head = if one.part.is_some() { format!("[{} \"{}\"]", one.section, quoted(part)) } else { format!("[{}]", one.section) };
-            out.push_str(&format!("{head}\n\t{} = \"{}\"\n", one.name, quoted(value).replace('\n', "\\n")));
+            let own = Some((&one.section, &one.part));
+            if above != own {
+                out.push_str(&if one.part.is_some() { format!("[{} \"{}\"]\n", one.section, quoted(part)) } else { format!("[{}]\n", one.section) });
+                above = own;
+            }
+            out.push_str(&format!("\t{} = \"{}\"\n", one.name, quoted(value).replace('\n', "\\n")));
         }
         out
     }

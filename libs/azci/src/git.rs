@@ -13,6 +13,7 @@
 //! here say. The first two get [`NOT_IN_SUBMODULES`], a fetch gets [`FETCH`], and `git add` of a checkout is not used.
 
 use std::{
+    collections::BTreeSet,
     ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, Read, Write},
@@ -1175,14 +1176,14 @@ impl LeftOut {
 
     /// A setting for logins of the repository, by its name. The address in it can hold one too.
     fn in_repository(one: &crate::git_config::Setting) -> LeftOut {
-        let plain = |part: &String| match part.split_once("://") {
+        let plain = |part: &str| match part.split_once("://") {
             Some((way, rest)) => {
                 let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
                 format!("{way}://{}{path}", host.rsplit('@').next().unwrap_or(host))
             }
             None => part.rsplit('@').next().unwrap_or(part).to_string(),
         };
-        LeftOut::InRepository(one.part.as_ref().map(plain).map_or_else(|| format!("{}.{}", one.section, one.name), |part| format!("{}.{part}.{}", one.section, one.name)))
+        LeftOut::InRepository(one.part.as_deref().map(plain).map_or_else(|| format!("{}.{}", one.section, one.name), |part| format!("{}.{part}.{}", one.section, one.name)))
     }
 }
 
@@ -1232,8 +1233,9 @@ impl Repository {
         if has_ssh(&person) || has_ssh(&self.settings) {
             left_out.push(LeftOut::SshCommand);
         }
-        let logins = self.settings.0.iter().filter(|one| OF_A_SERVER.iter().any(|(of, names)| *of == one.section && (one.name == "helper" || names.contains(&one.name.as_str()))));
-        left_out.extend(logins.map(LeftOut::in_repository));
+        let logins = self.settings.0.iter().filter(|one| OF_A_SERVER.iter().any(|(of, names)| one.section == *of && (one.name == "helper" || names.contains(&one.name.as_str()))));
+        // each once from the start: a repository can say one long name many times
+        left_out.extend(logins.map(LeftOut::in_repository).collect::<BTreeSet<_>>());
         left_out.sort();
         left_out.dedup();
         Ok(Reached { repository: self, source: Source::Person(address.to_string()), left_out, of_the_person: own })
