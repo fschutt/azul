@@ -2207,6 +2207,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-orders"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-run-program",
+ "azlin-testroom",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-page-approval"
 version = "0.1.0"
 dependencies = [
@@ -2470,6 +2484,18 @@ dependencies = [
  "flate2",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "azlin-root"
+version = "0.1.0"
+dependencies = [
+ "azlin-known",
+ "azlin-orders",
+ "azlin-run-program",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -2989,6 +3015,8 @@ dependencies = [
  "azlin-known",
  "azlin-local-account",
  "azlin-metrics",
+ "azlin-orders",
+ "azlin-root",
  "azlin-run-program",
  "azlin-sdt",
  "azlin-secrets",
@@ -3027,6 +3055,8 @@ dependencies = [
  "azlin-drive-cli",
  "azlin-drop",
  "azlin-mail-core",
+ "azlin-orders",
+ "azlin-root",
  "azlin-run-program",
  "azlin-storage",
  "azlin-testroom",

@@ -1,0 +1,92 @@
+use std::os::unix::fs::symlink;
+
+use azul_testroom::Room;
+
+use super::*;
+use crate::server::kernel;
+
+fn place(name: &str) -> (Room, Place) {
+    let room = Room::new(name);
+    DirBuilder::new().mode(0o755).create(room.join("etc")).unwrap();
+    let place = Place::below(room.path(), kernel::user());
+    (room, place)
+}
+
+fn content(text: &str, mode: u32) -> Content {
+    Content { bytes: Zeroizing::new(text.as_bytes().to_vec()), mode }
+}
+
+fn text(read: Read<Content>) -> Read<String> {
+    read.map(|content| String::from_utf8(content.bytes.to_vec()).unwrap())
+}
+
+static FILE: &str = "/etc/a.conf";
+
+#[test]
+fn a_file_is_replaced_whole_with_its_mode() {
+    let (room, place) = place("place-put");
+    let file = Path::new(FILE);
+    assert_eq!(text(place.read(file, 10)), Read::NotThere);
+    // an earlier run was cut off
+    fs::write(room.join("etc/.a.conf.azlin-new"), "half").unwrap();
+    for (words, mode) in [("one", 0o644), ("two", 0o600)] {
+        place.put(file, &content(words, mode)).unwrap();
+        let Read::Known(found) = place.read(file, 10) else { panic!() };
+        assert_eq!((&found.bytes[..], found.mode), (words.as_bytes(), mode));
+    }
+    assert_eq!(fs::read_dir(room.join("etc")).unwrap().count(), 1, "nothing is left beside it");
+    assert_eq!(text(place.read(file, 2)), Read::NotKnown(Why::TooLong { most: 2 }));
+    place.remove(file).unwrap();
+    place.remove(file).unwrap();
+    assert_eq!(text(place.read(file, 10)), Read::NotThere);
+}
+
+#[test]
+fn a_link_leads_nowhere() {
+    let (room, place) = place("place-link");
+    fs::write(room.join("etc/secret"), "secret").unwrap();
+    symlink(room.join("etc/secret"), room.join("etc/a.conf")).unwrap();
+    assert_eq!(text(place.read(Path::new(FILE), 10)), Read::NotKnown(Why::Refused));
+    assert!(place.lock_file(Path::new(FILE)).is_err());
+    // the link is replaced, and what it leads to stays
+    place.put(Path::new(FILE), &content("new", 0o600)).unwrap();
+    assert_eq!(fs::read_to_string(room.join("etc/secret")).unwrap(), "secret");
+
+    symlink(room.join("etc"), room.join("link")).unwrap();
+    let through = Path::new("/link/a.conf");
+    assert_eq!(text(place.read(through, 10)), Read::NotKnown(Why::Refused));
+    assert_eq!(place.put(through, &content("x", 0o600)), Err(Why::Refused));
+    assert_eq!(place.remove(through), Err(Why::Refused));
+}
+
+#[test]
+fn a_folder_or_a_file_that_others_can_write_is_not_used() {
+    let (room, place) = place("place-open");
+    let file = Path::new(FILE);
+    place.put(file, &content("one", 0o666)).unwrap();
+    assert_eq!(text(place.read(file, 10)), Read::NotKnown(Why::Refused));
+    place.put(file, &content("one", 0o600)).unwrap();
+    for mode in [0o775, 0o757, 0o1777] {
+        fs::set_permissions(room.join("etc"), Permissions::from_mode(mode)).unwrap();
+        assert_eq!(text(place.read(file, 10)), Read::NotKnown(Why::Refused), "{mode:o}");
+        assert_eq!(place.put(file, &content("two", 0o600)), Err(Why::Refused), "{mode:o}");
+    }
+    assert_eq!(fs::read_to_string(room.join("etc/a.conf")).unwrap(), "one");
+}
+
+#[test]
+fn a_folder_of_somebody_else_is_not_used() {
+    let (room, _) = place("place-other");
+    let other = Place::below(room.path(), kernel::user() + 1);
+    assert_eq!(other.folder(Path::new("/etc")), Read::NotKnown(Why::Refused));
+}
+
+#[test]
+fn a_way_up_and_a_pipe_are_refused() {
+    let (room, place) = place("place-odd");
+    assert_eq!(place.folder(Path::new("/etc/../etc")), Read::NotKnown(Why::Refused));
+    // a socket stands for everything that is no plain file. Nobody waits for it
+    let _listener = std::os::unix::net::UnixListener::bind(room.join("etc/s")).unwrap();
+    assert!(matches!(place.read(Path::new("/etc/s"), 10), Read::NotKnown(_)));
+    assert!(matches!(place.read(Path::new("/etc"), 10), Read::NotKnown(_)), "a folder is no file");
+}

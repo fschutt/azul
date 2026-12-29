@@ -17,7 +17,10 @@ use crate::{
 /// The drop-in file that turns password sign-in off.
 pub const DROP_IN: &str = "/etc/ssh/sshd_config.d/00-azlin-no-password.conf";
 
-/// Turns password sign-in off. Answers `AZ-PW=off`, or the reason it did nothing (and left the
+/// Turns password sign-in off. The lines stand twice in the file, because a block `Match User bob` in another file counts more than a line outside of
+/// such blocks. sshd takes the first block that fits, and this file sorts first.
+///
+/// Answers `AZ-PW=off`, or the reason it did nothing (and left the
 /// server as it was): `not-root`, `no-dropin` (sshd reads no `sshd_config.d`), `invalid` (sshd -t
 /// refused the file), `reload-failed`, `still-on` (an earlier line of the config wins).
 pub const PASSWORD_OFF_SCRIPT: &str = r#"set -u
@@ -26,7 +29,7 @@ if [ "$(id -u)" != 0 ]; then echo 'AZ-PW=not-root'; exit 3; fi
 if [ ! -d /etc/ssh/sshd_config.d ] || ! grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config; then echo 'AZ-PW=no-dropin'; exit 3; fi
 SSHD=$(command -v sshd || echo /usr/sbin/sshd)
 umask 022
-printf '# Written by AzWorkspace: sign-in with a key only.\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$f.tmp" && mv "$f.tmp" "$f"
+printf '# Written by AzWorkspace: sign-in with a key only.\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nMatch all\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n' > "$f.tmp" && mv "$f.tmp" "$f"
 if ! "$SSHD" -t >/dev/null 2>&1; then rm -f "$f"; echo 'AZ-PW=invalid'; exit 4; fi
 if ! "$SSHD" -T 2>/dev/null | grep -qi '^passwordauthentication no'; then rm -f "$f"; echo 'AZ-PW=still-on'; exit 6; fi
 reload() { systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null; }

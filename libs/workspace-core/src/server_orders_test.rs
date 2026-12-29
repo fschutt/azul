@@ -1,0 +1,144 @@
+//! The answers of a server as the app gets them, one after the other. A script that is sent ends the test.
+
+use std::{path::PathBuf, sync::Mutex};
+
+use azlin_orders::{
+    answer_line,
+    frame::{Facts, LastOrder, Looked, Undo},
+    send::{Command, Door, Reached},
+    Claimed, Digest, Number, OrderSet, OsRng, ServerId, StatePart, Unsure, Zeroizing,
+};
+use azlin_root::{Firewall, Protocol, Seen, SignIn, Updates, UpdatesNo};
+use azul_crypto::sig::{default_suite, sig_keygen};
+
+use super::*;
+use crate::ssh::{HostKey, Output};
+
+type Answer = Ended<Done, No>;
+type Framed = Ended<frame::Done, frame::No>;
+
+struct Server(Mutex<Vec<(Door, Reached<Words>)>>);
+
+impl SshTransport for Server {
+    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+        Err(Words::new("azworkspace-ssh-no-key"))
+    }
+
+    fn run(&self, _target: &Target, _script: &str, _timeout: Duration) -> Outcome<Output> {
+        panic!("a script was sent")
+    }
+
+    fn start(&self, _target: &Target, command: Command, _input: Zeroizing<Vec<u8>>, _timeout: Duration) -> Reached<Words> {
+        let (door, answer) = self.0.lock().unwrap().remove(0);
+        assert_eq!(command.door(), door);
+        answer
+    }
+}
+
+fn prints(text: &str) -> Reached<Words> {
+    Reached::Ran { code: 0, printed: text.as_bytes().to_vec() }
+}
+
+fn own(answer: Answer) -> (Door, Reached<Words>) {
+    (Door::Order, prints(&answer_line(&answer).unwrap()))
+}
+
+fn framed(answer: Framed) -> (Door, Reached<Words>) {
+    (Door::Order, prints(&answer_line(&answer).unwrap()))
+}
+
+fn looked(orders: u32) -> (Door, Reached<Words>) {
+    let program = Facts { name: Order::NAME.to_string(), orders, version: "0.1.0".to_string(), sha384: Digest::of(b"program") };
+    framed(Ended::Done(frame::Done::Looked(Looked { program, last: LastOrder::None, undo: Undo::Quiet })))
+}
+
+/// Runs `work` against a server that gives these answers, and sees that it asked for all of them.
+fn with<T>(answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> T {
+    let ssh = Server(Mutex::new(answers));
+    let target = Target { host: "one.example.org".into(), port: 22, user: "root".into(), key_path: PathBuf::from("id"), known_hosts: PathBuf::from("known_hosts") };
+    let keys = sig_keygen(default_suite(false), &mut OsRng).unwrap().1;
+    let program = |processor| match processor {
+        Processor::X86_64 => Ok(b"program".to_vec()),
+        Processor::Aarch64 => Err(Words::new("azworkspace-ssh-no-client")),
+    };
+    let server = OwnedServer { ssh: &ssh, target: &target, keys: &keys, program: &program, limit: Duration::from_secs(1) };
+    let came = work(&server, &mut Known { server: ServerId([5; 32]), last: Number::new(41) });
+    assert!(ssh.0.lock().unwrap().is_empty(), "the server was asked for less");
+    came
+}
+
+fn key<T: Debug>(outcome: Outcome<T>) -> String {
+    let words = outcome.unwrap_err();
+    assert!(words.key.contains("-ssh-") || words.get("host") == Some("one.example.org"), "{words}");
+    words.key
+}
+
+#[test]
+fn a_new_server_gets_the_program_and_then_takes_orders() {
+    let server = ServerId([7; 32]);
+    let claimed = answer_line(&Ended::<Claimed, ClaimNo>::Done(Claimed::New { server })).unwrap();
+    let answers = vec![(Door::Machine, prints("Linux x86_64\n")), (Door::Place, prints("")), (Door::Claim, prints(&claimed)), looked(Order::VERSION)];
+    let known = with(answers, |owned, _| owned.take_orders(None, &mut OsRng)).unwrap();
+    assert_eq!((known.server, known.last), (server, Number::new(1)));
+    // one that is known is only looked at
+    assert!(with(vec![looked(Order::VERSION)], |owned, known| owned.take_orders(Some(*known), &mut OsRng)).is_ok());
+}
+
+#[test]
+fn a_server_that_cannot_take_orders_is_said_in_words() {
+    let first = |answers| key(with(answers, |owned, _| owned.take_orders(None, &mut OsRng)));
+    let linux = || (Door::Machine, prints("Linux x86_64\n"));
+    assert_eq!(first(vec![(Door::Machine, prints("FreeBSD amd64\n"))]), "azworkspace-orders-other-machine");
+    assert_eq!(first(vec![(Door::Machine, prints(""))]), "azworkspace-orders-no-answer");
+    assert_eq!(first(vec![(Door::Machine, prints("Linux aarch64\n"))]), "azworkspace-ssh-no-client");
+    assert_eq!(first(vec![linux(), (Door::Place, Reached::Ran { code: 1, printed: Vec::new() })]), "azworkspace-orders-not-copied");
+    let other = answer_line(&Ended::<Claimed, ClaimNo>::No(ClaimNo::OtherOwner)).unwrap();
+    assert_eq!(first(vec![linux(), (Door::Place, prints("")), (Door::Claim, prints(&other))]), "azworkspace-orders-other-owner");
+
+    let known = |answers| key(with(answers, |owned, known| owned.take_orders(Some(*known), &mut OsRng)));
+    assert_eq!(known(vec![looked(Order::VERSION + 1)]), "azworkspace-orders-app-older");
+    assert_eq!(known(vec![framed(Ended::Refused(Refusal::NotSigned))]), "azworkspace-orders-other-owner");
+    assert_eq!(known(vec![framed(Ended::Refused(Refusal::State(StatePart::Lock)))]), "azworkspace-orders-refused");
+}
+
+#[test]
+fn a_lock_down_holds_only_after_the_yes_of_a_new_connection() {
+    let open = BTreeSet::from([Port { protocol: Protocol::Tcp, number: 22 }]);
+    let made = || own(Ended::Done(Done::LockedDown { open: open.clone(), shut_out: Vec::new() }));
+    let lock = |answers| with(answers, |owned, known| owned.lock_down(known, BTreeSet::new(), &mut OsRng, &mut |_| {}));
+    assert_eq!(lock(vec![made(), framed(Ended::Done(frame::Done::Kept))]), Ok(Locked { open: open.clone(), shut_out: Vec::new() }));
+
+    let no_way_in = || (Door::Order, Reached::NotStarted(Words::new("azworkspace-ssh-refused")));
+    let shut_out: Vec<_> = std::iter::once(made()).chain((0..10).map(|_| no_way_in())).collect();
+    assert_eq!(key(lock(shut_out)), "azworkspace-lock-shut-out");
+}
+
+#[test]
+fn every_no_of_a_lock_down_has_a_sentence() {
+    let lock = |answer| key(with(vec![own(answer)], |owned, known| owned.lock_down(known, BTreeSet::new(), &mut OsRng, &mut |_| {})));
+    for (no, words) in [
+        (No::Sshd(SshdNo::NoKeys), "azworkspace-lock-no-keys"),
+        (No::Sshd(SshdNo::StillPassword), "azworkspace-password-off-still-on"),
+        (No::Firewall(FirewallNo::NoNft), "azworkspace-lock-no-nft"),
+        (No::Firewall(FirewallNo::ChangedByHand), "azworkspace-lock-by-hand"),
+        (No::OwnPort, "azworkspace-orders-refused"),
+    ] {
+        assert_eq!(lock(Ended::No(no)), words);
+        // what does not hold and went back at once is told the same way
+        assert_eq!(lock(Ended::Stopped { why: no, left: Left::AsBefore }), words);
+        assert_eq!(lock(Ended::Stopped { why: no, left: Left::NotKnown }), "azworkspace-orders-half");
+    }
+    assert_eq!(lock(Ended::Refused(Refusal::Busy)), "azworkspace-orders-busy");
+    assert_eq!(lock(Ended::Refused(Refusal::Waiting { of: Number::new(3) })), "azworkspace-orders-waiting");
+    assert_eq!(lock(Ended::NotKnown(Unsure::NoAnswer)), "azworkspace-orders-no-answer");
+}
+
+#[test]
+fn an_answer_to_another_question_is_no_answer() {
+    let around = Around { listens: Seen::Known(Vec::new()), sign_in: Seen::Known(SignIn::KeyOnly), firewall: Firewall::None, others: Seen::NotKnown, updates: Seen::Known(Updates::On), restart: Seen::NotKnown };
+    assert_eq!(with(vec![own(Ended::Done(Done::Around(around.clone())))], |owned, known| owned.look_around(known, &mut OsRng)), Ok(around));
+    assert_eq!(key(with(vec![own(Ended::Done(Done::UpdatesOn))], |owned, known| owned.look_around(known, &mut OsRng))), "azworkspace-orders-no-answer");
+    assert_eq!(with(vec![own(Ended::Done(Done::UpdatesOn))], |owned, known| owned.security_updates(known, &mut OsRng)), Ok(()));
+    let off = Ended::Stopped { why: No::Updates(UpdatesNo::NotOn), left: Left::Changed };
+    assert_eq!(key(with(vec![own(off)], |owned, known| owned.security_updates(known, &mut OsRng))), "azworkspace-orders-half");
+}

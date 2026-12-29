@@ -19,7 +19,7 @@
 //!   the server's key must be byte for byte one of the keys pinned for `host:port`. A server with no
 //!   pinned key, or another key, is `azworkspace-ssh-host-key-changed`, and nothing is sent to it.
 //!   [`SshTransport::scan_host_key`] reads what the server shows and ends the connection there.
-//! - A command is a script on the standard input of `sh -s`; a copied file goes to the standard input
+//! - A command is one of `azlin-orders`, or a script on the standard input of `sh -s`; a copied file goes to the standard input
 //!   of `cat` (the same files the OpenSSH transport copies with `scp`: a program the user chose).
 //! - Every failure is the words of the OpenSSH transports: the text of the failure is classified by
 //!   [`classify_ssh_failure`], so the page shows one message per cause on every platform.
@@ -35,6 +35,7 @@
 
 use std::{
     borrow::Cow,
+    cell::Cell,
     fmt,
     fs::File,
     future::Future,
@@ -59,7 +60,7 @@ use zeroize::Zeroizing;
 use crate::{
     limits::Limits,
     policy::{choose_kex, KexList, PeerRule},
-    ssh::{classify_ssh_failure, known_host_name, pinned_blobs, plain_lines, valid_host, valid_remote_path, validate, HostKey, LetIn, Output, SshTransport, Target},
+    ssh::{classify_ssh_failure, known_host_name, pinned_blobs, plain_lines, valid_host, valid_remote_path, validate, Command, HostKey, LetIn, Output, Reached, SignedIn, SshTransport, Target},
     ssh_keys::fingerprint_of_line,
     stalwart_plan::Secret,
     words::{Outcome, Words},
@@ -452,6 +453,36 @@ impl SshTransport for RusshSsh {
             kex,
             let_in: if self.password.is_some() { LetIn::NotSaid } else { LetIn::OnlyKey },
         })
+    }
+
+    fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, timeout: Duration) -> Reached<Words> {
+        let pinned = match validate(target, &self.limits).and_then(|()| RusshSsh::pinned(target)) {
+            Ok(pinned) => pinned,
+            Err(words) => return Reached::NotStarted(words),
+        };
+        // the command can have begun as soon as the server let us in
+        let signed_in = Cell::new(SignedIn::No);
+        let work = async {
+            let session = self.open(target, Some(pinned), Arc::default()).await?;
+            signed_in.set(SignedIn::Yes);
+            let result = RusshSsh::exec(&session, &command.text(), Input::Script(input), self.limits.command_output_bytes).await;
+            // drop: the command has ended, and the server sees the closed connection anyway
+            let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
+            result
+        };
+        let ran = self.block_on(&target.host, async { tokio::time::timeout(timeout, work).await });
+        let words = match ran {
+            Err(words) => words,
+            Ok(Err(_)) => Words::new("azworkspace-ssh-timeout").arg("host", &target.host),
+            Ok(Ok(Err(fail))) => fail.into_words(target),
+            Ok(Ok(Ok((Finished { code: Some(code), stdout, .. }, _)))) => return Reached::Ran { code: i32::try_from(code).unwrap_or(255), printed: stdout },
+            // a command that ended without a status was cut by the connection
+            Ok(Ok(Ok(_))) => classify_ssh_failure("Connection closed by remote host", target),
+        };
+        match signed_in.get() {
+            SignedIn::No => Reached::NotStarted(words),
+            SignedIn::Yes | SignedIn::NotKnown => Reached::Broke(words),
+        }
     }
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {

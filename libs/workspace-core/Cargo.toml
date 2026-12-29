@@ -45,6 +45,10 @@ azlin-crypto = { path = "../crypto", features = ["serde"] }
 azlin-keyfind = { path = "../keyfind" }
 # Read<T>: known, not there, or not known; also for the answers of shell scripts.
 azlin-known = { path = "../known" }
+# Typed, signed orders to the program on a server, in the place of shell scripts.
+azlin-orders = { path = "../orders" }
+# The orders for a server of the workspace (lock it down, open a port). Only their types and the app's steps; the program itself runs on the server.
+azlin-root = { path = "../root-program" }
 # A secret (a pasted key, a password) is zeroed when it is dropped.
 zeroize = "1"
 

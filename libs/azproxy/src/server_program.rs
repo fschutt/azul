@@ -117,6 +117,18 @@ impl Part {
     }
 }
 
+/// The platform of the manifest line of `azlin-root`, the program that carries out the orders of a server's owner as root, for a server of `triple`.
+///
+/// It is no [`Part`]: azproxy neither starts nor updates it. An app brings it to a server, and there it compares itself with the digest that came along.
+#[must_use]
+pub fn root_platform(triple: &str) -> Option<&'static str> {
+    match triple {
+        "x86_64-unknown-linux-musl" => Some("root-x86_64-linux"),
+        "aarch64-unknown-linux-musl" => Some("root-aarch64-linux"),
+        _ => None,
+    }
+}
+
 /// The platform of the manifest line for PHP in the browsers of visitors: it is no program of a server, and one file for every processor.
 pub const PHP_FOR_BROWSERS: &str = "package-php-browser";
 
@@ -144,6 +156,8 @@ pub struct Release {
     /// The newest AzWorkspace that goes with the release, when the manifest names one (the line `azworkspace VERSION`).
     pub workspace: Option<String>,
     files: Vec<(Part, &'static str, Listed)>,
+    /// `azlin-root` for each processor that the release has it for.
+    root: Vec<(&'static str, Listed)>,
     /// PHP for the browsers of visitors, when the release has it.
     php_for_browsers: Option<Listed>,
 }
@@ -359,12 +373,21 @@ pub fn parse_release(manifest: &str, now: u64) -> Result<Release, Failure> {
             }
         }
     }
+    let mut root = Vec::new();
+    for triple in TRIPLES {
+        let Some(platform) = root_platform(triple) else { continue };
+        match listed(manifest, platform, now) {
+            Ok(file) => root.push((triple, file)),
+            Err(failure) if failure.code == "no-server-build" => {}
+            Err(failure) => return Err(failure),
+        }
+    }
     let php_for_browsers = match listed(manifest, PHP_FOR_BROWSERS, now) {
         Ok(file) => Some(file),
         Err(failure) if failure.code == "no-server-build" => None,
         Err(failure) => return Err(failure),
     };
-    Ok(Release { version: version.to_string(), serial, issued, needs_client, workspace, files, php_for_browsers })
+    Ok(Release { version: version.to_string(), serial, issued, needs_client, workspace, files, root, php_for_browsers })
 }
 
 /// The newest release of the source. The highest serial seen is kept beside the programs, and a manifest with a lower one is
@@ -424,9 +447,23 @@ pub fn php_for_browsers(source: &ServerSource) -> Result<Option<Vec<u8>>, Failur
     read_again(&keep(source, file, "php-browser")?, file).map(Some)
 }
 
-/// The kept file. It is read a second time, so it is compared a second time: every visitor runs these bytes.
+/// The bytes of `azlin-root` of the newest release for a server of `triple`: from the kept file when the manifest names its SHA-256, else fetched and
+/// kept.
+///
+/// # Errors
+///
+/// As [`fetch`].
+pub fn root_program(source: &ServerSource, triple: &str) -> Result<Vec<u8>, Failure> {
+    let release = newest(source)?;
+    release.usable()?;
+    let listed = release.root.iter().find(|(on, _)| *on == triple).map(|(_, file)| file);
+    let file = listed.ok_or_else(|| refused("no-server-build", release.lacks_text(&[root_platform(triple).unwrap_or("root")], triple)))?;
+    read_again(&keep(source, file, &format!("azlin-root-{triple}"))?, file)
+}
+
+/// The kept file. It is read a second time, so it is compared a second time: every visitor, or root on a server, runs these bytes.
 fn read_again(kept: &Path, file: &Listed) -> Result<Vec<u8>, Failure> {
-    let bytes = perm::read_capped(kept, KIT_MAX_BYTES)?;
+    let bytes = perm::read_capped(kept, file.size)?;
     if hex(&Suite::V1.digest(&[&bytes])) != file.sha256 {
         return Err(refused("program-changed", format!("{} is not the file of the release any more", kept.display())));
     }

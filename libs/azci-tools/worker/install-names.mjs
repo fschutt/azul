@@ -20,6 +20,9 @@ const TARGETS = {
   "tool-aarch64-linux": "tool-aarch64-unknown-linux-musl",
   "runner-x86_64-linux": "runner-x86_64-unknown-linux-musl",
   "runner-aarch64-linux": "runner-aarch64-unknown-linux-musl",
+  // the program that carries out the signed orders of the owner of a server
+  "root-x86_64-linux": "root-x86_64-unknown-linux-musl",
+  "root-aarch64-linux": "root-aarch64-unknown-linux-musl",
   // what the app runner needs on a server that had none (libs/azci-tools/install/SERVER-FILES.md): the engine, and PHP for every CPU
   "engine-x86_64-linux": "engine-x86_64-unknown-linux-gnu",
   "engine-aarch64-linux": "engine-aarch64-unknown-linux-gnu",

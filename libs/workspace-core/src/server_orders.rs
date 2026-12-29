@@ -1,0 +1,211 @@
+//! A server that takes the orders of this workspace: the app brings the program `azlin-root` there, looks how the server stands, and locks it down.
+//!
+//! No shell script is sent. The orders are values of [`Order`], signed with the key of the workspace, and each answer is a type. This module turns the
+//! answers into sentences.
+//!
+//! ```ignore
+//! let server = OwnedServer { ssh, target, keys: &signing_keys, program: &|processor| fetch(processor), limit };
+//! let mut known = server.take_orders(kept, &mut OsRng)?;           // the caller keeps `known` with the server
+//! let around = server.look_around(&mut known, &mut OsRng)?;        // what listens, for the person to choose from
+//! let locked = server.lock_down(&mut known, open, &mut OsRng, &mut std::thread::sleep)?;
+//! ```
+
+use std::{collections::BTreeSet, fmt::Debug, time::Duration};
+
+use azlin_orders::{
+    frame,
+    ready::{ready, Ready},
+    send::{Brought, Known, Login, Processor, Sender, Sent},
+    ClaimNo, Ended, Left, Refusal, Rng,
+};
+use azlin_root::{
+    app::{lock_down, LockedDown},
+    Around, Done, FirewallNo, Listener, No, Order, Port, SshdNo,
+};
+use azul_crypto::sig::SigningKeys;
+
+use crate::{
+    orders::ToServer,
+    ssh::{SshTransport, Target},
+    words::{Outcome, Words},
+};
+
+/// One server of the workspace.
+pub struct OwnedServer<'a> {
+    pub ssh: &'a dyn SshTransport,
+    pub target: &'a Target,
+    /// The signing key of the workspace. The server takes orders from its owner alone.
+    pub keys: &'a SigningKeys,
+    /// Gets the program for a processor, for example from the signed release.
+    pub program: &'a dyn Fn(Processor) -> Outcome<Vec<u8>>,
+    /// How long one order may take. A lock down can install a package first, which takes minutes.
+    pub limit: Duration,
+}
+
+/// A server after its lock down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Locked {
+    /// What can be reached from outside.
+    pub open: BTreeSet<Port>,
+    /// What listens there and can be reached no more.
+    pub shut_out: Vec<Listener>,
+}
+
+impl OwnedServer<'_> {
+    fn with<T>(&self, work: impl FnOnce(&Sender<'_, ToServer<'_>>) -> T) -> T {
+        let way = ToServer { ssh: self.ssh, target: self.target, limit: self.limit };
+        work(&Sender { way: &way, login: Login::of(&self.target.user), keys: self.keys })
+    }
+
+    fn words(&self, key: &str) -> Words {
+        Words::new(key).arg("host", self.target.host.as_str())
+    }
+
+    /// Something that a person cannot do much about. The reason is for somebody who looks into it.
+    fn refused(&self, why: &dyn Debug) -> Words {
+        self.words("azworkspace-orders-refused").arg("reason", format!("{why:?}"))
+    }
+
+    fn no_answer(&self) -> Words {
+        self.words("azworkspace-orders-no-answer")
+    }
+
+    fn of_refusal(&self, refusal: &Refusal) -> Words {
+        match refusal {
+            Refusal::NotSigned => self.words("azworkspace-orders-other-owner"),
+            Refusal::Busy => self.words("azworkspace-orders-busy"),
+            Refusal::Waiting { .. } => self.words("azworkspace-orders-waiting"),
+            Refusal::NoRoom => self.words("azworkspace-orders-no-room"),
+            Refusal::NotRoot
+            | Refusal::NotClaimed
+            | Refusal::OtherServer
+            | Refusal::OtherProgram { .. }
+            | Refusal::OtherVersion { .. }
+            | Refusal::Used { .. }
+            | Refusal::Unreadable(_)
+            | Refusal::OtherFile { .. }
+            | Refusal::State(_)
+            | Refusal::RightsStay => self.refused(refusal),
+        }
+    }
+
+    fn of_no(&self, no: No) -> Words {
+        match no {
+            No::Sshd(SshdNo::NoAdditions) => self.words("azworkspace-password-off-no-dropin"),
+            No::Sshd(SshdNo::Broken | SshdNo::Refused) => self.words("azworkspace-password-off-invalid"),
+            No::Sshd(SshdNo::StillPassword) => self.words("azworkspace-password-off-still-on"),
+            No::Sshd(SshdNo::NotReloaded) => self.words("azworkspace-password-off-reload-failed"),
+            No::Sshd(SshdNo::NoKeys) => self.words("azworkspace-lock-no-keys"),
+            No::Firewall(FirewallNo::NoNft) => self.words("azworkspace-lock-no-nft"),
+            No::Firewall(FirewallNo::ChangedByHand) => self.words("azworkspace-lock-by-hand"),
+            No::OwnPort
+            | No::Sshd(SshdNo::NotThere | SshdNo::NotWritten | SshdNo::Accounts)
+            | No::Firewall(FirewallNo::TooManyPorts | FirewallNo::NotWritten | FirewallNo::Refused | FirewallNo::NotAtStart)
+            | No::Undo(_)
+            | No::ListenersNotKnown
+            | No::NobodyListens
+            | No::IsSsh
+            | No::NotLockedDown
+            | No::Updates(_) => self.refused(&no),
+        }
+    }
+
+    /// The answer of a server that did what was wanted, or the sentence for the person.
+    fn done<D, N: Debug>(&self, sent: Sent<D, N, Words>, of_no: impl Fn(N) -> Words) -> Outcome<D> {
+        Err(match sent {
+            Sent::Ended(Ended::Done(done)) => return Ok(done),
+            Sent::Ended(Ended::Refused(refusal)) => self.of_refusal(&refusal),
+            Sent::Ended(Ended::No(why) | Ended::Stopped { why, left: Left::AsBefore }) => of_no(why),
+            Sent::Ended(Ended::Stopped { why, left: Left::Changed | Left::NotKnown }) => self.words("azworkspace-orders-half").arg("reason", format!("{why:?}")),
+            Sent::Ended(Ended::NotKnown(_)) => self.no_answer(),
+            Sent::NotStarted(words) => words,
+            Sent::NotSealed(why) => self.refused(&why),
+            Sent::NoProgram => self.refused(&"NoProgram"),
+            Sent::NoNumber => self.refused(&"NoNumber"),
+        })
+    }
+
+    fn of_brought(&self, brought: Brought<Words>) -> Words {
+        match brought {
+            Brought::NotStarted(words) | Brought::Broke(words) => words,
+            Brought::NotCopied { code } => self.words("azworkspace-orders-not-copied").arg("code", code),
+            Brought::Claim(Ended::No(ClaimNo::OtherOwner)) => self.words("azworkspace-orders-other-owner"),
+            Brought::Claim(Ended::No(why) | Ended::Stopped { why, .. }) => self.refused(&why),
+            Brought::Claim(Ended::Refused(refusal)) => self.of_refusal(&refusal),
+            Brought::Claim(Ended::Done(_) | Ended::NotKnown(_)) => self.no_answer(),
+            Brought::TooLong => self.refused(&"TooLong"),
+        }
+    }
+
+    /// Makes the server take the orders of this workspace: the program is copied there when it is missing, and replaced when it is older than this app.
+    ///
+    /// `kept` is what the workspace remembers of the server. Without it the program is asked, so nothing is lost with it.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection, those of the source of the program, or `azworkspace-orders-<reason>`.
+    pub fn take_orders(&self, kept: Option<Known>, rng: &mut dyn Rng) -> Outcome<Known> {
+        let of_look = |sent: Sent<frame::Done, frame::No, Words>| match self.done(sent, |why| self.refused(&why)) {
+            // an answer to another question
+            Ok(_) => self.no_answer(),
+            Err(words) => words,
+        };
+        Err(match self.with(|sender| ready::<Order, _, _>(sender, kept, self.program, rng)) {
+            Ready::Takes { known, .. } => return Ok(known),
+            Ready::NotStarted(words) | Ready::NoFile(words) => words,
+            Ready::NoAnswer => self.no_answer(),
+            Ready::OtherMachine => self.words("azworkspace-orders-other-machine"),
+            Ready::NotBrought(brought) => self.of_brought(brought),
+            Ready::NotLooked(sent) | Ready::NotReplaced(sent) => of_look(sent),
+            Ready::AppOlder { .. } => self.words("azworkspace-orders-app-older"),
+            Ready::FileOlder { .. } => self.words("azworkspace-orders-file-older"),
+        })
+    }
+
+    /// How the server stands. Nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection or `azworkspace-orders-<reason>`.
+    pub fn look_around(&self, known: &mut Known, rng: &mut dyn Rng) -> Outcome<Around> {
+        match self.done(self.with(|sender| sender.own(known, Order::LookAround, &[], rng)), |no| self.of_no(no))? {
+            Done::Around(around) => Ok(around),
+            Done::LockedDown { .. } | Done::PortOpen { .. } | Done::PortClosed | Done::UpdatesOn => Err(self.no_answer()),
+        }
+    }
+
+    /// Sign-in with a key only, and a firewall that lets in SSH and the ports `open`. The app signs in once more under the new rules; when that fails,
+    /// the server goes back to its old ones by itself. `wait` lets time pass between two tries.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection, `azworkspace-orders-<reason>`, `azworkspace-lock-<reason>`, or those of the sign-in with a password.
+    pub fn lock_down(&self, known: &mut Known, open: BTreeSet<Port>, rng: &mut dyn Rng, wait: &mut dyn FnMut(Duration)) -> Outcome<Locked> {
+        Err(match self.with(|sender| lock_down(sender, known, open, rng, wait)) {
+            LockedDown::Holds { open, shut_out } => return Ok(Locked { open, shut_out }),
+            LockedDown::Not(sent) => match self.done(sent, |no| self.of_no(no)) {
+                Ok(_) => self.no_answer(),
+                Err(words) => words,
+            },
+            LockedDown::WentBack => self.words("azworkspace-lock-back"),
+            LockedDown::ShutOut => self.words("azworkspace-lock-shut-out"),
+            LockedDown::Stuck => self.words("azworkspace-lock-stuck"),
+        })
+    }
+
+    /// The server installs its security updates by itself from now on.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection or `azworkspace-orders-<reason>`.
+    pub fn security_updates(&self, known: &mut Known, rng: &mut dyn Rng) -> Outcome<()> {
+        match self.done(self.with(|sender| sender.own(known, Order::SecurityUpdates, &[], rng)), |no| self.of_no(no))? {
+            Done::UpdatesOn => Ok(()),
+            Done::Around(_) | Done::LockedDown { .. } | Done::PortOpen { .. } | Done::PortClosed => Err(self.no_answer()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "server_orders_test.rs"]
+mod server_orders_test;
