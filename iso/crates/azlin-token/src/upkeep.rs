@@ -1275,20 +1275,16 @@ mod tests {
             signed_block(3, "k3", Some(&theirs)),
             swapped,
         ];
-        let (ok, refused) = sealable_blocks(&rows, Some(std::slice::from_ref(&ours)));
+        let (ok, refused) = sealable_blocks(&rows, std::slice::from_ref(&ours));
         assert_eq!(ok, vec![(1, "k1".to_string())]);
         assert_eq!(
             refused,
             vec![2, 3, 4],
             "unsigned, another master's, its key swapped"
         );
-        let (all, none) = sealable_blocks(&rows, None);
-        assert_eq!(
-            all.len(),
-            4,
-            "before generations every row counts, as on the nodes"
-        );
-        assert!(none.is_empty());
+        let (none, refused) = sealable_blocks(&rows, &[]);
+        assert!(none.is_empty(), "without a master no row counts: {none:?}");
+        assert_eq!(refused.len(), 4);
     }
 
     #[test]
@@ -1303,15 +1299,15 @@ mod tests {
             swapped,
             signed_node(5, 2, "k5", Some(&ours)),
         ];
-        let (ok, refused) = sealable_nodes(&rows, &[1], Some(std::slice::from_ref(&ours)));
+        let (ok, refused) = sealable_nodes(&rows, &[1], std::slice::from_ref(&ours));
         assert_eq!(ok, vec![(1, "k1".to_string())]);
         assert_eq!(
             refused,
             vec![2, 3, 4, 5],
             "node 5's block is not one that counts"
         );
-        let (all, _) = sealable_nodes(&rows, &[], None);
-        assert_eq!(all.len(), 5, "before generations every row counts");
+        let (none, _) = sealable_nodes(&rows, &[1, 2], &[]);
+        assert!(none.is_empty(), "without a master no row counts: {none:?}");
     }
 
     /// A database answering from `answers`, and every statement it was sent.
@@ -1416,7 +1412,7 @@ mod tests {
             ));
             let first = azlin_proto::rowsig::Signer {
                 master: &m,
-                counts: None,
+                counts: std::slice::from_ref(&m),
             };
             ready(azlin_proto::rowsig::update_node(&client, first, 1, 1, |_| {})).unwrap();
             if fenced {
@@ -1428,7 +1424,7 @@ mod tests {
                 &client,
                 &api,
                 &platform(),
-                Some(std::slice::from_ref(&m)),
+                std::slice::from_ref(&m),
                 now,
             ))
             .unwrap();

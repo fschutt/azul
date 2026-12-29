@@ -108,6 +108,7 @@ pub mod speed;
 pub mod stack;
 // the local environment's state folder, found or reported missing, and removed only through a proof
 pub mod statedir;
+pub mod strangers;
 // what a destructive command acts on, in words a person reads (the action document's `targets`)
 pub mod target;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
@@ -3309,6 +3310,18 @@ pub enum NodeCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The rows of servers in the control database that azctl leaves out, because somebody else wrote
+    /// them or put them back; and the servers whose rows are gone.
+    Strangers {
+        /// Delete the rows that somebody else wrote. No server is cancelled or erased.
+        #[arg(long, conflicts_with = "take_back")]
+        remove: bool,
+        /// Take the rows as they are now: for a control database that you set back yourself.
+        #[arg(long)]
+        take_back: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// A reset at the node's provider, by node name (software, `--hard` for hardware).
     Reset {
         node: String,
@@ -5058,6 +5071,19 @@ async fn run(
                         json!({"node": node, "site": site, "profile": profile, "datacenter": datacenter}),
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                NodeCmd::Strangers {
+                    remove,
+                    take_back,
+                    dry_run,
+                } => {
+                    let step = match (remove, take_back) {
+                        (true, _) => strangers::Step::Remove,
+                        (false, true) => strangers::Step::TakeBack,
+                        (false, false) => strangers::Step::List,
+                    };
+                    let answer = strangers::run(&ctl, step, dry_run, yes).await?;
+                    out::emit(&answer, strangers::Answer::text)?;
                 }
                 NodeCmd::SyncDatacenters { dry_run } => {
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);

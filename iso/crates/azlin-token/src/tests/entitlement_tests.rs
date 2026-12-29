@@ -726,6 +726,7 @@ fn wo_1_a_dev_drive_is_born_with_a_signed_row() {
     db.exec(
         "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 1, 0, 'n1', 'sign1', 'box1', '10.0.0.1:7000', 'http://10.0.0.1:9000', '10.0.0.1', 100)",
     );
+    db.sign_rows();
     let now = azlin_proto::control::DB_NOW_SQL;
     db.exec(&format!(
         "insert into node_status(node_id, ready, disk_used, disk_total, reported_at, received_at) values(1, 1, 5, 1000, {now} - 5, {now} - 5)"

@@ -3364,6 +3364,17 @@ mod tests {
             ("version", json!(azlin_proto::hrana::SCHEMA_VERSION)),
         ];
         db.answers.push(("from schema_meta", vec![version]));
+        // the first generation of the server's token master; a script that names other generations
+        // comes before this one
+        let root: Row = vec![
+            ("gen", json!(0)),
+            ("pubkey", json!(MasterKey::new(0, [7; 32]).public_b64())),
+            ("vouched_by", Value::Null),
+            ("vouch", Value::Null),
+            ("activated_at", json!(1)),
+            ("created_at", json!(1)),
+        ];
+        db.answers.push(("from master_generations", vec![root]));
         let cfg = service(false).config();
         Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg)
     }

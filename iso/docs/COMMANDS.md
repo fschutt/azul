@@ -401,6 +401,7 @@ Commands:
   move              Move a node to another server keeping its identity (§7.14); --keep-data keeps the moved disks' contents
   set-site          Record which site a node stands at, which image it boots and which datacenter (building) it stands in (as the provider names the building; the failure domain of `block placement`)
   sync-datacenters  Every node's datacenter from the server providers' lists, by IPv4
+  strangers         The rows of servers in the control database that azctl leaves out, because somebody else wrote them or put them back; and the servers whose rows are gone
   reset             A reset at the node's provider, by node name (software, `--hard` for hardware)
   rescue            Boot a node into the rescue system for manual work
   replace           Provision a new server into a dead node's slot and change the membership
@@ -600,6 +601,23 @@ Options:
       --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl node strangers`
+
+The rows of servers in the control database that azctl leaves out, because somebody else wrote them or put them back; and the servers whose rows are gone
+
+```
+azctl node strangers [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --remove     Delete the rows that somebody else wrote. No server is cancelled or erased
+      --take-back  Take the rows as they are now: for a control database that you set back yourself
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```

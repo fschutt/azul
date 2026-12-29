@@ -2476,6 +2476,7 @@ fn k3_5_a_node_add_that_stopped_after_its_row_is_finished_from_the_kept_seed() {
             )
             .await
             .unwrap();
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         let (node, toml) = ctl
             .node_add(
                 &block,

@@ -58,11 +58,8 @@ pub(crate) fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'stati
         ("period_until", json!(T + 30 * 86_400)),
         ("lockdown_pending_until", until),
     ];
-    let block: Row = vec![
-        ("endpoint", json!("http://127.0.0.1:9000")),
-        ("box_pubkey", json!("")),
-    ];
-    let bucket: Row = vec![
+    let block = crate::control_tests::block_row(1, "", Some(&master));
+    let mut bucket: Row = vec![
         ("name", json!("d-x")),
         ("block_id", json!(1)),
         ("quota_bytes", json!(1)),
@@ -78,12 +75,40 @@ pub(crate) fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'stati
         ),
         ("version", json!(1)),
     ];
+    sign_bucket(&mut bucket, &master);
     vec![
         ("from drives d", vec![drive]),
         ("from drive_tokens where family", vec![family]),
         ("from blocks where id", vec![block]),
         ("from buckets where name", vec![bucket]),
     ]
+}
+
+/// Signs the scripted `buckets` row with `by`, in the place of the signature it had.
+pub(crate) fn sign_bucket(row: &mut Row, by: &MasterKey) {
+    let get = |name: &str| row.iter().find(|(c, _)| *c == name).map(|(_, v)| v.clone());
+    let number = |name: &str| get(name).and_then(|v| v.as_i64());
+    let b = azlin_proto::control::Bucket {
+        name: get("name").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+        block_id: number("block_id").unwrap_or_default(),
+        quota_bytes: azlin_proto::units::ByteSize::from_i64(number("quota_bytes").unwrap_or_default())
+            .unwrap_or_default(),
+        read_only: number("read_only") == Some(1),
+        canary: number("canary") == Some(1),
+        created_at: number("created_at").unwrap_or_default(),
+        deleted_at: number("deleted_at"),
+        retention_days: azlin_proto::units::Days::new(
+            number("retention_days").and_then(|n| n.try_into().ok()).unwrap_or(14),
+        ),
+        lockdown_until: number("lockdown_until"),
+        ban_until: number("ban_until"),
+        read_only_reason: get("read_only_reason")
+            .and_then(|v| v.as_str().map(azlin_proto::control::ReadOnlyWhy::from_wire))
+            .unwrap_or_default(),
+    };
+    let sig = by.sign_row(&rowsig::bucket_msg(&b, number("version").unwrap_or_default()));
+    row.retain(|(c, _)| *c != "sig");
+    row.push(("sig", json!(sig)));
 }
 
 /// The needle of the read the token server makes of ONE drive to act on its entitlement (WO-1:

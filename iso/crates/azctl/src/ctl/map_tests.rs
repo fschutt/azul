@@ -1599,6 +1599,7 @@ async fn k5_unreadable_counts_are_errors_not_zero() {
         url,
         drive_mac_setting: None,
         split: false,
+        seen: super::seen::Memory::this_run(),
     };
     let bytes = map::stored_bytes(&ctl).await;
     assert!(bytes.is_err(), "K5: stored bytes read as {bytes:?}");

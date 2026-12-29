@@ -132,9 +132,9 @@ const REKEY_KEYS_CHANGED: &str = "a long-lived key of the block was made meanwhi
 
 /// A `master_generations` row, written once (§4.9, ARCH27 K2-9): a generation another run wrote
 /// first is a conflict, never replaced; control.sql's triggers refuse an update or a delete.
-const INSERT_GENERATION: &str = "insert into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(?,?,?,?,?,?)";
+pub(super) const INSERT_GENERATION: &str = "insert into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(?,?,?,?,?,?)";
 
-fn generation_args(g: &GenerationRow) -> Vec<Value> {
+pub(super) fn generation_args(g: &GenerationRow) -> Vec<Value> {
     args![
         g.gen,
         g.pubkey.clone(),

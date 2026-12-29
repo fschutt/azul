@@ -254,6 +254,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         .lease("node-provision"),
     change("node set-site").on(NODE),
     change("node sync-datacenters").on(ENV).plan(),
+    change("node strangers").on(ENV).plan(),
     destructive("node reset").on(NODE).plan(),
     destructive("node rescue").on(NODE).plan(),
     destructive("node replace")

@@ -4101,14 +4101,14 @@ mod tests {
     fn with_the_failover_domain_on_every_node_has_its_url_there_and_the_failover_list_ends_with_them(
     ) {
         let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
-        let nodes = vec![node_row(&n1, false), node_row(&n2, false)];
+        let nodes = vec![node_row(&n1, true), node_row(&n2, true)];
         let statuses = vec![status_row(1, true), status_row(2, true)];
         let (list_on, failover) = list(vec![
             ("from nodes where block_id", nodes.clone()),
             ("from node_status", statuses.clone()),
             (
                 "from node_config where key",
-                vec![failover_row("azlin-dns-failover.com", false)],
+                vec![failover_row("azlin-dns-failover.com", true)],
             ),
         ]);
         assert_eq!(
@@ -4130,7 +4130,7 @@ mod tests {
             "the primary names first, the failover domain's after them"
         );
         // off (no row, or an empty value): no failover_url, the list as before
-        for config in [vec![], vec![failover_row("", false)]] {
+        for config in [vec![], vec![failover_row("", true)]] {
             let (list_off, failover) = list(vec![
                 ("from nodes where block_id", nodes.clone()),
                 ("from node_status", statuses.clone()),
@@ -4150,9 +4150,9 @@ mod tests {
             (
                 "from nodes where block_id",
                 vec![
-                    node_row(&n1, false),
-                    node_row(&n2, false),
-                    node_row(&n3, false),
+                    node_row(&n1, true),
+                    node_row(&n2, true),
+                    node_row(&n3, true),
                 ],
             ),
             (
@@ -4192,7 +4192,7 @@ mod tests {
         quiet.push(("received_at", json!(1_791_255_600 - 3_600)));
         quiet.push(("reported_at", json!(1_791_255_600 - 3_600)));
         let (list, _) = list(vec![
-            ("from nodes where block_id", vec![node_row(&n1, false)]),
+            ("from nodes where block_id", vec![node_row(&n1, true)]),
             ("from node_status", vec![quiet]),
         ]);
         assert_eq!(list[0]["ready"], json!(false), "{list:?}");
@@ -4200,12 +4200,10 @@ mod tests {
     }
 
     #[test]
-    fn a_failover_domain_no_master_signed_sends_no_client_anywhere_once_generations_exist() {
+    fn a_failover_domain_no_master_signed_sends_no_client_anywhere() {
         let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
-        let gens: Row = vec![("gen", json!(0))];
         let base = |config: Row| {
             vec![
-                ("from master_generations", vec![gens.clone()]),
                 (
                     "from nodes where block_id",
                     vec![node_row(&n1, true), node_row(&n2, true)],

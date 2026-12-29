@@ -79,6 +79,11 @@ impl How {
     pub(crate) const ALL: [How; 3] = [How::Fails, How::AnswerLost, How::NeverArrives];
 }
 
+/// The token master of the servers in these tests, generation 0.
+pub(crate) fn master_of_these_tests() -> azlin_proto::master::MasterKey {
+    azlin_proto::master::MasterKey::new(0, [7; 32])
+}
+
 impl Sqlite {
     /// A database with the schema files applied (the tax tables, `tax_journal` and `books_journal` among them, are `biz.sql`'s).
     pub(crate) fn new() -> Sqlite {
@@ -94,6 +99,13 @@ impl Sqlite {
             ],
         )
         .expect("schema_meta");
+        // the first generation of the token master of these tests, as `azctl` writes it before any
+        // row that is signed: without it the server takes no row
+        conn.execute(
+            "insert into master_generations(gen, pubkey, activated_at, created_at) values(0, ?1, 1, 1)",
+            [master_of_these_tests().public_b64()],
+        )
+        .expect("master_generations");
         Sqlite {
             conn: Arc::new(Mutex::new(conn)),
             sent: Arc::default(),
@@ -109,6 +121,16 @@ impl Sqlite {
             fired: Arc::default(),
             largest: Arc::default(),
         }
+    }
+
+    /// Signs every row the servers trust as `azctl` signs what it writes: a test that inserts such
+    /// rows with SQL calls it after that. A row that has a signature keeps to its rules.
+    pub(crate) fn sign_rows(&self) {
+        let master = master_of_these_tests();
+        let client = Client::new(self.clone(), "http://127.0.0.1:1", None);
+        let held = std::slice::from_ref(&master);
+        crate::tests::ready(azlin_proto::rowsig::resign_all(&client, held, &master, 1, true))
+            .expect("the rows are signed");
     }
 
     /// Runs `sql` with `values` bound as SQLite stores them: a REAL infinity stays one, a BLOB a BLOB, a text with a NUL its
@@ -731,6 +753,7 @@ pub(crate) fn seed_drive(db: &Sqlite, status: &str, period_until: i64, t: i64) {
         "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', '{}', 2, 1, 'local', 1)",
         key.public_b64()
     ));
+    db.sign_rows();
     let bucket = Bucket {
         name: "d-x".into(),
         block_id: 1,

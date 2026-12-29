@@ -16,18 +16,19 @@ use crate::races_sqlite_tests::{master, one};
 use crate::sqlite_db::{sqlite_service, Sqlite};
 use crate::tests::{post, ready};
 
-/// The signer of a database before generations: its rows carry no signature yet.
-fn unsigned(master: &azlin_proto::master::MasterKey) -> rowsig::Signer<'_> {
+/// Who signs the rows here, and whose signature they carry.
+fn signer(master: &azlin_proto::master::MasterKey) -> rowsig::Signer<'_> {
     rowsig::Signer {
         master,
-        counts: None,
+        counts: std::slice::from_ref(master),
     }
 }
 
-/// Node 1 of block 1, at version 5.
+/// Node 1 of block 1, at version 5, signed.
 fn node_one(db: &Sqlite) {
     db.exec("insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', 'bk', 2, 1, 'local', 1)");
     db.exec("insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at, version) values(1, 1, 0, 'n1', 'sign1', 'box1', '10.0.0.1:7000', 'http://10.0.0.1:9000', 100, 5)");
+    db.sign_rows();
 }
 
 fn desired(db: &Sqlite) -> Option<String> {
@@ -46,7 +47,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     let set = |n: &mut azlin_proto::control::Node| n.desired_release = Some("v2".into());
     let w = ready(rowsig::update_node_with(
         &svc.db,
-        unsigned(&m),
+        signer(&m),
         1,
         T,
         &Tx::new(),
@@ -88,7 +89,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     let clear = |n: &mut azlin_proto::control::Node| n.desired_release = None;
     let refused = ready(rowsig::update_node_with(
         &svc.db,
-        unsigned(&m),
+        signer(&m),
         1,
         T + 10,
         &with,
@@ -120,7 +121,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     );
     let done = ready(rowsig::update_node_with(
         &svc.db,
-        unsigned(&m),
+        signer(&m),
         1,
         T + 10,
         &with,
@@ -133,7 +134,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     // no such node
     let none = ready(rowsig::update_node_with(
         &svc.db,
-        unsigned(&m),
+        signer(&m),
         99,
         T,
         &Tx::new(),

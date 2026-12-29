@@ -5023,7 +5023,7 @@ mod move_tests {
 
         // the fence reads and checks before it removes anything
         let read = source
-            .find("pub async fn read(ctl: &Ctl, node: &Node")
+            .find("pub async fn read(ctl: &Ctl, node: &Signed<Node>")
             .expect("Fence::read");
         let run = source
             .find("pub async fn run(&self, ctl: &Ctl, p: &mut Progress)")
@@ -5085,42 +5085,11 @@ mod move_tests {
         );
     }
 
-    /// A host key the provider named for the rescue system is the only one its SSH session takes:
-    /// StrictHostKeyChecking=yes against a known_hosts file that holds the named keys alone (n10).
-    /// None named: the first key the rescue system shows holds for the run, its fingerprint said.
-    /// ARCH27 C43 (LEFTOVERS27): where the provider names no rescue host key, the pin was inert:
-    /// the first key held and its fingerprint was only said. The fingerprint the operator read in
-    /// the provider's console (`--host-key`, with or without `SHA256:`) must be the one the rescue
-    /// system shows before node.toml goes over; another refuses, none named leaves the operator to
-    /// confirm (the terminal asks; AzCtl gets the fingerprint as a warning).
+    /// The provider of a cloud server names no host key for its rescue system, and node.toml with the
+    /// server's secrets went over a key that nobody had checked. A person says yes to the key
+    /// (`rescue_tests.rs` has the answers), and the flash asks for that yes.
     #[test]
-    fn c43_a_rescue_system_without_named_keys_must_show_the_fingerprint_the_operator_read() {
-        let seen = vec!["SHA256:abcDEF123".to_string(), "SHA256:zzz".to_string()];
-        assert_eq!(unpinned_key(&seen, Some("SHA256:abcDEF123")), Ok(true));
-        assert_eq!(
-            unpinned_key(&seen, Some(" abcDEF123 ")),
-            Ok(true),
-            "bare, trimmed"
-        );
-        let err = unpinned_key(&seen, Some("SHA256:other")).unwrap_err();
-        assert!(
-            err.contains("SHA256:abcDEF123") && err.contains("SHA256:other"),
-            "both named: {err}"
-        );
-        assert!(err.contains("node.toml stayed here"), "{err}");
-        assert!(
-            unpinned_key(&seen, Some("abcdef123")).is_err(),
-            "a fingerprint is case-sensitive base64"
-        );
-        assert_eq!(
-            unpinned_key(&seen, None),
-            Ok(false),
-            "none named: still to confirm"
-        );
-        assert_eq!(unpinned_key(&seen, Some("  ")), Ok(false));
-        assert!(unpinned_key(&[], Some("SHA256:x"))
-            .unwrap_err()
-            .contains("none"));
+    fn c43_the_flash_asks_for_the_host_key_after_the_image_and_before_the_secrets() {
         // the flash checks it after the public image and before node.toml goes over. Read without
         // its white space, so a rustfmt that breaks a line differently moves nothing, and each
         // needle must be found: a miss was `unwrap_or(0)`, which made "image < check" true for
@@ -5133,7 +5102,7 @@ mod move_tests {
                 .unwrap_or_else(|| panic!("flash no longer has {needle}"))
         };
         let image = at("copy_image.args(&opts)");
-        let check = at("unpinned_key(&seen,host_key)");
+        let check = at("rescue::check(server,&seen,answer)");
         let toml = at("copy_toml.args(&opts)");
         assert!(
             image < check && check < toml,
@@ -5214,8 +5183,7 @@ mod move_tests {
             &Walls::of(Labelled::Stop, &claim, Vec::new(), Vec::new()),
             "",
             &[],
-            None,
-            false,
+            Answer::Nobody,
             true,
         )
         .expect("a dry run");

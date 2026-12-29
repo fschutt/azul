@@ -106,6 +106,8 @@ pub struct Stranger {
     pub id: i64,
     /// The name it gives itself, as text that is safe to show.
     pub name: String,
+    /// The version the row gives itself.
+    pub version: i64,
     pub why: NotOurs,
 }
 
@@ -209,12 +211,13 @@ fn check<T: Kept>(pins: &[Pin], r: Row<'_>) -> Result<Signed<T>, Stranger> {
             version: row_sig(r).version,
         });
     };
-    Err(stranger(&row, why))
+    Err(stranger(&row, row_sig(r).version, why))
 }
 
-fn stranger<T: Kept>(row: &T, why: NotOurs) -> Stranger {
+fn stranger<T: Kept>(row: &T, version: i64, why: NotOurs) -> Stranger {
     Stranger {
         id: row.id(),
+        version,
         name: visible(row.name()).chars().take(63).collect(),
         why,
     }
@@ -296,7 +299,7 @@ impl Ctl {
         for (node, verdict) in ours.into_iter().zip(verdicts) {
             match verdict {
                 Ok(()) => count.push(node),
-                Err(why) => strangers.push(stranger(&node.row, why)),
+                Err(why) => strangers.push(stranger(&node.row, node.version, why)),
             }
         }
         Ok(Found {
@@ -452,6 +455,17 @@ impl Ctl {
             }
         }
         Ok(nodes)
+    }
+
+    /// The rows of servers that are none of ours, and the numbers of the servers this computer saw
+    /// whose rows are gone although nobody removed them with azctl: what `azctl node strangers`
+    /// shows.
+    pub(super) async fn strange_servers(&self) -> anyhow::Result<(Vec<Stranger>, Vec<i64>)> {
+        let found = self.found_nodes(None).await?;
+        let ours = found.ours.iter().map(|n| n.id);
+        let there: Vec<i64> = ours.chain(found.strangers.iter().map(|s| s.id)).collect();
+        let gone = self.seen.read(|seen| seen.gone(&there))?;
+        Ok((found.strangers, gone))
     }
 
     /// The server named `name`, if there is one; a read that failed is the error, as in

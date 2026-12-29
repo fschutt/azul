@@ -200,6 +200,7 @@ async fn stopped_node_add(ctl: &Ctl, store: &Counting, block: &Block) -> Seed {
         )
         .await
         .unwrap();
+    crate::ctl::faulty_db_tests::sign_rows(ctl).await;
     seed
 }
 
@@ -345,6 +346,7 @@ fn x_delta_ops_cmd_6_a_block_create_whose_row_read_failed_keeps_the_pending_key(
                 )
                 .await
                 .unwrap();
+            crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
             let e = failed(
                 ctl.block_create("b1", "http://b1.test", 2, 1, "local")
                     .await,
@@ -462,6 +464,7 @@ fn x_ar3_n4b_a_failed_read_of_box_secret_next_does_not_skip_the_function_that_ke
             )
             .await
             .unwrap();
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         let block = ctl.block_by_name("b1").await.unwrap();
         store.lock_up_item(Some(&secret("box-secret-next")));
         let e = ctl
@@ -509,6 +512,7 @@ fn x_ar3_n4b_a_failed_read_of_box_secret_pending_does_not_skip_it_either() {
             )
             .await
             .unwrap();
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         let block = ctl.block_by_name("b1").await.unwrap();
         store.lock_up_item(Some(&secret("box-secret-pending")));
         let e = ctl
@@ -2036,7 +2040,7 @@ fn x_delta_ops_cmd_32_the_rollback_plan_names_each_node_it_rolls_back() {
 // ---- ARCH29 C4 (W4b, control.rs): every write of a key goes through the witness of a strict read ----
 
 /// A block row naming `key`, for the tests that start from a stopped run.
-async fn block_row_naming(ctl: &Ctl, key: &BoxKey) -> Block {
+async fn block_row_naming(ctl: &Ctl, key: &BoxKey) -> super::super::signed::Signed<Block> {
     ctl.client
         .execute(
             "insert into blocks(name, endpoint, box_pubkey, k, m, backend, created_at) values('b1', 'http://b1.test', ?, 2, 1, 'local', 1)",
@@ -2044,6 +2048,7 @@ async fn block_row_naming(ctl: &Ctl, key: &BoxKey) -> Block {
         )
         .await
         .unwrap();
+    crate::ctl::faulty_db_tests::sign_rows(ctl).await;
     ctl.block_by_name("b1").await.unwrap()
 }
 

@@ -756,8 +756,8 @@ fn node_provision_hands_the_rescue_system_a_hash_and_no_url() {
 
 // ---- the Cloudflare load balancer ---------------------------------------------------------------
 
-fn node(id: i64, block_id: i64, ipv4: Option<&str>) -> azlin_proto::control::Node {
-    azlin_proto::control::Node {
+fn node(id: i64, block_id: i64, ipv4: Option<&str>) -> super::signed::Signed<azlin_proto::control::Node> {
+    super::signed::Signed::for_test(azlin_proto::control::Node {
         id,
         block_id,
         slot: id as u32,
@@ -774,7 +774,7 @@ fn node(id: i64, block_id: i64, ipv4: Option<&str>) -> azlin_proto::control::Nod
         site: None,
         profile: None,
         datacenter: None,
-    }
+    })
 }
 
 #[test]
@@ -792,7 +792,7 @@ fn the_monitor_checks_health_over_https_and_validates_the_certificate() {
 
 #[test]
 fn every_origin_sends_its_blocks_name_so_the_health_check_has_sni() {
-    let block = azlin_proto::control::Block {
+    let block = super::signed::Signed::for_test(azlin_proto::control::Block {
         id: 1,
         name: "b1".into(),
         endpoint: "https://b1.s3-trial.azlin.io".into(),
@@ -801,7 +801,7 @@ fn every_origin_sends_its_blocks_name_so_the_health_check_has_sni() {
         m: 0,
         created_at: 0,
         backend: "local".into(),
-    };
+    });
     let nodes = vec![node(1, 1, Some("203.0.113.10")), node(2, 1, None)];
     let origins = providers::pool_origins(&block, &nodes, "s3-trial.azlin.io");
     assert_eq!(origins.len(), 1, "a node without an IPv4 is no origin");
