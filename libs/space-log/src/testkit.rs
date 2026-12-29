@@ -1,0 +1,365 @@
+//! People with keys and a log in memory, for tests: of this crate, and of the programs that use it.
+//!
+//! The keys and the signatures are real ones, so a test that changes a byte sees the same refusal as a person would. The random numbers
+//! come from a seed. Nothing here is of use in a program: whoever knows the seed knows the keys.
+//!
+//! ```
+//! use azlin_space_log::testkit::{Log, People, Person};
+//! use azlin_space_log::{check, Place, ShownHead, Space, Taken};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let anna = Person::new(1)?;
+//! let mut people = People::default();
+//! people.let_in(&anna, 0);
+//!
+//! let mut log = Log::new(7);
+//! let first = log.add(&anna, &log.change(&anna))?;
+//!
+//! let space = Space {
+//!     id: log.space(),
+//!     place: Place::OneAfterTheOther,
+//!     members: &people,
+//!     restores: &[],
+//! };
+//! let head = ShownHead::from_folder(&first.to_head_value())?;
+//! let bytes = log.bytes(&first).map(<[u8]>::to_vec).unwrap_or_default();
+//! let taken = check(azlin_known::Read::Known(&bytes), &space, &head)?;
+//! assert!(matches!(taken, Taken::Newest(_)));
+//! # Ok(())
+//! # }
+//! ```
+
+use core::cell::Cell;
+use std::collections::BTreeMap;
+
+use azlin_known::{Read, Why};
+use azlin_regbase::{DocumentKey, KeyFault, SignerPublic};
+use azlin_seams::sim::Rng;
+use azlin_seams::{
+    AccountId, ChainSeq, DeviceId, Entropy, EntropyError, Epoch, MemberId, RestoreEpoch, SpaceId,
+    UnixTime,
+};
+
+use crate::body::{Author, Before, Body, FilesRoot, Home, Kind, Pack, Position, Sealed, Versions};
+use crate::entry::{hash_of, MakeError};
+use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
+use crate::space::{KeyChange, Members, Writer};
+use crate::walk::Entries;
+
+/// Random numbers from a seed.
+pub struct Dice(Rng);
+
+impl Dice {
+    /// The numbers of this seed.
+    #[must_use]
+    pub const fn new(seed: u64) -> Dice {
+        Dice(Rng::new(seed))
+    }
+}
+
+impl Entropy for Dice {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        self.0.fill_bytes(out);
+        Ok(())
+    }
+}
+
+/// Somebody with one device and its key.
+pub struct Person {
+    author: Author,
+    key: DocumentKey,
+}
+
+impl Person {
+    /// The person with this number, a member of the account that the space belongs to. The same number gives the same person.
+    ///
+    /// # Errors
+    ///
+    /// The key could not be made.
+    pub fn new(number: u8) -> Result<Person, KeyFault> {
+        Person::with_home(number, Home::Here)
+    }
+
+    /// The same as a guest from another account, whose device is looked up at `log` of the team log there.
+    ///
+    /// # Errors
+    ///
+    /// The key could not be made.
+    pub fn guest(number: u8, account: u8, log: u64) -> Result<Person, KeyFault> {
+        let home = Home::Elsewhere {
+            account: AccountId::from_bytes([account; 16]),
+            log: ChainSeq::new(log),
+        };
+        Person::with_home(number, home)
+    }
+
+    fn with_home(number: u8, home: Home) -> Result<Person, KeyFault> {
+        let key = DocumentKey::generate(&mut Dice::new(u64::from(number)))?;
+        let author = Author {
+            home,
+            member: MemberId::from_bytes([number; 16]),
+            device: DeviceId::from_bytes([number; 16]),
+            signer: key.public().id(),
+        };
+        Ok(Person { author, key })
+    }
+
+    /// The author that this person is in an entry.
+    #[must_use]
+    pub const fn author(&self) -> Author {
+        self.author
+    }
+
+    /// The key of the device.
+    #[must_use]
+    pub const fn key(&self) -> &DocumentKey {
+        &self.key
+    }
+}
+
+/// From when until when somebody may write.
+struct Right {
+    author: Author,
+    key: SignerPublic,
+    from: u64,
+    taken_out: Option<u64>,
+    left_the_team: Option<u64>,
+}
+
+/// The two lists that say who may write, as a device knows them.
+pub struct People {
+    rights: Vec<Right>,
+    changes: Vec<KeyChange>,
+    read_to: Position,
+}
+
+/// Nobody may write, and the device has read both lists to their end.
+impl Default for People {
+    fn default() -> People {
+        People {
+            rights: Vec::new(),
+            changes: Vec::new(),
+            read_to: at(u64::MAX, u64::MAX),
+        }
+    }
+}
+
+/// A position from its two numbers.
+#[must_use]
+pub const fn at(space_chain: u64, team_log: u64) -> Position {
+    Position {
+        space_chain: ChainSeq::new(space_chain),
+        team_log: ChainSeq::new(team_log),
+    }
+}
+
+impl People {
+    /// The person may write from this place of the member list on.
+    pub fn let_in(&mut self, person: &Person, from: u64) {
+        self.rights.push(Right {
+            author: person.author,
+            key: person.key.public().clone(),
+            from,
+            taken_out: None,
+            left_the_team: None,
+        });
+    }
+
+    /// The person may not write any more from this place of the member list on.
+    pub fn take_out(&mut self, person: &Person, at: u64) {
+        for right in &mut self.rights {
+            if right.author == person.author {
+                right.taken_out = Some(at);
+            }
+        }
+    }
+
+    /// The person is no member of the team any more from this place of the team log on. The member list of the space does not say so.
+    pub fn leaves_the_team(&mut self, person: &Person, at: u64) {
+        for right in &mut self.rights {
+            if right.author == person.author {
+                right.left_the_team = Some(at);
+            }
+        }
+    }
+
+    /// The space gets a new key.
+    pub fn new_key(&mut self, change: KeyChange) {
+        self.changes.push(change);
+    }
+
+    /// The device has read the lists only as far as this.
+    pub fn read_only_to(&mut self, position: Position) {
+        self.read_to = position;
+    }
+}
+
+impl Members for People {
+    fn writer(&self, author: &Author, at: &Position) -> Read<Writer> {
+        if !self.read_to.reaches(at) {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        let Some(right) = self.rights.iter().find(|right| right.author == *author) else {
+            return Read::NotThere;
+        };
+        let place = at.space_chain.get();
+        let may = right.from <= place
+            && right.taken_out.is_none_or(|end| place < end)
+            && right
+                .left_the_team
+                .is_none_or(|end| at.team_log.get() < end);
+        Read::Known(if may {
+            Writer::May(right.key.clone())
+        } else {
+            Writer::MayNot
+        })
+    }
+
+    fn key_changes(&self) -> Read<&[KeyChange]> {
+        Read::Known(&self.changes)
+    }
+}
+
+/// The log of a space in memory. It gives out what was put in, as a storage does, and counts how often somebody asks.
+pub struct Log {
+    space: SpaceId,
+    objects: BTreeMap<EntryRef, Vec<u8>>,
+    newest: Option<EntryRef>,
+    dice: Dice,
+    opened: Cell<u32>,
+}
+
+impl Log {
+    /// An empty log of the space with this number.
+    #[must_use]
+    pub fn new(space: u8) -> Log {
+        Log {
+            space: SpaceId::from_bytes([space; 16]),
+            objects: BTreeMap::new(),
+            newest: None,
+            dice: Dice::new(u64::from(space)),
+            opened: Cell::new(0),
+        }
+    }
+
+    /// The space.
+    #[must_use]
+    pub const fn space(&self) -> SpaceId {
+        self.space
+    }
+
+    /// The entry that was added last.
+    #[must_use]
+    pub const fn newest(&self) -> Option<&EntryRef> {
+        self.newest.as_ref()
+    }
+
+    /// A change by this person on top of the newest entry, not signed yet. A test changes in it what it is about.
+    #[must_use]
+    pub fn change(&self, person: &Person) -> Body {
+        let (number, before) = match self.newest {
+            None => (EntryNumber::FIRST, Before::First),
+            Some(entry) => (
+                entry.number().next().unwrap_or(entry.number()),
+                Before::After(entry),
+            ),
+        };
+        let seed = number.get().to_le_bytes();
+        let sealed = |what: &[u8]| Sealed::of(&[what, seed.as_slice()].concat());
+        let mut name = [0u8; 32];
+        Rng::new(number.get()).fill_bytes(&mut name);
+        Body {
+            space: self.space,
+            number,
+            before,
+            root: FilesRoot::from_bytes(name),
+            added: vec![Pack {
+                name,
+                data: sealed(b"the objects of pack "),
+                index: sealed(b"the index of pack "),
+            }],
+            replaced: Vec::new(),
+            author: person.author,
+            position: at(0, 0),
+            key_epoch: Epoch::FIRST,
+            restore_epoch: RestoreEpoch::ZERO,
+            made_at: UnixTime::from_secs(1_800_000_000),
+            kind: Kind::Change(Versions::Listed(sealed(b"the versions of entry "))),
+        }
+    }
+
+    /// Signs an entry with the key of this person and stores it. It is the newest one now.
+    ///
+    /// # Errors
+    ///
+    /// The entry was not made ([`Body::sign`]).
+    pub fn add(&mut self, person: &Person, body: &Body) -> Result<EntryRef, MakeError> {
+        let written = body.sign(&person.key, &mut self.dice)?;
+        self.store(written.point(), written.bytes().to_vec())
+    }
+
+    /// The same without a look at what stands in it, for an entry that no honest device would make.
+    ///
+    /// # Errors
+    ///
+    /// The key gave no signature, or the entry is too long.
+    pub fn add_as_it_is(&mut self, person: &Person, body: &Body) -> Result<EntryRef, MakeError> {
+        let written = body.sign_as_it_is(&person.key, &mut self.dice)?;
+        self.store(written.point(), written.bytes().to_vec())
+    }
+
+    /// Stores these bytes as an entry with this number, and names them by their own hash. So a head can point to them, and only the check
+    /// of the entry can find what is wrong.
+    ///
+    /// # Errors
+    ///
+    /// Never; it has the same form as [`Log::add`].
+    pub fn add_bytes(
+        &mut self,
+        number: EntryNumber,
+        bytes: Vec<u8>,
+    ) -> Result<EntryRef, MakeError> {
+        let hash = hash_of(&bytes);
+        self.store(LogPoint { number, hash }, bytes)
+    }
+
+    fn store(&mut self, point: LogPoint, bytes: Vec<u8>) -> Result<EntryRef, MakeError> {
+        let name = EntryName::draw(&mut self.dice).map_err(KeyFault::Entropy)?;
+        let entry = EntryRef { point, name };
+        self.objects.insert(entry, bytes);
+        self.newest = Some(entry);
+        Ok(entry)
+    }
+
+    /// The bytes of an entry.
+    #[must_use]
+    pub fn bytes(&self, entry: &EntryRef) -> Option<&[u8]> {
+        self.objects.get(entry).map(Vec::as_slice)
+    }
+
+    /// The storage loses this entry.
+    pub fn lose(&mut self, entry: &EntryRef) {
+        self.objects.remove(entry);
+    }
+
+    /// From now on this entry is the newest one, as when somebody writes on top of it at the same moment as somebody else.
+    pub fn go_back_to(&mut self, entry: &EntryRef) {
+        self.newest = Some(*entry);
+    }
+
+    /// How many entries were asked for.
+    #[must_use]
+    pub fn opened_so_far(&self) -> u32 {
+        self.opened.get()
+    }
+}
+
+impl Entries for Log {
+    fn opened(&self, entry: &EntryRef) -> Read<Vec<u8>> {
+        self.opened.set(self.opened.get().saturating_add(1));
+        match self.objects.get(entry) {
+            Some(bytes) => Read::Known(bytes.clone()),
+            None => Read::NotThere,
+        }
+    }
+}
