@@ -22,7 +22,8 @@ pub struct Space<'a> {
     /// the log of this space ([`VerifiedRestore::log`]).
     ///
     /// The newest one is enough to judge a head. Whether an entry was lost, and what two histories have in common, needs every restore
-    /// since the entry on which this device stands.
+    /// since the newest entry that both have. Example: restore 1 goes back to entry 90, this device writes entry 98 after that, and
+    /// restore 2 goes back too. Entry 98 was made after restore 1, and the notice of that one is needed all the same.
     pub restores: &'a [&'a VerifiedRestore],
 }
 

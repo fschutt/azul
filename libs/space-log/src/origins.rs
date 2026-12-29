@@ -424,7 +424,7 @@ impl Origins {
                 }
             };
             names.insert(start.object());
-            let earlier = named_by(earlier.body());
+            let earlier = named_by(earlier.body(), space);
             starts.extend(earlier.into_iter().map(|(entry, _)| entry));
         }
         Ok(names)

@@ -21,8 +21,9 @@ use crate::check::{
     check_named, counts_in_no_history, history_is_named, read_ours, Checked, Claim, NotTaken,
     Refusal, Unknown,
 };
+use crate::guests::GuestPlaces;
 use crate::names::{EntryNumber, EntryRef, LogPoint};
-use crate::space::{Cut, Space};
+use crate::space::{Cut, Place, Space};
 use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, MOST_OPENED};
 
 /// Where two histories part.
@@ -94,6 +95,10 @@ pub struct Parting<'a> {
     asked: Option<Wanted>,
     /// Every entry of the storage's history that was read or stands in the list of one of its checkpoints.
     theirs: BTreeSet<Hash48>,
+    /// Those of them that were read, the newest first.
+    way: Vec<Checked>,
+    /// The places of guests that this device has noted.
+    guests: GuestPlaces,
     /// The last entry of this device, and its restore epoch.
     newest_of_ours: (LogPoint, RestoreEpoch),
     /// The restores that may have taken it away.
@@ -119,6 +124,8 @@ impl<'a> Parting<'a> {
             open: BTreeMap::new(),
             asked: None,
             theirs: BTreeSet::new(),
+            way: Vec::new(),
+            guests: ours.guests.clone(),
             newest_of_ours: (ours.entry().point, ours.restore_epoch),
             set_back: space
                 .set_back_behind(&ours.entry().point, ours.restore_epoch)
@@ -247,7 +254,7 @@ impl<'a> Parting<'a> {
             return Ok(Some(entry));
         }
         self.theirs.insert(hash);
-        for (earlier, link) in named_by(entry.body()) {
+        for (earlier, link) in named_by(entry.body(), &self.space) {
             let wanted = self.wanted(earlier);
             wanted.theirs = true;
             wanted.links.push(link);
@@ -255,6 +262,7 @@ impl<'a> Parting<'a> {
         if let Kind::Checkpoint { listed, .. } = &entry.body().kind {
             self.theirs.extend(listed);
         }
+        self.way.push(entry);
         Ok(None)
     }
 
@@ -290,7 +298,34 @@ impl<'a> Parting<'a> {
         })
     }
 
+    /// What the device writes down when it goes on from the storage's entry; `None` as long as there is no answer, or when the answer is an
+    /// error. Of the places that it had noted it keeps those that the common entry and the ones before it have named. A false entry can
+    /// have named a later one, and an honest guest never has to come up to that.
+    #[must_use]
+    pub fn remember(&self) -> Option<Remembered> {
+        let Some(Ok(Part { common, .. })) = &self.answer else {
+            return None;
+        };
+        let mut last = self.way.first().or(common.as_ref())?.remember();
+        last.guests = self.guests_after(common.as_ref()).ok()?;
+        Some(last)
+    }
+
+    /// The places of guests that both histories have, and after them those that the storage's entries name. They do not fall there either.
+    fn guests_after(&self, common: Option<&Checked>) -> Result<GuestPlaces, Refusal> {
+        let mut places = self.guests.up_to(common.map(|it| it.entry().number()));
+        for entry in self.way.iter().rev() {
+            match self.space.place {
+                Place::OneAfterTheOther => places.check(entry.body())?,
+                Place::AtTheSameTime => {}
+            }
+            places.note_entry(entry.body());
+        }
+        Ok(places)
+    }
+
     fn answer_with(&self, common: Option<Checked>) -> Result<Part, NotTaken> {
+        self.guests_after(common.as_ref())?;
         let ours = match (self.lost, self.ours_fell, self.only_ours) {
             (Some(epoch), _, _) => Ours::Lost { epoch },
             (None, Some(why), _) => Ours::Fell(why),

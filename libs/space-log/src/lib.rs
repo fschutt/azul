@@ -33,7 +33,7 @@
 //!
 //! When the last entry that it took does not count any more, or is in no history of the new one, it asks [`part()`] for the newest entry
 //! that both have. From there it goes on, and what only this device has is offered again. So a file that a false entry took away comes
-//! back.
+//! back. For the next time it keeps [`Parting::remember`].
 //!
 //! # What this cannot do
 //!
@@ -73,6 +73,7 @@ pub mod body;
 pub mod check;
 mod codec;
 pub mod entry;
+mod guests;
 pub mod names;
 pub mod new_key;
 pub mod origins;
