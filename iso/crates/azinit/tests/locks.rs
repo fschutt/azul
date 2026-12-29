@@ -355,7 +355,16 @@ mod linux {
             if !apart(Path::new("true"), "").is_ok_and(|end| end.success()) {
                 return left_out("every case", "root has no mounts of its own here");
             }
-            let end = apart(&this, WITH_ROOT).expect("it worked a moment ago");
+            // the test mounts over this folder. A machine that had none has none afterwards
+            let made = std::fs::create_dir(disks::DATA_ROOT);
+            if let Err(e) = &made {
+                assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{e}");
+            }
+            let end = apart(&this, WITH_ROOT);
+            if made.is_ok() {
+                std::fs::remove_dir(disks::DATA_ROOT).expect("the folder that this test made");
+            }
+            let end = end.expect("it worked a moment ago");
             assert!(end.success(), "the part with root: {end}");
             return;
         }
@@ -407,7 +416,6 @@ mod linux {
         };
         every_user(&at);
 
-        std::fs::create_dir_all(disks::DATA_ROOT).expect("the folder of the disks");
         own(disks::DATA_ROOT, MountFlags::empty(), "mode=0755");
         azinit::init::prepare_run_dirs();
         std::fs::create_dir(DISK).expect("the folder of the disk");
