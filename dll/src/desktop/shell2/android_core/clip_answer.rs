@@ -9,12 +9,14 @@ pub const SET_CLIPBOARD_SIGNATURE: &str =
 /// The `CLIP_...` numbers of the Java side.
 const DONE: i32 = 1;
 const UNMARKED: i32 = 2;
+const NOT_KNOWN: i32 = 3;
 
 /// The answer as every system gives it. A number that the Java side does not have is no copy: a cut keeps its text.
 pub const fn published(answer: i32) -> Published {
     match answer {
         DONE => Published::Done,
         UNMARKED => Published::Unmarked,
+        NOT_KNOWN => Published::NotKnown,
         _ => Published::Refused,
     }
 }

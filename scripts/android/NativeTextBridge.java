@@ -723,6 +723,30 @@ public final class NativeTextBridge {
     private static final int CLIP_REFUSED = 0;
     private static final int CLIP_DONE = 1;
     private static final int CLIP_UNMARKED = 2;
+    private static final int CLIP_NOT_KNOWN = 3;
+
+    /**
+     * When the clip that is on the clipboard now was put there, or null when
+     * the system does not say: before Android 8, without the focus, and with
+     * an empty clipboard.
+     *
+     * It asks for the description only. Reading the clip itself makes Android
+     * tell the person that this app has pasted what another one copied.
+     */
+    private static Long primaryClipTime(ClipboardManager cm) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return null;
+        }
+        try {
+            ClipDescription description = cm.getPrimaryClipDescription();
+            // 0 is a clip without a time.
+            return description == null || description.getTimestamp() == 0
+                    ? null : Long.valueOf(description.getTimestamp());
+        } catch (RuntimeException e) {
+            Log.w("azul", "NativeTextBridge.primaryClipTime: " + e);
+            return null;
+        }
+    }
 
     /**
      * Publish the primary clip. `html` may be null for a plain clip.
@@ -736,6 +760,9 @@ public final class NativeTextBridge {
      * CLIP_REFUSED on any failure, because the caller gates Cut's deletion
      * on it: the clipboard is a Binder transaction and an oversized clip
      * throws in the system server, so "it did not land" has to be reportable.
+     * A copy that a rule of the phone forbids is dropped there without any
+     * exception: then the clip from before is still the one on the clipboard.
+     * CLIP_NOT_KNOWN when the system does not say which clip is there.
      */
     public static int setClipboard(Activity activity, String text, String html, boolean secret) {
         if (activity == null || text == null) {
@@ -756,8 +783,16 @@ public final class NativeTextBridge {
                 extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
                 clip.getDescription().setExtras(extras);
             }
+            Long before = primaryClipTime(cm);
             cm.setPrimaryClip(clip);
-            return secret && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ? CLIP_UNMARKED : CLIP_DONE;
+            Long after = primaryClipTime(cm);
+            if (after != null && after.equals(before)) {
+                return CLIP_REFUSED;
+            }
+            if (secret && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                return CLIP_UNMARKED;
+            }
+            return after == null ? CLIP_NOT_KNOWN : CLIP_DONE;
         } catch (Throwable t) {
             Log.w("azul", "NativeTextBridge.setClipboard: " + t);
             return CLIP_REFUSED;

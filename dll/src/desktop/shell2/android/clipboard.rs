@@ -7,7 +7,8 @@
 //! - Reading is focus-gated on Android 10+ (`getPrimaryClip` returns `null` when unfocused;
 //!   Android 12+ shows a system toast).
 //! - Binder transactions are size-capped; oversized clips fail in `NativeTextBridge` and
-//!   are [`Published::Refused`], so `CutToClipboard` does not delete selected text.
+//!   are [`Published::Refused`], so `CutToClipboard` does not delete selected text. So is a clip
+//!   that a rule of the phone forbids: `setClipboard` asks afterwards whether another clip is there.
 
 use rich_clipboard::{ClipboardPayload, Platform};
 

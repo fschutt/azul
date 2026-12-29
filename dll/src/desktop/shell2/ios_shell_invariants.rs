@@ -340,6 +340,22 @@ fn a_password_copied_on_ios_stays_on_the_phone_and_ends() {
     );
 }
 
+/// `setItems:` returns nothing. "Done" would be a guess, and both ways to find out are wrong at this place: `changeCount` goes up
+/// only at the end of the event loop, so every copy would look refused, and reading the items asks the person about a paste.
+#[test]
+fn a_copy_on_ios_does_not_claim_more_than_ios_says() {
+    let write = code_of(body(IOS_CLIPBOARD_RS, "pub fn write_copy("));
+    at(&write, "Published::NotKnown", "write_copy");
+    for wrong in [
+        "Published::Done",
+        "changeCount",
+        "read_payload",
+        "[pb, items]",
+    ] {
+        assert!(!write.contains(wrong), "write_copy must not use {wrong}");
+    }
+}
+
 /// File picker must look up `UTType` by identifier rather than calling `performSelector:`
 /// on global C constants (which raises an aborting unrecognized-selector exception).
 #[test]

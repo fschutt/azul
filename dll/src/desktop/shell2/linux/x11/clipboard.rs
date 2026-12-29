@@ -626,7 +626,7 @@ mod tests {
         });
         assert_eq!(published, Published::Refused);
         assert!(
-            !published.is_on_clipboard(),
+            !published.lets_a_cut_delete(),
             "the cut would delete the text"
         );
         assert_eq!(after_claim(Err(SecretError::Taken)), Published::Refused);

@@ -3195,7 +3195,7 @@ pub trait PlatformWindow {
         let published = ClipboardCopy::of(content)
             .map_or(Published::Refused, |copy| self.write_clipboard_copy(&copy));
         match published {
-            Published::Done => {}
+            Published::Done | Published::NotKnown => {}
             // Only the log: the copy is where the person wants it, and a sound would say that it is not.
             Published::Unmarked => log_warn!(
                 super::debug_server::LogCategory::Resources,
@@ -7505,7 +7505,7 @@ pub trait PlatformWindow {
                     layout_window.get_selected_content_for_clipboard(&dom_id)
                 });
                 let committed =
-                    content.is_some_and(|content| self.publish_copy(&content).is_on_clipboard());
+                    content.is_some_and(|content| self.publish_copy(&content).lets_a_cut_delete());
                 if committed {
                     if let Some(layout_window) = self.get_layout_window_mut() {
                         // Cross-block cut: the copy above already joined the
@@ -7627,7 +7627,7 @@ pub trait PlatformWindow {
                         let Some(content) = content else {
                             return ProcessEventResult::DoNothing;
                         };
-                        let committed = self.publish_copy(&content).is_on_clipboard();
+                        let committed = self.publish_copy(&content).lets_a_cut_delete();
                         if !committed || matches!(shortcut, KeyboardShortcut::Copy) {
                             return ProcessEventResult::DoNothing;
                         }

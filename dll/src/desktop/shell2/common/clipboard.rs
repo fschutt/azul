@@ -47,16 +47,19 @@ pub enum Published {
     Done,
     /// A secret is on the clipboard without a mark: this system knows none, or did not take it. A history may keep it.
     Unmarked,
+    /// It was handed over, and this system does not say at that moment whether it took it.
+    NotKnown,
     /// It is not on the clipboard.
     Refused,
 }
 
 impl Published {
-    /// Whether the copy can be pasted: what a cut asks before it deletes the text.
+    /// Whether a cut may delete its text now. Also when the system does not say whether it took the copy: with "no" there would
+    /// be no cut at all on such a system.
     #[must_use]
-    pub const fn is_on_clipboard(self) -> bool {
+    pub const fn lets_a_cut_delete(self) -> bool {
         match self {
-            Self::Done | Self::Unmarked => true,
+            Self::Done | Self::Unmarked | Self::NotKnown => true,
             Self::Refused => false,
         }
     }
@@ -219,7 +222,7 @@ fn asking_window(window: u64) -> Option<crate::desktop::shell2::linux::registry:
 /// Puts `copy` on the clipboard of the system for `window` (`0` if none; Wayland needs the `wl_data_source` and the input serial
 /// of the window that copies).
 ///
-/// A cut deletes its text only when the answer [is on the clipboard](Published::is_on_clipboard).
+/// A cut deletes its text only when the answer [allows it](Published::lets_a_cut_delete).
 pub fn set_system_clipboard(window: u64, copy: &ClipboardCopy) -> Published {
     let _ = window;
     // macOS and Windows publish every fan-out flavor so rich editors preserve styling.

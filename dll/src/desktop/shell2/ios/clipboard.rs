@@ -151,6 +151,10 @@ unsafe fn options_of_a_secret() -> *mut Object {
 ///
 /// Every flavor of the fan-out is published, which is what makes a paste land
 /// in Pages or Mail as styled text rather than flattened plain text.
+///
+/// `setItems:` returns nothing, so what was handed over is [`Published::NotKnown`]. There is no question that answers it here:
+/// `changeCount` goes up only at the end of the current event loop (its documentation says so), a comparison at this place would
+/// refuse every copy. And reading the items shows the person a notice, or a question, when they are those of another app.
 pub fn write_copy(copy: &ClipboardCopy) -> Published {
     let payload = copy.payload();
     unsafe {
@@ -204,7 +208,7 @@ pub fn write_copy(copy: &ClipboardCopy) -> Published {
         match copy.secrecy() {
             Secrecy::Ordinary => {
                 let () = msg_send![pb, setItems: items];
-                Published::Done
+                Published::NotKnown
             }
             Secrecy::Secret => {
                 let options = options_of_a_secret();
@@ -213,7 +217,7 @@ pub fn write_copy(copy: &ClipboardCopy) -> Published {
                     return Published::Unmarked;
                 }
                 let () = msg_send![pb, setItems: items options: options];
-                Published::Done
+                Published::NotKnown
             }
         }
     }

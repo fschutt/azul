@@ -51,9 +51,44 @@ fn a_copied_password_carries_the_key_that_keyboards_honour_before_it_is_on_the_c
 fn both_sides_mean_the_same_by_an_answer() {
     assert_eq!(published(java_answer("CLIP_DONE")), Published::Done);
     assert_eq!(published(java_answer("CLIP_UNMARKED")), Published::Unmarked);
+    assert_eq!(
+        published(java_answer("CLIP_NOT_KNOWN")),
+        Published::NotKnown
+    );
     assert_eq!(published(java_answer("CLIP_REFUSED")), Published::Refused);
     // An answer from a newer bridge is no reason to delete the text of a cut.
     assert_eq!(published(7), Published::Refused);
+}
+
+/// The clipboard service drops a copy that a rule of the phone forbids, and `setPrimaryClip` returns as if it had worked. So the
+/// bridge asks before and after which clip is there. It must not read the clip for that: when the copy was dropped it is the one
+/// of another app, and Android tells the person that this app has pasted it.
+#[test]
+fn a_copy_that_android_dropped_is_refused_without_reading_what_another_app_copied() {
+    let body = set_clipboard();
+    let at = |what: &str| {
+        body.find(what)
+            .unwrap_or_else(|| panic!("setClipboard has no `{what}`"))
+    };
+    let before = at("Long before = primaryClipTime(cm);");
+    let publish = at("cm.setPrimaryClip(clip);");
+    let after = at("Long after = primaryClipTime(cm);");
+    let compare =
+        at("if (after != null && after.equals(before)) {\n                return CLIP_REFUSED;");
+    assert!(before < publish && publish < after && after < compare);
+
+    let start = JAVA
+        .find("private static Long primaryClipTime(")
+        .expect("the bridge asks when the clip was put there");
+    let time = &JAVA[start..];
+    let time = &time[..time.find("\n    }\n").expect("the end of primaryClipTime")];
+    assert!(time.contains("getPrimaryClipDescription()"));
+    for reads in ["getPrimaryClip()", "getText(", "coerceToText("] {
+        assert!(
+            !body.contains(reads) && !time.contains(reads),
+            "`{reads}` reads the clip"
+        );
+    }
 }
 
 /// A call with another signature than the method has throws, and nothing at all would be copied.
