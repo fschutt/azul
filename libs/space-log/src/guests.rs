@@ -20,8 +20,9 @@ use crate::names::EntryNumber;
 /// The most accounts of guests whose places a device keeps. It takes entries of further ones and does not notice when their place falls.
 pub const MOST_GUESTS: usize = 1_024;
 
-/// The most places that a device keeps for one account, the newest ones. When a restore takes away the entries of all of them, the places of
-/// this account begin anew.
+/// The most places that a device keeps for one account. When there are more it drops the one that was the newest for the shortest stretch of
+/// entries. Example: entry 88 names place 25, and the entries 91 to 94 name 26 to 29. The 26 goes, so after a restore to entry 90 the 25 is
+/// still there.
 pub const MOST_PLACES: usize = 4;
 
 /// A place in the log of a guest's account.
@@ -64,7 +65,15 @@ impl GuestPlaces {
             return;
         }
         if places.len() >= MOST_PLACES {
-            places.remove(0);
+            let next = places.iter().skip(1).chain([&place]);
+            let stretches = places.iter().zip(next).map(|(this, next)| {
+                let (from, to) = (this.named_by.get(), next.named_by.get());
+                to.saturating_sub(from)
+            });
+            let shortest = stretches.enumerate().min_by_key(|(_, stretch)| *stretch);
+            if let Some((at, _)) = shortest {
+                places.remove(at);
+            }
         }
         places.push(place);
     }

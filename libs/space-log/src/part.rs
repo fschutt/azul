@@ -314,6 +314,10 @@ impl<'a> Parting<'a> {
     /// The places of guests that both histories have, and after them those that the storage's entries name. They do not fall there either.
     fn guests_after(&self, common: Option<&Checked>) -> Result<GuestPlaces, Refusal> {
         let mut places = self.guests.up_to(common.map(|it| it.entry().number()));
+        // A device that came past the common entry through the list of a checkpoint has not read it before.
+        if let Some(common) = common {
+            places.note_entry(common.body());
+        }
         for entry in self.way.iter().rev() {
             match self.space.place {
                 Place::OneAfterTheOther => places.check(entry.body())?,
