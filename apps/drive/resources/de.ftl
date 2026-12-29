@@ -3078,6 +3078,7 @@ azdrive-weblink-with-password = Passwort
 azdrive-weblink-and-more = { $name } und { $count } weitere
 azdrive-weblink-changed = Inzwischen geändert: Der Link öffnet die alte Datei.
 azdrive-weblink-gone = Verschoben oder gelöscht: Der Link öffnet die alten Dateien.
+azdrive-weblink-other-page = Führt zu einer anderen Seite als Ihre Links.
 azdrive-weblink-closing = Noch nicht ganz beendet: Wer den Link schon geöffnet hat, kann noch herunterladen. Drücken Sie noch einmal auf „Beenden“.
 azdrive-weblink-stop = Beenden
 azdrive-weblink-stop-all = Alle beenden
