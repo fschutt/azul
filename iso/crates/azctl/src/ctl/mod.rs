@@ -8485,7 +8485,6 @@ async fn run(
                         plan_hash,
                         leave_unread,
                     } => {
-                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let not_signed_here = match &plan_hash {
                             Some(hash) => map::NotSignedHere::Read(hash),
                             None if leave_unread => map::NotSignedHere::LeaveOut,
