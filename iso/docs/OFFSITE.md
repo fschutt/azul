@@ -125,9 +125,10 @@ The server(s) node_config `turso_export_nodes` names export the control database
      makes a new one when there is none (the secrets repository has it too, as `token_master` in
      `<env>/token-server.yaml`): the servers and clusters of the export carry the signature of the
      old one, and with another one nothing is written. It needs no `schema apply` first: the export
-     carries every table, index and trigger. A database that only `schema apply` set up counts as new (its version row, the operator's audit
-     rows and the restore's own lease row are no data: `SETUP_TABLES`); one that holds rows of the control plane needs `--force`. In live the restore's own audit row
-     (`live backup restore`) is written last, after the restored trail.
+     carries every table, index and trigger. A database that only `schema apply` set up counts as new
+     (its version row, the operator's audit rows and the restore's own lease row are no data:
+     `SETUP_TABLES`); one that holds rows of the control plane needs `--force`. In live the restore's
+     own audit row (`live backup restore`) is written last, after the restored trail.
   3. The old database's tokens do not open the new one: make the token server's and the watcher's
      anew at Turso (its dashboard, or `turso db tokens create <database> --expiration 90d`), put them
      into the secrets repo and install them (`azctl secrets push token-server`, `azctl secrets push
