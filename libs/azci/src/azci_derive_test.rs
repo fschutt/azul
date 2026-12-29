@@ -26,12 +26,14 @@ fn repository(name: &str) -> (Scratch, PathBuf, PathBuf) {
     git(&work, &["init", "-q", "-b", "main"]);
     git(&work, &["remote", "add", "origin", "https://github.com/acme/site.git"]);
     write(&work, ".github/workflows/ci.yml", &flow("bash scripts/get.sh"));
-    write(&work, "scripts/get.sh", "#!/bin/bash\ncurl https://good.example.com/x\ngit fetch origin\n");
+    write(&work, "scripts/get.sh", "#!/bin/bash\ncurl https://good.example.com/x\ngit fetch origin\nmake\n");
+    write(&work, "Makefile", "all:\n\tcargo build\n");
     write(&work, "Cargo.lock", "version = 4\n");
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "one"]);
     git(&work, &["checkout", "-q", "-b", "change"]);
     write(&work, "scripts/get.sh", "#!/bin/bash\ncurl https://evil.example.net/x\n");
+    write(&work, "Makefile", "all:\n\techo no cargo\n");
     write(&work, ".github/workflows/new.yml", &flow("curl https://new.example.net"));
     write(&work, ".npmrc", "registry=https://npm.example.net/\n");
     git(&work, &["add", "."]);
@@ -74,16 +76,17 @@ fn a_pull_request_opens_what_the_branch_that_it_goes_to_names() {
 }
 
 #[test]
-fn a_command_opens_its_own_hosts_and_those_of_the_lock_files() {
+fn a_command_opens_its_own_hosts_and_a_lock_file_opens_its_own_only_to_the_package_manager() {
     let (_root, _, work) = repository("command");
-    assert_eq!(hosts(&of_command(&work, "curl -fsS \"https://a.example.com/x\" && echo '${{ no }}'")), ["a.example.com", "index.crates.io", "static.crates.io"]);
+    assert_eq!(hosts(&of_command(&work, "curl -fsS \"https://a.example.com/x\" && echo '${{ no }}'")), ["a.example.com"]);
+    assert_eq!(hosts(&of_command(&work, "cargo build")), ["index.crates.io", "static.crates.io"]);
 }
 
 #[test]
 fn only_small_files_that_say_something_are_written_down() {
     for (mode, path, size, wanted) in [
         ("100644", ".github/workflows/a.yml", 9, true), ("100755", "tools/get", 9, true), ("100644", "tools/get", 9, false), ("120000", "a.sh", 9, false), ("100644", "a.sh", 2 << 20, false),
-        ("100644", "x/package-lock.json", 9 << 20, true), ("100644", "photo.png", 9, false),
+        ("100644", "x/package-lock.json", 9 << 20, true), ("100644", "Makefile", 9, true), ("100644", "web/package.json", 9, true), ("100644", "Makefile", 2 << 20, false), ("100644", "photo.png", 9, false),
     ] {
         assert_eq!(says_something(mode, path, size), wanted, "{path}");
     }
