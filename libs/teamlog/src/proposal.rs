@@ -115,7 +115,8 @@ impl AssertionVerdict {
 /// or vouch for them); `sealed` is bound to them by its authentication tag instead (its associated
 /// data is the entry hash), so it is outside the preimage.
 ///
-/// `at` is informational (the authority table v0: time is the leader's stamp, section 2.4); `epoch` is
+/// `at` decides nothing by itself: time is the leader's stamp (section 2.4), and `admit` refuses an entry
+/// whose `at` lies ahead of it ([`MAX_AHEAD`](crate::MAX_AHEAD)); `epoch` is
 /// the restore epoch the entry was written in (drift row X-DELTA-W1S17A-3); `pq_sig` is not carried:
 /// nothing verifies it yet (`Proposal::pq_ok` is `None`).
 ///
@@ -132,7 +133,7 @@ pub struct RawEntry {
     pub prev: Hash48,
     /// The hash of the entry: `entry_hash` of the preimage.
     pub hash: Hash48,
-    /// The time the signer's device claims (informational).
+    /// The time the signer's device claims.
     pub at: Stamp,
     /// The restore epoch the entry was written in.
     pub epoch: RestoreEpoch,

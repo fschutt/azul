@@ -3,7 +3,7 @@
 use azlin_chain::VerifiedRestore;
 use azlin_known::Read;
 use azlin_regbase::SignerPublic;
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId};
+use azlin_seams::{Epoch, RestoreEpoch, SpaceId, UnixTime};
 
 use crate::body::{Author, Position};
 use crate::names::UpTo;
@@ -56,7 +56,7 @@ pub trait Members: Sync {
     /// Whether this author may write, looked up at this position of the two lists: the member had a right to write there, the device was a
     /// device of that member, and the key was the key of that device.
     ///
-    /// - [`Writer::May`] and [`Writer::MayNot`] are for an author that the lists know.
+    /// - [`Writer::May`], [`Writer::NotYet`] and [`Writer::MayNot`] are for an author that the lists know.
     /// - [`Read::NotThere`]: the lists do not know this member, device or key.
     /// - [`Read::NotKnown`]: this device cannot say it now, for example because it has not read the lists as far as `at`.
     fn writer(&self, author: &Author, at: &Position) -> Read<Writer>;
@@ -70,6 +70,12 @@ pub trait Members: Sync {
 pub enum Writer {
     /// Yes, and this is the key of the device.
     May(SignerPublic),
+    /// Not before this time. An administrator let the device in, and it waits so that the person can say "that is not mine". After the time
+    /// the same question has another answer: yes, or no when somebody took the device out.
+    NotYet {
+        /// When the waiting time ends.
+        until: UnixTime,
+    },
     /// No: it could only read, its right had ended, or the device was taken out.
     MayNot,
 }

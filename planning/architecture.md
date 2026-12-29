@@ -3670,8 +3670,15 @@ that entry (`azlin-space-entry-v1`, suite 3).
   and group membership came and ended, and when each role in the space began. An author needs a role that reads and
   writes: an uploader makes no entry. A place that was not read yet is "not known" and never "had no right".
 - A place says how much the author had read, and not what time it was. So a group membership with an end counts until one
-  of the two logs has an entry from after that day, and a new key of the space is one. A device in its hold (7.5) counts,
-  because no entry says when the hold is over; the nodes take nothing from it until then and give it no key.
+  of the two logs has an entry from after that day, and a new key of the space is one.
+- **What a device signs in its hold (7.5) does not count.** The entry that let the device in says until when it waits.
+  Every device compares that with its own clock, not with a stamp that came from the server, and says "this device is
+  in its waiting time until ...". Afterwards it asks again: the entry counts, except when somebody took the device out
+  before the hold was over.
+- **A server cannot shorten a hold with an old stamp.** The hold is counted from the leader's stamp. Whoever signs an
+  entry of the team log writes the time into it, and an entry whose time lies more than 10 minutes after its stamp is
+  refused, by the metadata group and by every device that reads the log. An earlier time is fine: an entry that was
+  signed without a network arrives later.
 - Example: Bob left on Monday and still has the old key. On Tuesday he and a server put up a head without the file
   `contract.pdf`. Every device asks who signed the entry, and keeps the file.
 - A device that was away reads the checkpoints. Each names all entries since the one before it.

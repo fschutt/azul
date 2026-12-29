@@ -18,6 +18,7 @@
 //! | its author may not write, or could not any more when the space got its new key | [`Refusal::NoRight`], [`Refusal::NoRightAtTheNewKey`] |
 //! | it names a place at which the new key was there, and is sealed with the old one | [`Refusal::OldKey`] |
 //! | one of its two signatures is missing or wrong | [`Refusal::Signatures`], [`Refusal::BadSignature`] |
+//! | its author's device is still in its waiting time | [`Unknown::Waiting`] |
 //! | who wrote it cannot be found out now | [`Unknown`] |
 
 use core::cmp::Ordering;
@@ -25,7 +26,7 @@ use core::cmp::Ordering;
 use azlin_known::{Read, Why};
 use azlin_regbase::{document_verifier, SetError, SignerPublic};
 use azlin_seams::{
-    ChainSeq, DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError,
+    ChainSeq, DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, UnixTime, VerifyError,
 };
 
 use crate::body::{Author, Before, Body, FilesRoot, Flaw, Kind, Position};
@@ -359,6 +360,17 @@ pub enum Unknown {
         /// The device that the entry names.
         device: DeviceId,
     },
+    /// An administrator let the device in, and its waiting time is not over. The entry counts after it, except when somebody takes the
+    /// device out before.
+    #[error("the entry was made by a device that is in its waiting time until {} (seconds since 1970; member {member}, device {device})", .until.as_secs())]
+    Waiting {
+        /// The member that the entry names.
+        member: MemberId,
+        /// The device that the entry names.
+        device: DeviceId,
+        /// When its waiting time ends.
+        until: UnixTime,
+    },
     /// Who may write in the space cannot be found out now.
     #[error("who may write in this space is not known now: {0}")]
     Members(Why),
@@ -649,6 +661,11 @@ fn writer(
     match space.members.writer(author, at) {
         Read::Known(Writer::May(key)) if key.id() == author.signer => Ok(Some(key)),
         Read::Known(Writer::May(_)) | Read::NotThere => Err(nobody),
+        Read::Known(Writer::NotYet { until }) => Err(Unknown::Waiting {
+            member: author.member,
+            device: author.device,
+            until,
+        }),
         Read::Known(Writer::MayNot) => Ok(None),
         Read::NotKnown(why) => Err(Unknown::Members(why)),
     }

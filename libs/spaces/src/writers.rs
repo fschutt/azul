@@ -12,7 +12,8 @@
 //! ## What counts
 //!
 //! - The member had joined and was neither suspended nor removed.
-//! - The device belonged to that member and was not taken out.
+//! - The device belonged to that member and was not taken out. When administrators let it in, its hold
+//!   (section 7.5) is over by the clock of whoever asks, and nobody took it out before that.
 //! - The member, or a group that it was in, had a role that reads and writes. A role that only writes
 //!   ("uploader") is not enough: whoever puts a new state on top of the log has to know the old one. What
 //!   an uploader sends comes in on another way (`azlin-space-kit`, `uploads`).
@@ -20,12 +21,8 @@
 //! ## What the two places cannot say
 //!
 //! They say how much the author had read, and not what time it was. The latest of the two stamps is the
-//! earliest time that fits. Two things follow:
-//!
-//! - A membership with an end counts until one of the two lists has an entry from after that day. A new key
-//!   of the space is such an entry.
-//! - A device that administrators enrolled waits for its hold to end (section 7.5), and no entry says when
-//!   it is over. So such a device counts. Until then the nodes take nothing from it and give it no key.
+//! earliest time that fits. So a membership with an end counts until one of the two lists has an entry from
+//! after that day. A new key of the space is such an entry.
 //!
 //! ## What was not read
 //!
@@ -36,9 +33,9 @@ use std::collections::BTreeMap;
 
 use azlin_known::{Read, Why};
 use azlin_regbase::SignerPublic;
-use azlin_seams::{AccountId, ChainSeq};
+use azlin_seams::{AccountId, ChainSeq, UnixTime};
 use azlin_space_log::{Author, Home, KeyChange, Members, Position, Writer};
-use azlin_teamlog::{DeviceState, PublicKeys, TeamState, Then};
+use azlin_teamlog::{Counts, PublicKeys, TeamState, Then};
 use azul_crypto::registry::SUITE_STRONG_1024;
 
 use crate::grant::Grantee;
@@ -56,6 +53,7 @@ use crate::state::{EntryRecord, SpaceState};
 pub struct Writers<'a> {
     space: &'a SpaceState,
     teams: &'a [&'a TeamState],
+    now: UnixTime,
     /// For each grantee the places of the member list at which its role changed, and what it was from
     /// there on.
     roles: BTreeMap<Grantee, Vec<(ChainSeq, Option<SpaceRole>)>>,
@@ -63,8 +61,10 @@ pub struct Writers<'a> {
 
 impl<'a> Writers<'a> {
     /// `teams` are the logs of the account of the space and of the accounts of its guests, as far as they
-    /// are at hand, in any order.
-    pub fn new(space: &'a SpaceState, teams: &'a [&'a TeamState]) -> Writers<'a> {
+    /// are at hand, in any order. `now` is the time by the clock of this device or node. It decides whether
+    /// the hold of a new device is over, so it is no stamp that came with a list: a hacked server could end
+    /// the hold with one.
+    pub fn new(space: &'a SpaceState, teams: &'a [&'a TeamState], now: UnixTime) -> Writers<'a> {
         let mut roles: BTreeMap<Grantee, Vec<(ChainSeq, Option<SpaceRole>)>> = BTreeMap::new();
         for record in space.chain.entries() {
             let (grantee, role) = match &record.op {
@@ -80,6 +80,7 @@ impl<'a> Writers<'a> {
         Writers {
             space,
             teams,
+            now,
             roles,
         }
     }
@@ -135,16 +136,15 @@ impl Members for Writers<'_> {
                         None => Read::NotThere,
                     };
                 };
-                let now = then.stamp().max(entry.at);
-                let could_act = device.member == author.member
-                    && device.state != DeviceState::Revoked
-                    && then.is_active(&author.member, now);
+                let earliest = then.stamp().max(entry.at);
+                let could_act =
+                    device.member == author.member && then.is_active(&author.member, earliest);
                 if !could_act {
                     return Read::Known(Writer::MayNot);
                 }
                 let caps = match author.home {
                     Home::Here => then
-                        .groups_of(&author.member, now)
+                        .groups_of(&author.member, earliest)
                         .into_iter()
                         .map(Grantee::Group)
                         .chain([Grantee::Member(author.member)])
@@ -158,7 +158,11 @@ impl Members for Writers<'_> {
                 if !(caps.can_read() && caps.can_write()) {
                     return Read::Known(Writer::MayNot);
                 }
-                key_of(device.keys)
+                match device.counts(self.now) {
+                    Counts::Yes => key_of(device.keys),
+                    Counts::NotBefore(until) => Read::Known(Writer::NotYet { until }),
+                    Counts::No => Read::Known(Writer::MayNot),
+                }
             })
         })
     }

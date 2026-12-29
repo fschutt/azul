@@ -5,13 +5,13 @@
 
 use azlin_chain::{ChainRefusal, RefusalClass};
 use azlin_policy::{AdminQuorum, PolicyPatch};
-use azlin_seams::{AccountKind, ByteCount, ChainSeq, Span};
+use azlin_seams::{AccountKind, ByteCount, ChainSeq, Span, Stamp};
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::sig::sigset_len;
 
 use super::kit::{account, at, device, group, hash, key, member, secret_hash};
 use super::signed::{dkeys, invite_op, join_op, sign_with, universe, Shape, SignedKit};
-use crate::admit::{admit, Invalid, PolicyReason, Refusal};
+use crate::admit::{admit, Invalid, PolicyReason, Refusal, MAX_AHEAD};
 use crate::devices::DeviceState;
 use crate::members::MemberState;
 use crate::ops::{
@@ -19,6 +19,7 @@ use crate::ops::{
     APP_BODY_MAX,
 };
 use crate::proposal::{AssertionVerdict, Signer};
+use crate::replay::replay;
 use crate::roles::Role;
 use crate::state::{
     MAX_ESCROW_HOLDERS, MAX_GROUPS_PER_MEMBER, MAX_GROUP_DEPTH, MAX_PENDING_ESCROW_OPENS,
@@ -153,17 +154,76 @@ fn a_stamp_that_runs_backwards_is_refused_whatever_the_entry_says_of_itself() {
         admit(&kit.state, &proposal, at(5)).err(),
         Some(Refusal::Chain(ChainRefusal::StampBackwards))
     );
-    // The entry's own `at` is informational: any value of it, signed, is admitted at a good stamp.
-    for claimed in [0u64, 5, 2_000_000_000] {
-        let other = shaped(
-            &kit,
-            Shape {
-                at: Some(at(claimed)),
-                ..Shape::default()
-            },
-        );
-        assert_eq!(kit.verdict(&other), Ok(()));
+    // An entry that was signed long ago, without a network, is admitted when it arrives.
+    for signed in [0u64, 5] {
+        assert_eq!(kit.verdict(&signed_at(&kit, at(signed))), Ok(()));
     }
+}
+
+/// The entry that device 1 signs when its clock shows this time.
+fn signed_at(kit: &SignedKit, signed: Stamp) -> crate::proposal::RawEntry {
+    shaped(
+        kit,
+        Shape {
+            at: Some(signed),
+            ..Shape::default()
+        },
+    )
+}
+
+#[test]
+fn a_stamp_before_the_signed_time_is_refused() {
+    let kit = team();
+    let stamp = kit.stamp();
+    let latest = stamp.checked_add(MAX_AHEAD).expect("no overflow");
+    let one_more = latest.checked_add(Span::secs(1)).expect("no overflow");
+    assert_eq!(kit.verdict(&signed_at(&kit, latest)), Ok(()));
+    for signed in [one_more, at(u64::MAX)] {
+        assert_eq!(
+            kit.verdict(&signed_at(&kit, signed)),
+            Err(Refusal::SignedAhead { signed, stamp })
+        );
+    }
+}
+
+/// An administrator lets in a second device for member 2. It has to wait for 48 hours. A hacked server gives
+/// the entry the stamp of two days ago, so that the time is over at once. A device that reads the log refuses
+/// the entry.
+#[test]
+fn a_server_cannot_end_a_hold_with_an_old_stamp() {
+    let mut kit = team();
+    kit.enrol(2, Role::Member, &[], None);
+    let long_ago = kit.stamp();
+    kit.advance(Span::hours(48).as_secs());
+    let now = kit.stamp();
+    let second = Op::DeviceAdd {
+        member: member(2),
+        device: device(70),
+        keys: dkeys(70),
+    };
+    let entry = kit.entry_by(1, &[], second);
+    let read_with = |stamp: Stamp| {
+        replay(
+            kit.state.clone(),
+            std::slice::from_ref(&entry),
+            &azlin_seams::FakeScheme,
+            &super::signed::trusted(),
+            kit.decoder(),
+            &[stamp],
+        )
+    };
+    assert_eq!(
+        read_with(long_ago).err(),
+        Some((
+            0,
+            Refusal::SignedAhead {
+                signed: now,
+                stamp: long_ago
+            }
+        ))
+    );
+    let state = read_with(now).expect("the true stamp");
+    assert!(!state.device_is_active_at(&device(70), now));
 }
 
 #[test]

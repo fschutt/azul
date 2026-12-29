@@ -93,7 +93,8 @@ pub mod sealed;
 pub mod verify;
 
 pub use admit::{
-    admit, CrossDepartmentAdd, Invalid, PolicyReason, Refusal, CROSS_DEPARTMENT_ADD, MUTANT_IDS,
+    admit, CrossDepartmentAdd, Invalid, PolicyReason, Refusal, CROSS_DEPARTMENT_ADD, MAX_AHEAD,
+    MUTANT_IDS,
 };
 pub use apply::{apply, Admitted};
 pub use decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
@@ -114,7 +115,7 @@ pub use ops::{
     GroupState, InviteSecret, Op, OpName, PolicyScope, UnknownOp, APP_BODY_MAX, APP_NAME_MAX_LEN,
     SEALED_MAX,
 };
-pub use past::{DeviceThen, Loss, MemberThen, NotReadSoFar, Then};
+pub use past::{Counts, DeviceThen, Loss, MemberThen, NotReadSoFar, Then};
 pub use proposal::{
     AssertionVerdict, Proposal, RawEntry, Signer, TrustedKeys, ASSERTIONS_MAX, COSIGS_MAX,
     PREIMAGE_MAX, TEAM_LOG_DOMAIN,

@@ -6,9 +6,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use azlin_escalate_e1::compare::{class_of, production_app_body_cap, production_defaults};
-use azlin_escalate_e1::model::{AcctKind, Class, MPolicy, APP_BODY_CAP};
+use azlin_escalate_e1::model::{AcctKind, Class, MPolicy, AHEAD_CAP, APP_BODY_CAP};
 use azlin_policy::DeviceApproval;
-use azlin_teamlog::{Invalid, PolicyReason, Refusal, MUTANT_IDS};
+use azlin_seams::Stamp;
+use azlin_teamlog::{Invalid, PolicyReason, Refusal, MAX_AHEAD, MUTANT_IDS};
 
 fn src(name: &str) -> String {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -151,6 +152,13 @@ fn class_table_maps_every_refusal_to_one_class() {
         ),
         (Refusal::Chain(ChainRefusal::StampBackwards), Class::Chain),
         (Refusal::Chain(ChainRefusal::Corrupt), Class::Signature),
+        (
+            Refusal::SignedAhead {
+                signed: Stamp::from_secs(2_000),
+                stamp: Stamp::from_secs(1_000),
+            },
+            Class::Chain,
+        ),
         (Refusal::BadSignature, Class::Signature),
         (Refusal::SignerUnknown, Class::SignerNotActive),
         (
@@ -244,6 +252,12 @@ fn model_defaults_equal_the_policy_defaults_of_the_plan() {
 #[test]
 fn app_body_cap_equals_the_production_constant() {
     assert_eq!(APP_BODY_CAP as u64, production_app_body_cap());
+}
+
+/// How far a clock may run ahead is a rule of the plan, and both sides wrote it down.
+#[test]
+fn ahead_cap_equals_the_production_constant() {
+    assert_eq!(AHEAD_CAP, MAX_AHEAD.as_secs());
 }
 
 /// The depth limit of the group tree is an estimate that the model adopts from the production; they must

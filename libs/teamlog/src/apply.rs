@@ -38,8 +38,8 @@ use crate::state::{
 
 /// The fields of an entry that the chain and the state read: its place in the chain and its hash.
 ///
-/// The entry's own `at` is informational (the authority table v0: "`at` is informational") and is
-/// not copied here: every decision uses the leader's stamp.
+/// The entry's own `at` is not copied here: every change uses the leader's stamp. `admit` compares the two
+/// (`MAX_AHEAD`), and that is all that `at` is asked for.
 ///
 /// Implements planning/architecture.md section 5.9 (the chain fields `v`, `account`, `seq`, `prev`).
 ///

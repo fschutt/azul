@@ -14,7 +14,8 @@
 //!
 //! 1. the chain: the account, the position, `prev`, the leader's stamp, the restore epoch (below the
 //!    floor: `Refusal::Chain`; above it: `Refusal::EpochNotAnnounced`, only an announced restore moves
-//!    the floor); the first entry is a genesis and nothing but the first entry is;
+//!    the floor); the first entry is a genesis and nothing but the first entry is; and the time that the
+//!    signer gave does not lie ahead of the stamp (`Refusal::SignedAhead`);
 //! 2. the signer: its device exists and is Active (or Pending with its hold over) and its member is
 //!    Active (`SignerUnknown`, `SignerNotActive`, `MemberNotActive`); a delegate key has a live
 //!    delegation that names the op (`DelegationDoesNotCover`, `DelegationExpired`); the payments key
@@ -33,7 +34,7 @@ use azlin_policy::{
     Loosened, PolicyPatch, QuorumClass, Signatory,
 };
 use azlin_seams::{
-    mutant, ByteCount, DeviceId, GroupId, MemberId, MemberKind, RestoreEpoch, Stamp,
+    mutant, ByteCount, DeviceId, GroupId, MemberId, MemberKind, RestoreEpoch, Span, Stamp,
 };
 
 use crate::apply::{Actor, Admitted, EntryMeta, Link};
@@ -92,6 +93,19 @@ pub const MUTANT_IDS: [&str; 12] = [
     "teamlog_prev_unchecked",
     "teamlog_cosig_hash_unchecked",
 ];
+
+/// How far the time that a signer gives may lie ahead of the leader's stamp: the clock of a computer is
+/// allowed to be ten minutes fast.
+///
+/// The hold of a new device is counted from the leader's stamp. With the stamp of the day before yesterday
+/// a hacked server could end a hold of 48 hours at once. The signer wrote down the true time, so a device
+/// that reads the entry notices it. An earlier time is always right: an entry that was signed without a
+/// network arrives later.
+///
+/// Implements planning/architecture.md section 5.9 and section 7.5.
+///
+/// Caller: `admit`; the second model of these rules (`azlin-escalate-e1`) compares its own number with it.
+pub const MAX_AHEAD: Span = Span::minutes(10);
 
 /// Why the policy forbids an entry.
 ///
@@ -199,6 +213,20 @@ pub enum Refusal {
         /// The restore epoch the chain stands in: the entry's must be exactly this.
         floor: RestoreEpoch,
     },
+    /// The signer gave a time that lies more than [`MAX_AHEAD`] after the leader's stamp. The clock of
+    /// the device runs ahead, or a server has put the stamp back. Both times are here, so that a program
+    /// can say by how much.
+    #[error(
+        "the entry was signed at {} (seconds since 1970), and the clock of the server said {}",
+        .signed.as_secs(),
+        .stamp.as_secs()
+    )]
+    SignedAhead {
+        /// The time that the signer gave.
+        signed: Stamp,
+        /// The leader's stamp.
+        stamp: Stamp,
+    },
     /// A signature of the entry does not verify, or the entry is not what was signed: its preimage is
     /// not a team-log entry's bytes, or a typed field (the account, the position, the claimed time, the
     /// restore epoch, the signer, the op) differs from what the signed bytes say (X-DELTA-W1S47A-1).
@@ -297,7 +325,8 @@ impl Refusal {
             Refusal::Chain(why) => why.class(),
             Refusal::EpochNotAnnounced { .. } => RefusalClass::Alarm,
             Refusal::BadSignature => RefusalClass::Refetch,
-            Refusal::SignerUnknown
+            Refusal::SignedAhead { .. }
+            | Refusal::SignerUnknown
             | Refusal::SignerNotActive { .. }
             | Refusal::MemberNotActive { .. }
             | Refusal::RoleMaySignNo { .. }
@@ -767,6 +796,14 @@ fn check_first_entry(state: &TeamState, e: &RawEntry) -> Result<(), Refusal> {
     }
 }
 
+/// The time that the signer gave does not lie ahead of the leader's stamp ([`MAX_AHEAD`]).
+fn check_signed_time(signed: Stamp, now: Stamp) -> Result<(), Refusal> {
+    match now.checked_add(MAX_AHEAD) {
+        Some(latest) if signed > latest => Err(Refusal::SignedAhead { signed, stamp: now }),
+        Some(_) | None => Ok(()),
+    }
+}
+
 /// Resolves who signed: the preconditions of every entry except a genesis, a join and an entitlement
 /// (planning/architecture.md section 5.9 and the authority table v0): the signer's device is Active (a
 /// Pending device, one in its hold, signs nothing) and its member is Active (not Invited, Suspended or
@@ -887,6 +924,7 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     };
     check_chain(state, &meta, now)?;
     check_first_entry(state, e)?;
+    check_signed_time(e.at, now)?;
     let who = resolve_signer(state, p, now)?;
     let c = Ctx {
         state,
