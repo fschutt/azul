@@ -80,6 +80,9 @@ fn what_is_over_the_cap_is_counted_and_the_program_ends_by_itself() {
 fn a_program_can_end_as_soon_as_it_is_over_the_cap() {
     let ran = child(&["say-and-wait"], LONG).out(Output::Kept(Cap::first(2).ends_over())).run().unwrap();
     assert_eq!((ran.end, ran.out.text().as_ref()), (End::TooMuch, "he"));
+    // it ends by itself with the code 0, and the answer is cut all the same
+    let quick = child(&["folder"], LONG).out(Output::Kept(Cap::first(1).ends_over())).run().unwrap();
+    assert_eq!((quick.end, quick.out.bytes.len()), (End::TooMuch, 1));
 }
 
 #[test]

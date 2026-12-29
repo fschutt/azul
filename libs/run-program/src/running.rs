@@ -213,8 +213,11 @@ impl Running {
         let status = self.end_tree(if end.is_none() { self.left } else { Left::Ends });
         let until = Instant::now() + self.limits.drain;
         let take = |reader: Option<Reader>| reader.map_or_else(Printed::default, |reader| reader.take(until));
+        let ends = [&self.out, &self.err].map(|reader| reader.as_ref().is_some_and(Reader::ends_over));
         let (out, err) = (take(self.out.take()), take(self.err.take()));
-        Ran { end: end.unwrap_or(status), out, err }
+        // one that was quicker than we were has printed too much all the same
+        let too_much = ends[0] && out.is_cut() || ends[1] && err.is_cut();
+        Ran { end: end.unwrap_or(if too_much { End::TooMuch } else { status }), out, err }
     }
 
     /// Ends the tree by force while the number of the first process is still taken, so that no other process can have it. Then waits for that process.

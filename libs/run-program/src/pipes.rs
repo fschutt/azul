@@ -104,6 +104,11 @@ impl Reader {
         Ok(Reader { kept, ended: Mutex::new(ended) })
     }
 
+    /// Whether an output over the cap is of no use to the caller.
+    pub fn ends_over(&self) -> bool {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).cap.over == OverCap::Ends
+    }
+
     /// Whether the program has to end, because it printed more than its cap.
     pub fn has_enough(&self) -> bool {
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);

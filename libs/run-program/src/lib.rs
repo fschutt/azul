@@ -560,7 +560,7 @@ pub enum End {
     OverTime(Duration),
     /// We ended it: it printed nothing for this long.
     Quiet(Duration),
-    /// We ended it: an output was over its cap ([`OverCap::Ends`]).
+    /// An output was over its cap ([`OverCap::Ends`]). We ended it, unless it was quicker.
     TooMuch,
     /// We ended it, because the caller said so.
     Stopped,
@@ -585,7 +585,7 @@ impl fmt::Display for End {
             End::Signal(signal) => write!(f, "was ended by the signal {signal}"),
             End::OverTime(limit) => write!(f, "did not end within {limit:?} and was stopped"),
             End::Quiet(limit) => write!(f, "printed nothing for {limit:?} and was stopped"),
-            End::TooMuch => f.write_str("printed more than is read and was stopped"),
+            End::TooMuch => f.write_str("printed more than is read"),
             End::Stopped => f.write_str("was stopped"),
             End::NotKnown(error) => write!(f, "ended, and the system does not say how ({error})"),
         }
@@ -614,6 +614,14 @@ pub enum Rest {
 }
 
 impl Printed {
+    /// Whether bytes were over the cap.
+    pub(crate) fn is_cut(&self) -> bool {
+        match self.rest {
+            Rest::Complete | Rest::Broken(_) => false,
+            Rest::Dropped(count) | Rest::StillOpen { dropped: count } => count > 0,
+        }
+    }
+
     /// As text. Bytes that are no UTF-8 become `U+FFFD`.
     #[must_use]
     pub fn text(&self) -> Cow<'_, str> {
