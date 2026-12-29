@@ -91,6 +91,8 @@ pub mod help;
 pub mod fault;
 #[cfg(feature = "server")]
 pub mod functions;
+#[cfg(feature = "server")]
+pub mod given;
 pub mod home;
 pub mod lock;
 pub mod servers;
