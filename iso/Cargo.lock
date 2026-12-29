@@ -464,6 +464,7 @@ dependencies = [
  "azlin-known",
  "azlin-mesh",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-wire",
@@ -572,6 +573,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-chain",
+ "azlin-cluster-map",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
@@ -608,6 +610,18 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-cluster-map"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 
@@ -935,6 +949,7 @@ dependencies = [
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-contract",
  "azlin-crypto",
  "azlin-pair",
@@ -1125,6 +1140,7 @@ dependencies = [
  "azlin-known",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-sync-node",
  "thiserror 2.0.21",
 ]
 

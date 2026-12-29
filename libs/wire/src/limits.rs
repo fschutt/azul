@@ -4,6 +4,7 @@
 //! They are constants. A node that wants less refuses with a status, it does not change what a header may look like.
 
 use azlin_content::pack::HARD_MAX;
+use azlin_sync_node::HEAD_MAX;
 
 const KIB: u32 = 1024;
 const MIB: u64 = 1024 * 1024;
@@ -19,10 +20,12 @@ pub const REPOSITORY_NAME_MOST: u32 = 160;
 /// The most parts between the slashes of such a name.
 pub const REPOSITORY_NAME_PARTS: usize = 4;
 
-/// The most bytes of the body of `hello`.
-pub const HELLO_BODY_MOST: u64 = 32 * KIB as u64;
-/// A credential with its certificate. In suite 3 the two have about 12.5 KB.
+/// The most bytes of the body of `hello`: the three below and what CBOR adds.
+pub const HELLO_BODY_MOST: u64 = 36 * KIB as u64;
+/// A credential with its certificate. In suite 3 the two have about 12.6 KB; `azlin_creds::DOCUMENT_MAX` is the same number.
 pub const CREDENTIAL_MOST: u32 = 24 * KIB;
+/// The public key of a device or an app. In suite 3 it has 2,626 bytes.
+pub const PUBLIC_KEY_MOST: u32 = 4 * KIB;
 /// A set of signatures. In suite 3 it has 4,765 bytes.
 pub const SIGNATURES_MOST: u32 = 7 * KIB;
 
@@ -34,8 +37,8 @@ pub const REFRESH_ANSWER_MOST: u64 = 32 * KIB as u64;
 /// The most bytes of a signed map, and of the signed list of the seeds.
 pub const MAP_MOST: u64 = 8 * MIB;
 
-/// The most bytes of a signed head: its value has at most 4 KiB, and a set of signatures stands beside it.
-pub const HEAD_MOST: u64 = 16 * KIB as u64;
+/// The most bytes of a head, as the metadata group keeps it.
+pub const HEAD_MOST: u64 = HEAD_MAX.get();
 
 /// The longest wait that a node may ask for, in milliseconds: one hour.
 pub const WAIT_MOST_MS: u64 = 3_600_000;

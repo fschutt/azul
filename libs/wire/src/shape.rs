@@ -4,7 +4,7 @@
 //! limit are written down. Three things read it: [`crate::scan`], which looks at a header before anything is copied out of it; the sizes
 //! below, with which a reader refuses a length before it takes memory for it; and the tests, which compare it with `planning/tables.md`.
 
-/// The deepest nesting of arrays and maps in a header, the header itself counted as 1. A test measures every shape.
+/// The deepest nesting of arrays and maps in a header, the header itself counted as 1. A deeper one does not compile ([`is_sound`]).
 pub const MAX_DEPTH: u8 = 4;
 
 /// One field of a header.
@@ -232,6 +232,70 @@ pub const fn depth_of(fields: &[Field]) -> u8 {
         at += 1;
     }
     deepest + 1
+}
+
+/// Whether a header may have these fields: its keys and the numbers of its words and cases rise from 1, so none stands for two things, and it is
+/// not nested too deeply. The macros ask this while the crate compiles.
+#[must_use]
+pub const fn is_sound(fields: &[Field]) -> bool {
+    let (mut at, mut last) = (0, 0);
+    while at < fields.len() {
+        if fields[at].key <= last || !is_kind_sound(&fields[at].kind) {
+            return false;
+        }
+        last = fields[at].key;
+        at += 1;
+    }
+    depth_of(fields) <= MAX_DEPTH
+}
+
+const fn is_kind_sound(kind: &Kind) -> bool {
+    let mut at = 0;
+    match kind {
+        Kind::Number { least, most } => *least <= *most,
+        Kind::Bytes { least, most } | Kind::Text { least, most } => *least <= *most,
+        Kind::Exactly(_) => true,
+        Kind::Word(words) => {
+            let mut last = 0;
+            while at < words.len() {
+                if words[at].0 <= last {
+                    return false;
+                }
+                last = words[at].0;
+                at += 1;
+            }
+            true
+        }
+        Kind::Choice(cases) => {
+            let mut last = 0;
+            while at < cases.len() {
+                if cases[at].number <= last {
+                    return false;
+                }
+                last = cases[at].number;
+                let mut part = 0;
+                while part < cases[at].parts.len() {
+                    if !is_kind_sound(&cases[at].parts[part].kind) {
+                        return false;
+                    }
+                    part += 1;
+                }
+                at += 1;
+            }
+            true
+        }
+        Kind::List { least, most, of } => *least <= *most && is_kind_sound(of),
+        Kind::Row(kinds) => {
+            while at < kinds.len() {
+                if !is_kind_sound(&kinds[at]) {
+                    return false;
+                }
+                at += 1;
+            }
+            true
+        }
+        Kind::Group(fields) => is_sound(fields),
+    }
 }
 
 const fn larger(one: u64, two: u64) -> u64 {

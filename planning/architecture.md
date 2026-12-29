@@ -624,8 +624,8 @@ The app then fetches the prices from that storage (`prices`, signed) and shows t
   without it.
 - **A fallback name** at a second registrar[^domain-registrar] and DNS (Domain Name System) provider is compiled into
   the client, which also keeps its cached map and node addresses.
-- **First contact**: a stranger who asks for the `map` gets the list of the seeds, signed with the map key. The client verifies it, and
-  the node's handshake key, against its anchors **before it sends any token or claim**. Otherwise a spoofed resolver could
+- **First contact**: a stranger's `map` returns the seed list signed with the map key. The client verifies it, and the
+  node's own key, against its anchors **before it sends any token or claim**. Otherwise a spoofed resolver could
   take a first refresh[^refresh-token] or a signup claim. The list is made from the map and signed together with it
   (`libs/cluster-map/src/seeds.rs`): who runs the cluster, and the key and the addresses of each seed. It names its map, so a client
   that has seen map 7 takes no list of map 6.

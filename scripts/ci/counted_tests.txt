@@ -33,3 +33,4 @@ mesh        | 89 | -       | -p azlin-mesh --features tokio --lib
 together    | 16 | -       | -p azlin-together --lib
 together-ui | 33 | libazul | -p azlin-together-ui --lib
 tasks-core  | 70 | -       | -p azlin-tasks-core --features test-space
+cluster-map | 49 | -       | -p azlin-cluster-map
