@@ -137,6 +137,32 @@ fn a_file_is_written_whole_or_not_at_all_and_leaves_nothing_beside_it() {
     done(&dir);
 }
 
+/// The person saves a board into a folder that somebody else made, under the name the app proposes. The folder holds links under the names
+/// that the app writes beside such a file.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_folder_leads_a_board_over_no_file_of_the_person() {
+    use std::os::unix::fs::symlink;
+    let (work, home, out) = (repo("links"), scratch("links-home"), scratch("links-out"));
+    let theirs = home.join(".zshrc");
+    put(&theirs, "the person's own");
+    let target = out.join("Board-1.azboard.json");
+    symlink(&theirs, out.join(".Board-1.azboard.json.tmp")).expect("a link");
+    symlink(&theirs, &target).expect("a link");
+    export(request(&work, ExportPictures::Embedded), &target, QUICK).expect("exported");
+    assert_eq!(fs::read_to_string(&theirs).expect("read"), "the person's own");
+    assert!(fs::symlink_metadata(&target).expect("there").is_file(), "the board is a file of its own");
+    // the folder of the pictures
+    symlink(&home, out.join("Board-1.assets")).expect("a link");
+    let err = export(request(&work, ExportPictures::Beside), &target, QUICK).err().expect("the link is refused");
+    assert!(err.contains("Board-1.assets"), "{err}");
+    let names: Vec<_> = fs::read_dir(&home).expect("listed").map(|e| e.expect("entry").file_name()).collect();
+    assert_eq!(names, [".zshrc"], "no picture went there");
+    for dir in [&work, &home, &out] {
+        done(dir);
+    }
+}
+
 // ---- export
 
 #[test]

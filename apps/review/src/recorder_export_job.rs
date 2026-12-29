@@ -20,9 +20,11 @@ use std::{
     thread::JoinHandle,
 };
 
+use azul_storage::beneath::{Foreign, Rel, Who};
+
 use crate::{
     recorder_edl::{file_changes, identity_edl},
-    recorder_export::{build_plan, probe, run, ExportError},
+    recorder_export::{build_plan, probe, run, ExportError, Report},
     recorder_manifest::{Manifest, EVENTS_FILE, MANIFEST_FILE},
 };
 
@@ -196,6 +198,25 @@ fn can_run(path: &Path) -> bool {
 /// What an export says when there is no ffmpeg.
 pub const NO_FFMPEG: &str = "ffmpeg was not found: the export needs it (on a Mac: brew install ffmpeg)";
 
+/// The new, empty folder where the pieces of an export are made. A recording can come from somebody else, with links in it: a link in the
+/// place of the export's folder is refused, and one in the place of this folder goes, so ffmpeg writes into no other folder of the person.
+///
+/// # Errors
+/// What the file system said, or that the export's folder is a link.
+fn work_folder(session: &Path) -> Result<PathBuf, String> {
+    let export = Rel::parse(EXPORT_DIR).map_err(|e| e.to_string())?;
+    Foreign::open_chosen(session, Who::Stranger).and_then(|folder| folder.folder_made(&export, 0o755)).map_err(|e| e.to_string())?;
+    let work = session.join(EXPORT_DIR).join(WORK_DIR);
+    // what an export that was cut off left; a link goes, and not what it leads to
+    match fs::remove_dir_all(&work) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", work.display())),
+    }
+    fs::create_dir(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    Ok(work)
+}
+
 /// The exporter of `recorder_export` on the recording as it was: one segment for each run, the camera in its corner,
 /// the voice, a chapter for each file the review opened.
 #[derive(Debug, Clone, Default)]
@@ -226,12 +247,20 @@ impl Renderer for FfmpegRenderer {
             return Err(failed(problems.join("; ")));
         }
         let found = probe(&ffmpeg).map_err(failed)?;
-        let out = self.out.clone().unwrap_or_else(|| video_path(session));
-        let work = session.join(EXPORT_DIR).join(WORK_DIR);
-        let plan = build_plan(&manifest, &edl, session, &work, &out, found.caps).map_err(failed)?;
-        let result = run(&plan, &ffmpeg, cancel, &mut |p| progress(p.fraction));
+        let work = work_folder(session).map_err(failed)?;
+        // ffmpeg writes through a link that has the video's name, so the video of the recording's folder is made in the new folder first
+        let made = self.out.clone().unwrap_or_else(|| work.join(VIDEO_FILE));
+        let plan = build_plan(&manifest, &edl, session, &work, &made, found.caps).map_err(failed)?;
+        let result = run(&plan, &ffmpeg, cancel, &mut |p| progress(p.fraction)).and_then(|report| match &self.out {
+            Some(_) => Ok(report),
+            None => {
+                let output = video_path(session);
+                fs::rename(&report.output, &output).map_err(|e| ExportError::Io(e.to_string()))?;
+                Ok(Report { output, ..report })
+            }
+        });
         // The pieces are gone after a run whichever way it ended; the folder they were made in goes too.
-        let _ = fs::remove_dir(&work);
+        let _ = fs::remove_dir_all(&work);
         match result {
             Ok(report) => {
                 let mut notes: Vec<String> = which.into_iter().collect();

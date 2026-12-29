@@ -20,6 +20,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use azul_storage::durable;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -407,17 +408,7 @@ pub fn turn_down(dir: &Path, root: &str, folder: &Path) -> Result<(), String> {
 
 /// Writes `path`, whole or not at all.
 fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write as _;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let beside = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let written = fs::File::create(&beside).and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all())).and_then(|()| fs::rename(&beside, path));
-    if written.is_err() {
-        let _gone = fs::remove_file(&beside);
-    }
-    written
+    durable::replace(path, bytes, durable::Mode::Keep)
 }
 
 /// A copy of `from` at `to`. `Ok(false)`: something else is there, and it stays.
