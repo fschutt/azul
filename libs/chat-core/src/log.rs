@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use azul_room_core::{
     entry::{place, Attachment, Kind},
-    limits::AHEAD_MS,
+    limits::{dated, Dated},
 };
 
 use crate::limits::{MAX_FACES, MAX_KEPT, MAX_ORPHANS, MAX_PINS, MAX_PLACES, MAX_REACTORS, MAX_SEARCH_HITS, MAX_TEAM_CHANNELS};
@@ -539,11 +539,10 @@ impl Log {
     /// written until then as read. Such a message is this device's own, from a day when its clock was wrong (the room dates those of
     /// others when they arrive).
     pub fn marker_at_end(&self, now_ms: u64) -> Marker {
-        let last = now_ms.saturating_add(AHEAD_MS);
         self.messages
             .keys()
             .rev()
-            .find(|(ts, _)| *ts <= last)
+            .find(|(ts, _)| dated(*ts, now_ms) == Dated::Honest)
             .map(|(ts, id)| Marker { ts: *ts, id: id.clone() })
             .unwrap_or_default()
     }

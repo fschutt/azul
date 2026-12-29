@@ -66,7 +66,8 @@ pub enum Merged {
 }
 
 /// Merges the versions of the file `key`: `(key, base, mine, theirs)`. Without a base neither side is
-/// known to be older. Pure, so that two devices that merge the same versions write the same file.
+/// known to be older. Two devices that merge the same versions write the same file, so it looks at nothing
+/// else, or at the clock only for a date that is still to come ([`crate::ahead`]).
 pub type MergeFn = fn(&str, Option<&[u8]>, &[u8], &[u8]) -> Merged;
 
 /// What a listing says of a file: enough to see that it was written again.
