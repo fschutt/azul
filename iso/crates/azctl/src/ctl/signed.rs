@@ -278,9 +278,10 @@ impl Ctl {
             return Err(out::err(
                 out::NOT_CONFIGURED,
                 format!(
-                    "the table `{}` has rows, and this computer's keychain holds no token master for {} to check their signatures with. On the computer that set this environment up it is there; on a new one: `azctl init`",
+                    "the table `{}` has rows, and this computer's keychain holds no token master for {} to check their signatures with: copy `{}` from the keychain of the computer that set this environment up",
                     T::TABLE,
-                    self.env
+                    self.env,
+                    secret_name(&self.env, "token-master")
                 ),
             ));
         }

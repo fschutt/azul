@@ -2274,6 +2274,10 @@ fn a_restore_without_the_token_master_ends_before_the_first_write() {
             super::super::out::NOT_CONFIGURED,
             "{e:#}"
         );
+        // the window leaves out quoted commands: the sentence says what to do without one
+        let said = format!("{e:#}");
+        assert!(said.contains("copy `trial/token-master`"), "{said}");
+        assert!(!said.contains("`azctl"), "{said}");
         let tables = ctl
             .client
             .query(
