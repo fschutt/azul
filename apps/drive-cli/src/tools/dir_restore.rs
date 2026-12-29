@@ -309,8 +309,10 @@ pub(super) struct Lacks {
     pub setuid: u64,
     /// Files and folders that belong to this user and not to the one of the backup.
     pub owners: u64,
-    /// Files, folders and links whose mode or time could not be set, or that could not be made.
+    /// Files and folders whose mode or time could not be set.
     pub others: Vec<String>,
+    /// Links of the backup that this disk does not take, so they are missing.
+    pub links_missing: Vec<String>,
     /// Links that are there as in the backup and lead out of the folder, or can when others are followed first: `name -> place`.
     /// A backup of `/etc` has many of them. In one that a stranger made, such a link can show a program a file of this computer.
     pub links_out: Vec<String>,
@@ -362,6 +364,26 @@ fn no_room(e: &io::Error, path: &Path, what: &str) -> Failure {
     Failure::new(exit::IO, code, format!("{what}: {}: {e}", shown_path(path)))
 }
 
+/// Makes the links of a backup with `make`. One that the disk does not take is noted as missing.
+fn make_links(entries: &[Entry], root: &Path, how: &How, lacks: &mut Lacks, make: fn(&Path, &Path) -> io::Result<()>) {
+    for entry in entries.iter().filter(|e| e.kind == Kind::Link) {
+        let path = path_of(root, &entry.path);
+        let Some(to) = entry.link.as_ref().filter(|to| make(&os_path(to), &path).is_ok()) else {
+            lacks.links_missing.push(entry.path.shown());
+            continue;
+        };
+        if !stays_inside(entry, to) {
+            lacks.links_out.push(format!("{} -> {}", entry.path.shown(), to.shown()));
+        }
+        #[cfg(unix)]
+        if !give_back(&path, entry, how) {
+            lacks.owners += 1;
+        }
+        #[cfg(not(unix))]
+        let _ = how;
+    }
+}
+
 /// Makes the folder of a backup in `root`, which is there and empty.
 ///
 /// # Errors
@@ -404,20 +426,7 @@ pub(super) fn build(drive: &dyn Drive, opened: &Opened, secret: &DropSecret, roo
             finish_one(&path, same, how, &mut lacks);
         }
     }
-    for entry in of(Kind::Link) {
-        let path = path_of(root, &entry.path);
-        let Some(to) = entry.link.as_ref().filter(|to| make_link(&os_path(to), &path).is_ok()) else {
-            lacks.others.push(entry.path.shown());
-            continue;
-        };
-        if !stays_inside(entry, to) {
-            lacks.links_out.push(format!("{} -> {}", entry.path.shown(), to.shown()));
-        }
-        #[cfg(unix)]
-        if !give_back(&path, entry, how) {
-            lacks.owners += 1;
-        }
-    }
+    make_links(entries, root, how, &mut lacks, make_link);
     // Last, and the deepest first: making something in a folder changes its time.
     let folders: Vec<&Entry> = of(Kind::Folder).collect();
     for entry in folders.into_iter().rev() {
@@ -496,17 +505,31 @@ fn back(old: &Path, target: &Path, failure: Failure) -> Failure {
     }
 }
 
-/// How a restore ends that did what it could: 3 for a backup that was made without some of the files, as the backup itself ended.
-fn whole(cx: &Ctx<'_, '_>, left_out: &[String]) -> Result<(), Failure> {
-    if left_out.is_empty() {
-        return Ok(());
+/// How a restore ends that did what it could: 3 for a backup that was made without some of the files, as the backup itself ended, and for
+/// links that this disk does not take.
+fn whole(cx: &Ctx<'_, '_>, left_out: &[String], links_missing: &[String]) -> Result<(), Failure> {
+    match what_is_missing(left_out, links_missing) {
+        None => Ok(()),
+        Some(_) if cx.settings.json => Err(Failure::new(exit::INCOMPLETE, exit::REPORTED, "")),
+        Some(said) => Err(Failure::new(exit::INCOMPLETE, "incomplete", format!("restore dir: {said}"))),
     }
-    if cx.settings.json {
-        return Err(Failure::new(exit::INCOMPLETE, exit::REPORTED, ""));
-    }
-    let more = if left_out.len() > 20 { format!(" and {} more", left_out.len() - 20) } else { String::new() };
-    let names = left_out.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
-    Err(Failure::new(exit::INCOMPLETE, "incomplete", format!("restore dir: {} thing(s) could not be read when the backup was made, so they are missing: {names}{more}", left_out.len())))
+}
+
+/// What the restored folder lacks, in a sentence for each kind. `None` when it is whole.
+fn what_is_missing(left_out: &[String], links_missing: &[String]) -> Option<String> {
+    let named = |names: &[String], why: &str| {
+        let more = if names.len() > 20 { format!(" and {} more", names.len() - 20) } else { String::new() };
+        let first = names.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
+        (!names.is_empty()).then(|| format!("{} {why}: {first}{more}", names.len()))
+    };
+    let said: Vec<String> = [
+        named(left_out, "thing(s) could not be read when the backup was made, so they are missing"),
+        named(links_missing, "link(s) could not be made on this disk, so they are missing"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!said.is_empty()).then(|| said.join(". "))
 }
 
 fn beside(target: &Path, tag: &str) -> Result<PathBuf, Failure> {
@@ -564,7 +587,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
                 "ok": left_out.is_empty(), "command": WHAT, "dry_run": true, "backup": session::shown(cx.settings, &key), "target": target.display().to_string(),
                 "exists": there, "files": files, "bytes": bytes, "made": opened.created, "missing": left_out,
             }))?;
-            return whole(cx, &left_out);
+            return whole(cx, &left_out, &[]);
         }
         cx.print(&format!(
             "azdrive restore dir: dry run, nothing is changed.\nbackup     {}\ninto       {}\nholds      {files} files, {}\n",
@@ -572,7 +595,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             shown_path(&target),
             timefmt::size(bytes)
         ))?;
-        return whole(cx, &left_out);
+        return whole(cx, &left_out, &[]);
     }
 
     let now = cx.parts.clock.now();
@@ -616,7 +639,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let old = old.map(|p| p.display().to_string());
     if cx.settings.json {
         cx.print_json(&json!({
-            "ok": left_out.is_empty(),
+            "ok": what_is_missing(&left_out, &lacks.links_missing).is_none(),
             "command": WHAT,
             "backup": session::shown(cx.settings, &key),
             "made": opened.created,
@@ -629,9 +652,10 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "without_setuid": lacks.setuid,
             "unknown_accounts": strangers,
             "not_set": lacks.others,
+            "links_missing": lacks.links_missing,
             "links_out": lacks.links_out,
         }))?;
-        return whole(cx, &left_out);
+        return whole(cx, &left_out, &lacks.links_missing);
     }
     cx.note(&format!(
         "restore dir: {} into {} ({files} files, {}, from the backup of {} UTC on {})",
@@ -649,7 +673,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let _ = writeln!(cx.io.stderr, "azdrive: warning: this computer has no user or group {names}. Their files keep the number of the other computer");
     }
     say_lacks(cx, &lacks);
-    whole(cx, &left_out)
+    whole(cx, &left_out, &lacks.links_missing)
 }
 
 fn say_lacks(cx: &mut Ctx<'_, '_>, lacks: &Lacks) {
@@ -671,7 +695,7 @@ fn say_lacks(cx: &mut Ctx<'_, '_>, lacks: &Lacks) {
     if !lacks.others.is_empty() {
         let _ = writeln!(
             cx.io.stderr,
-            "azdrive: warning: the mode or the time of {} thing(s) could not be set, or a link could not be made: {}",
+            "azdrive: warning: the mode or the time of {} thing(s) could not be set: {}",
             lacks.others.len(),
             first(&lacks.others)
         );
