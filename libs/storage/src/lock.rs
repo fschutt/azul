@@ -244,7 +244,7 @@ impl LockDir {
                 note_unlocked(&path, &e);
                 match ProcessSlot::take(&path, Instant::now() + wait) {
                     Some(slot) => Ok(HeldLock {
-                        _file: None,
+                        file: None,
                         _slot: slot,
                     }),
                     None => Err(LockError::new(
@@ -301,7 +301,7 @@ impl LockDir {
             match try_lock(&file) {
                 Ok(()) => {
                     return Ok(HeldLock {
-                        _file: Some(file),
+                        file: Some(file),
                         _slot: slot,
                     })
                 }
@@ -338,8 +338,19 @@ impl LockDir {
 /// process.
 #[derive(Debug)]
 pub struct HeldLock {
-    _file: Option<File>,
+    file: Option<File>,
     _slot: ProcessSlot,
+}
+
+impl Drop for HeldLock {
+    /// Unlocks the file, and does not leave that to its closing: a program that another thread starts at this
+    /// moment has a copy of every open file until it begins, and a lock stays with the last copy. Who took the
+    /// lock again without waiting heard then that somebody else has it.
+    fn drop(&mut self) {
+        if let Some(Err(e)) = self.file.as_ref().map(File::unlock) {
+            eprintln!("[azul-storage] a lock could not be released, it ends when its file is closed: {e}");
+        }
+    }
 }
 
 /// Takes the lock `name` among the threads of this process only, waiting up to `wait`: for what a
@@ -355,7 +366,7 @@ pub fn in_process(name: &str, wait: Duration) -> Result<HeldLock, LockError> {
     let path = PathBuf::from(format!("in-process:{name}"));
     match ProcessSlot::take(&path, Instant::now() + wait) {
         Some(slot) => Ok(HeldLock {
-            _file: None,
+            file: None,
             _slot: slot,
         }),
         None => Err(LockError::new(
