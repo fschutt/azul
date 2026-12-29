@@ -1086,6 +1086,11 @@ fn secret_tool_read(name: &str) -> Result<Option<String>, String> {
 #[cfg(any(windows, test))]
 pub(crate) const WINDOWS_NOT_FOUND: u32 = 1168;
 
+/// ERROR_NO_SUCH_LOGON_SESSION: this sign-in has no Credential Manager. Seen on Windows Server 2025 in a
+/// sign-in over ssh with a key, for each of its functions.
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_NO_SESSION: u32 = 1312;
+
 /// The most bytes one entry of the Credential Manager holds (`CRED_MAX_CREDENTIAL_BLOB_SIZE`).
 #[cfg(any(windows, test))]
 pub(crate) const WINDOWS_LONGEST: usize = 2560;
@@ -1113,6 +1118,18 @@ pub(crate) fn windows_value<'a>(name: &str, value: &'a str) -> Result<&'a [u8], 
     Ok(value.as_bytes())
 }
 
+/// The sentence for a call that the Credential Manager refused: it did not `what` the secret `name`. The
+/// system's words end with the number of the error.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_refused(what: &str, name: &str, (code, why): (u32, String)) -> String {
+    let refused = format!("the Windows Credential Manager did not {what} {name}: {why}");
+    if code == WINDOWS_NO_SESSION {
+        format!("{refused}. This sign-in has no Credential Manager, like one over ssh with a key: run azctl where you are signed in at the screen, or keep the secrets in the encrypted file (AZLIN_KEYCHAIN=file with AZLIN_KEYCHAIN_PASSPHRASE)")
+    } else {
+        refused
+    }
+}
+
 /// What a read of the Credential Manager answered: the entry's bytes, or the error code with the
 /// system's words for it. ERROR_NOT_FOUND is "not there"; every other code is an error.
 #[cfg(any(windows, test))]
@@ -1125,9 +1142,7 @@ pub(crate) fn windows_answer(
             .map(Some)
             .map_err(|_| format!("{name} in the Windows Credential Manager is not text")),
         Err((WINDOWS_NOT_FOUND, _)) => Ok(None),
-        Err((code, why)) => Err(format!(
-            "the Windows Credential Manager did not read {name}: {why} (error {code})"
-        )),
+        Err(refused) => Err(windows_refused("read", name, refused)),
     }
 }
 
@@ -1193,10 +1208,7 @@ mod windows {
         // the two names end with a NUL and the blob has the length it says
         let ok = unsafe { CredWriteW(&entry, 0) };
         if ok == 0 {
-            let (code, why) = failed();
-            return Err(format!(
-                "the Windows Credential Manager did not take {name}: {why} (error {code})"
-            ));
+            return Err(super::windows_refused("store", name, failed()));
         }
         Ok(())
     }
@@ -1211,9 +1223,7 @@ mod windows {
         }
         match failed() {
             (super::WINDOWS_NOT_FOUND, _) => Ok(()),
-            (code, why) => Err(format!(
-                "the Windows Credential Manager did not remove {name}: {why} (error {code})"
-            )),
+            refused => Err(super::windows_refused("remove", name, refused)),
         }
     }
 }
