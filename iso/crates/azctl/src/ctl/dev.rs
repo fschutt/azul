@@ -2378,6 +2378,9 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, start: &StartAs) -> anyhow::
         Some(azinit) => crate::ctx::command(azinit),
         None => crate::ctx::self_command(),
     };
+    // The node writes in its own folder and not in the /tmp of this computer
+    // (`azinit::init::locks::close_local`): SQLite puts there what does not fit into its memory.
+    cmd.env("SQLITE_TMPDIR", &ndir);
     cmd.arg(NODE_ROLE)
         .arg("--node-toml")
         .arg(&settings)

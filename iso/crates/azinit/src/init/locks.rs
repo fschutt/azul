@@ -262,23 +262,34 @@ pub fn close(program: Node, reach: &Reach, wanted: u32) -> anyhow::Result<Locks>
     Ok(Locks::Closed { landlock })
 }
 
-/// Closes the locks of a node of the local test cluster. Its disks, its settings and its state lie in
-/// `folders`. Every node there has ports of its own and more nodes come later, so it connects to any
-/// port; the ports it opens are its own as on a server. The kernel is that of the person's computer, and
-/// may be older than the one of our image: the version it has is said ([`Locks`]).
+/// Closes the locks of a node of the local test cluster ([`local_reach`]). The kernel is that of the
+/// person's computer, and may be older than the one of our image: the version it has is said ([`Locks`]).
 ///
 /// # Errors
 /// As [`close`].
 #[cfg(feature = "local")]
 pub fn close_local(node: &NodeToml, folders: &[std::path::PathBuf]) -> anyhow::Result<Locks> {
+    close(
+        Node::Store,
+        &local_reach(node, folders),
+        reach::WITH_SIGNALS,
+    )
+}
+
+/// What a node of the local test cluster reaches. Its disks, its settings and its state lie in `folders`,
+/// and so do the temporary files of SQLite: `azctl dev up` names the folder of the node for them
+/// (`SQLITE_TMPDIR`). The `/tmp` of the computer belongs to other programs and stays closed. Every node
+/// there has ports of its own and more nodes come later, so it connects to any port; the ports it opens
+/// are its own as on a server.
+#[cfg(any(test, feature = "local"))]
+fn local_reach(node: &NodeToml, folders: &[std::path::PathBuf]) -> Reach {
     let mut places = what_the_machine_says();
     places.extend([
         reads_if_there("/etc/resolv.conf"),
         reads_if_there("/etc/hosts"),
-        writes(std::env::temp_dir()),
     ]);
     places.extend(folders.iter().map(writes));
-    let reach = Reach {
+    Reach {
         places,
         tcp: Tcp {
             listens: ports_opened(node),
@@ -288,8 +299,7 @@ pub fn close_local(node: &NodeToml, folders: &[std::path::PathBuf]) -> anyhow::R
             listens: iroh_port(node),
             sends: Sends::ToAnyPort,
         },
-    };
-    close(Node::Store, &reach, reach::WITH_SIGNALS)
+    }
 }
 
 /// What init says with the sockets: how many there are.
