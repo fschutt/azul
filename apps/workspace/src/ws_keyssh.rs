@@ -12,7 +12,8 @@ use std::{
 
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    ssh::{HostKey, KeyKind, OpenSsh, Output, PolicySsh, SshTransport, Target},
+    secret_stores::Zeroizing,
+    ssh::{Command, HostKey, KeyKind, OpenSsh, Output, PolicySsh, Reached, SshTransport, Target},
     words::{Outcome, Words},
 };
 
@@ -103,6 +104,13 @@ impl SshTransport for KeySsh {
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         self.of(target)?.run(target, script, timeout)
+    }
+
+    fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, timeout: Duration) -> Reached<Words> {
+        match self.of(target) {
+            Ok(ssh) => ssh.start(target, command, input, timeout),
+            Err(words) => Reached::NotStarted(words),
+        }
     }
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {

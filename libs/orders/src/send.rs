@@ -1,0 +1,215 @@
+//! The half of the app: how a program gets onto a machine, and how an order goes there and its answer comes back.
+//!
+//! The crate opens no connection. The app brings one ([`Way`]), for example through the `ssh` of the computer.
+
+use azul_crypto::{rng::Rng, sig::SigningKeys};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use crate::{
+    claim::{Claim, ClaimEnded},
+    frame, program_path, read_answer, seal, Act, Digest, Ended, NoAnswer, NotSealed, Number, OrderSet, OwnerKey, Refusal, ServerId, Unsure,
+};
+
+/// How the app signs in on the machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Login {
+    Root,
+    /// As another user, who may become root with `sudo` without a password.
+    Sudo,
+}
+
+impl Login {
+    #[must_use]
+    pub fn of(user: &str) -> Login {
+        if user == "root" { Login::Root } else { Login::Sudo }
+    }
+}
+
+/// What the app starts on a machine. These are all commands there are, and none holds a value: SSH hands a command to a shell, and what a person typed
+/// goes to the standard input of a program instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Command {
+    name: &'static str,
+    login: Login,
+    door: Door,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Door {
+    Place,
+    Claim,
+    Order,
+}
+
+impl Command {
+    /// Writes the file of the program from the standard input to a place that only root can write in.
+    #[must_use]
+    pub fn place<S: OrderSet>(login: Login) -> Command {
+        Command { name: S::NAME, login, door: Door::Place }
+    }
+
+    /// Starts that file, which takes the owner of the machine.
+    #[must_use]
+    pub fn claim<S: OrderSet>(login: Login) -> Command {
+        Command { name: S::NAME, login, door: Door::Claim }
+    }
+
+    /// Starts the program for one order. A key that may do only this has the same command in `authorized_keys` ([`Command::text`]).
+    #[must_use]
+    pub fn order<S: OrderSet>(login: Login) -> Command {
+        Command { name: S::NAME, login, door: Door::Order }
+    }
+
+    /// The words for the shell of the machine.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let program = program_path(self.name);
+        let sudo = match self.login {
+            Login::Root => "",
+            Login::Sudo => "sudo -n ",
+        };
+        match self.door {
+            Door::Place => format!("{sudo}sh -c 'umask 077 && cat > {program}.new && chmod 700 {program}.new'"),
+            Door::Claim => format!("{sudo}{program}.new claim"),
+            Door::Order => format!("{sudo}{program} order"),
+        }
+    }
+}
+
+/// How a command on a machine ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reached<E> {
+    /// It ran to its end with this exit code, and printed this.
+    Ran { code: i32, printed: Vec<u8> },
+    /// It was not started: there was no connection, or the machine did not let us in.
+    NotStarted(E),
+    /// The connection ended before the command did, or its time was over. What it did is not known.
+    Broke(E),
+}
+
+/// A connection to a machine.
+pub trait Way {
+    /// Why there was none, in the words of the app.
+    type Error;
+
+    /// Starts `command`, writes `input` to its standard input, and closes that.
+    fn start(&self, command: Command, input: Zeroizing<Vec<u8>>) -> Reached<Self::Error>;
+}
+
+/// What the app keeps about a machine that it owns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Known {
+    pub server: ServerId,
+    /// The highest number that this computer has used. Another computer of the owner can be further.
+    pub last: Number,
+}
+
+/// What came of sending an order.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sent<D, N, E> {
+    /// The answer of the program. An answer that did not come is [`Ended::NotKnown`].
+    Ended(Ended<D, N>),
+    /// Nothing was sent.
+    NotStarted(E),
+    NotSealed(NotSealed),
+    /// The program is not on the machine, so nothing was done.
+    NoProgram,
+    /// The machine says that the highest number of all is used. Only a machine that lies says that.
+    NoNumber,
+}
+
+/// What came of bringing a program to a new machine.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Brought<E> {
+    /// What the program said to the claim. After [`crate::Claimed`] the app keeps [`Known`].
+    Claim(ClaimEnded),
+    /// Nothing was copied.
+    NotStarted(E),
+    /// The file did not arrive, for example because the disk is full or `sudo` asks for a password. The program was not started.
+    NotCopied { code: i32 },
+    /// The connection broke while the file was copied, or before it was started. It can be done again.
+    Broke(E),
+    /// The claim is longer than it may be, which no key of today is.
+    TooLong,
+}
+
+/// Copies `program` to a new machine and makes `owner` its owner. It can be done again after any failure: a machine that has this owner says so.
+pub fn bring<S: OrderSet, W: Way>(way: &W, login: Login, program: &[u8], owner: OwnerKey) -> Brought<W::Error> {
+    let Some(claim) = (Claim { program: Digest::of(program), owner }).to_bytes() else { return Brought::TooLong };
+    match way.start(Command::place::<S>(login), Zeroizing::new(program.to_vec())) {
+        Reached::Ran { code: 0, .. } => {}
+        Reached::Ran { code, .. } => return Brought::NotCopied { code },
+        Reached::NotStarted(why) => return Brought::NotStarted(why),
+        Reached::Broke(why) => return Brought::Broke(why),
+    }
+    match way.start(Command::claim::<S>(login), claim) {
+        Reached::Ran { printed, .. } => Brought::Claim(read_answer(&printed).unwrap_or_else(|not| Ended::NotKnown(Unsure::from(not)))),
+        Reached::NotStarted(why) | Reached::Broke(why) => Brought::Broke(why),
+    }
+}
+
+/// The owner of a machine, on one of its computers.
+pub struct Sender<'a, W> {
+    pub way: &'a W,
+    pub login: Login,
+    pub keys: &'a SigningKeys,
+}
+
+impl<W: Way> Sender<'_, W> {
+    /// Sends an order of the program's own list. `file` follows it when the order names one.
+    ///
+    /// `known` counts on before anything is sent, so the caller stores it whatever the answer is.
+    pub fn own<S: OrderSet>(&self, known: &mut Known, order: S, file: &[u8], rng: &mut dyn Rng) -> Sent<S::Done, S::No, W::Error> {
+        self.send::<S, _, _>(known, &Act::Own(order), file, rng)
+    }
+
+    /// Sends an order that every program understands to the program with the list `S`.
+    pub fn frame<S: OrderSet>(&self, known: &mut Known, order: frame::Order, file: &[u8], rng: &mut dyn Rng) -> Sent<frame::Done, frame::No, W::Error> {
+        self.send::<S, _, _>(known, &Act::Frame(order), file, rng)
+    }
+
+    fn send<S: OrderSet, D: DeserializeOwned, N: DeserializeOwned>(&self, known: &mut Known, act: &Act<S>, file: &[u8], rng: &mut dyn Rng) -> Sent<D, N, W::Error> {
+        let first = self.once(known, act, file, rng);
+        match first {
+            // another computer of the owner has given orders since. This one was not carried out, and goes once more with the next number
+            Sent::Ended(Ended::Refused(Refusal::Used { last })) if last >= known.last => match last.next() {
+                Some(_) => {
+                    known.last = last;
+                    self.once(known, act, file, rng)
+                }
+                None => Sent::NoNumber,
+            },
+            other => other,
+        }
+    }
+
+    fn once<S: OrderSet, D: DeserializeOwned, N: DeserializeOwned>(&self, known: &mut Known, act: &Act<S>, file: &[u8], rng: &mut dyn Rng) -> Sent<D, N, W::Error> {
+        let Some(number) = known.last.next() else { return Sent::NoNumber };
+        let sealed = match seal(self.keys, known.server, number, act, rng) {
+            Ok(sealed) => sealed,
+            Err(why) => return Sent::NotSealed(why),
+        };
+        let mut input = Zeroizing::new(Vec::with_capacity(sealed.len() + file.len()));
+        input.extend_from_slice(&sealed);
+        input.extend_from_slice(file);
+        known.last = number;
+        match self.way.start(Command::order::<S>(self.login), input) {
+            Reached::Ran { code, printed } => match (read_answer(&printed), code) {
+                (Ok(ended), _) => Sent::Ended(ended),
+                // what a shell ends with when there is no such program, or none that starts here
+                (Err(NoAnswer::None), 126 | 127) => Sent::NoProgram,
+                (Err(not), _) => Sent::Ended(Ended::NotKnown(Unsure::from(not))),
+            },
+            Reached::NotStarted(why) => Sent::NotStarted(why),
+            Reached::Broke(_) => Sent::Ended(Ended::NotKnown(Unsure::NoAnswer)),
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "send_test.rs"]
+mod send_test;

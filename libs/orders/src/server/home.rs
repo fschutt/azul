@@ -25,11 +25,8 @@ use azul_crypto::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{
-    machine::program_path,
-    place::{Content, Place},
-};
-use crate::{frame::LastOrder, Digest, Number, OwnerKey, Part, Refusal, ServerId, StatePart};
+use super::place::{Content, Place};
+use crate::{frame::LastOrder, program_path, Digest, Number, OwnerKey, Part, Refusal, ServerId, StatePart};
 
 /// More than a file of the record ever has. The old settings can hold a few files of the system.
 const RECORD_MOST: u64 = 16 << 20;

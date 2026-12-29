@@ -1704,6 +1704,7 @@ azworkspace-dc-signer-failed = Der Signaturdienst kann gerade nicht signieren.
 
 # Local files for the programs on the server
 azworkspace-ssh-copy-unsupported = Diese Verbindung kann keine Dateien auf den Server kopieren.
+azworkspace-ssh-orders-unsupported = Diese Verbindung kann dem Programm auf dem Server keine Aufträge senden.
 azworkspace-ssh-copy-failed = Die Datei konnte nicht nach { $host } kopiert werden.
 azworkspace-deliver-stage-failed = Der Ordner für die Programme ließ sich auf { $host } nicht anlegen.
 

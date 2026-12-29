@@ -115,3 +115,9 @@ impl<S: OrderSet> Act<S> {
         }
     }
 }
+
+/// Where the program with this name is on every machine. `/usr/local/bin` is a real folder on each Linux, and `/usr/local/sbin` is a link on some.
+#[must_use]
+pub fn program_path(name: &str) -> String {
+    format!("/usr/local/bin/{name}")
+}

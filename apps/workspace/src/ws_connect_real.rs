@@ -27,7 +27,7 @@ use azworkspace_core::{
     connect::{cert_args, deploy_args, trial_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, CERTIFICATE_LATER, CERTIFICATE_NAMES, NO_OWNER_KEY, NO_PAIR, OWN_PAIR},
     secret_stores::Zeroizing,
     page_file::PushStep,
-    ssh::{HostKey, KeyKind, Output, SshTransport, Target},
+    ssh::{Command, HostKey, KeyKind, Output, Reached, SshTransport, Target},
     stalwart_plan::Secret,
     words::{redact, Outcome, Words},
 };
@@ -247,6 +247,10 @@ impl SshTransport for WatchedSsh {
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         self.inner.run(target, script, timeout)
+    }
+
+    fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, timeout: Duration) -> Reached<Words> {
+        self.inner.start(target, command, input, timeout)
     }
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {

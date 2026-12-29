@@ -2484,6 +2484,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-root"
+version = "0.1.0"
+dependencies = [
+ "azlin-orders",
+ "serde",
+]
+
+[[package]]
 name = "azlin-run-program"
 version = "0.1.0"
 dependencies = [
@@ -3001,6 +3009,7 @@ dependencies = [
  "azlin-known",
  "azlin-local-account",
  "azlin-metrics",
+ "azlin-orders",
  "azlin-run-program",
  "azlin-sdt",
  "azlin-secrets",

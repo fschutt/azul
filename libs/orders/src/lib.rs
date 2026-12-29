@@ -17,7 +17,7 @@
 //! The crate knows no order of an app. A program brings its own list ([`OrderSet`]); the orders of [`frame`] (look, keep the new settings, another
 //! version of the program, another owner) come on top and are the same for all programs.
 //!
-//! `server` is the half on the machine.
+//! [`send`] is the half of the app, and `server` the half on the machine.
 
 #![deny(unsafe_code)]
 
@@ -28,13 +28,14 @@ mod ids;
 mod order;
 mod sealed;
 mod secret;
+pub mod send;
 #[cfg(unix)]
 pub mod server;
 
 pub use answer::{answer_line, read_answer, Ended, Left, NoAnswer, Part, Refusal, StatePart, Unsure};
 pub use claim::{Claim, ClaimEnded, ClaimNo, Claimed, NoKey, OwnerKey};
 pub use ids::{Digest, HexBytes, Number, ServerId};
-pub use order::{Act, Attached, Head, OrderSet, SetName};
+pub use order::{program_path, Act, Attached, Head, OrderSet, SetName};
 pub use sealed::{seal, Checked, NotRead, NotSealed, NotSigned, Sealed, ACT_MOST};
 pub use secret::SecretText;
 

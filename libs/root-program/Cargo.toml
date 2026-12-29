@@ -1,0 +1,24 @@
+[package]
+name = "azlin-root"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The one program of Azlin that runs as root on a server. The owner's app copies it there over SSH, and it carries out typed, signed orders from a
+    closed list. The app uses this crate for the types of the orders, the server for the program.
+"""
+publish = false
+
+[dependencies]
+# The signature, the number that only rises, the claim of a new server, the undo.
+azlin-orders = { path = "../orders" }
+serde = { version = "1", features = ["derive"] }
+
+[lib]
+name = "azlin_root"
+path = "src/lib.rs"
+
+[[bin]]
+name = "azlin-root"
+path = "src/main.rs"

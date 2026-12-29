@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     frame::{Facts, PROGRAM_MOST},
-    read_answer,
+    program_path, read_answer,
 };
 
 /// Which start of the machine it is. The kernel draws a new one each time.
@@ -88,12 +88,6 @@ fn units(name: &str) -> [(String, String); 2] {
             format!("[Unit]\nDescription={about}\n\n[Timer]\nOnActiveSec=1min\nOnBootSec=1min\nOnUnitActiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n"),
         ),
     ]
-}
-
-/// Where the program is on every server. A folder that is a real one on each Linux: `/usr/local/sbin` is a link on some.
-#[must_use]
-pub fn program_path(name: &str) -> String {
-    format!("/usr/local/bin/{name}")
 }
 
 /// The folders of the programs of a system, for a started program.

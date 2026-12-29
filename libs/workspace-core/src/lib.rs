@@ -154,6 +154,7 @@ pub mod installs_fake;
 pub mod mesh;
 pub mod mesh_fake;
 pub mod networks;
+pub mod orders;
 pub mod networks_sample;
 pub mod new_site;
 pub mod page_file;

@@ -39,7 +39,7 @@ use azul_crypto::rng::OsRng;
 
 pub use home::{Attachment, Home};
 pub use kernel::{Moment, Right};
-pub use machine::{program_path, system_program, Boot, Fails, Machine, NoTimer, Real};
+pub use machine::{system_program, Boot, Fails, Machine, NoTimer, Real};
 pub use place::{Content, Place};
 pub use serve::{check, claim, order, undo as put_back, Answer, Carried, CarriedBy, Desk, FileOf, Work};
 pub use undo::{Again, NoUndo, NotAgain, NotChanged, Undoable};
