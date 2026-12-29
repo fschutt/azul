@@ -134,6 +134,7 @@ mod docker_cli;
 mod docker_image;
 mod docker_run;
 mod disk_guard;
+mod disk_names;
 mod ci_ask;
 mod ci_box;
 mod ci_cache;

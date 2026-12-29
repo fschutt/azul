@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 
 use crate::{
     action_context::Places,
+    disk_names::{self, DiskNames},
     docker_run,
     action_fetch, action_js, action_live, check, dircache,
     end::{self, Agreed, Basis, Cause, Full, Left, StepEnd, Verdict},
@@ -1555,10 +1556,19 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String], hidden: Hidde
         return (StepEnd::CouldNotRun, format!("artifact {name} is larger than {MOST_ARTIFACT_BYTES} bytes"));
     }
     let mut room = MOST_ARTIFACT_BYTES;
-    for (file, place) in &chosen.files {
+    // only files come here, so there is no link to write through
+    let mut names = DiskNames::of(&target);
+    let mut take = |file: &Path, place: &str| -> Result<(), String> {
+        names.check(place, disk_names::Kind::Single)?;
         let to = target.join(place);
-        let made = to.parent().map_or(Ok(()), |folder| fs::create_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e)));
-        if let Err(why) = made.and_then(|()| take_artifact(work, file, &to, &mut room)) {
+        if let Some(folder) = to.parent() {
+            fs::create_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
+        }
+        take_artifact(work, file, &to, &mut room)?;
+        names.placed(place)
+    };
+    for (file, place) in &chosen.files {
+        if let Err(why) = take(file, place) {
             return (StepEnd::CouldNotRun, format!("copying {}: {why}", file.display()));
         }
     }

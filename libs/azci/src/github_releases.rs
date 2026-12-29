@@ -220,6 +220,7 @@ impl Local {
                 "type": asked.head.header("content-type").unwrap_or("application/octet-stream"), "at": crate::clock::iso_time(now),
             });
             let to = one.folder.join("files").join(&name);
+            crate::disk_names::check_beside(&to).map_err(broken)?;
             fs::rename(&part, &to).map_err(|e| broken(crate::fsio::io_error(&to, &e)))?;
             list.push(asset.clone());
             one.record["assets"] = json!(list);
