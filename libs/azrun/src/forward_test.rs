@@ -736,7 +736,7 @@ fn slow_bodies_up_to_the_limit_keep_nobody_from_an_answer() {
         let mut all: Vec<_> = (0..2).map(|_| slow("203.0.113.1".to_string())).collect();
         until(2);
         let (head, body, _) = visit(&runner, &post("203.0.113.1"), b"abc");
-        assert!(status_of(&head) == 503 && String::from_utf8_lossy(&body).contains("from your address"), "{head}");
+        assert!(status_of(&head) == 503 && String::from_utf8_lossy(&body).contains("from your address: the app runner takes at most 2 "), "{head}");
         assert_eq!(status_of(&visit(&runner, &post("203.0.113.2"), b"abc").0), 200, "another address still sends");
         all.extend((0..most.of_a_site - 2).map(|at| slow(format!("203.0.113.{}", 10 + at))));
         until(most.of_a_site);
