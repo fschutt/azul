@@ -90,7 +90,7 @@ pub mod machine {
     };
 
     use azlin_known::{Read, Why};
-    use azlin_testroom::Room;
+    use azul_testroom::Room;
     use zeroize::Zeroizing;
 
     use super::{Toy, ToyDone, ToyNo, Way};

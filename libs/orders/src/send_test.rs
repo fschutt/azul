@@ -100,7 +100,7 @@ fn a_new_machine_gets_the_program_and_an_owner_and_no_value_is_in_a_command() {
 fn the_copy_is_a_new_file_for_root_alone_also_after_one_that_broke_off() {
     use std::{fs, io::Write as _, os::unix::fs::PermissionsExt as _, process::{self, Stdio}};
 
-    let room = azlin_testroom::Room::new("send-copy");
+    let room = azul_testroom::Room::new("send-copy");
     let top = room.path().display().to_string();
     let text = Command::place::<Toy>(Login::Root).text().replace("/var/lib", &top);
     let run = |input: &[u8]| {

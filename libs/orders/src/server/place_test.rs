@@ -1,6 +1,6 @@
 use std::os::unix::fs::symlink;
 
-use azlin_testroom::Room;
+use azul_testroom::Room;
 
 use super::*;
 use crate::server::kernel;

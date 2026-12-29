@@ -13,7 +13,7 @@
 
 use std::{
     fs::{File, TryLockError},
-    io::{self, Read as _, Write as _},
+    io::{self, Write as _},
     path::PathBuf,
     time::{Duration, Instant},
 };
