@@ -18,7 +18,7 @@
 1 dll/Cargo.toml#web-transpiler-static | part of the lifter of the web build, which stays as it is
 1 dll/Cargo.toml#zip-deflate64 | for people who build the crate themselves; the library that ships does not have it
 1 iso/crates/azctl/Cargo.toml#eric | waits for the review of the crate eric-sdk
-1 iso/crates/azlin-node-setup/Cargo.toml#trial | a person builds with it for a trial in a virtual machine: it trusts a test key, so nothing that ships has it
+1 iso/crates/azlin-node-setup/Cargo.toml#trial | a person builds with it for a trial in a virtual machine; its bytes carry a mark, and what makes a release refuses a file with it
 1 layout/Cargo.toml#allocator_jemalloc | for people who build the crate themselves; the library that ships does not have it
 1 layout/Cargo.toml#allocator_mimalloc | for people who build the crate themselves; the library that ships does not have it
 1 layout/Cargo.toml#dds | for people who build the crate themselves; the library that ships does not have it

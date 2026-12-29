@@ -597,6 +597,7 @@ class SignReleaseScript(unittest.TestCase):
             ("libs/appkit-config/src/anchors.rs", "TEST_HOOKS_MARKER", "test-hooks"),
             ("core/src/run_mode.rs", "TEST_HOOKS_MARKER", "test-hooks"),
             ("libs/storage-azul/src/azul_keyring.rs", "MEMORY_KEYRING_MARKER", "memory-keyring"),
+            ("iso/crates/azlin-node-setup/src/server/trial.rs", "MARKER", "trial"),
         ):
             marker = self.marker_in(path, const)
             self.assertTrue(marker.startswith("AZLIN-BUILD-MARKER:%s:" % feature), "%s %s: %s" % (path, const, marker))

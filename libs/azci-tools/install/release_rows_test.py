@@ -4,6 +4,7 @@ import functools
 import http.server
 import json
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -92,6 +93,33 @@ class Release(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn("is a program for x86_64", done.stderr)
         self.assertFalse(out.exists())
+
+    def test_a_test_build_is_in_no_release(self):
+        # a program for a trial writes system images that a test key signed, as root; the mark is the one of its source
+        source = (mod.HERE.parents[2] / "iso/crates/azlin-node-setup/src/server/trial.rs").read_text()
+        mark = re.search(r'pub const MARKER: &str = "([^"]+)";', source)[1].encode()
+        entries = self.entries(AZPROXY)
+        root = self.dir / "in-root-aarch64-linux"
+        root.write_bytes(program(183, b"x" * 100 + mark + b"\0"))
+        out, done = self.prepare("azproxy", entries)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn(f"root-aarch64-linux: {root} is a test build (build marker trial)", done.stderr)
+        self.assertFalse(out.exists())
+
+        # and when it comes into the folder after the first look, nothing is signed
+        root.write_bytes(program(183))
+        out, done = self.prepare("azproxy", entries)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        signer, asked = self.dir / "sign", self.dir / "asked"
+        signer.write_text(f'#!/bin/sh\necho "$1" >> "{asked}"\necho signature > "$2"\n')
+        signer.chmod(0o700)
+        packed = out / "azproxy" / "azproxy-root-aarch64-linux"
+        packed.write_bytes(program(183, mark))
+        done = subprocess.run(["bash", str(mod.HERE / "release.sh"), "finish", str(out), str(signer)], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("a file of the release is a test build: nothing was signed", done.stderr)
+        self.assertIn(f"{packed} is a test build", done.stderr)
+        self.assertFalse(asked.exists() or (out / "upload").exists())
 
     def test_every_file_of_the_manifest_has_a_row(self):
         out, done = self.prepare("azproxy", self.entries(AZPROXY))
