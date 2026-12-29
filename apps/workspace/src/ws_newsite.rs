@@ -138,6 +138,8 @@ pub(crate) struct NewUi {
     pub(crate) steps: Vec<MakeStep>,
     pub(crate) at: Option<MakeStep>,
     pub(crate) making: bool,
+    /// Servers that did not answer when the site was to be made. The next press of the button says to go on without them.
+    pub(crate) silent: Vec<String>,
     pub(crate) made: Option<Made>,
     pub(crate) password: Password,
 }
@@ -159,7 +161,10 @@ impl NewUi {
         let text: String = text.chars().take(1024).collect();
         match field {
             NewField::Title => self.title = text,
-            NewField::Address => self.address = text,
+            NewField::Address => {
+                self.address = text;
+                self.silent.clear();
+            }
             NewField::Admin => self.admin = text,
             NewField::Email => self.email = text,
             NewField::DbAddress => match split_password(&text) {
@@ -175,6 +180,7 @@ impl NewUi {
         self.made = None;
         self.password = Password::OnTheSheet;
         self.db_password = None;
+        self.silent.clear();
     }
 
     /// Where the files of the site come from.
@@ -347,7 +353,8 @@ fn make(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
     }
     let form = st.form();
     let plan = match model.plan_new_site(&ctx(f), &form) {
-        Ok(plan) => plan,
+        // the yes is for this one press: a server that is off at the next try is asked about again
+        Ok(plan) => MakePlan { without: std::mem::take(&mut st.silent), ..plan },
         Err(words) => {
             cmds.push(Cmd::Notice(Some(words)));
             return;
@@ -406,7 +413,10 @@ pub(crate) fn update(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, sheet: Op
             }
         }
         NewAct::Language(word) => st.language = word,
-        NewAct::Network(id) => st.network = Some(id),
+        NewAct::Network(id) => {
+            st.network = Some(id);
+            st.silent.clear();
+        }
         NewAct::Data(pick) => st.data = Some(pick),
         NewAct::Make | NewAct::Enter if sheet == Some(&NewSheet::Form) => {
             if allowed(model, f, &mut cmds) {
@@ -482,7 +492,12 @@ pub(crate) fn apply(st: &mut NewUi, model: &mut Workspace, f: &Facts<'_>, answer
                         Err(words) => cmds.push(Cmd::Notice(Some(words))),
                     }
                 }
-                Err(error) => failed(&error, at, &mut cmds),
+                Err(error) => {
+                    if let PagesError::MayStand { silent, .. } = &error {
+                        st.silent.clone_from(silent);
+                    }
+                    failed(&error, at, &mut cmds);
+                }
             }
         }
         Answer::Password { plan, admin_url, result, at } => {

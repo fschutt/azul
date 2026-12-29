@@ -170,6 +170,32 @@ fn what_failed_is_said_and_the_form_keeps_what_was_typed() {
     assert_eq!(seen.sheet, Some(NewSheet::Made), "the second try works");
 }
 
+/// A server that is off may have a site at the address. The form asks, and a yes is for that server and that address only.
+#[test]
+fn a_silent_server_is_named_and_the_person_decides() {
+    let (stage, mut model, mut st, pages) = world();
+    let mut seen = Seen::default();
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Open);
+    st.set(NewField::Address, "shop.example.org");
+    st.set(NewField::Email, "ada@example.org");
+    let web2_is_off = || pages.fail_next(PagesError::MayStand { host: "shop.example.org".to_string(), silent: vec!["web2".to_string()] });
+    web2_is_off();
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    assert_eq!((seen.said.as_deref(), st.silent.as_slice(), st.making), (Some("azworkspace-newsite-may-stand"), ["web2".to_string()].as_slice(), false));
+    assert!(model.pages.list.is_empty() && seen.sheet == Some(NewSheet::Form));
+
+    // another address is another question
+    st.set(NewField::Address, "blog.example.org");
+    assert!(st.silent.is_empty());
+    st.set(NewField::Address, "shop.example.org");
+    web2_is_off();
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    assert_eq!(seen.sheet, Some(NewSheet::Made), "{:?}", seen.said);
+    let made: Vec<String> = pages.calls().into_iter().filter(|call| call.starts_with("make ")).collect();
+    assert_eq!(made.iter().map(|call| call.ends_with(" without web2")).collect::<Vec<_>>(), [false, false, true], "{made:?}");
+}
+
 #[test]
 fn the_admin_of_a_page_gets_a_new_password() {
     let (stage, mut model, mut st, pages) = world();

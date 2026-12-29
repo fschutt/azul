@@ -87,12 +87,13 @@ fn form(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> 
         rows.push(row(light, &ws_look::say(&step.words(&st.files()))).with_id(format!("workspace-newsite-step-{i}").as_str()));
     }
     let go = act(NewAct::Make);
+    let label = if st.silent.is_empty() { "azworkspace-newsite-make" } else { "azworkspace-newsite-make-anyway" };
     let go = if st.making {
         idle_button(app, "azworkspace-newsite-make", "workspace-newsite-make", go, "azworkspace-busy")
     } else if proxies.is_empty() {
         idle_button(app, "azworkspace-newsite-make", "workspace-newsite-make", go, "azworkspace-file-no-servers")
     } else {
-        primary(app, "azworkspace-newsite-make", "workspace-newsite-make", go)
+        primary(app, label, "workspace-newsite-make", go)
     };
     let close = if st.making { "azworkspace-close" } else { "azworkspace-cancel" };
     rows.push(controls(vec![button(app, close, "workspace-sheet-close", act(NewAct::Close)), go]));
