@@ -196,9 +196,11 @@ impl Trial {
     fn disk(&self, wanted: &str) -> Text<Disk> {
         let is = |disk: &Disk| match &disk.id.identity {
             Identity::Serial(number) | Identity::WorldWide(number) => number == wanted,
-            Identity::Place(place) | Identity::Shared { place, .. } => wanted
-                .strip_prefix("place:")
-                .is_some_and(|end| place.bus.ends_with(end)),
+            Identity::Place(place) | Identity::Unread(place) | Identity::Shared { place, .. } => {
+                wanted
+                    .strip_prefix("place:")
+                    .is_some_and(|end| place.bus.ends_with(end))
+            }
             Identity::NotRead => false,
         };
         self.read::<Vec<Listed>>("list.json")?

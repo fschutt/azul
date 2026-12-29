@@ -18,7 +18,8 @@
 //! next start of the rescue system.
 //!
 //! The disk that the running system stands on is always refused. That system goes on writing to its disk, so nobody could say after the comparison that
-//! the image is still whole.
+//! the image is still whole. Many rented servers have one disk, so a person who begins from the normal system gets this refusal, with the way out: start
+//! the rescue system first.
 //!
 //! The work behind the orders is in `server`, which runs on the server only.
 
@@ -209,6 +210,8 @@ pub enum Problem {
     },
     /// No disk takes the image.
     NoDisk,
+    /// The image fits one disk only, and the running system stands on that one. The way out is that of [`No::RunningSystem`].
+    OnlyRunningSystem,
     /// The image drives none of the network cards.
     NoCard,
     /// The image does not go to this disk. Another one may take it.
@@ -256,6 +259,7 @@ impl Problem {
             | Problem::SecureBoot
             | Problem::Memory { .. }
             | Problem::NoDisk
+            | Problem::OnlyRunningSystem
             | Problem::NoCard => Weight::Stops,
             Problem::Disk { .. }
             | Problem::DiskNotRead { .. }
@@ -357,12 +361,64 @@ pub enum Identity {
     Serial(String),
     /// It has no serial number, and this id that is the only one in the world (WWID).
     WorldWide(String),
-    /// It has neither, as most disks of rented virtual servers. The person has to be told so before saying yes.
+    /// It has neither, as most disks of rented virtual servers.
     Place(Place),
+    /// It may have a number, and reading it ended with an error. The disk may be broken.
+    Unread(Place),
     /// It has a number, and another disk of this server has the same one, as some cheap adapters do it. The place tells them apart.
     Shared { number: String, place: Place },
-    /// It may have a serial number, and the disk or the kernel did not give it. No order can name this disk.
+    /// The kernel says neither its number nor its place. No order can name this disk.
     NotRead,
+}
+
+impl Identity {
+    /// The place, when it is a part of what the disk is named by.
+    #[must_use]
+    pub fn place(&self) -> Option<&Place> {
+        match self {
+            Identity::Place(place) | Identity::Unread(place) | Identity::Shared { place, .. } => {
+                Some(place)
+            }
+            Identity::Serial(_) | Identity::WorldWide(_) | Identity::NotRead => None,
+        }
+    }
+}
+
+/// What a person has to read about the name of a disk before saying yes to an order that writes to it. The app shows the size and the place with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Caution<'a> {
+    /// It has a number that no other disk of the server has.
+    None,
+    /// "This disk has no serial number."
+    NoNumber(&'a Place),
+    /// "The serial number of this disk could not be read. The disk may be broken." The person may still choose it.
+    NumberNotRead(&'a Place),
+    /// "These disks have the same serial number." All of them are here, also the one that is asked about, so that the person sees that there are two.
+    SameNumber(Vec<&'a DiskId>),
+    /// No order takes this disk, so there is nothing to ask.
+    NoOrder,
+}
+
+impl DiskId {
+    /// `all` is the list that the disk is from.
+    #[must_use]
+    pub fn caution<'a>(&'a self, all: &'a [Listed]) -> Caution<'a> {
+        match &self.identity {
+            Identity::Serial(_) | Identity::WorldWide(_) => Caution::None,
+            Identity::Place(place) => Caution::NoNumber(place),
+            Identity::Unread(place) => Caution::NumberNotRead(place),
+            Identity::Shared { number, .. } => Caution::SameNumber(
+                all.iter()
+                    .filter_map(|listed| match listed {
+                        Listed::Disk(disk) => Some(&disk.id),
+                        Listed::NotRead { .. } => None,
+                    })
+                    .filter(|id| matches!(&id.identity, Identity::Shared { number: other, .. } if other == number))
+                    .collect(),
+            ),
+            Identity::NotRead => Caution::NoOrder,
+        }
+    }
 }
 
 /// Where a disk is plugged in.
@@ -482,7 +538,7 @@ pub enum Use {
 pub enum No {
     /// The disks of the server could not be read.
     NotListed,
-    /// The order names a disk of which something could not be read: its serial number, its partition table or what is on it.
+    /// The order names a disk of which something could not be read: its place, its partition table or what is on it.
     NotRead,
     /// No disk of the server has this identity.
     NoSuchDisk,
@@ -498,6 +554,9 @@ pub enum No {
     Changed {
         now: DiskId,
     },
+    /// The running system stands on this disk, so it is the system that the server was rented with and not a rescue system. The way out, for the person:
+    /// "Start the rescue system of your provider first, then set the server up again."
+    RunningSystem,
     InUse(Vec<Use>),
     /// What uses the disk could not be found out.
     UseNotKnown,

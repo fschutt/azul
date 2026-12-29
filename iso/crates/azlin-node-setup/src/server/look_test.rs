@@ -112,7 +112,7 @@ fn each_thing_that_is_wrong_is_found() {
     assert_eq!(
         after("system", |bed| bed
             .mounts(&["8:0 / / rw - ext4 /dev/sda rw"])),
-        [Problem::NoDisk]
+        [Problem::OnlyRunningSystem]
     );
     assert_eq!(
         after("address", |bed| *bed.kernel.ip.borrow_mut() =

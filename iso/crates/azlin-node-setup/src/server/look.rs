@@ -327,7 +327,7 @@ impl Machine<'_> {
         let Seen::Known(items) = seen(self.list(), Part::Disks, problems) else {
             return;
         };
-        let (mut takes_it, is_one) = (0, items.len() == 1);
+        let (mut takes_it, mut of_the_system, is_one) = (0, 0, items.len() == 1);
         for item in items {
             let found = match item {
                 Item::Found(found) => found,
@@ -343,8 +343,10 @@ impl Machine<'_> {
                 Seen::Known(used) => used.contains(&Use::System),
                 Seen::NotKnown => false,
             };
-            if unfit.is_empty() && !is_of_the_system {
-                takes_it += 1;
+            match (unfit.is_empty(), is_of_the_system) {
+                (true, false) => takes_it += 1,
+                (true, true) => of_the_system += 1,
+                (false, _) => {}
             }
             problems.extend(unfit.into_iter().map(|why| Problem::Disk {
                 disk: disk.clone(),
@@ -363,8 +365,10 @@ impl Machine<'_> {
                 (Seen::Known(Starts::Perhaps | Starts::Nothing) | Seen::NotKnown, _) => {}
             }
         }
-        if takes_it == 0 {
-            problems.insert(Problem::NoDisk);
+        match (takes_it, of_the_system) {
+            (0, 0) => _ = problems.insert(Problem::NoDisk),
+            (0, _) => _ = problems.insert(Problem::OnlyRunningSystem),
+            (_, _) => {}
         }
     }
 

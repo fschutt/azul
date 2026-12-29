@@ -185,6 +185,27 @@ fn two_disks_with_one_number_are_named_with_their_places() {
     assert_eq!(old(&bed), before, "the other disk is as it was");
 }
 
+/// The person was told that the disk may be broken, and chose it.
+#[test]
+fn a_disk_whose_number_cannot_be_read_can_still_be_chosen() {
+    let bed = two("write-unread");
+    let before = old(&bed);
+    // a file that is there and does not open: here it is a folder
+    std::fs::remove_file(bed.at("sys/block/sdb/serial")).unwrap();
+    std::fs::create_dir(bed.at("sys/block/sdb/serial")).unwrap();
+    let disk = bed.list().remove(1).id;
+    assert!(matches!(disk.identity, Identity::Unread(_)));
+    // it reads now, and the person was shown something else
+    std::fs::remove_dir(bed.at("sys/block/sdb/serial")).unwrap();
+    bed.write("sys/block/sdb/serial", "S2");
+    let ended = bed.write_image(&disk, Rest::Unused);
+    assert_eq!(ended, Ended::No(No::NoSuchDisk));
+    std::fs::remove_file(bed.at("sys/block/sdb/serial")).unwrap();
+    std::fs::create_dir(bed.at("sys/block/sdb/serial")).unwrap();
+    assert_eq!(bed.write_image(&disk, Rest::Unused), written());
+    assert_eq!(old(&bed), before, "the other disk is as it was");
+}
+
 /// Most disks of rented virtual servers have no serial number.
 #[test]
 fn a_disk_without_a_serial_number_becomes_a_server_too() {
@@ -294,10 +315,7 @@ fn a_disk_in_use_is_refused_by_the_list_and_by_the_kernel() {
     assert_eq!(both(), Ended::No(No::InUse(vec![mounted("/mnt")])));
     // the disk of the running system has no order that could overwrite it
     bed.mounts(&["8:01 / / rw - xfs /dev/sda1 rw"]);
-    assert_eq!(
-        both(),
-        Ended::No(No::InUse(vec![Use::System, mounted("/")]))
-    );
+    assert_eq!(both(), Ended::No(No::RunningSystem));
     std::fs::remove_file(bed.at("proc/self/mountinfo")).unwrap();
     assert_eq!(both(), Ended::No(No::UseNotKnown));
     bed.mounts(&[]);
@@ -949,6 +967,7 @@ fn only_two_disks_that_are_surely_two_are_two() {
         (serial("S1"), serial("S2")),
         (at("a", "1"), at("b", "1")),
         (shared("a"), shared("b")),
+        (Identity::Unread(place("a", "1")), at("b", "1")),
     ];
     let perhaps_one = [
         (serial("S1"), serial("S1")),
@@ -957,6 +976,8 @@ fn only_two_disks_that_are_surely_two_are_two() {
         (at("a", "1"), at("a", "1")),
         (at("a", "1"), at("b", "2")),
         (Identity::NotRead, serial("S1")),
+        (Identity::Unread(place("a", "1")), at("a", "1")),
+        (Identity::Unread(place("a", "1")), serial("S1")),
     ];
     for (one, other) in two {
         assert!(is_other(&one, &other), "{one:?} {other:?}");

@@ -96,23 +96,24 @@ fn a_disk_without_a_serial_number_is_named_by_its_place() {
     let bed = Bed::new("disks-place");
     bed.disk("vda", 254, "", MIB);
     let identity = || bed.list()[0].id.identity.clone();
-    let place = |count| {
-        Identity::Place(Place {
-            bus: "devices/slot-254".into(),
-            start: "691535fe-b8e1-4267-a3d3-4f5b1e62461e".into(),
-            count,
-        })
+    let place = |count| Place {
+        bus: "devices/slot-254".into(),
+        start: "691535fe-b8e1-4267-a3d3-4f5b1e62461e".into(),
+        count,
     };
-    assert_eq!(identity(), place(Seen::Known(254)));
+    assert_eq!(identity(), Identity::Place(place(Seen::Known(254))));
     fs::remove_file(bed.at("sys/block/vda/diskseq")).unwrap();
-    assert_eq!(identity(), place(Seen::NotKnown), "an older kernel");
+    let older_kernel = place(Seen::NotKnown);
+    assert_eq!(identity(), Identity::Place(older_kernel.clone()));
+    let start = fs::read_to_string(bed.at(START)).unwrap();
     fs::remove_file(bed.at(START)).unwrap();
     assert_eq!(identity(), Identity::NotRead);
-    bed.write(START, "another-start");
-    assert!(matches!(identity(), Identity::Place(_)));
+    bed.write(START, start.trim());
     // a file that is there and does not open: here it is a folder
     fs::remove_file(bed.at("sys/block/vda/serial")).unwrap();
     fs::create_dir(bed.at("sys/block/vda/serial")).unwrap();
+    assert_eq!(identity(), Identity::Unread(older_kernel));
+    fs::remove_file(bed.at(START)).unwrap();
     assert_eq!(identity(), Identity::NotRead);
 }
 

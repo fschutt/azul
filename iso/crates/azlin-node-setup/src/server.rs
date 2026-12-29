@@ -200,6 +200,7 @@ fn was_read(disk: &DiskId) -> Result<(), No> {
         Identity::Serial(_)
         | Identity::WorldWide(_)
         | Identity::Place(_)
+        | Identity::Unread(_)
         | Identity::Shared { .. } => true,
         Identity::NotRead => false,
     };
@@ -221,11 +222,20 @@ fn is_of_a_node(content: &Content) -> bool {
     }
 }
 
+/// The refusal of a disk that something uses.
+fn in_use(by: &[Use]) -> No {
+    if by.contains(&Use::System) {
+        No::RunningSystem
+    } else {
+        No::InUse(by.to_vec())
+    }
+}
+
 /// Whether nothing uses the disk.
 fn is_free(found: &Found) -> Result<(), No> {
     match &found.disk.used {
         Seen::Known(used) if used.is_empty() => Ok(()),
-        Seen::Known(used) => Err(No::InUse(used.clone())),
+        Seen::Known(used) => Err(in_use(used)),
         Seen::NotKnown => Err(No::UseNotKnown),
     }
 }
@@ -261,7 +271,7 @@ impl Setup {
 
     /// The one disk with this identity.
     fn find(&self, identity: &Identity) -> Result<Found, No> {
-        if let Identity::Place(place) | Identity::Shared { place, .. } = identity {
+        if let Some(place) = identity.place() {
             match self.machine().start() {
                 Read::Known(start) if start == place.start => {}
                 Read::Known(_) => return Err(No::OtherStart),
@@ -328,7 +338,7 @@ impl Setup {
             Use::System | Use::Mounted { .. } | Use::PartOf { .. } => false,
         };
         if !used.iter().all(ends) {
-            return Err(No::InUse(used.clone()).into());
+            return Err(in_use(used).into());
         }
         if used.iter().collect::<BTreeSet<_>>() != stop.iter().collect::<BTreeSet<_>>() {
             return Err(No::OtherUses(used.clone()).into());
@@ -565,18 +575,10 @@ fn is_other(one: &Identity, two: &Identity) -> bool {
     match (one, two) {
         (Identity::Serial(one), Identity::Serial(two))
         | (Identity::WorldWide(one), Identity::WorldWide(two)) => one != two,
-        (Identity::Place(one), Identity::Place(two))
-        | (Identity::Shared { place: one, .. }, Identity::Shared { place: two, .. }) => {
-            one.start == two.start && one.bus != two.bus
-        }
-        (
-            Identity::Serial(_)
-            | Identity::WorldWide(_)
-            | Identity::Place(_)
-            | Identity::Shared { .. }
-            | Identity::NotRead,
-            _,
-        ) => false,
+        (one, two) => match (one.place(), two.place()) {
+            (Some(one), Some(two)) => one.start == two.start && one.bus != two.bus,
+            (Some(_) | None, _) => false,
+        },
     }
 }
 
