@@ -337,7 +337,7 @@ fn is_same(one: &Path, other: &Path) -> bool {
     if a.is_symlink() && b.is_symlink() {
         return matches!((fs::read_link(one), fs::read_link(other)), (Ok(a), Ok(b)) if a == b);
     }
-    a.is_file() && b.is_file() && a.len() == b.len() && runs(&a) == runs(&b) && same_bytes(one, other).unwrap_or(false)
+    a.is_file() && b.is_file() && a.len() == b.len() && runs(&a) == runs(&b) && crate::fsio::same_bytes(one, other).unwrap_or(false)
 }
 
 #[cfg(unix)]
@@ -348,25 +348,6 @@ fn runs(meta: &fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn runs(_: &fs::Metadata) -> bool {
     false
-}
-
-fn same_bytes(one: &Path, other: &Path) -> std::io::Result<bool> {
-    use std::io::Read;
-    let (mut a, mut b) = (fs::File::open(one)?, fs::File::open(other)?);
-    let (mut left, mut right) = (vec![0u8; 64 << 10], vec![0u8; 64 << 10]);
-    loop {
-        let read = a.read(&mut left)?;
-        if read == 0 {
-            return Ok(b.read(&mut right[..1])? == 0);
-        }
-        // the second one may have become shorter meanwhile: that is another file
-        match b.read_exact(&mut right[..read]) {
-            Ok(()) if left[..read] == right[..read] => {}
-            Ok(()) => return Ok(false),
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
-            Err(e) => return Err(e),
-        }
-    }
 }
 
 /// Whether the place has the folder `below`. Two links can lead out of a place together although the text of each stays inside: the sender sends `sub`, which

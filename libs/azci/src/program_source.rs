@@ -205,13 +205,22 @@ pub fn kept(store_root: &Path, release: &VerifyKeys, now_s: u64) -> Option<Newes
     signed_in(&release_dir(store_root), release, now_s).ok()
 }
 
-/// Whether the manifest beside `program` names it: its system, its processor, its size and its SHA-256.
-pub(crate) fn names(program: &Program, release: &VerifyKeys, now_s: u64) -> Result<(), String> {
-    let folder = program.file.parent().ok_or("the program has no folder")?;
+/// Whether the manifest in `folder` names `program`.
+pub(crate) fn names(folder: &Path, program: &Program, release: &VerifyKeys, now_s: u64) -> Result<(), String> {
     let newest = signed_in(folder, release, now_s)?;
+    if is_of(&newest, program)? { Ok(()) } else { Err(format!("{}: the release {} has no such file", program.file.display(), newest.version)) }
+}
+
+/// Whether the newest release of the source names `program`. The source is asked, and nothing is kept.
+pub(crate) fn newest_names(source: &Source, program: &Program) -> Result<(), String> {
+    let newest = signed_there(source)?.newest;
+    if is_of(&newest, program)? { Ok(()) } else { Err(format!("the newest release, azci {}, has no such file", newest.version)) }
+}
+
+/// Whether `program` is a file of a release: its system, its processor, its size and its SHA-256.
+fn is_of(newest: &Newest, program: &Program) -> Result<bool, String> {
     let sha256 = runtime::sha256(&program.file)?;
-    let named = newest.files.iter().any(|f| f.os == program.os && f.arch == program.arch && f.bytes == program.bytes && f.sha256 == sha256);
-    named.then_some(()).ok_or_else(|| format!("{}: the release {} has no such file", program.file.display(), newest.version))
+    Ok(newest.files.iter().any(|f| f.os == program.os && f.arch == program.arch && f.bytes == program.bytes && f.sha256 == sha256))
 }
 
 /// The version of the release that `program` was fetched with; none for a program that a person put somewhere. The manifest beside it was
@@ -246,13 +255,26 @@ fn read(source: &Source, path: &str, most: u64, seconds: u64) -> Result<Vec<u8>,
     fsio::read_capped(&folder.join(path), usize::try_from(most).unwrap_or(usize::MAX))
 }
 
-/// Asks the source for the newest release and keeps its manifest.
-pub fn look(source: &Source) -> Result<Newest, String> {
+/// The newest release as the source has it: checked, with the bytes of its two files.
+struct SignedThere {
+    manifest: Vec<u8>,
+    signature: Vec<u8>,
+    newest: Newest,
+}
+
+fn signed_there(source: &Source) -> Result<SignedThere, String> {
     let release = source.release.as_ref().map_err(Clone::clone)?;
     let manifest = read(source, "azci/manifest", MOST_MANIFEST_BYTES as u64, MANIFEST_S)?;
     let signature = read(source, "azci/manifest.sig", cache_trust::MOST_SIG_BYTES as u64, MANIFEST_S)?;
     cache_trust::verify_release_text("manifest of azci", &manifest, &signature, release, MOST_MANIFEST_BYTES)?;
     let newest = parse(&manifest, source.now_s)?;
+    Ok(SignedThere { manifest, signature, newest })
+}
+
+/// Asks the source for the newest release and keeps its manifest.
+pub fn look(source: &Source) -> Result<Newest, String> {
+    let release = source.release.as_ref().map_err(Clone::clone)?;
+    let SignedThere { manifest, signature, newest } = signed_there(source)?;
     let folder = release_dir(source.store_root);
     private::make_folder(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
     let file = folder.join("manifest");

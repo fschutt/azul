@@ -204,6 +204,7 @@ mod nodes;
 mod offload;
 mod compile_room;
 mod own_box;
+mod own_box_program;
 mod own_box_setup;
 mod own_commit;
 mod own_end;
@@ -426,7 +427,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
-        Some(own_box::TRY) => return own_jail::try_it(),
+        Some(own_box::TRY) => return own_box::try_here(),
         // `azci __lock-acts` runs inside a job's box and tries to get out of it, for example by opening a key of the person
         Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
@@ -435,8 +436,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     if args.first().map(String::as_str) == Some(service::TASK) {
         return service::run_task(&args[1..]);
     }
-    if let Some((way, program)) = own_box_setup::asked(args) {
-        return own_box_setup::command(way, program);
+    if let Some(way) = own_box_setup::asked(args) {
+        return own_box_setup::command(way);
     }
     let given = &secrets::Given::take(args);
     let store = open_folders()?;

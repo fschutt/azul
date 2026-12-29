@@ -369,8 +369,9 @@ fn cleanup_stage(ssh: &dyn SshTransport, target: &Target, stage: &str) {
 }
 
 /// What root runs once for `account`, after the program was put into its folder: `azci native box`. The account can write that folder, so root runs
-/// nothing out of it: it takes a copy into a folder that only root opens, and runs the copy when its digest is the one of the signed program. Where
-/// AppArmor asks for a profile, the copy refuses one for a program that the account can write, and its words come back.
+/// nothing out of it: it takes a copy into a folder that only root opens, and runs the copy when its digest is the one of the signed program. The copy
+/// puts itself where only root writes when AppArmor asks for a profile. `--unsigned`, because the signature was checked here, on the computer that
+/// installs, and the server may reach no host that shows it.
 pub fn box_script(account: &str, want_sha384: &str) -> String {
     format!(
         "set -eu\n\
@@ -386,7 +387,7 @@ pub fn box_script(account: &str, want_sha384: &str) -> String {
          GOT=$(printf '%s\\n' \"$RAW\" | tr ' \\t=' '\\n\\n\\n' | grep -E '^[0-9a-fA-F]{{96}}$' | head -n 1 | tr 'A-F' 'a-f')\n\
          if [ \"$GOT\" != \"$WANT\" ]; then echo 'the azci of the server is not the signed program that came with this one' >&2; exit 41; fi\n\
          chmod 0700 \"$OWN/azci\"\n\
-         SUDO_USER=\"$ACCOUNT\" SUDO_UID=\"$USER_ID\" \"$OWN/azci\" native box --for \"$PROGRAM\" </dev/null\n",
+         SUDO_USER=\"$ACCOUNT\" SUDO_UID=\"$USER_ID\" \"$OWN/azci\" native box --unsigned </dev/null\n",
         account_q = sh_quote(account),
         want_q = sh_quote(want_sha384),
         digest = update::digest_script("\"$OWN/azci\""),

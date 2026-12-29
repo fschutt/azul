@@ -87,6 +87,25 @@ pub fn read_capped(path: &Path, most: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Whether two files hold the same bytes. Each is read up to the first difference.
+pub fn same_bytes(one: &Path, other: &Path) -> std::io::Result<bool> {
+    let (mut a, mut b) = (fs::File::open(one)?, fs::File::open(other)?);
+    let (mut left, mut right) = (vec![0u8; 64 << 10], vec![0u8; 64 << 10]);
+    loop {
+        let read = a.read(&mut left)?;
+        if read == 0 {
+            return Ok(b.read(&mut right[..1])? == 0);
+        }
+        // the second one may have become shorter meanwhile: that is another file
+        match b.read_exact(&mut right[..read]) {
+            Ok(()) if left[..read] == right[..read] => {}
+            Ok(()) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Takes the lock on the file at `path`, which is made with mode 0600 when it is missing: `None` when another holder has it. The lock
 /// lasts while the returned file is open. The system drops it with the process, however it ends.
 pub fn lock_file(path: &Path) -> Result<Option<fs::File>, String> {

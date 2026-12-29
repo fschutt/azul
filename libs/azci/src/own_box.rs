@@ -26,6 +26,7 @@ use std::{
 
 use crate::{
     apt_index, fsio,
+    own_box_program::{self, Maker},
     own_end::{Answer, BoxEnd, Has, Left, Limit, Lost, NoAnswer, NoBox, NotStarted},
     own_jail::{self, Plan, Request, Under, Without},
     own_limits::{self, Limits},
@@ -354,7 +355,7 @@ impl Raised {
         for limit in [format!("MemoryMax={}M", limits.memory), "MemorySwapMax=0".to_string(), format!("TasksMax={}", limits.processes), format!("CPUQuota={}%", limits.cpus * 100)] {
             command.arg(format!("--property={limit}"));
         }
-        command.arg("--").arg(std::env::current_exe().map_err(|e| e.to_string())?).arg(own_jail::WORD).arg(&file).env("XDG_RUNTIME_DIR", run_folder());
+        command.arg("--").arg(maker_here()?).arg(own_jail::WORD).arg(&file).env("XDG_RUNTIME_DIR", run_folder());
         let (first, under) = stand(command).inspect_err(|_| drop(gone(name)))?;
         Ok(Raised { first, name: name.to_string(), own: own.to_path_buf(), socket, steps: std::cell::Cell::new(0), under })
     }
@@ -477,7 +478,7 @@ fn open_to_read(folders: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-/// `azci __box-try`: whether this machine lets azci make a box.
+/// `azci __box-try`: see [`try_here`].
 pub const TRY: &str = "__box-try";
 
 /// Whether this machine can make the box of a native job, else why not. Without one it runs no native job.
@@ -500,7 +501,30 @@ pub fn possible(store: &Path) -> Result<(), NoBox> {
     if said.status.success() {
         return Ok(());
     }
-    Err(NoBox::Closed { why: last_lines(&String::from_utf8_lossy(&said.stderr)), program: own })
+    let why = last_lines(&String::from_utf8_lossy(&said.stderr));
+    Err(match own_box_program::maker(&own, Path::new(own_box_program::PROGRAM))? {
+        Maker::Itself | Maker::TheCopy => NoBox::Closed { why, program: own },
+        Maker::ItselfBesideAnother => NoBox::OtherCopy { why, program: own },
+    })
+}
+
+/// The program that makes the boxes here: this one, or the copy of it that root made for that.
+fn maker_here() -> Result<PathBuf, String> {
+    let (own, copy) = (std::env::current_exe().map_err(|e| e.to_string())?, Path::new(own_box_program::PROGRAM));
+    Ok(match own_box_program::maker(&own, copy)? {
+        Maker::TheCopy => copy.to_path_buf(),
+        Maker::Itself | Maker::ItselfBesideAnother => own,
+    })
+}
+
+/// `azci __box-try`: whether this machine lets azci make a box, by itself or by the copy that root made.
+pub fn try_here() -> Result<u8, String> {
+    let maker = maker_here()?;
+    if maker == std::env::current_exe().map_err(|e| e.to_string())? {
+        return own_jail::try_it();
+    }
+    let said = Command::new(&maker).arg(TRY).stdin(Stdio::null()).status().map_err(|e| fsio::io_error(&maker, &e))?;
+    Ok(said.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
 }
 
 // ---------------------------------------------------------------------------------------------------------------

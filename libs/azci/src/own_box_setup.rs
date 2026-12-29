@@ -1,11 +1,11 @@
 //! `azci native box`: what a machine needs once, by its administrator, before azci can make the boxes of native jobs without a right on it.
 //! `azci native box --undo` takes it back.
 //!
-//! Ubuntu lets a program without rights make namespaces only when AppArmor has a profile for it: the profile names this azci, for the user who
-//! called sudo, and nothing else. Whatever lies at that path has the right, and what it starts can have it too. So azci has to lie where only root
-//! writes (`/usr/local/bin`): for a program that somebody else could write or swap there is no profile ([`of_root_alone`]). The other two are settings
-//! of systemd: the services of the user go on when nobody is logged in, and the user may give out the processors. Each change is said before it is
-//! made, and what is there already is left alone.
+//! Ubuntu lets a program without rights make namespaces only when AppArmor has a profile for it. The profile names a path: whatever lies there has the
+//! right, whoever starts it, and what it starts can have it too. So azci is copied to a place where only root writes, and the profile names that copy
+//! ([`crate::own_box_program`]). A folder above it that somebody else could write or swap stops the command ([`of_root_alone`]). The other two are
+//! settings of systemd: the services of the user go on when nobody is logged in, and the user may give out the processors. Each change is said before it
+//! is made, and what is there already is left alone.
 //!
 //! Both ways read one table ([`CHANGES`], [`Machine::row`]). A note of root ([`NOTES`]) says for each user what azci made and with which text, and what was there before: it is
 //! written before the change, so that a line that breaks off can be taken back too. The way back goes from the last change to the first and touches
@@ -20,9 +20,13 @@ use std::{
 
 use serde_json::{json, Value};
 
+use crate::own_box_program::{self, Original, Questions, RootsCopy, Unsigned, PROGRAM};
+
 const RESTRICTED: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 const LOADED: &str = "/sys/kernel/security/apparmor/profiles";
 const PROFILES: &str = "/etc/apparmor.d";
+/// The name of the profile and of its file.
+const PROFILE: &str = "azci-box";
 const LINGERING: &str = "/var/lib/systemd/linger";
 const DELEGATED: &str = "/etc/systemd/system/user@.service.d/azci.conf";
 /// One file for each user whose jobs run in boxes here, by the number of the user.
@@ -31,16 +35,38 @@ const NOTES: &str = "/var/lib/azci-native-box";
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Which way the changes go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Way {
-    Make,
+    Make { program: For, unsigned: Unsigned },
     TakeBack,
+}
+
+impl Way {
+    /// The words that ask for it, after `native box`.
+    fn flags(&self) -> String {
+        match self {
+            Way::Make { program, unsigned } => {
+                let named = match program {
+                    For::This => String::new(),
+                    For::At(path) => format!(" --for {}", path.display()),
+                };
+                let taken = match unsigned {
+                    Unsigned::Refused => "",
+                    Unsigned::Taken => " --unsigned",
+                };
+                format!("{named}{taken}")
+            }
+            Way::TakeBack => " --undo".to_string(),
+        }
+    }
 }
 
 /// One thing that the machine of an administrator gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Change {
-    /// The program may make namespaces.
+    /// The copy of azci that makes the boxes.
+    Program,
+    /// It may make namespaces.
     Namespaces,
     /// The services of the user need no login.
     Lingering,
@@ -49,12 +75,13 @@ enum Change {
 }
 
 /// In the order in which they are made. The last one can be judged only when the services of the user run.
-static CHANGES: [Change; 3] = [Change::Namespaces, Change::Lingering, Change::Processors];
+static CHANGES: [Change; 4] = [Change::Program, Change::Namespaces, Change::Lingering, Change::Processors];
 
 impl Change {
     /// Its word in a note.
     fn word(self) -> &'static str {
         match self {
+            Change::Program => "program",
             Change::Namespaces => "namespaces",
             Change::Lingering => "lingering",
             Change::Processors => "processors",
@@ -62,8 +89,10 @@ impl Change {
     }
 }
 
-/// The command that takes a change back.
+/// How a change is taken back.
 enum Back {
+    /// Its file goes, and that is all.
+    TheFile,
     /// It reads the file of the change, so it comes first.
     ThenTheFile(Vec<String>),
     /// It looks at what is there without the file.
@@ -72,17 +101,28 @@ enum Back {
     Itself(Vec<String>),
 }
 
+/// What the file of a change holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Holds {
+    /// This text, which azci writes.
+    Text(String),
+    /// A program: it is compared, and noted, by its sha384.
+    Program,
+    /// What the command of the change puts there.
+    OfTheCommand,
+}
+
 /// A change on this machine, for both ways.
 struct Row {
     change: Change,
     /// The file that is there when the change is made.
     file: PathBuf,
-    /// Its text; `None` when the command makes the file.
-    text: Option<String>,
+    holds: Holds,
     /// What is said before it is made, and when it is gone.
     gives: String,
     ends: String,
-    make: Vec<String>,
+    /// The command after the file is there, if it takes one.
+    make: Option<Vec<String>>,
     back: Back,
     /// A folder that is there for the file: without anything in it, it goes too.
     folder: Option<PathBuf>,
@@ -103,7 +143,7 @@ enum Stands {
 enum Noted {
     /// It was there before azci.
     Before,
-    /// azci made it, with this text in its file.
+    /// azci made it, with this text in its file, or with the program of this sha384.
     Made(String),
 }
 
@@ -175,19 +215,11 @@ impl Note {
     }
 }
 
-/// The profile: everything that this program may do already, and namespaces.
-fn profile(name: &str, program: &str) -> String {
+/// The profile: everything that the copy of azci may do already, and namespaces.
+fn profile() -> String {
     format!(
-        "# Written by `sudo azci native box`. The boxes of native jobs are made by this program without root: it needs namespaces of its own.\nabi <abi/4.0>,\ninclude <tunables/global>\n\nprofile {name} {program} flags=(unconfined) {{\n  userns,\n}}\n"
+        "# Written by `sudo azci native box`. The boxes of native jobs are made by this program without root: it needs namespaces of its own.\nabi <abi/4.0>,\ninclude <tunables/global>\n\nprofile {PROFILE} {PROGRAM} flags=(unconfined) {{\n  userns,\n}}\n"
     )
-}
-
-/// A path that means the same in the language of AppArmor.
-fn plain(program: &Path) -> Result<&str, String> {
-    program
-        .to_str()
-        .filter(|path| path.starts_with('/') && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(&b)))
-        .ok_or_else(|| format!("{}: AppArmor has a meaning of its own for a sign in this path; put azci into another folder", program.display()))
 }
 
 /// What stands at a path: no link is followed.
@@ -225,21 +257,16 @@ fn stood(path: &Path) -> io::Result<Stood> {
     Ok(Stood { entry, owner, mode })
 }
 
-/// Whether nobody but root can write the program or put another one in its place: the file and each folder above it belong to root, no group and nobody else
-/// writes there, and none of them is a link. What cannot be read is refused.
-fn of_root_alone(program: &Path, look: &dyn Fn(&Path) -> io::Result<Stood>) -> Result<(), String> {
-    let refused = |why: String| {
-        Err(format!(
-            "{}: AppArmor would give the right to make namespaces to whatever lies at this path, and {why}. Put azci into a folder in which only root writes, for example /usr/local/bin, and start it there",
-            program.display()
-        ))
-    };
-    for (at, part) in program.ancestors().enumerate() {
-        let wanted = if at == 0 { Entry::File } else { Entry::Folder };
+/// Whether nobody but root can write what lies at `path` or put something else in its place: it and each folder above it belong to root, no group and nobody
+/// else writes there, and none of them is a link. What cannot be read is refused.
+fn of_root_alone(path: &Path, is: Entry, look: &dyn Fn(&Path) -> io::Result<Stood>) -> Result<(), String> {
+    let refused = |why: String| Err(format!("AppArmor would give the right to make namespaces to whatever lies at {PROGRAM}, and {why}. Only root may write there: look at it, and start this again"));
+    for (at, part) in path.ancestors().enumerate() {
+        let wanted = if at == 0 { is } else { Entry::Folder };
         let shown = part.display();
         match look(part) {
             Err(e) => return refused(format!("{shown} cannot be read ({e})")),
-            Ok(Stood { entry, .. }) if entry != wanted => return refused(format!("{shown} is no {}", if at == 0 { "file" } else { "folder" })),
+            Ok(Stood { entry, .. }) if entry != wanted => return refused(format!("{shown} is no {}", if wanted == Entry::File { "file" } else { "folder" })),
             Ok(Stood { owner, .. }) if owner != 0 => return refused(format!("{shown} belongs to the user {owner}")),
             // the sticky bit of /tmp is no help: a new entry there can be anybody's
             Ok(Stood { mode, .. }) if mode & 0o022 != 0 => return refused(format!("others than root write in {shown} (mode {mode:04o})")),
@@ -263,6 +290,13 @@ fn put(path: &Path, text: &str) -> Result<(), String> {
     #[cfg(unix)]
     fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).map_err(|e| crate::fsio::io_error(path, &e))?;
     Ok(())
+}
+
+/// Which program becomes the copy of azci, and what is asked about it.
+struct Taking<'a> {
+    original: Original,
+    unsigned: Unsigned,
+    ask: Questions<'a>,
 }
 
 /// The text of a file, or `None` when there is none.
@@ -289,8 +323,7 @@ struct Machine<'a> {
     root: &'a Path,
     user: &'a str,
     uid: u32,
-    program: &'a str,
-    /// What stands at a path of the machine: for the program, whose folders are those of the machine in a test too.
+    /// Whose a path of the machine is: in a test nothing belongs to root.
     look: &'a dyn Fn(&Path) -> io::Result<Stood>,
     patience: Duration,
     run: &'a mut dyn FnMut(&[String]) -> Result<(), String>,
@@ -305,18 +338,31 @@ impl Machine<'_> {
     /// The table: what a change is here, with both of its ways.
     fn row(&self, change: Change) -> Row {
         let words = |list: &[&str]| list.iter().map(|word| word.to_string()).collect::<Vec<_>>();
-        let Machine { user, uid, program, .. } = self;
+        let user = self.user;
         match change {
-            Change::Namespaces => {
-                let name = format!("azci-box-{uid}");
-                let file = self.at(PROFILES).join(&name);
+            Change::Program => {
+                let file = self.at(PROGRAM);
                 let shown = file.display().to_string();
                 Row {
                     change,
-                    text: Some(profile(&name, program)),
-                    gives: format!("{shown}: the program at {program} may make namespaces, and what it starts"),
-                    ends: format!("{shown} is gone: the program at {program} may make no namespaces"),
-                    make: words(&["apparmor_parser", "--replace", &shown]),
+                    holds: Holds::Program,
+                    gives: format!("{shown}: the copy of azci that makes the boxes, which only root can write"),
+                    ends: format!("{shown} is gone"),
+                    make: None,
+                    back: Back::TheFile,
+                    folder: file.parent().map(Path::to_path_buf),
+                    file,
+                }
+            }
+            Change::Namespaces => {
+                let file = self.at(PROFILES).join(PROFILE);
+                let shown = file.display().to_string();
+                Row {
+                    change,
+                    holds: Holds::Text(profile()),
+                    gives: format!("{shown}: the program at {PROGRAM} may make namespaces, whoever starts it, and what it starts"),
+                    ends: format!("{shown} is gone: the program at {PROGRAM} may make no namespaces"),
+                    make: Some(words(&["apparmor_parser", "--replace", &shown])),
                     back: Back::ThenTheFile(words(&["apparmor_parser", "--remove", &shown])),
                     file,
                     folder: None,
@@ -325,10 +371,10 @@ impl Machine<'_> {
             Change::Lingering => Row {
                 change,
                 file: self.at(LINGERING).join(user),
-                text: None,
+                holds: Holds::OfTheCommand,
                 gives: format!("the services of {user} go on when nobody is logged in"),
                 ends: format!("the services of {user} end with the last login"),
-                make: words(&["loginctl", "enable-linger", user]),
+                make: Some(words(&["loginctl", "enable-linger", user])),
                 back: Back::Itself(words(&["loginctl", "disable-linger", user])),
                 folder: None,
             },
@@ -337,10 +383,10 @@ impl Machine<'_> {
                 let shown = file.display().to_string();
                 Row {
                     change,
-                    text: Some("# Written by `sudo azci native box`.\n[Service]\nDelegate=cpu cpuset io memory pids\n".to_string()),
+                    holds: Holds::Text("# Written by `sudo azci native box`.\n[Service]\nDelegate=cpu cpuset io memory pids\n".to_string()),
                     gives: format!("{shown}: users give out processors to their services; it counts after the next start of the machine"),
                     ends: format!("{shown} is gone: users give out no processors; it counts after the next start of the machine"),
-                    make: words(&["systemctl", "daemon-reload"]),
+                    make: Some(words(&["systemctl", "daemon-reload"])),
                     back: Back::AfterTheFile(words(&["systemctl", "daemon-reload"])),
                     folder: file.parent().map(Path::to_path_buf),
                     file,
@@ -364,24 +410,70 @@ impl Machine<'_> {
 
     fn is_needed(&self, change: Change) -> Result<bool, String> {
         Ok(match change {
-            Change::Namespaces => text_of(&self.at(RESTRICTED))?.is_some_and(|text| text.trim() == "1"),
+            Change::Program | Change::Namespaces => text_of(&self.at(RESTRICTED))?.is_some_and(|text| text.trim() == "1"),
             Change::Lingering => true,
             Change::Processors => !self.given()?.split_whitespace().any(|name| name == "cpu"),
         })
     }
 
-    fn stands(&self, row: &Row, note: &Note) -> Result<Stands, String> {
+    /// What the file of a change holds now, in the form that a note has it; `None` when it is not there.
+    fn there(row: &Row) -> Result<Option<String>, String> {
+        match row.holds {
+            Holds::Program => own_box_program::digest(&row.file),
+            Holds::Text(_) | Holds::OfTheCommand => text_of(&row.file),
+        }
+    }
+
+    /// `wanted`: what the file is to hold, unless the command makes it.
+    fn stands(&self, row: &Row, wanted: Option<&str>, note: &Note) -> Result<Stands, String> {
         if !self.is_needed(row.change)? {
             return Ok(Stands::NotNeeded);
         }
-        Ok(match (text_of(&row.file)?, &row.text) {
+        Ok(match (Self::there(row)?, wanted) {
             (None, _) => Stands::Missing,
             (Some(_), None) => Stands::There,
-            (Some(there), Some(wanted)) if there == *wanted => Stands::There,
-            // for a program in another place, or of another version
-            (Some(there), Some(_)) if note.of(row.change) == Some(&Noted::Made(there.clone())) => Stands::Missing,
-            (Some(_), Some(_)) => Stands::Foreign,
+            (Some(there), Some(wanted)) if there == wanted => Stands::There,
+            // of another version of azci: this user or another one had it made
+            (Some(there), Some(_)) => {
+                let made = Noted::Made(there);
+                let is_ours = note.of(row.change) == Some(&made) || self.others(row.change)?.iter().any(|(_, other)| other.of(row.change) == Some(&made));
+                if is_ours { Stands::Missing } else { Stands::Foreign }
+            }
         })
+    }
+
+    /// The profile that azci 0.2 wrote for each user. It names the azci in the home folder of the user, and every program of that user can put another one
+    /// there, so it goes. Nobody but azci wrote it when the note has its text.
+    fn end_the_old_profile(&mut self, file: &Path, note: &mut Note) -> Result<(), String> {
+        let name = format!("{PROFILE}-{}", self.uid);
+        let old = self.at(PROFILES).join(&name);
+        let shown = old.display().to_string();
+        let Some(there) = text_of(&old)? else { return Ok(()) };
+        if note.of(Change::Namespaces) != Some(&Noted::Made(there)) {
+            (self.say)(&format!("{shown} stays, and azci has no note that it made it. It gives a right to a program that others than root may be able to write: look at it"));
+            return Ok(());
+        }
+        (self.say)(&format!("{shown} goes: it gave the right to make namespaces to a program that others than root can write"));
+        if self.is_loaded(&name)? {
+            (self.run)(&["apparmor_parser".to_string(), "--remove".to_string(), shown])?;
+        }
+        remove(&old, None)?;
+        note.leave_out(Change::Namespaces);
+        put(file, &note.text())
+    }
+
+    /// The copy of azci, beside its place: judged, and said. Nothing of the machine is changed yet.
+    fn copy(&mut self, taking: &Taking) -> Result<RootsCopy, String> {
+        let place = self.at(PROGRAM);
+        let folder = Path::new(PROGRAM).parent().unwrap_or(Path::new("/"));
+        // the folder of the copy may be missing: it is made for root alone
+        let first = if place.parent().is_some_and(Path::exists) { folder } else { folder.parent().unwrap_or(folder) };
+        of_root_alone(first, Entry::Folder, self.look)?;
+        let there = own_box_program::digest(&place)?;
+        let (copy, program) = RootsCopy::beside(&place, &taking.original)?;
+        let judged = copy.judged(&taking.original, &program, taking.unsigned, there.as_deref(), &taking.ask)?;
+        (self.say)(&judged);
+        Ok(copy)
     }
 
     fn note_file(&self) -> PathBuf {
@@ -392,17 +484,21 @@ impl Machine<'_> {
         text_of(file)?.map(|text| Note::read(&text).ok_or_else(|| format!("{}: this note of azci cannot be read, so nobody knows what azci changed", file.display()))).transpose()
     }
 
-    fn make(&mut self) -> Result<(), String> {
-        // before the first change: a machine that is half ready helps nobody
-        if self.is_needed(Change::Namespaces)? {
-            of_root_alone(Path::new(self.program), self.look)?;
-        }
+    fn make(&mut self, taking: &Taking) -> Result<(), String> {
         let file = self.note_file();
         let mut note = self.note(&file)?.unwrap_or(Note { user: self.user.to_string(), changes: Vec::new() });
+        // before the first change: a machine that is half ready helps nobody
+        let mut copy = if self.is_needed(Change::Program)? { Some(self.copy(taking)?) } else { None };
         put(&file, &note.text())?;
+        self.end_the_old_profile(&file, &mut note)?;
         for change in CHANGES {
             let row = self.row(change);
-            match self.stands(&row, &note)? {
+            let wanted = match &row.holds {
+                Holds::Text(text) => Some(text.clone()),
+                Holds::Program => copy.as_ref().map(|copy| copy.sha384.clone()),
+                Holds::OfTheCommand => None,
+            };
+            match self.stands(&row, wanted.as_deref(), &note)? {
                 Stands::NotNeeded => continue,
                 Stands::Foreign => return Err(format!("{} holds what azci did not write: look at it, and take it away before you start this again", row.file.display())),
                 Stands::There => {
@@ -414,14 +510,38 @@ impl Machine<'_> {
                 }
                 Stands::Missing => {
                     (self.say)(&row.gives);
-                    note.put(change, Noted::Made(row.text.clone().unwrap_or_default()));
+                    note.put(change, Noted::Made(wanted.unwrap_or_default()));
                     put(&file, &note.text())?;
-                    if let Some(text) = &row.text {
-                        put(&row.file, text)?;
+                    match &row.holds {
+                        Holds::Text(text) => put(&row.file, text)?,
+                        Holds::Program => {
+                            if let Some(copy) = copy.take() {
+                                copy.put(&row.file)?;
+                                self.made_by_this_one(change)?;
+                            }
+                        }
+                        Holds::OfTheCommand => {}
                     }
                 }
             }
-            (self.run)(&row.make)?;
+            // before the profile gives it a right, and also when it was there
+            if change == Change::Program {
+                of_root_alone(Path::new(PROGRAM), Entry::File, self.look)?;
+            }
+            if let Some(command) = &row.make {
+                (self.run)(command)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The file of a change is another one now, and the note of this user has it: the notes of the others no longer say that azci made theirs.
+    fn made_by_this_one(&self, change: Change) -> Result<(), String> {
+        for (theirs, mut other) in self.others(change)? {
+            if matches!(other.of(change), Some(Noted::Made(_))) {
+                other.leave_out(change);
+                put(&theirs, &other.text())?;
+            }
         }
         Ok(())
     }
@@ -430,8 +550,8 @@ impl Machine<'_> {
     fn others(&self, change: Change) -> Result<Vec<(PathBuf, Note)>, String> {
         let mut all = Vec::new();
         match change {
-            Change::Namespaces | Change::Lingering => return Ok(all),
-            Change::Processors => {}
+            Change::Lingering => return Ok(all),
+            Change::Program | Change::Namespaces | Change::Processors => {}
         }
         let folder = self.at(NOTES);
         let failed = |e: io::Error| crate::fsio::io_error(&folder, &e);
@@ -448,9 +568,9 @@ impl Machine<'_> {
         Ok(all)
     }
 
-    /// Whether AppArmor holds the profile. Where nobody can say it, it is taken for held, and the command answers.
-    fn is_loaded(&self) -> Result<bool, String> {
-        let name = format!("azci-box-{} ", self.uid);
+    /// Whether AppArmor holds the profile `name`. Where nobody can say it, it is taken for held, and the command answers.
+    fn is_loaded(&self, name: &str) -> Result<bool, String> {
+        let name = format!("{name} ");
         Ok(text_of(&self.at(LOADED))?.is_none_or(|text| text.lines().any(|line| line.starts_with(&name))))
     }
 
@@ -458,8 +578,9 @@ impl Machine<'_> {
     fn take(&mut self, row: &Row) -> Result<(), String> {
         let folder = row.folder.as_deref();
         match &row.back {
+            Back::TheFile => remove(&row.file, folder),
             Back::ThenTheFile(command) => {
-                if self.is_loaded()? {
+                if self.is_loaded(PROFILE)? {
                     (self.run)(command)?;
                 }
                 remove(&row.file, folder)
@@ -477,10 +598,11 @@ impl Machine<'_> {
         let noted = self.note(&file)?;
         let was_noted = noted.is_some();
         let mut note = noted.unwrap_or(Note { user: self.user.to_string(), changes: Vec::new() });
+        self.end_the_old_profile(&file, &mut note)?;
         let mut all = Vec::new();
         for change in CHANGES.into_iter().rev() {
             let row = self.row(change);
-            let taken = match (note.of(change).cloned(), text_of(&row.file)?) {
+            let taken = match (note.of(change).cloned(), Self::there(&row)?) {
                 (None, None) => Taken::NeverMade,
                 (None, Some(_)) => match self.others(change)?.into_iter().find(|(_, other)| matches!(other.of(change), Some(Noted::Made(_)))) {
                     Some((_, other)) => Taken::NeededBy(other.user),
@@ -488,7 +610,7 @@ impl Machine<'_> {
                 },
                 (Some(_), None) => Taken::Gone,
                 (Some(Noted::Before), Some(_)) => Taken::WasBefore,
-                (Some(Noted::Made(text)), Some(there)) if row.text.is_some() && there != text => Taken::ChangedSince,
+                (Some(Noted::Made(text)), Some(there)) if row.holds != Holds::OfTheCommand && there != text => Taken::ChangedSince,
                 (Some(made @ Noted::Made(_)), Some(_)) => match self.others(change)?.into_iter().next() {
                     Some((theirs, mut other)) => {
                         other.put(change, made);
@@ -539,50 +661,76 @@ fn exit_of(all: &[(Change, Taken)]) -> u8 {
     if all.iter().any(|(_, taken)| stays(taken)) { crate::end::LEFT_OUT_EXIT } else { 0 }
 }
 
-/// The program whose jobs run in boxes.
+/// Which azci is copied to [`PROGRAM`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum For {
     /// The one that runs now.
     This,
-    /// The one at this path: root runs a copy of its own, since the user may write the file there. The path is taken as it stands, and a link on the way is
-    /// refused where the program needs a profile ([`of_root_alone`]).
+    /// The one at this path. An azci that only root can write takes a newer one from the folder of a user so, and starts nothing of it as root.
     At(PathBuf),
 }
 
 /// What the arguments ask for, if it is this: the command opens no folder of azci, since it runs as root for somebody else.
-pub fn asked(args: &[String]) -> Option<(Way, For)> {
+pub fn asked(args: &[String]) -> Option<Way> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    match words.as_slice() {
-        ["native", "box"] => Some((Way::Make, For::This)),
-        ["native", "box", "--for", path] => Some((Way::Make, For::At(PathBuf::from(path)))),
-        ["native", "box", "--undo"] => Some((Way::TakeBack, For::This)),
-        _ => None,
+    let mut rest = match words.as_slice() {
+        ["native", "box", "--undo"] => return Some(Way::TakeBack),
+        ["native", "box", rest @ ..] => rest,
+        _ => return None,
+    };
+    let (mut program, mut unsigned) = (For::This, Unsigned::Refused);
+    loop {
+        rest = match rest {
+            [] => return Some(Way::Make { program, unsigned }),
+            ["--unsigned", more @ ..] if unsigned == Unsigned::Refused => {
+                unsigned = Unsigned::Taken;
+                more
+            }
+            ["--for", path, more @ ..] if program == For::This => {
+                program = For::At(PathBuf::from(path));
+                more
+            }
+            _ => return None,
+        };
     }
 }
 
-pub fn command(way: Way, program: For) -> Result<u8, String> {
-    let own = match program {
-        For::This => std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("where this program is: {e}"))?,
-        For::At(path) if path.is_absolute() && path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_))) => path,
+/// Opens the program that is copied. What runs now is read from the running program itself: another one may lie at its path meanwhile.
+fn original(program: For, own: PathBuf) -> Result<Original, String> {
+    let (path, file) = match program {
+        For::This => {
+            let file = fs::File::open("/proc/self/exe").map_err(|e| crate::fsio::io_error(&own, &e))?;
+            (own, file)
+        }
+        For::At(path) if path.is_absolute() && path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_))) => {
+            let file = crate::own_jail::opened(&path).map_err(|why| format!("{why}. --for takes the path of the program itself, without a link on the way"))?;
+            (path, file)
+        }
         For::At(path) => return Err(format!("{}: --for takes the whole path of the program", path.display())),
     };
+    match file.metadata() {
+        Ok(meta) if meta.is_file() => Ok(Original { path, file }),
+        Ok(_) => Err(format!("{} is no file", path.display())),
+        Err(e) => Err(crate::fsio::io_error(&path, &e)),
+    }
+}
+
+pub fn command(way: Way) -> Result<u8, String> {
     if !cfg!(target_os = "linux") {
         return Err("only Linux makes these boxes".to_string());
     }
-    let words = match way {
-        Way::Make => "native box",
-        Way::TakeBack => "native box --undo",
-    };
+    let own = std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("where this program is: {e}"))?;
     if crate::native_linux::current_uid() != 0 {
-        return Err(format!("this is for the administrator of the machine: sudo {} {words}", own.display()));
+        return Err(format!("this is for the administrator of the machine: sudo {} native box{}", own.display(), way.flags()));
     }
     let user = std::env::var("SUDO_USER").ok().filter(|user| !user.is_empty() && user != "root" && !user.starts_with(['.', '-']) && user.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
     let uid = std::env::var("SUDO_UID").ok().and_then(|uid| uid.parse::<u32>().ok()).filter(|uid| *uid != 0);
     let (Some(user), Some(uid)) = (user, uid) else { return Err("start it with sudo as the user whose jobs run here: it is for that user".to_string()) };
-    let mut machine = Machine { root: Path::new("/"), user: &user, uid, program: plain(&own)?, look: &stood, patience: PATIENCE, run: &mut run, say: &mut |text| crate::say(text) };
+    let mut machine = Machine { root: Path::new("/"), user: &user, uid, look: &stood, patience: PATIENCE, run: &mut run, say: &mut |text| crate::say(text) };
     match way {
-        Way::Make => {
-            machine.make()?;
+        Way::Make { program, unsigned } => {
+            let ask = Questions { signature: &own_box_program::signature, version: &own_box_program::version };
+            machine.make(&Taking { original: original(program, own)?, unsigned, ask })?;
             crate::say("this machine is ready for the boxes of native jobs");
             Ok(0)
         }

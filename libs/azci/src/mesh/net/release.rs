@@ -395,9 +395,10 @@ pub fn program_magic_fits(head: &[u8; 4], target: &str) -> bool {
 pub fn owned_by(exe: &Path) -> Option<&'static str> {
     let resolved = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let text = resolved.to_string_lossy().replace('\\', "/");
-    const OWNERS: [(&str, &str); 13] = [
+    const OWNERS: [(&str, &str); 14] = [
         ("/usr/bin/", "the packages of the system"),
         ("/usr/sbin/", "the packages of the system"),
+        ("/usr/lib/azci/", "`sudo azci native box --for PATH`"),
         ("/usr/lib/", "the packages of the system"),
         ("/bin/", "the packages of the system"),
         ("/opt/homebrew/", "Homebrew"),
