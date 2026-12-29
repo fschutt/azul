@@ -4,7 +4,8 @@
 //! They are constants. A node that wants less refuses with a status, it does not change what a header may look like.
 
 use azlin_content::pack::HARD_MAX;
-use azlin_sync_node::HEAD_MAX;
+use azlin_links as links;
+use azlin_sync_node::{HEAD_MAX, HISTORY_PAGE_MAX, READ_PAGE_BYTES, READ_PAGE_MAX, RECORD_MAX};
 
 const KIB: u32 = 1024;
 const MIB: u64 = 1024 * 1024;
@@ -12,9 +13,9 @@ const MIB: u64 = 1024 * 1024;
 /// The most bytes of one object. Every object is a pack, so it is the longest pack that `azlin_content` makes or reads.
 pub const OBJECT_MOST: u32 = HARD_MAX.get();
 
-/// The most bytes of the signed record of a restore, which `object_get` reads too: 100,000 chains (`azlin_chain::MAX_PINNED_CHAINS`), each with its
-/// kind, its id, a number and a hash, in at most 90 bytes, and the signatures.
-pub const RESTORE_MOST: u64 = 9 * MIB;
+/// The most bytes of the answer to `object_get` for a restore: the signed record, which is the root of a tree, and the rows of the space that was asked
+/// for with their proofs.
+pub const RESTORE_MOST: u32 = 64 * KIB;
 
 /// The most names in one `delete`, and the most entries in one answer to `object_list`.
 pub const NAMES_MOST: u32 = 1000;
@@ -52,3 +53,89 @@ pub const TIME_MOST: u64 = 253_402_300_799;
 
 /// The other servers that `overloaded` names.
 pub const OTHERS_MOST: u32 = 8;
+
+/// The most bytes of the signed prices of an operator.
+pub const PRICES_MOST: u64 = 64 * KIB as u64;
+/// The most bytes of a signed document of `azlin_creds`: an entitlement, a member assertion, an attestation of a sign-on service.
+pub const DOCUMENT_MOST: u32 = 24 * KIB;
+
+/// The public keys of a device, `azlin_regbase::StrongColumns::to_bytes`. In suite 3 they have 4,291 bytes.
+pub const DEVICE_KEYS_MOST: u32 = 8 * KIB;
+/// The name of a device, sealed to its owner. The sealing alone has about 1.2 KB in suite 3.
+pub const LABEL_MOST: u32 = 4 * KIB;
+/// The pieces of evidence for one new device (`azlin_enroll::MAX_EVIDENCE`), and the most bytes of one.
+pub const EVIDENCE_PIECES_MOST: u32 = 8;
+pub const EVIDENCE_MOST: u32 = 24 * KIB;
+/// A token of Apple's or Google's push service, sealed to the push relay.
+pub const PUSH_TOKEN_MOST: u32 = 4 * KIB;
+
+/// The metadata groups in which one device can have spaces.
+pub const GROUPS_MOST: u32 = 64;
+/// The spaces in one message of a `watch`. A device with more sends several; `spaces_per_watch` of `hello` limits all of them together.
+pub const WATCHED_MOST: u32 = 1000;
+/// The parts of the list of spaces that are compared in one message.
+pub const RANGES_MOST: u32 = 256;
+/// The objects that one event names before their commit.
+pub const WRITTEN_MOST: u32 = 64;
+
+/// A stripe of an object, and so the longest shard, has at most 4 MiB.
+pub const STRIPE_MOST: u32 = 4 * 1024 * KIB;
+/// The shards of one stripe, data and parity together.
+pub const SHARDS_MOST: u32 = 32;
+/// The token of an upload that a client codes itself.
+pub const SESSION_TOKEN_MOST: u32 = KIB;
+/// The signed receipt for one shard.
+pub const RECEIPT_MOST: u64 = 8 * KIB as u64;
+
+/// The heads in one answer to `head_history`.
+pub const HEADS_MOST: u32 = HISTORY_PAGE_MAX as u32;
+/// The bytes of one record of a log, without its signatures.
+pub const RECORD_MOST: u32 = RECORD_MAX.get() as u32;
+/// The records in one answer to `log_read`.
+pub const RECORDS_MOST: u32 = READ_PAGE_MAX as u32;
+/// The bytes of such an answer: the page of `azlin_sync_node`, and what CBOR adds to 256 records.
+pub const RECORDS_BODY_MOST: u64 = READ_PAGE_BYTES.get() + 32 * KIB as u64;
+
+/// A key wrapped to somebody. In suite 3 a wrap with its signature has about 6 KB.
+pub const ENVELOPE_MOST: u32 = 8 * KIB;
+/// The wraps in one question or answer.
+pub const ENVELOPES_MOST: u32 = 1000;
+/// The signed bytes of one entry of the chain of a space (`azlin_spaces::PREIMAGE_MAX`), and of the team log (`azlin_teamlog::PREIMAGE_MAX`).
+pub const SPACE_ENTRY_MOST: u32 = 16 * KIB;
+pub const TEAM_ENTRY_MOST: u32 = 64 * KIB;
+/// The other signers of one entry, and its passkeys.
+pub const COSIGNERS_MOST: u32 = 16;
+/// The sealed names of an entry of the team log.
+pub const NAMES_SEALED_MOST: u32 = 4 * KIB;
+/// The entries in one answer to `team_log_get` or `space_chain_get`.
+pub const ENTRIES_MOST: u32 = 256;
+/// What a browser or a phone signs for a passkey (`azlin_webauthn`): two documents, and the signature.
+pub const PASSKEY_DOCUMENT_MOST: u32 = 16 * KIB;
+pub const PASSKEY_SIGNATURE_MOST: u32 = KIB;
+
+/// The objects and parts of objects that one link may read.
+pub const LINK_GRANTS_MOST: u32 = links::MAX_GRANTS as u32;
+/// The people to whom the key of one link is wrapped.
+pub const LINK_WRAPS_MOST: u32 = links::MAX_WRAPS as u32;
+/// The people, or the groups, for whom one link is.
+pub const LINK_PEOPLE_MOST: u32 = links::MAX_PEOPLE as u32;
+/// What the server keeps of a password. Nobody can guess the password from it without the server's own key.
+pub const PASSWORD_RECORD_MOST: u32 = links::OPAQUE_RECORD_MAX_LEN as u32;
+/// One message of the check of a password.
+pub const LOGIN_MOST: u64 = 4 * KIB as u64;
+pub const TITLE_MOST: u32 = links::TITLE_MAX_LEN as u32;
+pub const MESSAGE_MOST: u32 = links::MESSAGE_MAX_LEN as u32;
+/// The changes in one `link_update`: each option once.
+pub const LINK_CHANGES_MOST: u32 = 32;
+/// The links that one `link_revoke` ends, and those in one answer to `link_list`.
+pub const LINKS_MOST: u32 = 1000;
+/// The longest time that an option of a link can name: ten years, in seconds.
+pub const SPAN_MOST: u64 = 3650 * 86_400;
+
+/// The public key to which files are sealed that come in through a file request. In suite 3 it has 1,667 bytes.
+pub const REQUEST_KEY_MOST: u32 = 4 * KIB;
+
+/// The regions that keep a copy of one space.
+pub const REPLICAS_MOST: u32 = 8;
+/// One piece of the tables of an account on their way to another region.
+pub const SEGMENT_MOST: u32 = 1024 * KIB;

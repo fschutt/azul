@@ -145,8 +145,9 @@ choice! {
         1 Pack { id: PackId },
         2 Repository { name: RepositoryName },
         3 Drop { request: RequestId, drop: DropId },
-        /// The signed record of the restore with this number, `azlin_chain::RestoreRecord`. A device that reads a higher number of restores in the
-        /// answer to `head_get` asks for it, and believes the number only when the record verifies.
+        /// The signed record of the restore with this number, and what it says about this space, with the proofs that it does. A device that reads a higher
+        /// number of restores in the answer to `head_get` asks for it, and believes the number only when all of this verifies. For a number that the
+        /// cluster never announced the answer is `not_found`.
         4 Restore { number: RestoreEpoch },
     }
 }
@@ -159,7 +160,7 @@ impl Wanted {
             Wanted::Pack { .. } | Wanted::Repository { .. } | Wanted::Drop { .. } => {
                 OBJECT_MOST as u64
             }
-            Wanted::Restore { .. } => RESTORE_MOST,
+            Wanted::Restore { .. } => RESTORE_MOST as u64,
         }
     }
 }
