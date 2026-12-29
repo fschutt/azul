@@ -20,7 +20,8 @@
 //! - **An empty environment.** Each variable is set here or by the caller. A token in the environment of the azci service stays there.
 //! - **`PR_SET_NO_NEW_PRIVS`**, so a setuid program such as `sudo` gives it no rights, and only the open files 0, 1 and 2.
 //! - **File rules (Landlock).** It reads the system libraries and what `read` lists, writes what `write` lists, and can execute one file: the engine.
-//!   Opening `node.key` ends with `EACCES`.
+//!   Opening `node.key` ends with `EACCES`. Each folder is opened once: azci looks where the open folder really lies, refuses one that leads to its keys
+//!   ([`Kept`]), and makes the rule for that same open folder, so a link that a step puts there in between opens nothing more.
 //! - **A system call filter (seccomp)**, `azlin_syscalls::Who::CiEngine`. `fork`, `ptrace`, `unshare` or an `AF_PACKET` socket end with an error, and
 //!   the log of the job has a line such as "the engine was refused the system call ptrace".
 //! - **Signals to itself only.** Landlock keeps them inside from Linux 6.12 on; an older kernel gets a second filter for `tgkill`.
@@ -187,6 +188,10 @@ pub struct Reach {
     pub lock: Lock,
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
+    /// Files to read that the job names itself, for example with `--use file:./tool.webc`.
+    pub named: Vec<PathBuf>,
+    /// Where none of these paths may lead.
+    pub kept: Kept,
     pub net: Net,
     /// The folder with the unix sockets of the network inside of the job.
     pub loopback: Option<PathBuf>,
@@ -200,29 +205,72 @@ pub static OWN_FOLDERS: [(&str, &str); 3] = [("WASMER_CACHE_DIR", "cache"), ("WA
 impl Reach {
     /// No folders and no network: enough to ask the engine for its version.
     pub fn nothing(lock: Lock) -> Reach {
-        Reach { lock, read: Vec::new(), write: Vec::new(), net: Net::Closed, loopback: None, cache: None }
+        Reach { lock, read: Vec::new(), write: Vec::new(), named: Vec::new(), kept: Kept::default(), net: Net::Closed, loopback: None, cache: None }
     }
 
-    /// Refuses a folder that would give the engine what this machine keeps from its jobs. A job names files (`--use`), so the names are not trusted.
-    pub fn check(&self, kept: &[PathBuf]) -> Result<(), String> {
-        for path in self.read.iter().chain(&self.write).chain(&self.loopback).chain(&self.cache) {
+    /// Refuses a path that leads to a kept place, before any work is done for the job. The lock looks again when it makes its rules: a step that still
+    /// runs can put another folder at the path in between.
+    pub fn check(&self) -> Result<(), String> {
+        let kept = self.kept.real();
+        let of_azci = self.read.iter().chain(&self.write).chain(&self.loopback).chain(&self.cache).map(|path| (path, By::Azci));
+        for (path, by) in of_azci.chain(self.named.iter().map(|path| (path, By::TheJob))) {
             let real = path.canonicalize().map_err(|e| crate::fsio::io_error(path, &e))?;
-            if let Some(kept) = kept.iter().filter_map(|kept| kept.canonicalize().ok()).find(|kept| kept.starts_with(&real) || real.starts_with(kept)) {
-                return Err(format!("the job may not have {}: AzCI keeps {} from its jobs", path.display(), kept.display()));
-            }
+            kept.judge(path, &real, by)?;
         }
         Ok(())
     }
 }
 
-/// What no engine gets: the keys and lists of this node, and its settings.
-pub fn kept(store: &Store, node: Option<&Path>) -> Vec<PathBuf> {
-    let mut kept = vec![settings::file(store)];
-    if let Some(node) = node {
-        kept.extend(crate::landlock::machine_keys_beside(&node.join("node.key")));
-        kept.push(node.join("sign"));
+/// Who says that the engine needs a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Azci,
+    TheJob,
+}
+
+/// The places that azci keeps from its jobs. A path is refused when it leads to such a place, into one, or to a folder above one. Example: with
+/// `~/.azci/node/node.key` in the list, a job gets neither that file nor `~/.azci`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// From every engine: the keys and lists of this node, and its settings.
+    pub from_all: Vec<PathBuf>,
+    /// From the files that a job names, besides: folders of the person such as `~/.ssh`, and those of the jobs.
+    pub from_names: Vec<PathBuf>,
+}
+
+impl Kept {
+    /// The places of this machine.
+    pub fn here(store: &Store) -> Kept {
+        Kept::of(store, crate::nodehome::node_dir().ok().as_deref(), crate::nodehome::home_folder().as_deref())
     }
-    kept
+
+    pub fn of(store: &Store, node: Option<&Path>, home: Option<&Path>) -> Kept {
+        let mut from_all = vec![settings::file(store)];
+        if let Some(node) = node {
+            from_all.extend(crate::landlock::machine_keys_beside(&node.join("node.key")));
+            from_all.push(node.join("sign"));
+        }
+        let of_home = home.into_iter().flat_map(|home| [".ssh", ".config", ".gnupg", ".aws", ".docker", ".kube"].map(|name| home.join(name)));
+        Kept { from_all, from_names: of_home.chain([store.root.join("jobs")]).collect() }
+    }
+
+    /// The same places by where they really lie, links followed. One that is not there is left out.
+    fn real(&self) -> Kept {
+        let real = |places: &[PathBuf]| places.iter().filter_map(|place| place.canonicalize().ok()).collect();
+        Kept { from_all: real(&self.from_all), from_names: real(&self.from_names) }
+    }
+
+    /// Whether the engine may have `real`, the place where `path` leads. Asked of the list that [`Kept::real`] gives.
+    fn judge(&self, path: &Path, real: &Path, by: By) -> Result<(), String> {
+        let names: &[PathBuf] = match by {
+            By::Azci => &[],
+            By::TheJob => &self.from_names,
+        };
+        match self.from_all.iter().chain(names).find(|kept| kept.starts_with(real) || real.starts_with(kept)) {
+            Some(kept) => Err(format!("the job may not have {}: AzCI keeps {} from its jobs", path.display(), kept.display())),
+            None => Ok(()),
+        }
+    }
 }
 
 /// An engine that is ready to start behind its lock.

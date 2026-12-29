@@ -2,12 +2,13 @@
 
 use std::{
     ffi::CString,
+    fs::File,
     io,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::{ffi::OsStrExt, process::CommandExt},
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -17,7 +18,7 @@ use azlin_syscalls::{
     Local, Signals, Sockets, Who,
 };
 
-use super::{Lock, Net, Reach, Refusal};
+use super::{By, Lock, Net, Reach, Refusal};
 
 /// What loads the libraries of a program: the system starts it in front of an engine that is not static.
 static LOADERS: [&str; 4] = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-x86_64.so.1", "/lib/ld-musl-aarch64.so.1"];
@@ -98,41 +99,74 @@ fn begun(version: u32) -> io::Result<OwnedFd> {
     }
 }
 
-fn allow(rules: &OwnedFd, version: u32, path: &Path, wanted: u64) -> io::Result<()> {
+/// The file or folder at a path, links followed, held open without the right to read it.
+fn opened(path: &Path) -> io::Result<File> {
     let name = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: the name lives until the call returns, and the descriptor is new and nobody else's.
-    let place = unsafe {
+    unsafe {
         let fd = libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
-        if fd < 0 { return Err(io::Error::last_os_error()) } else { std::fs::File::from_raw_fd(fd) }
-    };
+        if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(File::from_raw_fd(fd)) }
+    }
+}
+
+/// Where an open file or folder really lies.
+fn lies_at(place: &File) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{}", place.as_raw_fd()))
+}
+
+/// Makes the rule for a place that is open.
+fn allow(rules: &OwnedFd, version: u32, place: &File, wanted: u64) -> io::Result<()> {
     let of_it = if place.metadata()?.is_dir() { u64::MAX } else { OF_A_FILE };
     let rule = Beneath { allowed: wanted & of_it & rights(version), parent: place.as_raw_fd() };
     // SAFETY: the call reads one rule for files (kind 1); `place` is open until it returns.
     if unsafe { libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 1u32, &raw const rule, 0u32) } != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
+/// The rules for all files of a start.
+///
+/// Each path is opened once. Where the open file lies is compared with the places that azci keeps, and the rule is made for that same open file. Example: a
+/// step that still runs moves a folder of its job away and puts a link to the folder of `node.key` there. The open file then lies in the folder of
+/// `node.key`, and the engine does not start. When the step does it after the rule was made, the rule stays with the folder that was moved, and the engine
+/// gets `EACCES` for what the link leads to.
 fn rules_of(program: &Path, version: u32, reach: &Reach) -> Result<OwnedFd, String> {
     let rules = begun(version).map_err(|e| format!("the lock of the engine: {e}"))?;
-    let of_the_job: [(&[std::path::PathBuf], u64); 4] = [(&[program.to_path_buf()], RUN), (&reach.read, READ), (&reach.write, WRITE), (reach.loopback.as_slice(), WRITE)];
-    for (paths, wanted) in of_the_job {
+    let kept = reach.kept.real();
+    let add = |path: &Path, place: io::Result<File>, wanted: u64, by: By| -> Result<(), String> {
+        let failed = |e: io::Error| format!("the lock of the engine: {}", crate::fsio::io_error(path, &e));
+        let place = place.map_err(failed)?;
+        kept.judge(path, &lies_at(&place).map_err(failed)?, by)?;
+        allow(&rules, version, &place, wanted).map_err(failed)
+    };
+    let of_azci: [(&[PathBuf], u64); 5] =
+        [(&[program.to_path_buf()], RUN), (&reach.read, READ), (&reach.write, WRITE), (reach.loopback.as_slice(), WRITE), (reach.cache.as_slice(), WRITE)];
+    for (paths, wanted) in of_azci {
         for path in paths {
-            allow(&rules, version, path, wanted).map_err(|e| format!("the lock of the engine: {}", crate::fsio::io_error(path, &e)))?;
+            add(path, opened(path), wanted, By::Azci)?;
         }
     }
-    if let Some(cache) = &reach.cache {
-        allow(&rules, version, cache, WRITE).map_err(|e| format!("the lock of the engine: {}", crate::fsio::io_error(cache, &e)))?;
+    for path in &reach.named {
+        add(path, opened(path), READ, By::TheJob)?;
     }
     for (paths, wanted) in [(LOADERS.as_slice(), RUN), (SYSTEM.as_slice(), READ), (DEVICES.as_slice(), WRITE)] {
-        for path in paths {
-            match allow(&rules, version, Path::new(path), wanted) {
-                Ok(()) => {}
+        for path in paths.iter().map(Path::new) {
+            match opened(path) {
                 // no system has all of them
                 Err(why) if why.kind() == io::ErrorKind::NotFound => {}
-                Err(why) => return Err(format!("the lock of the engine: {path}: {why}")),
+                place => add(path, place, wanted, By::Azci)?,
             }
         }
     }
     Ok(rules)
+}
+
+/// `CLOSE_RANGE_CLOEXEC`: the files stay open until the new process becomes another program.
+const AT_EXEC: u32 = 4;
+
+/// Closes every open file from the number `first` on, in the moment in which this process becomes another program. With 3 the engine keeps its input, its
+/// output and the errors, and gets none of the files that azci has open, for example the log of another job.
+fn close_the_rest(first: u32) -> io::Result<()> {
+    // SAFETY: plain numbers; the files are marked, and no memory is touched.
+    if unsafe { libc::syscall(libc::SYS_close_range, first, u32::MAX, AT_EXEC) } != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// The answering side of the lock: it makes the connections of the engine once that runs.
@@ -157,6 +191,9 @@ impl Watch {
 
 /// Puts the lock on the process that `command` starts.
 pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -> Result<Watch, String> {
+    // Asked here first, with a number that no open file has, because an error between fork and exec has no sentence. A container can have a filter of its
+    // own that does not know this call.
+    close_the_rest(u32::MAX).map_err(|e| format!("the lock of the engine: the open files of azci cannot be closed for it (close_range: {e})"))?;
     let rules = rules_of(program, version, reach)?;
     // the engine asks the DNS by itself only where no door does it
     let (sockets, internet) = match &reach.net {
@@ -169,8 +206,7 @@ pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -
     // SAFETY: the closure runs between fork and exec, takes no lock, allocates nothing and makes calls of the system only.
     unsafe {
         command.pre_exec(move || {
-            // files that somebody left open in azci: closed when the engine begins
-            libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32);
+            close_the_rest(3)?;
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
                 return Err(io::Error::last_os_error());
             }

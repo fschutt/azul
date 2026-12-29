@@ -16,9 +16,18 @@ fn a_job_does_not_get_a_folder_with_the_keys_of_the_node() {
     std::fs::write(node.join("node.key"), "k").unwrap();
     std::fs::write(node.join("owner.key"), "k").unwrap();
     std::fs::write(place.join("ci.toml"), "").unwrap();
-    let kept = kept(&Store { root: place.to_path_buf() }, Some(&node));
-    assert_eq!(kept.len(), 4);
-    let with = |read: &Path| Reach { read: vec![read.to_path_buf()], ..Reach::nothing(Lock::Off) }.check(&kept);
+    let home = place.join("home");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join("tool.webc"), "").unwrap();
+    let kept = Kept::of(&Store { root: place.to_path_buf() }, Some(&node), Some(&home));
+    assert_eq!(kept.from_all.len(), 4);
+    let with = |read: &Path| Reach { read: vec![read.to_path_buf()], kept: kept.clone(), ..Reach::nothing(Lock::Off) }.check();
+    // a file that the job names may not lie in a folder of the person or of a job either
+    let named = |file: &Path| Reach { named: vec![file.to_path_buf()], kept: kept.clone(), ..Reach::nothing(Lock::Off) }.check();
+    assert_eq!((named(&home.join("tool.webc")), with(&home.join(".ssh"))), (Ok(()), Ok(())));
+    for bad in [home.join(".ssh"), home.clone(), work.clone(), node.join("node.key")] {
+        assert!(named(&bad).unwrap_err().contains("keeps"), "{}", bad.display());
+    }
     assert_eq!(with(&work), Ok(()));
     for bad in [place.to_path_buf(), node.clone(), node.join("node.key"), node.join("sign")] {
         assert!(with(&bad).unwrap_err().contains("keeps"), "{}", bad.display());
@@ -190,6 +199,8 @@ mod inside {
             lock,
             read: vec![at("shared")],
             write: vec![at("job/work")],
+            named: Vec::new(),
+            kept: Kept { from_all: vec![at("node/node.key"), at("ci.toml")], from_names: Vec::new() },
             net: Net::Door(bed.door.local_addr().unwrap()),
             loopback: Some(at("loop")),
             cache: Some(at("job/own")),
@@ -215,6 +226,75 @@ mod inside {
         let bed = bed("in");
         let wrong: Vec<String> = tried(&bed, lock).into_iter().filter(|(name, worked)| *worked != name.starts_with("may: ")).map(|(name, worked)| format!("{name}: {worked}")).collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Reads one file from inside.
+    #[test]
+    fn the_file_inside() {
+        let Ok(file) = std::env::var(PLACE) else { return };
+        println!("GOT {}", fs::read(file).is_ok());
+    }
+
+    /// A folder of the job is swapped for a link to the folder of the keys, as a step that still runs could do it: once after the look of azci and before
+    /// the rule is made, and once after the rule was made.
+    #[test]
+    fn a_folder_that_is_swapped_for_a_link_gives_the_engine_no_key() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        let bed = bed("swap");
+        let at = |name: &str| bed.place.join(name);
+        fs::create_dir_all(at("job/tool")).unwrap();
+        let reach = |lock: Lock| Reach { named: vec![at("job/tool")], kept: Kept { from_all: vec![at("node/node.key")], from_names: Vec::new() }, ..Reach::nothing(lock) };
+        let swap = || {
+            fs::rename(at("job/tool"), at("job/moved")).unwrap();
+            std::os::unix::fs::symlink(at("node"), at("job/tool")).unwrap();
+        };
+        let start = |lock: Lock| {
+            let args = ["engine_lock::tests::inside::the_file_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
+            Start::new(&std::env::current_exe().unwrap(), &args, None, &reach(lock))
+        };
+        let got = |mut start: Start| {
+            start.command().env(PLACE, at("job/tool/node.key"));
+            let out = start.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.lines().find_map(|line| Some(line.split_once("GOT ")?.1 == "true")).unwrap_or_else(|| panic!("{text}\n{}", String::from_utf8_lossy(&out.stderr)))
+        };
+        // the rule is made for the folder of the job, and that is swapped before the engine runs
+        assert_eq!(reach(lock).check(), Ok(()));
+        let ready = start(lock).unwrap();
+        swap();
+        assert!(!got(ready));
+        // it was swapped before the rule is made
+        let why = start(lock).err().expect("the path leads to the keys now");
+        assert!(why.contains("keeps") && why.contains("node.key"), "{why}");
+        // without the lock the same program reads the key by the link
+        assert!(got(start(Lock::Off).unwrap()));
+    }
+
+    /// A machine that has no `close_range`, for example a container whose own filter does not know the call. Here a filter of the test answers ENOSYS.
+    #[test]
+    fn a_start_on_a_machine_without_close_range() {
+        if std::env::var_os(PLACE).is_none() {
+            return;
+        }
+        let call = u32::try_from(libc::SYS_close_range).unwrap();
+        // load the number of the call; is it this one? ENOSYS : open
+        let steps = [(0x20, 0, 0, 0), (0x15, 0, 1, call), (0x06, 0, 0, 0x0005_0026), (0x06, 0, 0, 0x7FFF_0000)].map(|(code, jt, jf, k)| libc::sock_filter { code, jt, jf, k });
+        let filter = libc::sock_fprog { len: 4, filter: steps.as_ptr().cast_mut() };
+        // SAFETY: the filter lives until the call returns; both calls count for this thread, and the process ends after the test.
+        unsafe {
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong), 0);
+            assert_eq!(libc::syscall(libc::SYS_seccomp, 1u32, 0u32, &raw const filter), 0, "{}", io::Error::last_os_error());
+        }
+        let start = Start::new(&std::env::current_exe().unwrap(), &["--list".to_string()], None, &Reach::nothing(Lock::with(Setting::On).unwrap()));
+        println!("GOT {}", start.err().unwrap_or_else(|| "a start".to_string()));
+    }
+
+    #[test]
+    fn an_engine_that_would_keep_the_open_files_of_azci_does_not_start() {
+        let args = ["engine_lock::tests::inside::a_start_on_a_machine_without_close_range", "--exact", "--nocapture", "--test-threads", "1"];
+        let out = Command::new(std::env::current_exe().unwrap()).args(args).env(PLACE, "x").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(text.contains("GOT the lock of the engine: the open files of azci cannot be closed for it"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// Which sockets for the internet the program inside gets.

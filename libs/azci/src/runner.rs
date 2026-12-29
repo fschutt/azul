@@ -21,7 +21,7 @@ use crate::{
     end::Full,
     engine::Runtime,
     engine_cache::{self, Prepared},
-    engine_lock::{self, Lock, Net, Reach, Running, Start},
+    engine_lock::{Kept, Lock, Net, Reach, Running, Start},
     github, guest_ca,
     clock::now_ms,
     host_panic,
@@ -369,11 +369,10 @@ struct Asks<'a> {
 /// What of this machine the engine needs for a run: the folders that [`wasmer_args`] mounts, the files that it names, and where the job may connect to.
 fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
     let Asks { lock, spec, base, work, via, own, shared } = *asks;
-    let mut reach = Reach { cache: Some(own.to_path_buf()), ..Reach::nothing(lock) };
+    let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store), ..Reach::nothing(lock) };
     reach.read.extend(shared.filter(|shared| shared.exists()).map(Path::to_path_buf));
     reach.read.extend(base.map(|base| base.folder.clone()));
     let mut from_registry = base.is_none();
-    let nobodys = private_folders(store);
     for package in &spec.packages {
         if registry_name(package) {
             from_registry = true;
@@ -382,10 +381,7 @@ fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
         let file = Path::new(package.strip_prefix("file:").unwrap_or(package));
         // the engine says that there is no such package
         let Ok(real) = file.canonicalize() else { continue };
-        if let Some(folder) = nobodys.iter().filter_map(|folder| folder.canonicalize().ok()).find(|folder| real.starts_with(folder) || folder.starts_with(&real)) {
-            return Err(format!("the job names the package {package}, and AzCI keeps {} from its jobs", folder.display()));
-        }
-        reach.read.push(real);
+        reach.named.push(real);
     }
     if let Some(trust) = &spec.trust {
         if trust.read_only { &mut reach.read } else { &mut reach.write }.push(trust.folder.clone());
@@ -408,15 +404,8 @@ fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
     if from_registry && via.is_some() {
         return Err("a job with a door takes no package of the registry of Wasmer: the engine would have to go past the door".to_string());
     }
-    reach.check(&engine_lock::kept(store, crate::nodehome::node_dir().ok().as_deref()))?;
+    reach.check()?;
     Ok(reach)
-}
-
-/// Folders of this user that no job may name as a package.
-fn private_folders(store: &Store) -> Vec<PathBuf> {
-    let home = crate::nodehome::home_folder();
-    let of_home = home.iter().flat_map(|home| [".ssh", ".config", ".gnupg", ".aws", ".docker", ".kube"].map(|name| home.join(name)));
-    of_home.chain([store.root.join("jobs")]).collect()
 }
 
 /// The top folder of the git checkout we are in.
