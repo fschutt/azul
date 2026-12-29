@@ -331,18 +331,18 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
     });
     let preparing = Preparing(crate::terminal::plain(&["bash".to_string(), "coreutils".to_string()].into_iter().chain(names).collect::<Vec<_>>().join(", ")));
     let lock = Lock::of(store).map_err(Unready::Failed)?;
-    let shared = engine_cache::shared(engine);
+    let shared = engine_cache::shared(store, engine).map_err(Unready::Failed)?;
     let run = |spec: &Spec| -> Result<Prepared, Unready> {
         let own = Prepared::new(store).map_err(Unready::Failed)?;
-        engine_cache::open(&own.folder, shared.as_deref()).map_err(Unready::Failed)?;
+        engine_cache::open(&own.folder, &shared).map_err(Unready::Failed)?;
         let args = wasmer_args(None, spec, base.as_ref());
-        let reach = reach_of(store, &Asks { lock, spec, base: base.as_ref(), work: None, via: None, own: &own.folder, shared: shared.as_deref() }).map_err(Unready::Failed)?;
+        let reach = reach_of(store, &Asks { lock, spec, base: base.as_ref(), work: None, via: None, own: &own.folder, shared: &shared }).map_err(Unready::Failed)?;
         run_engine(&|| engine.command(&args, &reach), &format!("prepare-{}", std::process::id()), limit_mb, &preparing).map(|_| own)
     };
     // the base is signed: what the engine makes of it is for all jobs
     let made = run(&Spec { packages: Vec::new(), ..spec.clone() })?;
-    if let (Some(shared), Some(_)) = (&shared, &base) {
-        engine_cache::adopt(&made.folder, shared).map_err(Unready::Failed)?;
+    if base.is_some() {
+        engine_cache::adopt(&made.folder, &shared).map_err(Unready::Failed)?;
     }
     // the packages of the job are the code of others: whether they run is seen here, and what the engine makes of them goes
     if spec.packages.is_empty() { Ok(()) } else { run(&spec).map(|_| ()) }
@@ -357,14 +357,14 @@ struct Asks<'a> {
     via: Option<&'a crate::door_guest::Via>,
     /// The folder of the engine for this job, and the one with the modules that all jobs share.
     own: &'a Path,
-    shared: Option<&'a Path>,
+    shared: &'a Path,
 }
 
 /// What of this machine the engine needs for a run: the folders that [`wasmer_args`] mounts, the files that it names, and where the job may connect to.
 fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
     let Asks { lock, spec, base, work, via, own, shared } = *asks;
     let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store)?, ..Reach::nothing(lock) };
-    reach.read.extend(shared.filter(|shared| shared.exists()).map(Path::to_path_buf));
+    reach.read.extend(shared.exists().then(|| shared.to_path_buf()));
     reach.read.extend(base.map(|base| base.folder.clone()));
     let mut from_registry = base.is_none();
     for package in &spec.packages {
@@ -744,7 +744,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let blanks = secrets::Blanks::searching(hidden.clone(), of_a_workflow.then(|| job.dir.join(secrets::BLANKED_FILE)), other, job.dir.join(secrets::FOUND_FILE));
     // a program of this machine needs no engine, and none is fetched for it
     let native = crate::native_linux::is_step(&job.spec().command) || crate::own_lane::is_command(job);
-    let engine = if native { Err("a native job has no engine".to_string()) } else { find_wasmer(store) }.and_then(|wasmer| crate::engine::select_for(job.spec().engine, &job.spec().tools, wasmer, store));
+    let engine = if native { Err("a native job has no engine".to_string()) } else { find_wasmer(store) }.and_then(|wasmer| crate::engine::select_for(job.spec().engine, &job.spec().tools, wasmer));
     // the numbers of the job: a ring in its folder, unless the owner of the machine turned them off
     let config = metrics::Config::load(&store.root, Some(&job.work()), std::env::var("AZCI_METRICS").ok().as_deref());
     let program = metrics::program_name(&job.spec().command, &hidden);
@@ -801,7 +801,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         let mut spec = read?;
         let values = values?;
         // the Wasmer of the tool store is the default and is not named; any other engine is named
-        if engine.cache_dir().is_some() {
+        if engine.keeps_stored() {
             eprintln!("tools: this job runs on the Wasmer inside AzCI ({})", engine.program().display());
         } else if crate::engine::Choice::in_effect() == crate::engine::Choice::Embedded && crate::engine::needs_napi(&spec.tools) {
             eprintln!("tools: node needs N-API, so this job runs on the Wasmer of the tool store and not on the one inside AzCI");
@@ -828,7 +828,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 continue;
             }
             if used.name == "node" && !engine.has("napi")? {
-                if engine.cache_dir().is_some() {
+                if engine.keeps_stored() {
                     return Err("node needs N-API, and the Wasmer inside AzCI has none: without AZCI_ENGINE=embedded this job runs on the Wasmer of the tool store".to_string());
                 }
                 return Err("node needs a Wasmer with N-API, and the one of this machine is built without it: run the job on x86-64 Linux, or name node-quickjs as its tool".to_string());
@@ -847,8 +847,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             eprintln!("azci: {warning}");
         }
         engine_cache::fill(store, &*engine, spec.engine, lock, &spec.tools, &mut |line| eprintln!("tools: {line}"));
-        let shared = engine_cache::shared(&*engine);
-        engine_cache::open(&own, shared.as_deref())?;
+        let shared = engine_cache::shared(store, &*engine)?;
+        engine_cache::open(&own, &shared)?;
         let read_only = engine.patch_set(store).is_some() || engine.has("volume-ro").unwrap_or(false);
         spec.trust = Some(guest_ca::trust(store, &spec.tools, &job.dir, via.as_ref().map(|via| via.authority.as_str()), read_only)?);
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
@@ -869,7 +869,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         let errors = errors.map_err(|e| e.to_string())?;
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
         let work = job.work();
-        let reach = reach_of(store, &Asks { lock, spec: &spec, base: base.as_ref(), work: Some(&work), via: via.as_ref(), own: &own, shared: shared.as_deref() })?;
+        let reach = reach_of(store, &Asks { lock, spec: &spec, base: base.as_ref(), work: Some(&work), via: via.as_ref(), own: &own, shared: &shared })?;
         // the tag of this run, in the environment of the engine only: the guest gets its variables as --env words
         let tagged = host_panic::Watch::new()?;
         watch = Some(tagged.clone());

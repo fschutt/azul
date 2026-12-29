@@ -38,11 +38,6 @@ pub trait Runtime {
     fn keeps_stored(&self) -> bool {
         false
     }
-    /// The folder in which the engine keeps its compiled modules, when it has one of its own. `None`: the one of Wasmer
-    /// (`WASMER_CACHE_DIR`, `WASMER_DIR`, the home folder).
-    fn cache_dir(&self) -> Option<PathBuf> {
-        None
-    }
 }
 
 /// The `wasmer` command line, started as a child process for each run.
@@ -163,9 +158,9 @@ impl Choice {
 
 /// The engine for a job on `backend`. `wasmer` is the binary of the tool store, which stays the engine of everything the embedded one
 /// cannot run: an LLVM or a V8 job. A choice of `embedded` that this build cannot serve is an error, never a silent fall back.
-pub fn select(choice: Choice, backend: Backend, wasmer: PathBuf, store: &Store) -> Result<Box<dyn Runtime>, String> {
+pub fn select(choice: Choice, backend: Backend, wasmer: PathBuf) -> Result<Box<dyn Runtime>, String> {
     if choice == Choice::Embedded {
-        let engine = WasmerEmbedded::new(store)?;
+        let engine = WasmerEmbedded::new()?;
         if matches!(backend, Backend::Cranelift | Backend::Singlepass) {
             return Ok(Box::new(engine));
         }
@@ -178,8 +173,8 @@ pub fn select(choice: Choice, backend: Backend, wasmer: PathBuf, store: &Store) 
 }
 
 /// [`select`] with the choice in `AZCI_ENGINE`.
-pub fn select_from_env(backend: Backend, wasmer: PathBuf, store: &Store) -> Result<Box<dyn Runtime>, String> {
-    select(Choice::parse(asked().as_deref())?, backend, wasmer, store)
+pub fn select_from_env(backend: Backend, wasmer: PathBuf) -> Result<Box<dyn Runtime>, String> {
+    select(Choice::parse(asked().as_deref())?, backend, wasmer)
 }
 
 /// Whether a job with these tools needs an engine with N-API: node is one, and npm, npx and yarn come with it.
@@ -197,8 +192,8 @@ fn choice_for(named: Option<&str>, default: Choice, tools: &[Used]) -> Result<Ch
 }
 
 /// [`select_from_env`] for a job with these tools.
-pub fn select_for(backend: Backend, tools: &[Used], wasmer: PathBuf, store: &Store) -> Result<Box<dyn Runtime>, String> {
-    select(choice_for(asked().as_deref(), DEFAULT, tools)?, backend, wasmer, store)
+pub fn select_for(backend: Backend, tools: &[Used], wasmer: PathBuf) -> Result<Box<dyn Runtime>, String> {
+    select(choice_for(asked().as_deref(), DEFAULT, tools)?, backend, wasmer)
 }
 
 #[cfg(test)]
