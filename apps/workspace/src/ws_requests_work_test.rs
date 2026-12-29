@@ -150,6 +150,10 @@ impl Bench {
     /// A page of `owner`, packaged from a folder as AzDrive does it.
     fn page(&self, owner: &OwnerKeys, version: u64, more: &str, body: &str) -> PathBuf {
         let folder = self.dir.path().join(format!("site-{version}"));
+        // start with an empty folder: packing an earlier page of the same version has left an azproxy.json in it
+        if folder.exists() {
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("sdt.toml"), format!("format = 2\n\n[site]\nname = \"Shop\"\nhosts = [\"{HOST}\"]\nkind = \"static\"\n{more}")).unwrap();
         std::fs::write(folder.join("index.html"), body).unwrap();

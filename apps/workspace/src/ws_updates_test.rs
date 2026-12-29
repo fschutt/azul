@@ -101,6 +101,8 @@ fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
     // whoever has only this one still gets to the install of the others, on the Overview too
     assert!(!crate::any_app(&m), "it does not count as an app of the computer");
     assert!(has_id(&dom, "workspace-install-start"));
+    // a new user is first asked what the workspace is for: answer it with "office", so that the pages are shown
+    m.ws.workspace.wants = azworkspace_core::wants::Wants::of(&[azworkspace_core::wants::Want::Office]);
     // this build can fetch nothing and no package manager is here: the Overview does not start with a way that ends at a grey button
     assert_eq!(crate::install_way(&m), crate::InstallWay::Blocked("azworkspace-ready-no-key"));
     let overview = crate::ws_overview::page(&m, &RefAny::new(0u8), &[]);
