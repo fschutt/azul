@@ -158,20 +158,20 @@ impl<S: Store> Behind for Verbs<S> {
         let said = match question {
             Question::Hello(ask) => return inner.hello_and_after(guest, ask, body, out).await,
             Question::Ping(_) => inner.ping(),
-            Question::Map(ask) => inner.map(guest, ask),
+            Question::MapGet(ask) => inner.map(guest, ask),
             Question::PackPut(ask) => inner.pack_put(guest, ask, body).await,
             Question::PackCommit(ask) => inner.pack_commit(guest, ask).await,
             Question::ObjectGet(ask) => inner.object_get(guest, ask).await,
-            Question::Delete(ask) => inner.delete(guest, ask, body).await,
-            Question::Cancel(ask) => inner.cancel(guest, ask).await,
+            Question::ObjectDelete(ask) => inner.delete(guest, ask, body).await,
+            Question::PackCancel(ask) => inner.cancel(guest, ask).await,
             Question::ObjectList(ask) => inner.object_list(guest, ask).await,
             Question::HeadGet(ask) => inner.head_get(guest, ask).await,
-            Question::HeadCas(ask) => inner.head_cas(guest, ask, body).await,
+            Question::HeadSet(ask) => inner.head_set(guest, ask, body).await,
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
-            Question::Prices(_)
-            | Question::Refresh(_)
+            Question::PriceList(_)
+            | Question::SessionRefresh(_)
             | Question::Watch(_)
-            | Question::Lockdown(_)
+            | Question::AccountLockdown(_)
             | Question::DeviceEnrollBegin(_)
             | Question::DeviceEnrollFinish(_)
             | Question::DeviceRemove(_)
@@ -179,25 +179,25 @@ impl<S: Store> Behind for Verbs<S> {
             | Question::PushRegister(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
-            | Question::Locate(_)
-            | Question::HeadHistory(_)
+            | Question::ObjectLocate(_)
+            | Question::HeadList(_)
             | Question::RestoreAsOf(_)
-            | Question::SpaceKeysGet(_)
+            | Question::SpaceKeyGet(_)
             | Question::SpaceCreate(_)
-            | Question::SpaceRekey(_)
+            | Question::SpaceKeyRotate(_)
             | Question::LogAppend(_)
-            | Question::LogRead(_)
+            | Question::LogGet(_)
             | Question::RetentionSet(_)
             | Question::SpaceChainGet(_)
-            | Question::SpaceHistory(_)
+            | Question::SpaceHistorySet(_)
             | Question::LinkCreate(_)
             | Question::LinkUpdate(_)
             | Question::LinkRevoke(_)
             | Question::LinkList(_)
             | Question::LinkResolve(_)
             | Question::LinkLogin(_)
-            | Question::GrantAdd(_)
-            | Question::GrantRemove(_)
+            | Question::GrantSet(_)
+            | Question::GrantRevoke(_)
             | Question::RequestCreate(_)
             | Question::RequestUpload(_)
             | Question::RequestRevoke(_)
@@ -205,12 +205,12 @@ impl<S: Store> Behind for Verbs<S> {
             | Question::TeamLogAppend(_)
             | Question::TeamLogGet(_)
             | Question::EntitlementPut(_)
-            | Question::AuditConfig(_)
-            | Question::IsMember(_)
-            | Question::Verify(_)
+            | Question::AuditGet(_)
+            | Question::MemberGet(_)
+            | Question::ObjectVerify(_)
             | Question::LockSet(_)
             | Question::LockGet(_)
-            | Question::LegalHold(_)
+            | Question::HoldSet(_)
             | Question::ReplicateStream(_)
             | Question::ReplicaStatus(_)
             | Question::SpacePromote(_) => Err(Refused::NotBuilt),

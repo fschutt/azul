@@ -1,4 +1,4 @@
-//! Whether objects are safe, and for how long nobody can delete them: `verify`, `lock_set`, `lock_get`, `legal_hold`.
+//! Whether objects are safe, and for how long nobody can delete them: `object_verify`, `lock_set`, `lock_get`, `hold_set`.
 
 use azlin_contract::native::Verb;
 use azlin_regbase::{LeaderTime, SpaceId};
@@ -13,18 +13,18 @@ use crate::{
     values::{Days, List, Setting, ShardCount, Told, WhyNotKnown},
 };
 
-// ---- verify ----
+// ---- object_verify ----
 
 header! {
-    /// Asks whether objects are whole. The body is a [`VerifyBody`].
-    Verify {
+    /// Asks whether objects are whole. The body is a [`ObjectVerifyBody`].
+    ObjectVerify {
         1 must space: SpaceId,
     }
 }
 
 header! {
-    /// The body of `verify`.
-    VerifyBody {
+    /// The body of `object_verify`.
+    ObjectVerifyBody {
         1 must names: List<ObjectName, 1, NAMES_MOST>,
     }
 }
@@ -47,11 +47,11 @@ choice! {
 
 header! {
     /// The body is a [`Healths`].
-    VerifyAnswer {}
+    ObjectVerifyAnswer {}
 }
 
 header! {
-    /// The body of the answer to `verify`: one outcome for each name, in the order of the question.
+    /// The body of the answer to `object_verify`: one outcome for each name, in the order of the question.
     Healths {
         1 must outcomes: List<ObjectHealth, 1, NAMES_MOST>,
     }
@@ -65,7 +65,7 @@ impl Healths {
     /// Another number of outcomes than names. Nobody knows then which belongs to which.
     pub fn pairs<'a>(
         &'a self,
-        asked: &'a VerifyBody,
+        asked: &'a ObjectVerifyBody,
     ) -> Result<Vec<(&'a ObjectName, &'a ObjectHealth)>, Bad> {
         let (names, outcomes) = (asked.names.as_slice(), self.outcomes.as_slice());
         if names.len() == outcomes.len() {
@@ -76,16 +76,16 @@ impl Healths {
     }
 }
 
-impl Ask for Verify {
-    const VERB: Verb = Verb::Verify;
-    type Answer = VerifyAnswer;
+impl Ask for ObjectVerify {
+    const VERB: Verb = Verb::ObjectVerify;
+    type Answer = ObjectVerifyAnswer;
 
     fn body(&self) -> BodyLength {
-        BodyLength::UpTo(VerifyBody::MOST)
+        BodyLength::UpTo(ObjectVerifyBody::MOST)
     }
 }
 
-impl Answer for VerifyAnswer {
+impl Answer for ObjectVerifyAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(Healths::MOST)
     }
@@ -176,7 +176,7 @@ impl Ask for LockGet {
 
 impl Answer for LockGetAnswer {}
 
-// ---- legal_hold ----
+// ---- hold_set ----
 
 words! {
     Hold {
@@ -187,7 +187,7 @@ words! {
 
 header! {
     /// Keeps everything as it is, for a court or an authority, until somebody lifts it.
-    LegalHold {
+    HoldSet {
         1 must space: SpaceId,
         2 must on: HeldThing,
         3 must hold: Hold,
@@ -203,14 +203,14 @@ words! {
 }
 
 header! {
-    LegalHoldAnswer {
+    HoldSetAnswer {
         1 must outcome: HoldChanged,
     }
 }
 
-impl Ask for LegalHold {
-    const VERB: Verb = Verb::LegalHold;
-    type Answer = LegalHoldAnswer;
+impl Ask for HoldSet {
+    const VERB: Verb = Verb::HoldSet;
+    type Answer = HoldSetAnswer;
 }
 
-impl Answer for LegalHoldAnswer {}
+impl Answer for HoldSetAnswer {}

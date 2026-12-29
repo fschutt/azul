@@ -6,17 +6,17 @@
 //! to the leader, or send the client away for a while. The plan's rules, in the order the function applies them:
 //!
 //! - **Rows that never change.** "Object rows and their stripe lists never change after their commit (a new version
-//!   is a new row), so any voter or learner that has applied the commit answers `object_get` and `locate`." A row the
+//!   is a new row), so any voter or learner that has applied the commit answers `object_get` and `object_locate`." A row the
 //!   replica has is served, however far behind the replica is. `head_get` "may come from any replica too: a device
 //!   refuses a head older than one it has seen (5.13), so a stale answer costs a retry, never a rollback". The same
-//!   holds for the two other append-only reads, `head_history` and `log_read` (drift X-DELTA-W1S34A-3).
+//!   holds for the two other append-only reads, `head_list` and `log_get` (drift X-DELTA-W1S34A-3).
 //! - **A row the replica does not have.** "A replica that has not applied it yet answers `lagging`, and the client
 //!   asks the leader." But a replica that has not applied a commit cannot tell "the row does not exist" from "I have
 //!   not applied it" (drift D-16): it proves absence from the `min_index` the client sends (the log index of the
 //!   commit answer it reads after) or, without one, from the heartbeat (heard the leader recently, at most a few
 //!   entries behind). No proof: `lagging`.
-//! - **Only the leader answers what must be exact.** "Only writes go to the leader: sessions, commits, `head_cas`,
-//!   refresh, appends, team-log entries." So does `verify` (durability evidence that a stale replica may not give).
+//! - **Only the leader answers what must be exact.** "Only writes go to the leader: sessions, commits, `head_set`,
+//!   refresh, appends, team-log entries." So does `object_verify` (durability evidence that a stale replica may not give).
 //! - **Revocation.** "A revoked device gets no answer once the lag bound has passed" (12 E7): the access check of a
 //!   replica that is not provably current is forwarded to the leader instead of answered.
 //! - **Without a majority, read-only.** "A side of a network split that holds no majority cannot write [...] Its nodes
@@ -26,7 +26,7 @@
 //! "The leader holds no device connections: `watch` streams end on every node (5.13)": the function has no parameter
 //! for a device or a stream, and the signature is pinned by a test.
 //!
-//! Caller: S6's verb handlers (`object_get`, `locate`, `head_get`, `head_history`, `log_read`, `verify` on a replica),
+//! Caller: S6's verb handlers (`object_get`, `object_locate`, `head_get`, `head_list`, `log_get`, `object_verify` on a replica),
 //! the node's access check before any answer (S34-int), and the write path's redirect to the leader.
 
 use azlin_proto::units::Millis;
@@ -47,20 +47,20 @@ pub const DEFAULT_MAX_ENTRIES_BEHIND: u32 = 1_000;
 pub enum ReadKind {
     /// `object_get`: an object row and its stripe list.
     ObjectGet,
-    /// `locate`: where the stripes of an object are.
-    Locate,
+    /// `object_locate`: where the stripes of an object are.
+    ObjectLocate,
     /// `head_get`: a space's head.
     HeadGet,
-    /// `head_history`: a space's head history.
-    HeadHistory,
-    /// `log_read`: an append log's records.
-    LogRead,
-    /// `verify`: durability evidence, which only the leader may give.
-    Verify,
+    /// `head_list`: a space's head history.
+    HeadList,
+    /// `log_get`: an append log's records.
+    LogGet,
+    /// `object_verify`: durability evidence, which only the leader may give.
+    ObjectVerify,
     /// An access check on revocation-sensitive state: is this device still valid, is the account locked. A replica
     /// that answers requests makes one for each, before the read itself.
     RegistryCheck,
-    /// Everything else: sessions, commits, `head_cas`, refresh, appends, team-log entries, and every read the plan does
+    /// Everything else: sessions, commits, `head_set`, refresh, appends, team-log entries, and every read the plan does
     /// not release to replicas. Only the leader answers (drift X-DELTA-W1S34A-3).
     Write,
 }
@@ -273,11 +273,11 @@ pub fn replica_decision(
     match kind {
         ReadKind::Write => write(r),
         ReadKind::RegistryCheck => access_check(min_index, r, p, now),
-        ReadKind::Verify => leader_read(found, min_index, r, p, now),
+        ReadKind::ObjectVerify => leader_read(found, min_index, r, p, now),
         ReadKind::ObjectGet
-        | ReadKind::Locate
+        | ReadKind::ObjectLocate
         | ReadKind::HeadGet
-        | ReadKind::HeadHistory
-        | ReadKind::LogRead => replica_read(found, min_index, r, p, now),
+        | ReadKind::HeadList
+        | ReadKind::LogGet => replica_read(found, min_index, r, p, now),
     }
 }

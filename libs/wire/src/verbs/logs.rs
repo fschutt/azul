@@ -1,4 +1,4 @@
-//! The logs inside a space, for small things that come often, such as the messages of a conversation: `log_append`, `log_read`.
+//! The logs inside a space, for small things that come often, such as the messages of a conversation: `log_append`, `log_get`.
 //!
 //! The metadata group numbers the records. A device that reads them all into a pack says so in `pack_commit` ([`crate::verbs::Covers`]), and the
 //! records are gone from the group.
@@ -54,11 +54,11 @@ impl Ask for LogAppend {
 
 impl Answer for LogAppendAnswer {}
 
-// ---- log_read ----
+// ---- log_get ----
 
 header! {
     /// Reads a log. A log that nobody has written to has no records, and that is no error.
-    LogRead {
+    LogGet {
         1 must space: SpaceId,
         2 must log: LogName,
         3 must from: RecordNumber,
@@ -78,7 +78,7 @@ choice! {
 }
 
 header! {
-    LogReadAnswer {
+    LogGetAnswer {
         1 must page: LogPage,
     }
 }
@@ -93,18 +93,18 @@ header! {
 }
 
 header! {
-    /// The body of the answer to `log_read`.
+    /// The body of the answer to `log_get`.
     Records {
         1 must records: List<LoggedRecord, 0, RECORDS_MOST>,
     }
 }
 
-impl Ask for LogRead {
-    const VERB: Verb = Verb::LogRead;
-    type Answer = LogReadAnswer;
+impl Ask for LogGet {
+    const VERB: Verb = Verb::LogGet;
+    type Answer = LogGetAnswer;
 }
 
-impl Answer for LogReadAnswer {
+impl Answer for LogGetAnswer {
     fn body(&self) -> BodyLength {
         match self.page {
             LogPage::Records { .. } => BodyLength::UpTo(RECORDS_BODY_MOST),

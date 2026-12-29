@@ -188,7 +188,7 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     );
     assert_eq!(RETRY_ATTEMPTS, 5);
     let reads_at = flat
-        .find("For the others (`head_cas`")
+        .find("For the others (`head_set`")
         .expect("the verbs whose write is read before it is repeated");
     let reads = &flat[reads_at..];
     let reads = &reads[..reads.find(')').expect("the end of the list")];

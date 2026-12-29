@@ -1,4 +1,4 @@
-//! The session: `hello`, `ping`, `map`, `prices`, `refresh`.
+//! The session: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`.
 
 use azlin_contract::native::{LimitId, LimitValue, Verb};
 use azlin_regbase::{Challenge, ClientVersion, Features, LeaderTime, LogIndex, SmallText};
@@ -233,11 +233,11 @@ impl Ask for Ping {
 
 impl Answer for PingAnswer {}
 
-// ---- map ----
+// ---- map_get ----
 
 header! {
     /// Asks for the signed map of the cluster.
-    Map {
+    MapGet {
         1 must has: HasMap,
     }
 }
@@ -256,19 +256,19 @@ words! {
 }
 
 header! {
-    MapAnswer {
+    MapGetAnswer {
         /// The number of the map that this node goes by.
         1 must epoch: MapEpoch,
         2 must body: MapBody,
     }
 }
 
-impl Ask for Map {
-    const VERB: Verb = Verb::Map;
-    type Answer = MapAnswer;
+impl Ask for MapGet {
+    const VERB: Verb = Verb::MapGet;
+    type Answer = MapGetAnswer;
 }
 
-impl Answer for MapAnswer {
+impl Answer for MapGetAnswer {
     fn body(&self) -> BodyLength {
         match self.body {
             MapBody::Same => BodyLength::None,
@@ -277,11 +277,11 @@ impl Answer for MapAnswer {
     }
 }
 
-// ---- prices ----
+// ---- price_list ----
 
 header! {
     /// Asks what an account costs here. Everybody may ask, before he has one.
-    Prices {}
+    PriceList {}
 }
 
 words! {
@@ -298,7 +298,7 @@ words! {
 
 choice! {
     #[derive(Copy)]
-    PriceList {
+    PriceTable {
         /// The operator has not signed one. This is not "it costs nothing".
         1 None,
         /// The body is the list, signed by the operator.
@@ -307,50 +307,50 @@ choice! {
 }
 
 header! {
-    PricesAnswer {
+    PriceListAnswer {
         /// The signed settings of the cluster say the same. A client that is about to pay reads it there.
         1 must sign_up: SignUp,
-        2 must list: PriceList,
+        2 must list: PriceTable,
     }
 }
 
-impl Ask for Prices {
-    const VERB: Verb = Verb::Prices;
-    type Answer = PricesAnswer;
+impl Ask for PriceList {
+    const VERB: Verb = Verb::PriceList;
+    type Answer = PriceListAnswer;
 }
 
-impl Answer for PricesAnswer {
+impl Answer for PriceListAnswer {
     fn body(&self) -> BodyLength {
         match self.list {
-            PriceList::None => BodyLength::None,
-            PriceList::Signed { .. } => BodyLength::UpTo(PRICES_MOST),
+            PriceTable::None => BodyLength::None,
+            PriceTable::Signed { .. } => BodyLength::UpTo(PRICES_MOST),
         }
     }
 }
 
-// ---- refresh ----
+// ---- session_refresh ----
 
 header! {
     /// Asks for a new credential. The body is an `azlin_creds::RefreshRequest`.
-    Refresh {}
+    SessionRefresh {}
 }
 
 header! {
     /// The new credential. The body is an `azlin_creds::RefreshAnswerWire`. A refresh that is refused has the same body beside the status
     /// `forbidden`, see [`crate::refuse::WhyForbidden::Refresh`].
-    RefreshAnswer {}
+    SessionRefreshAnswer {}
 }
 
-impl Ask for Refresh {
-    const VERB: Verb = Verb::Refresh;
-    type Answer = RefreshAnswer;
+impl Ask for SessionRefresh {
+    const VERB: Verb = Verb::SessionRefresh;
+    type Answer = SessionRefreshAnswer;
 
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(REFRESH_BODY_MOST)
     }
 }
 
-impl Answer for RefreshAnswer {
+impl Answer for SessionRefreshAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(REFRESH_ANSWER_MOST)
     }

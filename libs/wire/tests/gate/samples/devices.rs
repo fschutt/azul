@@ -73,10 +73,10 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.ask(Lockdown {});
-    rows.answer::<Lockdown>(
+    rows.ask(AccountLockdown {});
+    rows.answer::<AccountLockdown>(
         "",
-        &LockdownAnswer {
+        &AccountLockdownAnswer {
             revoked: Amount::of(4),
         },
     );

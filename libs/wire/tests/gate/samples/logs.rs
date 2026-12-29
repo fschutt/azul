@@ -27,28 +27,28 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.ask(LogRead {
+    rows.ask(LogGet {
         space: space(),
         log: log(),
         from: number(41),
         most: RecordCount::new(256).unwrap(),
     });
-    rows.answer::<LogRead>(
+    rows.answer::<LogGet>(
         "",
-        &LogReadAnswer {
+        &LogGetAnswer {
             page: LogPage::Records { rest: Rest::End },
         },
     );
-    rows.answer::<LogRead>(
+    rows.answer::<LogGet>(
         " when they lie in packs",
-        &LogReadAnswer {
+        &LogGetAnswer {
             page: LogPage::InPacks {
                 through: number(40),
             },
         },
     );
     rows.add(
-        "log_read",
+        "log_get",
         "body of the answer",
         &Records {
             records: list(vec![LoggedRecord {

@@ -148,11 +148,11 @@ async fn a_commit_whose_answer_got_lost_counts_once() {
 }
 
 async fn cancelled(bed: &Bed, guest: &Guest, upload: UploadId) -> Cancelled {
-    let got = bed.ask(guest, Cancel { upload }, b"").await;
-    got.done::<CancelAnswer>().outcome
+    let got = bed.ask(guest, PackCancel { upload }, b"").await;
+    got.done::<PackCancelAnswer>().outcome
 }
 
-/// RED when `cancel` says "gone" of something that is there, or the other way round.
+/// RED when `pack_cancel` says "gone" of something that is there, or the other way round.
 #[tokio::test]
 async fn cancel_says_what_became_of_an_upload() {
     let bed = Bed::new();
@@ -202,7 +202,7 @@ async fn a_cancel_without_an_answer_is_asked_again() {
     bed.desk.around().fault = Some(Fault::LostAfter("Commit"));
     bed.ask(&alice, ask, b"").await;
     bed.desk.around().fault = Some(Fault::LostBefore("SessionAbort"));
-    let got = bed.ask(&alice, Cancel { upload }, b"").await;
+    let got = bed.ask(&alice, PackCancel { upload }, b"").await;
     assert_eq!(got.status(), Status::RetryAfter);
     assert_eq!(cancelled(&bed, &alice, upload).await, Cancelled::Committed);
 }

@@ -123,11 +123,11 @@ macro_rules! verbs {
 verbs! {
     Hello = 0x0001, "hello", Session;
     Ping = 0x0002, "ping", Session;
-    Map = 0x0003, "map", Session;
-    Prices = 0x0004, "prices", Session;
-    Refresh = 0x0005, "refresh", Session;
+    MapGet = 0x0003, "map_get", Session;
+    PriceList = 0x0004, "price_list", Session;
+    SessionRefresh = 0x0005, "session_refresh", Session;
     Watch = 0x0006, "watch", Session;
-    Lockdown = 0x0007, "lockdown", Session;
+    AccountLockdown = 0x0007, "account_lockdown", Session;
     DeviceEnrollBegin = 0x0008, "device_enroll_begin", Session;
     DeviceEnrollFinish = 0x0009, "device_enroll_finish", Session;
     DeviceRemove = 0x000a, "device_remove", Session;
@@ -138,30 +138,30 @@ verbs! {
     ShardForward = 0x0103, "shard_forward", Data;
     PackCommit = 0x0104, "pack_commit", Data;
     ObjectGet = 0x0105, "object_get", Data;
-    Locate = 0x0106, "locate", Data;
-    Delete = 0x0107, "delete", Data;
-    Cancel = 0x0108, "cancel", Data;
+    ObjectLocate = 0x0106, "object_locate", Data;
+    ObjectDelete = 0x0107, "object_delete", Data;
+    PackCancel = 0x0108, "pack_cancel", Data;
     ObjectList = 0x0109, "object_list", Data;
     HeadGet = 0x0201, "head_get", Space;
-    HeadCas = 0x0202, "head_cas", Space;
-    HeadHistory = 0x0203, "head_history", Space;
+    HeadSet = 0x0202, "head_set", Space;
+    HeadList = 0x0203, "head_list", Space;
     RestoreAsOf = 0x0204, "restore_as_of", Space;
-    SpaceKeysGet = 0x0205, "space_keys_get", Space;
+    SpaceKeyGet = 0x0205, "space_key_get", Space;
     SpaceCreate = 0x0206, "space_create", Space;
-    SpaceRekey = 0x0207, "space_rekey", Space;
+    SpaceKeyRotate = 0x0207, "space_key_rotate", Space;
     LogAppend = 0x0208, "log_append", Space;
-    LogRead = 0x0209, "log_read", Space;
+    LogGet = 0x0209, "log_get", Space;
     RetentionSet = 0x020a, "retention_set", Space;
     SpaceChainGet = 0x020b, "space_chain_get", Space;
-    SpaceHistory = 0x020c, "space_history", Space;
+    SpaceHistorySet = 0x020c, "space_history_set", Space;
     LinkCreate = 0x0301, "link_create", Sharing;
     LinkUpdate = 0x0302, "link_update", Sharing;
     LinkRevoke = 0x0303, "link_revoke", Sharing;
     LinkList = 0x0304, "link_list", Sharing;
     LinkResolve = 0x0305, "link_resolve", Sharing;
     LinkLogin = 0x0306, "link_login", Sharing;
-    GrantAdd = 0x0307, "grant_add", Sharing;
-    GrantRemove = 0x0308, "grant_remove", Sharing;
+    GrantSet = 0x0307, "grant_set", Sharing;
+    GrantRevoke = 0x0308, "grant_revoke", Sharing;
     RequestCreate = 0x0309, "request_create", Sharing;
     RequestUpload = 0x030a, "request_upload", Sharing;
     RequestRevoke = 0x030b, "request_revoke", Sharing;
@@ -169,31 +169,31 @@ verbs! {
     TeamLogAppend = 0x0401, "team_log_append", Team;
     TeamLogGet = 0x0402, "team_log_get", Team;
     EntitlementPut = 0x0403, "entitlement_put", Team;
-    AuditConfig = 0x0404, "audit_config", Team;
-    IsMember = 0x0405, "is_member", Team;
-    Verify = 0x0501, "verify", Durability;
+    AuditGet = 0x0404, "audit_get", Team;
+    MemberGet = 0x0405, "member_get", Team;
+    ObjectVerify = 0x0501, "object_verify", Durability;
     LockSet = 0x0502, "lock_set", Durability;
     LockGet = 0x0503, "lock_get", Durability;
-    LegalHold = 0x0504, "legal_hold", Durability;
+    HoldSet = 0x0504, "hold_set", Durability;
     ReplicateStream = 0x0701, "replicate_stream", Region;
     ReplicaStatus = 0x0702, "replica_status", Region;
     SpacePromote = 0x0703, "space_promote", Region;
 }
 
 /// The verbs whose write the client must find out about before it repeats them: a lost connection or a
-/// timeout is not `elsewhere` for them (2.5: "For the others (`head_cas`, ..) the client first reads
+/// timeout is not `elsewhere` for them (2.5: "For the others (`head_set`, ..) the client first reads
 /// whether the write landed"). Each of them would happen twice, or its repeat would be refused with a
 /// `conflict` that comes from the client's own write. Example: a second `link_create` makes a second link.
 pub const READ_BEFORE_REPEAT: &[Verb] = &[
-    Verb::HeadCas,
+    Verb::HeadSet,
     Verb::LogAppend,
     Verb::TeamLogAppend,
     Verb::DeviceRemove,
     Verb::SpaceCreate,
-    Verb::SpaceRekey,
-    Verb::SpaceHistory,
-    Verb::GrantAdd,
-    Verb::GrantRemove,
+    Verb::SpaceKeyRotate,
+    Verb::SpaceHistorySet,
+    Verb::GrantSet,
+    Verb::GrantRevoke,
     Verb::LinkCreate,
     Verb::LinkUpdate,
     Verb::SpacePromote,

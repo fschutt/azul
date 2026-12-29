@@ -61,7 +61,7 @@ pub(crate) const HEAD_STATE_DOMAIN: &str = "azlin-sync-head-state-v1";
 /// the hash, never the bytes.
 ///
 /// Implements planning/architecture.md section 5.13 (the head register) and section 6.10 A7 (the
-/// head is committed by `head_cas`).
+/// head is committed by `head_set`).
 ///
 /// Caller: `HeadRegister::cas`, `resolve_lost_cas` (the value a device sent), `Served::of`, the
 /// repository's commit path (SYNC-CLIENT).
@@ -98,10 +98,10 @@ impl fmt::Debug for HeadValue {
     }
 }
 
-/// Who wrote a head record: a device (a `head_cas`, or a restore an owner asked for through that
+/// Who wrote a head record: a device (a `head_set`, or a restore an owner asked for through that
 /// device) or the operator (a restore the operator asked for through `ctl`, which has no device).
 ///
-/// Implements planning/architecture.md section 5.13 (`head_cas` is by a device) and section 2.17
+/// Implements planning/architecture.md section 5.13 (`head_set` is by a device) and section 2.17
 /// (a restore is asked for by the operator or an owner).
 ///
 /// Caller: `HeadRecord::writer`, `RestoreAuth::requester`, `resolve_lost_cas`; the `heads` table's
@@ -132,7 +132,7 @@ pub enum LockTerm {
     Until(Stamp),
 }
 
-/// One version of a head: what `head_get` answers and what `head_history` lists (the row of the
+/// One version of a head: what `head_get` answers and what `head_list` lists (the row of the
 /// `heads` table, planning/architecture.md section 2.16).
 ///
 /// `restore_epoch` is the restore epoch the register stood in when the record was written: 0 until the
@@ -141,7 +141,7 @@ pub enum LockTerm {
 /// the version whose value a restore record carries: `Some` marks a restore record, so a device never
 /// mistakes it for its own write.
 ///
-/// Implements planning/architecture.md section 5.13 (`head_get`, `head_cas`, `head_history`,
+/// Implements planning/architecture.md section 5.13 (`head_get`, `head_set`, `head_list`,
 /// `restore_as_of`) and section 6.10 V3 (a restore epoch the metadata group signs).
 ///
 /// Caller: `HeadRegister` (every operation), `resolve_lost_cas`, `Served::of`; the wire format is

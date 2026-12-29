@@ -21,9 +21,9 @@
 //! use azlin_contract::native::Verb;
 //! use azlin_wire::{ids::UploadId, question::Question, verbs::Cancel};
 //!
-//! let question = Question::from(Cancel { upload: UploadId::from_bytes([7; 16]) });
+//! let question = Question::from(PackCancel { upload: UploadId::from_bytes([7; 16]) });
 //! let header = question.encode()?;
-//! assert_eq!(Question::decode(Verb::Cancel, &header)?, question);
+//! assert_eq!(Question::decode(Verb::PackCancel, &header)?, question);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 

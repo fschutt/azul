@@ -154,7 +154,7 @@ async fn a_lost_answer_is_not_a_second_head() {
         let (storage, shared) = (Storage::start(1), Shared::default());
         let (anna, _) = anna_with(&storage, &shared, 1).await;
         for fate in fates {
-            storage.state().fate(Verb::HeadCas, fate);
+            storage.state().fate(Verb::HeadSet, fate);
         }
         anna.add("2.txt");
         let step = anna.sync(None).await.unwrap();
@@ -230,7 +230,7 @@ async fn an_entry_that_does_not_fit_is_not_sent() {
     anna.set_ours(base.entry().cloned().map(Ours::At));
     assert_eq!(send(entry).await, Moved::NotSent(NotReady::NotOurs));
     assert_eq!(
-        storage.state().count(Verb::HeadCas),
+        storage.state().count(Verb::HeadSet),
         1,
         "only the first file"
     );
@@ -843,14 +843,14 @@ async fn an_entry_from_before_a_restore_is_made_again() {
     let old = anna.make_entry(theirs.base()).await.unwrap();
     set_back(&storage, &heads[0]);
     let notice = announced(&storage, &anna, SPACE, end_of(&heads[0])).await;
-    let sent = storage.state().count(Verb::HeadCas);
+    let sent = storage.state().count(Verb::HeadSet);
     let moved = anna
         .client
         .move_head(theirs.base(), &old, Some(&notice), &anna.log())
         .await
         .unwrap();
     assert_eq!(moved, Moved::NotSent(NotReady::OtherBase));
-    assert_eq!(storage.state().count(Verb::HeadCas), sent);
+    assert_eq!(storage.state().count(Verb::HeadSet), sent);
 
     anna.sync(Some(&notice)).await.unwrap();
     assert_eq!(anna.files(), ["1.txt", "2.txt", "3.txt"]);
@@ -1148,10 +1148,10 @@ async fn unsent_work_of_a_removed_person_stays_on_the_device() {
     };
     storage
         .state()
-        .fate(Verb::HeadCas, Fate::Refused(ended.into()));
+        .fate(Verb::HeadSet, Fate::Refused(ended.into()));
     assert_eq!(bob.sync(None).await.unwrap_err(), NotDone::NoRightAnyMore);
     assert_eq!(
-        storage.state().count(Verb::HeadCas),
+        storage.state().count(Verb::HeadSet),
         2,
         "one of Anna and one of Bob"
     );

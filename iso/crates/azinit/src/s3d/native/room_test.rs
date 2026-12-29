@@ -10,7 +10,8 @@ use azlin_wire::ids::ObjectName;
 use azlin_wire::refuse::{QuotaExceeded, QuotaLine, Refusal};
 use azlin_wire::values::{Amount, List};
 use azlin_wire::verbs::{
-    Delete, DeleteAnswer, DeleteBody, Expected, HeadCas, HeadCasAnswer, PackCommitAnswer,
+    Expected, HeadSet, HeadSetAnswer, ObjectDelete, ObjectDeleteAnswer, ObjectDeleteBody,
+    PackCommitAnswer,
 };
 
 use super::super::between::Broke;
@@ -64,17 +65,17 @@ async fn deletes_and_goes_on(case: Case) {
     // the device writes down that the file is gone, and then its bytes go
     let entry = bed.part(&alice, "log/1", &pack(500)).await;
     entry.done::<PackCommitAnswer>();
-    let head = HeadCas {
+    let head = HeadSet {
         space: HERS,
         expected: Expected::Never,
         key_epoch: Epoch::new(1).unwrap(),
     };
     let head = bed.ask(&alice, head, b"a head without the file").await;
-    head.done::<HeadCasAnswer>();
+    head.done::<HeadSetAnswer>();
     let names = List::new(vec![file]).unwrap();
-    let names = DeleteBody { names }.encode().unwrap();
-    let gone = bed.ask(&alice, Delete { space: HERS }, &names).await;
-    gone.done::<DeleteAnswer>();
+    let names = ObjectDeleteBody { names }.encode().unwrap();
+    let gone = bed.ask(&alice, ObjectDelete { space: HERS }, &names).await;
+    gone.done::<ObjectDeleteAnswer>();
 
     match case {
         Case::Full => {}

@@ -1,4 +1,4 @@
-//! Objects by their shards, for a client that codes them itself or reads from several servers at once: `shard_put`, `shard_forward`, `locate`.
+//! Objects by their shards, for a client that codes them itself or reads from several servers at once: `shard_put`, `shard_forward`, `object_locate`.
 //!
 //! An object is cut into stripes of at most 4 MiB, and a stripe into shards: some with its data, the others with parity, so that a few of them can be
 //! lost. A node does this for a `pack_put`. A node that does not take shards from clients answers `unsupported_verb`.
@@ -139,11 +139,11 @@ impl Answer for ShardForwardAnswer {
     }
 }
 
-// ---- locate ----
+// ---- object_locate ----
 
 header! {
     /// Asks on which servers the shards of an object lie. The client reads them there itself.
-    Locate {
+    ObjectLocate {
         1 must space: SpaceId,
         2 must object: ObjectName,
         3 must from: ReadBytes,
@@ -153,7 +153,7 @@ header! {
 
 header! {
     /// The body is a row of [`Stripe`], those that the wanted part touches, in their order.
-    LocateAnswer {
+    ObjectLocateAnswer {
         1 must whole: ReadLength,
         /// The BLAKE3 hash of the whole object.
         2 must hash: PackName,
@@ -180,12 +180,12 @@ header! {
     }
 }
 
-impl Ask for Locate {
-    const VERB: Verb = Verb::Locate;
-    type Answer = LocateAnswer;
+impl Ask for ObjectLocate {
+    const VERB: Verb = Verb::ObjectLocate;
+    type Answer = ObjectLocateAnswer;
 }
 
-impl Answer for LocateAnswer {
+impl Answer for ObjectLocateAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::Frames { each: Stripe::MOST }
     }

@@ -92,15 +92,15 @@ fn the_state_in_a_header_says_which_body_follows() {
         assert_eq!(has(Ask::body(&Hello { caller, ..hello })), body);
     }
     for (list, body) in [
-        (PriceList::None, false),
+        (PriceTable::None, false),
         (
-            PriceList::Signed {
+            PriceTable::Signed {
                 number: azlin_wire::ids::PricesNumber::FIRST,
             },
             true,
         ),
     ] {
-        let answer = PricesAnswer {
+        let answer = PriceListAnswer {
             sign_up: SignUp::Paid,
             list,
         };
@@ -147,7 +147,7 @@ fn the_state_in_a_header_says_which_body_follows() {
             "{outcome:?}"
         );
     }
-    let page = |page| Answer::body(&LogReadAnswer { page });
+    let page = |page| Answer::body(&LogGetAnswer { page });
     let through = RecordNumber::FIRST;
     assert_eq!(
         page(LogPage::Records { rest: Rest::End }),

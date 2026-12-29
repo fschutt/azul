@@ -205,7 +205,7 @@ fn a_server_that_cannot_say_whether_it_was_done_is_like_a_lost_answer() {
         wait,
         why: WhyWait::Node,
     });
-    let next = attempts().refused(Verb::HeadCas, node_waits.clone(), &mut Always(0));
+    let next = attempts().refused(Verb::HeadSet, node_waits.clone(), &mut Always(0));
     assert_eq!(next, Next::Look(Lost::NotSaid));
 
     let mut attempts = attempts();
@@ -227,7 +227,7 @@ fn a_right_that_has_ended_has_an_answer_of_its_own() {
     let ended = Refusal::from(Forbidden {
         why: WhyForbidden::Ended,
     });
-    for verb in [Verb::HeadCas, Verb::PackPut, Verb::ObjectGet] {
+    for verb in [Verb::HeadSet, Verb::PackPut, Verb::ObjectGet] {
         let next = attempts().refused(verb, ended.clone(), &mut Always(0));
         assert_eq!(next, Next::Over(NotDone::NoRightAnyMore), "{verb:?}");
     }
@@ -246,7 +246,7 @@ fn no_question_is_asked_more_than_five_times() {
 
 #[test]
 fn a_write_that_counts_once_is_never_repeated_blindly() {
-    for verb in [Verb::HeadCas, Verb::LogAppend, Verb::TeamLogAppend] {
+    for verb in [Verb::HeadSet, Verb::LogAppend, Verb::TeamLogAppend] {
         for lost in [
             Lost::Late,
             Lost::Ended,
@@ -270,7 +270,7 @@ fn a_write_that_counts_once_is_never_repeated_blindly() {
     }
 }
 
-/// A `head_cas` got no answer, a look showed the old head, and it is sent again. That goes on for five
+/// A `head_set` got no answer, a look showed the old head, and it is sent again. That goes on for five
 /// attempts in all, and then nobody knows.
 #[test]
 fn a_write_that_was_looked_for_is_sent_five_times_at_most() {
@@ -279,7 +279,7 @@ fn a_write_that_was_looked_for_is_sent_five_times_at_most() {
     loop {
         sent += 1;
         assert!(sent <= 5, "a sixth time");
-        let next = attempts.no_answer(Verb::HeadCas, Lost::Cut, &mut Always(0));
+        let next = attempts.no_answer(Verb::HeadSet, Lost::Cut, &mut Always(0));
         assert_eq!(next, Next::Look(Lost::Cut));
         match attempts.not_there(Lost::Cut, &mut Always(0)) {
             Next::Again { at, .. } => assert_eq!(at, At::Leader),
@@ -297,7 +297,7 @@ fn a_write_that_was_looked_for_is_sent_five_times_at_most() {
 #[test]
 fn a_lost_attempt_is_not_forgotten_by_the_ones_after_it() {
     let mut attempts = attempts();
-    let next = attempts.no_answer(Verb::Delete, Lost::Cut, &mut Always(0));
+    let next = attempts.no_answer(Verb::ObjectDelete, Lost::Cut, &mut Always(0));
     assert!(matches!(next, Next::Again { .. }), "{next:?}");
     loop {
         match attempts.no_link(NoLink::Silent, &mut Always(0)) {

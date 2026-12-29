@@ -604,7 +604,7 @@ storage is**:
 - **a connection string**, `azlin://<ip>:<port>/<node key>?map=<root key hash>`, pasted or scanned as a QR code;
 - **an invite or an MDM profile**, which carry the same plus the account to join.
 
-The app then fetches the prices from that storage (`prices`, signed) and shows them below.
+The app then fetches the prices from that storage (`price_list`, signed) and shows them below.
 - **Trust**: the node key and the root key hash in the string make the first contact checkable. The client
   pins[^certificate-pinning] both as the profile's anchors, exactly like the built-in profile's compiled-in ones.
 - **The string is a starting point, not the cluster**: after the first contact the client caches the signed map with
@@ -624,8 +624,8 @@ The app then fetches the prices from that storage (`prices`, signed) and shows t
   without it.
 - **A fallback name** at a second registrar[^domain-registrar] and DNS (Domain Name System) provider is compiled into
   the client, which also keeps its cached map and node addresses.
-- **First contact**: a stranger's `map` returns the seed list signed with the map key. The client verifies it, and the
-  node's own key, against its anchors **before it sends any token or claim**. Otherwise a spoofed resolver could
+- **First contact**: a stranger's `map_get` returns the seed list signed with the map key. The client verifies it, and
+  the node's own key, against its anchors **before it sends any token or claim**. Otherwise a spoofed resolver could
   take a first refresh[^refresh-token] or a signup claim. The list is made from the map and signed together with it
   (`libs/cluster-map/src/seeds.rs`): who runs the cluster, and the key and the addresses of each seed. It names its map, so a client
   that has seen map 7 takes no list of map 6.
@@ -652,7 +652,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 - **The session plane** (in the metadata group) covers:
   - refresh[^refresh-token]: a device key or token is exchanged for short-lived credentials;
   - token families and reuse detection;
-  - the map, the seeds, the node list and **prices** (the `prices` verb returns the signed[^digital-signature] price
+  - the map, the seeds, the node list and **prices** (the `price_list` verb returns the signed[^digital-signature] price
     ladder from `ctl`);
   - lockdown, revocation, devices and recovery requests;
   - member assertions, and link and request resolution.
@@ -709,7 +709,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **A dead voter is replaced without the operator**: when a voter has been out for an hour (est.), the remaining
     majority promotes an eligible learner through a Raft membership change, which needs only that majority. The operator
     signs nothing; AzCtl reports it.
-  - One voter is elected **leader**. Every write (a refresh's token rotation, a `head_cas`, a log append, an object
+  - One voter is elected **leader**. Every write (a refresh's token rotation, a `head_set`, a log append, an object
     commit) goes to the leader. Any node forwards it there.
   - The leader appends the write to its Raft log and sends it to the other voters. The write counts once a majority has
     stored it (2 of 3, or 3 of 5). Then every voter applies it to its own copy of `meta.db`.
@@ -765,15 +765,15 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     fills each batch round robin[^round-robin] over accounts, so one account's 20,000-file commit does not delay
     another's refresh.
   - **What one group carries** (est.): 100,000 devices, 10 % syncing at once, one commit every 30 s each, is about 1,000
-    requests a second (session, `pack_commit`, `head_cas`), plus about 2 refreshes a second (12 h credentials) and tens
+    requests a second (session, `pack_commit`, `head_set`), plus about 2 refreshes a second (12 h credentials) and tens
     of appends. A batched log on a server solid-state drive (SSD) with power-loss protection[^power-loss-protection],
     applied in batches, should carry over 10,000 a second: about 10x headroom. The stage-0 server measures it (12);
     AzCtl's capacity page shows each group's measured peak against its measured capacity.
   - **Reads go to any replica where that is safe.** Object rows and their stripe lists never change after their commit
     (a new version is a new row), so any voter or learner that has applied the commit answers `object_get` and
-    `locate`. A replica that has not applied it yet answers `lagging`, and the client asks the leader. `head_get` may
-    come from any replica too: the same device rule (above, 5.13) makes a stale answer cost a retry, never a rollback.
-    Only writes go to the leader: sessions, commits, `head_cas`, refresh, appends, team-log entries.
+    `object_locate`. A replica that has not applied it yet answers `lagging`, and the client asks the leader. `head_get`
+    may come from any replica too: the same device rule (above, 5.13) makes a stale answer cost a retry, never a
+    rollback. Only writes go to the leader: sessions, commits, `head_set`, refresh, appends, team-log entries.
   - **The leader holds no device connections**: `watch` streams end on every node (5.13).
   - **A new voter** installs the newest snapshot, then the log after it. `meta.db` is about 50 GB per PB stored (~200
     bytes per 4 MiB pack) (est.), plus ~200 bytes per repository object and every uncompacted append-log byte (capped
@@ -810,7 +810,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     never expire; only a newer signed epoch replaces them. Refresh never touches Turso. `ctl` unreachable for 6 hours
     (est.) pages `service-lost`.
 - **There is no shop server.** The client-facing half is the metadata group:
-  - **prices** come from `storage.azlin.io` through a seed (`prices`, signed, readable before sign-in);
+  - **prices** come from `storage.azlin.io` through a seed (`price_list`, signed, readable before sign-in);
   - **the shop is a screen in the apps** (AzDrive, AzWorkspace): choose a plan, then the payment provider's own hosted
     checkout[^hosted-checkout] opens in the app's webview[^webview];
   - **on phones the stores sell** (App Store guideline 3.1.1, Google Play's billing rules): Azlin's storage is bought
@@ -829,7 +829,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     It then signs the entitlement and submits it over the protocol. Polling the providers' APIs remains a fallback when
     webhooks are late.
 - **Signup policy**: every cluster says how accounts are made; it is part of the signed `node_config` and is returned by
-  `prices`:
+  `price_list`:
   - **`paid`**: anyone holding the connection string can create an account, by paying. The payments service signs the
     entitlement.
   - **`free`**: anyone holding the connection string can create an account; every plan costs zero. The metadata group
@@ -875,19 +875,19 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   until `azlin/1` lands. Then `s3s` and every S3 and HTTP surface are deleted from the node.
 
 **Verbs** (the only verb table; numbers per range). There are eight ranges:
-- **0x00 session**: `hello`, `ping`, `map`, `prices`, `refresh`, `watch`, `lockdown`, `device_enroll_begin`,
-  `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
+- **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `account_lockdown`,
+  `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
-  (ranged), `locate` (direct shard reads), `delete`, `cancel`, `object_list`.
+  (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`.
   - **`pack_put`** says which class of object the pack will be: a pack of files, an object of the repository or a drop.
     A full account can still record a deletion, because the node takes objects of the repository up to 64 MiB beyond the
     quota, and it refuses a file before the body comes. A `pack_commit` with a name of another class is refused.
-  - **`cancel`**: uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once and is
-    never visible.
+  - **`pack_cancel`**: uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once
+    and is never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again.
-- **0x02 space**: `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`,
-  `space_rekey`, `log_append`, `log_read`, `retention_set`, `space_chain_get`, `space_history`.
+- **0x02 space**: `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`,
+  `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`.
   - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
     none, also for a space without a head. The number counts for the space: one that was made after a restore stands in
     no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
@@ -897,12 +897,12 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     time moves nothing and gets the first answer; this is also how a new map key signs an old restore again.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
-  - `space_history` says whether somebody who joins gets the older keys (5.4). It is no part of `space_rekey`: an app may
-    be allowed to change the key of a space, and nothing else about it.
-- **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_add`,
-  `grant_remove`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
-- **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `audit_config`, `is_member`.
-- **0x05 durability**: `verify`, `lock_set`, `lock_get`, `legal_hold`.
+  - `space_history_set` says whether somebody who joins gets the older keys (5.4). It is no part of `space_key_rotate`:
+    an app may be allowed to change the key of a space, and nothing else about it.
+- **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
+  `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
+- **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `audit_get`, `member_get`.
+- **0x05 durability**: `object_verify`, `lock_set`, `lock_get`, `hold_set`.
 - **0x06**: reserved.
 - **0x07 region**: `replicate_stream`, `replica_status`, `space_promote`.
 
@@ -927,8 +927,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 Retries are bounded: five attempts (est.), with jittered backoff[^jittered-backoff]. After the last attempt the error
 surfaces; in AzDrive it appears as a per-file problem (6.10 O1). For verbs flagged idempotent, a lost connection or a
-timeout counts as **elsewhere**. For the others (`head_cas`, `log_append`, `team_log_append`, `device_remove`,
-`space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`, `link_update`,
+timeout counts as **elsewhere**. For the others (`head_set`, `log_append`, `team_log_append`, `device_remove`,
+`space_create`, `space_key_rotate`, `space_history_set`, `grant_set`, `grant_revoke`, `link_create`, `link_update`,
 `space_promote`), the client first reads whether the write landed. Each of them would happen twice, or its repeat would
 get a `conflict` that comes from the client's own write.
 
@@ -1287,7 +1287,7 @@ servers × 12 disks is about 15 KB and always travels whole.
 - AzCtl writes each signed epoch into the `ctl` database (4.1). Nodes read it there and cache the newest good map on
   their first data disk.
 - Every request and every node-to-node message carries the sender's epoch. A message with an older epoch gets
-  `map_stale` with the newer epoch; a message with a newer epoch makes the receiver fetch that epoch (`map` verb).
+  `map_stale` with the newer epoch; a message with a newer epoch makes the receiver fetch that epoch (`map_get` verb).
 - Changes spread with normal traffic even while Turso[^turso] is down. AzCtl can also push a map to one node over `wg0`,
   and it spreads from there.
 - AzCtl refuses to sign a placement-changing epoch while two earlier ones are still unsettled (their moves not
@@ -1453,7 +1453,7 @@ It carries the session token, the map epoch[^epoch], the shard's length and BLAK
 - A reader prefers shards in its own datacenter. With 2 shards per datacenter, a read of 4 always crosses to another
   datacenter, which is why the three may share a metro region.
 - The reader checks the stripe's BLAKE3 after every decode.
-- Mode (a) clients read shards directly from the disks' nodes (`locate`); other clients read through any node
+- Mode (a) clients read shards directly from the disks' nodes (`object_locate`); other clients read through any node
   (`object_get`).
 
 ### 2.13 Repair, backfill, scrub
@@ -1722,8 +1722,8 @@ when it has room. Followers forward writes to the leader; any node takes a reque
 - Open sessions count their reserved bytes until commit, abort or expiry, so uncommitted shards cannot exceed the quota.
 
 **Garbage: who decides what**, layer by layer:
-- **Packs no version references**: the client's prune (5.7) decides. It sends `delete` after publishing the removal to
-  the index, once its grace has passed; the grace is longer than any upload session.
+- **Packs no version references**: the client's prune (5.7) decides. It sends `object_delete` after publishing the
+  removal to the index, once its grace has passed; the grace is longer than any upload session.
 - **Deleted objects**: retention decides. A deleted object is hidden for 72 h and restorable, and is purged after the
   retention period, on the retention tick. The grace is 72 h + the period: nothing purges early, and locks hold.
 - **Stripes of purged objects**: the metadata group decides, at purge. It writes rows in `deletes` per PG.
@@ -2747,7 +2747,7 @@ inspectable[^tls-inspection] TCP[^tcp].
   tokens and no addresses on disk (R1, 5.15).
 - **At the node**: the inner Initial packet[^quic-initial] still carries the gate tag, and tier 2 of the gate (3.5) is
   required. So the node's budgets key on the credential, not on the relay's address.
-  - A client without a credential yet (an anonymous link recipient) may use only `hello`, `map`, `prices`,
+  - A client without a credential yet (an anonymous link recipient) may use only `hello`, `map_get`, `price_list`,
     `link_resolve`, `link_login` and `request_upload`, under a budget per relay.
   - `link_resolve` returns a link credential for everything after (5.12).
 - **Companies**: a company runs the relay with no registration at Azlin. The company may inspect the outer hop, which
@@ -3546,8 +3546,8 @@ local lookup with no server round trip.
 **Garbage collection is the client's**, under the repository lease[^lease] (`leases/prune`):
 - Live chunks are every chunk referenced by any version inside retention or under a lock.
 - Packs below 50 % live are repacked.
-- Removals are published to the index first; packs are deleted (`delete` verb) only after a grace period longer than
-  any upload session.
+- Removals are published to the index first; packs are deleted (`object_delete` verb) only after a grace period longer
+  than any upload session.
 - Server retention keeps a wrongly deleted pack recoverable, and the server refuses deletes a lock forbids.
 
 The server has no `has_chunks` verb and keeps no chunk reference counts: they would show which chunks make up which
@@ -3570,7 +3570,7 @@ sequenceDiagram
   D->>N: packs of the new chunks, mode a, b or c
   N-->>D: signed receipts
   D->>N: repository pack with the pointers, and the signed log entry
-  D->>H: head_cas with the expected version
+  D->>H: head_set with the expected version
   H-->>D: ok, or conflict: merge and retry
   H-->>O: watch event head_changed
   O->>N: fetch the log entry and only the missing packs
@@ -3591,8 +3591,8 @@ sequenceDiagram
   - (open question: what a compliance lock means for an unpaid account.)
 - **Residency**[^data-residency]: `region` on account and space. One bucket[^bucket] per region; placement by datacenter
   and `bucket move` exist.
-- **Integrity**: `verify` returns, per object, whether its shards[^erasure-coding] are healthy, its last scrub[^scrub]
-  and its receipts. Clients may verify samples by ranged reads.
+- **Integrity**: `object_verify` returns, per object, whether its shards[^erasure-coding] are healthy, its last
+  scrub[^scrub] and its receipts. Clients may verify samples by ranged reads.
 
 ### 5.9 The team log and the space chains
 
@@ -3783,7 +3783,7 @@ There is no transport-inspection policy.
     directly stay, then the nearest groups above them. The claim of a verified assertion may carry 256 ids, so the
     issuer stays at half of it.
   - **A list of exactly 128 ids may be cut.** A service that needs a group that is not in such a list does not
-    refuse. It asks the `is_member` verb (range 0x04) with the member and the group id. The answer is yes or no,
+    refuse. It asks the `member_get` verb (range 0x04) with the member and the group id. The answer is yes or no,
     read from the team log at the time of the call. A shorter list is complete.
 - **Single sign-on (SSO) attestation**[^sso] (`azlin-sso-attest-v1`) is signed by the account's identity service with
   the key that its `delegate` entry names. Fields: the account, member, device, subject hash, authentication time and
@@ -4064,7 +4064,7 @@ and a duplicate is recognized by its index.
   already handled.
 
 **Append logs, transfers between devices, heads**:
-- **Append logs** (`log_append`, `log_read`) are server-sequenced small sealed[^sealed-object] records kept in the
+- **Append logs** (`log_append`, `log_get`) are server-sequenced small sealed[^sealed-object] records kept in the
   metadata group and compacted by clients into packs. They serve chat, audit segments and mail state markers. Every
   record carries `author_device` and a signature. Uncompacted bytes count against the account's quota and are capped per
   account (2.5), because the voters' solid-state drive (SSD) must not fill when no device compacts.
@@ -4860,7 +4860,7 @@ One pass runs these steps in order:
 ```
 start - recover the journal - check the root - scan (descriptor-relative) - read the space's head and repository
       - refuse a rollback (or heal an announced restore) - check every remote entry and name - plan the merge
-      - hold a mass delete / freeze a loop - upload packs - commit the head (head_cas; on conflict read, merge,
+      - hold a mass delete / freeze a loop - upload packs - commit the head (head_set; on conflict read, merge,
         retry) - apply here (temp, fsync, re-check, rename; deletes to the trash) - save the base
       - publish the problem list
 ```
@@ -4898,7 +4898,7 @@ start - recover the journal - check the root - scan (descriptor-relative) - read
   - A file modified within the settle period (2 s) is taken once it is quiet, and is never a delete meanwhile.
 - **A7. Commit.**
   - The engine commits the packs first, then the signed entry of the space's log (5.9), then the head by
-    `head_cas`[^cas] with the expected version.
+    `head_set`[^cas] with the expected version.
   - A lost race reads the head again, merges again and retries. Packs already stored stay.
   - The repository names its format features, and a client that does not know one changes nothing.
 
@@ -6486,7 +6486,7 @@ where the server decides, what must hold and how it is tested:
   - How it is tested: an announcement signed by the group alone, a replayed old one, one older than a device's newest
     head.
 - **E5**. Where the server decides: commands before sign-in (`hello`, `ping`, `link_resolve`, `link_login`,
-  `request_upload`, enrollment, `refresh`; 2.5).
+  `request_upload`, enrollment, `session_refresh`; 2.5).
   - What must hold: nothing beyond the command's own effect; limits hold.
   - How it is tested: a fuzz target[^fuzzing] per command and state-machine tests: guesses counted at the first
     message, upload caps, enrollment steps out of order, an old refresh token[^refresh-token] revoking its family.
@@ -6944,7 +6944,7 @@ this design.
 [^cas]: Compare-and-swap (CAS) is an operation that changes a value only if it still equals the value the caller last
     saw, and fails otherwise. It lets several writers update shared data safely without locks, because a writer that
     lost the race has to read again and retry. Here: a space's metadata repository is updated by compare-and-swap,
-    with the verb `head_cas`.
+    with the verb `head_set`.
 
 [^casa]: CASA (Cloud Application Security Assessment) is a framework for security reviews of applications. Google asks
     applications that use its most sensitive permissions (restricted scopes) to pass such a review.

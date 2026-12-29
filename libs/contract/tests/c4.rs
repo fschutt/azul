@@ -199,7 +199,7 @@ fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_nam
     assert_eq!(Verb::from_name("Hello"), None);
     assert_eq!(Verb::from_name(""), None);
     // the sentences the plan makes about verbs
-    assert!(Verb::ShardPut.allows_zero_rtt() && !Verb::HeadCas.allows_zero_rtt());
+    assert!(Verb::ShardPut.allows_zero_rtt() && !Verb::HeadSet.allows_zero_rtt());
     assert!(Verb::PackPut.repeats_without_reading() && !Verb::LogAppend.repeats_without_reading());
 }
 
@@ -1386,6 +1386,180 @@ fn every_versioned_name_of_a_program_is_signed_or_is_not() {
         found.contains("azlin-map-v1") && found.contains("azlin-hash48-v1"),
         "the search went past the sources: it found {found:?}"
     );
+}
+
+// ---- 2.5: a message has one name ------------------------------------------------------------------
+
+/// Names that a message had before and that nobody uses for anything else.
+const GONE: &[&str] = &[
+    "head_cas",
+    "head_history",
+    "space_keys_get",
+    "grant_add",
+    "grant_remove",
+    "audit_config",
+    "log_read",
+];
+
+/// Names that a message had before and that a signed entry of a space still has (`libs/spaces/src/ops.rs`). The
+/// message `space_key_rotate` brings the entry `space_rekey`.
+const ENTRIES: &[&str] = &["space_rekey", "space_history"];
+
+/// The crates that make and read the two entries.
+const ABOUT_ENTRIES: &[&str] = &["libs/keys/", "libs/space-log/", "libs/spaces/"];
+
+/// Ordinary words that were a message before, with the type of each. They count only where a message is meant.
+const WORDS: &[(&str, &str)] = &[
+    ("map", "Map"),
+    ("prices", "Prices"),
+    ("refresh", "Refresh"),
+    ("lockdown", "Lockdown"),
+    ("locate", "Locate"),
+    ("delete", "Delete"),
+    ("cancel", "Cancel"),
+    ("verify", "Verify"),
+    ("legal_hold", "LegalHold"),
+    ("is_member", "IsMember"),
+];
+
+/// The code that speaks the protocol. Here a word in quotes or backticks is a message.
+const SPEAKERS: &[&str] = &[
+    "iso/crates/azinit/src/s3d/native/",
+    "libs/contract/",
+    "libs/storage-client/",
+    "libs/wire/",
+];
+
+/// Words in quotes there that are no message: a scope of the idempotency keys, and the name of a file.
+const NO_MESSAGE: &[(&str, &str)] = &[
+    ("libs/contract/src/idempotency.rs", "\"lockdown\""),
+    ("libs/storage-client/src/disk.rs", "\"map\""),
+    ("libs/storage-client/tests/map.rs", "\"map\""),
+];
+
+/// Whether `text` has `name` as a whole word.
+fn has_word(text: &str, name: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name)
+        .any(|(at, _)| !text[..at].ends_with(part) && !text[at + name.len()..].starts_with(part))
+}
+
+/// The part of `text` where `space_rekey` would be the message and not the entry.
+fn without_entries(path: &str, text: &str) -> String {
+    if ABOUT_ENTRIES.iter().any(|place| path.starts_with(place)) {
+        return String::new();
+    }
+    if path == "planning/architecture.md" {
+        // 2.5 has the messages, 5 has the entries.
+        let messages = text.split("\n### 2.5 ").nth(1);
+        let messages = messages.and_then(|behind| behind.split("\n### ").next());
+        return messages.unwrap_or(text).to_string();
+    }
+    // The description of a message says which entry it brings.
+    text.replace("the entry `space_rekey`", "")
+        .replace("the entry `space_history`", "")
+}
+
+/// The former names of messages that `text` still has. `path` says what is meant in it.
+fn old_names_in(path: &str, text: &str) -> Vec<String> {
+    let mut old: Vec<String> = GONE
+        .iter()
+        .filter(|name| has_word(text, name))
+        .map(|name| (*name).to_string())
+        .collect();
+    for name in ENTRIES {
+        if has_word(text, name) && has_word(&without_entries(path, text), name) {
+            old.push((*name).to_string());
+        }
+    }
+    if SPEAKERS.iter().any(|place| path.starts_with(place)) {
+        for (word, kind) in WORDS {
+            for of in ["Verb", "Question"] {
+                let named = format!("{of}::{kind}");
+                if has_word(text, &named) {
+                    old.push(named);
+                }
+            }
+            for named in [format!("`{word}`"), format!("\"{word}\"")] {
+                if text.contains(&named) && !NO_MESSAGE.contains(&(path, named.as_str())) {
+                    old.push(named);
+                }
+            }
+        }
+    }
+    old
+}
+
+/// RED when a place is no longer looked at, or when an ordinary word counts as a message.
+#[test]
+fn an_old_name_of_a_message_is_found() {
+    let one = |path: &str, text: &str| old_names_in(path, text).join(" ");
+    let plan = "planning/architecture.md";
+    let client = "libs/storage-client/src/heads.rs";
+    assert_eq!(one(plan, "the head by `head_cas`"), "head_cas");
+    assert_eq!(one("apps/x/src/a.rs", "fn grant_add() {}"), "grant_add");
+    assert_eq!(one(client, "fn two_head_cas_at_once() {}"), "");
+    // `space_rekey` is the entry in 5.5 of the plan and in the description of a message, else the message
+    let chapters = |messages: &str| format!("\n### 2.5 A\n{messages}\n### 5.5 B\n`space_rekey`\n");
+    assert_eq!(one(plan, &chapters("`space_key_rotate`")), "");
+    assert_eq!(one(plan, &chapters("`space_rekey`")), "space_rekey");
+    assert_eq!(one("libs/spaces/src/ops.rs", "\"space_rekey\""), "");
+    assert_eq!(one(client, "with the entry `space_rekey`"), "");
+    assert_eq!(one(client, "sends `space_rekey`"), "space_rekey");
+    // ordinary words
+    assert_eq!(one("libs/teamlog/src/a.rs", "`is_member`"), "");
+    assert_eq!(one(client, "after a `delete`"), "`delete`");
+    assert_eq!(one(client, "Question::Map(ask)"), "Question::Map");
+    assert_eq!(one(client, "Question::MapGet(ask), map, cancel()"), "");
+    assert_eq!(one("libs/storage-client/src/disk.rs", "\"map\""), "");
+    assert_eq!(one("libs/storage-client/src/disk.rs", "`map`"), "`map`");
+}
+
+/// The sources and the documents below `folder`, tests included, without what a build wrote.
+fn texts(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    let entries = std::fs::read_dir(folder)
+        .unwrap_or_else(|why| panic!("{} cannot be read: {why}", folder.display()));
+    for entry in entries {
+        let entry = entry.expect("an entry of a folder");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = entry.file_type().expect("the kind of an entry");
+        if name == "target" || name.starts_with('.') {
+            continue;
+        }
+        if kind.is_dir() {
+            texts(&entry.path(), found);
+        } else if kind.is_file() && (name.ends_with(".rs") || name.ends_with(".md")) {
+            found.push(entry.path());
+        }
+    }
+}
+
+/// A reader who finds `head_cas` in one place and `head_set` in another looks for two messages.
+#[test]
+fn no_message_is_called_by_its_old_name() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for folder in ["libs", "iso", "apps", "planning"] {
+        texts(&root.join(folder), &mut files);
+    }
+    let (mut old, mut seen) = (Vec::new(), 0_usize);
+    for file in files {
+        let path = file.strip_prefix(&root).expect("a file of the repository");
+        let path = path.to_string_lossy().replace('\\', "/");
+        // the lists above
+        if path == "libs/contract/tests/c4.rs" {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        seen += usize::from(has_word(&text, "head_set"));
+        for name in old_names_in(&path, &text) {
+            old.push(format!("{name} in {path}"));
+        }
+    }
+    assert!(old.is_empty(), "native.rs has the new names: {old:#?}");
+    assert!(seen > 5, "the search went past the sources: {seen} files");
 }
 
 #[test]

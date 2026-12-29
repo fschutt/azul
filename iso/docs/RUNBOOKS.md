@@ -605,7 +605,7 @@ azctl account show <id>              # lockdowns, restores, device and member ch
 azctl account revoke <account> --device <d>   # immediate: the metadata group refuses the next request
 ```
 
-The user's own lockdown (the `lockdown` verb, from any of their devices) revokes every other device's token family,
+The user's own lockdown (the `account_lockdown` verb, from any of their devices) revokes every other device's token family,
 freezes deletes for 24 h and lets the owner restore. `azctl account show` is the audit trail.
 
 ## Money: payments, chargebacks, vouchers
