@@ -80,11 +80,11 @@ fn every_stage_keeps_its_rule_for_all_groups_and_the_spread_says_how_far() {
             assert_eq!(s.servers, *servers, "{name}, group {pg}: {s:?}");
             assert_eq!(s.datacenters, *dcs, "{name}, group {pg}: {s:?}");
             assert!(
-                s.max_per_dc <= m.rule.max_per_dc,
+                s.max_per_dc <= m.rule().max_per_dc,
                 "{name}, group {pg}: {s:?}"
             );
             assert!(
-                s.max_per_server <= m.rule.max_per_server,
+                s.max_per_server <= m.rule().max_per_server,
                 "{name}, group {pg}: {s:?}"
             );
         }
