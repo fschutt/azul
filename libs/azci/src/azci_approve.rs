@@ -442,10 +442,11 @@ impl From<String> for NotTaken {
 /// The rules of a job that another machine sent, worked out from its files in `root`, before a step runs. `secrets` are the names of those that came with
 /// it. A job that would get less than it needs is not taken: the machine that sent it runs it elsewhere.
 pub fn for_sent(store: &Path, root: &Path, sent: &Sent, secrets: &[String]) -> Result<Loaded, NotTaken> {
-    for_sent_with(store, root, sent, secrets, &records::find)
+    for_sent_with(store, root, sent, secrets, &recorded)
 }
 
-fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], find: Find) -> Result<Loaded, NotTaken> {
+/// [`for_sent`] with the approvals that `find` gives.
+pub fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], find: Find) -> Result<Loaded, NotTaken> {
     let text = azci_json::text_of(root)?;
     let here = text.as_deref().map(azci_json::digest_of);
     if here != sent.file {

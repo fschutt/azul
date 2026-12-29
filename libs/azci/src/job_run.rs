@@ -1057,7 +1057,7 @@ impl NativeExec {
         let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
         step.command.stdout(out).stderr(errors);
         crate::private::like_the_user(&mut step.command);
-        let end = own_lane::run_noted(&own.record.job, &own.sealed, step, Duration::from_secs(limit_s));
+        let end = own_lane::run_noted(&own.record.job, &own.sealed, step, Duration::from_secs(limit_s), &crate::own_leave::Leave::of_the_person());
         let copied = (|| {
             let mut all = fs::File::open(&whole)?;
             std::io::Seek::seek(&mut all, std::io::SeekFrom::Start(from))?;
@@ -1252,7 +1252,7 @@ impl Exec for NativeExec {
                     BoxEnd::NotStarted(why) => return Err(why.to_string()),
                     BoxEnd::Passed | BoxEnd::Code(_) => (exit, None),
                     BoxEnd::Signal(signal) => (exit, Some(Stop::Signal(signal))),
-                    BoxEnd::Cancelled => (exit, Some(Stop::Cancelled)),
+                    BoxEnd::Cancelled | BoxEnd::TakenBack(_) => (exit, Some(Stop::Cancelled)),
                     // a code would look like one that the program gave
                     BoxEnd::Limit(limit) => (None, Some(Stop::Over(limit))),
                     BoxEnd::NoAnswer(why) => (exit, Some(Stop::NoAnswer(why))),

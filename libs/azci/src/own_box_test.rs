@@ -64,8 +64,23 @@ fn only_a_folder_of_objects_is_read_beside_the_checkout() {
     fs::write(base.join("place/.git/HEAD"), "ref: refs/heads/master\n").unwrap();
     let list = [base.join("clone/.git/objects"), base.join("keys"), base.join("keys/objects"), base.join("clone/.git")].map(|path| path.display().to_string()).join("\n");
     fs::write(base.join("place/.git/objects/info/alternates"), list + "\n../relative/objects\n").unwrap();
-    assert_eq!(objects_of(&base.join("place/.git")), [base.join("clone/.git/objects")]);
+    // a clone that takes its objects from another one: a checkout has the clone itself in its box, and a place of azci reads it from outside
+    assert_eq!(objects_of(&base.join("place/.git"), Whose::Persons), [base.join("clone/.git/objects")]);
+    fs::create_dir_all(base.join("place/.git/objects/pack")).unwrap();
+    assert_eq!(objects_of(&base.join("place/.git"), Whose::Azci), [base.join("place/.git/objects"), base.join("clone/.git/objects")]);
     fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn a_job_of_a_member_has_only_programs_of_this_machine() {
+    for (toolchains, more) in [(Some(Path::new("/home/me/.rustup/toolchains")), vec!["/root/.rustup", "/root/.rustup/toolchains"]), (None, vec![])] {
+        let folders = folders_for_member("/home/runner/work/shop/shop", toolchains);
+        let of_machine: Vec<&str> = folders.iter().filter(|(folder, _)| !matches!(folder, ForMember::Own(_))).map(|(_, to)| to.as_str()).collect();
+        let wanted: Vec<&str> = ["/usr/bin/sudo", "/usr/local/bin/sudo"].into_iter().chain(more).collect();
+        assert_eq!(of_machine, wanted);
+        let all: BTreeSet<&str> = folders.iter().map(|(_, to)| to.as_str()).collect();
+        assert!(all.len() == folders.len() && all.contains(CACHE) && all.contains("/root/.cargo/registry"), "{all:?}");
+    }
 }
 
 #[test]

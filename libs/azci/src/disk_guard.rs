@@ -72,6 +72,12 @@ pub fn admit(store: &Store) -> Result<(), String> {
     })
 }
 
+/// The same for a native job of another member: nothing is cleaned for it. What would go are the folders of finished jobs of the person, and whoever may
+/// send jobs would decide about those.
+pub fn admit_a_member(store: &Store) -> Result<(), String> {
+    admit_with(&settings::load(store), &|| look(&store.root), &mut |_| {})
+}
+
 /// Looks at the disk while a job runs.
 pub struct Watch {
     folder: std::path::PathBuf,
