@@ -42,7 +42,7 @@ use crate::{
         step, Accepted, At, Base, Common, Fell, Halt, HeadStep, History, Misled, Moved, NotReady,
         Ours, Refusal, Stands, Theirs, Unsure,
     },
-    memory::{BadHead, Memory, Shown, Told, Tried, Weighed},
+    memory::{Memory, Shown, Told, Tried, Weighed},
     node::NodeId,
     nodes::Whom,
     objects::Found,
