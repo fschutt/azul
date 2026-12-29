@@ -21,18 +21,22 @@
 //! - Both outputs are read while the program runs, and each is capped. A program that prints more keeps running, and [`Printed::rest`] says how many
 //!   bytes were dropped. Its input is written at the same time, so neither side waits for the other.
 //! - The input is closed. Bytes, a file, or our own input are given with [`Run::input`].
-//! - It ends with everything that it started. `sh -c "server & exit 0"` ends the server too, unless [`Run::what_it_leaves_may_stay`] is called. On Unix the program gets a session of its own: SIGTERM goes
-//!   to its group, and SIGKILL after [`Limits::grace`]. A child that makes a new session for itself leaves this group and lives on; its open pipe holds
-//!   nobody up for longer than [`Limits::drain`] ([`Rest::StillOpen`]). On Windows it is a job object, which no child can leave, and there is no soft end.
+//! - It ends with everything that it started. `sh -c "server & exit 0"` ends the server too, unless [`Run::what_it_leaves_may_stay`] is called. On Unix the
+//!   program gets a session of its own: SIGTERM goes to its group, and SIGKILL after [`Limits::grace`]. A child that makes a new session for itself
+//!   leaves this group and lives on; its open pipe holds nobody up for longer than [`Limits::drain`] ([`Rest::StillOpen`]). On Windows it is a job
+//!   object, which no child can leave, and there is no soft end.
 //! - With a session of its own it has no terminal, so `ssh` and `git` cannot stop to ask for a password there: they fail with a sentence.
 //! - On Windows no console window opens.
 //! - A program that cannot be started is an answer of its own ([`Why`]).
+//!
+//! For git in a folder that a stranger can have written there is [`git::in_a_folder_of_anyone`].
 //!
 //! A program that runs beside this one is started with [`Run::start`]. One that belongs to the person and lives on, for example the browser, is
 //! started with [`Run::leave`].
 
 mod env;
 mod find;
+pub mod git;
 #[cfg(windows)]
 pub mod job;
 mod pipes;
