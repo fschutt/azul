@@ -50,8 +50,12 @@ pub fn list(board: &Board, say: &dyn Fn(Word) -> String, on: &dyn Fn(Wish) -> (R
     for more in &board.more {
         out.add_child(more_row(more, say));
     }
-    for alert in board.alerts.iter().take(SHOWN) {
+    let page = board.page(SHOWN);
+    for alert in page.shown {
         out.add_child(alert_row(alert, say, on));
+    }
+    if page.left > 0 {
+        out.add_child(text(&format!("{} {}", page.left, say(Word::NotShown)), "opacity: 0.75;").with_id("watch-not-shown"));
     }
     out
 }

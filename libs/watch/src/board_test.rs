@@ -42,10 +42,55 @@ fn another_form_is_not_read() {
     assert!(Board::parse(&board.to_json()).is_err());
 }
 
+/// The number of the row is the time at which it came.
+fn alert_in(server: &str, room: Room, came_ms: u64, is_seen: bool, rings: bool) -> AlertRow {
+    let (id, server) = (format!("{server}-{came_ms}"), server.to_string());
+    AlertRow { id, about: server.clone(), server, at_ms: came_ms, came_ms, weight: Weight::Critical, kind: String::new(), room, sentence: String::new(), times: 1, is_seen, rings }
+}
+
+fn board_of(mut alerts: Vec<AlertRow>) -> Board {
+    alerts.sort_by_key(|alert| std::cmp::Reverse(alert.came_ms));
+    Board { v: FORM, alerts, ..Board::default() }
+}
+
+fn ids<'a>(page: &Page<'a>) -> Vec<&'a str> {
+    page.shown.iter().map(|alert| alert.id.as_str()).collect()
+}
+
+#[test]
+fn a_sign_in_is_the_first_row_behind_any_flood_of_an_app() {
+    let mut alerts = vec![alert_in("web1", Room::SignIn, 1, false, false), alert_in("web1", Room::Key, 2, false, true)];
+    for (at, room) in (0_u64..).zip([Room::Child, Room::Connected, Room::PortOfAccount, Room::Refused]) {
+        alerts.extend((0..50).map(|number| alert_in("web1", room, 1_000 + at * 100 + number, false, true)));
+    }
+    let board = board_of(alerts);
+    let page = board.page(100);
+    assert_eq!((page.shown.len(), page.left), (100, 102));
+    // the sign-in, the key, then the newest one of each room that the app can fill
+    assert_eq!(ids(&page)[..6], ["web1-1", "web1-2", "web1-1349", "web1-1249", "web1-1149", "web1-1049"]);
+}
+
+#[test]
+fn each_server_has_its_sign_in_there_and_what_was_seen_comes_last() {
+    let mut alerts: Vec<AlertRow> = (0..50).map(|number| alert_in("web1", Room::SignIn, 100 + number, false, true)).collect();
+    alerts.push(alert_in("web2", Room::SignIn, 5, false, true));
+    alerts.push(alert_in("web2", Room::Key, 900, true, false));
+    let board = board_of(alerts);
+    assert_eq!(ids(&board.page(3)), ["web1-149", "web2-5", "web1-148"]);
+    assert_eq!(ids(&board.page(100)).last(), Some(&"web2-900"));
+    assert_eq!(board.page(100).left, 0);
+}
+
+#[test]
+fn a_room_of_a_newer_version_is_read() {
+    let text = board_of(vec![alert_in("web1", Room::SignIn, 1, false, true)]).to_json().replace("\"sign-in\"", "\"of-later\"");
+    assert_eq!(Board::parse(&text).unwrap().alerts[0].room, Room::NotKnown);
+}
+
 #[test]
 fn boards_of_two_servers_make_one() {
     let row = |id: &str, life| ServerRow { id: id.into(), name: id.into(), life, approved: Approved::NotYet };
-    let alert = |id: &str, came_ms: u64, rings: bool| AlertRow { id: id.into(), server: "a".into(), about: "a".into(), at_ms: 1, came_ms, weight: Weight::Critical, kind: "added".into(), sentence: String::new(), times: 1, is_seen: !rings, rings };
+    let alert = |id: &str, came_ms: u64, rings: bool| AlertRow { id: id.into(), server: "a".into(), about: "a".into(), at_ms: 1, came_ms, weight: Weight::Critical, kind: "added".into(), room: Room::PortOfRoot, sentence: String::new(), times: 1, is_seen: !rings, rings };
     let more = |count| MoreRow { id: "a".into(), server: "web1".into(), count, since_ms: NOW, weight: Weight::Critical };
     let one = Board { v: FORM, network: "n".into(), servers: vec![row("a", Life::ThisServer), row("b", Life::Heard { ms_ago: 1 })], alerts: vec![alert("1", 5, true), alert("2", 9, true)], more: vec![more(3)] };
     let two = Board { v: FORM, network: "n".into(), servers: vec![row("a", Life::Silent { since_ms: 1 }), row("b", Life::Off)], alerts: vec![alert("1", 4, false)], more: vec![more(312)] };

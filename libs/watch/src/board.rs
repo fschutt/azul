@@ -10,6 +10,7 @@ use crate::{
     desk::{rings, Desk},
     numbers::clock,
     prompt::plain,
+    room::{By, Room},
     silence::{Hearing, Silence},
 };
 
@@ -61,6 +62,7 @@ pub struct AlertRow {
     pub came_ms: u64,
     pub weight: Weight,
     pub kind: String,
+    pub room: Room,
     /// One line, made safe to show.
     pub sentence: String,
     pub times: u32,
@@ -88,6 +90,14 @@ impl MoreRow {
     pub fn sentence(&self, more_since: &str) -> String {
         format!("{} {more_since} {}", self.count, clock(self.since_ms))
     }
+}
+
+/// The alerts for a window that has not enough places for all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page<'a> {
+    pub shown: Vec<&'a AlertRow>,
+    /// How many are not among them.
+    pub left: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +129,7 @@ impl Board {
                 came_ms: kept.came_ms,
                 weight: kept.alert.weight(),
                 kind: kept.alert.what.code().to_string(),
+                room: Room::of(&kept.alert.what),
                 sentence: plain(&sentence, MOST_SENTENCE),
                 times: kept.alert.times,
                 is_seen: kept.is_seen,
@@ -197,6 +208,33 @@ impl Board {
     #[must_use]
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// The alerts for a window with `most` places. The ones that a person has seen come last. Of the others, each room of each server gives its newest one,
+    /// then each gives a second one, and so on: first the sign-ins, then the rooms that need more rights, then those that any program can fill.
+    ///
+    /// Example: an app opens 50 ports and starts 52 programs, and somebody had signed in just before. The sign-in is the first row.
+    #[must_use]
+    pub fn page(&self, most: usize) -> Page<'_> {
+        let mut rows: Vec<(usize, &AlertRow)> = self.alerts.iter().enumerate().collect();
+        // the ones that ring come first in their room, the list itself has the newest first
+        rows.sort_by_key(|(place, alert)| (!alert.rings, *place));
+        let mut taken: BTreeMap<(bool, &str, Room), usize> = BTreeMap::new();
+        let mut ranked: Vec<_> = rows
+            .into_iter()
+            .map(|(place, alert)| {
+                let round = taken.entry((alert.is_seen, alert.server.as_str(), alert.room)).or_default();
+                *round += 1;
+                let is_of_any = match alert.room.by() {
+                    By::AnyProgram => true,
+                    By::Rights => false,
+                };
+                ((alert.is_seen, *round, alert.room != Room::SignIn, is_of_any, !alert.rings, place), alert)
+            })
+            .collect();
+        ranked.sort_by_key(|(turn, _)| *turn);
+        let left = ranked.len().saturating_sub(most);
+        Page { shown: ranked.into_iter().take(most).map(|(_, alert)| alert).collect(), left }
     }
 
     /// The most that waits for a person.

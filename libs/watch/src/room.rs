@@ -23,12 +23,12 @@ pub enum By {
 
 /// Makes the rooms out of one line for each: its name, its places and who can fill it.
 macro_rules! rooms {
-    ($($room:ident $places:literal $by:ident,)*) => {
+    ($($(#[$attribute:meta])* $room:ident $places:literal $by:ident,)*) => {
         /// What an alert is about, as far as its place goes.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
         pub enum Room {
-            $($room,)*
+            $($(#[$attribute])* $room,)*
         }
 
         impl Room {
@@ -94,6 +94,8 @@ rooms! {
     HearsNobody 2 Rights,
     OtherBaseline 6 Rights,
     UnknownStart 3 Rights,
+    // also a room of a newer version
+    #[serde(other)]
     NotKnown 2 Rights,
 }
 
