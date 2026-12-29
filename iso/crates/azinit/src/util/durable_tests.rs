@@ -409,8 +409,14 @@ const RF3_ALLOWS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azinit/src/init/log.rs",
         OPEN,
-        2,
-        "the console and /dev/kmsg, devices",
+        1,
+        "/dev/kmsg, a device",
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/init/consoles.rs",
+        OPEN,
+        1,
+        "the device of a console under /dev, opened without creating a file",
     ),
     Allow::exactly(
         "iso/crates/azinit/src/init/watchdog.rs",
