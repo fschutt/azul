@@ -3,6 +3,17 @@
 //! The file is optional. Whoever can commit writes it, so it can only ask: a line that opens something counts as far as a line that the owner has
 //! approved covers it ([`meet`], `azci_approve.rs`). What closes something counts at once. It names secrets and never holds a value.
 //!
+//! Each job has its own hosts, and a job without an entry has no network:
+//!
+//! ```json
+//! "network": {
+//!   "groups": { "cargo": ["index.crates.io", "static.crates.io"] },
+//!   "jobs": { "ci.yml": { "test": ["cargo"], "advisories": ["cargo", "api.osv.dev"] } }
+//! }
+//! ```
+//!
+//! A line of the file says for whom it opens a host ([`Who`]). The process of a job gets the lines of this job alone ([`Rules::of_job`]).
+//!
 //! It is read strictly: a key that is not known is an error that names the nearest one, and so is a key that is there twice.
 
 use std::{
@@ -18,7 +29,7 @@ use serde::{
 use azul_crypto::{hash::{HashAlg, Hasher}, vectors::encode_hex as hex};
 use serde_json::{Map, Value};
 
-use crate::{docker_image::{self, Row}, own_limits::Limits, workflow::Environment};
+use crate::{docker_image::{self, Row}, own_limits::Limits, workflow::{self, Environment}};
 
 /// The name of the file, at the top of the repository.
 pub static NAME: &str = "azci.json";
@@ -27,6 +38,8 @@ pub static SCHEMA: &str = include_str!("azci_json.schema.json");
 /// The most bytes of the file.
 pub const LARGEST: u64 = 1 << 20;
 const MOST_ROWS: usize = 1000;
+/// The most bytes of a workflow file whose jobs the file names.
+const LARGEST_WORKFLOW: u64 = 4 << 20;
 
 /// Who answers the calls to GitHub.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -109,13 +122,68 @@ mod limits_text {
     }
 }
 
+/// For whom a host is open. The hosts of one are closed for every other one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Who {
+    /// A job by its name in the workflow file that the run starts, `ci.yml` and `test`. All cells of a matrix are one job. A job of a workflow that the file calls has
+    /// both names, `publish / upload`.
+    Job { file: String, job: String },
+    /// A command that a person starts by hand (`azci run --native -- COMMAND`): it has no workflow.
+    Command,
+}
+
+impl Who {
+    /// The job `key` of the workflow file `file` in the checkout `root`.
+    pub fn job(root: &Path, file: &Path, key: &str) -> Who {
+        Who::Job { file: name_of_workflow(root, file), job: key.to_string() }
+    }
+
+    /// Where its hosts stand in the file.
+    pub fn entry(&self) -> String {
+        match self {
+            Who::Job { file, job } => format!("network.jobs, {file:?}, {job:?}"),
+            Who::Command => "network.commands".to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Who {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Who::Job { file, job } => write!(f, "the job {job} of {file}"),
+            Who::Command => write!(f, "the commands that you start by hand"),
+        }
+    }
+}
+
+/// How the file names a workflow: `ci.yml` for one in `.github/workflows`, and for any other one its path below the top of the repository. One outside of the
+/// repository has its whole path, which no azci.json can name.
+pub fn name_of_workflow(root: &Path, file: &Path) -> String {
+    let whole = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let file = if file.is_absolute() { file.to_path_buf() } else { root.join(file) };
+    // the folder without its links, and the file by the name that it has here
+    let place = match (file.parent(), file.file_name()) {
+        (Some(folder), Some(name)) => whole(folder).join(name),
+        (None, _) | (_, None) => file,
+    };
+    let inside = place.strip_prefix(whole(root)).unwrap_or(&place).to_string_lossy().replace('\\', "/");
+    inside.strip_prefix(workflow::FOLDERS[0]).and_then(|rest| rest.strip_prefix('/')).filter(|name| !name.contains('/')).map_or(inside.clone(), str::to_string)
+}
+
+/// The path of a workflow below the top, from the name that [`name_of_workflow`] gives.
+fn path_of_workflow(name: &str) -> String {
+    if name.contains('/') { name.to_string() } else { format!("{}/{name}", workflow::FOLDERS[0]) }
+}
+
 /// One thing that the file asks for. Its line is what a person reads and approves; the record of the approval holds the value itself.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "ask", content = "of", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Ask {
-    /// Any public host, for the jobs that hold no secret.
-    Open,
-    Allow { host: String, classical: bool },
+    /// Any public host, as long as the job holds no secret.
+    Open { who: Who },
+    Allow { who: Who, host: String, classical: bool },
+    /// It opens nothing: whoever may reach `from` is sent on.
     Redirect { from: String, to: Target },
     Github(Answer),
     MayGo { secret: String, host: String },
@@ -138,9 +206,8 @@ pub enum Ask {
 impl fmt::Display for Ask {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Ask::Open => write!(f, "any public host, for jobs without a secret"),
-            Ask::Allow { host, classical: false } => write!(f, "reach {host}"),
-            Ask::Allow { host, classical: true } => write!(f, "reach {host}, also without a post-quantum key exchange"),
+            Ask::Open { who } => write!(f, "{who}: reach {ANY_HOST}"),
+            Ask::Allow { who, host, classical } => write!(f, "{who}: reach {}", shown_host(host, *classical)),
             Ask::Redirect { from, to } => write!(f, "send {from} to {to}"),
             Ask::Github(Answer::Local) => write!(f, "azci answers for GitHub"),
             Ask::Github(Answer::GitHub) => write!(f, "GitHub itself answers, with your token"),
@@ -167,6 +234,71 @@ impl fmt::Display for Ask {
             }
         }
     }
+}
+
+static ANY_HOST: &str = "any public host, while it holds no secret";
+
+fn shown_host(host: &str, classical: bool) -> String {
+    if classical { format!("{host} (also without a post-quantum key exchange)") } else { host.to_string() }
+}
+
+/// The groups of `network.groups`: the hosts of each, and whether one may go without a post-quantum key exchange.
+pub type Groups = BTreeMap<String, BTreeSet<(String, bool)>>;
+
+/// Lines for a person. The jobs of one file that reach the same hosts share a line, and a group of the file stands there by its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    /// The groups that the lines name, with their hosts.
+    pub groups: Vec<String>,
+    /// Hosts that only few jobs reach come first: these are the ones to look at.
+    pub lines: Vec<String>,
+}
+
+pub fn told(asks: &BTreeSet<Ask>, groups: &Groups) -> Told {
+    let mut reached: BTreeMap<&Who, BTreeSet<(String, bool)>> = BTreeMap::new();
+    let (mut open, mut rest) = (BTreeSet::new(), Vec::new());
+    for ask in asks {
+        match ask {
+            Ask::Allow { who, host, classical } => drop(reached.entry(who).or_default().insert((host.clone(), *classical))),
+            Ask::Open { who } => {
+                reached.entry(who).or_default();
+                open.insert(who);
+            }
+            Ask::Redirect { .. } | Ask::Github(_) | Ask::MayGo { .. } | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => rest.push(ask.to_string()),
+        }
+    }
+    let mut named = BTreeSet::new();
+    // the hosts, and the jobs of one file that reach them
+    let mut alike: BTreeMap<(Option<&String>, Vec<String>), Vec<&String>> = BTreeMap::new();
+    for (who, mut hosts) in reached {
+        let mut shown: Vec<String> = open.contains(who).then(|| ANY_HOST.to_string()).into_iter().collect();
+        for (name, members) in groups.iter().filter(|(_, members)| !members.is_empty()) {
+            if members.is_subset(&hosts) {
+                hosts.retain(|host| !members.contains(host));
+                named.insert(name);
+                shown.push(name.clone());
+            }
+        }
+        shown.extend(hosts.iter().map(|(host, classical)| shown_host(host, *classical)));
+        match who {
+            Who::Job { file, job } => alike.entry((Some(file), shown)).or_default().push(job),
+            Who::Command => drop(alike.entry((None, shown)).or_default()),
+        }
+    }
+    let mut lines: Vec<(usize, String)> = alike
+        .into_iter()
+        .map(|((file, hosts), jobs)| {
+            let whom = match (file, &jobs[..]) {
+                (Some(file), [job]) => format!("the job {job} of {file}"),
+                (Some(file), jobs) => format!("the jobs {} of {file}", jobs.iter().map(|job| job.as_str()).collect::<Vec<_>>().join(", ")),
+                (None, _) => Who::Command.to_string(),
+            };
+            (jobs.len(), format!("{whom}: reach {}", hosts.join(", ")))
+        })
+        .collect();
+    lines.sort();
+    let of_group = |name: &String| format!("{name}: {}", groups[name].iter().map(|(host, classical)| shown_host(host, *classical)).collect::<Vec<_>>().join(", "));
+    Told { groups: named.into_iter().map(of_group).collect(), lines: lines.into_iter().map(|(_, line)| line).chain(rest).collect() }
 }
 
 /// Whether a host as the file names it means every host that the other one means.
@@ -201,7 +333,7 @@ impl Ask {
     pub fn covers(&self, other: &Ask) -> bool {
         let any = |own: &Option<String>, other: &Option<String>| own.is_none() || own == other;
         match (self, other) {
-            (Ask::Allow { host, classical }, Ask::Allow { host: to, classical: old }) => (*classical || !*old) && covers_host(host, to),
+            (Ask::Allow { who, host, classical }, Ask::Allow { who: of, host: to, classical: old }) => who == of && (*classical || !*old) && covers_host(host, to),
             (Ask::MayGo { secret, host }, Ask::MayGo { secret: of, host: to }) => secret == of && covers_host(host, to),
             (Ask::Branch(name), Ask::Branch(of)) => name == of || is_branch(name, of),
             (Ask::Native(most), Ask::Native(limits)) => lower(*most, *limits) == *limits,
@@ -231,13 +363,14 @@ fn is_same_question(one: &Ask, other: &Ask) -> bool {
     }
 }
 
-/// Whether one of the lines lets a job reach this host itself.
-fn opens<'a>(mut lines: impl Iterator<Item = &'a Ask>, name: &str) -> bool {
-    lines.any(|ask| match ask {
-        Ask::Open => true,
-        Ask::Allow { host, .. } | Ask::MayGo { host, .. } => fits(host, name),
-        Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => false,
-    })
+/// What a line opens of this host: a line for the host alone and for the same job. `None`: nothing.
+fn for_host(line: &Ask, name: &str) -> Option<Ask> {
+    match line {
+        Ask::Open { who } => Some(Ask::Allow { who: who.clone(), host: name.to_string(), classical: false }),
+        Ask::Allow { who, host, .. } => fits(host, name).then(|| Ask::Allow { who: who.clone(), host: name.to_string(), classical: false }),
+        Ask::MayGo { secret, host } => fits(host, name).then(|| Ask::MayGo { secret: secret.clone(), host: name.to_string() }),
+        Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => None,
+    }
 }
 
 /// Holds the lines of a file against the approved ones. Nothing counts that no approved line covers. Where a line wants more than was approved, the
@@ -257,9 +390,10 @@ pub fn meet(approved: &BTreeSet<Ask>, asked: &BTreeSet<Ask>) -> Met {
     // the redirect of a host is gone from the file, and another line would open the host itself
     for line in approved {
         let Ask::Redirect { from, .. } = line else { continue };
-        if opens(counts.iter(), from) && !asked.iter().any(|ask| is_same_question(line, ask)) {
+        let itself: Vec<Ask> = counts.iter().filter_map(|ask| for_host(ask, from)).collect();
+        if !itself.is_empty() && !asked.iter().any(|ask| is_same_question(line, ask)) {
             old.insert(line.clone());
-            waiting.insert(Ask::Allow { host: from.clone(), classical: false });
+            waiting.extend(itself);
         }
     }
     counts.extend(old);
@@ -282,7 +416,7 @@ pub fn after_change(approved: BTreeSet<Ask>, before: Option<&File>, after: Optio
         }
     }
     // a redirect closes the way to the host itself: without it another line would open more than before
-    gone.retain(|line| matches!(line, Ask::Redirect { from, .. } if opens(out.iter(), from)));
+    gone.retain(|line| matches!(line, Ask::Redirect { from, .. } if out.iter().any(|ask| for_host(ask, from).is_some())));
     out.extend(gone);
     out
 }
@@ -305,7 +439,7 @@ impl Once {
             match ask {
                 Ask::InJob(name) | Ask::MayGo { secret: name, .. } => drop(self.secrets.insert(name.clone())),
                 Ask::Deploy(to) => drop(self.keys.insert(to.secret.clone())),
-                Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => {}
+                Ask::Open { .. } | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => {}
             }
         }
     }
@@ -315,6 +449,10 @@ impl Once {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct File {
     pub asks: BTreeSet<Ask>,
+    /// The jobs that `network.jobs` names, by the workflow file, also those without a host ([`File::check_jobs`]).
+    pub jobs: BTreeMap<String, BTreeSet<String>>,
+    /// `network.groups`, for the lines that a person reads. What counts is in `asks`.
+    pub groups: Groups,
     /// The secrets that the file says something about in `may_go_to`, also with no host: the job gets a stand-in for them.
     pub stand_ins: BTreeSet<String>,
     /// The rows of the images, the first that fits decides.
@@ -473,26 +611,93 @@ fn list<'a>(value: &'a Value, place: &str) -> Result<&'a Vec<Value>, String> {
     value.as_array().filter(|list| list.len() <= MOST_ROWS).ok_or_else(|| format!("{place} is a list, [ ... ], of at most {MOST_ROWS}"))
 }
 
-fn network(value: &Value, file: &mut File) -> Result<(), String> {
-    let map = object(value, "network", &["default", "allow", "redirects", "github", "providers"])?;
-    if let Some(value) = map.get("default") {
-        if one_of(text(value, "network.default")?, "network.default", &["deny", "allow"])? == "allow" {
-            file.asks.insert(Ask::Open);
-        }
+/// The word in the place of a list that opens every public host for one job.
+static ANY: &str = "any";
+
+/// One host of a list: its name, or `{"host": "old.example", "tls": "classical"}`.
+fn one_host(entry: &Value, place: &str) -> Result<(String, bool), String> {
+    if !entry.is_object() {
+        return Ok((host(entry, place)?, false));
     }
-    for entry in map.get("allow").map(|value| list(value, "network.allow")).transpose()?.into_iter().flatten() {
-        let ask = if entry.is_object() {
-            let one = object(entry, "network.allow", &["host", "tls"])?;
-            let name = host(one.get("host").unwrap_or(&Value::Null), "network.allow.host")?;
-            let classical = one.get("tls").map(|tls| one_of(text(tls, "network.allow.tls")?, "network.allow.tls", &["hybrid", "classical"])).transpose()? == Some("classical");
-            if classical && name.starts_with("*.") {
-                return Err(format!("network.allow: {name}: classical TLS is allowed for one host by its name"));
-            }
-            Ask::Allow { host: name, classical }
-        } else {
-            Ask::Allow { host: host(entry, "network.allow")?, classical: false }
+    let one = object(entry, place, &["host", "tls"])?;
+    let name = host(one.get("host").unwrap_or(&Value::Null), &format!("{place}.host"))?;
+    let classical = one.get("tls").map(|tls| one_of(text(tls, &format!("{place}.tls"))?, &format!("{place}.tls"), &["hybrid", "classical"])).transpose()? == Some("classical");
+    if classical && name.starts_with("*.") {
+        return Err(format!("{place}: {name}: classical TLS is allowed for one host by its name"));
+    }
+    Ok((name, classical))
+}
+
+/// `"groups": {"cargo": ["index.crates.io", "static.crates.io"]}`. The name of a group has no dot, so it is never one of a host.
+fn groups(value: &Value) -> Result<Groups, String> {
+    let pairs = value.as_object().filter(|pairs| pairs.len() <= MOST_ROWS).ok_or("network.groups is an object: { \"cargo\": [\"index.crates.io\"] }")?;
+    let mut out = Groups::new();
+    for (name, value) in pairs {
+        let place = format!("network.groups.{}", crate::textfmt::cut(&name.replace(char::is_control, "?"), 60));
+        if name.is_empty() || name.len() > 60 || name == ANY || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err(format!("{place}: a group has a name of letters, digits, - and _, other than {ANY:?}"));
+        }
+        out.insert(name.clone(), list(value, &place)?.iter().map(|entry| one_host(entry, &place)).collect::<Result<_, _>>()?);
+    }
+    Ok(out)
+}
+
+/// The hosts of one job: hosts and groups in a list, or `"any"`.
+fn hosts_of(who: &Who, value: &Value, place: &str, groups: &Groups, asks: &mut BTreeSet<Ask>) -> Result<(), String> {
+    if value.as_str() == Some(ANY) {
+        asks.insert(Ask::Open { who: who.clone() });
+        return Ok(());
+    }
+    for entry in value.as_array().filter(|list| list.len() <= MOST_ROWS).ok_or_else(|| format!("{place} is a list of hosts and groups, [ ... ], of at most {MOST_ROWS}, or {ANY:?}"))? {
+        let named = entry.as_str().filter(|word| !word.is_empty() && !word.contains('.'));
+        let hosts = match named {
+            None => BTreeSet::from([one_host(entry, place)?]),
+            Some(word) => groups.get(word).cloned().ok_or_else(|| {
+                let near = groups.keys().min_by_key(|name| distance(word, name)).filter(|name| distance(word, name) <= 1 + name.len() / 3);
+                let known = groups.keys().cloned().collect::<Vec<_>>().join(", ");
+                let help = near.map_or_else(|| if known.is_empty() { "network.groups names none, and a host has a dot in its name".to_string() } else { format!("known are {known}") }, |near| format!("is it {near:?}?"));
+                format!("{place}: {:?} is no group: {help}", crate::textfmt::cut(&word.replace(char::is_control, "?"), 60))
+            })?,
         };
-        file.asks.insert(ask);
+        asks.extend(hosts.into_iter().map(|(host, classical)| Ask::Allow { who: who.clone(), host, classical }));
+    }
+    Ok(())
+}
+
+/// `"jobs": {"ci.yml": {"test": ["cargo", "api.osv.dev"]}}`
+fn jobs(value: &Value, file: &mut File) -> Result<(), String> {
+    let example = "{ \"ci.yml\": { \"test\": [\"registry.npmjs.org\"] } }";
+    let files = value.as_object().filter(|files| files.len() <= MOST_ROWS).ok_or_else(|| format!("network.jobs is an object: {example}"))?;
+    for (name, value) in files {
+        let place = format!("network.jobs.{}", crate::textfmt::cut(&name.replace(char::is_control, "?"), 80));
+        let is_file = crate::job_run::plain_relative(name) && !name.contains(['\\', '\n']) && (name.ends_with(".yml") || name.ends_with(".yaml"));
+        if !is_file || path_of_workflow(name.rsplit('/').next().unwrap_or(name)) == *name {
+            return Err(format!("{place} is the name of a workflow file, like ci.yml, or its path when it is not in {}", workflow::FOLDERS[0]));
+        }
+        let named = value.as_object().filter(|jobs| jobs.len() <= MOST_ROWS).ok_or_else(|| format!("{place} is an object with the jobs of the file: {example}"))?;
+        let mut seen = BTreeSet::new();
+        for (job, value) in named {
+            let shown = format!("{place}.{}", crate::textfmt::cut(&job.replace(char::is_control, "?"), 100));
+            text(&Value::String(job.clone()), &shown)?;
+            hosts_of(&Who::Job { file: name.clone(), job: job.clone() }, value, &shown, &file.groups, &mut file.asks)?;
+            seen.insert(job.clone());
+        }
+        file.jobs.insert(name.clone(), seen);
+    }
+    Ok(())
+}
+
+fn network(value: &Value, file: &mut File) -> Result<(), String> {
+    if let Some(old) = ["allow", "default"].into_iter().find(|old| value.get(old).is_some()) {
+        return Err(format!("network.{old} spoke for all jobs together and is not read any more: each job has its own hosts now, \"jobs\": {{\"ci.yml\": {{\"test\": [\"registry.npmjs.org\"]}}}} (azci config generate shows them for the workflows that are here)"));
+    }
+    let map = object(value, "network", &["groups", "jobs", "commands", "redirects", "github", "providers"])?;
+    file.groups = map.get("groups").map(groups).transpose()?.unwrap_or_default();
+    if let Some(value) = map.get("jobs") {
+        jobs(value, file)?;
+    }
+    if let Some(value) = map.get("commands") {
+        hosts_of(&Who::Command, value, "network.commands", &file.groups, &mut file.asks)?;
     }
     if let Some(value) = map.get("redirects") {
         let pairs = value.as_object().filter(|pairs| pairs.len() <= MOST_ROWS).ok_or("network.redirects is an object: { \"host\": \"https://...\" }")?;
@@ -724,6 +929,61 @@ fn read_value(value: &Value) -> Result<File, String> {
     Ok(file)
 }
 
+/// Gives the text of a file of the repository, by its path below the top; `None`: there is none.
+pub type TextOf<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
+
+/// The files of the checkout `root`, for [`File::check_jobs`].
+pub fn text_in(root: &Path) -> impl Fn(&str) -> Result<Option<String>, String> + '_ {
+    move |path| crate::fsio::read_inside(root, path, LARGEST_WORKFLOW)
+}
+
+/// The files of a commit, for [`File::check_jobs`].
+pub fn text_in_commit<'a>(root: &'a Path, commit: &'a str) -> impl Fn(&str) -> Result<Option<String>, String> + 'a {
+    move |path| blob_at(root, commit, path, LARGEST_WORKFLOW)
+}
+
+fn workflow_in(path: &str, text_of: TextOf<'_>) -> Result<serde_yaml::Value, String> {
+    let text = text_of(path).map_err(|why| format!("{path}: {why}"))?.ok_or_else(|| format!("the repository has no {path}"))?;
+    crate::yaml_read::read(&text).map_err(|why| format!("{path}: {why}"))
+}
+
+/// Whether a workflow has the job `name`, letter for letter. For `publish / upload` the workflow is read that the job `publish` calls.
+fn has_job(path: &str, yaml: &serde_yaml::Value, name: &str, text_of: TextOf<'_>, depth: usize) -> Result<(), String> {
+    use crate::action_meta::{field, text};
+    let (own, inner) = name.split_once(" / ").map_or((name, None), |(own, inner)| (own, Some(inner)));
+    let jobs: Vec<(String, &serde_yaml::Value)> = field(yaml, "jobs").and_then(serde_yaml::Value::as_mapping).into_iter().flatten().filter_map(|(key, job)| Some((text(key)?, job))).collect();
+    let Some((_, job)) = jobs.iter().find(|(key, _)| key == own) else {
+        let near = jobs.iter().map(|(key, _)| key).min_by_key(|key| distance(own, key)).filter(|key| distance(own, key) <= 1 + key.len() / 3);
+        let help = near.map_or_else(|| format!("its jobs are {}", crate::textfmt::cut(&jobs.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>().join(", "), 300)), |near| format!("is it {near:?}?"));
+        return Err(format!("{path} has no job {:?}: {help}", crate::textfmt::cut(own, 100)));
+    };
+    match (inner, field(job, "uses").and_then(text)) {
+        (None, None) => Ok(()),
+        (None, Some(called)) => Err(format!("the job {own} of {path} calls {called}: its hosts stand under the jobs of that file, \"{own} / NAME\"")),
+        (Some(inner), None) => Err(format!("the job {own} of {path} calls no workflow, so it has no job {inner:?}")),
+        (Some(inner), Some(called)) => match called.strip_prefix("./") {
+            Some(called) if depth < workflow::DEEPEST_CALLED => has_job(called, &workflow_in(called, text_of)?, inner, text_of, depth + 1),
+            Some(_) => Err(format!("{path}: {name:?} is a workflow in a workflow, more than {} deep", workflow::DEEPEST_CALLED)),
+            None => Err(format!("the job {own} of {path} calls {called}, a workflow of another repository, which azci does not run")),
+        },
+    }
+}
+
+impl File {
+    /// Refuses a job that the workflows do not have: a job that was renamed would lose its hosts without a word, and a later job of the old name would get them.
+    pub fn check_jobs(&self, text_of: TextOf<'_>) -> Result<(), String> {
+        for (name, jobs) in &self.jobs {
+            let path = path_of_workflow(name);
+            let check = || {
+                let yaml = workflow_in(&path, text_of)?;
+                jobs.iter().try_for_each(|job| has_job(&path, &yaml, job, text_of, 0))
+            };
+            check().map_err(|why| format!("{NAME}: network.jobs.{name}: {why}"))?;
+        }
+        Ok(())
+    }
+}
+
 /// The text of the file of a checkout; `None` when it has none.
 pub fn text_of(root: &Path) -> Result<Option<String>, String> {
     let file = root.join(NAME);
@@ -774,7 +1034,7 @@ pub fn blob_at(root: &Path, commit: &str, name: &str, most: u64) -> Result<Optio
     String::from_utf8(repository.out(&["cat-file", "blob", id])?).map(Some).map_err(|_| format!("{name} is not text"))
 }
 
-/// What counts for a run.
+/// What counts for a run, for all its jobs together. What opens a host is asked of the rules of one job ([`Rules::of_job`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
@@ -787,8 +1047,56 @@ pub struct Rules {
     pub unspoken: BTreeSet<String>,
     /// The secrets that hold a key of `pages.deploy`, in this file or in one that was approved once: azci signs with them, and no job gets one.
     pub keys: BTreeSet<String>,
-    /// Without an azci.json: the hosts that the workflows of the run name (`azci_derive.rs`). No secret goes to one of them.
-    pub derived: BTreeSet<String>,
+    /// Without an azci.json: the hosts that the workflows of the run name for each job (`azci_derive.rs`). No secret goes to one of them.
+    pub derived: BTreeSet<(Who, String)>,
+}
+
+/// What counts for one job, or for a command. [`Rules::of_job`] is the only way to make one from the rules of a run, and a door takes nothing else: so no
+/// door knows a host that is open for another job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobRules {
+    who: Who,
+    rules: Rules,
+}
+
+impl std::ops::Deref for JobRules {
+    type Target = Rules;
+
+    fn deref(&self) -> &Rules {
+        &self.rules
+    }
+}
+
+impl JobRules {
+    pub fn who(&self) -> &Who {
+        &self.who
+    }
+
+    /// Whether the workflow names this host for the job, where there is no azci.json.
+    pub fn names(&self, host: &str) -> bool {
+        self.rules.derived.iter().any(|(_, named)| named == host)
+    }
+
+    /// Where the requests for this host go in its place.
+    pub fn redirect(&self, host: &str) -> Option<&Target> {
+        self.rules.asks.iter().find_map(|ask| if let Ask::Redirect { from, to } = ask { Some(to).filter(|_| from == host) } else { None })
+    }
+
+    /// Whether the job reaches this host itself, as long as it holds no secret. One with a redirect is reached by nobody.
+    pub fn opens(&self, host: &str) -> bool {
+        self.redirect(host).is_none() && (self.names(host) || self.rules.asks.iter().any(|ask| matches!(ask, Ask::Open { .. }) || matches!(ask, Ask::Allow { host: pattern, .. } if fits(pattern, host))))
+    }
+
+    /// The hosts that it reaches without a post-quantum key exchange too.
+    pub fn classical(&self) -> Vec<String> {
+        self.rules.asks.iter().filter_map(|ask| if let Ask::Allow { host, classical: true, .. } = ask { Some(host.clone()) } else { None }).collect()
+    }
+
+    /// Adds the hosts that the workflows name. Those of another job stay out.
+    pub fn add_derived(&mut self, all: BTreeSet<(Who, String)>) {
+        self.rules.derived.extend(all.into_iter().filter(|(who, _)| *who == self.who));
+    }
 }
 
 impl Rules {
@@ -816,13 +1124,31 @@ impl Rules {
         Rules { asks, stand_ins, waiting, unspoken, keys, derived: BTreeSet::new() }
     }
 
+    /// The rules of one job: its own hosts, and what is no host.
+    pub fn of_job(&self, who: &Who) -> JobRules {
+        let is_own = |ask: &&Ask| match ask {
+            Ask::Open { who: of } | Ask::Allow { who: of, .. } => of == who,
+            Ask::Redirect { .. } | Ask::Github(_) | Ask::MayGo { .. } | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => true,
+        };
+        let own = |asks: &BTreeSet<Ask>| asks.iter().filter(is_own).cloned().collect();
+        let rules = Rules {
+            asks: own(&self.asks),
+            waiting: own(&self.waiting),
+            derived: self.derived.iter().filter(|(of, _)| of == who).cloned().collect(),
+            stand_ins: self.stand_ins.clone(),
+            unspoken: self.unspoken.clone(),
+            keys: self.keys.clone(),
+        };
+        JobRules { who: who.clone(), rules }
+    }
+
     /// For a run that gets these secrets and no other: nothing is sent, signed or taken from a store with another one, and azci answers for GitHub.
     pub fn with_secrets_only(&mut self, given: &BTreeSet<String>) {
         self.asks.retain(|ask| match ask {
             Ask::MayGo { secret, .. } | Ask::From { secret, .. } | Ask::InJob(secret) => given.contains(secret),
             Ask::Deploy(to) => given.contains(&to.secret),
             Ask::Github(Answer::GitHub) => given.contains(crate::action_context::TOKEN),
-            Ask::Github(Answer::Local) | Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => true,
+            Ask::Github(Answer::Local) | Ask::Open { .. } | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => true,
         });
         self.stand_ins.iter_mut().filter(|(name, _)| !given.contains(*name)).for_each(|(_, hosts)| hosts.clear());
     }
@@ -837,15 +1163,6 @@ impl Rules {
         self.asks.iter().find_map(|ask| if let Ask::Native(limits) = ask { Some(*limits) } else { None })
     }
 
-    /// Whether a job that holds no secret reaches this host.
-    pub fn opens(&self, host: &str) -> bool {
-        self.derived.contains(host)
-            || self.asks.iter().any(|ask| match ask {
-                Ask::Allow { host: pattern, .. } => fits(pattern, host),
-                Ask::Open => true,
-                _ => false,
-            })
-    }
 
     /// Who answers for GitHub.
     pub fn github(&self) -> Answer {

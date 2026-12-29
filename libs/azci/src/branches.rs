@@ -485,8 +485,19 @@ impl Branches {
         Ok(text.split_once('\t').map(|(id, who)| (id.to_string(), crate::textfmt::one_line(who, 100))))
     }
 
+    /// The text of any file of a commit, which is fetched first when this repository came without its files. `None`: the commit has none.
+    pub fn text_of(&self, address: Option<&str>, commit: &str, path: &str) -> Result<Option<String>, String> {
+        self.need(address, &self.id_of(commit, path)?.into_iter().filter(|id| !id.is_empty()).collect())?;
+        azci_json::text_in_commit(&self.folder, commit)(path)
+    }
+
     fn id_at(&self, commit: &str) -> Result<Option<String>, String> {
-        let text = self.repository.line(&["ls-tree", "--full-tree", commit, "--", azci_json::NAME])?;
+        self.id_of(commit, azci_json::NAME)
+    }
+
+    /// The id of a file of a commit: empty for a link or a folder of that name, `None` when there is none.
+    fn id_of(&self, commit: &str, path: &str) -> Result<Option<String>, String> {
+        let text = self.repository.line(&["ls-tree", "--full-tree", commit, "--", path])?;
         let Some((about, _)) = text.split_once('\t') else { return Ok(None) };
         let parts: Vec<&str> = about.split(' ').collect();
         Ok(Some(match parts[..] {

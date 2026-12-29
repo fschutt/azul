@@ -136,6 +136,8 @@ impl Log {
 pub struct Refused {
     pub host: String,
     pub job: String,
+    /// Where the hosts of the job stand in azci.json ([`crate::azci_json::Who::entry`]).
+    pub entry: String,
     pub step: u64,
     pub label: String,
     /// The job holds a secret.
@@ -146,8 +148,8 @@ impl Refused {
     /// What a person reads at the end of a run, with the line that opens the host.
     pub fn told(&self) -> String {
         let label = if self.label.starts_with("step ") { String::new() } else { format!(" {}", self.label) };
-        let holds = if self.holds { ": the job holds a secret, so only a host that azci.json names is open" } else { "" };
-        format!("closed: {} for {}, step {}{label}{holds}. It opens with \"{}\" in network.allow of azci.json", self.host, self.job, self.step, self.host)
+        let holds = if self.holds { ": the job holds a secret, so only a host that azci.json names for it is open" } else { "" };
+        format!("closed: {} for {}, step {}{label}{holds}. It opens with \"{}\" in azci.json at {}", self.host, self.job, self.step, self.host, self.entry)
     }
 }
 
@@ -166,7 +168,7 @@ pub fn refused(store: &Path, run: &str, from_ms: u64) -> std::collections::BTree
             // what was refused for another reason is told by its step: no line of azci.json opens it
             if value["run"] == run && value["verdict"] == Verdict::Refused.word() && (holds || value["why"] == crate::door::NOT_OPEN) {
                 let text = |key: &str| value[key].as_str().unwrap_or("").to_string();
-                found.insert(Refused { host: text("host"), job: text("job"), step: value["step"].as_u64().unwrap_or(0), label: text("label"), holds });
+                found.insert(Refused { host: text("host"), job: text("job"), entry: text("entry"), step: value["step"].as_u64().unwrap_or(0), label: text("label"), holds });
             }
         }
     }
