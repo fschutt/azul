@@ -262,6 +262,7 @@ impl IrohEndpoint {
             .collect();
         #[cfg(not(az_iroh_engine))]
         let relays: Vec<AzString> = {
+            // drop: a build without the engine cannot connect, so it reaches no relay.
             let _ = (ticket, known);
             Vec::new()
         };
