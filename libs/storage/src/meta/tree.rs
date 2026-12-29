@@ -27,7 +27,11 @@ pub enum Change {
     Delete { path: String },
 }
 
-/// The segments of `path`; an error for an empty path, an invalid segment, or
+/// The most names in one path of a drive. A walk through the folders calls itself once for each level, every member of the drive writes folders, and a
+/// program ends when it has no room for the next call. The deepest folders that people have, those of `node_modules`, have some tens of levels.
+pub const LEVELS_MAX: usize = 200;
+
+/// The segments of `path`; an error for an empty path, an invalid segment, more than [`LEVELS_MAX`] of them, or
 /// one that starts like a hidden shard ([`SHARD_PREFIX`]).
 pub fn segments(path: &str) -> Result<Vec<&str>, MetaError> {
     let parts: Vec<&str> = path.split('/').collect();
@@ -38,7 +42,32 @@ pub fn segments(path: &str) -> Result<Vec<&str>, MetaError> {
     {
         return Err(not_a_path(path));
     }
+    if parts.len() > LEVELS_MAX {
+        return Err(too_deep(path));
+    }
     Ok(parts)
+}
+
+/// The path of the entry `name` of the folder `prefix` (`""`: the root), for a walk that goes down the folders.
+///
+/// # Errors
+///
+/// For more than [`LEVELS_MAX`] levels.
+pub(super) fn below(prefix: &str, name: &str) -> Result<String, MetaError> {
+    if prefix.is_empty() {
+        return Ok(name.to_string());
+    }
+    if prefix.split('/').count() >= LEVELS_MAX {
+        return Err(too_deep(prefix));
+    }
+    Ok(format!("{prefix}/{name}"))
+}
+
+fn too_deep(path: &str) -> MetaError {
+    MetaError::Corrupt {
+        key: path.to_string(),
+        reason: format!("more than {LEVELS_MAX} folders in each other"),
+    }
 }
 
 /// The error of a path that is no path in the drive.
@@ -92,11 +121,7 @@ pub fn walk(objects: &Objects, root: &ObjectId) -> Result<BTreeMap<String, (Mode
         out: &mut BTreeMap<String, (Mode, ObjectId)>,
     ) -> Result<(), MetaError> {
         for entry in shard::read_folder(objects, id)?.entries() {
-            let path = if prefix.is_empty() {
-                entry.name.clone()
-            } else {
-                format!("{prefix}/{}", entry.name)
-            };
+            let path = below(prefix, &entry.name)?;
             out.insert(path.clone(), (entry.mode, entry.id));
             if entry.mode == Mode::Tree {
                 visit(objects, &entry.id, &path, out)?;
