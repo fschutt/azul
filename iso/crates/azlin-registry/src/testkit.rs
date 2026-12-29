@@ -6,7 +6,7 @@
 //! Names other lanes' tests use: [`Fixture`] (`new`, `personal`, `business`, `add_device`,
 //! `pending_device`, `set_account`, `ctx`, `commit`), [`golden_registry`],
 //! [`check_fixture_invariants`], [`for_each_field_mutation`], [`FaultyRead`], [`CountingRead`],
-//! [`SeededRng`], [`SeededEntropy`], [`TestToken`], [`signing_key`], [`keys_with`],
+//! [`SeededRng`], [`SeededEntropy`], [`TestToken`], [`signing_key`], [`key_proof`], [`keys_with`],
 //! [`filler_keys`]. Add, never rename.
 //!
 //! KEYS. A row holds 4,291 bytes of public keys. Where a test signs, it takes [`signing_key`] and puts
@@ -23,12 +23,12 @@ use std::collections::BTreeMap;
 use azlin_contract::ReadOnlyWhy;
 use azlin_keys::{Entropy, EntropyError, Epoch, Secret, Span, UnixTime};
 use azlin_regbase::{
-    bundle_lens, new_key_suite, AccountId, AccountKind, AccountRole, AnchorSet, ClientVersion,
-    CredentialNonce, DayStart, DeviceId, DocumentKey, FamilyId, Features, Generation, GroupId,
-    HardwareChip, HardwareKey, HardwareKind, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MemberId,
-    MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealPublic,
-    SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns, TokenHash,
-    UsedHashes, UserGroupId, VoterId,
+    bundle_lens, new_key_suite, sign_key_proof, AccountId, AccountKind, AccountRole, AnchorSet,
+    Challenge, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, FamilyId, Features,
+    Generation, GroupId, HardwareChip, HardwareKey, HardwareKind, KeyEpoch, KeyProof, KeyWindow,
+    LeaderTime, LogIndex, MemberId, MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch,
+    ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerId, SignerPublic,
+    SmallText, StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
 };
 use azlin_seams::ByteCount;
 
@@ -362,6 +362,27 @@ pub fn signing_key(seed: u8) -> DocumentKey {
     // the generator takes odd seeds only, so the byte goes above the lowest bit
     let seed = 0x6b65_7900 | (u64::from(seed) << 1);
     made(DocumentKey::generate(&mut SeededEntropy::new(seed)))
+}
+
+/// The proof somebody with `key` makes for a challenge of one repeated byte. The same arguments give the
+/// same proof.
+///
+/// Caller: the tests of S9b and S9c.
+pub fn key_proof(
+    purpose: ProofPurpose,
+    account: &AccountId,
+    subject: &[u8; 16],
+    challenge: u8,
+    key: &DocumentKey,
+) -> KeyProof {
+    made(sign_key_proof(
+        purpose,
+        account,
+        subject,
+        &Challenge::from_bytes([challenge; 16]),
+        key,
+        &mut SeededEntropy::new(0x7072_6f6f),
+    ))
 }
 
 /// The bundles of a row whose owner signs with `key`: the real signing bundle beside a KEM bundle that is

@@ -3,7 +3,8 @@
 //! `grant_again` of the token server).
 
 use azlin_regbase::{
-    sign_key_proof, AccountId, Challenge, FamilyId, Generation, KeyProof, ProofPurpose, Signature64,
+    AccountId, FamilyId, Generation, HardwareChip, HardwareSignature, KeyProof, ProofPurpose,
+    SignatureSet,
 };
 
 use crate::devices::{apply_device, Canceller, DeviceCmd, DeviceRefusal, DeviceReply};
@@ -11,7 +12,7 @@ use crate::error::ApplyError;
 use crate::family;
 use crate::rows::{DeviceState, FamilyRow};
 use crate::store::Change;
-use crate::testkit::TestToken;
+use crate::testkit::{key_proof, public_point, TestToken};
 
 use super::support::*;
 
@@ -173,49 +174,46 @@ fn s9c_09_a_wrong_or_foreign_proof_creates_nothing() {
     let other = new_device(8);
     w.enroll_own(alice, &n);
     let t = TestToken::from_bytes([31; 32]);
-    let challenge = Challenge::from_bytes([1; 16]);
     let good = n.proof(&account, 1);
-    let mut corrupted = *good.signature.as_bytes();
-    corrupted[0] ^= 1;
+    // the set has the classical signature first and the post-quantum one last: one changed bit in either
+    // of the two is enough, whatever the other says
+    let changed = |byte: usize| {
+        let mut bytes = good.signature.as_bytes().to_vec();
+        bytes[byte] ^= 1;
+        KeyProof {
+            signature: SignatureSet::from_bytes(&bytes).unwrap(),
+            ..good.clone()
+        }
+    };
+    let last = good.signature.as_bytes().len() - 1;
     let proofs = [
         ("another key", other.proof(&account, 1)),
         (
             "another device",
-            sign_key_proof(
+            key_proof(
                 ProofPurpose::EnrollFinish,
                 &account,
                 other.id.as_bytes(),
-                &challenge,
+                1,
                 &n.pair,
             ),
         ),
         (
             "another purpose",
-            sign_key_proof(
-                ProofPurpose::Refresh,
-                &account,
-                n.id.as_bytes(),
-                &challenge,
-                &n.pair,
-            ),
+            key_proof(ProofPurpose::Refresh, &account, n.id.as_bytes(), 1, &n.pair),
         ),
         (
             "another account",
-            sign_key_proof(
+            key_proof(
                 ProofPurpose::EnrollFinish,
                 &AccountId::from_bytes([1; 16]),
                 n.id.as_bytes(),
-                &challenge,
+                1,
                 &n.pair,
             ),
         ),
-        (
-            "a corrupted signature",
-            KeyProof {
-                challenge: good.challenge,
-                signature: Signature64::from_bytes(corrupted),
-            },
-        ),
+        ("a bit of the classical signature changed", changed(60)),
+        ("a bit of the post-quantum signature changed", changed(last)),
     ];
     for (what, proof) in proofs {
         let cmd = DeviceCmd::EnrollFinish {
@@ -263,6 +261,56 @@ fn s9c_09_a_wrong_or_foreign_proof_creates_nothing() {
     assert_eq!(w.device(n.id).state, DeviceState::Active);
     // the valid proof still works
     let ok = w.run(NOW, finish(&w, &n, 0xc4, &t));
+    assert_eq!(
+        reply(&ok),
+        DeviceReply::FirstFamily {
+            generation: Generation::ZERO
+        }
+    );
+}
+
+/// A device that registered a key in its security chip gets no token without a signature of that key:
+/// not with a proof that leaves it out, and not with 64 bytes that the chip did not make. Its own
+/// signature is good both times. The other way round, a chip signature of a device that registered no
+/// such key is refused too, so nobody takes it for a second key that was checked.
+#[test]
+fn s9c_09_a_device_with_a_key_in_a_chip_needs_its_signature() {
+    let mut w = World::business();
+    let (account, alice) = (w.account, w.alice);
+    let mut with_chip = new_device(0x21);
+    with_chip.keys.hardware = Some(public_point(HardwareChip::SecureEnclave));
+    w.enroll_own(alice, &with_chip);
+    let plain = new_device(0x22);
+    w.enroll_own(alice, &plain);
+    let t = TestToken::from_bytes([41; 32]);
+    let foreign = HardwareSignature::from_bytes([7; HardwareSignature::LEN]);
+    let cases = [
+        ("missing", &with_chip, with_chip.proof(&account, 1)),
+        (
+            "wrong",
+            &with_chip,
+            with_chip.proof(&account, 1).with_hardware(foreign),
+        ),
+        (
+            "not registered",
+            &plain,
+            plain.proof(&account, 1).with_hardware(foreign),
+        ),
+    ];
+    for (what, device, proof) in cases {
+        let cmd = DeviceCmd::EnrollFinish {
+            account,
+            device: device.id,
+            proof,
+            family: FamilyId::from_bytes([0xd1; 16]),
+            new_hash: t.hash,
+        };
+        let applied = w.run(NOW, cmd);
+        assert_eq!(refusal(&applied), DeviceRefusal::BadProof, "{what}");
+        assert!(w.families(device.id).is_empty(), "{what}");
+    }
+    // the control: the device without such a key finishes with its own signature alone
+    let ok = w.run(NOW, finish(&w, &plain, 0xd2, &t));
     assert_eq!(
         reply(&ok),
         DeviceReply::FirstFamily {
