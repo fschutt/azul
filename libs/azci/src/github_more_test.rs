@@ -23,8 +23,9 @@ fn the_history_and_the_objects_of_the_clone_are_told() {
     assert_eq!(subjects("/pulls/7/commits"), ["second"]);
     assert_eq!((status(&bed, "GET", "/commits?author=ada", Value::Null), status(&bed, "GET", "/commits?since=--output%3Dx", Value::Null)), (501, 422));
     // a day without a time begins at its beginning
-    let today = &crate::clock::iso_time(crate::clock::now_ms())[..10];
-    assert_eq!(subjects(&format!("/commits?sha=change&since={today}")).len(), 2);
+    let first: u64 = git(&bed.local.root, &["show", "-s", "--format=%ct", "main"]).parse().unwrap();
+    let day = &crate::clock::iso_time(first * 1000)[..10];
+    assert_eq!(subjects(&format!("/commits?sha=change&since={day}")).len(), 2);
     let sha = bed.local.facts.field("sha").unwrap().to_string();
     assert_eq!(bed.get(&format!("/commits/{sha}/pulls"))[0]["number"], 7);
     assert_eq!(bed.get("/commits/main/pulls"), json!([]));

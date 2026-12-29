@@ -67,7 +67,36 @@ pub(crate) fn of_the_drive(e: &DriveError) -> bool {
 
 /// Seconds since 1970.
 pub(crate) fn now() -> u64 {
+    #[cfg(test)]
+    if let Some(at) = TEST_NOW.with(std::cell::Cell::get) {
+        return at;
+    }
     azul_storage::time::now_unix()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_NOW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// While a test holds this, [`now`] says the time of the test, on the thread of the test: the data of 22 December 2026 is looked at on the 28th, whatever
+/// the day is. The drive below and its dates go on with the clock of the computer.
+#[cfg(test)]
+pub(crate) struct ClockAt(());
+
+#[cfg(test)]
+impl ClockAt {
+    pub(crate) fn set(at: u64) -> ClockAt {
+        TEST_NOW.with(|now| now.set(Some(at)));
+        ClockAt(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for ClockAt {
+    fn drop(&mut self) {
+        TEST_NOW.with(|now| now.set(None));
+    }
 }
 
 pub(crate) fn b64(bytes: &[u8]) -> String {

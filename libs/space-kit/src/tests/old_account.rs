@@ -13,19 +13,32 @@
 use azul_storage::ops::list_all;
 
 use super::*;
-use crate::log::{log_test::{old_log, put_old_line}, Line};
+use crate::{
+    log::{log_test::{old_log, put_old_line}, Line},
+    util::ClockAt,
+};
 
 const PACK: &[u8] = include_bytes!("../../testdata/account-v1.pack");
 const SERVICE: &str = "folder:old";
+/// Noon on 28 December 2026: the join code in the pack can still be used.
+const CODE_OPEN: u64 = 1_798_459_200;
+/// 2 January 2027: it cannot be used any more.
+const CODE_OVER: u64 = 1_798_848_000;
 
 struct Old {
     dir: TempDir,
     pcs: Vec<Computer>,
     code: String,
+    _clock: ClockAt,
 }
 
 impl Old {
     fn unpack() -> Old {
+        Old::unpack_at(CODE_OVER)
+    }
+
+    /// The pack, opened by computers whose clock says `at`.
+    fn unpack_at(at: u64) -> Old {
         let dir = folder();
         let pcs: Vec<Computer> = ["laptop", "phone", "anna", "ben"]
             .into_iter()
@@ -60,7 +73,7 @@ impl Old {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, bytes).unwrap();
         }
-        Old { dir, pcs, code }
+        Old { dir, pcs, code, _clock: ClockAt::set(at) }
     }
 
     fn pc(&self, name: &str) -> &Computer {
@@ -136,14 +149,26 @@ fn an_account_of_version_1_opens_for_all_its_members() {
 /// Anna is first. Nothing that she does stops the older version: what it cannot read waits for the owner.
 ///
 /// The pack holds a join code for a third computer of the owner, with the keys of "books" in it. Nobody used it, and it ended on 29 December 2026, seven
-/// days after it was made. So "books", which Anna does not manage, takes no files until a manager has opened it. "hers" gets its new key from her.
+/// days after it was made. Before that Anna writes in "books". After it "books", which she does not manage, takes no files until a manager has opened
+/// it. "hers" gets its new key from her.
 #[test]
 fn an_account_of_version_1_goes_on_until_an_owner_opens_it() {
-    let old = Old::unpack();
+    for at in [CODE_OPEN, CODE_OVER] {
+        goes_on_until_an_owner_opens_it(at);
+    }
+}
+
+fn goes_on_until_an_owner_opens_it(at: u64) {
+    let old = Old::unpack_at(at);
     let anna = old.pc("anna").connect().unwrap();
     reads_everything(&anna, "anna");
     let space = anna.space("books", false).unwrap();
-    assert!(denied(space.drive().unwrap().put("new.txt", b"new")).contains("a join code that carried its key was not used"));
+    let put = space.drive().unwrap().put("new.txt", b"new");
+    if at == CODE_OPEN {
+        put.unwrap();
+    } else {
+        assert!(denied(put).contains("a join code that carried its key was not used"));
+    }
     assert!(denied(old_log(&space, "web").append("new")).contains("older version"));
     let hers = anna.space("hers", false).unwrap();
     hers.drive().unwrap().put("new.txt", b"new").unwrap();
