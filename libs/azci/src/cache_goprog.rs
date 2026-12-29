@@ -24,7 +24,7 @@ use azul_crypto::hash::HashRole;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    cache::{self, CacheStore, ChainStore, Entry, Meta, Output, Producer},
+    cache::{self, CacheStore, ChainStore, Entry, Mark, Meta, Output, Producer},
     cache_meta,
     rustc_cache::{self, Config},
 };
@@ -381,16 +381,15 @@ impl<'a> Prog<'a> {
 
     /// A sampled hit was compiled again: the output id that go made is compared with the one of the entry.
     fn verify(&self, check: &Check, output: &str) {
-        let Ok(Some(mut entry)) = self.chain.local.entry(&check.key) else { return };
-        if check.output == output {
-            entry.verified = entry.verified.saturating_add(1);
+        let mark = if check.output == output {
             self.event("verified", 0, "the same output id");
+            Mark::Same
         } else {
-            entry.bad = true;
             self.event("bad", 0, "another output id: the key is not used again");
             eprintln!("AzCI: go cache: a package compiled to another output than its entry of the pool; the entry is marked bad here");
-        }
-        if let Err(why) = self.chain.update(&check.key, &entry) {
+            Mark::Differs
+        };
+        if let Err(why) = self.chain.mark(&check.key, mark) {
             self.event("error", 0, &why);
         }
     }

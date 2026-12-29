@@ -735,14 +735,15 @@ fn a_peer_that_has_the_entry_saves_the_compile() {
             "node near".to_string()
         }
         fn call(&self, op: &str, args: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
-            serve(&self.0, op, args, input)
+            serve(&self.0, &cache_trust::Trust::default(), op, args, input)
         }
     }
     other.chain = ChainStore::new(
         LocalStore::open(&other.folder.join("cache"), 1 << 30).unwrap(),
         vec![Box::new(RemoteStore::new(Box::new(Near(LocalStore::open(&there, 1 << 30).unwrap()))))],
         false,
-    );
+    )
+    .with_trust(cache_trust::Trust::default().with_peer_trust(true));
     b.forget_outputs();
     let count = b.compiles();
     assert_eq!(other.run(), 0);
@@ -770,8 +771,8 @@ impl cache::CacheStore for Both {
         "cache.test".to_string()
     }
 
-    fn trusted(&self) -> bool {
-        false
+    fn place(&self) -> cache::Place {
+        cache::Place::Internet
     }
 
     fn entry(&self, _key: &str) -> Result<Option<cache::Entry>, String> {
@@ -784,14 +785,6 @@ impl cache::CacheStore for Both {
 
     fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
         Ok(self.files.iter().find(|(name, _)| name == id).map(|(_, data)| data.clone()))
-    }
-
-    fn put_blob(&self, _id: &str, _data: &[u8]) -> Result<(), String> {
-        Err("read only".to_string())
-    }
-
-    fn put_entry(&self, _key: &str, _entry: &cache::Entry) -> Result<(), String> {
-        Err("read only".to_string())
     }
 }
 
@@ -1192,8 +1185,8 @@ impl cache::CacheStore for Slow {
         "cache.test".to_string()
     }
 
-    fn trusted(&self) -> bool {
-        false
+    fn place(&self) -> cache::Place {
+        cache::Place::Internet
     }
 
     fn entry(&self, key: &str) -> Result<Option<cache::Entry>, String> {
@@ -1206,14 +1199,6 @@ impl cache::CacheStore for Slow {
 
     fn blob(&self, _id: &str) -> Result<Option<Vec<u8>>, String> {
         Ok(None)
-    }
-
-    fn put_blob(&self, _id: &str, _data: &[u8]) -> Result<(), String> {
-        Err("read only".to_string())
-    }
-
-    fn put_entry(&self, _key: &str, _entry: &cache::Entry) -> Result<(), String> {
-        Err("read only".to_string())
     }
 
     fn take_notes(&self) -> Vec<String> {
