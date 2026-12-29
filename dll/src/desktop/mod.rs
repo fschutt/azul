@@ -200,6 +200,8 @@ pub mod zip {
 /// Native screenshot extension trait using dlopen
 pub mod native_screenshot;
 /// The desktop wallpaper the materials' metals reflect: the platform readers.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod system_tool;
 pub mod wallpaper;
 /// Re-exports of errors
 pub(crate) mod errors {

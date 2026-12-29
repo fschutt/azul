@@ -704,9 +704,10 @@ impl AudioDeviceList {
         }
         #[cfg(target_os = "linux")]
         {
+            let questions = crate::desktop::system_tool::Questions::new();
             AudioDeviceList {
-                outputs: pactl_device_names("sinks"),
-                inputs: pactl_device_names("sources"),
+                outputs: pactl_device_names(&questions, "sinks"),
+                inputs: pactl_device_names(&questions, "sources"),
             }
         }
         #[cfg(target_os = "macos")]
@@ -744,15 +745,8 @@ impl AudioDeviceList {
 /// Names from `pactl list short <kind>` (kind = "sinks" | "sources"): the 2nd
 /// tab-separated column of each line.
 #[cfg(target_os = "linux")]
-fn pactl_device_names(kind: &str) -> StringVec {
-    let stdout = match std::process::Command::new("pactl")
-        .args(["list", "short", kind])
-        .output()
-    {
-        Ok(o) if o.status.success() => o.stdout,
-        _ => return StringVec::from_vec(Vec::new()),
-    };
-    let text = String::from_utf8_lossy(&stdout);
+fn pactl_device_names(questions: &crate::desktop::system_tool::Questions, kind: &str) -> StringVec {
+    let text = questions.ask("pactl", &["list", "short", kind]).unwrap_or_default();
     let names: Vec<AzString> = text
         .lines()
         .filter_map(|l| l.split('\t').nth(1))

@@ -428,10 +428,10 @@ mod running {
         let ff = script(&tmp.0, "echo 'first line' >&2\necho 'Error opening input: No such file or directory' >&2\nexit 1");
         let plan = plan_in(&tmp.0, vec![segment("a", 10, 30)]);
         let err = run(&plan, &ff, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
-        let ExportError::Failed { step, status, stderr_tail } = &err else { panic!("{err:?}") };
-        assert_eq!((step.as_str(), *status), ("a", Some(1)));
-        assert!(stderr_tail.contains("Error opening input"), "{stderr_tail}");
-        assert!(err.to_string().contains("ffmpeg failed at a (exit 1)"));
+        let ExportError::Failed { step, end, said } = &err else { panic!("{err:?}") };
+        assert_eq!((step.as_str(), *end), ("a", End::Code(1)));
+        assert!(said.contains("Error opening input"), "{said}");
+        assert!(err.to_string().contains("ffmpeg failed at a (ended with the code 1)"), "{err}");
         assert!(!tmp.0.join("out/video.mp4").exists());
     }
 
@@ -467,6 +467,17 @@ mod running {
         assert_eq!(parse_time("frame=  120 fps=60 q=29.0 size=  512kB time=00:01:02.50 bitrate=67.1kbits/s speed=2.5x"), Some(62.5));
         assert_eq!(parse_time("no time here"), None);
         assert_eq!(parse_time("time=N/A"), None);
+    }
+
+    #[test]
+    fn progress_is_read_from_pieces_that_end_anywhere() {
+        let mut seen = Seen::default();
+        seen.hear(b"frame=1 time=00:00:0");
+        assert!(seen.seconds.abs() < 1e-9, "the number is not whole yet");
+        seen.hear(b"1.50 speed=2x\rframe=2 time=00:00:03.");
+        assert!((seen.seconds - 1.5).abs() < 1e-9, "{}", seen.seconds);
+        seen.hear(b"25 speed=2x\r");
+        assert!((seen.seconds - 3.25).abs() < 1e-9, "{}", seen.seconds);
     }
 }
 

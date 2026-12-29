@@ -20,15 +20,16 @@
 //! The hardware encoder (`h264_videotoolbox`) is used when this ffmpeg has it, else `libx264`.
 
 use std::{
-    io::{BufRead, BufReader, Read},
+    cell::RefCell,
     path::{Path, PathBuf},
-    process::{Command as Process, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use azlin_run_program::{Cap, End, Env, Output, Program, Ran, Run, Stop, Stream, Time, SYSTEM};
 
 use crate::{
     recorder_edl::{Edl, EdlSegment},
@@ -344,48 +345,29 @@ pub fn probe_within(ffmpeg: &Path, limit: Duration) -> Result<Found, String> {
     Ok(Found { caps, notes })
 }
 
-/// What `ffmpeg` writes to its standard output for `args`; it is killed when it has not finished within `limit`.
+/// How much of an answer of ffmpeg is read, bytes: its list of encoders has some 20 KiB, and the picture of the probe is smaller.
+const ANSWER_BYTES: usize = 1 << 20;
+
+/// `ffmpeg args`. The command line of the exporter can name it without a folder: then it is looked for on `PATH`.
+fn ffmpeg_run(ffmpeg: &Path, args: &[String], time: Time) -> Run {
+    let program = ffmpeg.to_str().map_or_else(|| Program::file(ffmpeg), Program::named);
+    Run::new(program, args, Env::ours(&[SYSTEM]), time).err(Output::Kept(Cap::last(SAID_BYTES)))
+}
+
+/// What `ffmpeg` writes to its standard output for `args`; it is ended when it has not finished within `limit`.
 fn ffmpeg_stdout(ffmpeg: &Path, args: &[String], limit: Duration) -> Result<Vec<u8>, String> {
-    let mut child = Process::new(ffmpeg)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", ffmpeg.display()))?;
-    // Both pipes are read while ffmpeg runs, so that a full pipe never holds it up.
-    let (mut out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
-    let stdout = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = out.read_to_end(&mut bytes);
-        bytes
-    });
-    let stderr = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = err.read_to_end(&mut bytes);
-        bytes
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{} did not answer within {:.1} s", ffmpeg.display(), limit.as_secs_f64()));
-            }
-            Err(e) => return Err(format!("cannot wait for {}: {e}", ffmpeg.display())),
-        }
-    };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
-    if status.success() {
-        return Ok(stdout);
+    let ran = ffmpeg_run(ffmpeg, args, Time::AtMost(limit)).out(Output::Kept(Cap::first(ANSWER_BYTES).ends_over())).run().map_err(|not| not.to_string())?;
+    match ran.end {
+        End::Code(0) => Ok(ran.out.bytes),
+        End::OverTime(_) => Err(format!("{} did not answer within {:.1} s", ffmpeg.display(), limit.as_secs_f64())),
+        end => Err(format!("{} {end}: {}", ffmpeg.display(), last_lines(&ran.err.text(), 3))),
     }
-    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
-    Err(format!("{} failed ({status}): {tail}", ffmpeg.display()))
+}
+
+/// The last `count` lines of what ffmpeg said, in one line. It ends its progress lines with a carriage return, the others with a newline.
+fn last_lines(said: &str, count: usize) -> String {
+    let lines: Vec<&str> = said.split(['\r', '\n']).map(str::trim).filter(|line| !line.is_empty()).collect();
+    lines[lines.len().saturating_sub(count)..].join(" | ")
 }
 
 /// `#rrggbb` as ffmpeg writes a colour.
@@ -695,8 +677,8 @@ pub enum ExportError {
     Cancelled,
     /// A file could not be made or ffmpeg could not be started: the system's words.
     Io(String),
-    /// ffmpeg stopped with an error: which command, its exit status and the end of what it said.
-    Failed { step: String, status: Option<i32>, stderr_tail: String },
+    /// ffmpeg did not make the piece: which command, how it ended and the last of what it said.
+    Failed { step: String, end: End, said: String },
 }
 
 impl std::fmt::Display for ExportError {
@@ -704,14 +686,43 @@ impl std::fmt::Display for ExportError {
         match self {
             Self::Cancelled => f.write_str("the export was cancelled"),
             Self::Io(e) => write!(f, "the export could not run: {e}"),
-            Self::Failed { step, status, stderr_tail } => {
-                write!(f, "ffmpeg failed at {step} (exit {}): {stderr_tail}", status.map_or_else(|| String::from("signal"), |s| s.to_string()))
-            }
+            Self::Failed { step, end, said } => write!(f, "ffmpeg failed at {step} ({end}): {said}"),
         }
     }
 }
 
 impl std::error::Error for ExportError {}
+
+/// How much of what ffmpeg says is kept for the case that it fails, bytes: more than 30 of its progress lines.
+const SAID_BYTES: usize = 16 * 1024;
+
+/// ffmpeg writes a progress line twice a second. One that is silent for this long, for example because a disk of the network is gone, is ended.
+const STANDS_STILL: Duration = Duration::from_secs(600);
+
+/// How far ffmpeg says it is.
+#[derive(Default)]
+struct Seen {
+    seconds: f64,
+    /// The line that has not ended yet.
+    begun: Vec<u8>,
+}
+
+impl Seen {
+    /// Takes the next piece of what it says. A piece ends anywhere, for example in the middle of a number.
+    fn hear(&mut self, piece: &[u8]) {
+        self.begun.extend_from_slice(piece);
+        if let Some(end) = self.begun.iter().rposition(|byte| matches!(byte, b'\r' | b'\n')) {
+            let lines: Vec<u8> = self.begun.drain(..=end).collect();
+            if let Some(seconds) = String::from_utf8_lossy(&lines).rsplit(['\r', '\n']).find_map(parse_time) {
+                self.seconds = seconds;
+            }
+        }
+        // no line of ffmpeg is this long
+        if self.begun.len() > SAID_BYTES {
+            self.begun.clear();
+        }
+    }
+}
 
 /// The seconds in a `time=00:01:02.50` of ffmpeg's progress line.
 fn parse_time(line: &str) -> Option<f64> {
@@ -723,7 +734,7 @@ fn parse_time(line: &str) -> Option<f64> {
 }
 
 /// Runs the plan with `ffmpeg`: writes the join's two files, runs each command in order, reports the
-/// progress, and removes the pieces at the end. `cancel` stops it between two looks (50 ms). A failed
+/// progress, and removes the pieces at the end. `cancel` ends it within 50 ms. A failed
 /// or cancelled export leaves no half-made video.
 ///
 /// # Errors
@@ -758,61 +769,41 @@ pub fn run(plan: &Plan, ffmpeg: &Path, cancel: &AtomicBool, progress: &mut dyn F
         let _ = std::fs::remove_file(&plan.metadata.0);
     };
     for (i, c) in plan.commands.iter().enumerate() {
-        progress(Progress { step: i + 1, steps, id: c.id.clone(), fraction: done as f64 / weight_total as f64 });
-        let mut child = Process::new(ffmpeg).args(&c.args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| ExportError::Io(format!("{}: {e}", ffmpeg.display())))?;
-        let tail = Arc::new(Mutex::new(std::collections::VecDeque::<String>::new()));
-        let seen = Arc::new(Mutex::new(0.0_f64));
-        let reader = child.stderr.take().map(|stderr| {
-            let (tail, seen) = (Arc::clone(&tail), Arc::clone(&seen));
-            std::thread::spawn(move || {
-                let mut r = BufReader::new(stderr);
-                let mut buf = Vec::new();
-                // ffmpeg ends progress lines with a carriage return, the others with a newline.
-                while r.read_until(b'\n', &mut buf).map(|n| n > 0).unwrap_or(false) {
-                    for line in String::from_utf8_lossy(&buf).split(['\r', '\n']).filter(|l| !l.trim().is_empty()) {
-                        if let Some(t) = parse_time(line) {
-                            if let Ok(mut s) = seen.lock() {
-                                *s = t;
-                            }
-                        }
-                        if let Ok(mut t) = tail.lock() {
-                            t.push_back(line.trim().to_string());
-                            while t.len() > 30 {
-                                t.pop_front();
-                            }
-                        }
-                    }
-                    buf.clear();
-                }
-            })
-        });
-        let status = loop {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = std::fs::remove_file(&c.output);
-                cleanup(plan);
-                return Err(ExportError::Cancelled);
-            }
-            match child.try_wait().map_err(io)? {
-                Some(s) => break s,
-                None => {
-                    let t = seen.lock().map_or(0.0, |s| *s);
-                    let part = (t * 1_000_000.0).min(c.us as f64) as u64;
-                    progress(Progress { step: i + 1, steps, id: c.id.clone(), fraction: (done + part) as f64 / weight_total as f64 });
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            }
-        };
-        if let Some(r) = reader {
-            let _ = r.join();
-        }
-        if !status.success() {
-            let tail_text = tail.lock().map(|t| t.iter().cloned().collect::<Vec<_>>().join(" | ")).unwrap_or_default();
+        let clear = || {
+            // drop: ffmpeg may have ended before it made the file
             let _ = std::fs::remove_file(&c.output);
             cleanup(plan);
-            return Err(ExportError::Failed { step: c.id.clone(), status: status.code(), stderr_tail: tail_text });
+        };
+        let at = |us: u64| Progress { step: i + 1, steps, id: c.id.clone(), fraction: (done + us) as f64 / weight_total as f64 };
+        progress(at(0));
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let ear = Arc::clone(&seen);
+        let time = Time::NoLimit { because: "a video of hours takes as long as it takes; `quiet` ends an ffmpeg that stands still" };
+        // the half-made video is removed, so there is nothing that ffmpeg would have to finish after a cancel
+        let run = ffmpeg_run(ffmpeg, &c.args, time).out(Output::Dropped).quiet(STANDS_STILL).grace(Duration::ZERO).heard(move |stream, piece| {
+            if let (Stream::Err, Ok(mut seen)) = (stream, ear.lock()) {
+                seen.hear(piece);
+            }
+        });
+        let shown = RefCell::new(&mut *progress);
+        let ran = run.run_until(&|| {
+            if cancel.load(Ordering::Relaxed) {
+                return Stop::Now;
+            }
+            let seconds = seen.lock().map_or(0.0, |seen| seen.seconds);
+            (**shown.borrow_mut())(at((seconds * 1_000_000.0).min(c.us as f64) as u64));
+            Stop::GoOn
+        });
+        let made = match ran {
+            Ok(Ran { end: End::Code(0), .. }) => Ok(()),
+            Ok(Ran { end: End::Stopped, .. }) => Err(ExportError::Cancelled),
+            Ok(ran) => Err(ExportError::Failed { step: c.id.clone(), end: ran.end, said: last_lines(&ran.err.text(), 30) }),
+            Err(not) => Err(ExportError::Io(not.to_string())),
+        };
+        if made.is_err() {
+            clear();
         }
+        made?;
         done += c.us.max(1);
     }
     cleanup(plan);

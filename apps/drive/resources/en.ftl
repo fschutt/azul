@@ -211,6 +211,7 @@ azdrive-new-window-no-program = No new window: AzDrive cannot find its own progr
 azdrive-new-window-opens = “{ $path }” opens in a new window.
 azdrive-new-window-failed = The new window could not be opened: { $detail }
 azdrive-terminal-opens = A terminal opens in { $folder }.
+azdrive-no-terminal = No terminal program was found on this computer.
 azdrive-terminal-failed = The terminal could not be opened: { $detail }
 azdrive-printed = Sent { $count ->
         [one] one file

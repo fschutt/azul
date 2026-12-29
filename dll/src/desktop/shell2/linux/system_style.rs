@@ -11,7 +11,7 @@
 
 use alloc::{boxed::Box, string::String};
 
-use crate::desktop::platform_settings::PlatformEnv;
+use crate::desktop::{platform_settings::PlatformEnv, system_tool::Questions};
 use azul_css::{
     corety::{AzString, OptionF32, OptionString},
     dynamic_selector::{BoolCondition, OsFamily, OsVersion},
@@ -581,24 +581,8 @@ fn hex_encode_uid(uid: u32) -> String {
 // ── GSettings / CLI fallback helpers ─────────────────────────────────────
 
 /// Run `gsettings get <schema> <key>` and return the trimmed, unquoted value.
-fn gsettings_get_raw(schema: &str, key: &str) -> Option<String> {
-    use std::process::{Command, Stdio};
-    let out = Command::new("gsettings")
-        .args(["get", schema, key])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if out.status.success() {
-        Some(
-            String::from_utf8_lossy(&out.stdout)
-                .trim()
-                .trim_matches('\'')
-                .to_string(),
-        )
-    } else {
-        None
-    }
+fn gsettings_get_raw(questions: &Questions, schema: &str, key: &str) -> Option<String> {
+    Some(questions.ask("gsettings", &["get", schema, key])?.trim_matches('\'').to_string())
 }
 
 /// GSettings schema families matching GNOME's key names (GNOME, Cinnamon, MATE).
@@ -627,6 +611,7 @@ struct Gsettings {
     schemas: core::cell::RefCell<
         alloc::collections::BTreeMap<String, alloc::collections::BTreeMap<String, String>>,
     >,
+    questions: Questions,
 }
 
 impl Gsettings {
@@ -634,24 +619,15 @@ impl Gsettings {
         Self {
             family: core::cell::Cell::new(0),
             schemas: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
+            questions: Questions::new(),
         }
     }
 
     /// `gsettings list-recursively <schema>`: the keys of the schema, or `None` when the process did not answer
     /// (no `gsettings`, no such schema).
-    fn list(schema: &str) -> Option<alloc::collections::BTreeMap<String, String>> {
-        use std::process::{Command, Stdio};
-        let out = Command::new("gsettings")
-            .args(["list-recursively", schema])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        out.status.success().then(|| {
-            crate::desktop::shell2::common::style_discovery::parse_gsettings_listing(
-                &String::from_utf8_lossy(&out.stdout),
-            )
-        })
+    fn list(&self, schema: &str) -> Option<alloc::collections::BTreeMap<String, String>> {
+        let listing = self.questions.ask("gsettings", &["list-recursively", schema])?;
+        Some(crate::desktop::shell2::common::style_discovery::parse_gsettings_listing(&listing))
     }
 
     /// Finds the family this desktop answers on; the interface schema it listed is kept for the questions about it.
@@ -659,7 +635,7 @@ impl Gsettings {
         let interface = "org.gnome.desktop.interface";
         let mut found = 4; // none
         for (i, candidate) in schema_family(interface).iter().enumerate() {
-            if let Some(keys) = Self::list(candidate) {
+            if let Some(keys) = self.list(candidate) {
                 self.schemas.borrow_mut().insert(interface.to_owned(), keys);
                 found = i + 1;
                 break;
@@ -681,7 +657,7 @@ impl Gsettings {
         if !self.schemas.borrow().contains_key(schema) {
             let candidates = schema_family(schema);
             let idx = (family - 1).min(candidates.len() - 1);
-            let keys = Self::list(&candidates[idx]).unwrap_or_default();
+            let keys = self.list(&candidates[idx]).unwrap_or_default();
             self.schemas.borrow_mut().insert(schema.to_owned(), keys);
         }
         self.schemas
@@ -702,7 +678,7 @@ fn discover_linux_extras(
     // Query the desktop's own store first so stale GNOME/KDE gsettings cannot override XFCE or KDE.
     let source = linux_settings_source(desktop_env);
     let de_answered = match source {
-        LinuxSettingsSource::Xfconf => xfce_extras(style),
+        LinuxSettingsSource::Xfconf => xfce_extras(&gs.questions, style),
         LinuxSettingsSource::KdeConfig => kde_extras(style, env),
         _ => false,
     };
@@ -799,49 +775,6 @@ fn discover_shared_behaviour(style: &mut SystemStyle, gs: &Gsettings) {
     if let Some(blink_time) = gs.get("org.gnome.desktop.interface", "cursor-blink-time") {
         if let Ok(ms) = blink_time.trim().parse::<u32>() {
             style.input.caret_blink_rate_ms = ms;
-        }
-    }
-}
-
-// ── CLI subprocess helper ───────────────────────────────────────────────
-
-/// Spawn a subprocess with a timeout and return its stdout as a trimmed string.
-///
-/// Returns `Err(())` if the process fails to spawn, exits non-zero, or the
-/// timeout expires.
-fn run_command_with_timeout(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, ()> {
-    use std::{
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
-
-    let mut child = Command::new(program)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| ())?;
-
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return Err(());
-                }
-                let output = child.wait_with_output().map_err(|_| ())?;
-                let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                return Ok(s);
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    return Err(());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return Err(()),
         }
     }
 }
@@ -1074,24 +1007,8 @@ pub(crate) fn theme_name_is_dark(name: &str) -> bool {
 
 /// Read one xfconf property. `xfconf-query` prints the bare value and exits
 /// non-zero when the property does not exist.
-fn xfconf_get(channel: &str, prop: &str) -> Option<String> {
-    use std::process::{Command, Stdio};
-
-    let out = Command::new("xfconf-query")
-        .args(["-c", channel, "-p", prop])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if v.is_empty() || v.contains("does not exist") {
-        None
-    } else {
-        Some(v)
-    }
+fn xfconf_get(questions: &Questions, channel: &str, prop: &str) -> Option<String> {
+    questions.ask("xfconf-query", &["-c", channel, "-p", prop]).filter(|v| !v.is_empty() && !v.contains("does not exist"))
 }
 
 /// Parse xfwm4 single-letter button layout split by `|` (`O`=menu, `H`=hide, `M`=maximize,
@@ -1223,15 +1140,15 @@ fn titlebar_side_from_layout(layout: &str) -> TitlebarButtonSide {
 
 /// XFCE settings store (`xfconf`), matching what `xfsettingsd` publishes via XSETTINGS.
 /// Returns `Err` if `xfconf-query` is unavailable or fails.
-fn discover_xfce_style() -> Result<SystemStyle, ()> {
+fn discover_xfce_style(questions: &Questions) -> Result<SystemStyle, ()> {
     // The theme name is the probe: if xfconf cannot answer this, it is not
     // answering anything and a fallback is honest.
-    let theme_name = xfconf_get("xsettings", "/Net/ThemeName").ok_or(())?;
+    let theme_name = xfconf_get(questions, "xsettings", "/Net/ThemeName").ok_or(())?;
 
     // Prefer the window manager's theme (matching the titlebar) over `gtk-application-prefer-dark-theme`,
     // which may hold stale state from another session.
     let polarity_theme =
-        xfconf_get("xfwm4", "/general/theme").unwrap_or_else(|| theme_name.clone());
+        xfconf_get(questions, "xfwm4", "/general/theme").unwrap_or_else(|| theme_name.clone());
 
     let mut style = if theme_name_is_dark(&polarity_theme) {
         defaults::gnome_adwaita_dark()
@@ -1239,7 +1156,7 @@ fn discover_xfce_style() -> Result<SystemStyle, ()> {
         defaults::gnome_adwaita_light()
     };
 
-    if let Some(font) = xfconf_get("xsettings", "/Gtk/FontName") {
+    if let Some(font) = xfconf_get(questions, "xsettings", "/Gtk/FontName") {
         if let Some((name, size)) = parse_font_name_and_size(&font) {
             style.fonts.ui_font = OptionString::Some(name.into());
             style.fonts.ui_font_size = OptionF32::Some(size);
@@ -1247,7 +1164,7 @@ fn discover_xfce_style() -> Result<SystemStyle, ()> {
             style.fonts.ui_font = OptionString::Some(font.into());
         }
     }
-    if let Some(mono) = xfconf_get("xsettings", "/Gtk/MonospaceFontName") {
+    if let Some(mono) = xfconf_get(questions, "xsettings", "/Gtk/MonospaceFontName") {
         if let Some((name, size)) = parse_font_name_and_size(&mono) {
             style.fonts.monospace_font = OptionString::Some(name.into());
             style.fonts.monospace_font_size = OptionF32::Some(size);
@@ -1256,7 +1173,7 @@ fn discover_xfce_style() -> Result<SystemStyle, ()> {
         }
     }
     // The titlebar font is xfwm4's, not xsettings'.
-    if let Some(title) = xfconf_get("xfwm4", "/general/title_font") {
+    if let Some(title) = xfconf_get(questions, "xfwm4", "/general/title_font") {
         if let Some((name, size)) = parse_font_name_and_size(&title) {
             style.fonts.title_font = OptionString::Some(name.into());
             style.fonts.title_font_size = OptionF32::Some(size);
@@ -1270,29 +1187,29 @@ fn discover_xfce_style() -> Result<SystemStyle, ()> {
 
 /// Discover XFCE icon theme, cursor, and titlebar buttons via xfconf.
 /// Returns `false` if xfconf returned no values.
-fn xfce_extras(style: &mut SystemStyle) -> bool {
+fn xfce_extras(questions: &Questions, style: &mut SystemStyle) -> bool {
     let mut answered = false;
 
-    if let Some(icon) = xfconf_get("xsettings", "/Net/IconThemeName") {
+    if let Some(icon) = xfconf_get(questions, "xsettings", "/Net/IconThemeName") {
         style.linux.icon_theme = OptionString::Some(icon.into());
         answered = true;
     }
-    if let Some(theme) = xfconf_get("xsettings", "/Net/ThemeName") {
+    if let Some(theme) = xfconf_get(questions, "xsettings", "/Net/ThemeName") {
         style.linux.gtk_theme = OptionString::Some(theme.into());
         answered = true;
     }
-    if let Some(cursor) = xfconf_get("xsettings", "/Gtk/CursorThemeName") {
+    if let Some(cursor) = xfconf_get(questions, "xsettings", "/Gtk/CursorThemeName") {
         style.linux.cursor_theme = OptionString::Some(cursor.into());
         answered = true;
     }
-    if let Some(size) = xfconf_get("xsettings", "/Gtk/CursorThemeSize") {
+    if let Some(size) = xfconf_get(questions, "xsettings", "/Gtk/CursorThemeSize") {
         if let Ok(sz) = size.parse::<u32>() {
             if sz > 0 {
                 style.linux.cursor_size = sz;
             }
         }
     }
-    if let Some(layout) = xfconf_get("xfwm4", "/general/button_layout") {
+    if let Some(layout) = xfconf_get(questions, "xfwm4", "/general/button_layout") {
         let (side, buttons) = titlebar_from_xfwm_layout(&layout);
         style.metrics.titlebar.button_side = side;
         style.metrics.titlebar.buttons = buttons;
@@ -2293,7 +2210,7 @@ pub(crate) fn discover(
             LinuxSettingsSource::Gsettings => {
                 discover_gnome_style(env, &gs).or_else(|_| discover_kde_style(env, &gs))
             }
-            LinuxSettingsSource::Xfconf => discover_xfce_style()
+            LinuxSettingsSource::Xfconf => discover_xfce_style(&gs.questions)
                 .or_else(|_| discover_gnome_style(env, &gs))
                 .or_else(|_| discover_riced_style(env, &gs)),
             LinuxSettingsSource::LxqtConfig | LinuxSettingsSource::Riced => {
@@ -2955,10 +2872,11 @@ pub fn dump_discovered_style(env: &PlatformEnv) -> String {
 
     // Report which GSettings schema family actually responded rather than fell back.
     let resolved = linux_settings_source(&azul_css::system::detect_linux_desktop_env(env));
+    let questions = &Questions::new();
     let settings_source = match resolved {
         LinuxSettingsSource::KdeConfig => "kdeglobals".to_string(),
         LinuxSettingsSource::Xfconf => {
-            if xfconf_get("xsettings", "/Net/ThemeName").is_some() {
+            if xfconf_get(questions, "xsettings", "/Net/ThemeName").is_some() {
                 "xfconf".to_string()
             } else {
                 "xfconf (no answer -> fallback)".to_string()
@@ -2967,11 +2885,11 @@ pub fn dump_discovered_style(env: &PlatformEnv) -> String {
         LinuxSettingsSource::LxqtConfig => "lxqt".to_string(),
         LinuxSettingsSource::Riced => "riced/gtk-ini".to_string(),
         LinuxSettingsSource::Gsettings => {
-            if gsettings_get_raw("org.gnome.desktop.interface", "font-name").is_some() {
+            if gsettings_get_raw(questions, "org.gnome.desktop.interface", "font-name").is_some() {
                 "gsettings:gnome".to_string()
-            } else if gsettings_get_raw("org.cinnamon.desktop.interface", "font-name").is_some() {
+            } else if gsettings_get_raw(questions, "org.cinnamon.desktop.interface", "font-name").is_some() {
                 "gsettings:cinnamon".to_string()
-            } else if gsettings_get_raw("org.mate.interface", "font-name").is_some() {
+            } else if gsettings_get_raw(questions, "org.mate.interface", "font-name").is_some() {
                 "gsettings:mate".to_string()
             } else {
                 "none".to_string()

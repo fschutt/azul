@@ -33,6 +33,8 @@ azlin-pay = { path = "../../libs/pay" }
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The import of other services' export files, with its window.
 azlin-importer = { path = "../../libs/importer", features = ["ui"] }
+# Starts a terminal, the printer and AzWorkspace.
+azlin-run-program = { path = "../../libs/run-program" }
 # The start rule of every Azlin program with a window and a command line: -h and --help print the help on stdout.
 azlin-start-mode = { path = "../../libs/start-mode" }
 # The search box: the open folder and every folder below it, names then contents (ripgrep's

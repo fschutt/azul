@@ -32,6 +32,8 @@ azlin-pim = { path = "../../libs/pim" }
 # android / ios the same way). And the drive they run on.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 azlin-storage = { path = "../../libs/storage" }
+# Asks the system for the full name of the person, with a time limit.
+azlin-run-program = { path = "../../libs/run-program" }
 # The notes of a meeting and the lines of its transcript, written on this device (notes.rs, transcript.rs). No azul types, no network.
 azlin-localai = { path = "../../libs/localai", features = ["loader"] }
 # chat.jsonl and meeting.json (already in the tree through azlin-appkit).

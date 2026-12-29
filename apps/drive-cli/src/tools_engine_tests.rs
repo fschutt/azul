@@ -422,3 +422,15 @@ fn the_stderr_of_a_failure_is_kept_short_and_clean() {
     };
     assert_eq!(ChildReader::failure_message("pg_dump", &none), "pg_dump ended with a signal");
 }
+
+/// A "before" hook starts a service and ends: the backup goes on, and the service stays.
+#[cfg(unix)]
+#[test]
+fn a_hook_that_starts_a_service_does_not_hold_the_backup_up() {
+    let began = std::time::Instant::now();
+    let captured = sh().capture(&ProcSpec::new("/bin/sh", &["-c", "sleep 60 & echo $!"])).unwrap();
+    assert!(captured.exit.success() && began.elapsed() < std::time::Duration::from_secs(30), "{:?}", began.elapsed());
+    let number = String::from_utf8(captured.stdout).unwrap();
+    let ended = sh().capture(&ProcSpec::new("/bin/sh", &["-c", "kill \"$0\"", number.trim()])).unwrap();
+    assert!(ended.exit.success(), "the service had ended with its hook: {}", ended.exit.stderr_tail);
+}

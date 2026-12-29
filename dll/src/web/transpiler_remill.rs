@@ -12,7 +12,6 @@
 use std::{
     collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use super::{
@@ -9340,6 +9339,16 @@ fn run_tool(
     }
 }
 
+/// Runs one tool. An hour is far more than the largest function has taken.
+fn run_to_its_end(prog: &Path, args: &[&str], fn_name: &str) -> Result<azlin_run_program::Ran, TranspileError> {
+    use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
+    // these say where LLVM's own libraries are when it is not installed for the whole system
+    let libraries: &[&str] = &["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"];
+    Run::new(Program::named(&prog.to_string_lossy()), args, Env::ours(&[SYSTEM, libraries]), Time::AtMost(std::time::Duration::from_secs(3600)))
+        .run()
+        .map_err(|e| TranspileError { fn_name: fn_name.to_string(), reason: e.to_string() })
+}
+
 fn run_tool_once(
     prog: &Path,
     args: &[&str],
@@ -9386,22 +9395,16 @@ fn run_tool_once(
                 reason: format!("rsp write {}: {e}", path.display()),
             })?;
             let rsp_arg = format!("@{}", path.display());
-            let out = Command::new(prog)
-                .arg(&rsp_arg)
-                .output()
-                .map_err(|e| TranspileError {
-                    fn_name: fn_name.to_string(),
-                    reason: format!("spawn {}: {e}", prog.display()),
-                })?;
+            let out = run_to_its_end(prog, &[&rsp_arg], fn_name)?;
             let _ = std::fs::remove_file(&path);
-            if !out.status.success() {
+            if !out.went_well() {
                 return Err(TranspileError {
                     fn_name: fn_name.to_string(),
                     reason: format!(
-                        "{} failed (rsp): {}\nstderr: {}",
+                        "{} (rsp) {}\nstderr: {}",
                         prog.display(),
-                        out.status,
-                        String::from_utf8_lossy(&out.stderr).trim()
+                        out.end,
+                        out.err.text().trim()
                     ),
                 });
             }
@@ -9427,24 +9430,18 @@ fn run_tool_once(
                 reason: format!("flagfile write {}: {e}", path.display()),
             })?;
             let flagfile_arg = format!("--flagfile={}", path.display());
-            let out = Command::new(prog)
-                .arg(&flagfile_arg)
-                .output()
-                .map_err(|e| TranspileError {
-                    fn_name: fn_name.to_string(),
-                    reason: format!("spawn {}: {e}", prog.display()),
-                })?;
-            if !out.status.success() {
+            let out = run_to_its_end(prog, &[&flagfile_arg], fn_name)?;
+            if !out.went_well() {
                 // Preserve the flagfile on tool failure so crash inputs (`bytes` + `extra_data`) remain reproducible.
                 return Err(TranspileError {
                     fn_name: fn_name.to_string(),
                     reason: format!(
-                        "{} failed (flagfile): {}\nrepro: {} --flagfile={}\nstderr: {}",
+                        "{} (flagfile) {}\nrepro: {} --flagfile={}\nstderr: {}",
                         prog.display(),
-                        out.status,
+                        out.end,
                         prog.display(),
                         path.display(),
-                        String::from_utf8_lossy(&out.stderr).trim()
+                        out.err.text().trim()
                     ),
                 });
             }
@@ -9452,21 +9449,15 @@ fn run_tool_once(
             return Ok(());
         }
     }
-    let out = Command::new(prog)
-        .args(args)
-        .output()
-        .map_err(|e| TranspileError {
-            fn_name: fn_name.to_string(),
-            reason: format!("spawn {}: {e}", prog.display()),
-        })?;
-    if !out.status.success() {
+    let out = run_to_its_end(prog, args, fn_name)?;
+    if !out.went_well() {
         return Err(TranspileError {
             fn_name: fn_name.to_string(),
             reason: format!(
-                "{} failed: {}\nstderr: {}",
+                "{} {}\nstderr: {}",
                 prog.display(),
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
+                out.end,
+                out.err.text().trim()
             ),
         });
     }
