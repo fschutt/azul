@@ -11,6 +11,8 @@ use alloc::{
     vec::Vec,
 };
 
+use azul_css::limits::{ContentLimits, Extent, Limit};
+
 use super::{clean_text, is_html_space, CharRefMode};
 
 /// How the tokenizer reads what follows a start tag.
@@ -140,12 +142,17 @@ struct Tag {
 
 impl Tag {
     /// The attribute being read is complete with `value`; a second one of the same name is
-    /// dropped (13.2.5.33: "the new attribute must be removed from the token").
-    fn commit(&mut self, value: String) {
+    /// dropped (13.2.5.33: "the new attribute must be removed from the token"). So is one behind
+    /// the first `most`: each is compared with all before it.
+    fn commit(&mut self, value: String, most: usize) -> Extent {
         let name = core::mem::take(&mut self.attribute);
+        if self.attributes.len() >= most {
+            return Extent::Cut(Limit::Attributes);
+        }
         if !self.attributes.iter().any(|(k, _)| *k == name) {
             self.attributes.push((name, value));
         }
+        Extent::Whole
     }
 }
 
@@ -306,12 +313,22 @@ pub struct HtmlTokenizer<'a> {
     start: usize,
     tag: Tag,
     cdata_allowed: bool,
+    /// The most attributes one element gets ([`ContentLimits::attributes`]).
+    most_attributes: usize,
+    /// Whether an attribute was left out.
+    extent: Extent,
 }
 
 impl<'a> HtmlTokenizer<'a> {
     /// A tokenizer over `src` (a leading byte order mark is skipped).
     #[must_use]
     pub fn new(src: &'a str) -> Self {
+        Self::within(src, &ContentLimits::standard())
+    }
+
+    /// [`Self::new`] under the limits of the caller.
+    #[must_use]
+    pub fn within(src: &'a str, limits: &ContentLimits) -> Self {
         Self {
             src: src.strip_prefix('\u{FEFF}').unwrap_or(src),
             pos: 0,
@@ -319,7 +336,20 @@ impl<'a> HtmlTokenizer<'a> {
             start: 0,
             tag: Tag::default(),
             cdata_allowed: false,
+            most_attributes: limits.attributes,
+            extent: Extent::Whole,
         }
+    }
+
+    /// Whether every attribute of the tags read so far is in their tokens.
+    pub const fn extent(&self) -> Extent {
+        self.extent
+    }
+
+    /// The attribute being read is complete with `value`.
+    fn commit(&mut self, value: String) {
+        let extent = self.tag.commit(value, self.most_attributes);
+        self.extent = self.extent.and(extent);
     }
 
     /// How the content after the start tag just read is tokenized (the tree construction
@@ -577,19 +607,19 @@ impl<'a> HtmlTokenizer<'a> {
                 Next::Continue
             }
             Some(b'/') => {
-                self.tag.commit(String::new());
+                self.commit(String::new());
                 self.pos += 1;
                 self.state = State::SelfClosingStartTag;
                 Next::Continue
             }
             Some(b'>') => {
-                self.tag.commit(String::new());
+                self.commit(String::new());
                 self.pos += 1;
                 self.emit_tag()
             }
             Some(_) => {
                 // A bare attribute, then the next one.
-                self.tag.commit(String::new());
+                self.commit(String::new());
                 self.state = State::AttributeName;
                 Next::Continue
             }
@@ -611,7 +641,7 @@ impl<'a> HtmlTokenizer<'a> {
             }
             Some(b'>') => {
                 // "missing-attribute-value": the attribute is empty.
-                self.tag.commit(String::new());
+                self.commit(String::new());
                 self.pos += 1;
                 self.emit_tag()
             }
@@ -634,7 +664,7 @@ impl<'a> HtmlTokenizer<'a> {
             return Next::End;
         };
         let value = clean_text(&src[start..start + len], Some(CharRefMode::HtmlAttribute));
-        self.tag.commit(value.into_owned());
+        self.commit(value.into_owned());
         self.pos = start + len + 1;
         self.state = State::AfterAttributeValueQuoted;
         Next::Continue
@@ -653,7 +683,7 @@ impl<'a> HtmlTokenizer<'a> {
             return Next::End;
         };
         let value = clean_text(&src[start..start + len], Some(CharRefMode::HtmlAttribute));
-        self.tag.commit(value.into_owned());
+        self.commit(value.into_owned());
         self.pos += 1;
         if next == b'>' {
             return self.emit_tag();

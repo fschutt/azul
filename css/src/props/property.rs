@@ -12569,14 +12569,13 @@ mod autotest_generated {
     #[test]
     #[cfg(feature = "parser")]
     fn parse_css_property_deeply_nested_calc_does_not_stack_overflow() {
-        // parse_calc_expression is an iterative stack machine, not a recursive
-        // descent parser, so deep nesting must stay on the heap.
+        // More brackets than `ContentLimits::calc_depth`: the value is invalid.
         let depth = 10_000;
         let nested = format!("calc({}1px{})", "(".repeat(depth), ")".repeat(depth));
-        let _ = parse_css_property(CssPropertyType::Width, &nested);
+        assert!(parse_css_property(CssPropertyType::Width, &nested).is_err());
 
         let unbalanced = format!("calc({})", "(".repeat(depth));
-        let _ = parse_css_property(CssPropertyType::Width, &unbalanced);
+        assert!(parse_css_property(CssPropertyType::Width, &unbalanced).is_err());
     }
 
     #[test]
