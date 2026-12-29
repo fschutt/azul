@@ -316,7 +316,21 @@ fn a_backup_is_of_our_server_only_by_our_signature() {
         };
         put(ctl, &master(), &n3, 10).await;
         let said = question().await;
+        assert!(said.contains("the backup of trial"), "{said}");
         assert!(said.contains("the server n3, whose row"), "{said}");
+        assert!(!said.contains("removed since"), "{said}");
+        // n3 was thrown out: it still has its key
+        super::super::seen::Memory::of("trial")
+            .change(|seen| seen.remove(3))
+            .await
+            .expect("remembered");
+        let said = question().await;
+        assert!(said.contains("n3, which was removed since"), "{said}");
+        // a memory that does not read is said, and the question is still asked
+        let memory = super::super::config::config_dir().join("seen-servers");
+        std::fs::write(memory.join("trial.json"), "{").expect("a damaged file");
+        let said = question().await;
+        assert!(said.contains("removed since is not known"), "{said}");
         write(ctl, "delete from nodes where id = 3").await;
         put(ctl, &MasterKey::new(0, [9; 32]), &n3, 10).await;
         let said = question().await;

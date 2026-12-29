@@ -249,6 +249,8 @@ pub struct OtherMaker {
     /// The short name of the key that signed the backup: a restore takes the backup when it is
     /// given this name.
     pub key: String,
+    /// The environment of the backup, as the backup says it. A restore may write it into another one.
+    env: String,
     who: Who,
 }
 
@@ -256,20 +258,43 @@ pub struct OtherMaker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Who {
     /// It is the key of our server of this name: our token master signed the server's row.
-    OurServer(String),
+    OurServer(String, Since),
     /// The backup gives it to a server of this name, and nothing proves that.
     NamedOnly(String),
     /// No server in the backup has it.
     Nobody,
 }
 
+/// What this computer remembers of a server of ours since its row was signed. A server that was thrown
+/// out still has its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Since {
+    /// No removal.
+    NotRemoved,
+    Removed,
+    /// The memory could not be read.
+    NotKnown,
+}
+
 impl std::fmt::Display for OtherMaker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "this computer did not make the backup: it is signed by ")?;
+        write!(
+            f,
+            "this computer did not make the backup of {}: it is signed by ",
+            self.env
+        )?;
         match &self.who {
-            Who::OurServer(name) => write!(
+            Who::OurServer(name, Since::NotRemoved) => write!(
                 f,
                 "the server {name}, whose row in the backup has our signature"
+            )?,
+            Who::OurServer(name, Since::Removed) => write!(
+                f,
+                "the server {name}, which was removed since, so whoever has its key may have made the backup"
+            )?,
+            Who::OurServer(name, Since::NotKnown) => write!(
+                f,
+                "the server {name}, whose row in the backup has our signature, but whether it was removed since is not known, because this computer's memory of the servers does not read"
             )?,
             Who::NamedOnly(name) => write!(
                 f,
@@ -309,6 +334,7 @@ impl Opened {
         }
         Ok(Some(OtherMaker {
             key: super::audit::key_id(&self.maker),
+            env: self.env.clone(),
             who: self.who()?,
         }))
     }
@@ -318,7 +344,16 @@ impl Opened {
     fn who(&self) -> anyhow::Result<Who> {
         let ours = super::signed::servers_of(&self.export)?;
         if let Some(server) = ours.iter().find(|n| n.sign_pubkey == self.maker) {
-            return Ok(Who::OurServer(server.name.clone()));
+            let removed =
+                super::seen::Memory::of(&self.env).read(|seen| seen.was_removed(server.id));
+            // These are only words. A restore that needs the memory ends with the reason why it does
+            // not read (`Ctl::can_take`).
+            let since = match removed {
+                Ok(false) => Since::NotRemoved,
+                Ok(true) => Since::Removed,
+                Err(_) => Since::NotKnown,
+            };
+            return Ok(Who::OurServer(server.name.clone(), since));
         }
         Ok(self.server().map_or(Who::Nobody, Who::NamedOnly))
     }
@@ -584,9 +619,7 @@ pub async fn restore_recorded_held(
         (SignedBy::AnotherMaster(none), OldMaster::Needed) => {
             return Err(super::out::err(
                 super::out::REFUSED,
-                format!(
-                    "nothing was written: {none}: `azctl backup restore --token-master-lost`"
-                ),
+                format!("nothing was written: {none}: `azctl backup restore --token-master-lost`"),
             ))
         }
     }
