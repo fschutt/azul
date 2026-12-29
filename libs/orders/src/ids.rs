@@ -57,6 +57,61 @@ fixed_bytes!(
     48
 );
 
+/// The version of a program, for example `1.4.2`. A later one is greater.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Release([u32; 3]);
+
+impl Release {
+    /// Reads three numbers with dots between them, as `CARGO_PKG_VERSION` has them. Anything else is `None`, and in a constant it does not compile.
+    #[must_use]
+    pub const fn read(text: &str) -> Option<Release> {
+        let bytes = text.as_bytes();
+        let mut parts = [0_u32; 3];
+        let (mut part, mut digits, mut at) = (0, 0, 0);
+        while at < bytes.len() {
+            match bytes[at] {
+                // nine digits always fit into 32 bits
+                digit @ b'0'..=b'9' if digits < 9 => {
+                    parts[part] = parts[part] * 10 + (digit - b'0') as u32;
+                    digits += 1;
+                }
+                b'.' if digits > 0 && part < 2 => {
+                    part += 1;
+                    digits = 0;
+                }
+                _ => return None,
+            }
+            at += 1;
+        }
+        if part == 2 && digits > 0 { Some(Release(parts)) } else { None }
+    }
+}
+
+impl fmt::Display for Release {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [first, second, third] = self.0;
+        write!(f, "{first}.{second}.{third}")
+    }
+}
+
+impl fmt::Debug for Release {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Release({self})")
+    }
+}
+
+impl Serialize for Release {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Release {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Release, D::Error> {
+        Release::read(&String::deserialize(from)?).ok_or_else(|| D::Error::custom("a version is three numbers with dots between them"))
+    }
+}
+
 impl ServerId {
     /// # Errors
     ///

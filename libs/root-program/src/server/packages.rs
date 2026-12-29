@@ -20,6 +20,13 @@ pub enum Stands {
     NotKnown,
 }
 
+/// How a package came to be there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Came {
+    WasThere,
+    Installed,
+}
+
 /// Why a package is not on the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoPackage {
@@ -46,9 +53,9 @@ fn apt(system: &dyn System, words: &[&str]) -> Answered {
 ///
 /// A server that was made a minute ago fetches the lists of its packages by itself, and only one program at a time can do that. So a fetch that fails
 /// here means nothing yet: the lists may just be coming. Whether the package is there decides, and all of it is tried twice.
-pub fn install(system: &dyn System, name: &str) -> Result<(), NoPackage> {
+pub fn install(system: &dyn System, name: &str) -> Result<Came, NoPackage> {
     match stands(system, name) {
-        Stands::Installed => return Ok(()),
+        Stands::Installed => return Ok(Came::WasThere),
         Stands::Missing => {}
         Stands::NotKnown => return Err(NoPackage::OtherSystem),
     }
@@ -57,7 +64,7 @@ pub fn install(system: &dyn System, name: &str) -> Result<(), NoPackage> {
         // this one waits until no other program installs something
         let _installed: Answered = apt(system, &["install", "--yes", "--no-install-recommends", name]);
         if stands(system, name) == Stands::Installed {
-            return Ok(());
+            return Ok(Came::Installed);
         }
     }
     Err(NoPackage::Refused)

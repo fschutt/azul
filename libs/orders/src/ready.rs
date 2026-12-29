@@ -3,7 +3,7 @@
 //! ```text
 //! a new machine              what are you? -> copy the program -> claim it -> look
 //! one that the app knows     look
-//! ... and its program is old look -> what are you? -> send the new program
+//! ... and its program is old look -> what are you? -> send the new program. It is old when its version is, also with the same orders
 //! ... and was set up anew    look: nobody owns it -> as a new machine
 //! ```
 
@@ -14,7 +14,7 @@ use azul_crypto::rng::Rng;
 use crate::{
     frame,
     send::{bring, machine, Brought, Known, MachineIs, Processor, Sender, Sent, Way},
-    Claimed, Digest, Ended, Number, OrderSet, OwnerKey, Refusal,
+    Claimed, Digest, Ended, Number, OrderSet, OwnerKey, Refusal, Release,
 };
 
 /// How the program got to where it is.
@@ -25,6 +25,10 @@ pub enum Came {
     Brought,
     /// An older one was there.
     Replaced,
+    /// An older one is there and stays. It has the same orders, and the app got no newer file: its source could not be reached, or has none yet.
+    Older {
+        version: Release,
+    },
 }
 
 /// Whether a machine takes orders. `E` is why there was no connection, and `P` why the app has no program for it.
@@ -74,13 +78,13 @@ pub fn ready<S: OrderSet, W: Way, P>(
         looked = sender.frame::<S>(&mut known, frame::Order::Look, &[], rng);
     }
     let have = match looked {
-        Sent::Ended(Ended::Done(frame::Done::Looked(looked))) => looked.program.orders,
+        Sent::Ended(Ended::Done(frame::Done::Looked(looked))) => looked.program,
         not => return Ready::NotLooked(not),
     };
-    match have.cmp(&S::VERSION) {
-        Ordering::Equal => Ready::Takes { known, came },
-        Ordering::Greater => Ready::AppOlder { have },
-        Ordering::Less => replace::<S, W, P>(sender, known, program, rng),
+    match (have.orders.cmp(&S::VERSION), have.version.cmp(&S::RELEASE)) {
+        (Ordering::Equal, Ordering::Equal | Ordering::Greater) => Ready::Takes { known, came },
+        (Ordering::Greater, _) => Ready::AppOlder { have: have.orders },
+        (Ordering::Less, _) | (Ordering::Equal, Ordering::Less) => replace::<S, W, P>(sender, known, &have, program, rng),
     }
 }
 
@@ -116,12 +120,26 @@ fn place<S: OrderSet, W: Way, P>(sender: &Sender<'_, W>, program: &dyn Fn(Proces
     }
 }
 
-fn replace<S: OrderSet, W: Way, P>(sender: &Sender<'_, W>, mut known: Known, program: &dyn Fn(Processor) -> Result<Vec<u8>, P>, rng: &mut dyn Rng) -> Ready<W::Error, P> {
+/// Sends a newer program than `have`.
+fn replace<S: OrderSet, W: Way, P>(
+    sender: &Sender<'_, W>,
+    mut known: Known,
+    have: &frame::Facts,
+    program: &dyn Fn(Processor) -> Result<Vec<u8>, P>,
+    rng: &mut dyn Rng,
+) -> Ready<W::Error, P> {
+    // with the same orders the old one can go on: a source of programs that is down keeps nobody from closing a port
+    let stays = |not| if have.orders == S::VERSION { Ready::Takes { known, came: Came::Older { version: have.version } } } else { not };
     let file = match file::<S, W, P>(sender.way, program) {
         Ok(file) => file,
+        Err(not @ Ready::NoFile(_)) => return stays(not),
         Err(not) => return not,
     };
-    let order = frame::Order::NewProgram { sha384: Digest::of(&file), bytes: u64::try_from(file.len()).unwrap_or(u64::MAX) };
+    let sha384 = Digest::of(&file);
+    if sha384 == have.sha384 {
+        return stays(Ready::FileOlder { have: have.orders });
+    }
+    let order = frame::Order::NewProgram { sha384, bytes: u64::try_from(file.len()).unwrap_or(u64::MAX) };
     let now = match sender.frame::<S>(&mut known, order, &file, rng) {
         Sent::Ended(Ended::Done(frame::Done::Replaced { program })) => program.orders,
         not => return Ready::NotReplaced(not),
