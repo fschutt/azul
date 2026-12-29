@@ -4,6 +4,7 @@ use azlin_local_account::Cause;
 use azlin_secrets::Zeroizing;
 
 use super::*;
+use crate::secrets::For;
 
 /// A program that runs as the user: it has a terminal, types what it is asked to type, and says about itself what helps it.
 #[derive(Default)]
