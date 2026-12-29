@@ -30,7 +30,7 @@ use crate::effects::{
 };
 use crate::groups::{Group, GroupFacts, MemberFacts};
 use crate::members::{Invite, Member, MemberState};
-use crate::ops::{GroupKind, Op, PolicyScope};
+use crate::ops::{Op, PolicyScope};
 use crate::roles::needs_scope;
 use crate::state::{
     Delegation, EntitlementFacts, PendingOpen, TeamState, MAX_DELEGATIONS, MAX_PENDING_ESCROW_OPENS,
@@ -581,12 +581,12 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             Out::rows(vec![RegistryDelta::Group(row)])
         }
         Op::GroupKind { group, kind } => {
-            // `group_kind`: only a project keeps an end.
+            // `group_kind`: a project with an end day keeps its kind. Otherwise the day would be gone.
             let mut facts = state.groups.facts_of(group);
-            facts.kind = *kind;
-            if *kind != GroupKind::Project {
-                facts.ends = None;
+            if facts.kind != *kind && facts.end_to_show().is_some() {
+                return None;
             }
+            facts.kind = *kind;
             group_facts_out(state, group, facts, seq)
         }
         Op::GroupRename { group } => {
@@ -603,9 +603,7 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             ends,
         } => {
             // `group_state`: archives or restores, and sets the end of a project.
-            let mut facts = state.groups.facts_of(group);
-            facts.state = *to;
-            facts.ends = *ends;
+            let facts = GroupFacts::new(state.groups.kind_of(group), *to, *ends);
             group_facts_out(state, group, facts, seq)
         }
         Op::GroupRole {
@@ -615,10 +613,7 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             ends,
         } => {
             // `group_role`: the role and the end of a direct membership.
-            let facts = MemberFacts {
-                role: *role,
-                ends: *ends,
-            };
+            let facts = MemberFacts::new(*role, *ends);
             if !state.groups.set_member_facts(group, member, facts) {
                 return None;
             }

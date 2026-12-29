@@ -470,7 +470,7 @@ fn group_facts(enc: &mut Enc, groups: &Groups) {
         enc.raw(id.as_bytes());
         enc.str(facts.kind.word());
         enc.str(facts.state.word());
-        enc.opt(facts.ends, |enc, at| enc.u64(at.as_secs()));
+        enc.opt(facts.end_to_show(), |enc, at| enc.u64(at.as_secs()));
     }
     let of_members: Vec<_> = groups.member_facts_iter().collect();
     enc.count(of_members.len());
@@ -478,7 +478,7 @@ fn group_facts(enc: &mut Enc, groups: &Groups) {
         enc.raw(group_id.as_bytes());
         enc.raw(member_id.as_bytes());
         enc.str(facts.role.word());
-        enc.opt(facts.ends, |enc, at| enc.u64(at.as_secs()));
+        enc.opt(facts.end_to_show(), |enc, at| enc.u64(at.as_secs()));
     }
 }
 

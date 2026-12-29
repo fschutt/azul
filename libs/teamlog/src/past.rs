@@ -15,8 +15,9 @@
 //!
 //! **A place that was not read is an answer of its own** ([`NotReadSoFar`]) and never "he was no member".
 //!
-//! **Time.** Two things end without an entry: a membership of a group with an end, and an app. Whoever asks
-//! gives the time, and [`Then::stamp`] is the earliest one that fits the place.
+//! **Time.** Three things end without an entry: a membership of a group with an end, a project with an end
+//! day (for everybody but its owner), and an app. Whoever asks gives the time, and [`Then::stamp`] is the
+//! earliest one that fits the place.
 //!
 //! The past is no part of the state hash. It says nothing that the entries do not say.
 
@@ -27,7 +28,7 @@ use azlin_seams::{ChainSeq, DeviceId, GroupId, MemberId, Stamp};
 use crate::devices::{DeviceState, PublicKeys};
 use crate::effective::{counts_for_everyone, goes_up, upwards};
 use crate::effects::RegistryDelta;
-use crate::groups::Groups;
+use crate::groups::{GroupFacts, Groups, MemberFacts, Until};
 use crate::members::MemberState;
 use crate::ops::{GroupKind, Op};
 use crate::roles::Role;
@@ -58,34 +59,10 @@ impl<T: PartialEq> Line<T> {
     }
 }
 
-/// How long something holds. A later end is greater.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Until {
-    /// From this time on not any more.
-    Time(Stamp),
-    /// It has no end.
-    Always,
-}
-
-impl Until {
-    fn holds_at(self, now: Stamp) -> bool {
-        match self {
-            Until::Time(end) => now < end,
-            Until::Always => true,
-        }
-    }
-}
-
-impl From<Option<Stamp>> for Until {
-    fn from(ends: Option<Stamp>) -> Until {
-        ends.map_or(Until::Always, Until::Time)
-    }
-}
-
 /// Whether a member was in a group itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Direct {
-    In(Until),
+    In(MemberFacts),
     /// Not any more.
     Out,
 }
@@ -203,11 +180,11 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
-    /// The groups alone, without an end.
-    fn of_groups(groups: impl IntoIterator<Item = GroupId>) -> Reach {
+    /// The groups alone.
+    fn of_groups(groups: impl IntoIterator<Item = GroupId>, until: Until) -> Reach {
         Reach {
             member: None,
-            groups: groups.into_iter().map(|id| (id, Until::Always)).collect(),
+            groups: groups.into_iter().map(|id| (id, until)).collect(),
         }
     }
 }
@@ -221,7 +198,7 @@ pub(crate) struct Past {
     devices: BTreeMap<DeviceId, Line<DeviceState>>,
     /// The group above each group.
     parents: BTreeMap<GroupId, Line<Option<GroupId>>>,
-    kinds: BTreeMap<GroupId, Line<GroupKind>>,
+    facts: BTreeMap<GroupId, Line<GroupFacts>>,
     memberships: BTreeMap<MemberId, BTreeMap<GroupId, Line<Direct>>>,
     losses: Vec<Loss>,
 }
@@ -254,8 +231,9 @@ impl Past {
                     let line = self.parents.entry(group.id).or_default();
                     line.changes(place, group.parent);
                 }
-                RegistryDelta::GroupFacts { group, kind, .. } => {
-                    self.kinds.entry(*group).or_default().changes(place, *kind);
+                RegistryDelta::GroupFacts { group, .. } => {
+                    let line = self.facts.entry(*group).or_default();
+                    line.changes(place, groups.facts_of(group));
                 }
                 RegistryDelta::GroupMember { group, member, .. }
                 | RegistryDelta::GroupRole { group, member, .. } => {
@@ -263,7 +241,7 @@ impl Past {
                         .groups_of(member)
                         .is_some_and(|all| all.contains(group));
                     let now = if is_in {
-                        Direct::In(groups.member_facts(group, member).ends.into())
+                        Direct::In(groups.member_facts(group, member))
                     } else {
                         Direct::Out
                     };
@@ -323,10 +301,18 @@ impl TeamState {
                 Some(_) | None => Reach::default(),
             },
             // Everybody below it loses the groups that were above it.
-            Op::GroupMove { group, .. } => Reach::of_groups(self.with_those_above(group)),
+            Op::GroupMove { group, .. } => {
+                Reach::of_groups(self.with_those_above(group), Until::Always)
+            }
+            // A day that is set, or moved to an earlier one, ends the time of everybody in the project but
+            // its owner.
+            Op::GroupState { group, .. } => {
+                let until = self.groups().facts_of(group).until();
+                Reach::of_groups(self.with_those_above(group), until)
+            }
             // The everyone group holds people without a row for each of them.
             Op::GroupKind { group, .. } => match self.groups().kind_of(group) {
-                GroupKind::Everyone => Reach::of_groups([*group]),
+                GroupKind::Everyone => Reach::of_groups([*group], Until::Always),
                 GroupKind::Team | GroupKind::Department | GroupKind::Project => Reach::default(),
             },
             Op::Genesis { .. }
@@ -343,8 +329,7 @@ impl TeamState {
             | Op::Delegate { .. }
             | Op::Entitlement { .. }
             | Op::App { .. }
-            | Op::GroupRename { .. }
-            | Op::GroupState { .. } => Reach::default(),
+            | Op::GroupRename { .. } => Reach::default(),
         }
     }
 
@@ -358,10 +343,10 @@ impl TeamState {
             groups: BTreeMap::new(),
         };
         for direct in self.groups().groups_of(id).into_iter().flatten() {
-            let until = Until::from(self.groups().member_facts(direct, id).ends);
-            if !until.holds_at(now) {
-                continue;
-            }
+            let until = match self.groups().time_in(direct, id) {
+                Some(until) if until.holds_at(now) => until,
+                Some(_) | None => continue,
+            };
             // Of several ways to a group the one that lasts longest counts.
             for group in self.with_those_above(direct) {
                 let held = reach.groups.entry(group).or_insert(until);
@@ -419,25 +404,30 @@ impl TeamState {
     }
 
     /// The dates on which something of this member ends by itself, or has ended: a membership of a group
-    /// with a last day, and an app. No entry of the log comes on such a day. A date that was changed later
-    /// is among them, so whoever takes one from here asks [`Then::groups_of`] before it and at it.
+    /// with an end, a project that it was in, and an app. No entry of the log comes on such a day. A date
+    /// that was changed later is among them, and so is the day of a project that the member owns. So
+    /// whoever takes one from here asks [`Then::groups_of`] before it and at it.
     ///
-    /// Implements planning/architecture.md section 5.3 (`reg_group_member.ends_at`) and section 5.6.
+    /// Implements planning/architecture.md section 5.3 (`reg_group_member.expires_at`, `reg_group.ends_at`)
+    /// and section 5.6.
     ///
     /// Caller: `azlin_spaces::Writers`.
     pub fn ends_of(&self, id: &MemberId) -> BTreeSet<Stamp> {
-        let groups = self.past.memberships.get(id).into_iter().flatten();
-        let memberships =
-            groups
-                .flat_map(|(_, line)| &line.0)
-                .filter_map(|(_, direct)| match direct {
-                    Direct::In(Until::Time(end)) => Some(*end),
-                    Direct::In(Until::Always) | Direct::Out => None,
-                });
+        let mut ends = BTreeSet::new();
+        for (group, line) in self.past.memberships.get(id).into_iter().flatten() {
+            ends.extend(line.0.iter().filter_map(|(_, direct)| match direct {
+                Direct::In(facts) => facts.end_to_show(),
+                Direct::Out => None,
+            }));
+            let of_group = self.past.facts.get(group).into_iter();
+            let days = of_group.flat_map(|line| &line.0);
+            ends.extend(days.filter_map(|(_, facts)| facts.end_to_show()));
+        }
         let app = self
             .member(id)
             .and_then(|member| member.app.as_ref()?.expires_at);
-        memberships.chain(app).collect()
+        ends.extend(app);
+        ends
     }
 
     /// The place of the last entry that the leader stamped before `stamp`; `None` when there is none. A
@@ -512,6 +502,12 @@ impl<'a> Then<'a> {
         self.above(id).is_some()
     }
 
+    fn facts_of(&self, id: &GroupId) -> GroupFacts {
+        let line = self.state.past.facts.get(id);
+        let held = line.and_then(|line| line.at(self.place));
+        held.copied().unwrap_or_default()
+    }
+
     /// The group above this one, if the group existed.
     fn above(&self, id: &GroupId) -> Option<&Option<GroupId>> {
         self.state.past.parents.get(id)?.at(self.place)
@@ -529,15 +525,18 @@ impl<'a> Then<'a> {
         }
         let direct = past.memberships.get(id).into_iter().flatten();
         let direct = direct.filter_map(|(group, line)| match line.at(self.place)? {
-            Direct::In(until) if until.holds_at(now) => Some(*group),
-            Direct::In(_) | Direct::Out => None,
+            Direct::In(facts) => {
+                let until = facts.until(&self.facts_of(group));
+                until.holds_at(now).then_some(*group)
+            }
+            Direct::Out => None,
         });
         let mut groups = upwards(direct, goes_up(member.role), |group| *self.above(group)?);
         let kind = self.state.member(id).map(|member| member.kind);
         if kind.is_some_and(|kind| counts_for_everyone(kind, member.state, member.role)) {
-            let mut kinds = past.kinds.iter();
-            let found = kinds.find(|(_, line)| line.at(self.place) == Some(&GroupKind::Everyone));
-            groups.extend(found.map(|(group, _)| (*group, 0)));
+            let mut all = past.facts.keys();
+            let found = all.find(|group| self.facts_of(group).kind == GroupKind::Everyone);
+            groups.extend(found.map(|group| (*group, 0)));
         }
         groups.into_keys().collect()
     }

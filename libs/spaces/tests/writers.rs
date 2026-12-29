@@ -21,8 +21,8 @@ use azlin_spaces::{
     SpaceState, TakenOut, Writers,
 };
 use azlin_teamlog::{
-    DecodedEntry, DeviceState, FakeDecoder, GroupRole, InviteSecret, Op, PublicKeys, RawEntry,
-    Role, Signer, TeamState, TrustedKeys, TEAM_LOG_DOMAIN,
+    DecodedEntry, DeviceState, FakeDecoder, GroupKind, GroupRole, GroupState, InviteSecret, Op,
+    PublicKeys, RawEntry, Role, Signer, TeamState, TrustedKeys, TEAM_LOG_DOMAIN,
 };
 use common::*;
 
@@ -677,6 +677,59 @@ fn a_membership_that_ended_on_its_day_makes_a_new_key_due() {
         Writers::new(&w.state, &[], LATER).ended_since_the_key(),
         Read::NotKnown(Why::NoAnswer)
     );
+    w.clock = FRIDAY.as_secs() + 1_000;
+    entries.end_with_a_new_key(&mut w, &team);
+    assert_eq!(ended(&w, LATER), Read::Known(Vec::new()));
+}
+
+/// The project "fair" (2) may write in the space, and it is over on Friday. Bob (5) is in it, and member 7
+/// owns it.
+fn a_project_until_friday(laptop: &Laptop) -> (World, Team) {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.has_group(2, None, 1_000);
+    team.lets_in_with(5, laptop.public(), 1_000);
+    team.lets_in(7, 1_000);
+    let is_a_project = Op::GroupKind {
+        group: group(2),
+        kind: GroupKind::Project,
+    };
+    team.adds(1, &[], is_a_project, 1_000);
+    team.puts(5, 2, true, 1_000);
+    team.puts(7, 2, true, 1_000);
+    let owns_it = Op::GroupRole {
+        group: group(2),
+        member: member(7),
+        role: GroupRole::Owner,
+        ends: None,
+    };
+    team.adds(1, &[], owns_it, 1_000);
+    let is_over = Op::GroupState {
+        group: group(2),
+        state: GroupState::Active,
+        ends: Some(FRIDAY),
+    };
+    team.adds(1, &[], is_over, 1_000);
+    w.do_by(1, grant_op(g(2), SpaceRole::Editor));
+    (w, team)
+}
+
+/// The memberships of a project have no end of their own. All the same everybody but its owner is out on
+/// its day.
+#[test]
+fn the_end_day_of_a_project_makes_a_new_key_due() {
+    let mut laptop = Laptop::new();
+    let (mut w, team) = a_project_until_friday(&laptop);
+    let entries = TwoEntries::of(&mut laptop, places(1, team.place()));
+    let teams = [&team.state];
+    let ended = |w: &World, now| Writers::new(&w.state, &teams, now).ended_since_the_key();
+    assert_eq!(ended(&w, a_second_before(FRIDAY)), Read::Known(Vec::new()));
+    let bob = Ended {
+        on: FRIDAY,
+        account: account(1),
+        member: member(5),
+    };
+    assert_eq!(ended(&w, FRIDAY), Read::Known(vec![bob]));
     w.clock = FRIDAY.as_secs() + 1_000;
     entries.end_with_a_new_key(&mut w, &team);
     assert_eq!(ended(&w, LATER), Read::Known(Vec::new()));
