@@ -5,7 +5,7 @@ use azlin_known::Read;
 use azlin_regbase::SignerPublic;
 use azlin_seams::{Epoch, RestoreEpoch, SpaceId, UnixTime};
 
-use crate::body::{Author, Body, Position};
+use crate::body::{Author, Position};
 use crate::check::Checked;
 use crate::names::{LogPoint, UpTo};
 
@@ -21,9 +21,8 @@ pub struct Space<'a> {
     /// The announced restores that this device holds, each with the signature that counts. The check looks for those that have a row for
     /// the log of this space ([`VerifiedRestore::log`]).
     ///
-    /// The newest one is enough to judge a head. Whether an entry was lost, and what two histories have in common, needs every restore
-    /// since the newest entry that both have. Example: restore 1 goes back to entry 90, this device writes entry 98 after that, and
-    /// restore 2 goes back too. Entry 98 was made after restore 1, and the notice of that one is needed all the same.
+    /// The newest one is enough to judge a head. Whether an entry was lost can need the earlier ones too, back to the one after which the
+    /// last entry of this device was made. What two histories have in common depends on none of them.
     pub restores: &'a [&'a VerifiedRestore],
 }
 
@@ -64,21 +63,6 @@ impl Space<'_> {
             let is_before = cut.last().is_none_or(|end| end.number < number);
             (cut.epoch > epoch && is_before).then_some(cut)
         })
-    }
-
-    /// Whether an entry was in the log at the time of restore epoch `then`: it was made by then, and no restore up to then had taken it
-    /// away.
-    ///
-    /// Example: restore 1 set the log back to entry 90, and restore 2 brought a better copy with 95 entries. The devices that wrote in
-    /// between stand on 90 and never had 91 to 95. Without the notice of restore 1 nobody can say so, and then the answer is no.
-    pub(crate) fn was_there(&self, point: &LogPoint, body: &Body, then: RestoreEpoch) -> bool {
-        let made = body.restore_epoch;
-        let is_known = made == then || self.set_back_by(then).is_some();
-        made <= then
-            && is_known
-            && !self
-                .set_back_behind(point, made)
-                .any(|cut| cut.epoch <= then)
     }
 
     /// The epoch of that restore; 0 when there is none.

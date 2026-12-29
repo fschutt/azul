@@ -21,6 +21,8 @@ use crate::check::{
 use crate::codec;
 use crate::guests::GuestPlaces;
 pub use crate::guests::{MOST_GUESTS, MOST_PLACES};
+use crate::history::History;
+pub use crate::history::KEPT_IN_A_ROW;
 use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
 use crate::space::{Cut, Place, Space};
 
@@ -36,23 +38,26 @@ pub struct Remembered {
     pub(crate) restore_epoch: RestoreEpoch,
     /// The places that guests have named in the logs of their own accounts.
     pub(crate) guests: GuestPlaces,
+    /// The entries that the device has come past, this one included.
+    pub(crate) history: History,
 }
 
 impl Checked {
-    /// What the device writes down when it takes this entry as the first one of the space. Later it uses [`Walk::remember`], which keeps
-    /// what the device knew before.
+    /// What the device writes down when it takes this entry as the first one of the space. [`crate::LookBack`] fills it with the entries
+    /// before this one. Later the device uses [`Walk::remember`], which keeps what it knew before.
     #[must_use]
     pub fn remember(&self) -> Remembered {
         let body = self.body();
-        let mut guests = GuestPlaces::default();
-        guests.note_entry(body);
-        Remembered {
+        let mut last = Remembered {
             entry: *self.entry(),
             author: body.author,
             position: body.position,
             restore_epoch: body.restore_epoch,
-            guests,
-        }
+            guests: GuestPlaces::default(),
+            history: History::default(),
+        };
+        last.go_on(core::iter::once(self));
+        last
     }
 }
 
@@ -86,6 +91,14 @@ impl Remembered {
     /// first time.
     pub fn from_bytes(bytes: &[u8]) -> Result<Remembered, Unknown> {
         codec::read_remembered(bytes)
+    }
+
+    /// Notes what the entries on the way say, the oldest first.
+    pub(crate) fn go_on<'c>(&mut self, way: impl Iterator<Item = &'c Checked> + Clone) {
+        for entry in way.clone() {
+            self.guests.note_entry(entry.body());
+        }
+        self.history.go_on(way);
     }
 
     pub(crate) fn claim(&self) -> Claim<'_> {
@@ -419,10 +432,9 @@ impl<'a> Walk<'a> {
         };
         let mut last = newest.remember();
         last.guests = self.from.guests.clone();
+        last.history = self.from.history.clone();
         // The way begins with the newest entry.
-        for entry in self.way.iter().rev() {
-            last.guests.note_entry(entry.body());
-        }
+        last.go_on(self.way.iter().rev());
         Some(last)
     }
 
