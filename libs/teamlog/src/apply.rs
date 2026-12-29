@@ -298,7 +298,7 @@ fn group_facts_out(
         group: *group,
         kind: facts.kind,
         state: facts.state,
-        ends: facts.ends,
+        ends: facts.end_to_show(),
         log_seq: seq,
     }])
 }

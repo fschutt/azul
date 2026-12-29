@@ -648,6 +648,9 @@ pub enum Op {
     },
     /// `group_state`: archives or restores a group. `ends` is the first day on which a project is over: from
     /// this stamp of the leader on, only its owner is still in it. `None` for no end.
+    ///
+    /// The entry always says the whole. Whoever only archives a project that has an end day names the day
+    /// once more: `None` takes it away, and after that everybody is in the project again.
     GroupState {
         /// The group.
         group: GroupId,
