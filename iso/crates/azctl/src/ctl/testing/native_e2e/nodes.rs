@@ -133,7 +133,7 @@ impl Nodes {
         let ctl = self.view.ctl();
         let block = ctl.block_by_name(&self.view.block).await.map_err(fault)?;
         let quota = ByteSize::gib(8);
-        ctl.bucket_create(account, &block, quota, false, Days::new(1))
+        ctl.bucket_create(account, &block, quota, false, Days::new(14))
             .await
             .map_err(fault)?;
         let written = azinit::util::now();
