@@ -468,7 +468,7 @@ fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path) -> Result<
     let to_name = asked.to.clone().unwrap_or_else(|| run.to_string());
     let to = place_of(&to_name)?;
     if let Folder::Disk(folder) = &to {
-        step_place::named_folder(&std::env::current_dir().map_err(|e| e.to_string())?, folder).map_err(|why| format!("--to {why}"))?;
+        step_place::named_here(folder).map_err(|why| format!("--to {why}"))?;
     }
     // the files of this machine first; what is gone from here comes from the place the run sent it to
     let away = Source::Places {

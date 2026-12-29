@@ -55,6 +55,12 @@ fn is_git(shown: &str) -> String {
     format!("{shown}: this is the .git of a repository, whose settings can name programs, and no file of a job goes into it")
 }
 
+/// Why a file or a folder of the person does not make room for what a job made.
+fn is_theirs(shown: &Path, there: Kind) -> String {
+    let (own, of_the_job) = if there == Kind::Folder { ("folder with files in it", "no folder") } else { ("file", "a folder") };
+    format!("{}: this {own} is yours, and the job made something of that name that is {of_the_job}. azci removes no work of yours: move it away and copy again", shown.display())
+}
+
 /// The error with the path in front. It keeps its kind: whoever sends files to a place asks whether the disk is full.
 fn at(shown: &Path, why: io::Error) -> io::Error {
     io::Error::new(why.kind(), format!("{}: {why}", shown.display()))
@@ -299,12 +305,18 @@ impl Way {
     }
 
     /// Makes room for a thing of the kind `coming`: what is of another kind goes. A file or a link that a file replaces stays until then, so that a reader
-    /// always finds one of the two.
-    fn make_room(&self, coming: Kind) -> io::Result<()> {
+    /// always finds one of the two. In a folder of the person only a link or an empty folder goes: files in a folder can be work that git does not know.
+    fn make_room(&self, coming: Kind, whose: Whose) -> io::Result<()> {
         let there = self.held.kind(&self.last).map_err(|e| self.failed(e))?;
-        match there {
-            Some(there) if (there == Kind::Folder) != (coming == Kind::Folder) => self.held.clear(&self.last, there, 0).map_err(|e| self.failed(e)),
-            _ => Ok(()),
+        let Some(there) = there.filter(|there| (*there == Kind::Folder) != (coming == Kind::Folder)) else { return Ok(()) };
+        match (whose, there) {
+            (Whose::Azci, _) => self.held.clear(&self.last, there, 0).map_err(|e| self.failed(e)),
+            (Whose::Person, Kind::File) => Err(io::Error::other(is_theirs(&self.shown, there))),
+            // the system removes a folder only when it is empty
+            (Whose::Person, Kind::Folder | Kind::Link) => self.held.unlink(&self.last, there).map_err(|why| match why.kind() {
+                io::ErrorKind::DirectoryNotEmpty => io::Error::other(is_theirs(&self.shown, there)),
+                _ => self.failed(why),
+            }),
         }
     }
 
@@ -410,7 +422,8 @@ pub fn copy_below_io(root: &Path, rel: &str, from: &Path, whose: Whose) -> io::R
 }
 
 /// Makes `rel` below the folder `root` what `from` is: a folder without what is in it, a file or a link. What is there and is of another kind goes first,
-/// a folder with all that is in it. A link on the way to `rel` is refused as in [`copy_below`].
+/// a folder with all that is in it. A link on the way to `rel` is refused as in [`copy_below`]. In a folder of the person a file, and a folder that is not
+/// empty, stay instead: `src/notes.txt` can be there although git does not know it, and the job made a file `src`.
 pub fn put_below(root: &Path, rel: &str, from: &Path, whose: Whose, time: Time) -> Result<(), String> {
     copied(root, rel, from, whose, Other::Goes, time).map_err(|e| e.to_string())
 }
@@ -429,7 +442,7 @@ fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time:
     let way = way_to(root, rel, whose)?;
     let kind = if meta.is_dir() { Kind::Folder } else if meta.file_type().is_symlink() { Kind::Link } else { Kind::File };
     if other == Other::Goes {
-        way.make_room(kind)?;
+        way.make_room(kind, whose)?;
     }
     match kind {
         Kind::Folder => way.held.step(&way.last, Missing::Made, whose, &way.shown).map(|_| ()),
@@ -515,8 +528,14 @@ fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time:
         (Some(Kind::Link), Other::Goes) => remove_link(&target).map_err(told)?,
         (Some(Kind::Link), Other::Stays) if kind != Kind::Folder => remove_link(&target).map_err(told)?,
         (Some(Kind::Link), Other::Stays) => return Err(told(format!("{}: a symbolic link is where a folder belongs", target.display()))),
-        (Some(Kind::Folder), Other::Goes) if kind != Kind::Folder => std::fs::remove_dir_all(&target).map_err(failed)?,
-        (Some(Kind::File), Other::Goes) if kind == Kind::Folder => std::fs::remove_file(&target).map_err(failed)?,
+        (Some(there @ Kind::Folder), Other::Goes) if kind != Kind::Folder => match whose {
+            Whose::Azci => std::fs::remove_dir_all(&target).map_err(failed)?,
+            Whose::Person => std::fs::remove_dir(&target).map_err(|e| if e.kind() == io::ErrorKind::DirectoryNotEmpty { told(is_theirs(&target, there)) } else { failed(e) })?,
+        },
+        (Some(there @ Kind::File), Other::Goes) if kind == Kind::Folder => match whose {
+            Whose::Azci => std::fs::remove_file(&target).map_err(failed)?,
+            Whose::Person => return Err(told(is_theirs(&target, there))),
+        },
         _ => {}
     }
     match kind {
@@ -601,7 +620,7 @@ pub fn link_on_the_way(root: &Path, rel: &str) -> Option<PathBuf> {
 
 /// Refuses a folder for results that is reached through a link of the project. The person writes `--out dist`, and `dist` can be a link that came with the
 /// checkout. A folder that is not below `here`, the current one, is taken as it was written.
-pub fn named_folder(here: &Path, dir: &Path) -> Result<(), String> {
+fn named_folder(here: &Path, dir: &Path) -> Result<(), String> {
     let Some(below) = (if dir.is_absolute() { dir.strip_prefix(here).ok() } else { Some(dir) }) else { return Ok(()) };
     let mut at = here.to_path_buf();
     for part in below.components() {
@@ -615,11 +634,15 @@ pub fn named_folder(here: &Path, dir: &Path) -> Result<(), String> {
 
 /// The same before a job begins that will write its results there. On Windows the folder has to be a new one ([`results_folder`]).
 pub fn named_results(dir: &Path) -> Result<(), String> {
-    let here = std::env::current_dir().map_err(|e| format!("the current folder: {e}"))?;
-    if cfg!(not(unix)) && std::fs::symlink_metadata(here.join(dir)).is_ok() {
+    if cfg!(not(unix)) && std::fs::symlink_metadata(dir).is_ok() {
         return Err(not_new(dir));
     }
-    named_folder(&here, dir)
+    named_here(dir)
+}
+
+/// [`named_folder`] for the current folder.
+pub fn named_here(dir: &Path) -> Result<(), String> {
+    named_folder(&current()?, dir)
 }
 
 fn not_new(dir: &Path) -> String {
@@ -639,21 +662,28 @@ pub fn results_folder(dir: &Path, whose: Whose) -> Result<(), String> {
     std::fs::create_dir(dir).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { not_new(dir) } else { failed(e) })
 }
 
-/// The folder and the name of a file that the person named.
-fn named_file(to: &Path) -> Result<(&Path, &str), String> {
+/// The folder and the name of a file that the person named. `here` is the current folder: a link in it that leads to the folder of the file is refused as in
+/// [`named_folder`].
+fn named_file<'a>(here: &Path, to: &'a Path) -> Result<(&'a Path, &'a str), String> {
     let name = to.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("{}: this names no file", to.display()))?;
-    Ok((to.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new(".")), name))
+    let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    named_folder(here, folder)?;
+    Ok((folder, name))
+}
+
+fn current() -> Result<PathBuf, String> {
+    std::env::current_dir().map_err(|e| format!("the current folder: {e}"))
 }
 
 /// Copies a file to a path that the person named. A link at that path is replaced by the file: it can have come with the checkout.
 pub fn copy_to(from: &Path, to: &Path) -> Result<(), String> {
-    let (folder, name) = named_file(to)?;
+    let (folder, name) = named_file(&current()?, to)?;
     copy_below(folder, name, from, Whose::Person)
 }
 
 /// Writes a text to a path that the person named, in the way of [`copy_to`].
 pub fn write_to(to: &Path, text: &str) -> Result<(), String> {
-    let (folder, name) = named_file(to)?;
+    let (folder, name) = named_file(&current()?, to)?;
     stream_below(folder, name, &mut text.as_bytes(), mode_of_the_person())
 }
 

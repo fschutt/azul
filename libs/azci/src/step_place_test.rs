@@ -184,6 +184,56 @@ fn a_thing_of_another_kind_makes_room_for_what_is_put_there() {
     assert!(!outside.join("new").exists());
 }
 
+/// A job made a file named `src`. The person has a folder `src` with notes that git does not know.
+#[cfg(unix)]
+#[test]
+fn a_folder_of_the_person_with_files_in_it_does_not_make_room() {
+    let base = folder("theirs");
+    let (root, from, outside) = (base.join("root"), base.join("from"), base.join("outside"));
+    for folder in [&root.join("src/inner"), &root.join("empty"), &from.join("d"), &outside] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    for file in [root.join("src/inner/notes.txt"), root.join("plain"), outside.join("theirs.txt")] {
+        fs::write(file, "theirs").unwrap();
+    }
+    fs::write(from.join("f"), "of the job").unwrap();
+    std::os::unix::fs::symlink("f", from.join("l")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+    let put = |rel: &str, name: &str| put_below(&root, rel, &from.join(name), Whose::Person, Time::Now);
+    for name in ["f", "l"] {
+        let why = put("src", name).unwrap_err();
+        assert!(why.contains(&root.join("src").display().to_string()) && why.contains("is yours"), "{why}");
+    }
+    assert_eq!(fs::read(root.join("src/inner/notes.txt")).unwrap(), b"theirs");
+    // a file of the person where the job has a folder
+    assert!(put("plain", "d").unwrap_err().contains("is yours"));
+    assert_eq!(fs::read(root.join("plain")).unwrap(), b"theirs");
+    // what holds no file of the person goes: an empty folder and a link
+    put("empty", "f").unwrap();
+    put("link", "d").unwrap();
+    assert_eq!(fs::read(root.join("empty")).unwrap(), b"of the job");
+    assert!(fs::symlink_metadata(root.join("link")).unwrap().is_dir() && outside.join("theirs.txt").exists());
+}
+
+/// `--json-to out/report.json` in a checkout that holds the link `out -> ~/Library/LaunchAgents`.
+#[cfg(unix)]
+#[test]
+fn a_file_that_the_person_names_goes_through_no_link_of_the_checkout() {
+    let base = folder("front");
+    let (here, outside) = (base.join("checkout"), base.join("outside"));
+    for folder in [&here.join("real"), &outside] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(&outside, here.join("out")).unwrap();
+    for to in [PathBuf::from("out/report.json"), here.join("out/report.json")] {
+        assert!(named_file(&here, &to).unwrap_err().contains("is a link"), "{}", to.display());
+    }
+    assert_eq!(named_file(&here, Path::new("real/report.json")).unwrap(), (Path::new("real"), "report.json"));
+    assert_eq!(named_file(&here, Path::new("report.json")).unwrap(), (Path::new("."), "report.json"));
+    // the person wrote the whole path to a place outside: the links on it are those of the machine, such as /tmp on a Mac
+    assert!(named_file(&here, &outside.join("report.json")).is_ok());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_removal_takes_the_link_itself_and_no_file_behind_one() {

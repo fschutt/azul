@@ -418,4 +418,12 @@ fn the_files_of_a_job_go_into_the_results_and_never_through_a_link_that_is_there
     assert!(!results.join(".git").exists());
     // the job left this one alone
     assert_eq!(fs::read_link(results.join("alone")).unwrap(), outside);
+    // the job has a file where the person has a folder with notes that git does not know
+    fs::create_dir_all(results.join("src")).unwrap();
+    fs::write(results.join("src/notes.txt"), "theirs").unwrap();
+    fs::write(job.work().join("src"), "of the job").unwrap();
+    fs::write(job.dir.join("outputs"), "src\0").unwrap();
+    let why = copy_outputs(&job, &results, &Back::All).unwrap_err();
+    assert!(why.starts_with("copying src: "), "{why}");
+    assert_eq!(fs::read_to_string(results.join("src/notes.txt")).unwrap(), "theirs");
 }
