@@ -38,7 +38,6 @@
 1 dll/src/desktop/global_hotkey/portal_plan.rs
 2 dll/src/desktop/mod.rs
 4 dll/src/desktop/shell2/android/mod.rs
-2 dll/src/desktop/shell2/common/clipboard.rs
 1 dll/src/desktop/shell2/linux/mod.rs
 1 dll/src/desktop/shell2/linux/system_icons.rs
 1 dll/src/desktop/shell2/macos/coregraphics.rs

@@ -104,7 +104,7 @@ impl ClipboardCopy {
     }
 
     /// The richest flavour as plain text, for a transport that carries only text.
-    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    #[cfg(any(target_os = "linux", test))]
     #[must_use]
     pub fn plain_text(&self) -> Option<String> {
         payload_plain_text(&self.payload)
@@ -264,14 +264,14 @@ pub fn set_system_clipboard(window: u64, copy: &ClipboardCopy) -> Published {
     }
 }
 
-/// Wrap plain text into a native [`ClipboardPayload`] (used by tests and plain-text transports).
-#[cfg_attr(not(test), allow(dead_code))]
+/// Wrap plain text into a native [`ClipboardPayload`], for the tests.
+#[cfg(test)]
 fn payload_of_text(text: String) -> Option<ClipboardPayload> {
     encode(&RichItem::Text(text), Platform::native()).ok()
 }
 
 /// Decode the richest flavor of `payload` to plain text (for single-target transports such as X11).
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 fn payload_plain_text(payload: &ClipboardPayload) -> Option<String> {
     let item = decode_payload(payload).ok()?;
     item.plain_text().map(str::to_owned)
