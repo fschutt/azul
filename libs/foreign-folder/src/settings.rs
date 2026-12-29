@@ -49,6 +49,11 @@ impl fmt::Display for Fault {
     }
 }
 
+/// The signs that git takes for blanks. A wider rule could trim a value where git does not.
+fn is_blank(sign: char) -> bool {
+    matches!(sign, ' ' | '\t' | '\r' | '\n')
+}
+
 /// The signs of a file with their line; a line that ends as on Windows ends as any other.
 struct Signs<'a> {
     rest: std::iter::Peekable<std::str::Chars<'a>>,
@@ -131,7 +136,7 @@ impl Signs<'_> {
                     return Ok(value);
                 }
                 // blanks count when something follows them
-                sign if sign.is_whitespace() && !quoted => {
+                sign if is_blank(sign) && !quoted => {
                     if !value.is_empty() {
                         blanks.push(sign);
                     }
@@ -163,7 +168,7 @@ impl Settings {
         let mut at: Option<(String, Option<String>)> = None;
         while let Some(sign) = signs.next() {
             match sign {
-                sign if sign.is_whitespace() => {}
+                sign if is_blank(sign) => {}
                 '#' | ';' => signs.to_the_end_of_the_line(),
                 '[' => at = Some(signs.section()?),
                 sign if sign.is_ascii_alphabetic() => {

@@ -24,9 +24,9 @@ use crate::{
 static NO_HOOKS: &str = "/dev/null";
 
 /// How a command for a terminal begins, after [`Before::around`] had no objection. The person reads the line, so it has only what the check of the settings
-/// leaves open: the hooks, and a repository under another name in the folder where the terminal is. A command that says which files changed (`git status`,
+/// leaves open: the hooks, the watcher, and a repository under another name in the folder where the terminal is. A command that says which files changed (`git status`,
 /// `git switch` without `--quiet`) starts git in each submodule too, so it needs `--ignore-submodules` or `--quiet`.
-pub static IN_A_TERMINAL: &str = "git -c safe.bareRepository=explicit -c core.hooksPath=/dev/null";
+pub static IN_A_TERMINAL: &str = "git -c safe.bareRepository=explicit -c core.hooksPath=/dev/null -c core.fsmonitor=false";
 
 /// What git gets before the words of the command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -90,7 +90,9 @@ impl Repository {
 
     fn at(mut place: Place) -> Result<Repository, NoPlace> {
         let mut settings = place::settings_in(&place.shared, "config")?;
-        if settings.is_on("extensions", None, "worktreeconfig") == Some(true) {
+        // git knows more words for "on" than we do, so a value that is none of ours counts as on
+        let has_more = !settings.all("extensions", None, "worktreeconfig").is_empty() && settings.is_on("extensions", None, "worktreeconfig") != Some(false);
+        if has_more {
             settings.0.extend(place::settings_in(&place.own, "config.worktree")?.0);
         }
         // the files are in its worktrees, and what lies beside it is none of them
