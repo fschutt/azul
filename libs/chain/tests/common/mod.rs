@@ -43,6 +43,11 @@ pub fn key(fill: u8) -> KeyId {
     KeyId::from_bytes([fill; 32])
 }
 
+/// The name of a key: the hash of its public part.
+pub fn name_of(key: &KeyId) -> Hash48 {
+    hash48("azlin-chain-test-key", &[key.as_bytes()])
+}
+
 /// A hash that is nobody's: `fill` repeated.
 pub fn hash_of_fill(fill: u8) -> Hash48 {
     Hash48::from_bytes([fill; 48])
@@ -265,7 +270,7 @@ pub fn sign_head_in(
         head,
         epoch,
         signed_at,
-        signer,
+        signer: name_of(&signer),
         sig,
     }
 }
@@ -339,12 +344,10 @@ impl FakeHeadVerifier {
 
 impl HeadVerifier for FakeHeadVerifier {
     fn verify_head(&self, h: &SignedHead) -> Result<(), VerifyError> {
-        if !self.trusted.contains(&h.signer) {
-            return Err(VerifyError::BadKey);
-        }
+        let named = self.trusted.iter().find(|key| name_of(key) == h.signer);
         FakeScheme.verify(
             SigAlg::Ed25519,
-            &FakeScheme::public_key(&h.signer),
+            &FakeScheme::public_key(named.ok_or(VerifyError::BadKey)?),
             &head_preimage(&h.head, h.epoch, h.signed_at),
             &h.sig,
         )
@@ -372,8 +375,7 @@ pub fn restore_preimage(rec: &RestoreRecord) -> Vec<u8> {
 pub fn restore_sig(rec: &RestoreRecord, by: RestoreSigner, key: KeyId) -> RestoreSig {
     RestoreSig {
         by,
-        key,
-        alg: SigAlg::Ed25519,
+        key: name_of(&key),
         sig: FakeScheme::sign(&key, &restore_preimage(rec)),
     }
 }
@@ -445,12 +447,12 @@ impl RestoreSigVerifier for FakeRestoreVerifier {
             RestoreSigner::Group => group_key(),
             RestoreSigner::MapKey => map_key(),
         };
-        if sig.key != expected {
+        if sig.key != name_of(&expected) {
             return Err(VerifyError::BadKey);
         }
         FakeScheme.verify(
-            sig.alg,
-            &FakeScheme::public_key(&sig.key),
+            SigAlg::Ed25519,
+            &FakeScheme::public_key(&expected),
             &restore_preimage(rec),
             &sig.sig,
         )

@@ -355,6 +355,27 @@ fn after_a_true_restore_only_the_entry_that_it_names_is_taken() {
 }
 
 #[test]
+fn a_space_made_after_a_restore_is_not_refused() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let second = world.anna_writes(1);
+    // The storage was set back twice. The rows of both restores are about other spaces, because this one was not there yet.
+    world.restores = vec![
+        restored_to(SPACE + 1, 1, &first),
+        restored_to(SPACE + 1, 2, &second),
+    ];
+    let next = world.look(&second).unwrap().next().unwrap();
+    assert_eq!(next.restore_epoch, RestoreEpoch::ZERO);
+    // How often the whole storage was set back is another number, and a head of this space that carries it is refused.
+    assert_eq!(
+        refused(world.look_at(&world.head(3, 2, &second))),
+        Refusal::NotAnnounced {
+            epoch: RestoreEpoch::new(2)
+        }
+    );
+}
+
+#[test]
 fn a_state_from_before_an_announced_restore_is_refused() {
     let mut world = World::new();
     let entry = world.anna_writes(1);

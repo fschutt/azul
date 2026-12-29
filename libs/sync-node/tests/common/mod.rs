@@ -14,8 +14,8 @@ use azlin_chain::{
     RestoreSig, RestoreSigVerifier, RestoreSigner, StrictTrust, VerifiedRestore,
 };
 use azlin_seams::{
-    signing_input, AccountId, ChainSeq, DeviceId, Domain, FakeScheme, Hash48, KeyId, RestoreEpoch,
-    SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError, VerifyKey,
+    hash48, signing_input, AccountId, ChainSeq, DeviceId, Domain, FakeScheme, Hash48, KeyId,
+    RestoreEpoch, SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError, VerifyKey,
 };
 use azlin_sync_node::{
     record_preimage, HeadRegister, HeadValue, LockTerm, LogId, Record, Requester, RestoreAuth,
@@ -245,6 +245,11 @@ pub fn group_key() -> KeyId {
     KeyId::from_bytes([0x61; 32])
 }
 
+/// The name of a key: the hash of its public part.
+pub fn name_of(key: &KeyId) -> Hash48 {
+    hash48("azlin-sync-test-key", &[key.as_bytes()])
+}
+
 pub fn restore_preimage(rec: &RestoreRecord) -> Vec<u8> {
     signing_input(&RESTORE_DOMAIN, &rec.signed_bytes())
 }
@@ -252,8 +257,7 @@ pub fn restore_preimage(rec: &RestoreRecord) -> Vec<u8> {
 pub fn restore_sig(rec: &RestoreRecord, by: RestoreSigner, key: KeyId) -> RestoreSig {
     RestoreSig {
         by,
-        key,
-        alg: SigAlg::Ed25519,
+        key: name_of(&key),
         sig: FakeScheme::sign(&key, &restore_preimage(rec)),
     }
 }
@@ -309,12 +313,12 @@ impl RestoreSigVerifier for FakeRestoreVerifier {
             RestoreSigner::Group => group_key(),
             RestoreSigner::MapKey => map_key(),
         };
-        if sig.key != expected {
+        if sig.key != name_of(&expected) {
             return Err(VerifyError::BadKey);
         }
         FakeScheme.verify(
-            sig.alg,
-            &FakeScheme::public_key(&sig.key),
+            SigAlg::Ed25519,
+            &FakeScheme::public_key(&expected),
             &restore_preimage(rec),
             &sig.sig,
         )

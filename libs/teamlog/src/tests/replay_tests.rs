@@ -15,7 +15,7 @@ use azlin_chain::{
 use azlin_policy::{AdminQuorum, PolicyPatch};
 use azlin_seams::sim::Rng;
 use azlin_seams::{
-    signing_input, AccountKind, ChainSeq, Domain, FakeScheme, Hash48, KeyId, MemberKind,
+    hash48, signing_input, AccountKind, ChainSeq, Domain, FakeScheme, Hash48, KeyId, MemberKind,
     RestoreEpoch, SigAlg, SignatureVerifier, Span, Stamp, VerifyError,
 };
 
@@ -772,14 +772,24 @@ fn head_preimage(head: &SignedHead) -> Vec<u8> {
     signing_input(&HEAD_DOMAIN, body.as_bytes())
 }
 
+/// The key of the group, and the name that a head has for it.
+fn group_key() -> (KeyId, Hash48) {
+    let key = KeyId::from_bytes([0xCC; 32]);
+    (key, hash48("azlin-teamlog-test-key", &[key.as_bytes()]))
+}
+
 /// A verifier of test heads over the fake scheme.
 struct HeadChecker;
 
 impl HeadVerifier for HeadChecker {
     fn verify_head(&self, h: &SignedHead) -> Result<(), VerifyError> {
+        let (key, name) = group_key();
+        if h.signer != name {
+            return Err(VerifyError::BadKey);
+        }
         FakeScheme.verify(
             SigAlg::Ed25519,
-            &FakeScheme::public_key(&h.signer),
+            &FakeScheme::public_key(&key),
             &head_preimage(h),
             &h.sig,
         )
@@ -787,14 +797,15 @@ impl HeadVerifier for HeadChecker {
 }
 
 fn signed_head(head: Head, epoch: RestoreEpoch, signed_at: Stamp) -> SignedHead {
+    let (key, name) = group_key();
     let mut signed = SignedHead {
         head,
         epoch,
         signed_at,
-        signer: KeyId::from_bytes([0xCC; 32]),
+        signer: name,
         sig: Vec::new(),
     };
-    signed.sig = FakeScheme::sign(&signed.signer, &head_preimage(&signed));
+    signed.sig = FakeScheme::sign(&key, &head_preimage(&signed));
     signed
 }
 

@@ -15,8 +15,8 @@ use azlin_chain::{
 use azlin_keys::sign::sign_preimage;
 use azlin_keys::{Domain, Secret, SignKeypair};
 use azlin_seams::{
-    hash32, hash48, signing_input, Ed25519Verifier, FakeScheme, KeyId, RestoreEpoch, SigAlg,
-    SignatureVerifier, Stamp, VerifyError,
+    hash32, hash48, signing_input, Ed25519Verifier, FakeScheme, Hash48, KeyId, RestoreEpoch,
+    SigAlg, SignatureVerifier, Stamp, VerifyError,
 };
 
 use crate::config::Scheme;
@@ -74,8 +74,13 @@ pub fn head_bytes(head: &Head, epoch: RestoreEpoch, signed_at: Stamp) -> Vec<u8>
 /// Implements planning/architecture.md section 2.17 (a restore record).
 ///
 /// Caller: `invariants` (the set of records the operator signed), `leader`.
-pub fn record_id(rec: &RestoreRecord) -> azlin_seams::Hash48 {
+pub fn record_id(rec: &RestoreRecord) -> Hash48 {
     hash48("azlin-sim-record-id-v1", &[&rec.signed_bytes()])
+}
+
+/// The name of a public key, as a signed head and a restore record have it.
+fn name_of(key: &KeyId) -> Hash48 {
+    hash48("azlin-sim-key-name-v1", &[key.as_bytes()])
 }
 
 /// One signing key: the keypair of a real scheme, or the key id of the fake one.
@@ -185,7 +190,7 @@ impl Keyring {
             head,
             epoch,
             signed_at,
-            signer: self.group.key_id(),
+            signer: name_of(&self.group.key_id()),
             sig,
         }
     }
@@ -198,8 +203,7 @@ impl Keyring {
         };
         RestoreSig {
             by,
-            key: signer.key_id(),
-            alg: SigAlg::Ed25519,
+            key: name_of(&signer.key_id()),
             sig: signer.sign(&signing_input(&RESTORE_DOMAIN, &rec.signed_bytes())),
         }
     }
@@ -261,11 +265,12 @@ impl HeadVerifier for SimHeadVerifier<'_> {
         if self.accept_all {
             return Ok(());
         }
-        if h.signer != self.keys.group_key() {
+        let group = self.keys.group_key();
+        if h.signer != name_of(&group) {
             return Err(VerifyError::BadKey);
         }
         self.keys.verify(
-            &h.signer,
+            &group,
             &signing_input(&HEAD_DOMAIN, &head_bytes(&h.head, h.epoch, h.signed_at)),
             &h.sig,
         )
@@ -295,14 +300,11 @@ impl RestoreSigVerifier for SimRestoreVerifier<'_> {
             RestoreSigner::Group => self.keys.group_key(),
             RestoreSigner::MapKey => self.keys.map_key(),
         };
-        if sig.key != expected {
+        if sig.key != name_of(&expected) {
             return Err(VerifyError::BadKey);
         }
-        if sig.alg != SigAlg::Ed25519 {
-            return Err(VerifyError::Unsupported(sig.alg));
-        }
         self.keys.verify(
-            &sig.key,
+            &expected,
             &signing_input(&RESTORE_DOMAIN, &rec.signed_bytes()),
             &sig.sig,
         )

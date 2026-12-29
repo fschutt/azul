@@ -12,8 +12,8 @@
 //! restore re-anchors).
 
 use azlin_seams::{
-    hash48, signing_input, AccountId, ChainSeq, Domain, FakeScheme, KeyId, RestoreEpoch, SigAlg,
-    SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError,
+    hash48, signing_input, AccountId, ChainSeq, Domain, FakeScheme, Hash48, KeyId, RestoreEpoch,
+    SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError,
 };
 
 use crate::{
@@ -54,6 +54,11 @@ fn map_key() -> KeyId {
     KeyId::from_bytes([0x4D; 32])
 }
 
+/// The name of a key: the hash of its public part.
+fn name_of(key: &KeyId) -> Hash48 {
+    hash48("azlin-chain-test-key", &[key.as_bytes()])
+}
+
 /// A head of `chain` at `n` whose hash is derived from `(n, variant)`: two variants of one position
 /// are two different entries there.
 fn head_at(chain: ChainId, n: u64, variant: u8) -> Head {
@@ -88,13 +93,15 @@ fn group_head(chain: ChainId, n: u64, variant: u8, in_epoch: u64, signed_at: u64
     let head = head_at(chain, n, variant);
     let restore_epoch = epoch(in_epoch);
     let signed_at = at(signed_at);
-    let signer = group_key();
-    let sig = FakeScheme::sign(&signer, &head_preimage(&head, restore_epoch, signed_at));
+    let sig = FakeScheme::sign(
+        &group_key(),
+        &head_preimage(&head, restore_epoch, signed_at),
+    );
     SignedHead {
         head,
         epoch: restore_epoch,
         signed_at,
-        signer,
+        signer: name_of(&group_key()),
         sig,
     }
 }
@@ -104,12 +111,12 @@ struct GroupHeads;
 
 impl HeadVerifier for GroupHeads {
     fn verify_head(&self, h: &SignedHead) -> Result<(), VerifyError> {
-        if h.signer != group_key() {
+        if h.signer != name_of(&group_key()) {
             return Err(VerifyError::BadKey);
         }
         FakeScheme.verify(
             SigAlg::Ed25519,
-            &FakeScheme::public_key(&h.signer),
+            &FakeScheme::public_key(&group_key()),
             &head_preimage(&h.head, h.epoch, h.signed_at),
             &h.sig,
         )
@@ -131,8 +138,7 @@ fn map_signed(number: u64, at_secs: u64, positions: Vec<Head>) -> RestoreNotice 
     let sig = FakeScheme::sign(&map_key(), &restore_preimage(&record));
     record.signatures = vec![RestoreSig {
         by: RestoreSigner::MapKey,
-        key: map_key(),
-        alg: SigAlg::Ed25519,
+        key: name_of(&map_key()),
         sig,
     }];
     RestoreNotice {
@@ -146,12 +152,12 @@ struct MapKeyRestores;
 
 impl RestoreSigVerifier for MapKeyRestores {
     fn verify_signature(&self, rec: &RestoreRecord, sig: &RestoreSig) -> Result<(), VerifyError> {
-        if sig.by != RestoreSigner::MapKey || sig.key != map_key() {
+        if sig.by != RestoreSigner::MapKey || sig.key != name_of(&map_key()) {
             return Err(VerifyError::BadKey);
         }
         FakeScheme.verify(
-            sig.alg,
-            &FakeScheme::public_key(&sig.key),
+            SigAlg::Ed25519,
+            &FakeScheme::public_key(&map_key()),
             &restore_preimage(rec),
             &sig.sig,
         )

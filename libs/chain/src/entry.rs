@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use azlin_seams::{AccountId, ChainSeq, Hash48, KeyId, RestoreEpoch, SpaceId, Stamp, VerifyError};
+use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch, SpaceId, Stamp, VerifyError};
 
 /// The two kinds of chain: the account's team log and a space's membership chain.
 ///
@@ -180,8 +180,9 @@ pub struct SignedHead {
     pub epoch: RestoreEpoch,
     /// The leader's stamp at which the group signed it.
     pub signed_at: Stamp,
-    /// The key that signed it (the group's credential key, certified by the identity key).
-    pub signer: KeyId,
+    /// The name of the key that signed it, SHA-384 over the public key (the group's credential key,
+    /// certified by the identity key).
+    pub signer: Hash48,
     /// The signature bytes.
     pub sig: Vec<u8>,
 }
