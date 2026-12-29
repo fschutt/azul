@@ -99,10 +99,7 @@ fn a_key_of_the_door_says_what_it_signs_and_when() {
     let [identity] = anchors.identity.as_slice() else {
         panic!("{anchors:?}")
     };
-    assert_eq!(
-        (identity.group, identity.key.as_bytes()),
-        (2, &[1, 2, 3][..])
-    );
+    assert_eq!((identity.group, identity.key.raw()), (2, &[1, 2, 3][..]));
     assert_eq!(identity.from.get(), 1_790_000_000);
     assert_eq!(
         identity.until.map(crate::units::UnixSecs::get),

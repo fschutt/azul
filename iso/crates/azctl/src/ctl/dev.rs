@@ -10,6 +10,7 @@ use std::time::Duration;
 use azlin_proto::creds::Perms;
 use azlin_proto::node_toml::{AnchorsToml, Dev, ListenAddress, NativeToml, Ports};
 use azlin_proto::placement::names::RootId;
+use azlin_proto::units::ByteSize;
 use serde::{Deserialize, Serialize};
 
 use super::control::{self, Ctl};
@@ -2310,7 +2311,11 @@ pub(super) fn udp_of(nd: &DevNode, row: &azlin_proto::control::Node) -> Vec<Sock
 /// Writes what the environment decides into the node.toml at `path`, before the node starts and reads
 /// it: the root key whose maps it takes, the keys whose credentials it takes over `azlin/1`, and for a
 /// process `disk_bytes`, the size its directory disks report.
-fn before_the_start(path: &Path, dev: &DevJson, disk_bytes: Option<u64>) -> anyhow::Result<()> {
+fn before_the_start(
+    path: &Path,
+    dev: &DevJson,
+    disk_bytes: Option<ByteSize>,
+) -> anyhow::Result<()> {
     let text =
         std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let was = azlin_proto::node_toml::NodeToml::parse(&text)
@@ -2319,8 +2324,8 @@ fn before_the_start(path: &Path, dev: &DevJson, disk_bytes: Option<u64>) -> anyh
     if let Some(native) = &mut node.native {
         native.anchors = dev.native_anchors.clone();
     }
-    if let Some(bytes) = disk_bytes {
-        node.dev.disk_total_bytes = Some(azlin_proto::units::ByteSize::new(bytes));
+    if disk_bytes.is_some() {
+        node.dev.disk_total_bytes = disk_bytes;
     }
     node.map.root = dev.map_root;
     let same_size = node.dev.disk_total_bytes == was.dev.disk_total_bytes;
@@ -2407,7 +2412,7 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, start: &StartAs) -> anyhow::
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(64u64 * 1024 * 1024 * 1024);
-    before_the_start(&settings, dev, Some(total))?;
+    before_the_start(&settings, dev, Some(ByteSize::new(total)))?;
     if let Some(n) = start.nofile {
         anyhow::ensure!(cfg!(unix), "a node's file limit is set on Unix only");
         let mut sh = crate::ctx::command("/bin/sh");
