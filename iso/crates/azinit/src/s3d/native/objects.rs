@@ -90,7 +90,7 @@ impl<S: Store> Inner<S> {
         Reply::object(answer, object)
     }
 
-    pub(super) async fn delete(
+    pub(super) async fn object_delete(
         &self,
         guest: &Guest,
         ask: ObjectDelete,
