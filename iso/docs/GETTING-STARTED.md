@@ -43,8 +43,8 @@ WebDAV stand-in (on a thread of `azctl mock-host`) on `:8797` as the off-site ta
 ```
 
 **Three servers** (what `dev up` starts without a preset): `./target/debug/azctl dev up --processes` starts three
-servers with two disks each on the cluster map. Every chunk lies as 4+2 pieces over the six disks, so one server
-may fail. `--nodes N` starts another number. Each node also answers `azlin/1` over UDP on `127.0.0.1:12611`, the
+servers with three disks each on the cluster map. Every chunk lies as 4+2 pieces on six different disks, at most two
+of them in one server, so one server may fail. `--nodes N` starts another number. Each node also answers `azlin/1` over UDP on `127.0.0.1:12611`, the
 second on `:12612`, and so on; `dev/state/dev.json` has the address and the id of its key.
 
 **The block store** (the older layout, until it is removed): `./target/debug/azctl dev up --processes --layout 2+1`

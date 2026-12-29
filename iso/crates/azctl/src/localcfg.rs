@@ -214,11 +214,16 @@ fn pieces_per_server(servers: u32) -> u32 {
 /// the others go on.
 pub const SERVERS: u32 = 3;
 
-/// The disks each of `servers` gets on the cluster map when a start names no number: two, and more
-/// where few servers have to hold all pieces of a chunk (six for one server).
+/// The disks each of `servers` gets on the cluster map when a start names no number. From three servers
+/// on they are enough for writes to go on while one server is down: the others then take all six pieces
+/// of a chunk, each on a disk of its own (3 servers: 3 disks each, 4 and more: 2). One server needs a
+/// disk for each piece, and of two servers neither can do without the other.
 #[must_use]
 pub fn disks_for(servers: u32) -> u32 {
-    pieces_per_server(servers).max(2)
+    match servers {
+        0..=2 => pieces_per_server(servers),
+        _ => pieces_per_server(servers - 1).max(2),
+    }
 }
 
 /// What a preset starts: its servers, their disks, the layout of a chunk.
