@@ -39,6 +39,14 @@ pub enum Event<'a> {
         /// What had gone through the relay to the node that the client speaks with.
         passed: Passed,
     },
+    /// The writer has finished after a kill. How much it sent again shows whether it went on or began anew.
+    Finished {
+        client: &'a str,
+        /// All bytes that it sent to the nodes.
+        sent: u64,
+        /// Those that came after the storage had its pack; none when the kill came before that.
+        sent_after_stored: Option<u64>,
+    },
     /// A killed node serves again.
     Back { node: &'a str, after_ms: u128 },
     /// A second client has read the head.

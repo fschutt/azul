@@ -51,6 +51,10 @@ pub struct KnownNode {
 pub struct Device {
     /// The encoded credential, in base64.
     pub credential: String,
+    /// Which account and which device the credential names, in hexadecimal digits. An app has them from
+    /// its registration; a proof of the key is made for both.
+    pub account: String,
+    pub id: String,
     /// The seed of the device's key, in base64.
     pub seed: String,
     pub signs: Signs,

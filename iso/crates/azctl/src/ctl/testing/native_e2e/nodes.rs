@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use azlin_proto::node_toml::AnchorsToml;
+use azlin_proto::units::{ByteSize, Days};
 use serde::Serialize;
 
 use crate::ctl::dev::{self, DevNode, NativeDoor, UpOpts};
@@ -119,6 +120,41 @@ impl Nodes {
     /// [`dev::down`].
     pub async fn end(self) -> anyhow::Result<()> {
         dev::down(true).await
+    }
+
+    /// Gives an account its place on the cluster, as `azctl` does for a customer: its row in the control
+    /// database, whose name is the id of the account. A node lets nobody in for an account that has none.
+    /// Returns once every node has read the database after that.
+    ///
+    /// # Errors
+    /// The row cannot be written, or a node does not read it within [`READY_WITHIN`].
+    pub async fn open_account(&self, account: &str) -> Result<(), String> {
+        let fault = |e: anyhow::Error| format!("the row of the account: {e:#}");
+        let ctl = self.view.ctl();
+        let block = ctl.block_by_name(&self.view.block).await.map_err(fault)?;
+        let quota = ByteSize::gib(8);
+        ctl.bucket_create(account, &block, quota, false, Days::new(1))
+            .await
+            .map_err(fault)?;
+        let written = azinit::util::now();
+        let started = Instant::now();
+        for node in &self.view.nodes {
+            loop {
+                let status = dev_helpers::node_status(node).await?;
+                if status.control_fetched_at.get() > written {
+                    break;
+                }
+                if started.elapsed() > READY_WITHIN {
+                    return Err(format!(
+                        "{} has not read the control database for {} s",
+                        node.name,
+                        READY_WITHIN.as_secs()
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        Ok(())
     }
 
     pub fn names(&self) -> Vec<String> {

@@ -128,6 +128,11 @@ impl Keys {
         })
     }
 
+    /// The id of the account, in hexadecimal digits.
+    pub fn account(&self) -> String {
+        self.account.to_string()
+    }
+
     /// A new space of the account.
     ///
     /// # Errors
@@ -169,6 +174,7 @@ impl Keys {
             Flaw::RanOut => (self.began - 2 * HOUR, self.began - HOUR),
         };
         let id = |e| fault("an id")(&e);
+        let device = DeviceId::generate(rng).map_err(id)?;
         let write = AppPerms::READ.union(AppPerms::WRITE);
         let scope = Scope::App(AppScope {
             space,
@@ -177,7 +183,7 @@ impl Keys {
         let grant = GrantClaims {
             account: self.account,
             member: MemberId::generate(rng).map_err(id)?,
-            device: Some(DeviceId::generate(rng).map_err(id)?),
+            device: Some(device),
             holder: Holder::Key(named),
             family: Some(FamilyId::generate(rng).map_err(id)?),
             policy_epoch: PolicyEpoch::new(1),
@@ -204,6 +210,8 @@ impl Keys {
             .map_err(|e| fault("the credential")(&e))?;
         Ok(Device {
             credential: BASE64.encode(bytes),
+            account: self.account(),
+            id: device.to_string(),
             seed: BASE64.encode(key.secret().as_slice()),
             signs: match flaw {
                 Flaw::None | Flaw::RanOut | Flaw::OtherKey => Signs::ThisConnection,

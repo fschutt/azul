@@ -8,6 +8,7 @@
 
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,8 +17,10 @@ use azlin_client::{
     NodeId, NotDone, Survivor, Uploads,
 };
 use azlin_content::PackId;
-use azlin_regbase::{DocumentKey, SpaceId};
-use azlin_wire::{CredentialBytes, Signatures};
+use azlin_regbase::{
+    sign_hello_proof, AccountId, DeviceId, DocumentKey, Exporter, HelloFrom, HelloProof, SpaceId,
+};
+use azlin_wire::values::CredentialBytes;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
@@ -98,6 +101,7 @@ impl Process {
             uploads: Some(Arc::new(Steps {
                 voice,
                 pauses: pauses(&orders, space)?,
+                waited: AtomicBool::new(false),
             })),
         };
         let newest = Newest::open(orders.folder.join("newest")).map_err(anyhow::Error::msg)?;
@@ -293,6 +297,9 @@ struct Steps {
     voice: Voice,
     /// The number of each pack that these orders store, and where its upload waits.
     pauses: Vec<(PackId, u32, Pause)>,
+    /// Whether it has waited already. A step that is tried again may be told twice; the test says its word
+    /// once.
+    waited: AtomicBool,
 }
 
 /// The packs of the orders by their ids. The library names a pack by its id only.
@@ -320,7 +327,7 @@ impl Uploads for Steps {
             azlin_client::Step::Begun => {}
             azlin_client::Step::Stored => {
                 self.voice.say(Told::Stored { pack });
-                if *pause == Pause::BeforeCommit {
+                if *pause == Pause::BeforeCommit && !self.waited.swap(true, Ordering::SeqCst) {
                     wait_for_the_word();
                 }
             }
@@ -343,6 +350,8 @@ fn wait_for_the_word() {
 /// The credential and the key of the device, as they stand in the orders.
 struct Person {
     credential: Vec<u8>,
+    account: AccountId,
+    id: DeviceId,
     key: DocumentKey,
     signs: Signs,
 }
@@ -350,8 +359,11 @@ struct Person {
 impl Person {
     fn read(device: &Device) -> anyhow::Result<Person> {
         let key = BASE64.decode(&device.seed)?;
+        let id = |e| anyhow::anyhow!("an id of the orders: {e}");
         Ok(Person {
             credential: BASE64.decode(&device.credential)?,
+            account: AccountId::from_str(&device.account).map_err(id)?,
+            id: DeviceId::from_str(&device.id).map_err(id)?,
             key: DocumentKey::from_secret(&key).map_err(|e| anyhow::anyhow!("the key: {e:?}"))?,
             signs: device.signs,
         })
@@ -360,12 +372,17 @@ impl Person {
 
 impl Account for Person {
     fn credential(&self) -> Result<CredentialBytes, NoCredential> {
-        CredentialBytes::new(self.credential.clone()).map_err(|_| NoCredential)
+        CredentialBytes::new(self.credential.clone()).ok_or(NoCredential)
     }
 
-    fn sign(&self, text: &[u8]) -> Result<Signatures, NoCredential> {
-        let signed = self.key.sign_text(text, &mut azlin_keys::OsEntropy);
-        let signed = signed.map_err(|_| NoCredential)?;
-        Signatures::new(signed.as_bytes().to_vec()).map_err(|_| NoCredential)
+    fn prove(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential> {
+        let exporter = match self.signs {
+            Signs::ThisConnection => *exporter,
+            // no two connections have the same one, so this one belongs to none
+            Signs::AnotherConnection => Exporter::from_bytes(exporter.as_bytes().map(|byte| !byte)),
+        };
+        let from = HelloFrom::Device(self.id);
+        let rng = &mut azlin_keys::OsEntropy;
+        sign_hello_proof(&from, &self.account, &exporter, &self.key, rng).map_err(|_| NoCredential)
     }
 }

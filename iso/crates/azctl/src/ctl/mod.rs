@@ -3865,6 +3865,33 @@ pub enum TestCmd {
         #[arg(long)]
         keep: bool,
     },
+    /// Real storage servers and the real client, each in a process of its own: what the client was told is
+    /// there after a server was killed, and a wrong key gets nothing.
+    #[cfg(feature = "dev")]
+    Native {
+        /// Only this test (it may be given more than once); without it all three.
+        #[arg(long, value_enum)]
+        only: Vec<testing::native_e2e::Which>,
+        /// How often each test runs.
+        #[arg(long, default_value_t = 3)]
+        rounds: u32,
+        /// How often a server is killed in each round.
+        #[arg(long, default_value_t = 50)]
+        kills: u32,
+        /// The number from which the plan of the kills is made. Each round takes the next one.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Where the run writes what it saw. The folder must not be there yet.
+        #[arg(long)]
+        folder: std::path::PathBuf,
+    },
+    /// One client of `azctl test native`. That test starts it.
+    #[cfg(feature = "dev")]
+    NativeDevice {
+        /// The file with what this client does.
+        #[arg(long)]
+        orders: std::path::PathBuf,
+    },
     /// The deterministic simulation (turmoil): replication and the data path under seeded faults.
     #[cfg(feature = "dev")]
     Sim {
@@ -6120,6 +6147,28 @@ async fn run(
                         .push(testing::kernel::boot_test(vm::Target::for_profile(&t)?, keep).await);
                 }
                 return Ok(testing::summary(&suites));
+            }
+            #[cfg(feature = "dev")]
+            TestCmd::Native {
+                only,
+                rounds,
+                kills,
+                seed,
+                folder,
+            } => {
+                let args = testing::native_e2e::Args {
+                    only,
+                    rounds,
+                    kills,
+                    seed,
+                    folder,
+                };
+                let suite = testing::native_e2e::run(&args).await?;
+                return Ok(testing::summary(&[suite]));
+            }
+            #[cfg(feature = "dev")]
+            TestCmd::NativeDevice { orders } => {
+                return testing::native_e2e::device::run(&orders).await;
             }
             #[cfg(feature = "dev")]
             TestCmd::Sim {

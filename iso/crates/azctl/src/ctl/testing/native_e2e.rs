@@ -119,14 +119,23 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
         .into_iter()
         .filter(|which| wanted(*which))
         .collect();
+    let mut red = false;
     for (servers, tests) in [(1, one), (3, vec![killed])] {
         if tests.is_empty() || !wanted(tests[0]) {
             continue;
         }
+        if red {
+            for test in tests {
+                suite.skip(test.name(), "a test before it was red");
+            }
+            continue;
+        }
+        let nodes = Nodes::start(servers, &keys.for_the_nodes().map_err(fault)?).await?;
+        nodes.open_account(&keys.account()).await.map_err(fault)?;
         let mut bench = Bench {
             keys: &keys,
             files: &files,
-            nodes: Nodes::start(servers, &keys.for_the_nodes().map_err(fault)?).await?,
+            nodes,
         };
         let green = bench.locks(&mut suite).await && bench.tests(&mut suite, &tests, args).await;
         if !green {
@@ -135,7 +144,8 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
                 args.folder.display()
             );
             dev::down(false).await?;
-            break;
+            red = true;
+            continue;
         }
         bench.nodes.end().await?;
     }
@@ -399,7 +409,11 @@ impl Bench<'_> {
         let turned_away = FailureKind::TurnedAway(forbidden());
         let other_space = self.keys.device(self.keys.space()?, Flaw::None)?;
         let cases = [
-            ("other-space", other_space, FailureKind::Refused(forbidden())),
+            (
+                "other-space",
+                other_space,
+                FailureKind::Refused(forbidden()),
+            ),
             (
                 "other-key",
                 self.keys.device(space, Flaw::OtherKey)?,
@@ -488,7 +502,9 @@ impl Bench<'_> {
         let first = self.nodes.names().into_iter().next();
         let door = self.nodes.door(&first.ok_or("the cluster has no node")?)?;
         let credential = BASE64.decode(&right.credential);
-        let credential = credential.map_err(|e| format!("the credential: {e}"))?.len();
+        let credential = credential
+            .map_err(|e| format!("the credential: {e}"))?
+            .len();
         let credential = u64::try_from(credential).unwrap_or(u64::MAX);
         let ask = |case: &'static str, id: String| async move {
             let relay = Relay::start(door.address)
