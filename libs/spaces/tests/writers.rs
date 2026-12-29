@@ -952,6 +952,43 @@ fn the_reasons_of_the_member_list_are_among_them() {
     assert_eq!(due(&w, &[&team], LATER), Read::NotKnown(Why::NoAnswer));
 }
 
+/// Bob (5) is a viewer, and "office" (1) is an uploader. The two together let him make entries. When "office"
+/// may not write any more, his old entries would count for ever, and neither of the two grants says so alone.
+#[test]
+fn a_viewer_whose_group_wrote_for_him_makes_a_new_key_due() {
+    let nothing = Read::Known(Vec::new());
+    let bob_reads = (m(5), SpaceRole::Viewer);
+    let office_writes = (g(1), SpaceRole::Uploader);
+    for op in [revoke_op(g(1)), grant_op(g(1), SpaceRole::Viewer)] {
+        let (mut w, mut team) = an_office(&[bob_reads, office_writes]);
+        assert_eq!(due(&w, &[&team], LATER), nothing);
+        w.clock = 2_000;
+        let since = w.now();
+        w.do_by(1, op.clone());
+        let of_the_office = Due {
+            since,
+            reason: DueReason::Grant {
+                grantee: g(1),
+                reason: RekeyReason::Removal,
+            },
+        };
+        let expected = Read::Known(vec![of_the_office]);
+        assert_eq!(due(&w, &[&team], LATER), expected);
+        // Editors go on writing until the new key is there.
+        assert_eq!(w.state.rekey_due(), None);
+        // Bob leaves the group in the same second. Nobody can say which of the two came first.
+        team.puts(5, 2, false, since.as_secs());
+        assert_eq!(due(&w, &[&team], LATER), expected);
+        w.clock = 3_000;
+        gets_a_key(&mut w, &team, 2);
+        assert_eq!(due(&w, &[&team], LATER), nothing);
+        // Without Bob nobody in the office ever had the key.
+        let (mut w, team) = an_office(&[office_writes]);
+        w.do_by(1, op);
+        assert_eq!(due(&w, &[&team], LATER), nothing);
+    }
+}
+
 /// Anything can happen in the two lists, and days come on which something ends. Whoever could read or make
 /// entries a moment before and no longer can is there, with the right second, and nobody else is.
 #[test]
@@ -973,7 +1010,8 @@ fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
     let mut rng = azlin_seams::sim::Rng::new(11);
     let mut by_the_list = 0;
     let mut by_the_team = 0;
-    for _ in 0..12 {
+    // Most of the time somebody still has another way to the same right.
+    for _ in 0..120 {
         let (mut w, mut team) = an_office(&[]);
         let mut expected = BTreeSet::new();
         for _ in 0..40 {
