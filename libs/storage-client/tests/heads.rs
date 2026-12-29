@@ -18,7 +18,7 @@ use azlin_wire::{
     values::Wait,
 };
 use common::{
-    bytes_of_folder,
+    bytes_of_folder, damage,
     device::{restore, Device, Shared},
     storage::{Fate, Head, Storage},
     LIMITS, OTHER_SPACE, SPACE,
@@ -266,6 +266,22 @@ async fn no_head_where_there_was_one_is_an_alarm() {
     // For somebody who is here for the first time it is an empty space.
     let bob = Device::new(&storage, &shared, BOB).await;
     assert!(matches!(bob.look(None).await, HeadStep::NoneYet(_)));
+}
+
+/// The note of what this device has seen is damaged. That is not the same as having seen nothing:
+/// a device that began anew would take every older state.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_note_is_no_new_beginning() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    damage(anna.folder.path(), "seen-");
+    let unreadable = HeadStep::NotKnown(Unsure::Memory(Why::Unreadable));
+    hears(&anna, None, unreadable.clone()).await;
+    assert!(
+        anna.client.join(SPACE, None).await.is_err(),
+        "it has begun anew"
+    );
+    hears(&anna, None, unreadable).await;
 }
 
 /// The storage was set back to a copy that has the first file only. With the signed notice of it
