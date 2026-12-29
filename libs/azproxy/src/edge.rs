@@ -83,9 +83,52 @@ pub struct Most {
     pub name: String,
 }
 
+/// A request as the limits see it.
+#[derive(Clone, Copy, Debug)]
+pub struct Call<'a> {
+    pub method: &'a str,
+    /// The method that a header asks the app to take the request for (`X-HTTP-Method-Override`).
+    pub instead: Option<&'a str>,
+    /// Decoded, as [`crate::http::parse`] reads it.
+    pub path: &'a str,
+    /// As it was sent: an app without plain addresses reads its path there (`/?q=user/login`).
+    pub query: Option<&'a str>,
+}
+
+/// The paths that a query may name.
+enum InQuery {
+    Paths(Vec<String>),
+    /// It has more parts than anybody writes, so nobody looks through them.
+    Hidden,
+}
+
+/// The most parts of a query that are looked at.
+const MOST_PARTS: usize = 256;
+
+/// A part of a query as an app reads it; `None` for one that is no text.
+fn in_letters(text: &str) -> Option<String> {
+    decode_path(&text.replace('+', " ")).ok()
+}
+
+/// Every value of `query` as a path, and every name without a value: `q=user/login`, `route=/user/login` and `/user/login` are `/user/login`.
+fn paths_in(query: &str) -> InQuery {
+    let parts: Vec<&str> = query.split('&').take(MOST_PARTS + 1).collect();
+    if parts.len() > MOST_PARTS {
+        return InQuery::Hidden;
+    }
+    let words = parts.into_iter().map(|part| part.split_once('=').map_or(part, |(_, value)| value)).filter(|word| !word.is_empty());
+    InQuery::Paths(words.filter_map(in_letters).map(|word| format!("/{}", word.trim_start_matches('/'))).collect())
+}
+
+/// The methods that `query` asks the app to take the request for (`_method=POST`): some apps do so for a `GET` too.
+fn methods_in(query: &str) -> Vec<String> {
+    query.split('&').filter_map(|part| part.split_once('=')).filter(|(name, _)| in_letters(name).is_some_and(|name| name == "_method")).filter_map(|(_, value)| in_letters(value)).collect()
+}
+
 /// A rule about how often a path may be asked for ([`crate::rates`]).
 #[derive(Clone, Debug)]
 pub struct Limit {
+    /// In small letters, as the paths that it is asked about: more than one app takes `/User/Login` for `/user/login`.
     pattern: Pattern,
     method: Option<String>,
     at: At,
@@ -101,12 +144,25 @@ impl Limit {
             Most { rate: Rate::new(rate.count, rate.per_seconds), name: format!("{method}{}{scope}, {} in {} s {whose}", rule.pattern, rate.count, rate.per_seconds) }
         };
         let (per_address, per_site) = (rule.per_address.map(|rate| most(rate, "for one address")), rule.per_site.map(|rate| most(rate, "for all visitors")));
-        Some(Limit { pattern: Pattern::parse(&rule.pattern).ok()?, method: rule.method.clone(), at, per_address, per_site })
+        Some(Limit { pattern: Pattern::parse(&rule.pattern.to_ascii_lowercase()).ok()?, method: rule.method.clone(), at, per_address, per_site })
     }
 
     /// A `HEAD` counts as a `GET`: the app makes the same page for it.
     fn is_for(&self, at: At, method: &str) -> bool {
         self.at == at && self.method.as_ref().is_none_or(|own| own.eq_ignore_ascii_case(method) || (own == "GET" && method.eq_ignore_ascii_case("HEAD")))
+    }
+
+    /// Whether it counts what visitors send (a sign-in, a comment) and not what they look at.
+    fn is_of_what_is_sent(&self) -> bool {
+        self.method.as_ref().is_some_and(|own| !["GET", "HEAD"].iter().any(|looks| own.eq_ignore_ascii_case(looks)))
+    }
+
+    /// Whether it is for `path`, in any of the [`spellings`] that an app takes for the same thing, as a denied path is.
+    fn holds(&self, path: &str) -> bool {
+        let path = path.to_ascii_lowercase();
+        let folder = as_folder(&path);
+        let pattern = std::slice::from_ref(&self.pattern);
+        spellings(&path, &folder).chain(behind_scripts(&folder)).any(|one| names(pattern, one)) || names_index(pattern, &folder)
     }
 }
 
@@ -317,18 +373,31 @@ impl Rules {
         !self.deny.is_empty() || !self.redirects.is_empty() || self.rewrites.iter().any(|rule| !rule.only_if_missing)
     }
 
-    /// The limits that count a request for `path` (decoded), all of them and not only the first. A rule holds for each of the [`spellings`] that an
-    /// app takes for the same thing, as a denied path does.
+    /// The limits that count a request for `path` (decoded), all of them and not only the first.
     #[must_use]
     pub fn limits(&self, at: At, method: &str, path: &str) -> Vec<&Limit> {
-        let mut found: Vec<&Limit> = self.limits.iter().filter(|limit| limit.is_for(at, method)).collect();
-        if !found.is_empty() {
-            let folder = as_folder(path);
-            found.retain(|limit| {
-                let pattern = std::slice::from_ref(&limit.pattern);
-                spellings(path, &folder).chain(behind_scripts(&folder)).any(|one| names(pattern, one)) || names_index(pattern, &folder)
-            });
+        self.limits.iter().filter(|limit| limit.is_for(at, method) && limit.holds(path)).collect()
+    }
+
+    /// The limits that count `call`. The app may read its path and the method in the query, so a limit about what is sent holds for a path there too: else
+    /// passwords would be tried at `/?q=user/login` as often as somebody likes. A value that only looks like the path is counted as well, which costs nobody
+    /// anything.
+    #[must_use]
+    pub fn limits_of(&self, at: At, call: &Call<'_>) -> Vec<&Limit> {
+        let mut found: Vec<&Limit> = self.limits.iter().filter(|limit| limit.at == at).collect();
+        if found.is_empty() {
+            return found;
         }
+        let query = call.query.unwrap_or("");
+        let said = methods_in(query);
+        let methods: Vec<&str> = [call.method].into_iter().chain(call.instead).chain(said.iter().map(String::as_str)).collect();
+        found.retain(|limit| methods.iter().any(|method| limit.is_for(at, method)));
+        let inside = if found.iter().any(|limit| limit.is_of_what_is_sent()) { paths_in(query) } else { InQuery::Paths(Vec::new()) };
+        let is_inside = |limit: &Limit| match &inside {
+            InQuery::Paths(paths) => paths.iter().any(|path| limit.holds(path)),
+            InQuery::Hidden => true,
+        };
+        found.retain(|limit| limit.holds(call.path) || (limit.is_of_what_is_sent() && is_inside(limit)));
         found
     }
 

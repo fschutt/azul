@@ -911,9 +911,9 @@ impl Hub {
 
     /// Where a request of the app `name` can run, the best place first. `version` and `root` are what the visitor is shown; `apart` says
     /// that it is not the live version (a preview, a share of a rollout): no other version may stand in for it, and another server is asked
-    /// for it though its report names the live one only.
+    /// for it though its report names the live one only. `mark` is the one of the server where the app knows the visitor ([`super::stay`]).
     #[must_use]
-    pub fn steps(&self, name: &str, version: u64, root: &[u8; 32], apart: bool) -> Vec<Step> {
+    pub fn steps(&self, name: &str, version: u64, root: &[u8; 32], apart: bool, mark: Option<&str>) -> Vec<Step> {
         let app = self.app(name);
         let state = app.state();
         let (place, here) = (app.place(), app.runs_here());
@@ -922,10 +922,11 @@ impl Hub {
             Place::There(id) => peer.id == *id,
             Place::Here | Place::Open | Place::Stuck(_) => false,
         };
+        let knows = |id: &str| mark.is_some_and(|mark| mark == super::stay::mark_of(id));
         let mut offers: Vec<Offer> = Vec::new();
         let mut steps: Vec<Step> = Vec::new();
         if state.is_ready(version) && here {
-            offers.push(Offer { local: true, fit: Fit::Same, doubtful: false, running: app.running.load(Ordering::Relaxed), places: state.places, all_running: self.running.load(Ordering::Relaxed), cores: self.cores });
+            offers.push(Offer { local: true, fit: Fit::Same, doubtful: false, knows: knows(&self.own), running: app.running.load(Ordering::Relaxed), places: state.places, all_running: self.running.load(Ordering::Relaxed), cores: self.cores });
             steps.push(Step::Here);
         }
         let others = self.partners();
@@ -934,7 +935,7 @@ impl Hub {
             let Some(site) = report.site(name).filter(|site| site.app == App::Ready) else { continue };
             let fit = if apart || (site.version == version && site.root[..] == root[..8]) { Fit::Same } else { Fit::Other };
             let (running, all_running) = peer.load(name);
-            offers.push(Offer { local: false, fit, doubtful: peer.is_doubtful(), running, places: site.places, all_running, cores: report.cores });
+            offers.push(Offer { local: false, fit, doubtful: peer.is_doubtful(), knows: knows(&peer.id), running, places: site.places, all_running, cores: report.cores });
             steps.push(Step::There { peer, exact: fit == Fit::Same });
         }
         let turn = self.turn.fetch_add(1, Ordering::Relaxed);

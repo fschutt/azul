@@ -62,6 +62,8 @@ pub mod seat;
 #[cfg(feature = "server")]
 pub mod secrets;
 #[cfg(feature = "server")]
+pub mod stay;
+#[cfg(feature = "server")]
 pub mod tables;
 #[cfg(feature = "server")]
 pub mod told;

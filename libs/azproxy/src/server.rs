@@ -38,7 +38,7 @@ use crate::{
     acme_site::{self, Challenge, Responder},
     address::{address_key, address_text},
     clock::Clock,
-    edge::At,
+    edge::{self, At},
     http,
     limits::Limits,
     peers::hub::Hub,
@@ -1028,7 +1028,7 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
         crate::visitor::front::Guard::Private => true,
         crate::visitor::front::Guard::Refused(response) => return (*response, None),
     };
-    let too_often = |site: Option<&Site>| match site.map(|site| rates::ask(shared, site, At::Door, &Call { method: request.method.word(), path: &request.path, address: visit.address })) {
+    let too_often = |site: Option<&Site>| match site.map(|site| rates::ask(shared, site, At::Door, &Call { what: edge::Call { method: request.method.word(), instead: None, path: &request.path, query: request.query.as_deref() }, address: visit.address })) {
         Some(May::Wait(wait)) => Some(rates::refuse(shared, wait, visit.extras.accept_language.as_deref(), request.method == http::Method::Head, now)),
         Some(May::Pass(_)) | None => None,
     };
