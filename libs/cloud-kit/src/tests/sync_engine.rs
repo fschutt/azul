@@ -1,6 +1,6 @@
 //! The engine around a pass, through real passes against an S3 service in memory: the loop
 //! detector stops a flip-flop, the operations log hears every delete, the problem list is
-//! published, the journal is recovered first, other people's files get a quarantine mark.
+//! published, the journal is recovered first, a file that comes down gets a quarantine mark.
 
 use std::{fs, path::PathBuf};
 
@@ -17,7 +17,7 @@ use crate::sync::{
     local::{hash_bytes, path_of},
     oplog::OpKind,
     problems::Code,
-    quarantine::{self, OwnDevices},
+    quarantine,
     sync_to, LocalRoot, RunHooks, SyncOptions, SyncReport, Target,
 };
 
@@ -27,7 +27,6 @@ struct Device {
     name: &'static str,
     folder: TempDir,
     state: TempDir,
-    own: Vec<String>,
 }
 
 impl Device {
@@ -36,16 +35,11 @@ impl Device {
             name,
             folder: TempDir::new(&format!("engine-root-{name}")),
             state: TempDir::new(&format!("engine-state-{name}")),
-            own: vec![name.to_string()],
         }
     }
 
     fn engine(&self) -> Engine {
-        Engine::new(
-            self.state.path(),
-            self.folder.path(),
-            Box::new(OwnDevices(self.own.clone())),
-        )
+        Engine::new(self.state.path(), self.folder.path())
     }
 
     fn index(&self) -> PathBuf {
@@ -176,22 +170,25 @@ fn a_half_download_a_crash_left_is_cleaned_up_before_the_next_pass_scans() {
 }
 
 #[test]
-fn a_file_from_someone_elses_device_gets_the_quarantine_mark_and_ones_own_do_not() {
+fn a_file_that_comes_down_gets_the_quarantine_mark_whatever_name_its_writer_has() {
     let store = S3Bucket::new();
     let stranger = Device::new("stranger");
-    let mut mine = Device::new("laptop");
-    let desk = Device::new("desk");
-    mine.own.push(String::from("desk"));
+    // A member can write any name into the drive, also the one of my computer.
+    let namesake = Device::new("laptop");
+    let mine = Device::new("laptop");
+    mine.write("notes.txt", b"mine");
+    mine.pass(&store);
     stranger.write("tool.command", b"#!/bin/sh\necho hi\n");
     stranger.pass(&store);
-    desk.write("notes.txt", b"mine");
-    desk.pass(&store);
+    namesake.write("invoice.command", b"#!/bin/sh\necho pay\n");
+    namesake.pass(&store);
     mine.pass(&store);
-    let tool = path_of(mine.folder.path(), "tool.command");
-    let notes = path_of(mine.folder.path(), "notes.txt");
-    assert!(tool.exists() && notes.exists());
-    assert_eq!(quarantine::is_marked(&tool), quarantine::supported());
-    assert!(!quarantine::is_marked(&notes));
+    for name in ["tool.command", "invoice.command"] {
+        let path = path_of(mine.folder.path(), name);
+        assert!(path.exists(), "{name}");
+        assert_eq!(quarantine::is_marked(&path), quarantine::supported(), "{name}");
+    }
+    assert!(!quarantine::is_marked(&path_of(mine.folder.path(), "notes.txt")), "it never came down");
 }
 
 /// A drive no request reaches.
