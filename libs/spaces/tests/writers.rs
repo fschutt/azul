@@ -12,11 +12,13 @@ use azlin_seams::{
     FakeScheme, Hash48, KeyId, MemberKind, RestoreEpoch, UnixTime,
 };
 use azlin_space_log::{
-    check, Author, Before, Body, EntryName, EntryNumber, EntryRef, FilesRoot, Home, Kind, Members,
-    NotTaken, Place, Position, Refusal, Sealed, ShownHead, Space, Taken, Unknown, Versions, Writer,
+    check, Author, Before, Body, EntryName, EntryNumber, EntryRef, FilesRoot, Home, Kind, MayWrite,
+    Members, NotTaken, Place, Position, Refusal, Sealed, ShownHead, Space, Taken, Unknown,
+    Versions, Writer,
 };
 use azlin_spaces::{
-    access, Grantee, HistoryMode, Principal, SpaceKind, SpaceRole, SpaceState, TakenOut, Writers,
+    access, Ended, Grantee, HistoryMode, Obligation, Principal, RekeyReason, SpaceKind, SpaceRole,
+    SpaceState, TakenOut, Writers,
 };
 use azlin_teamlog::{
     DecodedEntry, DeviceState, FakeDecoder, GroupRole, InviteSecret, Op, PublicKeys, RawEntry,
@@ -361,6 +363,10 @@ fn a_guest_is_looked_up_in_the_log_of_his_own_account() {
     let unread = Read::NotKnown(Why::NoAnswer);
     assert_eq!(writers.writer(&guest(home.place() + 1), &place), unread);
     assert_eq!(answer(&w.state, &team, &guest(with_device), place), unread);
+    // He makes up a place in the log of the team. Everybody after him would have to name this one or a
+    // later one, and nobody could write any more.
+    let made_up = places(1, 1_000_000);
+    assert_eq!(writers.writer(&guest(with_device), &made_up), unread);
 }
 
 #[test]
@@ -560,6 +566,158 @@ fn an_entry_is_checked_against_the_two_signed_lists() {
         look(&w, &team, LATER, &second),
         Err(NotTaken::Refused(Refusal::NoRightAtTheNewKey { .. }))
     ));
+}
+
+/// Bob (5) made two entries at this place of the two lists. The new key names the first one.
+struct TwoEntries {
+    first: Shown,
+    second: Shown,
+}
+
+impl TwoEntries {
+    fn of(laptop: &mut Laptop, position: Position) -> TwoEntries {
+        let first = laptop.writes(1, Before::First, position);
+        let second = laptop.writes(2, Before::After(first.entry), position);
+        TwoEntries { first, second }
+    }
+
+    /// Until now both count. From the new key on the second one does not, although it names the old place.
+    fn end_with_a_new_key(&self, w: &mut World, team: &Team) {
+        for shown in [&self.first, &self.second] {
+            let taken = look(w, team, LATER, shown);
+            assert!(matches!(taken, Ok(Taken::Newest(_))), "{taken:?}");
+        }
+        w.account.team_log = seq(team.place());
+        let after = azlin_spaces::UpTo::Entry(self.first.entry.point);
+        w.do_by(1, rekey_after(2, 2, after, team.place()));
+        assert!(matches!(
+            look(w, team, LATER, &self.first),
+            Ok(Taken::Newest(_))
+        ));
+        assert!(matches!(
+            look(w, team, LATER, &self.second),
+            Err(NotTaken::Refused(Refusal::NoRightAtTheNewKey { .. }))
+        ));
+    }
+}
+
+/// Bob (5) may only read from now on. Only a new key ends his right to write, so one is due.
+#[test]
+fn an_editor_who_becomes_a_viewer_makes_a_new_key_due() {
+    let mut laptop = Laptop::new();
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.lets_in_with(5, laptop.public(), 1_000);
+    w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+    let entries = TwoEntries::of(&mut laptop, places(1, team.place()));
+    let effects = w.do_by(1, grant_op(m(5), SpaceRole::Viewer));
+    assert_eq!(
+        effects.obligations,
+        [Obligation::RekeyDue {
+            space: space(1),
+            reason: RekeyReason::Removal,
+        }]
+    );
+    // He goes on reading, so he keeps the keys that he has.
+    assert!(effects.stop_serving.is_empty());
+    entries.end_with_a_new_key(&mut w, &team);
+}
+
+/// When the memberships of these tests end.
+const FRIDAY: UnixTime = UnixTime::from_secs(5_000);
+
+/// Members 5 and 7 are in the group "fair" (2) until Friday, and "fair" may write in the space. Member 7 may
+/// write by himself as well.
+fn a_group_until_friday(laptop: &Laptop) -> (World, Team) {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.has_group(2, None, 1_000);
+    team.lets_in_with(5, laptop.public(), 1_000);
+    team.lets_in(7, 1_000);
+    for n in [5, 7] {
+        team.puts(n, 2, true, 1_000);
+        let ends = Op::GroupRole {
+            group: group(2),
+            member: member(n),
+            role: GroupRole::Member,
+            ends: Some(FRIDAY),
+        };
+        team.adds(1, &[], ends, 1_000);
+    }
+    w.do_by(1, grant_op(g(2), SpaceRole::Editor));
+    w.do_by(1, grant_op(m(7), SpaceRole::Editor));
+    (w, team)
+}
+
+/// On Friday no entry comes that says so. A manager's computer that reads the lists finds it.
+#[test]
+fn a_membership_that_ended_on_its_day_makes_a_new_key_due() {
+    let mut laptop = Laptop::new();
+    let (mut w, team) = a_group_until_friday(&laptop);
+    let entries = TwoEntries::of(&mut laptop, places(2, team.place()));
+    let teams = [&team.state];
+    let ended = |w: &World, now| Writers::new(&w.state, &teams, now).ended_since_the_key();
+    assert_eq!(ended(&w, a_second_before(FRIDAY)), Read::Known(Vec::new()));
+    // Member 7 goes on as before, so he is not among them.
+    let bob = Ended {
+        on: FRIDAY,
+        account: account(1),
+        member: member(5),
+    };
+    for now in [FRIDAY, LATER] {
+        assert_eq!(ended(&w, now), Read::Known(vec![bob]), "{now:?}");
+    }
+    // Without the log of the team nobody can say that nobody left.
+    assert_eq!(
+        Writers::new(&w.state, &[], LATER).ended_since_the_key(),
+        Read::NotKnown(Why::NoAnswer)
+    );
+    w.clock = FRIDAY.as_secs() + 1_000;
+    entries.end_with_a_new_key(&mut w, &team);
+    assert_eq!(ended(&w, LATER), Read::Known(Vec::new()));
+}
+
+/// Whoever makes the new key wants to know which entries of somebody who left are from after that. So the
+/// time counts at which he lost the right, and not the one of the last thing that happened to him.
+#[test]
+fn since_when_somebody_may_not_write_is_known() {
+    let laptop = Laptop::new();
+    let still = |w: &World, team: &Team, now, author: &Author| {
+        Writers::new(&w.state, &[&team.state], now).still(author)
+    };
+    let since = |time: u64| Read::Known(MayWrite::NoMore { since: at(time) });
+    let may = Read::Known(MayWrite::Still);
+    let bob = author(5);
+
+    // His membership ends on its day.
+    let (w, team) = a_group_until_friday(&laptop);
+    assert_eq!(still(&w, &team, a_second_before(FRIDAY), &bob), may);
+    assert_eq!(still(&w, &team, LATER, &bob), since(5_000));
+    assert_eq!(still(&w, &team, LATER, &author(7)), may);
+
+    // The group may only read from 3,000 on. What happens later changes nothing about that.
+    let (mut w, mut team) = a_group_until_friday(&laptop);
+    w.clock = 3_000;
+    w.do_by(1, grant_op(g(2), SpaceRole::Viewer));
+    team.adds(1, &[], Op::MemberRemove { member: member(5) }, 4_000);
+    assert_eq!(still(&w, &team, LATER, &bob), since(3_000));
+
+    // He is removed from the team, or only his laptop is taken out.
+    for op in [
+        Op::MemberRemove { member: member(5) },
+        Op::DeviceRemove { device: strong(5) },
+    ] {
+        let (w, mut team) = a_group_until_friday(&laptop);
+        team.adds(1, &[], op, 2_000);
+        assert_eq!(still(&w, &team, LATER, &bob), since(2_000));
+    }
+
+    // Nobody knows this device, and the log of the team is not at hand.
+    assert_eq!(still(&w, &team, LATER, &author(9)), Read::NotThere);
+    assert_eq!(
+        Writers::new(&w.state, &[], LATER).still(&bob),
+        Read::NotKnown(Why::NoAnswer)
+    );
 }
 
 /// An administrator lets in a second laptop for Bob (5), so it has to wait for two days. Whoever has it

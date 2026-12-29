@@ -537,6 +537,10 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                 .as_ref()
                 .is_some_and(|grant| grant.role == SpaceRole::Manager);
             let new_reads = role_caps(role).can_read();
+            let old_writes = was_active
+                .as_ref()
+                .is_some_and(|grant| grant.caps().can_make_entries());
+            let new_writes = role_caps(role).can_make_entries();
             let mut grant = new_grant(grantee, role, cap_bytes, payer, seq, now);
             // An update that keeps the grantee's read access keeps where the access began; gaining read
             // access is a new beginning (the position `chain_visible_to` is asked about).
@@ -575,16 +579,19 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                     }
                 }
             }
-            if old_reads && !new_reads {
-                if !mutant!("spaces_revoke_no_stop_serving") {
-                    out.stop_serving.push(StopServing {
-                        to: grantee,
-                        through: current,
-                    });
-                }
-                if !mutant!("spaces_revoke_no_rekey_due") {
-                    raise_due(state, RekeyReason::Removal, &mut out);
-                }
+            let stops_reading = old_reads && !new_reads;
+            if stops_reading && !mutant!("spaces_revoke_no_stop_serving") {
+                out.stop_serving.push(StopServing {
+                    to: grantee,
+                    through: current,
+                });
+            }
+            // An editor who becomes a viewer gets the new key too. It is what ends his right to write: an
+            // entry of his that names a place from before counts until a new key names the entry after which
+            // it does not (section 5.6).
+            let stops_writing = old_writes && !new_writes;
+            if (stops_reading || stops_writing) && !mutant!("spaces_revoke_no_rekey_due") {
+                raise_due(state, RekeyReason::Removal, &mut out);
             }
         }
         Plan::Revoke {

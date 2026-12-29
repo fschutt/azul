@@ -22,20 +22,26 @@
 //!
 //! They say how much the author had read, and not what time it was. The latest of the two stamps is the
 //! earliest time that fits. So a membership with an end counts until one of the two lists has an entry from
-//! after that day. A new key of the space is such an entry.
+//! after that day, and whoever wants to can go on naming a place from before it. Only a new key of the space
+//! ends that. No entry comes on such a day, so the devices of the managers and the key agent ask
+//! [`Writers::ended_since_the_key`] whenever they have read the lists.
+//!
+//! Example: Bob is in the project "fair" until Friday. On Saturday Anna's computer reads the lists, sees
+//! that Bob's right has ended since the last key, and makes a new one. An entry that Bob makes on Sunday and
+//! that names a place from Thursday is refused.
 //!
 //! ## What was not read
 //!
 //! A place that these copies have not come to gives "not known" and never "no". The same goes for the log
 //! of another account, when a guest wrote the entry and this device does not have it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::{Read, Why};
 use azlin_regbase::SignerPublic;
-use azlin_seams::{AccountId, ChainSeq, UnixTime};
-use azlin_space_log::{Author, Home, KeyChange, Members, Position, Writer};
-use azlin_teamlog::{Counts, PublicKeys, TeamState, Then};
+use azlin_seams::{AccountId, ChainSeq, MemberId, UnixTime};
+use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, Writer};
+use azlin_teamlog::{Counts, DeviceState, PublicKeys, TeamState, Then};
 use azul_crypto::registry::SUITE_STRONG_1024;
 
 use crate::grant::Grantee;
@@ -104,10 +110,15 @@ impl<'a> Writers<'a> {
         }
     }
 
+    /// The log of the team of this account.
+    fn team(&self, account: AccountId) -> Option<&'a TeamState> {
+        let mut teams = self.teams.iter().copied();
+        teams.find(|team| team.account() == account)
+    }
+
     /// The team of this account as it stood at `place` of its log.
     fn team_at(&self, account: AccountId, place: ChainSeq) -> Read<(&'a TeamState, Then<'a>)> {
-        let team = self.teams.iter().find(|team| team.account() == account);
-        let Some(team) = team.copied() else {
+        let Some(team) = self.team(account) else {
             return Read::NotKnown(Why::NoAnswer);
         };
         match team.at_place(place) {
@@ -115,6 +126,163 @@ impl<'a> Writers<'a> {
             Err(_not_read_so_far) => Read::NotKnown(Why::NoAnswer),
         }
     }
+
+    /// What a member could do in the space at `place` of the member list and at this time, with the team of
+    /// its account as `then`.
+    fn caps(
+        &self,
+        (account, member): (AccountId, &MemberId),
+        then: &Then<'_>,
+        place: ChainSeq,
+        time: UnixTime,
+    ) -> Caps {
+        if !then.is_active(member, time) {
+            return Caps::NONE;
+        }
+        let member = *member;
+        if account != self.space.account {
+            return self.caps_at(&Grantee::External { account, member }, place);
+        }
+        then.groups_of(&member, time)
+            .into_iter()
+            .map(Grantee::Group)
+            .chain([Grantee::Member(member)])
+            .map(|grantee| self.caps_at(&grantee, place))
+            .fold(Caps::NONE, union)
+    }
+
+    /// The last place of the member list and the team as they stood at this time by the stamps of the
+    /// entries; `None` before the first one of either.
+    fn lists_on(&self, team: &'a TeamState, time: UnixTime) -> Option<(ChainSeq, Then<'a>)> {
+        let entries = self.space.chain.entries();
+        let read = entries.partition_point(|entry| entry.at <= time);
+        let newest = entries.get(read.checked_sub(1)?)?;
+        let then = match team.at_place(team.last_place_before(a_second_after(time))?) {
+            Ok(then) => then,
+            Err(_not_read_so_far) => return None,
+        };
+        Some((newest.seq, then))
+    }
+
+    fn caps_on(&self, team: &'a TeamState, member: &MemberId, time: UnixTime) -> Caps {
+        match self.lists_on(team, time) {
+            Some((place, then)) => self.caps((team.account(), member), &then, place, time),
+            None => Caps::NONE,
+        }
+    }
+
+    /// Whether somebody may write by everything that the lists say now, and since when not.
+    ///
+    /// - [`Read::NotThere`]: the lists do not have this member with this device.
+    /// - [`Read::NotKnown`]: the member list, or the log of the author's account, is not at hand.
+    ///
+    /// Implements planning/architecture.md section 5.6 ("What a new key says").
+    ///
+    /// Caller: whoever makes a new key, for `azlin_space_log::to_name`; the node, for the moves of the head
+    /// that it gives to `azlin_space_log::may_name`.
+    pub fn still(&self, author: &Author) -> Read<MayWrite> {
+        let account = match author.home {
+            Home::Here => self.space.account,
+            Home::Elsewhere { account, .. } => account,
+        };
+        let team = match self.team(account) {
+            Some(team) if self.space.is_created() => team,
+            Some(_) | None => return Read::NotKnown(Why::NoAnswer),
+        };
+        let member = &author.member;
+        let its_device = team.device(&author.device);
+        if !its_device.is_some_and(|device| device.member == *member) {
+            return Read::NotThere;
+        }
+        let could = |time: UnixTime| {
+            self.lists_on(team, time).is_some_and(|(place, then)| {
+                let device = then.device(&author.device);
+                let caps = self.caps((account, member), &then, place, time);
+                device.is_some_and(|device| device.state != DeviceState::Revoked)
+                    && caps.can_make_entries()
+            })
+        };
+        // His right can only have changed at one of these times.
+        let entries = self.space.chain.entries().iter().map(|entry| entry.at);
+        let mut times: BTreeSet<UnixTime> = entries.chain(team.stamps()).collect();
+        let newest = times.last().copied().into_iter();
+        let latest = newest.fold(self.now, UnixTime::max);
+        if could(latest) {
+            return Read::Known(MayWrite::Still);
+        }
+        times.extend(team.ends_of(member));
+        let mut since = latest;
+        for time in times.range(..=latest).rev() {
+            if could(*time) {
+                break;
+            }
+            since = *time;
+        }
+        Read::Known(MayWrite::NoMore { since })
+    }
+
+    /// Everybody whose right to read or to write in the space has ended on its day since the newest key of
+    /// the space, the first one first. When there is anybody, a new key is due: he still has the old one, and
+    /// under a place from before that day his entries would count for ever.
+    ///
+    /// The day itself makes no entry, so nobody is told of it. The node cannot make a key. Hence the devices
+    /// of the managers and the key agent ask this whenever they have read the lists.
+    ///
+    /// Implements planning/architecture.md section 5.6 ("When a new key is due").
+    ///
+    /// Caller: a manager's device, the key agent (KEYSEPOCH).
+    pub fn ended_since_the_key(&self) -> Read<Vec<Ended>> {
+        if self.team(self.space.account).is_none() {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        let newest_key = self.space.key_changes().last();
+        let place = newest_key.map_or(ChainSeq::MIN, |change| change.at.space_chain);
+        self.entry_at(place).map(|key| {
+            let mut ended = Vec::new();
+            for team in self.teams.iter().copied() {
+                for member in team.members() {
+                    let ends = team.ends_of(&member.id).into_iter();
+                    for on in ends.filter(|on| *on > key.at && *on <= self.now) {
+                        let before = self.caps_on(team, &member.id, a_second_before(on));
+                        let after = self.caps_on(team, &member.id, on);
+                        let lost = |right: fn(Caps) -> bool| right(before) && !right(after);
+                        if lost(Caps::can_read) || lost(Caps::can_make_entries) {
+                            ended.push(Ended {
+                                on,
+                                account: team.account(),
+                                member: member.id,
+                            });
+                        }
+                    }
+                }
+            }
+            ended.sort_unstable();
+            ended
+        })
+    }
+}
+
+/// Somebody whose right in a space has ended on its day.
+///
+/// Implements planning/architecture.md section 5.6 ("When a new key is due").
+///
+/// Caller: `Writers::ended_since_the_key`; the window that says why there is a new key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Ended {
+    /// The first second at which he had it no more.
+    pub on: UnixTime,
+    /// The account of the member.
+    pub account: AccountId,
+    /// The member.
+    pub member: MemberId,
+}
+
+fn a_second_after(time: UnixTime) -> UnixTime {
+    UnixTime::from_secs(time.as_secs().saturating_add(1))
+}
+
+fn a_second_before(time: UnixTime) -> UnixTime {
+    UnixTime::from_secs(time.as_secs().saturating_sub(1))
 }
 
 impl Members for Writers<'_> {
@@ -128,43 +296,32 @@ impl Members for Writers<'_> {
             }
             Home::Elsewhere { account, log } => (account, log),
         };
-        self.entry_at(at.space_chain).and_then(|entry| {
-            self.team_at(account, place).and_then(|(team, then)| {
-                let Some(device) = then.device(&author.device) else {
-                    return match team.device(&author.device) {
-                        Some(_came_later) => Read::Known(Writer::MayNot),
-                        None => Read::NotThere,
+        // A guest names a place of the team's log as well. No later entry may name an older one, so with a
+        // made-up number he would keep everybody else from writing.
+        let team_here = self.team_at(here, at.team_log);
+        team_here
+            .and_then(|_| self.entry_at(at.space_chain))
+            .and_then(|entry| {
+                self.team_at(account, place).and_then(|(team, then)| {
+                    let Some(device) = then.device(&author.device) else {
+                        return match team.device(&author.device) {
+                            Some(_came_later) => Read::Known(Writer::MayNot),
+                            None => Read::NotThere,
+                        };
                     };
-                };
-                let earliest = then.stamp().max(entry.at);
-                let could_act =
-                    device.member == author.member && then.is_active(&author.member, earliest);
-                if !could_act {
-                    return Read::Known(Writer::MayNot);
-                }
-                let caps = match author.home {
-                    Home::Here => then
-                        .groups_of(&author.member, earliest)
-                        .into_iter()
-                        .map(Grantee::Group)
-                        .chain([Grantee::Member(author.member)])
-                        .map(|grantee| self.caps_at(&grantee, at.space_chain))
-                        .fold(Caps::NONE, union),
-                    Home::Elsewhere { account, .. } => {
-                        let member = author.member;
-                        self.caps_at(&Grantee::External { account, member }, at.space_chain)
+                    let earliest = then.stamp().max(entry.at);
+                    let who = (account, &author.member);
+                    let caps = self.caps(who, &then, at.space_chain, earliest);
+                    if device.member != author.member || !caps.can_make_entries() {
+                        return Read::Known(Writer::MayNot);
                     }
-                };
-                if !(caps.can_read() && caps.can_write()) {
-                    return Read::Known(Writer::MayNot);
-                }
-                match device.counts(self.now) {
-                    Counts::Yes => key_of(device.keys),
-                    Counts::NotBefore(until) => Read::Known(Writer::NotYet { until }),
-                    Counts::No => Read::Known(Writer::MayNot),
-                }
+                    match device.counts(self.now) {
+                        Counts::Yes => key_of(device.keys),
+                        Counts::NotBefore(until) => Read::Known(Writer::NotYet { until }),
+                        Counts::No => Read::Known(Writer::MayNot),
+                    }
+                })
             })
-        })
     }
 
     fn key_changes(&self) -> Read<&[KeyChange]> {

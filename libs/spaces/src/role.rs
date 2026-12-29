@@ -95,6 +95,12 @@ impl Caps {
         self.0 & MANAGE_BIT != 0
     }
 
+    /// Whether the principal may put an entry on the log of the space (section 5.9). That takes reading and
+    /// writing: whoever makes a new state has to know the old one.
+    pub const fn can_make_entries(self) -> bool {
+        self.can_read() && self.can_write()
+    }
+
     /// Whether no capability is held.
     pub const fn is_empty(self) -> bool {
         self.0 == 0

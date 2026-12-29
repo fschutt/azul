@@ -407,6 +407,37 @@ impl TeamState {
         }
     }
 
+    /// The leader's stamp of every entry, oldest first.
+    ///
+    /// Implements planning/architecture.md section 5.9.
+    ///
+    /// Caller: `azlin_spaces::Writers::still`.
+    pub fn stamps(&self) -> impl DoubleEndedIterator<Item = Stamp> + '_ {
+        self.past.stamps.iter().map(|(_, stamp)| *stamp)
+    }
+
+    /// The dates on which something of this member ends by itself, or has ended: a membership of a group
+    /// with a last day, and an app. No entry of the log comes on such a day. A date that was changed later
+    /// is among them, so whoever takes one from here asks [`Then::groups_of`] before it and at it.
+    ///
+    /// Implements planning/architecture.md section 5.3 (`reg_group_member.ends_at`) and section 5.6.
+    ///
+    /// Caller: `azlin_spaces::Writers`.
+    pub fn ends_of(&self, id: &MemberId) -> BTreeSet<Stamp> {
+        let groups = self.past.memberships.get(id).into_iter().flatten();
+        let memberships =
+            groups
+                .flat_map(|(_, line)| &line.0)
+                .filter_map(|(_, direct)| match direct {
+                    Direct::In(Until::Time(end)) => Some(*end),
+                    Direct::In(Until::Always) | Direct::Out => None,
+                });
+        let app = self
+            .member(id)
+            .and_then(|member| member.app.as_ref()?.expires_at);
+        memberships.chain(app).collect()
+    }
+
     /// The place of the last entry that the leader stamped before `stamp`; `None` when there is none. A
     /// device that checks an old member list of a space answers for each entry with the team at this place.
     ///

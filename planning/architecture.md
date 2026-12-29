@@ -3469,12 +3469,22 @@ flowchart TB
 - A key agent (7.6) or any remaining manager's device does this work.
 - **The removal works at once, the new key follows.** From the moment the nodes have the removal they refuse every write
   of that person, whatever key it is sealed with.
+- **When a new key is due.** Whenever somebody who has the key loses the right to read or the right to write: he is
+  removed, his role ends, an editor becomes a viewer, or his membership of a group comes to its last day.
+  - No entry comes on such a last day, and a node cannot make a key. So the devices of the managers and the key agent
+    look for ended memberships whenever they have read the lists.
 - **What a new key says.** Somebody who was taken out keeps the old key. With the help of a server he could show the
   others an entry of a space's log (5.9) that looks as if it came from before the removal. So a `space_rekey` names two
   more things: the last entry of the log that its author had seen, and how far the author had read the team log. An entry
   after the named one counts only when whoever made it still had the right to write when the key changed.
-  - The named entry need not be the newest, so a space where somebody writes all the time gets its new key too. A node
-    sends the key back when somebody who may not write any more wrote a later entry, because that one was honest work.
+  - Whoever makes the key names the newest entry that he sees. The named entry need not be the newest one any more when
+    the key arrives, so a space where somebody writes all the time gets its new key too. A node sends the key back when
+    somebody who may not write any more wrote a later entry, because that one was honest work. It also sends the key
+    back when it does not remember any more who wrote the entries after the named one.
+  - **Changes that were seen only after the removal are shown to the managers.** They can be honest work that came late,
+    or were made after the removal with the help of a hacked server, and nobody can tell the two apart. The key does not
+    wait for an answer. The window says "Bob's last changes: 3 files, seen only after he was removed", with a button
+    that sets them back. That is an ordinary new entry.
   - Nodes and devices refuse a new key whose place in the team log lies before the removal of somebody who had a right in
     the space. The author reads the team log again and signs the key anew.
   - After the new key a head below the named entry is refused.
@@ -3669,8 +3679,11 @@ that entry (`azlin-space-entry-v1`, suite 3).
 - To look a place up, every device and every node keeps, beside the team as it is now, at which place each member, device
   and group membership came and ended, and when each role in the space began. An author needs a role that reads and
   writes: an uploader makes no entry. A place that was not read yet is "not known" and never "had no right".
+- A place in the log of the team that this device has not read is "not known" for a guest's entry too. Otherwise a guest
+  could name a place of his own invention, and nobody after him could name a lower one.
+- An entry is sealed with the key that the space had at the place that it names, not with an older or a newer one.
 - A place says how much the author had read, and not what time it was. So a group membership with an end counts until one
-  of the two logs has an entry from after that day, and a new key of the space is one.
+  of the two logs has an entry from after that day. A new key of the space is one, and it is due on that day (5.6).
 - **What a device signs in its hold (7.5) does not count.** The entry that let the device in says until when it waits.
   Every device compares that with its own clock, not with a stamp that came from the server, and says "this device is
   in its waiting time until ...". Afterwards it asks again: the entry counts, except when somebody took the device out
@@ -3681,7 +3694,8 @@ that entry (`azlin-space-entry-v1`, suite 3).
   signed without a network arrives later.
 - Example: Bob left on Monday and still has the old key. On Tuesday he and a server put up a head without the file
   `contract.pdf`. Every device asks who signed the entry, and keeps the file.
-- A device that was away reads the checkpoints. Each names all entries since the one before it.
+- A device that was away reads the checkpoints. Each names all entries since the one before it. The entry directly
+  before a checkpoint is read as well, and the numbers and places of the two are compared.
 - An entry names, by length and sum, a sealed list of the versions of files that it brought. A version is the SHA-384
   hash of its pointer (5.7).
 - Compactions and checkpoints name a sealed table. It says for every version that the space keeps which entry brought
@@ -4058,6 +4072,8 @@ and a duplicate is recognized by its index.
   with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
   one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has
   taken an entry before refuses every older one.
+- **What waits for the new key**: somebody who was removed and a hacked server can add changes to a space together until
+  it has its new key (5.6). They carry his name, the older versions stay, and the managers get the list of them.
 
 ### 5.14 Audit
 
