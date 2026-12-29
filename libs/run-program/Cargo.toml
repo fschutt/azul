@@ -30,6 +30,10 @@ path = "tests/run_test.rs"
 [dependencies]
 zeroize = "1"
 
+[dev-dependencies]
+# A folder of each test alone.
+azlin-testroom = { path = "../testroom" }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

@@ -92,13 +92,13 @@ impl LocalSh {
             &bin.join("systemctl"),
             &format!(
                 "if [ -e '{home}/no-systemctl' ]; then exit 127; fi\ncase \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;;\n\
-                 is-enabled) if grep -qx \"$2\" '{home}/enabled' 2>/dev/null; then echo enabled; else echo disabled; fi ;;\n\
+                 is-enabled) if [ -e '{home}/no-enabled' ]; then exit 124; fi; if grep -qx \"$2\" '{home}/enabled' 2>/dev/null; then echo enabled; else echo disabled; fi ;;\n\
                  is-active) if [ -e '{home}/no-state' ]; then exit 1; fi; if grep -qx \"$2\" '{home}/active' 2>/dev/null; then echo active; else echo inactive; fi ;;\n\
-                 disable) grep -vx \"$2\" '{home}/enabled' > '{home}/enabled.new'; cat '{home}/enabled.new' > '{home}/enabled' ;;\n\
+                 disable) if [ -e '{home}/no-disable' ]; then exit 1; fi; grep -vx \"$2\" '{home}/enabled' > '{home}/enabled.new'; cat '{home}/enabled.new' > '{home}/enabled' ;;\n\
                  stop) shift; echo \"$@\" >> '{home}/stopped'; : > '{home}/active' ;;\nesac"
             ),
         );
-        program(&bin.join("loginctl"), &format!("if [ \"$1\" = disable-linger ]; then /bin/rm -f \"{home}/linger/$2\"; fi"));
+        program(&bin.join("loginctl"), &format!("if [ -e '{home}/no-disable' ]; then exit 1; fi; if [ \"$1\" = disable-linger ]; then /bin/rm -f \"{home}/linger/$2\"; fi"));
         // note() asks whether the folders above azlin-ended belong to root. In the test they belong to the user who runs it
         program(&bin.join("stat"), &format!("case \"$*\" in *'{home}/deploy'* | *'{home}/.ssh'* | *'{home}/root'*) exec /usr/bin/stat \"$@\" ;; *'%u %A'*) echo '0 drwxr-xr-x' ;; *) exec /usr/bin/stat \"$@\" ;; esac"));
         if let Meddles::WritesBack = self.meddles {
@@ -179,6 +179,7 @@ impl SshTransport for LocalSh {
             .replace("/var/spool/", &format!("{home}/spool/"))
             .replace("/var/lib/systemd/linger/", &format!("{home}/linger/"))
             .replace("/var/lib/azlin-ended", &format!("{home}/azlin-ended"))
+            .replace("/etc/ssh/", &format!("{home}/etc-ssh/"))
             .replace("/etc/crontab /etc/cron.d", &format!("{home}/crontab {home}/cron.d"));
         let script = format!("echo $$ > \"$HOME/shell\"\nmkdir -p \"$HOME/proc\"\nif [ -e \"$HOME/proc/listed\" ]; then\n  mkdir \"$HOME/proc/$$\"\n  printf 'Name:\\tsh\\nState:\\tS (sleeping)\\nPid:\\t%s\\nPPid:\\t1\\nUid:\\t1000\\t1000\\t1000\\t1000\\n' $$ > \"$HOME/proc/$$/status\"\n  echo '0::/' > \"$HOME/proc/$$/cgroup\"\nfi\n{script}");
         let mut child = Command::new("sh").arg("-s").env("HOME", &self.home).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -462,6 +463,22 @@ fn a_server_whose_settings_cannot_be_read_is_not_said_to_take_keys_only() {
     assert_eq!(taken.open.unwrap().key, "azworkspace-access-shell-settings", "sshd may read another file");
 }
 
+#[test]
+#[cfg(unix)]
+fn a_match_block_is_named_and_a_folder_that_cannot_be_searched_is_not_a_folder_without_one() {
+    let bed = Bed::new("shell-match", &format!("{KEEP}\n"));
+    put(&bed, "etc-ssh/sshd_config", "PasswordAuthentication no\n");
+    put(&bed, "etc-ssh/sshd_config.d/50-guests.conf", "Match User guest\n  PasswordAuthentication yes\n");
+    let seen = bed.access().look().unwrap();
+    assert_eq!(seen.passwords, Passwords::KeysOnly);
+    assert_eq!(seen.outside.iter().filter(|way| way.starts_with("Match: ")).count(), 1, "{:?}", seen.outside);
+    // a stand-in for grep that ends as grep does after an error
+    let bin = bed.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    program(&bin.join("grep"), "case \"$*\" in *match*) exit 2 ;; esac\nexec /usr/bin/grep \"$@\"");
+    assert_eq!(bed.access().look().unwrap().passwords, Passwords::NotKnown);
+}
+
 fn everything() -> Ref {
     Ref::new(RefKind::ServerAccount, "deploy", "")
 }
@@ -567,15 +584,32 @@ fn services_that_cannot_be_listed_keep_the_step_open() {
 #[test]
 #[cfg(unix)]
 fn a_service_without_an_answer_does_not_count_as_stopped() {
-    let mut bed = with_everything("shell-no-state");
-    put(&bed, "no-state", "");
-    let refused = bed.access().take(&[key(CLARA), everything()]).unwrap_err();
-    assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-access-shell-programs", true));
-    assert!(std::fs::read_to_string(bed.deploy()).unwrap().contains(CLARA), "the next try starts from the same state");
-    assert_eq!(bed.noted("enabled"), "site.timer\n", "and with the same services");
-    std::fs::remove_file(bed.dir.path().join("no-state")).unwrap();
-    bed.ssh.programs.clear();
-    assert_eq!(bed.access().take(&[key(CLARA), everything()]).unwrap().open, None);
+    // systemctl does not say whether the service runs, or not whether it starts with the server
+    for silent in ["no-state", "no-enabled"] {
+        let mut bed = with_everything("shell-no-state");
+        put(&bed, silent, "");
+        let refused = bed.access().take(&[key(CLARA), everything()]).unwrap_err();
+        assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-access-shell-programs", true), "{silent}");
+        assert!(std::fs::read_to_string(bed.deploy()).unwrap().contains(CLARA), "the next try starts from the same state");
+        assert_eq!(bed.noted("enabled"), "site.timer\n", "and with the same services");
+        std::fs::remove_file(bed.dir.path().join(silent)).unwrap();
+        bed.ssh.programs.clear();
+        assert_eq!(bed.access().take(&[key(CLARA), everything()]).unwrap().open, None);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_service_that_cannot_be_disabled_is_named() {
+    let bed = with_everything("shell-no-disable");
+    put(&bed, "no-disable", "");
+    let taken = bed.access().take(&[key(CLARA), everything()]).unwrap();
+    assert_eq!((taken.gone, taken.left), (vec![key(CLARA)], vec![]), "the account does not count as ended");
+    let open = taken.open.unwrap();
+    assert_eq!(open.key, "azworkspace-access-open-remains");
+    for name in ["site.timer", "linger"] {
+        assert!(open.get("names").unwrap().contains(name), "{name}: {open:?}");
+    }
 }
 
 fn put(bed: &Bed, name: &str, text: &str) -> PathBuf {
@@ -691,7 +725,7 @@ fn root_and_our_own_login_are_refused_before_anything_changes() {
 /// `crate::as_user` instead.
 #[test]
 fn root_itself_touches_no_file_of_a_user() {
-    let known = ["true ", "getent passwd", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "sh -c \"$SEND\" sh \"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "sh -c 'grep -H \"\" /proc/[0-9]*/cgroup'", "sh -c 'tr \"\\0\" \" \" < \"/proc/$1/cmdline\"'", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "sh -c 'for F in /etc/crontab /etc/cron.d; ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
+    let known = ["true ", "getent passwd", "sh -c 'PATH=", "sh -c 'for F in /etc/ssh/sshd_config /etc/ssh/sshd_config.d; ", "journalctl ", "cat \"$L\" ", "sh -c \"$SEND\" sh \"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "sh -c 'grep -H \"\" /proc/[0-9]*/cgroup'", "sh -c 'tr \"\\0\" \" \" < \"/proc/$1/cmdline\"'", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "sh -c 'for F in /etc/crontab /etc/cron.d; ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
     for script in [look_script(), take_script(&[], &[], &[], "k")] {
         let own = script.replacen(PRELUDE, "", 1).replacen(AS_USER, "", 1);
         assert!(own.len() + PRELUDE.len() + AS_USER.len() == script.len());
