@@ -2597,6 +2597,32 @@ mod deploy_acme {
         assert_eq!(second.network("main").unwrap().members, ["one", "three"]);
     }
 
+    /// Two people put servers into one network, each from a computer of their own, and both call one `two`. The second machine must not take the place of
+    /// the first: the others would send no visitor and no version to that one any more, and nobody would have said so.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_machine_does_not_take_the_place_of_another_one_that_has_its_name_in_the_network() {
+        let (servers, first) = crate::scripted::Servers::new(&["one", "three", "two"], NOW);
+        assert_eq!(typed(&servers, &first, "create main one two").0.unwrap(), 0);
+        // The new machine is the one at the address of three, and it is called two here.
+        let second = servers.computer("second", &first, &["one", "three"]);
+        second.save_record(&ProxyRecord { name: "two".to_string(), ..servers.record("three") }).unwrap();
+        servers.given();
+        // The same command again is refused again.
+        for _ in 0..2 {
+            let (status, out, _) = typed(&servers, &second, "add main two");
+            let failure = status.unwrap_err();
+            assert_eq!((failure.code.as_str(), failure.exit), ("name-taken", exit::REFUSED), "{out}{}", failure.message);
+            assert!(failure.message.contains("azproxy network remove main two"), "{}", failure.message);
+            assert_eq!((servers.held("one"), servers.given()), (listed(1, &["one", "two"]), Vec::new()));
+        }
+        // The person says that the other one is gone: now the name is free.
+        assert_eq!(typed(&servers, &second, "remove main two").0.unwrap(), 0);
+        assert_eq!(servers.held("one"), listed(2, &["one"]));
+        let (status, out, err) = typed(&servers, &second, "add main two");
+        assert_eq!((status.unwrap(), servers.held("one")), (0, listed(3, &["one", "two"])), "{out}{err}");
+    }
+
     #[cfg(feature = "install")]
     #[test]
     fn a_server_without_a_login_here_is_taken_out_by_its_name() {
