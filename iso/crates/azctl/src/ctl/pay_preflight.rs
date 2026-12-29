@@ -140,7 +140,7 @@ async fn status(
         content_type: None,
         accept: Some("application/json"),
         bearer: Some(&setup.key),
-        headers: vec![("user-agent", format!("azctl/{}", azlin_proto::version()))],
+        headers: vec![("user-agent", format!("azctl/{}", crate::VERSION))],
         timeout: Some(std::time::Duration::from_secs(20)),
     };
     http.send(req).await.map(|reply| reply.status)

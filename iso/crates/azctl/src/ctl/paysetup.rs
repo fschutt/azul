@@ -363,7 +363,7 @@ pub async fn endpoint_events_at(
         content_type: None,
         accept: Some("application/json"),
         bearer: Some(key),
-        headers: vec![("user-agent", format!("azctl/{}", azlin_proto::version()))],
+        headers: vec![("user-agent", format!("azctl/{}", crate::VERSION))],
         timeout: Some(std::time::Duration::from_secs(20)),
     };
     let reply = match http.send(req).await {

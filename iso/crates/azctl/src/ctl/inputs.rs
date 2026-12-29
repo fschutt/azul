@@ -71,10 +71,7 @@ pub fn is_version(v: &str) -> bool {
 
 fn client() -> anyhow::Result<reqwest::Client> {
     super::http::builder(std::time::Duration::from_secs(60))
-        .user_agent(format!(
-            "azctl/{} (+https://azlin.io)",
-            azlin_proto::version()
-        ))
+        .user_agent(format!("azctl/{} (+https://azlin.io)", crate::VERSION))
         .build()
         .map_err(|e| anyhow::anyhow!("the HTTP client: {e}"))
 }
