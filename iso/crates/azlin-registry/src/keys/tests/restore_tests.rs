@@ -137,7 +137,7 @@ fn a_voter_without_pins_opens_no_key() {
     let world = World::founded(&[1, 2, 3]);
     let holder = world.holder();
     let now = at(23, 0);
-    let foreign = Pinned::Known(KeyPins::founding(azlin_regbase::MetaGroupId::new(1)));
+    let foreign = Pinned::Known(numbers_of_a_first_map(azlin_regbase::MetaGroupId::new(1)));
     for (pinned, fault) in [
         (Pinned::Missing, PinFault::Missing),
         (foreign, PinFault::OtherGroup),
@@ -193,6 +193,21 @@ fn pins_never_go_back() {
     let foreign = KeyRows::read(&world.reg, other).unwrap();
     assert_eq!(foreign.latest(KeyKind::Credential), e(9));
     assert_eq!(world.pins.raised_by(&foreign), before, "another group");
+
+    // A newer map raises them, an older one does not, and another group's numbers change nothing.
+    let named = |group, given_out, from| {
+        KeyPins::of(
+            group,
+            EpochPin::NONE_YET,
+            EpochPin::new(e(given_out), e(from)),
+        )
+    };
+    let raised = before.raised_to(&named(GROUP, 40, 41));
+    let pin = raised.pin(KeyKind::Credential);
+    assert_eq!((pin.given_out(), pin.signs_from()), (e(40), e(41)));
+    assert_eq!(raised.pin(KeyKind::Identity), before.pin(KeyKind::Identity));
+    assert_eq!(raised.raised_to(&before), raised, "an older map");
+    assert_eq!(before.raised_to(&named(other, 40, 41)), before);
 }
 
 /// The bytes a voter stores: 18, and nothing but these 18.
@@ -244,6 +259,26 @@ fn after_a_restore_the_key_before_the_active_one_ends_as_well() {
     assert_eq!(world.apply(&cmd, at(30, 120)), KeyOutcome::Done);
     assert_eq!(world.state(1), KeyState::Retired);
     assert_eq!(world.state(2), KeyState::Retired);
+}
+
+/// A server that a map names for the first time has the numbers of that map. They are older than the registry,
+/// because the credential key changes without a map; the log it follows raises them.
+#[test]
+fn the_numbers_of_the_map_are_raised_by_the_log() {
+    let mut world = World::founded(&[1, 2, 3]);
+    let of_the_map = KeyPins::of(GROUP, EpochPin::new(e(1), e(1)), EpochPin::new(e(1), e(1)));
+    let copy = world.clone();
+    for day in [23, 30] {
+        world.lead(at(day, 0));
+    }
+    let rows = KeyRows::read(&world.reg, GROUP).unwrap();
+    let followed = of_the_map.raised_by(&rows);
+    assert_eq!(followed, world.pins);
+
+    // The database is restored, and this server is the one that leads now: it opens nothing old.
+    world.pins = followed;
+    let world = restored(&copy, &world);
+    assert!(matches!(world.open(2), Err(KeyError::OlderThanSeen { .. })));
 }
 
 /// A leader whose own pins are OLDER than the registry (it was away) does no harm: the registry's numbers

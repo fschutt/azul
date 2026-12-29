@@ -1,0 +1,15 @@
+# row: W1S9F-k-the-probe-is-not-checked
+# why: the leader says that a key works, and nobody checks it
+# killers: azlin-registry:s9f_04_activation_needs_the_probe
+diff --git a/iso/crates/azlin-registry/src/keys/life.rs b/iso/crates/azlin-registry/src/keys/life.rs
+--- a/iso/crates/azlin-registry/src/keys/life.rs
++++ b/iso/crates/azlin-registry/src/keys/life.rs
+@@ -65,7 +65,7 @@
+         return Ok(refused(KeyRefusal::ProbeFailed));
+     }
+     let checked = verify_probe(&row.public, ProbedKey::Credential, ctx.group, epoch, proof);
+-    if checked.is_err() {
++    if checked.is_err() && row.sealed.is_empty() {
+         return Ok(refused(KeyRefusal::BadProbe));
+     }
+     Ok(done(vec![Change::PutKeyEpoch(KeyEpochRow {

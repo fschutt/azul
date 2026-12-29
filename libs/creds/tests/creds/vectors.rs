@@ -1,5 +1,6 @@
 //! The golden vectors of the credential family (the brief's S9E-14, the credential and certificate
-//! half): `tests/vectors/credential_cert_v1.json` and `tests/vectors/credential_v2.json`. They pin the
+//! half): `tests/vectors/credential_cert_v1.json`, `tests/vectors/credential_v2.json` and
+//! `tests/vectors/key_probe_v1.json`. They pin the
 //! CANONICAL BYTES (the integer keys, the order, the shortest forms), the signing keys' secrets and the
 //! signature sets, so that a change of the wire form is a red test and not a silent fork. INT-WIRE copies
 //! them to azlin-contract's `fixtures/c4_*.json`. A post-quantum signature takes random bytes: the tests
@@ -9,13 +10,24 @@
 //! compares the rows it computes with the file and fails with the first difference. A second test reads
 //! the FILE alone, decodes every row through the crate's decoders and verifies every signature set with
 //! the verifier of azlin-regbase, so a vector is checked by something that did not compute it.
+//!
+//! BEFORE NEW VALUES GO IN they are checked once by something that is no code of this repository. A value
+//! that our code prints and that is copied into a file only shows that the code does today what it did
+//! yesterday. `tests/vectors/by_hand.py` writes the bytes of one document of each kind down by hand, from
+//! the table "the signed documents and the bytes a signature covers" of planning/tables.md, and OpenSSL
+//! verifies its Ed25519 and its ML-DSA-87 signature. It needs Python and OpenSSL 3.5 or newer:
+//!
+//! ```text
+//! env -u CI UPDATE_VECTORS=1 cargo test -p azlin-creds
+//! python3 -I libs/creds/tests/vectors/by_hand.py --openssl /path/to/openssl
+//! ```
 
 use std::path::PathBuf;
 
-use azlin_creds::Canonical;
 use azlin_creds::{
-    verify_credential_bytes, AppPerms, AppScope, Certificate, Credential, CredentialClaims,
-    LinkRef, Scope, Scopes, SsoClaim, CREDENTIAL_CERT_V1, CREDENTIAL_V2,
+    verify_credential_bytes, AppPerms, AppScope, Canonical, Certificate, Credential,
+    CredentialClaims, KeyProbe, LinkRef, ProbedKey, Scope, Scopes, Signer, SsoClaim,
+    CREDENTIAL_CERT_V1, CREDENTIAL_V2, KEY_PROBE_V1,
 };
 use azlin_regbase::{DocumentKey, SignatureSet, SmallText, SpaceId};
 
@@ -301,6 +313,31 @@ fn credential_rows() -> Vec<Row> {
     rows
 }
 
+/// The probe of the fixture's credential key.
+fn probe_rows() -> Vec<Row> {
+    let f = fixture();
+    let probe = KeyProbe {
+        of: ProbedKey::Credential,
+        group: GROUP,
+        epoch: EPOCH,
+        key: f.cred.public().id(),
+    };
+    let body = probe.canonical_bytes().expect("body");
+    vec![Row::new(
+        "probe_credential_payload",
+        "probe_payload",
+        "azlin-key-probe-v1",
+        &to_hex(&body),
+        &secret_text(2),
+        &to_hex(f.cred.over(&KEY_PROBE_V1, &body).as_bytes()),
+    )]
+}
+
+#[test]
+fn s9f_the_probe_vector_is_what_the_crate_computes() {
+    check_or_update("key_probe_v1.json", &probe_rows());
+}
+
 #[test]
 fn s9e_14_the_certificate_vectors_are_what_the_crate_computes() {
     check_or_update("credential_cert_v1.json", &cert_rows());
@@ -325,7 +362,11 @@ pub fn row_holds(row: &Row, domain: &azlin_regbase::Domain) -> bool {
 
 #[test]
 fn s9e_14_the_vector_files_verify_without_the_code_that_wrote_them() {
-    for file in ["credential_cert_v1.json", "credential_v2.json"] {
+    for file in [
+        "credential_cert_v1.json",
+        "credential_v2.json",
+        "key_probe_v1.json",
+    ] {
         let text = std::fs::read_to_string(vector_path(file)).unwrap_or_else(|e| {
             panic!("{file} is missing ({e}): UPDATE_VECTORS=1 writes it, never in CI")
         });
@@ -334,10 +375,11 @@ fn s9e_14_the_vector_files_verify_without_the_code_that_wrote_them() {
         for row in rows {
             let bytes = from_hex(&row.hex);
             match row.kind.as_str() {
-                "cert_body" | "credential_payload" => {
+                "cert_body" | "credential_payload" | "probe_payload" => {
                     let domain = match row.context.as_str() {
                         "azlin-credential-cert-v1" => CREDENTIAL_CERT_V1,
                         "azlin-credential-v2" => CREDENTIAL_V2,
+                        "azlin-key-probe-v1" => KEY_PROBE_V1,
                         other => panic!("{}: an unknown domain {other}", row.name),
                     };
                     assert!(

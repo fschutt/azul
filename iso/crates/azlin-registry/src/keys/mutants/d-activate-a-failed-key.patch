@@ -1,0 +1,20 @@
+# row: W1S9F-d-activate-a-failed-key
+# why: a key whose probe failed takes over
+# killers: azlin-registry:s9f_05_a_failed_probe_keeps_the_old_key
+diff --git a/iso/crates/azlin-registry/src/keys/life.rs b/iso/crates/azlin-registry/src/keys/life.rs
+--- a/iso/crates/azlin-registry/src/keys/life.rs
++++ b/iso/crates/azlin-registry/src/keys/life.rs
+@@ -117,11 +117,8 @@
+     let Some(row) = rows.find(kind, epoch) else {
+         return Ok(refused(KeyRefusal::NoSuchEpoch));
+     };
+-    if row.failure.is_some() && matches!(row.state, KeyState::Staged | KeyState::Probed) {
+-        return Ok(refused(KeyRefusal::ProbeFailed));
+-    }
+-    match row.state {
+-        KeyState::Probed => {}
++    match row.state {
++        KeyState::Probed | KeyState::Staged => {}
+         KeyState::Active => return Ok(stale()),
+         KeyState::Staged => return Ok(refused(KeyRefusal::NotProbed)),
+         KeyState::Previous | KeyState::Retired | KeyState::Revoked => {

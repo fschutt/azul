@@ -11,6 +11,9 @@
 //! | `standing_tests` | a certificate made outside the registry opens nothing |
 //! | `robust_tests` | S9F-15, S9F-16, the refusals, the number of rows |
 //! | `support` | a group of voters with real keys, whose leader does what the plan says |
+//!
+//! `src/keys/mutants/*.patch` turn one lock off each, and name the test that has to be red then. Each can be
+//! replayed with `iso/scripts/mutants.sh --patch FILE`.
 
 mod custody_tests;
 mod holder_tests;

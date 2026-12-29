@@ -681,7 +681,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **The numbers of these keys never go back.** Each voter keeps two of them outside the registry's database: the
     highest number ever given out, and the lowest that may still sign. An example: the database is restored from last
     week's copy, in which a key is active that was revoked since. No voter opens that key, and the next one gets a
-    number above all that were given out. A voter without these two numbers opens no key.
+    number above all that were given out. The signed map names both numbers for each group, and they never fall from
+    one map to the next. A server takes them from the map that first names it in `meta_eligible` and raises them with
+    each entry it follows. A voter without them opens no key.
   - **A certificate alone is not enough.** A node also looks for the key in its copy of the registry: the same number,
     the same key, and in use. A voter that was removed may remember the identity key and certify a key of its own, but it
     cannot write the row.
@@ -970,6 +972,11 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
 `azlin-credential-cert-v1` (the identity key's certificate of a credential key, 2.4), `azlin-key-probe-v1` (2.4),
 plus the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas
 and golden fixtures[^golden-fixtures].
+
+**What a signature covers**: the domain string, a zero byte and the structure's bytes as they arrived. A signature is a
+set of two, Ed25519[^ed25519] and ML-DSA-87[^ml-dsa], and both have to hold. Each of the two also covers the names of
+both keys, so neither can be taken out of its set and shown alone or beside another one.
+(full table: tables.md, 2.5 signed documents)
 
 ### 2.6 Write modes (a), (b), (c)
 

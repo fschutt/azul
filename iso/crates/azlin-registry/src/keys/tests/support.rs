@@ -148,6 +148,11 @@ pub fn window(public: &SignerPublic) -> KeyWindow {
     }
 }
 
+/// The numbers the first map of a cluster names: no key was ever made.
+pub fn numbers_of_a_first_map(group: MetaGroupId) -> KeyPins {
+    KeyPins::of(group, EpochPin::NONE_YET, EpochPin::NONE_YET)
+}
+
 /// The group: its registry, the voters' copies, and what the leader remembers outside the registry.
 #[derive(Clone)]
 pub struct World {
@@ -181,7 +186,7 @@ impl World {
         World {
             reg,
             vault: Vault::default(),
-            pins: KeyPins::founding(GROUP),
+            pins: numbers_of_a_first_map(GROUP),
             leader: v(numbers.first().copied().unwrap_or(1)),
             rules: RotationRules::DEFAULT,
             ent: SeededEntropy::new(0x5f_0001),
