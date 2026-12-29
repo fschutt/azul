@@ -52,7 +52,7 @@ use azul_crypto::kdf::Blake3Derive;
 /// checkpoint's state hash).
 ///
 /// Caller: azlin-chain (`ChainEntry::prev`/`hash`, `Head`, `Checkpoint`), azlin-teamlog and
-/// azlin-spaces (entry and state hashes), azlin-sync (heads, logs), azlin-links (`ObjectRef`),
+/// azlin-spaces (entry and state hashes), azlin-sync-node (heads, logs), azlin-links (`ObjectRef`),
 /// azlin-enroll (`RequestId`), azlin-space-kit.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hash48([u8; 48]);
@@ -223,7 +223,7 @@ impl Hash48Writer {
 /// Implements planning/architecture.md section 5.9 (hash chains) and section 2.5 (a domain string
 /// per structure).
 ///
-/// Caller: azlin-teamlog, azlin-spaces, azlin-sync, azlin-links, azlin-enroll and azlin-space-kit
+/// Caller: azlin-teamlog, azlin-spaces, azlin-sync-node, azlin-links, azlin-enroll and azlin-space-kit
 /// (entry hashes, state hashes, ids).
 pub fn hash48(domain: &str, parts: &[&[u8]]) -> Hash48 {
     let mut writer = Hash48Writer::new(domain);
