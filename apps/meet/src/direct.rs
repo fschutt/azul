@@ -187,26 +187,15 @@ fn is_bracket(c: char) -> bool {
         | 0xFE59..=0xFE5E | 0xFF08 | 0xFF09 | 0xFF3B | 0xFF3D | 0xFF5B | 0xFF5D | 0xFF5F | 0xFF60 | 0xFF62 | 0xFF63)
 }
 
-/// Whether `c` shows nothing. Some of these are letters to Unicode, the blank ones of Hangul.
-fn is_blank(c: char) -> bool {
-    c.is_whitespace()
-        || c.is_control()
-        || matches!(u32::from(c),
-            0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
-            | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xE0000..=0xE0FFF)
+/// Whether nobody sees anything of `text`.
+fn shows_nothing(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || c.is_control() || azlin_lookalike::is_invisible(c) || azlin_lookalike::is_blank(c))
 }
 
-/// What a name is compared by: its letters and digits, in lower case, without what stands in brackets behind it. A name without a
-/// letter is compared by the signs it shows.
+/// What a name is compared by: what a person reads in it, without what stands in brackets behind it.
 fn compared(name: &str) -> String {
-    let front = name.split(is_bracket).next().filter(|front| !front.chars().all(is_blank)).unwrap_or(name);
-    let shown = || front.chars().filter(|c| !is_blank(*c));
-    let letters: String = shown().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
-    if letters.is_empty() {
-        shown().collect()
-    } else {
-        letters
-    }
+    let front = name.split(is_bracket).next().filter(|front| !shows_nothing(front)).unwrap_or(name);
+    azlin_lookalike::name_as_read(front)
 }
 
 /// How many characters of an endpoint id stand for it where a person reads it.
@@ -219,9 +208,9 @@ fn beginning(name: &str) -> &str {
     name.char_indices().nth(CHARS_BEFORE_ID).map_or(name, |(end, _)| &name[..end])
 }
 
-/// Whether a person takes `one` and `other` for the same name. Everybody chooses their own: "Carl", "carl." and "Carl (1398f62c6d)"
-/// are one name here, else somebody would call themselves "Carl" with the id of Carl behind it. Two that differ only far behind are
-/// one as well: a narrow place shows no more than their beginning.
+/// Whether a person takes `one` and `other` for the same name. Everybody chooses their own: "Carl", "carl.", "Carl (1398f62c6d)" and
+/// "Carl" with a Cyrillic letter in it are one name here, else somebody would call themselves so. "Zoë" and "Zoe" are one as well, in
+/// a call that has both. Two that differ only far behind are one: a narrow place shows no more than their beginning.
 #[must_use]
 pub fn same_name(one: &str, other: &str) -> bool {
     compared(one) == compared(other) || compared(beginning(one)) == compared(beginning(other))
@@ -251,7 +240,7 @@ pub fn split_at_id(words: &str) -> Option<(&str, &str)> {
 /// name that AzMeet put an id behind ("Carl (1398f62c6d)"), or it shows nothing.
 #[must_use]
 pub fn needs_id(name: &str) -> bool {
-    name.chars().any(is_bracket) || beginning(name).chars().all(is_blank)
+    name.chars().any(is_bracket) || shows_nothing(beginning(name))
 }
 
 /// Which form of this computer's address the dialog shows, and with it how this computer is connected to everybody.

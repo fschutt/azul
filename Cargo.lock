@@ -2071,6 +2071,7 @@ dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
  "azlin-localai",
+ "azlin-lookalike",
  "azlin-pim",
  "azlin-readcode",
  "azlin-room-core",

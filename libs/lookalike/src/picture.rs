@@ -1,7 +1,7 @@
 //! What letters look like: two names with one picture pass for each other.
 
 use crate::{
-    host::{is_invisible, plain_letter},
+    host::{is_blank, is_invisible, plain_letter, plain_letters},
     suffix::{body, line_of},
 };
 
@@ -94,6 +94,27 @@ pub fn read_as_ascii(c: char) -> Option<char> {
 /// A picture without the accents.
 pub(crate) fn bare(picture: &str) -> String {
     picture.chars().filter(|c| !is_mark(*c)).collect()
+}
+
+/// What a person reads in the name of somebody, to compare two of them. For comparing only, never for showing.
+///
+/// Letters of other alphabets are the ones they look like, as in [`read_as_ascii`]. What looks the same in many fonts is one letter:
+/// `I`, `l`, `i`, `1` and `|`, or `0` and `o`. Capitals, spaces, signs and accents do not count, so an accent that is a sign of its
+/// own (`e` and U+0308) is no other name than the ready-made letter (`ë`). A name without a letter is the signs it shows.
+#[must_use]
+pub fn name_as_read(name: &str) -> String {
+    let shown: String = name
+        .chars()
+        .filter(|c| !(is_invisible(*c) || is_blank(*c) || c.is_whitespace() || c.is_control()))
+        .map(|c| if c == '|' { 'l' } else { c })
+        .collect();
+    let read = bare(&with_accents(&plain_letters(&shown))).replace('m', "rn").replace('i', "l");
+    let letters: String = read.chars().filter(|c| c.is_alphanumeric()).collect();
+    if letters.is_empty() {
+        shown
+    } else {
+        letters
+    }
 }
 
 /// The letters a finger typed: the picture without accents, but `m` stays one letter, so that typing errors are counted

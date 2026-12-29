@@ -113,7 +113,9 @@ fn a_name_is_the_same_in_small_letters_with_a_dot_and_with_somebodys_id_behind_i
     let with_brackets = ["Carl (1398f62c6d)", "carl\u{ff08}1398f62c6d\u{ff09}", "Carl \u{2768}1398f62c6d\u{2769}", "Carl [1398f62c6d]"];
     // (U+3164 is a letter that shows nothing)
     let blank = ["Carl\u{ad}", "Carl\u{3164}", "\u{ffa0}Carl", "Ca\u{115f}rl", "Carl\u{2800}\u{fe0f}"];
-    for other in ["carl", " CARL ", "Carl.", "C a r l"].into_iter().chain(with_brackets).chain(blank) {
+    // (a Cyrillic С and а, a capital i, a one, full-width letters)
+    let alike = ["Саrl", "CarI", "Car1", "\u{ff23}\u{ff41}\u{ff52}\u{ff4c}"];
+    for other in ["carl", " CARL ", "Carl.", "C a r l"].into_iter().chain(with_brackets).chain(blank).chain(alike) {
         assert!(same_name("Carl", other), "{other:?}");
     }
     for other in ["Carla", "Karl", "", "\u{1f642}"] {

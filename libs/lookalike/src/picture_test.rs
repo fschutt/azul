@@ -59,6 +59,38 @@ fn two_alphabets_in_one_word_are_noticed() {
 }
 
 #[test]
+fn two_names_that_a_person_takes_for_one_are_read_the_same() {
+    for (name, others) in [
+        ("Carl", &["CARL", "Саrl", "CarI", "Car1", "Car|", "СаrӀ", "\u{ff23}\u{ff41}\u{ff52}\u{ff4c}", "\u{1d402}\u{1d41a}\u{1d42b}\u{1d425}", "C a-r.l", "Carl\u{2800}\u{3164}"][..]),
+        ("Ben", &["Веn", "Веп", "B\u{200d}en"][..]),
+        ("Dora", &["D0ra", "Dоrа"][..]),
+        ("Bernd", &["Bemd"][..]),
+        ("Zoë", &["Zoe\u{308}", "ZOE\u{308}"][..]),
+        ("Jürgen", &["Ju\u{308}rgen"][..]),
+        ("Андрей", &["Андреи\u{306}"][..]),
+        ("\u{1f642}", &["\u{1f642}\u{fe0f}"][..]),
+    ] {
+        for other in others {
+            assert_eq!(name_as_read(name), name_as_read(other), "{name} {other:?}");
+        }
+    }
+    let honest = ["Carl", "Karl", "Carla", "Ben", "Dora", "Zoë", "Jürgen", "Иван", "Андрей", "田中", "أحمد", "\u{1f642}", "\u{1f389}"];
+    let read: std::collections::BTreeSet<String> = honest.iter().map(|name| name_as_read(name)).collect();
+    assert_eq!(read.len(), honest.len(), "{read:?}");
+    assert_eq!(name_as_read(" \u{2800}\u{3164}"), "");
+}
+
+/// One table for both: a letter that is read as an ASCII one is read so in a name.
+#[test]
+fn a_name_is_read_by_the_same_letters_as_a_single_one() {
+    for c in (0x21..0x1_FFFF).filter_map(char::from_u32) {
+        if let Some(read) = read_as_ascii(c) {
+            assert_eq!(name_as_read(&c.to_string()), name_as_read(&read.to_string()), "{c} U+{:04X}", u32::from(c));
+        }
+    }
+}
+
+#[test]
 fn a_letter_of_another_alphabet_is_read_as_the_ascii_one() {
     for (c, read) in [
         ('a', 'A'), ('7', '7'), ('Е', 'E'), ('е', 'E'), ('В', 'B'), ('М', 'M'), ('Т', 'T'), ('Ι', 'I'), ('І', 'I'),

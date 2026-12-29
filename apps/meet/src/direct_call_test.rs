@@ -422,6 +422,10 @@ fn two_with_the_same_name_are_shown_with_a_part_of_their_id() {
         carl_comes_in_as(&mut s, name);
         assert_eq!((remote_name(&s, BEN), remote_name(&s, CARL)), ("Ben".to_string(), with_id(name, CARL)));
     }
+    // letters that look like those of Ben
+    let mut s = in_a_call_with_ben();
+    carl_comes_in_as(&mut s, "Веn");
+    assert_eq!((remote_name(&s, BEN), remote_name(&s, CARL)), (with_id("Ben", BEN), with_id("Веn", CARL)));
     // this side's own name
     let mut s = in_a_call_with_ben();
     carl_comes_in_as(&mut s, "Ada");
@@ -455,6 +459,23 @@ fn whoever_is_in_the_call_is_not_asked_about_again() {
         assert_eq!(s.direct.people.iter().map(|(handle, _)| *handle).collect::<Vec<_>>(), [2, handle]);
         assert!(!on_message(&mut s, 2, DirectMsg::Expect { peer: carl() }), "he is in the call");
     }
+}
+
+/// An accent and another alphabet are no trick. Only a second one with the name makes AzMeet show an id.
+#[test]
+fn a_name_with_an_accent_or_in_cyrillic_letters_stands_alone() {
+    for name in ["Zo\u{eb}", "Zoe\u{308}", "Иван", "J\u{fc}rgen", "Ju\u{308}rgen", "Андрей", "田中"] {
+        let mut s = in_a_call_with_ben();
+        carl_comes_in_as(&mut s, name);
+        assert_eq!((remote_name(&s, BEN), remote_name(&s, CARL)), ("Ben".to_string(), name.to_string()));
+        s.name = name.to_string();
+        assert_eq!(remote_name(&s, CARL), direct::with_id(name, CARL), "this side has the name too");
+    }
+    // the accent as a letter of its own here and in one letter there
+    let mut s = in_a_call_with_ben();
+    s.name = "Zoe\u{308}".to_string();
+    carl_comes_in_as(&mut s, "Zo\u{eb}");
+    assert_eq!(remote_name(&s, CARL), direct::with_id("Zo\u{eb}", CARL));
 }
 
 /// What this AzMeet does not understand is a word it was sent for a reason: it does not go on as if nothing was said.
