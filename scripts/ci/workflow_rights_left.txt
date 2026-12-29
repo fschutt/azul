@@ -3,6 +3,7 @@
 
 # stays
 key-beside-a-build | .github/workflows/rust.yml | deploy_pages | build_registry_mirrors.sh signs the package lists while it builds them and tries them with gem, pip and docker; open, N813 and N814
+key-beside-a-build | .github/workflows/tools-store.yml | write | the job starts store-publish.sh in its mode write, which runs upload.py and no build
 key-beside-a-build | .github/workflows/tools-worker.yml | deploy | npx loads wrangler with all its packages beside the Cloudflare token; open, N814
 published-without-the-owner | .github/workflows/tools-worker.yml | deploy | the environment tools-worker names its branches and asks nobody; the owner can add a person there, N814
 release-reads-a-cache | .github/workflows/rust.yml | build_dll_e2e | a library for our own tests; the tests hand on a table of results and no program

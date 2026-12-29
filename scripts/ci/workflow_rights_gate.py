@@ -17,7 +17,7 @@ starts. It does not see the settings on GitHub: which environment asks a person 
 
 Ends: 0 nothing found, 1 places found (each is printed), 3 it could not judge (no files, or a rule that finds nothing). 3 is not green.
 """
-import argparse, pathlib, re, sys
+import argparse, pathlib, re, subprocess, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from check_job_graph import parse_jobs
@@ -58,7 +58,7 @@ BUILDS = re.compile("|".join([
     r"\bcross\s+(?:build|test|run)\b", r"\bmaturin\b", r"\bwasm-pack\b",
     r"\bnpm\s+(?:ci|install|i|run|test)\b", r"\bnpx\b", r"\b(?:yarn|pnpm)\b",
     r"\bpip3?\s+install\b", r"\bpython3?\s+-m\s+build\b", r"\buvx?\s+(?:pip|run|build)\b",
-    r"\bgem\s+(?:install|build)\b", r"\bbundle\s+(?:install|exec)\b", r"\bcpanm?\b", r"\bluarocks\s+(?:install|make|build)\b",
+    r"\bgem\s+(?:install|build)\b", r"\bbundle\s+(?:install|exec)\b", r"\bcpanm?\s+(?:--?\w|[A-Z.])", r"\bluarocks\s+(?:install|make|build)\b",
     r"\bmvn\b", r"\bgradlew?\b", r"\bdotnet\s+(?:build|pack|restore|test|run)\b",
     r"\bgo\s+(?:build|test|run|install|get)\b", r"\bzig\s+build\b", r"\bcmake\b", r"\bmake\s", r"\bmakepkg\b", r"\bxcodebuild\b",
     r"\bdocker\s+(?:build|buildx\s+build|run)\b", r"\bchoco\s+install\b", r"\bbrew\s+install\b",
@@ -70,7 +70,7 @@ NEWEST = re.compile("|".join([
     r"\bcargo\s+(?:\+\S+\s+)?install\b(?!.*(?:--version|--vers|--rev|--path|\w@\d))",
     r"\bnpx\s+(?!.*\w@\d)", r"\bnpm\s+(?:install|i)\s+(?:-\S+\s+)*[a-z@](?!.*\w@\d)",
     r"\bpip3?\s+install\b(?!.*(?:==|--require-hashes|\s-r\s|\.whl\b|\s\.(?:\s|$)))(?!\s+(?:-\S+\s+)*[\"']?pip\b)",
-    r"\bgem\s+install\b(?!.*(?:\s-v\s|--version|:\d|\.gem\b))", r"\bcpanm?\s+(?!.*\w@\d)(?!.*--installdeps)",
+    r"\bgem\s+install\b(?!.*(?:\s-v\s|--version|:\d|\.gem\b))", r"\bcpanm?\s+(?=--?\w|[A-Z.])(?!.*\w@\d)(?!.*--installdeps)",
     r"\bchoco\s+install\b(?!.*--version)", r"\bluarocks\s+install\s+(?!.*\s\d)",
     r"\bdocker\s+(?:run|pull)\b(?!.*@sha256:)(?!.*\$)",
 ]))
@@ -331,7 +331,12 @@ def main():
         print("workflow_rights_gate: its own cases fail, so it judges no file:\n  " + "\n  ".join(wrong)); return 3
     files = [(p.relative_to(ROOT).as_posix(), p.read_text(encoding="utf-8")) for p in sorted((ROOT / ".github/workflows").glob("*.yml"))]
     if not files: print("workflow_rights_gate: no file in .github/workflows"); return 3
-    def read(path): return (ROOT / path).read_text(encoding="utf-8") if (ROOT / path).is_file() else None
+    held = set(subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", "HEAD", "scripts", "libs", "packaging", ".github"], capture_output=True, text=True, timeout=120).stdout.splitlines())
+    def read(path):
+        """A file of the repository, from HEAD when it is not checked out here, or None when there is none."""
+        if (ROOT / path).is_file(): return (ROOT / path).read_text(encoding="utf-8")
+        if path not in held: return None
+        return subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"], capture_output=True, text=True, timeout=120, check=True).stdout
     if args.release:
         for path, text in files: print(f"{path}: {', '.join(sorted(Work(text, read).release())) or 'none'}")
         return 0
