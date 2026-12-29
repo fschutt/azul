@@ -1231,7 +1231,8 @@ servers × 12 disks is about 15 KB and always travels whole.
   generation itself, so a stolen map key cannot name its successor. The payments key never signs maps, so a stolen payments key cannot
   add a server.
 - Every reader checks the signature, that the epoch is higher than the last accepted one, and that `prev` matches. A map
-  that fails is ignored. A node keeps the highest epoch and its hash on its own disks, not in the database that delivers the maps, so a
+  that fails is ignored. An app has no chain to compare, it checks the signature and the epoch. The generation of the map key does not
+  go back either: a reader that has seen a map by map key 2 takes none by map key 1, whatever its epoch and whatever the clock says. A node keeps the highest epoch and its hash on its own disks, not in the database that delivers the maps, so a
   database restored from an old backup brings no old map back. "The database lists no map" and "the map cannot be read" are two answers.
 - AzCtl writes each signed epoch into the `ctl` database (4.1). Nodes read it there and cache the newest good map on
   their first data disk.
