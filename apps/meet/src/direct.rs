@@ -16,8 +16,9 @@
 //! own connection, once their person said yes ([`DirectMsg::Joins`]): the name in the roster is a
 //! hint of the one who brings them, and nobody is in the call by it.
 //!
-//! A name is what a person claims, wherever it comes from. Only the safety words prove who it is, and
-//! they belong to two people: this side has other words with each person in the call.
+//! A name is what a person claims, wherever it comes from. The safety words belong to two people: this
+//! side has other words with each person in the call. The same words on both screens show that nobody
+//! stands between the two. They do not show who the other one is: that is heard by the voice.
 //!
 //! On the wire every direct-call message is a reliable message of kind [`KIND_DIRECT`]: the kind
 //! byte, a version byte, then JSON. This module is the pure part: the messages, the safety words,
@@ -261,7 +262,8 @@ pub enum AddressForm {
     #[default]
     WithAddresses,
     /// The endpoint id and the relay. The endpoint has no IP transport then: everything goes through relays, in both directions,
-    /// and no other person learns an IP address of this computer, neither from the address nor from a connection.
+    /// and neither the address nor a connection tells the other side an IP address of this computer. The meeting server and the
+    /// relays see it. An address can name a relay that its owner runs, and that one sees it too.
     WithoutAddresses,
 }
 

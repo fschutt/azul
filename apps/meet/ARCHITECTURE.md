@@ -181,19 +181,20 @@ window).
   everything goes through relays, in both directions, meetings too. The choice stays after a
   restart. It costs speed, a new endpoint id (an address given out before is gone) and the local
   network: a bare endpoint id cannot be called. It cannot change while a connection is open. It
-  needs a relay; without one nothing is bound, and the window says so. The relays see the IP
-  addresses: this side's own, and the one that the address of the other person names.
+  needs a relay; without one nothing is bound, and the window says so. The meeting server and the
+  relays see the IP addresses: this side's own relay, and the one that the address of the other
+  person names. Whoever runs a relay and names it in an address learns them that way.
 - **Calling.** A field for the other person's address and a Call button (Cancel while it rings).
   AzMeet dials it over iroh with the configured relay (any of the three; with `--relay off`,
   direct addresses only) and, once connected, says hello: its name and its own ticket. A call
   nobody takes within 45 seconds is given up.
 - **Being called.** An incoming direct call is never accepted by itself: a connection from an id
-  nobody expects waits for its hello (ten seconds at most), then AzMeet shows a prompt over
-  every screen with the caller's name, Accept and Decline, and sixteen safety words, picked from
-  a list of 256 words by the digest of both endpoint ids (CRYPTO.md, "The safety words of a
-  direct call"). Both people read them to each other: the same words on both screens
-  mean they reached each other. While AzMeet is in a meeting of the meetings service, a direct
-  call is answered "busy". Calls arrive only while AzMeet runs.
+  nobody expects waits for its hello (ten seconds at most), then AzMeet shows a prompt over every
+  screen with the caller's name, Accept and Decline, and sixteen safety words, picked from a list
+  of 256 words by the digest of both endpoint ids (CRYPTO.md, "The safety words of a direct call").
+  Both people read them to each other: the same words on both screens mean that nobody stands
+  between the two, and the voice says who it is. While AzMeet is in a meeting of the meetings
+  service, a direct call is answered "busy". Calls arrive only while AzMeet runs.
 - **Keys.** The iroh connection is already end-to-end encrypted and authenticated by both
   endpoint ids, so the media needs no room key and nothing from a server. Chat in a direct call
   waits for chat over the peers and then uses the same records.
@@ -210,13 +211,14 @@ window).
   (`reachable.rs`; the same for hello and accept).
 - **Names and words.** A name is what a person claims. The name in the roster is a hint of the one
   who brings somebody, and is shown in the question only until the newcomer says their own. If that
-  is another name than the one Ada said yes to, she is asked again. So Ben
-  is trusted with one thing: that his friend is who he means. He can bring in Dora and call her
-  Carl, and Dora can call herself Carl too. Only the safety words show whether it is Carl. They
-  belong to two people, not to the call: the line that says who came in has the words with that
-  person, and the list of people shows the words with each of them ("Show safety words"). Two
-  people with the same name, or one with the name of this computer's person, are shown with the
-  beginning of their endpoint id behind it (`direct::same_name`). A name with brackets always is
+  is another name than the one Ada said yes to, she is asked again. So Ben is trusted with one
+  thing: that his friend is who he means. He can bring in Dora and call her Carl, and Dora can call
+  herself Carl too. The safety words do not show that: Dora's are the same on both screens as well.
+  They show that nobody stands between the two, and the voice shows whether it is Carl. They belong
+  to two people, not to the call: the line that says who came in has the words with that person,
+  and the list of people shows the words with each of them ("Show safety words"). Two people with
+  the same name, or one with the name of this computer's person, are shown with the beginning of
+  their endpoint id behind it (`direct::same_name`). A name with brackets always is
   (`direct::needs_id`), so nobody can write an id of their own there. Letters that only look alike,
   such as a Cyrillic "a" in "Carl", count as another name.
 - **Recent calls.** The screen lists the last ten direct calls (who, when, which way) with Call
