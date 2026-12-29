@@ -4001,7 +4001,7 @@ pub enum DebugEvent {
         #[serde(default)]
         name: Option<String>,
     },
-    /// `render_shadow` omitted follows `AZ_SCREENSHOT_SHADOW`.
+    /// `render_shadow: false` leaves out the shadow around the window. Omitted, the shadow stays.
     TakeNativeScreenshot {
         #[serde(default)]
         render_shadow: Option<bool>,

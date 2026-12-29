@@ -37,7 +37,7 @@ pub trait NativeScreenshotExt {
     /// Returns the screenshot as a "data:image/png;base64,..." string.
     fn take_native_screenshot_base64(&self) -> Result<AzString, AzString>;
 
-    /// Like `take_native_screenshot_bytes`, with the shadow chosen per call (`None` = env default).
+    /// Like `take_native_screenshot_bytes`, with the shadow chosen per call (`None` keeps it).
     fn take_native_screenshot_bytes_with(
         &self,
         render_shadow: Option<bool>,
@@ -80,12 +80,15 @@ impl NativeScreenshotExt for CallbackInfo {
     ) -> Result<Vec<u8>, AzString> {
         use azul_core::window::RawWindowHandle;
 
+        // X11 and the phones take no shadow in the first place.
         let _ = &render_shadow;
         let window_handle = self.get_current_window_handle();
 
         match window_handle {
             #[cfg(target_os = "macos")]
-            RawWindowHandle::MacOS(handle) => take_native_screenshot_macos_bytes(handle.ns_window),
+            RawWindowHandle::MacOS(handle) => {
+                take_native_screenshot_macos_bytes(handle.ns_window, wants_shadow(render_shadow))
+            }
             #[cfg(target_os = "windows")]
             RawWindowHandle::Windows(handle) => {
                 take_native_screenshot_windows_bytes(handle.hwnd, wants_shadow(render_shadow))
@@ -108,7 +111,7 @@ impl NativeScreenshotExt for CallbackInfo {
                 // Try KWin ScreenShot2 first (KDE lacks `ext-foreign-toplevel-list` and
                 // `ext-image-copy-capture`), then fall back to wlroots `ext-image-copy-capture`.
                 // Preserve both errors if neither route succeeds.
-                match take_native_screenshot_kwin_bytes(&title) {
+                match take_native_screenshot_kwin_bytes(&title, wants_shadow(render_shadow)) {
                     Ok(png) => Ok(png),
                     Err(kwin) => {
                         match crate::desktop::shell2::linux::wayland::screencopy::capture_toplevel(
@@ -143,6 +146,7 @@ impl NativeScreenshotExt for CallbackInfo {
 #[cfg(target_os = "macos")]
 fn take_native_screenshot_macos_bytes(
     ns_window: *mut core::ffi::c_void,
+    render_shadow: bool,
 ) -> Result<Vec<u8>, AzString> {
     use core::ffi::c_void;
 
@@ -162,8 +166,7 @@ fn take_native_screenshot_macos_bytes(
     // kCGWindowListOptionIncludingWindow: capture only the named window.
     const KCG_WINDOW_LIST_OPTION_INCLUDING_WINDOW: CGWindowListOption = 1 << 3;
     // kCGWindowImageBoundsIgnoreFraming: exclude the drop shadow Apple draws
-    // around windows. Only set when AZ_SCREENSHOT_SHADOW turns the shadow off —
-    // see `screenshot_includes_shadow`.
+    // around windows. Only set for a picture without the shadow.
     const KCG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING: CGWindowImageOption = 1 << 0;
     const KCG_WINDOW_IMAGE_DEFAULT: CGWindowImageOption = 0;
 
@@ -252,7 +255,7 @@ fn take_native_screenshot_macos_bytes(
             null_rect,
             KCG_WINDOW_LIST_OPTION_INCLUDING_WINDOW,
             window_id as CGWindowID,
-            if screenshot_includes_shadow() {
+            if render_shadow {
                 KCG_WINDOW_IMAGE_DEFAULT
             } else {
                 KCG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING
@@ -297,8 +300,7 @@ fn take_native_screenshot_macos_bytes(
             };
             CGContextDrawImage(context, all, image);
             CGContextRelease(context);
-            // The window is opaque; the shadow around it (with
-            // AZ_SCREENSHOT_SHADOW) is not, and PNG wants straight alpha.
+            // The window is opaque; the shadow around it is not, and PNG wants straight alpha.
             for px in pixels.chunks_exact_mut(4) {
                 let a = u32::from(px[3]);
                 if a > 0 && a < 255 {
@@ -464,7 +466,7 @@ fn take_native_screenshot_windows_bytes(
 /// - **Pipe ordering**: Read the D-Bus reply and close our write-end FD before reading pixels to EOF to avoid deadlocks.
 /// - **Window match**: `CaptureActiveWindow` captures the focused window; verify `getWindowInfo` caption matches `title`.
 #[cfg(target_os = "linux")]
-pub(crate) fn take_native_screenshot_kwin_bytes(title: &str) -> Result<Vec<u8>, AzString> {
+pub(crate) fn take_native_screenshot_kwin_bytes(title: &str, render_shadow: bool) -> Result<Vec<u8>, AzString> {
     use std::{
         collections::HashMap,
         io::Read,
@@ -622,7 +624,7 @@ pub(crate) fn take_native_screenshot_kwin_bytes(title: &str) -> Result<Vec<u8>, 
     }
 
     // Crop KWin's transparent drop-shadow margin (e.g., 400x328 -> 530x458) using the bounding
-    // box of near-opaque pixels when `AZ_SCREENSHOT_SHADOW` is disabled (skipped if none found).
+    // box of near-opaque pixels for a picture without the shadow (skipped if none found).
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
     for y in 0..h {
         for x in 0..w {
@@ -634,8 +636,7 @@ pub(crate) fn take_native_screenshot_kwin_bytes(title: &str) -> Result<Vec<u8>, 
             }
         }
     }
-    let crop = !screenshot_includes_shadow();
-    let (pixels, width, height) = if crop
+    let (pixels, width, height) = if !render_shadow
         && x1 >= x0
         && y1 >= y0
         && (x0, y0, x1, y1) != (0, 0, w - 1, h - 1)
@@ -653,27 +654,11 @@ pub(crate) fn take_native_screenshot_kwin_bytes(title: &str) -> Result<Vec<u8>, 
     encode_rgba_png(pixels, width, height).map_err(AzString::from)
 }
 
-/// Returns whether native screenshots keep the compositor drop shadow (default `true`).
-///
-/// Disabled when `AZ_SCREENSHOT_SHADOW` is `0`, `false`, `off`, or `no`. Applied on KWin
-/// (crops shadow margin) and macOS (`kCGWindowImageBoundsIgnoreFraming`); X11 root-window
-/// captures never include a transparent shadow.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) fn screenshot_includes_shadow() -> bool {
-    !matches!(
-        std::env::var("AZ_SCREENSHOT_SHADOW")
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase()
-            .as_str(),
-        "0" | "false" | "off" | "no"
-    )
-}
-
-/// An explicit `render_shadow` wins over `AZ_SCREENSHOT_SHADOW`.
+/// Whether a native screenshot keeps the shadow that the desktop draws around the window: yes, unless the caller says no. KWin's
+/// picture is cut to the window then, macOS is asked for a picture without it. On X11 the picture ends at the window anyway.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) fn wants_shadow(render_shadow: Option<bool>) -> bool {
-    render_shadow.unwrap_or_else(screenshot_includes_shadow)
+    render_shadow.unwrap_or(true)
 }
 
 /// Set by the temporary X11 error handler during root-window grabs so captures fall back to the

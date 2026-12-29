@@ -559,18 +559,6 @@ static W4: &[Allow] = &[
         "dll app start and shells: wired by cluster W4",
     ),
     Allow::exactly(
-        "dll/src/desktop/native_screenshot.rs",
-        NAME,
-        1,
-        "dll app start and shells: wired by cluster W4",
-    ),
-    Allow::exactly(
-        "dll/src/desktop/native_screenshot.rs",
-        READ,
-        1,
-        "dll app start and shells: wired by cluster W4",
-    ),
-    Allow::exactly(
         "dll/src/desktop/notifications/linux.rs",
         NAME,
         1,
