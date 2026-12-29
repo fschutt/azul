@@ -57,8 +57,7 @@ impl OtherApp {
 
 /// The Azlin folder of this computer.
 pub(crate) fn azlin_dir() -> Option<PathBuf> {
-    let home = crate::path_of(FilePath::get_home_dir().into_option());
-    azlin_config::config_path(std::env::var(azlin_config::CONFIG_VAR).ok().as_deref(), home.as_deref()).as_deref().and_then(Path::parent).map(Path::to_path_buf)
+    azlin_config::config_path_of_this_person().as_deref().and_then(Path::parent).map(Path::to_path_buf)
 }
 
 #[cfg(test)]

@@ -283,7 +283,7 @@ fn prepare(env: &mut JNIEnv<'_>, activity: &JObject<'_>, plan: OpenPlan, flags: 
                 if env.exception_check().unwrap_or(false) {
                     let _ = env.exception_clear();
                 }
-                crate::plog_debug!("[open] no persistable grant for {uri}");
+                crate::plog_debug!("[open] no persistable grant for a {} address", super::told(uri));
             }
         }
     }

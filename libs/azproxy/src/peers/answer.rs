@@ -29,7 +29,7 @@ use super::{
     numbers::Word,
     pass::{run_here, status_of, Refused, Which, MOST_QUESTION},
 };
-use crate::{app::Reach, limits::Limits};
+use crate::{answers::Hears, app::Reach, limits::Limits};
 
 /// The most seconds an app may be given.
 const MOST_WAIT: u64 = 3600;
@@ -121,7 +121,7 @@ fn answer(hub: &Arc<Hub>, asker: &mut Asker, question: &str, limits: &Limits) ->
         ["health", words @ ..] if health::form_for(words).is_some() => asker.say("ok", hub.report().to_text().as_bytes(), ""),
         ["changed", app, boot, writes] => {
             if let (Ok(boot), Ok(writes)) = (boot.parse(), writes.parse()) {
-                hub.heard(&asker.id, app, boot, writes);
+                hub.heard(&asker.id, app, boot, writes, Hears::All);
             }
             asker.say("ok", b"", "")
         }

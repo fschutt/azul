@@ -1591,16 +1591,6 @@ mod sync {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn unhex(s: &str) -> Option<Vec<u8>> {
-        if s.len() % 2 != 0 {
-            return None;
-        }
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
-            .collect()
-    }
-
     fn value_json(v: Option<&DbValue>) -> String {
         match v {
             None | Some(DbValue::Null) => String::from("{\"t\":\"null\"}"),
@@ -1621,7 +1611,7 @@ mod sync {
             "int" => DbValue::Integer(v?.as_i64().into_option()?),
             "real" => DbValue::Real(v?.as_number().into_option()?),
             "text" => DbValue::Text(v?.as_string().into_option()?),
-            "blob" => DbValue::Blob(U8Vec::from_vec(unhex(
+            "blob" => DbValue::Blob(U8Vec::from_vec(azul_layout::places_store::unhex(
                 v?.as_string().into_option()?.as_str(),
             )?)),
             _ => return None,
@@ -1640,6 +1630,8 @@ mod sync {
         )
     }
 
+    /// The change `j`; `None` where it cannot be read. (A value that cannot be read is not a missing
+    /// one: that would remove the entry here.)
     fn op_from_json(j: &Json) -> Option<Op> {
         let store = j
             .get_key("store")?
@@ -1656,7 +1648,7 @@ mod sync {
             None
         } else {
             match j.get_key("value") {
-                Some(v) if !v.is_null() => value_from_json(&v),
+                Some(v) if !v.is_null() => Some(value_from_json(&v)?),
                 _ => None,
             }
         };
@@ -1857,8 +1849,21 @@ mod sync {
         };
         let mut applied = Vec::new();
         if let Some(ops) = json.get_key("ops").and_then(|o| o.to_array()) {
-            for j in ops.as_ref() {
-                let Some(op) = op_from_json(j) else { continue };
+            // All of them are read before the first is taken over: the cursor stays where it is, so
+            // no change is skipped for good.
+            let Some(ops) = ops
+                .as_ref()
+                .iter()
+                .map(op_from_json)
+                .collect::<Option<Vec<Op>>>()
+            else {
+                return fail(
+                    state,
+                    DbSyncState::Error,
+                    String::from("pull answered with a change that cannot be read"),
+                );
+            };
+            for op in ops {
                 if !super::valid_store(&op.store) || !engine::in_scope(scope, &op.store, &op.key) {
                     continue;
                 }
@@ -1967,6 +1972,10 @@ mod sync {
         )?;
         Ok(true)
     }
+
+    #[cfg(test)]
+    #[path = "pull_test.rs"]
+    mod pull_test;
 }
 
 #[cfg(all(test, az_db_engine))]

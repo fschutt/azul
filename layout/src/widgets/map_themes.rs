@@ -256,10 +256,9 @@ pub fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
     if hex.len() != 6 {
         return None;
     }
-    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-    Some([r, g, b])
+    // `get`: six bytes need not be six characters (`#aé123`).
+    let byte = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
 /// Perceived lightness of an sRGB colour, 0 (black) .. 1 (white).
@@ -345,5 +344,7 @@ mod tests {
         assert_eq!(canvas_fill("water { fill: #000000; }"), None);
         assert_eq!(parse_hex_rgb("#0c0c0c"), Some([12, 12, 12]));
         assert_eq!(parse_hex_rgb("rgb(1,2,3)"), None);
+        // Six bytes, five letters.
+        assert_eq!(parse_hex_rgb("#aé123"), None);
     }
 }

@@ -778,13 +778,15 @@ fn extract_json_color(text: &str, key: &str) -> Option<ColorU> {
     // Skip past the colon and whitespace to find the '#'
     let hash_idx = after_key.find('#')?;
     let hex_start = hash_idx + 1;
-    if after_key.len() < hex_start + 6 {
-        return None;
-    }
-    let hex = &after_key[hex_start..hex_start + 6];
+    // `None` where fewer than six characters follow, or the sixth byte is inside a letter.
+    let hex = after_key.get(hex_start..hex_start + 6)?;
     let val = u32::from_str_radix(hex, 16).ok()?;
     let r = ((val >> 16) & 0xFF) as u8;
     let g = ((val >> 8) & 0xFF) as u8;
     let b = (val & 0xFF) as u8;
     Some(ColorU::new_rgb(r, g, b))
 }
+
+#[cfg(test)]
+#[path = "system_style_test.rs"]
+mod tests;

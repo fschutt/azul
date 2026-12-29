@@ -110,3 +110,47 @@ fn the_android_arms_of_the_hardware_probes_ask_the_build_s_engine() {
         );
     }
 }
+
+/// The names of the files in /usr/share/xsessions went into the text of a shell that root ran, between single quotes.
+#[test]
+fn the_name_of_a_session_file_is_only_a_name() {
+    for hostile in ["x'; echo HOSTILE; '", "x$(echo HOSTILE)", "x\n[Seat:*]\ngreeter-setup-script=/tmp/x", "", "-x", ".x", "a/b", "a b"] {
+        assert!(!is_a_session_name(hostile), "{hostile:?}");
+        for dm in ["lightdm", "sddm"] {
+            assert_eq!(x11_fallback_file(dm, Some(hostile), ""), None, "{dm} {hostile:?}");
+        }
+    }
+    for name in ["plasmax11", "gnome-xorg", "ubuntu-xorg", "i3", "LXQt"] {
+        assert!(is_a_session_name(name), "{name}");
+    }
+}
+
+#[test]
+fn root_writes_the_file_of_the_display_manager_without_a_shell() {
+    let (path, text) = x11_fallback_file("lightdm", Some("xfce"), "").unwrap();
+    assert!(text.ends_with("\n[Seat:*]\nuser-session=xfce\nautologin-session=xfce\n"), "{text}");
+    let write = ProvisionCommand::writes(path, text.clone());
+    assert_eq!((write.program.as_str(), write.elevated, write.input), ("install", true, text));
+    assert_eq!(write.args, ["-D", "-m", "0644", "/dev/stdin", "/etc/lightdm/lightdm.conf.d/99-azul-x11-fallback.conf"]);
+    let (path, text) = x11_fallback_file("sddm", Some("plasmax11"), "").unwrap();
+    assert_eq!(path, "/etc/sddm.conf.d/99-azul-x11-fallback.conf");
+    assert!(text.ends_with("\n[Autologin]\nSession=plasmax11.desktop\n"), "{text}");
+    assert_eq!(x11_fallback_file("lightdm", None, ""), None, "no X11 session is installed");
+}
+
+#[test]
+fn what_stands_in_the_settings_of_gdm_stays() {
+    let switch = "[daemon]\nWaylandEnable=false\n";
+    let text = |settings: &str| x11_fallback_file("gdm", None, settings).map(|(_, text)| text);
+    assert_eq!(text(""), Some(switch.to_string()));
+    assert_eq!(text("[security]\nDisallowTCP=true"), Some(format!("[security]\nDisallowTCP=true\n{switch}")));
+    assert_eq!(text("[daemon]\n#WaylandEnable=false\n"), Some(format!("[daemon]\n#WaylandEnable=false\n{switch}")));
+    assert_eq!(text(switch), None, "the switch is there already");
+}
+
+#[test]
+fn the_newest_kernel_is_the_one_with_the_highest_numbers() {
+    let mut kernels = ["6.8.0-9-generic", "6.10.2-1-generic", "6.8.0-45-generic", "5.15.0-130-generic", "6.8.0-45"];
+    kernels.sort_by_key(|name| version_order(name));
+    assert_eq!(kernels, ["5.15.0-130-generic", "6.8.0-9-generic", "6.8.0-45", "6.8.0-45-generic", "6.10.2-1-generic"]);
+}

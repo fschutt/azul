@@ -221,7 +221,7 @@ pub struct Home {
 impl Home {
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>) -> Home {
-        Home { dir: dir.into(), keychain: Keychain::files(), program: format!("azproxy {}", env!("CARGO_PKG_VERSION")), lock_wait: lock::WAIT }
+        Home { dir: dir.into(), keychain: Keychain::files(), program: lock::OWN_NAME.to_string(), lock_wait: lock::WAIT }
     }
 
     /// This folder, written by the program `program` (a line such as `AzWorkspace 0.1.0`): the name that a program that finds the
@@ -381,10 +381,7 @@ impl Home {
         if !valid_name(name) {
             return Err(Failure::usage(format!("{name:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})")));
         }
-        lock::acquire(&self.dir.join("turns").join(name), &self.program, self.lock_wait * TURN_WAITS).map_err(|failure| match failure.code.as_str() {
-            "home-in-use" => Failure { message: format!("the network {name} is being changed: {}", failure.message), ..failure },
-            _ => failure,
-        })
+        lock::turn(&self.dir, lock::Thing::Network(name), &self.program, self.lock_wait * TURN_WAITS)
     }
 
     /// Writes (or replaces) a network.

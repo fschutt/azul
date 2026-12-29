@@ -59,6 +59,8 @@ pub(crate) enum TeamAct {
     OpenShare,
     /// "Join team", and its main button and the way back.
     OpenJoin,
+    /// The same for somebody who was taken out: a new invitation lets them in again.
+    JoinAgain,
     JoinNext,
     JoinBack,
     /// "Add person".
@@ -241,6 +243,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: TeamAct, out: &mut Vec<Effect>) {
         TeamAct::OpenShare if ws.team.file.is_none() => open_sheet(ws, TeamSheet::Share),
         TeamAct::OpenShare => {}
         TeamAct::OpenJoin => crate::ws_invite::open_join(ws),
+        TeamAct::JoinAgain => join_again(ws, out),
         TeamAct::JoinNext => crate::ws_invite::join_next(ws, out),
         TeamAct::JoinBack => crate::ws_invite::join_back(ws),
         TeamAct::AddPerson => crate::ws_invite::open(ws, None, out),
@@ -306,6 +309,20 @@ fn start_anew(ws: &mut Ws, out: &mut Vec<Effect>) {
     ws.team = TeamUi { on_disk: OnDisk::GivenUp, ..TeamUi::default() };
     out.push(Effect::Save);
     open_sheet(ws, TeamSheet::Share);
+}
+
+/// Whoever was taken out has an empty workspace of their own again, and the page for the new invitation opens. Example: Anna removed Ben by mistake and
+/// invites him once more. Ben presses "Join team" and pastes the link. This press deletes only the note that he was taken out: his copy of the shared
+/// workspace went with the removal ([`forget_all`]).
+fn join_again(ws: &mut Ws, out: &mut Vec<Effect>) {
+    if !is_out(ws) || !ws.is_of_the_team() || !team::has_nothing(&ws.workspace) {
+        return;
+    }
+    ws.team = TeamUi { on_disk: OnDisk::GivenUp, ..TeamUi::default() };
+    ws.workspace.list_read = 0;
+    ws.claim();
+    out.push(Effect::Save);
+    crate::ws_invite::open_join(ws);
 }
 
 /// The workspace of one person becomes one that others can be let into.

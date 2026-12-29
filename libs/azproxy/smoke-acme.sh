@@ -233,7 +233,7 @@ refused "$base/wrong-port.log" "$azproxy" cert "$host" --acme --network main --a
 has "one: the redirect listener is on port $other_redirect and the authority asks only on port 80" "$base/wrong-port.log"
 has "two: the redirect listener is on port $other_redirect and the authority asks only on port 80" "$base/wrong-port.log"
 has 'nothing was changed on any of them' "$base/wrong-port.log"
-if sudo find /var/lib/azproxy/acme /var/lib/azproxy-two/acme -name 'account-*' | grep -q .; then fail "an account key was put on a server that was not ready"; fi
+if [ -n "$(sudo find /var/lib/azproxy/acme /var/lib/azproxy-two/acme -name 'account-*')" ]; then fail "an account key was put on a server that was not ready"; fi
 if sudo test -e "/var/lib/azproxy/sites/$host" || sudo test -e "/var/lib/azproxy-two/sites/$host"; then fail "a site folder was made on a server that was not ready"; fi
 
 step "the redirect on port 80"

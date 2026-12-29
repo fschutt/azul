@@ -1,0 +1,109 @@
+# The files that put a value into a text for a shell, PowerShell, AppleScript or eval: `NUMBER FILE | ROWS`. shell_text_gate.rs reads this list.
+# The rows are those of the list shell.md: they say which value it is, who can choose it, and what takes its place. That list is ours and is not in this repository. The number only falls.
+# "stays" behind the rows: the place is right, and the row says why.
+2 apps/drive-cli/src/tools/completions.rs | SH079: stays
+1 apps/drive/src/command_line.rs | SH068: stays
+5 apps/workspace/src/model.rs | SH042, SH075
+3 apps/workspace/src/ws_ci_server_real.rs | SH019, SH020
+1 apps/workspace/src/ws_install_real.rs | SH011
+2 apps/workspace/src/ws_sync.rs | SH021
+1 doc/src/mobile/toolchain.rs | SH049
+2 iso/crates/azctl/src/ctl/daily.rs | SH075
+1 iso/crates/azctl/src/ctl/devenv.rs | SH075
+2 iso/crates/azctl/src/ctl/fleet.rs | SH035
+1 iso/crates/azctl/src/ctl/secrets.rs | SH068: stays
+1 iso/crates/azctl/src/ctl/servers.rs | SH075
+1 libs/appkit/src/login_item.rs | SH043
+3 libs/azci-tools/bash-wasix/build.sh | SH057
+1 libs/azci-tools/clang/prove.sh | SH057: stays, the line is the test itself
+1 libs/azci-tools/regress/run_case.py | SH058
+1 libs/azci/build-release.sh | SH057
+1 libs/azci/native-box-smoke.sh | SH057: stays, the line is the test itself
+1 libs/azci/native-box-tries.sh | SH057: stays, the line is the test itself
+1 libs/azci/src/action_context.rs | SH073: stays, a workflow runs unchanged, and GitHub pastes a secret into a run line as well
+1 libs/azci/src/cache_cmd.rs | SH049
+5 libs/azci/src/export.rs | SH066
+2 libs/azci/src/hook.rs | SH068: stays
+7 libs/azci/src/install.rs | SH033, SH034, SH063
+1 libs/azci/src/install_ask.rs | SH063
+12 libs/azci/src/job_run.rs | SH066
+1 libs/azci/src/kvm.rs | SH075
+1 libs/azci/src/mesh/firewall.rs | SH075: stays, the script is a constant (`&'static str`)
+1 libs/azci/src/native_setup.rs | SH065, SH075
+1 libs/azci/src/node.rs | SH063
+1 libs/azci/src/offload.rs | SH067
+2 libs/azci/src/own_box.rs | SH066
+2 libs/azci/src/private.rs | SH075
+1 libs/azci/src/processor.rs | SH075
+1 libs/azci/src/regress.rs | SH067
+1 libs/azci/src/runner.rs | SH067
+1 libs/azci/src/tag_wait.rs | SH075
+3 libs/azci/src/update.rs | SH034, SH063
+1 libs/azci/src/verdict.rs | SH075
+14 libs/azproxy/azproxy-on-host.sh | SH056
+1 libs/azproxy/compat/azl-compat.php | SH070: stays
+2 libs/azproxy/release-servers.sh | SH056
+6 libs/azproxy/src/acme_owner.rs | SH027
+3 libs/azproxy/src/alert.rs | SH028
+3 libs/azproxy/src/app_install.rs | SH024
+1 libs/azproxy/src/certs.rs | SH026
+1 libs/azproxy/src/cli.rs | SH031
+4 libs/azproxy/src/connect.rs | SH026
+4 libs/azproxy/src/farewell.rs | SH029
+5 libs/azproxy/src/fleet.rs | SH030
+11 libs/azproxy/src/install.rs | SH022
+2 libs/azproxy/src/issue.rs | SH026
+18 libs/azproxy/src/package/cleanup.rs | SH050
+1 libs/azproxy/src/package/compat.rs | SH071: stays
+1 libs/azproxy/src/package/sdtwrite.rs | SH071: stays
+1 libs/azproxy/src/pull.rs | SH031
+2 libs/azproxy/src/push.rs | SH025
+4 libs/azproxy/src/relay/remote.rs | SH031
+4 libs/azproxy/src/remote.rs | SH032
+1 libs/azproxy/src/sitelist.rs | SH030
+4 libs/azproxy/src/takeaway/save.rs | SH075
+2 libs/azproxy/src/unit.rs | SH064
+9 libs/azproxy/src/upgrade.rs | SH023
+1 libs/azproxy/src/visitor/owner.rs | SH031
+1 libs/foreign-folder/src/hostile.rs | SH074
+2 libs/mail-core/src/rules.rs | SH080: stays
+1 libs/metrics/src/host.rs | SH048
+1 libs/php-client/runtime/build.sh | SH057
+1 libs/sdt/src/browser_check.rs | SH071: stays
+6 libs/workspace-core/src/access/mail.rs | SH005, SH006
+1 libs/workspace-core/src/access/model.rs | SH075
+1 libs/workspace-core/src/access/password.rs | SH006
+1 libs/workspace-core/src/access/shell.rs | SH007
+4 libs/workspace-core/src/mail_back.rs | SH010
+2 libs/workspace-core/src/mail_relay.rs | SH072
+1 libs/workspace-core/src/metrics/source_drive.rs | SH016
+1 libs/workspace-core/src/metrics/source_mail.rs | SH016
+2 libs/workspace-core/src/metrics/source_server.rs | SH016
+2 libs/workspace-core/src/port25_probe.rs | SH017
+1 libs/workspace-core/src/rep_dnsbl.rs | SH017
+2 libs/workspace-core/src/rep_look.rs | SH017
+1 libs/workspace-core/src/reputation.rs | SH017
+14 libs/workspace-core/src/server_files.rs | SH014
+3 libs/workspace-core/src/server_key.rs | SH015
+1 libs/workspace-core/src/ssh_russh.rs | SH008
+2 libs/workspace-core/src/ssh_upgrade.rs | SH011
+2 libs/workspace-core/src/stalwart_doors.rs | SH061
+2 libs/workspace-core/src/stalwart_plan.rs | SH004, SH008, SH018, SH061
+1 libs/workspace-core/src/stalwart_postmaster.rs | SH061
+1 libs/workspace-core/src/stalwart_ssh.rs | SH008
+1 libs/workspace-core/src/test_mail.rs | SH017
+1 libs/workspace-core/src/upgrade.rs | SH009
+1 libs/workspace-core/src/upgrade_run.rs | SH009
+3 libs/workspace-testbeds/src/bin/azworkspace-mailcopy.rs | SH060
+10 libs/workspace-testbeds/src/bin/azworkspace-vmrelay.rs | SH060
+6 libs/workspace-testbeds/src/bin/azworkspace-vmtest.rs | SH060
+2 libs/workspace-testbeds/src/bin/azworkspace-vmupgrade.rs | SH060
+1 scripts/azdrive_fullsim_e2e.py | SH058: stays, the shell runs the command that the person gave
+5 scripts/build_registry_mirrors.sh | SH057
+2 scripts/check.sh | SH057: stays, the texts are constants and read the folders from variables
+1 scripts/ci/api_stub_check.py | SH058: stays, the shell runs the command that the person gave
+1 scripts/e2e_language_matrix.sh | SH057: stays, `opam env` is made for eval
+1 scripts/mesh_bed/bed.sh | SH056
+1 scripts/native_optionals_smoke.sh | SH057: stays, `opam env` is made for eval
+1 scripts/run_install_steps.py | SH059: stays
+2 sync-chaos/synchaos/harness.py | SH058: stays, the shell runs the command that the scenario holds

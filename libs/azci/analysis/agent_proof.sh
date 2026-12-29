@@ -144,9 +144,9 @@ endjob() { # endjob <job> <passed|failed>
   printf 'status=%s\nexit=%s\nstarted=1000\nended=3000\n' "$2" "$([ "$2" = passed ] && echo 0 || echo 1)" > "$H/jobs/$(jc "$1")/state"
 }
 HOOKOUT="$W/hook-seen.txt"
-cat > "$W/on-end.sh" <<EOS
+cat > "$W/on-end.sh" <<'EOS'
 #!/bin/sh
-echo "\$1 job \$2 :: \$AZCI_DIGEST" >> "$HOOKOUT"
+echo "$1 job $2 :: $AZCI_DIGEST" >> "$(dirname "$0")/hook-seen.txt"
 EOS
 chmod 755 "$W/on-end.sh"
 seen() { if [ -f "$HOOKOUT" ]; then wc -l < "$HOOKOUT" | tr -d ' '; else echo 0; fi; }
@@ -234,9 +234,9 @@ block cfg-default "$A" hooks config
 note "timers, hooks config over an empty ci.toml: diagnostics $(grep -c '^AzCI: ci.toml' "$OUT/cfg-default.txt") (0 wanted); $(grep -E '^  (check_every|max_resumes|keepalive_every|max_wakes_per_hour|on_lost) =' "$OUT/cfg-default.txt" | sed 's/^  //' | tr '\n' ';')"
 # a job that runs 12 seconds: a look every 2 seconds that runs the script of on-check, the wake at 7 seconds, the end that wakes again
 LOOKOUT="$W/look-seen.txt"
-cat > "$W/on-look.sh" <<EOS
+cat > "$W/on-look.sh" <<'EOS'
 #!/bin/sh
-echo "\$1 job \$2 :: \$AZCI_DIGEST" >> "$LOOKOUT"
+echo "$1 job $2 :: $AZCI_DIGEST" >> "$(dirname "$0")/look-seen.txt"
 EOS
 chmod 755 "$W/on-look.sh"
 cat > "$W/fake-claude-30" <<EOS

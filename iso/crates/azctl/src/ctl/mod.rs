@@ -36,6 +36,7 @@ pub mod command_spec;
 pub mod config;
 pub mod connections;
 pub mod control;
+pub mod daily;
 pub mod dbcheck;
 pub mod dbsetup;
 pub mod dev;
@@ -118,6 +119,8 @@ pub mod testing;
 pub mod tools;
 pub mod trial;
 pub mod turso;
+// whether two addresses of a bucket lead to two clusters, asked of the servers before a copy is deleted
+pub mod two_places;
 pub mod verify;
 pub mod vm;
 pub mod voucher;

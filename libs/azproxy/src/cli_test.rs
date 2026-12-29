@@ -355,9 +355,17 @@ fn a_project_without_a_site_file_is_packaged_and_deployed_with_the_file_that_its
     let (code, out, err) = go(&env, &format!("deploy {shown} --site blog.test {to}"));
     assert_eq!(code, 0, "{out}{err}");
     assert!(err.contains("azproxy.json is new: Hugo, the pages are in public"), "{err}");
-    // The next one reads the file, and so does package, which takes no --site then.
+    // The next one reads the file, and so does package, which takes the host that is in it and no other.
+    let written = std::fs::read(blog.join("azproxy.json")).unwrap();
+    for host in ["other.test", "blog.test --site b.test"] {
+        let (code, _, err) = go(&env, &format!("package {shown} {} --site {host}", file.display()));
+        assert!(code == 64 && err.contains("site.hosts") && !file.exists(), "{host}: {err}");
+    }
+    let (code, _, err) = go(&env, &format!("deploy {shown} --site other.test {to}"));
+    assert!(code == 64 && err.contains("other.test is not one of the hosts"), "{err}");
     let (code, _, err) = go(&env, &format!("package {shown} {} --site blog.test", file.display()));
-    assert!(code == 64 && err.contains("in its azproxy.json"), "{err}");
+    assert!(code == 0 && file.is_file(), "the same command a second time: {err}");
+    assert_eq!(std::fs::read(blog.join("azproxy.json")).unwrap(), written);
     let (code, _, err) = go(&env, &format!("package {shown} {}", file.display()));
     assert!(code == 0 && file.is_file() && !err.contains("is new"), "{err}");
     // A site that still has the example address of its template takes one.

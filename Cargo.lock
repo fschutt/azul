@@ -1061,6 +1061,7 @@ dependencies = [
  "azlin-metrics",
  "azlin-pay-sandbox",
  "azlin-readcode",
+ "azlin-run-program",
  "azlin-secrets",
  "azlin-service-parent",
  "azlin-start-mode",
@@ -1608,6 +1609,7 @@ dependencies = [
  "azlin-optimize",
  "azlin-page-approval",
  "azlin-pay",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-search",
  "azlin-search-index",
@@ -2521,7 +2523,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-search",
  "mail-parser",
- "roxmltree 0.21.2",
  "tantivy",
  "zip 9.8.2",
 ]
@@ -3254,6 +3255,7 @@ dependencies = [
  "agg-rust-azul",
  "allsorts-azul",
  "azlin-fonts-calmet",
+ "azlin-testroom",
  "azul-core",
  "azul-css",
  "base64 0.22.1",

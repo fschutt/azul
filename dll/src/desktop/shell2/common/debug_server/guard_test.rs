@@ -58,15 +58,28 @@ fn a_page_of_another_site_cannot_post_to_either_kind_of_server() {
 }
 
 #[test]
-fn a_page_on_another_local_port_passes_only_a_server_without_a_key() {
-    let text = request("POST / HTTP/1.1", &["Host: 127.0.0.1:8765", "Origin: http://localhost:3000"], "{}");
-    assert_eq!(open().judge("POST", "/", &text), Access::Open);
+fn a_page_on_another_local_port_is_refused() {
+    for origin in ["http://localhost:3000", "http://127.0.0.1:3000", "http://127.0.0.1"] {
+        let text = request("POST / HTTP/1.1", &["Host: 127.0.0.1:8765", &format!("Origin: {origin}")], "{}");
+        assert_eq!(open().judge("POST", "/", &text), Access::Refuse(REFUSED_ORIGIN), "{origin}");
+        let no_host = request("POST / HTTP/1.0", &[&format!("Origin: {origin}")], "{}");
+        assert_eq!(open().judge("POST", "/", &no_host), Access::Refuse(REFUSED_ORIGIN), "{origin}");
+    }
     let text = request(
         "POST / HTTP/1.1",
         &["Host: 127.0.0.1:41000", "Origin: http://localhost:3000", &format!("Cookie: azul_key_41000={KEY}")],
         "{}",
     );
     assert_eq!(guarded().judge("POST", "/", &text), Access::Refuse(REFUSED_ORIGIN));
+}
+
+#[test]
+fn the_page_of_a_server_without_a_key_may_post_to_it() {
+    // the second one: the server of a phone, which `adb forward tcp:9000 tcp:8765` brings to this computer
+    for host in ["127.0.0.1:8765", "localhost:9000"] {
+        let text = request("POST / HTTP/1.1", &[&format!("Host: {host}"), &format!("Origin: http://{host}")], "{}");
+        assert_eq!(open().judge("POST", "/", &text), Access::Open, "{host}");
+    }
 }
 
 #[test]
@@ -111,6 +124,12 @@ fn the_address_with_the_key_is_answered_with_the_same_address_without_it() {
     let target = format!("/debugger.js?a=1&key={KEY}&b=2");
     let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
     assert_eq!(guard.judge("GET", &target, &text), Access::Enter { to: "/debugger.js?a=1&b=2".to_string() });
+    // the person closed the tab and opens the link again: the browser still has the cookie, and gets the page, not an answer to `/?key=`
+    let target = format!("/?key={KEY}");
+    let cookie = guard.set_cookie().expect("a guard with a key");
+    let cookie = format!("Cookie: {}", cookie.split(';').next().expect("the pair"));
+    let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000", &cookie], "");
+    assert_eq!(guard.judge("GET", &target, &text), Access::Enter { to: "/".to_string() });
     // only a GET trades the key in its address for the cookie: a POST must already hold it
     let target = format!("/?key={KEY}");
     let text = request(&format!("POST {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "{}");

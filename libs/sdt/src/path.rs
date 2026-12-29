@@ -231,12 +231,31 @@ pub fn secret_name(path: &str) -> Option<SecretName> {
     sure.or(pem).or(key).or(file)
 }
 
+/// Whether a file of this name holds the sign-ins or the rules of Apache under another name than the one that Apache keeps back: `htpasswd`, `htpasswd.txt`,
+/// `admin.htpasswd`, `_htaccess`. A page about them (`/htpasswd-generator`, `/tools/htpasswd.php`) and a plain `htaccess.txt` to take home are none.
+fn is_of_apache(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if matches!(extension(&name).as_str(), "htpasswd" | "htdigest" | "htaccess") {
+        return true;
+    }
+    let bare = name.trim_start_matches(['_', '-']);
+    let is_put_aside = bare.len() < name.len();
+    let Some(rest) = ["htpasswd", "htdigest"].iter().find_map(|start| bare.strip_prefix(start)).or_else(|| bare.strip_prefix("htaccess").filter(|_| is_put_aside)) else { return false };
+    match rest.chars().next() {
+        None | Some('~') => true,
+        // As text, or in a way that a browser saves. A script answers for itself.
+        Some('.' | '_') => !runs_as_code(&name) && matches!(content_type(&name), "application/octet-stream" | "text/plain; charset=utf-8"),
+        Some(_) => false,
+    }
+}
+
 /// Whether no visitor ever gets what lies at this address (decoded, starting with `/`), whatever a package holds there and whoever would send it: the
 /// settings of a program, the folder of a version control, a box of keys, the files with which Apache is set up, and the source of a program under a
 /// name that no server runs (`config.inc`, `index.php.bak`). The app of the site still reads such a file from its folder.
 #[must_use]
 pub fn never_sent(address: &str) -> bool {
-    address.split('/').any(|segment| {
+    // The last part alone: an app may have a page `/htpasswd/`.
+    address.rsplit('/').next().is_some_and(is_of_apache) || address.split('/').any(|segment| {
         env_file(segment).is_some()
             || [".git", ".svn", ".hg"].iter().any(|folder| segment.eq_ignore_ascii_case(folder))
             || segment.get(..3).is_some_and(|start| start.eq_ignore_ascii_case(".ht"))

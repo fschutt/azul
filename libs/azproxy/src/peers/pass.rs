@@ -31,6 +31,8 @@ use super::{
     ahead::Heard,
     hub::{Hub, Step},
     peer::{patient, Peer},
+    seat::Place,
+    stay::{self, Marked},
 };
 
 /// The most bytes of a question, whatever the caps of the servers for the head of a visitor are: both sides know this one.
@@ -545,7 +547,9 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
     };
     // The servers that broke off are not asked for the same request again: whatever broke them would do it once more.
     let mut broke: Vec<Arc<Peer>> = Vec::new();
-    let mut steps = hub.steps(app, work.version, &work.root, visit.version.is_some()).into_iter().take(MOST_STEPS).peekable();
+    let mut steps = hub.steps(app, work.version, &work.root, visit.version.is_some(), stay::mark_in(request)).into_iter().take(MOST_STEPS).peekable();
+    // Where one server alone runs the app, every visitor comes to it.
+    let is_anywhere = hub.place(app) == Place::Any;
     while let Some(step) = steps.next() {
         if matches!(&step, Step::There { peer, .. } if broke.iter().any(|have| Arc::ptr_eq(have, peer))) {
             continue;
@@ -553,8 +557,13 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
         // Nobody is asked after this server, so the request waits there for an app that starts. A page that is made ahead of the visitors comes
         // again by itself.
         let visit = &Visit { patient: steps.peek().is_none() && visit.peer != bridge::RENDERER, ..**visit };
+        let server = match &step {
+            Step::Here => hub.own().to_string(),
+            Step::There { peer, .. } => peer.id.clone(),
+        };
+        let mut writer = Marked::new(&mut *writer, is_anywhere.then_some(server.as_str()), visit.https);
         let again = match step {
-            Step::Here => match run_here(hub, app, request, &mut reader, writer, visit) {
+            Step::Here => match run_here(hub, app, request, &mut reader, &mut writer, visit) {
                 Ok(relayed) => return Ran { relayed, same: true },
                 Err((refused, whole)) => {
                     let again = refused.again;
@@ -563,7 +572,7 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
                     again
                 }
             },
-            Step::There { peer, exact } => match run_there(hub, &peer, app, if exact { this } else { Which::Live }, request, work.signed_in, &mut reader, writer, visit) {
+            Step::There { peer, exact } => match run_there(hub, &peer, app, if exact { this } else { Which::Live }, request, work.signed_in, &mut reader, &mut writer, visit) {
                 Ok(relayed) => return Ran { relayed, same: exact },
                 Err(There::Refused(refused)) => {
                     let again = refused.again;

@@ -363,14 +363,34 @@ impl Local {
 
     pub fn commit_in_the_clone(&self, name: &str) -> Option<String> {
         let bare = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("heads/")).unwrap_or(name);
-        // where the run is: the clone can be the one of another checkout
-        let here = self.facts.field("sha").filter(|_| name == "HEAD").map(str::to_string);
+        let tag = name.strip_prefix("refs/tags/").or_else(|| name.strip_prefix("tags/")).unwrap_or(name);
         // of its other names (`stash`, say) the clone tells nobody
-        let itself = name == "HEAD" || name.starts_with("origin/") || name.starts_with("refs/remotes/origin/") || (name.len() >= 4 && name.bytes().all(|b| b.is_ascii_hexdigit()));
-        here.into_iter()
-            .chain([format!("refs/remotes/origin/{bare}"), format!("refs/heads/{bare}"), format!("refs/tags/{}", name.strip_prefix("refs/tags/").or_else(|| name.strip_prefix("tags/")).unwrap_or(name))])
-            .chain(itself.then(|| name.to_string()))
-            .find_map(|full| self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{full}^{{commit}}")]))
+        let itself = name.starts_with("origin/") || name.starts_with("refs/remotes/origin/") || (name.len() >= 4 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+        // where the run is: the clone can be the one of another checkout
+        let here = || if name == "HEAD" { self.commit_under(self.facts.field("sha").unwrap_or(name)) } else { None };
+        here()
+            .or_else(|| self.commit_under(&format!("refs/remotes/origin/{bare}")))
+            .or_else(|| self.commit_under(&format!("refs/heads/{bare}")).filter(|commit| self.is_told(commit)))
+            .or_else(|| self.commit_under(&format!("refs/tags/{tag}")))
+            .or_else(|| if itself { self.commit_under(name).filter(|commit| self.is_told(commit)) } else { None })
+    }
+
+    /// Whether a job is told of a commit of the clone. It is told of what GitHub has too: the history of the branches of the origin, of the tags, of the
+    /// commit that the run is on, and of what a job has pushed here. The clone holds more, for example a branch that the person never published. Without
+    /// one branch of the origin nothing says what is published, and the branches of the clone count, as in [`Local::real_refs`].
+    fn is_told(&self, commit: &str) -> bool {
+        let event = self.facts.event.as_ref();
+        let of_event = ["/before", "/after", "/pull_request/base/sha", "/pull_request/head/sha"].iter().filter_map(|at| event?.pointer(at)?.as_str()).map(str::to_string);
+        let of_jobs = self.refs_here().into_iter().filter_map(|(_, one)| one["sha"].as_str().map(str::to_string));
+        let ids: Vec<String> = self.facts.field("sha").map(str::to_string).into_iter().chain(of_event).chain(of_jobs).filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).collect();
+        if ids.iter().any(|id| id == commit) {
+            return true;
+        }
+        let branches = if self.names_of_the_clone("refs/remotes/origin").is_empty() { "--branches" } else { "--remotes=origin" };
+        let mut words = vec!["rev-list", "--ignore-missing", "--max-count=1", commit, "--not", branches, "--tags"];
+        words.extend(ids.iter().map(String::as_str));
+        // nothing is left of its history without all that is told
+        self.git_line(&words).is_some_and(|left| left.is_empty())
     }
 
     /// The commit of a branch, and whether the origin has the branch. The one that this run is on is where the run is.

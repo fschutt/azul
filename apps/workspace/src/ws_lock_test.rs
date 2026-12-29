@@ -249,6 +249,23 @@ fn the_person_finds_his_place_and_what_he_typed() {
     assert!(ws.login.locked.is_none() && ws.sheet == Sheet::None && ws.drafts.server_name.is_empty());
 }
 
+/// The field with a pasted key loses the keyboard when the window locks, and hands in its text once more. The fields of the page that signs in are
+/// typed into as before.
+#[test]
+fn a_field_that_hands_in_its_text_after_the_lock_brings_no_secret_back() {
+    let (_mac, _home, mut ws, _id) = signed_in("lock-late-field");
+    assert!(ws.takes_text_of(&Field::KeyText));
+    assert!(ws.person_left(Why::Away));
+    for late in [Field::KeyText, Field::TeamCode, Field::MoveKey, Field::ServerName] {
+        assert!(!ws.takes_text_of(&late), "{late:?}");
+    }
+    for his in [Field::RecoveryCode, Field::RecoveryPath, Field::LocalPassword] {
+        assert!(ws.takes_text_of(&his), "{his:?}");
+    }
+    login(&mut ws, LoginAct::LogIn);
+    assert!(ws.takes_text_of(&Field::KeyText));
+}
+
 #[test]
 fn no_secret_stays_in_the_memory_of_a_locked_window() {
     let (_mac, _home, mut ws, _id) = signed_in("lock-secrets");

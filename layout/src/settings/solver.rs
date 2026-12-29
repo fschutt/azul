@@ -10,7 +10,7 @@
 //! The variables of the groups are named in this file only; the code that uses a setting reads a
 //! plain field.
 
-use azul_css::env::EnvSource;
+use azul_css::{env::EnvSource, limits::ContentLimits};
 
 /// What a patched display-list build does with the cached run of a box that MOVED since the list
 /// was built (`DisplayListGenerator::try_copy_cached_run` says why a translated copy is not the
@@ -59,6 +59,9 @@ pub enum DenseTextMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct SolverSettings {
+    /// How much of the document is laid out and drawn (tables, long words). No variable: a page
+    /// must not get more because of the environment the program runs in.
+    pub limits: ContentLimits,
     /// Patch the display list that is kept: the runs of the boxes that neither reflowed, nor
     /// changed size, nor moved are copied from it and only the rest is painted. Off
     /// (`AZ_NO_DL_PATCH`): every pass paints every box. Both ways build the same list; the
@@ -100,6 +103,7 @@ pub struct SolverSettings {
 impl Default for SolverSettings {
     fn default() -> Self {
         Self {
+            limits: ContentLimits::standard(),
             patching: true,
             moved_runs: MovedRunPolicy::TweenFramesTranslate,
             skip: false,
@@ -124,6 +128,7 @@ impl SolverSettings {
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         Self {
+            limits: ContentLimits::standard(),
             patching: !env.is_set("AZ_NO_DL_PATCH"),
             moved_runs: match env.var("AZ_DL_TRANSLATE_MOVED_RUNS").as_deref() {
                 Some("1") => MovedRunPolicy::AlwaysTranslate,

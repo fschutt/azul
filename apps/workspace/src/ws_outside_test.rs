@@ -62,8 +62,9 @@ fn set_on(host: &str) -> Value {
 fn a_password_is_sent_once_and_only_when_one_is_typed() {
     let mut st = opened(&SampleSite::new(1_800_000_000, false));
     assert_eq!(st.text(OutField::Host), "smtp.example.org");
+    st.set(OutField::Port, "465");
     let (words, password) = words_of(update(&mut st, OutAct::Save, true).unwrap());
-    assert_eq!(words, ["set", "--host=smtp.example.org", "--port=587", "--from=shop@example.org", "--per-hour=200", "--previews=hold", "--user=shop@example.org", "--keep-password"]);
+    assert_eq!(words, ["set", "--host=smtp.example.org", "--port=465", "--user=shop@example.org", "--keep-password"]);
     assert_eq!(password, None);
     st.set(OutField::Password, "geheim");
     assert!(!format!("{st:?}").contains("geheim"));
@@ -91,6 +92,25 @@ fn the_mails_of_the_previews_go_out_only_when_the_switch_is_on_and_saved() {
     assert!(matches!(st.held.as_ref().unwrap().one(), Some(Stand::Set(server)) if server.previews == Previews::Send));
     assert!(update(&mut st, OutAct::Previews, true).unwrap().is_none());
     assert_eq!(st.previews(), Previews::Hold);
+}
+
+/// The form was read before another person turned the mails of the previews on. Saving another number here must not turn them off again, and it says nothing of a
+/// mail server that nobody changed here.
+#[test]
+fn only_what_was_changed_here_goes_to_the_servers() {
+    let backend = SampleSite::new(1_800_000_000, false);
+    let mut st = opened(&backend);
+    let theirs = OutCall::Set(vec!["set".to_string(), "--previews=send".to_string()], None);
+    assert!(matches!(run(&backend, &main_only(), HOST, theirs).end, End::Changed(_)));
+    st.set(OutField::PerHour, "30");
+    let call = update(&mut st, OutAct::Save, true).unwrap();
+    assert_eq!(words_of(call.clone()), (vec!["set".to_string(), "--per-hour=30".to_string()], None));
+    assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call.unwrap())), None);
+    assert!(matches!(st.held.as_ref().unwrap().one(), Some(Stand::Set(server)) if (server.previews, server.per_hour) == (Previews::Send, 30)));
+    // Servers that differ get everything, so that they are the same afterwards.
+    let two = Two(|_, at| Ok(set_on(if at == 0 { "new.example.org" } else { "old.example.org" })));
+    let (words, _) = words_of(update(&mut opened(&two), OutAct::Save, true).unwrap());
+    assert_eq!(words, ["set", "--from=shop@example.org", "--per-hour=200", "--previews=hold", "--host=new.example.org", "--port=587", "--user=u", "--keep-password"]);
 }
 
 #[test]

@@ -8,6 +8,8 @@ use super::*;
 use crate::fixtures::{authored, PROGRAM};
 
 const LOGIN: &str = "/wp-login.php";
+/// More parts than a query is looked through for.
+const MANY: usize = 300;
 
 fn a_minute(count: u64) -> Option<sitemeta_run::Rate> {
     Some(sitemeta_run::Rate { count, per_seconds: 60 })
@@ -25,13 +27,17 @@ fn rules(limits: Vec<LimitRule>) -> Rules {
     Rules::of(&meta)
 }
 
+fn called<'a>(method: &'a str, path: &'a str, query: Option<&'a str>, instead: Option<&'a str>, address: Option<IpAddr>) -> Call<'a> {
+    Call { what: edge::Call { method, instead, path, query }, address }
+}
+
 fn ip(text: &str) -> Option<IpAddr> {
     Some(text.parse().unwrap())
 }
 
 /// The seconds that a request at the second `at_s` has to wait, 0 when it goes on; a line for the log goes to `log`.
 fn wait_logged(asked: &Asked, rules: &Rules, (method, path): (&str, &str), address: Option<IpAddr>, at_s: u64, log: &mut Vec<String>) -> u64 {
-    match asked.may(rules, At::Door, &Call { method, path, address }, at_s * 1_000, &mut |line| log.push(line)) {
+    match asked.may(rules, At::Door, &called(method, path, None, None, address), at_s * 1_000, &mut |line| log.push(line)) {
         May::Pass(_) => 0,
         May::Wait(wait) => wait,
     }
@@ -74,6 +80,34 @@ fn another_spelling_of_a_limited_path_is_that_path() {
     assert!(rules.limits(At::Door, "POST", "/index.php/news/login").is_empty() && rules.limits(At::Door, "POST", "/loginx").is_empty());
 }
 
+/// Passwords are tried where nobody counts: an app that has its path in the query, one that takes a `GET` for a `POST`, one that does not look at capitals.
+#[test]
+fn a_try_at_a_password_is_counted_however_the_app_is_told_its_path_and_method() {
+    let front = LimitRule { pattern: "/user/login".to_string(), ..login() };
+    let many = "a=1&".repeat(MANY) + "q=user/login";
+    let rules = rules(vec![front]);
+    let goes = |asked: &Asked, method: &str, path: &str, query: Option<&str>, instead: Option<&str>| match asked.may(&rules, At::Door, &called(method, path, query, instead, ip("203.0.113.7")), 0, &mut |_| {}) {
+        May::Pass(_) => true,
+        May::Wait(_) => false,
+    };
+    for (method, path, query, instead) in [
+        ("POST", "/", Some("q=user/login"), None),
+        ("POST", "/index.php", Some("x=1&q=%2Fuser%2flogin&y"), None),
+        ("POST", "/", Some("/user/login/"), None),
+        ("POST", "/node", Some(many.as_str()), None),
+        ("POST", "/User/Login", None, None),
+        ("GET", "/user/login", Some("%5Fmethod=post"), None),
+        ("GET", "/user/login", None, Some("POST")),
+    ] {
+        let asked = Asked::default();
+        for _ in 0..5 {
+            assert!(goes(&asked, "POST", "/user/login", None, None));
+        }
+        assert!(!goes(&asked, method, path, query, instead), "{method} {path} {query:?} {instead:?}");
+        assert!(goes(&asked, "POST", "/", Some("q=node/5&_method=PUT"), None) && goes(&asked, "GET", "/", Some("q=user/login"), None), "another form, and a look at the page");
+    }
+}
+
 #[test]
 fn an_ipv6_visitor_is_his_network_and_the_unknown_ones_are_one() {
     let (asked, rules) = (Asked::default(), rules(vec![login()]));
@@ -100,7 +134,7 @@ fn what_costs_nothing_takes_no_place() {
     let (asked, rules) = (Asked::default(), rules(vec![rule, login()]));
     for number in 0..40_000_u32 {
         let address = ip(&format!("2001:db8:1:{:x}::1", number));
-        let May::Pass(counted) = asked.may(&rules, At::App, &Call { method: "GET", path: "/uploads/a.png", address }, 0, &mut |_| {}) else { panic!("{number} is under the limit") };
+        let May::Pass(counted) = asked.may(&rules, At::App, &called("GET", "/uploads/a.png", None, None, address), 0, &mut |_| {}) else { panic!("{number} is under the limit") };
         asked.give_back(&counted);
     }
     for _ in 0..5 {
@@ -154,7 +188,7 @@ fn every_rule_about_a_path_counts() {
 fn a_request_that_cost_nothing_is_taken_out_again() {
     let rule = LimitRule { pattern: "/*".to_string(), method: None, per_address: a_minute(2), per_site: a_minute(100), app_only: true };
     let (asked, rules) = (Asked::default(), rules(vec![rule]));
-    let may = |at: At| asked.may(&rules, at, &Call { method: "GET", path: "/a", address: ip("203.0.113.7") }, asked.now_ms(), &mut |_| {});
+    let may = |at: At| asked.may(&rules, at, &called("GET", "/a", None, None, ip("203.0.113.7")), asked.now_ms(), &mut |_| {});
     for _ in 0..10 {
         let May::Pass(counted) = may(At::App) else { panic!("it is under the limit") };
         asked.give_back(&counted);

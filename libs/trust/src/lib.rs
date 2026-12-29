@@ -202,12 +202,27 @@ pub fn trust_of_this_person() -> Result<TrustPems, String> {
 
 /// [`trust_of_this_person`], and what tells whether it would say the same now: for a program that runs for months.
 pub fn stamped_trust_of_this_person() -> (Result<TrustPems, String>, Stamp) {
+    match said_by_this_person() {
+        Ok((var, home)) => stamped_trust(var.as_deref(), home.as_deref()),
+        Err(why) => (Err(format!("{CONFIG_VAR}: {why}; every TLS connection is refused until it is fixed")), Stamp::default()),
+    }
+}
+
+/// [`config_path`] of the person this process runs as. `None` too when the variable is no text.
+#[must_use]
+pub fn config_path_of_this_person() -> Option<PathBuf> {
+    let (var, home) = said_by_this_person().ok()?;
+    config_path(var.as_deref(), home.as_deref())
+}
+
+/// `$AZLIN_CONFIG`, when it is set, and the home folder.
+fn said_by_this_person() -> Result<(Option<String>, Option<PathBuf>), std::env::VarError> {
     let var = match std::env::var(CONFIG_VAR) {
         Ok(var) => Some(var),
         Err(std::env::VarError::NotPresent) => None,
-        Err(why) => return (Err(format!("{CONFIG_VAR}: {why}; every TLS connection is refused until it is fixed")), Stamp::default()),
+        Err(why) => return Err(why),
     };
-    stamped_trust(var.as_deref(), std::env::home_dir().as_deref())
+    Ok((var, std::env::home_dir()))
 }
 
 // ---------------------------------------------------------------------------

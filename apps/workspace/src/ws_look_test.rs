@@ -47,3 +47,14 @@ fn how_long_ago_is_said_in_the_unit_that_reads_best() {
     assert_eq!(ago_seconds(3 * 86_400), "3 days ago");
     assert_eq!(ago_seconds(36 * 3600), "a day ago");
 }
+
+/// The button beside a field stands level with the line to type into, not in the middle of the label and the line.
+#[test]
+fn a_row_with_a_labelled_field_ends_at_the_foot() {
+    let _words = crate::l10n::in_english();
+    let app = RefAny::new(());
+    let add = || button(&app, "azworkspace-domain-add", "a-button", Act::AddDomain);
+    let typed = field(&app, Field::Domain, "", "azworkspace-domain-field", "azworkspace-domain-placeholder", "a-field", "");
+    assert_eq!(level_of(&[typed, add()]), "flex-end");
+    assert_eq!(level_of(&[plain("a text"), add()]), "center");
+}

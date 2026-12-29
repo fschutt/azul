@@ -59,7 +59,7 @@ use crate::{
     git_repo::{
         self, chip_text, filter_branches, short_id, Branch, Changes, RepoInfo, Stamp, Standing, SwitchPlan,
     },
-    git_start::{self, may_start, NoGit, Words},
+    git_start::{self, may_start, NoGit, Start, Words},
     hot_row, look, rank, ui_add_drive::everywhere, ui_command_bar, ui_find, with_state,
     DriveState,
 };
@@ -130,8 +130,8 @@ pub(crate) struct Switcher {
 /// What follows the close of the switcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AfterClose {
-    /// This line of ours in the shell: the switch.
-    Run(String),
+    /// git with these words: the switch.
+    Git(Vec<String>),
     /// The changes, as `/status` shows them.
     ShowStatus,
 }
@@ -220,7 +220,7 @@ enum GitJob {
     /// How the folder stands (`/status`); `sync` is what is known of its sync already.
     Status { dir: PathBuf, sync: Option<String> },
     /// Whether the shell may run `line`, which starts git.
-    Start { dir: PathBuf, synced: Vec<PathBuf>, line: String, words: Words },
+    Start { dir: PathBuf, synced: Vec<PathBuf>, start: Start },
 }
 
 /// What a job found.
@@ -257,7 +257,7 @@ enum GitDone {
     },
     MayStart {
         dir: PathBuf,
-        line: String,
+        start: Start,
         result: Result<(), NoGit>,
     },
 }
@@ -339,10 +339,10 @@ extern "C" fn git_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
             dir,
             sync,
         },
-        GitJob::Start { dir, synced, line, words } => GitDone::MayStart {
-            result: may_start(&dir, &synced, &line, words),
+        GitJob::Start { dir, synced, start } => GitDone::MayStart {
+            result: start.may_begin(&dir, &synced),
             dir,
-            line,
+            start,
         },
     };
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
@@ -415,8 +415,8 @@ extern "C" fn on_git_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             let answer = standing_text(sync, &result);
             ui_command_bar::show_answer(s, "/status", dir, &answer);
         }
-        GitDone::MayStart { dir, line, result } => match result {
-            Ok(()) => ui_command_bar::start_line(&mut info, &handle, s, &line, dir),
+        GitDone::MayStart { dir, start, result } => match result {
+            Ok(()) => ui_command_bar::begin(&mut info, &handle, s, start, dir),
             Err(why) => ui_command_bar::say(s, why.text()),
         },
     }
@@ -461,10 +461,10 @@ pub(crate) fn request_status(info: &mut CallbackInfo, app: &RefAny, s: &mut Driv
     spawn(info, app, GitJob::Status { dir, sync });
 }
 
-/// The shell gets `line`, which starts git, as soon as a look at `dir` had no objection.
-pub(crate) fn request_start(info: &mut CallbackInfo, app: &RefAny, s: &DriveState, dir: PathBuf, line: &str, words: Words) {
+/// Begins `start`, which starts git, as soon as a look at `dir` had no objection.
+pub(crate) fn request_start(info: &mut CallbackInfo, app: &RefAny, s: &DriveState, dir: PathBuf, start: Start) {
     let synced = git_start::synced_folders(&s.settings.synced);
-    spawn(info, app, GitJob::Start { dir, synced, line: line.to_string(), words });
+    spawn(info, app, GitJob::Start { dir, synced, start });
 }
 
 /// The answer to `/status`: the sync of the folder, the sentences of the chip, and the changed files as git writes them.
@@ -1035,7 +1035,7 @@ fn planned(
     );
     match result {
         Ok(SwitchPlan::Clean) => {
-            s.git.switcher.after_close = Some(AfterClose::Run(switch_line(&branch)));
+            s.git.switcher.after_close = Some(AfterClose::Git(switch_to(&branch)));
             if !close_from_inside(info, s) {
                 // No dialog to close (it was closed meanwhile): the switch runs from here.
                 s.git.switcher.open = false;
@@ -1051,14 +1051,12 @@ fn planned(
     }
 }
 
-/// The command line of a switch: `git ... switch --quiet <branch>`, the name quoted for the shell (a
-/// branch name may hold `$`, `;` or quotes). It runs after [`may_start`] had no objection to the
-/// folder. Submodules stay as they are: a git that goes into one obeys the settings there.
-fn switch_line(branch: &str) -> String {
-    format!(
-        "{IN_A_TERMINAL} switch --quiet --no-recurse-submodules {}",
-        crate::command_line::shell_quote(branch, crate::command_line::Platform::this())
-    )
+/// The words after `git` for a switch: `... switch --quiet <branch>`. It runs after [`may_start`] had no objection to the folder and
+/// [`git_repo::plan_switch`] none to the name. Whoever wrote the repository chose the name of the branch, and it may hold `$`, `;`, `%` or quotes. So it
+/// is one argument of git, and no shell reads it. Submodules stay as they are: a git that goes into one obeys the settings there.
+pub(crate) fn switch_to(branch: &str) -> Vec<String> {
+    let before = IN_A_TERMINAL.split_whitespace().skip(1);
+    before.chain(["switch", "--quiet", "--no-recurse-submodules", branch]).map(str::to_string).collect()
 }
 
 /// Closes the switcher from a control inside it or a job's answer: the dialog's close event
@@ -1102,7 +1100,7 @@ extern "C" fn on_switcher_closed(
 /// Does what waited for the close of the switcher.
 fn go_on(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, after: AfterClose) {
     match after {
-        AfterClose::Run(line) => ui_command_bar::run_line(info, app, s, &line, Words::Ours),
+        AfterClose::Git(words) => ui_command_bar::run_git(info, app, s, words),
         AfterClose::ShowStatus => request_status(info, app, s),
     }
 }
@@ -1128,7 +1126,7 @@ struct AnswerRef {
 fn confirm_view(
     app: &RefAny,
     branch: &str,
-    plan: Option<&Result<SwitchPlan, String>>,
+    plan: Option<&Result<SwitchPlan, NoPlan>>,
 ) -> Dom {
     let changes = |changed: usize, untracked: usize| {
         t_args(
@@ -1274,7 +1272,7 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     everywhere(with_state(&mut app, &mut info, |info, _app, s| match answer {
         Answer::Carry(branch) => {
-            s.git.switcher.after_close = Some(AfterClose::Run(switch_line(&branch)));
+            s.git.switcher.after_close = Some(AfterClose::Git(switch_to(&branch)));
             close_from_inside(info, s);
         }
         Answer::ShowChanges => {

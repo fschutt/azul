@@ -262,8 +262,9 @@ fn a_running_program_ends_when_its_value_goes() {
 #[test]
 fn a_program_that_is_left_says_how_it_ended() {
     let (say, ended) = std::sync::mpsc::channel();
-    child(&["code", "3"], LONG).leave(move |end| say.send(end).unwrap()).unwrap();
+    let number = child(&["code", "3"], LONG).leave(move |end| say.send(end).unwrap()).unwrap();
     assert_eq!(ended.recv_timeout(Duration::from_secs(30)), Ok(End::Code(3)));
+    assert!(goes(number));
 }
 
 #[test]

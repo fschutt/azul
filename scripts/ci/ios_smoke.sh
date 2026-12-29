@@ -209,9 +209,9 @@ PY
     wait_args=()
     [ "$alive_after" != "1" ] && wait_args=(--wait 20)
     crash_app=""; crash_other=""; crash_extra="{}"
-    if reports="$(python3 "$(dirname "$0")/crash_reports.py" --exe "$exe" --id "$bid" --since "$marker" --out "$dir" --shell \
+    if reports="$(python3 "$(dirname "$0")/crash_reports.py" --exe "$exe" --id "$bid" --since "$marker" --out "$dir" --lines \
          ${wait_args[@]+"${wait_args[@]}"} "$HOME/Library/Logs/DiagnosticReports" "/Library/Logs/DiagnosticReports")"; then
-      eval "$reports"
+      { IFS= read -r crash_app; IFS= read -r crash_other; IFS= read -r crash_extra; } <<< "$reports"
     else
       echo "crash_reports.py failed: the host's reports were not read"
       [ -z "$fatal" ] && fatal="crash_reports.py failed: the host's reports were not read"

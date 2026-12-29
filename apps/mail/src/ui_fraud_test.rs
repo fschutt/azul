@@ -232,6 +232,8 @@ fn a_mail_that_cannot_be_read_and_an_account_in_the_encrypted_part_are_said() {
     assert_eq!(said("inbox", Inside::Nothing, Some(&nobody)), [NotChecked::NoSender]);
     let long = Look { extent: html::Extent::Part, named: Default::default(), ..look };
     assert_eq!(said("inbox", Inside::Nothing, Some(&long)), [NotChecked::TextNotRead]);
+    let with_a_mail = Look { extent: html::Extent::Whole, attached: Attached::Mail, ..long };
+    assert_eq!(said("inbox", Inside::Nothing, Some(&with_a_mail)), [NotChecked::AttachedMail]);
 }
 
 #[test]

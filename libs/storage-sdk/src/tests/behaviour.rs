@@ -492,6 +492,8 @@ fn a_started_folder_passes_until_it_is_stopped_and_pause_holds_it_back() {
     folder.resume();
     assert!(wait_for(|| arrives(&phone, &phone_local, "second.txt")), "a resumed folder sends it");
 
+    // The pass that sent it may still run. A pass that `stop` cuts leaves a folder that needs attention.
+    assert!(wait_for(|| folder.status().state == SyncFolderState::Idle), "{:?}", folder.status());
     folder.stop();
     assert_eq!(folder.status().state, SyncFolderState::Stopped);
     fs::write(local.join("third.txt"), "3").unwrap();
@@ -574,4 +576,13 @@ fn two_folders_keep_their_state_apart() {
     let states = fs::read_dir(root.path().join("state")).unwrap();
     let states = states.filter(|e| !e.as_ref().unwrap().file_name().to_string_lossy().starts_with('.')).count();
     assert_eq!(states, 2, "one state folder each");
+}
+
+/// N363: the look at the file failed, and the error sounded as if the file was still held.
+#[test]
+fn a_held_file_that_was_taken_in_is_said_to_be_in_the_space() {
+    let offline = crate::SyncError::new(SyncErrorKind::Transport, "no network");
+    let said = crate::space::taken_in("in/a (2).txt", &offline);
+    assert_eq!(said.kind, SyncErrorKind::Transport);
+    assert_eq!(said.message.as_str(), "The file is in the space, at \"in/a (2).txt\". It cannot be shown now: no network");
 }

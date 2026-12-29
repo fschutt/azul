@@ -7,7 +7,7 @@
 
 The functions that make a safe folder: `own_folder::cache` and `NewFolder` in azul-layout, `Scratch` in azlin-storage, `tempfile` in azctl.
 A place that is right stands with its reason in temp_names_left.txt: `files | rule | words or * | reason`. The words are a part of the place's
-own line or of the two lines after it. A row that fits no place makes the gate red, so the list ends when the last place is mended.
+own line or of the two lines after it. A row that fits no place makes the gate red, so the list ends when the last place is fixed.
 
 Ends: 0 nothing found, 1 places found or a row too many, 3 it could not judge (no files, or a rule that finds nothing). 3 is not green.
 """
@@ -27,7 +27,7 @@ ASK = re.compile(r"\benv\s*::\s*(?:\{[^}]*\b)?temp_dir\b|\bfile\s*::\s*temp_dir\
 PATH = re.compile(r"(?<![\w.}/])/(?:tmp|var/tmp|dev/shm)\b")
 TEST_TOO = re.compile(r"#\[cfg\(all\(test\b[^\]\n]*\]")
 # tests, and programs that nobody but a developer of this repository starts
-NOT_SHIPPED = re.compile(r"_tests?\.rs$|(^|/)tests?(\.rs$|/)|(^|/)(benches|examples|testdata|testing|testbeds|fuzz)(/|\.rs$)|/(testutil|testdir)\.rs$|^doc/|^libs/(azci/regress|azci-tools|workspace-testbeds)/")
+NOT_SHIPPED = re.compile(r"_tests?\.rs$|(^|/)tests?(\.rs$|/)|(^|/)(benches|examples|testdata|testing|testbeds|fuzz)(/|\.rs$)|/(testutil|testdir)\.rs$|^doc/|^libs/(azci/regress|azci-tools|srcgate|workspace-testbeds)/")
 
 CASES = [
     ('let d = std::env::temp_dir().join("az-cache");', ["name-in-temp"]),

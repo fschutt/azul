@@ -121,10 +121,10 @@ fn the_other_files_of_the_env_family_copies_of_source_files_and_key_files_are_se
 
 #[test]
 fn what_no_visitor_gets_is_told_by_its_address() {
-    for path in ["/.env", "/.env.production", "/.env.example", "/a/.env.local", "/.env/", "/.git/config", "/.GIT/HEAD", "/.svn/entries", "/.htaccess", "/a/.htpasswd", "/config.inc", "/CONFIG.INC", "/config.inc/x", "/a.phps", "/index.php.bak", "/index.php~", "/.index.php.swp", "/k.p12"] {
+    for path in ["/.env", "/.env.production", "/.env.example", "/a/.env.local", "/.env/", "/.git/config", "/.GIT/HEAD", "/.svn/entries", "/.htaccess", "/a/.htpasswd", "/config.inc", "/CONFIG.INC", "/config.inc/x", "/a.phps", "/index.php.bak", "/index.php~", "/.index.php.swp", "/k.p12", "/lib/htpasswd", "/lib/HTPASSWD.txt", "/htpasswd.bak", "/htpasswd_2", "/users.htpasswd", "/lib/_htaccess", "/_htaccess.txt", "/_htpasswd", "/lib/php.ini.old"] {
         assert!(never_sent(path), "{path}");
     }
-    for path in ["/", "/index.php", "/.well-known/acme-challenge/x", "/environment", "/.environment", "/user/project.git/info/refs", "/a.html", "/increase", "/inc/a.css", "/lib/cacerts.pem", "/\u{fc}\u{fc}/a"] {
+    for path in ["/", "/index.php", "/.well-known/acme-challenge/x", "/environment", "/.environment", "/user/project.git/info/refs", "/a.html", "/increase", "/inc/a.css", "/lib/cacerts.pem", "/\u{fc}\u{fc}/a", "/htpasswd/", "/htpasswd-generator", "/tools/htpasswd.php", "/htpasswd.html", "/htaccess", "/get/htaccess.txt", "/_html/a.css"] {
         assert!(!never_sent(path), "{path}");
     }
 }

@@ -78,7 +78,7 @@ fn open_requests_are_capped_one_per_machine_and_mirrored_into_files() {
     assert!(server.add_request(asking(&server, "one-too-many"), None, None, None).unwrap_err().contains("the most"));
     assert_eq!(server.waiting().len(), MAX_REQUESTS);
     // a second machine with an open name is refused, the first request stays
-    let again = server.take("m3").unwrap();
+    let again = server.take("m3", Which::Named).unwrap();
     assert!(!server.home.requests_dir().join("m3.json").exists());
     let taken = server.add_request(asking(&server, "m4"), None, None, None).unwrap_err();
     assert!(taken.contains("\"m4\" is open"), "{taken}");

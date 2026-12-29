@@ -54,7 +54,7 @@ fn not_approved(repo: &str) -> Refused {
 
 fn take(base: &Path, repo: &Path, sha: &str) -> Result<Place, String> {
     // not zero: a test beside this one that starts a program has the open lock of the last place until its exec
-    Place::take(base, repo, REPO, sha, "build", Duration::from_secs(20), &|| false, &mut |_| {})
+    Place::take(base, repo, REPO, sha, History::OneCommit, "build", Duration::from_secs(20), &|| false, &mut |_| {})
 }
 
 #[test]
@@ -133,6 +133,24 @@ fn a_place_goes_to_the_next_commit_and_keeps_only_what_a_build_tool_marked() {
     assert!(take(&base, &repo, &"0".repeat(40)).is_err());
 }
 
+/// Every object in the clone of the person could be read in a place: the branch of an offer, say, that nobody was to see yet.
+#[test]
+fn a_job_in_its_place_finds_its_commit_and_no_other_branch_of_the_clone() {
+    let base = folder("branches");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    in_git(&repo, &["checkout", "-q", "-b", "offer"]);
+    fs::write(repo.join("src/offer"), "the price for acme").unwrap();
+    let offer = commit(&repo);
+    let price = in_git(&repo, &["rev-parse", "offer:src/offer"]);
+    let place = take(&base, &repo, &sha).unwrap();
+    let has = |id: &str| git::out_in(&place.dir, &["cat-file", "-e", id]).is_ok();
+    assert_eq!([has(&sha), has(&offer), has(price.trim())], [true, false, false]);
+    // what the box of the job shows beside the place
+    assert!(place.repository().unwrap().starts_with(base.join(own_commit::COMMITS)));
+    assert_eq!(fs::read_to_string(place.dir.join(".git/objects/info/alternates")).unwrap().trim(), place.repository().unwrap().join("objects").to_str().unwrap());
+}
+
 #[test]
 fn a_place_holds_one_job_and_the_next_one_says_that_it_waits() {
     let base = folder("turns");
@@ -140,11 +158,11 @@ fn a_place_holds_one_job_and_the_next_one_says_that_it_waits() {
     let sha = head_of(&repo).unwrap();
     let held = take(&base, &repo, &sha).unwrap();
     let mut said = Vec::new();
-    let why = Place::take(&base, &repo, REPO, &sha, "build", Duration::ZERO, &|| false, &mut |line| said.push(line.to_string())).unwrap_err();
+    let why = Place::take(&base, &repo, REPO, &sha, History::OneCommit, "build", Duration::ZERO, &|| false, &mut |line| said.push(line.to_string())).unwrap_err();
     assert!(why.contains("not free"), "{why}");
     assert!(said.iter().any(|line| line.contains("waits")), "{said:?}");
     // another name is another place
-    let other = Place::take(&base, &repo, REPO, &sha, "gates", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+    let other = Place::take(&base, &repo, REPO, &sha, History::OneCommit, "gates", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
     assert_ne!(other.dir, held.dir);
     drop(held);
     assert!(take(&base, &repo, &sha).is_ok());
@@ -281,7 +299,7 @@ fn places_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_runs() {
     let base = folder("limit");
     let repo = repository(&base);
     let sha = head_of(&repo).unwrap();
-    let named = |name: &str| Place::take(&base, &repo, REPO, &sha, name, Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+    let named = |name: &str| Place::take(&base, &repo, REPO, &sha, History::OneCommit, name, Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
     let fill = |place: &Place, bytes: usize| {
         fs::create_dir_all(place.dir.join("target/debug")).unwrap();
         fs::write(place.dir.join("target/CACHEDIR.TAG"), "x").unwrap();
@@ -488,7 +506,7 @@ fn a_job_that_is_cancelled_while_it_waits_for_its_place_ends() {
     let repo = repository(&base);
     let sha = head_of(&repo).unwrap();
     let _held = take(&base, &repo, &sha).unwrap();
-    let why = Place::take(&base, &repo, REPO, &sha, "build", Duration::from_secs(600), &|| true, &mut |_| {}).unwrap_err();
+    let why = Place::take(&base, &repo, REPO, &sha, History::OneCommit, "build", Duration::from_secs(600), &|| true, &mut |_| {}).unwrap_err();
     assert!(why.contains("cancelled"), "{why}");
 }
 
@@ -793,7 +811,7 @@ fn what_a_job_leaves_in_its_place_counts_and_what_cannot_be_counted_goes() {
     let base = folder("counted");
     let repo = repository(&base);
     let sha = head_of(&repo).unwrap();
-    let named = |name: &str| Place::take(&base, &repo, REPO, &sha, name, Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+    let named = |name: &str| Place::take(&base, &repo, REPO, &sha, History::OneCommit, name, Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
     let (old, own) = (named("old"), named("own"));
     let (old_dir, own_dir, places) = (old.dir.clone(), own.dir.clone(), base.join(PLACES));
     fs::write(old_dir.join("left"), vec![0u8; 5000]).unwrap();
@@ -977,7 +995,7 @@ fn no_git_of_this_machine_reads_the_settings_that_a_job_left() {
     // the look at the size of all places, the room for another job, and the next job of the place
     assert!(matches!(all_places(&base.join(PLACES))[..], [(_, _, Held { bytes: 3.., files: 3.., below: Below::Open })]));
     let _ = room_line(&base);
-    let other = Place::take(&base, &repo, REPO, &sha, "other", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+    let other = Place::take(&base, &repo, REPO, &sha, History::OneCommit, "other", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
     let _ = make_room(&base.join(PLACES), &other.dir, 0, Short::OF_NOTHING);
     let again = take(&base, &repo, &sha).unwrap();
     assert_eq!(again.dir, dir);

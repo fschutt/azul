@@ -390,6 +390,11 @@ impl BuilderDocument {
         }
     }
 
+    /// Whether something is in it or in its history.
+    fn has_work(&self) -> bool {
+        self.to_file_json() != Self::new().to_file_json() || !self.undo.is_empty() || !self.redo.is_empty()
+    }
+
     /// A document holding what the window shows right now, so the first edit
     /// does not wipe an app's UI. uids are assigned in DFS order from the
     /// `<body>` (uid 0), so importing an unchanged DOM twice yields the same
@@ -1025,9 +1030,14 @@ impl BuilderSession {
     #[must_use]
     pub(super) fn would_lose_its_document(&self, new: &BuilderDocument) -> bool {
         self.doc.as_ref().is_some_and(|doc| {
-            let here = doc.to_file_json();
-            here != new.to_file_json() && (here != BuilderDocument::new().to_file_json() || !doc.undo.is_empty() || !doc.redo.is_empty())
+            doc.to_file_json() != new.to_file_json() && doc.has_work()
         })
+    }
+
+    /// Whether something is in the window's document or in its history.
+    #[must_use]
+    pub(super) fn has_work_in_its_document(&self) -> bool {
+        self.doc.as_ref().is_some_and(BuilderDocument::has_work)
     }
 
     /// The document — or, before the first edit, what the first edit would

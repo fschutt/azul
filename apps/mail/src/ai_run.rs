@@ -18,7 +18,7 @@
 //! A mail whose file cannot be read (a big attachment of an Azlin account is fetched on demand) is skipped, and the
 //! pass stops before it so that the next pass looks at it again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use azul_localai::{
     ask::Classifier,
@@ -48,14 +48,34 @@ pub const VERDICTS_FILE: &str = "ai-verdicts.tsv";
 pub const APPLIED_FILE: &str = "ai-applied.jsonl";
 /// The mails the model takes for a fraud, by their own bytes: one sign among others ([`crate::phish::Look::add_model`]).
 pub const SUSPECTS_FILE: &str = "ai-suspects.json";
-/// The most of them that are kept.
+/// The most of them that are kept: a new one takes the place of the oldest.
 const MOST_SUSPECTS: usize = 5_000;
 
 /// What [`SUSPECTS_FILE`] holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Suspects {
-    /// The mails by their own bytes ([`crate::vouch::identity`]).
-    pub mails: BTreeSet<String>,
+    /// The mails by their own bytes ([`crate::vouch::identity`]), the oldest first.
+    pub mails: Vec<String>,
+}
+
+/// What became of the list of suspects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    Added,
+    WasThere,
+}
+
+impl Suspects {
+    /// Adds a mail. Once there are `most`, the oldest goes: the newest mail is the one that the person reads.
+    fn add(&mut self, mail: String, most: usize) -> Listed {
+        if self.mails.contains(&mail) {
+            return Listed::WasThere;
+        }
+        self.mails.push(mail);
+        let too_many = self.mails.len().saturating_sub(most);
+        self.mails.drain(..too_many);
+        Listed::Added
+    }
 }
 
 impl kept::Contents for Suspects {
@@ -337,7 +357,7 @@ pub fn apply(store: &MailStore, plan: &Plan, rules_hash: &str) -> Result<Outcome
     let mut outcome = Outcome { looked_at: plan.looked_at, suggested: plan.suggestions().len() as u64, ..Outcome::default() };
     let marks_suspects = plan.hits.values().flatten().any(|hit| matches!(hit.action, AiAction::Suspect));
     let mut suspects = if marks_suspects { suspects(store).or_empty().map_err(unusable)? } else { Suspects::default() };
-    let before = suspects.mails.len();
+    let mut listed = Listed::WasThere;
     let mut index = sync::read_index(store, FOLDER)?;
     let mut done: Vec<Applied> = Vec::new();
     for (uid, hits) in &plan.hits {
@@ -385,7 +405,10 @@ pub fn apply(store: &MailStore, plan: &Plan, rules_hash: &str) -> Result<Outcome
                     });
                 }
                 AiAction::Suspect => {
-                    suspects.mails.insert(crate::vouch::identity(&bytes));
+                    match suspects.add(crate::vouch::identity(&bytes), MOST_SUSPECTS) {
+                        Listed::Added => listed = Listed::Added,
+                        Listed::WasThere => {}
+                    }
                 }
                 AiAction::Folder { .. } | AiAction::Archive | AiAction::MarkRead => {}
             }
@@ -400,7 +423,7 @@ pub fn apply(store: &MailStore, plan: &Plan, rules_hash: &str) -> Result<Outcome
         store.put(&store::index_key(FOLDER), store::index_to_jsonl(&lines).as_bytes()).map_err(storage)?;
         record(store, &done)?;
     }
-    if suspects.mails.len() > before && before < MOST_SUSPECTS {
+    if listed == Listed::Added {
         kept::write(store, &suspects).map_err(|e| SyncError::Storage(e.to_string()))?;
     }
     State { uidvalidity: plan.uidvalidity, seen: plan.last, rules_hash: rules_hash.to_string(), ..State::default() }.write(store)?;

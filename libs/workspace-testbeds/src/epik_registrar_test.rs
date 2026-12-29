@@ -221,7 +221,7 @@ fn a_key_that_is_refused_buys_nothing() {
 
 #[test]
 fn a_bought_name_can_be_written_to_at_once() {
-    use azworkspace_core::{dns_writer::{DnsWriter, Wanted}, providers::{connect, ProviderWriter}};
+    use azworkspace_core::{cloudflare::InTheWay, dns_writer::{DnsWriter, Wanted}, providers::{connect, ProviderWriter}};
     let w = world();
     let registrar = registrar_on(&w, &w.net, Premium::Refused);
     let store = MemoryJournal::new();
@@ -229,6 +229,6 @@ fn a_bought_name_can_be_written_to_at_once() {
     assert!(matches!(registrar.buy(&confirmed, &Journal::new(&store), NOW), Buy::Registered(_)));
     let api = connect(ProviderId::Epik, &w.key, &w.sim.site(), &w.net, &w.pace, Limits::default()).unwrap();
     let wanted = Wanted::page(NAME, "docs", &["203.0.113.9".to_string()]);
-    let report = ProviderWriter { api: &*api, replace_conflicts: false }.write(&wanted).unwrap();
+    let report = ProviderWriter { api: &*api, in_the_way: InTheWay::Leave }.write(&wanted).unwrap();
     assert_eq!(report.written.created.len(), wanted.records.len());
 }

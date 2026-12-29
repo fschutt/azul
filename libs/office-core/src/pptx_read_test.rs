@@ -137,3 +137,12 @@ fn flipped_and_cut_files_never_panic() {
     }
     assert!(read_ok > 0 && refused > 0, "some flips are harmless and some are refused: {read_ok} read, {refused} refused");
 }
+
+/// A presentation of a stranger names a colour of six bytes that are five letters.
+#[test]
+fn a_colour_with_a_letter_of_two_bytes_is_no_colour() {
+    assert_eq!(color_of("aé123"), None);
+    assert_eq!(color_of("#12é45"), None);
+    assert_eq!(color_of("12"), None);
+    assert_eq!(color_of("#0C0D0E80"), Some([0x0c, 0x0d, 0x0e]));
+}

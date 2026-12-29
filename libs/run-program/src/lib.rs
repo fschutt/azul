@@ -485,14 +485,14 @@ impl Run {
         running::start(self, sys::Life::OfTheValue)
     }
 
-    /// Starts a program that lives on without us, for example the browser with a page. It gets no input, its outputs are dropped, and no limit counts.
-    /// `ended` is called on a thread of its own when this program ends, also when what it opened goes on: `xdg-open` ends with the code 3 when there is
-    /// no browser.
+    /// Starts a program that lives on without us, for example the browser with a page, and gives its number. It gets no input, no limit counts, and its
+    /// outputs are dropped unless they go into a file ([`Output::File`]). `ended` is called on a thread of its own when this program ends, also when
+    /// what it opened goes on: `xdg-open` ends with the code 3 when there is no browser.
     ///
     /// # Errors
     ///
     /// It did not start.
-    pub fn leave(self, ended: impl FnOnce(End) + Send + 'static) -> Result<(), NotStarted> {
+    pub fn leave(self, ended: impl FnOnce(End) + Send + 'static) -> Result<u32, NotStarted> {
         running::leave(self, ended)
     }
 
@@ -531,8 +531,8 @@ impl Run {
             Around::Bare => {
                 // without it Windows does not find the libraries for random numbers and for the network
                 #[cfg(windows)]
-                if let Some(folder) = std::env::var_os("SystemRoot") {
-                    command.env("SystemRoot", folder);
+                {
+                    command.env("SystemRoot", windows_folder());
                 }
             }
             Around::Ours { without } => {
@@ -548,6 +548,12 @@ impl Run {
         }
         Ok((command, name))
     }
+}
+
+/// The folder of Windows itself, `C:\Windows`. Only an administrator writes there, so a program that starts in it finds no file of a stranger.
+#[must_use]
+pub fn windows_folder() -> PathBuf {
+    std::env::var_os("SystemRoot").map(PathBuf::from).filter(|folder| folder.is_absolute()).unwrap_or_else(|| PathBuf::from("C:\\Windows"))
 }
 
 /// What came of a run.

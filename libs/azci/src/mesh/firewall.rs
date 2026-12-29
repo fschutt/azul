@@ -343,7 +343,7 @@ impl<'a> Sys<'a> {
             return words.to_vec();
         }
         match self.os {
-            Os::Windows => elevated(words),
+            Os::Windows => BEHIND_THE_PROMPT.iter().map(ToString::to_string).collect(),
             _ => {
                 let mut wrapped = vec!["sudo".to_string()];
                 if !self.terminal {
@@ -360,6 +360,9 @@ impl<'a> Sys<'a> {
     fn run_privileged(&self, words: &[String]) -> Result<String, String> {
         let wrapped = self.privileged(words);
         let mut command = self.command(&wrapped);
+        if self.os == Os::Windows && !self.root {
+            command.envs(for_the_prompt(words));
+        }
         command.stdin(if self.terminal { Stdio::inherit() } else { Stdio::null() });
         match capture(&mut command, &wrapped) {
             Ok(said) => Ok(said),
@@ -384,7 +387,8 @@ impl<'a> Sys<'a> {
         self.ask(&words)
     }
 
-    fn powershell(&self, script: &str) -> Result<String, String> {
+    /// The script is a constant: no value can be written into it.
+    fn powershell(&self, script: &'static str) -> Result<String, String> {
         self.ask(&["powershell", "-NoProfile", "-Command", script])
     }
 }
@@ -412,17 +416,19 @@ fn capture(command: &mut Command, words: &[String]) -> Result<String, Failed> {
     }
 }
 
-/// The command behind a Windows prompt that asks to allow it, and gives back its exit code.
-pub fn elevated(words: &[String]) -> Vec<String> {
+/// Starts a program behind the Windows prompt that asks to allow it, and ends with its exit code. The text is always the same. The program and its
+/// words come in the variables of [`for_the_prompt`], so PowerShell reads nothing of them as code.
+static BEHIND_THE_PROMPT: [&str; 4] =
+    ["powershell", "-NoProfile", "-Command", "$p = Start-Process -FilePath $env:AZCI_PROGRAM -ArgumentList $env:AZCI_WORDS -Verb RunAs -Wait -PassThru; exit $p.ExitCode"];
+
+/// The variables that [`BEHIND_THE_PROMPT`] reads. A word with a blank has its quotes already, because `netsh` wants them in the middle of a word.
+fn for_the_prompt(words: &[String]) -> [(&'static str, String); 2] {
     let (program, args) = words.split_first().map_or(("", &[][..]), |(p, a)| (p.as_str(), a));
-    let list = args.iter().map(|a| a.replace('\'', "''")).collect::<Vec<_>>().join(" ");
-    vec![
-        "powershell".to_string(),
-        "-NoProfile".to_string(),
-        "-Command".to_string(),
-        format!("$p = Start-Process -FilePath '{}' -ArgumentList '{list}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode", program.replace('\'', "''")),
-    ]
+    [("AZCI_PROGRAM", program.to_string()), ("AZCI_WORDS", args.join(" "))]
 }
+
+/// What Windows knows about the rule with the name [`TAG`].
+static READ_THE_RULE: &str = "Get-NetFirewallRule -DisplayName 'azci-listener' -ErrorAction SilentlyContinue | ForEach-Object { $p = $_ | Get-NetFirewallPortFilter; $a = $_ | Get-NetFirewallAddressFilter; $f = $_ | Get-NetFirewallApplicationFilter; '{0}|{1}|{2}|{3}|{4}|{5}|{6}' -f $_.Enabled, $_.Direction, $_.Action, $p.Protocol, $p.LocalPort, $a.RemoteAddress, $f.Program }";
 
 // ---------------------------------------------------------------------------------------------------------------
 // reading what the system says
@@ -643,10 +649,7 @@ fn present(sys: &Sys, backend: Backend, rule: &Rule, privileged: bool, ours: boo
             Some(mac_app_state(&said, sys.exe) == Some(true))
         }
         Backend::Defender => {
-            let script = format!(
-                "Get-NetFirewallRule -DisplayName '{TAG}' -ErrorAction SilentlyContinue | ForEach-Object {{ $p = $_ | Get-NetFirewallPortFilter; $a = $_ | Get-NetFirewallAddressFilter; $f = $_ | Get-NetFirewallApplicationFilter; '{{0}}|{{1}}|{{2}}|{{3}}|{{4}}|{{5}}|{{6}}' -f $_.Enabled, $_.Direction, $_.Action, $p.Protocol, $p.LocalPort, $a.RemoteAddress, $f.Program }}"
-            );
-            let said = sys.powershell(&script).ok()?;
+            let said = sys.powershell(READ_THE_RULE).ok()?;
             Some(defender_has(&said, rule.port, sys.exe))
         }
     }

@@ -192,6 +192,13 @@ impl Ws {
         crate::ws_secrets::locked(self);
     }
 
+    /// Whether what stands in `field` is kept. Behind the page that signs in only the fields of that page are. A field of the page before it loses the
+    /// keyboard when the window locks and hands in its text once more: a key that was pasted there would be back in the memory just after the lock
+    /// wiped it.
+    pub(crate) fn takes_text_of(&self, field: &Field) -> bool {
+        !self.login.shown() || matches!(field, Field::RecoveryCode | Field::RecoveryPath | Field::LocalPassword)
+    }
+
     /// Nothing of the workspace is said on the page that signs in: it waits for the person. What waited already goes into the activity.
     pub(crate) fn put_aside(&mut self) {
         if let Some(words) = self.notice.take() {

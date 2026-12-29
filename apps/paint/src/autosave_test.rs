@@ -34,15 +34,15 @@ fn a_drawing_comes_back_as_it_was_written() {
         stroke(vec![point(0.1, 0.2)], true),
         stroke(Vec::new(), false),
     ];
-    let back = decode(&encode(&drawing)).expect("the file it wrote parses");
-    assert!(same(&drawing, &back), "every stroke, its colour, its eraser flag and every number of every point");
+    let back = decode(&encode(&drawing, None)).expect("the file it wrote parses");
+    assert!(same(&drawing, &back.strokes), "every stroke, its colour, its eraser flag and every number of every point");
 }
 
 #[test]
 fn an_empty_canvas_is_a_file_too() {
     // a cleared drawing must stay cleared at the next start
-    let back = decode(&encode(&[])).expect("an empty drawing parses");
-    assert!(back.is_empty());
+    let back = decode(&encode(&[], None)).expect("an empty drawing parses");
+    assert!(back.strokes.is_empty());
 }
 
 #[test]
@@ -52,12 +52,13 @@ fn a_file_that_is_not_a_drawing_is_no_drawing() {
     assert!(decode("azpaint-autosave 2\n").is_none(), "another version");
     assert!(decode("azpaint-autosave 1\nline 1 2 3\n").is_none(), "a line that is no stroke");
     assert!(decode("azpaint-autosave 1\nstroke 1 2 3 4 0 x\n").is_none(), "a count that is no number");
+    assert!(decode("azpaint-autosave 1\npicture ../../notes\n").is_none(), "a picture is a number, never the name of a file");
     assert!(decode("azpaint-autosave 1\nstroke 300 2 3 4 0 0\n").is_none(), "a colour out of the byte range");
 }
 
 #[test]
 fn a_file_that_is_cut_off_is_no_drawing() {
-    let whole = encode(&[stroke(vec![point(1.0, 2.0), point(3.0, 4.0)], false)]);
+    let whole = encode(&[stroke(vec![point(1.0, 2.0), point(3.0, 4.0)], false)], None);
     // the process was ended while the file was written: the last point is gone, and so is half of the one before
     let cut = &whole[..whole.rfind('\n').expect("a last line") - 10];
     assert!(decode(cut).is_none());
@@ -76,9 +77,9 @@ fn a_count_that_would_fill_the_memory_is_refused_before_anything_is_allocated() 
 
 #[test]
 fn blank_lines_between_strokes_are_ignored() {
-    let one = encode(&[stroke(vec![point(1.0, 2.0)], false)]);
+    let one = encode(&[stroke(vec![point(1.0, 2.0)], false)], None);
     let body = one.strip_prefix("azpaint-autosave 1\n").expect("the header");
     let spaced = format!("azpaint-autosave 1\n\n{body}\n\n{body}");
     let back = decode(&spaced).expect("blank lines are fine");
-    assert_eq!(back.len(), 2);
+    assert_eq!(back.strokes.len(), 2);
 }

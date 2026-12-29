@@ -168,7 +168,7 @@ fn a_secret_is_made_once_under_the_folder_of_the_proxy_and_kept_for_the_owner_al
     let names = vec!["WP_SECRET".to_string(), "OTHER".to_string()];
     let first = secrets_of(store.proxy_root(), "blog.example.org", &names, None, None).unwrap();
     assert_eq!(first.len(), 2);
-    assert!(first.iter().all(|(_, value)| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())), "{first:?}");
+    assert!(first.iter().all(|(_, value)| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())), "a key of 32 bytes as it is: {first:?}");
     assert_ne!(first[0].1, first[1].1);
     assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names, None, None).unwrap(), first, "the next look reads the same values");
     let folder = proxy_of(&dir).root().join("secrets").join("blog.example.org");
@@ -195,10 +195,10 @@ fn an_empty_secret_file_counts_as_missing_and_is_replaced_whole_with_mode_0600()
     fs::write(folder.join("BLANK"), "  \n").unwrap();
     let names = vec!["WP_SECRET".to_string(), "BLANK".to_string()];
     let made = secrets_of(&root, "blog.example.org", &names, None, None).unwrap();
-    assert!(made.iter().all(|(_, value)| value.len() == 64), "{made:?}");
+    assert!(made.iter().all(|(_, value)| value.len() == 32), "{made:?}");
     for name in &names {
         assert_eq!(fs::metadata(folder.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
-        assert_eq!(fs::read_to_string(folder.join(name)).unwrap().len(), 64, "{name}");
+        assert_eq!(fs::read_to_string(folder.join(name)).unwrap().len(), 32, "{name}");
     }
     assert_eq!(secrets_of(&root, "blog.example.org", &names, None, None).unwrap(), made);
 }
@@ -601,6 +601,43 @@ fn an_app_that_was_started_without_its_ways_out_starts_again_when_there_are_some
         sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
         assert_eq!(fake.seen()[before..].iter().any(|line| line.contains("stop")), again, "{outside}: {:?}", fake.seen());
     }
+}
+
+/// The environment of a program is fixed when it starts: a key that the owner sets for a site that runs would wait for the next version.
+#[test]
+fn an_app_starts_again_when_one_of_its_secrets_is_set_anew_and_only_then() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let look = |answer: Option<&str>| {
+        match answer {
+            Some(state) => fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"{state}"}}]}}}}}}"#)),
+            None => fake.says(404, r#"{"error":"none is announced"}"#),
+        }
+        let (before, mut said) = (fake.seen().len(), Vec::new());
+        sync(&store, &shared, 100, &mut String::new(), &mut |line| said.push(line.to_string()));
+        let calls: Vec<String> = fake.seen()[before..].iter().filter(|line| line.starts_with("POST ")).cloned().collect();
+        (calls, said.join("\n"))
+    };
+    let set = |value: &str| crate::relay::store::secret_write(&proxy_of(&dir).root().join("secrets"), HOST, "WP_SECRET", value.as_bytes()).map(drop).unwrap();
+    // A program that an earlier proxy started: nobody knows what it has, and it goes on.
+    set("the first one");
+    assert!(look(Some("ready")).0.is_empty());
+    let (calls, _) = look(None);
+    assert!(calls.len() == 1 && calls[0].contains("the first one"), "{calls:?}");
+    assert!(look(Some("starting")).0.is_empty() && look(Some("ready")).0.is_empty(), "it has the secret of the site");
+    set("a new one");
+    let (calls, said) = look(Some("ready"));
+    assert!(calls.len() == 1 && calls[0].starts_with("POST /v1/stop "), "{calls:?}");
+    assert!(said.contains("one of its secrets is another one") && !said.contains("a new one"), "{said}");
+    let (calls, _) = look(None);
+    assert!(calls.len() == 1 && calls[0].contains("a new one"), "{calls:?}");
+    assert!(look(Some("ready")).0.is_empty(), "once");
+    // The key was why it failed: the new one is tried at once and not after the wait.
+    set("a third one");
+    let (calls, _) = look(Some("failed"));
+    assert!(calls.len() == 1 && calls[0].contains("a third one"), "{calls:?}");
 }
 
 /// The process says to the mail door what it was started as, so it never changes its place as it is: the preview that goes live starts again, and
@@ -1741,8 +1778,8 @@ fn an_app_never_gets_the_password_of_the_database() {
     fs::write(&path, text.replace("secret_name = \"SHOP_DB\"", "secret_name = \"SHOP DB\"")).unwrap();
     let error = secrets_of(proxy.root(), HOST, &names[..1], Some(&link), None).unwrap_err().words(HOST);
     assert!(error.contains("damaged") && !error.contains("the real one"), "{error}");
-    assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 64);
-    assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 64, "and a second time");
+    assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 32);
+    assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 32, "and a second time");
     fs::write(&path, &text).unwrap();
     let error = secrets_of(proxy.root(), HOST, &names[..1], None, None).unwrap_err().words(HOST);
     assert!(error.contains("SHOP_DB") && !error.contains("the real one"), "{error}");

@@ -255,6 +255,45 @@ fn whoever_is_taken_out_is_out() {
     assert!(at_ben.start().actor_role().is_none());
 }
 
+/// Anna took Ben out by mistake and invites him once more. His window takes the new invitation, and the note of the removal is gone after a restart too.
+#[test]
+fn whoever_was_taken_out_joins_again_with_a_new_invitation() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    let mut ben = ben(&at_ben, &folder, &mut anna);
+    let before = ben.team.file.clone();
+    act(&mut ben, TeamAct::JoinAgain);
+    assert_eq!((&ben.team.file, ben.flows.shown()), (&before, None), "a member does not lose the workspace with this");
+
+    anna.workspace.remove_person("ben@example.org").unwrap();
+    look(&mut anna);
+    act(&mut ben, TeamAct::Look);
+    assert!(is_out(&ben) && ben.is_stranger());
+    at_ben.save(&ben);
+    let page = crate::ws_team_ui::outside(&ben, &azul::prelude::RefAny::new(())).unwrap();
+    assert!(page.iter().any(|dom| crate::has_id(dom, "workspace-team-join-again")));
+    act(&mut ben, TeamAct::JoinAgain);
+    assert_eq!((ben.flows.shown(), ben.is_stranger(), ben.actor_role()), (Some(Flow::Join), false, Some(Role::Owner)), "an empty workspace of his own");
+    let save = ben.take_save().unwrap();
+    let _saved = crate::ws_jobs::run_with(save, &Limits::default(), &mut |_| ());
+    assert_eq!(team_file::load(at_ben.dir.path()).unwrap(), None);
+
+    anna.drafts.person_local = "ben".to_string();
+    press_one(&mut anna, Act::AddPerson);
+    anna.running = 0;
+    look(&mut anna);
+    let him = id(&anna, "ben");
+    act(&mut anna, TeamAct::Invite(him.clone()));
+    let link = message(&anna);
+    says_yes(&mut ben, &link);
+    assert_eq!(ben.team.problem, None);
+    look(&mut anna);
+    look(&mut anna);
+    look(&mut ben);
+    look(&mut ben);
+    assert_eq!((ben.actor(), ben.actor_role(), ben.workspace.servers.len()), (him, Some(Role::Member), 1));
+}
+
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {

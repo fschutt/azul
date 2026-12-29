@@ -467,29 +467,38 @@ mod autotest_generated {
     /// still finishes fast in a debug-profile test run.
     const LONG: usize = 200_000;
 
+    /// The URL at the start of what stands in a `url(`.
+    fn url_value(s: &str) -> Option<String> {
+        Xml::extract_url_value(s).map(|url| url.value.to_string())
+    }
+
+    fn quoted_string(s: &str) -> Option<String> {
+        Xml::extract_quoted_string(s).map(|url| url.value.to_string())
+    }
+
     // Xml::extract_url_value (parser)
 
     #[test]
     fn extract_url_value_empty_and_whitespace() {
-        assert_eq!(Xml::extract_url_value(""), None);
-        assert_eq!(Xml::extract_url_value("   "), None);
-        assert_eq!(Xml::extract_url_value("\t\n\r "), None);
+        assert_eq!(url_value(""), None);
+        assert_eq!(url_value("   "), None);
+        assert_eq!(url_value("\t\n\r "), None);
     }
 
     #[test]
     fn extract_url_value_valid_minimal() {
         assert_eq!(
-            Xml::extract_url_value("a.png)"),
+            url_value("a.png)"),
             Some("a.png".to_string()),
             "unquoted url terminated by ')'"
         );
         assert_eq!(
-            Xml::extract_url_value("\"a.png\")"),
+            url_value("\"a.png\")"),
             Some("a.png".to_string()),
             "double-quoted url"
         );
         assert_eq!(
-            Xml::extract_url_value("'a.png')"),
+            url_value("'a.png')"),
             Some("a.png".to_string()),
             "single-quoted url"
         );
@@ -499,7 +508,7 @@ mod autotest_generated {
     fn extract_url_value_leading_trailing_junk_is_trimmed() {
         // Leading whitespace is trimmed by `trim_start`, inner padding by `trim`.
         assert_eq!(
-            Xml::extract_url_value("   a.png   )tail"),
+            url_value("   a.png   )tail"),
             Some("a.png".to_string())
         );
     }
@@ -507,10 +516,10 @@ mod autotest_generated {
     #[test]
     fn extract_url_value_garbage_returns_none() {
         // Unterminated quote / no closing paren => None, never a panic.
-        assert_eq!(Xml::extract_url_value("\"unterminated"), None);
-        assert_eq!(Xml::extract_url_value("'unterminated"), None);
-        assert_eq!(Xml::extract_url_value("no-closing-paren"), None);
-        assert_eq!(Xml::extract_url_value("\u{0}\u{1}\u{7f}"), None);
+        assert_eq!(url_value("\"unterminated"), None);
+        assert_eq!(url_value("'unterminated"), None);
+        assert_eq!(url_value("no-closing-paren"), None);
+        assert_eq!(url_value("\u{0}\u{1}\u{7f}"), None);
     }
 
     #[test]
@@ -524,82 +533,82 @@ mod autotest_generated {
             "inf)",
             "1e400)",
         ] {
-            let got = Xml::extract_url_value(s);
+            let got = url_value(s);
             assert!(got.is_some(), "numeric-looking url {s:?} is still a url");
         }
-        assert_eq!(Xml::extract_url_value("0)"), Some("0".to_string()));
+        assert_eq!(url_value("0)"), Some("0".to_string()));
     }
 
     #[test]
     fn extract_url_value_unicode_no_panic() {
         // The ')' scan must land on a char boundary of the original string.
         assert_eq!(
-            Xml::extract_url_value("\u{1F600}\u{0301})"),
+            url_value("\u{1F600}\u{0301})"),
             Some("\u{1F600}\u{0301}".to_string())
         );
         assert_eq!(
-            Xml::extract_url_value("\"\u{130}\")"),
+            url_value("\"\u{130}\")"),
             Some("\u{130}".to_string())
         );
-        assert_eq!(Xml::extract_url_value("\u{1F600}"), None);
+        assert_eq!(url_value("\u{1F600}"), None);
     }
 
     #[test]
     fn extract_url_value_extremely_long_terminates() {
         let s = "a".repeat(LONG);
-        assert_eq!(Xml::extract_url_value(&s), None, "no ')' anywhere => None");
+        assert_eq!(url_value(&s), None, "no ')' anywhere => None");
         let s2 = format!("{})", "b".repeat(LONG));
-        assert_eq!(Xml::extract_url_value(&s2).map(|v| v.len()), Some(LONG));
+        assert_eq!(url_value(&s2).map(|v| v.len()), Some(LONG));
     }
 
     #[test]
     fn extract_url_value_nested_brackets_no_stack_overflow() {
         // Not recursive, but confirm deeply "nested" input is handled iteratively.
         let s = "(".repeat(10_000);
-        assert_eq!(Xml::extract_url_value(&s), None);
+        assert_eq!(url_value(&s), None);
         let s2 = format!("{}{}", "(".repeat(10_000), ")");
-        assert_eq!(Xml::extract_url_value(&s2), Some("(".repeat(10_000)));
+        assert_eq!(url_value(&s2), Some("(".repeat(10_000)));
     }
 
     // Xml::extract_quoted_string (parser)
 
     #[test]
     fn extract_quoted_string_empty_whitespace_garbage() {
-        assert_eq!(Xml::extract_quoted_string(""), None);
-        assert_eq!(Xml::extract_quoted_string("   "), None);
-        assert_eq!(Xml::extract_quoted_string("\t\n"), None);
-        assert_eq!(Xml::extract_quoted_string("bare"), None);
+        assert_eq!(quoted_string(""), None);
+        assert_eq!(quoted_string("   "), None);
+        assert_eq!(quoted_string("\t\n"), None);
+        assert_eq!(quoted_string("bare"), None);
         // Leading whitespace is not trimmed here (unlike extract_url_value).
-        assert_eq!(Xml::extract_quoted_string("  \"x\""), None);
+        assert_eq!(quoted_string("  \"x\""), None);
     }
 
     #[test]
     fn extract_quoted_string_valid_minimal_and_empty_quotes() {
-        assert_eq!(Xml::extract_quoted_string("\"x\""), Some("x".to_string()));
-        assert_eq!(Xml::extract_quoted_string("'x'"), Some("x".to_string()));
+        assert_eq!(quoted_string("\"x\""), Some("x".to_string()));
+        assert_eq!(quoted_string("'x'"), Some("x".to_string()));
         // An empty quoted string is Some(""), not None.
-        assert_eq!(Xml::extract_quoted_string("\"\""), Some(String::new()));
-        assert_eq!(Xml::extract_quoted_string("''"), Some(String::new()));
+        assert_eq!(quoted_string("\"\""), Some(String::new()));
+        assert_eq!(quoted_string("''"), Some(String::new()));
     }
 
     #[test]
     fn extract_quoted_string_unterminated_is_none() {
-        assert_eq!(Xml::extract_quoted_string("\"abc"), None);
-        assert_eq!(Xml::extract_quoted_string("'abc"), None);
+        assert_eq!(quoted_string("\"abc"), None);
+        assert_eq!(quoted_string("'abc"), None);
         // Mismatched quotes do not pair up.
-        assert_eq!(Xml::extract_quoted_string("\"abc'"), None);
+        assert_eq!(quoted_string("\"abc'"), None);
     }
 
     #[test]
     fn extract_quoted_string_boundary_numbers_and_unicode() {
-        assert_eq!(Xml::extract_quoted_string("\"0\""), Some("0".to_string()));
-        assert_eq!(Xml::extract_quoted_string("\"-0\""), Some("-0".to_string()));
+        assert_eq!(quoted_string("\"0\""), Some("0".to_string()));
+        assert_eq!(quoted_string("\"-0\""), Some("-0".to_string()));
         assert_eq!(
-            Xml::extract_quoted_string("\"NaN\""),
+            quoted_string("\"NaN\""),
             Some("NaN".to_string())
         );
         assert_eq!(
-            Xml::extract_quoted_string("\"\u{1F600}\u{0301}\""),
+            quoted_string("\"\u{1F600}\u{0301}\""),
             Some("\u{1F600}\u{0301}".to_string())
         );
     }
@@ -607,10 +616,10 @@ mod autotest_generated {
     #[test]
     fn extract_quoted_string_extremely_long_terminates() {
         let unterminated = format!("\"{}", "x".repeat(LONG));
-        assert_eq!(Xml::extract_quoted_string(&unterminated), None);
+        assert_eq!(quoted_string(&unterminated), None);
         let terminated = format!("\"{}\"", "x".repeat(LONG));
         assert_eq!(
-            Xml::extract_quoted_string(&terminated).map(|s| s.len()),
+            quoted_string(&terminated).map(|s| s.len()),
             Some(LONG)
         );
     }
@@ -784,6 +793,19 @@ mod autotest_generated {
         let mut v2 = Vec::new();
         Xml::extract_css_urls(&"url(a.png)".repeat(2_000), &mut v2);
         assert_eq!(v2.len(), 2_000);
+    }
+
+    /// What stands inside a URL is no other URL, and what stands after one is found.
+    #[test]
+    fn extract_css_urls_goes_on_after_the_end_of_each_url() {
+        let mut found = Vec::new();
+        Xml::extract_css_urls(
+            "@import url( \"a.css\" ); @import 'b.css'; \
+             i { background: url(url(c.png), url( 'd).png' ), url(\"e.png\") }",
+            &mut found,
+        );
+        let urls: Vec<&str> = found.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(urls, ["url(c.png", "d).png", "e.png", "a.css", "b.css"]);
     }
 
     #[test]

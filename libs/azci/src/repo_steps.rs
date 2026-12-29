@@ -110,7 +110,8 @@ fn expression(value: &str) -> Option<&str> {
 }
 
 /// Runs a git of `git.rs` for as long as a git may take, and gives what it printed.
-fn run(command: &mut Command) -> Result<String, String> {
+/// Runs one git command, and gives what it printed.
+pub(crate) fn run(command: &mut Command) -> Result<String, String> {
     let (log, out) = output_file()?;
     let failed = |e: std::io::Error| format!("git: {e}");
     let errors = out.try_clone().map_err(failed)?;

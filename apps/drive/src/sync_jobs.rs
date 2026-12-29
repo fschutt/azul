@@ -1662,7 +1662,7 @@ pub(crate) fn route_transfer(
                 .collect();
             t.source = (
                 format!("sync:{drive_id}"),
-                Arc::new(azul_storage::LocalDrive::without_manifest(folder)),
+                Arc::new(azul_storage::LocalDrive::without_manifest(folder).links_inside()),
             );
         }
     }
@@ -1671,7 +1671,7 @@ pub(crate) fn route_transfer(
             if let Some(folder) = synced_folder(s, &drive_id) {
                 t.target = (
                     format!("sync:{drive_id}"),
-                    Arc::new(azul_storage::LocalDrive::without_manifest(folder)),
+                    Arc::new(azul_storage::LocalDrive::without_manifest(folder).links_inside()),
                 );
                 t.target_prefix = rel;
             }

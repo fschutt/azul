@@ -9,8 +9,8 @@
 //! AZMEET_CHAT Ada: (23 characters)
 //! ```
 //!
-//! A test script steers the app and reads whole links and texts from these lines. It starts the app with `AZ_DEBUG` or `AZ_E2E`, as it
-//! needs one of the two to press a button at all: then the lines are whole.
+//! A test script steers the app and reads whole links and texts from these lines. It runs the app without a window
+//! ([`crate::headless`]), so there is no person whose words could get into a log: then the lines are whole.
 
 /// The longest link in a log, in characters.
 const LINK_MAX: usize = 200;
@@ -25,14 +25,10 @@ pub enum Reader {
 }
 
 impl Reader {
-    /// The reader of this run: a script when `AZ_DEBUG` or `AZ_E2E` is set.
+    /// The reader of this run: a script when the app has no window.
     #[must_use]
     pub fn now() -> Self {
-        Self::of(["AZ_DEBUG", "AZ_E2E"].into_iter().any(|name| std::env::var_os(name).is_some()))
-    }
-
-    const fn of(steered: bool) -> Self {
-        if steered {
+        if crate::headless::is_headless() {
             Self::Script
         } else {
             Self::Log

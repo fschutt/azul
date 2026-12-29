@@ -379,7 +379,7 @@ pub(crate) fn bottom_sheet(content: Dom, app: &RefAny, info: &LayoutCallbackInfo
     let under = window_draws_under_the_bars(info);
     // the words of a sheet keep away from the edges of the screen
     let content = Dom::create_div().with_css("display: flex; flex-direction: column; padding: 0px 12px; box-sizing: border-box; width: 100%; min-width: 0px;").with_child(content);
-    BottomSheet::create(content)
+    let sheet = BottomSheet::create(content)
         .with_label(label("azworkspace-sheet"))
         .with_grip_label(label("azworkspace-sheet-grip"))
         .with_detent(SheetDetent::Half)
@@ -393,7 +393,36 @@ pub(crate) fn bottom_sheet(content: Dom, app: &RefAny, info: &LayoutCallbackInfo
         .with_grab_height(40.0)
         .with_on_event(app.clone(), on_sheet as BottomSheetOnEventCallbackType)
         .dom()
-        .with_id(s("workspace-sheet"))
+        .with_id(s("workspace-sheet"));
+    over_the_page(sheet, app)
+}
+
+/// The sheet of a phone with a dim cover between it and the page. The cover gets every tap beside the sheet. Without it, a tap on the icon rail behind an
+/// open form opened another page under the form.
+fn over_the_page(sheet: Dom, app: &RefAny) -> Dom {
+    const WHOLE: &str = "position: absolute; left: 0px; top: 0px; right: 0px; bottom: 0px;";
+    let cover = Dom::create_div()
+        .with_css(format!("{WHOLE} background: rgba(0, 0, 0, 0.28);"))
+        .with_callback(EventFilter::Hover(HoverEventFilter::Click), app.clone(), on_beside)
+        .with_id(s(BESIDE));
+    Dom::create_div().with_css(format!("{WHOLE} z-index: 50;")).with_child(cover).with_child(sheet)
+}
+
+/// The cover between the page and the sheet of a phone.
+const BESIDE: &str = "workspace-sheet-beside";
+
+/// A tap beside the sheet.
+extern "C" fn on_beside(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some(mut m) = data.downcast_mut::<Manager>() else {
+        return Update::DoNothing;
+    };
+    match ws_sheet::beside(&m.ws) {
+        ws_sheet::Beside::Closes => {
+            m.ws.close_top();
+            Update::RefreshDom
+        }
+        ws_sheet::Beside::Stays => Update::DoNothing,
+    }
 }
 
 /// The sheet was let go: let down to its lowest it closes.

@@ -12,6 +12,11 @@ fn at(day: u32, hour: u32) -> NaiveDateTime {
     NaiveDate::from_ymd_opt(2026, 12, day).unwrap().and_hms_opt(hour, 0, 0).unwrap()
 }
 
+/// The clock of the devices here, after every edit.
+fn now() -> NaiveDateTime {
+    at(10, 12)
+}
+
 fn task() -> Task {
     let mut t = Task::new("t1".into(), "home".into(), "Pay rent".into(), at(1, 8));
     t.due = Some(at(5, 0).date());
@@ -38,9 +43,9 @@ fn edited(base: &Task, day: u32, f: impl FnOnce(&mut Task)) -> Task {
 
 /// The merge from both sides: every device must come to the same task.
 fn both(base: Option<&Task>, x: &Task, y: &Task) -> Task {
-    let one = merge_tasks(base, x, y, false).0;
-    assert_eq!(one, merge_tasks(base, y, x, false).0, "the same on both devices");
-    assert_eq!(merge_tasks(Some(&one), &one, &one, false), (one.clone(), 0));
+    let one = merge_tasks(base, x, y, false, now()).0;
+    assert_eq!(one, merge_tasks(base, y, x, false, now()).0, "the same on both devices");
+    assert_eq!(merge_tasks(Some(&one), &one, &one, false, now()), (one.clone(), 0));
     one
 }
 
@@ -84,11 +89,53 @@ fn a_clock_that_is_wrong_loses_nothing() {
     let t = both(Some(&base), &late, &early);
     assert_eq!(t.notes, "first");
     assert_eq!(t.kept[0].value, "the last word");
-    // It changes the merged task again: the stamp does not go back.
+    // A clock that is hours behind changes the merged task again: the stamp does not go back.
     let before = t.modified;
     let mut again = t;
-    again.touch(late.modified);
+    again.touch(before - chrono::Duration::hours(5));
     assert_eq!(again.modified, before);
+}
+
+/// A clock that is a year ahead, or a date somebody chose: it won over every change of the others, for a year.
+#[test]
+fn a_date_that_is_still_to_come_does_not_win_over_the_changes_of_the_others() {
+    let year = chrono::Duration::days(365);
+    let mut shown = task();
+    for day in 2..6 {
+        // both change the title; the one whose clock is a year ahead does it first
+        let mut ahead = shown.clone();
+        ahead.title = format!("from next year {day}");
+        ahead.touch(at(day, 9) + year);
+        let mine = edited(&shown, day, |t| t.title = format!("Pay the rent {day}"));
+        assert_eq!(mine.modified, at(day, 12), "a change has the date of its own clock, whatever the task had before");
+        assert_eq!(both(Some(&shown), &shown, &mine), mine, "a device that still has the date of next year does not bring it back");
+        let t = both(Some(&shown), &mine, &ahead);
+        assert_eq!(t.title, mine.title);
+        assert_eq!(t.kept.last(), Some(&Kept { field: TITLE.into(), value: ahead.title.clone() }), "nothing is lost");
+        // the same in a save
+        let json = |t: &Task| task_to_json(t).into_bytes();
+        let saved = merge_file_at(&t.key(), Some(&json(&shown)), &json(&ahead), &json(&mine), now());
+        assert_eq!(saved, Merged::One(json(&t)));
+        shown = t;
+    }
+    // two of them: the later one, as before
+    let mut x = edited(&shown, 6, |t| t.notes = "x".into());
+    let mut y = edited(&shown, 6, |t| t.notes = "y".into());
+    (x.modified, y.modified) = (at(6, 9) + year, at(6, 10) + year);
+    assert_eq!(both(Some(&shown), &x, &y).notes, "y");
+    // a colleague ten time zones away has another clock on the wall and is right
+    y.modified = now() + chrono::Duration::hours(10);
+    x.modified = now();
+    assert_eq!(both(Some(&shown), &x, &y).notes, "y");
+}
+
+#[test]
+fn a_step_that_two_devices_with_other_clocks_put_beside_the_other_is_there_once() {
+    let base = task();
+    let x = edited(&base, 2, |t| t.subtasks.extend([step("s3", "Tell Ann"), step("s3-2", "File the receipt")]));
+    let y = edited(&base, 3, |t| t.subtasks.extend([step("s3", "File the receipt"), step("s3-2", "Tell Ann")]));
+    let titles: Vec<String> = both(Some(&base), &x, &y).subtasks.into_iter().map(|s| s.title).collect();
+    assert_eq!(titles, ["Check", "Send", "File the receipt", "Tell Ann"]);
 }
 
 #[test]
@@ -96,7 +143,7 @@ fn what_is_being_typed_shows_even_when_the_other_side_is_newer() {
     let base = task();
     let mine = edited(&base, 2, |t| t.notes = "typing th".into());
     let theirs = edited(&base, 9, |t| t.notes = "from the phone".into());
-    let (t, kept) = merge_tasks(Some(&base), &mine, &theirs, true);
+    let (t, kept) = merge_tasks(Some(&base), &mine, &theirs, true, now());
     assert_eq!((t.notes.as_str(), kept), ("typing th", 1));
     assert_eq!(t.kept[0].value, "from the phone");
 }

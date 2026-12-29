@@ -777,6 +777,14 @@ every node of each cluster whose published map lists a node of either block (its
 the two blocks' nodes. A move that stopped in its freeze (azctl ended before the switch) holds the bucket's writes
 until `bucket move --to` resumes it; the watcher pages `move-frozen` after an hour.
 
+Two addresses can lead to one cluster. Then the bucket is there once, and the "old copy" is the bucket itself. So
+azctl asks the servers before it copies or deletes anything: it starts an upload at one address and asks the
+other for it. If the other one knows the upload, or if it gives no answer, the command stops. The published maps
+are checked too: a map that this computer has seen and that is gone or older now stops the command. Every file is read
+back from the new block and compared before the switch. `--finish` deletes only where the servers themselves say
+that the bucket has moved away, and only while the bucket has files at its new place. A sweep that is run again
+asks the same, and it stops when the old copy has no file any more: it would delete every file at the new place.
+
 #### `azctl bucket sweep`
 
 Finish a bucket move whose sweep is pending (`bucket list` names it; the watcher pages move-sweep-pending; AzCtl: Buckets, Finish move): runs the sweep that brings the old block's late writes and deletes over, once every node of both clusters reads its entries

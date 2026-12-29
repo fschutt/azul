@@ -158,13 +158,13 @@ impl Servers {
         let home = Home::new(servers.dir.path().join("owner/home"));
         let owner = home.control_keys(true).unwrap().keys.verify_keys();
         for (at, name) in (0u8..).zip(names) {
-            servers.start(name, 10 + at, &owner);
+            servers.begins(name, 10 + at, &owner);
         }
         servers.tell(&home, names);
         (servers, home)
     }
 
-    fn start(&mut self, name: &str, last: u8, owner: &VerifyKeys) {
+    fn begins(&mut self, name: &str, last: u8, owner: &VerifyKeys) {
         let host = format!("192.0.2.{last}");
         let store = Store::new(self.dir.path().join(name));
         crate::commands::keygen(store.root(), &mut Vec::new()).unwrap();

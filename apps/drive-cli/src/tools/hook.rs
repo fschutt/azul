@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use super::{
     args, config, engines,
     exit::{self, Failure},
+    only_root::{self, NotRoots},
     perm,
     platform::Os,
     proc::ProcSpec,
@@ -316,6 +317,62 @@ fn launchd_domain(cx: &Ctx<'_, '_>, scope: Scope) -> Result<String, Failure> {
     } else {
         Err(Failure::new(exit::TOOL_FAILED, "step-failed", "id -u did not print the number of this user".to_string()))
     }
+}
+
+/// What a job of the system starts has to be safe from the other users of this computer: with a program or a `PATH` below the
+/// home folder of ada, ada is root at the next backup (S0040). Takes the folders of others out of the `PATH` and says so.
+///
+/// # Errors
+///
+/// A failure (77, `not-roots`) for a program, a job file or a word of the job that somebody else can change.
+fn for_root_alone(cx: &Ctx<'_, '_>, t: &mut Target, job_args: Option<&[String]>) -> Result<Vec<String>, Failure> {
+    if t.scope != Scope::System {
+        return Ok(Vec::new());
+    }
+    let platform = &cx.parts.platform;
+    let runs_as = t.run_as.as_deref().map(|user| number_of(cx, user)).transpose()?;
+    let who = t.run_as.as_deref().unwrap_or("root");
+    let refused = |what: &str, why: &NotRoots| {
+        Failure::new(
+            exit::DENIED,
+            "not-roots",
+            format!("{what} is run by {who}, and {why}. Put it in a folder that only root can change, for example /usr/local/bin, or give the job to its owner with --run-as USER"),
+        )
+    };
+    only_root::check(platform, &t.exe, runs_as).map_err(|why| refused("the program", &why))?;
+    only_root::check(platform, &job_path(t), runs_as).map_err(|why| refused("the job file", &why))?;
+    // `backup command -- sh /home/ada/dump.sh`: ada writes what the job starts
+    for word in job_args.filter(|args| args.get(1).is_some_and(|arg| arg == "command")).unwrap_or(&[]) {
+        let path = Path::new(word);
+        if path.is_absolute() && is_a_program(&platform.physical(path)) {
+            only_root::check(platform, path, runs_as).map_err(|why| refused(word, &why))?;
+        }
+    }
+    let kept = only_root::path_for_root(platform, t.path_var.as_deref(), runs_as);
+    t.path_var = kept.path_var;
+    Ok(kept.left_out.iter().map(|(folder, why)| format!("{folder} is not in the PATH of the job: {why}")).collect())
+}
+
+/// Whether there is a file at `path` that can be started.
+fn is_a_program(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// The number of the user `user`.
+fn number_of(cx: &Ctx<'_, '_>, user: &str) -> Result<u32, Failure> {
+    let captured = cx.parts.runner.capture(&ProcSpec::new("id", &["-u", user])).map_err(|e| missing_program("id", &e))?;
+    let number = String::from_utf8_lossy(&captured.stdout).trim().parse().ok();
+    number
+        .filter(|_| captured.exit.success())
+        .ok_or_else(|| Failure::usage(format!("--run-as: there is no user \"{user}\" on this computer")))
 }
 
 fn input(t: &Target) -> UnitInput<'_> {
@@ -859,11 +916,12 @@ fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
 pub fn install(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let job = job_name(cx, "hook install")?;
     let scope = scope_of(cx)?;
-    let t = target(cx, &job, scope)?;
+    let mut t = target(cx, &job, scope)?;
     let job_args = (!cx.parsed.rest.is_empty()).then(|| cx.parsed.rest.clone());
     if let Some(args) = &job_args {
         check_job_args(args)?;
     }
+    let left_out = for_root_alone(cx, &mut t, job_args.as_deref())?;
     let root = t.scope == Scope::User || is_root(cx);
     let steps = install_steps(&t, job_args.as_deref())?;
     if job_args.is_none() {
@@ -889,7 +947,8 @@ pub fn install(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             format!("the system scope writes to {SYSTEMD_SYSTEM_DIR} and {CRON_D_DIR}, which needs root. Run it with sudo, or add --user"),
         ));
     }
-    let notes = warnings(cx, &t, root);
+    let mut notes = warnings(cx, &t, root);
+    notes.extend(left_out);
     let done = execute(cx, &t, &steps, dry)?;
     let command = command_line(&t);
     if cx.settings.json {

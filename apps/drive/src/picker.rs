@@ -611,12 +611,15 @@ fn answer_keys(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, keys: 
         _ => {}
     }
     if local {
-        let items = keys
-            .iter()
-            .filter_map(|key| s.local_dir(index, key))
-            .map(|path| PickedItem::local(path.to_string_lossy().into_owned()))
-            .collect();
-        answer(info, s, &PickAnswer::selected(items));
+        let picked: Result<Vec<PathBuf>, DriveError> = keys.iter().filter_map(|key| s.local_item(index, key).transpose()).collect();
+        match picked {
+            Ok(paths) => {
+                let items = paths.iter().map(|path| PickedItem::local(path.to_string_lossy().into_owned())).collect();
+                answer(info, s, &PickAnswer::selected(items));
+            }
+            // the other app would open the file that the link leads to
+            Err(e) => s.warn(crate::l10n::drive_error_text(&e)),
+        }
         return;
     }
     let drive_name = s

@@ -248,38 +248,34 @@ fn convert_items_to_nodes<T: ParsedFontTrait>(
                     if !unit_ends {
                         continue;
                     }
-                    let unit = &current_word_clusters[unit_start..=index];
+                    let unit = &word_items[unit_start..=index];
                     // A unit that ends at a break opportunity of its own
                     // (after a hyphen) is not hyphenated, as on the greedy path.
-                    let hyphenations = if hyphenation_allowed
-                        && constraints.hyphenation != crate::text3::cache::Hyphens::None
-                        && !crate::text3::cache::is_break_opportunity(item)
-                    {
-                        crate::text3::cache::find_all_hyphenation_breaks(
+                    let splits = if hyphenation_allowed {
+                        crate::text3::cache::hyphenation_splits(
                             unit,
+                            constraints.hyphenation,
                             hyphenator,
-                            is_vertical,
-                            fonts,
                         )
-                        .unwrap_or_default()
                     } else {
                         Vec::new()
                     };
-                    let mut breaks = hyphenations.iter().peekable();
-                    for (offset, unit_item) in word_items[unit_start..=index].iter().enumerate() {
+                    let mut splits = splits.into_iter().peekable();
+                    for (offset, unit_item) in unit.iter().enumerate() {
                         nodes.push(LayoutNode::Box(
                             unit_item.clone(),
                             get_item_measure_with_spacing(unit_item, is_vertical),
                         ));
-                        if let Some(hyphenation) =
-                            breaks.next_if(|b| b.line_part.len() == offset + 1)
-                        {
+                        if splits.next_if_eq(&(offset + 1)).is_none() {
+                            continue;
+                        }
+                        let hyphen = unit_item
+                            .as_cluster()
+                            .and_then(|cluster| crate::text3::cache::hyphen_after(cluster, fonts));
+                        if let Some(hyphen) = hyphen {
                             nodes.push(LayoutNode::Penalty {
-                                item: Some(hyphenation.hyphen_item.clone()),
-                                width: get_item_measure_with_spacing(
-                                    &hyphenation.hyphen_item,
-                                    is_vertical,
-                                ),
+                                width: get_item_measure_with_spacing(&hyphen, is_vertical),
+                                item: Some(hyphen),
                                 penalty: HYPHENATION_PENALTY,
                             });
                         }
@@ -1952,11 +1948,6 @@ mod autotest_generated {
             let Ok(hyph) = Standard::from_embedded(hyphenation::Language::EnglishUS) else {
                 return;
             };
-            // Glyph-less test clusters PANIC inside find_all_hyphenation_breaks
-            // (it indexes cluster.glyphs), so this test is doubly binding: with a
-            // mismatched direction the hyphenator must never be CONSULTED - if
-            // the gate regressed, the panic itself would fail the test before
-            // the assertion does.
             let items: Vec<ShapedItem> = "hyphenation"
                 .chars()
                 .map(|ch| cl(&ch.to_string(), 12.0))

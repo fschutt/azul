@@ -365,6 +365,36 @@ impl Ctl {
             .collect())
     }
 
+    /// The value of the setting `key`, by which a command deletes something. `None` when there is no such
+    /// setting.
+    ///
+    /// # Errors
+    /// The setting is there without a signature of ours. The command stops, because "there is no such
+    /// setting" would be the wrong answer too.
+    pub(super) async fn signed_setting(&self, key: &str) -> anyhow::Result<Option<String>> {
+        let rows = self
+            .client
+            .query(
+                "select value, version, sig from node_config where key = ?",
+                args![key],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let value = row.str("value");
+        if rowsig::config_signed_by_pins(&self.pins()?, key, &value, &row_sig(row)) {
+            return Ok(Some(value));
+        }
+        Err(out::err(
+            out::REFUSED,
+            format!(
+                "the setting {} carries no signature of ours: somebody else wrote or changed it, and azctl deletes nothing because of it (`azctl node-config` lists the settings)",
+                visible(key)
+            ),
+        ))
+    }
+
     /// Our rows of `found`; the others are told to the operator, each once in a run.
     ///
     /// They are left out and do not stop the command: with one planted row a stranger could
@@ -528,6 +558,7 @@ impl Ctl {
             .change(|seen| {
                 nodes.iter().for_each(|n| seen.restored(n.id, n.version));
                 blocks.iter().for_each(|b| seen.cluster(b.id));
+                seen.maps_restored();
             })
             .await
     }

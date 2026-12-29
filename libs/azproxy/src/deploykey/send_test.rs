@@ -124,7 +124,7 @@ fn a_job_with_a_key_deploys_a_folder_and_makes_a_preview() {
         assert!(get(addresses[0], "/", "").1.contains("from the job"));
         assert_eq!(take::uses(&bed.site).last().unwrap().commit, "0123abcd");
         folder(&bed, "<h1>only a look</h1>");
-        let (code, out, err) = azproxy(&bed, &["deploy", docs, "--key-env", "AZPAGES_KEY", "--at", &at, "--preview", "--minutes", "60"], &vars);
+        let (code, out, err) = azproxy(&bed, &["deploy", docs, "--key-env", "AZPAGES_KEY", "--at", &at, "--preview", "--minutes", "60", "--public-code", "0a1b2c3d"], &vars);
         assert_eq!(code, 0, "{out}{err}");
         let link = out.lines().find(|line| line.starts_with("https://")).unwrap_or_else(|| panic!("{out}"));
         let token = link.rsplit_once("azp-preview=").unwrap().1;
@@ -146,6 +146,16 @@ fn a_job_with_a_key_deploys_a_folder_and_makes_a_preview() {
     assert_eq!(live_on(&bed.site), 2);
     assert!(fs::read_dir(bed.dir.path().join("ci/uploads")).unwrap().next().is_none(), "the package is gone");
     assert!(!bed.dir.path().join("ci/owner.key").exists(), "no owner key is made on the computer of a job");
+}
+
+/// Only the owner can say that every visitor may read the PHP of the site, and a job carries that word and no other one.
+#[test]
+fn the_php_of_a_job_runs_in_the_browser_only_with_the_code_of_the_owner() {
+    let without = Php::OnTheServer.request(&[]);
+    assert!(matches!(without.runtime, packager::Runtime::NobodyToAsk) && without.agreed.is_none());
+    let with = Php::InTheBrowser { code: "0a1b2c3d", runtime: packager::Runtime::Folder(PathBuf::from("/php")) };
+    let with = with.request(&[]);
+    assert!(matches!(with.runtime, packager::Runtime::Folder(_)) && with.agreed == Some("0a1b2c3d"));
 }
 
 #[test]
@@ -274,7 +284,7 @@ fn the_certificate_is_checked_for_the_name_of_the_site_whatever_address_is_asked
         let thread = std::thread::spawn(move || server.run());
         let mut roots = RootCertStore::empty();
         roots.add(rustls::pki_types::CertificateDer::from(trusted.ca_der.clone())).unwrap();
-        let job = Job { secret: &secret, folder: &docs, what: None, minutes: 60, commit: String::new(), servers: vec![At { address, plain: false }], roots: Arc::new(roots), allow: &[], secret_ok: &[], limits: &roomy(), now: NOW };
+        let job = Job { secret: &secret, folder: &docs, what: None, minutes: 60, commit: String::new(), servers: vec![At { address, plain: false }], roots: Arc::new(roots), allow: &[], secret_ok: &[], php: Php::OnTheServer, limits: &roomy(), now: NOW };
         let sent = job.send(&crate::home::Home::new(bed.dir.path().join("ci")), &mut OsRng);
         stop.stop();
         let _ = thread.join();

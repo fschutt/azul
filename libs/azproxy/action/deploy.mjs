@@ -100,6 +100,7 @@ if (!env.AZPAGES_KEY) {
 }
 if (!env.DEPLOY_FOLDER) fail("folder is empty", 64);
 if (!["", "preview", "ask"].includes(env.DEPLOY_MODE ?? "")) fail("mode is preview or ask", 64);
+if (!/^([0-9a-f]{8})?$/.test(env.DEPLOY_PUBLIC_CODE ?? "")) fail("public-code is the eight digits that azproxy package shows", 64);
 
 // The program that install.mjs put there. Found by its name in PATH it could be one that a step before this one made, and it gets the key.
 if (!isAbsolute(env.AZPROXY_PROGRAM ?? "")) fail("AZPROXY_PROGRAM is the full path of azproxy", 64);
@@ -108,6 +109,7 @@ const args = ["deploy", resolve(env.GITHUB_WORKSPACE ?? ".", env.DEPLOY_FOLDER),
 if (env.DEPLOY_MODE) args.push(`--${env.DEPLOY_MODE}`);
 if (env.DEPLOY_COMMIT) args.push("--commit", env.DEPLOY_COMMIT);
 if (env.DEPLOY_MINUTES) args.push("--minutes", env.DEPLOY_MINUTES);
+if (env.DEPLOY_PUBLIC_CODE) args.push("--public-code", env.DEPLOY_PUBLIC_CODE);
 for (const at of (env.DEPLOY_AT ?? "").split(/[\s,]+/).filter(Boolean)) args.push("--at", at);
 const forProgram = Object.fromEntries(Object.entries(env).filter(([name]) => !/^INPUT_|TOKEN/.test(name)));
 const run = spawnSync(env.AZPROXY_PROGRAM, args, { env: forProgram, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });

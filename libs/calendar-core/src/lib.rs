@@ -7,6 +7,7 @@
 //! - [`event`]: one event is one JSON file, `events/<uuid>.json`.
 //! - [`calendars`]: the calendars, `calendars/<id>.json`.
 //! - [`ics`]: iCalendar (RFC 5545) import and export.
+//! - [`limits`]: how much of a file of somebody else is read.
 //! - [`opened`]: what a calendar file that somebody opens does to the events that are there.
 //! - [`shared`]: two devices on one calendar folder - the versions of an event as one.
 //! - [`meet_rooms`]: AzMeet's meeting links (AzMeet's own `rooms.rs`, compiled in by path, as
@@ -15,6 +16,7 @@
 pub mod calendars;
 pub mod event;
 pub mod ics;
+pub mod limits;
 pub mod opened;
 pub mod shared;
 pub use azul_pim::rrule;

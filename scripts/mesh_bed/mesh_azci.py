@@ -9,7 +9,8 @@ import os
 import re
 import time
 
-from common import BED, LO, NODES, OWNER, SSH_HOME, cut, faults, is_built, main, must, on, say, sh, ssh_args, until
+import common
+from common import BED, LO, NODES, OWNER, SSH_HOME, cut, faults, is_built, main, must, on, say, sh, until
 
 IPS = {n: json.load(open(os.path.join(BED, "link.json")))["nodes"][n]["ip"] for n in NODES} if os.path.exists(os.path.join(BED, "link.json")) else {}
 UDP = 28477
@@ -48,8 +49,7 @@ def only_the_bed(node):
 
 
 def put(node, binary):
-    code, _, err = sh(["bash", "-c", "cat '" + os.path.join(BED, "bin", binary) + "' | " + " ".join(f"'{a}'" for a in ssh_args(node)) + " 'mkdir -p ~/mesh-bed/home/.local/bin; cat > ~/mesh-bed/home/.local/bin/azci.new; chmod 755 ~/mesh-bed/home/.local/bin/azci.new; mv ~/mesh-bed/home/.local/bin/azci.new ~/mesh-bed/home/.local/bin/azci'"])
-    assert code == 0, err
+    common.put(node, os.path.join(BED, "bin", binary), "mesh-bed/home/.local/bin/azci")
     own_port(node)
 
 
@@ -220,7 +220,7 @@ def ssh_nodes(node):
     """The three servers as the ssh nodes s1, s2 and s3 of `node` (the files that `node add` writes; the program is there already)."""
     must(node, ENV + "mkdir -p ~/azci/nodes; umask 077; cat > ~/bed_key; " .replace("cat > ~/bed_key; ", "") + "".join(f"printf 'login=%s@{LO[n]}\\nport={SSH_HOME}\\nkey=%s/bed_key\\n' $(id -un) $HOME > ~/azci/nodes/{name}; " for n, name in (("n1", "s1"), ("n2", "s2"), ("n3", "s3"))))
     assert node == "n3"
-    sh(["bash", "-c", f"umask 077; cp {OWNER}/ssh_key {BED}/home/bed_key"])
+    sh(["install", "-m", "600", os.path.join(OWNER, "ssh_key"), os.path.join(BED, "home", "bed_key")])
 
 
 def t_dies(rows):

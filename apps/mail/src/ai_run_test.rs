@@ -194,6 +194,15 @@ fn a_model_that_fails_keeps_what_was_decided_before_it_and_stops_the_pass_there(
 
 /// The mails that were marked before are in it: a new list over it would lose them.
 #[test]
+fn a_new_suspect_is_kept_when_the_list_is_full() {
+    let mut suspects = Suspects::default();
+    for mail in ["a", "b", "b", "c"] {
+        let _ = suspects.add(mail.to_string(), 2); // drop: what the list holds is looked at below
+    }
+    assert_eq!(suspects.mails, ["b", "c"], "the oldest went");
+}
+
+#[test]
 fn a_list_of_suspects_that_cannot_be_used_ends_the_pass_before_the_model_is_asked() {
     let dir = TempDir::new("ai-suspects");
     let store = store(&dir);

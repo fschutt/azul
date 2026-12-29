@@ -37,7 +37,7 @@ use azul::{
     vec::StyledTextRunVec,
 };
 use azul_appkit::{
-    l10n::{t, t_args, Arg},
+    l10n::{for_system_dialog, t, t_args, Arg},
     ui as kit,
 };
 use azul_storage::LocalDrive;
@@ -616,20 +616,55 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
 
 // ==== The keyring and the biometric prompt ====
 
+/// Why a dialog of the system comes.
+enum Why<'a> {
+    /// The vault of this name is to be unlocked.
+    Unlock(&'a str),
+    /// This device is to unlock the open vault from now on.
+    Store,
+}
+
+/// What a dialog of the system says of ours.
+struct PromptWords {
+    reason: String,
+    /// The button that leads back to the password.
+    cancel: String,
+}
+
+/// The words for `why` in the language `system` of the system, as the rest of that dialog is.
+fn prompt_words(system: &str, why: &Why<'_>) -> PromptWords {
+    let _system = for_system_dialog(system);
+    let reason = match why {
+        Why::Unlock(vault) => t_args(
+            "azpasswordmanager-biometric-reason",
+            &[("name", Arg::from((*vault).to_string()))],
+        ),
+        Why::Store => t("azpasswordmanager-biometric-store-reason"),
+    };
+    PromptWords { reason, cancel: t("azpasswordmanager-use-password") }
+}
+
+/// The same as a prompt of the keyring.
+fn keyring_prompt(system: &str, why: &Why<'_>) -> KeyringPrompt {
+    let words = prompt_words(system, why);
+    KeyringPrompt::create(AzString::from(words.reason))
+        .with_cancel_label(AzString::from(words.cancel))
+}
+
 /// Sends a keyring request when none is on the way; `false` (and a notice) when one is.
 fn keyring(s: &mut KeysApp, info: &mut CallbackInfo, op: KeyringOp, call: KeyringCall) -> bool {
     if s.keyring_waiting.is_some() {
         s.notice = t("azpasswordmanager-keyring-busy");
         return false;
     }
+    let style = info.get_system_style();
+    let system = style.language.id.as_str();
     match &call {
         KeyringCall::Get(name) => info.keyring_get(name.as_str()),
         // The user's action: the OS shows its sheet (the app's reason, "Use password" as its cancel).
-        KeyringCall::Unlock(name, reason) => info.keyring_unlock(
-            name.as_str(),
-            KeyringPrompt::create(AzString::from(reason.as_str()))
-                .with_cancel_label(AzString::from(t("azpasswordmanager-use-password"))),
-        ),
+        KeyringCall::Unlock(name, vault) => {
+            info.keyring_unlock(name.as_str(), keyring_prompt(system, &Why::Unlock(vault)));
+        }
         KeyringCall::Store(name, secret, KeyringProtection::DeviceUnlocked) => {
             info.keyring_store(name.as_str(), secret.as_str());
         }
@@ -637,8 +672,7 @@ fn keyring(s: &mut KeysApp, info: &mut CallbackInfo, op: KeyringOp, call: Keyrin
             name.as_str(),
             secret.as_str(),
             *protection,
-            KeyringPrompt::create(AzString::from(t("azpasswordmanager-biometric-store-reason")))
-                .with_cancel_label(AzString::from(t("azpasswordmanager-use-password"))),
+            keyring_prompt(system, &Why::Store),
         ),
         KeyringCall::Delete(name) => info.keyring_delete(name.as_str()),
     }
@@ -649,7 +683,7 @@ fn keyring(s: &mut KeysApp, info: &mut CallbackInfo, op: KeyringOp, call: Keyrin
 /// A keyring request. Holds a secret while it is made; never printed.
 enum KeyringCall {
     Get(String),
-    /// Reads the item behind the OS check (the sheet's reason is the second field).
+    /// Reads the item behind the OS check (the second field is the name of the vault, for its sheet).
     Unlock(String, String),
     Store(String, Zeroizing<String>, KeyringProtection),
     Delete(String),
@@ -763,18 +797,17 @@ pub fn unlock_with_device(s: &mut KeysApp, info: &mut CallbackInfo) {
     match s.device_unlock(&vault_id) {
         Some(DeviceUnlock::Prompt) => {
             s.biometric_for = Some((vault_id, key));
-            let reason = t_args("azpasswordmanager-biometric-reason", &[("name", Arg::from(name))]);
+            let words =
+                prompt_words(info.get_system_style().language.id.as_str(), &Why::Unlock(&name));
             info.request_biometric_auth(BiometricPrompt {
-                reason: AzString::from(reason),
-                cancel_label: AzString::from(t("azpasswordmanager-use-password")),
+                reason: AzString::from(words.reason),
+                cancel_label: AzString::from(words.cancel),
                 allow_device_credential: true,
             });
         }
         Some(DeviceUnlock::Biometric) => {
             // The OS shows its sheet: the one call that may.
-            let reason =
-                t_args("azpasswordmanager-biometric-reason", &[("name", Arg::from(name))]);
-            let call = KeyringCall::Unlock(store::keyring_name(&vault_id), reason);
+            let call = KeyringCall::Unlock(store::keyring_name(&vault_id), name);
             if keyring(s, info, KeyringOp::Get { vault_id, key }, call) {
                 s.busy = Some(t("azpasswordmanager-waiting-keyring"));
             }
@@ -1014,3 +1047,7 @@ pub extern "C" fn on_activity(mut data: RefAny, _info: CallbackInfo) -> Update {
     }
     Update::DoNothing
 }
+
+#[cfg(test)]
+#[path = "jobs_test.rs"]
+mod jobs_test;

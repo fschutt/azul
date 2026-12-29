@@ -3111,10 +3111,10 @@ const app = {
         _syncTreeToServer: async function(component) {
             // D6: Send tree structure change to server
             try {
-                // The tree becomes the template of the component, in the place of Rust code that is in no file.
+                // The tree becomes the template of the component, in the place of the Rust code that was typed there.
                 var key = app.state.selectedLibrary + ':' + component.tag;
                 var project = window.azProject;
-                if (project && project.state.rustNotSaved.indexOf(key) >= 0
+                if (project && project.state.withRust.indexOf(key) >= 0
                     && !await window.azExport.askToReplace('The tree replaces the Rust code of this component. Go on?', [key], 'Replace code')) {
                     app.handlers._loadMiniTree(component);
                     return;
@@ -3127,7 +3127,7 @@ const app = {
                     render_tree: app.handlers._miniTreeNodes
                 });
                 if (res.status === 'ok') {
-                    if (project && project.state.rustNotSaved.length) project.lookForRust();
+                    if (project && project.state.withRust.length) project.lookForRust();
                     // Re-render preview
                     var previewEl = document.getElementById('component-preview-widget');
                     app.handlers._loadComponentPreview(component, previewEl);

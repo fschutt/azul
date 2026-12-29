@@ -16,8 +16,8 @@ use chrono::{Datelike, Duration, NaiveDate, Weekday};
 
 pub use crate::dates::WORK_DAYS;
 use crate::dates::{
-    add_months_clamped, days_in_month, ordinal_suffix, weekday_short, weekday_short_message_id,
-    ymd_clamped,
+    add_months_clamped, days_after, days_in_month, ordinal_suffix, shift_month, weekday_short,
+    weekday_short_message_id, ymd_clamped,
 };
 use crate::rrule::{ByDay, Freq, RepeatEnd, Rule};
 use crate::said::{Said, SaidArg};
@@ -157,15 +157,16 @@ impl Repeat {
         self
     }
 
-    /// The first occurrence strictly after `date` (which is taken to be an occurrence).
+    /// The first occurrence strictly after `date` (which is taken to be an occurrence); `None` when it would be after the year 9999
+    /// ("every 4,000,000,000 days", which a shared list can hold).
     #[must_use]
-    pub fn next_after(&self, date: NaiveDate) -> NaiveDate {
+    pub fn next_after(&self, date: NaiveDate) -> Option<NaiveDate> {
         let every = i64::from(self.every.max(1));
         match self.unit {
-            Unit::Day => date + Duration::days(every),
+            Unit::Day => days_after(date, every),
             Unit::Week => {
                 if self.weekdays.is_empty() {
-                    return date + Duration::days(7 * every);
+                    return days_after(date, 7 * every);
                 }
                 let today = date.weekday().num_days_from_monday();
                 if let Some(later) = self
@@ -174,20 +175,16 @@ impl Repeat {
                     .map(|d| d.num_days_from_monday())
                     .find(|&d| d > today)
                 {
-                    return date + Duration::days(i64::from(later - today));
+                    return days_after(date, i64::from(later - today));
                 }
-                let monday = date - Duration::days(i64::from(today));
                 let first = self.weekdays[0].num_days_from_monday();
-                monday + Duration::days(7 * every + i64::from(first))
+                days_after(date, 7 * every + i64::from(first) - i64::from(today))
             }
-            Unit::Month => {
+            Unit::Month | Unit::Year => {
                 let day = self.month_day.unwrap_or_else(|| date.day());
-                add_months_clamped(date, i32::try_from(every).unwrap_or(1), day)
-            }
-            Unit::Year => {
-                let day = self.month_day.unwrap_or_else(|| date.day());
-                let year = date.year() + i32::try_from(every).unwrap_or(1);
-                ymd_clamped(year, date.month(), day)
+                let months = if self.unit == Unit::Year { 12 * every } else { every };
+                let (year, month) = shift_month(date.year(), date.month(), months)?;
+                Some(ymd_clamped(year, month, day))
             }
         }
     }
@@ -424,28 +421,32 @@ impl Repeat {
 
 /// The due date of the task a completed repeating task spawns: the first occurrence after
 /// the due date that is not in the past (today counts), or - for a rule counting from
-/// completion - the first occurrence after the completion day.
+/// completion - the first occurrence after the completion day. `None`: the rule has no other date before the year 10000.
 #[must_use]
 pub fn next_occurrence(
     repeat: &Repeat,
     due: NaiveDate,
     completed_on: NaiveDate,
     today: NaiveDate,
-) -> NaiveDate {
+) -> Option<NaiveDate> {
     let rule = repeat.clone().anchored(due);
     if rule.from_completion {
         return rule.next_after(completed_on);
     }
-    let mut next = rule.next_after(due);
+    let mut next = rule.next_after(due)?;
     // A daily rule ten years overdue is 3650 steps; stop long before anything loops forever.
     for _ in 0..100_000 {
         if next >= today {
             break;
         }
-        next = rule.next_after(next);
+        next = rule.next_after(next)?;
     }
-    next
+    Some(next)
 }
+
+#[cfg(test)]
+#[path = "repeat_far_test.rs"]
+mod far_test;
 
 #[cfg(test)]
 mod tests {
@@ -461,7 +462,7 @@ mod tests {
         let mut out = Vec::new();
         let mut at = start;
         for _ in 0..n {
-            at = rule.next_after(at);
+            at = rule.next_after(at).unwrap();
             out.push(at);
         }
         out
@@ -470,15 +471,15 @@ mod tests {
     #[test]
     fn a_daily_rule_moves_one_day_and_every_three_days_moves_three() {
         assert_eq!(
-            Repeat::daily().next_after(day(2026, 9, 30)),
+            Repeat::daily().next_after(day(2026, 9, 30)).unwrap(),
             day(2026, 10, 1)
         );
         assert_eq!(
-            Repeat::new(3, Unit::Day).next_after(day(2026, 9, 30)),
+            Repeat::new(3, Unit::Day).next_after(day(2026, 9, 30)).unwrap(),
             day(2026, 10, 3)
         );
         assert_eq!(
-            Repeat::daily().next_after(day(2026, 12, 31)),
+            Repeat::daily().next_after(day(2026, 12, 31)).unwrap(),
             day(2027, 1, 1)
         );
     }
@@ -486,11 +487,11 @@ mod tests {
     #[test]
     fn a_weekly_rule_without_days_keeps_the_weekday() {
         assert_eq!(
-            Repeat::weekly().next_after(day(2026, 10, 1)),
+            Repeat::weekly().next_after(day(2026, 10, 1)).unwrap(),
             day(2026, 10, 8)
         );
         assert_eq!(
-            Repeat::new(2, Unit::Week).next_after(day(2026, 10, 1)),
+            Repeat::new(2, Unit::Week).next_after(day(2026, 10, 1)).unwrap(),
             day(2026, 10, 15)
         );
     }
@@ -531,9 +532,9 @@ mod tests {
     fn the_weekdays_rule_skips_the_weekend() {
         let rule = Repeat::weekdays();
         assert!(rule.is_weekdays());
-        assert_eq!(rule.next_after(day(2026, 10, 1)), day(2026, 10, 2));
+        assert_eq!(rule.next_after(day(2026, 10, 1)).unwrap(), day(2026, 10, 2));
         assert_eq!(
-            rule.next_after(day(2026, 10, 2)),
+            rule.next_after(day(2026, 10, 2)).unwrap(),
             day(2026, 10, 5),
             "Friday -> Monday"
         );
@@ -588,11 +589,11 @@ mod tests {
     #[test]
     fn a_monthly_rule_in_december_rolls_into_january_of_the_next_year() {
         assert_eq!(
-            Repeat::monthly().next_after(day(2026, 12, 15)),
+            Repeat::monthly().next_after(day(2026, 12, 15)).unwrap(),
             day(2027, 1, 15)
         );
         assert_eq!(
-            Repeat::new(3, Unit::Month).next_after(day(2026, 11, 30)),
+            Repeat::new(3, Unit::Month).next_after(day(2026, 11, 30)).unwrap(),
             day(2027, 2, 28)
         );
     }
@@ -601,17 +602,17 @@ mod tests {
     fn an_overdue_repeat_spawns_the_first_occurrence_that_is_not_in_the_past() {
         let today = day(2026, 10, 1);
         assert_eq!(
-            next_occurrence(&Repeat::daily(), day(2026, 9, 25), today, today),
+            next_occurrence(&Repeat::daily(), day(2026, 9, 25), today, today).unwrap(),
             today,
             "a daily task six days overdue is due today again"
         );
         assert_eq!(
-            next_occurrence(&Repeat::weekly(), day(2026, 9, 21), today, today),
+            next_occurrence(&Repeat::weekly(), day(2026, 9, 21), today, today).unwrap(),
             day(2026, 10, 5),
             "a Monday task is due next Monday"
         );
         assert_eq!(
-            next_occurrence(&Repeat::daily(), today, today, today),
+            next_occurrence(&Repeat::daily(), today, today, today).unwrap(),
             day(2026, 10, 2),
             "completed on its day, the next one is tomorrow"
         );
@@ -621,7 +622,7 @@ mod tests {
     fn a_rule_counting_from_completion_counts_from_the_completion_day() {
         let rule = Repeat::new(3, Unit::Day).counting_from_completion(true);
         assert_eq!(
-            next_occurrence(&rule, day(2026, 9, 20), day(2026, 10, 1), day(2026, 10, 1)),
+            next_occurrence(&rule, day(2026, 9, 20), day(2026, 10, 1), day(2026, 10, 1)).unwrap(),
             day(2026, 10, 4)
         );
     }
@@ -635,7 +636,7 @@ mod tests {
                 day(2027, 1, 31),
                 day(2027, 3, 2),
                 day(2027, 3, 2)
-            ),
+            ).unwrap(),
             day(2027, 3, 31)
         );
     }
@@ -751,7 +752,7 @@ mod tests {
         let mut out = vec![due];
         let mut at = due;
         loop {
-            at = rule.next_after(at);
+            at = rule.next_after(at).unwrap();
             if at > until {
                 return out;
             }

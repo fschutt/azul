@@ -97,6 +97,8 @@ struct World {
     seen: Arc<Mutex<Vec<Glimpse>>>,
     /// Whether the schema was applied: a new database has no `leases` table to read.
     schema: bool,
+    /// The token master in the keychain of every run ([`World::signed`]).
+    master: Option<String>,
 }
 
 impl World {
@@ -104,6 +106,20 @@ impl World {
     /// to seal a block's key or sign a bucket with).
     fn new(rows: &[&str]) -> World {
         World::with_schema(rows, true)
+    }
+
+    /// [`World::new`] with a token master in the keychain and `rows` signed by it: azctl takes a
+    /// cluster or a server only from a row with our signature.
+    fn signed(rows: &[&str]) -> World {
+        let mut world = World::new(rows);
+        world.master = Some(azlin_proto::master::MasterKey::new(0, [3; 32]).entry());
+        let (io, _out, _err) = world.io();
+        let (run, entered) = crate::ctx::begin(io);
+        world
+            .rt
+            .block_on(super::faulty_db_tests::sign_rows(&world.ctl()));
+        drop((entered, run));
+        world
     }
 
     /// A new database: no tables at all, as the one a disaster restore goes into.
@@ -145,6 +161,7 @@ impl World {
             dir: tempfile::tempdir().unwrap(),
             seen,
             schema,
+            master: None,
         };
         world.rt.block_on(async {
             let ctl = world.ctl();
@@ -166,12 +183,15 @@ impl World {
     /// database is the stand-in.
     fn io(&self) -> (Io, Captured, Captured) {
         let (out, err) = (Captured::default(), Captured::default());
-        let io = Io::new(out.clone(), err.clone())
+        let mut io = Io::new(out.clone(), err.clone())
             .with_var("AZLIN_CONFIG_DIR", self.dir.path().join("config"))
             .with_var("AZLIN_KEYCHAIN", "file")
             .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
             .with_var("AZLIN_DEV_STATE", self.dir.path().join("dev"))
             .with_var("AZLIN_TURSO_URL", self.url.clone());
+        if let Some(master) = &self.master {
+            io = io.with_var("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.clone());
+        }
         (io, out, err)
     }
 
@@ -488,7 +508,7 @@ fn x_delta_ops_cmd_1_a_bucket_sweep_works_under_its_lease_and_a_second_run_is_re
 /// bucket.
 #[test]
 fn c5b_a_bucket_move_works_under_its_lease_and_a_second_run_is_refused() {
-    let w = World::new(BUCKET_AND_BLOCK);
+    let w = World::signed(BUCKET_AND_BLOCK);
     for (what, argv) in [
         ("a move", &["bucket", "move", "d-x", "--to", "b2"][..]),
         (
@@ -570,7 +590,7 @@ fn c5b_the_admission_of_a_leased_row_holds_its_lease_before_any_arm_runs() {
 /// before it reads the block.
 #[test]
 fn c5b_a_block_rekey_works_under_its_lease_and_a_second_run_is_refused() {
-    let w = World::new(BUCKET);
+    let w = World::signed(BUCKET);
     let argv = ["block", "rekey", "b1"];
     let ran = w.run(&argv);
     assert_eq!(ran.code, 1, "{}", ran.said());
@@ -946,7 +966,7 @@ fn c5b_a_rollout_works_under_its_lease_and_a_second_run_is_refused() {
 /// first assertion fail, the rival's lease is gone before the question.
 #[test]
 fn c5b_a_rollback_takes_the_lease_over_after_its_confirmation_and_not_before() {
-    let w = World::new(BUCKET);
+    let w = World::signed(BUCKET);
     w.hold("rollout", "ctl:rollout:l_1");
     // declined: the question is not answered, and the rollout keeps its lease
     let declined = w.run(&["rollback", "v1"]);
