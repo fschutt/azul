@@ -56,7 +56,7 @@ fn the_save_icon_is_named_with_the_word_of_the_state_and_what_it_means() {
     let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let words: Vec<String> = STATES.iter().map(|sync| save_icon_name(*sync).as_str().to_string()).collect();
     assert_eq!(words[0], "Saved: The document is saved on this device.");
-    assert_eq!(words[3], "Not saved: The last save did not work. The document stays open with its changes.");
+    assert_eq!(words[3], "Not saved: The document could not be saved. It stays open with its changes.");
     for (sync, said) in STATES.iter().zip(&words) {
         assert!(said.starts_with(t(sync.key()).as_str()), "{said}");
     }
