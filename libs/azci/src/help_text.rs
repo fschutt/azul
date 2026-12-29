@@ -333,7 +333,7 @@ pub static COMMANDS: &[Cmd] = &[
         flags: &[
             ("--to", "PLACE", "a folder or drive:FOLDER; the folder RUN when the flag is left out"),
             ("--from", "PLACE", "take the files from the place that --artifacts-to or --logs-to named, when a machine of your network ran the jobs"),
-            ("--unsigned", "", "with --from: take them also when no machine of your network signed their list"),
+            ("--unsigned", "", "with --from: take them also when their list lacks the signature of a machine of your network"),
             ("--job", "ID", "only the files of that job"),
             ("--name", "NAME", "only that artifact"),
             ("--logs", "", "the logs of the jobs"),
@@ -342,7 +342,7 @@ pub static COMMANDS: &[Cmd] = &[
         ],
         notes: &[
             "Every file is compared with the sha384 that the run noted. A file that differs or is gone is named, and the exit code is 1.",
-            "A machine in a network signs the list of what it sends to a place. Files whose list was changed after that are never taken.",
+            "A machine in a network signs the list of what it sends to a place. Files whose list was changed after that are refused.",
             "azdrive opens the files of a drive with the secret key that AZDRIVE_SECRET_FILE names.",
         ],
     },
