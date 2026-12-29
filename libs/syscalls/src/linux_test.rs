@@ -245,7 +245,7 @@ fn behind(command: &mut Command, ready: Ready) {
 
 /// The watch over an app that listens on `port`, and may connect to it on 127.0.0.1.
 fn watch(ear: Ear, child: &std::process::Child, port: u16, heard: impl FnMut(Refused) + Send + 'static) -> Watching {
-    let ways = Ways { internet: Internet::Only(vec![SocketAddr::from(([127, 0, 0, 1], port))]), listen: vec![port], local: None };
+    let ways = Ways { internet: Internet::Only(vec![SocketAddr::from(([127, 0, 0, 1], port))]), listen: vec![port], local: None, sockets: Vec::new() };
     serve(ear.listener().unwrap().expect("a listener"), child.id(), ways, heard).unwrap()
 }
 

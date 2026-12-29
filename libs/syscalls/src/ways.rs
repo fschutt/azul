@@ -56,8 +56,11 @@ pub struct Ways {
     pub internet: Internet,
     /// The ports that it may listen on, for programs of this machine: the one of an app. A step has none.
     pub listen: Vec<u16>,
-    /// The folder with the unix sockets of the job, and the folders in it.
+    /// The folder with the unix sockets of the job, and the folders in it: it listens and connects there.
     pub local: Option<PathBuf>,
+    /// Sockets of other programs that it connects to, for example the one of the database of the job. Each by where it really lies: the name of a link is
+    /// no use here, because the engine could make a link of that name to another socket.
+    pub sockets: Vec<PathBuf>,
 }
 
 /// So many refusals are answered at once, and each one after them only when [`PAUSE`] is over. A program that got out of its engine and asks in a loop
@@ -169,7 +172,7 @@ impl Watch {
 
     fn connect(&self, socket: &OwnedFd, address: &Address) -> Result<(), Said> {
         match address.family()? {
-            libc::AF_UNIX => local(socket, address, Call::Connect, self.ways.local.as_deref().ok_or_else(outside)?),
+            libc::AF_UNIX => local(socket, address, Call::Connect, &self.ways),
             libc::AF_INET | libc::AF_INET6 => {
                 let to = internet(address).ok_or_else(|| error(libc::EINVAL))?;
                 let open = match &self.ways.internet {
@@ -185,7 +188,7 @@ impl Watch {
 
     fn bind(&mut self, socket: &OwnedFd, address: &Address) -> Result<(), Said> {
         match address.family()? {
-            libc::AF_UNIX => local(socket, address, Call::Bind, self.ways.local.as_deref().ok_or_else(outside)?),
+            libc::AF_UNIX => local(socket, address, Call::Bind, &self.ways),
             libc::AF_INET | libc::AF_INET6 => {
                 let named = internet(address).ok_or_else(|| error(libc::EINVAL))?;
                 match (&self.ways.internet, named.port()) {
@@ -357,8 +360,10 @@ fn by_handle(handle: &OwnedFd) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()))
 }
 
-/// A unix socket below `folder`. The place is held open while it is judged and used, so nobody puts another one there in between.
-fn local(socket: &OwnedFd, address: &Address, call: Call, folder: &Path) -> Result<(), Said> {
+/// A unix socket in the folder of the job, or one of those that the engine connects to. The place is held open while it is judged and used, so nobody puts
+/// another one there in between.
+fn local(socket: &OwnedFd, address: &Address, call: Call, ways: &Ways) -> Result<(), Said> {
+    let folder = ways.local.as_deref().ok_or_else(outside)?;
     let name = &address.bytes[2..address.length];
     let name = &name[..name.iter().position(|byte| *byte == 0).unwrap_or(name.len())];
     let path = Path::new(std::ffi::OsStr::from_bytes(name));
@@ -369,7 +374,8 @@ fn local(socket: &OwnedFd, address: &Address, call: Call, folder: &Path) -> Resu
     match call {
         Call::Connect => {
             let there = place(path, Through::Links)?;
-            if !std::fs::read_link(by_handle(&there))?.starts_with(folder) {
+            let real = std::fs::read_link(by_handle(&there))?;
+            if !real.starts_with(folder) && !ways.sockets.contains(&real) {
                 return Err(outside());
             }
             Ok(made(socket, &named(&by_handle(&there))?, call)?)

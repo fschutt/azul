@@ -198,6 +198,8 @@ pub struct Reach {
     pub net: Net,
     /// The folder with the unix sockets of the network inside of the job.
     pub loopback: Option<PathBuf>,
+    /// The sockets of the services of the job, for example of its redis, by where they really lie. The engine connects to them and does nothing else there.
+    pub services: Vec<PathBuf>,
     /// The folder of the engine for this job ([`crate::engine_cache`]).
     pub cache: Option<PathBuf>,
 }
@@ -208,7 +210,7 @@ pub static OWN_FOLDERS: [(&str, &str); 3] = [("WASMER_CACHE_DIR", "cache"), ("WA
 impl Reach {
     /// No folders and no network: enough to ask the engine for its version.
     pub fn nothing(lock: Lock) -> Reach {
-        Reach { lock, read: Vec::new(), write: Vec::new(), named: Vec::new(), kept: Kept::default(), net: Net::Closed, loopback: None, cache: None }
+        Reach { lock, read: Vec::new(), write: Vec::new(), named: Vec::new(), kept: Kept::default(), net: Net::Closed, loopback: None, services: Vec::new(), cache: None }
     }
 
     /// Refuses a path that leads to a kept place, before any work is done for the job. The lock looks again when it makes its rules: a step that still
