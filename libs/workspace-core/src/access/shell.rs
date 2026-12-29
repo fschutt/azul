@@ -17,9 +17,10 @@
 //! Taking a key away writes a new file beside the old one with the same mode and swaps
 //! it in, so a cut connection never leaves half a file. The key this computer signs in with is
 //! never taken away: with it the server would be out of reach. Then the open ssh sessions of the key
-//! are ended: the server's log says which key opened which session. Sessions that signed in with a password or another
-//! key keep running. A session without an entry in the log keeps running too, and is reported by name (`deploy@pts/0 (4711)`): the step stays
-//! open until that session has ended or a person marks the step as done.
+//! are ended: the journal of the server says which key opened which session. Only entries that sshd wrote as root count, because every
+//! account can write a line that looks the same (`logger -t sshd`). Sessions that signed in with a password or another key keep running.
+//! A session without an entry in the journal keeps running too, and is reported by name (`deploy@pts/0 (4711)`): the step stays open until
+//! that session has ended or a person marks the step as done.
 //!
 //! A program of the account could restore the key. So each changed file is read again right after the change and once more about five
 //! seconds later. If the key is back, the step stays open and offers to end all programs of the account ([`Hand::WroteBack`]).
@@ -198,9 +199,15 @@ loose() {
       }
     }'
 }
+# plain TEXT: true when the text can be put into back.sh between single quotes
+plain() { case "$1" in -* | *[!A-Za-z0-9/._:=@+\\\$-]*) return 1 ;; esac; }
+# plain_name USER: true when the name can also be the name of a folder and of a systemd or cron entry. Names from a directory service can hold
+# other signs, for example "CORP\clara". Such an account is reported, and what belongs to it stays as it is
+plain_name() { case "$1" in "" | .* | */* | *\\*) return 1 ;; esac; plain "$1"; }
 # apart USER UID: true when the account has a service, lingering, a cron or at job, or a program that was started outside of an ssh session.
 # Also true when one of these questions fails
 apart() {
+  plain_name "$1" || return 0
   RUNS=$(services "$1" "$2") || return 0
   JOBS=$(jobs "$1" "$2") || return 0
   LOOSE=$(loose "$2") || return 0
@@ -211,6 +218,7 @@ apart() {
 # stops USER UID HOME: prints what end_everything stops. Each list is followed by a line such as AZ-STOPS=services. That line is missing when the
 # list could not be read
 stops() {
+  plain_name "$1" || return 0
   OWN=$(own_services "$2") || OWN=failed
   if RUNS=$(services "$1" "$2") && [ "$OWN" != failed ]; then
     printf '%s\n' "$RUNS" "$OWN" | awk '$0 != "" && $0 != "azproxy" { print "AZ-SERVICE=" $0 }'
@@ -248,8 +256,6 @@ mkdir -p -- "$1"
 if [ ! -e "$1/back.sh" ]; then printf "mv -- \047%s\047 \047%s\047\n" "$1/back.sh" "$1/back.sh.done" > "$1/back.sh"; fi
 cat >> "$1/back.sh"' sh "$ENDED/$1" 2>/dev/null
 }
-# plain TEXT: true when the text can be put into back.sh between single quotes
-plain() { case "$1" in -* | *[!A-Za-z0-9/._:=@+\\\$-]*) return 1 ;; esac; }
 # jobs_aside USER UID: moves the crontab and the at files of the user into the folder of the account
 jobs_aside() {
   JOBS=$(jobs "$1" "$2") || return 1
@@ -267,9 +273,10 @@ unit_state() {
   [ -n "$ACTIVE" ]
 }
 # end_everything USER UID: stops and disables the services of the user, turns lingering off, moves its cron and at files away and then ends all
-# remaining programs. Fails when one of these steps fails. When the services cannot be listed the programs are ended all the same, and remains
-# says afterwards that the services are not known
+# remaining programs. Fails when one of these steps fails. When plain_name refuses the name, it fails before it changes anything. When the
+# services cannot be listed the programs are ended all the same, and remains says afterwards that the services are not known
 end_everything() {
+  plain_name "$1" || return 1
   RUNS=$(services "$1" "$2") || RUNS=''
   for UNIT in $RUNS; do
     plain "$UNIT" || continue
@@ -312,8 +319,9 @@ remains() {
 }
 "#;
 
-/// Shell functions that match ssh sessions to keys with the log of sshd. `list_sessions` prints one line `KIND PID USER KEY` per session:
-/// `end` for a key in `$TMP/prints`, `named` for another key or a password, `unknown` when the log has no entry. Example:
+/// Shell functions that match ssh sessions to keys with the entries of sshd in the journal. `list_sessions` prints one line
+/// `KIND PID USER KEY` per session: `end` for a key in `$TMP/prints`, `named` for another key or a password, `unknown` when the journal has no
+/// entry. Example:
 /// `end 4711 deploy@pts/0 SHA256:...`. The session of this script is left out. It fails when the processes cannot be read, and the sessions then count
 /// as not known.
 const SESSIONS: &str = r#"
@@ -322,16 +330,27 @@ mine() {
   LIST=$(table) || return 1
   printf '%s\n' "$LIST" | awk -v me="$$" '{ up[$1] = $2 } END { for (p = me; p + 0 > 1 && (p in up); p = up[p]) print p }'
 }
-logs() {
-  { limited journalctl -b --no-pager -o short-unix _COMM=sshd + _COMM=sshd-session || true
-    for L in /var/log/auth.log /var/log/secure; do $SUDO cat "$L" 2>/dev/null || true; done; } | grep ' Accepted ' || true
+# opened: prints one line per login: "4711 SHA256:..." for a key, "4711 by-password" for a password. A login with a key whose fingerprint is not
+# in the entry is left out, so its session counts as unknown.
+# Only entries of a process sshd that ran as root count. Every account can add a line that looks the same with "logger -t sshd", and such a line
+# also ends up in /var/log/auth.log, so that file is not read. Without a journal the sessions are not known
+opened() {
+  ENTRIES=$(limited journalctl -b --no-pager -o short-unix _COMM=sshd _UID=0 + _COMM=sshd-session _UID=0) || return 0
+  printf '%s\n' "$ENTRIES" | awk '$3 ~ /^sshd(-session)?\[[0-9]+\]:$/ && $4 == "Accepted" {
+    pid = $3; gsub(/[^0-9]/, "", pid)
+    way = "by-" $5; sub(/\/.*/, "", way)
+    if ($5 == "publickey") {
+      at = index($0, " ssh2: ")
+      if (!at || split(substr($0, at + 7), word, " ") < 2 || word[2] !~ /^SHA256:[A-Za-z0-9+\/]+$/) next
+      way = word[2]
+    }
+    print pid, way }'
 }
 # TRUST: 1 when the log contains the session of this script, which shows that the log is complete enough to use
 TRUST=0
 read_log() {
   mine > "$TMP/mine" || return 1
-  # one line per login: "4711 SHA256:..." for a key, "4711 by-password" for a password
-  logs | sed -n -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted publickey .* \(SHA256:[A-Za-z0-9+\/]*\).*/\1 \2/p' -e 't' -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted \([a-z-]*\)[ \/].*/\1 by-\2/p' > "$TMP/opened"
+  opened > "$TMP/opened"
   while read -r P; do if grep -q "^$P " "$TMP/opened"; then TRUST=1; fi; done < "$TMP/mine"
   return 0
 }
@@ -725,8 +744,9 @@ impl ShellAccess<'_> {
             Ends::EverythingOf(account) => Some(account),
             Ends::SessionsOfKey => None,
         }).collect();
-        // the name is written into the script, so only the characters of account names are accepted
-        if everything.iter().any(|name| name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'$' | b'@' | b'+'))) {
+        // the name is written into the script, so only the characters of account names are accepted. The function `plain_name` of the
+        // script asks the same of the names that the server lists
+        if everything.iter().any(|name| name.is_empty() || name.starts_with(['-', '.']) || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'$' | b'@' | b'+'))) {
             return Err(Off::refused(Words::new("azworkspace-model-unknown").arg("what", outside_name(&everything.join(", ")))));
         }
         let ours = |name: &String| before.uses.iter().any(|(other, usage)| other == name && *usage == AccountUse::Ours);
