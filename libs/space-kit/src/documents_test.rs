@@ -702,7 +702,7 @@ fn two_apart() -> Apart {
         space.grant(name, Role::Editor).unwrap();
         service
     }).into();
-    space.drive().unwrap().put("before.txt", b"before").unwrap();
+    crate::tests::apart::put_files_of_before(&space);
     for name in ["letter", "plan"] {
         doc(&w.anna, name).add(0, b"one").unwrap();
         assert_eq!(texts(&mut doc(&w.computers[1].connect().unwrap(), name)), [Some("one".to_string())]);
@@ -778,7 +778,8 @@ fn the_same_when_the_other_list_arrives_first() {
 }
 
 /// The list of one of the two computers holds, and the index that lies there afterwards is that of the first folder. Where the two do not belong together,
-/// the next computer takes the index over with a new key. Everybody reads the files that are in it, and an index from before is refused from then on.
+/// the next computer takes the index over with a new key. The computer whose index does not lie there brings in what it has added, renamed and deleted. Then
+/// everybody reads the files of both, and an index from before is refused from then on.
 ///
 /// Which list holds is decided by the hashes of its entries. So this goes on until both have happened: the list of the first folder, and the other one.
 fn the_index_goes_with_the_list(is_ben_first: bool) {
@@ -789,6 +790,8 @@ fn the_index_goes_with_the_list(is_ben_first: bool) {
         for (service, by) in [(&ben, "ben"), (&apart.w.anna, "anna"), (&apart.w.anna, "anna again")] {
             service.space("team", false).unwrap().drive().unwrap().put(&format!("{by}.txt"), by.as_bytes()).unwrap();
         }
+        crate::tests::apart::work_alone(&ben, "ben", "anna");
+        crate::tests::apart::work_alone(&apart.w.anna, "anna", "ben");
         let old = TempDir::new("space-kit-copy");
         crate::tests::copy_tree(if is_ben_first { apart.copy.path() } else { apart.w.root.path() }, old.path());
         let [anna, ben] = together(&apart, is_ben_first);
@@ -798,12 +801,14 @@ fn the_index_goes_with_the_list(is_ben_first: bool) {
         assert!((3..=4).contains(&epoch), "{case}");
         let erin = Computer::new(apart.w.root.path(), "Erin").join(&anna.invite_member("Erin").unwrap()).unwrap();
         anna.space("team", false).unwrap().grant("Erin", Role::Editor).unwrap();
-        for (service, name) in [(&anna, "Anna"), (&ben, "Ben"), (&erin, "Erin")] {
-            let drive = service.space("team", false).unwrap().drive().unwrap();
-            for by in if is_ben_first { &["before", "ben"][..] } else { &["before", "anna", "anna again"] } {
-                assert_eq!(drive.get(&format!("{by}.txt")).unwrap(), by.as_bytes(), "{case}: {name} reads {by}.txt");
-            }
-            drive.put(&format!("then {name}.txt"), b"x").unwrap();
+        let everybody = [(&anna, "Anna"), (&ben, "Ben"), (&erin, "Erin")];
+        let mut want = crate::tests::apart::files_of_both(is_ben_first);
+        want.extend(["ben", "anna", "anna again"].map(|by| (format!("{by}.txt"), by.to_string())));
+        for (service, name) in everybody {
+            assert_eq!(crate::tests::apart::files(service), want, "{case}: {name}: {:?}", service.unfinished());
+        }
+        for (service, name) in everybody {
+            service.space("team", false).unwrap().drive().unwrap().put(&format!("then {name}.txt"), b"x").unwrap();
         }
         for service in &apart.out {
             assert!(service.space("team", false).and_then(|space| space.ready().map(drop)).is_err(), "{case}");
