@@ -356,6 +356,11 @@ async fn a_restore_to_nothing_deletes_nothing() {
     let (anna, heads) = anna_with(&storage, &shared, 2).await;
     storage.state().heads.clear();
     storage.state().restores.insert(SPACE, RestoreEpoch::new(1));
+    // The storage says so, and nobody has signed it.
+    let unannounced = BadHead::UnannouncedRestore {
+        restores: RestoreEpoch::new(1),
+    };
+    hears(&anna, None, refused(unannounced)).await;
     // In this copy there was a file, so the storage has to show a head.
     let with_a_file = restore(1, SPACE, end_of(&heads[0]));
     hears(&anna, Some(&with_a_file), refused(BadHead::Vanished)).await;

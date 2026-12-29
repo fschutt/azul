@@ -301,8 +301,8 @@ pub enum NoHead {
     /// The device never saw one either: a new space.
     NeverSeen,
     /// The device has seen a head and nothing explains why it is gone. Refused and alarmed. A device
-    /// that took this for an empty space would delete its files. It is the same when an announced
-    /// restore names an entry of this space: then there has to be a head.
+    /// that took this for an empty space would delete its files. An announced restore that names an
+    /// entry of this space makes it no better: then there has to be a head.
     Vanished,
     /// The space was restored to a moment before its first head, and the metadata group announced
     /// it. What the device holds is sent again, never deleted.
@@ -310,37 +310,60 @@ pub enum NoHead {
         /// The restore epoch of the announcement.
         epoch: RestoreEpoch,
     },
+    /// The answer is from before a restore that the device has accepted or that was announced to it.
+    /// Refused.
+    Rollback,
+    /// The server says that the space was restored, and no announcement that applies came with it.
+    /// Refused until the announcement arrives, also at the first look.
+    UnannouncedEpoch,
 }
 
-/// Like [`judge`], for a space of which the server says that it has no head. `notice` and `space` as
-/// there: only a verified announcement above the device's epoch explains a head that is gone, and only
-/// when it says that the space had no entry in the copy.
+/// Like [`judge`], for a space of which the server says that it has no head. `restores` is the restore
+/// epoch that it says with it: the epoch of the last restore that covered the space, or 0. `notice` and
+/// `space` as there.
+///
+/// Example: a device knows files here, and the storage was set back to a copy from before the first of
+/// them. The server says "no head, restore 1". Without the announcement that is `UnannouncedEpoch`, and
+/// the caller asks for it. With the announcement, whose row says that the log was empty in the copy, it
+/// is `Restored`. A server that says "no head, restore 0" explains nothing: `Vanished`.
 ///
 /// Implements planning/architecture.md section 5.13 (a head never goes backwards) and section 6.10
 /// V3.
 ///
 /// Caller: the storage client, for the answer "never" to `head_get` and for a `head_cas` that
 /// expected a head and found none.
-pub fn judge_none(seen: &Seen, notice: Option<&VerifiedRestore>, space: SpaceId) -> NoHead {
-    if seen.version.is_none() {
-        return NoHead::NeverSeen;
+pub fn judge_none(
+    seen: &Seen,
+    restores: RestoreEpoch,
+    notice: Option<&VerifiedRestore>,
+    space: SpaceId,
+) -> NoHead {
+    // 1. An announcement that applies, by the rule of `judge`.
+    if let Some(notice) = notice {
+        let end = notice.log(&space);
+        let covers = end.is_some() || mutant!("sync_judge_none_coverage_ignored");
+        if covers && notice.epoch() > seen.restore_epoch {
+            return match restores.cmp(&notice.epoch()) {
+                Ordering::Less => NoHead::Rollback,
+                Ordering::Greater => NoHead::UnannouncedEpoch,
+                Ordering::Equal => match end {
+                    // The copy had an entry of this space, so there has to be a head.
+                    Some(LogEnd::Entry { .. }) => NoHead::Vanished,
+                    Some(LogEnd::Empty) | None => NoHead::Restored {
+                        epoch: notice.epoch(),
+                    },
+                },
+            };
+        }
     }
-    match notice {
-        Some(notice)
-            if (notice.log(&space) == Some(LogEnd::Empty)
-                || mutant!("sync_judge_none_coverage_ignored"))
-                && notice.epoch() > seen.restore_epoch =>
-        {
-            NoHead::Restored {
-                epoch: notice.epoch(),
-            }
+    // 2. The restore epochs, also for a device that has seen no head: what it writes next names the
+    //    epoch, and an epoch that nobody announced would get into the log that way.
+    match restores.cmp(&seen.restore_epoch) {
+        Ordering::Greater => NoHead::UnannouncedEpoch,
+        Ordering::Less => NoHead::Rollback,
+        Ordering::Equal if seen.version.is_none() || mutant!("sync_judge_none_vanished_is_new") => {
+            NoHead::NeverSeen
         }
-        Some(_) | None => {
-            if mutant!("sync_judge_none_vanished_is_new") {
-                NoHead::NeverSeen
-            } else {
-                NoHead::Vanished
-            }
-        }
+        Ordering::Equal => NoHead::Vanished,
     }
 }

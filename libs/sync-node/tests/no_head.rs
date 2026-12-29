@@ -39,33 +39,48 @@ fn set_back_to_nothing(number: u64, of: u8) -> VerifiedRestore {
 #[test]
 fn no_head_where_there_was_one_is_vanished_and_not_new() {
     assert_eq!(
-        judge_none(&knows_a_head(), None, space(S)),
+        judge_none(&knows_a_head(), epoch(1), None, space(S)),
         NoHead::Vanished
     );
     let new = Seen::fresh(None, space(S));
-    assert_eq!(judge_none(&new, None, space(S)), NoHead::NeverSeen);
+    assert_eq!(
+        judge_none(&new, epoch(0), None, space(S)),
+        NoHead::NeverSeen
+    );
 }
 
 #[test]
 fn only_an_announced_restore_of_this_space_explains_that_the_head_is_gone() {
     let seen = knows_a_head();
+    let said = |restores, notice: &VerifiedRestore| {
+        judge_none(&seen, epoch(restores), Some(notice), space(S))
+    };
     let of_this = set_back_to_nothing(2, S);
-    assert_eq!(
-        judge_none(&seen, Some(&of_this), space(S)),
-        NoHead::Restored { epoch: epoch(2) }
-    );
-    for explains_nothing in [
-        set_back_to_nothing(2, 2),
-        // The copy had an entry of this space, so there has to be a head.
-        verified(2, 500, &[S]),
-        // The device has accepted this restore already, and the head is gone since then.
-        set_back_to_nothing(1, S),
-    ] {
-        assert_eq!(
-            judge_none(&seen, Some(&explains_nothing), space(S)),
-            NoHead::Vanished
-        );
-    }
+    assert_eq!(said(2, &of_this), NoHead::Restored { epoch: epoch(2) });
+    // An answer from before the restore, and one that speaks of a restore after it.
+    assert_eq!(said(1, &of_this), NoHead::Rollback);
+    assert_eq!(said(3, &of_this), NoHead::UnannouncedEpoch);
+
+    let of_another = set_back_to_nothing(2, 2);
+    assert_eq!(said(1, &of_another), NoHead::Vanished);
+    assert_eq!(said(2, &of_another), NoHead::UnannouncedEpoch);
+    // The copy had an entry of this space, so there has to be a head.
+    let to_an_entry = verified(2, 500, &[S]);
+    assert_eq!(said(2, &to_an_entry), NoHead::Vanished);
+    // The device has accepted this restore already, and the head is gone since then.
+    let old = set_back_to_nothing(1, S);
+    assert_eq!(said(1, &old), NoHead::Vanished);
+}
+
+#[test]
+fn a_restore_without_an_announcement_does_not_explain_a_missing_head() {
+    let seen = knows_a_head();
+    let said = |seen: &Seen, restores| judge_none(seen, epoch(restores), None, space(S));
+    assert_eq!(said(&seen, 2), NoHead::UnannouncedEpoch);
+    assert_eq!(said(&seen, 0), NoHead::Rollback);
+    // It is the same for a device that sees the space for the first time.
+    let new = Seen::fresh(None, space(S));
+    assert_eq!(said(&new, 1), NoHead::UnannouncedEpoch);
 }
 
 #[test]

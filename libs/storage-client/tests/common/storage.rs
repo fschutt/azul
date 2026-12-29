@@ -141,6 +141,11 @@ impl State {
             .count()
     }
 
+    fn last_restore_of(&self, space: SpaceId) -> RestoreEpoch {
+        let never = RestoreEpoch::new(0);
+        self.restores.get(&space).copied().unwrap_or(never)
+    }
+
     /// Puts a head there as no honest server would: without a `head_cas`.
     pub fn show(&mut self, space: SpaceId, number: u64, value: HeadValue, restores: u64) {
         let head = Head {
@@ -606,8 +611,9 @@ pub const CHALLENGE: Challenge = Challenge::from_bytes([9; 16]);
 
 /// The head of a space with its value.
 fn now(state: &State, space: SpaceId) -> (HeadNow, Vec<u8>) {
+    let restores = state.last_restore_of(space);
     match state.heads.get(&space) {
-        None => (HeadNow::Never, Vec::new()),
+        None => (HeadNow::Never { restores }, Vec::new()),
         Some(head) => (
             HeadNow::At {
                 number: head.number,
@@ -747,7 +753,7 @@ fn head_cas(state: &mut State, cas: &HeadCas, body: &[u8]) -> Vec<u8> {
     }
     let (head, value) = now(state, cas.space);
     let number = match (cas.expected, head) {
-        (Expected::Never, HeadNow::Never) => HeadNumber::FIRST,
+        (Expected::Never, HeadNow::Never { .. }) => HeadNumber::FIRST,
         (
             Expected::Head { number, hash },
             HeadNow::At {
@@ -767,8 +773,7 @@ fn head_cas(state: &mut State, cas: &HeadCas, body: &[u8]) -> Vec<u8> {
     };
     let value = HeadValue::new(body.to_vec());
     let hash = value.hash();
-    let never = RestoreEpoch::new(0);
-    let restores = *state.restores.get(&cas.space).unwrap_or(&never);
+    let restores = state.last_restore_of(cas.space);
     state.heads.insert(
         cas.space,
         Head {
