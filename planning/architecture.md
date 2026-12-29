@@ -849,6 +849,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `locate` (direct shard reads), `delete`, `cancel`, `object_list`.
+  - **`pack_put`** says which class of object the pack will be: a pack of files, an object of the repository or a drop.
+    A full account can still record a deletion, because the node takes objects of the repository up to 64 MiB beyond the
+    quota, and it refuses a file before the body comes. A `pack_commit` with a name of another class is refused.
   - **`cancel`**: uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once and is
     never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a

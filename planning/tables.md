@@ -355,7 +355,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | Overloaded | `overloaded` refusal | 1 others: 0 to 8 times [48 bytes] | 403 |
 | PackCommit | `pack_commit` question | 1 space: 16 bytes; 2 upload: 16 bytes; 3 name: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 4 condition: (1 New / 2 Replaces: version number from 1 / 3 Any); 5 covers: (1 Nothing / 2 Log: log 16 bytes, through number from 1) | 243 |
 | PackCommitAnswer | `pack_commit` answer | 1 version: number from 1; 2 time: 0 to 253402300799 | 21 |
-| PackPut | `pack_put` question | 1 space: 16 bytes; 2 pack: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes; 5 map: number from 1 | 88 |
+| PackPut | `pack_put` question | 1 space: 16 bytes; 2 pack: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes; 5 map: number from 1; 6 class: (1 Pack / 2 Repository / 3 Drop) | 90 |
 | PackPutAnswer | `pack_put` answer | 1 upload: 16 bytes; 2 kept: (1 Enough / 2 All) | 21 |
 | Ping | `ping` question | none | 1 |
 | PingAnswer | `ping` answer | 1 load: (1 Free / 2 Busy / 3 Full); 2 says: (1 Alive / 2 Operator: node 48 bytes, map (1 Never / 2 Epoch: epoch number from 1), release text of 0 to 64 bytes, uptime 0 to 253402300799, health (1 Good / 2 Weak / 3 Leaving), last (1 Known: value {1 index: number; 2 time: 0 to 253402300799} / 2 NotThere / 3 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer) / 4 SignedByAnother)) | 166 |
