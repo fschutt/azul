@@ -10,8 +10,8 @@ HERE = Path(__file__).resolve().parent
 FORBIDDEN = re.compile(r"\bgh\s+(run\s+(view|watch|list)|api|pr\s+(checks|view)|workflow\s+view)\b")
 
 
-# script -> how many questions it asks the API, none of them in a loop: is there an artifact of that name, and where is it
-ONCE = {"artifact_exists.sh": 1, "pyext_store.sh": 2}
+# script -> how many questions it asks the API, none of them in a loop: is there an artifact of that name, which run made it, and its bytes
+ONCE = {"artifact_exists.sh": 1, "pyext_store.sh": 3}
 
 
 def sources():
