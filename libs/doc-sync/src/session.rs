@@ -144,7 +144,9 @@ pub enum Basis {
     /// The copy of somebody, which nobody has compared here yet. Example: Ben opens a long document for the first time, while all others are away. His device
     /// takes the newest copy, which Cleo made, and the text on the screen is what Cleo says it is. A window says so. Then the device reads the log piece by
     /// piece. If the log says something else, the text on the screen becomes that of the log ([`Session::take_reread`]), and the copy is called false.
-    Copy { by: Person },
+    ///
+    /// `read` of the `lines` that the document has here were read to compare it. (The copy ends at one of the last of them: it can be compared before all are read.)
+    Copy { by: Person, read: u64, lines: u64 },
 }
 
 /// The sealed connections to the others who have the document open. Messages may be lost, doubled or late.
@@ -322,6 +324,8 @@ fn read_name(name: &str) -> Option<(u64, Digest)> {
 pub struct Reread {
     /// As it was at the last line this copy had read.
     pub was: Node,
+    /// What that went back to. A copy: then what is not there any more can be text that only the maker of the copy put there.
+    pub basis: Basis,
     /// As it is at that line now, or at the end of the log when that line is not there any more.
     pub is: Node,
 }
@@ -417,7 +421,10 @@ impl Session {
     /// What the document on the screen goes back to.
     #[must_use]
     pub fn basis(&self) -> Basis {
-        self.replica.origin().map_or(Basis::Log, |origin| Basis::Copy { by: origin.by })
+        self.replica.origin().map_or(Basis::Log, |origin| {
+            let begun = self.comparing.as_ref().filter(|(of, _)| *of == origin.digest);
+            Basis::Copy { by: origin.by, read: begun.map_or(0, |(_, state)| state.line), lines: self.replica.line() }
+        })
     }
 
     /// Compares the snapshot that this copy goes back to with the log, some lines at a time. Whoever wrote a line signed it, but what a snapshot says of all
@@ -686,8 +693,8 @@ impl Session {
         let is = self.anew_there.take().unwrap_or_else(|| read(&state, Owner::Root));
         if !was.same(&is) {
             // (When nobody asked for the last one yet, that is the one that somebody saw.)
-            let was = self.reread.take().map_or(was, |before| before.was);
-            self.reread = Some(Reread { was, is });
+            let (was, basis) = self.reread.take().map_or_else(|| (was, self.basis()), |before| (before.was, before.basis));
+            self.reread = Some(Reread { was, basis, is });
         }
         match self.replica.start_from(state, origin) {
             Own::Stand => {}

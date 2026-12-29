@@ -181,14 +181,14 @@ fn an_install_takes_no_release_that_an_update_refuses() {
     assert!(!ahead.cache.join("azproxy-x86_64-unknown-linux-musl").exists());
 }
 
-/// A release that mends a hole says so in its signed manifest: the watch of a server with an older program finds it there, and the release is read as before.
+/// A release that fixes a hole says so in its signed manifest: the watch of a server with an older program finds it there, and the release is read as before.
 #[test]
-fn the_holes_that_a_release_mends_stand_in_its_signed_manifest() {
+fn the_holes_that_a_release_fixes_stand_in_its_signed_manifest() {
     let dir = TempDir::new("azproxy-manifest-holes");
     let text = format!("{}hole AZ-1 high - 0.1.0 A page could read a file.\n", manifest(b"program", NOW));
     let (release, signed) = newest_text(&source(&dir, &release(), &text, b"program")).unwrap();
     assert_eq!((release.version.as_str(), release.files.len()), ("0.1.0", 1));
-    let holes = |version| azlin_watch::holes::of_manifest(&signed, version).into_iter().map(|hole| (hole.id, hole.mended)).collect::<Vec<_>>();
+    let holes = |version| azlin_watch::holes::of_manifest(&signed, version).into_iter().map(|hole| (hole.id, hole.fixed)).collect::<Vec<_>>();
     assert_eq!(holes("0.0.9"), [("AZ-1".to_string(), Some("0.1.0".to_string()))]);
     assert_eq!(holes("0.1.0"), []);
 }

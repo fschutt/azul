@@ -288,7 +288,7 @@ impl Stop {
                     Work::NewKeys | Work::CloseLogs { .. } | Work::EndOldCodes => "azworkspace-team-unfinished-out",
                     // It is written, and this computer would not see when somebody takes it away.
                     Work::NoteLine { .. } => "azworkspace-team-unfinished-note",
-                    Work::MendMembers | Work::MendSpace { .. } | Work::MendLog { .. } | Work::TakeBackMembers | Work::TakeBackSpace { .. } | Work::SayAgainMembers => "azworkspace-team-unfinished",
+                    Work::FixMembers | Work::FixSpace { .. } | Work::FixLog { .. } | Work::TakeBackMembers | Work::TakeBackSpace { .. } | Work::SayAgainMembers => "azworkspace-team-unfinished",
                     Work::SayAgainSpace { .. } | Work::SayAgainLog { .. } | Work::TakeInIndex { .. } | Work::RaiseVersion => "azworkspace-team-unfinished",
                     Work::SettleMembers | Work::SettleSpace { .. } | Work::SettleLog { .. } => "azworkspace-team-undecided",
                 },
@@ -654,7 +654,7 @@ fn undecided(service: &Service) -> Option<Unfinished> {
 fn is_undecided(work: &Work) -> bool {
     match work {
         Work::SettleMembers | Work::SettleSpace { .. } | Work::SettleLog { .. } => true,
-        Work::MendMembers | Work::MendSpace { .. } | Work::MendLog { .. } | Work::TakeBackMembers | Work::TakeBackSpace { .. } => false,
+        Work::FixMembers | Work::FixSpace { .. } | Work::FixLog { .. } | Work::TakeBackMembers | Work::TakeBackSpace { .. } => false,
         Work::SayAgainMembers | Work::SayAgainSpace { .. } | Work::SayAgainLog { .. } | Work::RaiseVersion | Work::EndOldCodes => false,
         Work::TakeInIndex { .. } => false,
         Work::NewKeys | Work::CloseLogs { .. } | Work::NoteLine { .. } => false,

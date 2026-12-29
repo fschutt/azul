@@ -743,20 +743,36 @@ mod tests {
         );
     }
 
+    /// There is an image for each of the two processors, both of one release and signed with one key. A node
+    /// takes the one for its own processor and refuses the other, in both directions.
     #[test]
-    fn init_refuses_a_manifest_for_another_arch() {
+    fn a_node_refuses_the_image_for_the_other_processor() {
         let (k, pk) = key(3);
+        let trusted = std::slice::from_ref(&pk);
         let floor = HandoverFloor::Open;
-        let bytes = manifest("v1.2.0", Channel::Release).to_bytes();
-        let sig = sign_image(&k, &bytes);
-        let mut v = view(&floor);
-        v.arch = Some(Arch::Arm64);
-        assert!(check_manifest(&bytes, &sig, std::slice::from_ref(&pk), &v)
-            .unwrap_err()
-            .starts_with("check 2"));
-        v.arch = None;
-        assert!(check_manifest(&bytes, &sig, std::slice::from_ref(&pk), &v).is_err());
-        assert!(check_manifest(&bytes, &sig, &[pk], &view(&floor)).is_ok());
+        for image in Arch::ALL {
+            let mut m = manifest("v1.2.0", Channel::Release);
+            m.image_slug = crate::profile::image_line(image, image.baseline());
+            m.arch = image.as_str().into();
+            m.cpu_baseline = image.baseline().as_str().into();
+            let bytes = m.to_bytes();
+            let sig = sign_image(&k, &bytes);
+            let judged_by = |arch: Option<Arch>| {
+                let mut v = view(&floor);
+                v.arch = arch;
+                v.cpu = arch.map(Arch::baseline);
+                check_manifest(&bytes, &sig, trusted, &v)
+            };
+            for node in Arch::ALL {
+                match judged_by(Some(node)) {
+                    Ok(taken) => {
+                        assert_eq!((node, taken.manifest.arch.as_str()), (image, node.as_str()))
+                    }
+                    Err(why) => assert!(node != image && why.starts_with("check 2"), "{why}"),
+                }
+            }
+            assert!(judged_by(None).is_err(), "a processor without images");
+        }
     }
 
     #[test]

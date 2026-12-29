@@ -1312,6 +1312,8 @@ dependencies = [
 name = "azlin-client"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
+ "azlin-chain",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
@@ -1319,6 +1321,7 @@ dependencies = [
  "azlin-known",
  "azlin-mesh",
  "azlin-regbase",
+ "azlin-seams",
  "azlin-sync-node",
  "azlin-testroom",
  "azlin-tls",
@@ -2932,6 +2935,7 @@ dependencies = [
  "azlin-storage-azul",
  "azlin-together",
  "azul-dll",
+ "chrono",
  "iroh-base",
  "iroh-tickets",
 ]
@@ -3005,10 +3009,12 @@ name = "azlin-wire"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-known",
  "azlin-regbase",
+ "azlin-seams",
  "thiserror 2.0.21",
 ]
 

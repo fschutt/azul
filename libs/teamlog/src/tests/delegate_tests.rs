@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use azlin_seams::Stamp;
 
-use super::kit::{at, device, group, hash, key, member};
+use super::kit::{at, device, group, key, member, secret_hash};
 use super::signed::{invite_op, universe, Shape, SignedKit};
 use crate::admit::{Invalid, Refusal};
 use crate::delegate::{delegable_ops, is_delegable};
@@ -200,7 +200,7 @@ fn delegate_key_signs_only_its_ops() {
         member: member(70),
         kind: azlin_seams::MemberKind::Person,
         role: Role::Owner,
-        invite_hash: hash(70),
+        invite_hash: secret_hash(70),
         groups: Default::default(),
         app: None,
     };

@@ -26,7 +26,7 @@ fn a_lock_stands_only_for_the_key_it_was_tried_with() {
         Key { machine: Some(parts), ..key() },
     ] {
         assert_eq!(result.up(&other, &WANTED), Up::Untried, "{other:?}");
-        assert_eq!(tried(Tried::Refused, Tried::GotOut).up(&other, &WANTED), Up::Fault, "a new start of the machine mends no lock");
+        assert_eq!(tried(Tried::Refused, Tried::GotOut).up(&other, &WANTED), Up::Fault, "a new start of the machine fixes no lock");
     }
     assert_eq!(tried(Tried::Refused, Tried::NotTried).up(&key(), &WANTED), Up::Untried);
     assert_eq!(result.up(&key(), &[Act::ReadKeyFile, Act::OpenDisk]), Up::Untried, "an act of which nothing is known");

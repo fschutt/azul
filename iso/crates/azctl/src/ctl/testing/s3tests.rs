@@ -1,8 +1,7 @@
 //! `azctl test s3tests --processes` (§16.5): the subset of Ceph's `s3-tests` that matches §6, run with
 //! pytest against the dev cluster. The suite creates buckets, which our API does not offer (buckets
-//! come from the token server), so the dev nodes accept CreateBucket / DeleteBucket under
-//! `AZLIN_TEST_HOOKS` for a long-lived key bound to `*` (the wildcard key exists only there). The test
-//! list lives in `iso/tests/s3tests-subset.txt`; a line is a pytest node id or a `-k` expression.
+//! come from the token server), so nodes built with the feature `dev` accept CreateBucket / DeleteBucket
+//! for a long-lived key bound to `*` (the wildcard key exists only there). The test list lives in `iso/tests/s3tests-subset.txt`; a line is a pytest node id or a `-k` expression.
 
 use std::path::PathBuf;
 

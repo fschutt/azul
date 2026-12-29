@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fix_italic.py <in.ttf> <out.ttf>
 
-Mends three faults of the italic of Calmet UI, the face traced from the 1732 print of Calmet's Commentaire litteral.
+Fixes three faults of the italic of Calmet UI, the face traced from the 1732 print of Calmet's Commentaire litteral.
 Every amount is measured on the outlines of the font itself. None is typed in.
 
   1. The ligatures f_f_i and f_l sit too far to the right. The hook of an f hangs to the left of the pen position, under the

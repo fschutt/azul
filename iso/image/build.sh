@@ -7,8 +7,9 @@
 # One image per arch (notes/plans/iso-images-in-turso.md section 2): azctl writes each image's merged kernel
 # fragment (common.config, the arch's platform, every hardware profile of the arch) to
 # out/images/<image>/fragment.config and the firmware it builds in to firmware.list; this script builds from
-# them and writes out/images/<image>/{kernel,kernel.config,files.txt,firmware.sums,iso,disk.img.zst}. The arch is
-# the second part of the image's slug.
+# them and writes out/images/<image>/{kernel,kernel.config,kernel.version,files.txt,firmware.sums,iso,disk.img.zst}.
+# The arch is the second part of the image's slug. AZLIN_IMAGE_VERSION is the image's version (`v1.2.0`), which
+# the program in it was compiled with.
 #
 # Inputs come from the cache ($AZLIN_BUILD_CACHE, default ~/.cache/azlin/build): the kernel tarball,
 # Limine, Zig and Intel's microcode release, each checked against its pinned SHA-256 (the same table as
@@ -42,6 +43,11 @@ for a in "$@"; do
   esac
 done
 [ ${#IMAGES[@]} -eq 0 ] && IMAGES=(generic-arm64-v80 generic-x86-v1)
+
+# The image's version, the same in the program, in the boot menu and in the manifest. Without it a node cannot
+# tell whether it runs the release that it was asked to take, and takes the same update again and again.
+VERSION="${AZLIN_IMAGE_VERSION:-}"
+[ -n "$VERSION" ] || { echo "build.sh: AZLIN_IMAGE_VERSION is not set, so the image would have no version: start it with azctl build, which sets it" >&2; exit 1; }
 
 mkdir -p "$OUT" "$WORK"
 log() { echo "== $*"; }
@@ -129,6 +135,7 @@ build_kernel() { # image slug
   [ -f "$kd/fragment.config" ] || { echo "missing $kd/fragment.config: azctl build writes it (azctl build --kernels --image $image)" >&2; exit 1; }
   local bin="$OUT/azinit-$cpu" mkfs="$OUT/mkfs.xfs-$cpu"
   [ -f "$bin" ] || { echo "missing $bin: build the image binaries first (azctl build --image-binaries)" >&2; exit 1; }
+  grep -aqF -- "$VERSION" "$bin" || { echo "$bin does not call itself $VERSION, the version of this image: build the image binaries again (azctl build --image-binaries)" >&2; exit 1; }
   bash "$ISO_DIR/image/mkxfs.sh" "$OUT" "$cpu"
   prepare_kernel
   local src="$WORK/linux-$KERNEL_VERSION" obj="$WORK/kobj-$image"
@@ -173,13 +180,14 @@ build_kernel() { # image slug
   # for `azctl test kernel` and the manifest's drivers (the config as built) and `azctl build check-inputs
   # --cves` (which files are compiled in)
   cp "$obj/.config" "$kd/kernel.config"
+  echo "$VERSION" > "$kd/kernel.version"
   (cd "$obj" && find . -name '*.o' -not -path './scripts/*' -not -path './tools/*' | sed 's|^\./||; s|\.o$|.c|' | sort) > "$kd/files.txt"
   log "wrote $kd/kernel ($(du -h "$kd/kernel" | cut -f1))"
 }
 
 cmdline() {
-  # The image's built-in line, the same for every machine of the arch: a server's consoles come from its
-  # profile's boot_args through the boot loader (limine.conf on its ESP), a VM's from QEMU's -append.
+  # The image's built-in line, the same for every machine of the arch: a server's consoles come from the boot
+  # loader (image/limine.conf names them all), a VM's from QEMU's -append.
   # watchdog.stop_on_reboot=0: the watchdog core leaves the hardware timer running into a kexec, so a new
   # kernel that hangs is reset into the cold-boot default slot (REVIEW-INIT-2026-10.md I2)
   echo "panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0"
@@ -188,33 +196,54 @@ cmdline() {
 # ---------------------------------------------------------------------------------------------------
 # Limine, ISOs, disk images
 # ---------------------------------------------------------------------------------------------------
-prepare_limine() {
+limine_dir() { # x86 | arm64: where the boot loader for this processor is installed
+  case "$1" in
+    x86) echo "$WORK/limine" ;;
+    *) echo "$WORK/limine-$1" ;;
+  esac
+}
+
+# The boot loader for one processor. Each is built by itself: a medium for ARM64 carries nothing for x86, and
+# the bytes for x86 do not depend on whether ARM64 is built too.
+prepare_limine() { # x86 | arm64
+  local into src starts tool l
+  into="$(limine_dir "$1")"
+  src="$into-src"
+  case "$1" in
+    x86) starts="--enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd" ;;
+    # an ARM64 server has no BIOS: it is started by UEFI only
+    arm64) starts="--enable-uefi-aarch64 --enable-uefi-cd" ;;
+    *) echo "limine: no start for the processor $1" >&2; exit 2 ;;
+  esac
   need_input "limine-$LIMINE_VERSION.tar.gz" "$LIMINE_SHA256"
-  if [ ! -x "$WORK/limine/bin/limine" ]; then
+  if [ ! -x "$into/bin/limine" ]; then
     # Limine's configure takes clang, ld.lld and llvm-{objcopy,objdump,readelf} unless told
     # otherwise (TOOLCHAIN_FOR_TARGET); a runner with clang but without lld failed here (iso.yml
     # run 37380817745: "ld.lld invalid, set LD_FOR_TARGET")
     for tool in clang ld.lld llvm-objcopy llvm-objdump llvm-readelf nasm; do
       command -v "$tool" >/dev/null || { echo "Limine needs $tool: apt-get install clang lld llvm nasm (image/Dockerfile has them)" >&2; exit 1; }
     done
-    log "building limine $LIMINE_VERSION"
-    rm -rf "$WORK/limine-src" && mkdir -p "$WORK/limine-src"
-    tar -xzf "$CACHE/limine-$LIMINE_VERSION.tar.gz" -C "$WORK/limine-src" --strip-components=1
-    (cd "$WORK/limine-src" && ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd --prefix="$WORK/limine" > configure.log 2>&1 && make -j"$(nproc)" > make.log 2>&1 && make install > install.log 2>&1) || {
+    log "building limine $LIMINE_VERSION for $1"
+    rm -rf "$src" && mkdir -p "$src"
+    tar -xzf "$CACHE/limine-$LIMINE_VERSION.tar.gz" -C "$src" --strip-components=1
+    # shellcheck disable=SC2086 # $starts is a list of options
+    (cd "$src" && ./configure $starts --prefix="$into" > configure.log 2>&1 && make -j"$(nproc)" > make.log 2>&1 && make install > install.log 2>&1) || {
       for l in configure.log make.log install.log; do
-        [ -f "$WORK/limine-src/$l" ] && { echo "== limine $l (tail)"; tail -40 "$WORK/limine-src/$l"; }
+        [ -f "$src/$l" ] && { echo "== limine $l (tail)"; tail -40 "$src/$l"; }
       done
       exit 1
     }
   fi
 }
 
-build_images() { # image slug (x86: the media are BIOS + BOOTX64; arm64 media come with an ARM server)
-  local image="$1" kd="$OUT/images/$1"
-  [ -f "$kd/kernel" ] || build_kernel "$image"
-  prepare_limine
-  bash "$ISO_DIR/image/mkiso.sh" "$kd/kernel" "$kd/iso" "$WORK/limine"
-  bash "$ISO_DIR/image/mkdisk.sh" "$kd/kernel" "$kd/disk.img.zst" "$WORK/limine"
+build_images() { # image slug
+  local image="$1" kd="$OUT/images/$1" arch
+  arch="$(image_arch "$image")"
+  # a kernel of an earlier run holds the program of another version
+  { [ -f "$kd/kernel" ] && [ "$(cat "$kd/kernel.version" 2>/dev/null)" = "$VERSION" ]; } || build_kernel "$image"
+  prepare_limine "$arch"
+  bash "$ISO_DIR/image/mkiso.sh" "$arch" "$kd/kernel" "$kd/iso" "$(limine_dir "$arch")"
+  bash "$ISO_DIR/image/mkdisk.sh" "$arch" "$kd/kernel" "$kd/disk.img.zst" "$(limine_dir "$arch")"
 }
 
 build_data_blank() {
@@ -225,8 +254,8 @@ for i in "${IMAGES[@]}"; do
   mkdir -p "$OUT/images/$i"
   case "$WHAT" in
     kernels) build_kernel "$i" ;;
-    images) [ "$(image_arch "$i")" = arm64 ] || build_images "$i" ;;
-    all) build_kernel "$i"; [ "$(image_arch "$i")" = arm64 ] || build_images "$i" ;;
+    images) build_images "$i" ;;
+    all) build_kernel "$i"; build_images "$i" ;;
   esac
 done
 [ "$WHAT" = kernels ] || build_data_blank

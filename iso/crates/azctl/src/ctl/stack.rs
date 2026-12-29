@@ -1656,17 +1656,28 @@ pub fn request_of(a: &UpArgs) -> anyhow::Result<StackRequest> {
     })
 }
 
+/// A start with a shape of its own, as `dev up` takes it: what the operator left out has the number that
+/// the start will use, for example `3 servers with 2 disks each as processes, layout 4+2`.
+fn custom_words(s: &LocalStack, how: &str) -> String {
+    let start = up_request(s)
+        .choice()
+        .map(|choice| super::devsim::up_opts(&choice, !s.vms, None))
+        .and_then(|opts| Ok((dev::block_layout(&opts)?, opts)));
+    match start {
+        Ok(((_, _, servers, _), opts)) => format!(
+            "{servers} servers with {} disks each as {how}, layout {}",
+            opts.disks_per_node, opts.layout
+        ),
+        Err(e) => format!("a shape that will be refused: {e}"),
+    }
+}
+
 /// The plan of `s` as `--dry-run` shows it: each part in order with its address, the operator's
 /// first steps, the check; what is left out, and why, as warnings.
 pub fn plan_action(s: &LocalStack) -> Action {
     let how = if s.vms { "VMs" } else { "processes" };
     let shape = match &s.custom {
-        Some(c) => format!(
-            "{} servers as {how}, layout {}",
-            c.nodes
-                .map_or_else(|| "as many".to_string(), |n| n.to_string()),
-            c.layout.as_deref().unwrap_or("2+1")
-        ),
+        Some(_) => custom_words(s, how),
         None => format!("the {} preset as {how}", s.preset.name()),
     };
     let mut a = Action::new(

@@ -35,7 +35,7 @@ pub mod server;
 
 pub use answer::{answer_line, read_answer, Ended, Left, NoAnswer, Part, Refusal, StatePart, Unsure};
 pub use claim::{Claim, ClaimEnded, ClaimNo, Claimed, NoKey, OwnerKey};
-pub use ids::{Digest, HexBytes, Number, ServerId};
+pub use ids::{Digest, HexBytes, Number, Release, ServerId};
 pub(crate) use order::{copied_path, home_path};
 pub use order::{program_path, Act, Attached, Head, OrderSet, SetName};
 pub use sealed::{seal, Checked, NotRead, NotSealed, NotSigned, Sealed, ACT_MOST};

@@ -29,7 +29,7 @@ pub struct Hole {
     pub id: String,
     pub touches: Touches,
     /// The first fixed version, as the advisory names it.
-    pub mended: Option<String>,
+    pub fixed: Option<String>,
     /// Text of the advisory, written by others.
     pub words: Vec<String>,
 }
@@ -110,16 +110,16 @@ fn all(parts: impl Iterator<Item = Touches>) -> Touches {
     })
 }
 
-/// Whether the versions that an advisory calls mended say that `version` has the mend. A project that mends several lines writes `< 8.3.36` and
-/// `< 8.4.23` beside each other: 8.3.38 is below the second one and has the mend all the same.
-fn has_the_mend(parts: &[Vulnerable], version: &str) -> bool {
+/// Whether the versions that an advisory calls fixed say that `version` has the fix. A project that fixes several lines writes `< 8.3.36` and
+/// `< 8.4.23` beside each other: 8.3.38 is below the second one and has the fix all the same.
+fn has_the_fix(parts: &[Vulnerable], version: &str) -> bool {
     let line = |text: &str| numbers(text).map(|(numbers, _)| (numbers.first().copied(), numbers.get(1).copied().unwrap_or(0)));
-    let is_from = |mended: &str| order(version, mended).is_some_and(Ordering::is_ge);
+    let is_from = |fixed: &str| order(version, fixed).is_some_and(Ordering::is_ge);
     let named = |part: &Vulnerable| -> Vec<String> { part.patched_versions.iter().flat_map(|text| text.split(',')).map(|one| one.trim().trim_end_matches('.').to_string()).filter(|one| !one.is_empty()).collect() };
-    let of_its_line = parts.iter().flat_map(named).any(|mended| line(&mended).is_some() && line(&mended) == line(version) && is_from(&mended));
-    // a range without an end was written before the mend was there
+    let of_its_line = parts.iter().flat_map(named).any(|fixed| line(&fixed).is_some() && line(&fixed) == line(version) && is_from(&fixed));
+    // a range without an end was written before the fix was there
     let is_open = |part: &Vulnerable| part.vulnerable_version_range.as_deref().is_some_and(|range| range.contains('>') && !range.contains('<'));
-    let of_open_ranges = !parts.is_empty() && parts.iter().all(|part| is_open(part) && !named(part).is_empty() && named(part).iter().all(|mended| is_from(mended)));
+    let of_open_ranges = !parts.is_empty() && parts.iter().all(|part| is_open(part) && !named(part).is_empty() && named(part).iter().all(|fixed| is_from(fixed)));
     of_its_line || of_open_ranges
 }
 
@@ -170,13 +170,13 @@ pub fn of_project(answer: &str, version: &str) -> Result<Vec<Hole>, String> {
     let holes = list.into_iter().take(MOST).filter(|advisory| advisory.withdrawn_at.is_none()).map(|advisory| {
         let parts = advisory.vulnerabilities.unwrap_or_default();
         let in_range = any(parts.iter().map(|part| part.vulnerable_version_range.as_deref().map_or(Touches::NotKnown, |range| touches(range, version))));
-        let touches = if has_the_mend(&parts, version) { Touches::No } else { in_range };
-        let mended: Vec<&str> = parts.iter().filter_map(|part| part.patched_versions.as_deref()).map(str::trim).filter(|text| !text.is_empty()).collect();
-        let mended = (!mended.is_empty()).then(|| mended.join(", "));
+        let touches = if has_the_fix(&parts, version) { Touches::No } else { in_range };
+        let fixed: Vec<&str> = parts.iter().filter_map(|part| part.patched_versions.as_deref()).map(str::trim).filter(|text| !text.is_empty()).collect();
+        let fixed = (!fixed.is_empty()).then(|| fixed.join(", "));
         let mut words = vec![format!("severity: {}", advisory.severity.unwrap_or_default()), format!("summary: {}", advisory.summary.unwrap_or_default())];
         words.extend(parts.iter().filter_map(|part| part.vulnerable_version_range.as_ref()).map(|range| format!("versions: {range}")));
         words.extend(advisory.description.unwrap_or_default().lines().take(MOST_LINES).map(str::to_string));
-        Hole { id: advisory.ghsa_id, touches, mended, words }
+        Hole { id: advisory.ghsa_id, touches, fixed, words }
     });
     Ok(holes.filter(|hole| hole.touches != Touches::No).collect())
 }
@@ -240,7 +240,7 @@ pub fn of_manifest(manifest: &str, version: &str) -> Vec<Hole> {
         let [id, weight, from, below] = std::array::from_fn(|_| parts.next().unwrap_or_default());
         let range = if from == "-" { format!("< {below}") } else { format!(">= {from}, < {below}") };
         let words = vec![format!("severity: {weight}"), format!("summary: {}", parts.next().unwrap_or_default())];
-        Hole { id: id.to_string(), touches: touches(&range, version), mended: (!below.is_empty()).then(|| below.to_string()), words }
+        Hole { id: id.to_string(), touches: touches(&range, version), fixed: (!below.is_empty()).then(|| below.to_string()), words }
     });
     holes.filter(|hole| hole.touches != Touches::No).collect()
 }
@@ -254,7 +254,7 @@ struct NodeRelease {
     date: String,
 }
 
-/// The releases of Node (`https://nodejs.org/dist/index.json`): the ones of the same line that are later than `version` and mend a hole. The project
+/// The releases of Node (`https://nodejs.org/dist/index.json`): the ones of the same line that are later than `version` and fix a hole. The project
 /// keeps no list of advisories that a program can read.
 ///
 /// # Errors
@@ -267,7 +267,7 @@ pub fn of_node(answer: &str, version: &str) -> Result<Vec<Hole>, String> {
     let later = list.into_iter().filter(|release| release.security && line(&release.version) == Some(own) && order(&release.version, version) == Some(Ordering::Greater));
     // the first one after ours is enough: whoever goes to the newest has them all
     let first = later.reduce(|held, release| if order(&release.version, &held.version) == Some(Ordering::Less) { release } else { held });
-    Ok(first.into_iter().map(|release| Hole { id: format!("node-{}", release.version), touches: Touches::Yes, mended: Some(release.version), words: vec![format!("security release of {}", release.date)] }).collect())
+    Ok(first.into_iter().map(|release| Hole { id: format!("node-{}", release.version), touches: Touches::Yes, fixed: Some(release.version), words: vec![format!("security release of {}", release.date)] }).collect())
 }
 
 #[derive(Deserialize)]
@@ -313,10 +313,10 @@ pub fn of_entry(answer: &str) -> Result<Option<(Hole, Vec<String>)>, String> {
     if entry.withdrawn.is_some() {
         return Ok(None);
     }
-    let mended: Vec<String> = entry.affected.into_iter().flat_map(|one| one.ranges).flat_map(|range| range.events).filter_map(|event| event.fixed).take(8).collect();
+    let fixed: Vec<String> = entry.affected.into_iter().flat_map(|one| one.ranges).flat_map(|range| range.events).filter_map(|event| event.fixed).take(8).collect();
     let mut words = vec![format!("summary: {}", entry.summary.unwrap_or_default())];
     words.extend(entry.details.unwrap_or_default().lines().take(MOST_LINES).map(str::to_string));
-    let hole = Hole { id: entry.id, touches: Touches::Yes, mended: (!mended.is_empty()).then(|| mended.join(", ")), words };
+    let hole = Hole { id: entry.id, touches: Touches::Yes, fixed: (!fixed.is_empty()).then(|| fixed.join(", ")), words };
     Ok(Some((hole, entry.aliases)))
 }
 

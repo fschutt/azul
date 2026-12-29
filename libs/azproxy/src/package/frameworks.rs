@@ -81,7 +81,8 @@ pub struct Platform {
     /// The pages where people sign in or administer: `[[header]]` rows ask search engines not to list them (the proxy adds a header to its
     /// own answers; one of the app has it only when the app sets it).
     pub admin: &'static [&'static str],
-    /// The paths that take a password, by POST: `[[limit]]` rows are written for them ([`crate::rates`]).
+    /// The paths that take a password, by POST: `[[limit]]` rows are written for them ([`crate::rates`]). `/user/login/*` is for `/user/login`
+    /// too; it stands where the app opens the same form for a longer path. `/:lang/` is for an app that puts the language in front.
     pub login: &'static [&'static str],
     pub deny: &'static [&'static str],
     pub writable: &'static [Writable],
@@ -169,7 +170,7 @@ const DRUPAL_7_ROW: Platform = Platform {
     install_files: &["install.php"],
     upkeep: &["/update.php", "/update.php/*", "/authorize.php"],
     admin: &["/admin/*", "/user/*", "/user"],
-    login: &["/user", "/user/login", "/user/password"],
+    login: &["/user", "/user/login/*", "/user/password/*", "/:lang/user", "/:lang/user/login/*", "/:lang/user/password/*"],
     deny: &[
         "*.engine", "*.inc", "*.info", "*.install", "*.make", "*.module", "*.profile", "*.test", "*.po", "*.sh", "*.sql", "*.theme", "*.tpl.php", "*.xtmpl", "/web.config", "/scripts/*",
         "/xmlrpc.php", "/sites/default/settings.php", "/sites/default/private/*",
@@ -229,7 +230,7 @@ pub static DRUPAL: Platform = Platform {
     install_files: &["core/install.php"],
     upkeep: &["/update.php", "/update.php/*", "/core/authorize.php", "/core/rebuild.php"],
     admin: &["/admin/*", "/user/*"],
-    login: &["/user/login", "/user/password"],
+    login: &["/user/login", "/user/password", "/:lang/user/login", "/:lang/user/password"],
     deny: &[
         "*.engine", "*.inc", "*.install", "*.make", "*.module", "*.profile", "*.po", "*.sh", "*.sql", "*.theme", "*.twig", "*.tpl.php", "*.xtmpl", "*.yml", "/web.config", "/autoload.php",
         "/recipes/*", "/sites/default/private/*",

@@ -20,7 +20,7 @@ use azlin_chain::{
     StrictTrust,
 };
 use azlin_seams::sim::Rng;
-use azlin_seams::{hash32, ChainSeq, Hash32, KeyId, RestoreEpoch};
+use azlin_seams::{hash32, ChainSeq, Hash32, Hash48, KeyId, RestoreEpoch};
 
 use crate::config::{Defect, MAX_RESENT_NOTES};
 use crate::disk::{DiskError, SimDisk};
@@ -48,7 +48,7 @@ pub(crate) enum DRec {
     /// A restore record followed.
     Restore(RestoreRecord),
     /// An entry (by its original hash) that was sent again.
-    Resent(Hash32),
+    Resent(Hash48),
 }
 
 /// What happened to one entry a device applied.
@@ -67,7 +67,7 @@ pub(crate) enum EntryVerdict {
 pub(crate) struct OwnItem {
     pub(crate) chain: ChainId,
     pub(crate) payload: u16,
-    pub(crate) original: Hash32,
+    pub(crate) original: Hash48,
 }
 
 /// A device.
@@ -92,7 +92,7 @@ pub(crate) struct Device {
     pub(crate) applied: usize,
     pub(crate) durable: usize,
     pub(crate) resend: Vec<OwnItem>,
-    pub(crate) resent: BTreeSet<Hash32>,
+    pub(crate) resent: BTreeSet<Hash48>,
     pub(crate) alarms: VecDeque<Alarm>,
     pub(crate) alarm_count: u64,
     pub(crate) fetch_at: BTreeMap<ChainId, u64>,
@@ -165,7 +165,7 @@ impl Device {
                     *id,
                     OpaqueReplica {
                         applied: 0,
-                        fold: Hash32::ZERO,
+                        fold: Hash48::ZERO,
                     },
                 )
             })
@@ -415,7 +415,7 @@ fn apply_entry_checked(
         Ok(Placement::Next) => {
             let replica = dev.replicas.entry(chain).or_insert_with(|| OpaqueReplica {
                 applied: 0,
-                fold: Hash32::ZERO,
+                fold: Hash48::ZERO,
             });
             let mut next = replica.clone();
             if let Err(refusal) = env.machine.admit_apply(env.keys, &mut next, e) {
@@ -602,7 +602,7 @@ fn apply_restore(
                     moved.chain,
                     OpaqueReplica {
                         applied: 0,
-                        fold: Hash32::ZERO,
+                        fold: Hash48::ZERO,
                     },
                 );
             }
@@ -629,9 +629,10 @@ fn apply_restore(
                 // or whose copy ends below the survivor, starts its copy at the survivor, as the
                 // device that re-anchors does: the entries up to the survivor are of an older epoch
                 // than the floor and are refused from now on.
-                let starts_again = dev.copies.get(&k.chain).is_none_or(|copy| {
-                    copy.head().is_none_or(|head| head.seq < k.listed.seq)
-                });
+                let starts_again = dev
+                    .copies
+                    .get(&k.chain)
+                    .is_none_or(|copy| copy.head().is_none_or(|head| head.seq < k.listed.seq));
                 if env.defect == Defect::LateRecordRebuildsAll || lost_tail || starts_again {
                     dev.copies.insert(
                         k.chain,
@@ -646,7 +647,7 @@ fn apply_restore(
                         k.chain,
                         OpaqueReplica {
                             applied: 0,
-                            fold: Hash32::ZERO,
+                            fold: Hash48::ZERO,
                         },
                     );
                 }
@@ -895,7 +896,7 @@ impl World {
 
     /// The proposal that sent an entry again is over: the entry is logged as sent again, and the
     /// next entry of the device on that chain is sent.
-    fn dev_mark_resent(&mut self, di: usize, original: Hash32) {
+    fn dev_mark_resent(&mut self, di: usize, original: Hash48) {
         if self.dev_log(di, DRec::Resent(original)).is_some() {
             self.dev_sync(di);
             self.dev_apply_pending(di, true);
@@ -905,7 +906,7 @@ impl World {
 
     /// Notes that the entry `entry` stands in the leader's chain for the entry `original` that a
     /// device sent again. The notes are bounded: the oldest is dropped when there are too many.
-    pub(crate) fn note_resent_as(&mut self, entry: Hash32, original: Hash32) {
+    pub(crate) fn note_resent_as(&mut self, entry: Hash48, original: Hash48) {
         if self.ledger.resent_as.len() >= MAX_RESENT_NOTES {
             self.ledger.resent_as.pop_first();
         }

@@ -315,13 +315,18 @@ fn the_false_copy_of_one_editor_is_shown_as_theirs_and_found_out() {
     let honest = text(w.replica(0));
     rounds(&mut w, &[0, 1], 1, 100);
     assert_eq!(text(w.replica(2)), format!("FORGED {honest}"), "nobody else is there, and the copy is signed");
-    assert_eq!(w.sites[2].session.basis(), Basis::Copy { by: person(1) });
-    // The program is closed before it is through. The next start still knows whose copy it is.
+    let Basis::Copy { by, lines, .. } = w.sites[2].session.basis() else { panic!("nobody has compared it") };
+    assert_eq!((by, lines), (person(1), w.replica(2).line()));
+    // The program is closed before it is through. The next start still knows whose copy it is, and begins to compare it.
     w.crash(2);
-    assert_eq!(w.sites[2].session.basis(), Basis::Copy { by: person(1) });
+    assert_eq!(w.sites[2].session.basis(), Basis::Copy { by: person(1), read: 0, lines });
+    rounds(&mut w, &[0, 1], 2, 1_000);
+    let Basis::Copy { read, .. } = w.sites[2].session.basis() else { panic!("two pages are not the whole log") };
+    assert!(0 < read && read < lines, "the window can say how far it is: {read} of {lines}");
     rounds(&mut w, &[0, 1], 60, 1_000);
     assert_eq!((text(w.replica(2)), w.sites[2].session.basis()), (honest, Basis::Log));
-    assert!(w.sites[2].session.take_reread().is_some(), "the window says that the text was another one");
+    let Some(Reread { basis, .. }) = w.sites[2].session.take_reread() else { panic!("the window says that the text was another one") };
+    assert!(matches!(basis, Basis::Copy { by, .. } if by == person(1)), "and whose it was: {basis:?}");
     assert!(w.shared.borrow().log.iter().any(|e| matches!(Line::decode(&e.body), Ok(Line::Reject { .. }))));
 }
 
@@ -342,7 +347,8 @@ fn an_honest_copy_is_compared_once_and_nothing_moves() {
     let mut w = opened_from_a_copy("");
     let honest = text(w.replica(0));
     rounds(&mut w, &[0, 1], 1, 100);
-    assert_eq!((text(w.replica(2)), w.sites[2].session.basis()), (honest.clone(), Basis::Copy { by: person(1) }));
+    assert_eq!(text(w.replica(2)), honest);
+    assert!(matches!(w.sites[2].session.basis(), Basis::Copy { by, .. } if by == person(1)));
     let began = w.replica(2).counts[0];
     rounds(&mut w, &[0, 1], 60, 1_000);
     assert_eq!((text(w.replica(2)), w.sites[2].session.basis()), (honest, Basis::Log));
@@ -617,7 +623,8 @@ fn a_log_that_is_read_once_more_says_what_is_gone_and_where_it_waits() {
         entry.body.clear();
     }
     let shows = |node: &Node| node.texts.get("body").into_iter().flatten().map(crate::Block::text).collect::<String>();
-    let Some(Reread { was, is }) = again(&mut w) else { panic!() };
+    let Some(Reread { was, basis, is }) = again(&mut w) else { panic!() };
+    assert_eq!(basis, Basis::Log, "this device had read all of it itself");
     assert_eq!((shows(&was).as_str(), shows(&is).as_str(), text(w.replica(1)).as_str()), ("hello", "", ""));
     assert_eq!(w.sites[1].session.take_reread(), None);
     // A line by a list that is not here yet: until it comes the log is not read to its end.

@@ -350,7 +350,7 @@ else
   printf 'SKIP  install.ps1: pwsh is not on this machine\n'
 fi
 
-section "the holes that a release mends stand in its manifest, one on each line"
+section "the holes that a release fixes stand in its manifest, one on each line"
 HOLED="$WORK/holed"
 # the last line has no line end, as an editor may leave it: the "file" line behind it stays a line of its own
 printf '# ID WEIGHT FROM BELOW WORDS\n\nAZ-1 high - 0.3.3 A page could read a file.\nAZ-2 low 0.3.0 0.3.3 A log named a visitor.' > "$WORK/files/holes.txt"

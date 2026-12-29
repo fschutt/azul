@@ -353,7 +353,7 @@ fn head_pin_never_goes_backwards_over_10000_seeded_interleavings() {
         let mut pin = HeadPin::starting_at(epoch(floor));
         // The model: per chain, the maximum position of the validly signed heads offered, and the
         // hashes offered validly at it.
-        let mut model: BTreeMap<ChainId, (u64, Vec<azlin_seams::Hash32>)> = BTreeMap::new();
+        let mut model: BTreeMap<ChainId, (u64, Vec<azlin_seams::Hash48>)> = BTreeMap::new();
         let mut last_seen: BTreeMap<ChainId, u64> = BTreeMap::new();
         let count = 5 + rng.below(16).unwrap_or(0);
         for _ in 0..count {

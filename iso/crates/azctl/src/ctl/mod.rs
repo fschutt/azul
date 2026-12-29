@@ -1899,7 +1899,7 @@ pub enum CompetitorsCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum GoliveCmd {
-    /// The payments: every line is right, or says what mends it. Asks Stripe with the stored key and changes nothing.
+    /// The payments: every line is right, or says what fixes it. Asks Stripe with the stored key and changes nothing.
     Payments,
 }
 
@@ -3515,17 +3515,20 @@ pub enum DevCmd {
         /// nodes, the layout and the disks; one this machine's memory cannot hold is refused.
         #[arg(long)]
         preset: Option<String>,
-        /// Default: as many as the layout has slots.
+        /// Default: 3 servers on the cluster map. With a layout of the block store: as many as it has
+        /// slots.
         #[arg(long)]
         nodes: Option<u32>,
-        /// Default: 2+1.
+        /// Default: 4+2, the one layout of the cluster map. Another one, such as 2+1, starts the older
+        /// block store.
         #[arg(long)]
         layout: Option<String>,
         #[arg(long)]
         no_token: bool,
         #[arg(long)]
         fast_raft: bool,
-        /// Default: 2.
+        /// Default: 2; for one or two servers on the cluster map 6 or 3, so that no two pieces of a
+        /// chunk share a disk.
         #[arg(long)]
         disks_per_node: Option<u32>,
         /// Route cluster traffic through the fault proxy (`azctl proxy`) for partition tests.
@@ -6076,17 +6079,15 @@ async fn run(
                     dev::down(true).await?;
                 } else {
                     let view = testing::dev_helpers::DevView::load()?;
-                    let stage0 = dev::block_layout(&up(
-                        view.dev.nodes.len() as u32,
-                        &view.dev.layout,
-                        view.dev.disks_per_node,
-                    ))
-                    .map(|(_, _, _, stage0)| stage0)
-                    .unwrap_or(false);
-                    suites.push(if stage0 {
-                        testing::cli::run_stage0(&view).await
-                    } else {
-                        testing::cli::run(&view).await
+                    let servers = view.dev.nodes.len();
+                    suites.push(match view.dev.store_kind() {
+                        devsim::StoreKind::V1 if servers == 1 => {
+                            testing::cli::run_stage0(&view).await
+                        }
+                        devsim::StoreKind::V1 => anyhow::bail!(
+                            "{servers} servers on the cluster map run, and this suite has commands for one server (`dev up --preset stage0`) or for a block (`dev up --layout 2+1`)"
+                        ),
+                        devsim::StoreKind::Block => testing::cli::run(&view).await,
                     });
                 }
                 let code = testing::summary(&suites);

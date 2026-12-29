@@ -141,6 +141,7 @@ verbs! {
     Locate = 0x0106, "locate", Data;
     Delete = 0x0107, "delete", Data;
     Cancel = 0x0108, "cancel", Data;
+    ObjectList = 0x0109, "object_list", Data;
     HeadGet = 0x0201, "head_get", Space;
     HeadCas = 0x0202, "head_cas", Space;
     HeadHistory = 0x0203, "head_history", Space;
@@ -310,12 +311,10 @@ pub const FLAG_IDEMPOTENT: u16 = 0x0001;
 pub const FLAG_ZERO_RTT: u16 = 0x0002;
 /// Every other bit is reserved and a frame that sets one is `bad_request`.
 pub const FLAGS_KNOWN: u16 = FLAG_IDEMPOTENT | FLAG_ZERO_RTT;
-/// "Key 0 (`crit`) lists keys the receiver must understand, or refuse" (2.5): the key of `crit` in a header.
-pub const KEY_CRIT: u64 = 0;
 
 /// Why bytes are not the start of a frame of `azlin/1`, and the status a node answers for it. The header
-/// bytes stay opaque at this layer: that they are a deterministic CBOR map, and what `crit` lists, is the
-/// next layer's (the verb's unit, with `azlin-cbor`).
+/// bytes stay opaque at this layer: the fields of each verb are in `azlin-wire`, which refuses a header with a
+/// key that the verb does not have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
     /// Fewer bytes than the fixed prefix, or than the prefix says the header has.

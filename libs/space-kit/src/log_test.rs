@@ -1,4 +1,4 @@
-use azlin_seams::{hash32, Hash32};
+use azlin_seams::{hash48, Hash48};
 use azul_storage::{crypto::DriveKey, Drive as _};
 use zeroize::Zeroizing;
 
@@ -8,7 +8,7 @@ use crate::{
     older::KeyOf,
     space::{Moment, Ready},
     util::{b64, hex, now, seal},
-    Service, Space,
+    Service,
 };
 
 /// The key that the lines of `epoch` are sealed with.
@@ -18,13 +18,6 @@ fn key_in(ready: &Ready, epoch: u32) -> Zeroizing<[u8; 32]> {
         KeyOf::NotArrived { file } => panic!("the key of epoch {epoch} is in {file}, which is not there"),
         KeyOf::Unknown => panic!("the space has no epoch {epoch}"),
     }
-}
-
-/// The log `name` of a space that an older version made, in the folder that this version gave it: a hash of the name under the first key of the space.
-/// [`Space::log`] says of such a space that an older version made it.
-pub(crate) fn old_log<'a>(space: &'a Space, name: &str) -> Log<'a> {
-    let tag = azul_crypto::kdf::blake3_keyed(&key_in(&space.ready().unwrap(), 1), name.as_bytes());
-    space.log_in(&hex(&tag[..16]))
 }
 
 /// Puts a copy of the line `number` among the lines of this device that were lost, as a device does when another history of the log was the right one.
@@ -64,7 +57,7 @@ pub(crate) fn forge_as_of(log: &Log<'_>, by: &Service, epoch: u32, as_of: &Momen
 /// The same, with a hash of the place before it that is not the one there.
 pub(crate) fn forge_loose(log: &Log<'_>, by: &Service, epoch: u32) -> u64 {
     let (end, now) = (ending(log), log.space.moment().unwrap());
-    put_line(log, by, epoch, &now, end.lines + 1, &hex(Hash32::from_bytes([7; 32]).as_bytes()), "hostile");
+    put_line(log, by, epoch, &now, end.lines + 1, &hex(Hash48::from_bytes([7; 48]).as_bytes()), "hostile");
     end.lines + 1
 }
 
@@ -83,7 +76,7 @@ pub(crate) fn call_gone(log: &Log<'_>, (from, to): (u64, u64)) {
 /// `key`, which had the number 1 there.
 pub(crate) fn put_line_of_another_history(log: &Log<'_>, by: &Service, key: &DriveKey, text: &str) -> u64 {
     let end = ending(log);
-    let as_of = Moment { chain_head: Hash32::from_bytes([7; 32]), ..log.space.moment().unwrap() };
+    let as_of = Moment { chain_head: Hash48::from_bytes([7; 48]), ..log.space.moment().unwrap() };
     put_line_under(log, by, (1, &line_key(key)), &as_of, end.lines + 1, &hex(end.hash.as_bytes()), text);
     end.lines + 1
 }
@@ -126,7 +119,7 @@ pub(crate) fn put_old_line(log: &Log<'_>, by: &Service, epoch: u32) {
     let end = ending(log);
     let keys = &by.inner.me.keys;
     let last = place(log.space.bucket.as_ref(), &log.key_of(end.lines.max(1)), LINE_LIMIT).unwrap();
-    let prev = last.map_or(Hash32::ZERO, |bytes| hash32(LINE_HASH, &[&super::parts(&bytes).unwrap().0]));
+    let prev = last.map_or(Hash48::ZERO, |bytes| hash48(LINE_HASH, &[&super::parts(&bytes).unwrap().0]));
     let ready = log.space.ready().unwrap();
     let sealed = seal("x", &key_in(&ready, epoch), &log.context(end.lines + 1), b"hostile").unwrap();
     let body = OldBody {

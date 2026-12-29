@@ -14,7 +14,7 @@ use azlin_keys::DirectoryError;
 use azlin_policy::Policy;
 use azlin_seams::{
     signing_input, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceDirectory,
-    DeviceId, Epoch, FakeScheme, GroupId, Hash32, KeyId, MemberId, MemberKind, RestoreEpoch,
+    DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch,
     Secret, SpaceId, Stamp, UnixTime, VerifyAt, VerifyKey,
 };
 use azlin_spaces::{
@@ -86,8 +86,8 @@ pub fn bytes(n: u64) -> ByteCount {
     ByteCount::new(n)
 }
 
-pub fn hash_of_fill(fill: u8) -> Hash32 {
-    Hash32::from_bytes([fill; 32])
+pub fn hash_of_fill(fill: u8) -> Hash48 {
+    Hash48::from_bytes([fill; 48])
 }
 
 /// A bearer secret whose 32 bytes are all different from each other and from every other `n`.
@@ -411,7 +411,7 @@ pub fn signing_key(device_id: DeviceId) -> KeyId {
 fn canonical(
     space_id: SpaceId,
     entry_seq: ChainSeq,
-    prev: Hash32,
+    prev: Hash48,
     signer: DeviceId,
     op: &SpaceOp,
     restore: RestoreEpoch,
@@ -423,7 +423,7 @@ fn canonical(
 pub fn signed_entry(
     space_id: SpaceId,
     entry_seq: ChainSeq,
-    prev: Hash32,
+    prev: Hash48,
     signer: DeviceId,
     op: SpaceOp,
     cosigners: &[DeviceId],
@@ -528,7 +528,7 @@ impl World {
         let prev = self
             .state
             .chain_head()
-            .map_or(Hash32::ZERO, |head| head.hash);
+            .map_or(Hash48::ZERO, |head| head.hash);
         signed_entry(
             self.state.id(),
             next,

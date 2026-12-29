@@ -31,7 +31,7 @@ use core::num::NonZeroU64;
 use std::collections::BTreeMap;
 
 use azlin_seams::{
-    hash32, max_sig_len, mutant, signing_input, AccountId, ByteCount, DeviceId, Domain, Hash32,
+    hash48, max_sig_len, mutant, signing_input, AccountId, ByteCount, DeviceId, Domain, Hash48,
     SignatureVerifier, SignerKey, SpaceId, Stamp, VerifyError,
 };
 
@@ -559,7 +559,7 @@ impl AppendLog {
     /// A hash of the whole state: the log's id and account, the sequence numbers and every
     /// uncompacted record. Two replicas that applied the same entries have the same hash. It reads
     /// every record: it is for snapshots and checks, not for the request path.
-    pub fn state_hash(&self) -> Hash32 {
+    pub fn state_hash(&self) -> Hash48 {
         let last = tagged(self.last.map(Seq::get));
         let compacted = tagged(self.compacted.map(Seq::get));
         // `usize` fits `u64` on every supported target (the assertion in azlin-seams).
@@ -590,7 +590,7 @@ impl AppendLog {
             parts.push(logged.record.body.as_slice());
             parts.push(logged.record.sig.as_slice());
         }
-        hash32(LOG_STATE_DOMAIN, &parts)
+        hash48(LOG_STATE_DOMAIN, &parts)
     }
 }
 

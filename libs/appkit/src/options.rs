@@ -170,7 +170,7 @@ impl Snapshot {
     }
 }
 
-/// The problems that the settings page tells, one line for each file: only what mends one of them takes its line away.
+/// The problems that the settings page tells, one line for each file: only what fixes one of them takes its line away.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notices {
     /// The app's own settings file.

@@ -1,0 +1,32 @@
+# A rented ARM64 virtual server: KVM with virtio devices on a Neoverse N1 host. Read on the running server from
+# /sys/bus/pci/devices and /proc/cpuinfo. It is started by UEFI and has a device tree, no ACPI. Its only screen is
+# virtio's graphics card, a serial line (ttyAMA0) is there but the provider shows nobody what is on it.
+# It has no watchdog, no TPM and no nested virtualisation, and no disk has a serial number.
+slug = "kvm-arm64-v82-virtio"
+arch = "arm64"
+cpu_level = "v82"
+cpu_model = "Neoverse-N1"
+boot_args = "console=ttyAMA0 console=tty0"
+captured_at = 2026-12-29
+captured_from = "a rented virtual server, Debian 13"
+
+[[device]]                           # the disk: virtio-blk
+pci = "1af4:1042"
+subsys = "1af4:1100"
+class = "0100"
+driver = "virtio-pci"
+role = "data-hba"
+
+[[device]]                           # virtio-scsi: the provider's CD drive
+pci = "1af4:1048"
+subsys = "1af4:1100"
+class = "0100"
+driver = "virtio-pci"
+role = "data-hba"
+
+[[device]]                           # the public network: virtio-net
+pci = "1af4:1041"
+subsys = "1af4:1100"
+class = "0200"
+driver = "virtio-pci"
+role = "nic-uplink"

@@ -15,7 +15,7 @@ use azlin_chain::{
     ChainId, ChainRefusal, Checkpoint, Head, PeerVerdict, PinVerdict, RestoreRecord,
     RestoreRefusal, SignedHead,
 };
-use azlin_seams::{ChainSeq, Hash32, RestoreEpoch};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
 use crate::config::{MAX_JOBS_PER_NODE, MAX_OPEN_JOBS};
 use crate::coverage::OpKind;
@@ -344,7 +344,7 @@ pub(crate) struct Job {
     /// The comparisons of a meeting.
     pub peer_cmps: Vec<PeerCmp>,
     /// The original hash of the entry a re-proposal sends again.
-    pub original: Option<Hash32>,
+    pub original: Option<Hash48>,
     /// The typed refusals a device found when it checked entries.
     pub chain_refusals: Vec<ChainRefusal>,
     /// Whether an entry conflicted with the head the device pinned.

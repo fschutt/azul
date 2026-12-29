@@ -9,7 +9,7 @@ use rustix::io::Errno;
 use rustix::mount::{MountFlags, UnmountFlags};
 use rustix::process::{Gid, Pid, Signal, Uid, WaitOptions, WaitStatus};
 use rustix::system::RebootCommand;
-use rustix::termios::{InputModes, OptionalActions};
+use rustix::termios::{InputModes, LocalModes, OptionalActions};
 use rustix::time::{ClockId, DynamicClockId, Timespec};
 
 pub use crate::util::sys_raw::{execv, watchdog_set_timeout};
@@ -501,13 +501,25 @@ pub fn run_unpooled<T: Send + 'static>(
     }
 }
 
-/// Turns XON/XOFF flow control off on a terminal (`IXON`), so a Ctrl-S on the console cannot stop
-/// init's writes. Anything that is not a terminal answers ENOTTY.
-pub fn console_no_flow_control(f: &std::fs::File) -> io::Result<()> {
+/// Sets a terminal up for init, which writes to it and never reads: XON/XOFF is off (`IXON`), so a Ctrl-S
+/// cannot stop init's lines, and what somebody types is not shown (`ECHO`), as it may be a password that
+/// was meant for another window. Anything that is not a terminal answers ENOTTY.
+pub fn console_for_output(f: &std::fs::File) -> io::Result<()> {
     let mut t = rustix::termios::tcgetattr(f)?;
     t.input_modes.remove(InputModes::IXON);
+    t.local_modes.remove(LocalModes::ECHO);
     rustix::termios::tcsetattr(f, OptionalActions::Now, &t)?;
     Ok(())
+}
+
+/// How many letters the terminal `f` has room for. None when it does not say: it is no terminal, or a
+/// serial line, where nobody knows what is at the other end.
+pub fn terminal_size(f: &std::fs::File) -> Option<super::page::Size> {
+    let size = rustix::termios::tcgetwinsize(f).ok()?;
+    (size.ws_row > 0 && size.ws_col > 0).then_some(super::page::Size {
+        rows: size.ws_row,
+        cols: size.ws_col,
+    })
 }
 
 /// Waits at most `limit` for `f` to take a write; none waits without a limit.

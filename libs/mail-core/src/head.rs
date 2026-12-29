@@ -363,7 +363,7 @@ impl<'a> Head<'a> {
     }
 
     /// The message (`bytes`, those this header was read from) for the library that reads the body: its fields are the
-    /// ones read here. The bytes themselves when there is nothing to mend.
+    /// ones read here. The bytes themselves when there is nothing to fix.
     #[must_use]
     pub fn whole<'b>(&self, bytes: &'b [u8]) -> Cow<'b, [u8]> {
         self.with_fields(bytes, |_| true)

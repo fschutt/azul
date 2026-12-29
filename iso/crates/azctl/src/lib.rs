@@ -248,7 +248,7 @@ fn dispatch(args: Vec<String>) -> i32 {
         #[cfg(feature = "local")]
         Some("s3d") => node(&tail(&args)),
         Some("version") | Some("--version") | Some("-V") => {
-            outln!("azctl {}{}", azlin_proto::version(), flavour());
+            outln!("azctl {VERSION}{}", flavour());
             0
         }
         // Every other command is a ctl command: `azctl dev up` == `azctl ctl dev up`.
@@ -256,8 +256,7 @@ fn dispatch(args: Vec<String>) -> i32 {
         Some(_) => ctx::block_on(ctl::main(args)),
         _ => {
             errln!(
-                "azctl {}{}\nusage: azctl <ctl|token{}> ...",
-                azlin_proto::version(),
+                "azctl {VERSION}{}\nusage: azctl <ctl|token{}> ...",
                 flavour(),
                 if cfg!(feature = "local") {
                     "|dev-lb|proxy|acme-mock|pay-sandbox|local-db|mock-host|node-keeper|s3d"
@@ -297,6 +296,10 @@ pub(crate) fn this_computer_only(what: &str, addr: &str) -> anyhow::Result<()> {
 fn tail(args: &[String]) -> Vec<String> {
     args.get(1..).map(<[String]>::to_vec).unwrap_or_default()
 }
+
+/// azctl's own version. It is a program of a person's computer and no part of an image, whose programs have
+/// the image's version ([`azlin_proto::version`]).
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn flavour() -> &'static str {
     if cfg!(feature = "dev") {

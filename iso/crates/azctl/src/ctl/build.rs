@@ -572,6 +572,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             run(&mut cmd, &iso, &env2)?;
         }
         let lines = image_lines(&o.image_slugs)?;
+        let version = image_version(&iso)?;
         for (target, arch) in [
             ("x86_64-unknown-linux-musl", "x86_64"),
             ("aarch64-unknown-linux-musl", "aarch64"),
@@ -609,6 +610,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default();
             env3.push(("RUSTFLAGS".into(), image_rustflags(target, &remap)));
+            env3.push(version_env(&version));
             env3.extend(image_c_env(target));
             run(&mut cmd, &iso, &env3)?;
             // where cargo put it: the run's target folder when one is set (ST-33)
@@ -619,7 +621,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 .map(|(_, v)| v.clone())
                 .or_else(|| crate::ctx::var("CARGO_TARGET_DIR").ok());
             let built = image_binary(&iso, target_dir.as_deref(), target);
-            static_pie_check(&std::fs::read(&built)?)
+            let elf = std::fs::read(&built)?;
+            static_pie_check(&elf)
+                .and_then(|()| version_check(&elf, &version))
                 .map_err(|e| anyhow::anyhow!("{}: {e}", built.display()))?;
             std::fs::copy(&built, out.join(format!("azinit-{arch}")))?;
             say!("   {}", out.join(format!("azinit-{arch}")).display());
@@ -627,23 +631,26 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     }
     if all || o.kernels || o.images {
         say!("== kernels and images");
-        let mut args = vec![];
-        if o.kernels && !o.images && !all {
-            args.push("kernels".to_string());
+        let (what, built) = if o.kernels && !o.images && !all {
+            ("kernels", Built::Kernel)
         } else if o.images && !o.kernels && !all {
-            args.push("images".to_string());
+            ("images", Built::KernelAndMedia)
         } else {
-            args.push("all".to_string());
-        }
+            ("all", Built::KernelAndMedia)
+        };
+        let mut args = vec![what.to_string()];
         let lines = image_lines(&o.image_slugs)?;
         for line in &lines {
             write_image_inputs(&out, line)?;
             args.push(format!("--image={line}"));
         }
-        run_image_build(&iso, &cache, &args, &env)?;
+        // the boot loader's sentence names the version too
+        let mut env2 = env.clone();
+        env2.push(version_env(&image_version(&iso)?));
+        run_image_build(&iso, &cache, &args, &env2)?;
         for line in &lines {
             let release_build = image_control_url().is_some();
-            let m = write_image_manifest(&out, &iso, line, sde, release_build)?;
+            let m = write_image_manifest(&out, &iso, line, built, sde, release_build)?;
             say!(
                 "   {}/images/{line}/manifest.json: {} {}",
                 out.display(),
@@ -736,6 +743,30 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
         "x86-64"
     };
     format!("{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie")
+}
+
+/// The variable with the version of an image: CI gives it to `azctl build`, and `azctl build` to the
+/// compiler and to `image/build.sh`.
+const IMAGE_VERSION: &str = "AZLIN_IMAGE_VERSION";
+
+/// The version of the image for the compiler ([`azlin_proto::version`]) and for `image/build.sh`.
+fn version_env(version: &str) -> (String, String) {
+    (IMAGE_VERSION.into(), version.into())
+}
+
+/// Whether the program `elf` calls itself `version`, the one that the manifest of its image will name. A
+/// node takes an update when the release it is asked to run is not the one it says it is: a program under
+/// another name takes the same update again and again.
+fn version_check(elf: &[u8], version: &str) -> Result<(), String> {
+    match elf
+        .windows(version.len().max(1))
+        .any(|w| w == version.as_bytes())
+    {
+        true => Ok(()),
+        false => Err(format!(
+            "it does not call itself {version}, the version of its image"
+        )),
+    }
 }
 
 /// Whether `elf` (a built azinit) is a static position-independent executable: a 64-bit ELF of
@@ -1006,10 +1037,14 @@ pub fn manifest_inputs() -> std::collections::BTreeMap<String, String> {
 /// The version an image built at `iso`'s commit carries: `AZLIN_IMAGE_VERSION` (CI passes the
 /// tag), else the tag on the commit, else a dev label `v-dev-<commit>` that no release build
 /// takes.
-pub fn image_version(iso: &Path) -> String {
-    if let Ok(v) = crate::ctx::var("AZLIN_IMAGE_VERSION") {
+///
+/// # Errors
+/// None of the three is there: no variable, no tag, and the commit cannot be read. Such an image would
+/// have no name of its own, and a node could not tell it from the next one.
+pub fn image_version(iso: &Path) -> anyhow::Result<String> {
+    if let Ok(v) = crate::ctx::var(IMAGE_VERSION) {
         if !v.is_empty() {
-            return v;
+            return Ok(v);
         }
     }
     // no tag on HEAD is the common case (a dev build), not a failure; git missing is said by the
@@ -1021,10 +1056,12 @@ pub fn image_version(iso: &Path) -> String {
     )
     .ok()
     .filter(|t| azlin_proto::release::version_key(t).is_some());
-    tag.unwrap_or_else(|| {
-        let c = git_commit(iso);
-        format!("v-dev-{}", c.get(..12).unwrap_or(&c))
-    })
+    if let Some(tag) = tag {
+        return Ok(tag);
+    }
+    let c = head_commit(iso)
+        .map_err(|e| anyhow::anyhow!("the image has no version: {IMAGE_VERSION} is not set, and the commit of the source is not known: {e:#}"))?;
+    Ok(format!("v-dev-{}", c.get(..12).unwrap_or(&c)))
 }
 
 /// What [`assemble_manifest`] builds a manifest from.
@@ -1116,29 +1153,44 @@ pub fn assemble_manifest(
     Ok(m)
 }
 
-/// `out/images/<image>/manifest.json` and `SHA256SUMS` from what `image/build.sh` wrote there:
-/// the kernel, and for x86 the ISO and the disk image.
+/// What a run of `image/build.sh` made of an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Built {
+    /// `--kernels`: the kernel, which is all that a virtual machine of the drills needs. An ISO and a disk
+    /// image in the folder are of an earlier run and carry another kernel.
+    Kernel,
+    /// The kernel, the ISO and the disk image, for each processor.
+    KernelAndMedia,
+}
+
+impl Built {
+    /// The names and files of the image that this run made.
+    fn files(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Built::Kernel => &super::image::FILES[..1],
+            Built::KernelAndMedia => &super::image::FILES,
+        }
+    }
+}
+
+/// `out/images/<image>/manifest.json` and `SHA256SUMS` from what `image/build.sh` wrote there.
+///
+/// # Errors
+/// One of the files that were `built` cannot be read. A manifest without its ISO would be signed, and
+/// that the image cannot be put on a server would come out there.
 pub fn write_image_manifest(
     out: &Path,
     iso: &Path,
     image_slug: &str,
+    built: Built,
     sde: i64,
     release_build: bool,
 ) -> anyhow::Result<azlin_proto::image::ImageManifest> {
     let dir = out.join("images").join(image_slug);
-    let version = image_version(iso);
+    let version = image_version(iso)?;
     let release_file =
         std::fs::read_to_string(iso.join("releases").join(&version).join("release.toml")).ok();
-    let mut artifacts = Vec::new();
-    for (name, file) in [
-        ("kernel", "kernel"),
-        ("iso", "iso"),
-        ("disk", "disk.img.zst"),
-    ] {
-        if let Ok(bytes) = std::fs::read(dir.join(file)) {
-            artifacts.push(azlin_proto::image::Artifact::of(name, &bytes));
-        }
-    }
+    let artifacts = artifacts_of(&dir, built)?;
     let m = assemble_manifest(ManifestParts {
         image_slug,
         version: &version,
@@ -1153,22 +1205,32 @@ pub fn write_image_manifest(
     let bytes = m.to_bytes();
     std::fs::write(dir.join("manifest.json"), &bytes)?;
     let mut sums = Vec::new();
-    for file in ["kernel", "iso", "disk.img.zst", "manifest.json"] {
-        let p = dir.join(file);
-        // a file that cannot be looked at is an error: the list of checksums of an image is not written
-        // without one of its files, unsaid (ARCH30-3)
-        if super::look::file(&p)? {
-            sums.push(azlin_proto::release::SumEntry {
-                sha256: sha256_file(&p)?,
-                file: file.to_string(),
-            });
-        }
+    let files = built.files().iter().map(|(_, file)| *file);
+    for file in files.chain(["manifest.json"]) {
+        sums.push(azlin_proto::release::SumEntry {
+            sha256: sha256_file(&dir.join(file))?,
+            file: file.to_string(),
+        });
     }
     std::fs::write(
         dir.join("SHA256SUMS"),
         azlin_proto::release::format_sums(&sums),
     )?;
     Ok(m)
+}
+
+/// The files in `dir` that were `built`, as the manifest lists them.
+fn artifacts_of(dir: &Path, built: Built) -> anyhow::Result<Vec<azlin_proto::image::Artifact>> {
+    built
+        .files()
+        .iter()
+        .map(|(name, file)| {
+            let path = dir.join(file);
+            let bytes = std::fs::read(&path)
+                .map_err(|e| anyhow::anyhow!("the image has no {name}: {}: {e}", path.display()))?;
+            Ok(azlin_proto::image::Artifact::of(name, &bytes))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1553,6 +1615,41 @@ mod tests {
             (dev.channel, dev.floor.clone(), dev.approvers_min),
             (azlin_proto::image::Channel::Dev, None, 0)
         );
+    }
+
+    /// The image of `v1.2.0` holds a program that says `v1.2.0`. One that was built without the version says
+    /// `dev`, and is refused before it gets into a kernel.
+    #[test]
+    fn a_program_with_another_version_than_its_image_is_refused() {
+        let program = |says: &str| [b"\x7fELF..", says.as_bytes(), b"..rodata"].concat();
+        assert_eq!(super::version_check(&program("v1.2.0"), "v1.2.0"), Ok(()));
+        for other in ["dev", "v1.1.9", ""] {
+            assert!(
+                super::version_check(&program(other), "v1.2.0").is_err(),
+                "{other}"
+            );
+        }
+    }
+
+    /// An image of either processor is a kernel, an ISO and a disk image. One of them missing stops the
+    /// build: `image/build.sh` left the media of ARM64 out for a long time, and the manifest listed the
+    /// kernel alone without a word. A run for the kernel alone lists no ISO of an earlier run beside it.
+    #[test]
+    fn an_image_without_one_of_its_files_gets_no_manifest() {
+        use super::Built;
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["kernel", "disk.img.zst"] {
+            std::fs::write(dir.path().join(file), file).unwrap();
+        }
+        let why = super::artifacts_of(dir.path(), Built::KernelAndMedia).unwrap_err();
+        assert!(why.to_string().contains("the image has no iso"), "{why}");
+        std::fs::write(dir.path().join("iso"), "iso").unwrap();
+        let names = |built| -> Vec<String> {
+            let all = super::artifacts_of(dir.path(), built).unwrap();
+            all.into_iter().map(|a| a.name).collect()
+        };
+        assert_eq!(names(Built::KernelAndMedia), azlin_proto::image::ARTIFACTS);
+        assert_eq!(names(Built::Kernel), ["kernel"]);
     }
 
     /// The second copy of the kernel in slot B costs almost nothing with a 128 MiB window: the disk

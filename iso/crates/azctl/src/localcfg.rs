@@ -48,6 +48,9 @@ pub const DAV_ADMIN_PORT: u16 = 8798;
 pub const NODE_S3_PORT: u16 = 9001;
 pub const NODE_ADMIN_PORT: u16 = 9101;
 pub const NODE_CLUSTER_PORT: u16 = 17001;
+/// The first node's UDP port for `azlin/1`; node `i` adds `i`. The other ports of the stack are TCP, so
+/// none of them can be in its way ([`LocalConfig::check`] does not keep it free).
+pub const NODE_NATIVE_PORT: u16 = azlin_proto::node_toml::NATIVE_PORT;
 /// How many ports above each node port the environment keeps for its nodes (the S3 ports end
 /// before the load balancer's admin port).
 pub const NODE_PORT_ROOM: u16 = 64;
@@ -118,12 +121,13 @@ pub enum Preset {
 #[serde(rename_all = "lowercase")]
 pub enum StoreKind {
     /// The block store: a block's k+m slots are its nodes, and a node spreads its pieces over its
-    /// own disks. A node never joins a block. Only a custom start runs it, and Single.
-    #[default]
+    /// own disks. A node never joins a block. Only Single runs it, and a start that asks for a layout
+    /// that the map does not have (`--layout 2+1`).
     Block,
     /// The v1 store: a signed cluster map places every chunk's pieces over the disks of its
     /// servers; a disk or a server joins with the next map epoch, and the servers move the
-    /// pieces to where the new epoch puts them.
+    /// pieces to where the new epoch puts them. What a start without a preset runs.
+    #[default]
     V1,
 }
 
@@ -204,6 +208,17 @@ fn as_u32(n: usize) -> u32 {
 /// spread over as many servers as there are, each on a disk of its own.
 fn pieces_per_server(servers: u32) -> u32 {
     as_u32(SHARDS).div_ceil(servers.max(1))
+}
+
+/// The servers a start without a preset has when it names no number: with three, one may fail and
+/// the others go on.
+pub const SERVERS: u32 = 3;
+
+/// The disks each of `servers` gets on the cluster map when a start names no number: two, and more
+/// where few servers have to hold all pieces of a chunk (six for one server).
+#[must_use]
+pub fn disks_for(servers: u32) -> u32 {
+    pieces_per_server(servers).max(2)
 }
 
 /// What a preset starts: its servers, their disks, the layout of a chunk.

@@ -4,7 +4,7 @@
 //! P-384 with ML-KEM-1024). A signature covers `signing_input(domain, bytes)`, so a signature of one kind of record
 //! is none of another.
 
-use azlin_seams::{hash32, sign_set, signing_input, DeviceId, Domain, MixedVerifier, SignerKey};
+use azlin_seams::{hash48, sign_set, signing_input, DeviceId, Domain, MixedVerifier, SignerKey};
 use azul_crypto::{
     kdf::{kdf, Context},
     kem::{kem_keygen, kem_keygen_from_seed, KemPublic, KemSecret},
@@ -48,7 +48,7 @@ impl PublicKeys {
 
     /// The id of these keys: it commits to both, so nobody swaps one of them under a known id.
     pub(crate) fn id(&self) -> Result<DeviceId> {
-        let hash = hash32(DEVICE_ID_DOMAIN, &[&self.sign_bundle()?, &self.kem_bytes()?]);
+        let hash = hash48(DEVICE_ID_DOMAIN, &[&self.sign_bundle()?, &self.kem_bytes()?]);
         let mut id = [0u8; 16];
         id.copy_from_slice(hash.as_bytes().get(..16).unwrap_or(&[0; 16]));
         Ok(DeviceId::from_bytes(id))

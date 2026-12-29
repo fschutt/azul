@@ -51,7 +51,7 @@ words!(
 /// Implements planning/architecture.md section 5.9 ("Space chains ... `space_create`, `space_grant`,
 /// `space_revoke`, `space_rekey`, `space_history`, signed by its managers") and section 5.5 (an epoch
 /// counts only if a signed `space_rekey` (or `space_create`) entry commits to its key id). The brief's
-/// raw `u64` epoch and `Hash32` key id are the keys crate's `Epoch` and `KeyId` (drift row
+/// raw `u64` epoch and 32-byte key id are the keys crate's `Epoch` and `KeyId` (drift row
 /// X-DELTA-W1S16B-3).
 ///
 /// Caller: `SpaceEntry::op`, `admit`, `apply`; the glue that decodes a wire entry (CHAIN-GLUE).

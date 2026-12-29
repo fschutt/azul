@@ -30,7 +30,7 @@ use azlin_proto::placement::SHARDS;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::localcfg::LocalConfig;
+use crate::localcfg::{self, LocalConfig};
 pub use crate::localcfg::{Preset, StoreKind};
 
 use super::control::Ctl;
@@ -111,22 +111,50 @@ pub struct Sizing {
     pub hotplug: bool,
 }
 
-/// What a `dev up` starts: from a preset, or from the flags as they always were.
+/// What a `dev up` starts: from a preset, or from the flags.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpChoice {
-    /// 0: as many as the layout's k+m.
+    /// 0, on the block store only: as many as the layout's k+m.
     pub nodes: u32,
     pub layout: String,
     pub disks_per_node: u32,
     pub sizing: Sizing,
-    /// The store a preset runs; none: told by the shape as it always was.
-    pub store: Option<StoreKind>,
+    /// The store it runs.
+    pub store: StoreKind,
 }
 
-/// The defaults of `dev up` without a preset: `--layout 2+1`, two disks per node, as many nodes
-/// as the layout has slots.
-const DEFAULT_LAYOUT: &str = "2+1";
-const DEFAULT_DISKS: u32 = 2;
+/// The start that the flags of `dev up` ask for, without a preset: servers of the cluster map, by
+/// default [`localcfg::SERVERS`] with [`localcfg::disks_for`] each. The map stores every chunk in one
+/// layout ([`localcfg::v1_layout`]). Another one, such as `--layout 2+1`, is a block of the block store:
+/// the suites that were not moved to the map yet ask for it, and it goes with the block store.
+///
+/// # Errors
+/// A layout that is not `k+m`.
+fn custom(
+    nodes: Option<u32>,
+    layout: Option<&str>,
+    disks_per_node: Option<u32>,
+) -> anyhow::Result<UpChoice> {
+    let map = localcfg::v1_layout();
+    let layout = layout.map(super::control::parse_layout).transpose()?;
+    let (store, nodes, (k, m)) = match layout.filter(|asked| *asked != map) {
+        None => {
+            let servers = nodes.filter(|n| *n > 0).unwrap_or(localcfg::SERVERS);
+            (StoreKind::V1, servers, map)
+        }
+        Some(block) => (StoreKind::Block, nodes.unwrap_or(0), block),
+    };
+    Ok(UpChoice {
+        nodes,
+        layout: format!("{k}+{m}"),
+        disks_per_node: disks_per_node.unwrap_or(match store {
+            StoreKind::V1 => localcfg::disks_for(nodes),
+            StoreKind::Block => 2,
+        }),
+        sizing: Sizing::default(),
+        store,
+    })
+}
 
 /// The start `preset` (a word) or the flags (`--nodes`, `--layout`, `--disks-per-node`, none:
 /// their defaults) ask for, with the run's local settings ([`up_choice_in`]).
@@ -152,7 +180,7 @@ pub fn up_choice(
 ///
 /// # Errors
 /// An unknown preset, or a preset with any of the flags beside it (`usage`); a shape its store
-/// cannot run (`not_configured`: the settings say it).
+/// cannot run (`not_configured`: the settings say it); a layout that is not `k+m`.
 pub fn up_choice_in(
     cfg: &LocalConfig,
     preset: Option<&str>,
@@ -161,13 +189,7 @@ pub fn up_choice_in(
     disks_per_node: Option<u32>,
 ) -> anyhow::Result<UpChoice> {
     let Some(word) = preset else {
-        return Ok(UpChoice {
-            nodes: nodes.unwrap_or(0),
-            layout: layout.unwrap_or(DEFAULT_LAYOUT).to_string(),
-            disks_per_node: disks_per_node.unwrap_or(DEFAULT_DISKS),
-            sizing: Sizing::default(),
-            store: None,
-        });
+        return custom(nodes, layout, disks_per_node);
     };
     let p = Preset::parse(word).ok_or_else(|| {
         out::err(
@@ -201,7 +223,7 @@ pub fn up_choice_in(
             disk_bytes: Some(plan.disk_bytes),
             hotplug: true,
         },
-        store: Some(plan.store),
+        store: plan.store,
     })
 }
 
@@ -219,7 +241,7 @@ pub fn up_opts(choice: &UpChoice, processes: bool, target: Option<String>) -> Up
         fault_proxy: false,
         canary_release: None,
         target,
-        store: choice.store,
+        store: Some(choice.store),
     }
 }
 

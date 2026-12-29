@@ -12,7 +12,7 @@ use azlin_chain::{
     RefusalClass, CHECKPOINT_AGE, CHECKPOINT_ENTRIES,
 };
 use azlin_seams::sim::Rng;
-use azlin_seams::{Hash32, Span, Stamp, UnixTime};
+use azlin_seams::{Hash48, Span, Stamp, UnixTime};
 
 mod common;
 use common::{
@@ -369,7 +369,7 @@ fn verify_from_checkpoint_equals_verify_from_genesis() {
     );
     // A checkpoint the whole group agrees on is a head like any other: the hash of the state is
     // carried, not checked, here.
-    let none: Hash32 = Hash32::ZERO;
+    let none: Hash48 = Hash48::ZERO;
     let stamp: Stamp = at(1);
     assert_eq!(
         Checkpoint::new(
