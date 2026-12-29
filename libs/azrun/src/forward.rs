@@ -549,6 +549,16 @@ fn place_in(entered: &Entered, queued: &Queued, patience: Duration) -> Result<Ad
     }
 }
 
+/// The body of `request`, which is waited for as long as the proxy says in the head. The runner has no time of its own for it: a shorter one would
+/// end uploads that the proxy still waits for. `None` when there is a body and the head does not say its time.
+fn body_of<'a, R: BufRead, C: Fn() -> Instant>(request: &Request, framing: &Framing, reader: &'a mut R, now: C) -> Option<http::Paced<'a, R, C>> {
+    let pause = match framing {
+        Framing::None => Duration::ZERO,
+        Framing::Fixed(_) | Framing::Chunked => crate::bridge::pause_of(request)?,
+    };
+    Some(http::Paced::new(reader, pause, now))
+}
+
 /// Serves one request of a visitor. The answer is written to `writer`; `reader` holds the body. Returns whether the body of the
 /// request was read to its end (when it was not, the caller reads and drops what is left before it closes the connection).
 pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, writer: &mut dyn Write) -> bool {
@@ -639,7 +649,10 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = writer.flush();
     }
-    let mut body = http::Paced::new(reader, Duration::from_secs(limits.read_seconds));
+    let Some(mut body) = body_of(request, &framing, reader, Instant::now) else {
+        refuse(writer, 400, &format!("a request with a body says in {} how many seconds it may pause", crate::bridge::PAUSE), None, stands());
+        return false;
+    };
     let read = match framing {
         Framing::None => Ok(()),
         Framing::Fixed(length) if length > body_cap => Err(ReadError::BodyTooLarge),

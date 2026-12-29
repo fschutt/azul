@@ -256,9 +256,6 @@ pub fn framing(headers: &[(String, String)]) -> Result<Framing, &'static str> {
 /// The bytes that earn a visitor one more second of waiting: 8 KiB a second (64 kbit/s) is the slowest upload that comes to its end, whatever its
 /// size is.
 pub const LEAST_BYTES_PER_SECOND: u64 = 8 * 1024;
-/// The time that a body has at first, and the longest pause in it.
-pub const BODY_GRACE: Duration = Duration::from_secs(30);
-
 /// How long a body is waited for. It begins with a first time, each byte adds the time that it may take at the slowest pace, and it is never more
 /// than the first time: a body of N bytes is waited for at most that time and N / [`LEAST_BYTES_PER_SECOND`] seconds in all, no pause is longer than
 /// the first time, and what came fast does not pay for a trickle behind it. The timeout of a connection alone starts again with each byte.
@@ -272,6 +269,12 @@ impl Pace {
     #[must_use]
     pub fn new(first: Duration) -> Pace {
         Pace { most: first, left: first }
+    }
+
+    /// The first time: the longest pause that a body may make.
+    #[must_use]
+    pub fn first(&self) -> Duration {
+        self.most
     }
 
     /// The time that is left to wait for the next bytes.
@@ -289,16 +292,19 @@ impl Pace {
 
 /// The body of a visitor with a [`Pace`]: one that falls behind ends with a timeout. Only the time in which a read waits for him counts. What the
 /// other side does meanwhile, such as an app that starts, is not his time.
-pub struct Paced<'a, R> {
+///
+/// `now` is the clock, `Instant::now` for a real visitor. A test gives a clock of its own, on which 45 seconds of silence pass at once.
+pub struct Paced<'a, R, C> {
     inner: &'a mut R,
     pace: Pace,
     /// The wait for bytes that were looked at and not taken yet.
     waited: Duration,
+    now: C,
 }
 
-impl<'a, R: BufRead> Paced<'a, R> {
-    pub fn new(inner: &'a mut R, first: Duration) -> Paced<'a, R> {
-        Paced { inner, pace: Pace::new(first), waited: Duration::ZERO }
+impl<'a, R: BufRead, C: Fn() -> Instant> Paced<'a, R, C> {
+    pub fn new(inner: &'a mut R, first: Duration, now: C) -> Paced<'a, R, C> {
+        Paced { inner, pace: Pace::new(first), waited: Duration::ZERO, now }
     }
 
     fn in_time(&self) -> io::Result<()> {
@@ -313,12 +319,12 @@ impl<'a, R: BufRead> Paced<'a, R> {
     }
 }
 
-impl<R: BufRead> Read for Paced<'_, R> {
+impl<R: BufRead, C: Fn() -> Instant> Read for Paced<'_, R, C> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.in_time()?;
-        let began = Instant::now();
+        let began = (self.now)();
         let read = self.inner.read(buffer);
-        self.waited += began.elapsed();
+        self.waited += (self.now)().saturating_duration_since(began);
         if let Ok(count) = &read {
             self.took(*count);
         }
@@ -326,12 +332,12 @@ impl<R: BufRead> Read for Paced<'_, R> {
     }
 }
 
-impl<R: BufRead> BufRead for Paced<'_, R> {
+impl<R: BufRead, C: Fn() -> Instant> BufRead for Paced<'_, R, C> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         self.in_time()?;
-        let began = Instant::now();
+        let began = (self.now)();
         let filled = self.inner.fill_buf();
-        self.waited += began.elapsed();
+        self.waited += (self.now)().saturating_duration_since(began);
         filled
     }
 
