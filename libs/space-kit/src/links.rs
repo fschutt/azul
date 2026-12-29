@@ -60,6 +60,7 @@ use zeroize::Zeroizing;
 use crate::{
     chain::{AsOf, Chain, ChainOp, Noted, Whose, NOTED_MAX},
     keys::{id16, policy, PublicKeys},
+    older::{not_arrived, KeyOf},
     people::People,
     places::Kept,
     service::{Inner, Service},
@@ -873,7 +874,11 @@ fn caller_proof(inner: &Inner, id: &PublicLinkId) -> Result<CallerProof> {
 // ==== The sharer's half ====
 
 fn note_key(ready: &Ready, epoch: u32) -> Result<Zeroizing<[u8; 32]>> {
-    ready.key_of(epoch).map(|key| blake3_derive_key(NOTE_KEY, key.as_bytes())).ok_or_else(|| corrupt("a link", "the key of its epoch is gone"))
+    match ready.key_of(epoch) {
+        KeyOf::Is(key) => Ok(blake3_derive_key(NOTE_KEY, key.as_bytes())),
+        KeyOf::NotArrived { file } => Err(not_arrived(file)),
+        KeyOf::Unknown => Err(corrupt("a link", "it names a key that the space does not have")),
+    }
 }
 
 fn open_note(ready: &Ready, id: &PublicLinkId, doc: &Doc) -> Result<Note> {
@@ -1051,7 +1056,7 @@ impl Space {
                 .map_err(|e| invalid(e.to_string()))?
                 .to_text(),
             Err(e) if of_the_drive(&e) => return Err(e),
-            // Its key is gone. The link is still there, and can be ended.
+            // Its key is still on its way, or the note is damaged. The link is in the list without its address, and can be ended.
             Err(_) => Zeroizing::new(String::new()),
         };
         let people = self.svc.people()?;

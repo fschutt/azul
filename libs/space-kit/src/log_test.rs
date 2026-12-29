@@ -1,12 +1,23 @@
 use azlin_seams::{hash32, Hash32};
 use azul_storage::Drive as _;
+use zeroize::Zeroizing;
 
 use super::{line_key, place, Body, Entry, Log, OldBody, Reached, LINE_DOMAIN, LINE_HASH, LINE_LIMIT, LINE_VERSION};
 use crate::{
-    space::Moment,
+    older::KeyOf,
+    space::{Moment, Ready},
     util::{b64, hex, now, seal},
     Service,
 };
+
+/// The key that the lines of `epoch` are sealed with.
+fn key_in(ready: &Ready, epoch: u32) -> Zeroizing<[u8; 32]> {
+    match ready.key_of(epoch) {
+        KeyOf::Is(key) => line_key(key),
+        KeyOf::NotArrived { file } => panic!("the key of epoch {epoch} is in {file}, which is not there"),
+        KeyOf::Unknown => panic!("the space has no epoch {epoch}"),
+    }
+}
 
 /// The last place and the running hash, as anybody works them out who can read the drive.
 fn ending(log: &Log<'_>) -> Reached {
@@ -41,7 +52,7 @@ pub(crate) fn forge_loose(log: &Log<'_>, by: &Service, epoch: u32) -> u64 {
 pub(crate) fn put_line(log: &Log<'_>, by: &Service, epoch: u32, as_of: &Moment, number: u64, prev: &str, text: &str) {
     let keys = &by.inner.me.keys;
     let ready = log.space.ready().unwrap();
-    let sealed = seal("x", &line_key(&ready, epoch).unwrap(), &log.context(number), text.as_bytes()).unwrap();
+    let sealed = seal("x", &key_in(&ready, epoch), &log.context(number), text.as_bytes()).unwrap();
     let body = Body {
         v: LINE_VERSION,
         space: hex(log.space.id.as_bytes()),
@@ -74,7 +85,7 @@ pub(crate) fn put_old_line(log: &Log<'_>, by: &Service, epoch: u32) {
     let last = place(log.space.bucket.as_ref(), &log.key_of(end.lines.max(1)), LINE_LIMIT).unwrap();
     let prev = last.map_or(Hash32::ZERO, |bytes| hash32(LINE_HASH, &[&super::parts(&bytes).unwrap().0]));
     let ready = log.space.ready().unwrap();
-    let sealed = seal("x", &line_key(&ready, epoch).unwrap(), &log.context(end.lines + 1), b"hostile").unwrap();
+    let sealed = seal("x", &key_in(&ready, epoch), &log.context(end.lines + 1), b"hostile").unwrap();
     let body = OldBody {
         v: 1,
         space: hex(log.space.id.as_bytes()),

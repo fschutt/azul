@@ -193,7 +193,7 @@ fn a_space_of_version_1_waits_for_the_older_keys() {
     let names = || -> Vec<String> { list_all(space.bucket.as_ref(), "").unwrap().into_iter().map(|object| object.key).collect() };
     let before = names();
     for why in [space.log("web").map(|_| ()).unwrap_err(), space.document("plan").map(|_| ()).unwrap_err()] {
-        assert!(matches!(&why, DriveError::Corrupt { key, .. } if *key == at) && why.to_string().contains("have not arrived yet"), "{why}");
+        assert!(matches!(&why, DriveError::NotArrived { key, .. } if *key == at), "{why}");
     }
     assert_eq!(names(), before);
     space.bucket.put(&at, &late).unwrap();

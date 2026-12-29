@@ -44,14 +44,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{hash32, DeviceId, Domain, Hash32, MemberId};
 use azul_crypto::kdf::blake3_derive_key;
-use azul_storage::{DriveError, Limit};
+use azul_storage::{crypto::DriveKey, DriveError, Limit};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::{
     chain::{Accepted, Chain, ChainOp, HOLES_MAX, LOOKS, LOOK_AGAIN},
     keys::id16,
     links::history_of,
     names::Named,
+    older::{not_arrived, KeyOf},
     people::{People, PeopleOp, Rank},
     places::{self, behind_a_gap, choose, damaged, file_hash, numbers, place, Choice, Heavy, Settles, Side, There, Unmended, Weighed, LOOKED_AT_MAX},
     service::Work,
@@ -82,7 +84,7 @@ pub enum Written {
     },
     /// Nothing was written: somebody else was first.
     Theirs,
-    /// Nothing was written: the drive was not reached.
+    /// Nothing was written: the drive was not reached, or a file that the line needs is still on its way to it. The same line can be written later.
     NotReached(DriveError),
     /// Nothing was written, and the same line is refused again as long as nothing else changes.
     Refused(DriveError),
@@ -91,7 +93,11 @@ pub enum Written {
 impl Written {
     /// The end of a write that has sent nothing.
     fn unsent(why: DriveError) -> Written {
-        if of_the_drive(&why) { Written::NotReached(why) } else { Written::Refused(why) }
+        match why {
+            DriveError::NotArrived { .. } => Written::NotReached(why),
+            _ if of_the_drive(&why) => Written::NotReached(why),
+            _ => Written::Refused(why),
+        }
     }
 
     /// The number of the line, or why it is not certain that there is one.
@@ -113,8 +119,8 @@ enum Text {
     Is(String),
     /// Whoever signed it wrote something that nobody can read: that is nothing.
     Nothing,
-    /// The key that it was written with is not there any more.
-    NoKey,
+    /// The key that it was written with is in the file `file`, which is still on its way.
+    NotArrived { file: String },
 }
 
 /// The longest line, in bytes.
@@ -377,8 +383,9 @@ enum Leaves {
     Nothing,
 }
 
-fn line_key(ready: &Ready, epoch: u32) -> Option<zeroize::Zeroizing<[u8; 32]>> {
-    ready.key_of(epoch).map(|key| blake3_derive_key(LINE_KEY, key.as_bytes()))
+/// The key for the lines that are written under this key of the space.
+fn line_key(key: &DriveKey) -> Zeroizing<[u8; 32]> {
+    blake3_derive_key(LINE_KEY, key.as_bytes())
 }
 
 impl Space {
@@ -733,8 +740,9 @@ impl Log<'_> {
             let said = match body.and_then(|body| Some((body.number, body.epoch?, body.text?))) {
                 Some((number, epoch, text)) => self.space.ready().and_then(|ready| match self.text_of(number, epoch, &text, &ready) {
                     Text::Is(text) => self.write(Some(&text), None).number().map(|_| any = true),
+                    // The history in which the space had this key was given up, and the key with it.
                     Text::Nothing => Ok(()),
-                    Text::NoKey => Err(self.no_key(number)),
+                    Text::NotArrived { file } => Err(not_arrived(&file)),
                 }),
                 None => Ok(()),
             };
@@ -749,10 +757,6 @@ impl Log<'_> {
     /// Open work of this log.
     fn work(&self, what: impl FnOnce(String, String) -> Work) -> Work {
         what(hex(self.space.id.as_bytes()), self.folder.clone())
-    }
-
-    fn no_key(&self, number: u64) -> DriveError {
-        damaged(&self.key_of(number), "the line cannot be read: the file with the older keys of the space is gone")
     }
 
     /// Runs `walk` with what this device knows of the log, and again when it finds out that the drive was right and it was not.
@@ -1249,7 +1253,7 @@ impl Log<'_> {
             let number = at.lines + 1;
             let sealed = match text.zip(ready.as_ref()) {
                 Some((text, ready)) => {
-                    let key = line_key(ready, ready.epoch).ok_or_else(|| corrupt("a log", "the key of the space is gone"))?;
+                    let key = line_key(&ready.key);
                     Some((ready.epoch, b64(&seal("a line of a log", &*key, &self.context(number), text.as_bytes())?)))
                 }
                 None => None,
@@ -1306,8 +1310,8 @@ impl Log<'_> {
     ///
     /// # Errors
     ///
-    /// `Corrupt` for a line that is missing or was exchanged, for one whose key is gone, and for a log that is another one than this device has read;
-    /// `Denied` for a member that does not read.
+    /// `Corrupt` for a line that is missing or was exchanged, and for a log that is another one than this device has read; `NotArrived` for a line whose
+    /// key is still on its way: the file with the older keys of the space is not there yet; `Denied` for a member that does not read.
     pub fn read(&self, from: u64, count: usize) -> Result<Vec<Line>> {
         let from = from.max(1);
         let count = count.min(PAGE_MAX);
@@ -1337,7 +1341,7 @@ impl Log<'_> {
                 }
                 Text::Nothing => {}
                 // A log without its older lines looks like a shorter one, and whoever goes by it decides something else than the others.
-                Text::NoKey => return Err(self.no_key(at.lines)),
+                Text::NotArrived { file } => return Err(not_arrived(&file)),
             }
             Ok(out.len() < count)
             })
@@ -1349,11 +1353,11 @@ impl Log<'_> {
     }
 
     fn text_of(&self, number: u64, epoch: u32, text: &str, ready: &Ready) -> Text {
-        // No key has this number, or none yet.
-        if epoch == 0 || epoch > ready.epoch {
-            return Text::Nothing;
-        }
-        let Some(under) = line_key(ready, epoch) else { return Text::NoKey };
+        let under = match ready.key_of(epoch) {
+            KeyOf::Is(key) => line_key(key),
+            KeyOf::NotArrived { file } => return Text::NotArrived { file: file.to_string() },
+            KeyOf::Unknown => return Text::Nothing,
+        };
         let key = self.key_of(number);
         let text = unb64(&key, text).and_then(|sealed| unseal(&key, &*under, &self.context(number), &sealed)).ok();
         text.and_then(|text| String::from_utf8(text.to_vec()).ok()).map_or(Text::Nothing, Text::Is)

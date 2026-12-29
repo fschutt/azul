@@ -345,12 +345,13 @@ fn the_older_keys_stay_through_many_changes() {
     assert_eq!(again.drive().unwrap().get("a/x.txt").unwrap(), b"x");
     // A line that nobody can read any more is not left out: whoever goes by the log would take a shorter one for all there is.
     let log = again.log("web").unwrap();
-    assert!(matches!(log.read(1, 10), Err(DriveError::Corrupt { .. })));
+    assert!(matches!(log.read(1, 10), Err(DriveError::NotArrived { key, .. }) if key == at));
     assert_eq!(log.read(last, 10).unwrap()[0].text, "line of key 5");
     end_member_entry(&owner);
     let read_only = again.drive().unwrap();
     assert_eq!(read_only.get("a/x.txt").unwrap(), b"x");
     assert!(denied(read_only.put("a/y.txt", b"y")).contains(&at), "it names the file that is missing");
+    assert!(matches!(again.log("web").unwrap().append("x"), Err(DriveError::NotArrived { key, .. }) if key == at));
     space.bucket.put(&at, &kept).unwrap();
     let again = pc.connect().unwrap().space("books", false).unwrap();
     assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 5);
@@ -376,7 +377,7 @@ fn older_keys_that_arrive_late_are_taken_when_they_come() {
     // The log is found, and its second line is read. The first line waits for its key.
     let log = again.log("web").unwrap();
     assert_eq!(log.read(2, 10).unwrap()[0].text, "line of key 2");
-    assert!(matches!(log.read(1, 10), Err(DriveError::Corrupt { .. })));
+    assert!(matches!(log.read(1, 10), Err(DriveError::NotArrived { key, .. }) if key == at));
     space.bucket.put(&at, &late).unwrap();
     assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 2);
 }

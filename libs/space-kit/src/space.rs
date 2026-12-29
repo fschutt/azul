@@ -67,7 +67,7 @@ use crate::{
     keys::{id16, PublicKeys, SecretKeys},
     log::Reached,
     names::{Carried, NameKey, NameRule, Names},
-    older::{not_arrived, Older},
+    older::{not_arrived, KeyOf, Older},
     people::{People, PeopleOp},
     places::Kept,
     service::{check_pin, Host, Inner, Service, Work},
@@ -202,7 +202,7 @@ pub(crate) enum Waits {
     Outside(Outside),
     /// The new key is signed and the index is not sealed under it yet.
     Unfinished,
-    /// The file with the older keys is gone. A new key would lose them for good.
+    /// The file with the older keys is still on its way. The space needs a new key, and the box of the new key has to hold the older ones, too.
     OlderKeys(String),
 }
 
@@ -217,12 +217,7 @@ pub(crate) fn waiting(name: &str, why: &Waits) -> DriveError {
             "the recovery code that opened it was replaced, and it gets a new key when a manager opens it"
         }
         Waits::Unfinished => "its new key is not finished, which a manager does by opening it",
-        Waits::OlderKeys(file) => {
-            return denied(format!(
-                "the space \"{name}\" takes no changes: its file {file} with the older keys is missing, and the new key it \
-                 needs would lose them for good. Put the file back"
-            ))
-        }
+        Waits::OlderKeys(file) => return not_arrived(file),
     };
     denied(format!("the space \"{name}\" waits for one of its managers: {why}"))
 }
@@ -428,12 +423,8 @@ pub(crate) struct Ready {
 }
 
 impl Ready {
-    /// The key of `epoch`, if this device has it.
-    pub(crate) fn key_of(&self, epoch: u32) -> Option<&DriveKey> {
-        match self.epoch.checked_sub(epoch)? {
-            0 => Some(&self.key),
-            back => self.older.known().get(back as usize - 1),
-        }
+    pub(crate) fn key_of(&self, epoch: u32) -> KeyOf<'_> {
+        self.older.key_of((self.epoch, &self.key), epoch)
     }
 }
 
@@ -1273,6 +1264,9 @@ impl Space {
     /// Opens the space for a member that waits for a manager to finish a key change: the index as it was
     /// left, under the key before.
     fn open_behind(&self, epoch: u32, key: DriveKey, older: Older, names: Names) -> Result<Open> {
+        if let Older::NotArrived { file } = &older {
+            return Err(not_arrived(file));
+        }
         let Some((previous, before)) = older.known().split_first() else { return Err(waiting(&self.name, &Waits::Unfinished)) };
         let index = self.provider.open_index(&self.id_text(), Arc::clone(&self.bucket), previous)?;
         let files = EncryptedDrive::new(Arc::clone(&self.bucket), previous.clone(), index).with_older_keys(before.to_vec());

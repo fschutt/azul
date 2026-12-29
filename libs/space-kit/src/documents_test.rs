@@ -267,6 +267,27 @@ fn a_guest_opens_reads_and_writes_through_the_desk_and_gets_nothing_else() {
     assert_eq!(after, Answer::Refused);
 }
 
+/// The space "team" gets a new key: a code for a second device of Anna ends unused.
+fn new_space_key(w: &World) {
+    w.anna.invite_device().unwrap();
+    w.anna.withdraw(&w.anna.invitations().unwrap()[0].id).unwrap();
+}
+
+/// The files of the spaces with `part` in their names.
+fn below(w: &World, part: &str) -> Vec<String> {
+    let all = azul_storage::ops::list_all(w.drive().as_ref(), "s/").unwrap();
+    all.into_iter().map(|object| object.key).filter(|key| key.contains(part)).collect()
+}
+
+/// Takes the file with the older keys from the drive. Answers its name and what is in it.
+fn take_older_keys(w: &World) -> (String, Vec<u8>) {
+    let boxes = below(w, "/o/");
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    let bytes = w.drive().get(&boxes[0]).unwrap();
+    w.drive().delete(&boxes[0]).unwrap();
+    (boxes[0].clone(), bytes)
+}
+
 #[test]
 fn a_new_key_after_somebody_went_opens_for_those_who_were_there_all_the_time() {
     let w = world(Role::Editor);
@@ -296,25 +317,73 @@ fn a_document_is_found_while_the_older_keys_are_missing() {
     let w = world(Role::Editor);
     let mut anna = w.doc(&w.anna);
     anna.add(0, b"one").unwrap();
-    w.anna.invite_device().unwrap();
-    w.anna.withdraw(&w.anna.invitations().unwrap()[0].id).unwrap();
+    new_space_key(&w);
     assert_eq!(texts(&mut w.doc(&w.anna)), [Some("one".to_string())]);
-    let below = |part: &str| -> Vec<String> {
-        let all = azul_storage::ops::list_all(w.drive().as_ref(), "s/").unwrap();
-        all.into_iter().map(|object| object.key).filter(|key| key.contains(part)).collect()
-    };
-    let boxes = below("/o/");
-    assert_eq!(boxes.len(), 1, "{boxes:?}");
-    let late = w.drive().get(&boxes[0]).unwrap();
-    w.drive().delete(&boxes[0]).unwrap();
+    let (at, late) = take_older_keys(&w);
     let space = w.computers[0].connect().unwrap().space("team", false).unwrap();
     let mut again = space.document("letter").unwrap();
     assert_eq!((again.id(), texts(&mut again)), (anna.id(), vec![Some("one".to_string())]));
     assert_eq!(again.add(1, b"two").unwrap(), 2);
     let folder = anna.at("");
-    assert!(below("/d/").iter().all(|key| key.starts_with(&folder)), "there is one folder, {folder}");
-    w.drive().put(&boxes[0], &late).unwrap();
+    assert!(below(&w, "/d/").iter().all(|key| key.starts_with(&folder)), "there is one folder, {folder}");
+    w.drive().put(&at, &late).unwrap();
     assert_eq!(texts(&mut w.doc(&w.ben)), [Some("one".to_string()), Some("two".to_string())]);
+}
+
+/// The same, and "letter" was not open since the space got its new key. So the key of "letter" is still sealed under the first key of the space, which is in
+/// the file that is on its way. Anna is told so, and reads "one" when the file is there.
+#[test]
+fn a_document_whose_key_is_on_its_way_opens_when_it_is_there() {
+    let w = world(Role::Editor);
+    w.doc(&w.anna).add(0, b"one").unwrap();
+    new_space_key(&w);
+    let (at, late) = take_older_keys(&w);
+    let space = w.computers[0].connect().unwrap().space("team", false).unwrap();
+    let why = space.document("letter").map(drop).unwrap_err();
+    assert!(matches!(&why, DriveError::NotArrived { key, .. } if *key == at), "{why}");
+    w.drive().put(&at, &late).unwrap();
+    assert_eq!(texts(&mut space.document("letter").unwrap()), [Some("one".to_string())]);
+}
+
+/// A drive where the connection breaks once, at a file whose name ends with `at`.
+struct Breaks {
+    below: Arc<dyn Drive>,
+    at: std::sync::Mutex<Option<&'static str>>,
+}
+
+impl azul_storage::DriveDelegate for Breaks {
+    fn below(&self) -> &dyn Drive {
+        self.below.as_ref()
+    }
+    fn get_limited(&self, key: &str, limit: Limit) -> Result<Vec<u8>> {
+        if self.at.lock().unwrap().take_if(|at| key.ends_with(*at)).is_some() {
+            return Err(DriveError::Transport("the line dropped".into()));
+        }
+        self.below().get_limited(key, limit)
+    }
+}
+
+azul_storage::delegate_drive!(Breaks);
+
+/// "letter" has two keys, since Anna stopped a link. Ben's computer reads the first key file, and the connection breaks at the second one. With the next look
+/// he has both keys, and reads the line of each.
+#[test]
+fn both_keys_are_there_after_the_connection_broke_between_them() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    anna.stop_link(&link.id).unwrap();
+    anna.add(1, b"two").unwrap();
+    assert_eq!(anna.newest_key(), 2);
+    let mut ben = w.doc(&w.ben);
+    ben.keys.clear();
+    (ben.key_files, ben.key_state) = (0, State { people: 0, chain: 0 });
+    ben.drive = Arc::new(Breaks { below: Arc::clone(&ben.drive), at: std::sync::Mutex::new(Some("k/00000002.json")) });
+    assert!(matches!(ben.read_keys(), Err(DriveError::Transport(_))));
+    ben.read_keys().unwrap();
+    assert_eq!(ben.keys.keys().copied().collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(texts(&mut ben), [Some("one".to_string()), Some("two".to_string())]);
 }
 
 #[test]
