@@ -1059,7 +1059,7 @@ pub(super) extern "C" fn touch_down_handler(
     // Touch IDs are scoped per seat.
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
     if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-        // A finger on a "Copy" button is user input like a key: `set_selection` and the grab of a menu ask for its serial.
+        // A finger is user input like a key: `set_selection` and the grab of a menu ask for its serial.
         window.last_input_serial = serial;
     }
     window.handle_touch_point_for_seat(seat_id, id, x as f64 / 256.0, y as f64 / 256.0);
@@ -4248,14 +4248,16 @@ mod tests {
         assert!(PASTE_UI_DEADLINE < OFFER_READ_TIMEOUT);
     }
 
-    /// On a tablet the first thing a person does may be a tap on "Copy". Without the serial of that tap the compositor gets no
-    /// selection, and without XWayland the copy is refused.
+    /// On a tablet the first input of a run may be a finger. Without its serial the compositor gives no selection to a copy that
+    /// a touch or a gesture starts, and without XWayland that copy is refused.
     #[test]
     fn a_finger_gives_the_serial_that_a_copy_needs() {
-        let (_, down) = top_level_items(include_str!("events.rs"))
-            .into_iter()
-            .find(|(header, _)| header.contains("fn touch_down_handler("))
+        let source = include_str!("events.rs");
+        let start = source
+            .find("extern \"C\" fn touch_down_handler(")
             .expect("the handler of a finger that comes down");
+        let down = &source[start..];
+        let down = &down[..down.find("\n}\n").expect("the end of the handler")];
         let serial = down
             .find("window.last_input_serial = serial;")
             .expect("the serial is stored");
