@@ -533,18 +533,17 @@ pub fn qemu_available(t: &Target) -> bool {
     qemu_ready(t).is_ok()
 }
 
-/// QEMU for `t` is there and runs (`--version`).
+/// QEMU for `t` is there and runs: it answers `--version` within 20 seconds.
 ///
 /// # Errors
 /// It is not there (`not_configured`), or it does not run.
 pub fn qemu_ready(t: &Target) -> anyhow::Result<()> {
     let q = t.qemu_path()?;
-    let runs = crate::ctx::command(&q)
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    anyhow::ensure!(runs, "{} does not run", q.display());
+    let limit = azlin_run_program::Time::AtMost(std::time::Duration::from_secs(20));
+    let qemu = azlin_run_program::Program::named(&q);
+    let system = &[azlin_run_program::SYSTEM];
+    let ran = crate::ctx::program(qemu, ["--version"], system, limit).run()?;
+    anyhow::ensure!(ran.went_well(), "{} {}", q.display(), ran.end);
     Ok(())
 }
 

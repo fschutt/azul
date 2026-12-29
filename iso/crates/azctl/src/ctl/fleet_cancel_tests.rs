@@ -348,15 +348,14 @@ fn x_delta_struct_kit_5_a_stopped_move_does_not_wait_for_the_destination_or_the_
 #[test]
 fn x_delta_struct_kit_5_a_flash_the_stop_cut_is_recorded_as_maybe_done_and_a_checkpoint_stop_is_not(
 ) {
-    use super::super::tools::{KillWhy, Limits, Program, Ran};
-    let out = std::process::Command::new("true").output().unwrap();
-    let cut = Ran::Killed(KillWhy::Cancelled, out)
-        .finished(
-            Program::Ssh,
-            "(the provisioning script)",
-            Limits::overall(std::time::Duration::from_secs(90 * 60)),
-        )
-        .expect_err("ended");
+    use super::super::tools::{ended_by_itself, Program};
+    let stopped = azlin_run_program::Ran {
+        end: azlin_run_program::End::Stopped,
+        out: Default::default(),
+        err: Default::default(),
+    };
+    let cut =
+        ended_by_itself(Program::Ssh, "(the provisioning script)", stopped).expect_err("ended");
     let mut p = Progress::new();
     note_cut_flash(&mut p, &cut, "/dev/nvme0n1", "203.0.113.7");
     assert_eq!(p.completed().len(), 1, "{:?}", p.completed());

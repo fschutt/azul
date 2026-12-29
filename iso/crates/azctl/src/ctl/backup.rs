@@ -1267,45 +1267,53 @@ pub fn schedule_set(
 fn schedule_load(env: &str) -> anyhow::Result<()> {
     let path = schedule_path(env).ok_or_else(|| anyhow::anyhow!("no HOME"))?;
     if cfg!(target_os = "macos") {
-        let uid = crate::ctx::command("id").arg("-u").output()?;
-        let uid = String::from_utf8_lossy(&uid.stdout).trim().to_string();
+        let uid = scheduler("id", &["-u"])?;
+        let uid = uid.out.text().trim().to_string();
         anyhow::ensure!(!uid.is_empty(), "this user's id could not be read");
         // a schedule loaded before is replaced (not loaded yet: this fails, and that is fine)
-        let _ = crate::ctx::command("launchctl")
-            .args(["bootout", &format!("gui/{uid}/{}", schedule_label(env))])
-            .output();
-        let out = crate::ctx::command("launchctl")
-            .args([
+        let _ = scheduler(
+            "launchctl",
+            &["bootout", &format!("gui/{uid}/{}", schedule_label(env))],
+        );
+        let took = scheduler(
+            "launchctl",
+            &[
                 "bootstrap",
                 &format!("gui/{uid}"),
                 &path.display().to_string(),
-            ])
-            .output()?;
+            ],
+        )?;
         anyhow::ensure!(
-            out.status.success(),
+            took.went_well(),
             "the scheduler did not take the daily export: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            took.err.text().trim()
         );
     } else {
-        let reload = crate::ctx::command("systemctl")
-            .args(["--user", "daemon-reload"])
-            .output()?;
+        let reload = scheduler("systemctl", &["--user", "daemon-reload"])?;
         anyhow::ensure!(
-            reload.status.success(),
+            reload.went_well(),
             "the scheduler did not read the daily export: {}",
-            String::from_utf8_lossy(&reload.stderr).trim()
+            reload.err.text().trim()
         );
         let timer = format!("{}.timer", schedule_unit(env));
-        let out = crate::ctx::command("systemctl")
-            .args(["--user", "enable", "--now", &timer])
-            .output()?;
+        let on = scheduler("systemctl", &["--user", "enable", "--now", &timer])?;
         anyhow::ensure!(
-            out.status.success(),
+            on.went_well(),
             "the scheduler did not start the daily export: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            on.err.text().trim()
         );
     }
     Ok(())
+}
+
+/// Asks the scheduler of this user (`launchctl`, `systemctl --user`), which answers at once: a
+/// minute is for a computer that just woke up. The stop of the azctl run does not end it, so a
+/// schedule is never taken out without the new one.
+fn scheduler(program: &'static str, words: &[&str]) -> anyhow::Result<azlin_run_program::Ran> {
+    use azlin_run_program::{Program, Time, DESKTOP, SYSTEM};
+    let minute = Time::AtMost(std::time::Duration::from_secs(60));
+    let run = crate::ctx::program(Program::on_path(program), words, &[SYSTEM, DESKTOP], minute);
+    Ok(run.run()?)
 }
 
 #[cfg(test)]

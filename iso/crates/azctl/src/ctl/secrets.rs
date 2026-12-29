@@ -240,7 +240,9 @@ pub fn decrypt_with(id: &impl Opens, data: &[u8]) -> anyhow::Result<Vec<u8>> {
         return Ok(azlin_proto::sealed_file::open(key, data)?);
     }
     let older = id.older().ok_or_else(|| {
-        anyhow::anyhow!("an age file from before this identity: only the age key it was made for opens it")
+        anyhow::anyhow!(
+            "an age file from before this identity: only the age key it was made for opens it"
+        )
     })?;
     let armored = age::armor::ArmoredReader::new(data);
     let dec = age::Decryptor::new(armored).map_err(|e| anyhow::anyhow!("age: {e}"))?;
@@ -911,17 +913,30 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
     )?;
     std::fs::write(tmp.path(), &plain)?;
     let editor = crate::ctx::var("EDITOR").unwrap_or_else(|_| "vi".into());
-    let st = crate::ctx::command("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("sh")
-        .arg(tmp.path())
-        .status()?;
+    let words: [std::ffi::OsString; 4] = [
+        "-c".into(),
+        format!("{editor} \"$1\"").into(),
+        "sh".into(),
+        tmp.path().into(),
+    ];
+    let no_limit = azlin_run_program::Time::NoLimit {
+        because: "the person writes for as long as they want",
+    };
+    let ran = crate::ctx::program_of_the_person(
+        azlin_run_program::Program::on_path("sh"),
+        words,
+        "the editor that the person chose, with their own settings",
+        no_limit,
+    )
+    .input(azlin_run_program::Input::Ours)
+    .out(azlin_run_program::Output::Ours)
+    .err(azlin_run_program::Output::Ours)
+    .run()?;
     let edited = std::fs::read(tmp.path())?;
     // overwrite before unlinking
     std::fs::write(tmp.path(), vec![0u8; edited.len()])?;
     drop(tmp);
-    anyhow::ensure!(st.success(), "editor exited with {st}");
+    anyhow::ensure!(ran.went_well(), "the editor {}", ran.end);
     if edited == plain {
         say!("unchanged");
         return Ok(());
@@ -1136,8 +1151,8 @@ pub fn rotate_identity(
     let strong = id.public();
     let mut lines: Vec<String> = Vec::new();
     for l in text.lines() {
-        let mine = !l.trim_start().starts_with('#')
-            && l.split_whitespace().any(|k| id.has_public(k));
+        let mine =
+            !l.trim_start().starts_with('#') && l.split_whitespace().any(|k| id.has_public(k));
         if mine && !names(l, &strong) {
             lines.push(format!("{} {strong}", l.trim()));
         } else {
@@ -1166,14 +1181,14 @@ pub fn rotate_identity(
     for (entry, plain) in &opened {
         replace(entry, &encrypt(&repo, plain)?)?;
     }
-    let strong_files = matches!(
-        Recipients::parse(new_text.lines())?,
-        Recipients::Strong(_)
-    );
+    let strong_files = matches!(Recipients::parse(new_text.lines())?, Recipients::Strong(_));
     commit_and_push(
         cfg,
         &repo,
-        &format!("secrets: a new identity ({} files sealed again)", opened.len()),
+        &format!(
+            "secrets: a new identity ({} files sealed again)",
+            opened.len()
+        ),
     )?;
     let handed = recovery_pending()?.then(|| recovery_key(&id));
     a.finish(json!({
@@ -2661,7 +2676,11 @@ pub async fn issuer_keys(
 /// A new blind-RSA issuer key as its PEM: 4,096 bits, or the short one of a development server.
 fn new_issuer_pem(dev: bool) -> anyhow::Result<String> {
     use azlin_token::blind::Issuer;
-    let made = if dev { Issuer::generate_dev() } else { Issuer::generate() };
+    let made = if dev {
+        Issuer::generate_dev()
+    } else {
+        Issuer::generate()
+    };
     let issuer = made.map_err(|e| anyhow::anyhow!("{e}"))?;
     issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))
 }
@@ -3933,10 +3952,7 @@ mod tests {
         let other = Identity::generate();
         let file = file_path(&clone_dir(&cfg), "trial/token-server.yaml");
         add_recipient(&cfg, &other.public()).expect("add");
-        assert_eq!(
-            recipients_now(&cfg),
-            vec![own.clone(), other.public()]
-        );
+        assert_eq!(recipients_now(&cfg), vec![own.clone(), other.public()]);
         assert_eq!(
             recipients_row(&clone_dir(&cfg)).unwrap(),
             format!("{own},{}", other.public()),
@@ -4000,8 +4016,7 @@ mod tests {
         // a file that does not open: nothing is written
         let broken = repo.join("trial").join("broken.age");
         std::fs::write(&broken, b"not an age file").unwrap();
-        let e = remove_recipient(&cfg, &other.public())
-            .expect_err("a file that does not open");
+        let e = remove_recipient(&cfg, &other.public()).expect_err("a file that does not open");
         assert!(format!("{e:#}").contains("nothing was changed"), "{e:#}");
         assert_eq!(snapshot(), before, "the recipients file is not rewritten");
     }
@@ -4024,8 +4039,12 @@ mod tests {
         cfg.secrets.repo = Some(repo.display().to_string());
         for ((dir, store), id) in [&one, &two].iter().zip(&stores).zip(&ages) {
             let (_run, _in) = crate::ctx::begin(run_with(store, dir.path()));
-            keychain::put(IDENTITY_SECRET, "the identity", id.to_string().expose_secret())
-                .unwrap();
+            keychain::put(
+                IDENTITY_SECRET,
+                "the identity",
+                id.to_string().expose_secret(),
+            )
+            .unwrap();
         }
         for id in &ages {
             let rec = repo.join(".age-recipients");

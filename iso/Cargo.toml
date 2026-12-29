@@ -66,6 +66,7 @@ azlin-priceview = { path = "crates/azlin-priceview" }
 azlin-idp-groups = { path = "crates/azlin-idp-groups" }
 # The shared engine crates live in azul's libs/. EVERY dependent uses azlin-keys with default-features = false (R3).
 azlin-cbor = { path = "../libs/cbor" }
+azlin-run-program = { path = "../libs/run-program" }
 azlin-keys = { path = "../libs/keys", default-features = false }
 azul-crypto = { package = "azlin-crypto", path = "../libs/crypto", default-features = false }
 # The links between the servers: who is there is proved with suite 3, over TLS 1.3 with hybrid key exchange.

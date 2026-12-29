@@ -380,6 +380,7 @@ dependencies = [
  "azlin-pay-methods",
  "azlin-pay-sandbox",
  "azlin-proto",
+ "azlin-run-program",
  "azlin-tax",
  "azlin-token",
  "base64 0.22.1",
@@ -911,6 +912,15 @@ dependencies = [
  "blake3",
  "subtle",
  "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-run-program"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

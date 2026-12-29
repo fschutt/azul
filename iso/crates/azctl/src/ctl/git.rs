@@ -21,7 +21,7 @@ use std::rc::Rc;
 use gix::objs::tree::EntryKind;
 use gix::ObjectId;
 
-use super::tools::{self, Program};
+use super::tools::{self, Program, Tool};
 
 /// The store's commits are azctl's, whatever git identity the computer has (or none).
 const NAME: &str = "azctl";
@@ -40,26 +40,24 @@ const LIMITS: tools::Limits = tools::Limits::overall(std::time::Duration::from_s
 /// git not installed (`not_configured`, naming it and the purpose), or its own failure with its
 /// stderr.
 pub fn run(dir: Option<&Path>, args: &[&str], purpose: &str) -> anyhow::Result<String> {
-    let mut c = tools::command(Program::Git, purpose)?;
-    c.args(args);
+    let git = Tool::find(Program::Git, purpose)?;
+    // git ends a transfer that crawls by itself too, after a minute below 1 kB/s
+    let mut run = git
+        .with(args, LIMITS)
+        .variable("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
+        .variable("GIT_HTTP_LOW_SPEED_TIME", "60");
     if let Some(dir) = dir {
-        c.current_dir(dir);
+        run = run.folder(dir);
     }
     if !crate::ctx::terminal() {
-        c.env("GIT_TERMINAL_PROMPT", "0");
+        run = run.variable("GIT_TERMINAL_PROMPT", "0");
     }
-    // git ends a transfer that crawls by itself too, after a minute below 1 kB/s
-    c.env("GIT_HTTP_LOW_SPEED_LIMIT", "1000")
-        .env("GIT_HTTP_LOW_SPEED_TIME", "60");
-    let o = tools::run(&mut c, Program::Git, purpose, LIMITS)?.finished(
-        Program::Git,
-        &args.join(" "),
-        LIMITS,
-    )?;
-    if !o.status.success() {
-        return Err(tools::failure(Program::Git, &args.join(" "), &o));
+    let what = args.join(" ");
+    let ran = git.wait(run, &what)?;
+    if !ran.went_well() {
+        return Err(tools::failure(Program::Git, &what, &ran));
     }
-    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    Ok(ran.out.text().trim().to_string())
 }
 
 /// Copies the repository at `remote` (any address git takes, or a path) into `dir`.

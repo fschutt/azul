@@ -37,6 +37,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use azlin_run_program::{Env, NotStarted, Program, Ran, Stop, Time};
+
 /// The exit code of a run that was cancelled (128 + SIGINT, as a shell reports an interrupted
 /// command). A cancelled run of a command that only reads prints no document; one that changed
 /// something ended itself at a checkpoint and printed its error document first.
@@ -562,7 +564,55 @@ pub fn vars() -> Vec<(OsString, OsString)> {
 
 // ---- children ----------------------------------------------------------------------------------
 
-/// A child process of this run: `program` with the run's variables in its environment.
+/// A program that this run starts and waits for ([`wait`]), for example `git push`. It gets those
+/// of the run's variables that stand in `lists` ([`azlin_run_program::SYSTEM`] and the like): a
+/// token that azctl was started with stays here when it asks `ping` for a time.
+pub fn program(
+    program: Program,
+    words: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    lists: &[&[&str]],
+    time: Time,
+) -> azlin_run_program::Run {
+    let value = |name: &str| match name {
+        "PATH" => path_with_homebrew().or_else(|| var_os(name)),
+        _ => var_os(name),
+    };
+    azlin_run_program::Run::new(program, words, Env::read_with(lists, &value), time)
+}
+
+/// The same with every variable of this run, for a program that the person set up in their own
+/// shell: their editor, their compiler.
+pub fn program_of_the_person(
+    program: Program,
+    words: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    because: &'static str,
+    time: Time,
+) -> azlin_run_program::Run {
+    let env = Env::WholeOfThePerson { because };
+    let mut run = azlin_run_program::Run::new(program, words, env, time);
+    for name in &current().hidden {
+        run = run.without(name);
+    }
+    for (name, value) in vars() {
+        run = run.variable(name, value);
+    }
+    match path_with_homebrew() {
+        Some(path) => run.variable("PATH", path),
+        None => run,
+    }
+}
+
+/// Waits for the end of `program`, its limit, or the stop of this run ([`Io::cancel`]). A program
+/// that the stop ended has the end [`azlin_run_program::End::Stopped`].
+///
+/// # Errors
+/// It did not start.
+pub fn wait(program: azlin_run_program::Run) -> Result<Ran, NotStarted> {
+    program.run_until(&|| if cancelled() { Stop::Now } else { Stop::GoOn })
+}
+
+/// A child process of this run: `program` with the run's variables in its environment. For the
+/// servers of the local stack and the suites; what azctl waits for starts with [`program`].
 pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     for name in &current().hidden {

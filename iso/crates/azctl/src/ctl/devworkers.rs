@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use azlin_run_program::{Time, NETWORK, SYSTEM};
 use serde_json::Value;
 
 use super::tools::{self, Program};
@@ -168,20 +169,20 @@ pub fn version_in(answer: &str) -> Option<String> {
 }
 
 /// The version of the wrangler at `path`, asked with Node.js from beside it on the PATH (a
-/// wrangler is a Node.js program); none when it does not answer.
+/// wrangler is a Node.js program); none when it does not answer within half a minute.
 pub fn wrangler_version(path: &Path) -> Option<String> {
     let mut dirs: Vec<PathBuf> = path.parent().map(Path::to_path_buf).into_iter().collect();
     if let Some(p) = crate::ctx::var_os("PATH") {
         dirs.extend(std::env::split_paths(&p));
     }
-    let out = crate::ctx::command(path)
-        .arg("--version")
-        .env("PATH", std::env::join_paths(dirs).ok()?)
-        .env("WRANGLER_SEND_METRICS", "false")
-        .stdin(std::process::Stdio::null())
-        .output()
+    let half_a_minute = Time::AtMost(Duration::from_secs(30));
+    let wrangler = azlin_run_program::Program::file(path);
+    let ran = crate::ctx::program(wrangler, ["--version"], &[SYSTEM, NETWORK], half_a_minute)
+        .variable("PATH", std::env::join_paths(dirs).ok()?)
+        .variable("WRANGLER_SEND_METRICS", "false")
+        .run()
         .ok()?;
-    version_in(&String::from_utf8_lossy(&out.stdout))
+    version_in(&ran.out.text())
 }
 
 /// What the stack hands the Workers: its addresses and its keys. The keys and tokens are

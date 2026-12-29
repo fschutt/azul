@@ -104,7 +104,7 @@ fn a_program_on_the_runs_own_path_is_found_and_one_nowhere_is_the_named_error() 
     let io = crate::Io::new(std::io::sink(), std::io::sink()).with_var("PATH", dir.path());
     let (_run, _entered) = crate::ctx::begin(io);
     assert_eq!(find(Program::Scp).as_deref(), Some(bin.as_path()));
-    assert!(command(Program::Scp, "copy node.toml").is_ok());
+    assert!(Tool::find(Program::Scp, "copy node.toml").is_ok());
 
     let empty = tempfile::tempdir().unwrap();
     let io = crate::Io::new(std::io::sink(), std::io::sink()).with_var("PATH", empty.path());
@@ -114,7 +114,7 @@ fn a_program_on_the_runs_own_path_is_found_and_one_nowhere_is_the_named_error() 
         .iter()
         .any(|d| d.join(Program::Scp.file_name()).is_file());
     if !usual_has_it {
-        let e = command(Program::Scp, "copy node.toml").expect_err("scp is nowhere");
+        let e = Tool::find(Program::Scp, "copy node.toml").expect_err("scp is nowhere");
         assert!(format!("{e:#}").contains("scp"), "{e:#}");
     }
 }
@@ -122,15 +122,13 @@ fn a_program_on_the_runs_own_path_is_found_and_one_nowhere_is_the_named_error() 
 #[test]
 fn a_program_that_cannot_be_started_is_reported_with_its_name_and_purpose() {
     let dir = tempfile::tempdir().unwrap();
-    let gone = dir.path().join("git-that-was-removed");
-    let mut c = crate::ctx::command(&gone);
-    let e = run(
-        &mut c,
-        Program::Git,
-        "fetch the secrets store",
-        Limits::overall(std::time::Duration::from_secs(5)),
-    )
-    .expect_err("nothing to start");
+    let git = Tool {
+        program: Program::Git,
+        file: dir.path().join("git-that-was-removed"),
+        purpose: "fetch the secrets store".to_string(),
+    };
+    let run = git.with(["fetch"], Limits::overall(Duration::from_secs(5)));
+    let e = git.wait(run, "fetch").expect_err("it is not there");
     let text = format!("{e:#}");
     assert!(
         text.contains("git") && text.contains("fetch the secrets store"),
@@ -142,80 +140,63 @@ fn a_program_that_cannot_be_started_is_reported_with_its_name_and_purpose() {
 
 #[cfg(unix)]
 mod x_ar4_18 {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use super::super::*;
 
-    /// `sh -c script`, as a program of this run.
-    fn sh(script: &str) -> Command {
-        let mut c = crate::ctx::command("sh");
-        c.args(["-c", script]);
-        c
+    /// `/bin/sh`, in place of the program `p`.
+    fn sh(p: Program) -> Tool {
+        Tool {
+            program: p,
+            file: "/bin/sh".into(),
+            purpose: "test".to_string(),
+        }
     }
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
     }
 
-    /// A program that outlives its overall limit is ended, with what it had written, long before it
-    /// would have ended itself; the error says it did not end in time. A `git push` to a hung
-    /// remote held a GUI job and the secrets file for ever.
+    /// A program that outlives its overall limit is ended long before it would have ended itself;
+    /// the error says so, with the end of what it had written. A `git push` to a hung remote held a
+    /// GUI job and the secrets file for ever.
     #[test]
     fn x_ar4_18_a_program_past_its_overall_limit_is_ended_and_says_so() {
-        let l = Limits::overall(secs(1));
+        let git = sh(Program::Git);
         let t = Instant::now();
-        let ran = run(
-            &mut sh("echo started; exec sleep 30"),
-            Program::Git,
-            "test",
-            l,
-        )
-        .unwrap();
+        let run = git.with(
+            ["-c", "echo started >&2; exec sleep 30"],
+            Limits::overall(secs(1)),
+        );
+        let e = git.wait(run, "push").expect_err("ended");
         assert!(
             t.elapsed() < secs(20),
             "it was waited for: {:?}",
             t.elapsed()
         );
-        match &ran {
-            Ran::Killed(KillWhy::Overall, o) => {
-                assert!(
-                    String::from_utf8_lossy(&o.stdout).contains("started"),
-                    "{o:?}"
-                )
-            }
-            other => panic!("not ended for its limit: {other:?}"),
-        }
-        let e = ran.finished(Program::Git, "push", l).unwrap_err();
-        let text = format!("{e:#}");
-        assert!(text.contains("git push did not end within 1 s"), "{text}");
+        assert_eq!(
+            format!("{e:#}"),
+            "git push did not end within 1 s and was ended: started"
+        );
     }
 
     /// A program that writes nothing for the silence allowed is ended, one that keeps writing is
     /// not.
     #[test]
     fn x_ar4_18_a_program_silent_for_too_long_is_ended_and_a_talking_one_is_not() {
+        let ssh = sh(Program::Ssh);
         let silent = Limits::overall(secs(60)).silent_for(secs(1));
-        let ran = run(
-            &mut sh("echo hi; exec sleep 30"),
-            Program::Ssh,
-            "test",
-            silent,
-        )
-        .unwrap();
-        assert!(matches!(ran, Ran::Killed(KillWhy::Quiet, _)), "{ran:?}");
+        let e = ssh
+            .wait(ssh.with(["-c", "echo hi; exec sleep 30"], silent), "test")
+            .expect_err("ended");
+        assert!(format!("{e:#}").contains("wrote nothing for 1 s"), "{e:#}");
         // writes every half second for three seconds, then ends: never silent for a second
-        let talking = run(
-            &mut sh("for i in 1 2 3 4 5 6; do echo tick; sleep 0.5; done"),
-            Program::Ssh,
-            "test",
-            silent,
-        )
-        .unwrap();
-        match talking {
-            Ran::Done(o) => assert!(o.status.success(), "{o:?}"),
-            other => panic!("a program that kept writing was ended: {other:?}"),
-        }
+        let talks = "for i in 1 2 3 4 5 6; do echo tick; sleep 0.5; done";
+        let ran = ssh
+            .wait(ssh.with(["-c", talks], silent), "test")
+            .expect("it kept writing");
+        assert!(ran.went_well(), "{ran:?}");
     }
 
     /// The run's cancel flag ends the program within a moment.
@@ -229,76 +210,73 @@ mod x_ar4_18 {
             std::thread::sleep(Duration::from_millis(300));
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         });
+        let scp = sh(Program::Scp);
         let t = Instant::now();
-        let ran = run(
-            &mut sh("sleep 30"),
-            Program::Scp,
-            "test",
-            Limits::overall(secs(60)),
-        )
-        .unwrap();
+        let run = scp.with(["-c", "sleep 30"], Limits::overall(secs(60)));
+        let e = scp.wait(run, "test").expect_err("ended");
         flipper.join().unwrap();
-        assert!(matches!(ran, Ran::Killed(KillWhy::Cancelled, _)), "{ran:?}");
+        assert!(was_ended(&e) && crate::ctx::was_cancelled(&e), "{e:#}");
         assert!(t.elapsed() < secs(20), "{:?}", t.elapsed());
     }
 
-    /// A program that ends by itself is `Done` with its status and both outputs, and what is
-    /// handed to its stdin reaches it (the provisioning script goes to `ssh` this way).
+    /// A program that ends by itself keeps its exit code and both outputs, and what is handed to
+    /// its stdin reaches it (the provisioning script goes to `ssh` this way) and is shown.
     #[test]
     fn x_ar4_18_a_program_that_ends_by_itself_keeps_its_status_its_output_and_its_input() {
-        let l = Limits::overall(secs(30));
-        let ran = run(
-            &mut sh("printf out; printf err >&2; exit 3"),
-            Program::Git,
-            "test",
-            l,
-        )
-        .unwrap();
-        let Ran::Done(o) = ran else {
-            panic!("not done");
-        };
-        assert_eq!(o.status.code(), Some(3));
-        assert_eq!(o.stdout, b"out");
-        assert_eq!(o.stderr, b"err");
-        assert_eq!(said(&o), ": err");
-
-        let fed = run_fed(
-            &mut sh("cat"),
-            Program::Ssh,
-            "test",
-            l,
-            Feed {
-                stdin: Some(b"the script"),
-                echo: false,
-            },
-        )
-        .unwrap();
-        let Ran::Done(o) = fed else {
-            panic!("not done");
-        };
+        let limits = Limits::overall(secs(30));
+        let git = sh(Program::Git);
+        let run = git.with(["-c", "printf out; printf err >&2; exit 3"], limits);
+        let ran = git.wait(run, "test").expect("it ended by itself");
+        assert_eq!(ran.end, End::Code(3));
         assert_eq!(
-            o.stdout, b"the script",
-            "stdin is closed after it, so cat ends"
+            (&*ran.out.text(), &*ran.err.text(), &*said(&ran)),
+            ("out", "err", ": err")
         );
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let io = crate::Io::new(std::io::sink(), Shared(seen.clone()));
+        let (_run, _entered) = crate::ctx::begin(io);
+        let script = azlin_run_program::Input::Bytes(b"the script".to_vec().into());
+        let ssh = sh(Program::Ssh);
+        let run = shown(ssh.with(["-c", "cat"], limits).input(script));
+        let ran = ssh
+            .wait(run, "test")
+            .expect("stdin is closed after it, so cat ends");
+        assert_eq!(ran.out.text(), "the script");
+        assert_eq!(*seen.lock().unwrap(), b"the script");
     }
 
-    /// More output than the cap is read and dropped, not held and not left to block the program.
+    /// The stderr of a run, which the test reads.
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Shared {
+        fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(piece);
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// git gets no variable of azctl's that is none of its own, and its folder of the PATH is one
+    /// of the system: a token of the operator stays in azctl.
     #[test]
-    fn x_ar4_18_a_program_that_writes_a_flood_is_neither_blocked_nor_held_whole() {
-        let l = Limits::overall(secs(60));
-        // 6 MiB of zeros on stdout: more than OUTPUT_MAX, which a full pipe would stop at
-        let ran = run(
-            &mut sh("head -c 6291456 /dev/zero"),
-            Program::Git,
-            "test",
-            l,
-        )
-        .unwrap();
-        let Ran::Done(o) = ran else {
-            panic!("not done");
-        };
-        assert!(o.status.success());
-        assert_eq!(o.stdout.len(), OUTPUT_MAX);
+    fn a_program_gets_the_variables_that_it_needs_and_no_token() {
+        let io = crate::Io::new(std::io::sink(), std::io::sink())
+            .with_var("AZLIN_SECRET_TURSO", "a token")
+            .with_var("GIT_SSH_COMMAND", "ssh -v")
+            .with_var("PATH", "relative:/usr/bin:/bin");
+        let (_run, _entered) = crate::ctx::begin(io);
+        let git = sh(Program::Git);
+        let ran = git
+            .wait(git.with(["-c", "env"], Limits::overall(secs(30))), "test")
+            .expect("it ended by itself");
+        let env = ran.out.text();
+        assert!(env.contains("GIT_SSH_COMMAND=ssh -v"), "{env}");
+        assert!(env.contains("PATH=/usr/bin:/bin"), "{env}");
+        assert!(!env.contains("AZLIN_SECRET_TURSO"), "{env}");
     }
 
     /// ssh and scp carry a connect timeout and alive checks, so a server that stops answering ends
@@ -326,17 +304,19 @@ mod x_ar4_18 {
 /// short stderr reads as before.
 #[test]
 fn x_delta_ops_cmd_24_a_long_stderr_is_quoted_by_its_end_not_whole() {
-    let mut out = std::process::Command::new("true").output().unwrap();
     // 3 MiB of filler, the cause last
-    out.stderr = [
+    let long = [
         vec![b'x'; 3 << 20],
         b"\nthe real cause: Permission denied\n".to_vec(),
     ]
     .concat();
-    let limits = Limits::overall(Duration::from_secs(60));
-    let e = Ran::Killed(KillWhy::Overall, out.clone())
-        .finished(Program::Git, "git clone", limits)
-        .expect_err("ended");
+    let minute = Duration::from_secs(60);
+    let e = ended_by_itself(
+        Program::Git,
+        "git clone",
+        ended(End::OverTime(minute), &long),
+    )
+    .expect_err("ended");
     let said = format!("{e:#}");
     assert!(
         said.len() < 2_000,
@@ -344,7 +324,7 @@ fn x_delta_ops_cmd_24_a_long_stderr_is_quoted_by_its_end_not_whole() {
         said.len()
     );
     assert!(said.contains("the real cause: Permission denied"), "{said}");
-    let e = failure(Program::Git, "git clone", &out);
+    let e = failure(Program::Git, "git clone", &ended(End::Code(128), &long));
     let said = format!("{e:#}");
     assert!(
         said.len() < 2_000,
@@ -353,12 +333,25 @@ fn x_delta_ops_cmd_24_a_long_stderr_is_quoted_by_its_end_not_whole() {
     );
     assert!(said.contains("the real cause: Permission denied"), "{said}");
     // a short one as before
-    out.stderr = b"fatal: could not read from remote\n".to_vec();
-    let e = failure(Program::Git, "git clone", &out);
+    let short = ended(End::Code(128), b"fatal: could not read from remote\n");
+    let e = failure(Program::Git, "clone", &short);
     assert_eq!(
         format!("{e:#}"),
-        "git git clone: fatal: could not read from remote"
+        "git clone: fatal: could not read from remote"
     );
+    let e = failure(Program::Git, "clone", &ended(End::Code(128), b""));
+    assert_eq!(format!("{e:#}"), "git clone ended with the code 128");
+}
+
+/// What a program came to that ended so and wrote `err`.
+fn ended(end: End, err: &[u8]) -> Ran {
+    let mut ran = Ran {
+        end,
+        out: Default::default(),
+        err: Default::default(),
+    };
+    ran.err.bytes = err.to_vec();
+    ran
 }
 
 /// X-DELTA-STRUCT-KIT-4, -5: a program the run's stop ended is the typed stop (so the run ends as a
@@ -366,20 +359,16 @@ fn x_delta_ops_cmd_24_a_long_stderr_is_quoted_by_its_end_not_whole() {
 /// that ran past its limit is neither.
 #[test]
 fn x_delta_struct_kit_4_a_program_the_stop_ended_is_the_typed_stop_and_one_past_its_limit_is_not() {
-    let out = std::process::Command::new("true").output().unwrap();
-    let limits = Limits::overall(Duration::from_secs(90 * 60));
-    let e = Ran::Killed(KillWhy::Cancelled, out.clone())
-        .finished(Program::Ssh, "(the provisioning script)", limits)
-        .expect_err("ended");
+    let script = "(the provisioning script)";
+    let e = ended_by_itself(Program::Ssh, script, ended(End::Stopped, b"")).expect_err("ended");
     assert!(crate::ctx::was_cancelled(&e), "{e:#}");
     assert!(e.chain().any(|c| c.is::<Ended>()), "{e:#}");
     assert!(
         format!("{e:#}").contains("was stopped: the run was cancelled and was ended"),
         "{e:#}"
     );
-    let e = Ran::Killed(KillWhy::Overall, out)
-        .finished(Program::Ssh, "(the provisioning script)", limits)
-        .expect_err("ended");
+    let limit = End::OverTime(Duration::from_secs(90 * 60));
+    let e = ended_by_itself(Program::Ssh, script, ended(limit, b"")).expect_err("ended");
     assert!(
         !crate::ctx::was_cancelled(&e) && !e.chain().any(|c| c.is::<Ended>()),
         "{e:#}"

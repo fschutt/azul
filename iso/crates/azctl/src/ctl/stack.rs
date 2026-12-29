@@ -1459,37 +1459,11 @@ pub fn open_azdrive(profile: TestProfile, dry_run: bool) -> anyhow::Result<Actio
         .unwrap_or_default();
     let merged = super::devenv::with_section(&config, Some(endpoints_section(&ends)));
     std::fs::write(&config_path, super::devenv::config_text(&merged))?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&l.log)?;
     // a build in the azul checkout (`<azul>/target/release/AzDrive`) runs from the checkout with
     // its dylib; an installed app carries its own
     let azul = super::devenv::azdrive_checkout(&bin)?;
-    let mut cmd = crate::ctx::command(&bin);
-    cmd.args(&l.args)
-        .current_dir(azul.as_ref().unwrap_or(&l.dir))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::from(log.try_clone()?))
-        .stderr(std::process::Stdio::from(log));
-    for (k, v) in &l.env {
-        cmd.env(k, v);
-    }
-    if let (Some(azul), None) = (&azul, crate::ctx::var_os("DYLD_LIBRARY_PATH")) {
-        cmd.env("DYLD_LIBRARY_PATH", azul.join("target").join("azul-lib"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // its own process group: a Ctrl-C at azctl's terminal does not close it
-        cmd.process_group(0);
-    }
-    let child = cmd
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("AzDrive ({}) does not start: {e}", bin.display()))?;
-    let pid = child.id();
-    // AzDrive outlives azctl; the pid is the handle
-    std::mem::forget(child);
+    let set = l.env.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    let pid = super::devenv::start_azdrive(&bin, &l.args, set, azul.as_deref(), &l.dir, &l.log)?;
     say!(
         "AzDrive started as test profile {} (pid {pid}); its log: {}",
         profile.key().to_uppercase(),

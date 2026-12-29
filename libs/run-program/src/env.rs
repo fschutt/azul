@@ -30,11 +30,17 @@ impl Env {
     /// can hold a file with the name `ssh`, which `git` would start.
     #[must_use]
     pub fn ours(lists: &[&[&str]]) -> Env {
+        Env::read_with(lists, &|name| std::env::var_os(name))
+    }
+
+    /// As [`Env::ours`], and `value` says what each name has. For an app that runs several commands at once, each with its own variables.
+    #[must_use]
+    pub fn read_with(lists: &[&[&str]], value: &dyn Fn(&str) -> Option<OsString>) -> Env {
         let mut variables = Variables::none();
         for name in lists.iter().copied().flatten() {
-            let value = std::env::var_os(name);
+            let value = value(name);
             if let Some(value) = if *name == "PATH" { value.and_then(|path| full_paths(&path)) } else { value } {
-                // drop: our own environment holds this name and value, so the system can hold them
+                // drop: an environment holds this name and value, so the system can hold them
                 let _ = variables.set(name, value);
             }
         }

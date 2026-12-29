@@ -2,8 +2,8 @@
 //! the musl image targets); kernels and images run `image/build.sh`, natively on Linux or inside the
 //! pinned Debian container on macOS. `build fetch` fills the input cache; `--offline` builds from it.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -224,26 +224,22 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     let vendor = dir.join("vendor");
     if wanted("crates") {
         say!("crates   vendoring into {}", vendor.display());
-        let st = crate::ctx::command("cargo")
-            .args(["vendor", "--locked", "--versioned-dirs"])
-            .arg(&vendor)
-            .current_dir(iso_dir()?)
-            .status()?;
-        anyhow::ensure!(st.success(), "cargo vendor failed");
+        let words = ["vendor", "--locked", "--versioned-dirs"];
+        let words = words.map(OsString::from).into_iter().chain([vendor.into()]);
+        run("cargo", words, &iso_dir()?, &[])?;
     }
     if wanted("image") {
         if let Some(rt) = container_runtime() {
             let oci = dir.join("debian-build-image.tar");
             if !super::look::present(&oci)? {
                 say!("image    saving {DEBIAN_IMAGE} as an OCI archive");
-                let _ = crate::ctx::command(&rt)
-                    .args(["pull", DEBIAN_IMAGE])
-                    .status();
-                let _ = crate::ctx::command(&rt)
-                    .args(["save", "-o"])
-                    .arg(&oci)
-                    .arg(DEBIAN_IMAGE)
-                    .status();
+                let save: [OsString; 4] =
+                    ["save".into(), "-o".into(), oci.into(), DEBIAN_IMAGE.into()];
+                let saved = run(&rt, ["pull", DEBIAN_IMAGE], &dir, &[])
+                    .and_then(|()| run(&rt, save, &dir, &[]));
+                if let Err(e) = saved {
+                    say!("image    not cached: {e:#}");
+                }
             }
         } else {
             say!("image    no container runtime: the Debian build image is not cached (fine on Linux)");
@@ -252,30 +248,30 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     let tools = dir.join("tools");
     if wanted("s3s-fs") && !super::look::present(&tools.join("bin").join("s3s-fs"))? {
         say!("s3s-fs   cargo install s3s-fs {S3S_FS_VERSION}");
-        let st = crate::ctx::command("cargo")
-            .args([
-                "install",
-                "s3s-fs",
-                "--version",
-                S3S_FS_VERSION,
-                "--locked",
-                "--root",
-            ])
-            .arg(&tools)
-            .status()?;
-        if !st.success() {
-            say!("s3s-fs   install failed (the differential suite skips it)");
+        let words = [
+            "install",
+            "s3s-fs",
+            "--version",
+            S3S_FS_VERSION,
+            "--locked",
+            "--root",
+        ];
+        let words = words
+            .map(OsString::from)
+            .into_iter()
+            .chain([tools.clone().into()]);
+        if let Err(e) = run("cargo", words, &dir, &[]) {
+            say!("s3s-fs   {e:#} (the differential suite skips it)");
         }
     }
     if wanted("minio") && !super::look::present(&tools.join("bin").join("minio"))? {
         say!("minio    go install {MINIO_SOURCE}");
-        let st = crate::ctx::command("go")
-            .args(["install", MINIO_SOURCE])
-            .env("GOBIN", tools.join("bin"))
-            .env("GOPATH", dir.join("go"))
-            .status();
-        if !st.map(|s| s.success()).unwrap_or(false) {
-            say!("minio    install failed or no Go toolchain (the differential suite skips it)");
+        let env = [
+            ("GOBIN".into(), tools.join("bin").display().to_string()),
+            ("GOPATH".into(), dir.join("go").display().to_string()),
+        ];
+        if let Err(e) = run("go", ["install", MINIO_SOURCE], &dir, &env) {
+            say!("minio    {e:#} (the differential suite skips it)");
         }
     }
     if wanted("warp") && !super::look::present(&tools.join("bin").join("warp"))? {
@@ -293,14 +289,14 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
         let tar = dir.join("warp_Linux_x86_64.tar.gz");
         std::fs::write(&tar, &bytes)?;
         std::fs::create_dir_all(tools.join("bin"))?;
-        let st = crate::ctx::command("tar")
-            .arg("-xzf")
-            .arg(&tar)
-            .arg("-C")
-            .arg(tools.join("bin"))
-            .arg("warp")
-            .status()?;
-        anyhow::ensure!(st.success(), "extracting warp failed");
+        let words: [OsString; 5] = [
+            "-xzf".into(),
+            tar.into(),
+            "-C".into(),
+            tools.join("bin").into(),
+            "warp".into(),
+        ];
+        run("tar", words, &dir, &[])?;
     }
     if sync_bucket {
         sync_cache_bucket(&dir).await?;
@@ -506,8 +502,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     if all || o.host {
         say!("== host binaries ({profile})");
         // azctl (dev) plus azinit (dev): `dev up --processes` starts azinit next to azctl
-        let mut cmd = crate::ctx::command("cargo");
-        cmd.args([
+        let mut words = vec![
             "build",
             "-p",
             "azctl",
@@ -515,14 +510,14 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             "azinit",
             "--features",
             "azctl/dev,azinit/dev",
-        ]);
+        ];
         if profile == "release" {
-            cmd.arg("--release");
+            words.push("--release");
         }
         if o.offline {
-            cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
+            words.extend(OFFLINE);
         }
-        run(&mut cmd, &iso, &env)?;
+        run("cargo", words, &iso, &env)?;
         let bin = iso.join("target").join(profile).join("azctl");
         let suffix = host_suffix();
         std::fs::copy(&bin, out.join(format!("azctl-host-dev-{suffix}")))?;
@@ -530,15 +525,14 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             iso.join("target").join(profile).join("azinit"),
             out.join(format!("azinit-host-dev-{suffix}")),
         )?;
-        let mut cmd = crate::ctx::command("cargo");
-        cmd.args(["build", "-p", "azctl", "--features", "host"]);
+        let mut words = vec!["build", "-p", "azctl", "--features", "host"];
         if profile == "release" {
-            cmd.arg("--release");
+            words.push("--release");
         }
         if o.offline {
-            cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
+            words.extend(OFFLINE);
         }
-        run(&mut cmd, &iso, &env)?;
+        run("cargo", words, &iso, &env)?;
         std::fs::copy(&bin, out.join(format!("azctl-host-{suffix}")))?;
     }
     if all || o.image_binaries {
@@ -558,17 +552,19 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         env2.push(("PATH".into(), path));
         if !super::look::file(&zigbuild_root.join("bin").join("cargo-zigbuild"))? {
             say!("installing cargo-zigbuild {ZIGBUILD_VERSION}");
-            let mut cmd = crate::ctx::command("cargo");
-            cmd.args([
+            let words = [
                 "install",
                 "cargo-zigbuild",
                 "--version",
                 ZIGBUILD_VERSION,
                 "--locked",
                 "--root",
-            ])
-            .arg(&zigbuild_root);
-            run(&mut cmd, &iso, &env2)?;
+            ];
+            let words = words
+                .map(OsString::from)
+                .into_iter()
+                .chain([zigbuild_root.clone().into()]);
+            run("cargo", words, &iso, &env2)?;
         }
         let lines = image_lines(&o.image_slugs)?;
         for (target, arch) in [
@@ -580,11 +576,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             }
             // the pinned binary itself, as `cargo zigbuild` would run it (cargo prefers
             // `$CARGO_HOME/bin` when the PATH lacks it)
-            let (args, control_url) = image_build(target);
-            let mut cmd = crate::ctx::command(zigbuild_root.join("bin").join("cargo-zigbuild"));
-            cmd.args(args);
+            let (mut words, control_url) = image_build(target);
             if o.offline {
-                cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
+                words.extend(OFFLINE.map(String::from));
             }
             let mut env3 = env2.clone();
             release_keys_ok(
@@ -609,7 +603,8 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 .unwrap_or_default();
             env3.push(("RUSTFLAGS".into(), image_rustflags(target, &remap)));
             env3.extend(image_c_env(target));
-            run(&mut cmd, &iso, &env3)?;
+            let zigbuild = zigbuild_root.join("bin").join("cargo-zigbuild");
+            run(zigbuild, words, &iso, &env3)?;
             // where cargo put it: the run's target folder when one is set (ST-33)
             let target_dir = env3
                 .iter()
@@ -881,14 +876,14 @@ fn ensure_zig(cache: &Path) -> anyhow::Result<PathBuf> {
         let tar = cache.join(pin.file);
         if super::look::present(&tar)? {
             std::fs::create_dir_all(&dir)?;
-            let st = crate::ctx::command("tar")
-                .arg("-xf")
-                .arg(&tar)
-                .arg("-C")
-                .arg(&dir)
-                .arg("--strip-components=1")
-                .status()?;
-            anyhow::ensure!(st.success(), "extracting zig failed");
+            let words: [OsString; 5] = [
+                "-xf".into(),
+                tar.into(),
+                "-C".into(),
+                dir.clone().into(),
+                "--strip-components=1".into(),
+            ];
+            run("tar", words, cache, &[])?;
             return Ok(dir);
         }
     }
@@ -898,13 +893,45 @@ fn ensure_zig(cache: &Path) -> anyhow::Result<PathBuf> {
     anyhow::bail!("zig 0.17.0 for {host} not found: run `azctl build fetch --only zig`")
 }
 
-fn run(cmd: &mut Command, cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
-    cmd.current_dir(cwd);
-    for (k, v) in env {
-        cmd.env(k, v);
+/// The words that let cargo build from the input cache alone.
+const OFFLINE: [&str; 3] = ["--config", ".cargo/offline.toml", "--offline"];
+
+/// Runs one program of the build in `cwd`, with `env` on top of the variables of this run. Its
+/// output goes to the terminal, where Ctrl+C ends it too. The whole of a build takes hours on a
+/// small computer, so one program has a day.
+///
+/// # Errors
+/// It did not start, or ended with something else than 0.
+fn run(
+    program: impl AsRef<Path>,
+    words: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    cwd: &Path,
+    env: &[(String, String)],
+) -> anyhow::Result<()> {
+    use azlin_run_program::{Output, Program, Time};
+    let words: Vec<OsString> = words.into_iter().map(|w| w.as_ref().into()).collect();
+    let mut run = crate::ctx::program_of_the_person(
+        Program::named(&program),
+        &words,
+        "a build follows the settings of the person's toolchain",
+        Time::AtMost(std::time::Duration::from_secs(24 * 60 * 60)),
+    )
+    .folder(cwd)
+    .may_ask_at_the_terminal()
+    .out(Output::Ours)
+    .err(Output::Ours);
+    for (name, value) in env {
+        run = run.variable(name, value);
     }
-    let st = cmd.status()?;
-    anyhow::ensure!(st.success(), "command failed: {cmd:?}");
+    let ran = crate::ctx::wait(run)?;
+    let words = words.join(std::ffi::OsStr::new(" "));
+    anyhow::ensure!(
+        ran.went_well(),
+        "{} {} {}",
+        program.as_ref().display(),
+        words.to_string_lossy(),
+        ran.end
+    );
     Ok(())
 }
 
@@ -925,40 +952,47 @@ fn run_image_build(
 ) -> anyhow::Result<()> {
     let script = iso.join("image").join("build.sh");
     if cfg!(target_os = "linux") && crate::ctx::var("AZLIN_BUILD_IN_CONTAINER").is_err() {
-        let mut cmd = crate::ctx::command("bash");
-        cmd.arg(&script).args(args).env("AZLIN_BUILD_CACHE", cache);
-        return run(&mut cmd, iso, env);
+        let words = std::iter::once(script.into()).chain(args.iter().map(OsString::from));
+        let mut env = env.to_vec();
+        env.push(("AZLIN_BUILD_CACHE".into(), cache.display().to_string()));
+        return run("bash", words, iso, &env);
     }
     let rt = container_runtime().ok_or_else(|| anyhow::anyhow!("kernels and images need a Linux container runtime on this OS (Docker, colima or OrbStack)"))?;
     let image = "azlin-build:local";
-    let mut b = crate::ctx::command(&rt);
-    b.args(["build", "--platform", BUILD_PLATFORM, "-t", image, "-f"])
-        .arg(iso.join("image").join("Dockerfile"))
-        .arg(iso.join("image"));
-    run(&mut b, iso, &[])?;
-    let mut cmd = crate::ctx::command(&rt);
-    cmd.args(["run", "--rm", "--platform", BUILD_PLATFORM, "-v"])
-        .arg(format!("{}:/work/iso", iso.display()))
-        .arg("-v")
-        .arg(format!("{}:/root/.cache/azlin/build", cache.display()))
-        .arg("-e")
-        .arg("AZLIN_BUILD_IN_CONTAINER=1")
-        // the kernel tree has names that differ only in case (xt_CONNMARK.h, xt_connmark.h) and
-        // relative symlinks (arch/arm64/tools/syscall_64.tbl): a bind mount from macOS (case-insensitive
-        // APFS, virtiofs) breaks both, so sources are extracted and built on the runtime's own disk, in a
-        // volume kept between runs
-        .arg("-v")
-        .arg(format!("{WORK_VOLUME}:/root/azlin-build-work"))
-        .arg("-e")
-        .arg("AZLIN_BUILD_WORK=/root/azlin-build-work");
+    let words: [OsString; 8] = [
+        "build".into(),
+        "--platform".into(),
+        BUILD_PLATFORM.into(),
+        "-t".into(),
+        image.into(),
+        "-f".into(),
+        iso.join("image").join("Dockerfile").into(),
+        iso.join("image").into(),
+    ];
+    run(&rt, words, iso, &[])?;
+    let mut words: Vec<String> = ["run", "--rm", "--platform", BUILD_PLATFORM, "-v"]
+        .map(String::from)
+        .into();
+    words.push(format!("{}:/work/iso", iso.display()));
+    words.push("-v".into());
+    words.push(format!("{}:/root/.cache/azlin/build", cache.display()));
+    words.push("-e".into());
+    words.push("AZLIN_BUILD_IN_CONTAINER=1".into());
+    // the kernel tree has names that differ only in case (xt_CONNMARK.h, xt_connmark.h) and
+    // relative symlinks (arch/arm64/tools/syscall_64.tbl): a bind mount from macOS (case-insensitive
+    // APFS, virtiofs) breaks both, so sources are extracted and built on the runtime's own disk, in a
+    // volume kept between runs
+    words.push("-v".into());
+    words.push(format!("{WORK_VOLUME}:/root/azlin-build-work"));
+    words.push("-e".into());
+    words.push("AZLIN_BUILD_WORK=/root/azlin-build-work".into());
     for (k, v) in env {
-        cmd.arg("-e").arg(format!("{k}={v}"));
+        words.push("-e".into());
+        words.push(format!("{k}={v}"));
     }
-    cmd.arg(image)
-        .arg("bash")
-        .arg("/work/iso/image/build.sh")
-        .args(args);
-    run(&mut cmd, iso, &[])
+    words.extend([image, "bash", "/work/iso/image/build.sh"].map(String::from));
+    words.extend(args.iter().cloned());
+    run(&rt, words, iso, &[])
 }
 
 /// The inputs of an image line's kernel build, written next to its outputs before `image/build.sh`

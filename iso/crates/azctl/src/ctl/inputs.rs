@@ -211,56 +211,56 @@ pub async fn verify_kernel_tarball(
     keyring: &std::path::Path,
     allowed: &[(&str, &str)],
 ) -> anyhow::Result<String> {
-    use std::process::Stdio;
-    use tokio::process::Command;
-    let missing = |tool: &str, e: std::io::Error| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            anyhow::anyhow!("{tool} is not installed: the kernel's signature cannot be checked without it (macOS: brew install gnupg xz; Debian: apt-get install gpgv xz-utils)")
+    use azlin_run_program::{End, Input, NotStarted, Output, Program, Ran, Time, Why, SYSTEM};
+    let missing = |e: NotStarted| {
+        if e.why == Why::NoSuchProgram {
+            anyhow::anyhow!("{} is not installed: the kernel's signature cannot be checked without it (macOS: brew install gnupg xz; Debian: apt-get install gpgv xz-utils)", e.program)
         } else {
-            anyhow::anyhow!("{tool}: {e}")
+            anyhow::Error::new(e)
         }
     };
     // an absolute keyring: gpgv looks a bare name up in its home directory
     let keyring = std::fs::canonicalize(keyring)
         .map_err(|e| anyhow::anyhow!("the kernel keyring {}: {e}", keyring.display()))?;
     let home = tempfile::tempdir()?;
-    let mut xz = Command::new("xz")
-        .arg("-cd")
-        .arg("--")
-        .arg(tar_xz)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| missing("xz", e))?;
-    let tar: Stdio = xz
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("xz gave no output pipe"))?
-        .try_into()?;
-    let gpgv = Command::new("gpgv")
-        .arg("--homedir")
-        .arg(home.path())
-        .arg("--keyring")
-        .arg(&keyring)
-        .arg("--status-fd")
-        .arg("2")
-        .arg(sign)
-        .arg("-")
-        .stdin(tar)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .output();
-    let (gpgv, xz_exit) = tokio::time::timeout(VERIFY_LIMIT, async {
-        let g = gpgv.await;
-        let x = xz.wait().await;
-        (g, x)
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("checking the signature took more than {VERIFY_LIMIT:?}"))?;
-    let gpgv = gpgv.map_err(|e| missing("gpgv", e))?;
-    let status = String::from_utf8_lossy(&gpgv.stderr);
+    let program = |name: &'static str, words: &[&std::ffi::OsStr]| {
+        let limit = Time::AtMost(VERIFY_LIMIT);
+        crate::ctx::program(Program::on_path(name), words, &[SYSTEM], limit)
+    };
+    let xz = program("xz", &["-cd".as_ref(), "--".as_ref(), tar_xz.as_ref()])
+        .out(Output::Read)
+        .err(Output::Dropped);
+    let gpgv = program(
+        "gpgv",
+        &[
+            "--homedir".as_ref(),
+            home.path().as_ref(),
+            "--keyring".as_ref(),
+            keyring.as_ref(),
+            "--status-fd".as_ref(),
+            "2".as_ref(),
+            sign.as_ref(),
+            "-".as_ref(),
+        ],
+    )
+    .out(Output::Dropped);
+    // gpgv reads what xz writes; when gpgv ends early, the pipe closes and xz ends too
+    let both = move || -> anyhow::Result<(Ran, Ran)> {
+        let mut xz = xz.start().map_err(missing)?;
+        let tar = xz
+            .output()
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("xz gave no output pipe"))?;
+        let gpgv = crate::ctx::wait(gpgv.input(Input::File(file_of(tar)))).map_err(missing)?;
+        Ok((gpgv, xz.wait()))
+    };
+    let (gpgv, xz) = tokio::task::spawn_blocking(both).await??;
+    crate::ctx::checkpoint()?;
+    anyhow::ensure!(
+        !matches!(gpgv.end, End::OverTime(_)),
+        "checking the signature took more than {VERIFY_LIMIT:?}"
+    );
+    let status = gpgv.err.text();
     let who = good_signer(&status, allowed).map_err(|why| {
         anyhow::anyhow!(
             "{} is not signed by a kernel maintainer we trust: {why}",
@@ -268,16 +268,24 @@ pub async fn verify_kernel_tarball(
         )
     })?;
     anyhow::ensure!(
-        gpgv.status.success(),
-        "gpgv exited {} although its status named a good signature",
-        gpgv.status
+        gpgv.went_well(),
+        "gpgv {} although its status named a good signature",
+        gpgv.end
     );
     anyhow::ensure!(
-        xz_exit.is_ok_and(|s| s.success()),
+        xz.went_well(),
         "xz could not decompress {}",
         tar_xz.display()
     );
     Ok(who)
+}
+
+/// The end of a pipe as a file, which another program can take as its input.
+fn file_of(pipe: std::process::ChildStdout) -> std::fs::File {
+    #[cfg(unix)]
+    return std::os::fd::OwnedFd::from(pipe).into();
+    #[cfg(windows)]
+    return std::os::windows::io::OwnedHandle::from(pipe).into();
 }
 
 /// The directories our configs compile, when no `out/<target>.files.txt` exists yet.

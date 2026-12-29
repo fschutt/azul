@@ -890,7 +890,7 @@ pub fn flash(
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Option<String>> {
-    use super::tools::{self, Program};
+    use super::tools::{self, Program, Tool};
 
     let ip = server.ip();
     check_disks(boot, disks)?;
@@ -920,11 +920,14 @@ pub fn flash(
         return Ok(None);
     }
     // both programs before the wait: a missing one is said at once, not after ten minutes
-    let copy = "copy the disk image and node.toml to the rescue system";
-    let run = "run the provisioning script on the rescue system";
-    let mut copy_image = tools::command(Program::Scp, copy)?;
-    let mut copy_toml = tools::command(Program::Scp, copy)?;
-    let mut provision = tools::command(Program::Ssh, run)?;
+    let scp = Tool::find(
+        Program::Scp,
+        "copy the disk image and node.toml to the rescue system",
+    )?;
+    let ssh = Tool::find(
+        Program::Ssh,
+        "run the provisioning script on the rescue system",
+    )?;
     let known = std::env::temp_dir().join(format!(
         "azlin-rescue-{ip}-{}.known_hosts",
         std::process::id()
@@ -951,17 +954,18 @@ pub fn flash(
     say!("waiting for the rescue system on {ip} ...");
     wait_ssh(ip, Secs::new(600))?;
     crate::ctx::checkpoint()?;
-    copy_image
-        .args(&opts)
-        .arg(image)
-        .arg(format!("root@{ip}:/tmp/azlin-image.img.zst"));
-    let sent = tools::run(&mut copy_image, Program::Scp, copy, COPY_IMAGE)?.finished(
-        Program::Scp,
+    let copy = |file: &Path, to: &str, limits| {
+        let mut words: Vec<std::ffi::OsString> = opts.iter().map(Into::into).collect();
+        words.push(file.into());
+        words.push(format!("root@{ip}:{to}").into());
+        scp.with(words, limits)
+    };
+    let sent = scp.wait(
+        copy(image, "/tmp/azlin-image.img.zst", COPY_IMAGE),
         "of the disk image",
-        COPY_IMAGE,
     )?;
     anyhow::ensure!(
-        sent.status.success(),
+        sent.went_well(),
         "scp of the disk image failed{why}{}",
         tools::said(&sent)
     );
@@ -1010,33 +1014,23 @@ pub fn flash(
         }
     }
     crate::ctx::checkpoint()?;
-    copy_toml
-        .args(&opts)
-        .arg(toml_path)
-        .arg(format!("root@{ip}:/tmp/node.toml"));
-    let sent = tools::run(&mut copy_toml, Program::Scp, copy, COPY_TOML)?.finished(
-        Program::Scp,
-        "of node.toml",
-        COPY_TOML,
-    )?;
+    let sent = scp.wait(copy(toml_path, "/tmp/node.toml", COPY_TOML), "of node.toml")?;
     anyhow::ensure!(
-        sent.status.success(),
+        sent.went_well(),
         "scp node.toml failed{why}{}",
         tools::said(&sent)
     );
     // the last place to give up: past it the script formats disks
     crate::ctx::checkpoint()?;
-    provision.args(&opts).arg(format!("root@{ip}")).arg(&remote);
+    let mut words = opts.clone();
+    words.extend([format!("root@{ip}"), remote]);
     // the script goes on ssh's stdin, which `bash -s` reads; its output is the person's (or the
     // GUI's log) while it runs
-    let feed = tools::Feed {
-        stdin: Some(PROVISION_SCRIPT.as_bytes()),
-        echo: true,
-    };
-    let ran = tools::run_fed(&mut provision, Program::Ssh, run, PROVISION, feed);
+    let script = azlin_run_program::Input::Bytes(PROVISION_SCRIPT.as_bytes().to_vec().into());
+    let provision = tools::shown(ssh.with(&words, PROVISION).input(script));
+    let ran = ssh.wait(provision, "(the provisioning script)");
     let _ = std::fs::remove_file(&known);
-    let done = ran?.finished(Program::Ssh, "(the provisioning script)", PROVISION)?;
-    anyhow::ensure!(done.status.success(), "provisioning script failed{why}");
+    anyhow::ensure!(ran?.went_well(), "provisioning script failed{why}");
     Ok(unverified)
 }
 

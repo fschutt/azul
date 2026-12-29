@@ -105,10 +105,11 @@ impl Program {
 
     /// What a setting or a person names: `git` is looked for on `PATH`, `/opt/git/bin/git` is that file, and `./git` the one in our current folder.
     #[must_use]
-    pub fn named(text: &str) -> Program {
-        let path = Path::new(text);
-        if path.file_name() == Some(OsStr::new(text)) {
-            return Program::OnPath(Cow::Owned(text.to_string()));
+    pub fn named(text: impl AsRef<Path>) -> Program {
+        let path = text.as_ref();
+        match path.to_str() {
+            Some(name) if path.file_name() == Some(OsStr::new(name)) => return Program::OnPath(Cow::Owned(name.to_string())),
+            _ => {}
         }
         // it fails for an empty text only
         Program::File(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))

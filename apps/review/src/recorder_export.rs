@@ -350,7 +350,7 @@ const ANSWER_BYTES: usize = 1 << 20;
 
 /// `ffmpeg args`. The command line of the exporter can name it without a folder: then it is looked for on `PATH`.
 fn ffmpeg_run(ffmpeg: &Path, args: &[String], time: Time) -> Run {
-    let program = ffmpeg.to_str().map_or_else(|| Program::file(ffmpeg), Program::named);
+    let program = Program::named(ffmpeg);
     Run::new(program, args, Env::ours(&[SYSTEM]), time).err(Output::Kept(Cap::last(SAID_BYTES)))
 }
 

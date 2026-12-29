@@ -328,33 +328,34 @@ async fn http_probe(http: &reqwest::Client, url: &str) -> HttpProbe {
 
 /// One ICMP echo through the system's `ping`; `None` when there is no `ping` program.
 async fn ping_probe(host: &str) -> Option<Probe> {
-    let mut cmd = crate::ctx::async_command("ping");
-    if cfg!(target_os = "macos") {
-        cmd.args(["-c", "1", "-t", "2", host]);
+    use azlin_run_program::{End, Program, Time, Why, SYSTEM};
+    let wait = if cfg!(target_os = "macos") {
+        "-t"
     } else {
-        cmd.args(["-c", "1", "-w", "2", host]);
-    }
-    let t = Instant::now();
-    let out = match tokio::time::timeout(Duration::from_secs(4), cmd.output()).await {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Ok(Err(e)) => {
-            return Some(Probe {
-                ok: false,
-                ms: None,
-                error: Some(e.to_string()),
-            })
-        }
-        Err(_) => {
-            return Some(Probe {
-                ok: false,
-                ms: None,
-                error: Some("no answer within 4 s".into()),
-            })
-        }
+        "-w"
     };
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    Some(if out.status.success() {
+    let words = ["-c", "1", wait, "2", host];
+    let four_seconds = Time::AtMost(Duration::from_secs(4));
+    let ping = crate::ctx::program(Program::on_path("ping"), words, &[SYSTEM], four_seconds);
+    let failed = |why: String| {
+        Some(Probe {
+            ok: false,
+            ms: None,
+            error: Some(why),
+        })
+    };
+    let t = Instant::now();
+    let ran = match tokio::task::spawn_blocking(move || crate::ctx::wait(ping)).await {
+        Ok(Ok(ran)) => ran,
+        Ok(Err(e)) if e.why == Why::NoSuchProgram => return None,
+        Ok(Err(e)) => return failed(e.to_string()),
+        Err(e) => return failed(e.to_string()),
+    };
+    if let End::OverTime(_) = ran.end {
+        return failed("no answer within 4 s".into());
+    }
+    let text = ran.out.text();
+    Some(if ran.went_well() {
         Probe {
             ok: true,
             ms: ping_ms(&text).or(Some(ms(t))),

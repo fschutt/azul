@@ -6,9 +6,8 @@
 //! what is found nowhere is a `not_configured` error in the words of whoever asked: a GUI's
 //! names its settings page, the CLI's how to make the program or which variable sets it.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::localcfg::{
     self, LocalConfig, LocalReport, Missing, Need, OnDisk, Places, Role, Tool, ToolReport,
@@ -228,30 +227,23 @@ fn version_of(tool: Tool, path: &Path) -> Option<String> {
     }
 }
 
-/// The first line `program --version` prints, at most 80 characters.
+/// The first line `program --version` prints, at most 80 characters. None after three seconds.
 fn program_version(program: &Path) -> Option<String> {
-    let mut child = crate::ctx::command(program)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
+    use azlin_run_program::{End, Output, Program, Time, SYSTEM};
+    let three_seconds = Time::AtMost(Duration::from_secs(3));
+    let run = crate::ctx::program(
+        Program::named(program),
+        ["--version"],
+        &[SYSTEM],
+        three_seconds,
+    );
+    let ran = run.err(Output::Dropped).run().ok()?;
+    if !matches!(ran.end, End::Code(_)) {
+        return None;
     }
-    let mut text = String::new();
-    child.stdout.take()?.read_to_string(&mut text).ok()?;
-    text.lines()
+    ran.out
+        .text()
+        .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .map(|l| l.chars().take(80).collect())

@@ -19,12 +19,11 @@
 //! asks. Every other secret (tokens, box keys) is read without asking.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use azlin_run_program::{End, Input, Program, Ran, Time, Why, DESKTOP, SYSTEM};
 use zeroize::Zeroizing;
 
 /// What a read of the keychain answers (azlin-proto's outcome type): found, not there, or failed
@@ -929,17 +928,9 @@ fn backend_set(name: &str, value: &str) -> Result<(), String> {
     match backend() {
         Backend::MacOs => macos::write(name, value),
         Backend::SecretTool => {
-            let mut c = crate::ctx::command("secret-tool");
-            c.args([
-                "store",
-                "--label",
-                &format!("azlin ctl: {name}"),
-                "service",
-                SERVICE,
-                "key",
-                name,
-            ]);
-            let o = run_tool("secret-tool", &mut c, Some(value), SECRET_TOOL_INSTALL)?;
+            let label = format!("azlin ctl: {name}");
+            let words = ["store", "--label", &label, "service", SERVICE, "key", name];
+            let o = secret_tool(&words, Some(value))?;
             tool_result("the Secret Service", "take", name, &o)
         }
         Backend::Windows => {
@@ -947,14 +938,7 @@ fn backend_set(name: &str, value: &str) -> Result<(), String> {
                 return Err(format!("{name}: a value of more than one line"));
             }
             let script = windows_add_script(name);
-            let mut c = crate::ctx::command("powershell");
-            c.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()]);
-            let o = run_tool(
-                "PowerShell",
-                &mut c,
-                Some(&format!("{value}\n")),
-                POWERSHELL_INSTALL,
-            )?;
+            let o = powershell(&script, Some(&format!("{value}\n")))?;
             tool_result("the Windows Credential Manager", "take", name, &o)
         }
         Backend::File => file::set(name, value),
@@ -992,12 +976,10 @@ fn backend_delete(name: &str) -> Result<(), String> {
     match backend() {
         Backend::MacOs => macos::delete(name),
         Backend::SecretTool => {
-            let mut c = crate::ctx::command("secret-tool");
-            c.args(["clear", "service", SERVICE, "key", name]);
-            let o = run_tool("secret-tool", &mut c, None, SECRET_TOOL_INSTALL)?;
+            let o = secret_tool(&["clear", "service", SERVICE, "key", name], None)?;
             // `clear` with nothing to clear ends silently with 1: only its words are a failure
             match tool_result("the Secret Service", "remove", name, &o) {
-                Err(_) if o.stderr.iter().all(u8::is_ascii_whitespace) => Ok(()),
+                Err(_) if o.err.bytes.iter().all(u8::is_ascii_whitespace) => Ok(()),
                 r => r,
             }
         }
@@ -1006,9 +988,7 @@ fn backend_delete(name: &str) -> Result<(), String> {
                 "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;try{{$v.Remove($v.Retrieve('{SERVICE}','{}'))}}catch{{}}",
                 name.replace('\'', "''")
             );
-            let mut c = crate::ctx::command("powershell");
-            c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-            let o = run_tool("PowerShell", &mut c, None, POWERSHELL_INSTALL)?;
+            let o = powershell(&script, None)?;
             tool_result("the Windows Credential Manager", "remove", name, &o)
         }
         Backend::File => file::delete(name),
@@ -1119,10 +1099,8 @@ pub(crate) fn secret_tool_answer(
 }
 
 fn secret_tool_read(name: &str) -> Result<Option<String>, String> {
-    let mut c = crate::ctx::command("secret-tool");
-    c.args(["lookup", "service", SERVICE, "key", name]);
-    let o = run_tool("secret-tool", &mut c, None, SECRET_TOOL_INSTALL)?;
-    secret_tool_answer(name, o.status.success(), &o.stdout, &o.stderr)
+    let o = secret_tool(&["lookup", "service", SERVICE, "key", name], None)?;
+    secret_tool_answer(name, o.went_well(), &o.out.bytes, &o.err.bytes)
 }
 
 /// What [`windows_get_script`] answered (`code`: its exit code, none when it was killed).
@@ -1151,55 +1129,68 @@ pub(crate) fn powershell_answer(
 }
 
 fn windows_read(name: &str) -> Result<Option<String>, String> {
-    let script = windows_get_script(name);
-    let mut c = crate::ctx::command("powershell");
-    c.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()]);
-    let o = run_tool("PowerShell", &mut c, None, POWERSHELL_INSTALL)?;
-    powershell_answer(name, o.status.code(), &o.stdout, &o.stderr)
+    let o = powershell(&windows_get_script(name), None)?;
+    let code = match o.end {
+        End::Code(code) => Some(code),
+        _ => None,
+    };
+    powershell_answer(name, code, &o.out.bytes, &o.err.bytes)
 }
 
-/// Runs `cmd`, a keychain's own tool `program`, with `stdin` written to it: its output. One that
-/// is not installed is named with how to get it (`install`).
+/// `secret-tool`. The desktop can show the window that unlocks the keyring meanwhile, so the person
+/// has five minutes.
+fn secret_tool(words: &[&str], value: Option<&str>) -> Result<Ran, String> {
+    let five_minutes = Duration::from_secs(5 * 60);
+    run_tool(
+        "secret-tool",
+        words,
+        value,
+        five_minutes,
+        SECRET_TOOL_INSTALL,
+    )
+}
+
+/// Windows' PowerShell with `script`, which shows no window and answers in a few seconds.
+fn powershell(script: &str, value: Option<&str>) -> Result<Ran, String> {
+    let words = ["-NoProfile", "-NonInteractive", "-Command", script];
+    let two_minutes = Duration::from_secs(2 * 60);
+    run_tool("powershell", &words, value, two_minutes, POWERSHELL_INSTALL)
+}
+
+/// Runs a keychain's own tool `program`, with `value` written to it. One that is not installed is
+/// named with how to get it (`install`). The stop of the azctl run does not end it: a new key could
+/// be made and not stored.
 fn run_tool(
-    program: &str,
-    cmd: &mut Command,
-    stdin: Option<&str>,
+    program: &'static str,
+    words: &[&str],
+    value: Option<&str>,
+    limit: Duration,
     install: &str,
-) -> Result<Output, String> {
-    cmd.stdin(if stdin.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    })
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            format!("{program} is not installed on this computer: {install}")
-        } else {
-            format!("{program} did not start: {e}")
-        }
+) -> Result<Ran, String> {
+    let input = value.map_or(Input::Closed, |value| {
+        Input::Bytes(value.as_bytes().to_vec().into())
+    });
+    let tool = Program::on_path(program);
+    let run = crate::ctx::program(tool, words, &[SYSTEM, DESKTOP], Time::AtMost(limit));
+    let ran = run.input(input).run().map_err(|e| match e.why {
+        Why::NoSuchProgram => format!("{program} is not installed on this computer: {install}"),
+        _ => e.to_string(),
     })?;
-    if let Some(input) = stdin {
-        if let Some(mut si) = child.stdin.take() {
-            si.write_all(input.as_bytes())
-                .map_err(|e| format!("{program} did not take the value: {e}"))?;
-        }
+    match ran.end {
+        End::OverTime(_) => Err(format!("{program} {}", ran.end)),
+        _ => Ok(ran),
     }
-    child
-        .wait_with_output()
-        .map_err(|e| format!("{program}: {e}"))
 }
 
 /// A keychain tool's run (`what` it was to do to `name`) as a result: its stderr when it failed.
-fn tool_result(keychain: &str, what: &str, name: &str, o: &Output) -> Result<(), String> {
-    if o.status.success() {
+fn tool_result(keychain: &str, what: &str, name: &str, o: &Ran) -> Result<(), String> {
+    if o.went_well() {
         return Ok(());
     }
-    let why = String::from_utf8_lossy(&o.stderr);
+    let why = o.err.text();
     let why = why.trim();
     Err(if why.is_empty() {
-        format!("{keychain} did not {what} {name} ({})", o.status)
+        format!("{keychain} did not {what} {name}: the program {}", o.end)
     } else {
         format!("{keychain} did not {what} {name}: {why}")
     })

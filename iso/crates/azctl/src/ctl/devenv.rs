@@ -21,7 +21,6 @@
 //! `--show-secrets`; otherwise they read [`MASK`]. Everything in the dev state is throwaway.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -1458,34 +1457,8 @@ pub fn open_azdrive(azul: Option<&str>, dry_run: bool) -> anyhow::Result<Action>
     }
     std::fs::create_dir_all(&data)?;
     let log_path = dev::state_dir().join("azdrive.log");
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
-    let mut cmd = crate::ctx::command(&bin);
-    cmd.current_dir(azul.as_ref().unwrap_or(&data))
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log));
-    for v in &vars {
-        cmd.env(&v.name, &v.value);
-    }
-    // the app links the dylib the azul checkout built, not whatever an older install left
-    if let (Some(azul), None) = (&azul, crate::ctx::var_os("DYLD_LIBRARY_PATH")) {
-        cmd.env("DYLD_LIBRARY_PATH", azul.join("target").join("azul-lib"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // its own process group: a Ctrl-C at azctl's terminal does not close it
-        cmd.process_group(0);
-    }
-    let child = cmd
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("start {}: {e}", bin.display()))?;
-    let pid = child.id();
-    // AzDrive outlives azctl; the pid is the handle
-    std::mem::forget(child);
+    let set = vars.iter().map(|v| (v.name.as_str(), v.value.as_str()));
+    let pid = start_azdrive(&bin, &[], set, azul.as_deref(), &data, &log_path)?;
     say!(
         "AzDrive started (pid {pid}); its log: {}",
         log_path.display()
@@ -1497,6 +1470,43 @@ pub fn open_azdrive(azul: Option<&str>, dry_run: bool) -> anyhow::Result<Action>
         "data_dir": data.display().to_string(),
     }));
     Ok(a)
+}
+
+/// Starts AzDrive with `words` and the variables in `set`, and gives its number. It outlives azctl,
+/// also when Ctrl+C ends azctl at the terminal, and writes to the end of `log`. A build in a
+/// checkout (`azul`) runs there and links the dylib of that checkout; any other runs in `folder`.
+pub(crate) fn start_azdrive<'a>(
+    bin: &Path,
+    words: &[String],
+    set: impl Iterator<Item = (&'a str, &'a str)>,
+    azul: Option<&Path>,
+    folder: &Path,
+    log: &Path,
+) -> anyhow::Result<u32> {
+    use azlin_run_program::{Output, Program, Time};
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)?;
+    let no_limit = Time::NoLimit {
+        because: "the window belongs to the person from here on",
+    };
+    let mut run = crate::ctx::program_of_the_person(
+        Program::named(bin),
+        words,
+        "an app that the person opens, as from their own shell",
+        no_limit,
+    )
+    .folder(azul.unwrap_or(folder))
+    .out(Output::File(log.try_clone()?))
+    .err(Output::File(log));
+    for (name, value) in set {
+        run = run.variable(name, value);
+    }
+    if let (Some(azul), None) = (azul, crate::ctx::var_os("DYLD_LIBRARY_PATH")) {
+        run = run.variable("DYLD_LIBRARY_PATH", azul.join("target").join("azul-lib"));
+    }
+    Ok(run.leave(|_| {})?)
 }
 
 #[cfg(test)]
