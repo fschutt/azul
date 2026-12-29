@@ -4,6 +4,7 @@
 //! ([`azworkspace_core::server_orders`]). A server that never had this program gets it only after a person said yes ([`LockAct::Bring`]).
 //!
 //! After a lock down every port but those of the ticks is closed. A program that is installed later gets its ports from [`open_for`].
+//! The install of the mail server waits for the lock down ([`before_mail`]), because a new server is open to everybody.
 //!
 //! The access page and the passwords of the mailboxes use the same way ([`RealDoor::give`]).
 //!
@@ -36,7 +37,7 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Sheet, Ws},
-    ws_actions::{work, Effect},
+    ws_actions::{install_mail, work, Effect},
     ws_install_real::server_source,
     ws_jobs::{health_job, target_of, Next, WsJob},
     ws_key_work::{KeyJob, KeySheet},
@@ -231,6 +232,15 @@ impl Door for RealDoor {
 pub(crate) struct LockUi {
     pub(crate) server: Id,
     pub(crate) step: Step,
+    pub(crate) then: Then,
+}
+
+/// What follows the lock down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Then {
+    Nothing,
+    /// The install of the mail server, which was pressed before the server was locked down.
+    Mail,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -368,15 +378,15 @@ fn is_open(ws: &Ws, id: &str) -> bool {
     matches!(&ws.sheet, Sheet::Ssh(SshSheet::Key(KeySheet::LockDown { server })) if server == id)
 }
 
-fn show(ws: &mut Ws, server: Id, step: Step) {
+fn show(ws: &mut Ws, server: Id, step: Step, then: Then) {
     ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::LockDown { server: server.clone() }));
-    ws.ssh_ui.lock = Some(LockUi { server, step });
+    ws.ssh_ui.lock = Some(LockUi { server, step, then });
 }
 
 /// The sheet with the lines of the sample server, for the pictures.
 pub(crate) fn scene(ws: &mut Ws, server: Id) {
     if let Some((of, at)) = place_of(ws, &server) {
-        show(ws, server, Step::Looking);
+        show(ws, server, Step::Looking, Then::Nothing);
         let came = ws.services.door.look(&at);
         // drop: a picture saves nothing and starts no work
         drop(apply(ws, LockAnswer::Looked { of, came }));
@@ -394,28 +404,58 @@ fn at_work(ws: &Ws, id: &str) -> bool {
     })
 }
 
-fn look(ws: &mut Ws, server: Id, out: &mut Vec<Effect>) {
+/// What follows the lock down of `id`. A sheet that the person left before anything began is forgotten with what it was for.
+fn then_of(ws: &Ws, id: &str) -> Then {
+    match &ws.ssh_ui.lock {
+        Some(lock) if lock.server == id && (is_open(ws, id) || at_work(ws, id)) => lock.then,
+        Some(_) | None => Then::Nothing,
+    }
+}
+
+fn look(ws: &mut Ws, server: Id, then: Then, out: &mut Vec<Effect>) {
     let Some((of, at)) = place_of(ws, &server) else {
         ws.notice = Some(Words::new("azworkspace-fix-needs-key"));
         return;
     };
     let job = LockJob::Look { of, at, door: ws.services.door.clone() };
-    show(ws, server, Step::Looking);
+    show(ws, server, Step::Looking, then);
     work(ws, "azworkspace-busy-server", job_of(job), out);
+}
+
+/// Opens the sheet of `server`.
+fn ask(ws: &mut Ws, server: Id, then: Then, out: &mut Vec<Effect>) {
+    if at_work(ws, &server) {
+        // the sheet was closed while its work goes on
+        if let Some(lock) = &mut ws.ssh_ui.lock {
+            lock.then = then;
+        }
+        ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::LockDown { server }));
+        return;
+    }
+    match ws.workspace.server(&server).map(|server| server.orders) {
+        Some(TakesOrders::Yes { .. }) => look(ws, server, then, out),
+        Some(TakesOrders::NotYet) => show(ws, server, Step::MayBring, then),
+        None => {}
+    }
+}
+
+/// The mail server is to be installed on a server that is not locked down: the sheet opens, and the install starts after the lock down.
+pub(crate) fn before_mail(ws: &mut Ws, server: Id, out: &mut Vec<Effect>) {
+    ask(ws, server, Then::Mail, out);
 }
 
 /// A press.
 pub(crate) fn reduce(ws: &mut Ws, act: LockAct, out: &mut Vec<Effect>) {
     match act {
-        // the sheet was closed while its work goes on
-        LockAct::Ask(server) if at_work(ws, &server) => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::LockDown { server })),
-        LockAct::Ask(server) => match ws.workspace.server(&server).map(|server| server.orders) {
-            Some(TakesOrders::Yes { .. }) => look(ws, server, out),
-            Some(TakesOrders::NotYet) => show(ws, server, Step::MayBring),
-            None => {}
-        },
+        LockAct::Ask(server) => {
+            let then = then_of(ws, &server);
+            ask(ws, server, then, out);
+        }
         LockAct::Bring(server) if at_work(ws, &server) => {}
-        LockAct::Bring(server) => look(ws, server, out),
+        LockAct::Bring(server) => {
+            let then = then_of(ws, &server);
+            look(ws, server, then, out);
+        }
         LockAct::Turn(port) => {
             if let Some(LockUi { step: Step::Choose { rows, .. }, .. }) = &mut ws.ssh_ui.lock {
                 for row in rows.iter_mut().filter(|row| row.port == port) {
@@ -425,8 +465,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: LockAct, out: &mut Vec<Effect>) {
         }
         LockAct::Down(server) => {
             // the ticks belong to the server whose sheet it is
-            let open = match &ws.ssh_ui.lock {
-                Some(LockUi { server: of, step: Step::Choose { rows, .. } }) if *of == server => ticked(rows),
+            let (open, then) = match &ws.ssh_ui.lock {
+                Some(LockUi { server: of, step: Step::Choose { rows, .. }, then }) if *of == server => (ticked(rows), *then),
                 Some(_) | None => return,
             };
             let Some((of, at)) = place_of(ws, &server) else {
@@ -434,7 +474,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: LockAct, out: &mut Vec<Effect>) {
                 return;
             };
             let job = LockJob::Down { of, at, door: ws.services.door.clone(), open };
-            show(ws, server, Step::Locking);
+            show(ws, server, Step::Locking, then);
             work(ws, "azworkspace-busy-lock", job_of(job), out);
         }
     }
@@ -469,7 +509,8 @@ pub(crate) fn keep_all(ws: &mut Ws, heard: Vec<(Whose, TakesOrders)>) {
 /// The next step of the sheet, or a line at the foot when the person closed it.
 fn go_on(ws: &mut Ws, server: Id, step: Step) {
     if is_open(ws, &server) {
-        ws.ssh_ui.lock = Some(LockUi { server, step });
+        let then = then_of(ws, &server);
+        ws.ssh_ui.lock = Some(LockUi { server, step, then });
         return;
     }
     if ws.ssh_ui.lock.as_ref().is_some_and(|lock| lock.server == server) {
@@ -533,7 +574,7 @@ fn opened(ws: &mut Ws, of: &Whose, ports: &BTreeSet<Port>, came: Came<Opened>) -
         ws.notice = Some(no_longer(of));
         return Next::nothing();
     };
-    if let (Ok(Opened::Tried(tried)), Some(LockUi { server, step: Step::Choose { rows, .. } })) = (&came.result, &mut ws.ssh_ui.lock) {
+    if let (Ok(Opened::Tried(tried)), Some(LockUi { server, step: Step::Choose { rows, .. }, .. })) = (&came.result, &mut ws.ssh_ui.lock) {
         if *server == of.server {
             note_open(rows, &tried.open);
         }
@@ -556,6 +597,7 @@ fn opened(ws: &mut Ws, of: &Whose, ports: &BTreeSet<Port>, came: Came<Opened>) -
 
 /// An answer.
 pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
+    let mut next = Next::save();
     match answer {
         LockAnswer::Looked { of, came } => {
             let step = match (keep(ws, &of, came.orders), came.result) {
@@ -574,6 +616,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
             let (server, now) = (of.server, azul_appkit::update::unix_now());
             match came.result {
                 Ok(down) => {
+                    let then = then_of(ws, &server);
                     let done = Words::new("azworkspace-lock-done").arg("server", &name).arg("ports", text(&down.open));
                     ws.workspace.note_done(&server, now, Went::Well, done.clone());
                     if is_open(ws, &server) {
@@ -587,6 +630,14 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
                             Words::new("azworkspace-lock-done-no-updates").arg("server", &name).arg("ports", text(&down.open))
                         }
                     });
+                    match then {
+                        Then::Nothing => {}
+                        Then::Mail => {
+                            let mut out = Vec::new();
+                            install_mail(ws, &server, &mut out);
+                            next.jobs.extend(out.into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }));
+                        }
+                    }
                 }
                 Err(words) => {
                     ws.workspace.note_done(&server, now, Went::Wrong, words.clone());
@@ -596,7 +647,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
         }
         LockAnswer::Opened { of, ports, came } => return opened(ws, &of, &ports, came),
     }
-    Next::save()
+    next
 }
 
 #[cfg(test)]

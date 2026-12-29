@@ -1753,6 +1753,7 @@ azworkspace-lock-ssh = { $port }, SSH: immer offen
 azworkspace-lock-usual-web = Websites
 azworkspace-lock-usual-mail = Mail
 azworkspace-lock-effect = Alle anderen Ports werden geschlossen. Anmelden geht nur noch mit Schlüssel. Sicherheitsupdates werden von selbst installiert.
+azworkspace-lock-then-mail = Danach wird der Mailserver installiert, und seine Ports werden geöffnet.
 azworkspace-lock-other-firewall = Dort läuft auch { $name } und kann diese Ports geschlossen halten.
 azworkspace-lock-yes = Absichern
 azworkspace-lock-working = { $server } wird abgesichert. Das kann einige Minuten dauern.

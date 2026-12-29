@@ -372,6 +372,15 @@ fn what_it_needs(ws: &Ws, server: &str) -> Words {
     Words::new(if is_ready { "azworkspace-fix-needs-domain" } else { "azworkspace-fix-needs-key" })
 }
 
+/// Installs the mail server on `server`. One that is not locked down is locked down first, and the install goes on after that.
+pub(crate) fn install_mail(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
+    let job = ws_jobs::install_job(ws, server);
+    match ws_orders::lock_noted(ws, server) {
+        Lock::Open if job.is_some() => ws_orders::before_mail(ws, server.to_string(), out),
+        Lock::Open | Lock::Down { .. } => start_or_say(ws, "azworkspace-busy-install", server, job, out),
+    }
+}
+
 /// Starts `job` on `server`, or says what the server needs first: no button does nothing in silence.
 fn start_or_say(ws: &mut Ws, words: &str, server: &str, job: Option<WsJob>, out: &mut Vec<Effect>) {
     match job {
@@ -548,8 +557,11 @@ fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
         ask_password_once(ws, server);
         return;
     }
+    if fix == Fix::InstallAgain {
+        install_mail(ws, server, out);
+        return;
+    }
     let (job, busy) = match fix {
-        Fix::InstallAgain => (ws_jobs::install_job(ws, server), "azworkspace-busy-install"),
         Fix::OpenPorts => {
             let job = match ws_orders::lock_noted(ws, server) {
                 Lock::Down { .. } => ws_orders::open_for(ws, server, ports::mail()),
@@ -1364,11 +1376,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::InstallNow => {
             let server = ws.workspace.onboarding.server.clone().or_else(|| ws.server_open.clone());
-            match server.as_deref().and_then(|id| ws_jobs::install_job(ws, id)) {
-                Some(job) => {
-                    // the steps start again from what the server says
-                    work(ws, "azworkspace-busy-install", job, &mut out);
-                }
+            match server.filter(|id| ws_jobs::install_job(ws, id).is_some()) {
+                // the steps start again from what the server says
+                Some(id) => install_mail(ws, &id, &mut out),
                 None => ws.notice = Some(Words::new("azworkspace-ob-install-needs-server")),
             }
         }

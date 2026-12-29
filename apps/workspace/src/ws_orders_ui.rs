@@ -18,7 +18,7 @@ use crate::{
     ws_actions::Act,
     ws_key_work::KeyAct,
     ws_look::{button, controls, danger, muted, plain, primary, say},
-    ws_orders::{LockAct, Step},
+    ws_orders::{LockAct, Step, Then},
     ws_runners_ui::switch,
     ws_sshkeys::SshAct,
 };
@@ -54,8 +54,16 @@ fn row_text(row: &Row) -> String {
     }
 }
 
+/// What starts by itself after the lock down.
+fn after(then: Then) -> Option<Dom> {
+    match then {
+        Then::Nothing => None,
+        Then::Mail => Some(plain(&t("azworkspace-lock-then-mail")).with_id("workspace-lock-then")),
+    }
+}
+
 /// The lines to tick, and what the button does with the rest.
-fn choose(app: &RefAny, server: &Server, rows: &[Row], program: &ProgramThere, others: &[OtherFirewall]) -> Vec<Dom> {
+fn choose(app: &RefAny, server: &Server, rows: &[Row], program: &ProgramThere, others: &[OtherFirewall], then: Then) -> Vec<Dom> {
     let mut lines = vec![plain(&t_args("azworkspace-lock-choose", &host(server))), muted(&t_args("azworkspace-lock-ssh", &[("port", Arg::from(server.port.to_string()))]))];
     for (i, row) in rows.iter().enumerate() {
         let is_open = match row.stays {
@@ -65,6 +73,7 @@ fn choose(app: &RefAny, server: &Server, rows: &[Row], program: &ProgramThere, o
         lines.push(switch(app, &format!("workspace-lock-port-{i}"), &row_text(row), is_open, act(LockAct::Turn(row.port)), true));
     }
     lines.push(plain(&t("azworkspace-lock-effect")));
+    lines.extend(after(then));
     match program {
         ProgramThere::Newest => {}
         ProgramThere::Old { says, why } => lines.push(muted(&format!("{} {}", say(says), say(why))).with_id("workspace-lock-old-program")),
@@ -78,13 +87,17 @@ fn choose(app: &RefAny, server: &Server, rows: &[Row], program: &ProgramThere, o
 
 /// The sheet: its title and what stands in it.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, id: &str) -> (&'static str, Dom) {
-    let step = ws.ssh_ui.lock.as_ref().filter(|lock| lock.server == id).map(|lock| &lock.step);
-    let lines = match (ws.workspace.server(id), step) {
+    let lock = ws.ssh_ui.lock.as_ref().filter(|lock| lock.server == id);
+    let then = lock.map_or(Then::Nothing, |lock| lock.then);
+    let lines = match (ws.workspace.server(id), lock.map(|lock| &lock.step)) {
         (Some(server), Some(Step::MayBring)) => {
-            vec![plain(&t_args("azworkspace-lock-bring", &host(server))), controls(vec![cancel(app), primary(app, "azworkspace-button-next", "workspace-lock-bring-yes", act(LockAct::Bring(server.id.clone())))])]
+            let mut lines = vec![plain(&t_args("azworkspace-lock-bring", &host(server)))];
+            lines.extend(after(then));
+            lines.push(controls(vec![cancel(app), primary(app, "azworkspace-button-next", "workspace-lock-bring-yes", act(LockAct::Bring(server.id.clone())))]));
+            lines
         }
         (Some(server), Some(Step::Looking)) => vec![plain(&t_args("azworkspace-lock-looking", &host(server))), controls(vec![cancel(app)])],
-        (Some(server), Some(Step::Choose { rows, program, others })) => choose(app, server, rows, program, others),
+        (Some(server), Some(Step::Choose { rows, program, others })) => choose(app, server, rows, program, others, then),
         (Some(server), Some(Step::Locking)) => vec![plain(&t_args("azworkspace-lock-working", &host(server))), controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)])],
         (Some(server), Some(Step::Not(words))) => {
             vec![plain(&say(words)).with_id("workspace-lock-not"), controls(vec![cancel(app), primary(app, "azworkspace-try-again", "workspace-lock-again", act(LockAct::Ask(server.id.clone())))])]

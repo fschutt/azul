@@ -127,6 +127,48 @@ fn a_server_that_refuses_says_why_on_the_sheet_or_at_the_foot() {
 }
 
 #[test]
+fn the_install_that_was_pressed_first_follows_the_lock_down() {
+    let names = |next: &Next| next.jobs.iter().map(WsJob::name).collect::<Vec<_>>();
+    // the last press, and what follows it. `leave`: the person closes the sheet while the server is locked down
+    let down = |ws: &mut Ws, id: &str, leave: bool| {
+        let mut out = Vec::new();
+        reduce(ws, LockAct::Down(id.to_string()), &mut out);
+        let job = job(&mut out).expect("work starts");
+        if leave {
+            ws.sheet = Sheet::None;
+        }
+        names(&apply(ws, run(job)))
+    };
+    for leave in [false, true] {
+        let (mut ws, id) = window(Services::sample());
+        before_mail(&mut ws, id.clone(), &mut Vec::new());
+        assert_eq!(*step(&ws), Step::MayBring);
+        press(&mut ws, LockAct::Bring(id.clone()));
+        assert_eq!(down(&mut ws, &id, leave), ["install"]);
+    }
+
+    // a sheet that was left at the question is forgotten, and "Lock down" later installs nothing
+    let (mut ws, id) = window(Services::sample());
+    before_mail(&mut ws, id.clone(), &mut Vec::new());
+    ws.sheet = Sheet::None;
+    reduce(&mut ws, LockAct::Ask(id.clone()), &mut Vec::new());
+    press(&mut ws, LockAct::Bring(id.clone()));
+    assert_eq!(down(&mut ws, &id, false), Vec::<&str>::new());
+}
+
+/// "Try again" on the sheet goes on with what it was opened for.
+#[test]
+fn an_install_waits_until_the_server_is_locked_down() {
+    let words = Words::new("azworkspace-orders-busy").arg("host", "h");
+    let (mut ws, id) = window(Services { door: Arc::new(SampleDoor::refusing(words)), ..Services::sample() });
+    before_mail(&mut ws, id.clone(), &mut Vec::new());
+    press(&mut ws, LockAct::Bring(id.clone()));
+    assert!(matches!(step(&ws), Step::Not(_)));
+    reduce(&mut ws, LockAct::Ask(id.clone()), &mut Vec::new());
+    assert_eq!(ws.ssh_ui.lock, Some(LockUi { server: id, step: Step::MayBring, then: Then::Mail }));
+}
+
+#[test]
 fn a_program_that_comes_after_the_lock_down_gets_its_ports() {
     let web = BTreeSet::from([tcp(80), tcp(443)]);
     let (mut ws, id) = window(Services::sample());

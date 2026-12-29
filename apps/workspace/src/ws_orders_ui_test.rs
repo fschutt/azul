@@ -16,11 +16,15 @@ fn texts(dom: &Dom, out: &mut Vec<String>) {
 
 /// The sheet of the first server at this step, and every word on it.
 fn at(step: Step) -> (Dom, String) {
+    before(step, Then::Nothing)
+}
+
+fn before(step: Step, then: Then) -> (Dom, String) {
     let _words = crate::l10n::in_english();
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), admin_model::sample(), Limits::default(), Services::sample(), None);
     ws.workspace.servers[0].name = "web".to_string();
     let server = ws.workspace.servers[0].id.clone();
-    ws.ssh_ui.lock = Some(LockUi { server: server.clone(), step });
+    ws.ssh_ui.lock = Some(LockUi { server: server.clone(), step, then });
     let (title, dom) = sheet(&ws, &RefAny::new(()), &server);
     assert_eq!(title, "azworkspace-lock-title");
     let mut out = Vec::new();
@@ -44,6 +48,16 @@ fn the_sheet_names_what_closes_before_it_closes() {
     }
     for id in ["workspace-lock-port-0", "workspace-lock-port-3", "workspace-lock-old-program", "workspace-lock-other-firewall", "workspace-lock-down-yes"] {
         assert!(has_id(&dom, id), "{id}");
+    }
+}
+
+#[test]
+fn the_person_reads_before_the_yes_that_an_install_follows() {
+    let choose = || Step::Choose { rows: Vec::new(), program: ProgramThere::Newest, others: Vec::new() };
+    for step in [Step::MayBring, choose()] {
+        assert!(!has_id(&at(step.clone()).0, "workspace-lock-then"));
+        let (dom, words) = before(step, Then::Mail);
+        assert!(has_id(&dom, "workspace-lock-then") && words.contains("the mail server is installed"));
     }
 }
 
