@@ -62,6 +62,20 @@ pub fn sentence(all: &[Stopped]) -> Option<String> {
     Some(format!("Defender stopped {}", said.join(", ")))
 }
 
+/// Where a step failed.
+#[derive(Clone, Copy, Debug)]
+pub enum At<'a> {
+    /// In the folder of a job. Its files have names that the person knows, such as `work\build.exe`.
+    Job(&'a Path),
+    /// In the folder for files that come from another machine. They have no names of their own there.
+    Arrival(&'a Path),
+}
+
+/// What Windows says when a virus scanner holds a file back, at the end of the text of an error: `ERROR_VIRUS_INFECTED` and `ERROR_VIRUS_DELETED`.
+fn held_back(why: &str) -> bool {
+    why.contains("(os error 225)") || why.contains("(os error 226)")
+}
+
 /// The time from which on events count for a step.
 #[derive(Clone, Copy, Debug)]
 pub struct Since(std::time::Instant);
@@ -71,30 +85,55 @@ impl Since {
         Since(std::time::Instant::now())
     }
 
-    /// What Defender stopped below `folder` since then, as a sentence. When the event log cannot be read, that is said in the log of azci, and the step keeps
-    /// the error that it has.
-    pub fn said(self, folder: &Path) -> Option<String> {
+    /// What Defender stopped there since then, as a sentence. When the event log cannot be read, that is said in the log of azci, and the step keeps the
+    /// error that it has.
+    pub fn said(self, at: At<'_>) -> Option<String> {
         // a second more, since the event log has a clock of its own
         let ms = u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX).saturating_add(1000);
-        match events(ms) {
-            Ok(events) => {
-                let folder = folder.display().to_string();
-                let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder);
-                let mut all: Vec<Stopped> = Vec::new();
-                for one in events.iter().flat_map(|event| read(event, folder)) {
-                    if !all.contains(&one) {
-                        all.push(one);
-                    }
-                }
-                sentence(&all)
-            }
+        let events = match events(ms) {
+            Ok(events) => events,
             Err(why) => {
                 eprintln!("AzCI: whether Defender stopped something is not known: {why}");
-                None
+                return None;
             }
+        };
+        let (At::Job(folder) | At::Arrival(folder)) = at;
+        let folder = folder.display().to_string();
+        let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder);
+        let mut all: Vec<Stopped> = Vec::new();
+        for mut one in events.iter().flat_map(|event| read(event, folder)) {
+            match at {
+                At::Job(_) => {}
+                At::Arrival(_) => one.file = "a file that came from the other machine".to_string(),
+            }
+            if !all.contains(&one) {
+                all.push(one);
+            }
+        }
+        sentence(&all)
+    }
+
+    /// The reason of a step that failed: what Defender did when it was Defender, and else `why`. Windows gives the error a moment before Defender has
+    /// written down the name of the threat, so this waits up to [`FOR_THE_NAME`] for it.
+    pub fn instead_of(self, why: String, at: At<'_>) -> String {
+        let began = std::time::Instant::now();
+        loop {
+            if let Some(said) = self.said(at) {
+                return said;
+            }
+            if !held_back(&why) {
+                return why;
+            }
+            if began.elapsed() > FOR_THE_NAME {
+                return format!("the virus scanner of this machine stopped a file: {why}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
 }
+
+/// How long [`Since::instead_of`] waits.
+const FOR_THE_NAME: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Defender is a part of Windows.
 #[cfg(not(windows))]

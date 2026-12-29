@@ -21,7 +21,7 @@ use std::{
 
 use crate::{
     clock::now_ms,
-    defender::Since,
+    defender::{At, Since},
     disk_guard,
     exe_ask::{Ability, Ask, FileSays, Kind, No},
     exe_list,
@@ -184,7 +184,7 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
             FileSays::Library | FileSays::Other | FileSays::NoProgram => Err(format!("{} is no program that this machine starts", ask.program)),
         }
     })();
-    made.and_then(|()| runner::spawn_process(store, &job, VERB, &[], &job.log_path())).map_err(|why| runner::failed(&job, began.said(&job.dir).unwrap_or(why)))?;
+    made.and_then(|()| runner::spawn_process(store, &job, VERB, &[], &job.log_path())).map_err(|why| runner::failed(&job, began.instead_of(why, At::Job(&job.dir))))?;
     Ok(job)
 }
 
@@ -198,7 +198,10 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let printed_from = job.log_bytes();
     let began = Since::now();
     let (mut ended, mut changed) = run(store, job).unwrap_or_else(|why| (Ended::NotStarted(why), Vec::new()));
-    if let Some(stopped) = began.said(&job.dir) {
+    if let Ended::NotStarted(why) = ended {
+        ended = Ended::NotStarted(began.instead_of(why, At::Job(&job.dir)));
+    }
+    if let Some(stopped) = began.said(At::Job(&job.dir)) {
         eprintln!("AzCI: {stopped}");
         // the error that Windows gave for it says less. A program that ended by itself keeps its code
         ended = match ended {

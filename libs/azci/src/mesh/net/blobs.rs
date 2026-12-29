@@ -31,6 +31,7 @@ use super::{
     talk::{Ask, Said},
     util::{hex, plain_relative, s, unhex},
 };
+use crate::defender::{At, Since};
 
 /// Whether `id` is `sha384:` and 96 hex digits.
 pub fn valid_id(id: &str) -> bool {
@@ -789,6 +790,7 @@ async fn fetch_some(link: &Link, store: &BlobStore, wants: &[&Want], fetched: &m
 
 /// Fetches one carrier over a few streams at once and puts the files in it into the store. The ones that do not have their hash.
 async fn fetch_carrier(link: &Link, store: &BlobStore, carrier: Carrier, bytes: u64) -> Result<Vec<NotHere>, String> {
+    let began = Since::now();
     let file: Digest = unhex(&carrier.file, 48)?.try_into().map_err(|_| "a file without an id".to_string())?;
     let answer = link.ask_mesh(&files::ask_sheet(&file), files::MOST_SHEET, Duration::from_secs(FRAME_WAIT_S)).await.map_err(s)?;
     let sheet = files::sheet_in(&file, &answer).map_err(|why| format!("what a file of the other machine consists of: {why}"))?;
@@ -816,13 +818,16 @@ async fn fetch_carrier(link: &Link, store: &BlobStore, carrier: Carrier, bytes: 
     }
     let store = store.clone();
     tokio::task::spawn_blocking(move || {
-        if !getting.is_whole() {
-            getting.drop_part().map_err(|e| format!("what came of a file: {e}"))?;
-            return Err(trouble.unwrap_or_else(|| "the file did not come whole".to_string()));
-        }
-        // the store is a cache: a file that is gone after a power cut is fetched again
-        let (Finished::Safe | Finished::NotSafe(..)) = getting.finish().map_err(|e| format!("a file of the other machine: {e}"))?;
-        store.take_carrier(whole, &carrier.holds)
+        let taken = (|| {
+            if !getting.is_whole() {
+                getting.drop_part().map_err(|e| format!("what came of a file: {e}"))?;
+                return Err(trouble.unwrap_or_else(|| "the file did not come whole".to_string()));
+            }
+            // the store is a cache: a file that is gone after a power cut is fetched again
+            let (Finished::Safe | Finished::NotSafe(..)) = getting.finish().map_err(|e| format!("a file of the other machine: {e}"))?;
+            store.take_carrier(whole, &carrier.holds)
+        })();
+        taken.map_err(|why| began.instead_of(why, At::Arrival(&store.dir)))
     })
     .await
     .map_err(s)?

@@ -51,9 +51,17 @@ fn many_files_are_one_sentence() {
     assert_eq!(sentence(&[]), None);
 }
 
+#[test]
+fn two_errors_of_windows_come_from_a_virus_scanner() {
+    assert!(held_back(r"C:\x\a.part: Operation did not complete (os error 225)") && held_back("x (os error 226)"));
+    assert!(!held_back("x (os error 22)") && !held_back("225"));
+}
+
 /// The event log can be read, and for a folder that does not exist it has no entry.
 #[test]
 fn the_event_log_is_read() {
     events(3_600_000).unwrap();
-    assert_eq!(Since::now().said(Path::new(r"C:\nobody\has\this")), None);
+    let at = At::Job(Path::new(r"C:\nobody\has\this"));
+    assert_eq!(Since::now().said(at), None);
+    assert_eq!(Since::now().instead_of("no room".to_string(), at), "no room");
 }
