@@ -1357,8 +1357,8 @@ mod tests {
 
     use super::*;
 
-    fn block(id: i64, key: &BoxKey) -> Block {
-        Block {
+    fn block(id: i64, key: &BoxKey) -> Signed<Block> {
+        Signed::for_test(Block {
             id,
             name: format!("b{id}"),
             endpoint: format!("https://b{id}.s3-trial.azlin.io"),
@@ -1367,7 +1367,7 @@ mod tests {
             m: 0,
             created_at: 0,
             backend: "local".into(),
-        }
+        })
     }
 
     fn text(v: &Value) -> String {
@@ -1563,8 +1563,8 @@ mod tests {
         assert!(late[0].due, "60 of 90 days are over");
     }
 
-    fn node_row(id: i64, name: &str) -> azlin_proto::control::Node {
-        azlin_proto::control::Node {
+    fn node_row(id: i64, name: &str) -> Signed<azlin_proto::control::Node> {
+        Signed::for_test(azlin_proto::control::Node {
             id,
             block_id: 1,
             slot: 0,
@@ -1581,7 +1581,7 @@ mod tests {
             site: None,
             profile: None,
             datacenter: None,
-        }
+        })
     }
 
     #[test]
@@ -1593,9 +1593,11 @@ mod tests {
         let (k1, k2, k3) = (BoxKey::generate(), BoxKey::generate(), BoxKey::generate());
         let blocks = vec![block(1, &k1), block(2, &k2), block(3, &k3)];
         // b1's two nodes serve their own for two months, n3 of b2 has none yet, b3 has no node
-        let mut nodes = vec![node_row(1, "n1"), node_row(2, "n2"), node_row(3, "n3")];
-        nodes[2].block_id = 2;
-        let nodes: Vec<Signed<Node>> = nodes.into_iter().map(Signed::for_test).collect();
+        let third = Node {
+            block_id: 2,
+            ..(*node_row(3, "n3")).clone()
+        };
+        let nodes = vec![node_row(1, "n1"), node_row(2, "n2"), Signed::for_test(third)];
         let certs = vec![(1, now + 60 * day), (2, now + 60 * day)];
         let own = node_states(&nodes, &certs, &[], now);
         let served = served_by_own(&own, &domains, domain, now);

@@ -136,8 +136,7 @@ fn rf31_flash_of_a_cancelled_run_starts_nothing() {
         &Walls::of(Labelled::Stop, &claim, Vec::new(), Vec::new()),
         "",
         &[],
-        None,
-        true,
+        Answer::Nobody,
         false,
     )
     .expect_err("a cancelled run");

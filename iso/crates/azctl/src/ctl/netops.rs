@@ -337,7 +337,7 @@ pub fn vswitch_steps(
     let mut out = Vec::new();
     match vlan {
         Some((vlan_id, mtu)) => {
-            let on: Vec<(&Node, String)> = nodes
+            let on: Vec<(&Signed<Node>, String)> = nodes
                 .iter()
                 .filter_map(|n| addr_of(n.id).map(|a| (n, a)))
                 .collect();
@@ -823,8 +823,8 @@ mod tests {
     use super::*;
     use azlin_proto::admin_doc::DnsStatus;
 
-    fn node(id: i64) -> Node {
-        Node {
+    fn node(id: i64) -> Signed<Node> {
+        Signed::for_test(Node {
             id,
             block_id: 1,
             slot: id as u32,
@@ -841,7 +841,7 @@ mod tests {
             site: None,
             profile: None,
             datacenter: None,
-        }
+        })
     }
 
     #[test]

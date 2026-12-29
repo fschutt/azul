@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn c1_ts8_enable_refuses_without_a_provider_and_tells_no_client() {
         with_ctl(|cfg, ctl| async move {
-            let e = enable(&cfg, "trial", &ctl, false)
+            let e = enable(&cfg, "trial", &ctl, false, false)
                 .await
                 .expect_err("no DNS provider for the failover domain");
             assert_eq!(out::kind_of(&e), out::NOT_CONFIGURED, "{e:#}");

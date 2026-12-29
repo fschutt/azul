@@ -83,8 +83,8 @@ fn checking_a_result_wraps_only_its_error() {
 
 // ---- C1: node replace plans first and removes the old node only when the new one can come -------------
 
-fn node(id: i64, block_id: i64, slot: u32, name: &str) -> azlin_proto::control::Node {
-    azlin_proto::control::Node {
+fn node(id: i64, block_id: i64, slot: u32, name: &str) -> super::signed::Signed<azlin_proto::control::Node> {
+    super::signed::Signed::for_test(azlin_proto::control::Node {
         id,
         block_id,
         slot,
@@ -101,7 +101,7 @@ fn node(id: i64, block_id: i64, slot: u32, name: &str) -> azlin_proto::control::
         site: None,
         profile: None,
         datacenter: None,
-    }
+    })
 }
 
 #[test]
@@ -1360,7 +1360,7 @@ fn every_certificate_row_azctl_writes_is_signed_at_its_next_version() {
     };
     let m = MasterKey::generate(2);
     let k = BoxKey::generate();
-    let block = azlin_proto::control::Block {
+    let block = super::signed::Signed::for_test(azlin_proto::control::Block {
         id: 1,
         name: "b1".into(),
         endpoint: String::new(),
@@ -1369,7 +1369,7 @@ fn every_certificate_row_azctl_writes_is_signed_at_its_next_version() {
         m: 1,
         created_at: 0,
         backend: "local".into(),
-    };
+    });
     let mut versions = std::collections::BTreeMap::new();
     versions.insert((1i64, String::new()), 5_000i64);
     let signer = super::cert::CertSigner {
@@ -1622,11 +1622,11 @@ fn block_km(k: u32, m: u32) -> azlin_proto::control::Block {
 }
 
 /// Server `id` of block 1 at `slot`, in datacenter `dc` (none: not recorded).
-fn at(id: i64, slot: u32, dc: Option<&str>) -> azlin_proto::control::Node {
-    azlin_proto::control::Node {
+fn at(id: i64, slot: u32, dc: Option<&str>) -> super::signed::Signed<azlin_proto::control::Node> {
+    super::signed::Signed::for_test(azlin_proto::control::Node {
         datacenter: dc.map(String::from),
-        ..node(id, 1, slot, &format!("n{id}"))
-    }
+        ..(*node(id, 1, slot, &format!("n{id}"))).clone()
+    })
 }
 
 /// A cluster is a 1+0 block with one slot that further servers join past. `block placement` printed

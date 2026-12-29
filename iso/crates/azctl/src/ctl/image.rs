@@ -1182,7 +1182,7 @@ pub async fn activate(
                 .as_ref()
                 .is_some_and(|p| m.profiles.iter().any(|c| &c.slug == p))
         })
-        .map(|n| n.name)
+        .map(|n| n.name.clone())
         .collect();
     a.details = json!({ "image_slug": image_slug, "version": version, "channel": m.channel.as_str(), "state": state, "servers": servers });
     a.steps.push(match m.channel {
@@ -1815,7 +1815,7 @@ pub async fn retire(
         .nodes(None)
         .await?
         .into_iter()
-        .filter_map(|n| n.desired_release)
+        .filter_map(|n| n.desired_release.clone())
         .collect();
     if wanted.iter().any(|w| w == version) {
         return Err(out::err(
@@ -1872,7 +1872,7 @@ pub async fn gc(ctl: &Ctl, apply: bool) -> anyhow::Result<Action> {
         ctl.nodes(None)
             .await?
             .into_iter()
-            .filter_map(|n| n.desired_release),
+            .filter_map(|n| n.desired_release.clone()),
     );
     let plan = gc_plan(&images, &in_use);
     for (target, version) in &plan {

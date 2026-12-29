@@ -866,6 +866,33 @@ async fn raw_drive(ctl: &Ctl, id: &str, bucket: &str, status: &str, period_until
     .await;
 }
 
+/// The same row as the token server writes it: with the MAC of `master`, at version 1.
+async fn drive_of(
+    ctl: &Ctl,
+    master: &MasterKey,
+    id: &str,
+    bucket: &str,
+    status: &str,
+    period_until: i64,
+) {
+    raw_drive(ctl, id, bucket, status, period_until).await;
+    let rows = ctl
+        .client
+        .query(
+            &format!("select * from drives where id = '{id}'"),
+            vec![],
+        )
+        .await
+        .unwrap();
+    let fields = rowsig::DriveRow::of(&rows.first().unwrap()).unwrap().fields;
+    let mac = rowsig::row_mac(master, &rowsig::drive_msg(&fields, 1));
+    exec(
+        ctl,
+        &format!("update drives set version = 1, mac = '{mac}' where id = '{id}'"),
+    )
+    .await;
+}
+
 /// `d_x`'s row as the database holds it.
 async fn drive_row(ctl: &Ctl) -> rowsig::DriveRow {
     let rows = ctl
@@ -876,8 +903,8 @@ async fn drive_row(ctl: &Ctl) -> rowsig::DriveRow {
     rowsig::DriveRow::of(&rows.first().unwrap()).unwrap()
 }
 
-/// WO-1: `secrets anchor` (a signing run) MACs the drives' entitlement. The rows from before the
-/// MACs are adopted on the first run (version 1), and once every drive row carries a valid MAC the
+/// WO-1: `secrets anchor` (a signing run) checks the MACs of the drives' entitlement. A row
+/// without one is somebody else's and stays as it is; once every drive row carries a valid MAC the
 /// run sets the rollout's knob: from then on a drive row without one is refused by the token
 /// server. A run that finds a row a writer changed after it was MAC'd leaves it as it is - never
 /// MACs it again, which would make the forgery genuine - and does not set the knob.
@@ -887,7 +914,7 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
         bucket(&ctl).await;
         let m = master();
         let held = vec![m.clone()];
-        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
+        drive_of(&ctl, &m, "d_x", "d-x", "active", 9_000_000_000).await;
         raw_drive(&ctl, "d_y", "d-y", "read_only", 1).await;
         let required = || async {
             rowsig::drive_mac_required(&ctl.client, rowsig::DriveMacs::knob_only(&held))
@@ -895,11 +922,14 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
                 .unwrap()
         };
         assert!(!required().await, "not required before the run");
-        let out = ctl.sign_rows(&held, &m, true).await.unwrap();
-        assert_eq!(
-            out.token_rows.adopted, 2,
-            "both drive rows adopted: {out:?}"
-        );
+        // somebody wrote d_y without a MAC: no run vouches for it, and the knob waits
+        let out = ctl.sign_rows(&held, &m).await.unwrap();
+        assert_eq!(out.token_rows.adopted, 0, "{out:?}");
+        assert!(!out.token_rows.drives_ready, "{out:?}");
+        assert!(!required().await, "one row still carries no MAC");
+        exec(&ctl, "delete from drives where id = 'd_y'").await;
+        drive_of(&ctl, &m, "d_y", "d-y", "read_only", 1).await;
+        let out = ctl.sign_rows(&held, &m).await.unwrap();
         assert!(out.token_rows.drives_ready, "{out:?}");
         assert!(
             required().await,
@@ -922,7 +952,7 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
             ),
         )
         .await;
-        let out = ctl.sign_rows(&held, &m, false).await.unwrap();
+        let out = ctl.sign_rows(&held, &m).await.unwrap();
         assert_eq!(
             (
                 out.token_rows.drives,
@@ -952,13 +982,10 @@ fn wo_1_a_rotation_macs_the_drive_rows_again() {
     with_db(|ctl| async move {
         bucket(&ctl).await;
         let old = master();
-        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
-        ctl.sign_rows(std::slice::from_ref(&old), &old, true)
-            .await
-            .unwrap();
+        drive_of(&ctl, &old, "d_x", "d-x", "active", 9_000_000_000).await;
         let next = MasterKey::new(1, [4; 32]);
         let held = vec![next.clone(), old.clone()];
-        let out = ctl.sign_rows(&held, &next, false).await.unwrap();
+        let out = ctl.sign_rows(&held, &next).await.unwrap();
         assert_eq!(out.token_rows.drives, 1, "{out:?}");
         let row = drive_row(&ctl).await;
         assert_eq!(
@@ -979,10 +1006,7 @@ fn wo_1_the_operators_lift_keeps_the_unpaid_hold_when_the_drives_record_was_chan
     with_db(|ctl| async move {
         bucket(&ctl).await;
         let m = master();
-        raw_drive(&ctl, "d_x", "d-x", "read_only", 1).await;
-        ctl.sign_rows(std::slice::from_ref(&m), &m, true)
-            .await
-            .unwrap();
+        drive_of(&ctl, &m, "d_x", "d-x", "read_only", 1).await;
         ctl.bucket_set("d-x", Some(true), None, None, None)
             .await
             .unwrap();
@@ -1048,10 +1072,7 @@ fn wo_1_the_archive_s_facts_are_refused_for_a_record_a_writer_changed() {
     with_db(|ctl| async move {
         bucket(&ctl).await;
         let m = master();
-        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
-        ctl.sign_rows(std::slice::from_ref(&m), &m, true)
-            .await
-            .unwrap();
+        drive_of(&ctl, &m, "d_x", "d-x", "active", 9_000_000_000).await;
         let facts = super::super::archive::facts(&ctl, "d_x").await.unwrap();
         assert_eq!(facts.status, "active", "the control");
         exec(
@@ -1652,8 +1673,8 @@ async fn two_blocks_with_a_bucket(
     ctl: &Ctl,
     one_cluster: bool,
 ) -> (
-    azlin_proto::control::Block,
-    azlin_proto::control::Block,
+    super::super::signed::Signed<azlin_proto::control::Block>,
+    super::super::signed::Signed<azlin_proto::control::Block>,
     MockS3,
     MockS3,
 ) {

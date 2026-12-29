@@ -199,7 +199,7 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
 
 /// A block `b1` with one node `n1` and the bucket `bk1`, in a trial database whose token master is
 /// `master` (the keychain holds it).
-async fn one_block(ctl: &Ctl) -> (Block, BoxKey, Node, Bucket) {
+async fn one_block(ctl: &Ctl) -> (Signed<Block>, BoxKey, Signed<Node>, Bucket) {
     ctl.apply_schema().await.unwrap();
     let (block, key) = ctl
         .block_create("b1", "http://b1.test", 2, 1, "local")

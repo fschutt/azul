@@ -1568,7 +1568,7 @@ mod tests {
     /// stops it before a row changes.
     #[test]
     fn every_target_node_needs_an_active_image_covering_its_profile() {
-        let node = |name: &str, profile: Option<&str>| Signed::for_test(azlin_proto::control::Node {
+        let node = |name: &str, profile: Option<&str>| crate::ctl::signed::Signed::for_test(azlin_proto::control::Node {
             id: 1,
             block_id: 1,
             slot: 0,

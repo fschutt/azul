@@ -370,7 +370,7 @@ pub async fn object(
     let placer = Placer::new(&m);
     // any server of the block holds the metadata; the first that knows the object answers
     let mut errors = Vec::new();
-    let mut known: Option<(&Node, PgObjectDoc)> = None;
+    let mut known: Option<(&Signed<Node>, PgObjectDoc)> = None;
     for n in &nodes {
         let body = json!({ "bucket": bucket, "key": key });
         // a node that does not know the object answers 404 with why: that comes back as Err

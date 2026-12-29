@@ -686,7 +686,7 @@ async fn cluster_block(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Op
         .await?
         .into_iter()
         .find(|b| b.id == block_id)
-        .map(|b| b.name))
+        .map(|b| b.name.clone()))
 }
 
 /// A server's newest hardware report, verified with its node key, and its serials unsealed.

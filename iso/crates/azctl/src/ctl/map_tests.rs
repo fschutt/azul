@@ -683,8 +683,8 @@ fn confirm_takes_a_vm_s_virtual_disks_and_refuses_the_same_disk_on_hardware() {
     assert_eq!(vm.added.len(), 1, "{:?}", vm.refused);
 }
 
-fn lost_node() -> azlin_proto::control::Node {
-    azlin_proto::control::Node {
+fn lost_node() -> super::signed::Signed<azlin_proto::control::Node> {
+    super::signed::Signed::for_test(azlin_proto::control::Node {
         id: 7,
         block_id: 3,
         slot: 0,
@@ -701,7 +701,7 @@ fn lost_node() -> azlin_proto::control::Node {
         site: Some("ams1".into()),
         profile: None,
         datacenter: None,
-    }
+    })
 }
 
 /// `server add --replace s1` (any provider): the replacement takes the lost node's block and slot,

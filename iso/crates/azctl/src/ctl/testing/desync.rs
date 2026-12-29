@@ -47,6 +47,7 @@ use azlin_proto::node_toml::{Dev, NodeToml, Ports};
 use azlin_proto::units::{ByteSize, Days, Secs};
 
 use crate::ctl::control::{mint_jwt, mint_node_jwt, Ctl};
+use crate::ctl::signed::Signed;
 use crate::localdb::{serve_answers, Answer, CutPlan, Standin, DATA_FILE};
 
 /// The seeded generator of a fault plan (splitmix64): one number per run, no state beyond it.
@@ -296,7 +297,7 @@ where
 pub(crate) struct Cluster {
     pub(crate) ctl: Ctl,
     pub(crate) master: MasterKey,
-    pub(crate) block: Block,
+    pub(crate) block: Signed<Block>,
     pub(crate) toml: NodeToml,
     /// The long-lived key AzCtl made for bucket `bk1`: its id and its secret.
     pub(crate) key_id: String,

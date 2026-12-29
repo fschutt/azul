@@ -508,7 +508,7 @@ pub async fn burnin_states(ctl: &Ctl, d: &Draft) -> anyhow::Result<Vec<(DiskId, 
         .nodes(None)
         .await?
         .into_iter()
-        .map(|n| (n.id, (n.name, n.sign_pubkey)))
+        .map(|n| (n.id, (n.name.clone(), n.sign_pubkey.clone())))
         .collect();
     let raw = ctl
         .rows(

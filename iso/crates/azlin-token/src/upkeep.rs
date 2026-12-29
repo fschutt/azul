@@ -1369,7 +1369,7 @@ mod tests {
         ]);
         let api = Platform::new(MINTED, 200);
         let now = 1_791_590_400;
-        let done = ready(renew_node_tokens(&db, &api, &platform(), Some(&[m]), now)).unwrap();
+        let done = ready(renew_node_tokens(&db, &api, &platform(), &[m], now)).unwrap();
         assert_eq!(done.renewed, vec![1]);
         assert_eq!(done.refused, vec![2], "the planted row gets nothing");
         assert_eq!(api.asked.lock().unwrap().len(), 1, "one mint, for node 1");
@@ -1452,7 +1452,7 @@ mod tests {
         ]);
         let api = Platform::new(MINTED, 200);
         let now = 1_791_590_400;
-        let done = ready(renew_node_tokens(&db, &api, &platform(), Some(&[m]), now)).unwrap();
+        let done = ready(renew_node_tokens(&db, &api, &platform(), &[m], now)).unwrap();
         assert_eq!(done.renewed, vec![2], "node 2 renewed after node 1 failed");
         assert_eq!(done.failed.len(), 1, "{:?}", done.failed);
         assert_eq!(done.failed[0].0, 1);

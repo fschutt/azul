@@ -20,7 +20,13 @@ use azlin_proto::raft::{QuotaCheck, RaftRequest};
 
 use super::*;
 
-async fn add(ctl: &Ctl, block: &Block, key: &BoxKey, slot: u32, name: &str) -> (Node, NodeToml) {
+async fn add(
+    ctl: &Ctl,
+    block: &Signed<Block>,
+    key: &BoxKey,
+    slot: u32,
+    name: &str,
+) -> (Signed<Node>, NodeToml) {
     ctl.node_add(
         block,
         key,

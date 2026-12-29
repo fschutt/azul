@@ -147,7 +147,11 @@ async fn count(ctl: &Ctl, table: &str) -> i64 {
 }
 
 /// `node add` of `n1` into slot 0 of `block`, as the node tests of rf5 call it.
-async fn add_n1(ctl: &Ctl, block: &Block, key: &BoxKey) -> anyhow::Result<(Node, NodeToml)> {
+async fn add_n1(
+    ctl: &Ctl,
+    block: &Signed<Block>,
+    key: &BoxKey,
+) -> anyhow::Result<(Signed<Node>, NodeToml)> {
     ctl.node_add(
         block,
         key,
@@ -167,7 +171,7 @@ async fn add_n1(ctl: &Ctl, block: &Block, key: &BoxKey) -> anyhow::Result<(Node,
 }
 
 /// The row a `node add` that stopped after its row left: its seed kept, its row in.
-async fn stopped_node_add(ctl: &Ctl, store: &Counting, block: &Block) -> Seed {
+async fn stopped_node_add(ctl: &Ctl, store: &Counting, block: &Signed<Block>) -> Seed {
     let seed = Seed::generate();
     let (sign_pub, box_pub) = seed.public_keys();
     store

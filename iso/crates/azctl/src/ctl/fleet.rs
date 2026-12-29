@@ -498,7 +498,7 @@ pub async fn token_renew(
         .nodes(None)
         .await?
         .into_iter()
-        .map(|n| (n.id, n.box_pubkey))
+        .map(|n| (n.id, n.box_pubkey.clone()))
         .collect();
     let newest: Vec<(i64, i64)> = ctl
         .rows(
@@ -2112,7 +2112,7 @@ async fn provision_steps(
         .await?
         .into_iter()
         .filter(|n| n.id != node.id)
-        .filter_map(|n| n.ipv4)
+        .filter_map(|n| n.ipv4.clone())
         .collect();
     toml.firewall = provision_firewall(env, env_cfg.node_firewall_on(), &env_cfg.admin_from, peers)
         .map_err(|e| anyhow::anyhow!(e))?;

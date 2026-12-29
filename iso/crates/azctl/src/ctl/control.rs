@@ -9,7 +9,7 @@ use azlin_proto::control::*;
 use azlin_proto::creds::{self, KeyRights, Perms};
 use azlin_proto::hrana::{Check, JwtClaims, Row, Stmt, Tx, TxError, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
-use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey, Pin};
+use azlin_proto::master::{self, AccessKeyFields, GenerationRow, MasterKey, Pin};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::rowsig;
@@ -691,6 +691,18 @@ impl Ctl {
         epochs: &[u32],
         replace: bool,
     ) -> anyhow::Result<Vec<Stmt>> {
+        Self::sealed_for(block.id, &block.box_pubkey, master, epochs, replace)
+    }
+
+    /// The statements of [`Ctl::seal_statements`] for the key `box_pubkey`: the one of a block's
+    /// checked row, or the new one a rekey has just made here and signs in the same transaction.
+    fn sealed_for(
+        block_id: i64,
+        box_pubkey: &str,
+        master: &MasterKey,
+        epochs: &[u32],
+        replace: bool,
+    ) -> anyhow::Result<Vec<Stmt>> {
         let verb = if replace {
             "insert or replace"
         } else {
@@ -700,12 +712,11 @@ impl Ctl {
             "{verb} into block_secrets(block_id, epoch, sealed, not_before, not_after, sig) \
              values(?,?,?,?,?,?)"
         );
-        let id = block.id as u32;
+        let id = block_id as u32;
         let mut out = Vec::new();
         for &epoch in epochs {
             // the row as the token server's upkeep builds it too (RCONTROL17 RC22)
-            let row =
-                azlin_proto::master::BlockSecretRow::new(master, id, &block.box_pubkey, epoch)?;
+            let row = master::BlockSecretRow::new(master, id, box_pubkey, epoch)?;
             out.push(Stmt::new(sql.clone(), row.args()));
         }
         Ok(out)
@@ -1046,7 +1057,7 @@ impl Ctl {
             done.nodes += 1;
         }
         let epochs = Self::sealed_epochs();
-        stmts.extend(self.seal_statements(&row, master, &epochs, true)?);
+        stmts.extend(Self::sealed_for(block.id, &pubkey, master, &epochs, true)?);
         done.epochs = epochs.len();
         let active = self
             .client

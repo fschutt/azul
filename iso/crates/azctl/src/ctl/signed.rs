@@ -57,6 +57,13 @@ impl<T> std::ops::Deref for Signed<T> {
     }
 }
 
+/// For the functions of `azlin_proto` that only read rows, whoever checked them.
+impl<T> std::borrow::Borrow<T> for Signed<T> {
+    fn borrow(&self) -> &T {
+        &self.row
+    }
+}
+
 impl<T: serde::Serialize> serde::Serialize for Signed<T> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         self.row.serialize(s)

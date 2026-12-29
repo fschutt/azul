@@ -483,7 +483,7 @@ pub async fn drain_held(
     };
     // the best block outside the site: its own blocks are left out by id, whether or not the site
     // is marked draining yet
-    let mut plan: Vec<(Bucket, Block)> = Vec::new();
+    let mut plan: Vec<(Bucket, Signed<Block>)> = Vec::new();
     let mut no_destination: Vec<String> = Vec::new();
     for p in &here {
         for b in buckets

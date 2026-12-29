@@ -84,7 +84,7 @@ fn says(n: &Node, status: Result<azlin_proto::admin_doc::NodeAdminStatus, String
 }
 
 /// The work left, from the rows, the keychain and what each node said.
-fn left(nodes: Vec<(Node, Says)>, blocks: Vec<Signed<Block>>, own: Vec<&'static str>) -> Left {
+fn left(nodes: Vec<(Signed<Node>, Says)>, blocks: Vec<Signed<Block>>, own: Vec<&'static str>) -> Left {
     let mut l = Left {
         blocks: blocks
             .into_iter()

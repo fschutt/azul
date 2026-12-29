@@ -476,7 +476,10 @@ mod tests {
             datacenter: None,
             profile: None,
         };
-        let nodes = vec![node(1, "n1"), node(12, "n12")];
+        let nodes = vec![
+            Signed::for_test(node(1, "n1")),
+            Signed::for_test(node(12, "n12")),
+        ];
         assert_eq!(resolve_node(&nodes, "n12").map(|n| n.id), Some(12));
         assert_eq!(resolve_node(&nodes, "1").map(|n| n.id), Some(1));
         assert_eq!(resolve_node(&nodes, "n3").map(|n| n.id), None);
