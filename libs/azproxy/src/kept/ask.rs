@@ -100,6 +100,8 @@ pub struct Ask<'a> {
     pub cookie: &'a str,
     /// The page the visitor came from: the numbers of the site keep its host at most, no answer differs by it.
     pub referrer: &'a str,
+    /// Whether a browser fetches the script of a service worker.
+    pub service_worker: bool,
     /// Whether the client keeps the connection for the next request.
     pub keep_alive: bool,
 }
@@ -190,6 +192,10 @@ impl<'a> Ask<'a> {
                 11 => !name.eq_ignore_ascii_case("azl-version"),
                 13 if name.eq_ignore_ascii_case("if-none-match") => once(&mut ask.if_none_match),
                 13 => !name.eq_ignore_ascii_case("authorization"),
+                14 if name.eq_ignore_ascii_case("service-worker") => {
+                    ask.service_worker = true;
+                    true
+                }
                 14 => !name.eq_ignore_ascii_case("content-length"),
                 15 if name.eq_ignore_ascii_case("accept-encoding") => once(&mut ask.accept_encoding),
                 15 if name.eq_ignore_ascii_case("accept-language") => once(&mut ask.accept_language),

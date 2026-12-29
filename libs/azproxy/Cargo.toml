@@ -126,6 +126,10 @@ azlin-tls-server = { path = "../tls-server", features = ["testing"] }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 azlin-storage = { path = "../storage", features = ["testing"] }
 
+# A page that takes little: the size of the buffer of its connection.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "net"] }
+
 [lib]
 name = "azproxy"
 path = "src/lib.rs"

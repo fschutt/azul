@@ -327,7 +327,13 @@ fn unbind_and_bind_leave_one_chain_in_the_audit_log() {
     let _ = relay.handle_http(b"{\"handle\":\"nothing\"}", &crate::relay::VisitorClaims::anonymous());
     relay.flush_audit();
     drop(held);
-    relay.flush_audit();
+    // The thread that looks after a database lets go of its relay when it has ended, and only then the last entry is written.
+    for _ in 0..1_000 {
+        if crate::relay::audit::verify_all(&path).is_ok_and(|report| report.entries >= 4) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
     let report = crate::relay::audit::verify_all(&path).unwrap_or_else(|tamper| panic!("{tamper:?}"));
     assert!(report.entries >= 4, "{report:?}");
 }

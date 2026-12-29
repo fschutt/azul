@@ -97,8 +97,8 @@ pub static NEVER_A_PAGE: [&str; 18] =
 /// The cookies of this program and of the counting scripts that any site may load: no page is another one because of them, whatever else a site allows.
 /// A visitor with any other cookie may be logged in, and is answered by the app. The scripts that one app brings along have their cookies in
 /// `allow_cookies` of its template.
-pub static HARMLESS_COOKIES: [&str; 22] = [
-    "azp-bucket", "sbjs_*", "_ga*", "_gid", "_gat*", "_fbp", "_fbc", "_gcl_*", "_pk_*", "_hj*", "_uet*", "_clck", "_clsk", "__utm*", "__hstc", "__hssc", "__hssrc", "hubspotutk", "_ttp", "_pin_unauth", "__stripe_mid",
+pub static HARMLESS_COOKIES: [&str; 23] = [
+    "azp-bucket", "azp-clean", "sbjs_*", "_ga*", "_gid", "_gat*", "_fbp", "_fbc", "_gcl_*", "_pk_*", "_hj*", "_uet*", "_clck", "_clsk", "__utm*", "__hstc", "__hssc", "__hssrc", "hubspotutk", "_ttp", "_pin_unauth", "__stripe_mid",
     "__stripe_sid",
 ];
 

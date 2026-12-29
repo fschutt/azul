@@ -1680,16 +1680,16 @@ fn a_slow_upload_reaches_the_other_server_piece_by_piece() {
     start(&mut [&mut a, &mut b]);
     let mut stream = TcpStream::connect(a.addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    stream.write_all(format!("POST /save HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 8\r\n\r\n").as_bytes()).unwrap();
-    // The limits of the listener give a visitor 10 seconds for each part, and the other server 15 for each record.
-    for _ in 0..8 {
-        stream.write_all(b"q").unwrap();
-        thread::sleep(Duration::from_millis(2200));
+    stream.write_all(format!("POST /save HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 98304\r\n\r\n").as_bytes()).unwrap();
+    // The limits of the listener give a visitor 10 seconds and one more for each 8 KiB, and the other server 15 for each record.
+    for _ in 0..12 {
+        stream.write_all(&[b'q'; 8192]).unwrap();
+        thread::sleep(Duration::from_millis(1500));
     }
     let mut out = Vec::new();
     let _ = stream.read_to_end(&mut out);
     assert!(out.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&out));
-    assert!(b.seen()[0].contains("body=8"));
+    assert!(b.seen()[0].contains("body=98304 "));
 }
 
 #[test]

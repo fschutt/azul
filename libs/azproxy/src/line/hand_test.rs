@@ -92,6 +92,10 @@ fn a_page_that_never_reads_loses_the_stream_and_then_the_socket() {
     for id in 1..=8 {
         let mut sql = Sql::open(&mut page, id);
         sql.ask(&format!("CALL az_{}('a')", handle(3)));
+    }
+    // A system may hold more for one connection than all eight answers, if it is let.
+    rustix::net::sockopt::set_socket_recv_buffer_size(&page.stream, 4096).unwrap();
+    for id in 1..=8 {
         page.send(WINDOW, id, &100_000_000u32.to_be_bytes());
     }
     until("the socket is gone", || running.sites.line().sockets() == 1);
@@ -399,6 +403,16 @@ fn half_a_frame_and_a_silent_client_do_not_stay() {
     drop(silent);
     alive.raw(0x89, b"are you there");
     assert_eq!(alive.next(), Got::Pong(b"are you there".to_vec()));
+}
+
+/// The look at the sockets comes late here, as on a computer that stood still: whoever was not asked yet is asked, and not dropped.
+#[test]
+fn nobody_is_dropped_for_an_answer_before_he_was_asked() {
+    let quick = Times { ping: seconds(1), pong: Duration::from_millis(1), ..times() };
+    let running = Bed { most: Most { times: quick, ..Most::default() }, ..Bed::default() }.start();
+    let mut page = Page::new(&running, None);
+    assert_eq!(page.next(), Got::Ping);
+    assert_eq!(page.next(), Got::Gone);
 }
 
 #[test]

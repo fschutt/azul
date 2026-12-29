@@ -834,8 +834,12 @@ fn the_php_template_packages_and_a_folder_without_php_files_does_not() {
     write_template(dir.path(), "php");
     let out = out_dir.path().join("x.sdt");
     assert_eq!(run(dir.path(), &out).unwrap().kind, Kind::Wasix);
-    fs::remove_file(dir.path().join("app/index.php")).unwrap();
+    for name in ["app/index.php", "app/azrun-router.php"] {
+        fs::remove_file(dir.path().join(name)).unwrap();
+    }
     put(dir.path(), "app/readme.txt", "x");
+    let settings = fs::read_to_string(dir.path().join("azproxy.json")).unwrap();
+    put(dir.path(), "azproxy.json", &settings.replace(", \"/app/azrun-router.php\"", ""));
     fails(run(dir.path(), &out), "sdt-pack-file", "the folder after -t (/) holds no .php file");
 }
 
@@ -1153,7 +1157,7 @@ fn a_site_whose_php_runs_in_the_browser_gets_the_files_for_it_and_the_page_scrip
     assert!(made.warnings.contains(&"a word".to_string()));
     assert_eq!(entry_text(&out, &made, "files/_azl/rt/1/php.wasm").unwrap().len(), 1200);
     let (_, opened) = open(&out, &made);
-    assert_eq!(opened.meta.run.as_ref().unwrap().command, ["php", "-d", "auto_prepend_file=/app/_azl/prepend.php", "-S", "127.0.0.1:${PORT}", "-t", "/app"]);
+    assert_eq!(opened.meta.run.as_ref().unwrap().command, ["php", "-d", "auto_prepend_file=/app/_azl/prepend.php", "-S", "127.0.0.1:${PORT}", "-t", "/app", "/app/azrun-router.php"]);
     let page = entry_text(&out, &made, "files/about.html").unwrap();
     assert!(page.contains("azl-check.") && page.ends_with(&format!("{START_TAG}</head>")), "{page}");
     fails(ask(Some(&Runtime("/elsewhere/php.wasm"))), "sdt-pack-own-path", "/elsewhere/php.wasm is not below /_azl/");
@@ -1182,4 +1186,35 @@ fn a_folder_with_the_paths_of_the_proxy_is_refused() {
     put(dir.path(), "index.html", "x");
     put(dir.path(), "_azl/rt/x.js", "x");
     fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-statements", "_azl/rt/x.js: the path /_azl/ of a site belongs to the proxy");
+}
+
+/// The other settings files, the folder of a version control, and what an editor leaves of a source file. The sentence names the file, and an example
+/// of a settings file goes in without a word.
+#[test]
+fn settings_repositories_and_copies_of_source_files_are_refused_by_name() {
+    for (name, rule) in [
+        (".env.production", ".env.*"),
+        (".svn/entries", ".svn/"),
+        ("lib/db.php.bak", "a copy of a source file"),
+        ("lib/.db.php.swp", "a copy of a source file"),
+        ("server.key", "*.key"),
+        ("shop.p12", "*.p12"),
+    ] {
+        let dir = TempDir::new("sdt-pack");
+        let out_dir = TempDir::new("sdt-pack-out");
+        site(dir.path(), &minimal(""));
+        put(dir.path(), "index.html", "x");
+        put(dir.path(), ".env.example", "K=");
+        let out = out_dir.path().join("x.sdt");
+        run(dir.path(), &out).unwrap();
+        // The body of a key without its first line: what no text says of itself is judged by its name.
+        put(dir.path(), name, "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC");
+        let error = fails(run(dir.path(), &out_dir.path().join("y.sdt")), "sdt-secret-name", &format!("{name} looks like a secret (it matches "));
+        assert!(error.detail.contains(rule), "{error}");
+        // What holds no key is none, whatever its name says.
+        if name == "server.key" {
+            put(dir.path(), name, "PK\u{3}\u{4}a talk");
+            run(dir.path(), &out_dir.path().join("z.sdt")).unwrap();
+        }
+    }
 }

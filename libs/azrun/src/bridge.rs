@@ -5,9 +5,8 @@
 //!   them and nobody else does.
 //! - [`Link`] is the call side of the socket: announce a version, switch, stop, restart, ask for the state and the log.
 //! - [`relay`] passes one request of a visitor to the runner and the answer back. It sets the headers the app needs from what the
-//!   proxy knows (the address of the visitor, https or http, the host), removes what the visitor must not decide (`X-Forwarded-*`,
-//!   `Forwarded`, `X-Real-IP`, `Range`, the `If-*` headers except `If-None-Match` and `If-Modified-Since`, the cookies `azp-bucket`,
-//!   `azp-preview` and `azp-fresh`), streams the body (a chunked body is sent on in chunks, counted against the limit of the site), and shows
+//!   proxy knows (the address of the visitor, https or http, the host), removes what the visitor must not decide ([`crate::passes`], and the cookies `azp-bucket`,
+//!   `azp-clean`, `azp-preview` and `azp-fresh`), streams the body (a chunked body is sent on in chunks, counted against the limit of the site), and shows
 //!   the page of the site for an answer that the runner made itself (it carries `X-Azrun-Refusal`).
 
 use std::{
@@ -479,18 +478,6 @@ pub struct Relayed {
     pub whole: bool,
 }
 
-fn drop_from_request(name: &str) -> bool {
-    // PHP has one name for `X-Forwarded-For`, `X_Forwarded_For` and `X-Forwarded.For`.
-    let lower = name.to_ascii_lowercase().replace(|sign: char| !sign.is_ascii_alphanumeric(), "-");
-    ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "expect", "host", "cookie", "accept-encoding", "forwarded", "x-real-ip", "via", "range", "x-request-id"]
-        .contains(&lower.as_str())
-        || lower.starts_with("x-forwarded-")
-        || lower.starts_with("x-azrun-")
-        || lower.starts_with("x-azproxy-")
-        || (lower.starts_with("if-") && lower != "if-none-match" && lower != "if-modified-since")
-        || lower.starts_with("proxy-")
-}
-
 /// The Cookie header without the cookies of the proxy; `None` when none is left.
 fn clean_cookies(request: &Request) -> Option<String> {
     let kept: Vec<&str> = request
@@ -499,7 +486,7 @@ fn clean_cookies(request: &Request) -> Option<String> {
         .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
         .flat_map(|(_, value)| value.split(';'))
         .map(str::trim)
-        .filter(|cookie| !cookie.is_empty() && !["azp-bucket", "azp-preview", "azp-fresh"].contains(&cookie.split('=').next().unwrap_or("").trim()))
+        .filter(|cookie| !cookie.is_empty() && !["azp-bucket", "azp-clean", "azp-preview", "azp-fresh"].contains(&cookie.split('=').next().unwrap_or("").trim()))
         .collect();
     if kept.is_empty() {
         None
@@ -524,7 +511,7 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     let mut head = format!("{} {} HTTP/1.1\r\n", request.method, request.target);
     head.push_str(&format!("Host: {host}\r\n"));
     for (name, value) in &request.headers {
-        if !drop_from_request(name) && !value.contains(['\r', '\n', '\0']) {
+        if crate::passes::passes(name, request) && !value.contains(['\r', '\n', '\0']) {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
     }

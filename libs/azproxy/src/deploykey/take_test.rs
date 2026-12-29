@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::*;
 use crate::{
     deploykey::{
-        bed::{Bed, CLOSED, NOW, WIDER},
+        bed::{roomy, Bed, CLOSED, NOW, WIDER},
         list::{accept, sign, May, Yes},
         owner::{next, Change, Wish},
         ticket::Link,
@@ -90,7 +90,7 @@ fn a_key_does_what_it_may_and_nothing_after_its_end_or_its_stop() {
     refused(bed.upload(&ask, Do::Live, 2, CLOSED), "deploy-may-not");
     let short = bed.key_with(Wish { days: 1, ..Wish::new("short", May::Live) });
     let (path, late) = bed.package_at(&short, Do::Live, 2, &authored(CLOSED), NOW + 86_400);
-    let why = take_in(&bed.site, &Limits::default(), NOW + 86_400, &path, &late).unwrap_err();
+    let why = take_in(&bed.site, &roomy(), NOW + 86_400, &path, &late).unwrap_err();
     assert!(why.message.contains("deploy-ended"), "{}", why.message);
     let stopped = bed.key("stopped", May::Live);
     bed.change(&Change::Stop("stopped".to_string()), NOW).unwrap();
@@ -105,7 +105,7 @@ fn the_package_is_the_one_that_the_ticket_names_and_of_this_site() {
     let (one, two) = (bed.key("one", May::Live), bed.key("two", May::Live));
     let (first, _) = bed.package(&one, Do::Live, 2, CLOSED);
     let (_, other) = bed.package(&one, Do::Live, 3, CLOSED);
-    let take = |path: &Path, signed: &Signed| take_in(&bed.site, &Limits::default(), NOW, path, signed).unwrap_err().message;
+    let take = |path: &Path, signed: &Signed| take_in(&bed.site, &roomy(), NOW, path, signed).unwrap_err().message;
     assert!(take(&first, &other).contains("deploy-other-file"));
     let (_, of_two) = bed.package(&two, Do::Live, 2, CLOSED);
     assert!(take(&first, &of_two).contains("sdt-"), "a package of another key");
@@ -134,11 +134,11 @@ fn a_preview_is_for_its_link_and_closes_with_its_key() {
     // The picture that the listener answers from has it, beside the live version.
     let shared = crate::server::Shared::new(None);
     shared.set_arc(Arc::new(crate::site::Site::load(&bed.site.current().unwrap().unwrap()).unwrap()));
-    assert_eq!(crate::rollout::take(&bed.site, &Limits::default(), &shared), None);
+    assert_eq!(crate::rollout::take(&bed.site, &roomy(), &shared), None);
     assert!(crate::rollout::holds_preview(&shared, Some("azp-preview=secret"), NOW) && !crate::rollout::holds_preview(&shared, Some("azp-preview=other"), NOW));
     bed.change(&Change::Stop("GitHub".to_string()), NOW).unwrap();
     assert!(grants(&bed.site).is_empty() && tickets(&bed.site).is_empty());
-    assert_eq!(crate::rollout::take(&bed.site, &Limits::default(), &shared), None);
+    assert_eq!(crate::rollout::take(&bed.site, &roomy(), &shared), None);
     assert!(!crate::rollout::holds_preview(&shared, Some("azp-preview=secret"), NOW));
 }
 
@@ -148,13 +148,13 @@ fn a_new_preview_closes_the_oldest_and_an_old_one_ends() {
     let secret = bed.key_with(Wish { previews: 2, ..Wish::new("GitHub", May::Preview) });
     for (version, at) in [(2, NOW), (3, NOW + 1), (4, NOW + 2)] {
         let (path, signed) = bed.package_at(&secret, Do::Preview, version, &authored(CLOSED), at);
-        assert_eq!(take_in(&bed.site, &Limits::default(), at, &path, &signed).unwrap(), Done::Preview);
+        assert_eq!(take_in(&bed.site, &roomy(), at, &path, &signed).unwrap(), Done::Preview);
     }
     let numbers = |site: &Store| grants(site).iter().map(|grant| site.version_number(&grant.root).unwrap()).collect::<Vec<_>>();
     assert_eq!(numbers(&bed.site), [4, 3]);
-    settle(&bed.site, &Limits::default(), NOW + 3_601);
+    settle(&bed.site, &roomy(), NOW + 3_601);
     assert_eq!(numbers(&bed.site), [4]);
-    settle(&bed.site, &Limits::default(), NOW + 3_602);
+    settle(&bed.site, &roomy(), NOW + 3_602);
     assert!(grants(&bed.site).is_empty() && !previews_file(&bed.site).exists());
 }
 
@@ -210,15 +210,15 @@ fn a_version_that_the_owner_went_back_from_stays_away() {
     let (live, ask) = (bed.key("live", May::Live), bed.key("ask", May::Ask));
     let first = bed.site.current().unwrap().unwrap().file_name().unwrap().to_str().unwrap().to_string();
     let (path, two) = bed.package(&live, Do::Live, 2, CLOSED);
-    assert_eq!(take_in(&bed.site, &Limits::default(), NOW, &path, &two).unwrap(), Done::Live);
+    assert_eq!(take_in(&bed.site, &roomy(), NOW, &path, &two).unwrap(), Done::Live);
     assert_eq!(bed.upload(&ask, Do::Ask, 3, WIDER), Ok(Done::Waits));
     let waits = tickets(&bed.site).into_iter().find(|signed| signed.ticket.what == Do::Ask).unwrap();
     bed.change(&bed.yes(&waits), NOW).unwrap();
     assert_eq!(bed.live(), 3);
     // Back to the first one. Neither the yes of before nor the ticket that somebody kept undoes that.
     bed.site.set_current(&first).unwrap();
-    assert!(settle(&bed.site, &Limits::default(), NOW).is_empty());
-    let again = take_in(&bed.site, &Limits::default(), NOW, &path, &two).unwrap_err().message;
+    assert!(settle(&bed.site, &roomy(), NOW).is_empty());
+    let again = take_in(&bed.site, &roomy(), NOW, &path, &two).unwrap_err().message;
     assert!(again.contains("deploy-behind"), "{again}");
     assert_eq!((bed.live(), tickets(&bed.site).len()), (1, 0), "nothing of it is handed to another server");
     assert_eq!(next_version(&bed.site).unwrap(), 4);
@@ -243,7 +243,7 @@ fn a_yes_without_the_key_or_for_another_build_does_nothing() {
     // The owner was shown something else than what the build asks for.
     bed.change(&Change::Yes(Yes { build: waits.ticket.build, asks: [7; 32] }), NOW).unwrap();
     assert_eq!(bed.live(), 1);
-    assert!(settle(&bed.site, &Limits::default(), NOW)[0].contains("something else"));
+    assert!(settle(&bed.site, &roomy(), NOW)[0].contains("something else"));
     bed.change(&Change::Stop("GitHub".to_string()), NOW).unwrap();
     bed.change(&yes, NOW).unwrap();
     assert_eq!(bed.live(), 1);
@@ -299,13 +299,13 @@ fn a_ticket_for_one_build_lets_no_other_one_pass() {
     let mut ticket = waits.ticket.clone();
     (ticket.what, ticket.link, ticket.nonce) = (Do::Preview, Some(Link { token: token_hash(HOST, "mine"), until: NOW + 3_600 }), [9; 16]);
     let forged = ticket::read(&ticket::sign(&ticket, &secret, &mut azul_crypto::rng::OsRng).unwrap()).unwrap();
-    let why = take_in(&bed.site, &Limits::default(), NOW, &live_file, &forged).unwrap_err().message;
+    let why = take_in(&bed.site, &roomy(), NOW, &live_file, &forged).unwrap_err().message;
     assert!(why.contains("deploy-other-file"), "{why}");
-    settle(&bed.site, &Limits::default(), NOW);
+    settle(&bed.site, &roomy(), NOW);
     assert!(grants(&bed.site).is_empty());
     // Also when somebody puts the ticket itself there: the folder of the version says what it was taken for.
     write_ticket(&bed.site, &forged).unwrap();
-    settle(&bed.site, &Limits::default(), NOW);
+    settle(&bed.site, &roomy(), NOW);
     assert!(grants(&bed.site).is_empty());
     // The same with a yes of before and a higher number.
     bed.change(&bed.yes(&waits), NOW).unwrap();
@@ -315,9 +315,9 @@ fn a_ticket_for_one_build_lets_no_other_one_pass() {
     let mut higher = waits.ticket.clone();
     (higher.version, higher.nonce) = (50, [8; 16]);
     let higher = ticket::read(&ticket::sign(&higher, &secret, &mut azul_crypto::rng::OsRng).unwrap()).unwrap();
-    assert!(take_in(&bed.site, &Limits::default(), NOW, &live_file, &higher).is_err());
+    assert!(take_in(&bed.site, &roomy(), NOW, &live_file, &higher).is_err());
     write_ticket(&bed.site, &higher).unwrap();
-    settle(&bed.site, &Limits::default(), NOW);
+    settle(&bed.site, &roomy(), NOW);
     assert_eq!(bed.live(), 1);
     let _ = live;
 }
@@ -362,11 +362,11 @@ fn a_preview_beside_a_sign_in_or_an_app_takes_a_key_that_may_go_live() {
     let text = access::sign(&settings, &bed.owner, NOW, &mut azul_crypto::rng::OsRng).unwrap();
     access::accept(&bed.proxy, &text, access::From::Peer, NOW).unwrap();
     // The preview from before the sign-in is closed with the next look, as a new one is refused.
-    settle(&bed.site, &Limits::default(), NOW);
+    settle(&bed.site, &roomy(), NOW);
     assert!(grants(&bed.site).is_empty());
     refused(bed.upload(&preview, Do::Preview, 3, CLOSED), "deploy-app-preview");
     assert_eq!(bed.upload(&live, Do::Preview, 3, CLOSED), Ok(Done::Preview));
-    settle(&bed.site, &Limits::default(), NOW);
+    settle(&bed.site, &roomy(), NOW);
     assert_eq!(grants(&bed.site).len(), 1);
 }
 
@@ -382,7 +382,7 @@ fn a_preview_beside_pages_that_stay_in_the_browser_takes_a_key_that_may_go_live(
     let files: Vec<(&str, &[u8])> = files.iter().map(|(path, bytes)| (*path, bytes.as_slice())).collect();
     bed.owner_puts_files(&bed.site, 3, &authored, &files);
     assert!(stays_in_browsers(&bed.site, &azlin_sdt::Limits::default()));
-    settle(&bed.site, &Limits::default(), NOW);
+    settle(&bed.site, &roomy(), NOW);
     assert!(grants(&bed.site).is_empty(), "the one from before is closed");
     refused(bed.upload(&preview, Do::Preview, 4, CLOSED), "deploy-app-preview");
     assert_eq!(bed.upload(&live, Do::Preview, 4, CLOSED), Ok(Done::Preview));
@@ -397,7 +397,7 @@ fn a_preview_of_a_key_registers_no_service_worker() {
     let secret = bed.key("GitHub", May::Preview);
     assert_eq!(bed.upload(&secret, Do::Preview, 2, CLOSED), Ok(Done::Preview));
     let shared = crate::server::Shared::new(Some(crate::site::Site::load(&bed.site.current().unwrap().unwrap()).unwrap()));
-    assert_eq!(crate::rollout::take(&bed.site, &Limits::default(), &shared), None);
+    assert_eq!(crate::rollout::take(&bed.site, &roomy(), &shared), None);
     let head = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nCookie: azp-preview=secret\r\nService-Worker: script");
     let extras = crate::http::extras(head.as_bytes());
     assert!(extras.service_worker && crate::rollout::holds_preview_of_key(&shared, extras.cookie.as_deref(), NOW));
@@ -412,12 +412,12 @@ fn a_version_that_the_owner_lets_waits_for_the_address_of_its_database() {
     let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n[[run.mount]]\nguest = \"/data/db\"\npersist = \"db\"\nquota_mb = 16\nexclusive = true\n";
     let secret = bed.key("GitHub", May::Ask);
     let (path, signed) = bed.package_at(&secret, Do::Ask, 2, &authored(run).replace("kind = \"static\"", "kind = \"wasix\""), NOW);
-    assert_eq!(take_in(&bed.site, &Limits::default(), NOW, &path, &signed).map_err(|failure| failure.message), Ok(Done::Waits));
+    assert_eq!(take_in(&bed.site, &roomy(), NOW, &path, &signed).map_err(|failure| failure.message), Ok(Done::Waits));
     bed.change(&bed.yes(&signed), NOW + 1).unwrap();
-    let lines = settle(&bed.site, &Limits::default(), NOW + 1);
+    let lines = settle(&bed.site, &roomy(), NOW + 1);
     assert!(bed.live() == 1 && lines.iter().any(|line| line.contains("no database address")), "{lines:?}");
     crate::relay::store::save_config(&bed.site.relay_dir(), &crate::fixtures::database_of_an_app()).unwrap();
-    settle(&bed.site, &Limits::default(), NOW + 2);
+    settle(&bed.site, &roomy(), NOW + 2);
     assert_eq!(bed.live(), 2);
 }
 
@@ -481,9 +481,9 @@ fn a_ticket_whose_package_never_came_goes_after_an_hour() {
     let secret = bed.key("GitHub", May::Live);
     let (_, signed) = bed.package(&secret, Do::Live, 2, CLOSED);
     write_ticket(&bed.site, &signed).unwrap();
-    settle(&bed.site, &Limits::default(), NOW + 60);
+    settle(&bed.site, &roomy(), NOW + 60);
     assert_eq!(tickets(&bed.site).len(), 1);
-    settle(&bed.site, &Limits::default(), NOW + GRACE_SECONDS + 1);
+    settle(&bed.site, &roomy(), NOW + GRACE_SECONDS + 1);
     assert!(tickets(&bed.site).is_empty());
 }
 
@@ -494,7 +494,7 @@ fn a_list_that_is_damaged_closes_the_previews_and_the_door() {
     assert_eq!(bed.upload(&secret, Do::Preview, 2, CLOSED), Ok(Done::Preview));
     let good = fs::read_to_string(list::file(&bed.site)).unwrap();
     perm::write_file(&list::file(&bed.site), good.replace("GitHub", "GitLab").as_bytes(), 0o600, true).unwrap();
-    assert_eq!(settle(&bed.site, &Limits::default(), NOW).len(), 1);
+    assert_eq!(settle(&bed.site, &roomy(), NOW).len(), 1);
     assert!(grants(&bed.site).is_empty());
     assert!(bed.upload(&secret, Do::Live, 3, CLOSED).is_err());
     assert_eq!(bed.live(), 1);
@@ -503,7 +503,7 @@ fn a_list_that_is_damaged_closes_the_previews_and_the_door() {
     let held = list::Keys::parse_body(list::unsigned(&good)).unwrap();
     let again = next(HOST, &[own], Some(&held), &Change::Servers, NOW + 1).unwrap();
     accept(&bed.proxy, &sign(&again, &bed.owner, NOW, &mut azul_crypto::rng::OsRng).unwrap(), NOW).unwrap();
-    settle(&bed.site, &Limits::default(), NOW);
+    settle(&bed.site, &roomy(), NOW);
     assert_eq!(grants(&bed.site).len(), 1);
 }
 
@@ -514,7 +514,7 @@ fn the_next_number_is_above_all_that_was_here() {
     let secret = bed.key("GitHub", May::Live);
     let (path, mut signed) = bed.package(&secret, Do::Preview, 7, CLOSED);
     signed.ticket.link = Some(Link { token: token_hash(HOST, "x"), until: NOW + 60 });
-    take_in(&bed.site, &Limits::default(), NOW, &path, &signed).unwrap();
+    take_in(&bed.site, &roomy(), NOW, &path, &signed).unwrap();
     assert_eq!(next_version(&bed.site).unwrap(), 8);
     let _ = SITE;
 }
