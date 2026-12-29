@@ -103,6 +103,24 @@ pub enum List {
     Entries { path: String },
     /// The changes that are told one by one. `weight` is the one of the heaviest that was left out.
     Changes { weight: Weight },
+    /// The names that are told one by one in a minute.
+    Names { of: Group, weight: Weight },
+    #[serde(other)]
+    NotKnown,
+}
+
+/// Things that have a name and are told once a minute for each.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum Group {
+    /// Programs that this service never starts.
+    Child { service: String },
+    /// Servers that this service never connects to.
+    Connected { service: String },
+    /// Accounts that signed in: the ones for people, or the others.
+    SignIn { has_shell: bool },
+    /// Decoy files.
+    Touched,
     #[serde(other)]
     NotKnown,
 }
@@ -127,6 +145,16 @@ impl LeftOut {
             List::Connections => format!("{whose} has more connections to other servers than are looked at: {count} are left out"),
             List::Entries { path } => format!("{path} has more entries than are looked at: {count} or more are left out"),
             List::Changes { .. } => format!("{whose} changed more ports or programs than are told one by one: {count} more"),
+            List::Names { of, .. } => {
+                let names = match of {
+                    Group::Child { service } => format!("{service} started programs it never starts, more"),
+                    Group::Connected { service } => format!("{service} connected to servers it never connects to, more"),
+                    Group::SignIn { .. } => "accounts signed in, more".to_string(),
+                    Group::Touched => "files were opened that only look like a key, more".to_string(),
+                    Group::NotKnown => "there is more".to_string(),
+                };
+                format!("{names} than are told one by one: {count} more")
+            }
             List::NotKnown => format!("{whose} has more than is looked at: {count} are left out"),
         }
     }
@@ -199,7 +227,7 @@ impl What {
             What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
             What::NotAll { left } => match (&left.list, left.whose) {
-                (List::Changes { weight }, _) => *weight,
+                (List::Changes { weight } | List::Names { weight, .. }, _) => *weight,
                 (List::Ports | List::Setuid | List::Processes | List::Connections | List::Entries { .. } | List::NotKnown, whose) => match whose {
                     // only root can hide something there, and root can do more than that
                     Whose::Root => Weight::Warning,

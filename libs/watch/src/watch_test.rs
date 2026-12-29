@@ -366,6 +366,28 @@ fn a_program_that_the_owner_named_and_what_it_starts_are_not_told() {
 }
 
 #[test]
+fn a_program_that_changes_its_name_with_each_look_makes_few_alerts_and_hides_no_port_of_root() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, _) = server.begin(NOW);
+    let mut alerts = Vec::new();
+    // two minutes with a look every half second
+    for step in 1..=240u64 {
+        server.process(201, &format!("n{step}"), 200, "x");
+        if step == 200 {
+            server.listen(&[4_444]);
+        }
+        alerts.extend(watch.look(NOW + step * 500));
+    }
+    let of_root = alerts.iter().filter(|alert| matches!(&alert.what, What::Added { item, .. } if item.kind == Kind::Port)).count();
+    let children = alerts.iter().filter(|alert| matches!(alert.what, What::Child { .. })).count();
+    let sums: u64 = alerts.iter().map(|alert| if let What::NotAll { left: LeftOut { list: List::Names { .. }, count, .. } } = &alert.what { *count } else { 0 }).sum();
+    assert_eq!(of_root, 1);
+    assert!((20..=60).contains(&children) && alerts.len() - children <= 5, "{children} of {}", alerts.len());
+    assert!(sums >= 90, "{sums}");
+}
+
+#[test]
 fn a_program_below_a_service_gets_no_other_rule_by_the_name_that_it_chooses() {
     let server = Server::new();
     server.process(200, "azproxy", 1, "azproxy serve");

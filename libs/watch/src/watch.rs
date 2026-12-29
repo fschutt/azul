@@ -17,7 +17,7 @@ use azul_crypto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    alert::{Alert, Cause, Ending, LeftOut, List, Wall, What},
+    alert::{Alert, Cause, Ending, Group, LeftOut, List, Wall, What},
     board::goes_by_another,
     canary::Canaries,
     desk::{name_of, read_json, write_json, Desk, State},
@@ -556,7 +556,7 @@ impl Watch {
             news.extend(self.look_at_processes(now));
         }
         for canary in touched {
-            news.extend(self.quiet.tell(format!("canary {canary}"), What::Touched { canary }, now));
+            news.extend(self.quiet.tell(Group::Touched, canary.clone(), What::Touched { canary }, now));
         }
         self.read_dirty(now);
         news.extend(self.look_at_limits(now));
@@ -803,12 +803,12 @@ impl Watch {
             let Some(process) = self.processes.get(&id) else { continue };
             if let Some(user) = proc::signed_in(process, self.processes.get(&process.parent)) {
                 let has_shell = self.has_shell(&user);
-                news.extend(self.quiet.tell(format!("sign-in {user}"), What::SignIn { user, has_shell }, now));
+                news.extend(self.quiet.tell(Group::SignIn { has_shell }, user.clone(), What::SignIn { user, has_shell }, now));
                 continue;
             }
             if let Some((service, program)) = self.stranger(id) {
                 let service = service.program.to_string();
-                news.extend(self.quiet.tell(format!("child {service} {program}"), What::Child { service, program, process: id }, now));
+                news.extend(self.quiet.tell(Group::Child { service: service.clone() }, program.clone(), What::Child { service, program, process: id }, now));
             }
         }
         news
@@ -942,7 +942,7 @@ impl Watch {
                 let held = self.proc.sockets_of(id);
                 for row in new.iter().filter(|row| held.contains(&row.socket)) {
                     let what = What::Connected { service: service.to_string(), address: row.address.clone(), port: row.port };
-                    news.extend(self.quiet.tell(format!("connected {service} {}:{}", row.address, row.port), what, now));
+                    news.extend(self.quiet.tell(Group::Connected { service: service.to_string() }, format!("{}:{}", row.address, row.port), what, now));
                 }
             }
         }

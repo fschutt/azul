@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    alert::What,
+    alert::{Group, List, What},
     item::{Kind, Mark},
     numbers::MOST_ALERTS,
     share::Whose,
@@ -59,7 +59,7 @@ rooms! {
     Connected 45 AnyProgram,
     PortOfAccount 50 AnyProgram,
     SetuidOfAccount 25 AnyProgram,
-    // a flood of the ones above brings these three
+    // a flood of the ones above brings these three. An alert about programs or connections that found no place is in the first one
     NotAllOfAccount 8 AnyProgram,
     LeftOut 2 AnyProgram,
     AlertsMissing 6 AnyProgram,
@@ -81,6 +81,7 @@ rooms! {
     Touched 8 Rights,
     BeganAgain 8 Rights,
     Ends 4 Rights,
+    // also the one about sign-ins that found no place
     NotAllOfRoot 4 Rights,
     Hole 38 Rights,
     NotLooked 4 Rights,
@@ -120,9 +121,9 @@ impl Room {
             What::SignIn { .. } => Room::SignIn,
             What::BeganAgain { .. } => Room::BeganAgain,
             What::Ends => Room::Ends,
-            What::NotAll { left } => match left.whose {
-                Whose::Root => Room::NotAllOfRoot,
-                Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown => Room::NotAllOfAccount,
+            What::NotAll { left } => match (&left.list, left.whose) {
+                (List::Names { of: Group::SignIn { .. } | Group::Touched, .. }, _) | (_, Whose::Root) => Room::NotAllOfRoot,
+                (_, Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown) => Room::NotAllOfAccount,
             },
             What::LeftOut { .. } => Room::LeftOut,
             What::Silent { .. } => Room::Silent,

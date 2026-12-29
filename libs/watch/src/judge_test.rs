@@ -140,11 +140,34 @@ fn a_settled_item_rings_again_at_the_next_change() {
 #[test]
 fn a_program_started_again_and_again_is_counted() {
     let mut quiet = Quiet::default();
-    assert!(quiet.tell("x".into(), What::Ends, NOW).is_some());
+    assert!(quiet.tell(Group::Touched, "x".into(), What::Ends, NOW).is_some());
     for step in 1..=5 {
-        assert_eq!(quiet.tell("x".into(), What::Ends, NOW + step), None);
+        assert_eq!(quiet.tell(Group::Touched, "x".into(), What::Ends, NOW + step), None);
     }
     assert_eq!(quiet.over(NOW + 10), vec![]);
     assert_eq!(quiet.over(NOW + QUIET_MS), vec![News { what: What::Ends, times: 5 }]);
     assert_eq!(quiet.over(NOW + 2 * QUIET_MS), vec![]);
+}
+
+#[test]
+fn a_program_with_another_name_each_time_is_told_by_name_a_few_times_and_then_as_one_sum() {
+    let of = Group::Child { service: "azrun".into() };
+    let child = |number: usize| What::Child { service: "azrun".into(), program: format!("n{number}"), process: 7 };
+    let sum = |count: u64| vec![not_all(List::Names { of: of.clone(), weight: Weight::Critical }, Whose::NotKnown, count)];
+    let mut quiet = Quiet::default();
+    let told = (0..NAMES + 3).filter(|number| quiet.tell(of.clone(), format!("n{number}"), child(*number), NOW).is_some()).count();
+    assert_eq!(told, NAMES);
+    // the first name again is no new one
+    assert_eq!(quiet.tell(of.clone(), "n0".into(), child(0), NOW + 1), None);
+    assert_eq!(quiet.over(NOW + 1), sum(3));
+    // another service, and the sign-ins, have places of their own
+    assert!(quiet.tell(Group::Child { service: "azci".into() }, "sh".into(), child(0), NOW + 2).is_some());
+    assert!(quiet.tell(Group::SignIn { has_shell: false }, "web".into(), What::SignIn { user: "web".into(), has_shell: false }, NOW + 2).is_some());
+    for number in 100..200 {
+        assert_eq!(quiet.tell(of.clone(), format!("n{number}"), child(number), NOW + 3), None);
+    }
+    assert_eq!(quiet.over(NOW + 4), vec![]);
+    let news = quiet.over(NOW + 1 + QUIET_MS);
+    assert_eq!((news.len(), &news[1..]), (2, &sum(100)[..]), "the first name was there twice");
+    assert!(quiet.tell(of.clone(), "late".into(), child(1), NOW + 2 + QUIET_MS).is_some(), "the minute of the first names is over");
 }

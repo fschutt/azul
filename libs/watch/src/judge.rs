@@ -5,15 +5,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    alert::{Cause, LeftOut, List, Weight, What},
+    alert::{Cause, Group, LeftOut, List, Weight, What},
     item::{Item, Items, Mark},
     share::{Shares, Whose},
 };
 
 /// The same thing is told once in this time, with how often it happened.
 pub const QUIET_MS: u64 = 60_000;
-/// The most names of things that are no items.
-const MOST: usize = 10_000;
+/// How many names of one group are told one by one in the quiet time. A program can give itself another name with each look.
+const NAMES: usize = 20;
 /// How many items can stand as told at the same time. What an account changes beyond that is told as one sum.
 static ONE_BY_ONE: Shares = Shares { root: 4_096, account: 64, accounts: 1_024 };
 
@@ -48,7 +48,7 @@ struct Entry {
     way: Way,
 }
 
-/// The changes of one account that found no place.
+/// Changes that found no place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sum {
     count: u64,
@@ -65,17 +65,55 @@ impl Sum {
     }
 }
 
+/// The sums, by whose the changes are or by what they are about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sums<K>(BTreeMap<K, Sum>);
+
+impl<K> Default for Sums<K> {
+    fn default() -> Sums<K> {
+        Sums(BTreeMap::new())
+    }
+}
+
+impl<K: Ord + Clone> Sums<K> {
+    fn count(&mut self, of: K, weight: Weight) {
+        let sum = self.0.entry(of).or_insert(Sum::NONE);
+        (sum.count, sum.weight) = (sum.count.saturating_add(1), sum.weight.max(weight));
+    }
+
+    fn wait(&self) -> bool {
+        self.0.values().any(|sum| sum.count > 0)
+    }
+
+    /// The sums that are due: the first one at once, and then at most one of each in the quiet time.
+    fn due(&mut self, now_ms: u64) -> Vec<(K, u64, Weight)> {
+        let mut out = Vec::new();
+        for (of, sum) in &mut self.0 {
+            if sum.count > 0 && !sum.is_quiet(now_ms) {
+                let Sum { count, weight, .. } = std::mem::replace(sum, Sum { told_ms: Some(now_ms), ..Sum::NONE });
+                out.push((of.clone(), count, weight));
+            }
+        }
+        self.0.retain(|_, sum| sum.count > 0 || sum.is_quiet(now_ms));
+        out
+    }
+}
+
+fn not_all(list: List, whose: Whose, count: u64) -> News {
+    News { what: What::NotAll { left: LeftOut { list, whose, count } }, times: 1 }
+}
+
 /// What was told.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "Vec<(Item, Entry)>", into = "Vec<(Item, Entry)>")]
 pub struct Told {
     entries: BTreeMap<Item, Entry>,
-    sums: BTreeMap<Whose, Sum>,
+    sums: Sums<Whose>,
 }
 
 impl From<Vec<(Item, Entry)>> for Told {
     fn from(list: Vec<(Item, Entry)>) -> Told {
-        Told { entries: list.into_iter().collect(), sums: BTreeMap::new() }
+        Told { entries: list.into_iter().collect(), sums: Sums::default() }
     }
 }
 
@@ -97,7 +135,7 @@ impl Told {
     /// Whether something waits to be told later.
     #[must_use]
     pub fn waits(&self) -> bool {
-        self.entries.values().any(|entry| entry.waits.is_some()) || self.sums.values().any(|sum| sum.count > 0)
+        self.entries.values().any(|entry| entry.waits.is_some()) || self.sums.wait()
     }
 
     /// What is new in `items` against `wanted`. `explain` says where a change comes from; it is asked once for each. `may_be_there` says whether an item
@@ -146,20 +184,7 @@ impl Told {
             Way::Alone => entry.stood != Stood::AsWanted || differences.contains_key(item) || now_ms.saturating_sub(entry.at_ms) < QUIET_MS,
             Way::InSum => differences.contains_key(item),
         });
-        out.extend(self.sums(now_ms));
-        out
-    }
-
-    /// The sums that are due: the first one at once, and then at most one for each account in the quiet time.
-    fn sums(&mut self, now_ms: u64) -> Vec<News> {
-        let mut out = Vec::new();
-        for (whose, sum) in &mut self.sums {
-            if sum.count > 0 && !sum.is_quiet(now_ms) {
-                let Sum { count, weight, .. } = std::mem::replace(sum, Sum { told_ms: Some(now_ms), ..Sum::NONE });
-                out.push(News { what: What::NotAll { left: LeftOut { list: List::Changes { weight }, whose: *whose, count } }, times: 1 });
-            }
-        }
-        self.sums.retain(|_, sum| sum.count > 0 || sum.is_quiet(now_ms));
+        out.extend(self.sums.due(now_ms).into_iter().map(|(whose, count, weight)| not_all(List::Changes { weight }, whose, count)));
         out
     }
 
@@ -194,8 +219,7 @@ impl Told {
             }
         };
         if is_in_sum {
-            let sum = self.sums.entry(whose).or_insert(Sum::NONE);
-            (sum.count, sum.weight) = (sum.count.saturating_add(1), sum.weight.max(weight));
+            self.sums.count(whose, weight);
             self.entries.insert(item.clone(), Entry { stood: stands, waits: None, weight, at_ms: now_ms, times: 0, whose, way: Way::InSum });
             return None;
         }
@@ -217,23 +241,38 @@ impl Told {
     }
 }
 
-/// The same for things that are no items: a sign-in, a program that a service started. One line for each name in the quiet time.
+/// A name that was told, and what came with it since then.
+#[derive(Clone, Debug)]
+struct Named {
+    at_ms: u64,
+    times: u32,
+    waits: Option<What>,
+}
+
+/// The same for things that are no items: a sign-in, a program that a service started. One line for each name in the quiet time, and for at most
+/// [`NAMES`] names of a group. What is beyond that is told as one sum.
 #[derive(Clone, Debug, Default)]
-pub struct Quiet(BTreeMap<String, (u64, u32, Option<What>)>);
+pub struct Quiet {
+    names: BTreeMap<Group, BTreeMap<String, Named>>,
+    sums: Sums<Group>,
+}
 
 impl Quiet {
     /// Tells `what`, or counts it.
-    pub fn tell(&mut self, name: String, what: What, now_ms: u64) -> Option<News> {
-        match self.0.get_mut(&name) {
-            Some((at, times, waits)) if now_ms.saturating_sub(*at) < QUIET_MS => {
-                *times = times.saturating_add(1);
-                *waits = Some(what);
+    pub fn tell(&mut self, group: Group, name: String, what: What, now_ms: u64) -> Option<News> {
+        let names = self.names.entry(group.clone()).or_default();
+        if names.len() >= NAMES && !names.contains_key(&name) {
+            self.sums.count(group, what.weight());
+            return None;
+        }
+        match names.get_mut(&name) {
+            Some(named) if now_ms.saturating_sub(named.at_ms) < QUIET_MS => {
+                named.times = named.times.saturating_add(1);
+                named.waits = Some(what);
                 None
             }
             Some(_) | None => {
-                if self.0.len() < MOST {
-                    self.0.insert(name, (now_ms, 0, None));
-                }
+                names.insert(name, Named { at_ms: now_ms, times: 0, waits: None });
                 Some(News { what, times: 1 })
             }
         }
@@ -242,19 +281,23 @@ impl Quiet {
     /// What was counted and whose quiet time is over.
     pub fn over(&mut self, now_ms: u64) -> Vec<News> {
         let mut out = Vec::new();
-        self.0.retain(|_, (at, times, waits)| {
-            if now_ms.saturating_sub(*at) < QUIET_MS {
-                return true;
-            }
-            match waits.take() {
-                Some(what) => {
-                    out.push(News { what, times: *times });
-                    (*at, *times) = (now_ms, 0);
-                    true
+        self.names.retain(|_, names| {
+            names.retain(|_, named| {
+                if now_ms.saturating_sub(named.at_ms) < QUIET_MS {
+                    return true;
                 }
-                None => false,
-            }
+                match named.waits.take() {
+                    Some(what) => {
+                        out.push(News { what, times: named.times });
+                        (named.at_ms, named.times) = (now_ms, 0);
+                        true
+                    }
+                    None => false,
+                }
+            });
+            !names.is_empty()
         });
+        out.extend(self.sums.due(now_ms).into_iter().map(|(of, count, weight)| not_all(List::Names { of, weight }, Whose::NotKnown, count)));
         out
     }
 }
