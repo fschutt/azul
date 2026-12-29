@@ -122,34 +122,35 @@ fn names_in(folder: &Path) -> Vec<String> {
     names
 }
 
-/// The disk of this computer says which of these names are one. A Mac takes `ſ` for `s` and `ﬁ` for `fi`, so git finds `hooks` when `hookſ` is there.
+/// A Mac takes `ſ` for `s` and `ﬁ` for `fi`, so git finds `hooks` there when `hookſ` comes. No disk is asked for a name that is not there: a file or a folder
+/// made to try it out woke the watcher of a synced folder, which started the next pass, which tried it out again (S0818).
 #[test]
-fn a_name_that_this_disk_takes_for_one_of_git_is_looked_at_like_it() {
+fn a_name_that_a_disk_takes_for_one_of_git_is_refused_and_nothing_is_tried_out() {
     let bed = Bed::new();
     for (number, (known, other)) in [("config", "con\u{fb01}g"), ("hooks", "hook\u{17f}"), ("commondir", "commondir "), ("modules", "Modules")].iter().enumerate() {
         let design = bed.folder(&format!("{number}/design"));
         write(&design, "HEAD", "ref: refs/heads/main\n");
-        let answers = [New::File(Content::Unread), New::Folder, New::Link, New::Moved].map(|what| can_come_to(&design.join(other), what));
-        assert_eq!(names_in(&design), ["HEAD"], "the question leaves nothing behind");
-        // Now the file is made, and the disk is asked as git asks it. Windows makes no name with a blank at the end.
-        fs::write(design.join(other), "x").unwrap();
-        let is_one = design.join(known).exists();
-        for answer in answers {
-            if is_one {
-                assert!(answer.is_err(), "{other:?} is {known:?} on this disk");
-            } else if !other.is_ascii() {
-                assert_eq!(answer, Ok(()), "{other:?} is another name on this disk");
-            }
+        // a time that every disk can hold, and that a change of the folder would replace
+        let before = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let is_set = fs::File::open(&design).and_then(|folder| folder.set_modified(before)).is_ok();
+        for what in [New::File(Content::Unread), New::Folder, New::Link, New::Moved] {
+            assert!(can_come_to(&design.join(other), what).is_err(), "{other:?} is {known:?} for a disk, {what:?}");
         }
+        assert_eq!(names_in(&design), ["HEAD"]);
+        // Windows opens no folder for this
+        assert!(!is_set || fs::metadata(&design).unwrap().modified().unwrap() == before, "{other:?} was tried out in the folder");
     }
 }
 
 #[test]
 fn a_name_is_usual_when_no_disk_takes_it_for_one_of_git() {
-    for name in ["HEAD", "Head", "config", "con\u{fb01}g", "hook\u{17f}", "hooks.", "hooks ", ".git", ".g\u{200c}it", "\u{212a}", "ob\u{237}ects"] {
+    // the long s, a ligature, the sign for kelvin, wide letters, a letter that nobody sees, the dotted capital I
+    let unusual = ["con\u{fb01}g", "hook\u{17f}", "hoo\u{212a}s", "\u{ff48}\u{ff4f}\u{ff4f}\u{ff4b}\u{ff53}", ".g\u{200c}it", ".g\u{130}t", "hook\u{17f}.\u{200d}"];
+    for name in ["HEAD", "Head", "config", "hooks.", "hooks ", ".git"].into_iter().chain(unusual) {
         assert!(!is_usual(name), "{name:?}");
     }
-    for name in ["head.png", "con", "configs", "\u{dc}bersicht.txt", "Stra\u{df}e", "\u{e9}cole", "a.txt"] {
+    let unlike = ["\u{8a2d}\u{8a08}\u{56f3}", "\u{43f}\u{43b}\u{430}\u{43d}", "\u{1f4f7}", "\u{e9}", "\u{212a}"];
+    for name in ["head.png", "con", "configs", "\u{dc}bersicht.txt", "Stra\u{df}e", "\u{e9}cole", "a.txt"].into_iter().chain(unlike) {
         assert!(is_usual(name), "{name:?}");
     }
 }

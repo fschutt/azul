@@ -3,7 +3,8 @@
 
 use std::{collections::BTreeSet, fmt, fs, io, path::Path};
 
-use azlin_beneath::{self as beneath, BeneathError, Dir, FileId, Kind, Stat, Tri};
+use azlin_beneath::{BeneathError, Dir, FileId, Kind, Stat, Tri};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{
     carried::{author, carried_of, is_carried_folder, Author, Carried, Content, Held, Of, CONFIG_BYTES},
@@ -153,7 +154,8 @@ enum Around<'w> {
 /// file is written, with the open folders that it is written through.
 ///
 /// The answer goes by what git finds on this disk and not by the names of the drive. Example: a drive has the repository `design` and somebody adds the file
-/// `de\u{17f}ign/hooks/pre-receive`. By its name it is in no repository, but a Mac opens `design` for it.
+/// `de\u{17f}ign/hooks/pre-receive`. By its name it is in no repository, but a Mac opens `design` for it. Only for a name that is not there yet the letters
+/// decide. Nothing is tried out in the folder: the watcher of a synced folder would take that for a change of the person.
 ///
 /// `way` are the folders that are there, the outermost first, each one in the one before. `missing` are the names below the last of them: folders that are made
 /// for the file, and the file.
@@ -353,49 +355,32 @@ fn reads_info(way: &[Dir], at: usize, inside: &str) -> Result<bool, Stays> {
     }
 }
 
-/// Which of `parts` this disk finds, once something with the name `name` is in `folder`.
+/// Which of `parts` git can find, once something with the name `name` is in `folder`. For what is there the disk says it. For a name that is not there yet the
+/// answer goes by its letters, and is too careful for a disk that keeps the two names apart: such a file stays on the drive, and the report has a line for it.
 fn reads_as(folder: &Dir, name: &str, parts: &[&'static str]) -> Result<Option<&'static str>, Stays> {
-    if let Some(there) = look(folder, name)? {
-        for part in parts {
-            if look(folder, part)?.is_some_and(|stat| is_same(there.id(), &stat, name, part)) {
-                return Ok(Some(*part));
-            }
+    let Some(there) = look(folder, name)? else { return Ok(parts.iter().find(|part| could_be(name, part)).copied()) };
+    for part in parts {
+        if look(folder, part)?.is_some_and(|stat| is_same(there.id(), &stat, name, part)) {
+            return Ok(Some(*part));
         }
-        return Ok(None);
     }
-    let part = parts.iter().find(|part| could_be(name, part)).copied();
-    // A disk takes two names in ASCII for one only by their upper and lower case. On a disk that keeps these apart the answer is too careful.
-    if part.is_none() || (name.is_ascii() && !name.ends_with(['.', ' '])) {
-        return Ok(part);
-    }
-    // For any other name nobody but the disk knows: a Mac finds `config` under `con\u{fb01}g`, and Windows makes `hooks` when it is asked for `hooks.`. So it
-    // is asked, with an empty file in a folder of its own.
-    let own = beneath::temp_name("name");
-    let probe = folder.make_child(&own).map_err(|why| Stays::Unreadable(why.to_string()))?;
-    let found = probe.create_new(name, 0o600).map(drop).map_err(|why| Stays::Unreadable(why.to_string())).and_then(|()| {
-        for part in parts {
-            if look(&probe, part)?.is_some() {
-                return Ok(Some(*part));
-            }
-        }
-        Ok(None)
-    });
-    // collapse-ok: no file is there when the disk refused the name
-    let _ = probe.unlink(name);
-    // collapse-ok: an empty folder with the name of a temporary one stays; no sync and no list shows it
-    let _ = folder.rmdir(&own);
-    found
+    Ok(None)
 }
 
-/// Whether a disk could take `name` for `part`; `false` is certain. A disk can take a letter like `\u{17f}` or `\u{fb01}` for others, or pass over it. It keeps
-/// the letters of ASCII, only not their upper and lower case. So `con\u{fb01}g` could be `config`, and `\u{dc}bersicht` is nothing that git knows.
+/// Whether a disk could take `name` for `part`; `false` is certain. A disk that ignores upper and lower case goes by the tables of Unicode: a Mac finds
+/// `config` for `con\u{fb01}g` and `hooks` for `hook\u{17f}`, and some servers also take the wide letters of a Japanese keyboard for the usual ones. So the
+/// name is written with the letters of ASCII that Unicode has for its own. A sign without one is left out, because a disk can pass over a sign that nobody
+/// sees. Then `con\u{fb01}g` could be `config`, and `\u{dc}bersicht` is nothing that git knows.
 fn could_be(name: &str, part: &str) -> bool {
-    let name = name.trim_end_matches(['.', ' ']);
+    // Windows leaves these out at the end
+    let is_left_out = ['.', ' '];
     if name.is_ascii() {
-        return name.eq_ignore_ascii_case(part);
+        return name.trim_end_matches(is_left_out).eq_ignore_ascii_case(part);
     }
-    let mut letters = part.chars();
-    name.chars().filter(char::is_ascii).all(|letter| letters.any(|other| other.eq_ignore_ascii_case(&letter)))
+    // sharp s has its two letters in upper case only, and the dotted capital I its one in lower case
+    let letters = name.nfkd().flat_map(char::to_lowercase).flat_map(char::to_uppercase);
+    let ascii: String = letters.filter(char::is_ascii).collect();
+    ascii.trim_end_matches(is_left_out).eq_ignore_ascii_case(part)
 }
 
 /// Whether a name means nothing to git, on any disk. Then the answer of [`can_come`] is the same for all files with such names in one folder.

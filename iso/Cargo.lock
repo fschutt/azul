@@ -672,6 +672,7 @@ dependencies = [
  "azlin-beneath",
  "azlin-run-program",
  "rustix",
+ "unicode-normalization",
 ]
 
 [[package]]
