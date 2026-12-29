@@ -197,7 +197,10 @@ pub static PROGRAMS: &[Root] = &[
     Root { dir: "libs", min_files: 500 },
     Root { dir: "libs/azci-tools", min_files: 1 },
     Root { dir: "scripts/ci/ssh_phone_proof", min_files: 1 },
-    Root { dir: "webrender", min_files: 40 },
+    Root { dir: "webrender/api", min_files: 8 },
+    Root { dir: "webrender/build", min_files: 3 },
+    Root { dir: "webrender/core", min_files: 40 },
+    Root { dir: "webrender/glyph", min_files: 3 },
 ];
 
 /// The engine and the program that makes its bindings and the site.

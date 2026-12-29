@@ -1,0 +1,1 @@
+# `#[allow(dead_code)]` and `#[allow(unused)]` without a reason, for tests/left_behind_gate.rs. `COUNT FILE`.

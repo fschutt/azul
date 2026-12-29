@@ -585,6 +585,13 @@ static W6: &[Allow] = &[
          does not link azul-dll, so it has its own beside azul_dll::env",
     ),
     Allow::exactly(
+        "doc/src/reftest/autodebug.rs",
+        NAME,
+        2,
+        "not a read: the names of the font settings that Chrome gets of the environment, in the \
+         list for Env::ours of azlin-run-program",
+    ),
+    Allow::exactly(
         "doc/src/reftest/pipeline.rs",
         WRITE,
         1,
