@@ -135,6 +135,11 @@ fn words(error: SecretsError) -> String {
                  says so here; `azci secret set NAME` saves it again"
             )
         }
+        SecretsError::OldLetters => {
+            "this value was saved for the repository in capital letters, and no job gets it: \
+             nothing was changed. With the same --repo, `azci secret set NAME` saves the value \
+             that jobs get, and `azci secret delete NAME` deletes this one"
+        }
         SecretsError::ActiveStore => {
             "that store is the active one: switch first, with `azci secret store use local`"
         }
@@ -1265,18 +1270,27 @@ fn seen_by_a_person(reason: &str) -> Result<(), String> {
     }
 }
 
+/// The answer to a deletion in letters under which there is no value while there is one in small letters: another entry than the one that was named is not
+/// deleted. `None`: the entry that was named is the one that is meant, whether it has a value or not.
+fn other_letters(name: &str, typed: &Scope, there: &azlin_secrets::Versions) -> Option<String> {
+    let known = &there.scope;
+    (known != typed && !there.all.is_empty()).then(|| {
+        format!("nothing was deleted: {name} is not there for the {}. The value that a job gets is saved in small letters. To delete that one:\n  azci secret delete {name} --{} {}", place(typed), known.kind(), known.target())
+    })
+}
+
 fn delete(name: &str, rest: &[&str]) -> Result<(), String> {
     let yes = rest.contains(&"--yes");
     let rest: Vec<&str> = rest.iter().copied().filter(|a| *a != "--yes").collect();
     let (name, scope) = one_secret(name, &rest)?;
     let secrets = open(Dialogs::Allowed)?;
     let store = active(&secrets)?;
-    let versions = match secrets.versions(&store, &scope, name) {
-        Ok(versions) => versions.len(),
-        // deleted on another machine: this one can have it in its memory
-        Err(SecretsError::NotFound) => 0,
-        Err(why) => return Err(words(why)),
-    };
+    let there = secrets.versions(&store, &scope, name).map_err(words)?;
+    if let Some(why) = other_letters(name, &scope, &there) {
+        return Err(why);
+    }
+    // none: it was deleted on another machine, and this one can have it in its memory
+    let versions = there.all.len();
     if !yes {
         if !io::stdin().is_terminal() {
             return Err("nothing was deleted: confirm in a terminal, or add --yes".to_string());

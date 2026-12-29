@@ -3467,6 +3467,7 @@ azworkspace-store-err-failed = The store reported an error. Try again, or look a
 azworkspace-kept-err-conflict = This secret was changed in the meantime (now version { $version }). Your change was not saved. Reload the value, then edit it again.
 azworkspace-kept-err-older = The store shows version { $shown } of this secret, and this computer has seen version { $known }. The older value is not used. Save the current value again.
 azworkspace-kept-err-gone = The store no longer shows this secret, and this computer has seen version { $known }. Save it again if it should be there.
+azworkspace-kept-err-letters = The repository name of this entry has capital letters, and no runner gets its value. Save the value as a new secret, then delete this entry.
 azworkspace-kept-check-denied = Fingerprint or password was not accepted.
 azworkspace-kept-check-open = This computer is still asking for your fingerprint or password. Answer that first.
 azworkspace-kept-check-cancelled = Fingerprint or password was not entered.

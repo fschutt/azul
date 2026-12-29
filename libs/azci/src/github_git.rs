@@ -9,7 +9,7 @@ use std::{
     fs::File,
     io::{self, BufReader, Read, Seek, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     time::{Duration, Instant},
 };
 
@@ -164,21 +164,6 @@ fn shown(full: &str) -> String {
     full.strip_prefix("refs/heads/").map(|name| format!("the branch {name}")).or_else(|| full.strip_prefix("refs/tags/").map(|name| format!("the tag {name}"))).unwrap_or_else(|| full.to_string())
 }
 
-/// What a git prints that reads `input`; `None`: it failed.
-pub fn fed(command: &mut Command, input: &str) -> io::Result<Option<String>> {
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let to = child.stdin.take();
-    // both ways at once: git answers while it still reads
-    let (sent, out) = std::thread::scope(|all| {
-        let sent = all.spawn(move || to.map_or(Ok(()), |mut to| to.write_all(input.as_bytes())));
-        let out = child.wait_with_output();
-        (sent.join(), out)
-    });
-    let out = out?;
-    let good = out.status.success() && matches!(sent, Ok(Ok(())));
-    Ok(good.then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
-}
-
 /// Waits for a git that has got all of its input.
 fn ended(child: &mut Child) -> bool {
     let began = Instant::now();
@@ -204,8 +189,7 @@ impl Local {
     fn in_depot(&self, depot: &Path, words: &[&str], input: &str) -> Result<String, Answer> {
         let mut command = git::own(depot, None);
         command.env(LARGEST_IN_MEMORY.0, LARGEST_IN_MEMORY.1);
-        let failed = |e: io::Error| broken(format!("git: {e}"));
-        fed(command.args(words), input).map_err(failed)?.ok_or_else(|| broken(format!("git {}", words.first().unwrap_or(&""))))
+        git::fed(command.args(words), input.as_bytes()).map(|said| String::from_utf8_lossy(&said).into_owned()).map_err(|trouble| broken(trouble.to_string()))
     }
 
     /// The refs as GitHub would have them for this run.

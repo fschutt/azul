@@ -1112,8 +1112,12 @@ pub fn dry_json(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], me
 // ---------------------------------------------------------------------------------------------------------------
 // the real launcher: one `azci job` for each job
 
-/// The names in the folder of a run that belong to the run itself (`run.json`, `event.json`, `watch.log`, the inputs), so to no job of it.
-const OWN_NAMES: [&str; 4] = ["run", "event", "watch", "inputs"];
+/// Whether a file of the run itself has this name in the folder of the run. The report of a job is `NAME.json` there and its log `NAME.log`, so a job
+/// `started-by` would write over the note of whose job started the run, and a job `dispatch` into the log of the start.
+fn is_of_the_run(name: &str) -> bool {
+    let own = ["run.json", "run.pid", "event.json", "watch.log", "dispatch.log", crate::runs_view::ABOUT_FILE, crate::ci_outputs::LIST, INPUTS_FILE, STARTER_FILE];
+    own.iter().any(|file| file.split('.').next() == Some(name))
+}
 
 /// Whether Windows takes this name for a device, whatever follows a dot in it.
 fn is_a_device(name: &str) -> bool {
@@ -1131,7 +1135,7 @@ pub fn slug(id: &str) -> String {
     let small = !text.chars().any(|c| c.is_ascii_uppercase());
     let has_digits = text.rsplit_once('-').is_some_and(|(_, end)| end.len() == 8 && end.chars().all(|c| c.is_ascii_hexdigit()));
     let own = text == id && small && !text.is_empty() && text.chars().count() <= 80 && !text.starts_with('.') && !text.ends_with('.');
-    if own && !has_digits && !OWN_NAMES.contains(&text.as_str()) && !is_a_device(&text) {
+    if own && !has_digits && !is_of_the_run(&text) && !is_a_device(&text) {
         return text;
     }
     let head: String = text.chars().take(64).enumerate().map(|(i, c)| if i == 0 && c == '.' { '_' } else { c }).collect();

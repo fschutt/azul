@@ -2199,3 +2199,54 @@ fn a_git_folder_in_an_artifact_stays_out_of_the_checkout_and_comes_into_the_stor
     assert_eq!(state_of(&report, "keep"), StepEnd::Collected);
     assert_eq!(fs::read_to_string(store.join("site/.git/config")).unwrap(), "of the job");
 }
+
+/// The regress cases that start one job in a guest, read from their files, with a stand-in for the guest. A case that waits for a sentence that azci does
+/// not print any more is red without a fault, and only a run with a real engine would show it.
+#[test]
+fn the_regress_cases_of_a_job_wait_for_what_azci_prints() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("regress");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../azci-tools/tools.json");
+    let catalogue = crate::catalogue::Catalogue::from_manifest(&fs::read_to_string(manifest).unwrap(), "tools.json").unwrap();
+    let mut looked_at = 0;
+    for id in crate::regress::list_ids(&dir).unwrap() {
+        let case = crate::regress::load_case(&dir, &id).unwrap();
+        let Some((_, line)) = case.run.command.split_once("\"$AZCI_BIN\" job flow.yml ") else { continue };
+        let words: Vec<&str> = line.lines().next().unwrap().split_whitespace().collect();
+        let workflow = of(&fs::read_to_string(dir.join("cases").join(&id).join("flow.yml")).unwrap());
+        let job = job_of(&workflow, words[0]);
+        let plan = plan(&workflow, job, Unknown::Run, Path::new("/there-is-no-such-checkout")).unwrap();
+
+        // every upload of the file is there under the job that `--assume` names
+        let made = scratch(&format!("{id}-made"));
+        let uploads = ready::uploads(&workflow);
+        let assumed = words.iter().position(|word| *word == "--assume").map(|at| words[at + 1].split_once('=').unwrap().0.to_string());
+        for (_, artifact) in uploads.iter().filter(|(maker, _)| Some(maker) == assumed.as_ref()) {
+            fs::create_dir_all(made.join(artifact)).unwrap();
+            fs::write(made.join(artifact).join("x.txt"), "made").unwrap();
+        }
+        let needed = check::tools_of_cell(&check::check_here(&workflow, &catalogue, None), &catalogue, &job.id);
+        let added = tools_besides(needed, &[]);
+        let options = Options {
+            assume: assumed.map(|maker| (maker, made.to_path_buf())).into_iter().collect(),
+            keep_going: true,
+            tools: added.iter().map(|(tool, _)| tool.clone()).collect(),
+            ..Options::default()
+        };
+        // a case with a limit has a step that runs into it
+        let limit: Option<u64> = words.iter().position(|word| *word == "--step-limit").map(|at| words[at + 1].parse().unwrap());
+        let mut guest = Fake::new(&id, Place::Guest, limit.map(|_| (1, Vec::new())).into_iter().collect());
+        guest.stop = limit.map(Stop::Limit);
+        let report = run(&plan, job, &uploads, &mut guest, &options, &[]);
+
+        let lines = added.iter().map(|(tool, step)| added_line(tool, *step) + "\n").collect::<String>();
+        let said = format!("{lines}{}azci exit {}\n", text(&report), report.verdict().exit_code());
+        for wanted in &case.pass.stdout_has {
+            assert!(said.contains(wanted), "{id} waits for {wanted:?}, and azci prints\n{said}");
+        }
+        for refused in &case.pass.stdout_not {
+            assert!(!said.contains(refused), "{id} refuses {refused:?}, and azci prints\n{said}");
+        }
+        looked_at += 1;
+    }
+    assert!(looked_at > 0, "no case starts a job any more");
+}

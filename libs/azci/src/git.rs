@@ -22,6 +22,8 @@ use std::{
     time::Duration,
 };
 
+use azlin_run_program::{Cap, End, Env, Input, Output, Program, Run, Time, Zeroizing};
+
 use crate::{
     git_config::{Fault, Settings},
     owner::{self, Account},
@@ -242,6 +244,45 @@ pub fn out(command: &mut Command) -> Result<Vec<u8>, Trouble> {
         return Ok(done.stdout);
     }
     Err(Trouble::Ended { word: word_of(command), code: done.status.code(), said: String::from_utf8_lossy(&done.stderr).trim().to_string() })
+}
+
+/// How long a git may work on a list or a text that it is given. It is there for one that would never end: in this time git reads and packs some 100 GB.
+const LONGEST: Duration = Duration::from_secs(30 * 60);
+/// The most that such a git prints: a list with a line for each file of a very large checkout is a tenth of it.
+const MOST_PRINTED: usize = 256 << 20;
+
+/// Runs a git of this file that reads `input`: what it printed.
+///
+/// git answers while it still reads. Whoever writes all of the input first and reads after that waits without end once both pipes are full, for example
+/// at `check-attr` with some thousand names of files. Here both go on at the same time.
+pub fn fed(command: &Command, input: &[u8]) -> Result<Vec<u8>, Trouble> {
+    fed_within(command, input, LONGEST)
+}
+
+fn fed_within(command: &Command, input: &[u8], longest: Duration) -> Result<Vec<u8>, Trouble> {
+    let env = Env::WholeOfThePerson { because: "`started` has taken out what git must not get, and that is taken out below" };
+    let mut run = Run::new(Program::named(&command.get_program().to_string_lossy()), command.get_args(), env, Time::AtMost(longest));
+    for (name, value) in command.get_envs() {
+        run = match value {
+            Some(value) => run.variable(name, value),
+            None => run.without(name),
+        };
+    }
+    if let Some(folder) = command.get_current_dir() {
+        run = run.folder(folder);
+    }
+    // half a list would be taken for all of it
+    let whole = Output::Kept(Cap::first(MOST_PRINTED).ends_over());
+    let ran = run.input(Input::Bytes(Zeroizing::new(input.to_vec()))).out(whole).run().map_err(|why| not_started(&why.into()))?;
+    let ended = |code, said| Trouble::Ended { word: word_of(command), code, said };
+    match ran.end {
+        End::Code(0) => match ran.out.whole() {
+            Ok(_) => Ok(ran.out.bytes),
+            Err(rest) => Err(ended(Some(0), format!("not all of its answer was read ({rest:?})"))),
+        },
+        End::Code(code) => Err(ended(Some(code), ran.err.text().trim().to_string())),
+        end @ (End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_)) => Err(ended(None, format!("it {end}"))),
+    }
 }
 
 /// [`out`] as text without the blanks around it.

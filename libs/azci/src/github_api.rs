@@ -339,7 +339,8 @@ impl Local {
         }
         let asked: String = ids.iter().map(|id| format!("{id}^{{commit}}\n")).collect();
         let Ok(clone) = Repository::at(&self.clone) else { return Default::default() };
-        let said = crate::github_git::fed(self.in_the_clone(&clone).args(["cat-file", "--batch-check=%(objectname)"]), &asked).ok().flatten().unwrap_or_default();
+        let said = crate::git::fed(self.in_the_clone(&clone).args(["cat-file", "--batch-check=%(objectname)"]), asked.as_bytes()).unwrap_or_default();
+        let said = String::from_utf8_lossy(&said);
         ids.into_iter().zip(said.lines()).filter(|(_, line)| !line.ends_with(" missing")).map(|(id, line)| (id.to_string(), line.to_string())).collect()
     }
 

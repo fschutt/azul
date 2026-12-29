@@ -33,16 +33,36 @@ fn a_value_that_an_older_version_saved_in_other_letters_can_be_deleted() {
     assert_eq!(secrets.delete_secret(LOCAL_STORE, &typed, "TOKEN"), Ok(1));
     old("SECOND");
     assert_eq!((secrets.put(LOCAL_STORE, &known, "SECOND", "new"), secrets.put(LOCAL_STORE, &known, "SECOND", "newer")), (Ok(1), Ok(2)));
-    // the question before the deletion counts the versions that go
-    let versions = || secrets.versions(LOCAL_STORE, &typed, "SECOND").map(|all| all.len());
-    assert_eq!(versions(), Ok(1));
+    // what the question before the deletion shows
+    let versions = || secrets.versions(LOCAL_STORE, &typed, "SECOND").map(|there| (there.scope, there.all.len()));
+    assert_eq!(versions(), Ok((typed.clone(), 1)));
     assert_eq!(secrets.delete_secret(LOCAL_STORE, &typed, "SECOND"), Ok(1));
-    assert_eq!(listed(), [("KEPT".to_string(), Scope::Org), ("SECOND".to_string(), known)]);
-    // now these letters can only mean the one of today
-    assert_eq!(versions(), Ok(2));
-    assert_eq!(secrets.delete_secret(LOCAL_STORE, &typed, "SECOND"), Ok(2));
-    assert_eq!(listed(), [("KEPT".to_string(), Scope::Org)]);
+    // a second yes to the same question, from a list that is older: the value that the jobs get stays
     assert_eq!(secrets.delete_secret(LOCAL_STORE, &typed, "SECOND").err(), Some(SecretsError::NotFound));
+    assert_eq!(listed(), [("KEPT".to_string(), Scope::Org), ("SECOND".to_string(), known.clone())]);
+    assert_eq!(versions(), Ok((known.clone(), 2)));
+    assert_eq!(secrets.delete_secret(LOCAL_STORE, &known, "SECOND"), Ok(2));
+    assert_eq!(listed(), [("KEPT".to_string(), Scope::Org)]);
+    assert_eq!(versions(), Ok((known, 0)));
+}
+
+#[test]
+fn a_change_of_a_value_in_old_letters_does_not_go_to_the_one_that_the_jobs_get() {
+    let root = test_folder("older-letters-change");
+    let secrets = Secrets::open(&root, Box::new(MemoryKeyring::default())).expect("open");
+    let (typed, known) = (Scope::Repo("Acme/Widgets".to_string()), Scope::Repo("acme/widgets".to_string()));
+    let value = |scope: &Scope| secrets.get(LOCAL_STORE, scope, "TOKEN").map(|(version, value)| (version, value.to_string()));
+    assert_eq!(secrets.put(LOCAL_STORE, &typed, "TOKEN", "of the jobs"), Ok(1));
+    // without an old value these letters mean the one of today
+    assert_eq!((value(&typed), secrets.edit(LOCAL_STORE, &typed, "TOKEN", 1, "of the jobs 2")), (Ok((1, "of the jobs".to_string())), Ok(2)));
+    assert_eq!(secrets.backend(LOCAL_STORE).expect("the store").write(&typed, "TOKEN", 0, "old"), Ok(Some(1)));
+    assert_eq!((value(&typed), value(&known)), (Ok((1, "old".to_string())), Ok((2, "of the jobs 2".to_string()))));
+    for version in [1, 2] {
+        assert_eq!(secrets.edit(LOCAL_STORE, &typed, "TOKEN", version, "new"), Err(SecretsError::OldLetters));
+    }
+    assert_eq!(secrets.exchange(LOCAL_STORE, &typed, "TOKEN", "new").err(), Some(SecretsError::OldLetters));
+    assert_eq!(secrets.rotate(LOCAL_STORE, &typed, "TOKEN"), Err(SecretsError::OldLetters));
+    assert_eq!((value(&typed), value(&known)), (Ok((1, "old".to_string())), Ok((2, "of the jobs 2".to_string()))));
 }
 
 #[test]
@@ -104,7 +124,7 @@ fn a_store_file_that_the_system_sqlite3_wrote_opens_lists_and_takes_a_new_versio
             ("OLD_TOKEN".to_string(), Scope::Org, 2, 1_700_000_100),
         ]
     );
-    let versions = secrets.versions(LOCAL_STORE, &Scope::Org, "OLD_TOKEN").expect("versions");
+    let versions = secrets.versions(LOCAL_STORE, &Scope::Org, "OLD_TOKEN").expect("versions").all;
     assert_eq!(versions.iter().map(|v| v.version).collect::<Vec<_>>(), [2, 1]);
     // the rows hold sealed bytes of another key: the keyring of this test has none
     assert_eq!(
@@ -117,7 +137,7 @@ fn a_store_file_that_the_system_sqlite3_wrote_opens_lists_and_takes_a_new_versio
     assert_eq!(secrets.put(LOCAL_STORE, &Scope::Org, "OLD_TOKEN", "the new value"), Ok(3));
     let (version, value) = secrets.get(LOCAL_STORE, &Scope::Org, "OLD_TOKEN").expect("get");
     assert_eq!((version, value.as_str()), (3, "the new value"));
-    assert_eq!(secrets.versions(LOCAL_STORE, &Scope::Org, "OLD_TOKEN").expect("versions").len(), 3);
+    assert_eq!(secrets.versions(LOCAL_STORE, &Scope::Org, "OLD_TOKEN").expect("versions").all.len(), 3);
 }
 
 /// The test that runs in a process of its own with an empty PATH.

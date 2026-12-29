@@ -10,8 +10,7 @@ network = true
 [run]
 setup = '''
 set -e
-mkdir -p nomaster repo
-echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+mkdir -p repo
 cd repo
 git init -q
 git config user.email regress@example.invalid
@@ -26,7 +25,7 @@ cd repo && "$AZCI_BIN" trace record {case}/steps.txt --out ../rec 2>&1
 "$AZCI_BIN" trace replay ../rec 2>&1
 '''
 timeout = 600
-env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster", AZCI_TRACE_MOST_BYTES = "100000" }
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_TRACE_MOST_BYTES = "100000" }
 
 [pass]
 stdout_has = ["the trace was cut at ", ": it is not used for a schedule", "its trace is cut or missing"]

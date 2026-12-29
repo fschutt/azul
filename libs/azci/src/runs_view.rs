@@ -47,7 +47,7 @@ const MOST_CONTROL_BYTES: u64 = 64;
 /// A run that has no summary, no job that is going and no file that changed for this long was ended from outside.
 const QUIET: Duration = Duration::from_secs(600);
 /// What a run says of itself when it starts, in its folder: the event, the repository, the branch and the names of its jobs.
-const ABOUT_FILE: &str = "about.json";
+pub(crate) static ABOUT_FILE: &str = "about.json";
 
 pub use crate::end::Standing;
 

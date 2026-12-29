@@ -125,8 +125,9 @@ pub fn ask(command_text: &str, message: &str, about: &str, event: &str, timeout:
         .stderr(Stdio::inherit());
     let mut child = command.spawn().map_err(|e| format!("could not start the hook: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
-        // a hook that does not read its input is not an error
-        let _ = stdin.write_all(message.as_bytes());
+        let message = message.as_bytes().to_vec();
+        // beside the clock, which stops a hook that takes no input and does not end. drop: one that answers without its input is right
+        thread::spawn(move || drop(stdin.write_all(&message)));
     }
     let mut stdout = child.stdout.take().ok_or_else(|| "the output pipe of the hook is missing".to_string())?;
     let (sender, receiver) = mpsc::channel();

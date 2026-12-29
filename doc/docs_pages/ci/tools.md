@@ -33,8 +33,9 @@ Wasmer arrives from the store by itself when the first job needs it.
 Run a job with a package or a tool:
 
 ```bash
-azci run --use python/python -- 'python3 build.py'
+azci run --tool python -- 'python3 build.py'
 azci run --tool node -- 'node --version'
+azci run --use ./NAME.webc -- 'NAME --version'
 ```
 
 Use a store of your own for every tool:

@@ -1802,8 +1802,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     let home = home_dir()?;
     if arguments.remove {
-        // a scheduled task is a service with a name only: it is asked for by that name
-        let was_there = service::unit_path(manager, &home, &unit).is_none_or(|file| file.is_file());
+        let was_there = service::is_installed(manager, &home, &unit, &mut service::ask_for_real);
         service::remove(manager, &home, &unit, &mut service::run_for_real)?;
         crate::say(&removal_line(manager.word(), &unit.name, was_there));
         return Ok(0);

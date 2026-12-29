@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// The name of the list.
-const LIST: &str = "outputs.json";
+pub(crate) const LIST: &str = "outputs.json";
 /// An artifact with more files than this goes as one tar file.
 const MOST_SINGLE: usize = 100;
 /// The most bytes of a list that are read.
