@@ -414,11 +414,11 @@ fn the_more_menu_holds_every_old_item_once_with_lines_between_the_groups() {
 fn the_phone_sheet_has_the_same_items_without_the_lines_and_each_tag_leads_back() {
     let rows = more_sheet_rows();
     // every item of the menu but the page of the keys and Close: the file picker is the system's on a phone
-    assert_eq!(rows.len(), 11);
-    assert!(!rows.iter().any(|r| matches!(r.2, MoreAction::Shortcuts | MoreAction::Close)));
-    assert!(rows.iter().any(|r| r.2 == MoreAction::OpenFile));
-    for action in [MoreAction::NewPage, MoreAction::ExportMarkdown, MoreAction::Settings] {
-        assert!(rows.iter().any(|r| r.2 == action), "{action:?}");
+    for row in &MORE {
+        if let MoreRow::Item { action, .. } = row {
+            let here = rows.iter().any(|r| r.2 == *action);
+            assert_eq!(here, !matches!(action, MoreAction::Shortcuts | MoreAction::Close), "{action:?}");
+        }
     }
     for (i, row) in rows.iter().enumerate() {
         assert_eq!(more_of(more_tag(i)), Some(row.2));
