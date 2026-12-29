@@ -18,7 +18,9 @@ impl Scratch {
     pub fn for_test(name: &str) -> Scratch {
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
         let path = checkout.join("target/azci-tests").join(format!("{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
+        if let Err(why) = fs::remove_dir_all(&path) {
+            assert_eq!(why.kind(), std::io::ErrorKind::NotFound, "{}: {why}", path.display());
+        }
         fs::create_dir_all(&path).unwrap();
         Scratch(path)
     }

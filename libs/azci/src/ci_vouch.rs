@@ -101,6 +101,7 @@ impl Voucher {
         if let Some(home) = self.home().map_err(Unvouched::Unknown)? {
             return signed::check(&home, list, signature);
         }
+        // drop: a build without the mesh has no keys to check with, so nobody reads the two
         let _ = (list, signature);
         Err(Unvouched::NoNetwork)
     }
