@@ -332,26 +332,32 @@ fn a_right_of_somebody_else_does_not_help() {
     assert!(!may(&w.state, &team, &author(5), places(3, 1)));
 }
 
+/// Somebody from account 2. The account of the space has the members 1 to 12, and a member of it is no guest.
+const GUEST: u8 = 20;
+
 /// A guest has his right in the member list of the space, and his device in the log of his own account.
 #[test]
 fn a_guest_is_looked_up_in_the_log_of_his_own_account() {
     let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
     let team = Team::new(account(1));
     let mut home = Team::new(account(2));
-    home.lets_in(5, 1_000);
+    home.lets_in(GUEST, 1_000);
     let with_device = home.place();
     let grantee = Grantee::External {
         account: account(2),
-        member: member(5),
+        member: member(GUEST),
     };
     w.do_by(1, grant_op(grantee, SpaceRole::Editor));
-    home.adds(5, &[], Op::DeviceRemove { device: strong(5) }, 1_000);
+    let out = Op::DeviceRemove {
+        device: strong(GUEST),
+    };
+    home.adds(GUEST, &[], out, 1_000);
     let guest = |log: u64| Author {
         home: Home::Elsewhere {
             account: account(2),
             log: seq(log),
         },
-        ..author(5)
+        ..author(GUEST)
     };
     let teams = [&team.state, &home.state];
     let writers = Writers::new(&w.state, &teams, LATER);
@@ -870,13 +876,16 @@ fn a_group_that_moves_away_makes_a_new_key_due_for_everybody_in_it() {
 fn a_guest_who_left_his_own_team_makes_a_new_key_due() {
     let guest = Grantee::External {
         account: account(2),
-        member: member(5),
+        member: member(GUEST),
     };
     let (mut w, team) = an_office(&[(guest, SpaceRole::Editor)]);
     let mut home = Team::new(account(2));
-    home.lets_in(5, 1_000);
-    home.adds(1, &[], Op::MemberRemove { member: member(5) }, 2_000);
-    let expected = Read::Known(vec![lost_since(at(2_000), 2, 5)]);
+    home.lets_in(GUEST, 1_000);
+    let out = Op::MemberRemove {
+        member: member(GUEST),
+    };
+    home.adds(1, &[], out, 2_000);
+    let expected = Read::Known(vec![lost_since(at(2_000), 2, GUEST)]);
     assert_eq!(due(&w, &[&team, &home], LATER), expected);
     // Without the log of the other team nothing is said about him.
     assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
@@ -1051,12 +1060,13 @@ fn since_when_somebody_may_not_write_is_known() {
     assert_eq!(still(&w, &team, LATER, &bob), since(5_000));
     assert_eq!(still(&w, &team, LATER, &author(7)), may);
 
-    // The group may only read from 3,000 on. What happens later changes nothing about that.
+    // The group may only read from this entry on. What happens later changes nothing about that.
     let (mut w, mut team) = a_group_until_friday(&laptop);
     w.clock = 3_000;
+    let stamp = w.now();
     w.do_by(1, grant_op(g(2), SpaceRole::Viewer));
     team.adds(1, &[], Op::MemberRemove { member: member(5) }, 4_000);
-    assert_eq!(still(&w, &team, LATER, &bob), since(3_000));
+    assert_eq!(still(&w, &team, LATER, &bob), since(stamp.as_secs()));
 
     // He is removed from the team, or only his laptop is taken out.
     for op in [

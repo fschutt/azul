@@ -9,7 +9,9 @@ use azlin_seams::{AccountKind, ByteCount, ChainSeq, Span, Stamp};
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::sig::sigset_len;
 
-use super::kit::{account, at, device, group, hash, key, member, secret_hash};
+use super::kit::{
+    account, at, device, group, hash, key, member, only_the_chain_moved, secret_hash,
+};
 use super::signed::{dkeys, invite_op, join_op, sign_with, universe, Shape, SignedKit};
 use crate::admit::{admit, Invalid, PolicyReason, Refusal, MAX_AHEAD};
 use crate::devices::DeviceState;
@@ -1973,10 +1975,7 @@ fn app_op_stored_never_interpreted_and_changes_no_row() {
     assert!(effects.registry.is_empty(), "no row changes");
     assert!(!effects.credentials_invalidated);
     assert_eq!(effects.notices.len(), 1);
-    // Nothing but the chain moved.
-    let mut after = kit.state.clone();
-    after.tip = before.tip.clone();
-    assert_eq!(after, before);
+    only_the_chain_moved(&before, &kit.state);
     // The body is whatever bytes the app wants: it is not read.
     for body in [
         vec![],
