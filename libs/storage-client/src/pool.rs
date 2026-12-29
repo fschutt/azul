@@ -59,7 +59,8 @@ pub(crate) struct Pool {
     platform: Platform,
     speaker: Speaker,
     tasks: Arc<Tasks>,
-    sockets: Mutex<Sockets>,
+    /// None after the end, so that nobody makes a new one then.
+    sockets: Mutex<Option<Sockets>>,
     places: Mutex<BTreeMap<NodeId, Arc<tokio::sync::Mutex<Place>>>>,
 }
 
@@ -72,7 +73,7 @@ impl Pool {
             platform: settings.platform,
             speaker: Speaker::nobody(),
             tasks,
-            sockets: Mutex::new(Sockets::default()),
+            sockets: Mutex::new(Some(Sockets::default())),
             places: Mutex::new(BTreeMap::new()),
         })
     }
@@ -151,7 +152,8 @@ impl Pool {
     }
 
     /// Says who we are, for this one connection. There is no time limit: the program may have to ask
-    /// a person to open the keychain. A stop ends it.
+    /// a person to open the keychain. A stop ends the question at once, and waits itself until the
+    /// program has answered.
     async fn hello(
         &self,
         node: &Proven,
@@ -207,6 +209,7 @@ impl Pool {
     fn socket(&self, to: &SocketAddr) -> Result<noq::Endpoint, NoLink> {
         let network = |error: io::Error| NoLink::Network(error.kind());
         let mut sockets = held(&self.sockets);
+        let sockets = sockets.as_mut().ok_or(NoLink::Ended)?;
         let (socket, own): (_, SocketAddr) = match to {
             SocketAddr::V4(_) => (&mut sockets.v4, (Ipv4Addr::UNSPECIFIED, 0).into()),
             SocketAddr::V6(_) => (&mut sockets.v6, (Ipv6Addr::UNSPECIFIED, 0).into()),
@@ -222,10 +225,11 @@ impl Pool {
     }
 
     fn forget_socket(&self, to: &SocketAddr) {
-        let mut sockets = held(&self.sockets);
-        match to {
-            SocketAddr::V4(_) => sockets.v4 = None,
-            SocketAddr::V6(_) => sockets.v6 = None,
+        if let Some(sockets) = held(&self.sockets).as_mut() {
+            match to {
+                SocketAddr::V4(_) => sockets.v4 = None,
+                SocketAddr::V6(_) => sockets.v6 = None,
+            }
         }
     }
 
@@ -242,9 +246,10 @@ impl Pool {
         }
     }
 
-    /// Says goodbye to every node, for at most `farewell`. After this the sockets are gone.
+    /// Says goodbye to every node, for at most `farewell`. After this the sockets are gone, and no new
+    /// one is made.
     pub(crate) async fn end(&self) {
-        let sockets = std::mem::take(&mut *held(&self.sockets));
+        let sockets = held(&self.sockets).take().unwrap_or_default();
         for socket in [&sockets.v4, &sockets.v6].into_iter().flatten() {
             socket.close(VarInt::from_u32(0), b"");
         }
