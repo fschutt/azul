@@ -2410,7 +2410,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     hidden.sort_by_key(|text| std::cmp::Reverse(text.len()));
     hidden.dedup();
     let missing = match crate::ci_outputs::write_list(dir, run, &label, &entries, &done, &hidden) {
-        Ok(mut list) if logs_to.is_some() || artifacts_to.is_some() => crate::ci_outputs::send(store, dir, &mut list, logs_to, artifacts_to),
+        Ok(mut list) if logs_to.is_some() || artifacts_to.is_some() => crate::ci_outputs::send(store, dir, &mut list, logs_to, artifacts_to, &crate::ci_vouch::Voucher::Here),
         Ok(_) => Vec::new(),
         Err(why) => vec![format!("the list of the files of the run: {why}")],
     };

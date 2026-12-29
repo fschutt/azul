@@ -147,6 +147,7 @@ mod ci_ref;
 mod ci_remote;
 mod ci_run;
 mod ci_secrets;
+mod ci_vouch;
 mod ci_watch;
 mod https;
 pub mod keeper;
