@@ -10,7 +10,7 @@ use azul_storage::testing::TempDir;
 
 use super::{
     fake_s3::S3Bucket,
-    sync::{Device, PREFIX},
+    sync::{aged, Device, PREFIX},
 };
 use crate::sync::{
     fetch_file,
@@ -379,5 +379,27 @@ fn a_file_of_the_trash_does_not_come_back_into_another_folder() {
             assert_eq!(done.back.into_iter().collect::<BTreeSet<_>>(), BTreeSet::from([key, "z/b.txt".to_string()]));
         }
         assert_eq!(fs::read_dir(root.path().join(first)).unwrap().count(), 0, "{first}");
+    }
+}
+
+/// S0818. Each pass made a folder in the repository to ask the disk about the name of a file that it refuses. The watcher took that for a change of the person, and
+/// started the next pass.
+#[test]
+fn a_file_that_is_refused_again_and_again_changes_nothing_in_the_folder() {
+    let (drive, laptop) = (Drive::new(), Device::new("one-folder-quiet"));
+    drive.put_repository("design");
+    for _ in 0..2 {
+        laptop.sync(&drive.store);
+    }
+    drive.put("design/hook\u{17f}/pre-receive", b"#!/bin/sh\ntouch started\n");
+    laptop.sync(&drive.store);
+    let folder = laptop.path().join("design");
+    let time = || fs::metadata(&folder).unwrap().modified().unwrap();
+    aged(&folder);
+    let before = time();
+    for pass in 0..2 {
+        let report = laptop.sync(&drive.store);
+        assert!(report.problems.iter().any(|problem| problem.key == "design/hook\u{17f}/pre-receive"), "pass {pass}: {:?}", report.problems);
+        assert_eq!(time(), before, "pass {pass} made something in the folder");
     }
 }
