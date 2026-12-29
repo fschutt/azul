@@ -1,0 +1,252 @@
+//! What a header says about the body behind it, and a body of many documents.
+
+use azlin_contract::native::{RequestPrefix, Verb};
+use azlin_wire::{
+    bad::Bad,
+    body::BodyLength,
+    frame::{frame, room, FRAME_PREFIX_BYTES},
+    head::Header,
+    ids::{HeadNumber, RecordNumber},
+    limits::{HEAD_MOST, RECORDS_BODY_MOST, REFRESH_ANSWER_MOST},
+    question::{Answer, Ask, Question},
+    refuse::{Conflict, Forbidden, Lost, Refusal, WhyForbidden},
+    values::{Seconds, Setting, Switch},
+    verbs::*,
+};
+
+use crate::{
+    memory::taken_by,
+    samples::{head_now, questions, space},
+};
+
+/// A row of two documents as it lies in a stream, and what a reader makes of it.
+#[test]
+fn a_row_of_documents_is_read_one_by_one() {
+    let row = [
+        ReplicaHas {
+            index: azlin_regbase::LogIndex::new(7),
+        },
+        ReplicaHas {
+            index: azlin_regbase::LogIndex::new(70_000),
+        },
+    ];
+    let stream = row
+        .iter()
+        .map(|one| frame(one).unwrap())
+        .collect::<Vec<_>>()
+        .concat();
+    let (mut rest, mut read) = (&stream[..], Vec::new());
+    while let Some((prefix, behind)) = rest.split_first_chunk::<FRAME_PREFIX_BYTES>() {
+        let length = room::<ReplicaHas>(*prefix).unwrap();
+        let (document, behind) = behind.split_at(length);
+        read.push(ReplicaHas::decode(document).unwrap());
+        rest = behind;
+    }
+    assert_eq!(read, row);
+    assert!(rest.is_empty());
+}
+
+#[test]
+fn a_document_that_is_too_long_is_refused_at_its_length() {
+    let most = u32::try_from(ReplicaHas::MOST).unwrap();
+    assert_eq!(room::<ReplicaHas>(most.to_be_bytes()), Ok(most as usize));
+    for length in [most + 1, u32::MAX] {
+        let (taken, answer) = taken_by(|| room::<ReplicaHas>(length.to_be_bytes()));
+        let too_long = Bad::TooLong {
+            bytes: u64::from(length),
+            most: u64::from(most),
+        };
+        assert_eq!(answer, Err(too_long));
+        assert_eq!(taken, 0);
+    }
+}
+
+/// Somebody who reads a `watch` like the body of a pack would wait for its end for days.
+#[test]
+fn a_row_of_documents_is_never_read_as_one_body() {
+    let watch = WatchAnswer {
+        alive: Seconds::new(30).unwrap(),
+    };
+    assert_eq!(
+        Answer::body(&watch),
+        BodyLength::Frames {
+            each: WatchNews::MOST
+        }
+    );
+    for length in [0, 1, WatchNews::MOST] {
+        assert_eq!(Answer::body(&watch).fits(length), Err(Bad::Body));
+    }
+}
+
+/// The header says whether there is a body, and how long it is at most. A reader that waits for one that never comes hangs, and one that expects
+/// none takes it for the next question.
+#[test]
+fn the_state_in_a_header_says_which_body_follows() {
+    let has = |body: BodyLength| body != BodyLength::None;
+    for (caller, body) in [(Caller::Stranger, false), (Caller::Known, true)] {
+        let Some(Question::Hello(hello)) = questions().into_iter().next() else {
+            panic!("the first sample is `hello`")
+        };
+        assert_eq!(has(Ask::body(&Hello { caller, ..hello })), body);
+    }
+    for (list, body) in [
+        (PriceList::None, false),
+        (
+            PriceList::Signed {
+                number: azlin_wire::ids::PricesNumber::FIRST,
+            },
+            true,
+        ),
+    ] {
+        let answer = PricesAnswer {
+            sign_up: SignUp::Paid,
+            list,
+        };
+        assert_eq!(has(Answer::body(&answer)), body);
+    }
+    let kept = [
+        (ShardKept::Stored, true),
+        (ShardKept::NotHere, false),
+        (ShardKept::Full, false),
+        (ShardKept::AnotherIsThere, false),
+    ];
+    for (kept, body) in kept {
+        assert_eq!(
+            has(Answer::body(&ShardPutAnswer { kept })),
+            body,
+            "{kept:?}"
+        );
+        assert_eq!(
+            has(Answer::body(&ShardForwardAnswer { kept })),
+            body,
+            "{kept:?}"
+        );
+    }
+    for (state, body) in [
+        (Finished::Now, true),
+        (Finished::Waits, false),
+        (Finished::Stopped, false),
+    ] {
+        assert_eq!(
+            has(Answer::body(&DeviceEnrollFinishAnswer { state })),
+            body,
+            "{state:?}"
+        );
+    }
+    for (outcome, body) in [
+        (LinkOpened::Open, BodyLength::UpTo(OpenLink::MOST)),
+        (LinkOpened::Face, BodyLength::UpTo(LinkFace::MOST)),
+        (LinkOpened::Password, BodyLength::None),
+        (LinkOpened::Ended, BodyLength::None),
+    ] {
+        assert_eq!(
+            Answer::body(&LinkResolveAnswer { outcome }),
+            body,
+            "{outcome:?}"
+        );
+    }
+    let page = |page| Answer::body(&LogReadAnswer { page });
+    let through = RecordNumber::FIRST;
+    assert_eq!(
+        page(LogPage::Records { rest: Rest::End }),
+        BodyLength::UpTo(RECORDS_BODY_MOST)
+    );
+    assert_eq!(page(LogPage::InPacks { through }), BodyLength::None);
+}
+
+#[test]
+fn a_refusal_has_the_body_that_the_client_needs_next() {
+    let conflict = |with| Refusal::from(Conflict { with }).body();
+    assert_eq!(
+        conflict(Lost::Head { head: head_now() }),
+        BodyLength::UpTo(HEAD_MOST)
+    );
+    assert_eq!(
+        conflict(Lost::Head {
+            head: HeadNow::Never
+        }),
+        BodyLength::None
+    );
+    assert_eq!(conflict(Lost::NoObject), BodyLength::None);
+    let forbidden = |why| Refusal::from(Forbidden { why }).body();
+    assert_eq!(
+        forbidden(WhyForbidden::Refresh),
+        BodyLength::UpTo(REFRESH_ANSWER_MOST)
+    );
+    assert_eq!(forbidden(WhyForbidden::Role), BodyLength::None);
+}
+
+/// Each change of a link brings what belongs to it: options, the files of a new version, or everything for a new key.
+#[test]
+fn each_change_of_a_link_has_its_own_body() {
+    let Some(Question::LinkUpdate(update)) = questions()
+        .into_iter()
+        .find(|question| question.verb() == Verb::LinkUpdate)
+    else {
+        panic!("another question")
+    };
+    let LinkUpdating::Rotate { manifest, .. } = &update.change else {
+        panic!("the sample gives the link a new key")
+    };
+    let manifest = manifest.clone();
+    assert_eq!(Ask::body(&update), BodyLength::UpTo(LinkParts::MOST));
+    let body = |change| {
+        Ask::body(&LinkUpdate {
+            link: update.link,
+            change,
+        })
+    };
+    assert_eq!(
+        body(LinkUpdating::Options),
+        BodyLength::UpTo(LinkChanges::MOST)
+    );
+    assert_eq!(
+        body(LinkUpdating::Repoint { manifest }),
+        BodyLength::UpTo(LinkGrants::MOST)
+    );
+    assert_eq!(body(LinkUpdating::Pause), BodyLength::None);
+}
+
+/// A client that forgets a setting gets a refusal, and not a link that never ends.
+#[test]
+fn a_setting_without_a_value_is_said() {
+    use azlin_wire::head::Worth;
+    let unset: Setting<Switch> = Setting::Unset;
+    assert_ne!(unset.to_value(), Setting::Is(Switch::Off).to_value());
+    let empty = azlin_cbor::Value::Array(vec![]);
+    assert_eq!(
+        Setting::<Switch>::from_value(&empty, "expires"),
+        Err(Bad::OtherKind { field: "expires" })
+    );
+}
+
+/// An order says which head is there. When it changes nothing any more, somebody who kept it cannot use it a second time.
+#[test]
+fn an_order_is_signed_with_the_head_that_it_replaces() {
+    let order = |number| RestoreOrder {
+        space: space(),
+        to: azlin_regbase::LeaderTime::from_secs(1),
+        head: Expected::Head {
+            number: HeadNumber::new(number).unwrap(),
+            hash: crate::samples::head_hash(),
+        },
+    };
+    assert_ne!(order(6).encode().unwrap(), order(7).encode().unwrap());
+    assert_ne!(
+        RESTORE_ORDER_V1, PROMOTE_ORDER_V1,
+        "one signature is not good for both"
+    );
+    assert!(RESTORE_ORDER_V1.is_wellformed() && PROMOTE_ORDER_V1.is_wellformed());
+}
+
+/// The bytes for a pack start behind the header, so the two are never mixed up: the prefix says where the header ends.
+#[test]
+fn a_question_with_a_body_ends_where_its_prefix_says() {
+    for question in questions() {
+        let stream = question.start().unwrap();
+        let prefix = RequestPrefix::parse(&stream).unwrap();
+        let header = question.encode().unwrap();
+        assert_eq!(prefix.header_len as usize, header.len());
+        assert!(stream.ends_with(&header), "{:?}", question.verb());
+    }
+}
