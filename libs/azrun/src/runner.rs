@@ -36,6 +36,7 @@ use crate::{
     jobs::{self, Schedule},
     logs::Logs,
     mounts,
+    notes::Notes,
     outside::Outside,
     plan::{Announce, Mode, Plan, RelayLink},
     refusals::Refusals,
@@ -667,7 +668,7 @@ impl Runner {
         if !plain_name(site_name) || !plain_name(folder) {
             return Err(ApiError::new(400, "the call names no folder of a site"));
         }
-        Ok(Folder { path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder), keep_free: crate::files::KEEP_FREE })
+        Ok(Folder { path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder), notes: Notes::of(&self.ctx.home, site_name, folder), keep_free: crate::files::KEEP_FREE })
     }
 
     /// Whether a persistent folder of a site holds a file. The site need not be announced: a server that joins a network says so of the
@@ -796,9 +797,12 @@ impl Runner {
             }
             if check_quotas {
                 if let Some(instance) = site.live.and_then(|number| site.versions.get(&number)) {
-                    for (folder, check) in mounts::check_quotas(instance.mounts(), self.ctx.limits.quota_walk_entries) {
+                    for (folder, check) in mounts::check_quotas(&self.ctx.home, name, instance.mounts(), self.ctx.limits.quota_walk_entries) {
                         if check.over {
                             site.shared.logs.line("runner", &format!("the folder {folder} holds {} MiB and its quota is over: writes to it are refused until it is below", check.usage.bytes / (1024 * 1024)));
+                        }
+                        if let Err(error) = check.told {
+                            site.shared.logs.line("runner", &format!("the app does not hear whether the folder {folder} is full: {error}"));
                         }
                     }
                 }

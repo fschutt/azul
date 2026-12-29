@@ -419,7 +419,10 @@ fn a_sandbox_on_an_older_kernel_gets_it_too() {
 #[test]
 fn a_watch_that_does_not_end_holds_nobody_up() {
     let (wake, wait) = channel::<()>();
-    let watching = Watching::begin("held", move |_| drop(wait.recv())).unwrap();
+    let watching = Watching::begin("held", move |_| {
+        let _ = wait.recv();
+    })
+    .unwrap();
     let began = Instant::now();
     drop(watching);
     assert!((LAST_ANSWER..LAST_ANSWER * 5).contains(&began.elapsed()), "{:?}", began.elapsed());

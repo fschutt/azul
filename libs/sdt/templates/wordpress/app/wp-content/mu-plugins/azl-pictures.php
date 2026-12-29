@@ -95,7 +95,7 @@ function azl_pictures_run(): void
         update_post_meta($id, AZL_PICTURES_MARK, 'begun');
         $marks = [];
         foreach (azl_pictures_files($id) as $name) {
-            $full = file_exists(wp_get_upload_dir()['basedir'] . '/.azrun-full');
+            $full = file_exists('/run/full/uploads');
             if ($full || microtime(true) > $end) {
                 delete_post_meta($id, AZL_PICTURES_MARK);
                 if (!$full) {

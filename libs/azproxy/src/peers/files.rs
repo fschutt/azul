@@ -95,7 +95,7 @@ pub struct Entry {
 /// The files of one folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
-    /// The number of the folder ([`azrun::files::MARK`]); empty before the first look.
+    /// The number of the folder ([`azrun::notes::Notes::mark`]); empty before the first look.
     pub mark: String,
     /// By path, written with percent escapes.
     pub entries: BTreeMap<String, Entry>,

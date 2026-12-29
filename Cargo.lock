@@ -1139,6 +1139,7 @@ dependencies = [
  "azlin-contain",
  "azlin-sdt",
  "azlin-service-parent",
+ "azlin-storage",
  "azlin-syscalls",
  "libc",
  "rustix 1.1.6",

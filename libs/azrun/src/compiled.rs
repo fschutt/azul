@@ -13,19 +13,20 @@
 use std::{
     collections::HashMap,
     fs, io,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
+use azul_storage::beneath::theirs;
+
 use crate::{
     cap::Place,
     child,
-    engine::Line,
+    engine::{self, Line},
     instance::Context,
     logs::Logs,
-    mounts::make_private_dir,
+    mounts::{self, make_private_dir, PRIVATE},
 };
 
 /// The longest that a package may take to compile: a large one needs a minute on a small server.
@@ -53,14 +54,14 @@ pub fn store(cache: &Path) -> PathBuf {
 }
 
 impl Compiled {
-    /// Puts the code of the package that `line` compiles into the folder `own` of a version. The first one that needs a package waits until it is
+    /// Puts the code of the package that `line` compiles into the folder `run_dir` of a version. The first one that needs a package waits until it is
     /// compiled, and so does whoever needs the same one meanwhile.
-    pub(crate) fn give(&self, ctx: &Context, line: &Line, store: &Path, own: &Path, logs: &Logs) {
+    pub(crate) fn give(&self, ctx: &Context, line: &Line, store: &Path, run_dir: &Path, logs: &Logs) {
         let package = Arc::clone(self.packages.lock().unwrap_or_else(PoisonError::into_inner).entry(line.argv.clone()).or_default());
         match package.get_or_init(|| compile(ctx, line, store, logs)) {
             Stand::ForAll => {
-                if let Err(error) = link(store, own) {
-                    logs.line("runner", &format!("the compiled code of the runtime cannot be linked into {}, so the app compiles it for itself: {error}", own.display()));
+                if let Err(error) = link(store, run_dir) {
+                    logs.line("runner", &format!("the compiled code of the runtime cannot be linked into {}, so the app compiles it for itself: {error}", run_dir.display()));
                 }
             }
             Stand::ForNone => {}
@@ -89,17 +90,20 @@ fn compile(ctx: &Context, line: &Line, store: &Path, logs: &Logs) -> Stand {
     }
 }
 
-/// Links every file of code in `store` into `own`, a folder that no process of the app has seen yet.
-fn link(store: &Path, own: &Path) -> io::Result<()> {
+/// Links every file of code in `store` into the folder for compiled code of the version in `run_dir`. The app may write in that folder, so each step
+/// starts from the open folder and goes through no link.
+fn link(store: &Path, run_dir: &Path) -> io::Result<()> {
+    let own = mounts::own(run_dir);
+    make_private_dir(&own)?;
+    let code = theirs::Folder::open(&own)?.below_made([engine::CODE, "compiled"], PRIVATE)?;
     for kind in fs::read_dir(store.join("compiled"))? {
         let kind = kind?;
-        let to = own.join("compiled").join(kind.file_name());
-        make_private_dir(&to)?;
+        let to = code.folder_made(kind.file_name(), PRIVATE)?;
         for file in fs::read_dir(kind.path())? {
             let file = file?.path();
             // The engine writes under another name until a file is whole.
             let Some(name) = file.file_name().filter(|_| file.extension().is_some_and(|ending| ending == "bin")) else { continue };
-            symlink(&file, to.join(name))?;
+            to.new_link(&file, name)?;
         }
     }
     Ok(())
