@@ -1621,6 +1621,7 @@ azdrive-enc-locking = Signing the lockdown with the recovery code…
 ## A user's own errors
 
 azdrive-err-not-found = “{ $name }” does not exist.
+azdrive-err-link-out = “{ $name }” is not opened: a link here leads out of the synced folder, and someone else can have made it.
 azdrive-err-invalid-name = “{ $name }” is not a valid name: { $reason }
 azdrive-err-range = The requested range is outside “{ $name }”.
 azdrive-err-io = File error: { $detail }

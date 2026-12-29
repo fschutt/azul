@@ -15,6 +15,7 @@ use crate::{
     dir_read::{self, DirItem, ItemKind},
     durable::{self, Expect, Landed, Mode, Publish},
     key::{check_path_key, check_path_prefix, folder_of},
+    links::{Last, Links, SharedFolders},
     manifest::{self, is_reserved_key, Changes, Manifest, ManifestEntry, Record, MANIFEST_DIR},
     names::{self, Admitted, OnDisk, Policy, Purpose, Volume},
     ops::check_folder,
@@ -27,23 +28,27 @@ use crate::{
 
 /// A folder on disk: the key `a/b.txt` is the file `<root>/a/b.txt`. Keys that
 /// would leave the root (`..`, absolute paths) are refused before any file is
-/// touched. Symbolic links inside the root are followed when listing one
-/// folder, not when walking a whole prefix (no loops). A [`LocalDrive::contained`]
-/// drive follows none: its reads and writes walk the key from the root without a link.
+/// touched.
 ///
 /// [`LocalDrive::new`] is the user's DATA TREE: every put / delete / rename /
 /// copy / folder operation is recorded in `<root>/.azlin/cache` (see
-/// [`crate::manifest`]), so the later S3 sync only diffs. A folder that is
+/// [`crate::manifest`]), so the later S3 sync only diffs. Other devices and other
+/// people write into it, so a symbolic link in it is followed only to a place in
+/// the root ([`Links::Inside`]). A folder that is
 /// not the data tree (Downloads, the user's home) is opened with
-/// [`LocalDrive::without_manifest`]. Either way `.azlin/` at the root is the
+/// [`LocalDrive::without_manifest`]: the links there are the user's own and are
+/// followed wherever they lead ([`Links::Own`]). A [`LocalDrive::contained`]
+/// drive follows none. No drive follows a link to a folder when it walks a whole
+/// prefix (no loops). Either way `.azlin/` at the root is the
 /// drive's own bookkeeping: never listed, no key may name it.
 #[derive(Debug, Clone)]
 pub struct LocalDrive {
     root: PathBuf,
     /// Keeps `<root>/.azlin/cache`.
     manifest: bool,
-    /// Reads and writes walk the key from the root without following a link ([`beneath`]).
-    contained: bool,
+    /// Which links are followed. With [`Links::Refused`] reads and writes walk the key from the
+    /// root by open folders ([`beneath`]).
+    links: Links,
 }
 
 /// One entry of a listing before paging.
@@ -360,7 +365,7 @@ fn new_key(key: &str) -> Result<Admitted, DriveError> {
         .map_err(DriveError::from)
 }
 
-fn not_found_or_io(key: &str, e: std::io::Error) -> DriveError {
+pub(crate) fn not_found_or_io(key: &str, e: std::io::Error) -> DriveError {
     if crate::ctl::Stopped::is(&e) {
         DriveError::Cancelled
     } else if e.kind() == ErrorKind::NotFound {
@@ -391,7 +396,7 @@ impl LocalDrive {
         LocalDrive {
             root: root.into(),
             manifest: true,
-            contained: false,
+            links: Links::Inside,
         }
     }
 
@@ -403,8 +408,24 @@ impl LocalDrive {
         LocalDrive {
             root: root.into(),
             manifest: false,
-            contained: false,
+            links: Links::Own(SharedFolders::default()),
         }
+    }
+
+    /// The same folder of the user's, which can have one of these folders in it, or be in one: from
+    /// inside a folder that a drive writes into, only a link that stays in it is followed.
+    #[must_use]
+    pub fn beside(mut self, shared: SharedFolders) -> Self {
+        self.links = Links::Own(shared);
+        self
+    }
+
+    /// The same folder, which other people or devices write into: a link in it is followed only to a
+    /// place in the root.
+    #[must_use]
+    pub fn links_inside(mut self) -> Self {
+        self.links = Links::Inside;
+        self
     }
 
     /// The same folder, every read and write walked from the root without following a link
@@ -413,14 +434,37 @@ impl LocalDrive {
     /// A synced folder's view of itself: its names come from other devices and other people.
     #[must_use]
     pub fn contained(mut self) -> Self {
-        self.contained = true;
+        self.links = Links::Refused;
         self
     }
 
     /// Whether reads and writes follow no link ([`LocalDrive::contained`]).
     #[must_use]
     pub fn is_contained(&self) -> bool {
-        self.contained
+        matches!(self.links, Links::Refused)
+    }
+
+    /// Whether the links on the way to a (checked) key are followed here.
+    fn look_at_links(&self, key: &str, last: Last) -> Result<(), DriveError> {
+        self.links
+            .follow(&self.root, key, last)
+            .map_err(|why| why.into_drive(key))
+    }
+
+    /// The same for a call of a drive that is not contained. A contained one walks by open folders
+    /// and refuses a link itself.
+    fn take_the_way(&self, key: &str, last: Last) -> Result<(), DriveError> {
+        if self.is_contained() {
+            return Ok(());
+        }
+        self.look_at_links(key, last)
+    }
+
+    /// The file of a (checked) key that is read: a link in its place is followed.
+    fn path_to_read(&self, key: &str) -> Result<PathBuf, DriveError> {
+        let path = self.named(key)?;
+        self.take_the_way(key, Last::Followed)?;
+        Ok(path)
     }
 
     /// Records in the manifest a file the caller wrote under the root itself (a folder sync
@@ -610,7 +654,7 @@ impl LocalDrive {
         condition: Option<&Precondition>,
     ) -> Result<Landed, DriveError> {
         let path = self.path_of(key)?;
-        if self.contained {
+        if self.is_contained() {
             let landed = self.contained_write(key, body, Mode::Shared, None, condition)?;
             self.record_file(key);
             return Ok(landed);
@@ -648,7 +692,7 @@ impl LocalDrive {
     /// can look at the file, remove it and move it out, and makes no name in itself (X-DELTA-STRUCT4-7). A drive that
     /// is not contained follows the links of the user's own folders, a contained one walks without any.
     fn parent_dir_existing(&self, key: &str) -> Result<(Existing, String), DriveError> {
-        if self.contained {
+        if self.is_contained() {
             let trimmed = key.trim_end_matches('/');
             let root = beneath::Root::open(&self.root).map_err(|e| not_found_or_io(key, e))?;
             // A key that is there is an `OnDisk` one and makes no folder (ARCH29 C6c).
@@ -668,7 +712,7 @@ impl LocalDrive {
     /// The folder that holds the file or folder `key` and its name there, for the TARGET of a rename or a move: made
     /// where missing - an [`Admitted`] key of a contained drive, the user's own folders otherwise.
     fn parent_dir_new(&self, key: &str) -> Result<(Dir, String), DriveError> {
-        if self.contained {
+        if self.is_contained() {
             let trimmed = key.trim_end_matches('/');
             let root = beneath::Root::open(&self.root).map_err(|e| not_found_or_io(key, e))?;
             // A key that is to be made is an `Admitted` one (ARCH29 C6c).
@@ -881,6 +925,7 @@ impl LocalDrive {
     /// in pieces); `None` when there is no such file.
     fn entry_of(&self, key: &str) -> Option<ManifestEntry> {
         let path = self.path_of(key).ok()?;
+        self.look_at_links(key, Last::Followed).ok()?;
         let meta = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
         let hash = File::open(&path).and_then(sha256_hex_of).ok()?;
         let info = object_info(key.to_string(), &meta);
@@ -913,8 +958,16 @@ impl LocalDrive {
         }
     }
 
-    /// The file of a (checked) key.
+    /// The file of a (checked) key. A link in its own place is the file; the folders above it can be
+    /// links that are followed here.
     fn path_of(&self, key: &str) -> Result<PathBuf, DriveError> {
+        let path = self.named(key)?;
+        self.take_the_way(key, Last::Itself)?;
+        Ok(path)
+    }
+
+    /// The place of a (checked) key. Nobody has looked at the links on the way.
+    fn named(&self, key: &str) -> Result<PathBuf, DriveError> {
         // On Windows a name like `C:x` would make the pushed path leave the root: the check
         // refuses every name this system misreads.
         check_path_key(key)?;
@@ -945,6 +998,7 @@ impl LocalDrive {
         if is_reserved_key(prefix) {
             return Err(reserved(prefix));
         }
+        self.take_the_way(prefix, Last::Itself)?;
         Ok(self.dir_of(prefix))
     }
 
@@ -993,14 +1047,16 @@ impl LocalDrive {
         Ok(())
     }
 
-    /// Every file under `folder`, at any depth (symbolic links to folders are not
-    /// followed: no loops), as [`Entry::Object`] or [`Entry::File`].
+    /// Every file under `folder`, at any depth, as [`Entry::Object`] or [`Entry::File`]. Left out: a
+    /// symbolic link to a folder (no loops), and one to a file that is not followed here - the listing of
+    /// its own folder shows it, and opening it says why it is not read.
     fn walk(&self, folder: &str, out: &mut Vec<Entry>) -> Result<(), DriveError> {
         for item in self.read_items(folder)? {
             let key = format!("{folder}{}", item.name);
             match item.kind {
                 ItemKind::Folder if item.link => {}
                 ItemKind::Folder => self.walk(&format!("{key}/"), out)?,
+                ItemKind::File if item.link && self.look_at_links(&key, Last::Followed).is_err() => {}
                 ItemKind::File => out.push(file_entry(key, &item)),
             }
         }
@@ -1031,6 +1087,7 @@ impl Drive for LocalDrive {
         if is_reserved_key(folder) {
             return Ok(ListPage::default()); // the bookkeeping is not content
         }
+        self.look_at_links(folder, Last::Followed)?;
         let mut entries = Vec::new();
         match request.delimiter.as_deref() {
             Some("/") => self.read_level(folder, prefix, &mut entries)?,
@@ -1079,14 +1136,14 @@ impl Drive for LocalDrive {
     }
 
     fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
-        if self.contained {
+        if self.is_contained() {
             let mut bytes = Vec::new();
             self.contained_open(key)?
                 .read_to_end(&mut bytes)
                 .map_err(|e| not_found_or_io(key, e))?;
             return Ok(bytes);
         }
-        let path = self.path_of(key)?;
+        let path = self.path_to_read(key)?;
         if path.is_dir() {
             return Err(DriveError::NotFound {
                 key: key.to_string(),
@@ -1098,10 +1155,10 @@ impl Drive for LocalDrive {
     /// The size is looked at before a byte is read, and the read is cut one byte past the limit:
     /// a file that grows meanwhile is refused too.
     fn get_limited(&self, key: &str, limit: Limit) -> Result<Vec<u8>, DriveError> {
-        let mut file = if self.contained {
+        let mut file = if self.is_contained() {
             self.contained_open(key)?
         } else {
-            File::open(self.path_of(key)?).map_err(|e| not_found_or_io(key, e))?
+            File::open(self.path_to_read(key)?).map_err(|e| not_found_or_io(key, e))?
         };
         let meta = file.metadata().map_err(|e| not_found_or_io(key, e))?;
         if meta.is_dir() {
@@ -1120,8 +1177,8 @@ impl Drive for LocalDrive {
     }
 
     fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
-        let path = self.path_of(key)?;
-        let mut file = if self.contained {
+        let path = self.path_to_read(key)?;
+        let mut file = if self.is_contained() {
             self.contained_open(key)?
         } else {
             File::open(&path).map_err(|e| not_found_or_io(key, e))?
@@ -1151,7 +1208,7 @@ impl Drive for LocalDrive {
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<(), DriveError> {
         let path = self.path_of(key)?;
-        if self.contained {
+        if self.is_contained() {
             self.contained_write(key, &mut &bytes[..], Mode::Shared, None, None)?;
             if self.manifest {
                 if let Ok(meta) = fs::symlink_metadata(&path) {
@@ -1226,7 +1283,7 @@ impl Drive for LocalDrive {
 
     fn delete(&self, key: &str) -> Result<(), DriveError> {
         let path = self.path_of(key)?;
-        if self.contained {
+        if self.is_contained() {
             let (dir, name) = match self.contained_parent_existing(key) {
                 Ok(found) => found,
                 // No folder of it: nothing to delete.
@@ -1277,8 +1334,8 @@ impl Drive for LocalDrive {
     /// The file's size and date and its tag ([`etag_of`]): what a step that acts on THIS version
     /// - a replace, a delete after a move - asks for later.
     fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
-        let path = self.path_of(key)?;
-        let stat = if self.contained {
+        let path = self.path_to_read(key)?;
+        let stat = if self.is_contained() {
             let file = self.contained_open(key)?;
             beneath::stat_of(&file).map_err(|e| not_found_or_io(key, e))?
         } else {
@@ -1301,9 +1358,9 @@ impl Drive for LocalDrive {
     /// file's permission bits (never setuid, setgid or sticky) and its modification time, as a
     /// copy in a file manager has.
     fn copy(&self, from: &str, to: &str) -> Result<(), DriveError> {
-        let source = self.path_of(from)?;
+        let source = self.path_to_read(from)?;
         let target = self.path_of(to)?;
-        if self.contained {
+        if self.is_contained() {
             let mut file = self.contained_open(from)?;
             let (mode, mtime) = source_bits(&file);
             self.contained_write(to, &mut file, mode, mtime, None)?;
@@ -1336,7 +1393,7 @@ impl Drive for LocalDrive {
 
     fn create_folder(&self, prefix: &str) -> Result<(), DriveError> {
         let dir = self.folder_path(prefix)?;
-        if self.contained {
+        if self.is_contained() {
             return self.contained_make_folder(prefix);
         }
         if dir.is_file() {
@@ -1393,7 +1450,7 @@ impl Drive for LocalDrive {
 
     fn delete_folder(&self, prefix: &str) -> Result<(), DriveError> {
         let dir = self.folder_path(prefix)?;
-        if self.contained {
+        if self.is_contained() {
             if self.contained_remove_folder(prefix)? {
                 self.record(&Record::Delete {
                     key: prefix.to_string(),
@@ -1450,8 +1507,12 @@ impl Drive for LocalDrive {
         Ok(removed)
     }
 
+    /// `None` too for a key whose way is not taken: whoever has the path opens the file without
+    /// this drive. The call that then goes to the drive says why.
     fn local_path(&self, key: &str) -> Option<PathBuf> {
-        self.any_path(key).ok()
+        let path = self.any_path(key).ok()?;
+        self.look_at_links(key, Last::Followed).ok()?;
+        Some(path)
     }
 
     fn site(&self) -> Site {
@@ -1460,6 +1521,7 @@ impl Drive for LocalDrive {
 
     fn metadata(&self, key: &str) -> Result<Vec<(String, String)>, DriveError> {
         let path = self.any_path(key)?;
+        self.look_at_links(key, Last::Followed)?;
         let meta = fs::metadata(&path).map_err(|e| not_found_or_io(key, e))?;
         let mut pairs = vec![(
             String::from("Location"),

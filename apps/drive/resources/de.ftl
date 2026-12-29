@@ -1619,6 +1619,7 @@ azdrive-enc-locking = Signiere die Sperrung mit dem Wiederherstellungscode…
 ## A user's own errors
 
 azdrive-err-not-found = „{ $name }“ existiert nicht.
+azdrive-err-link-out = „{ $name }“ wird nicht geöffnet: Eine Verknüpfung hier führt aus dem synchronisierten Ordner heraus, und jemand anderes kann sie angelegt haben.
 azdrive-err-invalid-name = „{ $name }“ ist kein gültiger Name: { $reason }
 azdrive-err-range = Der angeforderte Bereich liegt außerhalb von „{ $name }“.
 azdrive-err-io = Dateifehler: { $detail }
