@@ -302,8 +302,9 @@ fn the_lines_of_a_domain_at_gandi_are_written_with_the_key_of_gandi() {
         panic!("the lines should be written");
     };
     assert!(second.written.conflicts.is_empty() && second.written.kept.len() >= first.written.created.len(), "{second:?}");
-    assert!(!gandi.sets.lock().expect("the sets")["@/TXT"].iter().any(|v| v.contains("_spf.old.example")), "it was replaced");
     let sets = gandi.sets.lock().expect("the sets");
+    // one new SPF line for the old one: our server is in it, and who sent for the domain before goes on sending
+    assert!(sets["@/TXT"].contains(&"\"v=spf1 include:_spf.old.example mx -all\"".to_string()), "{:?}", sets["@/TXT"]);
     assert!(sets["@/TXT"].iter().any(|v| v.contains("google-site-verification")), "the other line of the same set stays: {:?}", sets["@/TXT"]);
     assert_eq!(sets["@/TXT"].iter().filter(|v| v.contains("v=spf1")).count(), 1, "{:?}", sets["@/TXT"]);
 }
@@ -517,9 +518,11 @@ fn the_mail_moves_with_a_button_of_its_own() {
     ws.workspace.people.iter_mut().filter_map(|p| p.mail.as_mut()).for_each(|mail| mail.mailbox = Mailbox::No);
     assert_eq!(written(&mut ws, Act::MoveMail(CASE_CONNECT.to_string())), None, "nobody has a mailbox there");
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-move-no-mailbox"));
-    let person = ws.workspace.people.iter_mut().find_map(|p| p.mail.as_mut()).expect("somebody with an address");
-    person.domain = CASE_CONNECT.into();
-    person.mailbox = Mailbox::Yes;
+    // two people have an address there, and one of them would lose mail
+    ws.workspace.people.iter_mut().find_map(|p| p.mail.as_mut()).expect("somebody with an address").mailbox = Mailbox::Yes;
+    assert_eq!(written(&mut ws, Act::MoveMail(CASE_CONNECT.to_string())), None);
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-move-without"));
+    ws.workspace.people.iter_mut().filter_map(|p| p.mail.as_mut()).for_each(|mail| mail.mailbox = Mailbox::Yes);
     assert_eq!(written(&mut ws, Act::MoveMail(CASE_CONNECT.to_string())), Some((true, InTheWay::ReplaceAndMoveMail)));
     assert_eq!(written(&mut ws, replace), Some((true, InTheWay::ReplaceAndMoveMail)), "agreed once");
 }
