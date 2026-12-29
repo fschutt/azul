@@ -33,8 +33,8 @@ fn office() -> Vec<Repository> {
 
 #[test]
 fn a_lock_file_names_its_git_repositories_without_a_login() {
-    assert_eq!(of_lock(LOCK), office());
-    assert_eq!(of_lock("not a lock file ["), []);
+    assert_eq!(of_lock(LOCK), Ok(office()));
+    assert!(matches!(of_lock("not a lock file ["), Err(NoLock::NotToml(_))));
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn a_fetch_gets_every_commit_with_the_address_as_it_stands() {
     assert_eq!(sources(&lock.concat()), Ok(vec![source(&old, "letters"), source(&new, "sheets")]));
     // a sentence stops after a few repositories, a fetch does not
     let many: String = (0..30).map(|at| package(&format!("p{at}"), &format!("git+https://example.org/r{at}#{old}"))).collect();
-    assert_eq!((sources(&many).unwrap().len(), of_lock(&many).len()), (30, MOST_REPOSITORIES));
+    assert_eq!((sources(&many).unwrap().len(), of_lock(&many).unwrap().len()), (30, MOST_REPOSITORIES));
 }
 
 #[test]
@@ -77,14 +77,23 @@ fn a_command_needs_the_repositories_of_the_lock_file_above_its_package() {
     std::fs::write(root.join("alone/Cargo.lock"), "version = 4\n").unwrap();
     let of = |folder: &Folder, line: &str| needed(&root, folder, &cargo(line), crate::inventory::cargo_subcommand(&cargo(line)).unwrap());
     let top = Folder::default();
-    assert_eq!(of(&top, "cargo check -p own"), office());
-    assert_eq!(of(&top.enter("tools/one"), "cargo test"), office());
-    assert_eq!(of(&top, "cargo build --manifest-path tools/one/Cargo.toml"), office());
+    assert_eq!(of(&top, "cargo check -p own"), Ok(office()));
+    assert_eq!(of(&top.enter("tools/one"), "cargo test"), Ok(office()));
+    assert_eq!(of(&top, "cargo build --manifest-path tools/one/Cargo.toml"), Ok(office()));
     // a package with a lock file of its own, a command that reads no package, and a folder that only the run knows
-    assert_eq!(of(&top.enter("alone"), "cargo build"), []);
-    assert_eq!(of(&top, "cargo build --manifest-path=alone/Cargo.toml"), []);
-    assert_eq!(of(&top, "cargo fmt --check"), []);
-    assert_eq!(of(&top.enter("$DIR"), "cargo build"), []);
+    assert_eq!(of(&top.enter("alone"), "cargo build"), Ok(vec![]));
+    assert_eq!(of(&top, "cargo build --manifest-path=alone/Cargo.toml"), Ok(vec![]));
+    assert_eq!(of(&top, "cargo fmt --check"), Ok(vec![]));
+    assert_eq!(of(&top.enter("$DIR"), "cargo build"), Ok(vec![]));
+    // a lock file that says nothing is an error with its name, and the one above does not take its place
+    std::fs::create_dir_all(root.join("folder/Cargo.lock")).unwrap();
+    std::fs::create_dir_all(root.join("broken")).unwrap();
+    std::fs::write(root.join("broken/Cargo.lock"), "not a lock file [").unwrap();
+    for at in ["folder", "broken"] {
+        let why = of(&top.enter(at), "cargo build").unwrap_err();
+        assert!(why.starts_with(at) && why.contains("Cargo.lock: it cannot be read"), "{why}");
+    }
+    assert_eq!(of(&top.enter("broken"), "cargo fmt --check"), Ok(vec![]));
 }
 
 #[test]
