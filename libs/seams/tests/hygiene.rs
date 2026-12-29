@@ -204,10 +204,12 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         declared, on_disk,
         "lib.rs declares exactly the files of src/"
     );
-    let expected: BTreeSet<String> = ["bytes", "hash", "mixed", "mutants", "sim", "verify", "vocab"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let expected: BTreeSet<String> = [
+        "bytes", "hash", "mixed", "mutants", "sim", "verify", "vocab",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     assert_eq!(
         declared, expected,
         "the modules of the brief (section 3 and 0R)"
@@ -448,6 +450,14 @@ fn every_cited_plan_section_exists_in_the_plan() {
 /// mutation standard (QUALITY rule 12) kept as one table. The mutant hold runs every id with
 /// `AZLIN_MUTANT=<id> cargo test -p azlin-seams --features mutants` and expects a red test.
 const MUTANTS: &[(&str, &str)] = &[
+    (
+        "seams_hash48_ignores_domain",
+        "the_same_parts_under_another_domain_give_another_hash",
+    ),
+    (
+        "seams_hash48_no_length_frame",
+        "the_same_bytes_cut_into_other_parts_give_another_hash",
+    ),
     (
         "seams_hash32_ignores_domain",
         "hash32_is_domain_separated_and_displays_lowercase_hex",
