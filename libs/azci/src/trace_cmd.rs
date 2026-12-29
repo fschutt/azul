@@ -639,6 +639,9 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
     if steps.iter().any(|s| s.starts_with('@')) {
         return Err("trace record does not take lines that start with @".to_string());
     }
+    // before the first step: a record that has no place to go would be lost with all its steps
+    let place = || crate::step_place::named_here(&out).and_then(|()| fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))).map_err(|why| format!("--out {why}"));
+    place()?;
     let wasmer = runner::announced(store)?;
     let checkout = runner::checkout_root()?;
     crate::github::add(&mut like.variables, &checkout);
@@ -648,8 +651,8 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
     let work = stepwise::Workspace::new(store, &checkout, &like, "trace record")?;
     let records = record_steps(store, &work, &steps, &like, overhead)?;
     work.finish(if records.iter().all(|s| s.passed) { Status::Passed } else { Status::Failed });
-    crate::step_place::named_here(&out)?;
-    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    // and once more: the steps took their time
+    place()?;
     let path = out.join(FILE);
     let text = serde_json::to_string(&record_json(&records)).map_err(|e| e.to_string())?;
     crate::step_place::write_to(&path, &text)?;

@@ -238,3 +238,16 @@ fn the_seconds_of_a_job_report_go_to_the_lines_by_the_number_in_the_name_of_the_
     let lines: Vec<String> = ["bash x/job.2.sh", "bash x/job.4.sh", "bash x/other.9.sh", "echo no number"].iter().map(|s| s.to_string()).collect();
     assert_eq!(times_from_report(&lines, &report), vec![500, 90_000, 1000, 1000]);
 }
+
+#[test]
+fn a_record_that_has_no_place_to_go_is_refused_before_the_first_step() {
+    let at = crate::scratch::Scratch::for_test("trace-out");
+    fs::write(at.join("steps.txt"), "echo hi\n").unwrap();
+    fs::write(at.join("taken"), "a file of the person").unwrap();
+    let store = Store { root: at.join("store") };
+    let words: Vec<String> = ["record", at.join("steps.txt").to_str().unwrap(), "--out", at.join("taken").to_str().unwrap()].map(str::to_string).to_vec();
+    let why = command(&store, &words).unwrap_err();
+    assert!(why.starts_with("--out ") && why.contains("taken"), "{why}");
+    assert!(!store.root.exists(), "no Wasmer was asked for and no job was made");
+    assert_eq!(fs::read_to_string(at.join("taken")).unwrap(), "a file of the person");
+}
