@@ -458,8 +458,15 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     if is_new && hosts.len() > 1 {
         return Err(Failure::usage(format!("package: {from} has no azproxy.json: name one host with --site HOST, and write the others into the azproxy.json that azproxy makes")));
     }
-    if !is_new && parsed.has("site") && (!folder.is_dir() || hosts.len() > 1 || !project::is_unnamed(folder, &limits.sdt)?) {
-        return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST) or a folder without azproxy.json; the host of this folder is in its azproxy.json"));
+    if let Some(host) = hosts.first().filter(|_| !is_new) {
+        if !folder.is_dir() || hosts.len() > 1 {
+            return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST) or with a folder, and names one host; more of them are written in its azproxy.json, site.hosts"));
+        }
+        // The same command goes a second time: the first one wrote the host into the file.
+        let named = project::hosts(folder, &limits.sdt)?;
+        if !named.is_empty() && !named.iter().any(|one| one == host) {
+            return Err(Failure::usage(format!("package: {from} is the site of {} and not of {host}: the hosts are in its azproxy.json, site.hosts", named.join(", "))));
+        }
     }
     if folder.is_dir() {
         project::ready(folder, &wanted, &limits.sdt, &mut OsRng, err)?;

@@ -200,7 +200,7 @@ mod cloudflare_part {
     use azdrive_cli::tools::exit::{self, Failure};
     use azul_storage::Transport;
     use azworkspace_core::{
-        cloudflare::{CfRecord, Change, Cloudflare, Endpoints},
+        cloudflare::{CfRecord, Change, Cloudflare, Endpoints, InTheWay},
         dns::Kind,
         dns_records::{Expected, Need, Role, State},
         limits::Limits as WorkspaceLimits,
@@ -314,10 +314,10 @@ mod cloudflare_part {
                     out.created.push(label(record));
                     replaced.extend(ids.iter().cloned());
                 }
-                Change::Conflict(..) => out.blocked.push(label(record)),
+                Change::Conflict(..) | Change::Held(_) => out.blocked.push(label(record)),
             }
         }
-        cloudflare.apply(&zone.id, &expected, false).map_err(|words| failure(&words, name))?;
+        cloudflare.apply(&zone.id, &expected, InTheWay::Leave).map_err(|words| failure(&words, name))?;
         let is_wanted = |content: &str| content.trim().parse::<IpAddr>().is_ok_and(|have| wanted.iter().any(|(address, _)| *address == have));
         let here: Vec<&CfRecord> = records.iter().filter(|record| record.name == name && (record.kind == "A" || record.kind == "AAAA") && !is_wanted(&record.content)).collect();
         let stale: Vec<String> = here.iter().filter(|record| record.is_ours() && !replaced.contains(&record.id)).map(|record| record.id.clone()).collect();
