@@ -22,7 +22,6 @@
 6 iso/crates/azctl/src/ctl/keychain.rs | SH003
 1 iso/crates/azctl/src/ctl/secrets.rs | SH068: stays
 1 iso/crates/azctl/src/ctl/servers.rs | SH075
-2 layout/src/desktop/dialogs.rs | SH037
 1 libs/appkit/src/login_item.rs | SH043
 1 libs/appkit/src/update/testkit.rs | SH074
 3 libs/azci-tools/bash-wasix/build.sh | SH057

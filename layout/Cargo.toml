@@ -113,7 +113,8 @@ dirs = { version = "6.0", default-features = false, optional = true }
 pulldown-cmark = { version = "0.9", default-features = false, optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tfd = { version = "0.1", optional = true }
+# 0.1.3 at least: before it a title or a file name became a part of the script of the dialog on macOS
+tfd = { version = "0.1.3", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # macOS Foundation ICU backend — enabled via the `icu_macos` feature
