@@ -1953,16 +1953,14 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             let proof = || node_export(cfg, "trial", &ctl);
             // no server is named
             assert_eq!(proof().await, NodeExport::NotNamed);
-            ctl.client
-                .execute(
-                    "insert into node_config(key, value, version) values('turso_export_nodes', '1', 1)",
-                    vec![],
-                )
-                .await
-                .unwrap();
             // the server's own row, with the key it signs its exports with
             let (block, _) = ctl
                 .block_create("b1", "http://b1.test", 2, 1, "local")
+                .await
+                .unwrap();
+            // named as `azctl node-config` does it: signed, and after the first cluster, which
+            // refuses a new database that holds a row without our signature
+            ctl.node_config_set("turso_export_nodes", "1")
                 .await
                 .unwrap();
             let server = azlin_proto::control::Node {
