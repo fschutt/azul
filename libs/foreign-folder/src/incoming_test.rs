@@ -199,6 +199,24 @@ fn a_renamed_folder_completes_no_repository_and_comes_into_none() {
     assert_eq!(moved("mine"), Ok(()));
 }
 
+/// A person gives the branch `Fix/menu` the name `fix/menu`, and a Mac has one folder for both. On Linux `Hooks` would be `hooks` after it, and git would start
+/// what lies there.
+#[test]
+fn a_folder_of_branches_can_get_other_letters_and_no_folder_becomes_one_of_the_settings() {
+    let bed = Bed::new();
+    for file in ["t/HEAD", "t/objects/x", "own/HEAD", "own/objects/x", "own/refs/heads/Fix/menu", "own/Hooks/post-update"] {
+        write(&bed.path(), file, "ref: refs/heads/main\n");
+    }
+    let respelled = |to: &str| can_come_to(&bed.path().join(to), New::Respelled);
+    assert_eq!(respelled("own/refs/heads/fix"), Ok(()));
+    assert_eq!(respelled("OWN"), Ok(()), "with the repository in it");
+    assert_eq!(respelled("t/notes"), Ok(()));
+    for name in ["own/hooks", "own/objects/info", "own/refs", "t/refs"] {
+        assert_eq!(respelled(name), Err(Stays::Moved), "{name}");
+    }
+    assert_eq!(respelled("t/hooks"), Err(Stays::Settings));
+}
+
 #[test]
 fn the_copy_beside_a_repository_is_asked_whether_it_is_in_one() {
     let bed = Bed::new();

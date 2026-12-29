@@ -7,7 +7,7 @@ use azlin_beneath::{BeneathError, Dir, FileId, Kind, Stat, Tri};
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{
-    carried::{author, carried_of, is_carried_folder, Author, Carried, Content, Held, Of, CONFIG_BYTES},
+    carried::{author, carried_of, is_carried_folder, is_name_of_a_ref, Author, Carried, Content, Held, Of, CONFIG_BYTES},
     place::repositories_by_content,
 };
 
@@ -125,6 +125,8 @@ pub enum New<'a> {
     Folder,
     /// A file or a folder from another place of this disk, with everything in it.
     Moved,
+    /// A folder that stays in its place and gets other letters, with everything in it: `Fix` becomes `fix`.
+    Respelled,
 }
 
 /// What git obeys beside a `HEAD`. Only for a folder that has no `objects` or no `refs` yet: the person can make these two at any time.
@@ -172,14 +174,14 @@ pub fn can_come(way: &[Dir], missing: &str, what: New<'_>) -> Result<(), Stays> 
         Around::Objects => match what {
             New::File(_) | New::Folder => Ok(()),
             New::Link => Err(Stays::Link),
-            New::Moved => Err(Stays::Moved),
+            New::Moved | New::Respelled => Err(Stays::Moved),
         },
         Around::Head(folder) => {
             match what {
                 // git reads only a file
                 New::Folder => return Ok(()),
                 New::File(Content::Whole(start) | Content::Start(start)) if !is_head(start) => return Ok(()),
-                New::File(_) | New::Link | New::Moved => {}
+                New::File(_) | New::Link | New::Moved | New::Respelled => {}
             }
             for name in OBEYED {
                 if lies(folder, name)? && (name != "config" || !is_ours(folder)?) {
@@ -442,7 +444,9 @@ fn decide(folder: Option<&Dir>, of: Of, way: &str, what: New<'_>) -> Result<(), 
         New::Folder if is_carried_folder(way) => {}
         New::Folder => return Err(Stays::Settings),
         New::Link => return Err(Stays::Link),
-        New::Moved => return Err(Stays::Moved),
+        // The folder is one of branches already, and git takes nothing below `refs` for a setting. Any other one could be `hooks` now.
+        New::Respelled if is_name_of_a_ref(way) => return Ok(()),
+        New::Moved | New::Respelled => return Err(Stays::Moved),
     }
     let Some(folder) = folder else { return Ok(()) };
     // a repository of the person takes the data

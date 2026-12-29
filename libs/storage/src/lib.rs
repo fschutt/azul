@@ -73,6 +73,8 @@ pub mod durable;
 pub mod erase;
 /// The name of a file, made of a text that a person typed or that somebody sent.
 pub mod file_name;
+/// The record of a synced folder, and what a renamed folder changes in it.
+pub mod folder_record;
 /// What one drive leaves on a device: the keyring entries' names, the evidence a secret needs
 /// before it is erased, and the removal that takes it all off.
 pub mod footprint;

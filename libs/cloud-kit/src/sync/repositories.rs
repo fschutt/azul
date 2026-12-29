@@ -294,7 +294,7 @@ impl<'a> Places<'a> {
     }
 
     /// When a file is written: what is in no repository has no order, except for a `HEAD`. It does not come beside settings of the drive, so all other
-    /// files of such a folder are here before it, and the one that stays is the same one on every computer.
+    /// files of such a folder in this pass are here before it, and the one that stays is the `HEAD`. When settings come in a later pass, they stay.
     pub(crate) fn step(&self, key: &str) -> Step {
         match self.all.around(key).map(|folder| carried(way_in(folder, key), Content::Unread)) {
             Some(Carried::Brought(step)) => step,

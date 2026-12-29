@@ -113,6 +113,19 @@ pub(crate) fn one_folder(asked: &str, here: Option<&str>) -> String {
     format!("this disk takes its folder \"{}\" for {here}, which stays; it is not downloaded here", escaped(asked))
 }
 
+/// The letters of a name, for the question whether somebody changed only those: `Straße`, `STRASSE` and `strasse` have the same ones, and so have both Unicode
+/// forms of `é`. It is no answer to what a disk takes for one name: that is asked of the disk ([`Ways`]).
+pub(crate) fn letters(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfd().flat_map(char::to_lowercase).flat_map(char::to_uppercase).nfc().collect()
+}
+
+/// Whether a folder with the new name `to` is where it was, and has only other letters.
+pub(crate) fn is_respelled(from: &str, to: &str) -> bool {
+    let place = |key: &str| key.rfind('/').map_or(0, |at| at + 1);
+    from[..place(from)] == to[..place(to)] && letters(&from[place(from)..]) == letters(&to[place(to)..])
+}
+
 /// The folders of a pass. A folder whose name is there in the other Unicode form is the same one: a Mac gives `é` in two forms.
 #[must_use]
 pub fn ways(tree: &Root) -> Ways<'_> {
@@ -169,6 +182,20 @@ pub fn make_parent_of(ways: &Ways<'_>, policy: &Policy, key: &str, asks: &Asks<'
 pub(crate) fn has_place(ways: &Ways<'_>, policy: &Policy, key: &str, asks: &Asks<'_>) -> Result<(), NoPlace> {
     let admitted = admit_synced(policy, key).map_err(BeneathError::from)?;
     asked(ways.to_file(&admitted)?, asks).map(drop)
+}
+
+/// Whether the folder `key` is there under this very name. A disk that opens it for another name gives [`NoPlace::OneFolder`].
+///
+/// # Errors
+///
+/// As [`make_parent_of`], and when no folder is there.
+pub(crate) fn stands(ways: &Ways<'_>, policy: &Policy, key: &str) -> Result<(), NoPlace> {
+    let admitted = admit_synced(policy, key).map_err(BeneathError::from)?;
+    match ways.to_folder(&admitted)? {
+        Reached::There(there) if there.missing().is_empty() => Ok(()),
+        Reached::There(_) => Err(io::Error::from(io::ErrorKind::NotFound).into()),
+        Reached::Other(other) => Err(NoPlace::OneFolder(other)),
+    }
 }
 
 /// The folder `key` of the drive, made where it is missing, after the same questions as [`make_parent_of`].

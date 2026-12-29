@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azul_crypto::hash::blake3_256;
+use azul_storage::folder_record;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -31,19 +32,19 @@ use crate::{
 };
 
 /// The `format` of the index.
-pub const INDEX_FORMAT: &str = "azcloud.sync-index";
+pub const INDEX_FORMAT: &str = folder_record::FORMAT;
 /// The index version this code reads and writes.
-pub const INDEX_VERSION: u32 = 1;
+pub const INDEX_VERSION: u32 = folder_record::VERSION;
 /// The format features this code reads (D43): a newer writer names the features its index
 /// uses, and a device that meets one it does not know - or a newer version - leaves the drive
 /// as it is (read-only there) and asks to be updated.
-pub const KNOWN_FEATURES: &[&str] = &[FOLDERS_FEATURE, LINKS_FEATURE];
+pub const KNOWN_FEATURES: &[&str] = folder_record::KNOWN_FEATURES;
 /// The feature of an index with folder entries ([`RemoteIndex::folders`]): a version that does
 /// not know them would drop them with every commit, so it leaves such a drive as it is.
-pub const FOLDERS_FEATURE: &str = "folders";
+pub const FOLDERS_FEATURE: &str = folder_record::FOLDERS;
 /// The feature of an index with link entries ([`RemoteFile::link`]): a version that does not
 /// know them would write each as a file holding its target.
-pub const LINKS_FEATURE: &str = "links";
+pub const LINKS_FEATURE: &str = folder_record::LINKS;
 /// The bookkeeping folder under a prefix.
 pub const META_DIR: &str = azul_storage::names::BOOKKEEPING;
 
@@ -187,10 +188,7 @@ pub struct FolderTombstone {
 /// The identity of a folder no device has named yet (a drive synced by name lists a folder
 /// another tool made): the same on every device, made from its key, so a later rename of it by
 /// a device carries this identity.
-#[must_use]
-pub fn derived_folder_id(key: &str) -> String {
-    hex(&blake3_256(format!("azcloud folder\n{key}").as_bytes()))[..32].to_string()
-}
+pub use azul_storage::folder_record::derived_folder_id;
 
 /// Whether `id` is a folder identity as [`RemoteFolder::id`] names one: 32 lowercase hex digits.
 #[must_use]

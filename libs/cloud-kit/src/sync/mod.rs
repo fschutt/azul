@@ -3177,14 +3177,14 @@ fn apply_local<R: SyncRemote + ?Sized>(
             made_here,
             repositories: &repositories.all,
         };
-        leave_without_place(&landing, &mut turn, report);
+        leave_without_place(&landing, &mut turn, hooks, report);
         write_downloads(remote_side, &landing, turn, opts, hooks, base, report);
     }
 }
 
 /// Takes out of a turn the files that have no place here. One that stays on the drive would be fetched again in every pass. The last word has the same question
 /// right before the file is written, with its content.
-fn leave_without_place(landing: &Landing<'_>, turn: &mut Vec<Download>, report: &mut SyncReport) {
+fn leave_without_place(landing: &Landing<'_>, turn: &mut Vec<Download>, hooks: &RunHooks<'_>, report: &mut SyncReport) {
     // the folders with a place for every name that means nothing to git
     let mut open: BTreeSet<String> = BTreeSet::new();
     turn.retain(|download| {
@@ -3205,6 +3205,8 @@ fn leave_without_place(landing: &Landing<'_>, turn: &mut Vec<Download>, report: 
             // the write says why
             Err(names::NoPlace::Disk(_)) => true,
             Err(why) => {
+                // The plan counted it, so the progress would stop before the end without this.
+                hooks.tell(SyncEvent::Finished { key: download.key.clone(), up: false, bytes: download.size, error: Some(why.to_string()) });
                 failed_here(report, "write", &download.key, why);
                 false
             }
@@ -3774,12 +3776,8 @@ fn moves_fit(present: &BTreeSet<String>, moves: &[(String, String)]) -> bool {
     true
 }
 
-/// The scan with the folders of `moves` moved, as they were just moved here.
-fn moved_scan(scan: &mut Scan, moves: &[(String, String)]) {
-    if moves.is_empty() {
-        return;
-    }
-    let m = |key: &str| folders::moved(key, moves);
+/// The scan with the names that its files and folders have since some folders were just moved here: `m` gives the new one of a key.
+fn moved_scan(scan: &mut Scan, m: &dyn Fn(&str) -> String) {
     scan.files = std::mem::take(&mut scan.files)
         .into_iter()
         .map(|(key, file)| (m(key.as_str()), file))
@@ -3880,22 +3878,7 @@ fn move_folders_here(
     };
     let policy = names::Policy::here(*volume);
     for (made, (from, to)) in moves.iter().enumerate() {
-        // the folder that was moved before this one has another name now
-        let ways = names::ways(&tree);
-        let moved = names::walk_record(&tree, from).map_err(names::NoPlace::from).and_then(|(source, name)| {
-            let (target, target_name) = names::make_parent_of(&ways, &policy, to, &|way, missing| can_come(way, missing, New::Moved))?;
-            // The disk can have another folder for this name already, and an empty one would be replaced. A new spelling of the same folder goes on.
-            if let Ok(there) = target.lstat(&target_name) {
-                if !source.lstat(&name)?.id().same(&there.id()).is_same() {
-                    return Err(BeneathError::Io(std::io::ErrorKind::AlreadyExists.into()).into());
-                }
-            }
-            source.rename(&name, &target, &target_name)?;
-            target.sync();
-            source.sync();
-            Ok(())
-        });
-        match moved {
+        match move_folder_here(&tree, &policy, from, to) {
             Ok(()) => report.moved.push(format!("{from}/ -> {to}/")),
             Err(e) => {
                 report.notes.push(format!(
@@ -3907,6 +3890,23 @@ fn move_folders_here(
         }
     }
     moves.len()
+}
+
+/// One folder of [`move_folders_here`].
+fn move_folder_here(tree: &beneath::Root, policy: &names::Policy, from: &str, to: &str) -> Result<(), names::NoPlace> {
+    let what = if names::is_respelled(from, to) { New::Respelled } else { New::Moved };
+    let (source, name) = names::walk_record(tree, from)?;
+    let (target, target_name) = names::make_parent_of(&names::ways(tree), policy, to, &|way, missing| can_come(way, missing, what))?;
+    // The disk can have another folder for this name already, and an empty one would be replaced. A new spelling of the same folder goes on.
+    if let Ok(there) = target.lstat(&target_name) {
+        if !source.lstat(&name)?.id().same(&there.id()).is_same() {
+            return Err(BeneathError::Io(std::io::ErrorKind::AlreadyExists.into()).into());
+        }
+    }
+    source.rename(&name, &target, &target_name)?;
+    target.sync();
+    source.sync();
+    Ok(())
 }
 
 /// The folders the drive renamed to a name this computer refuses, as (the name the base has,
@@ -3981,7 +3981,7 @@ fn align_folders(
             return none();
         }
         let made = move_folders_here(root, &found.here, volume, report);
-        moved_scan(scan, &found.here[..made]);
+        moved_scan(scan, &|key| folders::moved(key, &found.here[..made]));
         if made < found.here.len() {
             return none();
         }
@@ -4547,6 +4547,8 @@ fn check_remote(
     base_folders: &BTreeMap<String, BaseFolder>,
     volume: &names::Volume,
     max_file_bytes: u64,
+    is_backup: bool,
+    waiting: &[one_folder::Waiting],
     report: &mut SyncReport,
 ) -> BTreeSet<String> {
     use problems::Code;
@@ -4660,7 +4662,10 @@ fn check_remote(
         }
     }
     // P1 for a folder that is here: the disk is asked, whatever its probe said of upper and lower case.
-    let sides = one_folder::Sides { scan: &*scan, base, base_folders, remote };
+    let sides = one_folder::Sides { scan: &*scan, base, base_folders, remote, is_backup };
+    for folder in waiting {
+        one_folder::wait(folder, sides, &mut frozen, report);
+    }
     for other in one_folder::find(ways, &names::Policy::here(*volume), sides) {
         one_folder::hold(&other, sides, &mut frozen, report);
     }
@@ -4975,6 +4980,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
     let mut finals_done: BTreeMap<String, String> = BTreeMap::new();
     // The folders the rules take in again that are not here ([`taken_in_again`]).
     let mut folders_back: BTreeSet<String>;
+    // The folders whose letters the drive changed, by the name that the last pass knew, with the new one.
+    let mut respelled: Vec<(String, String)> = Vec::new();
     let (committed, actions, folder_actions, merged, etag, scan, base_after, restore_epoch) = loop {
         attempt += 1;
         report.problems.truncate(told);
@@ -5033,22 +5040,29 @@ fn run_pass<R: SyncRemote + ?Sized>(
         // A3, C1: folders renamed since the base, here or on the drive, move as folders: the
         // drive's renames are made here now, this side's go to the drive with this commit, and
         // the files are planned under the names both sides end with.
-        let (there_moves, finals) = if remote_side.keeps_folders()
-            && !opts.dry_run
-            && remote.generation >= index.generation
-        {
-            align_folders(
-                root,
-                &mut index,
-                &mut scanned,
-                &remote,
-                &volume,
-                hooks.backup,
-                &mut report,
-            )
-        } else {
-            (Vec::new(), BTreeMap::new())
+        let is_newer = remote.generation >= index.generation;
+        let aligns = remote_side.keeps_folders() && !opts.dry_run && is_newer;
+        let align = |index: &mut LocalIndex, scanned: &mut Scan, report: &mut SyncReport| {
+            if aligns {
+                align_folders(root, index, scanned, &remote, &volume, hooks.backup, report)
+            } else {
+                (Vec::new(), BTreeMap::new())
+            }
         };
+        let (mut there_moves, mut finals) = align(&mut index, &mut scanned, &mut report);
+        // A folder that got only other letters on the drive, and lost its identity there with that. A backup changes nothing here.
+        let mut waiting = Vec::new();
+        if is_newer && !hooks.backup {
+            let disk = if opts.dry_run { one_folder::Disk::Stays } else { one_folder::Disk::Changes };
+            let tree = beneath::Root::open(&root.path)?;
+            let followed = one_folder::follow(&tree, &names::Policy::here(volume), disk, &mut index, &mut scanned, &remote);
+            report.moved.extend(followed.moved.iter().map(|(from, to)| format!("{from}/ -> {to}/")));
+            waiting = followed.waiting;
+            if !followed.names.is_empty() {
+                respelled.extend(followed.names);
+                (there_moves, finals) = align(&mut index, &mut scanned, &mut report);
+            }
+        }
         finals_done.clone_from(&finals);
         // The drive as this commit will leave it, and as it was read (to tell a change by).
         let (remote, read) = if there_moves.is_empty() {
@@ -5150,6 +5164,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
             report.tell(code, key, format!("never written here: {why}"));
         }
         let mut readable = remote.readable(&unreadable);
+        // What the drive says of deleted folders names them as they were.
+        one_folder::deleted_under_new_name(&respelled, &mut readable);
         let mut scan = scanned.clone();
         let tree = beneath::Root::open(&root.path)?;
         let mut frozen = check_remote(
@@ -5160,6 +5176,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
             base_folders,
             &volume,
             opts.max_file_bytes,
+            hooks.backup,
+            &waiting,
             &mut report,
         );
         // What the drive says of them cannot be read: unknown, so never a delete here either.

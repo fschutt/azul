@@ -809,7 +809,7 @@ mod encrypted {
     }
 
     #[test]
-    fn a_folder_renamed_here_moves_on_the_drive_without_any_object_written() {
+    fn a_folder_renamed_here_moves_on_the_drive_without_any_file_written() {
         let s3 = FakeS3::new();
         let index = Arc::new(Counting::default());
         let drive = EncryptedDrive::new(
@@ -828,14 +828,11 @@ mod encrypted {
         s3.clear_log();
         let applies = index.applies.load(Ordering::SeqCst);
         let moved = here.sync(&drive).unwrap();
-        for method in ["COPY", "GET"] {
-            assert_eq!(s3.count_under(method, "data/"), 0, "no {method} of an object");
+        assert_eq!(s3.count_under("COPY", "data/"), 0, "no COPY of an object");
+        // The drive moves the ids of the folders in the record, and the sync adds the old names' deletes to it.
+        for method in ["GET", "PUT"] {
+            assert_eq!(s3.count_under(method, "data/"), 2, "no {method} of a file, only of the folder record");
         }
-        assert_eq!(
-            s3.count_under("PUT", "data/"),
-            1,
-            "no file written again, only the folder record (the old names' deletes)"
-        );
         assert_eq!(
             index.applies.load(Ordering::SeqCst),
             applies + 2,

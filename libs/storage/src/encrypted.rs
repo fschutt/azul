@@ -68,6 +68,7 @@ use crate::{
         to_hex, CryptoError, DriveKey, FileKey, KeyId, ObjectId, ShareKey, WrappedKey,
     },
     ctl::Quiet,
+    folder_record,
     key::{check_key, check_prefix},
     keyring::KeyringStore,
     limits::named,
@@ -3383,7 +3384,8 @@ impl<D: Drive> EncryptedDrive<D> {
         moved
     }
 
-    /// Moves every entry under the folder `from` to the folder `to`, in one index change.
+    /// Moves every entry under the folder `from` to the folder `to`, in one index change. The entries for it in the records of the sync move in the same change
+    /// ([`folder_record`]).
     fn rename_folder(&self, from: &str, to: &str) -> Result<(), DriveError> {
         for folder in [from, to] {
             check_folder(folder)?;
@@ -3410,6 +3412,22 @@ impl<D: Drive> EncryptedDrive<D> {
                 return Err(Self::taken(to));
             }
             let mut changes = Vec::with_capacity(moving.len() * 2);
+            let records = self.renamed_records(from, to, &moving)?;
+            let mut uploaded: Vec<Staged<'_, D>> = Vec::with_capacity(records.len());
+            for (path, old, bytes) in records {
+                let entry = match self.stage(&path, &mut bytes.as_slice()) {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        for record in uploaded {
+                            // drop: what stays in the bucket is in the journal of the drive
+                            let _ = record.failed(&e);
+                        }
+                        return Err(e);
+                    }
+                };
+                uploaded.extend(entry.object_id().map(|id| Staged::new(self, id, &path)));
+                changes.push(IndexChange::Put { path, entry, expect: Self::expect_of(&old) });
+            }
             for (path, entry) in moving {
                 changes.push(IndexChange::Remove {
                     path: path.clone(),
@@ -3423,18 +3441,53 @@ impl<D: Drive> EncryptedDrive<D> {
             }
             match self.index.apply(changes) {
                 Ok(released) => {
+                    uploaded.into_iter().for_each(Staged::bound);
                     self.release(released);
                     return Ok(());
                 }
-                // A file of the folder changed, or moved into another pack, since the folder was read: what is
-                // in it now moves.
-                Err(DriveError::Conflict { key }) if key.starts_with(from) => {}
-                Err(e) => return Err(e),
+                Err(e) => {
+                    let is_done = uploaded.into_iter().map(|record| record.failed(&e)).filter(|settled| *settled == Settled::Named).count() > 0;
+                    if is_done {
+                        return Ok(());
+                    }
+                    match e {
+                        // A file of the folder changed, or moved into another pack, since the folder was read: what is
+                        // in it now moves. Or a sync wrote its record.
+                        DriveError::Conflict { key } if key.starts_with(from) || key.ends_with(crate::names::RECORD_FILE) => {}
+                        e => return Err(e),
+                    }
+                }
             }
         }
         Err(DriveError::Conflict {
             key: from.to_string(),
         })
+    }
+
+    /// The records of the sync that name the folder `from`: each with its path, its entry, and its bytes for the time when the folder has the name `to`.
+    /// `moving` is everything in the folder.
+    fn renamed_records(&self, from: &str, to: &str, moving: &[(String, IndexEntry)]) -> Result<Vec<(String, IndexEntry, Vec<u8>)>, DriveError> {
+        let mut records = Vec::new();
+        for above in folder_record::above_both(from, to) {
+            let path = folder_record::place(above);
+            let Some(old) = self.index.get(&path)? else { continue };
+            let bytes = match self.get(&path) {
+                Ok(bytes) => bytes,
+                // the next sync says that it is damaged
+                Err(DriveError::NotFound { .. } | DriveError::Corrupt { .. }) => continue,
+                Err(why) => return Err(why),
+            };
+            let name = |folder: &str| folder[above.len()..].trim_end_matches('/').to_string();
+            let folders = moving.iter().flat_map(|(path, _)| path.match_indices('/').map(move |(at, _)| &path[..=at]));
+            // A folder in this one that is synced for itself has its record there, and that is no folder of the person.
+            let folders = folders.filter(|folder| folder.starts_with(from) && !crate::names::Protected::in_bookkeeping(folder));
+            let folders: BTreeSet<String> = folders.map(name).collect();
+            match folder_record::renamed(&bytes, &name(from), &name(to), &folders) {
+                folder_record::Renamed::Changed(bytes) => records.push((path, old, bytes)),
+                folder_record::Renamed::NotOurs => {}
+            }
+        }
+        Ok(records)
     }
 }
 

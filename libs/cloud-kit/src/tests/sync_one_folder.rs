@@ -31,6 +31,30 @@ const PAIRS: [(&str, &str); 6] = [
     ("i\u{307}stanbul", "\u{130}stanbul"),
 ];
 
+/// What a folder can be renamed to without any other letter in it. The last three are one folder for every disk, or for a Mac and Windows.
+const RENAMES: [(&str, &str); 9] = [
+    PAIRS[0],
+    PAIRS[1],
+    PAIRS[2],
+    PAIRS[3],
+    PAIRS[4],
+    PAIRS[5],
+    ("Photos", "PHOTOS"),
+    ("B\u{fc}cher", "Bu\u{308}cher"),
+    ("Bu\u{308}cher", "b\u{fc}cher"),
+];
+
+/// What becomes of the id of a folder when somebody renames it on the drive.
+#[derive(Clone, Copy, Debug)]
+enum Id {
+    /// A sync renamed it.
+    Kept,
+    /// Another program did. It wrote down that the old folder is deleted.
+    New,
+    /// The same, and it wrote nothing down.
+    NewAndNoDelete,
+}
+
 /// Whether this disk has one folder for both names.
 fn is_one(first: &str, second: &str) -> bool {
     let probe = TempDir::new("azcloud-one-folder-probe");
@@ -104,10 +128,64 @@ impl Drive {
         });
     }
 
+    /// Renames the folder `from` with everything in it, and the folders that are in it.
+    fn rename(&self, from: &str, to: &str, id: Id) {
+        let new = |key: &str| key.strip_prefix(from).filter(|rest| rest.is_empty() || rest.starts_with('/')).map(|rest| format!("{to}{rest}"));
+        self.change(|index| {
+            let (gen, at, device) = (index.generation, crate::now(), "linux".to_string());
+            for (key, file) in std::mem::take(&mut index.files) {
+                let to = new(&key);
+                if to.is_some() && !matches!(id, Id::NewAndNoDelete) {
+                    index.deleted.insert(key.clone(), Tombstone { hash: file.hash.clone(), gen, at, device: device.clone(), confirmed: false });
+                }
+                index.files.insert(to.unwrap_or(key), file);
+            }
+            for (key, folder) in std::mem::take(&mut index.folders) {
+                let Some(to) = new(&key) else {
+                    index.folders.insert(key, folder);
+                    continue;
+                };
+                if !matches!(id, Id::NewAndNoDelete) {
+                    index.deleted_folders.insert(key, FolderTombstone { id: folder.id.clone(), gen, at, device: device.clone() });
+                }
+                let made = RemoteFolder { id: hash_bytes(to.as_bytes())[..32].to_string(), gen, device: device.clone() };
+                index.folders.insert(to, if matches!(id, Id::Kept) { folder } else { made });
+            }
+        });
+    }
+
+    fn folders(&self) -> BTreeSet<String> {
+        self.index().folders.into_keys().collect()
+    }
+
     /// The files with the hashes of their content.
     fn files(&self) -> BTreeMap<String, String> {
         self.index().files.into_iter().map(|(key, file)| (key, file.hash)).collect()
     }
+}
+
+/// Leaves the file `key` in the cloud: this computer knows it and does not have it.
+fn leave_in_cloud(device: &Device, key: &str) {
+    device.remove(key);
+    let mut state = LocalIndex::load(&device.index()).unwrap().expect("a state");
+    state.files.get_mut(key).expect("a synced file").cloud_only = true;
+    state.save(&device.index()).unwrap();
+}
+
+/// How many files lie in the trash of the synced folder.
+fn trashed(device: &Device) -> usize {
+    fn count(folder: &std::path::Path) -> usize {
+        let Ok(entries) = fs::read_dir(folder) else { return 0 };
+        entries.flatten().map(|entry| if entry.path().is_dir() { count(&entry.path()) } else { 1 }).sum()
+    }
+    count(&device.path().join(".azlin/sync/trash"))
+}
+
+/// A pass that brings so many files, and deletes and holds none.
+fn brings(device: &Device, report: &SyncReport, files: usize, why: &str) {
+    assert_eq!((report.files_down, report.deleted_there, report.deleted_here), (files, 0, 0), "{why}: {}", report.summary());
+    assert!(!report.problems.iter().any(|problem| problem.code == Code::NameCollision), "{why}: {:?}", report.problems);
+    assert_eq!(trashed(device), 0, "{why}");
 }
 
 fn files_here(device: &Device) -> BTreeSet<String> {
@@ -401,5 +479,297 @@ fn a_file_that_is_refused_again_and_again_changes_nothing_in_the_folder() {
         let report = laptop.sync(&drive.store);
         assert!(report.problems.iter().any(|problem| problem.key == "design/hook\u{17f}/pre-receive"), "pass {pass}: {:?}", report.problems);
         assert_eq!(time(), before, "pass {pass} made something in the folder");
+    }
+}
+
+/// S0817. Somebody renames a folder of the drive only in its letters. A Mac took the new name for a second folder, moved the files of the old one to the trash, and
+/// brought the ones of the new name never again. Two computers know the folder: one where people work in it, and one that was off meanwhile.
+#[test]
+fn a_folder_with_new_letters_on_the_drive_is_renamed_here_and_no_file_goes_or_comes() {
+    for (was, now) in RENAMES {
+        for id in [Id::Kept, Id::New, Id::NewAndNoDelete] {
+            let why = format!("{was:?} to {now:?}, {id:?}");
+            let old = |file: &str| format!("team/{was}/{file}");
+            let new = |file: &str| format!("team/{now}/{file}");
+            let (drive, laptop, desktop) = (Drive::new(), Device::new("one-folder-letters"), Device::new("one-folder-was-off"));
+            for file in ["a.txt", "cloud.txt", "edited.txt", "there.txt", "Sub/deep.txt"] {
+                drive.put(&old(file), file.as_bytes());
+            }
+            for device in [&laptop, &desktop] {
+                for _ in 0..2 {
+                    device.sync(&drive.store);
+                }
+                // The system of a Mac makes these, and no pass takes them.
+                for file in [".DS_Store", "Sub/.DS_Store"] {
+                    device.write(&old(file), b"of the system");
+                }
+            }
+            leave_in_cloud(&laptop, &old("cloud.txt"));
+            laptop.write(&old("edited.txt"), b"edited on the laptop");
+            laptop.write(&old("new.txt"), b"new on the laptop");
+            drive.rename(&format!("team/{was}"), &format!("team/{now}"), id);
+            drive.put(&new("there.txt"), b"edited on the drive");
+            drive.put(&new("fresh.txt"), b"new on the drive");
+
+            brings(&laptop, &laptop.sync(&drive.store), 2, &format!("{why}, first pass"));
+            let on_drive = drive.files();
+            let files = ["a.txt", "cloud.txt", "edited.txt", "there.txt", "Sub/deep.txt", "new.txt", "fresh.txt"];
+            assert_eq!(names(&on_drive), files.iter().map(|file| new(file)).collect::<BTreeSet<_>>(), "{why}");
+            for _ in 0..2 {
+                brings(&laptop, &laptop.sync(&drive.store), 0, &format!("{why}, a later pass"));
+            }
+            brings(&desktop, &desktop.sync(&drive.store), 4, &format!("{why}, the computer that was off"));
+            for _ in 0..2 {
+                brings(&desktop, &desktop.sync(&drive.store), 0, &format!("{why}, a later pass of the computer that was off"));
+            }
+
+            assert_eq!(drive.files(), on_drive, "{why}");
+            assert_eq!(drive.folders(), BTreeSet::from(["team".to_string(), format!("team/{now}"), new("Sub")]), "{why}");
+            let mut want: BTreeSet<String> = files.into_iter().chain([".DS_Store", "Sub/.DS_Store"]).map(new).collect();
+            assert_eq!(files_here(&desktop), want, "{why}");
+            want.remove(&new("cloud.txt"));
+            assert_eq!(files_here(&laptop), want, "{why}");
+            assert_eq!(laptop.read(&new("edited.txt")).as_deref(), Some(&b"edited on the laptop"[..]), "{why}");
+            assert_eq!(desktop.read(&new("there.txt")).as_deref(), Some(&b"edited on the drive"[..]), "{why}");
+        }
+    }
+}
+
+/// The pass that renamed the folder here ended before it saved its state. Or the person gave the folder new letters too: the same ones, or others.
+#[test]
+fn a_folder_that_has_new_letters_here_too_loses_no_file() {
+    for (was, now, here) in [("Photos", "photos", "photos"), ("Photos", "photos", "PHOTOS"), ("Strasse", "Stra\u{df}e", "Stra\u{df}e")] {
+        for id in [Id::Kept, Id::New] {
+            let why = format!("{was:?} is {now:?} there and {here:?} here, {id:?}");
+            let (drive, laptop) = (Drive::new(), Device::new("one-folder-both"));
+            drive.put(&format!("{was}/a.txt"), b"a");
+            for _ in 0..2 {
+                laptop.sync(&drive.store);
+            }
+            laptop.write(&format!("{was}/.DS_Store"), b"of the system");
+            laptop.rename_folder(was, here);
+            drive.rename(was, now, id);
+            let before = drive.files();
+            for _ in 0..3 {
+                brings(&laptop, &laptop.sync(&drive.store), 0, &why);
+                assert_eq!((drive.files(), drive.folders()), (before.clone(), BTreeSet::from([now.to_string()])), "{why}");
+            }
+            assert_eq!(files_here(&laptop), BTreeSet::from([format!("{now}/.DS_Store"), format!("{now}/a.txt")]), "{why}");
+        }
+    }
+}
+
+/// A program renames the folder on the storage one file after the other, and a pass runs in the middle of it.
+#[test]
+fn a_pass_in_the_middle_of_a_rename_moves_no_file_to_the_trash() {
+    for (was, now) in RENAMES {
+        let (drive, laptop) = (Drive::new(), Device::new("one-folder-middle"));
+        for file in ["a.txt", "b.txt"] {
+            drive.put(&format!("{was}/{file}"), file.as_bytes());
+        }
+        for _ in 0..2 {
+            laptop.sync(&drive.store);
+        }
+        for file in ["a.txt", "b.txt"] {
+            drive.change(|index| {
+                let there = index.files.remove(&format!("{was}/{file}")).unwrap();
+                index.files.insert(format!("{now}/{file}"), there);
+            });
+            for _ in 0..2 {
+                let report = laptop.sync(&drive.store);
+                assert_eq!((report.files_down, report.deleted_there, report.deleted_here), (0, 0, 0), "{was:?} to {now:?}: {}", report.summary());
+                assert_eq!(trashed(&laptop), 0, "{was:?} to {now:?}");
+            }
+        }
+        drive.change(|index| drop(index.folders.remove(was)));
+        for _ in 0..2 {
+            laptop.sync(&drive.store);
+        }
+        for file in ["a.txt", "b.txt"] {
+            assert_eq!(laptop.read(&format!("{now}/{file}")).as_deref(), Some(file.as_bytes()), "{was:?} to {now:?}");
+        }
+        assert_eq!((names(&drive.files()).len(), trashed(&laptop)), (2, 0), "{was:?} to {now:?}");
+        if is_one(was, now) {
+            assert_eq!(drive.folders(), BTreeSet::from([now.to_string()]), "{was:?} to {now:?}");
+        }
+    }
+}
+
+/// A folder without a file, deleted in the renamed folder, does not come back.
+#[test]
+fn an_empty_folder_that_was_deleted_in_a_renamed_one_stays_deleted() {
+    let (drive, laptop) = (Drive::new(), Device::new("one-folder-empty"));
+    drive.put("Photos/a.txt", b"a");
+    laptop.sync(&drive.store);
+    fs::create_dir(laptop.path().join("Photos/empty")).unwrap();
+    for _ in 0..2 {
+        laptop.sync(&drive.store);
+    }
+    assert!(drive.folders().contains("Photos/empty"));
+    drive.rename("Photos", "photos", Id::New);
+    drive.change(|index| drop(index.folders.remove("photos/empty")));
+    for _ in 0..3 {
+        brings(&laptop, &laptop.sync(&drive.store), 0, "an empty folder");
+    }
+    assert_eq!(drive.folders(), BTreeSet::from(["photos".to_string()]));
+    assert!(!laptop.path().join("photos/empty").exists());
+}
+
+/// The new letters would make the hooks of a repository of the folder. So it keeps its name, and nothing in it is sent, brought or deleted.
+#[test]
+fn a_folder_that_cannot_have_its_new_letters_stays_as_it_is_on_both_sides() {
+    let (drive, laptop) = (Drive::new(), Device::new("one-folder-waits"));
+    drive.put("site/Hooks/a.txt", b"a");
+    drive.put("site/Hooks/b.txt", b"b");
+    for _ in 0..2 {
+        laptop.sync(&drive.store);
+    }
+    laptop.write("site/HEAD", b"ref: refs/heads/main\n");
+    laptop.sync(&drive.store);
+    laptop.write("site/Hooks/a.txt", b"edited here");
+    drive.rename("site/Hooks", "site/hooks", Id::New);
+    drive.put("site/hooks/b.txt", b"edited on the drive");
+    let (before, here) = (drive.files(), laptop.tree());
+    for pass in 0..3 {
+        let report = laptop.sync(&drive.store);
+        assert_eq!((report.files_down, report.files_up, report.deleted_there, report.deleted_here), (0, 0, 0, 0), "pass {pass}: {}", report.summary());
+        assert_eq!((drive.files(), laptop.tree(), trashed(&laptop)), (before.clone(), here.clone(), 0), "pass {pass}");
+        let lines = report.problems.iter().filter(|problem| problem.code == Code::RepositoryHeld && problem.key == "site/hooks");
+        assert_eq!(lines.count(), 1, "pass {pass}: {:?}", report.problems);
+    }
+    // the reason is gone, so the folder gets its name and its files
+    laptop.remove("site/HEAD");
+    for _ in 0..3 {
+        laptop.sync(&drive.store);
+    }
+    assert_eq!(laptop.read("site/hooks/b.txt").as_deref(), Some(&b"edited on the drive"[..]));
+    assert_eq!(drive.files()["site/hooks/a.txt"], hash_bytes(b"edited here"));
+    assert_eq!(trashed(&laptop), 0);
+}
+
+#[test]
+fn a_dry_run_says_that_the_folder_moves_and_moves_nothing() {
+    let (drive, laptop) = (Drive::new(), Device::new("one-folder-dry"));
+    drive.put("Photos/Sub/a.txt", b"a");
+    for _ in 0..2 {
+        laptop.sync(&drive.store);
+    }
+    drive.rename("Photos", "photos", Id::New);
+    drive.rename("photos/Sub", "photos/sub", Id::New);
+    let mut opts = laptop.opts();
+    opts.dry_run = true;
+    let report = laptop.sync_with(&drive.store, &opts).unwrap();
+    assert_eq!(report.moved, ["Photos/ -> photos/", "photos/Sub/ -> photos/sub/"]);
+    assert_eq!(report.planned, Vec::<String>::new());
+    brings(&laptop, &report, 0, "a dry run");
+    assert_eq!(files_here(&laptop), BTreeSet::from(["Photos/Sub/a.txt".to_string()]));
+}
+
+/// An encrypted drive has no index of the sync, only a record. A person renames in the list of the drive, or another program renames each file.
+#[cfg(feature = "encryption")]
+mod in_the_list {
+    use std::sync::Arc;
+
+    use azul_storage::{
+        crypto::DriveKey,
+        encrypted::{EncryptedDrive, MemoryIndex},
+        meta::MemoryBucket,
+        ops::list_all,
+        Drive as _,
+    };
+
+    use super::*;
+    use crate::sync::{names::RECORD_FILE, sync_to, RunHooks};
+
+    fn new_drive() -> EncryptedDrive<Arc<MemoryBucket>> {
+        EncryptedDrive::new(Arc::new(MemoryBucket::new()), DriveKey::generate().unwrap(), Arc::new(MemoryIndex::new()))
+    }
+
+    fn sync(device: &Device, drive: &EncryptedDrive<Arc<MemoryBucket>>) -> SyncReport {
+        sync_to(Target::Named(drive), &device.root(), &device.index(), &device.opts(), &RunHooks::default()).unwrap()
+    }
+
+    fn at(key: &str) -> String {
+        format!("{PREFIX}{key}")
+    }
+
+    /// The ids of the folders in the record.
+    fn ids(drive: &EncryptedDrive<Arc<MemoryBucket>>) -> BTreeMap<String, String> {
+        let record = RemoteIndex::parse(&drive.get(&at(RECORD_FILE)).unwrap()).unwrap();
+        record.folders.into_iter().map(|(key, folder)| (key, folder.id)).collect()
+    }
+
+    /// A new name with other letters too: only the id says that it is the same folder.
+    #[test]
+    fn a_folder_that_a_person_renames_is_the_same_one_for_every_computer() {
+        for (was, now) in RENAMES.into_iter().chain([("Photos", "Pictures")]) {
+            let why = format!("{was:?} to {now:?}");
+            let (drive, laptop, desktop) = (new_drive(), Device::new("list-laptop"), Device::new("list-desktop"));
+            for file in ["a.txt", "Sub/deep.txt"] {
+                laptop.write(&format!("{was}/{file}"), file.as_bytes());
+            }
+            sync(&laptop, &drive);
+            // another program made this one, so no record names it
+            drive.put(&at(&format!("{was}/Made/x.txt")), b"x").unwrap();
+            for device in [&laptop, &desktop] {
+                for _ in 0..2 {
+                    sync(device, &drive);
+                }
+                for file in [".DS_Store", "Made/.DS_Store"] {
+                    device.write(&format!("{was}/{file}"), b"of the system");
+                }
+            }
+            let before = ids(&drive);
+            assert!(before.contains_key(was), "{why}: {before:?}");
+            drive.rename(&at(&format!("{was}/")), &at(&format!("{now}/"))).unwrap();
+            let after = ids(&drive);
+            for folder in ["", "/Sub"] {
+                assert_eq!(after.get(&format!("{now}{folder}")), before.get(&format!("{was}{folder}")), "{why}");
+            }
+            let on_drive = list_all(&drive, PREFIX).unwrap();
+            for device in [&laptop, &desktop] {
+                for _ in 0..3 {
+                    brings(device, &sync(device, &drive), 0, &why);
+                }
+                let files = ["a.txt", "Sub/deep.txt", "Made/x.txt", ".DS_Store", "Made/.DS_Store"];
+                assert_eq!(files_here(device), files.iter().map(|file| format!("{now}/{file}")).collect::<BTreeSet<_>>(), "{why}");
+            }
+            let names = |list: &[azul_storage::ObjectInfo]| list.iter().map(|object| object.key.clone()).collect::<Vec<_>>();
+            assert_eq!(names(&list_all(&drive, PREFIX).unwrap()), names(&on_drive), "{why}");
+        }
+    }
+
+    /// Another program knows no record, so the folder has no id under its new name.
+    #[test]
+    fn a_folder_with_new_letters_that_no_record_names_loses_no_file() {
+        for (was, now) in RENAMES {
+            let why = format!("{was:?} to {now:?}");
+            let (drive, laptop) = (new_drive(), Device::new("list-other"));
+            for file in ["a.txt", "Sub/deep.txt"] {
+                laptop.write(&format!("{was}/{file}"), file.as_bytes());
+            }
+            for _ in 0..2 {
+                sync(&laptop, &drive);
+            }
+            laptop.write(&format!("{was}/.DS_Store"), b"of the system");
+            let old = at(&format!("{was}/"));
+            for object in list_all(&drive, &old).unwrap() {
+                let new = object.key.replacen(&at(was), &at(now), 1);
+                if object.key.ends_with('/') {
+                    drive.create_folder(&new).unwrap();
+                } else {
+                    drive.rename(&object.key, &new).unwrap();
+                }
+            }
+            if !list_all(&drive, &old).unwrap().is_empty() {
+                drive.delete_folder(&old).unwrap();
+            }
+            for _ in 0..3 {
+                brings(&laptop, &sync(&laptop, &drive), 0, &why);
+            }
+            assert_eq!(files_here(&laptop), ["a.txt", "Sub/deep.txt", ".DS_Store"].iter().map(|file| format!("{now}/{file}")).collect::<BTreeSet<_>>(), "{why}");
+            let on_drive = list_all(&drive, PREFIX).unwrap();
+            assert!(!on_drive.iter().any(|object| object.key.starts_with(&at(&format!("{was}/")))), "{why}: {on_drive:?}");
+        }
     }
 }

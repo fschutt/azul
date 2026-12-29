@@ -4,6 +4,7 @@ use super::*;
 use crate::sync::{
     local::LocalFile,
     remote::{RemoteFile, RemoteFolder},
+    FolderTombstone, Tombstone,
 };
 
 /// What a pass knows before its plan, and a folder on this disk.
@@ -36,12 +37,27 @@ impl Bed {
     }
 
     fn sides(&self) -> Sides<'_> {
-        Sides { scan: &self.scan, base: &self.base, base_folders: &self.base_folders, remote: &self.remote }
+        Sides { scan: &self.scan, base: &self.base, base_folders: &self.base_folders, remote: &self.remote, is_backup: false }
     }
 
     fn found(&self) -> Vec<OtherName> {
         let tree = Root::open(self.folder.path()).unwrap();
         find(&names::ways(&tree), &names::Policy::here(names::Volume::default()), self.sides())
+    }
+
+    fn follow(&mut self, disk: Disk) -> Followed {
+        let tree = Root::open(self.folder.path()).unwrap();
+        let mut index = LocalIndex::new(self.folder.path(), "", "");
+        (index.files, index.folders) = (std::mem::take(&mut self.base), std::mem::take(&mut self.base_folders));
+        let done = follow(&tree, &names::Policy::here(names::Volume::default()), disk, &mut index, &mut self.scan, &self.remote);
+        (self.base, self.base_folders) = (index.files, index.folders);
+        done
+    }
+
+    /// The names in the folder `above` of this disk.
+    fn listed(&self, above: &str) -> Vec<String> {
+        let entries = std::fs::read_dir(self.folder.path().join(above)).unwrap();
+        entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()
     }
 
     /// Whether this disk opens the folder that is here for the other name.
@@ -148,4 +164,139 @@ fn what_came_from_the_second_folder_does_not_go_up_under_the_first_name() {
     hold(&other("Stra\u{df}e", "Strasse"), bed.sides(), &mut frozen, &mut report);
     let of_the_first: Vec<&str> = frozen.iter().map(String::as_str).filter(|key| key.starts_with("Strasse")).collect();
     assert_eq!(of_the_first, ["Strasse/b.txt", "Strasse/deep"]);
+    assert!(report.problems.iter().any(|problem| problem.key == "Strasse/b.txt" && problem.detail.contains("stays here")), "{:?}", report.problems);
+}
+
+/// Another program renames `Strasse` to `Straße` on the drive, one file after the other. A pass in the middle finds both folders there.
+#[test]
+fn a_file_that_went_over_to_the_second_folder_is_not_deleted_here() {
+    let mut bed = Bed::new("Strasse", &["Strasse/a.txt", "Stra\u{df}e/b.txt", "Stra\u{df}e/mine.txt"])
+        .scanned(&["Strasse"], &["Strasse/a.txt", "Strasse/b.txt", "Strasse/gone.txt", "Strasse/mine.txt"])
+        .knows(&["Strasse/a.txt", "Strasse/b.txt", "Strasse/gone.txt", "Strasse/mine.txt", "Strasse/cloud.txt"]);
+    bed.remote.files.insert("Stra\u{df}e/cloud.txt".to_string(), RemoteFile::default());
+    bed.base.get_mut("Strasse/cloud.txt").unwrap().cloud_only = true;
+    bed.scan.files.get_mut("Strasse/mine.txt").unwrap().hash = "changed here".to_string();
+    let of_the_first = |sides: Sides<'_>| {
+        let mut frozen = BTreeSet::new();
+        hold(&other("Stra\u{df}e", "Strasse"), sides, &mut frozen, &mut SyncReport::default());
+        frozen.into_iter().filter(|key| key.starts_with("Strasse")).collect::<Vec<_>>()
+    };
+    assert_eq!(of_the_first(bed.sides()), ["Strasse/b.txt", "Strasse/cloud.txt"], "the change goes up, and a file that is gone is gone");
+    assert!(of_the_first(Sides { is_backup: true, ..bed.sides() }).is_empty(), "a backup sends what is here");
+}
+
+/// The letters that the drive can change, besides those of [`PAIRS`].
+const FORMS: [(&str, &str); 3] = [("Photos", "photos"), ("B\u{fc}cher", "Bu\u{308}cher"), ("Bu\u{308}cher", "b\u{fc}cher")];
+
+/// On every disk: one that keeps `Photos` and `photos` apart has the folder under the old name too.
+#[test]
+fn a_folder_gets_the_letters_that_the_drive_has_for_it() {
+    for (was, now) in PAIRS.into_iter().chain(FORMS) {
+        let key = |folder: &str, file: &str| format!("team/{folder}/{file}");
+        let (old, new) = ([key(was, "a.txt"), key(was, "Sub/b.txt")], [key(now, "a.txt"), key(now, "sub/b.txt")]);
+        let (team, old_folder, old_sub) = ("team", format!("team/{was}"), format!("team/{was}/Sub"));
+        let mut bed = Bed::new(&old_sub, &new.each_ref().map(String::as_str))
+            .scanned(&[team, &old_folder, &old_sub], &old.each_ref().map(String::as_str))
+            .knows(&old.each_ref().map(String::as_str));
+        bed.remote.folders.insert(format!("team/{now}"), RemoteFolder { id: "new".to_string(), ..RemoteFolder::default() });
+        bed.base_folders.insert(old_folder.clone(), BaseFolder { id: "old".to_string(), ..BaseFolder::default() });
+        let done = bed.follow(Disk::Changes);
+        assert!(done.waiting.is_empty(), "{was:?} to {now:?}: {:?}", done.waiting);
+        // the folder inside has other letters too
+        let moved = [(old_folder, format!("team/{now}")), (key(now, "Sub"), key(now, "sub"))];
+        assert_eq!(done.moved, moved);
+        assert_eq!(done.names, moved);
+        assert_eq!(bed.scan.files.keys().chain(bed.base.keys()).collect::<Vec<_>>(), new.iter().chain(&new).collect::<Vec<_>>());
+        assert_eq!(bed.base_folders[&format!("team/{now}")].id, "new", "the id of the drive");
+        assert_eq!((bed.listed("team"), bed.listed(&format!("team/{now}"))), (vec![now.to_string()], vec!["sub".to_string()]));
+        assert!(bed.follow(Disk::Changes).names.is_empty(), "a second time there is no work");
+    }
+}
+
+/// A program renames the files one after the other, and a pass in the middle has brought one of them to its new name already.
+#[test]
+fn a_folder_follows_when_the_last_file_of_the_old_name_is_gone() {
+    for (was, now) in [("Photos", "photos"), ("B\u{fc}cher", "Bu\u{308}cher")] {
+        let (a, b) = (format!("{was}/a.txt"), format!("{was}/b.txt"));
+        let new = [format!("{now}/a.txt"), format!("{now}/b.txt")];
+        let mut bed = Bed::new(was, &new.each_ref().map(String::as_str)).scanned(&[was], &[&a, &b]).knows(&[&new[0], &b]);
+        if bed.opens(now) {
+            assert_eq!(bed.follow(Disk::Changes).moved, [(was.to_string(), now.to_string())]);
+            assert_eq!(bed.base.into_keys().collect::<Vec<_>>(), new);
+        }
+    }
+}
+
+/// A pass stopped after it renamed the folder, and before it saved its state.
+#[test]
+fn a_state_with_the_old_letters_follows_the_folder_that_has_the_new_ones() {
+    let mut bed = Bed::new("photos", &["photos/a.txt"]).scanned(&["photos"], &["photos/a.txt"]).knows(&["Photos/a.txt"]);
+    let done = bed.follow(Disk::Changes);
+    assert_eq!((done.names, done.moved), (vec![("Photos".to_string(), "photos".to_string())], Vec::new()));
+    assert_eq!(bed.base.into_keys().collect::<Vec<_>>(), ["photos/a.txt"]);
+}
+
+#[test]
+fn a_dry_run_changes_only_what_it_knows() {
+    let mut bed = Bed::new("Photos", &["photos/a.txt"]).scanned(&["Photos"], &["Photos/a.txt"]).knows(&["Photos/a.txt"]);
+    assert_eq!(bed.follow(Disk::Stays).moved, [("Photos".to_string(), "photos".to_string())]);
+    assert_eq!(bed.scan.files.keys().chain(bed.base.keys()).collect::<Vec<_>>(), ["photos/a.txt", "photos/a.txt"]);
+    assert_eq!(bed.listed(""), ["Photos"]);
+}
+
+/// Where nobody can say which folder it is, or it is not the drive that renamed it, nothing gets another name.
+#[test]
+fn a_folder_that_was_not_renamed_on_the_drive_keeps_its_letters() {
+    let stays = |bed: Bed, why: &str| {
+        let mut bed = bed;
+        let before = bed.listed("");
+        let done = bed.follow(Disk::Changes);
+        assert!(done.names.is_empty() && done.moved.is_empty() && done.waiting.is_empty(), "{why}: {done:?}");
+        assert_eq!(bed.listed(""), before, "{why}");
+    };
+    let here = |name: &str, drive: &[&str]| Bed::new(name, drive).scanned(&[name], &[&format!("{name}/a.txt")]);
+    stays(here("docs", &["Docs/a.txt"]).knows(&["Docs/a.txt"]), "the person renamed it here");
+    stays(here("Photos", &["photos/a.txt"]), "no pass knew it");
+    stays(here("Photos", &["Photos/a.txt", "photos/b.txt"]).knows(&["Photos/a.txt"]), "the drive has both");
+    stays(here("Photos", &["photos/a.txt", "PHOTOS/a.txt"]).knows(&["Photos/a.txt"]), "the drive has two new ones");
+    stays(here("Photos", &["Pictures/a.txt"]).knows(&["Photos/a.txt"]), "other letters");
+    stays(Bed::new("Photos", &["photos/a.txt"]).knows(&["Photos/a.txt"]), "the rules of this computer leave it out");
+    let both = here("Photos", &["photos/b.txt"]).knows(&["Photos/a.txt", "photos/b.txt"]);
+    if !both.opens("photos") {
+        stays(both, "two folders on this disk, and one was deleted on the drive");
+    }
+}
+
+/// The folder would become the hooks of a repository. So it keeps its name, and a pass leaves everything in it as it is, here and on the drive.
+#[test]
+fn a_folder_that_cannot_have_its_new_letters_waits_with_a_line() {
+    let mut bed = Bed::new("site/Hooks", &["site/HEAD", "site/hooks/a.txt"])
+        .scanned(&["site", "site/Hooks"], &["site/HEAD", "site/Hooks/a.txt", "site/Hooks/new.txt"])
+        .knows(&["site/HEAD", "site/Hooks/a.txt", "site/Hooks/deleted.txt"]);
+    std::fs::write(bed.folder.path().join("site/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let done = bed.follow(Disk::Changes);
+    assert!(done.names.is_empty() && done.moved.is_empty(), "{done:?}");
+    let [waiting] = &done.waiting[..] else { panic!("{done:?}") };
+    let (mut frozen, mut report) = (BTreeSet::new(), SyncReport::default());
+    wait(waiting, bed.sides(), &mut frozen, &mut report);
+    let all = ["site/Hooks", "site/Hooks/a.txt", "site/Hooks/deleted.txt", "site/Hooks/new.txt", "site/hooks", "site/hooks/a.txt"];
+    assert_eq!(frozen, BTreeSet::from(all.map(String::from)));
+    let [line] = &report.problems[..] else { panic!("{:?}", report.problems) };
+    assert_eq!((line.code, line.key.as_str()), (Code::RepositoryHeld, "site/hooks"));
+    assert!(line.detail.contains("site/Hooks") && line.detail.contains("could not be renamed here"), "{}", line.detail);
+    assert_eq!(bed.listed("site").into_iter().collect::<BTreeSet<_>>(), BTreeSet::from(["HEAD".to_string(), "Hooks".to_string()]));
+}
+
+#[test]
+fn what_was_deleted_in_a_renamed_folder_is_deleted_under_its_new_name_too() {
+    let mut remote = RemoteIndex::empty();
+    remote.files.insert("photos/back.txt".to_string(), RemoteFile::default());
+    let deleted = |id: &str| FolderTombstone { id: id.to_string(), gen: 1, at: 1, device: String::new() };
+    for name in ["Photos/old.txt", "Photos/back.txt", "Photosynthesis.txt"] {
+        remote.deleted.insert(name.to_string(), Tombstone { hash: String::new(), gen: 1, at: 1, device: String::new(), confirmed: false });
+    }
+    remote.deleted_folders.insert("Photos/empty".to_string(), deleted("empty"));
+    deleted_under_new_name(&[("Photos".to_string(), "photos".to_string())], &mut remote);
+    assert_eq!(remote.deleted.keys().collect::<Vec<_>>(), ["Photos/back.txt", "Photos/old.txt", "Photosynthesis.txt", "photos/old.txt"]);
+    assert_eq!(remote.deleted_folders.keys().collect::<Vec<_>>(), ["Photos/empty", "photos/empty"]);
 }
