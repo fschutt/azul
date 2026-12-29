@@ -1540,12 +1540,14 @@ impl SyncSession {
         let mut held = report.held_back.clone();
         let mut pinned: Vec<(String, u64)> = Vec::new();
         let everything = self.setup.auto_download == AutoDownload::Everything;
-        let in_the_cloud: Vec<String> = report
+        let mut in_the_cloud: Vec<String> = report
             .cloud_only
             .iter()
             .filter(|key| states.is_pinned(key) || (everything && !states.freed.contains(*key)))
             .cloned()
             .collect();
+        // The `HEAD` of a repository comes after its other files ([`super::repositories`]).
+        in_the_cloud.sort_by_key(|key| super::repositories::is_head(azul_storage::beneath::split_key(key).1));
         for key in in_the_cloud {
             let size = states.files.get(&key).map_or(0, |r| r.size);
             if self.over_limit(size) {
