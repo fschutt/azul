@@ -1,9 +1,9 @@
-//! K2 to K10 and K17: the rules of the directory, through `Cert`, `Revocation` and `Directory` only.
+//! K2 to K10 and K17: the rules of the directory, through `Cert`, `SignerRevocation` and `Directory` only.
 
 use super::{at, cert, half_of, map_id, revocation, signer, statement, with_flipped, MapDouble};
 use crate::{
     key_id_text, Cert, CertRefusal, Directory, Domain, KeyRefusal, KeySigner, MapKeyId,
-    MemorySigner, Revocation, Role, SignatureSet, SignerId, SignerPublic, Statement, Window,
+    MemorySigner, Role, SignatureSet, SignerId, SignerPublic, SignerRevocation, Statement, Window,
     MAX_CERTS_PER_ROLE, MAX_MAP_KEY_ID, MAX_REVOCATIONS,
 };
 
@@ -296,13 +296,14 @@ fn k5_a_revoked_key_fails_from_its_time_and_not_before() {
     d.add_revocation(&double, at(NOW), revoke).unwrap();
     let rogue = signer(0x99);
     let unknown_voucher =
-        Revocation::issue(Role::Payments, id, at(1), map_id("g9"), &rogue).unwrap();
+        SignerRevocation::issue(Role::Payments, id, at(1), map_id("g9"), &rogue).unwrap();
     assert_eq!(
         d.add_revocation(&double, at(NOW), unknown_voucher),
         Err(CertRefusal::UnknownMapKey)
     );
     // the payments key itself signs a revocation of itself and says "g1": a role key is no map key
-    let by_the_key = Revocation::issue(Role::Payments, id, at(1), map_id("g1"), &key).unwrap();
+    let by_the_key =
+        SignerRevocation::issue(Role::Payments, id, at(1), map_id("g1"), &key).unwrap();
     assert_eq!(
         d.add_revocation(&double, at(NOW), by_the_key),
         Err(CertRefusal::BadVoucherSignature)
@@ -310,7 +311,8 @@ fn k5_a_revoked_key_fails_from_its_time_and_not_before() {
     // the operator key names itself as the voucher
     let operator = signer(0x6f);
     let own_name = own_name_of(&operator);
-    let by_operator = Revocation::issue(Role::Payments, id, at(1), own_name, &operator).unwrap();
+    let by_operator =
+        SignerRevocation::issue(Role::Payments, id, at(1), own_name, &operator).unwrap();
     assert_eq!(
         d.add_revocation(&double, at(NOW), by_operator),
         Err(CertRefusal::UnknownMapKey)

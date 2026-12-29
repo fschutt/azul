@@ -1,5 +1,5 @@
 //! The tests of azlin-keycert: checks K1 to K17 of the lane brief (`W1-S45a.md` section 6), each named with its
-//! number. Every test enters through the public API (`Directory`, `Cert`, `Revocation`, `KeySigner`), never a
+//! number. Every test enters through the public API (`Directory`, `Cert`, `SignerRevocation`, `KeySigner`), never a
 //! private helper: this module uses only what `lib.rs` exports.
 //!
 //! The doubles are here: [`MapDouble`] is a `MapKeys` that knows a few map keys (the real one is S42-INT's),
@@ -14,7 +14,7 @@ use azlin_regbase::new_key_suite;
 
 use crate::{
     document_verifier, signing_input, Cert, DocumentKey, Domain, MapKeyId, MapKeyRefusal, MapKeys,
-    MemorySigner, Name, Revocation, Role, SignatureSet, SignerId, SignerPublic, Statement,
+    MemorySigner, Name, Role, SignatureSet, SignerId, SignerPublic, SignerRevocation, Statement,
 };
 
 mod directory_tests;
@@ -119,8 +119,8 @@ pub(super) fn revocation(
     from: i64,
     voucher: &str,
     map: &MemorySigner,
-) -> Revocation {
-    Revocation::issue(role, *key, at(from), map_id(voucher), map).unwrap()
+) -> SignerRevocation {
+    SignerRevocation::issue(role, *key, at(from), map_id(voucher), map).unwrap()
 }
 
 struct Known {
