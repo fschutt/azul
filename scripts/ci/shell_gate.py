@@ -126,7 +126,7 @@ def judge(files, rows):
     return fresh, [(rows[k][0], rows[k][1], w) for k in range(len(rows)) for w in rows[k][2] if (k, w) not in used]
 
 
-CASES = [  # (file, text, the rules it must find): a rule that finds nothing must not pass for a clean tree
+CASES = [  # (file, text, the rules it must find): a rule that a change has broken is seen here
     ("a.sh", "set -euo pipefail\nif unzip -l a.jar | grep -qE 'x'; then echo; fi\nls | grep -i -q a || b\n", ["grep-q-after-a-pipe"] * 2),
     ("a.sh", "set -euo pipefail\ngrep -q x <<< \"$(ls)\"\na || grep -q b c\nls | grep -c x > /dev/null\nbash -c \"ls | grep -q x\"\nbox 'ls | grep -q x' # a | grep -q b\n", []),
     ("a.sh", "set -eu\nls | grep -q x\n", []),
