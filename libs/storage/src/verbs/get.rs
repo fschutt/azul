@@ -57,12 +57,13 @@ fn range_of(range: Option<ByteRange>, size: u64) -> Result<(u64, u64), OpsError>
 }
 
 /// Where the file goes: `local` itself, or inside it when it is a folder.
-fn destination(local: &Path, key: &str) -> PathBuf {
-    if local.is_dir() {
-        local.join(key::last_segment(key))
-    } else {
-        local.to_path_buf()
+fn destination(local: &Path, key: &str) -> Result<PathBuf, OpsError> {
+    if !local.is_dir() {
+        return Ok(local.to_path_buf());
     }
+    key::local_file_name(key)
+        .map(|name| local.join(name))
+        .ok_or_else(|| OpsError::usage(format!("\"{key}\" gives no name for a file here. Name the file, not only the folder")))
 }
 
 /// The folder of `target` (made when missing; links followed: it is the user's own) and the file's
@@ -152,7 +153,7 @@ pub fn get_file(
     }
     let info = drive.head(key)?;
     let (start, end) = range_of(options.range, info.size)?;
-    let target = destination(local, key);
+    let target = destination(local, key)?;
     if target.exists() && !options.overwrite {
         return Err(OpsError::new(
             OpsErrorKind::Conflict,

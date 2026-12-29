@@ -1,4 +1,4 @@
-//! `put_stream` and `get_stream`: a reader (a pipe, a dump tool's output) sealed to a PUBLIC key
+//! `put_stream` and `open_stream`: a reader (a pipe, a dump tool's output) sealed to a PUBLIC key
 //! and uploaded in parts, and the way back. The format is `azlin_drop::stream` (`AZBK`).
 //!
 //! The machine that calls [`put_stream`] holds the public key only: it can seal and never open.
@@ -7,9 +7,19 @@
 //! breaks) stops the upload before it is completed, so no object is made: a bucket drops the
 //! parts, a folder removes its temporary file.
 //!
-//! [`get_stream`] reads the object in pieces, opens each chunk and checks it. A cut, changed,
-//! repeated or reordered stream is `Integrity`. It writes to a `Write`; a caller that writes a
-//! file writes it under a temporary name and renames it when this returns.
+//! The storage is not trusted: whoever runs it, or has its login, can put another object under a name
+//! at any time. So the caller says what it expects, and each way of reading has a function of its own:
+//!
+//! * [`open_stream`] takes a key and gives sealed objects only. An object that is not sealed is
+//!   `Integrity`, and none of its bytes come out.
+//! * [`check_stream`] reads the object to its end and gives nothing out. Its answer is a [`Checked`].
+//!   [`Checked::read`] is the second read: a database gets the bytes of the backup that was checked,
+//!   or the read stops before the first piece that differs.
+//! * [`copy_object`] is for a caller without a key. It says that nothing was opened ([`Copied`]).
+//!
+//! They read the object in pieces, open each chunk and check it. A cut, changed, repeated or
+//! reordered stream is `Integrity`. A caller that writes a file writes it under a temporary name and
+//! renames it when the read returns.
 
 use std::io::{self, Read, Write};
 
@@ -17,7 +27,7 @@ use azlin_drop::{
     handover::to_hex,
     stream::{
         envelope_len, parse_word, peek, Frame, StreamMeta, StreamOpener, StreamSealer, Trailer,
-        DEFAULT_CHUNK_LOG2, HEAD_LEN, PEEK_LEN, WORD_LEN,
+        DEFAULT_CHUNK_LOG2, HEAD_LEN, MAGIC, WORD_LEN,
     },
     suite::Sha256Stream,
     DropError, DropPublic, DropSecret, Entropy, SUITE_HYBRID_1024,
@@ -29,6 +39,9 @@ use crate::{
     ctl::{Ctl, Stopped},
     ByteRange, Drive, DriveError, Precondition,
 };
+
+/// The sealing suites that are opened here. A new suite gets its line here.
+static SUITES: &[u16] = &[SUITE_HYBRID_1024];
 
 /// How a stream is put.
 #[derive(Clone, Debug)]
@@ -391,23 +404,43 @@ pub fn put_stream(
     })
 }
 
-/// What a get of a stream did.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct StreamGetReport {
+/// What a sealed object held. Only a read that opened every chunk with the key makes one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Opened {
     /// The key read.
     pub path: String,
-    /// The plain bytes written.
+    /// The plain bytes.
     pub bytes: u64,
     /// The bytes of the object on the drive.
     pub stored: u64,
-    /// Whether the object was sealed (and so opened).
-    pub sealed: bool,
     /// SHA-256 of the plain bytes, from the trailer, which was checked against them.
-    pub sha256: Option<String>,
+    pub sha256: String,
     /// The key the object is sealed to.
-    pub key_id: Option<String>,
+    pub key_id: String,
     /// What the envelope records.
-    pub meta: Option<StreamMeta>,
+    pub meta: StreamMeta,
+}
+
+/// What a read without a key wrote: the bytes as the storage gave them. Nobody checked who made them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Copied {
+    /// The key read.
+    pub path: String,
+    /// The bytes written, which are the bytes of the object.
+    pub bytes: u64,
+    /// SHA-256 of these bytes.
+    pub sha256: String,
+}
+
+/// Which objects a read without a key takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unopened {
+    /// Only one that is not sealed. For a sealed one the caller hears that it needs the key.
+    NotSealed,
+    /// Each one, and a sealed one stays sealed.
+    AsStored,
 }
 
 /// The object as the drive holds it, read in pieces.
@@ -476,39 +509,167 @@ fn read_failed(reader: &mut RangeReader<'_, '_>, error: io::Error, what: &str) -
     }
 }
 
-/// Reads the object under `key` and writes its plain bytes to `out`. A sealed object is opened with
-/// `secret` (`Denied` without one) and checked chunk by chunk and by its trailer; an object that is
-/// not a stream, or any object when `raw` is set, is written as it is. `accepted` lists the sealing
-/// suites this caller opens.
-///
-/// A caller that writes a file must write it under a temporary name and rename it when this
-/// returns `Ok`: a stream that fails its check has already written the chunks that were good.
-///
-/// # Errors
-///
-/// `NotFound`, `Denied` (no secret, or the wrong one), `Integrity` for anything that does not check
-/// out, `Cancelled`, `Io` for a write error of `out`, and whatever the drive answers.
-pub fn get_stream(
-    drive: &dyn Drive,
-    key: &str,
-    out: &mut dyn Write,
-    secret: Option<&DropSecret>,
-    raw: bool,
-    accepted: &[u16],
-    control: &Control<'_>,
-) -> Result<StreamGetReport, OpsError> {
+/// How many plain bytes a second read holds back until their hash is known to be the one of the first
+/// read. A first read keeps 32 bytes for each piece: 4 MB for a backup of 1 TB.
+const CHECK_PIECE: usize = 8 * 1024 * 1024;
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut sha = Sha256Stream::new();
+    sha.update(bytes);
+    sha.finish()
+}
+
+/// A sealed object that was read to its end and is in order. It is the only way to read the object a
+/// second time, for example to give a backup to its database after the check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    opened: Opened,
+    /// SHA-256 of the head and the envelope. The key of the stream is drawn at random and lies in the
+    /// envelope, so two backups never have the same one.
+    envelope: [u8; 32],
+    /// SHA-256 of each piece of the plain bytes, in order. Whoever made the envelope could seal two
+    /// different streams under it.
+    pieces: Vec<[u8; 32]>,
+}
+
+impl Checked {
+    /// What the first read found.
+    #[must_use]
+    pub fn opened(&self) -> &Opened {
+        &self.opened
+    }
+
+    /// Reads the object again and writes its plain bytes to `out`. The storage can answer with another
+    /// object this time: then the read ends with `Integrity`, and `out` has only bytes that the first
+    /// read had seen at the same place.
+    ///
+    /// # Errors
+    ///
+    /// As [`open_stream`].
+    pub fn read(&self, drive: &dyn Drive, out: &mut dyn Write, secret: &DropSecret, control: &Control<'_>) -> Result<Opened, OpsError> {
+        let mut again = Again { checked: self, out, held: Vec::new(), next: 0 };
+        let (opened, _) = read_sealed(drive, &self.opened.path, secret, &mut again, control)?;
+        Ok(opened)
+    }
+}
+
+fn another_object(key: &str) -> OpsError {
+    OpsError::new(
+        OpsErrorKind::Integrity,
+        format!(
+            "the storage gave another object for \"{key}\" than the one that was checked a moment ago. The read stopped there. \
+Somebody can have replaced it in the meantime. Run the command again, and if it happens again, do not trust this storage"
+        ),
+    )
+}
+
+/// Where the plain bytes of a sealed object go.
+trait Taker {
+    /// The hash of the head and the envelope, before the first chunk.
+    fn begin(&mut self, _envelope: [u8; 32], _stored: u64) -> Result<(), OpsError> {
+        Ok(())
+    }
+    fn chunk(&mut self, plain: &[u8]) -> Result<(), OpsError>;
+    /// The trailer was right and the object ends there.
+    fn end(&mut self) -> Result<(), OpsError>;
+}
+
+/// The only read: each chunk goes out when it is opened.
+struct Once<'a>(&'a mut dyn Write);
+
+impl Taker for Once<'_> {
+    fn chunk(&mut self, plain: &[u8]) -> Result<(), OpsError> {
+        self.0.write_all(plain).map_err(OpsError::from)
+    }
+
+    fn end(&mut self) -> Result<(), OpsError> {
+        self.0.flush().map_err(OpsError::from)
+    }
+}
+
+/// The first of two reads: the hashes stay, the bytes go nowhere.
+struct Look {
+    pieces: Vec<[u8; 32]>,
+    sha: Sha256Stream,
+    held: usize,
+}
+
+impl Taker for Look {
+    fn chunk(&mut self, plain: &[u8]) -> Result<(), OpsError> {
+        self.sha.update(plain);
+        self.held += plain.len();
+        if self.held >= CHECK_PIECE {
+            self.pieces.push(std::mem::replace(&mut self.sha, Sha256Stream::new()).finish());
+            self.held = 0;
+        }
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<(), OpsError> {
+        if self.held > 0 {
+            self.pieces.push(std::mem::replace(&mut self.sha, Sha256Stream::new()).finish());
+            self.held = 0;
+        }
+        Ok(())
+    }
+}
+
+/// The second read: a piece goes out when it has the hash of the first read.
+struct Again<'a> {
+    checked: &'a Checked,
+    out: &'a mut dyn Write,
+    held: Vec<u8>,
+    next: usize,
+}
+
+impl Again<'_> {
+    fn give(&mut self) -> Result<(), OpsError> {
+        if self.checked.pieces.get(self.next) != Some(&sha256(&self.held)) {
+            return Err(another_object(&self.checked.opened.path));
+        }
+        self.out.write_all(&self.held).map_err(OpsError::from)?;
+        self.held.clear();
+        self.next += 1;
+        Ok(())
+    }
+}
+
+impl Taker for Again<'_> {
+    fn begin(&mut self, envelope: [u8; 32], stored: u64) -> Result<(), OpsError> {
+        if envelope != self.checked.envelope || stored != self.checked.opened.stored {
+            return Err(another_object(&self.checked.opened.path));
+        }
+        Ok(())
+    }
+
+    fn chunk(&mut self, plain: &[u8]) -> Result<(), OpsError> {
+        self.held.extend_from_slice(plain);
+        if self.held.len() >= CHECK_PIECE {
+            return self.give();
+        }
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<(), OpsError> {
+        if !self.held.is_empty() {
+            self.give()?;
+        }
+        if self.next != self.checked.pieces.len() {
+            return Err(another_object(&self.checked.opened.path));
+        }
+        self.out.flush().map_err(OpsError::from)
+    }
+}
+
+fn reader_of<'a, 'c>(drive: &'a dyn Drive, key: &'a str, control: &'a Control<'c>) -> Result<RangeReader<'a, 'c>, OpsError> {
     check_key(key)?;
     if key.ends_with('/') {
         return Err(OpsError::usage(format!("\"{key}\" is a folder; get reads one object")));
     }
-    let what = "get";
     let info = drive.head(key)?;
     control.set_total(info.size);
     control.stopped()?;
-    let is_stream = !raw
-        && info.size >= PEEK_LEN as u64
-        && peek(&drive.get_range(key, ByteRange::new(0, Some(PEEK_LEN as u64 - 1)))?).is_ok();
-    let mut reader = RangeReader {
+    Ok(RangeReader {
         drive,
         key,
         size: info.size,
@@ -517,64 +678,117 @@ pub fn get_stream(
         pos: 0,
         error: None,
         control,
-    };
-    if !is_stream {
-        let mut sha = Sha256Stream::new();
-        let mut written = 0u64;
-        let mut piece = vec![0u8; 64 * 1024];
-        loop {
-            let n = match reader.read(&mut piece) {
-                Ok(n) => n,
-                Err(e) => return Err(read_failed(&mut reader, e, what)),
-            };
-            if n == 0 {
-                break;
-            }
-            let part = piece.get(..n).unwrap_or(&[]);
-            sha.update(part);
-            out.write_all(part).map_err(OpsError::from)?;
-            written += n as u64;
+    })
+}
+
+/// Opens the sealed object under `key` with `secret` and writes its plain bytes to `out`. Each chunk is
+/// checked before it is written, and the end by the trailer.
+///
+/// A caller that writes a file must write it under a temporary name and rename it when this returns
+/// `Ok`: a stream that fails its check has already written the chunks that were good. A caller that
+/// checks first and reads later uses [`check_stream`], because the storage can answer the second read
+/// with another object.
+///
+/// # Errors
+///
+/// `NotFound`, `Denied` (the wrong secret), `Integrity` for an object that is not sealed and for
+/// everything that does not check out, `Cancelled`, `Io` for a write error of `out`, and whatever the
+/// drive answers.
+pub fn open_stream(drive: &dyn Drive, key: &str, out: &mut dyn Write, secret: &DropSecret, control: &Control<'_>) -> Result<Opened, OpsError> {
+    read_sealed(drive, key, secret, &mut Once(out), control).map(|(opened, _)| opened)
+}
+
+/// Reads the sealed object under `key` to its end and gives nothing out: the check before a second read.
+///
+/// # Errors
+///
+/// As [`open_stream`].
+pub fn check_stream(drive: &dyn Drive, key: &str, secret: &DropSecret, control: &Control<'_>) -> Result<Checked, OpsError> {
+    let mut look = Look { pieces: Vec::new(), sha: Sha256Stream::new(), held: 0 };
+    let (opened, envelope) = read_sealed(drive, key, secret, &mut look, control)?;
+    Ok(Checked { opened, envelope, pieces: look.pieces })
+}
+
+/// Writes the object under `key` to `out` as the storage has it, without a key.
+///
+/// # Errors
+///
+/// `NotFound`, `Denied` for a sealed object with [`Unopened::NotSealed`], `Cancelled`, `Io` for a write
+/// error of `out`, and whatever the drive answers.
+pub fn copy_object(drive: &dyn Drive, key: &str, out: &mut dyn Write, which: Unopened, control: &Control<'_>) -> Result<Copied, OpsError> {
+    let what = "get";
+    let mut reader = reader_of(drive, key, control)?;
+    let mut sha = Sha256Stream::new();
+    let mut written = 0u64;
+    let mut piece = vec![0u8; 64 * 1024];
+    loop {
+        let n = read_full(&mut reader, &mut piece).map_err(|e| read_failed(&mut reader, e, what))?;
+        let part = piece.get(..n).unwrap_or(&[]);
+        if written == 0 && which == Unopened::NotSealed && peek(part).is_ok() {
+            return Err(OpsError::new(
+                OpsErrorKind::Denied,
+                format!("{what}: \"{key}\" is sealed. Give the secret key that opens it (--secret-file)"),
+            ));
         }
-        return Ok(StreamGetReport {
-            path: key.to_string(),
-            bytes: written,
-            stored: info.size,
-            sealed: false,
-            sha256: Some(to_hex(&sha.finish())),
-            key_id: None,
-            meta: None,
-        });
+        sha.update(part);
+        out.write_all(part).map_err(OpsError::from)?;
+        written += n as u64;
+        if n < piece.len() {
+            break;
+        }
     }
-    let Some(secret) = secret else {
+    out.flush().map_err(OpsError::from)?;
+    Ok(Copied {
+        path: key.to_string(),
+        bytes: written,
+        sha256: to_hex(&sha.finish()),
+    })
+}
+
+/// The one reader of sealed objects: what it found, and the hash of the head and the envelope.
+fn read_sealed(
+    drive: &dyn Drive,
+    key: &str,
+    secret: &DropSecret,
+    taker: &mut dyn Taker,
+    control: &Control<'_>,
+) -> Result<(Opened, [u8; 32]), OpsError> {
+    let what = "get";
+    let mut reader = reader_of(drive, key, control)?;
+    let stored = reader.size;
+    let mut start = vec![0u8; HEAD_LEN + 2];
+    let n = read_full(&mut reader, &mut start).map_err(|e| read_failed(&mut reader, e, what))?;
+    if !start.starts_with(&MAGIC) {
         return Err(OpsError::new(
-            OpsErrorKind::Denied,
-            format!("{what}: \"{key}\" is sealed. Give the secret key that opens it (--secret-file)"),
+            OpsErrorKind::Integrity,
+            format!(
+                "{what}: \"{key}\" is not a sealed object. Everybody who writes to this storage can have put it there, so nothing of it is used. \
+azdrive get --raw shows what it is"
+            ),
         ));
-    };
-    let mut head = [0u8; HEAD_LEN + 2];
-    let n = read_full(&mut reader, &mut head).map_err(|e| read_failed(&mut reader, e, what))?;
-    if n < head.len() {
+    }
+    if n < start.len() {
         return Err(drop_error(&DropError::Truncated, what));
     }
-    let length = envelope_len(head.get(HEAD_LEN..).unwrap_or(&[])).map_err(|e| drop_error(&e, what))?;
+    let length = envelope_len(start.get(HEAD_LEN..).unwrap_or(&[])).map_err(|e| drop_error(&e, what))?;
     let mut envelope = vec![0u8; length];
     let n = read_full(&mut reader, &mut envelope).map_err(|e| read_failed(&mut reader, e, what))?;
     if n < length {
         return Err(drop_error(&DropError::Truncated, what));
     }
-    let accepted_list: &[u16] = if accepted.is_empty() { &[SUITE_HYBRID_1024] } else { accepted };
-    let mut opener = StreamOpener::new(secret, accepted_list, head.get(..HEAD_LEN).unwrap_or(&[]), &envelope)
-        .map_err(|e| drop_error(&e, what))?;
-    let mut written = 0u64;
+    let envelope_hash = sha256(&[start.as_slice(), envelope.as_slice()].concat());
+    taker.begin(envelope_hash, stored)?;
+    let mut opener =
+        StreamOpener::new(secret, SUITES, start.get(..HEAD_LEN).unwrap_or(&[]), &envelope).map_err(|e| drop_error(&e, what))?;
+    let mut bytes = 0u64;
     let mut plain: Vec<u8> = Vec::new();
     let mut frame: Vec<u8> = Vec::new();
-    loop {
+    let sha256 = loop {
         control.stopped()?;
         let mut word = [0u8; WORD_LEN];
         let n = read_full(&mut reader, &mut word).map_err(|e| read_failed(&mut reader, e, what))?;
         if n < WORD_LEN {
-            opener.end_of_input().map_err(|e| drop_error(&e, what))?;
-            break;
+            return Err(drop_error(&DropError::Truncated, what));
         }
         let (len, last) = parse_word(word);
         if len > opener.max_frame_len() {
@@ -589,30 +803,29 @@ pub fn get_stream(
             return Err(drop_error(&DropError::Truncated, what));
         }
         plain.clear();
-        let found = opener.open_frame(&frame, last, &mut plain).map_err(|e| drop_error(&e, what))?;
-        match found {
+        match opener.open_frame(&frame, last, &mut plain).map_err(|e| drop_error(&e, what))? {
             Frame::Data(_) => {
-                out.write_all(&plain).map_err(OpsError::from)?;
-                written += plain.len() as u64;
+                taker.chunk(&plain)?;
+                bytes += plain.len() as u64;
             }
-            Frame::End(_) => {
+            Frame::End(trailer) => {
                 let mut one = [0u8; 1];
                 let extra = read_full(&mut reader, &mut one).map_err(|e| read_failed(&mut reader, e, what))?;
                 if extra != 0 {
                     return Err(drop_error(&DropError::BadRecord("data-after-end"), what));
                 }
-                break;
+                break trailer.sha256;
             }
         }
-    }
-    out.flush().map_err(OpsError::from)?;
-    Ok(StreamGetReport {
+    };
+    taker.end()?;
+    let opened = Opened {
         path: key.to_string(),
-        bytes: written,
-        stored: info.size,
-        sealed: true,
-        sha256: opener.trailer().map(|t| t.sha256.clone()),
-        key_id: Some(to_hex(&opener.key_id())),
-        meta: Some(opener.meta().clone()),
-    })
+        bytes,
+        stored,
+        sha256,
+        key_id: to_hex(&opener.key_id()),
+        meta: opener.meta().clone(),
+    };
+    Ok((opened, envelope_hash))
 }

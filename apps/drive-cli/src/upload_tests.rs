@@ -637,3 +637,72 @@ fn a_list_that_cannot_be_read_has_its_own_code() {
         }
     });
 }
+
+/// What the deliver side can put into the folder, once somebody took it over. The two sides are two users: a file beside the
+/// spool stands for one that only the sync side may read or write, for example the key of the storage.
+#[cfg(unix)]
+mod planted {
+    use std::{fs, os::unix::fs::symlink, path::PathBuf};
+
+    use azlin_drop::handover::{ack_file, err_file};
+
+    use super::{harness, name, payload, Harness};
+
+    const OWN: &str = "only for the sync side";
+
+    fn own(h: &Harness) -> PathBuf {
+        let own = h.dir.join("own");
+        fs::write(&own, OWN).unwrap();
+        own
+    }
+
+    fn is_plain(h: &Harness, file: &str) -> bool {
+        fs::symlink_metadata(h.paths.spool.join(file)).is_ok_and(|meta| meta.is_file())
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_a_sealed_file_is_not_uploaded() {
+        let mut h = harness();
+        let own = own(&h);
+        let bad = name(1);
+        symlink(&own, h.paths.spool.join(format!("{bad}.azx"))).unwrap();
+        let good = h.sealed(2, &payload(300));
+        let report = h.pass();
+        assert_eq!((report.uploaded, report.failed), (1, 1), "{report:?}");
+        let sent = h.opener.drive.with(|s| s.objects.values().cloned().collect::<Vec<_>>());
+        assert_eq!(sent, vec![payload(300)], "the file behind the link went to the drive");
+        assert_eq!(h.note(&bad).unwrap().code, "spool-read");
+        assert!(h.ack(&bad).is_none() && h.ack(&good).is_some());
+        let status = h.status();
+        assert_eq!((status.pending_files, status.pending_bytes), (1, 0), "the size of the file behind the link is not told");
+    }
+
+    /// The note of a file that cannot go up (it is empty) and the ack of one that can. Before, the names of both were known
+    /// to the other side, which could put a link there first.
+    #[test]
+    fn no_note_and_no_ack_is_written_through_a_link() {
+        let mut h = harness();
+        let own = own(&h);
+        let empty = h.sealed(1, b"");
+        let fine = h.sealed(2, &payload(300));
+        symlink(&own, h.paths.spool.join(err_file(&empty))).unwrap();
+        symlink(&own, h.paths.spool.join(format!(".tmp-{}", ack_file(&fine)))).unwrap();
+        let report = h.pass();
+        assert_eq!((report.uploaded, report.failed), (1, 1), "{report:?}");
+        assert_eq!(fs::read_to_string(&own).unwrap(), OWN, "written through a link");
+        assert!(is_plain(&h, &err_file(&empty)), "the note took the place of the link");
+        assert!(is_plain(&h, &ack_file(&fine)));
+        assert_eq!(h.note(&empty).unwrap().code, "file-empty");
+        assert_eq!(h.ack(&fine).unwrap().size, 300);
+    }
+
+    #[test]
+    fn a_pipe_in_the_place_of_a_sealed_file_does_not_stop_the_pass() {
+        let mut h = harness();
+        let pipe = h.paths.spool.join(format!("{}.azx", name(1)));
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let good = h.sealed(2, &payload(300));
+        assert_eq!(h.pass().uploaded, 1);
+        assert!(h.ack(&good).is_some());
+    }
+}

@@ -225,6 +225,25 @@ pub fn safe_file_name(key: &str) -> Option<String> {
     Some(cleaned)
 }
 
+/// The name of the local file for a download of `key` into a folder: the last name of the key when a disk of this system can hold
+/// it, and [`safe_file_name`] otherwise. `None` when nothing usable is left.
+///
+/// Example: Windows reads `C:evil.exe` as a file on the disk `C:`, wherever the folder of the download is. There the file is
+/// `C_evil.exe`.
+#[must_use]
+pub fn local_file_name(key: &str) -> Option<String> {
+    local_file_name_on(key, System::here())
+}
+
+/// [`local_file_name`] for a system, so that the rules of Windows are tested on every one.
+pub(crate) fn local_file_name_on(key: &str, system: System) -> Option<String> {
+    let name = last_segment(key);
+    match name_problem(name, |problem| problem.refused_on(system)) {
+        None => Some(name.to_string()),
+        Some(_) => safe_file_name(key),
+    }
+}
+
 /// The names `keys` get in a folder on a disk that tells two keys apart only as `fold` does
 /// (APFS and NTFS ignore case, APFS and HFS+ the Unicode form; `fold` is how this disk compares
 /// names - or, for a folder that may move to such a disk, the strongest fold). The first key of
