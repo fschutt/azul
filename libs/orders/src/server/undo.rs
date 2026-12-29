@@ -24,7 +24,7 @@ use super::{
     home::Home,
     kernel::Moment,
     machine::{Boot, Machine, NoTimer},
-    place::Content,
+    place::{Content, Place},
 };
 use crate::{frame, HexBytes, Number, Refusal, StatePart};
 
@@ -122,7 +122,7 @@ pub trait Again {
     /// # Errors
     ///
     /// [`NotAgain`]. It is tried once more after a minute.
-    fn again(&mut self, what: &Self::Again) -> Result<(), NotAgain>;
+    fn again(&mut self, what: &Self::Again, place: &Place) -> Result<(), NotAgain>;
 }
 
 /// It did not work, for example because the service did not take its old settings.
@@ -165,7 +165,7 @@ pub(crate) fn put_back<W: Again>(work: &mut W, home: &Home, plan: &Plan<W::Again
     }
     for what in &plan.again {
         // `and` takes a value: the step is done also when one before it failed
-        all = all.and(work.again(what).map_err(|NotAgain| NotBack));
+        all = all.and(work.again(what, home.place()).map_err(|NotAgain| NotBack));
     }
     all?;
     home.save_undo(&Undone::<W::Again>::CameBack { of: plan.of }).map_err(|_| NotBack)

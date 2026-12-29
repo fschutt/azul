@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 #[cfg(unix)]
 fn main() -> ExitCode {
-    azlin_orders::server::main(azlin_root::server::Root)
+    azlin_orders::server::main(azlin_root::server::Root::here())
 }
 
 #[cfg(not(unix))]

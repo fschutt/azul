@@ -76,7 +76,7 @@ mod work {
 
     use super::{Toy, ToyDone, ToyNo, Way};
     use crate::{
-        server::{Again, Carried, CarriedBy, Desk, FileOf, NotAgain, NotChanged, Right, Work},
+        server::{Again, Carried, CarriedBy, Desk, FileOf, NotAgain, NotChanged, Place, Right, Work},
         testing::{content, Owned},
         Digest, Left,
     };
@@ -106,7 +106,7 @@ mod work {
     impl Again for ToyWork {
         type Again = Reload;
 
-        fn again(&mut self, what: &Reload) -> Result<(), NotAgain> {
+        fn again(&mut self, what: &Reload, _place: &Place) -> Result<(), NotAgain> {
             match what {
                 Reload::Service if self.fails => Err(NotAgain),
                 Reload::Service => {
