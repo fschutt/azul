@@ -167,15 +167,22 @@ pub struct Store {
     pub limits: Limits,
     pub retention: Retention,
     series: BTreeMap<Key, Series>,
+    /// How many series each server has ([`owner_of`]).
+    held: BTreeMap<String, usize>,
     /// The newest time any point had: the cuts are counted back from it.
     high: Time,
+}
+
+/// The server that a series is of: the label that the reader of a dump gives it, never a word of the dump. Empty for a series without one.
+fn owner_of(key: &Key) -> &str {
+    key.label("server").unwrap_or_default()
 }
 
 impl Store {
     /// An empty store.
     #[must_use]
     pub fn new(limits: Limits, retention: Retention) -> Store {
-        Store { limits, retention, series: BTreeMap::new(), high: 0 }
+        Store { limits, retention, series: BTreeMap::new(), held: BTreeMap::new(), high: 0 }
     }
 
     /// An empty store with the default caps and tiers.
@@ -220,15 +227,31 @@ impl Store {
     }
 
     fn entry(&mut self, key: &Key, kind: Kind) -> Result<&mut Series, Refusal> {
+        let max = self.limits.series;
         if !self.series.contains_key(key) {
-            if self.series.len() >= self.limits.series {
-                return Err(Refusal::TooManySeries { max: self.limits.series });
+            if self.series.len() >= max {
+                self.make_room(owner_of(key))?;
             }
             self.series.insert(key.clone(), Series::new(kind));
+            *self.held.entry(owner_of(key).to_string()).or_default() += 1;
         }
-        let max = self.limits.series;
         // the key is there now
         self.series.get_mut(key).ok_or(Refusal::TooManySeries { max })
+    }
+
+    /// Makes room for a new series of `owner` in a full store: the server that has the most series gives one up when it has more than `owner` is
+    /// about to have. So each server has a share of the store, whatever another one sends, and one that is alone has all of it. The series that
+    /// goes is the one with the fewest points: names that are made up have few, and the numbers of weeks stay.
+    fn make_room(&mut self, owner: &str) -> Result<(), Refusal> {
+        let refused = Refusal::TooManySeries { max: self.limits.series };
+        let own = self.held.get(owner).copied().unwrap_or_default();
+        let Some(crowd) = self.held.iter().max_by_key(|(_, count)| **count).filter(|(_, count)| **count > own + 1).map(|(name, _)| name.clone()) else { return Err(refused) };
+        let Some(gone) = self.series.iter().filter(|(key, _)| owner_of(key) == crowd).min_by_key(|(_, series)| series.size()).map(|(key, _)| key.clone()) else { return Err(refused) };
+        self.series.remove(&gone);
+        if let Some(count) = self.held.get_mut(&crowd) {
+            *count = count.saturating_sub(1);
+        }
+        Ok(())
     }
 
     /// Adds a point. The time is cut down to the minute. A point older than the raw tier goes into
@@ -236,7 +259,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// The value is not finite, or the store holds the most series it may and this one is new.
+    /// The value is not finite, or the store holds the most series it may, this one is new and its server has its share.
     pub fn push(&mut self, key: &Key, kind: Kind, t: Time, v: f64) -> Result<(), Refusal> {
         if !v.is_finite() {
             return Err(Refusal::NotFinite);
@@ -269,7 +292,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// The store holds the most series it may and this one is new, or a number is not finite.
+    /// The store holds the most series it may, this one is new and its server has its share, or a number is not finite.
     pub fn merge_bucket(&mut self, key: &Key, kind: Kind, tier: TierId, bucket: Bucket) -> Result<(), Refusal> {
         if ![bucket.mean, bucket.min, bucket.max, bucket.last].iter().all(|v| v.is_finite()) {
             return Err(Refusal::NotFinite);
@@ -315,6 +338,10 @@ impl Store {
             series.long.drain(..split);
         }
         self.series.retain(|_, s| s.size() > 0);
+        self.held.clear();
+        for key in self.series.keys() {
+            *self.held.entry(owner_of(key).to_string()).or_default() += 1;
+        }
     }
 
     /// The series whose name is `name` and whose labels pass every filter.

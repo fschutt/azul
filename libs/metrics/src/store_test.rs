@@ -198,3 +198,29 @@ fn a_series_with_nothing_left_is_removed() {
     store.compact(T0 + 3 * 365 * 86_400);
     assert!(store.is_empty());
 }
+
+/// One server that sends names without end does not keep the numbers of the others out: their alarms would have nothing to look at.
+#[test]
+fn a_server_that_sends_names_without_end_takes_no_place_from_the_others() {
+    let mut store = Store::new(Limits { series: 12, ..Limits::default() }, Retention::default());
+    let of = |server: &str, name: &str| Key::new(name, &[("server", server)], &Limits::default()).unwrap();
+    for minute in 0..5 {
+        store.push(&of("loud", "server.cpu.pct"), Kind::Gauge, T0 + minute * 60, 1.0).unwrap();
+    }
+    let flood = |store: &mut Store, from: usize| (from..from + 50).filter(|n| store.push(&of("loud", &format!("made.up.{n}")), Kind::Gauge, T0 + 300, 1.0).is_ok()).count();
+    assert_eq!(flood(&mut store, 0), 11, "alone it has the whole store");
+    // Two servers that are new: each gets what it has, up to its share.
+    for (server, names) in [("new", 3), ("second", 4)] {
+        for n in 0..names {
+            store.push(&of(server, &format!("server.n{n}")), Kind::Gauge, T0 + 300, 1.0).unwrap_or_else(|why| panic!("{server} {n}: {why}"));
+        }
+    }
+    assert_eq!(flood(&mut store, 100), 0);
+    let count = |server: &str| store.iter().filter(|(key, _)| key.label("server") == Some(server)).count();
+    assert_eq!((count("loud"), count("new"), count("second"), store.len()), (5, 3, 4, 12));
+    assert!(store.get(&of("loud", "server.cpu.pct")).is_some(), "the numbers of a while stay, a name that was made up goes");
+    // And still so after the old points were folded.
+    store.compact(T0 + 300);
+    assert!(store.push(&of("loud", "one.more"), Kind::Gauge, T0 + 300, 1.0).is_err());
+    store.push(&of("new", "server.n9"), Kind::Gauge, T0 + 300, 1.0).unwrap();
+}
