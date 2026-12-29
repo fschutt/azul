@@ -69,6 +69,15 @@ pub(crate) fn scratch(name: &str) -> crate::scratch::Scratch {
     crate::scratch::Scratch::new(path)
 }
 
+/// A folder for the home of a machine that is asked for approvals. It lies outside of this checkout: azci reads no approval from a home in one.
+#[cfg(test)]
+pub(crate) fn scratch_home(name: &str) -> crate::scratch::Scratch {
+    let path = std::env::temp_dir().join(format!("azci-mesh-home-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    crate::scratch::Scratch::new(path)
+}
+
 #[cfg(test)]
 #[path = "net/loopback_test.rs"]
 mod loopback_tests;

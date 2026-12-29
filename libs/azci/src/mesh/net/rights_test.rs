@@ -248,6 +248,19 @@ fn a_machine_whose_key_is_not_in_the_list_has_no_defaults() {
 }
 
 #[test]
+fn a_member_that_was_taken_out_is_one_no_more_and_a_strange_id_never_was() {
+    let net = net("rights-member");
+    assert_eq!(is_member_in(&net.pc, &net.box_id), Ok(()));
+    for strange in ["", "box", &"0".repeat(net.box_id.len())] {
+        assert_eq!(is_member_in(&net.pc, strange), Err(Refusal::NoMember), "{strange:?}");
+    }
+    let _ = net.network.remove(&net.owner, "box").unwrap();
+    assert_eq!(is_member_in(&net.pc, &net.box_id), Err(Refusal::NoMember));
+    std::fs::remove_file(net.pc.network_file()).unwrap();
+    assert!(matches!(is_member_in(&net.pc, &net.box_id), Err(Refusal::Unreadable(_))), "a list that is gone says yes to nobody");
+}
+
+#[test]
 fn a_machine_outside_the_network_gets_no_secret() {
     let net = net("rights-stranger");
     let see = |name: &str| of_named_in(&net.pc, name).unwrap().may_see("TOKEN");

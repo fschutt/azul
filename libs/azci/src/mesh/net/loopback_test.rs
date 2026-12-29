@@ -46,7 +46,7 @@ use super::{
     pair::{self, About, Asking},
     release,
     remote::{follow_in, late_word, Setup},
-    scratch, signed,
+    scratch, scratch_home, signed,
     serve::{Config, Server},
     stranger,
     talk::{Ask, Begun, JobStatus, Outputs, Said},
@@ -281,7 +281,7 @@ async fn join_and_accept(node: &Node, name: &str) -> (Home, Identity, Vec<String
 /// A new machine joins `founder` and says the port it serves on (the person accepts as soon as the request shows), then it serves
 /// on that port.
 async fn join_serving(founder: &Node, name: &str) -> (Node, crate::scratch::Scratch) {
-    let keep = scratch(&format!("{name}-home"));
+    let keep = scratch_home(name);
     let home = Home::at(keep.to_path_buf());
     let identity = keys::load_or_create(&home).unwrap();
     // the endpoint takes its port from the system first and holds it, so no other test can take the port the joiner announces
