@@ -24,7 +24,7 @@ use crate::{
     files::{self, Holds, Place},
     hex,
     item::{Item, Items, Kind, Mark},
-    judge::{News, Quiet, Told},
+    judge::{News, Quiet, Told, QUIET_MS},
     left::{self, Left},
     notice::{Heard, Notice, Told as KernelTells},
     lookout::{self, Fetch, Memory, Programs, Said, MEMORY, PROGRAMS},
@@ -203,6 +203,17 @@ struct Slow {
     open: Option<(PathBuf, fs::File, Hasher)>,
 }
 
+/// The refusals of one wall.
+#[derive(Default)]
+struct Refusals {
+    /// The count of the wall at the last look.
+    count: u64,
+    /// The new ones that no alert holds yet.
+    waits: u64,
+    /// When the last alert was made.
+    told_ms: Option<u64>,
+}
+
 /// The watch of one server.
 pub struct Watch {
     setup: Setup,
@@ -239,7 +250,8 @@ pub struct Watch {
     missing: BTreeMap<(String, u64), u64>,
     /// How many alerts of a start that is no longer known were told, by server.
     unknown: BTreeMap<String, u64>,
-    refused: Option<BTreeMap<Wall, u64>>,
+    /// `None` before the first look.
+    refused: Option<BTreeMap<Wall, Refusals>>,
     canaries: Canaries,
     /// The connections that were looked at, by socket.
     connections: BTreeSet<u64>,
@@ -521,7 +533,7 @@ impl Watch {
             news.extend(self.look_at_connections(now));
             self.tables_cost = self.tables_cost.min(begun.elapsed());
         }
-        news.extend(self.look_at_walls());
+        news.extend(self.look_at_walls(now));
         if now.saturating_sub(self.last.machine) >= MACHINE_MS {
             self.last.machine = now;
             news.extend(self.look_at_machine());
@@ -720,13 +732,27 @@ impl Watch {
         None
     }
 
-    fn look_at_walls(&mut self) -> Vec<News> {
-        let now: BTreeMap<Wall, u64> = self.setup.host.refusals().into_iter().collect();
-        let before = self.refused.replace(now.clone());
-        let Some(before) = before else { return Vec::new() };
-        // a wall that counts from the start again has a smaller number
-        let more = |wall: &Wall, count: u64| count.checked_sub(before.get(wall).copied().unwrap_or(0)).unwrap_or(count);
-        now.iter().map(|(wall, count)| (*wall, more(wall, *count))).filter(|(_, more)| *more > 0).map(|(wall, count)| News { what: What::Refused { wall, count }, times: 1 }).collect()
+    /// The first refusal of a wall is told at once, and what comes in the minute after it is told as one sum when the minute is over.
+    fn look_at_walls(&mut self, now: u64) -> Vec<News> {
+        let counts = self.setup.host.refusals();
+        let Some(walls) = &mut self.refused else {
+            self.refused = Some(counts.into_iter().map(|(wall, count)| (wall, Refusals { count, ..Refusals::default() })).collect());
+            return Vec::new();
+        };
+        for (wall, count) in counts {
+            let held = walls.entry(wall).or_default();
+            // a wall that counts from the start again has a smaller number
+            held.waits = held.waits.saturating_add(count.checked_sub(held.count).unwrap_or(count));
+            held.count = count;
+        }
+        let mut out = Vec::new();
+        for (wall, held) in walls {
+            if held.waits > 0 && held.told_ms.is_none_or(|told| now.saturating_sub(told) >= QUIET_MS) {
+                held.told_ms = Some(now);
+                out.push(News { what: What::Refused { wall: *wall, count: std::mem::take(&mut held.waits) }, times: 1 });
+            }
+        }
+        out
     }
 
     /// Compares the notes of the updates with the reported ones. A new condition or version of a part is reported again.

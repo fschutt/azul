@@ -338,17 +338,30 @@ fn a_port_that_closes_for_a_moment_is_no_news() {
 }
 
 #[test]
-fn refused_calls_are_counted_from_look_to_look() {
+fn refused_calls_ring_at_once_and_then_once_in_a_minute_with_their_sum() {
     let server = Server::new();
-    *server.refused.lock().unwrap() = vec![(Wall::Runner, 7)];
+    let set = |count| *server.refused.lock().unwrap() = vec![(Wall::Runner, count)];
+    let told = |alerts: Vec<Alert>| match alerts[..] {
+        [] => None,
+        [Alert { what: What::Refused { wall: Wall::Runner, count }, .. }] => Some(count),
+        _ => panic!("{alerts:?}"),
+    };
+    set(7);
     let (mut watch, _) = server.begin(NOW);
-    assert_eq!(looks(&mut watch, NOW, 1), vec![]);
-    *server.refused.lock().unwrap() = vec![(Wall::Runner, 9)];
-    let alerts = looks(&mut watch, NOW + 1_000, 1);
-    assert!(matches!(alerts[..], [Alert { what: What::Refused { wall: Wall::Runner, count: 2 }, .. }]), "{alerts:?}");
+    assert_eq!(told(looks(&mut watch, NOW, 1)), None, "they are older than the watch");
+    set(9);
+    assert_eq!(told(looks(&mut watch, NOW + 1_000, 1)), Some(2));
+    set(12);
+    assert_eq!(told(looks(&mut watch, NOW + 6_000, 1)), None);
     // it was started again and counts from the start
-    *server.refused.lock().unwrap() = vec![(Wall::Runner, 1)];
-    assert!(matches!(looks(&mut watch, NOW + 2_000, 1)[..], [Alert { what: What::Refused { count: 1, .. }, .. }]));
+    set(1);
+    assert_eq!(told(looks(&mut watch, NOW + 11_000, 1)), None);
+    set(4);
+    assert_eq!(told(looks(&mut watch, NOW + 16_000, 45)), None);
+    assert_eq!(told(looks(&mut watch, NOW + 61_000, 3)), Some(3 + 1 + 3));
+    assert_eq!(told(looks(&mut watch, NOW + 64_000, 120)), None, "no new ones came");
+    set(5);
+    assert_eq!(told(looks(&mut watch, NOW + 184_000, 1)), Some(1));
 }
 
 #[cfg(unix)]
