@@ -1,0 +1,394 @@
+//! Whose keys sign in at a server over SSH, and taking them away from a person, with the orders of [`azlin_root::accounts`].
+//!
+//! ```text
+//! look:        Look
+//! take:        Look, End for each account that ends as a whole, TakeKeys for the keys, Look
+//! bring back:  BringBack
+//! ```
+//!
+//! An account ends before its keys go, because a program of it can write a key back. When it cannot be ended the keys go all the same, and the step stays
+//! open.
+//!
+//! The key that this computer signs in with is never taken away: without it the server would be out of reach.
+
+use std::collections::BTreeSet;
+
+use azlin_orders::Ended;
+use azlin_root::{
+    accounts::{self, Accounts, By, Connection, Done, Key, KeyPrint, Login, No, Order, OtherWay, Runs, StillWhy, TookKeys, Whose},
+    Seen as Read, SignIn,
+};
+
+use super::{Known, OwnedServer, Rng, Sent};
+use crate::{
+    access::{
+        model::{outside_name, outside_names, Account, AccountUse, Aside, Ends, Entry, Names, Passwords, Ref, RefKind, Seen, Sessions, Stops},
+        seam::{Off, Taken},
+    },
+    ssh_keys::{fingerprint, fingerprint_of_line},
+    words::Words,
+};
+
+type SentAccounts = Sent<azlin_root::Done, azlin_root::No, Words>;
+
+/// The name of the key that this computer signs in with. `line` is its public line.
+fn own_key(line: &str) -> Result<KeyPrint, Off> {
+    let print = fingerprint_of_line(line).map_err(Off::refused)?;
+    KeyPrint::try_from(print).map_err(|_| Off::refused(Words::new("azworkspace-ssh-key-invalid")))
+}
+
+fn item_of(login: &Login, key: &Key) -> Ref {
+    let (id, about) = match key {
+        Key::Is { print, about } => (print.as_str().to_string(), about),
+        // named by its hash: a person can see it and is asked about it, and only a person takes it out
+        Key::Unreadable { line } => (format!("line-{}", fingerprint(line.as_str().as_bytes())), line),
+    };
+    Ref::new(RefKind::SshKey, id, format!("{}: {}", login.as_str(), about.as_str()))
+}
+
+fn name_of(run: &Runs) -> &str {
+    match run {
+        Runs::Unit(name) | Runs::OwnUnit(name) | Runs::Job(name) | Runs::JobOfRoot(name) | Runs::Program(name) | Runs::Website(name) => name.as_str(),
+        Runs::Lingers => "linger",
+        Runs::WebsitesNotRead => "azproxy",
+    }
+}
+
+fn names_of<'a>(runs: impl IntoIterator<Item = &'a Runs>) -> Vec<String> {
+    outside_names(runs.into_iter().map(|run| name_of(run).to_string()).collect())
+}
+
+fn stops_of(runs: &Read<BTreeSet<Runs>>) -> Stops {
+    let Read::Known(runs) = runs else { return Stops::default() };
+    let (mut services, mut jobs, mut root_jobs, mut sites) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for run in runs {
+        match run {
+            Runs::Unit(_) | Runs::OwnUnit(_) | Runs::Program(_) => services.push(run),
+            Runs::Job(_) => jobs.push(run),
+            Runs::JobOfRoot(_) => root_jobs.push(run),
+            Runs::Website(_) => sites.push(run),
+            // the services that start by this mark are in the list by their names, and the websites are looked at below
+            Runs::Lingers | Runs::WebsitesNotRead => {}
+        }
+    }
+    Stops {
+        services: Names::Of(names_of(services)),
+        jobs: Names::Of(names_of(jobs)),
+        root_jobs: Names::Of(names_of(root_jobs)),
+        sites: if runs.contains(&Runs::WebsitesNotRead) { Names::NotKnown } else { Names::Of(names_of(sites)) },
+    }
+}
+
+fn account_of(found: &accounts::Account) -> Account {
+    let accounts::Account { login, whose, keys, more_keys, unread } = found;
+    let (usage, stops) = match whose {
+        Whose::Ours => (AccountUse::Ours, Stops::default()),
+        Whose::Other { runs } => {
+            let has_one_key = keys.len() == 1 && *more_keys == 0 && unread.is_empty();
+            let runs_nothing = matches!(runs, Read::Known(runs) if runs.is_empty());
+            (if has_one_key && runs_nothing { AccountUse::OnePerson } else { AccountUse::Shared }, stops_of(runs))
+        }
+    };
+    Account { name: login.as_str().to_string(), usage, keys: keys.iter().map(|key| item_of(login, key).id).collect(), stops }
+}
+
+/// Whether a key can be on the server that is not in the answer.
+fn is_cut(found: &Accounts) -> bool {
+    found.accounts.iter().any(|account| account.more_keys > 0 || !account.unread.is_empty())
+}
+
+/// The key files that could not be read, for example `deploy: /home/deploy/.ssh/authorized_keys`.
+fn unread(found: &Accounts) -> Vec<String> {
+    let of = |account: &accounts::Account| account.unread.iter().map(|file| format!("{}: {}", account.login.as_str(), file.as_str())).collect::<Vec<_>>();
+    outside_names(found.accounts.iter().flat_map(of).collect())
+}
+
+fn passwords(found: &Accounts) -> Passwords {
+    match (&found.sign_in, &found.other_ways) {
+        (Read::Known(SignIn::Password), _) => Passwords::Taken,
+        (Read::Known(SignIn::KeyOnly), Read::Known(_)) => Passwords::KeysOnly,
+        // settings for some connections only could not be read, and a password can be allowed there
+        (Read::Known(SignIn::KeyOnly), Read::NotKnown) | (Read::NotKnown, _) => Passwords::NotKnown,
+    }
+}
+
+/// What the access page shows, without the key of this computer.
+fn seen_of(found: &Accounts, keep: &KeyPrint) -> Seen {
+    let mut entries: Vec<Entry> = Vec::new();
+    for account in &found.accounts {
+        for item in account.keys.iter().map(|key| item_of(&account.login, key)).filter(|item| item.id != keep.as_str()) {
+            // one key for two accounts of the server is one thing with two names
+            match entries.iter_mut().find(|entry| entry.item.id == item.id) {
+                Some(known) => known.item = Ref::new(RefKind::SshKey, item.id, format!("{}, {}", known.item.label, item.label)),
+                None => entries.push(Entry { item, person: None, made_at: None }),
+            }
+        }
+    }
+    let mut outside = unread(found);
+    if let Read::Known(ways) = &found.other_ways {
+        outside.extend(ways.iter().map(|way| match way {
+            OtherWay::Command(command) => format!("AuthorizedKeysCommand {}", command.as_str()),
+            OtherWay::Authority(file) => format!("TrustedUserCAKeys {}", file.as_str()),
+            OtherWay::Match(line) => line.as_str().to_string(),
+        }));
+    }
+    let sessions = match &found.connections {
+        Read::Known(open) => Sessions::Of(open.iter().map(opened_by).collect()),
+        Read::NotKnown => Sessions::NotKnown,
+    };
+    Seen {
+        entries,
+        cut: is_cut(found),
+        passwords: passwords(found),
+        outside: outside_names(outside),
+        accounts: found.accounts.iter().filter(|account| !account.keys.is_empty()).map(account_of).collect(),
+        sessions,
+        ..Seen::default()
+    }
+}
+
+fn opened_by(connection: &Connection) -> String {
+    match &connection.by {
+        By::Key(print) => print.as_str().to_string(),
+        By::NoKey => "by-password".to_string(),
+        By::NotKnown => "-".to_string(),
+    }
+}
+
+/// Whether trying again can help. What a person has to change waits for one.
+fn off(no: No, words: Words) -> Off {
+    match no {
+        No::NotKept | No::WouldTakeOwn | No::Ours | No::TooMany => Off::refused(words),
+        No::Accounts | No::NoAccount | No::Sshd(_) | No::OwnLogin | No::Runs | No::NotRecorded | No::NothingStopped => Off::unreachable(words),
+    }
+}
+
+/// What came of ending some accounts.
+#[derive(Default)]
+struct EndedAll {
+    /// Nothing of these runs or can start.
+    whole: BTreeSet<Login>,
+    /// What still does, for example `clara: /etc/cron.d/site`.
+    remains: Vec<String>,
+    /// The accounts of which nobody can say it.
+    not_seen: Vec<String>,
+    asides: Vec<Aside>,
+}
+
+impl OwnedServer<'_> {
+    fn accounts(&self, known: &mut Known, order: Order, rng: &mut dyn Rng) -> SentAccounts {
+        self.with(|sender| sender.own(known, azlin_root::Order::Accounts(order), &[], rng))
+    }
+
+    fn of_accounts_no(&self, no: No) -> Off {
+        off(no, match no {
+            No::NotKept => Words::new("azworkspace-access-shell-keep"),
+            No::WouldTakeOwn => Words::new("azworkspace-access-shell-own"),
+            No::Ours => Words::new("azworkspace-access-shell-ours"),
+            No::Accounts | No::TooMany | No::Sshd(_) | No::OwnLogin => Words::new("azworkspace-access-shell-answer").arg("detail", format!("{no:?}")),
+            No::NoAccount | No::Runs | No::NotRecorded | No::NothingStopped => self.refused(&no),
+        })
+    }
+
+    fn accounts_done(&self, sent: SentAccounts) -> Result<Done, Off> {
+        if let Sent::Ended(Ended::No(azlin_root::No::Accounts(no))) = sent {
+            return Err(self.of_accounts_no(no));
+        }
+        match self.done(sent, |no| self.refused(&no)).map_err(Off::unreachable)? {
+            azlin_root::Done::Accounts(done) => Ok(done),
+            azlin_root::Done::Around(_)
+            | azlin_root::Done::LockedDown { .. }
+            | azlin_root::Done::PortOpen { .. }
+            | azlin_root::Done::PortClosed
+            | azlin_root::Done::UpdatesOn
+            | azlin_root::Done::Mail(_) => Err(Off::unreachable(self.no_answer())),
+        }
+    }
+
+    fn all_accounts(&self, known: &mut Known, rng: &mut dyn Rng) -> Result<Accounts, Off> {
+        let sent = self.accounts(known, Order::Look, rng);
+        match self.accounts_done(sent)? {
+            Done::Accounts(found) => Ok(found),
+            Done::TookKeys(_) | Done::Ended { .. } | Done::Back { .. } => Err(Off::unreachable(self.no_answer())),
+        }
+    }
+
+    /// The keys that sign in at this server, without the one of this computer, the accounts they are for with what runs there, and the open sessions.
+    /// `keep` is the public line of the key of this computer.
+    ///
+    /// # Errors
+    ///
+    /// The server cannot be reached, or does not list its accounts.
+    pub fn look_at_accounts(&self, known: &mut Known, keep: &str, rng: &mut dyn Rng) -> Result<Seen, Off> {
+        let keep = own_key(keep)?;
+        Ok(seen_of(&self.all_accounts(known, rng)?, &keep))
+    }
+
+    fn end_accounts(&self, known: &mut Known, logins: Vec<Login>, rng: &mut dyn Rng) -> Result<EndedAll, Off> {
+        let mut all = EndedAll::default();
+        for login in logins {
+            let name = login.as_str().to_string();
+            let sent = self.accounts(known, Order::End { account: login.clone() }, rng);
+            if let Sent::Ended(Ended::No(azlin_root::No::Accounts(no))) = sent {
+                match no {
+                    // nothing runs for an account that is not there
+                    No::NoAccount => _ = all.whole.insert(login),
+                    No::Runs => all.not_seen.push(name),
+                    // it goes on as before
+                    No::NotRecorded => all.remains.push(name),
+                    No::Accounts | No::TooMany | No::Sshd(_) | No::OwnLogin | No::Ours | No::NotKept | No::WouldTakeOwn | No::NothingStopped => {
+                        return Err(self.of_accounts_no(no));
+                    }
+                }
+                continue;
+            }
+            let (stays, stopped) = match self.accounts_done(sent)? {
+                Done::Ended { stays, stopped } => (stays, stopped),
+                Done::Accounts(_) | Done::TookKeys(_) | Done::Back { .. } => return Err(Off::unreachable(self.no_answer())),
+            };
+            match stopped {
+                Read::Known(stopped) if stopped.is_empty() => {}
+                Read::Known(stopped) => all.asides.push(Aside::Account { name: name.clone(), stopped: Names::Of(names_of(&stopped)) }),
+                Read::NotKnown => all.asides.push(Aside::Account { name: name.clone(), stopped: Names::NotKnown }),
+            }
+            match stays {
+                Read::Known(stays) if stays.is_empty() => _ = all.whole.insert(login),
+                Read::Known(stays) => all.remains.extend(names_of(&stays).iter().map(|run| format!("{name}: {run}"))),
+                Read::NotKnown => all.not_seen.push(name),
+            }
+        }
+        Ok(all)
+    }
+
+    fn take_keys(&self, known: &mut Known, keys: BTreeSet<KeyPrint>, keep: KeyPrint, rng: &mut dyn Rng) -> Result<TookKeys, Off> {
+        if keys.is_empty() {
+            return Ok(TookKeys { still: Vec::new(), open: Read::Known(Vec::new()) });
+        }
+        let sent = self.accounts(known, Order::TakeKeys { keys, keep }, rng);
+        match self.accounts_done(sent)? {
+            Done::TookKeys(took) => Ok(took),
+            Done::Accounts(_) | Done::Ended { .. } | Done::Back { .. } => Err(Off::unreachable(self.no_answer())),
+        }
+    }
+
+    /// Ends the accounts among `items`, takes the keys among them out of all key files, ends the sessions of these keys, and looks again.
+    ///
+    /// # Errors
+    ///
+    /// The server cannot be reached or refused, one of the keys is the one of this computer, or a key file cannot be read. A part of it may have happened,
+    /// and it can be done again.
+    pub fn take_from_accounts(&self, known: &mut Known, keep: &str, items: &[Ref], rng: &mut dyn Rng) -> Result<Taken, Off> {
+        let keep = own_key(keep)?;
+        if items.iter().any(|item| item.id == keep.as_str()) {
+            return Err(self.of_accounts_no(No::WouldTakeOwn));
+        }
+        let (mut logins, mut keys) = (Vec::new(), BTreeSet::new());
+        for item in items {
+            match Ends::of(item) {
+                Some(Ends::EverythingOf(name)) => {
+                    logins.push(Login::try_from(name).map_err(|_| Off::refused(Words::new("azworkspace-model-unknown").arg("what", outside_name(&item.id))))?);
+                }
+                // a line that is no key for the server has another name. It stays in the file, so the look at the end finds it
+                Some(Ends::SessionsOfKey) => keys.extend(KeyPrint::try_from(item.id.clone())),
+                None => {}
+            }
+        }
+        // also with nothing to take: that nothing is there is only true of a server that answered
+        let before = self.all_accounts(known, rng)?;
+        if items.is_empty() {
+            return Ok(Taken::default());
+        }
+        if before.accounts.iter().any(|account| account.whose == Whose::Ours && logins.contains(&account.login)) {
+            return Err(self.of_accounts_no(No::Ours));
+        }
+
+        let ended = self.end_accounts(known, logins, rng)?;
+        let took = self.take_keys(known, keys.clone(), keep, rng)?;
+        let after = self.all_accounts(known, rng)?;
+        let unread = unread(&after);
+        if !unread.is_empty() {
+            return Err(Off::unreachable(Words::new("azworkspace-access-shell-unread").arg("names", outside_name(&unread.join(", ")))));
+        }
+
+        let mut taken = Taken { open: still_open(&ended, &took, &keys, &after), kept: ended.asides, ..Taken::default() };
+        let came_back: BTreeSet<&Login> = took.still.iter().filter(|still| still.why == StillWhy::CameBack).map(|still| &still.login).collect();
+        taken.back = came_back
+            .into_iter()
+            .map(|login| match before.accounts.iter().find(|account| account.login == *login) {
+                Some(account) => account_of(account),
+                // it appeared after the first look. It is named, without the offer to end its programs
+                None => Account { name: login.as_str().to_string(), usage: AccountUse::Ours, keys: Vec::new(), stops: Stops::default() },
+            })
+            .collect();
+        for item in items {
+            let is_gone = match Ends::of(item) {
+                Some(Ends::EverythingOf(name)) => {
+                    if !ended.whole.iter().any(|login| login.as_str() == name) {
+                        // it is not in `left` either: `open` says why
+                        continue;
+                    }
+                    true
+                }
+                Some(Ends::SessionsOfKey) => is_key_gone(item, &took, &after),
+                // a server has no such thing
+                None => false,
+            };
+            (if is_gone { &mut taken.gone } else { &mut taken.left }).push(item.clone());
+        }
+        Ok(taken)
+    }
+
+    /// Starts again what [`Self::take_from_accounts`] stopped with an account. The answer names what did not start.
+    ///
+    /// # Errors
+    ///
+    /// The server cannot be reached or refused.
+    pub fn bring_back(&self, known: &mut Known, account: &str, rng: &mut dyn Rng) -> Result<Vec<String>, Off> {
+        let account = Login::try_from(account.to_string()).map_err(|_| Off::refused(Words::new("azworkspace-model-unknown").arg("what", outside_name(account))))?;
+        let sent = self.accounts(known, Order::BringBack { account }, rng);
+        if let Sent::Ended(Ended::No(azlin_root::No::Accounts(No::NothingStopped))) = sent {
+            // an earlier order did it, and its answer was lost
+            return Ok(Vec::new());
+        }
+        match self.accounts_done(sent)? {
+            Done::Back { stays_away } => Ok(names_of(&stays_away)),
+            Done::Accounts(_) | Done::TookKeys(_) | Done::Ended { .. } => Err(Off::unreachable(self.no_answer())),
+        }
+    }
+}
+
+/// Whether the key is in no key file any more, and no session of it is open.
+fn is_key_gone(item: &Ref, took: &TookKeys, after: &Accounts) -> bool {
+    let is_there = after.accounts.iter().any(|account| account.keys.iter().any(|key| item_of(&account.login, key).id == item.id));
+    let is_open = match &took.open {
+        Read::Known(open) => open.iter().any(|connection| opened_by(connection) == item.id),
+        Read::NotKnown => true,
+    };
+    !is_there && !is_open && !is_cut(after)
+}
+
+/// Why somebody can still have access although the keys are gone. The page shows one reason at a time.
+fn still_open(ended: &EndedAll, took: &TookKeys, keys: &BTreeSet<KeyPrint>, after: &Accounts) -> Option<Words> {
+    let names = |key: &str, names: &[String]| Some(Words::new(key).arg("names", outside_name(&names.join(", "))));
+    if !ended.remains.is_empty() {
+        return names("azworkspace-access-open-remains", &ended.remains);
+    }
+    if !ended.not_seen.is_empty() {
+        return names("azworkspace-access-open-remains-unread", &ended.not_seen);
+    }
+    let Read::Known(open) = &took.open else { return Some(Words::new("azworkspace-access-open-sessions-unread")) };
+    // the sessions of these keys are in `left`
+    let is_of_these = |connection: &&Connection| matches!(&connection.by, By::Key(print) if keys.contains(print));
+    let unknown: Vec<String> = open.iter().filter(|connection| !is_of_these(connection)).map(|one| format!("{} ({})", one.login.as_str(), one.process)).collect();
+    if !unknown.is_empty() {
+        return names("azworkspace-access-open-sessions", &unknown).map(|words| words.arg("count", unknown.len()));
+    }
+    match passwords(after) {
+        Passwords::NotKnown => Some(Words::new("azworkspace-access-shell-settings")),
+        Passwords::Taken | Passwords::KeysOnly | Passwords::NotAsked => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "accounts_test.rs"]
+mod accounts_test;

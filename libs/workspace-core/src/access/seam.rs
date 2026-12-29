@@ -4,7 +4,7 @@
 //! sign-ins that really check, for the tests. Every call blocks and runs on a worker.
 
 use crate::{
-    access::model::{Account, Place, Ref, Seen},
+    access::model::{Account, Aside, Place, Ref, Seen},
     admin_model::Who,
     words::Words,
 };
@@ -57,8 +57,8 @@ pub struct Taken {
     pub open: Option<Words>,
     /// The accounts on a server where a removed key was back in the file when it was read again. The step then stays open.
     pub back: Vec<Account>,
-    /// Folders on the server that hold the cron and at files of ended accounts and a `back.sh` that brings everything back.
-    pub kept: Vec<String>,
+    /// What was stopped with the accounts that ended.
+    pub kept: Vec<Aside>,
     /// How to tell the locked mailboxes from ones that came back from an old copy: address and mark.
     pub marks: Vec<(String, String)>,
 }

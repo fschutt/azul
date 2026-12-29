@@ -11,6 +11,7 @@
 //! ```
 
 pub mod access;
+pub mod accounts;
 pub mod mail;
 
 use std::{collections::BTreeSet, fmt::Debug, time::Duration};

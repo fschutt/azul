@@ -5445,6 +5445,7 @@ azworkspace-access-stops-sites-unread = Die Websites von { $name } ließen sich 
 azworkspace-access-stops-root-jobs = Ändern Sie diese Cron-Dateien selbst: { $names }
 azworkspace-access-stops-none = { $name } hat keine Dienste, Aufträge oder Websites
 azworkspace-access-kept = Gestoppt, bis Sie es wieder starten. Dateien: { $folders }. Befehl: { $commands }
+azworkspace-access-stopped = Gestoppt, bis Sie es wieder starten: { $names }
 azworkspace-access-open-remains = Läuft noch oder kann wieder starten: { $names }
 azworkspace-access-open-remains-unread = Es ließ sich nicht prüfen, was noch als { $names } läuft.
 azworkspace-access-hand-wrote-back = Der Schlüssel ist wieder da. Ein Programm schreibt ihn neu: { $names }

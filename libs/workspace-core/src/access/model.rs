@@ -503,9 +503,22 @@ pub struct Step {
     /// More was added while a worker had it: it runs once more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
-    /// Folders on the server with what was stopped, for example `/var/lib/azlin-ended/clara`. `back.sh` in the folder brings it back.
+    /// What was stopped with the accounts of this step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kept: Vec<String>,
+    pub kept: Vec<Aside>,
+}
+
+/// What was stopped with an account of a server, so that it can start again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Aside {
+    /// A folder on the server, for example `/var/lib/azlin-ended/clara`. `back.sh` in it starts everything again.
+    Folder(String),
+    /// The program on the server has the list, and starts it again after [`crate::server_orders::OwnedServer::bring_back`].
+    Account {
+        name: String,
+        /// For example `site.service`. Not known when there is too much of it.
+        stopped: Names,
+    },
 }
 
 impl Step {
@@ -514,11 +527,22 @@ impl Step {
         matches!(self.state, StepState::Done { .. })
     }
 
-    /// Where the stopped jobs of an account are and the command that brings them back. `None` when the step moved no files.
+    /// What was stopped with an account. `None` when nothing was.
     #[must_use]
     pub fn kept_words(&self) -> Option<Words> {
-        let commands: Vec<String> = self.kept.iter().map(|folder| format!("sudo sh {folder}/back.sh")).collect();
-        (!commands.is_empty()).then(|| Words::new("azworkspace-access-kept").arg("folders", self.kept.join(", ")).arg("commands", commands.join("; ")))
+        let (mut folders, mut stopped): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+        for aside in &self.kept {
+            match aside {
+                Aside::Folder(folder) => folders.push(folder.as_str()),
+                Aside::Account { name: _, stopped: Names::Of(names) } => stopped.extend(names.iter().map(String::as_str)),
+                Aside::Account { name, stopped: Names::NotKnown } => stopped.push(name),
+            }
+        }
+        if !stopped.is_empty() {
+            return Some(Words::new("azworkspace-access-stopped").arg("names", stopped.join(", ")));
+        }
+        let commands: Vec<String> = folders.iter().map(|folder| format!("sudo sh {folder}/back.sh")).collect();
+        (!commands.is_empty()).then(|| Words::new("azworkspace-access-kept").arg("folders", folders.join(", ")).arg("commands", commands.join("; ")))
     }
 }
 
