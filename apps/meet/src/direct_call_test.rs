@@ -1,65 +1,159 @@
-//! A direct call on this side: which safety words the prompt shows for a caller of version 1 and
-//! for one of version 2 (CRYPTO-43d).
+//! A direct call on this side: the safety words of the prompt (CRYPTO-43d), a caller with another
+//! version of AzMeet, and the people whom somebody in the call wants to bring in.
 
 use super::*;
 
 const BEN: &str = "a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7";
+const CARL: &str = "c0c1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7";
 
-/// A window with no endpoint and no room, and a connection that says hello with `safety`.
-fn prompt_after_hello(safety: u8) -> Incoming {
+/// A window with no endpoint and no room, and a connection of Ben that said nothing yet.
+fn knocked() -> MeetState {
     let mut s = MeetState::new("Ada", make_kit());
     s.direct.knocks.push(Knock { handle: 7, id: BEN.to_string(), since_ms: 0 });
-    let msg = DirectMsg::Hello { name: "Ben".into(), ticket: "endpointben".into(), safety };
-    assert!(on_message(&mut s, 7, msg), "a prompt: the window changes");
-    s.direct.incoming.take().expect("the prompt of the call")
+    s
+}
+
+fn hello() -> DirectMsg {
+    DirectMsg::Hello { name: "Ben".into(), ticket: "endpointben".into() }
 }
 
 #[test]
-fn a_caller_of_version_2_gets_sixteen_words_and_no_note_about_an_old_peer() {
-    let call = prompt_after_hello(direct::SAFETY_V2);
-    assert!(!call.old);
+fn the_prompt_shows_sixteen_words_in_blocks_of_four() {
+    let mut s = knocked();
+    assert!(on_message(&mut s, 7, hello()), "a prompt: the window changes");
+    let call = s.direct.incoming.clone().expect("the prompt of the call");
+    assert_eq!(call.words, direct::safety_words("", BEN));
     assert_eq!(call.words.split(' ').count(), 16, "{}", call.words);
-    assert_eq!(call.words, direct::words_for("", BEN, direct::SAFETY_V2));
-}
-
-#[test]
-fn a_caller_of_version_1_gets_the_four_words_it_shows_itself() {
-    for safety in [0, direct::SAFETY_V1] {
-        let call = prompt_after_hello(safety);
-        assert!(call.old);
-        assert_eq!(call.words.split(' ').count(), 4, "{}", call.words);
-        assert_eq!(call.words, direct::words_for("", BEN, direct::SAFETY_V1));
-    }
-}
-
-#[test]
-fn the_view_of_the_prompt_breaks_between_blocks_of_four_words_only() {
-    let mut s = MeetState::new("Ada", make_kit());
-    s.direct.knocks.push(Knock { handle: 7, id: BEN.to_string(), since_ms: 0 });
-    let msg = DirectMsg::Hello { name: "Ben".into(), ticket: "endpointben".into(), safety: direct::SAFETY_V2 };
-    assert!(on_message(&mut s, 7, msg));
     let view = incoming_view(&s).expect("the prompt");
-    assert!(!view.old);
+    assert_eq!((view.comes, view.question), (ui::Comes::Calls, Question::Call(7)));
     assert_eq!(view.words.split(' ').count(), 4, "four blocks: {}", view.words);
-    assert_eq!(view.words.replace(code_blocks::NO_BREAK, " "), s.direct.incoming.as_ref().expect("a prompt").words);
+    assert_eq!(view.words.replace(code_blocks::NO_BREAK, " "), call.words);
+}
+
+/// Somebody between Ada and Ben says to both "I show four words only": he finds keys that give both the same four in a second.
+#[test]
+fn whoever_shows_fewer_words_gets_no_call() {
+    let _words = crate::l10n::in_english();
+    for json in [r#"{"t":"hello","name":"Ben","ticket":"t"}"#, r#"{"t":"hello","name":"Ben","ticket":"t","safety":0}"#] {
+        let mut s = knocked();
+        let mut bytes = vec![direct::KIND_DIRECT, 1];
+        bytes.extend_from_slice(json.as_bytes());
+        assert_eq!(direct::decode(&bytes), direct::Decoded::OtherVersion);
+        assert!(on_other_version(&mut s, 7));
+        assert!(s.direct.incoming.is_none() && s.direct.knocks.is_empty(), "nobody is asked to read four words");
+        assert!(t_text(&s.direct.note).contains("different version"), "{}", t_text(&s.direct.note));
+    }
+    // The same from the one who is called: the call this side makes ends.
+    let mut s = MeetState::new("Ada", make_kit());
+    s.direct.outgoing = Some(Outgoing {
+        address: String::new(),
+        handle: Some(3),
+        id: Some(BEN.into()),
+        words: direct::safety_words("", BEN),
+        since_ms: 0,
+        accepted_meanwhile: Vec::new(),
+    });
+    assert!(on_other_version(&mut s, 3));
+    assert!(s.direct.outgoing.is_none() && !s.direct.in_call && s.direct.people.is_empty());
 }
 
 #[test]
-fn while_a_call_rings_the_words_of_version_1_stand_beside_the_others() {
+fn while_a_call_rings_the_sixteen_words_show() {
     let _words = crate::l10n::in_english();
     let out = Outgoing {
         address: String::new(),
         handle: Some(3),
         id: Some(BEN.into()),
-        words: direct::words_for("", BEN, direct::SAFETY_V2),
-        words_v1: direct::words_for("", BEN, direct::SAFETY_V1),
+        words: direct::safety_words("", BEN),
         since_ms: 0,
         accepted_meanwhile: Vec::new(),
     };
-    let text = ringing_text(&out);
-    assert!(text.starts_with("Ringing. Safety words: "), "{text}");
-    assert!(text.contains(&out.words_v1), "the four words of an older AzMeet: {text}");
-    assert!(text.contains("older"), "{text}");
+    let text = ringing_text(&out).replace(code_blocks::NO_BREAK, " ");
+    assert!(text.starts_with("Ringing. Safety words: ") && text.contains(&out.words), "{text}");
+}
+
+/// Ada is in a call with Ben, on connection 2.
+fn in_a_call_with_ben() -> MeetState {
+    let mut s = MeetState::new("Ada", make_kit());
+    s.direct.in_call = true;
+    s.direct.people.push((2, RosterPeer { id: BEN.to_string(), name: "Ben".into(), ticket: String::new() }));
+    s.remotes.push(Remote::new(2, BEN.to_string()));
+    s
+}
+
+fn carl() -> RosterPeer {
+    RosterPeer { id: CARL.to_string(), name: "Carl\u{1b}[2J".into(), ticket: "endpointcarl".into() }
+}
+
+#[test]
+fn whom_ben_brings_in_hears_nothing_before_ada_said_yes() {
+    let mut s = in_a_call_with_ben();
+    assert!(on_message(&mut s, 2, DirectMsg::Expect { peer: carl() }), "the dialog asks");
+    assert_eq!(on_connected(&mut s, 5, CARL), Some(false));
+    assert!(!s.direct.in_call_with(5), "his connection alone opens no door");
+    assert_eq!(s.remotes.iter().map(|r| r.handle).collect::<Vec<_>>(), [2], "nothing is sent to him, nothing of his is played");
+    let view = incoming_view(&s).expect("the question");
+    assert_eq!(view.comes, ui::Comes::BroughtBy("Ben".into()));
+    assert!(!view.name.contains('\u{1b}'), "{:?}", view.name);
+    assert_eq!(view.words.replace(code_blocks::NO_BREAK, " "), direct::safety_words("", CARL));
+    // yes
+    let_in(&mut s, CARL);
+    assert!(s.direct.in_call_with(5) && s.pending.is_empty() && incoming_view(&s).is_none());
+    assert_eq!(s.remotes.iter().map(|r| r.handle).collect::<Vec<_>>(), [2, 5]);
+}
+
+#[test]
+fn whom_ada_turned_down_stays_out_and_is_not_asked_about_again() {
+    let mut s = in_a_call_with_ben();
+    on_message(&mut s, 2, DirectMsg::Expect { peer: carl() });
+    on_connected(&mut s, 5, CARL);
+    turn_down(&mut s, CARL);
+    assert!(s.pending.is_empty() && incoming_view(&s).is_none());
+    assert!(!on_message(&mut s, 2, DirectMsg::Expect { peer: carl() }));
+    assert_eq!(on_connected(&mut s, 6, CARL), Some(false));
+    assert!(incoming_view(&s).is_none() && !s.direct.in_call_with(6) && s.pending.is_empty());
+}
+
+#[test]
+fn a_yes_before_the_connection_counts_when_it_comes() {
+    let mut s = in_a_call_with_ben();
+    on_message(&mut s, 2, DirectMsg::Expect { peer: carl() });
+    let_in(&mut s, CARL);
+    assert!(incoming_view(&s).is_none() && !s.direct.in_call_with(5));
+    assert_eq!(on_connected(&mut s, 5, CARL), Some(true));
+    assert!(s.direct.in_call_with(5));
+}
+
+#[test]
+fn a_connection_that_was_faster_than_the_word_about_it_waits_too() {
+    let mut s = in_a_call_with_ben();
+    assert_eq!(on_connected(&mut s, 5, CARL), Some(false));
+    assert!(on_message(&mut s, 2, DirectMsg::Expect { peer: carl() }));
+    assert!(s.direct.knocks.is_empty(), "it is dropped after ten seconds no more");
+    let_in(&mut s, CARL);
+    assert!(s.direct.in_call_with(5));
+}
+
+#[test]
+fn a_roster_of_a_thousand_asks_about_eight_and_only_from_somebody_in_the_call() {
+    let peers = |n: usize| -> Vec<RosterPeer> {
+        (0..n).map(|i| RosterPeer { id: format!("{i:064x}"), name: "x".into(), ticket: "endpointx".into() }).collect()
+    };
+    let mut s = in_a_call_with_ben();
+    assert!(!on_message(&mut s, 9, DirectMsg::Roster { peers: peers(3) }), "a connection that is not in the call");
+    assert!(s.direct.newcomers.is_empty());
+    assert!(on_message(&mut s, 2, DirectMsg::Roster { peers: peers(1000) }));
+    assert_eq!(s.direct.newcomers.len(), direct::MOST_NEWCOMERS);
+    assert!(s.direct.newcomers.iter().all(|n| n.answer == Answer::Open), "nobody is dialed before a yes");
+}
+
+#[test]
+fn a_newcomer_who_hangs_up_takes_the_question_along() {
+    let mut s = in_a_call_with_ben();
+    on_message(&mut s, 2, DirectMsg::Expect { peer: carl() });
+    on_connected(&mut s, 5, CARL);
+    assert!(on_disconnected(&mut s, 5));
+    assert!(incoming_view(&s).is_none() && s.direct.in_call_with(2));
 }
 
 /// Ada calls Ben and accepted Ben's own call meanwhile, on connection 2.
@@ -73,7 +167,6 @@ fn who_called_each_other(rings_on: Option<u64>) -> MeetState {
         handle: rings_on,
         id: rings_on.map(|_| BEN.to_string()),
         words: String::new(),
-        words_v1: String::new(),
         since_ms: 0,
         accepted_meanwhile: vec![BEN.to_string()],
     });
@@ -88,7 +181,7 @@ fn two_who_call_each_other_and_both_accept_keep_the_same_connection() {
     }
     // (without an endpoint the own id is empty, which is the smaller one)
     let mut s = who_called_each_other(Some(1));
-    assert!(on_message(&mut s, 1, DirectMsg::Accept { name: "Ben".into(), ticket: String::new(), safety: direct::SAFETY_V2 }));
+    assert!(on_message(&mut s, 1, DirectMsg::Accept { name: "Ben".into(), ticket: String::new() }));
     assert!(s.direct.in_call && s.direct.outgoing.is_none());
     assert_eq!(s.direct.people.iter().map(|(handle, _)| *handle).collect::<Vec<_>>(), [1]);
     assert_eq!(s.remotes.iter().map(|r| r.handle).collect::<Vec<_>>(), [1]);
@@ -116,14 +209,14 @@ fn two_calls_on_one_connection_are_one_call_whoever_accepts() {
         (s.direct.people, s.remotes) = (Vec::new(), Vec::new());
         s.direct.knocks.push(Knock { handle: 1, id: BEN.to_string(), since_ms: 0 });
         s.direct.outgoing.as_mut().expect("it rings").accepted_meanwhile.clear();
-        assert!(on_message(&mut s, 1, DirectMsg::Hello { name: "Ben".into(), ticket: String::new(), safety: direct::SAFETY_V2 }));
+        assert!(on_message(&mut s, 1, DirectMsg::Hello { name: "Ben".into(), ticket: String::new() }));
         assert_eq!(s.direct.incoming.as_ref().map(|call| call.handle), Some(1), "it asks");
         s
     };
     let in_the_call_on_1 = |s: &MeetState| s.direct.in_call_with(1) && s.remotes.len() == 1 && s.direct.outgoing.is_none() && s.direct.incoming.is_none();
     // Ben accepts: his answer comes on the connection that asks here
     let mut s = on_one_connection();
-    let accept = || DirectMsg::Accept { name: "Ben".into(), ticket: String::new(), safety: direct::SAFETY_V2 };
+    let accept = || DirectMsg::Accept { name: "Ben".into(), ticket: String::new() };
     assert!(on_message(&mut s, 1, accept()));
     assert!(in_the_call_on_1(&s));
     // Ada accepts, and Ben's own answer comes after it

@@ -560,8 +560,11 @@ pub(crate) fn receive_item(
     let bytes = event.data.as_slice();
     if event.kind == IrohEventKind::Message {
         // A direct call's hello, answer or roster, from a peer or a connection still waiting.
-        if let Some(msg) = direct::decode(bytes) {
-            return direct_call::on_message(s, conn, msg);
+        match direct::decode(bytes) {
+            direct::Decoded::Message(msg) => return direct_call::on_message(s, conn, msg),
+            direct::Decoded::OtherVersion => return direct_call::on_other_version(s, conn),
+            direct::Decoded::Damaged => return false,
+            direct::Decoded::NotDirect => {}
         }
         // A chat message over the peers.
         if let Some(record) = chatroom::ChatRecord::decode(bytes) {
