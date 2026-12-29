@@ -13,5 +13,7 @@ publish = false
 [dependencies]
 azlin-keys = { path = "../keys", default-features = false }
 azlin-seams = { path = "../seams" }
+# The root over the rows of a restore record.
+azlin-merkle = { path = "../merkle" }
 zeroize = "1.8"
 thiserror = "2"

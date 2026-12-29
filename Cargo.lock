@@ -1273,6 +1273,7 @@ name = "azlin-chain"
 version = "0.1.0"
 dependencies = [
  "azlin-keys",
+ "azlin-merkle",
  "azlin-seams",
  "thiserror 2.0.21",
  "zeroize",
