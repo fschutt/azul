@@ -915,6 +915,10 @@ struct MeetState {
     sync: routes::Sync,
     /// Who sends whose media to whom, from everyone's reports.
     plan: routes::Plan,
+    /// The plan before it, and when (the window's clock, ms) this one took its place
+    /// (`forwarding::passes_on`).
+    plan_before: routes::Plan,
+    plan_since: u64,
     view: ViewMode,
     /// Who is on the stage in speaker view (`AZMEET_STAGE`); empty for the first by name.
     stage_name: String,
@@ -1175,6 +1179,8 @@ impl MeetState {
             on_battery: false,
             sync: routes::Sync::default(),
             plan: routes::Plan::default(),
+            plan_before: routes::Plan::default(),
+            plan_since: 0,
             view: ViewMode::Grid,
             stage_name: String::new(),
             scale: 1.0,
@@ -1285,6 +1291,9 @@ struct Relaying {
     packets: u64,
     frames: u64,
     requests: u64,
+    /// Whose media came over a connection that the plan does not name for it, by (connection,
+    /// origin): each is said once.
+    refused: BTreeSet<(u64, u64)>,
 }
 
 /// The height of a tile's box until it is laid out, by its role: a gallery tile, the stage, a

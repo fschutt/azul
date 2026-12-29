@@ -596,6 +596,11 @@ more. What it still needs of them comes from `azul_crypto::compat`, the fixed-pr
 - **No consistent roster**: the Worker can withhold a departure from a member that never saw it
   (section 7), or withhold anything else - an availability attack, not a confidentiality one.
 - **Knock names** are plain text: a knocker has no key the members could read it with.
+- **Who passes media on is trusted**: in a call of more than four people a few participants pass on the
+  sound and pictures of others. Only the peer that the routing plan names for a person is believed
+  (`forwarding::passes_on`), and in a call where everyone is connected to everyone nobody is. But a
+  frame has no signature of the person it comes from, so a participant who passes it on can change
+  it. A signature over the frames of each second by the device key would close that.
 - **The landing page** (`https://<worker>/rooms/<room>`) does not carry the fragment over into its
   "Open in AzMeet" link yet; opening it there is a knock.
 
