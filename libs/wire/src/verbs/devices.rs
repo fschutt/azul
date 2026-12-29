@@ -1,4 +1,4 @@
-//! The devices of a person: `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `lockdown`, `member_assert`, `push_register`.
+//! The devices of a person: `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `account_lockdown`, `member_assert`, `push_register`.
 //!
 //! A new device begins, somebody approves it with the entry `device_add` of the team log ([`crate::verbs::TeamLogAppend`]), and the device finishes. It
 //! has no credential before the end, so it asks as a stranger.
@@ -252,28 +252,28 @@ impl Ask for DeviceRemove {
 
 impl Answer for DeviceRemoveAnswer {}
 
-// ---- lockdown ----
+// ---- account_lockdown ----
 
 header! {
     /// "Lock everything but this device": every other device of the person loses its credential at once, those that wait for an approval too. It is for
     /// the moment in which somebody notices that a device is gone.
-    Lockdown {}
+    AccountLockdown {}
 }
 
 header! {
     /// The body is an `azlin_creds::RefreshAnswerWire` with the next token of this device: its old one has ended with the others.
-    LockdownAnswer {
+    AccountLockdownAnswer {
         /// How many devices lost their credential. With none left the answer is the same, and the number is 0.
         1 must revoked: Amount,
     }
 }
 
-impl Ask for Lockdown {
-    const VERB: Verb = Verb::Lockdown;
-    type Answer = LockdownAnswer;
+impl Ask for AccountLockdown {
+    const VERB: Verb = Verb::AccountLockdown;
+    type Answer = AccountLockdownAnswer;
 }
 
-impl Answer for LockdownAnswer {
+impl Answer for AccountLockdownAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(REFRESH_ANSWER_MOST)
     }

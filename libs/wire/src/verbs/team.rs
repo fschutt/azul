@@ -1,4 +1,4 @@
-//! What an account has paid for, and who belongs to it: `entitlement_put`, `audit_config`, `is_member`. The team log itself is in
+//! What an account has paid for, and who belongs to it: `entitlement_put`, `audit_get`, `member_get`. The team log itself is in
 //! [`crate::verbs::chain`].
 
 use azlin_contract::native::Verb;
@@ -51,12 +51,12 @@ impl Ask for EntitlementPut {
 
 impl Answer for EntitlementPutAnswer {}
 
-// ---- audit_config ----
+// ---- audit_get ----
 
 header! {
     /// Asks what is written down about who reads what in the account. Whoever belongs to it may know this. It is changed in the team log, with
     /// `policy_set` and `audit_key_set`.
-    AuditConfig {}
+    AuditGet {}
 }
 
 words! {
@@ -81,25 +81,25 @@ header! {
 }
 
 header! {
-    AuditConfigAnswer {
+    AuditGetAnswer {
         1 must level: AuditLevel,
         /// `Unset` when no accesses are written.
         2 must place: Setting<AuditPlace>,
     }
 }
 
-impl Ask for AuditConfig {
-    const VERB: Verb = Verb::AuditConfig;
-    type Answer = AuditConfigAnswer;
+impl Ask for AuditGet {
+    const VERB: Verb = Verb::AuditGet;
+    type Answer = AuditGetAnswer;
 }
 
-impl Answer for AuditConfigAnswer {}
+impl Answer for AuditGetAnswer {}
 
-// ---- is_member ----
+// ---- member_get ----
 
 header! {
     /// Asks whether somebody is in a group now, or in a group below it. A service asks this when the list in a member assertion was cut off.
-    IsMember {
+    MemberGet {
         1 must member: MemberId,
         2 must group: UserGroupId,
     }
@@ -116,14 +116,14 @@ choice! {
 }
 
 header! {
-    IsMemberAnswer {
+    MemberGetAnswer {
         1 must membership: Membership,
     }
 }
 
-impl Ask for IsMember {
-    const VERB: Verb = Verb::IsMember;
-    type Answer = IsMemberAnswer;
+impl Ask for MemberGet {
+    const VERB: Verb = Verb::MemberGet;
+    type Answer = MemberGetAnswer;
 }
 
-impl Answer for IsMemberAnswer {}
+impl Answer for MemberGetAnswer {}

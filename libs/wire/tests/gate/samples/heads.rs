@@ -34,14 +34,14 @@ pub fn set_back() -> SignedRestore {
 
 pub(super) fn rows(rows: &mut Rows) {
     let number = |number| HeadNumber::new(number).unwrap();
-    rows.ask(HeadHistory {
+    rows.ask(HeadList {
         space: space(),
         from: number(2),
         most: HeadCount::new(50).unwrap(),
     });
-    rows.answer::<HeadHistory>(
+    rows.answer::<HeadList>(
         "",
-        &HeadHistoryAnswer {
+        &HeadListAnswer {
             kept: KeptHeads::From {
                 oldest: number(4),
                 newest: number(6),
@@ -50,7 +50,7 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
     rows.add(
-        "head_history",
+        "head_list",
         "body of the answer",
         &Heads {
             heads: list(vec![

@@ -112,7 +112,7 @@ pub(super) fn rows(rows: &mut Rows) {
     );
     adding(
         rows,
-        SpaceRekey {
+        SpaceKeyRotate {
             space: space(),
             last: Expected::Head {
                 number: HeadNumber::new(6).unwrap(),
@@ -120,9 +120,9 @@ pub(super) fn rows(rows: &mut Rows) {
             },
         },
     );
-    adding(rows, SpaceHistory { space: space() });
-    adding(rows, GrantAdd { space: space() });
-    adding(rows, GrantRemove { space: space() });
+    adding(rows, SpaceHistorySet { space: space() });
+    adding(rows, GrantSet { space: space() });
+    adding(rows, GrantRevoke { space: space() });
     rows.ask(SpaceChainGet {
         space: space(),
         from: ChainSeq::new(8),
@@ -139,19 +139,19 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.ask(SpaceKeysGet {
+    rows.ask(SpaceKeyGet {
         of: KeysOf::Group { group: group() },
         from: Epoch::new(2).unwrap(),
     });
-    rows.answer::<SpaceKeysGet>(
+    rows.answer::<SpaceKeyGet>(
         "",
-        &SpaceKeysGetAnswer {
+        &SpaceKeyGetAnswer {
             newest: Epoch::new(3).unwrap(),
             rest: Rest::End,
         },
     );
     rows.add(
-        "space_keys_get",
+        "space_key_get",
         "body of the answer",
         &WrappedKeys {
             keys: list(vec![wrapped(WrapKind::GroupKey)]),

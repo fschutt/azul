@@ -88,7 +88,7 @@ async fn an_upload_under_an_old_map_is_sent_again_under_the_new_one() {
     storage.publish_map(2);
     client.store(SPACE, sealed(SPACE, b"a file")).await.unwrap();
     let state = storage.state();
-    assert_eq!((state.count(Verb::Map), state.commits.len()), (2, 1));
+    assert_eq!((state.count(Verb::MapGet), state.commits.len()), (2, 1));
     drop(state);
     client.stop().await;
 }

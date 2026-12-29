@@ -1,5 +1,5 @@
-//! The history of a head register: `head_history` (a bounded, resumable page, oldest first) and the
-//! retention prune (planning/architecture.md section 5.13 `head_history`, section 5.8 "Retention per
+//! The history of a head register: `head_list` (a bounded, resumable page, oldest first) and the
+//! retention prune (planning/architecture.md section 5.13 `head_list`, section 5.8 "Retention per
 //! space comes from the entitlement: 14, 60, 90 or 365 days ... The CAS register keeps every version
 //! under a lock", section 2.16 `heads`; build unit S16, lane W1-S16a).
 //!
@@ -18,14 +18,14 @@ use crate::version::Version;
 /// The most records of one history page.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 (a reply has a limit) and section 5.13
-/// (`head_history`); an estimate (DRIFT X-DELTA-W1S16A-5).
+/// (`head_list`); an estimate (DRIFT X-DELTA-W1S16A-5).
 ///
 /// Caller: `HeadRegister::history`.
 pub const HISTORY_PAGE_MAX: u16 = 256;
 
 /// The most bytes of one history page (the records' sizes, `HeadRecord::size`).
 ///
-/// Implements planning/architecture.md section 1.4 rule 4 and section 5.13 (`head_history`); an
+/// Implements planning/architecture.md section 1.4 rule 4 and section 5.13 (`head_list`); an
 /// estimate (DRIFT X-DELTA-W1S16A-5).
 ///
 /// Caller: `HeadRegister::history`.
@@ -34,8 +34,8 @@ pub const HISTORY_PAGE_BYTES: ByteCount = ByteCount::mib(1);
 /// One page of a register's history: records oldest first, with the version to continue from and
 /// the extent of what the register holds, so a reader can tell "no such version" from "pruned".
 ///
-/// Implements planning/architecture.md section 5.13 (`head_history`) and section 2.5 (the client
-/// first reads whether a `head_cas` landed).
+/// Implements planning/architecture.md section 5.13 (`head_list`) and section 2.5 (the client
+/// first reads whether a `head_set` landed).
 ///
 /// Caller: `HeadRegister::history`; `resolve_lost_cas` (the client's decision after a lost reply);
 /// SYNC-CLIENT.

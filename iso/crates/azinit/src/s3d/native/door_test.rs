@@ -61,8 +61,8 @@ fn get() -> ObjectGet {
 }
 
 /// The question that waits behind the door until the test lets it go on.
-fn waits() -> Cancel {
-    Cancel {
+fn waits() -> PackCancel {
+    PackCancel {
         upload: UploadId::from_bytes([1; 16]),
     }
 }
@@ -80,7 +80,7 @@ enum Seen {
 /// Stands where the verbs of the node stand. What it does is chosen by the verb of the question.
 struct Behindhand {
     seen: mpsc::UnboundedSender<Seen>,
-    /// `cancel` waits here.
+    /// `pack_cancel` waits here.
     gate: Arc<Semaphore>,
     running: Arc<AtomicUsize>,
     most: Arc<AtomicUsize>,
@@ -122,7 +122,7 @@ impl Behind for Behindhand {
                 let _ = out.end();
                 After::Known
             }
-            Question::Refresh(_) => {
+            Question::SessionRefresh(_) => {
                 let _ = out.begin(start(Status::Revoked)).await;
                 let _ = out.end();
                 After::End(Status::Revoked)
@@ -144,7 +144,7 @@ impl Behind for Behindhand {
                 After::Same
             }
             // reads nothing of its body
-            Question::Delete(_) => {
+            Question::ObjectDelete(_) => {
                 let _ = out.begin(start(Status::Forbidden)).await;
                 let _ = out.end();
                 After::Same
@@ -169,7 +169,7 @@ impl Behind for Behindhand {
                 let _ = out.piece(Bytes::from_static(b"half")).await;
                 After::Same
             }
-            Question::Cancel(_) => {
+            Question::PackCancel(_) => {
                 let _turn = self.gate.acquire().await.unwrap();
                 let _ = out.begin(start(Status::Ok)).await;
                 let _ = out.end();
@@ -432,7 +432,7 @@ async fn a_body_that_breaks_off_is_not_whole() {
 async fn a_body_that_nobody_wants_is_stopped() {
     let bed = Bed::new(limits());
     let client = bed.client().await;
-    let question = written(Delete { space: SPACE }, b"the first of many names");
+    let question = written(ObjectDelete { space: SPACE }, b"the first of many names");
     let (send, receive) = client.begin(&question).await;
     let stopped = timeout(SOON, send.stopped()).await.unwrap();
     assert_eq!(
@@ -463,7 +463,7 @@ async fn half_an_answer_does_not_look_whole() {
 async fn who_is_refused_hears_it_before_the_end() {
     let bed = Bed::new(limits());
     let client = bed.client().await;
-    let got = client.ask(Refresh {}, b"a request").await;
+    let got = client.ask(SessionRefresh {}, b"a request").await;
     assert_eq!(got.status, Status::Revoked);
     assert_eq!(
         client.closed_with().await,

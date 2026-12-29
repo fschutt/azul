@@ -1,6 +1,6 @@
 //! S9C-10 (a lockdown revokes every other device of the member), S9C-11 (who may not lock down) and
 //! S9C-12 (a lockdown touches only its member): "Lock down from this device" (planning/architecture.md
-//! section 2.5 verb `lockdown`, section 5.3, section 5.13; the old `device_lockdown`).
+//! section 2.5 verb `account_lockdown`, section 5.3, section 5.13; the old `device_lockdown`).
 
 use std::collections::BTreeSet;
 

@@ -24,7 +24,7 @@ use azlin_wire::{
     question::Answered,
     refuse::{Forbidden, WhyForbidden},
     values::CredentialBytes,
-    verbs::{HelloBody, Proof, RefreshAnswer},
+    verbs::{HelloBody, Proof, SessionRefreshAnswer},
 };
 use azul_crypto::{rng::OsRng, Rng};
 
@@ -85,7 +85,7 @@ impl Person {
             && verify_hello_proof(&from, &ACCOUNT, exporter, &named, None, &proof).is_ok()
     }
 
-    /// What a node answers to a `refresh`: a new credential for this device and its key.
+    /// What a node answers to a `session_refresh`: a new credential for this device and its key.
     pub fn refresh(&self, body: &[u8]) -> Vec<u8> {
         let request = RefreshRequest::decode(body).expect("a request");
         let RefreshProof::Key(proof) = &request.proof else {
@@ -99,7 +99,7 @@ impl Person {
         let is_ours = proof.challenge == CHALLENGE
             && verify_key_proof(ProofPurpose::Refresh, &ACCOUNT, subject, &keys, proof).is_ok();
         let said = if is_ours {
-            Answered::Done(RefreshAnswer {})
+            Answered::Done(SessionRefreshAnswer {})
         } else {
             Answered::Refused(
                 Forbidden {

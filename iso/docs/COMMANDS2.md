@@ -290,7 +290,7 @@ GUI: **Settings**, **Setup**.
 
 | Key | Values | Meaning |
 |---|---|---|
-| `signup` | `paid`, `free`, `invite` | the signup policy that `prices` returns (default `invite` on a new self-hosted cluster) |
+| `signup` | `paid`, `free`, `invite` | the signup policy that `price_list` returns (default `invite` on a new self-hosted cluster) |
 | `offsite.login` | a login, sealed to each node | the off-site copy's account |
 | `offsite.target` | a WebDAV URL | at another provider than the servers' |
 | `delete_rate_per_10s` | a number | the per-account delete throttle (D42) |

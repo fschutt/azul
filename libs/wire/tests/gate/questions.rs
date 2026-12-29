@@ -104,12 +104,12 @@ fn read_answer<A: azlin_wire::question::Answer>(stream: &[u8]) -> Result<Answere
 
 #[test]
 fn a_client_reads_the_answer_and_the_refusal_that_a_node_wrote() {
-    let done = Answered::Done(CancelAnswer {
+    let done = Answered::Done(PackCancelAnswer {
         outcome: Cancelled::Now,
     });
     assert_eq!(read_answer(&done.start().unwrap()), Ok(done));
     for refusal in refusals() {
-        let refused: Answered<CancelAnswer> = refusal.into();
+        let refused: Answered<PackCancelAnswer> = refusal.into();
         assert_eq!(read_answer(&refused.start().unwrap()), Ok(refused));
     }
     assert_eq!(Refusal::decode(Status::Ok, &[0xa0]), Err(Bad::NoRefusal));
@@ -345,7 +345,7 @@ fn an_answer_with_another_count_of_links_gives_no_pairs() {
 
 #[test]
 fn an_answer_to_delete_with_another_count_gives_no_pairs() {
-    let asked = DeleteBody {
+    let asked = ObjectDeleteBody {
         names: List::new(vec![repository("log/1"), repository("log/2")]).unwrap(),
     };
     let answer = |outcomes: Vec<Deleted>| Deletions {

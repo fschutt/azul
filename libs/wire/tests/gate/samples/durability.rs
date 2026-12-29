@@ -11,17 +11,17 @@ use super::{list, pack, repository, space, time, Rows, NOW};
 pub(super) fn rows(rows: &mut Rows) {
     let name = ObjectName::Pack { id: pack().1 };
     let days = Days::new(30).unwrap();
-    rows.ask(Verify { space: space() });
+    rows.ask(ObjectVerify { space: space() });
     rows.add(
-        "verify",
+        "object_verify",
         "body",
-        &VerifyBody {
+        &ObjectVerifyBody {
             names: list(vec![name.clone(), repository("log/a7-3f9c")]),
         },
     );
-    rows.answer::<Verify>("", &VerifyAnswer {});
+    rows.answer::<ObjectVerify>("", &ObjectVerifyAnswer {});
     rows.add(
-        "verify",
+        "object_verify",
         "body of the answer",
         &Healths {
             outcomes: list(vec![
@@ -71,14 +71,14 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.ask(LegalHold {
+    rows.ask(HoldSet {
         space: space(),
         on: HeldThing::Space,
         hold: Hold::Lift,
     });
-    rows.answer::<LegalHold>(
+    rows.answer::<HoldSet>(
         "",
-        &LegalHoldAnswer {
+        &HoldSetAnswer {
             outcome: HoldChanged::Already,
         },
     );

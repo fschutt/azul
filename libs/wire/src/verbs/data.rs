@@ -1,4 +1,4 @@
-//! Packs and the objects of a space's repository: `pack_put`, `pack_commit`, `object_get`, `delete`, `cancel`, `object_list`.
+//! Packs and the objects of a space's repository: `pack_put`, `pack_commit`, `object_get`, `object_delete`, `pack_cancel`, `object_list`.
 
 use azlin_content::{pack::pack_id, PackId, PackName};
 use azlin_contract::native::Verb;
@@ -321,25 +321,25 @@ impl Answer for ObjectGetAnswer {
     }
 }
 
-// ---- delete ----
+// ---- object_delete ----
 
 header! {
-    /// Deletes objects. The names are in the body, a [`DeleteBody`]: 1,000 of them do not fit into a header.
-    Delete {
+    /// Deletes objects. The names are in the body, a [`ObjectDeleteBody`]: 1,000 of them do not fit into a header.
+    ObjectDelete {
         1 must space: SpaceId,
     }
 }
 
 header! {
-    /// The body of `delete`.
-    DeleteBody {
+    /// The body of `object_delete`.
+    ObjectDeleteBody {
         1 must names: List<ObjectName, 1, NAMES_MOST>,
     }
 }
 
 header! {
     /// The body is a [`Deletions`].
-    DeleteAnswer {}
+    ObjectDeleteAnswer {}
 }
 
 choice! {
@@ -353,7 +353,7 @@ choice! {
 }
 
 choice! {
-    /// What became of one object of a `delete`.
+    /// What became of one object of an `object_delete`.
     #[derive(Copy)]
     Deleted {
         /// It was there, and it is gone.
@@ -366,7 +366,7 @@ choice! {
 }
 
 header! {
-    /// The body of the answer to `delete`: one outcome for each name, in the order of the question.
+    /// The body of the answer to `object_delete`: one outcome for each name, in the order of the question.
     Deletions {
         1 must outcomes: List<Deleted, 1, NAMES_MOST>,
     }
@@ -380,7 +380,7 @@ impl Deletions {
     /// Another number of outcomes than names. Which outcome belongs to which name is not known then, so there are no pairs at all.
     pub fn pairs<'a>(
         &'a self,
-        asked: &'a DeleteBody,
+        asked: &'a ObjectDeleteBody,
     ) -> Result<Vec<(&'a ObjectName, &'a Deleted)>, Bad> {
         let (names, outcomes) = (asked.names.as_slice(), self.outcomes.as_slice());
         if names.len() == outcomes.len() {
@@ -391,26 +391,26 @@ impl Deletions {
     }
 }
 
-impl Ask for Delete {
-    const VERB: Verb = Verb::Delete;
-    type Answer = DeleteAnswer;
+impl Ask for ObjectDelete {
+    const VERB: Verb = Verb::ObjectDelete;
+    type Answer = ObjectDeleteAnswer;
 
     fn body(&self) -> BodyLength {
-        BodyLength::UpTo(DeleteBody::MOST)
+        BodyLength::UpTo(ObjectDeleteBody::MOST)
     }
 }
 
-impl Answer for DeleteAnswer {
+impl Answer for ObjectDeleteAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(Deletions::MOST)
     }
 }
 
-// ---- cancel ----
+// ---- pack_cancel ----
 
 header! {
     /// Ends an upload. What was sent of it is garbage from now on and was never visible.
-    Cancel {
+    PackCancel {
         1 must upload: UploadId,
     }
 }
@@ -428,17 +428,17 @@ words! {
 }
 
 header! {
-    CancelAnswer {
+    PackCancelAnswer {
         1 must outcome: Cancelled,
     }
 }
 
-impl Ask for Cancel {
-    const VERB: Verb = Verb::Cancel;
-    type Answer = CancelAnswer;
+impl Ask for PackCancel {
+    const VERB: Verb = Verb::PackCancel;
+    type Answer = PackCancelAnswer;
 }
 
-impl Answer for CancelAnswer {}
+impl Answer for PackCancelAnswer {}
 
 // ---- object_list ----
 

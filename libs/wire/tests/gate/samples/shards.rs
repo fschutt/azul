@@ -48,15 +48,15 @@ pub(super) fn rows(rows: &mut Rows) {
     );
 
     let (hash, id) = pack();
-    rows.ask(Locate {
+    rows.ask(ObjectLocate {
         space: space(),
         object: ObjectName::Pack { id },
         from: ReadBytes::new(0).unwrap(),
         much: HowMuch::ToTheEnd,
     });
-    rows.answer::<Locate>(
+    rows.answer::<ObjectLocate>(
         "",
-        &LocateAnswer {
+        &ObjectLocateAnswer {
             whole: ReadLength::new(300).unwrap(),
             hash,
             version: ObjectVersion::FIRST,
@@ -64,7 +64,7 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
     rows.add(
-        "locate",
+        "object_locate",
         "document of the answer",
         &Stripe {
             id: StripeId::from_bytes([0x19; 16]),

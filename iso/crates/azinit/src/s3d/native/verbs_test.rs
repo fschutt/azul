@@ -1,7 +1,7 @@
 //! The questions of the protocol that this node does not know yet, and the one that everybody may ask.
 
 use azlin_wire::refuse::UnsupportedVerb;
-use azlin_wire::verbs::{NodeSays, Ping, PingAnswer, Prices, Refresh};
+use azlin_wire::verbs::{NodeSays, Ping, PingAnswer, PriceList, SessionRefresh};
 
 use super::super::test_bed::*;
 use super::*;
@@ -12,8 +12,8 @@ async fn a_verb_that_is_not_built_says_so() {
     let bed = Bed::new();
     let (guest, _) = bed.stranger();
     let questions: [(Question, &[u8]); 2] = [
-        (Prices {}.into(), b""),
-        (Refresh {}.into(), b"a request for a new credential"),
+        (PriceList {}.into(), b""),
+        (SessionRefresh {}.into(), b"a request for a new credential"),
     ];
     for (question, body) in questions {
         let (got, after) = bed.ask_after(&guest, question, body, None).await;
