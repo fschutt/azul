@@ -18,7 +18,7 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
-use azlin_seams::{hash32, mutant, ByteCount, DeviceId, Hash32, RestoreEpoch, SpaceId, Stamp};
+use azlin_seams::{hash48, mutant, ByteCount, DeviceId, Hash48, RestoreEpoch, SpaceId, Stamp};
 
 use crate::head::{
     record_header, HeadLimits, HeadRecord, HeadValue, LockTerm, Writer, HEAD_MAX, HEAD_STATE_DOMAIN,
@@ -330,7 +330,7 @@ impl HeadRegister {
     /// that applied the same entries have the same hash; a replica that diverged in any field of any
     /// record has another one. It reads the whole history: it is for snapshots and checks, not for
     /// the request path.
-    pub fn state_hash(&self) -> Hash32 {
+    pub fn state_hash(&self) -> Hash48 {
         let headers: Vec<Vec<u8>> = self.records.values().map(record_header).collect();
         let space: &[u8] = self.space.as_bytes();
         let hold: [u8; 1] = [u8::from(self.legal_hold)];
@@ -344,6 +344,6 @@ impl HeadRegister {
             parts.push(header.as_slice());
             parts.push(record.value.as_bytes());
         }
-        hash32(HEAD_STATE_DOMAIN, &parts)
+        hash48(HEAD_STATE_DOMAIN, &parts)
     }
 }

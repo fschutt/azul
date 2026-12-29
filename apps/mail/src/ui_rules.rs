@@ -6,7 +6,7 @@
 //! Send / Receive the new mail of the Inbox is looked at and the actions are carried out. Every change is written at
 //! once, one write of an account at a time ([`crate::writes::Writes`]).
 //!
-//! A file that cannot be read is left as it is: the page says why and writes nothing until the file is mended.
+//! A file that cannot be read is left as it is: the page says why and writes nothing until the file is fixed.
 
 use azul::{
     callbacks::{

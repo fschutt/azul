@@ -1,4 +1,4 @@
-//! Helpers the test files share: a small chain entry that hashes its fields with BLAKE3, seeded
+//! Helpers the test files share: a small chain entry that hashes its fields with SHA-384, seeded
 //! chains, and fake signers and verifiers of heads and restore records over `FakeScheme`.
 //!
 //! The signed bytes of a head and of a restore record are the TEST's own (a fixed layout under a test
@@ -12,7 +12,7 @@ use azlin_chain::{
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{
-    hash32, signing_input, AccountId, ChainSeq, Domain, FakeScheme, Hash32, KeyId, RestoreEpoch,
+    hash48, signing_input, AccountId, ChainSeq, Domain, FakeScheme, Hash48, KeyId, RestoreEpoch,
     SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError,
 };
 
@@ -45,35 +45,35 @@ pub fn key(fill: u8) -> KeyId {
 }
 
 /// A hash that is nobody's: `fill` repeated.
-pub fn hash_of_fill(fill: u8) -> Hash32 {
-    Hash32::from_bytes([fill; 32])
+pub fn hash_of_fill(fill: u8) -> Hash48 {
+    Hash48::from_bytes([fill; 48])
 }
 
 // ---------------------------------------------------------------------------------------------
 // The test entry
 // ---------------------------------------------------------------------------------------------
 
-/// A chain entry of the tests: its hash is BLAKE3 over `(chain, seq, prev, at, epoch, payload)`.
+/// A chain entry of the tests: its hash is SHA-384 over `(chain, seq, prev, at, epoch, payload)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestEntry {
     pub chain: ChainId,
     pub seq: ChainSeq,
-    pub prev: Hash32,
+    pub prev: Hash48,
     pub at: Stamp,
     pub epoch: RestoreEpoch,
     pub payload: Vec<u8>,
-    pub hash: Hash32,
+    pub hash: Hash48,
 }
 
 impl TestEntry {
     pub fn hash_of(
         chain: &ChainId,
         seq: ChainSeq,
-        prev: &Hash32,
+        prev: &Hash48,
         at: Stamp,
         epoch: RestoreEpoch,
         payload: &[u8],
-    ) -> Hash32 {
+    ) -> Hash48 {
         let kind = [chain.kind as u8];
         let seq_bytes = seq.get().to_be_bytes();
         let at_bytes = at.as_secs().to_be_bytes();
@@ -87,14 +87,14 @@ impl TestEntry {
             &epoch_bytes,
             payload,
         ];
-        hash32(ENTRY_DOMAIN, &parts)
+        hash48(ENTRY_DOMAIN, &parts)
     }
 
     /// An intact entry of the restore epoch 0: its hash is computed from its fields.
     pub fn new(
         chain: ChainId,
         seq: ChainSeq,
-        prev: Hash32,
+        prev: Hash48,
         at: Stamp,
         payload: &[u8],
     ) -> TestEntry {
@@ -105,7 +105,7 @@ impl TestEntry {
     pub fn new_in(
         chain: ChainId,
         seq: ChainSeq,
-        prev: Hash32,
+        prev: Hash48,
         at: Stamp,
         epoch: RestoreEpoch,
         payload: &[u8],
@@ -123,7 +123,7 @@ impl TestEntry {
     }
 
     pub fn genesis(chain: ChainId, at: Stamp, payload: &[u8]) -> TestEntry {
-        TestEntry::new(chain, seq(0), Hash32::ZERO, at, payload)
+        TestEntry::new(chain, seq(0), Hash48::ZERO, at, payload)
     }
 
     /// The entry after this one, in the same restore epoch.
@@ -160,10 +160,10 @@ impl ChainEntry for TestEntry {
     fn seq(&self) -> ChainSeq {
         self.seq
     }
-    fn prev(&self) -> Hash32 {
+    fn prev(&self) -> Hash48 {
         self.prev
     }
-    fn hash(&self) -> Hash32 {
+    fn hash(&self) -> Hash48 {
         self.hash
     }
     fn at(&self) -> Stamp {
@@ -202,7 +202,7 @@ pub fn build_chain(chain: ChainId, len: usize, rng: &mut Rng) -> Vec<TestEntry> 
             None => TestEntry::new_in(
                 chain,
                 seq(0),
-                Hash32::ZERO,
+                Hash48::ZERO,
                 at(now),
                 RestoreEpoch::new(restores),
                 &payload,
@@ -277,7 +277,7 @@ pub fn head_at(chain: ChainId, n: u64, variant: u8) -> Head {
     Head {
         chain,
         seq: seq(n),
-        hash: hash32(
+        hash: hash48(
             "azlin-chain-test-head-hash",
             &[&n.to_be_bytes(), &[variant], &chain.id],
         ),

@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_chain::{ChainId, Head, RestoreRefusal, Tip, VerifiedRestore};
 use azlin_policy::{effective, Policy, PolicyPatch};
 use azlin_seams::{
-    AccountId, AccountKind, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash32, KeyId, MemberId,
+    AccountId, AccountKind, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, KeyId, MemberId,
     PolicyEpoch, RestoreEpoch, Stamp,
 };
 
@@ -190,7 +190,7 @@ pub struct PendingOpen {
 pub struct TeamState {
     pub(crate) account: AccountId,
     pub(crate) kind: AccountKind,
-    pub(crate) genesis_hash: Option<Hash32>,
+    pub(crate) genesis_hash: Option<Hash48>,
     pub(crate) tip: Tip,
     pub(crate) members: BTreeMap<MemberId, Member>,
     pub(crate) devices: BTreeMap<DeviceId, Device>,
@@ -258,7 +258,7 @@ impl TeamState {
         device: DeviceId,
         member_keys: &PublicKeys,
         device_keys: &PublicKeys,
-        genesis_hash: Hash32,
+        genesis_hash: Hash48,
         stamp: Stamp,
         epoch: RestoreEpoch,
     ) -> TeamState {
@@ -284,7 +284,7 @@ impl TeamState {
         device: DeviceId,
         member_keys: &PublicKeys,
         device_keys: &PublicKeys,
-        genesis_hash: Hash32,
+        genesis_hash: Hash48,
         stamp: Stamp,
     ) {
         self.genesis_hash = Some(genesis_hash);
@@ -345,7 +345,7 @@ impl TeamState {
     /// Implements planning/architecture.md section 5.3 (`reg_account.genesis_hash`).
     ///
     /// Caller: the registry glue (`reg_account.genesis_hash`), the tests.
-    pub fn genesis_hash(&self) -> Option<Hash32> {
+    pub fn genesis_hash(&self) -> Option<Hash48> {
         self.genesis_hash
     }
 
@@ -623,7 +623,7 @@ pub struct StateView {
     /// The kind of the account.
     pub kind: AccountKind,
     /// The genesis hash.
-    pub genesis_hash: Option<Hash32>,
+    pub genesis_hash: Option<Hash48>,
     /// The head of the chain.
     pub head: Option<Head>,
     /// The stamp of the newest entry.

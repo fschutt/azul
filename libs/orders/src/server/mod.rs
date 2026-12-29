@@ -74,7 +74,7 @@ pub fn main<W: Work>(mut work: W) -> ExitCode {
     let door = match (words.next().as_deref().and_then(Door::of), words.next()) {
         (Some(door), None) => door,
         (Some(_) | None, _) => {
-            eprintln!("{} {}: order | claim | undo | check. AzWorkspace starts this program.", W::Orders::NAME, W::VERSION);
+            eprintln!("{} {}: order | claim | undo | check. AzWorkspace starts this program.", W::Orders::NAME, W::Orders::RELEASE);
             return ExitCode::from(2);
         }
     };

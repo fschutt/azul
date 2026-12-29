@@ -66,7 +66,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_seams::{hash32, DeviceId, Domain, Hash32, MemberId, SpaceId};
+use azlin_seams::{hash48, DeviceId, Domain, Hash48, MemberId, SpaceId};
 use azlin_spaces::SpaceRole;
 use azul_crypto::{
     hash::blake3_256,
@@ -208,7 +208,7 @@ pub(crate) struct KeyName {
     /// What the signed entry of the space's key says of that key.
     pub(crate) space_key: [u8; 32],
     /// The hash of the entry with which the last link to the document ended; zeros before the first one has.
-    pub(crate) ended: [u8; 32],
+    pub(crate) ended: [u8; 48],
 }
 
 /// The same in a file.
@@ -235,10 +235,10 @@ impl TryFrom<KeyText> for KeyName {
 }
 
 impl KeyName {
-    const LEN: usize = 64;
+    const LEN: usize = 32 + 48;
 
     fn bytes(&self) -> Vec<u8> {
-        [self.space_key, self.ended].concat()
+        [&self.space_key[..], &self.ended].concat()
     }
 
     fn of_bytes(bytes: &[u8]) -> Option<KeyName> {
@@ -248,7 +248,7 @@ impl KeyName {
 
     /// The number of this key for the document in the folder `folder` of `space`.
     fn id(&self, space: &[u8; 16], folder: &[u8; 16]) -> KeyId {
-        let hash = hash32(KEY_ID, &[space, folder, &self.space_key, &self.ended]);
+        let hash = hash48(KEY_ID, &[space, folder, &self.space_key, &self.ended]);
         hash.as_bytes().first_chunk::<16>().copied().unwrap_or_default()
     }
 }
@@ -262,17 +262,17 @@ pub(crate) fn key_in(space: &[u8; 16], folder: &[u8; 16], file: &[u8]) -> Option
 /// The file of a line, as this device has read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LineFile {
-    hash: Hash32,
+    hash: Hash48,
     /// A hash of the tag that the drive gave this file. `None`: it is not known, and the next look over the files reads this one.
     tag: Option<[u8; 8]>,
 }
 
 impl LineFile {
-    const LEN: usize = 48;
+    const LEN: usize = 8 + 48 + 8;
 
     /// The hash of what lies at the place of a line; zeros for something that is larger than any line.
-    fn hash_of(bytes: &std::result::Result<Vec<u8>, ()>) -> Hash32 {
-        bytes.as_ref().map_or(Hash32::ZERO, |b| file_hash(b))
+    fn hash_of(bytes: &std::result::Result<Vec<u8>, ()>) -> Hash48 {
+        bytes.as_ref().map_or(Hash48::ZERO, |b| file_hash(b))
     }
 
     fn encode(&self, number: u64) -> Vec<u8> {
@@ -282,9 +282,9 @@ impl LineFile {
 
     fn decode(bytes: &[u8]) -> Option<(u64, LineFile)> {
         let (number, rest) = bytes.split_first_chunk::<8>()?;
-        let (hash, tag) = rest.split_first_chunk::<32>()?;
+        let (hash, tag) = rest.split_first_chunk::<48>()?;
         let tag: [u8; 8] = tag.try_into().ok()?;
-        Some((u64::from_le_bytes(*number), LineFile { hash: Hash32::from_bytes(*hash), tag: Some(tag).filter(|tag| *tag != [0; 8]) }))
+        Some((u64::from_le_bytes(*number), LineFile { hash: Hash48::from_bytes(*hash), tag: Some(tag).filter(|tag| *tag != [0; 8]) }))
     }
 }
 
@@ -293,8 +293,8 @@ impl LineFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lists {
     state: State,
-    people: Hash32,
-    chain: Hash32,
+    people: Hash48,
+    chain: Hash48,
     /// The keys that lines name and that were not found: these lines are read again when their key comes.
     lacks: BTreeSet<KeyName>,
     files: BTreeMap<u64, LineFile>,
@@ -317,8 +317,8 @@ impl Lists {
     pub fn decode(bytes: &[u8]) -> Option<(Lists, &[u8])> {
         let (people, rest) = bytes.split_first_chunk::<8>()?;
         let (chain, rest) = rest.split_first_chunk::<8>()?;
-        let (people_head, rest) = rest.split_first_chunk::<32>()?;
-        let (chain_head, rest) = rest.split_first_chunk::<32>()?;
+        let (people_head, rest) = rest.split_first_chunk::<48>()?;
+        let (chain_head, rest) = rest.split_first_chunk::<48>()?;
         let (count, rest) = rest.split_first()?;
         let (names, rest) = rest.split_at_checked(usize::from(*count) * KeyName::LEN)?;
         let state = State { people: u64::from_le_bytes(*people), chain: u64::from_le_bytes(*chain) };
@@ -326,7 +326,7 @@ impl Lists {
         let (count, rest) = rest.split_first_chunk::<2>()?;
         let (files, rest) = rest.split_at_checked(usize::from(u16::from_le_bytes(*count)) * LineFile::LEN)?;
         let files = files.chunks(LineFile::LEN).map(LineFile::decode).collect::<Option<_>>()?;
-        Some((Lists { state, people: Hash32::from_bytes(*people_head), chain: Hash32::from_bytes(*chain_head), lacks, files }, rest))
+        Some((Lists { state, people: Hash48::from_bytes(*people_head), chain: Hash48::from_bytes(*chain_head), lacks, files }, rest))
     }
 }
 
@@ -607,7 +607,7 @@ pub struct Document {
     /// The last [`Document::read`] ended before a line that waits.
     cut_short: bool,
     /// The ends of the two logs in the states that lines named.
-    ends: BTreeMap<State, Hash32>,
+    ends: BTreeMap<State, Hash48>,
     /// The number of the line that was judged last, and the state that the lines up to it have reached.
     reached: Option<(u64, State)>,
     /// How often what was read by the lists of before is to be read again ([`Document::histories`]).
@@ -630,8 +630,8 @@ impl std::fmt::Debug for Document {
     }
 }
 
-fn file_hash(bytes: &[u8]) -> Hash32 {
-    hash32(FILE_HASH, &[bytes])
+fn file_hash(bytes: &[u8]) -> Hash48 {
+    hash48(FILE_HASH, &[bytes])
 }
 
 fn short_hash(text: &str) -> [u8; 8] {
@@ -668,7 +668,7 @@ fn unless_waiting(done: Result<()>) -> Result<()> {
 
 /// The number of a guest and the link as one: the person a guest is for all others.
 fn guest_person(link: &[u8; 16], guest: &[u8; 16]) -> [u8; 16] {
-    let hash = hash32("azlin-space-kit document guest v1", &[link, guest]);
+    let hash = hash48("azlin-space-kit document guest v1", &[link, guest]);
     let mut out = [0u8; 16];
     out.copy_from_slice(hash.as_bytes().get(..16).unwrap_or(&[0; 16]));
     out
@@ -916,7 +916,7 @@ impl Document {
 
     /// The hash of the ends of the two logs when they had so many entries. `None` when they have not, and for the
     /// chain of today with the people of yesterday: who went was put out with an entry of both.
-    fn ends(&mut self, state: State) -> Option<Hash32> {
+    fn ends(&mut self, state: State) -> Option<Hash48> {
         if state.people == 0 || state.chain == 0 || state.people > self.people.next || state.chain > self.chain.next {
             return None;
         }
@@ -929,7 +929,7 @@ impl Document {
         if self.chain.done_before(state.chain).last().is_none_or(|done| done.people > state.people) {
             return None;
         }
-        let hash = hash32(STATE_HASH, &[people.as_bytes(), chain.as_bytes()]);
+        let hash = hash48(STATE_HASH, &[people.as_bytes(), chain.as_bytes()]);
         self.ends.insert(state, hash);
         Some(hash)
     }
@@ -1518,7 +1518,7 @@ impl Document {
     ///
     /// A line that names a state of a history that was lost since is judged by what the lines before it have reached, as in
     /// the logs of a space. It counts no more than one that names an older state, and no less. Its key is one of that history.
-    fn judge(&mut self, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<Judged> {
+    fn judge(&mut self, number: u64, prev: Hash48, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<Judged> {
         let before = self.reached.filter(|(last, _)| last + 1 == number).map(|(_, state)| state);
         let judged = self.judge_after(before, number, prev, bytes)?;
         if matches!(judged, Judged::Line(_)) && self.reached.is_none_or(|(last, _)| last != number) {
@@ -1553,7 +1553,7 @@ impl Document {
         number == 1 && line.is_some_and(|line| line.v < FORMAT && self.verify(&line.by, LINE_DOMAIN, raw, sig))
     }
 
-    fn judge_after(&mut self, before: Option<State>, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<Judged> {
+    fn judge_after(&mut self, before: Option<State>, number: u64, prev: Hash48, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<Judged> {
         let mut line = DocumentLine { number, at: 0, said: None };
         let over = |line: DocumentLine| Ok(Judged::Line(line));
         let Ok(bytes) = bytes else { return over(line) };
@@ -1643,7 +1643,7 @@ impl Document {
     }
 
     /// [`Document::judge`], and what cannot be judged yet is settled if this device may.
-    fn judge_for_good(&mut self, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<DocumentLine> {
+    fn judge_for_good(&mut self, number: u64, prev: Hash48, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<DocumentLine> {
         for _ in 0..4 {
             match self.judge(number, prev, bytes)? {
                 Judged::Line(line) => return Ok(line),
@@ -1658,9 +1658,9 @@ impl Document {
     }
 
     /// The hash of the file of the line `number`; `None` when there is no such line.
-    fn hash_of_line(&mut self, number: u64) -> Result<Option<Hash32>> {
+    fn hash_of_line(&mut self, number: u64) -> Result<Option<Hash48>> {
         if number == 0 {
-            return Ok(Some(Hash32::ZERO));
+            return Ok(Some(Hash48::ZERO));
         }
         if let Some(file) = self.files.get(&number) {
             return Ok(Some(file.hash));
@@ -1669,7 +1669,7 @@ impl Document {
         Ok(bytes.map(|bytes| self.note_file(number, &bytes)))
     }
 
-    fn note_file(&mut self, number: u64, bytes: &std::result::Result<Vec<u8>, ()>) -> Hash32 {
+    fn note_file(&mut self, number: u64, bytes: &std::result::Result<Vec<u8>, ()>) -> Hash48 {
         let hash = LineFile::hash_of(bytes);
         // The tag is from before these bytes were read. When the file was exchanged in between, the next look sees another tag and reads it again.
         self.files.insert(number, LineFile { hash, tag: self.tags.get(&number).copied() });
@@ -1949,7 +1949,7 @@ impl Document {
         Err(conflict("the document (too many write it at once)"))
     }
 
-    fn line_file(&mut self, number: u64, prev: Hash32, text: &[u8]) -> Result<Vec<u8>> {
+    fn line_file(&mut self, number: u64, prev: Hash48, text: &[u8]) -> Result<Vec<u8>> {
         let (name, key) = self.newest()?;
         let sealed = seal("a line of a document", &key.of(LINES_KEY), &self.context("line", number), text)?;
         let state = self.state();

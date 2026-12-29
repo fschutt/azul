@@ -9,7 +9,7 @@
 //! fired and resolved, and the charts have something to show.
 //!
 //! Two scenes go on from what the window shows: an hour passes for the alerts (`monitor-hour-later`), and the disk is emptied and stays so
-//! (`monitor-disk-mended`).
+//! (`monitor-disk-fixed`).
 
 use std::f64::consts::TAU;
 
@@ -45,7 +45,7 @@ pub(crate) static NAMES: [&str; 14] = [
     "monitor-server-down",
     "monitor-no-alerts",
     "monitor-hour-later",
-    "monitor-disk-mended",
+    "monitor-disk-fixed",
     "monitor-editor",
     "monitor-export",
     "monitor-arrange",
@@ -302,7 +302,7 @@ fn later(ws: &mut Ws, seconds: u64) {
     let back = |t: &mut Time| *t = t.saturating_sub(seconds);
     let back_to = |end: &mut End| match end {
         End::At(at) => back(at),
-        End::Mended => {}
+        End::Fixed => {}
     };
     let state = &mut ws.monitor.engine.alerts;
     for active in &mut state.active {
@@ -328,7 +328,7 @@ fn later(ws: &mut Ws, seconds: u64) {
 }
 
 /// The disk of the first server is emptied, and is so for long enough that its alert ends.
-fn disk_mended(ws: &mut Ws) {
+fn disk_fixed(ws: &mut Ws) {
     let Some(server) = ws.workspace.servers.first().map(|server| server.id.clone()) else { return };
     let mut out = Collected::default();
     out.put(&MetricLimits::default(), "server.disk.used.pct", &[("server", server.as_str()), ("mount", "/")], Kind::Gauge, 41.0);
@@ -342,7 +342,7 @@ fn disk_mended(ws: &mut Ws) {
 pub(crate) fn apply(ws: &mut Ws, name: &str) {
     match name {
         "monitor-hour-later" => return later(ws, HOUR),
-        "monitor-disk-mended" => return disk_mended(ws),
+        "monitor-disk-fixed" => return disk_fixed(ws),
         _ => {}
     }
     if name == "monitor-fresh" {

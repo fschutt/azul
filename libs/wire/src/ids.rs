@@ -1,0 +1,277 @@
+//! The ids, hashes and counters that only this protocol has. Those of accounts, spaces and packs come from the crates that own them.
+
+use std::fmt;
+
+use azlin_cbor::Value;
+use azlin_content::{PackId, PackName};
+use azlin_regbase::{Challenge, SpaceId};
+use azlin_seams::RestoreEpoch;
+
+use crate::{
+    bad::Bad,
+    head::Worth,
+    limits::{REPOSITORY_NAME_MOST, REPOSITORY_NAME_PARTS},
+    shape::Kind,
+};
+
+pub(crate) fn number(value: &Value, field: &'static str) -> Result<u64, Bad> {
+    value.as_uint().ok_or(Bad::OtherKind { field })
+}
+
+fn bytes_of<const N: usize>(value: &Value, field: &'static str) -> Result<[u8; N], Bad> {
+    let bytes = value.as_bytes().ok_or(Bad::OtherKind { field })?;
+    <[u8; N]>::try_from(bytes).map_err(|_| Bad::OverLimit { field })
+}
+
+/// An id of another crate: so many bytes, made with `from_bytes`, read with `as_bytes`.
+macro_rules! foreign_id {
+    ($($id:ident = $length:literal,)+) => {
+        $(impl Worth for $id {
+            const KIND: Kind = Kind::Exactly($length);
+
+            fn to_value(&self) -> Value {
+                Value::Bytes(self.as_bytes().to_vec())
+            }
+
+            fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+                bytes_of::<$length>(value, field).map($id::from_bytes)
+            }
+        })+
+    };
+}
+
+foreign_id! {
+    SpaceId = 16,
+    PackId = 16,
+    PackName = 32,
+    Challenge = 16,
+}
+
+/// An id of this protocol. `Debug` shows its first four bytes.
+macro_rules! id {
+    ($($(#[$about:meta])* $id:ident = $length:literal,)+) => {
+        $($(#[$about])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $id([u8; $length]);
+
+        impl $id {
+            #[must_use]
+            pub const fn from_bytes(bytes: [u8; $length]) -> $id {
+                $id(bytes)
+            }
+
+            #[must_use]
+            pub const fn as_bytes(&self) -> &[u8; $length] {
+                &self.0
+            }
+        }
+
+        /// All of it, in lower case and hexadecimal.
+        impl fmt::Display for $id {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.iter().try_for_each(|byte| write!(out, "{byte:02x}"))
+            }
+        }
+
+        impl fmt::Debug for $id {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                out.write_str(concat!(stringify!($id), "("))?;
+                self.0.iter().take(4).try_for_each(|byte| write!(out, "{byte:02x}"))?;
+                out.write_str("..)")
+            }
+        }
+
+        impl Worth for $id {
+            const KIND: Kind = Kind::Exactly($length);
+
+            fn to_value(&self) -> Value {
+                Value::Bytes(self.0.to_vec())
+            }
+
+            fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+                bytes_of::<$length>(value, field).map($id)
+            }
+        })+
+    };
+}
+
+id! {
+    /// Which server: the SHA-384 id of its keys, the same bytes as `azlin_mesh::Id`.
+    NodeId = 48,
+    /// One upload, from `pack_put` until its `pack_commit`. The node draws it.
+    UploadId = 16,
+    /// The hash of a head, `azlin_sync_node::HeadValue::hash` of its bytes. The device remembers the same one, to notice a server that shows two
+    /// heads with one number. Nobody makes it with a function of his own.
+    HeadHash = 48,
+    /// The signature of a key in a chip, `azlin_regbase::HardwareSignature`: for P-256 the two numbers of the signature, 32 bytes each.
+    HardwareSignature = 64,
+}
+
+/// A counter that begins at 1. "Nothing yet" is a case of an enum here and never the number 0.
+macro_rules! counter {
+    ($($(#[$about:meta])* $counter:ident,)+) => {
+        $($(#[$about])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $counter(u64);
+
+        impl $counter {
+            pub const FIRST: $counter = $counter(1);
+
+            /// Nothing for 0.
+            #[must_use]
+            pub const fn new(number: u64) -> Option<$counter> {
+                if number == 0 {
+                    None
+                } else {
+                    Some($counter(number))
+                }
+            }
+
+            #[must_use]
+            pub const fn get(self) -> u64 {
+                self.0
+            }
+
+            /// The one after this. After the last there is none: a counter does not begin again.
+            #[must_use]
+            pub const fn next(self) -> Option<$counter> {
+                match self.0.checked_add(1) {
+                    Some(number) => Some($counter(number)),
+                    None => None,
+                }
+            }
+        }
+
+        impl fmt::Display for $counter {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, out)
+            }
+        }
+
+        impl Worth for $counter {
+            const KIND: Kind = Kind::Number { least: 1, most: u64::MAX };
+
+            fn to_value(&self) -> Value {
+                Value::Uint(self.0)
+            }
+
+            fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+                $counter::new(number(value, field)?).ok_or(Bad::OverLimit { field })
+            }
+        })+
+    };
+}
+
+counter! {
+    /// The number of a signed map.
+    MapEpoch,
+    /// The number of a version of one object.
+    ObjectVersion,
+    /// The number of a head. Each change raises it by one, a restore too.
+    HeadNumber,
+}
+
+/// How often the metadata was brought back from a copy; 0 is "never".
+impl Worth for RestoreEpoch {
+    const KIND: Kind = Kind::Number {
+        least: 0,
+        most: u64::MAX,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Uint(self.get())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        number(value, field).map(RestoreEpoch::new)
+    }
+}
+
+/// The name of an object of a space's repository, `log/00000000000000a7-3f9c`: one to four parts between slashes, each of lower case
+/// letters, digits, `.`, `_` and `-`, and each beginning with a letter or a digit.
+///
+/// It comes from a stranger, so it can say nothing else: no `..`, no slash at an end, no capital letter that a Mac would take for the small
+/// one. It is a key in a database. There is no way from here to a path; a program that keeps such objects as files makes one with
+/// `azlin_beneath::Rel::parse`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RepositoryName(String);
+
+/// Why a text is no [`RepositoryName`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NoName {
+    #[error("it is empty or has more than 160 bytes")]
+    Length,
+    #[error("it has more than four parts")]
+    Parts,
+    #[error("a part is empty or does not begin with a small letter or a digit")]
+    Begin,
+    #[error(
+        "it has something else than small letters, digits, `.`, `_` and `-` between its slashes"
+    )]
+    Sign,
+}
+
+impl RepositoryName {
+    /// # Errors
+    ///
+    /// The first rule that the text breaks.
+    pub fn parse(text: &str) -> Result<RepositoryName, NoName> {
+        if text.is_empty() || text.len() > REPOSITORY_NAME_MOST as usize {
+            return Err(NoName::Length);
+        }
+        let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        for (at, part) in text.split('/').enumerate() {
+            if at >= REPOSITORY_NAME_PARTS {
+                return Err(NoName::Parts);
+            }
+            if !part.bytes().next().is_some_and(plain) {
+                return Err(NoName::Begin);
+            }
+            if !part
+                .bytes()
+                .all(|byte| plain(byte) || b"._-".contains(&byte))
+            {
+                return Err(NoName::Sign);
+            }
+        }
+        Ok(RepositoryName(text.to_string()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RepositoryName {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+impl Worth for RepositoryName {
+    const KIND: Kind = Kind::Text {
+        least: 1,
+        most: REPOSITORY_NAME_MOST,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Text(self.0.clone())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let text = value.as_text().ok_or(Bad::OtherKind { field })?;
+        RepositoryName::parse(text).map_err(|_| Bad::NotAllowed { field })
+    }
+}
+
+choice! {
+    /// Which object of a space.
+    #[derive(PartialOrd, Ord, Hash)]
+    ObjectName {
+        /// A pack with the pieces of files.
+        1 Pack { id: PackId },
+        /// A part of the repository: an entry of its log, a checkpoint.
+        2 Repository { name: RepositoryName },
+    }
+}

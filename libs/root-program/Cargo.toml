@@ -1,5 +1,6 @@
 [package]
 name = "azlin-root"
+# An app replaces an older program on a server by its own. So this goes up with every change that has to reach the servers.
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]

@@ -2,7 +2,7 @@
 //!
 //! The editor of the engine (`RichTextEditor`) knows the caret, the selection, the focus and what was typed; the kit
 //! (`azul_appkit::text_ribbon`, `azul_appkit::flow`) knows the tools of a text: their buttons, words, keys and what each of them does. A program
-//! under apps/ says which tools its text allows, and nothing else. Every fault that was mended four times stood in a copy of one of the two:
+//! under apps/ says which tools its text allows, and nothing else. Every fault that was fixed four times stood in a copy of one of the two:
 //!
 //! - `engine-edit-call`: the engine's edit functions of `CallbackInfo` (what was typed and not taken yet, the document of an edit, a format at
 //!   the caret, letting go of a text). A program that calls one edits text beside the editor.

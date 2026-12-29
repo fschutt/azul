@@ -324,6 +324,7 @@ dependencies = [
  "azlin-known",
  "azlin-mesh",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-wire",
@@ -678,10 +679,13 @@ name = "azlin-wire"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-known",
  "azlin-regbase",
+ "azlin-seams",
+ "azlin-sync-node",
  "thiserror 2.0.21",
 ]
 

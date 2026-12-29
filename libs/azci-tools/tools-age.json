@@ -1,5 +1,5 @@
 {
- "about": "What an address in tools.json cannot say about the age of a program; read by tools_age.py. projects: url finds the address of a release, its groups are the version; git and tag, or listing, or registry (a package of the Wasmer registry), say where newer ones are; line is the line of versions that we follow, line_ends the day its makers stop; cpe is vendor:product in NVD, cpe_whole says that NVD has a version like 7.1.2-37 as one number; old_on_purpose says why nobody asks. tools: the versions inside of a package that somebody else has built, read from the files themselves, with a line of their own where it is another one. mended: an advisory and the patch of the row that mends it. not_asked: tools that are our own or data.",
+ "about": "What an address in tools.json cannot say about the age of a program; read by tools_age.py. projects: url finds the address of a release, its groups are the version; git and tag, or listing, or registry (a package of the Wasmer registry), say where newer ones are; line is the line of versions that we follow, line_ends the day its makers stop; cpe is vendor:product in NVD, cpe_whole says that NVD has a version like 7.1.2-37 as one number; old_on_purpose says why nobody asks. tools: the versions inside of a package that somebody else has built, read from the files themselves, with a line of their own where it is another one. fixed: an advisory and the patch of the row that fixes it. not_asked: tools that are our own or data.",
  "projects": [
   {
    "name": "OpenSSL",
@@ -527,7 +527,7 @@
    }
   ]
  },
- "mended": [
+ "fixed": [
   {
    "id": "CVE-2022-3715",
    "tool": "azci-bash",
@@ -586,7 +586,7 @@
    "id": "CVE-2017-5506",
    "project": "ImageMagick",
    "version": "7.1.2-37",
-   "why": "NVD names no version; the commit 6235f1f7a9f7 mended it in January 2017, and Debian has it as mended from 6.9.7-4 on"
+   "why": "NVD names no version; the commit 6235f1f7a9f7 fixed it in January 2017, and Debian has it as fixed from 6.9.7-4 on"
   }
  ],
  "not_asked": {

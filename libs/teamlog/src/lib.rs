@@ -44,8 +44,9 @@
 //! Nothing here does I/O, reads a clock or draws entropy by itself: the stamp, the verifier and the
 //! entropy are parameters. Every collection is ordered, so two replicas that apply the same entries hold
 //! equal states and equal state hashes. The crate depends on the azul crates `azlin-seams`,
-//! `azlin-chain`, `azlin-policy` and `azlin-directory` (std only) only (and BLAKE3, XChaCha20-Poly1305,
-//! `zeroize`, `thiserror`); it builds for `wasm32` without a change, because the clients check the log too.
+//! `azlin-chain`, `azlin-policy` and `azlin-directory` (std only) and `azlin-crypto` (the cipher of the
+//! sealed fields) only, and on `zeroize` and `thiserror`; it builds for `wasm32` without a change,
+//! because the clients check the log too.
 //!
 //! The authority table is the owner's to ratify (ARCH29 9.13, X-D-54): until then lanes S17c and S47a
 //! implement table v0 and every place where the plan is silent is a row of the drift register

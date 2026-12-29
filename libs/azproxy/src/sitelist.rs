@@ -933,7 +933,7 @@ impl Listing {
 
     /// What to type so that the servers hold the same for `host`. A version that is sent again changes no mode.
     #[must_use]
-    pub fn mend(&self, host: &str, scope: &str) -> String {
+    pub fn fix(&self, host: &str, scope: &str) -> String {
         let (groups, missing) = self.groups(host);
         let live = |group: &Group<'_>| group.reference.live.as_ref().map(|one| one.root.clone());
         let first = groups.first();
@@ -1261,7 +1261,7 @@ impl Listing {
         let hosts: Vec<String> = host.map_or_else(|| self.hosts(), |host| vec![host.to_string()]);
         for host in &hosts {
             if !self.agrees(host) {
-                return format!("Next: {}", self.mend(host, scope));
+                return format!("Next: {}", self.fix(host, scope));
             }
         }
         for host in &hosts {

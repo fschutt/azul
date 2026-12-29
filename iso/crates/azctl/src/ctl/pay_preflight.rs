@@ -1,5 +1,5 @@
 //! `azctl golive payments`: may this environment take money? Every line is one thing that is right, or what is wrong and the
-//! command or the place that mends it. Then the steps only a person with the Stripe account can do, in order, each with one
+//! command or the place that fixes it. Then the steps only a person with the Stripe account can do, in order, each with one
 //! command.
 //!
 //! The checks ask Stripe with the stored restricted key and change nothing there: a read of a list (one row), or a write
@@ -79,7 +79,7 @@ pub enum State {
     Ok,
     /// It works without it, and something is worse.
     Better,
-    /// No money until this is mended.
+    /// No money until this is fixed.
     Fix,
 }
 
@@ -140,7 +140,7 @@ async fn status(
         content_type: None,
         accept: Some("application/json"),
         bearer: Some(&setup.key),
-        headers: vec![("user-agent", format!("azctl/{}", azlin_proto::version()))],
+        headers: vec![("user-agent", format!("azctl/{}", crate::VERSION))],
         timeout: Some(std::time::Duration::from_secs(20)),
     };
     http.send(req).await.map(|reply| reply.status)
@@ -367,7 +367,7 @@ pub fn owner_steps(env: &str, live: bool) -> Vec<Step> {
     out
 }
 
-/// Whether nothing is left to mend.
+/// Whether nothing is left to fix.
 #[must_use]
 pub fn ready(lines: &[Line]) -> bool {
     !lines.is_empty() && lines.iter().all(|l| l.state != State::Fix)
@@ -460,7 +460,7 @@ pub fn text(doc: &Doc) -> String {
     out.push_str(if doc.ready {
         "\nStripe can take money here.\n\nYours to do, in this order:\n"
     } else {
-        "\nNo money yet: mend the lines marked FIX.\n\nYours to do, in this order:\n"
+        "\nNo money yet: fix the lines marked FIX.\n\nYours to do, in this order:\n"
     });
     for (n, step) in doc.steps.iter().enumerate() {
         out.push_str(&format!(

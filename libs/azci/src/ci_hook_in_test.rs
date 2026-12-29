@@ -58,7 +58,7 @@ fn a_call_that_is_not_vouched_for_is_not_heard() {
         "X-Hub-Signature-256: sha256=zz\r\n".to_string(),
         // SHA-1 is not taken
         "X-Hub-Signature: sha1=da39a3ee5e6b4b0d3255bfef95601890afd80709\r\n".to_string(),
-        // a wrong signature is not mended by a token beside it
+        // a wrong signature is not fixed by a token beside it
         format!("X-Hub-Signature-256: sha256=00\r\nX-Gitlab-Token: {KEY}\r\n"),
         "X-Gitlab-Token: a-secret-of-the-hooK\r\n".to_string(),
         "X-Gitlab-Token: \r\n".to_string(),

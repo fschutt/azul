@@ -6,7 +6,7 @@
 
 use azlin_policy::PolicyPatch;
 use azlin_seams::{
-    hash32, AccountId, AccountKind, ChainSeq, DeviceId, GroupId, Hash32, KeyId, MemberId,
+    hash48, AccountId, AccountKind, ChainSeq, DeviceId, GroupId, Hash32, Hash48, KeyId, MemberId,
     MemberKind, RestoreEpoch, Stamp, UnixTime,
 };
 
@@ -56,8 +56,13 @@ pub(crate) fn keys(n: u8) -> PublicKeys {
     PublicKeys::classic([n; 32], [n.wrapping_add(100); 32])
 }
 
-/// A hash made from one byte.
-pub(crate) fn hash(n: u8) -> Hash32 {
+/// The hash of an entry, made from one byte.
+pub(crate) fn hash(n: u8) -> Hash48 {
+    Hash48::from_bytes([n; 48])
+}
+
+/// The hash of a secret, made from one byte.
+pub(crate) fn secret_hash(n: u8) -> Hash32 {
     Hash32::from_bytes([n; 32])
 }
 
@@ -73,7 +78,7 @@ pub(crate) fn by(member_n: u8, device_n: u8) -> Actor {
 pub(crate) struct Kit {
     pub(crate) state: TeamState,
     seq: u64,
-    prev: Hash32,
+    prev: Hash48,
     now: u64,
 }
 
@@ -88,7 +93,7 @@ impl Kit {
         let mut kit = Kit {
             state: TeamState::empty(account(), kind),
             seq: 0,
-            prev: Hash32::ZERO,
+            prev: Hash48::ZERO,
             now: 1_000,
         };
         let effects = kit.step_with(
@@ -140,7 +145,7 @@ impl Kit {
         op: Op,
         sealed: Option<Vec<u8>>,
     ) -> Effects {
-        let entry_hash = hash32(
+        let entry_hash = hash48(
             "azlin-teamlog-test-entry",
             &[&self.seq.to_be_bytes(), format!("{op:?}").as_bytes()],
         );
@@ -167,7 +172,7 @@ impl Kit {
             account: account(),
             seq: ChainSeq::new(self.seq),
             prev: self.prev,
-            hash: hash32(
+            hash: hash48(
                 "azlin-teamlog-test-entry",
                 &[&self.seq.to_be_bytes(), b"by hand"],
             ),
@@ -184,7 +189,7 @@ impl Kit {
                 member: member(n),
                 kind: MemberKind::Person,
                 role,
-                invite_hash: hash(n),
+                invite_hash: secret_hash(n),
                 groups: groups.iter().map(|g| group(*g)).collect(),
                 app: None,
             },
@@ -283,7 +288,7 @@ pub(crate) fn rich_business() -> Kit {
                 member: member(9),
                 kind: MemberKind::App,
                 role: Role::Member,
-                invite_hash: hash(9),
+                invite_hash: secret_hash(9),
                 groups: std::collections::BTreeSet::new(),
                 app: Some(AppSpec {
                     scopes,

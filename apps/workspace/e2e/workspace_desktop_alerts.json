@@ -241,7 +241,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "monitor-disk-mended"
+        "name": "monitor-disk-fixed"
       },
       {
         "op": "wait_frame"
