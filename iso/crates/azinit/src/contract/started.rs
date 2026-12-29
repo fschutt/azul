@@ -19,6 +19,7 @@ use std::io::Read;
 use std::net::UdpSocket;
 use std::path::PathBuf;
 
+use azlin_proto::node_toml::labels::{DataLabel, MAX_DATA_LABELS};
 use azlin_proto::node_toml::NodeToml;
 use azlin_proto::Secret;
 use serde::de::DeserializeOwned;
@@ -137,7 +138,7 @@ impl LogDatabase {
         match self {
             LogDatabase::Own { address, .. } => Some(address.clone()),
             LogDatabase::Shared { control_url, .. } => {
-                crate::s3d::control_url(control_url.as_deref())
+                crate::s3d::control_url(crate::s3d::BUILD, control_url.as_deref())
             }
         }
     }
@@ -218,6 +219,20 @@ pub fn settings_text<S: Settings>(settings: &S) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(text)
+}
+
+/// Whether the store can be started with `node`, also on a machine with as many data disks as one can have.
+/// Asked before a node.toml is written. Example: each public key of the operator for `[native]` takes
+/// 3.5 KB. With one too many the store that runs goes on, and the next start would fail for good.
+///
+/// # Errors
+/// How many bytes the settings have, and how many fit.
+pub fn fits(node: &NodeToml) -> Result<(), String> {
+    let disks: Vec<String> = (0..MAX_DATA_LABELS)
+        .filter_map(DataLabel::data)
+        .map(|label| format!("/data/{label}"))
+        .collect();
+    settings_text(&StoreSettings::of(node, &disks)).map(|_| ())
 }
 
 /// Reads the settings of a program from `from` (its standard input) to the end.

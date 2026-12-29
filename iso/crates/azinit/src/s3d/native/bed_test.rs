@@ -18,7 +18,7 @@ use azlin_creds::{
 use azlin_keys::{Entropy, EntropyError};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Status;
-use azlin_proto::control::Bucket as Row;
+use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
 use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
@@ -30,13 +30,13 @@ use azlin_regbase::{
 };
 use azlin_seams::Epoch;
 use azlin_wire::head::Header;
-use azlin_wire::ids::{MapEpoch, ObjectName, UploadId};
+use azlin_wire::ids::{MapEpoch, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
 use azlin_wire::refuse::Refusal;
 use azlin_wire::values::{CredentialBytes, ObjectLength, PublicKey, ReadBytes, Signatures};
 use azlin_wire::verbs::{
-    Caller, Condition, Covers, HasMap, Hello, HelloBody, HowMuch, Load, ObjectGet, PackCommit,
-    PackCommitAnswer, PackPut, PackPutAnswer, Platform, Proof,
+    Caller, Condition, Covers, HasMap, Hello, HelloBody, HowMuch, Load, ObjectClass, ObjectGet,
+    PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, Platform, Proof,
 };
 use bytes::Bytes;
 use futures::Stream;
@@ -46,6 +46,7 @@ use super::account::{Account, Around, Home, Move};
 use super::between::{After, Behind, Body, Broke, Gone, Link, Out, Start, EXPORTER_BYTES};
 use super::credential::Judge;
 use super::names::{Bucket, Place, Shelf};
+use super::room::Used;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast, Way};
 use super::verbs::{Rules, Verbs};
@@ -55,7 +56,7 @@ use crate::s3d::meta::db::MetaDb;
 use crate::s3d::placed::tests::MemMeta;
 use crate::s3d::placed::{write_session, BodyWritten};
 use crate::s3d::store::faults::DiskFault;
-use crate::s3d::{ingest, NodeError};
+use crate::s3d::{ingest, seal_entry, used_in, LeaderView, NodeError};
 
 /// The time at which every test begins.
 pub(crate) const NOW: u64 = 1_800_000_000;
@@ -83,6 +84,8 @@ pub(crate) struct World {
     pub(crate) now: u64,
     pub(crate) standing: Standing,
     pub(crate) accounts: HashMap<String, Row>,
+    /// What an account held when it became read-only.
+    pub(crate) frozen: HashMap<String, u64>,
     /// Accounts that the control database has and this node has not heard of yet.
     pub(crate) late: Vec<Row>,
     /// Whether the node has heard from the control database at all.
@@ -126,6 +129,7 @@ impl Desk {
                 now: NOW,
                 standing: Standing::Works,
                 accounts: HashMap::from(accounts),
+                frozen: HashMap::new(),
                 late: Vec::new(),
                 heard: true,
                 map: Some(3),
@@ -142,6 +146,30 @@ impl Desk {
     pub(crate) fn change(&self, account: &AccountId, change: impl FnOnce(&mut Row)) {
         let mut around = self.around();
         change(around.accounts.get_mut(&account.to_string()).unwrap());
+    }
+
+    /// The rows of the control database, as the leader has them.
+    fn rows(&self) -> ControlSnapshot {
+        ControlSnapshot {
+            buckets: self.around().accounts.values().cloned().collect(),
+            ..ControlSnapshot::default()
+        }
+    }
+
+    pub(crate) fn holds(&self, account: &AccountId) -> Used {
+        let (rows, bucket) = (self.rows(), account.to_string());
+        let used = self.group.with_db(|db| used_in(db, &rows, &bucket));
+        used.unwrap()
+    }
+
+    /// The account is unpaid from now on, and the leader has written down what it holds.
+    pub(crate) fn freeze(&self, account: &AccountId) {
+        let held = self.holds(account).own;
+        self.around().frozen.insert(account.to_string(), held);
+        self.change(account, |row| {
+            row.read_only = true;
+            row.read_only_reason = ReadOnlyWhy::Unpaid;
+        });
     }
 
     /// From now on every disk of the node fails when it is read.
@@ -194,11 +222,29 @@ impl Desk {
             proof.receipts = Vec::new();
             proof.checked = true;
         }
-        let said = self.group.propose(request);
+        let said = self.group.propose(self.sealed(request)?);
         if self.fails(Fault::LostAfter(kind)) {
             return lost();
         }
         said
+    }
+
+    /// The entry as the leader logs it, when another node of the group proposed it.
+    fn sealed(&self, request: RaftRequest) -> Result<RaftRequest, NodeError> {
+        let (rows, frozen_bytes) = (self.rows(), self.around().frozen.clone());
+        let now = self.around().now as i64;
+        let sealed = self.group.with_db(|db| {
+            let leader = LeaderView {
+                db,
+                snap: &rows,
+                frozen_bytes: &frozen_bytes,
+                now,
+                me: 1,
+                group_speaks_6: false,
+            };
+            seal_entry(&leader, request, 2, None)
+        });
+        sealed.map_err(|why| NodeError::Unavailable(format!("{why:?}")))
     }
 
     fn signed(&self, what: &'static [u8]) -> Read<Arc<Signed>> {
@@ -236,7 +282,7 @@ impl Store for Arc<Desk> {
                 let beside = Around {
                     home: Home::Here,
                     moves: Move::No,
-                    frozen_at: None,
+                    frozen_at: around.frozen.get(bucket.as_str()).copied(),
                 };
                 Read::Known(Account::of(row, beside, LeaderTime::from_secs(around.now)))
             }
@@ -282,10 +328,9 @@ impl Store for Arc<Desk> {
         Some(Turn(Arc::clone(self)))
     }
 
-    async fn used(&self, bucket: &Bucket) -> Result<u64, NodeError> {
+    async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
         self.unread()?;
-        let held = |db: &MetaDb| db.held(bucket.as_str()).required("what it holds");
-        Ok(self.group.with_db(held).unwrap())
+        Ok(self.holds(&bucket.as_str().parse().unwrap()))
     }
 
     async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {
@@ -600,7 +645,7 @@ impl Got {
         let answered = Answered::decode(start.status, header).expect("the header of an answer");
         if self.whole {
             let length = self.body.len() as u64;
-            assert_eq!(answered.body().fits(length), Ok(()), "{answered:?}");
+            assert_eq!(answered.body().fits(length), Ok(()), "{length} bytes");
         }
         answered
     }
@@ -700,7 +745,7 @@ impl Bed {
         (got, after)
     }
 
-    /// The question that goes with these bytes.
+    /// The question that goes with these bytes, which are a piece of a file.
     pub(crate) fn put(&self, space: SpaceId, bytes: &[u8]) -> PackPut {
         let hash = pack_name(bytes);
         PackPut {
@@ -709,7 +754,26 @@ impl Bed {
             length: ObjectLength::new(bytes.len() as u64).unwrap(),
             hash,
             map: MapEpoch::new(self.desk.around().map.unwrap()).unwrap(),
+            class: ObjectClass::Pack,
         }
+    }
+
+    /// The question that goes with these bytes, which are a part of the repository, such as an entry of its log.
+    pub(crate) fn put_part(&self, space: SpaceId, bytes: &[u8]) -> PackPut {
+        PackPut {
+            class: ObjectClass::Repository,
+            ..self.put(space, bytes)
+        }
+    }
+
+    /// Sends a part of the repository of Alice, and gives it this name.
+    pub(crate) async fn part(&self, guest: &Guest, name: &str, bytes: &[u8]) -> Got {
+        let got = self.ask(guest, self.put_part(HERS, bytes), bytes).await;
+        if got.status() != Status::Ok {
+            return got;
+        }
+        let ask = commit(HERS, got.done::<PackPutAnswer>().upload, part(name));
+        self.ask(guest, ask, b"").await
     }
 
     /// Sends a pack that has no name yet.
@@ -754,6 +818,12 @@ pub(crate) fn name_of(bytes: &[u8]) -> ObjectName {
     ObjectName::Pack { id }
 }
 
+/// The name of a part of the repository.
+pub(crate) fn part(name: &str) -> ObjectName {
+    let name = RepositoryName::parse(name).unwrap();
+    ObjectName::Repository { name }
+}
+
 /// Asks for a name that nobody has.
 pub(crate) fn commit(space: SpaceId, upload: UploadId, name: ObjectName) -> PackCommit {
     PackCommit {
@@ -793,7 +863,7 @@ pub(crate) fn hello(caller: Caller) -> Hello {
     Hello {
         client: ClientVersion::new(1, 0, 0),
         platform: Platform::Linux,
-        features: Features::default(),
+        features: Features::empty(),
         map: HasMap::Never,
         caller,
     }

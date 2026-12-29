@@ -113,6 +113,51 @@ fn a_key_leads_back_to_its_name() {
     }
 }
 
+/// The leader of the metadata group has only the bucket and the key, and gives the entries and heads of an account
+/// more room than its files. RED when it takes something for an entry that is none: then it is a file with that room.
+#[test]
+fn a_key_says_what_lies_there() {
+    let (account, space) = (account(0xAC), space(0x5A));
+    let bucket = account.to_string();
+    let head = Place::head(&account, &space);
+    let lies = what_lies_at(&bucket, head.key()).unwrap();
+    assert_eq!((lies.writes(), lies), (Writes::Index, Lies::Head));
+    for (name, writes) in [
+        (pack(0xB7), Writes::Files),
+        (repository("log/00a7-3f9c"), Writes::Index),
+        (repository("head"), Writes::Index),
+        (drop(0xD1, 0xD2), Writes::Files),
+    ] {
+        let place = Place::object(&account, &space, &name);
+        let lies = what_lies_at(&bucket, place.key()).unwrap();
+        assert_eq!(lies.writes(), writes, "{name:?}");
+        assert_eq!(lies, Lies::Object(name));
+    }
+    let s = "5a".repeat(16);
+    for foreign in [
+        format!("s/{s}/.azlin/head/"),
+        format!("s/{s}/.azlin/heads"),
+        format!("s/{s}/.azlin/meta/"),
+        format!("s/{s}/.azlin/meta/../head"),
+        format!("s/{}/.azlin/head", s.to_uppercase()),
+        format!("s/{s}0/.azlin/head"),
+        format!("/s/{s}/.azlin/head"),
+        format!("x/s/{s}/.azlin/head"),
+        format!("s/{s}/p/00/{}", "b7".repeat(16)),
+        "s/.azlin/head".to_string(),
+        ".azlin/meta/log/1".to_string(),
+        "s/".to_string(),
+        String::new(),
+    ] {
+        assert_eq!(what_lies_at(&bucket, &foreign), None, "{foreign}");
+    }
+    for other in ["", "d-a", &bucket.to_uppercase(), &bucket[1..]] {
+        assert_eq!(what_lies_at(other, head.key()), None, "{other}");
+        assert_eq!(Bucket::parse(other), None, "{other}");
+    }
+    assert_eq!(Bucket::parse(&bucket), Some(Bucket::of(&account)));
+}
+
 /// A list goes on after a name, so names and keys have to stand in the same order.
 #[test]
 fn names_and_keys_have_one_order() {

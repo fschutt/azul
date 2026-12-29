@@ -1079,15 +1079,19 @@ pub fn without_a_pasted_name(message: &str) -> String {
     else {
         return message.to_string();
     };
-    let ours = name.len() <= KEY_NAME_MAX
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if ours {
+    if looks_like_ours(name) {
         message.to_string()
     } else {
         format!("unknown field <value>{rest}")
     }
+}
+
+/// Whether `name` is written like the names of node.toml.
+fn looks_like_ours(name: &str) -> bool {
+    name.len() <= KEY_NAME_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// `text` as a TOML table, its error as [`de_error`] says it.
@@ -1177,6 +1181,37 @@ fn carry(
     }
     for name in before.keys().filter(|name| !after.contains_key(*name)) {
         into.remove(name);
+    }
+}
+
+/// The names in the node.toml `text` that `other` lacks or has with another value, such as `control_token`
+/// or `firewall.admin_from`. What only `other` has is not in the list. The values are not said, and a name
+/// that is not written like one of ours is `<value>`: it can be a token on a line of its own.
+///
+/// # Errors
+/// One of the two is no TOML.
+pub fn names_that_differ(text: &str, other: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    differ(&table_of(text)?, &table_of(other)?, "", &mut names);
+    Ok(names)
+}
+
+/// [`names_that_differ`] for one section, whose names begin with `path`.
+fn differ(of: &toml::Table, other: &toml::Table, path: &str, names: &mut Vec<String>) {
+    use toml::Value;
+    for (name, value) in of {
+        let name_said = if looks_like_ours(name) {
+            name
+        } else {
+            "<value>"
+        };
+        match (value, other.get(name)) {
+            (value, Some(same)) if value == same => {}
+            (Value::Table(of), Some(Value::Table(other))) => {
+                differ(of, other, &format!("{path}{name_said}."), names);
+            }
+            _ => names.push(format!("{path}{name_said}")),
+        }
     }
 }
 

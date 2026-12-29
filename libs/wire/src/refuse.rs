@@ -3,7 +3,7 @@
 use azlin_content::pack::NotSealed as PackNotSealed;
 use azlin_contract::native::{Status, REQUEST_HEADER_MAX_BYTES};
 use azlin_regbase::ClientVersion;
-use azlin_seams::{ChainSeq, Epoch, Hash48};
+use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch};
 
 use crate::{
     bad::{Bad, NotWritten},
@@ -31,6 +31,9 @@ choice! {
         /// The signed log has this entry as its newest, so the one that was sent does not follow it. Whoever lost the answer to his own entry finds
         /// it again by this hash.
         5 Entry { seq: ChainSeq, hash: Hash48 },
+        /// The storage has another restore with this number, or the number is not the next one. This is the number of the newest restore, so `azctl`
+        /// makes the record again with the one after it.
+        6 Restore { newest: RestoreEpoch },
     }
 }
 
@@ -118,6 +121,8 @@ words! {
         8 Log,
         /// The restore: the cluster never announced one with this number.
         9 Restore,
+        /// The former head: the space never had one with this number, or it was deleted by now.
+        10 Head,
     }
 }
 

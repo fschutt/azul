@@ -1,6 +1,6 @@
 //! The ids, hashes and counters that only this protocol has. Those of accounts, spaces and packs come from the crates that own them.
 
-use std::fmt;
+use std::{fmt, num::NonZeroU64};
 
 use azlin_cbor::Value;
 use azlin_content::{PackId, PackName};
@@ -82,7 +82,7 @@ macro_rules! foreign_number {
 foreign_number! {
     /// The number of an entry in the log of a metadata group; 0 is "no entry yet".
     LogIndex = u64,
-    /// How often the metadata was brought back from a copy; 0 is "never".
+    /// The number of a restore; 0 is "none". Which one is meant beside the head of a space says [`crate::verbs::HeadNow`].
     RestoreEpoch = u64,
     /// The place of an entry in the team log or in the chain of a space.
     ChainSeq = u64,
@@ -197,6 +197,8 @@ id! {
     StripeId = 16,
     /// The BLAKE3 hash of a stripe or of a shard.
     ShardHash = 32,
+    /// A hash of the tree over the rows of a restore. It is SHA-384, `azlin_merkle::TreeAlg::Sha384`, and there is no field for another one.
+    TreeHash = 48,
     /// A hash over a part of the list of spaces, see [`crate::verbs::SpaceRange`].
     Fingerprint = 32,
     /// The public key of a chip on P-256 as SEC1 writes it without compression: the byte 4 and the two coordinates.
@@ -216,23 +218,32 @@ macro_rules! counter {
     ($($(#[$about:meta])* $counter:ident,)+) => {
         $($(#[$about])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $counter(u64);
+        pub struct $counter(NonZeroU64);
 
         impl $counter {
-            pub const FIRST: $counter = $counter(1);
+            pub const FIRST: $counter = $counter(NonZeroU64::MIN);
 
             /// Nothing for 0.
             #[must_use]
             pub const fn new(number: u64) -> Option<$counter> {
-                if number == 0 {
-                    None
-                } else {
-                    Some($counter(number))
+                match NonZeroU64::new(number) {
+                    Some(number) => Some($counter(number)),
+                    None => None,
                 }
             }
 
             #[must_use]
+            pub const fn of(number: NonZeroU64) -> $counter {
+                $counter(number)
+            }
+
+            #[must_use]
             pub const fn get(self) -> u64 {
+                self.0.get()
+            }
+
+            #[must_use]
+            pub const fn non_zero(self) -> NonZeroU64 {
                 self.0
             }
 
@@ -256,7 +267,7 @@ macro_rules! counter {
             const KIND: Kind = Kind::Number { least: 1, most: u64::MAX };
 
             fn to_value(&self) -> Value {
-                Value::Uint(self.0)
+                Value::Uint(self.get())
             }
 
             fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {

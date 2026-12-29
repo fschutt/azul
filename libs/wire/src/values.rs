@@ -114,6 +114,10 @@ amount! {
     ShardCount = 0, SHARDS_MOST as u64;
     /// The bytes of a stripe, or of one shard of it.
     StripeLength = 1, STRIPE_MOST as u64;
+    /// How many rows a restore has.
+    TreeRows = 0, TREE_ROWS_MOST;
+    /// The place of a row in the tree, from 0.
+    TreePlace = 0, TREE_ROWS_MOST - 1;
     /// The guesses that are left for the password of a link.
     GuessesLeft = 0, 100;
 }

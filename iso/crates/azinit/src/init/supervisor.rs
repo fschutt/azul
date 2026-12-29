@@ -417,8 +417,11 @@ impl Supervisor {
     /// node.toml does not read, a value for this program is missing, or a port is not free.
     pub(crate) fn given_now(&self) -> Result<(Vec<u8>, Handed), String> {
         let at = self.node_toml.display();
-        let text = crate::util::safe_fs::read_regular_string(&self.node_toml, 1 << 20)
-            .map_err(|e| format!("{at}: {e}"))?;
+        let text = crate::util::safe_fs::read_regular_string(
+            &self.node_toml,
+            crate::contract::files::NODE_TOML_MAX,
+        )
+        .map_err(|e| format!("{at}: {e}"))?;
         match &self.program {
             Program::Store { data_dirs } => {
                 let node = NodeToml::parse(&text).map_err(|e| format!("{at}: {e}"))?;

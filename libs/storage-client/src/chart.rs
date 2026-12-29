@@ -7,13 +7,18 @@
 
 use std::sync::Mutex;
 
-use azlin_cluster_map::open::{open, Anchors, Opened, Refused, Seen};
+use azlin_chain::{verify_record, RestoreNotice, RestoreRefusal, StrictTrust, VerifiedRestore};
+use azlin_cluster_map::{
+    keys::{key_trust, KeyRow},
+    open::{open, Anchors, Opened, Refused, Seen},
+};
 use azlin_known::Read;
 use azlin_wire::{ids::MapEpoch, verbs::HasMap};
 
 use crate::{
     disk::Trouble,
     node::{id_of, NodeAt},
+    restored::ByMapKey,
     turns::held,
 };
 
@@ -21,6 +26,8 @@ use crate::{
 struct Known {
     anchors: Anchors,
     seen: Seen,
+    /// The key that signed the newest map, with the word of the root for it.
+    key: Option<KeyRow>,
     /// The newest number that a node has named. Nobody has proved it: it is a reason to ask.
     named: Option<MapEpoch>,
 }
@@ -50,6 +57,7 @@ impl Chart {
             known: Mutex::new(Known {
                 anchors,
                 seen: Seen::Never,
+                key: None,
                 named: None,
             }),
             fetching: tokio::sync::Mutex::new(()),
@@ -80,10 +88,21 @@ impl Chart {
     pub(crate) fn take(&self, opened: &Opened) {
         let mut known = held(&self.known);
         known.seen = opened.seen();
+        known.key = Some(opened.key.clone());
         // An `azlin://` text does not name the storage. The first map does, and an operator can have
         // several storages under one key.
         known.anchors.cluster = Some(opened.map.cluster.clone());
         known.named = known.named.filter(|named| named.get() > opened.epoch());
+    }
+
+    /// Checks the notice of a restore: that the key of our newest map has signed it, and that each
+    /// row stands in what was signed.
+    pub(crate) fn check(&self, notice: &RestoreNotice) -> Result<VerifiedRestore, RestoreRefusal> {
+        let trust = {
+            let known = held(&self.known);
+            key_trust(Some(&known.anchors.root), &[], known.key.as_slice())
+        };
+        verify_record(notice, &StrictTrust::new(&ByMapKey(trust)))
     }
 
     pub(crate) fn epoch(&self) -> Option<MapEpoch> {

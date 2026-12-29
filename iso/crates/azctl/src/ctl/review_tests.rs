@@ -547,6 +547,9 @@ fn k3_azctl_state_files_are_replaced_whole() {
     for (name, src, scratch) in [
         ("node_admin.rs", include_str!("node_admin.rs"), 0),
         ("map.rs", include_str!("map.rs"), 0),
+        ("map/keys.rs", include_str!("map/keys.rs"), 0),
+        // the file with the root key
+        ("map/root.rs", include_str!("map/root.rs"), 0),
         ("config.rs", include_str!("config.rs"), 0),
         ("servers.rs", include_str!("servers.rs"), 1),
         ("secrets.rs", include_str!("secrets.rs"), 2),
@@ -652,7 +655,7 @@ fn no_node_toml_is_written_without_write_private() {
     let mut bad = Vec::new();
     for f in &files {
         let src = std::fs::read_to_string(f).unwrap();
-        writers += src.matches(".to_toml()").count();
+        writers += src.matches(".to_toml()").count() + src.matches("write_node_toml(").count();
         for s in node_toml_plain_writes(&src) {
             bad.push(format!("{}: {s}", f.display()));
         }

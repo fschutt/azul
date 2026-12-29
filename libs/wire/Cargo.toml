@@ -18,12 +18,13 @@ path = "src/lib.rs"
 [dependencies]
 # The one codec of the headers.
 azlin-cbor = { path = "../cbor" }
+# A restore is made and checked there, and sent from here.
+azlin-chain = { path = "../chain" }
+azlin-merkle = { path = "../merkle" }
 # What a pack is: its id and its limits.
 azlin-content = { path = "../content" }
 # The verbs, the statuses and the frame in front of a header.
 azlin-contract = { path = "../contract" }
-# The bodies of `hello` and `refresh`.
-azlin-creds = { path = "../creds" }
 # "There", "not there" and "not known" stay three answers over the wire.
 azlin-known = { path = "../known" }
 # The id and the readable name of a link.
@@ -37,6 +38,6 @@ thiserror = "2"
 
 [dev-dependencies]
 # A test compares the limits here with those of the crates that write what is sent.
-azlin-chain = { path = "../chain" }
+azlin-creds = { path = "../creds" }
 azlin-spaces = { path = "../spaces" }
 azlin-teamlog = { path = "../teamlog" }

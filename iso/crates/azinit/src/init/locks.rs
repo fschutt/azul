@@ -170,7 +170,7 @@ fn ports_asked(node: &NodeToml) -> Result<Vec<u16>, String> {
     if node.tls.enabled {
         ports.extend(node.tls.plain_port);
     }
-    let control_url = crate::s3d::control_url(node.control_url.as_deref());
+    let control_url = crate::s3d::control_url(crate::s3d::BUILD, node.control_url.as_deref());
     let mut addresses: Vec<(&str, &str)> = Vec::new();
     addresses.extend(control_url.as_deref().map(|url| ("control_url", url)));
     addresses.extend(
@@ -194,7 +194,7 @@ fn ports_asked(node: &NodeToml) -> Result<Vec<u16>, String> {
         resolvers.filter_map(|s| Some(crate::util::dns::parse_server(s).ok()?.addr.port())),
     );
     // a build for servers has none of `[dev]`
-    let (dev, _) = crate::s3d::dev_knobs_as_built(node.dev.clone());
+    let (dev, _) = crate::s3d::dev_knobs(node.dev.clone(), crate::s3d::BUILD);
     ports.extend(dev.peer_ports);
     ports.sort_unstable();
     ports.dedup();

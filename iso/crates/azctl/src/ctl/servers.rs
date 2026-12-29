@@ -475,7 +475,7 @@ pub async fn add(
     toml.offsite = super::offsite::complete_for_node(cfg, env, offsite)?;
     std::fs::create_dir_all(&spec.out_dir)?;
     let toml_path = spec.out_dir.join("node.toml");
-    write_private(&toml_path, toml.to_toml().as_bytes())?;
+    super::config::write_node_toml(&toml_path, &toml)?;
     ctl.node_toml_written(&spec.name);
     progress.did(format!("wrote {}", toml_path.display()));
     if let Some(u) = &spec.ipmi_user {
@@ -581,11 +581,6 @@ pub fn cents(s: &str) -> anyhow::Result<i64> {
     w.checked_mul(100)
         .and_then(|c| c.checked_add(f))
         .ok_or_else(bad)
-}
-
-/// node.toml holds the node's seed: never readable by others, never half written.
-fn write_private(p: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    super::config::write_private(p, bytes)
 }
 
 /// The block and slot the node joins, the block's box key, and whether the slot is past the

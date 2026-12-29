@@ -1,0 +1,15 @@
+# row: W1S9F-i-no-pins-is-everything-new
+# why: a server without pins takes the registry's word
+# killers: azlin-registry:a_voter_without_pins_opens_no_key
+diff --git a/iso/crates/azlin-registry/src/keys/pins.rs b/iso/crates/azlin-registry/src/keys/pins.rs
+--- a/iso/crates/azlin-registry/src/keys/pins.rs
++++ b/iso/crates/azlin-registry/src/keys/pins.rs
+@@ -272,7 +272,7 @@
+     /// [`PinFault`] otherwise: a refusal, never "nothing was given out yet".
+     pub fn of_group(&self, group: MetaGroupId) -> Result<KeyPins, PinFault> {
+         match self {
+-            Pinned::Missing => Err(PinFault::Missing),
++            Pinned::Missing => Ok(KeyPins::of(group, 0, EpochPin::NONE_YET, EpochPin::NONE_YET)),
+             Pinned::Known(pins) if pins.group != group => Err(PinFault::OtherGroup),
+             Pinned::Known(pins) => Ok(*pins),
+         }

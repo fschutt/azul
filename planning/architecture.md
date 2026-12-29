@@ -672,16 +672,38 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
   So a compromised non-voter cannot mint credentials, and a stolen credential stops at revocation. The voters hold the
   identity key and the credential key, both sealed[^sealed-box] to each voter through the Raft[^raft] log. The
-  credential key rotates[^key-rotation] every 30 days without a map signature: the identity key certifies the new one,
-  and the previous key stays valid for one more period.
+  credential key rotates[^key-rotation] every 30 days without a map signature: the identity key certifies the new one.
+  - **A new key is tried first.** It is made 7 days before its turn, and it takes over only after every voter has
+    checked a signature it made (`azlin-key-probe-v1`). If it does not work, the old key goes on and the status line
+    says why.
+  - **The previous key** signs nothing from the change on, and its sealed copies are wiped in the same step. What it
+    signed counts until its last credential has ended (12 hours, and 30 seconds for clocks).
+  - **The numbers of these keys never go back.** Every server with a copy of the registry keeps them outside the
+    registry's database: the highest number ever given out, the lowest that may still sign, and the lowest whose
+    credentials still count. An example: the database is restored from last week's copy, in which a key is active that
+    was revoked since. No voter opens that key, no server lets in what it signed, and the next one gets a number above
+    all that were given out. The signed map names the first two for each group, and they never fall from one map to the
+    next. A server takes them from the map that first names it and raises them with each entry it follows; they are on
+    its disk before the entry counts as applied, and before a snapshot counts as installed. A server without them opens
+    no key and lets nobody in. One that an older map named already does not take them from the map again, because the
+    map's numbers are behind the log's; the operator is told.
+  - **A key is sealed only to a server that may vote by the newest map** (`ClusterMap::eligible()`): a member that was
+    not removed and that `meta_eligible` names. An empty `meta_eligible` means that every member may vote. The
+    registry's own list of voters does not decide this, because it goes back with the database.
+  - **After a restore** the leader writes the anchors of the newest map first, then the list of voters, then it makes a
+    new key. While the registry has the anchors of an older map than a server has seen, that server opens no key and
+    makes none: the older map can name an identity key that was dropped because it was stolen.
+  - **A certificate alone is not enough.** A node also looks for the key in its copy of the registry: the same number,
+    the same key, and in use. A voter that was removed may remember the identity key and certify a key of its own, but it
+    cannot write the row.
 - **Raft gives the per-request state the four things it needs at once**: linearizable[^linearizability] heads (of two
   devices committing at once, exactly one wins), acknowledged writes that survive a dead server, failover in seconds
   with nobody awake, and metadata that stays inside the cluster (a home cluster has no Turso[^turso]). The map and the
   control data stay out of Raft.
 - **How the metadata group's Raft works** (openraft[^openraft]):
   - **Voters**: the map names the servers allowed to vote (`meta_eligible`, signed by the map key) and the number of
-    voters (1, 3 or 5). The group picks its voters among the eligible servers, in different datacenters. Every other
-    node is a learner[^learner] or not in the group.
+    voters (1, 3 or 5). The group picks its voters among the eligible servers, in different datacenters where there are
+    several. Every other node is a learner[^learner] or not in the group.
   - **A dead voter is replaced without the operator**: when a voter has been out for an hour (est.), the remaining
     majority promotes an eligible learner through a Raft membership change, which needs only that majority. The operator
     signs nothing; AzCtl reports it.
@@ -726,7 +748,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     a restore epoch tells devices to send again anything committed after its last entry (V3).
   - **At the start** one server is one voter, its own majority, so it writes (stage 0, once its off-site copy works,
     2.17). A second server joins as a learner, because with two voters every write would need both. The group grows to
-    three voters once three eligible servers stand in three places.
+    three voters as soon as the map names three servers that may vote, also when they stand in one datacenter (stage 1, 2.17):
+    three in one place already survive the loss of one. Five vote only when the operator says so (`azctl map voters 5`).
+  - **A server votes only when it is there.** The leader asks a new voter whether it answers, then sends it the log, and gives it
+    its vote once it holds an entry that was written after it was asked. Until then the voters stay as they are, so no write waits
+    for a server that is still being installed.
   - Snapshots[^snapshot] of `meta.db` cut the log short; they go into the off-site copy.
   - Non-voters read the registry from a voter, and cache it for the per-connection checks.
   - **Transport**: inside the WireGuard[^wireguard] tunnel `wg0`, as framed remote procedure calls (RPC)[^rpc] over TCP
@@ -851,12 +877,22 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `locate` (direct shard reads), `delete`, `cancel`, `object_list`.
+  - **`pack_put`** says which class of object the pack will be: a pack of files, an object of the repository or a drop.
+    A full account can still record a deletion, because the node takes objects of the repository up to 64 MiB beyond the
+    quota, and it refuses a file before the body comes. A `pack_commit` with a name of another class is refused.
   - **`cancel`**: uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once and is
     never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again.
 - **0x02 space**: `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`,
   `space_rekey`, `log_append`, `log_read`, `retention_set`, `space_chain_get`, `space_history`.
+  - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
+    none, also for a space without a head. The number counts for the space: one that was made after a restore stands in
+    no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
+  - `restore_as_of` is the operator's alone. Its body is the signed record of the restore, with one row: the last entry of
+    the log of this space. The list of the members has no row, so nobody who was removed is a member again. The node
+    checks the record against the former head that the question names, before it changes anything. The same record a second
+    time moves nothing and gets the first answer; this is also how a new map key signs an old restore again.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
   - `space_history` says whether somebody who joins gets the older keys (5.4). It is no part of `space_rekey`: an app may
@@ -890,9 +926,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 Retries are bounded: five attempts (est.), with jittered backoff[^jittered-backoff]. After the last attempt the error
 surfaces; in AzDrive it appears as a per-file problem (6.10 O1). For verbs flagged idempotent, a lost connection or a
 timeout counts as **elsewhere**. For the others (`head_cas`, `log_append`, `team_log_append`, `device_remove`,
-`restore_as_of`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`,
-`link_update`, `space_promote`), the client first reads whether the write landed. Each of them would happen twice, or
-its repeat would get a `conflict` that comes from the client's own write.
+`space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`, `link_update`,
+`space_promote`), the client first reads whether the write landed. Each of them would happen twice, or its repeat would
+get a `conflict` that comes from the client's own write.
 
 **Limits** (1.4 rule 4): `hello` returns them; the values come from the signed `node_config` and are read at start.
 Every default is an estimate (est.). There are eleven limits, each with its own behaviour at the limit:
@@ -942,8 +978,14 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
 
 **Signed structures**, each with its own domain string[^domain-string]: `azlin-entitlement-v2`, `azlin-team-log-v1`,
 `azlin-space-chain-v1`, `azlin-sso-attest-v1`, `azlin-member-assert-v1`, `azlin-audit-seg-v1`, `azlin-credential-v2`,
-plus the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas and
-golden fixtures[^golden-fixtures].
+`azlin-credential-cert-v1` (the identity key's certificate of a credential key, 2.4), `azlin-key-probe-v1` (2.4),
+plus the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas
+and golden fixtures[^golden-fixtures].
+
+**What a signature covers**: the domain string, a zero byte and the structure's bytes as they arrived. A signature is a
+set of two, Ed25519[^ed25519] and ML-DSA-87[^ml-dsa], and both have to hold. Each of the two also covers the names of
+both keys, so neither can be taken out of its set and shown alone or beside another one.
+(full table: tables.md, 2.5 signed documents)
 
 ### 2.6 Write modes (a), (b), (c)
 
@@ -1208,6 +1250,11 @@ a tree **datacenter > server > disk**, plus:
 - `cluster_version` (the formats nodes may write, raised only by a finalize, 2.20) and `placement_version` (which
   placement function readers and writers use; it changes only with a planned map change);
 - the metadata groups' identity keys (2.4), the payments keys, and the seeds (2.3);
+- `key_numbers`: for each metadata group, for its identity key and for its credential key, the highest number that was given out and the
+  lowest that may still sign. Every server keeps them outside the group's database, and one that joins takes them from the map.
+  Without them a database that was set back to last week would make a key good again that was stolen and replaced since. There is one
+  entry for each group, always one for group 0, and in the first map all numbers are 0. No later map has a lower one, and a map
+  without the entry of a group is refused;
 - servers: id, datacenter, signing key, the hash of its key for links and `azlin/1`, addresses (between the servers, and over UDP
   for apps), and whether it was removed. A removed server stays listed: it never becomes a server again, and its key joins under no
   other number;
@@ -1226,9 +1273,15 @@ servers × 12 disks is about 15 KB and always travels whole.
   text of the map, byte for byte as it travels, under the domain `azlin-map-v1`[^domain-string]. The root key vouches for each map-key
   generation itself, so a stolen map key cannot name its successor. The payments key never signs maps, so a stolen payments key cannot
   add a server.
+- **Nobody signs a change that he has not read.** Before the operator signs, `azctl map plan` and the map editor of AzCtl show the same
+  list with a line for each value that is another one than in the published map; of a new key it has the name, of a new server the keys
+  and the addresses. Only the epoch, `prev` and the time of the map, which change every time, are left out.
 - Every reader checks the signature, that the epoch is higher than the last accepted one, and that `prev` matches. A map
-  that fails is ignored. A node keeps the highest epoch and its hash on its own disks, not in the database that delivers the maps, so a
-  database restored from an old backup brings no old map back. "The database lists no map" and "the map cannot be read" are two answers.
+  that fails is ignored. An app has no chain to compare, it checks the signature and the epoch. The generation of the map key does not
+  go back either: a reader that has seen a map by map key 2 takes none by map key 1, whatever its epoch and whatever the clock says.
+  A node keeps the highest epoch, its hash and the numbers of the groups' keys on its own disks, not in the database that delivers the
+  maps, so a database restored from an old backup brings no old map back. "The database lists no map" and "the map cannot be read" are
+  two answers.
 - AzCtl writes each signed epoch into the `ctl` database (4.1). Nodes read it there and cache the newest good map on
   their first data disk.
 - Every request and every node-to-node message carries the sender's epoch. A message with an older epoch gets
@@ -1980,7 +2033,7 @@ The keys that can change the cluster belong to the owner, on the owner's Mac, an
   signed image, where the server has one. Without a TPM it lies on the data disks, readable by whoever holds them, which
   is the provider, who can already read the memory. Everything else on disk is sealed to the seed.
 - **Deleted once used**: the join code at approval; a database token at rotation; a voter's previous credential key
-  after its overlap. The preshared WireGuard keys[^preshared-key] are never written at all.
+  at the moment the next one signs. The preshared WireGuard keys[^preshared-key] are never written at all.
 - `node.json` stays where the operator put it (the kernel line[^kernel-command-line], a provider's
   user-data[^user-data]), so it carries nothing that grants anything (2.2). AzCtl reminds the operator to remove
   user-data after approval.
@@ -3350,8 +3403,8 @@ flowchart TB
   Enclave[^secure-enclave], TPMs[^tpm] and StrongBox[^strongbox] all hold. A copied keychain[^keychain] item opens
   nothing.
 - **Member key**: one pair of suite 3 keys (signing and receiving) per person per account, wrapped to each of the
-  person's devices. Adding a device wraps one key, not every space. Different accounts use different member keys, so two accounts cannot be linked
-  by a device key.
+  person's devices. Adding a device wraps one key, not every space. Different accounts use different member keys, so two
+  accounts cannot be linked by a device key.
 - **Group key**, per epoch[^epoch]: wrapped to each member of the group. Spaces granted to a group wrap their key to the
   group key (removal cost: 5.6). An MLS-style tree (MLS stands for Messaging Layer Security[^mls]) can come later behind
   the same envelope.
@@ -5660,7 +5713,7 @@ Vault[^vault]. It is never a Worker: a Worker secret is readable by anyone who c
 - **A cluster's root key** is held in its recovery kit only, offline (2.19). It never rotates; it vouches for each new
   map key.
 - **A metadata group's identity and credential keys** are held by the voters, sealed through the Raft[^raft] log (2.4).
-  The credential key rotates every 30 days, certified by the identity key.
+  The credential key rotates every 30 days, certified by the identity key and tried before it is used.
 
 ### 7.9 Storage for teams
 

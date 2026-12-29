@@ -36,6 +36,16 @@ fn the_name_of_a_root_key_is_the_golden_one() {
     );
 }
 
+/// The name of a key that signs documents, computed by another program from planning/tables.md 2.5. The registry has the same one.
+#[test]
+fn the_name_of_a_signing_key_is_the_registrys() {
+    let key = PublicKeys::from_bytes(&[7; PUBLIC_BYTES]).expect("a key");
+    assert_eq!(
+        key.signer_id().to_string(),
+        "101dae1b5a7336e52b358665b118a49451e44acb909418202c85b9eafea221c3d6ab9744001b6ef5fa3049be65d28f69"
+    );
+}
+
 #[test]
 fn a_stored_map_key_reads_back_and_is_never_printed() {
     let key = map_key(3);
@@ -157,4 +167,112 @@ fn a_reader_without_a_root_believes_no_key() {
     let none = key_trust(None, &[], std::slice::from_ref(&row));
     assert!(none.trusted().is_empty());
     assert_eq!(row.claimed_root(), Some(root().id()));
+}
+
+/// What a restore signs here; the real bytes come from the crate that writes the record.
+const RECORD: &[u8] = b"restore 3: the team log goes to 6";
+
+fn signed_restore(key: &MapKey) -> Vec<u8> {
+    key.sign_restore(RECORD).expect("signs")
+}
+
+/// The map key signs price lists as well, and more often. Nobody can hand out such a signature as the word for a restore, even if the
+/// signed bytes were the same.
+#[test]
+fn the_signature_of_a_price_list_is_no_restore() {
+    let key = map_key(0);
+    let name = key.public().map_key_id();
+    let trust = trust(&[vouched(&key, T0)]);
+    let good = signed_restore(&key);
+    assert_eq!(trust.check_restore(&name, RECORD, &good, T0), Ok(()));
+
+    let bad = Err(RestoreSigRefusal::BadSignature { key_gen: 0 });
+    let price_list = key.sign_document(RECORD).expect("signs");
+    let price_list = STANDARD.decode(price_list).expect("base64");
+    assert_eq!(trust.check_restore(&name, RECORD, &price_list, T0), bad);
+    let other = b"restore 3: the team log goes to 5";
+    assert_eq!(trust.check_restore(&name, other, &good, T0), bad);
+    // and the other way round
+    let as_text = STANDARD.encode(&good);
+    assert_eq!(
+        key.public().verify(Purpose::Document, RECORD, &as_text),
+        Err(BadSignature)
+    );
+}
+
+/// The crate that writes the record names the same purpose, in a text of its own. If one of the two texts changes, no device follows a
+/// restore any more.
+#[test]
+fn a_restore_is_signed_for_the_name_that_the_record_has() {
+    let key = map_key(0);
+    let policy = Policy::strongest();
+    let set = SigSet::from_bytes(&signed_restore(&key), &policy.limits).expect("a set");
+    let public = &key.public().0;
+    assert!(sig::verify(&policy, public, "azlin-restore-record-v1", RECORD, &set).is_verified());
+}
+
+/// Three generations, the third from day 10 on. A week after its end somebody finds the key of generation 0 on an old disk: with it he
+/// could set every device back, and it counts no more. Generation 1 has its last day, and generation 2 signs.
+#[test]
+fn a_restore_by_the_generation_before_the_last_is_refused() {
+    let day = 86_400;
+    let keys = [map_key(0), map_key(1), map_key(2)];
+    let trust = trust(&[
+        vouched(&keys[0], T0),
+        vouched(&keys[1], T0 + day),
+        vouched(&keys[2], T0 + 10 * day),
+    ]);
+    let check = |key: &MapKey, now: i64| {
+        let name = key.public().map_key_id();
+        trust.check_restore(&name, RECORD, &signed_restore(key), now)
+    };
+    let retired = |key_gen: u32| Err(RestoreSigRefusal::RetiredKey { key_gen });
+
+    let first_ends = T0 + day + KEY_OVERLAP_SECS;
+    assert_eq!(check(&keys[0], first_ends - 1), Ok(()));
+    assert_eq!(check(&keys[0], first_ends), retired(0));
+    let second_ends = T0 + 10 * day + KEY_OVERLAP_SECS;
+    assert_eq!(check(&keys[0], second_ends - 1), retired(0));
+    assert_eq!(check(&keys[1], second_ends - 1), Ok(()));
+    assert_eq!(check(&keys[1], second_ends), retired(1));
+    assert_eq!(check(&keys[2], i64::MAX), Ok(()));
+}
+
+/// Two keys that sign no restore: one under a number that the root gave to another key, and the root key itself, whether the record
+/// names it or puts the name of the map key over its signature.
+#[test]
+fn a_restore_by_the_root_key_or_a_strange_key_is_refused() {
+    let key = map_key(0);
+    let trust = trust(&[vouched(&key, T0)]);
+    let unknown = |key: MapKeyId| Err(RestoreSigRefusal::UnknownKey { key });
+
+    let strange = map_key_of(&root(), 0, 9);
+    let name = strange.public().map_key_id();
+    let signature = signed_restore(&strange);
+    assert_eq!(
+        trust.check_restore(&name, RECORD, &signature, T0),
+        unknown(name)
+    );
+
+    let by_root = root()
+        .0
+        .sign_bytes(Purpose::Restore, RECORD)
+        .expect("signs");
+    let name = root().0.public.map_key_id();
+    assert_eq!(
+        trust.check_restore(&name, RECORD, &by_root, T0),
+        unknown(name)
+    );
+    let name = key.public().map_key_id();
+    assert_eq!(
+        trust.check_restore(&name, RECORD, &by_root, T0),
+        Err(RestoreSigRefusal::BadSignature { key_gen: 0 })
+    );
+
+    // who was told no root believes no key, not even the right one
+    let nobody = key_trust(None, &[], &[vouched(&key, T0)]);
+    assert_eq!(
+        nobody.check_restore(&name, RECORD, &signed_restore(&key), T0),
+        unknown(name)
+    );
 }

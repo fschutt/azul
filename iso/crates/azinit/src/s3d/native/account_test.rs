@@ -1,4 +1,3 @@
-use azlin_proto::raft::StoredBytes;
 use azlin_proto::units::Days;
 
 use super::*;
@@ -40,11 +39,9 @@ fn account(row: &Row, around: Around) -> Account {
     Account::of(row, around, LeaderTime::from_secs(NOW))
 }
 
-fn bytes(quota: Result<QuotaCheck, Refused>) -> Result<u64, Refused> {
-    quota.map(|quota| match quota {
-        QuotaCheck::Enforce(StoredBytes(most)) => most,
-        exempt => panic!("{exempt:?}"),
-    })
+/// The most bytes that the account may have, while nothing counts beside what its devices stored.
+fn bytes(room: Result<Room, Refused>) -> Result<u64, Refused> {
+    room.map(|room| room.line(0))
 }
 
 /// What a device may do in each state of its account. RED when a state is left out: a banned account that
@@ -149,7 +146,8 @@ fn an_account_that_moves_takes_no_writes() {
 }
 
 /// To delete a file on an encrypted drive is to write a new head. So an unpaid account writes its index, up
-/// to a little more than it held, and no files. RED when it could go on up to its quota.
+/// to a little more than it held, and no files. RED when it could go on up to its quota. An account that is paid
+/// and full has the same little more, and its files do not.
 #[test]
 fn an_unpaid_account_writes_its_index_within_an_allowance() {
     use azlin_proto::control::INDEX_ALLOWANCE;
@@ -167,10 +165,9 @@ fn an_unpaid_account_writes_its_index_within_an_allowance() {
     // what it held is not written down yet, so nobody knows where the allowance begins
     let unknown = account(&read_only(ReadOnlyWhy::Unpaid), HERE);
     assert_eq!(bytes(unknown.room(Writes::Index)), Err(Refused::Unpaid));
-    // a paid one has its quota for both
-    for writes in [Writes::Files, Writes::Index] {
-        assert_eq!(bytes(account(&row(), frozen).room(writes)), Ok(QUOTA));
-    }
+    let paid = account(&row(), frozen);
+    assert_eq!(bytes(paid.room(Writes::Files)), Ok(QUOTA));
+    assert_eq!(bytes(paid.room(Writes::Index)), Ok(QUOTA + INDEX_ALLOWANCE));
 }
 
 /// After somebody used the recovery code nobody deletes for a while, and the device hears until when.

@@ -1,0 +1,14 @@
+# row: W1S9F-e-copies-stay-when-a-key-ends
+# why: the sealed copies of a key that ended stay in the registry
+# killers: azlin-registry:s9f_08_retire_wipes_the_blobs
+diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
+--- a/iso/crates/azlin-registry/src/keys/custody.rs
++++ b/iso/crates/azlin-registry/src/keys/custody.rs
+@@ -231,7 +231,6 @@
+ pub(crate) fn ended(row: &KeyEpochRow, state: KeyState) -> KeyEpochRow {
+     KeyEpochRow {
+         state,
+-        sealed: Vec::new(),
+         ..row.clone()
+     }
+ }

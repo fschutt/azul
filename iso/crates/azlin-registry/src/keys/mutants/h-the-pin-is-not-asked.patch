@@ -1,0 +1,15 @@
+# row: W1S9F-h-the-pin-is-not-asked
+# why: a key that ended signs again after a restore
+# killers: azlin-registry:an_older_key_does_not_sign_again_after_a_restore
+diff --git a/iso/crates/azlin-registry/src/keys/holder.rs b/iso/crates/azlin-registry/src/keys/holder.rs
+--- a/iso/crates/azlin-registry/src/keys/holder.rs
++++ b/iso/crates/azlin-registry/src/keys/holder.rs
+@@ -279,7 +279,7 @@
+         return Err(KeyError::NotAVoter);
+     }
+     let pin = pins.pin(kind);
+-    if !pin.may_sign(epoch) {
++    if !pin.may_sign(epoch) && voters.is_empty() {
+         return Err(KeyError::OlderThanSeen {
+             kind,
+             offered: epoch,

@@ -1,0 +1,15 @@
+# row: W1S9F-g-a-failed-read-is-no-keys
+# why: a read that failed is a group without keys
+# killers: azlin-registry:s9f_16_a_store_failure_is_an_error
+diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
+--- a/iso/crates/azlin-registry/src/keys/custody.rs
++++ b/iso/crates/azlin-registry/src/keys/custody.rs
+@@ -91,7 +91,7 @@
+     ///
+     /// The store's failure, or [`StoreError::Corrupt`] when two keys of one kind claim one place.
+     pub fn read(view: &impl RegistryRead, group: MetaGroupId) -> Result<KeyRows, StoreError> {
+-        let rows = view.key_epochs(group)?;
++        let rows = view.key_epochs(group).unwrap_or_default();
+         for kind in KeyKind::VARIANTS.iter().copied() {
+             let count = |place: fn(KeyState) -> bool| {
+                 rows.iter()

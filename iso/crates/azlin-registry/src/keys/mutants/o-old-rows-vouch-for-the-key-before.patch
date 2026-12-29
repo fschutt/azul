@@ -1,0 +1,15 @@
+# row: W1S9F-o-old-rows-vouch-for-the-key-before
+# why: the key before the active one counts although the map has ended every key
+# killers: azlin-registry:a_map_with_higher_numbers_ends_every_key_below_them
+diff --git a/iso/crates/azlin-registry/src/keys/standing.rs b/iso/crates/azlin-registry/src/keys/standing.rs
+--- a/iso/crates/azlin-registry/src/keys/standing.rs
++++ b/iso/crates/azlin-registry/src/keys/standing.rs
+@@ -135,7 +135,7 @@
+         KeyState::Active => seen.may_sign(epoch),
+         // The key before the active one does not sign, so its own number says less. It counts only when the
+         // whole table is of today; that is a second read, in the 12 hours after a change of keys.
+-        KeyState::Previous => pins.counts(epoch) && !KeyRows::read(view, group)?.older_than(seen),
++        KeyState::Previous => pins.counts(epoch),
+     };
+     Ok(if still_counts {
+         KeyStanding::Good

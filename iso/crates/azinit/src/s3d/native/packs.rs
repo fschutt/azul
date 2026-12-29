@@ -7,13 +7,12 @@ use azlin_content::pack::{check_new_pack, PackHeader, SAMPLE_LEN};
 use azlin_content::units::PackLen;
 use azlin_content::PackName;
 use azlin_proto::placement::SHARDS;
-use azlin_proto::raft::{QuotaCheck, StoredBytes};
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{ObjectName, UploadId};
 use azlin_wire::refuse::Missing;
 use azlin_wire::verbs::{
-    Cancel, CancelAnswer, Cancelled, Condition, Covers, Kept, ObjectClass, PackCommit,
-    PackCommitAnswer, PackPut, PackPutAnswer,
+    Cancel, CancelAnswer, Cancelled, Condition, Covers, Kept, PackCommit, PackCommitAnswer,
+    PackPut, PackPutAnswer,
 };
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
@@ -25,6 +24,7 @@ use super::commit::{version_of, Fate, Verdict, Version};
 use super::mark::Mark;
 use super::names::{Bucket, Place};
 use super::reply::{Reply, PIECE};
+use super::room::{Room, Used};
 use super::session::{epoch, Entered, Guest, Need};
 use super::store::{Moves, Store, Way};
 use super::uploads::{Done, Once, OnlyIf, Open, State, Upload};
@@ -48,25 +48,26 @@ impl<S: Store> Inner<S> {
             return Err(Refused::OldMap { newest });
         }
         let length = ask.length.get();
-        let room = self.uploads.room(&entered.who);
-        let room = room.ok_or(Refused::TooManyUploads)?;
-        // it has no name yet, so this asks for the least that it could be; the commit asks again
-        let quota = entered.account.room(Writes::of_length(length))?;
-        self.fits(&entered.bucket, quota, length).await?;
+        let seat = self.uploads.room(&entered.who);
+        let seat = seat.ok_or(Refused::TooManyUploads)?;
+        // it has no name yet, but the client says of which class that will be, and the commit holds it to that
+        let room = entered.account.room(Writes::of(ask.class))?;
+        self.fits(&entered.bucket, room, length).await?;
         let first = beginning(body, length).await?;
         sealed(&first, length)?;
         let turn = self.store.turn(&entered.bucket, Way::In).await;
         let _turn = turn.ok_or(Refused::Busy)?;
         let coming = Coming::new(&*self.store, &entered.bucket, first, body);
-        let written = self.write(quota, length, &ask.hash, coming).await?;
+        let written = self.write(room, length, &ask.hash, coming).await?;
         let kept = kept(&written);
         let upload = Upload {
             id: new_id(),
             who: entered.who,
             space: ask.space,
             pack: ask.pack,
+            class: ask.class,
             hash: ask.hash,
-            state: State::Open(Box::new(Open::new(written, room))).into(),
+            state: State::Open(Box::new(Open::new(written, seat))).into(),
         };
         let answer = PackPutAnswer {
             upload: upload.id,
@@ -88,22 +89,22 @@ impl<S: Store> Inner<S> {
     pub(super) async fn fits(
         &self,
         bucket: &Bucket,
-        quota: QuotaCheck,
+        room: Room,
         bytes: u64,
     ) -> Result<(), Refused> {
         let used = self.store.used(bucket).await;
         let used = used.map_err(|why| Refused::by_store(&why, "reading what an account has"))?;
-        if quota.refuses(used, bytes, 0) {
-            Err(full(quota, used))
-        } else {
+        if room.takes(used, bytes) {
             Ok(())
+        } else {
+            Err(full(room, used))
         }
     }
 
     /// The refusal of a full account, with the numbers that the client shows.
-    pub(super) async fn full(&self, bucket: &Bucket, quota: QuotaCheck) -> Refused {
+    pub(super) async fn full(&self, bucket: &Bucket, room: Room) -> Refused {
         match self.store.used(bucket).await {
-            Ok(used) => full(quota, used),
+            Ok(used) => full(room, used),
             Err(why) => Refused::by_store(&why, "reading what an account has"),
         }
     }
@@ -111,7 +112,7 @@ impl<S: Store> Inner<S> {
     /// Writes a body to the disks and compares it with the hash in the header.
     async fn write<B: Body>(
         &self,
-        quota: QuotaCheck,
+        room: Room,
         length: u64,
         hash: &PackName,
         mut coming: Coming<'_, S, B>,
@@ -122,12 +123,13 @@ impl<S: Store> Inner<S> {
             Some((piece, coming))
         });
         let stream = Box::pin(stream.fuse());
-        let written = self.store.write(bucket, quota, length, stream).await;
+        let line = room.proposed();
+        let written = self.store.write(bucket, line, length, stream).await;
         let Coming { hasher, broke, .. } = coming;
         let written = match (written, broke) {
             // the store gave up because the body broke off, and that is what counts
             (Err(_), Some(broke)) => return Err(broke.into()),
-            (Err(NodeError::QuotaExceeded), None) => return Err(self.full(bucket, quota).await),
+            (Err(NodeError::QuotaExceeded), None) => return Err(self.full(bucket, room).await),
             (Err(why), None) => return Err(Refused::by_store(&why, "writing a pack")),
             (Ok(written), Some(broke)) => {
                 self.store.forget(&written).await;
@@ -154,14 +156,15 @@ impl<S: Store> Inner<S> {
             // it is about the logs of a space, which this node does not have yet
             Covers::Log { .. } => return Err(Refused::NotBuilt),
         }
-        let writes = match ask.name.class() {
-            ObjectClass::Pack | ObjectClass::Drop => Writes::Files,
-            ObjectClass::Repository => Writes::Index,
-        };
-        let quota = entered.account.room(writes)?;
+        let class = ask.name.class();
+        let room = entered.account.room(Writes::of(class))?;
         let upload = self.uploads.find(&ask.upload, &entered.who);
         let upload = upload.filter(|upload| upload.space == ask.space);
         let upload = upload.ok_or(Refused::Missing(Missing::Upload))?;
+        if class != upload.class {
+            // it got its room as another thing than it is to be now
+            return Err(Refused::Bad(Bad::NotAllowed { field: "name" }));
+        }
         match &ask.name {
             ObjectName::Pack { id } if *id != upload.pack => {
                 return Err(Refused::Bad(Bad::NotAllowed { field: "name" }));
@@ -208,7 +211,7 @@ impl<S: Store> Inner<S> {
             }
             Verdict::Full => {
                 *state = State::Over;
-                Err(self.full(&entered.bucket, quota).await)
+                Err(self.full(&entered.bucket, room).await)
             }
             Verdict::NoUpload => {
                 *state = State::Over;
@@ -379,13 +382,11 @@ fn kept(written: &BodyWritten) -> Kept {
     }
 }
 
-fn full(quota: QuotaCheck, used: u64) -> Refused {
-    let limit = match quota {
-        QuotaCheck::Enforce(StoredBytes(limit)) => limit,
-        // the leader compared it with a limit that is not known here
-        QuotaCheck::Exempt(_) => used,
-    };
-    Refused::Full { used, limit }
+fn full(room: Room, used: Used) -> Refused {
+    Refused::Full {
+        used: used.all(),
+        limit: room.plan().get(),
+    }
 }
 
 fn new_id() -> UploadId {

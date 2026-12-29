@@ -167,7 +167,7 @@ impl Client {
         history: &H,
     ) -> Result<Moved, NotDone> {
         let beside = Beside {
-            space: base.space,
+            space: base.space(),
             restore,
             history,
         };
@@ -770,7 +770,7 @@ fn after_lost(lost: Lost, why: NotDone) -> NotDone {
 /// The head of an answer. The hash that the node names has to be that of the bytes that it sent.
 fn shown(head: HeadNow, body: Vec<u8>) -> Result<Shown, NotDone> {
     let (number, hash, restores) = match head {
-        HeadNow::Never => return Ok(Shown::Nothing),
+        HeadNow::Never { restores } => return Ok(Shown::Nothing { restores }),
         HeadNow::At {
             number,
             hash,

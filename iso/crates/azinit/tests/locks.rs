@@ -201,6 +201,7 @@ mod linux {
             std::fs::read_dir(files::LOGSHIP_DIR),
         );
         let log = Path::new(DISK).join(DISK_DIR);
+        refused("the log, read", std::fs::read(log.join("line")));
         refused(
             "the log, moved",
             std::fs::rename(&log, object().with_extension("log")),

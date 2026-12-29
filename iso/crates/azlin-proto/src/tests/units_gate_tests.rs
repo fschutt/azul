@@ -632,7 +632,7 @@ fn crates_dir() -> std::path::PathBuf {
 /// Where the gate reads: every file the crates in [`SCANNED`] compile, outside their tests (the
 /// shared gate of `crate::pins::gate`: a file it cannot read, or one no build compiles, fails it),
 /// each crate with the least number of files it holds.
-const ROOTS: [Root; 6] = [
+const ROOTS: [Root; 5] = [
     Root {
         dir: "iso/crates/azlin-proto/src",
         min_files: 60,

@@ -5,6 +5,7 @@
 
 use azlin_content::pack::HARD_MAX;
 use azlin_links as links;
+use azlin_merkle::{MAX_LEAVES, MAX_PROOF_HASHES};
 use azlin_sync_node::{HEAD_MAX, HISTORY_PAGE_MAX, READ_PAGE_BYTES, READ_PAGE_MAX, RECORD_MAX};
 
 const KIB: u32 = 1024;
@@ -16,6 +17,15 @@ pub const OBJECT_MOST: u32 = HARD_MAX.get();
 /// The most bytes of the answer to `object_get` for a restore: the signed record, which is the root of a tree, and the rows of the space that was asked
 /// for with their proofs.
 pub const RESTORE_MOST: u32 = 64 * KIB;
+/// The most keys that sign one restore. One that signs the map is enough for a device. A new map key signs the newest restore again, so there are two
+/// for a time.
+pub const RESTORE_SIGNERS_MOST: u32 = 4;
+/// The most rows of a restore that belong to one space: its chain, its log, and the team log of the account for a member.
+pub const RESTORED_ROWS_MOST: u32 = 3;
+/// The most rows of a restore.
+pub const TREE_ROWS_MOST: u64 = MAX_LEAVES.0;
+/// The most hashes in the proof of one row.
+pub const TREE_PATH_MOST: u32 = MAX_PROOF_HASHES as u32;
 
 /// The most names in one `delete`, and the most entries in one answer to `object_list`.
 pub const NAMES_MOST: u32 = 1000;

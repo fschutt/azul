@@ -1803,7 +1803,7 @@ pub async fn liveness_loop(node: Arc<Node>) {
     let mut first = true;
     loop {
         if !first {
-            tokio::time::sleep(Duration::from_secs(super::Intervals::as_built().liveness)).await;
+            tokio::time::sleep(Duration::from_secs(node.intervals().liveness)).await;
         }
         first = false;
         liveness_turn(&*node, &mut turns, now()).await;

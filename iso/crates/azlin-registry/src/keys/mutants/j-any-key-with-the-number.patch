@@ -1,0 +1,16 @@
+# row: W1S9F-j-any-key-with-the-number
+# why: a key that somebody certified outside the registry counts under a number in use
+# killers: azlin-registry:a_certificate_made_outside_the_registry_opens_nothing
+diff --git a/iso/crates/azlin-registry/src/keys/standing.rs b/iso/crates/azlin-registry/src/keys/standing.rs
+--- a/iso/crates/azlin-registry/src/keys/standing.rs
++++ b/iso/crates/azlin-registry/src/keys/standing.rs
+@@ -121,9 +121,6 @@
+     let Some(row) = page.first().filter(|row| KeyEpochKey::of(row) == wanted) else {
+         return Ok(KeyStanding::Unknown);
+     };
+-    if row.public.id() != *key {
+-        return Ok(KeyStanding::AnotherKey);
+-    }
+     let seen = pins.pin(KeyKind::Credential);
+     let still_counts = match row.state {
+         KeyState::Retired => return Ok(KeyStanding::Ended),

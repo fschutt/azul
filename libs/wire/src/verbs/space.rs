@@ -2,17 +2,18 @@
 //! `restore_as_of`, `retention_set`.
 
 use azlin_contract::native::Verb;
-use azlin_regbase::{DeviceId, Domain, LeaderTime, SpaceId};
-use azlin_seams::{Epoch, RestoreEpoch};
+use azlin_regbase::{DeviceId, LeaderTime, SpaceId};
+use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 
 use crate::{
+    bad::Bad,
     body::BodyLength,
     head::Header,
     ids::{HeadHash, HeadNumber},
     limits::{HEADS_MOST, HEAD_MOST},
     question::{Answer, Ask},
-    values::{HeadBytes, HeadCount, List, Setting, Signatures},
-    verbs::data::Rest,
+    values::{HeadBytes, HeadCount, List, Setting},
+    verbs::data::{Rest, RestoredRow, SignedRestore, Survived},
 };
 
 // ---- head_get ----
@@ -37,13 +38,20 @@ header! {
 
 choice! {
     /// The head as the node has it.
+    ///
+    /// `restores` counts for this space and not for the storage: it is the number of the newest restore whose signed record has a row for the space, and
+    /// 0 when there is none. Example: the storage was brought back from a copy once. A space that was in the copy says 1. A space that somebody made
+    /// afterwards says 0, because no signed record knows it, and its devices would wait for ever for a row that cannot exist.
+    ///
+    /// The number is only the server's word: a device that reads a higher one than it remembers asks for the signed record,
+    /// [`crate::verbs::Wanted::Restore`].
     #[derive(Copy)]
     HeadNow {
-        /// Nobody has written one yet.
-        1 Never,
+        /// There is no head: nobody has written one yet, or the space was still empty in the copy that a restore brought back. Then `restores` is higher
+        /// than before, and a device that knew files here learns from the record why they are gone.
+        1 Never { restores: RestoreEpoch },
         /// The body is the head, a reference to the newest entry of the space's log, and `hash` is `azlin_sync_node::HeadValue::hash` of it. What is
-        /// signed stands in the log and not here. `restores` says how often the metadata was brought back from a copy. It is only the server's word:
-        /// a device that reads a higher number than before asks for the signed record, [`crate::verbs::Wanted::Restore`].
+        /// signed stands in the log and not here.
         2 At { number: HeadNumber, hash: HeadHash, restores: RestoreEpoch },
     }
 }
@@ -52,7 +60,7 @@ impl HeadNow {
     /// The body that goes with it: the head, when there is one.
     pub const fn body(&self) -> BodyLength {
         match self {
-            HeadNow::Never => BodyLength::None,
+            HeadNow::Never { .. } => BodyLength::None,
             HeadNow::At { .. } => BodyLength::UpTo(HEAD_MOST),
         }
     }
@@ -114,6 +122,7 @@ header! {
     HeadCasAnswer {
         1 must number: HeadNumber,
         2 must hash: HeadHash,
+        /// The newest restore of this space, as in [`HeadNow`].
         3 must restores: RestoreEpoch,
         4 must time: LeaderTime,
     }
@@ -176,6 +185,7 @@ header! {
         1 must number: HeadNumber,
         2 must time: LeaderTime,
         3 must writer: Writer,
+        /// The newest restore of this space when the head was written, as in [`HeadNow`].
         4 must restores: RestoreEpoch,
         /// Until when a lock keeps it.
         5 must locked: Setting<LeaderTime>,
@@ -208,45 +218,93 @@ impl Answer for HeadHistoryAnswer {
 
 // ---- restore_as_of ----
 
-/// What is signed in front of the bytes of a [`RestoreOrder`].
-pub const RESTORE_ORDER_V1: Domain = Domain::new("azlin-restore-order-v1");
-
-header! {
-    /// Brings back what a space was at a time. Only the operator can order this. The bytes of the order, as [`Header::encode`] writes them, are what the
-    /// key signs that signs the map of the cluster, under [`RESTORE_ORDER_V1`].
-    RestoreOrder {
-        1 must space: SpaceId,
-        2 must to: LeaderTime,
-        /// The head that is there now. The order counts only while it still is, otherwise the answer is `conflict`. So nobody can use an old order a
-        /// second time.
-        3 must head: Expected,
+choice! {
+    /// What the operator wants with the record that he sends.
+    #[derive(Copy)]
+    Restoring {
+        /// The files of the space are to be again what they were with the head `from`. `now` and `hash` are the head that is there.
+        1 SetBack { now: HeadNumber, hash: HeadHash, from: HeadNumber },
+        /// The storage has this record already, and it brings the signature of a newer map key: a device believes only keys that sign the map now.
+        /// This is also the way for the record of a whole storage; the question names any space that has a row in it.
+        2 SignAgain,
     }
 }
 
 header! {
-    /// Restores a space as it was at a time. The files of today are not lost: the space gets a new head with the old value, and the heads between stay
-    /// in the history. The devices take the new head only with the signed record of the restore ([`crate::verbs::Wanted::Restore`]).
+    /// Sets the files of a space back to those of a former head. Only the operator can do this: the body is the signed record of the restore, a
+    /// [`SignedRestore`], and the devices take the new head only with it. The files of today are not lost, their heads stay in the history.
+    ///
+    /// Example: the files of a space are to be again what they were on Thursday, with the head 4. `azctl` reads the entry that this head names out of
+    /// `head_history`, makes a restore with the next number and the one row "the log of this space ends with that entry", and signs it with the key that
+    /// signs the map.
+    ///
+    /// The node takes only signatures of keys that sign the map now, anything else is `bad_request`. Then it looks whether it has the record:
+    ///
+    /// - It has it, and it says the same ([`SignedRestore::says_the_same`]). Nothing moves. The node keeps the signatures that it does not have yet;
+    ///   when there are [`crate::limits::RESTORE_SIGNERS_MOST`] already, those of keys that count no longer make room. The answer is that of the first
+    ///   time, so `azctl` simply asks again when an answer was lost.
+    /// - It has another one with this number, or the number is not the next one of all restores of the storage: `conflict` with
+    ///   [`crate::refuse::Lost::Restore`]. So nobody can use an old record a second time.
+    /// - The number is the next one. Before anything changes, the head that is there is `now` (otherwise `conflict` with
+    ///   [`crate::refuse::Lost::Head`]), the head `from` is still kept (otherwise `not_found` with [`crate::refuse::Missing::Head`]), and the row is
+    ///   the entry that this head names (otherwise `bad_request`). For [`Restoring::SignAgain`] there is nothing to do with a new record: it is
+    ///   `not_found` with [`crate::refuse::Missing::Restore`].
+    ///
+    /// The new head of this space has the number of the record in `restores`, and no other head changes. The signed head of a chain does not take the
+    /// number either, because the record has no row for one: the list of the members never goes back with this verb. Otherwise somebody who was
+    /// removed would be a member again.
     ///
     /// An owner who wants yesterday's files back does not need this. His device reads the old value with `head_history` and writes an ordinary new
     /// head.
     RestoreAsOf {
-        1 must order: RestoreOrder,
-        2 must signatures: Signatures,
+        1 must space: SpaceId,
+        2 must what: Restoring,
+    }
+}
+
+/// The last entry of the log of a space after a restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestoredEntry {
+    pub number: HeadNumber,
+    /// The hash of the opened entry, not the one in a head.
+    pub hash: Hash48,
+}
+
+impl RestoreAsOf {
+    /// The entry with which the log of the space is to end, out of the body of a [`Restoring::SetBack`]. `azctl` looks here before it sends the
+    /// question, and the node before it changes anything; the node compares the entry with the one that the head `from` names.
+    ///
+    /// # Errors
+    ///
+    /// [`Bad::NotAllowed`] for a record that has more than this one row, or another one: one of a chain, of another space, or of an empty log.
+    pub fn entry(&self, record: &SignedRestore) -> Result<RestoredEntry, Bad> {
+        let one_row = record.rows.get() == 1;
+        match record.shown.as_slice() {
+            [RestoredRow {
+                row:
+                    Survived::SpaceLog {
+                        space,
+                        number,
+                        hash,
+                    },
+                ..
+            }] if one_row && *space == self.space => Ok(RestoredEntry {
+                number: *number,
+                hash: *hash,
+            }),
+            _ => Err(Bad::NotAllowed { field: "shown" }),
+        }
     }
 }
 
 choice! {
-    /// What became of a restore.
+    /// What the node did with the record, now or when it came the first time.
     #[derive(Copy)]
     Restored {
-        /// The space has a new head, with the value of the head `from`.
-        1 Now { number: HeadNumber, hash: HeadHash, from: HeadNumber, restores: RestoreEpoch, time: LeaderTime },
-        /// The space had no head at that time.
-        2 BeforeTheFirst { first: LeaderTime },
-        /// The heads of that time were deleted. The oldest one that is there is of this time.
-        3 TooLongAgo { oldest: LeaderTime },
-        /// Nobody has written a head yet.
-        4 NoHead,
+        /// The space has this head since then. Its value is that of the head `from`.
+        1 SetBack { number: HeadNumber, hash: HeadHash, time: LeaderTime },
+        /// The record has the new signatures.
+        2 Signed,
     }
 }
 
@@ -259,6 +317,19 @@ header! {
 impl Ask for RestoreAsOf {
     const VERB: Verb = Verb::RestoreAsOf;
     type Answer = RestoreAsOfAnswer;
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(SignedRestore::MOST)
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        match self.what {
+            Restoring::SetBack { now, from, .. } if from >= now => {
+                Err(Bad::NotAllowed { field: "from" })
+            }
+            Restoring::SetBack { .. } | Restoring::SignAgain => Ok(()),
+        }
+    }
 }
 
 impl Answer for RestoreAsOfAnswer {}

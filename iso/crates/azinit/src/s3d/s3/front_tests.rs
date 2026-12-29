@@ -203,7 +203,7 @@ async fn testround29_a_refusal_before_the_body_is_read_by_the_client_not_reset()
 /// old test; the listeners serve with `service_config()`.
 #[tokio::test]
 async fn b6_ts9_a_put_that_declares_more_than_5_gib_is_refused_before_the_store() {
-    let (svc, seen) = front(crate::s3d::service_config());
+    let (svc, seen) = front(crate::s3d::service_config(crate::s3d::BUILD));
     let date = now_amz();
     let mut big = signed("PUT", "/drive-a/big", &[], &[], b"x", &date);
     big.headers_mut().insert(

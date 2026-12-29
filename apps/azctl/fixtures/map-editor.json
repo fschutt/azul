@@ -382,7 +382,12 @@
    "name": "ams1-s2",
    "dc": "ams1",
    "disks": 6,
-   "bytes": 96000000000000
+   "ready": 0,
+   "bytes": 96000000000000,
+   "key": "dGhlIG1hZGUgdXAga2V5IG9mIGFtczEtczIgLi4uLi4=",
+   "link": "5b0c6e0f9a417d22",
+   "address": "10.0.0.2:9001",
+   "apps": "203.0.113.12:12611"
   },
   {
    "change": "disk_share",

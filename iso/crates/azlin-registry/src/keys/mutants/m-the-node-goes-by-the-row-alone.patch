@@ -1,0 +1,15 @@
+# row: W1S9F-m-the-node-goes-by-the-row-alone
+# why: a node lets in what a revoked key signed, once the registry was set back
+# killers: azlin-registry:after_a_set_back_no_node_accepts_what_an_ended_key_signs
+diff --git a/iso/crates/azlin-registry/src/keys/standing.rs b/iso/crates/azlin-registry/src/keys/standing.rs
+--- a/iso/crates/azlin-registry/src/keys/standing.rs
++++ b/iso/crates/azlin-registry/src/keys/standing.rs
+@@ -132,7 +132,7 @@
+         KeyState::Active | KeyState::Previous if now >= row.not_after => {
+             return Ok(KeyStanding::Ended)
+         }
+-        KeyState::Active => seen.may_sign(epoch),
++        KeyState::Active => true,
+         // The key before the active one does not sign, so its own number says less. It counts only when the
+         // whole table is of today; that is a second read, in the 12 hours after a change of keys.
+         KeyState::Previous => pins.counts(epoch) && !KeyRows::read(view, group)?.older_than(seen),

@@ -1,0 +1,18 @@
+# row: W1S9F-a-identity-not-in-the-map
+# why: an identity key that the map does not name is taken
+# killers: azlin-registry:s9f_01_the_identity_key_must_be_the_one_the_map_names
+diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
+--- a/iso/crates/azlin-registry/src/keys/custody.rs
++++ b/iso/crates/azlin-registry/src/keys/custody.rs
+@@ -421,10 +421,7 @@
+         });
+     }
+     let key = public.id();
+-    let named = anchors
+-        .identity_at(ctx.group, ctx.now)
+-        .into_iter()
+-        .find(|window| window.id() == key);
++    let named = anchors.identity_at(ctx.group, ctx.now).into_iter().next();
+     let Some(window) = named else {
+         return Ok(refused(KeyRefusal::IdentityNotInMap));
+     };

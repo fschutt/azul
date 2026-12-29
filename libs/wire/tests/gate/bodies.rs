@@ -1,22 +1,24 @@
 //! What a header says about the body behind it, and a body of many documents.
 
 use azlin_contract::native::{RequestPrefix, Verb};
+use azlin_regbase::{LeaderTime, RegionId, SpaceId};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
     body::BodyLength,
     frame::{frame, room, FRAME_PREFIX_BYTES},
     head::Header,
-    ids::{HeadNumber, RecordNumber},
+    ids::{HeadNumber, RecordNumber, TreeHash},
     limits::{HEAD_MOST, RECORDS_BODY_MOST, REFRESH_ANSWER_MOST},
     question::{Answer, Ask, Question},
     refuse::{Conflict, Forbidden, Lost, Refusal, WhyForbidden},
-    values::{Seconds, Setting, Switch},
+    values::{List, Seconds, Setting, Switch, TreeRows},
     verbs::*,
 };
 
 use crate::{
     memory::taken_by,
-    samples::{head_now, questions, space},
+    samples::{head_hash, head_now, heads::set_back, questions, space},
 };
 
 /// A row of two documents as it lies in a stream, and what a reader makes of it.
@@ -163,7 +165,9 @@ fn a_refusal_has_the_body_that_the_client_needs_next() {
     );
     assert_eq!(
         conflict(Lost::Head {
-            head: HeadNow::Never
+            head: HeadNow::Never {
+                restores: RestoreEpoch::ZERO,
+            }
         }),
         BodyLength::None
     );
@@ -223,20 +227,130 @@ fn a_setting_without_a_value_is_said() {
 /// An order says which head is there. When it changes nothing any more, somebody who kept it cannot use it a second time.
 #[test]
 fn an_order_is_signed_with_the_head_that_it_replaces() {
-    let order = |number| RestoreOrder {
+    let order = |number| PromoteOrder {
         space: space(),
-        to: azlin_regbase::LeaderTime::from_secs(1),
+        home: RegionId::new(1),
+        to: RegionId::new(2),
         head: Expected::Head {
             number: HeadNumber::new(number).unwrap(),
-            hash: crate::samples::head_hash(),
+            hash: head_hash(),
         },
+        by: OrderedBy::Operator,
     };
     assert_ne!(order(6).encode().unwrap(), order(7).encode().unwrap());
-    assert_ne!(
-        RESTORE_ORDER_V1, PROMOTE_ORDER_V1,
-        "one signature is not good for both"
+    assert!(PROMOTE_ORDER_V1.is_wellformed());
+}
+
+/// Somebody who was removed is no member again after a restore of one space: the record cannot say anything about the list of the members.
+#[test]
+fn a_restore_of_one_space_has_the_row_of_its_log_and_no_other() {
+    let hash = Hash48::from_bytes([0x57; 48]);
+    let number = |number| HeadNumber::new(number).unwrap();
+    let set_back_to = |from| RestoreAsOf {
+        space: space(),
+        what: Restoring::SetBack {
+            now: number(6),
+            hash: head_hash(),
+            from: number(from),
+        },
+    };
+    let ask = set_back_to(4);
+    let good = set_back();
+    assert_eq!(
+        ask.entry(&good),
+        Ok(RestoredEntry {
+            number: number(4),
+            hash
+        })
     );
-    assert!(RESTORE_ORDER_V1.is_wellformed() && PROMOTE_ORDER_V1.is_wellformed());
+
+    let with = |rows, shown: Vec<Survived>| SignedRestore {
+        rows: TreeRows::new(rows).unwrap(),
+        shown: List::new(
+            shown
+                .into_iter()
+                .map(|row| RestoredRow {
+                    row,
+                    ..good.shown.as_slice()[0].clone()
+                })
+                .collect(),
+        )
+        .unwrap(),
+        ..good.clone()
+    };
+    let log = |space| Survived::SpaceLog {
+        space,
+        number: number(4),
+        hash,
+    };
+    let members = Survived::SpaceChain {
+        space: space(),
+        seq: ChainSeq::new(2),
+        hash,
+    };
+    for (what, record) in [
+        ("no row", with(1, vec![])),
+        ("the members", with(1, vec![members])),
+        (
+            "the members beside it",
+            with(2, vec![members, log(space())]),
+        ),
+        ("a row that is not shown", with(2, vec![log(space())])),
+        (
+            "an empty log",
+            with(1, vec![Survived::EmptyLog { space: space() }]),
+        ),
+        (
+            "another space",
+            with(1, vec![log(SpaceId::from_bytes([9; 16]))]),
+        ),
+    ] {
+        assert_eq!(
+            ask.entry(&record),
+            Err(Bad::NotAllowed { field: "shown" }),
+            "{what}"
+        );
+    }
+    assert_eq!(Ask::check(&ask), Ok(()));
+    assert_eq!(
+        Ask::check(&set_back_to(6)),
+        Err(Bad::NotAllowed { field: "from" }),
+        "the head that is there is no former one"
+    );
+}
+
+/// A record that comes again with the signature of a newer key is the same one. One with another root under the same number is not.
+#[test]
+fn a_record_is_the_same_whoever_signed_it() {
+    let first = set_back();
+    let mut again = first.clone();
+    again.signed = List::new(vec![RestoreSigned {
+        key: Hash48::from_bytes([0x59; 48]),
+        ..first.signed.as_slice()[0].clone()
+    }])
+    .unwrap();
+    again.shown = List::new(vec![]).unwrap();
+    assert!(first.says_the_same(&again));
+    for other in [
+        SignedRestore {
+            root: TreeHash::from_bytes([0x51; 48]),
+            ..first.clone()
+        },
+        SignedRestore {
+            rows: TreeRows::new(2).unwrap(),
+            ..first.clone()
+        },
+        SignedRestore {
+            time: LeaderTime::from_secs(1),
+            ..first.clone()
+        },
+        SignedRestore {
+            number: RestoreEpoch::new(3),
+            ..first.clone()
+        },
+    ] {
+        assert!(!first.says_the_same(&other), "{other:?}");
+    }
 }
 
 /// The bytes for a pack start behind the header, so the two are never mixed up: the prefix says where the header ends.

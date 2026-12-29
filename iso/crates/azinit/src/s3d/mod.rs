@@ -91,7 +91,21 @@ pub enum BuildKind {
     Dev,
 }
 
-/// This binary's [`BuildKind`].
+impl BuildKind {
+    /// Whether this is [`BuildKind::Dev`]. Only a dev node trusts a token-master generation on first
+    /// use, takes node.toml's `[dev]`, and has the test hooks.
+    #[must_use]
+    pub const fn is_dev(self) -> bool {
+        match self {
+            BuildKind::Release => false,
+            BuildKind::Dev => true,
+        }
+    }
+}
+
+/// This binary's [`BuildKind`]. init, and every other part that is never a node, goes by it. A node goes
+/// by [`Node::kind`]: the shipped program also starts the nodes of a test cluster on the operator's own
+/// computer, and those run as [`BuildKind::Dev`].
 pub const BUILD: BuildKind = if cfg!(feature = "dev") {
     BuildKind::Dev
 } else {
@@ -159,50 +173,15 @@ impl Intervals {
             },
         }
     }
-
-    /// This process's intervals ([`kind`]).
-    #[must_use]
-    pub fn as_built() -> Self {
-        Self::of(kind())
-    }
 }
 
-/// Set once, by [`begin_local`], before the node starts: this process is a node of the local test
-/// cluster. Nothing else sets it, so a program that links this crate for its other parts (AzCtl)
-/// stays a release build in its own process.
-#[cfg(feature = "local")]
-static LOCAL_NODE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-
-/// What this process runs as: [`BUILD`], and in a node of the local test cluster ([`begin_local`])
-/// [`BuildKind::Dev`].
-#[must_use]
-pub fn kind() -> BuildKind {
-    #[cfg(feature = "local")]
-    if LOCAL_NODE.get().is_some() {
-        return BuildKind::Dev;
-    }
-    BUILD
-}
-
-/// Whether this process runs as a [`BuildKind::Dev`] node ([`kind`]). Only such a one trusts a token-master generation
-/// on first use; a release image never does.
-pub fn dev_build() -> bool {
-    matches!(kind(), BuildKind::Dev)
-}
-
-/// The node.toml this node's settings come from, for `/admin/status` `node_toml`: the security suite
-/// checks that it is one the guest cannot change (ARCH27 K9-3: it read a field nothing wrote).
-pub static NODE_TOML_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// The control URL a node uses, for s3d and for init's log shipping alike: the compiled-in one, or
-/// in a dev build ([`dev_build`]) node.toml's `control_url` first.
-pub fn control_url(configured: Option<&str>) -> Option<String> {
-    if dev_build() {
-        configured
-            .map(String::from)
-            .or_else(|| CONTROL_URL.map(String::from))
-    } else {
-        CONTROL_URL.map(String::from)
+/// The control URL a node of `kind` uses, for s3d and for init's log shipping alike: the compiled-in
+/// one, or in a dev build node.toml's `control_url` first.
+pub fn control_url(kind: BuildKind, configured: Option<&str>) -> Option<String> {
+    let built_in = CONTROL_URL.map(String::from);
+    match kind {
+        BuildKind::Dev => configured.map(String::from).or(built_in),
+        BuildKind::Release => built_in,
     }
 }
 
@@ -331,9 +310,9 @@ pub(crate) fn mark_layout(layout: Option<Layout>) -> Result<Layout, ProposeError
 /// The overrides of production a node runs with (ARCH28 RF29, REVIEW28 X-AR4-10): the ids of the
 /// rows of [`azlin_proto::shape::OVERRIDES`] its node.toml (as this build keeps it) and its flags
 /// (`flags`, from [`Args::shape_flags`]) set, and `intervals-dev` when the loop
-/// intervals are a dev build's: a node that is not in production shape says so, instead of every
-/// result of a suite resting on a shape nobody recorded.
-pub fn node_shape(cfg: &NodeToml, flags: &[String]) -> Vec<String> {
+/// intervals of its `kind` are a dev build's: a node that is not in production shape says so, instead
+/// of every result of a suite resting on a shape nobody recorded.
+pub fn node_shape(kind: BuildKind, cfg: &NodeToml, flags: &[String]) -> Vec<String> {
     let probe = azlin_proto::shape::Probe {
         node: cfg,
         args: flags,
@@ -342,7 +321,7 @@ pub fn node_shape(cfg: &NodeToml, flags: &[String]) -> Vec<String> {
         .into_iter()
         .map(|o| o.id.to_string())
         .collect();
-    if Intervals::as_built() != Intervals::of(BuildKind::Release) {
+    if Intervals::of(kind) != Intervals::of(BuildKind::Release) {
         ids.push("intervals-dev".to_string());
     }
     ids
@@ -352,6 +331,9 @@ pub fn node_shape(cfg: &NodeToml, flags: &[String]) -> Vec<String> {
 pub struct Node {
     /// node.toml as s3d read it at start (its `[dev]` part only in a dev build).
     pub cfg: NodeToml,
+    /// Where [`Node::cfg`] comes from, for `/admin/status` `node_toml`: the security suite checks that it
+    /// is a file the guest cannot change (ARCH27 K9-3).
+    pub node_toml: PathBuf,
     /// The admin token, rotated through `/admin/admin-token`.
     pub admin: admin::AdminToken,
     /// This node's id: the key of its `nodes` row, and its Raft id.
@@ -478,6 +460,18 @@ impl Node {
             .expect("node is set up through Arc")
     }
 
+    /// What this node runs as: [`BUILD`], and [`BuildKind::Dev`] in the local test cluster ([`begin_local`]).
+    #[must_use]
+    pub fn kind(&self) -> BuildKind {
+        self.control.kind()
+    }
+
+    /// How often this node does its regular work.
+    #[must_use]
+    pub fn intervals(&self) -> Intervals {
+        Intervals::of(self.kind())
+    }
+
     pub fn layout(&self) -> Layout {
         let (k, m) = self.control.get().layout();
         Layout::new(k, m)
@@ -579,13 +573,14 @@ impl Node {
     /// them by the same rule ([`azlin_proto::usage::UsageProof::counted_against`]); the leader's
     /// stamp takes the parts outside `held` off the quota ([`seal_entry`]).
     pub async fn quota_count(&self, bucket: &str) -> Result<u64, ReadFailed> {
+        Ok(self.quota_used(bucket).await?.all())
+    }
+
+    /// [`Self::quota_count`] in its two parts: what the leader compares with a line, and what it takes off
+    /// the quota to make that line.
+    pub async fn quota_used(&self, bucket: &str) -> Result<native::room::Used, ReadFailed> {
         let (b, st) = (bucket.to_string(), self.control.get());
-        self.sm
-            .read(move |db| {
-                let held = held_in(db, &st.snap, &b)?;
-                Ok(held.saturating_add(retained_over_in(db, &st.snap, &b)?))
-            })
-            .await
+        self.sm.read(move |db| used_in(db, &st.snap, &b)).await
     }
 
     /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
@@ -1661,6 +1656,9 @@ pub struct Args {
     /// `--release`: the version this node reports instead of the program's own. The keeper of the local
     /// environment starts a node with it after an update ([`upgrade::NEXT_RELEASE`]).
     pub release: Option<String>,
+    /// What the node runs as: [`BUILD`] under init, and [`BuildKind::Dev`] in a node of the local test
+    /// cluster ([`begin_local`]). No other crate can write this field, so none makes a dev node of its own.
+    pub(crate) kind: BuildKind,
 }
 
 impl Args {
@@ -1686,10 +1684,10 @@ impl Args {
 #[cfg(any(test, feature = "local"))]
 const TEST_FLAGS: [&str; 3] = ["--fast-raft", "--max-volume-bytes", "--release"];
 
-/// The command line as this process takes it ([`kind`]).
+/// The command line as this build takes it ([`BUILD`]).
 #[cfg(test)]
 pub(crate) fn parse_args(args: &[String]) -> anyhow::Result<Args> {
-    parse_args_for(args, kind())
+    parse_args_for(args, BUILD)
 }
 
 /// The command line as a build of `kind` takes it: a release build refuses [`TEST_FLAGS`] by name
@@ -1703,6 +1701,7 @@ fn parse_args_for(args: &[String], kind: BuildKind) -> anyhow::Result<Args> {
         fast_raft: false,
         max_volume_bytes: store::DEFAULT_MAX_VOLUME,
         release: None,
+        kind,
     };
     let mut i = 0;
     while let Some(arg) = args.get(i) {
@@ -1860,7 +1859,7 @@ fn read_local(args: &[String], which: LocalNodes) -> anyhow::Result<(Args, NodeT
 /// The start of a node of the local test cluster, in a process of its own: what `azctl dev up`
 /// starts. It does what init and `init::locks::begin` do for a node of the image: the settings, the
 /// sockets, and on Linux the locks. Call it in the first lines of `main`, with one thread, before the
-/// runtime. The whole process then runs as a [`BuildKind::Dev`] node.
+/// runtime. The node then runs as [`BuildKind::Dev`].
 ///
 /// # Errors
 /// What [`read_local`] refuses, a port that is not free, and a lock that does not close
@@ -1888,7 +1887,6 @@ pub fn begin_local(args: &[String], which: LocalNodes) -> anyhow::Result<LocalNo
     let locks = crate::init::locks::close_local(&cfg, &local_folders(&a, &cfg)?)?;
     #[cfg(not(target_os = "linux"))]
     let locks = crate::contract::started::Locks::NotOnThisSystem;
-    let _ = LOCAL_NODE.set(());
     Ok(LocalNode {
         args: a,
         started: Started {
@@ -1944,6 +1942,7 @@ pub async fn main(started: Started<StoreSettings>) -> anyhow::Result<i32> {
         fast_raft: false,
         max_volume_bytes: store::DEFAULT_MAX_VOLUME,
         release: None,
+        kind: BUILD,
     };
     main_with(a, started).await
 }
@@ -1959,11 +1958,10 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     } = started;
     // A release build takes none of `[dev]`: no extra release keys, no short
     // retention, overlap or intervals, no clock offset
-    let (knobs, dropped) = dev_knobs_as_built(std::mem::take(&mut cfg.dev));
+    let (knobs, dropped) = dev_knobs(std::mem::take(&mut cfg.dev), a.kind);
     cfg.dev = knobs;
     // where this node runs, decided once from the knobs this build kept, before anything asks
     platform::Platform::decide(platform::Platform::of(&init, cfg.dev.virtual_disks));
-    let _ = NODE_TOML_PATH.set(a.node_toml.display().to_string());
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(
         &format!("[{name}] "),
@@ -2264,12 +2262,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         .dev
         .release_override
         .clone()
-        .or_else(|| a.release.clone().filter(|_| dev_build()))
+        .or_else(|| a.release.clone().filter(|_| a.kind.is_dev()))
         .unwrap_or_else(|| azlin_proto::version().to_string());
 
     // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
     // counts in dev builds and in test builds without a compiled-in URL (the VM suites)
-    let control_url = control_url(cfg.control_url.as_deref());
+    let control_url = control_url(a.kind, cfg.control_url.as_deref());
     if let Some(n) = cfg.dev.read_slots {
         s3::limits::set_read_slots(n);
     }
@@ -2304,6 +2302,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let anchors = trust_anchors(&cfg.master_keys);
     let pins = Some(home.file(state::StateFile::MasterPins));
     let overlap = generation_overlap(
+        a.kind,
         cfg.dev
             .generation_overlap_secs
             .map(azlin_proto::units::Secs::to_i64),
@@ -2317,11 +2316,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         max_age,
     )
     .with_trust(anchors, pins, overlap)
-    .allow_tofu_as_built()
+    .of_kind(a.kind)
     .with_map(Arc::new(map::MapState::load(
         &cfg.map.cluster,
         cfg.map.root,
-        kind(),
+        a.kind,
         Some(home.dir().to_path_buf()),
     )));
     // K5-6: a state file that exists but does not read is never taken as empty (forgotten
@@ -2489,6 +2488,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         admin_hash,
         cfg.admin_token_set_at,
         admin_token_lifetime(
+            a.kind,
             cfg.dev
                 .admin_token_lifetime_secs
                 .map(azlin_proto::units::Secs::to_i64),
@@ -2582,8 +2582,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         memory: budget,
         cache,
         pressure: memory::pressure::Guard::new(budget.available_floor),
-        shape: node_shape(&cfg, &a.shape_flags()),
+        shape: node_shape(a.kind, &cfg, &a.shape_flags()),
         cfg,
+        node_toml: a.node_toml,
     });
     let _ = node.me.set(Arc::downgrade(&node));
     node.repair
@@ -2725,15 +2726,10 @@ fn trust_anchors(keys: &[String]) -> Vec<azlin_proto::master::Pin> {
     anchors
 }
 
-/// [`dev_knobs`] for this build ([`BUILD`]): what `run` takes from node.toml's `[dev]`.
-pub fn dev_knobs_as_built(dev: Dev) -> (Dev, bool) {
-    dev_knobs(dev, dev_build())
-}
-
-/// node.toml's `[dev]` as this build takes it: a dev build ([`dev_build`]) all of it, a release
-/// build none of it. `true` when something was dropped (to log).
-pub fn dev_knobs(dev: Dev, dev_build: bool) -> (Dev, bool) {
-    if dev_build || dev == Dev::default() {
+/// node.toml's `[dev]` as a node of `kind` takes it: a dev build all of it, a release build none of
+/// it. `true` when something was dropped (to log).
+pub fn dev_knobs(dev: Dev, kind: BuildKind) -> (Dev, bool) {
+    if kind.is_dev() || dev == Dev::default() {
         return (dev, false);
     }
     (Dev::default(), true)
@@ -2741,10 +2737,10 @@ pub fn dev_knobs(dev: Dev, dev_build: bool) -> (Dev, bool) {
 
 /// The overlap of token-master generations: node.toml's `[dev]` setting (the tests shorten it),
 /// never below the default in a release build.
-fn generation_overlap(configured: Option<i64>) -> i64 {
+fn generation_overlap(kind: BuildKind, configured: Option<i64>) -> i64 {
     let default = azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64();
     match configured {
-        Some(secs) if dev_build() => secs.max(0),
+        Some(secs) if kind.is_dev() => secs.max(0),
         Some(secs) => secs.max(default),
         None => default,
     }
@@ -2974,8 +2970,8 @@ fn raise_floor_from(floor: &mut release_floor::Floor, path: &std::path::Path, di
 
 /// How long an admin token lives: [`azlin_proto::admin_token::LIFETIME_SECS`]; a dev build's
 /// node.toml `[dev] admin_token_lifetime_secs` shortens it (not below the minimum).
-fn admin_token_lifetime(dev: Option<i64>) -> i64 {
-    match dev.filter(|_| dev_build()) {
+fn admin_token_lifetime(kind: BuildKind, dev: Option<i64>) -> i64 {
+    match dev.filter(|_| kind.is_dev()) {
         Some(secs) => secs.max(azlin_proto::admin_token::MIN_LIFETIME_SECS.to_i64()),
         None => azlin_proto::admin_token::LIFETIME_SECS.to_i64(),
     }
@@ -3269,7 +3265,7 @@ pub(crate) async fn destroy_input<S: DestroyInput>(input: &S) -> Result<S::State
 /// the voters only on rows it read again just now ([`destroy_input`]): a stale leader would revert
 /// a replace.
 async fn membership_loop(node: Arc<Node>) {
-    let every = Duration::from_secs(Intervals::as_built().membership);
+    let every = Duration::from_secs(node.intervals().membership);
     let mut waiting: Option<String> = None;
     loop {
         tokio::time::sleep(every).await;
@@ -3286,13 +3282,6 @@ async fn membership_loop(node: Arc<Node>) {
             continue;
         }
         let want = members_of(&node.control);
-        let have: BTreeMap<u64, BasicNode> = node
-            .raft
-            .metrics()
-            .membership_config
-            .nodes()
-            .map(|(id, n)| (*id, n.clone()))
-            .collect();
         if want.is_empty() {
             // A slot without a node: the voters stay as they are until the layout is full.
             let st = node.control.get();
@@ -3303,10 +3292,11 @@ async fn membership_loop(node: Arc<Node>) {
                 .iter()
                 .map(|n| format!("{} in slot {}", n.name, n.slot))
                 .collect();
+            let vote: std::collections::BTreeSet<u64> =
+                node.raft.metrics().membership_config.voter_ids().collect();
             let why = format!(
-                "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {:?}",
+                "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {vote:?}",
                 rows.join(", "),
-                have.keys().collect::<Vec<_>>()
             );
             if waiting.as_deref() != Some(why.as_str()) {
                 status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
@@ -3314,25 +3304,27 @@ async fn membership_loop(node: Arc<Node>) {
             }
             continue;
         }
-        waiting = None;
-        if want == have {
+        // a new server is a member before it votes, so the members alone do not say that it is done
+        if node.raft.is_made_of(&want) {
+            waiting = None;
             continue;
         }
-        let (from, to) = (
-            have.keys().copied().collect::<Vec<_>>(),
-            want.keys().copied().collect::<Vec<_>>(),
-        );
-        status::status_event(
-            azlin_proto::events::EventKind::Membership,
-            format!("changing the Raft voters {from:?} -> {to:?}"),
-        );
-        match node.raft.change_membership(want.clone()).await {
-            Ok(()) => status::status_event(
-                azlin_proto::events::EventKind::Membership,
-                format!("the Raft voters are {to:?}"),
-            ),
+        let to: Vec<u64> = want.keys().copied().collect();
+        match node.raft.change_membership(want).await {
+            Ok(()) => {
+                waiting = None;
+                status::status_event(
+                    azlin_proto::events::EventKind::Membership,
+                    format!("the Raft voters are {to:?}"),
+                );
+            }
             Err(e) => {
-                log::warn!(target: "azlin::membership", "changing the Raft voters {from:?} -> {to:?}: {e}")
+                // Said once for each reason and not in every round: a server that is being installed can take an hour.
+                let why = format!("the Raft voters do not become {to:?} yet: {e}");
+                if waiting.as_deref() != Some(why.as_str()) {
+                    status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
+                    waiting = Some(why);
+                }
             }
         }
     }
@@ -3407,9 +3399,9 @@ impl s3s::route::S3Route for HealthRoute {
 /// clock, so s3s's second check on the system clock must not refuse what the node's clock takes
 /// (CHAOSBLOCK28). A function of its own, so that the config the listeners serve with - the dev
 /// rewrite included - is what the tests of the body limits read (REVIEW28 B6-TS9).
-pub(crate) fn service_config() -> s3s::config::S3Config {
+pub(crate) fn service_config(kind: BuildKind) -> s3s::config::S3Config {
     let mut cfg = s3::s3_config();
-    if dev_build() {
+    if kind.is_dev() {
         cfg.presigned_url_max_skew_time_secs = 400 * 86_400;
     }
     cfg
@@ -3417,7 +3409,7 @@ pub(crate) fn service_config() -> s3s::config::S3Config {
 
 fn s3_service(node: &Arc<Node>) -> s3::Front {
     let mut b = s3s::service::S3ServiceBuilder::new(s3::AzlinS3 { node: node.clone() });
-    let config = s3s::config::StaticConfigProvider::new(Arc::new(service_config()));
+    let config = s3s::config::StaticConfigProvider::new(Arc::new(service_config(node.kind())));
     b.set_config(Arc::new(config));
     b.set_auth(s3::auth::Auth { node: node.clone() });
     b.set_access(s3::auth::Auth { node: node.clone() });
@@ -3971,6 +3963,29 @@ pub fn retained_over_in(
     Ok(meta::db::retained_over(quota, retained))
 }
 
+/// What counts against the quota of `bucket` beside the bytes of its owner: what shares that are no
+/// longer live left there, and what the bucket retains past its quota ([`retained_over_in`]).
+pub fn beside_in(
+    db: &meta::db::MetaDb,
+    snap: &azlin_proto::control::ControlSnapshot,
+    bucket: &str,
+) -> Result<u64, ReadFailed> {
+    let orphaned = orphaned_share_bytes_in(db, snap, bucket)?;
+    Ok(orphaned.saturating_add(retained_over_in(db, snap, bucket)?))
+}
+
+/// What `bucket` holds against its quota, in the two parts: the bytes of its owner, and [`beside_in`].
+pub fn used_in(
+    db: &meta::db::MetaDb,
+    snap: &azlin_proto::control::ControlSnapshot,
+    bucket: &str,
+) -> Result<native::room::Used, ReadFailed> {
+    Ok(native::room::Used {
+        own: db.held(bucket).required("the drive's stored bytes")?,
+        beside: beside_in(db, snap, bucket)?,
+    })
+}
+
 /// The leader's seal on an entry before its log (RF4), what `propose_local` runs over its own
 /// state machine and control rows once the throttles, the receipts and the reports' own disks
 /// are checked:
@@ -4044,18 +4059,27 @@ pub fn seal_entry(
     // so does what the bucket retains past its quota (trash and versions, OD28); unread
     // (K5-1), the stamp would count 0 where the drive holds bytes, so the entry is not logged
     let orphaned = match req.quota_mut() {
-        Some((bucket, _)) => orphaned_share_bytes_in(v.db, v.snap, bucket)
-            .and_then(|o| Ok(o.saturating_add(retained_over_in(v.db, v.snap, bucket)?)))
-            .map_err(|e| SealRefusal::Failed(e.to_string()))?,
+        Some((bucket, _)) => {
+            beside_in(v.db, v.snap, bucket).map_err(|e| SealRefusal::Failed(e.to_string()))?
+        }
         None => 0,
     };
     // an owner's index commit on a read-only drive stops at the drive's line here too (K1-6)
     let frozen_at = req.quota_mut().and_then(|(bucket, _)| {
         s3::auth::index_frozen_at(v.snap, v.frozen_bytes.get(bucket).copied(), bucket)
     });
+    // on an encrypted drive a deletion is an entry of its log and a new head: an account of azlin/1 has a
+    // little more room for these, so that it can delete when it is full (`native::room`)
+    let entry_line = native::room::of_entry(&req, v.snap, orphaned, frozen_at);
     stamp_quota(&mut req, v.snap, orphaned, from != v.me).map_err(SealRefusal::UnknownBucket)?;
     if let (Some(frozen_at), Some((_, quota))) = (frozen_at, req.quota_mut()) {
         *quota = s3::auth::index_quota(*quota, frozen_at);
+    }
+    if let (Some(line), Some((_, quota))) = (entry_line, req.quota_mut()) {
+        // an exemption that the stamp left there stays
+        if matches!(quota, QuotaCheck::Enforce(_)) {
+            *quota = QuotaCheck::Enforce(line);
+        }
     }
     // RF4: under its request id, with its proposer and the leader's time, once every node
     // of the group reads protocol 6; as it is before that (the release before applies it so)
@@ -4119,14 +4143,18 @@ mod tests {
     /// (a run of these tests without `dev` and without AZLIN_CONTROL_URL failed before).
     #[test]
     fn k10_the_build_kind_is_the_dev_feature_alone() {
-        assert_eq!(dev_build(), cfg!(feature = "dev"));
         assert_eq!(BUILD == BuildKind::Dev, cfg!(feature = "dev"));
-        if !cfg!(feature = "dev") {
-            assert_eq!(
-                control_url(Some("https://node.toml.test")),
-                CONTROL_URL.map(String::from)
-            );
-        }
+        assert_eq!(BUILD.is_dev(), cfg!(feature = "dev"));
+        let theirs = Some("https://node.toml.test");
+        assert_eq!(
+            control_url(BuildKind::Release, theirs),
+            CONTROL_URL.map(String::from)
+        );
+        assert_eq!(
+            control_url(BuildKind::Dev, theirs).as_deref(),
+            theirs,
+            "only a dev node takes the address in node.toml"
+        );
     }
 
     /// A control state that records what is asked of it and answers at a given age.
@@ -4220,11 +4248,17 @@ mod tests {
         assert_eq!(release.data_dirs, [PathBuf::from("/d1")]);
         assert!(!release.fast_raft && release.max_volume_bytes == store::DEFAULT_MAX_VOLUME);
         assert!(release.shape_flags().is_empty(), "production has none");
+        assert_eq!(release.kind, BuildKind::Release);
         let dev = parse_args_for(
             &words(&["--fast-raft", "--max-volume-bytes", "4096"]),
             BuildKind::Dev,
         )
         .unwrap();
+        assert_eq!(
+            dev.kind,
+            BuildKind::Dev,
+            "the node runs as what it was started as"
+        );
         assert!(dev.fast_raft && dev.max_volume_bytes == 4096);
         assert_eq!(dev.shape_flags(), ["--fast-raft", "--max-volume-bytes"]);
         let keeper = parse_args_for(&words(&["--release", "v-chaos-7"]), BuildKind::Dev).unwrap();
@@ -4254,17 +4288,18 @@ mod tests {
             .unwrap()
         };
         let production = node("[tls]\nenabled = true\n");
-        let said = node_shape(&production, &[]);
-        let dev_intervals = ["intervals-dev".to_string()];
-        let expected: &[String] = if cfg!(feature = "dev") {
-            &dev_intervals
-        } else {
-            &[]
-        };
-        assert_eq!(said, expected, "a node as production has it");
+        assert!(
+            node_shape(BuildKind::Release, &production, &[]).is_empty(),
+            "a node as production has it"
+        );
+        assert_eq!(
+            node_shape(BuildKind::Dev, &production, &[]),
+            ["intervals-dev"]
+        );
         // flags and dev knobs: each named by its row, the table's order kept
         let flags = ["--fast-raft", "--max-volume-bytes", "--release"].map(String::from);
         let flagged = node_shape(
+            BuildKind::Release,
             &node("[dev]\npoll_interval_secs = 2\ndisk_total_bytes = 1\n[tls]\nenabled = true\n"),
             &flags,
         );
@@ -4275,12 +4310,7 @@ mod tests {
             "arg-max-volume-bytes",
             "arg-release",
         ];
-        let said: Vec<&str> = flagged
-            .iter()
-            .map(String::as_str)
-            .filter(|i| *i != "intervals-dev")
-            .collect();
-        assert_eq!(said, want);
+        assert_eq!(flagged, want);
     }
 
     /// REVIEW28 B5-9: the `k` stamped into a `PieceMissing` (and checked by `guard_mark`) came from
@@ -4462,6 +4492,7 @@ mod tests {
             fast_raft: true,
             max_volume_bytes: 1 << 20,
             release: None,
+            kind: BUILD,
         };
         let refused = |r: anyhow::Result<Arc<Node>>| match r {
             Ok(_) => panic!("the start went on"),
@@ -4524,6 +4555,7 @@ mod tests {
             fast_raft: true,
             max_volume_bytes: 1 << 20,
             release: None,
+            kind: BUILD,
         };
         // start_cfg is node 3's
         let err = match start(start_cfg(), args).await {
@@ -5395,12 +5427,12 @@ mod tests {
         };
         assert_eq!(start_step_budget(&knobs), Duration::from_secs(20));
         // a release build keeps neither
-        let (kept, dropped) = dev_knobs(knobs.clone(), false);
+        let (kept, dropped) = dev_knobs(knobs.clone(), BuildKind::Release);
         assert!(dropped);
         assert_eq!(start_step_budget(&kept), START_STEP_BUDGET);
         assert_eq!(kept.start_delay_secs, None);
         // a dev build keeps both
-        assert_eq!(dev_knobs(knobs.clone(), true), (knobs, false));
+        assert_eq!(dev_knobs(knobs.clone(), BuildKind::Dev), (knobs, false));
     }
 
     /// X-DELTA-NODE-INIT-14: a start that fails because a marker, a mark or a purge point on the
@@ -5611,43 +5643,29 @@ mod tests {
             clock_offset_secs: 5,
             ..Default::default()
         };
-        assert_eq!(dev_knobs(knobs.clone(), false), (Dev::default(), true));
-        assert_eq!(dev_knobs(knobs.clone(), true), (knobs, false));
-        assert_eq!(dev_knobs(Dev::default(), false), (Dev::default(), false));
+        assert_eq!(
+            dev_knobs(knobs.clone(), BuildKind::Release),
+            (Dev::default(), true)
+        );
+        assert_eq!(dev_knobs(knobs.clone(), BuildKind::Dev), (knobs, false));
+        assert_eq!(
+            dev_knobs(Dev::default(), BuildKind::Release),
+            (Dev::default(), false)
+        );
     }
 
-    /// K10 (BuildKind, TESTREVIEW27): what `run` and `start` take from node.toml's `[dev]` in
-    /// this build: a dev build every knob, its short generation overlap and admin-token
-    /// lifetime; a release build none, the overlap and the lifetime at their defaults.
+    /// K10 (BuildKind, TESTREVIEW27): a dev node takes the short generation overlap and admin-token
+    /// lifetime it is given; a release node keeps both at their defaults, even if it were given them.
     #[test]
-    fn k10_a_release_node_takes_no_dev_knob_short_overlap_or_short_admin_token() {
-        let dev = cfg!(feature = "dev");
-        let knobs = Dev {
-            release_pubkeys: vec!["their release key".into()],
-            admin_token_lifetime_secs: Some(azlin_proto::units::Secs::mins(1)),
-            generation_overlap_secs: Some(azlin_proto::units::Secs::new(1)),
-            ..Default::default()
-        };
-        let (taken, dropped) = dev_knobs_as_built(knobs.clone());
-        assert_eq!(dropped, !dev);
-        assert_eq!(taken == knobs, dev);
-        assert_eq!(taken == Dev::default(), !dev);
-        let overlap = generation_overlap(Some(1));
-        let default = azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64();
-        assert_eq!(overlap, if dev { 1 } else { default });
-        let lifetime = admin_token_lifetime(Some(60));
+    fn k10_a_release_node_takes_no_short_overlap_or_short_admin_token() {
+        let overlap = azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64();
+        assert_eq!(generation_overlap(BuildKind::Dev, Some(1)), 1);
+        assert_eq!(generation_overlap(BuildKind::Release, Some(1)), overlap);
         let short = 60i64.max(azlin_proto::admin_token::MIN_LIFETIME_SECS.to_i64());
         let full = azlin_proto::admin_token::LIFETIME_SECS.to_i64();
-        assert_eq!(lifetime, if dev { short } else { full });
+        assert_eq!(admin_token_lifetime(BuildKind::Dev, Some(60)), short);
+        assert_eq!(admin_token_lifetime(BuildKind::Release, Some(60)), full);
         assert_ne!(short, full, "the knob shortens it");
-    }
-
-    /// K10 (BuildKind): the test hooks (the wildcard key, CreateBucket, faults) as the node takes
-    /// them: on exactly in a dev build, whatever the process environment holds.
-    #[test]
-    fn k10_test_hooks_follow_the_build_alone() {
-        assert_eq!(s3::auth::test_hooks(), cfg!(feature = "dev"));
-        assert_eq!(s3::auth::test_hooks(), dev_build());
     }
 
     /// TESTREVIEW27 upgrade.rs:556: the node's loop intervals were inline `cfg!(feature = "dev")`
@@ -5673,10 +5691,6 @@ mod tests {
                 liveness: 10,
             }
         );
-        assert_eq!(Intervals::as_built(), Intervals::of(BUILD));
-        if !cfg!(feature = "dev") {
-            assert_eq!(Intervals::as_built(), release);
-        }
         use azlin_proto::pins::gate::{Gate, Root};
         Gate {
             name: "K10: an interval chosen by cfg!(feature = \"dev\") inline; put it in s3d::Intervals",
@@ -5698,7 +5712,7 @@ mod tests {
         ];
         let clean = [
             "    let d = cfg!(feature = \"dev\");".to_string(),
-            "    let s = Intervals::as_built().drain;".to_string(),
+            "    let s = node.intervals().drain;".to_string(),
             "    if cfg!(feature = \"dev\") { run(); }".to_string(),
         ];
         azlin_proto::pins::gate::Needle::spanning(
@@ -5720,12 +5734,11 @@ mod tests {
         )
     }
 
-    /// A program that links the node (AzCtl) is not one: only [`begin_local`] makes its own process
-    /// a node of the local test cluster, and it refuses a node.toml that reaches further.
+    /// Only [`begin_local`] starts a node of the local test cluster, and it refuses a node.toml that
+    /// reaches further than this computer.
     #[cfg(feature = "local")]
     #[test]
     fn a_local_node_is_of_this_computer_alone() {
-        assert_eq!(kind(), BUILD, "nothing made this process a local node");
         let cfg = |bind: Option<&str>, control: Option<&str>| NodeToml {
             bind: bind.map(String::from),
             control_url: control.map(String::from),
@@ -5767,7 +5780,7 @@ mod tests {
     }
 
     /// The role the shipped program runs asks that question: a node.toml that reaches further starts
-    /// nothing and does not make this process a dev node.
+    /// nothing, and one of this computer alone starts a dev node.
     #[cfg(feature = "local")]
     #[test]
     fn the_shipped_node_role_refuses_a_node_toml_that_reaches_further() {
@@ -5785,7 +5798,10 @@ mod tests {
             why.contains("nodes of the local test cluster only"),
             "{why}"
         );
-        assert_eq!(kind(), BUILD, "the process is no local node");
+        cfg.bind = Some("127.0.0.1".into());
+        std::fs::write(&path, cfg.to_toml()).unwrap();
+        let (a, _) = read_local(&args, LocalNodes::OfThisComputer).unwrap();
+        assert_eq!(a.kind, BuildKind::Dev);
     }
 
     /// The needle finds its planted inline numbers and none of its clean lines.

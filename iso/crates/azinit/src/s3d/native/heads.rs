@@ -28,7 +28,10 @@ use super::uploads::OnlyIf;
 use super::verbs::Inner;
 use crate::s3d::NodeError;
 
-/// How often the metadata was brought back from a copy: never, as long as there is no verb for it.
+/// The newest restore that touched a space. It is a number of the space and not of the cluster: that of the newest
+/// restore whose signed record has a row for this space, and 0 when there is none. A device that reads a higher one
+/// than it remembers waits for the row, so the number of a restore that has none for this space would make it wait for
+/// good. As long as no restore writes its number into the heads that it brings back, there is none.
 const RESTORES: RestoreEpoch = RestoreEpoch::ZERO;
 
 /// The head that is there.
@@ -42,7 +45,7 @@ struct There {
 
 fn now(there: &Option<There>) -> (HeadNow, Bytes) {
     match there {
-        None => (HeadNow::Never, Bytes::new()),
+        None => (HeadNow::Never { restores: RESTORES }, Bytes::new()),
         Some(there) => {
             let head = HeadNow::At {
                 number: there.number,
@@ -110,7 +113,7 @@ impl<S: Store> Inner<S> {
         body: &mut impl Body,
     ) -> Result<Reply<S>, Refused> {
         let entered = self.enter(guest, &ask.space, Need::Write, Moves::Little)?;
-        let quota = entered.account.room(Writes::Index)?;
+        let room = entered.account.room(Writes::Index)?;
         let bytes = whole(body, HEAD_MOST).await?;
         if bytes.is_empty() {
             // whoever read it could not tell it from a space without a head
@@ -129,7 +132,7 @@ impl<S: Store> Inner<S> {
             (Expected::Never | Expected::Head { .. }, _) => return Err(other_head(&there)),
         };
         let length = bytes.len() as u64;
-        self.fits(&entered.bucket, quota, length).await?;
+        self.fits(&entered.bucket, room, length).await?;
         let turn = self.store.turn(&entered.bucket, Way::In).await;
         let _turn = turn.ok_or(Refused::Busy)?;
         let value = HeadValue::new(bytes);
@@ -139,10 +142,11 @@ impl<S: Store> Inner<S> {
         };
         let bytes: Result<Bytes, NodeError> = Ok(Bytes::copy_from_slice(value.as_bytes()));
         let body = futures::stream::iter([bytes]);
-        let written = self.store.write(&entered.bucket, quota, length, body).await;
+        let line = room.proposed();
+        let written = self.store.write(&entered.bucket, line, length, body).await;
         let written = match written {
             Ok(written) => written,
-            Err(NodeError::QuotaExceeded) => return Err(self.full(&entered.bucket, quota).await),
+            Err(NodeError::QuotaExceeded) => return Err(self.full(&entered.bucket, room).await),
             Err(why) => return Err(Refused::by_store(&why, "writing a head")),
         };
         self.store.charge(&entered.bucket, value.as_bytes().len());
@@ -150,7 +154,7 @@ impl<S: Store> Inner<S> {
             Ok(Verdict::Counts(version)) => version,
             // another device was faster
             Ok(Verdict::NotMet) => return Err(other_head(&self.head(&place).await?)),
-            Ok(Verdict::Full) => return Err(self.full(&entered.bucket, quota).await),
+            Ok(Verdict::Full) => return Err(self.full(&entered.bucket, room).await),
             Ok(Verdict::NoUpload) => return Err(Refused::NotNow),
             // Nobody knows whether it counted. The client could find out, and this node can do it sooner.
             Err(_) => match self.settle(&written, &place, &mark).await? {

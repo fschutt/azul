@@ -35,8 +35,6 @@ use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
-use azinit::s3d::cluster::roster::has_to_agree;
-use azinit::s3d::raft::Voters;
 use azinit::util::now;
 
 use super::config::config_dir;
@@ -45,6 +43,7 @@ use super::env::Env;
 use super::out::{self, Action};
 use super::target::{Target, TargetKind, Targets};
 
+pub mod changes;
 pub mod keys;
 pub mod root;
 
@@ -712,132 +711,6 @@ pub fn disk_by_serial(draft: &Draft, serial: &str) -> Option<DiskId> {
 
 // ---- the plan ---------------------------------------------------------------------------------
 
-/// Whether the servers that stay need `server`, which leaves with `new`, to change the Raft voters: they are no majority of the voters
-/// that `old` names. The servers judge it by the same rule ([`has_to_agree`]) and by the voters that Raft holds.
-fn still_votes(old: &ClusterMap, new: &ClusterMap, server: ServerId) -> bool {
-    let voted = old.voting().into_iter().map(u64::from).collect();
-    let stay = new.members().map(|s| u64::from(s.id)).collect();
-    has_to_agree(u64::from(server), &Voters::Are(vec![voted]), &stay)
-}
-
-/// What a server that stays is called, where it answers and which key it has, when the draft changes
-/// it: whoever holds the key and the address in the map is handed that server's part of the files.
-fn server_changes(was: &Server, is: &Server) -> Vec<String> {
-    let of = format!("server {} ({})", is.name, is.id);
-    let udp = |s: &Server| -> String {
-        let all: Vec<String> = s.udp.iter().map(SocketAddr::to_string).collect();
-        all.join(" and ")
-    };
-    [
-        ("name", was.name.clone(), is.name.clone()),
-        ("key", was.sign_pubkey.clone(), is.sign_pubkey.clone()),
-        ("key for links", was.link.to_string(), is.link.to_string()),
-        ("address", was.cluster_addr.clone(), is.cluster_addr.clone()),
-        ("address for apps", udp(was), udp(is)),
-    ]
-    .into_iter()
-    .filter(|(_, was, is)| was != is)
-    .map(|(what, was, is)| format!("{of}: its {what} changes from {was} to {is}"))
-    .collect()
-}
-
-/// Who votes in the metadata group with `new`, when that is not as before. `3 servers vote from now
-/// on: 1, 2, 4`.
-fn voter_change(old: Option<&ClusterMap>, new: &ClusterMap) -> Option<String> {
-    let votes = new.voting();
-    if votes.is_empty() || old.is_some_and(|m| m.voting() == votes) {
-        return None;
-    }
-    let who: Vec<String> = votes.iter().map(ServerId::to_string).collect();
-    Some(match who.as_slice() {
-        [one] => format!("server {one} votes from now on, alone"),
-        more => format!(
-            "{} servers vote from now on: {}",
-            more.len(),
-            more.join(", ")
-        ),
-    })
-}
-
-/// One line of what the draft changes against the published map.
-fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
-    let mut out = Vec::new();
-    let Some(old) = old else {
-        out.push(format!(
-            "the first epoch of cluster {}, run by {}",
-            new.cluster, new.operator
-        ));
-        out.extend(voter_change(None, new));
-        return out;
-    };
-    if old.operator != new.operator {
-        out.push(format!("run by {} -> {}", old.operator, new.operator));
-    }
-    if old.rule() != new.rule() {
-        out.push(format!(
-            "rule {} -> {}",
-            old.rule().name(),
-            new.rule().name()
-        ));
-    }
-    out.extend(voter_change(Some(old), new));
-    if old.seeds != new.seeds {
-        let who: Vec<String> = new.seeds.iter().map(ServerId::to_string).collect();
-        out.push(format!("apps ask first: server {}", who.join(", ")));
-    }
-    for d in &new.dcs {
-        if old.dc(d.id).is_none() {
-            out.push(format!("datacenter {} ({}) joins", d.name, d.id));
-        }
-    }
-    for s in &new.servers {
-        match (old.server(s.id).map(|o| o.state), s.state) {
-            (Some(ServerState::Member), ServerState::Member) => {
-                if let Some(was) = old.server(s.id) {
-                    out.extend(server_changes(was, s));
-                }
-            }
-            (Some(ServerState::Removed), ServerState::Removed) | (None, ServerState::Removed) => {}
-            (None, ServerState::Member) => out.push(format!("server {} ({}) joins", s.name, s.id)),
-            (Some(ServerState::Member), ServerState::Removed) => {
-                let then = if still_votes(old, new, s.id) {
-                    "if it still runs and was not replaced, leave it on until the Raft voters are changed, the servers that stay are no majority without it"
-                } else {
-                    "the others let it in no more"
-                };
-                out.push(format!("server {} ({}) is removed: {then}", s.name, s.id));
-            }
-            // no server takes such a map, so the plan refuses it ([`sign::bad_transition`])
-            (Some(ServerState::Removed), ServerState::Member) => out.push(format!(
-                "server {} ({}) was removed and shall come back",
-                s.name, s.id
-            )),
-        }
-    }
-    for k in &new.disks {
-        match old.disk(k.id) {
-            None => out.push(format!(
-                "disk {} on server {} joins as {}",
-                k.id,
-                k.server,
-                k.state.as_str()
-            )),
-            Some(o) if o.state != k.state => out.push(format!(
-                "disk {}: {} -> {}",
-                k.id,
-                o.state.as_str(),
-                k.state.as_str()
-            )),
-            Some(o) if o.weight_milli != k.weight_milli => out.push(format!(
-                "disk {}: weight {} -> {}",
-                k.id, o.weight_milli, k.weight_milli
-            )),
-            Some(_) => {}
-        }
-    }
-    out
-}
-
 /// A gate refusal as the plan shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GateRow {
@@ -856,7 +729,7 @@ pub struct PlanDoc {
     pub to_epoch: u64,
     /// The draft's rule by name.
     pub rule: String,
-    /// What the draft changes, a line each.
+    /// What the draft changes, a line each ([`changes`]).
     pub changes: Vec<String>,
     /// The moves and the survival; None when the draft cannot be placed (see `error`).
     pub plan: Option<Plan>,
@@ -938,7 +811,10 @@ pub fn plan_doc(
         from_epoch: published.map(|m| m.epoch).unwrap_or(0),
         to_epoch: new.epoch,
         rule: new.rule().name().to_string(),
-        changes: changes(published, new),
+        changes: changes::changes(published, new)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         ok: error.is_none() && gate.is_empty() && !unchanged,
         plan,
         error,

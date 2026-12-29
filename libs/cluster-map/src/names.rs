@@ -122,6 +122,13 @@ name!(
 );
 
 name!(
+    /// Which key signs documents: an identity key or a payments key. The same 48 bytes as `SignerId` of libs/regbase, so the operator
+    /// finds the key of a map again in a certificate and in the registry.
+    SignerId,
+    "the name of a signing key"
+);
+
+name!(
     /// One state of the map: the hash of the text that was signed. The next map names it, so nobody can tell two histories.
     MapHash,
     "the hash of a map"

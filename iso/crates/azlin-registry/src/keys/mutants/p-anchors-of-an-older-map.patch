@@ -1,0 +1,15 @@
+# row: W1S9F-p-anchors-of-an-older-map
+# why: the leader goes by a map that names an identity key which was dropped
+# killers: azlin-registry:the_anchors_of_an_older_map_are_not_used
+diff --git a/iso/crates/azlin-registry/src/keys/pins.rs b/iso/crates/azlin-registry/src/keys/pins.rs
+--- a/iso/crates/azlin-registry/src/keys/pins.rs
++++ b/iso/crates/azlin-registry/src/keys/pins.rs
+@@ -150,7 +150,7 @@
+     ///
+     /// Caller: `plan_rotation`, `open_live`, `key_status`; REGCHECK, before `verify_credential`.
+     pub const fn anchors_behind(&self, anchors: &AnchorSet) -> bool {
+-        anchors.map_epoch < self.map_epoch
++        anchors.map_epoch < self.map_epoch && self.map_epoch == 0
+     }
+ 
+     /// The numbers of one kind of key.

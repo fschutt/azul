@@ -9,11 +9,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
+use azlin_chain::{LogEnd, RestoreNotice, RestoreRow, RestoreRows, RestoreSig, RestoreSigner};
 use azlin_client::{Anchors, NodeAt, NodeId};
 use azlin_cluster_map::{
     fixture,
+    keys::MapKey,
     map::Rule,
     names::{LinkId, MapHash},
     open::SignedMap,
@@ -22,17 +25,17 @@ use azlin_content::{PackId, PackName};
 use azlin_contract::native::{RequestPrefix, Verb, REQUEST_PREFIX_BYTES};
 use azlin_mesh::{proof, SUITE};
 use azlin_regbase::{Challenge, ClientVersion, Exporter, Features, LeaderTime};
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId};
+use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
     head::Header,
     ids::{HeadNumber, MapEpoch, ObjectName, ObjectVersion, UploadId},
     question::{Answer, Answered, Question},
     refuse::{
-        self, Conflict, Forbidden, Lagging, Leader, MapStale, Missing, NotFound, Refusal,
-        WhyForbidden,
+        self, Conflict, Forbidden, Lagging, Leader, MapStale, Missing, NotFound, QuotaExceeded,
+        QuotaLine, Refusal, WhyForbidden,
     },
-    values::{List, NodeTime, ObjectLength, ReadBytes, ReadLength},
+    values::{Amount, List, NodeTime, ObjectLength, ReadBytes, ReadLength},
     verbs::*,
 };
 use azul_crypto::{
@@ -77,6 +80,7 @@ pub struct Head {
 struct Upload {
     space: SpaceId,
     pack: PackId,
+    class: ObjectClass,
     hash: PackName,
     bytes: Vec<u8>,
     done: Option<ObjectVersion>,
@@ -84,10 +88,15 @@ struct Upload {
 
 /// What the nodes of a storage share.
 pub struct State {
-    map: Option<(MapEpoch, Vec<u8>)>,
+    pub map: Option<(MapEpoch, Vec<u8>)>,
     pub objects: BTreeMap<(SpaceId, ObjectName), Object>,
     pub heads: BTreeMap<SpaceId, Head>,
-    pub restores: RestoreEpoch,
+    /// The restore that set a space back to a copy. A space that is not here was never set back.
+    pub restores: BTreeMap<SpaceId, RestoreEpoch>,
+    /// The notices of restores, as documents.
+    pub notices: BTreeMap<(SpaceId, RestoreEpoch), Vec<u8>>,
+    /// The account has no room for files any more. Entries and lists are still taken.
+    pub full: bool,
     /// The key of the space that counts.
     pub key: Epoch,
     uploads: BTreeMap<u128, Upload>,
@@ -100,6 +109,8 @@ pub struct State {
     pub asked: Vec<(usize, Verb)>,
     /// The bytes of all questions, `hello` included.
     pub heard: usize,
+    /// What a client did before a [`Proving::Late`] node had proved itself.
+    pub early: Vec<&'static str>,
     fates: Vec<(Verb, Fate)>,
     /// These nodes have not come as far as the others, and say so.
     pub late: BTreeSet<usize>,
@@ -137,6 +148,11 @@ impl State {
             .count()
     }
 
+    fn last_restore_of(&self, space: SpaceId) -> RestoreEpoch {
+        let never = RestoreEpoch::new(0);
+        self.restores.get(&space).copied().unwrap_or(never)
+    }
+
     /// Puts a head there as no honest server would: without a `head_cas`.
     pub fn show(&mut self, space: SpaceId, number: u64, value: HeadValue, restores: u64) {
         let head = Head {
@@ -154,6 +170,8 @@ pub enum Proving {
     Honestly,
     /// With bytes that somebody recorded on another connection.
     With(Vec<u8>),
+    /// Honestly, after so long. Until then it listens and notes in [`State::early`] what comes.
+    Late(Duration),
 }
 
 pub struct Storage {
@@ -195,7 +213,9 @@ impl Storage {
                 map: None,
                 objects: BTreeMap::new(),
                 heads: BTreeMap::new(),
-                restores: RestoreEpoch::new(0),
+                restores: BTreeMap::new(),
+                notices: BTreeMap::new(),
+                full: false,
                 key: Epoch::new(1).unwrap(),
                 uploads: BTreeMap::new(),
                 next_upload: 1,
@@ -203,6 +223,7 @@ impl Storage {
                 moves: 0,
                 asked: Vec::new(),
                 heard: 0,
+                early: Vec::new(),
                 fates: Vec::new(),
                 late: BTreeSet::new(),
                 leader: 0,
@@ -243,11 +264,35 @@ impl Storage {
 
     /// Signs a map with all the nodes. From now on they go by it.
     pub fn publish_map(&self, epoch: u64) {
-        let epoch = MapEpoch::new(epoch).unwrap();
-        self.state().map = Some((epoch, self.signed_map(epoch)));
+        self.publish_map_by(&fixture::map_key(0), epoch);
     }
 
-    pub fn signed_map(&self, epoch: MapEpoch) -> Vec<u8> {
+    /// The same with another map key. The root has vouched for it.
+    pub fn publish_map_by(&self, key: &MapKey, epoch: u64) {
+        let epoch = MapEpoch::new(epoch).unwrap();
+        self.state().map = Some((epoch, self.signed_map(key, epoch)));
+    }
+
+    /// The operator says with these keys that the storage was set back to a copy, and that the log of
+    /// this space ends there with `end`.
+    pub fn announce(&self, keys: &[MapKey], number: u64, space: SpaceId, end: LogEnd) {
+        let number = RestoreEpoch::new(number);
+        let rows = RestoreRows::new([RestoreRow::Log { space, end }]).unwrap();
+        let mut record = rows.record(number, time()).unwrap();
+        let signed = record.signed_bytes();
+        let signature = |key: &MapKey| RestoreSig {
+            by: RestoreSigner::MapKey,
+            key: Hash48::from_bytes(*key.public().map_key_id().bytes()),
+            sig: key.sign_restore(&signed).unwrap(),
+        };
+        record.signatures = keys.iter().map(signature).collect();
+        let rows = rows.show(|_| true).unwrap();
+        let document = SignedRestore::try_from(RestoreNotice { record, rows }).unwrap();
+        let bytes = document.encode().unwrap();
+        self.state().notices.insert((space, number), bytes);
+    }
+
+    pub fn signed_map(&self, key: &MapKey, epoch: MapEpoch) -> Vec<u8> {
         let mut map = fixture::first(CLUSTER, Rule::ONE_SERVER, 0);
         map.epoch = epoch.get();
         map.dcs.push(fixture::dc(1));
@@ -262,9 +307,8 @@ impl Storage {
         if epoch != MapEpoch::FIRST {
             map.prev = MapHash::from_bytes([7; 48]);
         }
-        let key = fixture::map_key(0);
         let row = key.sign(&map).expect("signs");
-        SignedMap::of(&row, &fixture::vouched(&key, 0))
+        SignedMap::of(&row, &fixture::vouched(key, 0))
             .to_bytes()
             .expect("bytes")
     }
@@ -330,6 +374,14 @@ async fn serve(node: Arc<Node>, incoming: Incoming) -> Option<()> {
     let own = match &node.proving {
         Proving::Honestly => proof::make_for_client(&node.keys, &exporter, &mut OsRng).ok()?,
         Proving::With(bytes) => bytes.clone(),
+        Proving::Late(wait) => {
+            let came = tokio::time::timeout(*wait, first_sign_of(&connection)).await;
+            let was_asked = node.person.was_asked() > 0;
+            let mut state = node.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.early.extend(came.ok().flatten());
+            state.early.extend(was_asked.then_some("a signature"));
+            proof::make_for_client(&node.keys, &exporter, &mut OsRng).ok()?
+        }
     };
     let mut stream = connection.open_uni().await.ok()?;
     stream.write_all(&own).await.ok()?;
@@ -338,6 +390,15 @@ async fn serve(node: Arc<Node>, incoming: Incoming) -> Option<()> {
         let (send, receive) = connection.accept_bi().await.ok()?;
         let node = Arc::clone(&node);
         tokio::spawn(answer(node, connection.clone(), exporter, send, receive));
+    }
+}
+
+/// Waits for whatever a client can send on a connection. None when the connection ends.
+async fn first_sign_of(connection: &Connection) -> Option<&'static str> {
+    tokio::select! {
+        stream = connection.accept_bi() => stream.ok().map(|_| "a question"),
+        stream = connection.accept_uni() => stream.ok().map(|_| "a stream"),
+        datagram = connection.read_datagram() => datagram.ok().map(|_| "a datagram"),
     }
 }
 
@@ -530,13 +591,13 @@ impl Node {
         let name = match &get.object {
             Wanted::Pack { id } => ObjectName::Pack { id: *id },
             Wanted::Repository { name } => ObjectName::Repository { name: name.clone() },
-            Wanted::Drop { .. } | Wanted::Restore { .. } => {
-                return refused(
-                    NotFound {
-                        what: Missing::Object,
-                    },
-                    &[],
-                );
+            Wanted::Drop { .. } => return refused(missing(Missing::Object), &[]),
+            Wanted::Restore { number } => {
+                let Some(document) = state.notices.get(&(get.space, *number)) else {
+                    return refused(missing(Missing::Restore), &[]);
+                };
+                let hash = azlin_content::pack::pack_name(document);
+                return part_of(document, hash, ObjectVersion::FIRST, get);
             }
         };
         if state.late.contains(&self.index) {
@@ -551,21 +612,7 @@ impl Node {
                 &[],
             );
         };
-        let from = (get.from.get() as usize).min(object.bytes.len());
-        let part = match get.much {
-            HowMuch::ToTheEnd => &object.bytes[from..],
-            HowMuch::Bytes { count } => {
-                let end = object.bytes.len().min(from + count.get() as usize);
-                &object.bytes[from..end]
-            }
-        };
-        let answer = ObjectGetAnswer {
-            whole: ReadLength::new(object.bytes.len() as u64).unwrap(),
-            hash: object.hash,
-            version: object.version,
-            length: ReadBytes::new(part.len() as u64).unwrap(),
-        };
-        done(answer, part)
+        part_of(&object.bytes, object.hash, object.version, get)
     }
 
     /// "I have not come as far, ask that one."
@@ -590,6 +637,29 @@ impl Node {
     }
 }
 
+const fn missing(what: Missing) -> NotFound {
+    NotFound { what }
+}
+
+/// The part of an object that was asked for.
+fn part_of(bytes: &[u8], hash: PackName, version: ObjectVersion, get: &ObjectGet) -> Vec<u8> {
+    let from = (get.from.get() as usize).min(bytes.len());
+    let part = match get.much {
+        HowMuch::ToTheEnd => &bytes[from..],
+        HowMuch::Bytes { count } => {
+            let end = bytes.len().min(from + count.get() as usize);
+            &bytes[from..end]
+        }
+    };
+    let answer = ObjectGetAnswer {
+        whole: ReadLength::new(bytes.len() as u64).unwrap(),
+        hash,
+        version,
+        length: ReadBytes::new(part.len() as u64).unwrap(),
+    };
+    done(answer, part)
+}
+
 /// The 48 bytes of an id, which is written with two digits for each.
 fn bytes_of(id: &NodeId) -> [u8; 48] {
     let text = id.to_string();
@@ -601,8 +671,9 @@ pub const CHALLENGE: Challenge = Challenge::from_bytes([9; 16]);
 
 /// The head of a space with its value.
 fn now(state: &State, space: SpaceId) -> (HeadNow, Vec<u8>) {
+    let restores = state.last_restore_of(space);
     match state.heads.get(&space) {
-        None => (HeadNow::Never, Vec::new()),
+        None => (HeadNow::Never { restores }, Vec::new()),
         Some(head) => (
             HeadNow::At {
                 number: head.number,
@@ -619,6 +690,16 @@ fn pack_put(state: &mut State, put: &PackPut, body: &[u8]) -> Vec<u8> {
         Some((epoch, _)) if put.map != *epoch => return refused(MapStale { epoch: *epoch }, &[]),
         _ => {}
     }
+    if state.full && put.class == ObjectClass::Pack {
+        return refused(
+            QuotaExceeded {
+                line: QuotaLine::Storage,
+                used: Amount::of(10),
+                limit: Amount::of(10),
+            },
+            &[],
+        );
+    }
     assert_eq!(
         azlin_content::pack::pack_name(body),
         put.hash,
@@ -629,6 +710,7 @@ fn pack_put(state: &mut State, put: &PackPut, body: &[u8]) -> Vec<u8> {
     let upload = Upload {
         space: put.space,
         pack: put.pack,
+        class: put.class,
         hash: put.hash,
         bytes: body.to_vec(),
         done: None,
@@ -655,6 +737,7 @@ fn pack_commit(state: &mut State, commit: &PackCommit) -> Vec<u8> {
         );
     };
     assert_eq!(upload.space, commit.space);
+    assert_eq!(upload.class, commit.name.class());
     if let ObjectName::Pack { id } = &commit.name {
         assert_eq!(*id, upload.pack);
     }
@@ -730,7 +813,7 @@ fn head_cas(state: &mut State, cas: &HeadCas, body: &[u8]) -> Vec<u8> {
     }
     let (head, value) = now(state, cas.space);
     let number = match (cas.expected, head) {
-        (Expected::Never, HeadNow::Never) => HeadNumber::FIRST,
+        (Expected::Never, HeadNow::Never { .. }) => HeadNumber::FIRST,
         (
             Expected::Head { number, hash },
             HeadNow::At {
@@ -750,7 +833,7 @@ fn head_cas(state: &mut State, cas: &HeadCas, body: &[u8]) -> Vec<u8> {
     };
     let value = HeadValue::new(body.to_vec());
     let hash = value.hash();
-    let restores = state.restores;
+    let restores = state.last_restore_of(cas.space);
     state.heads.insert(
         cas.space,
         Head {

@@ -3,6 +3,7 @@
 use azlin_creds::{GrantClaims, Scope, Scopes};
 use azlin_proto::contract4::native::Status;
 use azlin_regbase::{ClientVersion, DeviceId, HelloFrom, LeaderTime};
+use azlin_seams::RestoreEpoch;
 use azlin_wire::ids::{HeadNumber, UploadId};
 use azlin_wire::refuse::{
     BadRequest, ClientTooOld, Forbidden, Overloaded, Refusal, RetryAfter, Revoked, WhatRevoked,
@@ -390,5 +391,7 @@ async fn a_head_that_went_back_is_shown_as_it_is() {
         },
     };
     let got = bed.ask(&alice, ask, b"").await.done::<HeadGetAnswer>();
-    assert_eq!((got.head, got.seen), (HeadNow::Never, Seen::Leader));
+    let restores = RestoreEpoch::ZERO;
+    let never = HeadNow::Never { restores };
+    assert_eq!((got.head, got.seen), (never, Seen::Leader));
 }

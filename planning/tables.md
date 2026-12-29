@@ -269,7 +269,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | Cancel | `cancel` question | 1 upload: 16 bytes | 19 |
 | CancelAnswer | `cancel` answer | 1 outcome: (1 Now / 2 NotThere / 3 Committed) | 3 |
 | ClientTooOld | `client_too_old` refusal | 1 smallest: [0 to 65535, 0 to 65535, 0 to 65535] | 12 |
-| Conflict | `conflict` refusal | 1 with: (1 Head: head (1 Never / 2 At: number number from 1, hash 48 bytes, restores number) / 2 Version: version number from 1 / 3 NoObject / 4 KeyEpoch: epoch 1 to 4294967295 / 5 Entry: seq number, hash 48 bytes) | 74 |
+| Conflict | `conflict` refusal | 1 with: (1 Head: head (1 Never: restores number / 2 At: number number from 1, hash 48 bytes, restores number) / 2 Version: version number from 1 / 3 NoObject / 4 KeyEpoch: epoch 1 to 4294967295 / 5 Entry: seq number, hash 48 bytes / 6 Restore: newest number) | 74 |
 | Delete | `delete` question | 1 space: 16 bytes | 19 |
 | DeleteAnswer | `delete` answer | none | 1 |
 | DeleteBody | `delete` body | 1 names: 1 to 1000 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] | 164005 |
@@ -292,7 +292,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | HeadCas | `head_cas` question | 1 space: 16 bytes; 2 expected: (1 Never / 2 Head: number number from 1, hash 48 bytes); 3 key_epoch: 1 to 4294967295 | 87 |
 | HeadCasAnswer | `head_cas` answer | 1 number: number from 1; 2 hash: 48 bytes; 3 restores: number; 4 time: 0 to 253402300799 | 82 |
 | HeadGet | `head_get` question | 1 space: 16 bytes; 2 newest: (1 Never / 2 Head: number number from 1) | 31 |
-| HeadGetAnswer | `head_get` answer | 1 head: (1 Never / 2 At: number number from 1, hash 48 bytes, restores number); 2 seen: (1 Leader / 2 MaybeOld) | 74 |
+| HeadGetAnswer | `head_get` answer | 1 head: (1 Never: restores number / 2 At: number number from 1, hash 48 bytes, restores number); 2 seen: (1 Leader / 2 MaybeOld) | 74 |
 | HeadHistory | `head_history` question | 1 space: 16 bytes; 2 from: number from 1; 3 most: 1 to 256 | 33 |
 | HeadHistoryAnswer | `head_history` answer | 1 kept: (1 Never / 2 From: oldest number from 1, newest number from 1); 2 rest: (1 End / 2 More) | 24 |
 | Heads | `head_history` body | 1 heads: 0 to 256 times [{1 number: number from 1; 2 time: 0 to 253402300799; 3 writer: (1 Device: device 16 bytes / 2 Operator); 4 restores: number; 5 locked: (1 Unset / 2 Is: value 0 to 253402300799); 6 restored: (1 Unset / 2 Is: value number from 1); 7 value: 1 to 4096 bytes}] | 1068805 |
@@ -343,7 +343,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | MapStale | `map_stale` refusal | 1 epoch: number from 1 | 11 |
 | MemberAssert | `member_assert` question | none | 1 |
 | MemberAssertAnswer | `member_assert` answer | 1 until: 0 to 253402300799 | 11 |
-| NotFound | `not_found` refusal | 1 what: (1 Space / 2 Object / 3 Upload / 4 Link / 5 Request / 6 Person / 7 Group / 8 Log / 9 Restore) | 3 |
+| NotFound | `not_found` refusal | 1 what: (1 Space / 2 Object / 3 Upload / 4 Link / 5 Request / 6 Person / 7 Group / 8 Log / 9 Restore / 10 Head) | 3 |
 | NotReady | `not_ready` refusal | 1 wait: 1 to 3600000 | 7 |
 | NotSealed | `not_sealed` refusal | 1 why: (1 BadMagic / 2 OtherVersion / 3 BadClass / 4 Sizes / 5 NotRandom / 6 TooShort) | 3 |
 | ObjectGet | `object_get` question | 1 space: 16 bytes; 2 object: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes / 4 Restore: number number); 3 from: 0 to 4259840; 4 much: (1 ToTheEnd / 2 Bytes: count 1 to 4259840) | 198 |
@@ -355,7 +355,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | Overloaded | `overloaded` refusal | 1 others: 0 to 8 times [48 bytes] | 403 |
 | PackCommit | `pack_commit` question | 1 space: 16 bytes; 2 upload: 16 bytes; 3 name: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 4 condition: (1 New / 2 Replaces: version number from 1 / 3 Any); 5 covers: (1 Nothing / 2 Log: log 16 bytes, through number from 1) | 243 |
 | PackCommitAnswer | `pack_commit` answer | 1 version: number from 1; 2 time: 0 to 253402300799 | 21 |
-| PackPut | `pack_put` question | 1 space: 16 bytes; 2 pack: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes; 5 map: number from 1 | 88 |
+| PackPut | `pack_put` question | 1 space: 16 bytes; 2 pack: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes; 5 map: number from 1; 6 class: (1 Pack / 2 Repository / 3 Drop) | 90 |
 | PackPutAnswer | `pack_put` answer | 1 upload: 16 bytes; 2 kept: (1 Enough / 2 All) | 21 |
 | Ping | `ping` question | none | 1 |
 | PingAnswer | `ping` answer | 1 load: (1 Free / 2 Busy / 3 Full); 2 says: (1 Alive / 2 Operator: node 48 bytes, map (1 Never / 2 Epoch: epoch number from 1), release text of 0 to 64 bytes, uptime 0 to 253402300799, health (1 Good / 2 Weak / 3 Leaving), last (1 Known: value {1 index: number; 2 time: 0 to 253402300799} / 2 NotThere / 3 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer) / 4 SignedByAnother)) | 166 |
@@ -381,9 +381,8 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RequestRevokeAnswer | `request_revoke` answer | 1 outcome: (1 Now / 2 Already) | 3 |
 | RequestUpload | `request_upload` question | 1 request: 16 bytes; 2 drop: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes | 78 |
 | RequestUploadAnswer | `request_upload` answer | 1 outcome: (1 Now / 2 Already / 3 IdTaken / 4 Over / 5 TooManyFiles / 6 TooManyBytes / 7 OtherSender) | 3 |
-| RestoreAsOf | `restore_as_of` question | 1 order: {1 space: 16 bytes; 2 to: 0 to 253402300799; 3 head: (1 Never / 2 Head: number number from 1, hash 48 bytes)}; 2 signatures: 1 to 7168 bytes | 7265 |
-| RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 Now: number number from 1, hash 48 bytes, from number from 1, restores number, time 0 to 253402300799 / 2 BeforeTheFirst: first 0 to 253402300799 / 3 TooLongAgo: oldest 0 to 253402300799 / 4 NoHead) | 90 |
-| RestoreOrder | `restore_as_of` body | 1 space: 16 bytes; 2 to: 0 to 253402300799; 3 head: (1 Never / 2 Head: number number from 1, hash 48 bytes) | 91 |
+| RestoreAsOf | `restore_as_of` question | 1 space: 16 bytes; 2 what: (1 SetBack: now number from 1, hash 48 bytes, from number from 1 / 2 SignAgain) | 90 |
+| RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 SetBack: number number from 1, hash 48 bytes, time 0 to 253402300799 / 2 Signed) | 72 |
 | RetentionSet | `retention_set` question | 1 space: 16 bytes; 2 keep: (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365) | 21 |
 | RetentionSetAnswer | `retention_set` answer | 1 outcome: (1 Now: time 0 to 253402300799 / 2 Already / 3 NotInThePlan: longest (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365)) | 13 |
 | RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node) | 9 |
@@ -392,6 +391,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | ShardForwardAnswer | `shard_forward` answer | 1 kept: (1 Stored / 2 NotHere / 3 Full / 4 AnotherIsThere) | 4 |
 | ShardPut | `shard_put` question | 1 token: 1 to 1024 bytes; 2 map: number from 1; 3 shard: {1 stripe: 16 bytes; 2 place: 0 to 31; 3 length: 1 to 4194304; 4 hash: 32 bytes; 5 stripe_length: 1 to 4194304; 6 stripe_hash: 32 bytes} | 1144 |
 | ShardPutAnswer | `shard_put` answer | 1 kept: (1 Stored / 2 NotHere / 3 Full / 4 AnotherIsThere) | 4 |
+| SignedRestore | `object_get` body, `restore_as_of` body | 1 number: number; 2 time: 0 to 253402300799; 3 rows: 0 to 4294967296; 4 root: 48 bytes; 5 signed: 1 to 4 times [{1 key: 48 bytes; 2 signatures: 1 to 7168 bytes}]; 6 shown: 0 to 3 times [{1 row: (1 TeamLog: account 16 bytes, seq number, hash 48 bytes / 2 SpaceChain: space 16 bytes, seq number, hash 48 bytes / 3 SpaceLog: space 16 bytes, number number from 1, hash 48 bytes / 4 EmptyLog: space 16 bytes); 2 place: 0 to 4294967295; 3 path: 0 to 64 times [48 bytes]}] | 38849 |
 | SpaceChainGet | `space_chain_get` question | 1 space: 16 bytes; 2 from: number; 3 most: 1 to 256 | 33 |
 | SpaceChange | `space_create` body | 1 entry: {1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 device: 16 bytes; 2 signatures: 1 to 7168 bytes}]}; 2 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 envelope: 1 to 8192 bytes}] | 8378625 |
 | SpaceCreate | `space_create` question | 1 space: 16 bytes | 19 |
@@ -416,6 +416,40 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | WatchNews | `watch` body | 1 at: {1 group: 0 to 65535; 2 epoch: number; 3 index: number}; 2 news: (1 HeadChanged: space 16 bytes, number number from 1 / 2 TeamLog: account 16 bytes, seq number, op text of 0 to 64 bytes, subject (1 Account / 2 Member: member 16 bytes / 3 Device: device 16 bytes) / 3 SpaceLog: space 16 bytes / 4 Revoked: what (1 Family: family 16 bytes / 2 Device: device 16 bytes / 3 Member: member 16 bytes) / 5 KeyEpoch: of (1 Space: space 16 bytes / 2 Group: group 16 bytes), epoch 1 to 4294967295 / 6 PolicyChanged: epoch 0 to 4294967295 / 7 InboxItem: request 16 bytes, waiting number / 8 ObjectsWritten: space 16 bytes, names 1 to 64 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] / 9 PeerOnline: device 16 bytes, peer 32 bytes / 10 LinkUsed: link 0 to 1152921504606846975, downloads number / 11 WipeRequested: device 16 bytes / 12 Resync / 13 Differ: spans 0 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes}] / 14 Alive) | 10545 |
 | WatchWish | `watch` body | 1 wish: (1 Spaces: wanted 1 to 1000 times [{1 space: 16 bytes; 2 level: (1 Off / 2 Notify / 3 Sync / 4 Live)}] / 2 Compare: ranges 1 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes; 3 fingerprint: 32 bytes}]) | 21007 |
 | WrappedKeys | `space_keys_get` body | 1 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 envelope: 1 to 8192 bytes}] | 8240005 |
+
+### 2.5 table: the signed documents and the bytes a signature covers
+
+Somebody with another library can check each of these documents with what stands here. `libs/creds/tests/vectors/by_hand.py` does it with OpenSSL.
+
+**The document's bytes.** The first five are CBOR maps in the deterministic form of RFC 8949 section 4.2.1, with the numbers here as keys. A field with
+`?` is left out when there is nothing to say. Key 0 lists the keys that a reader has to know: a reader that does not know one of them refuses the
+document. Times are seconds since 1970. The others are the named values one after the other, 16 bytes each unless the row says otherwise.
+
+| Signed document | Domain | Signed by | The bytes |
+|---|---|---|---|
+| Certificate of a credential key | `azlin-credential-cert-v1` | the metadata group's identity key | 1 metadata group; 2 number of the key; 3 the credential key: 2626 bytes; 4 id of the identity key: 48 bytes; 5 first second; 6 first second after it |
+| Credential | `azlin-credential-v2` | the metadata group's credential key | 0 `[13]`, or `[12, 13]` when 12 is there; 1 account: 16 bytes; 2 member: 16 bytes; 3 device?: 16 bytes; 4 token family?: 16 bytes; 5 policy epoch; 6 scopes?: list of [1, link] / [2, request] / [3, log] / [4, space, 1 read + 2 write], ids of 16 bytes; 7 issued; 8 expires; 9 number of the credential key; 10 nonce: 16 bytes; 11 single sign-on?: {1 provider: text; 2 time}; 12 hardware key?: {1 kind: 1 P-256; 2 chip; 3 point: 65 bytes}; 13 holder: {1: 1 a key, 2 whoever has it; 2 id of that key?: 48 bytes} |
+| Member assertion | `azlin-member-assert-v1` | the metadata group's credential key | 1 account: 16 bytes; 2 member: 16 bytes; 3 device: 16 bytes; 4 role: text; 5 groups: list of 16 bytes, sorted; 6 issued; 7 expires |
+| Entitlement | `azlin-entitlement-v2` | the payments key | 1 account: 16 bytes; 2 kind: text; 3 seats; 4 quota in bytes; 5 retention in days; 6 features: list of text, sorted; 7 paid until?: the first second of a day; 8 state: text; 9 regions: list of numbers, sorted; 10 issued: the first second of a day; 11 version |
+| Probe of a new key | `azlin-key-probe-v1` | that key | 1 which: 0 identity key, 1 credential key; 2 metadata group; 3 number of the key; 4 id of the key: 48 bytes |
+| Refresh with the device's key | `azlin-refresh-v1` | the device's key | account, device, the node's challenge |
+| Refresh of an app | `azlin-app-refresh-v1` | the app's key | account, member, the node's challenge |
+| End of an enrolment | `azlin-enroll-finish-v1` | the new device's key | account, device, the node's challenge |
+| `hello` of a device | `azlin-hello-v1` | the device's key | account, device, the connection's exporter (RFC 8446 section 7.5): 64 bytes |
+| `hello` of an app | `azlin-app-hello-v1` | the app's key | account, member, the connection's exporter: 64 bytes |
+
+**What is signed.** Every number is big-endian, `u16` has two bytes, `u32` four and `u64` eight; `||` puts one after the other. Both algorithms sign the
+same bytes: Ed25519 as it is, ML-DSA-87 with an empty context.
+
+| Name | Bytes |
+|---|---|
+| `inner` | the domain in ASCII, a zero byte, the document's bytes |
+| `part(a)` | `u16` a, the number of the algorithm: 1 Ed25519, 3 ML-DSA-87; `u16` 1, its version |
+| `name(a)` | the first 16 bytes of SHA-384(`part(a)`, the public key of this algorithm) |
+| signed bytes | `"AZXSIG"`, a byte 1, `u16` 3 for the suite; `u16` 28, `"azlin-seams signature set v1"`; `u16` 2; `part(1)`, `u16` 32, `name(1)` as 32 hex digits; `part(3)`, `u16` 32, `name(3)` as 32 hex digits; `u64` the length of `inner`, `inner` |
+| signature set, 4765 bytes | `"AZX"`, a byte 2, a byte 1, `u16` 3, `name(1)`, a zero byte; `u16` 2; `part(1)`, `name(1)`, `u32` 64, the Ed25519 signature; `part(3)`, `name(3)`, `u32` 4627, the ML-DSA-87 signature |
+| public key, 2626 bytes | `u16` 3, the Ed25519 key of 32 bytes, the ML-DSA-87 key of 2592 bytes |
+| id of a key, 48 bytes | SHA-384(`"azlin-signer-id-v1"`, a zero byte, the 2626 bytes of the public key) |
 
 ### 2.6 table: the three write modes compared (also in bullets in architecture.md)
 

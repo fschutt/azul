@@ -4,22 +4,20 @@ mod common;
 
 use std::sync::Arc;
 
-use azlin_client::{
-    Client, ClientSettings, Found, NotDone, Refusal as _, Resumed, Step, Stored, Uploads,
-};
+use azlin_client::{Client, ClientSettings, Found, NotDone, Resumed, Step, Stored, Uploads};
 use azlin_content::PackId;
 use azlin_contract::native::{Status, Verb};
 use azlin_seams::SpaceId;
-use azlin_testroom::Room;
 use azlin_wire::{
-    ids::ObjectName,
+    ids::{ObjectName, RepositoryName},
     refuse::{RetryAfter, WhyWait},
     values::Wait,
     verbs::{After, Deleted, ObjectClass, Rest},
 };
+use azul_testroom::Room;
 use common::{
     damage,
-    device::{place, settings},
+    device::settings,
     seal::sealed,
     storage::{Fate, Storage},
     OTHER_SPACE, SPACE,
@@ -205,7 +203,7 @@ async fn a_name_that_is_taken_keeps_its_bytes() {
     let storage = Storage::start(1);
     let folder = Room::new("client");
     let client = client(&storage, &folder).await;
-    let name = place("log", &[1; 16]);
+    let name = RepositoryName::parse("log/1").unwrap();
     let first = sealed(SPACE, b"the first one");
     let bytes = first.bytes().to_vec();
     client

@@ -70,8 +70,31 @@ pub fn clean(msg: &str) -> String {
     s
 }
 
-/// Opens `/dev/kmsg` and the consoles.
+/// The lines of code that s3d runs too, for example `s3d/admin.rs`, which changes node.toml for init. That
+/// code speaks through the crate `log`. In init its lines go where init's own go.
+struct Shared;
+
+impl ::log::Log for Shared {
+    fn enabled(&self, about: &::log::Metadata<'_>) -> bool {
+        about.level() <= ::log::Level::Info
+    }
+
+    fn log(&self, record: &::log::Record<'_>) {
+        match record.level() {
+            ::log::Level::Error | ::log::Level::Warn => warn(&record.args().to_string()),
+            ::log::Level::Info => line(&record.args().to_string()),
+            ::log::Level::Debug | ::log::Level::Trace => {}
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Opens `/dev/kmsg` and the consoles, and takes the lines of the crate `log`.
 pub fn open() {
+    if ::log::set_logger(&Shared).is_ok() {
+        ::log::set_max_level(::log::LevelFilter::Info);
+    }
     let kmsg = OpenOptions::new()
         .write(true)
         .custom_flags(open_flags(OFlags::NONBLOCK))
@@ -299,6 +322,38 @@ macro_rules! initwarn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `s3d/admin.rs` warns which names of a change the release in the other slot does not get. It runs in
+    /// init on a server, and there the line reached nobody.
+    #[test]
+    fn a_line_of_shared_code_is_a_line_of_init() {
+        use super::super::ring::{queued, Level, Source};
+        for (level, text) in [
+            (::log::Level::Warn, "shared-marker-a"),
+            (::log::Level::Info, "shared-marker-b"),
+            (::log::Level::Debug, "shared-marker-c"),
+        ] {
+            ::log::Log::log(
+                &Shared,
+                &::log::Record::builder()
+                    .level(level)
+                    .target("azlin::persist")
+                    .args(format_args!("{text}"))
+                    .build(),
+            );
+        }
+        let seen: Vec<(Source, Level, String)> = queued()
+            .into_iter()
+            .filter(|(_, _, line)| line.contains("shared-marker"))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (Source::Init, Level::Warn, "shared-marker-a".to_string()),
+                (Source::Init, Level::Info, "shared-marker-b".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn s3ds_lines_reach_the_ring_with_their_level_and_long_ones_are_cut() {

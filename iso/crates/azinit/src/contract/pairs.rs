@@ -863,7 +863,10 @@ fn node_toml_pair() {
     assert_eq!(std::fs::read_to_string(&path).expect("reads"), text);
     let s3d = s3d_gets().expect("s3d is started");
     assert_eq!(s3d.node.to_toml(), text, "s3d's settings are the file");
-    assert_eq!(s3d.data_dirs, [PathBuf::from("/data/azlin-data0")]);
+    assert_eq!(
+        s3d.data_dirs,
+        [std::path::PathBuf::from("/data/azlin-data0")]
+    );
 
     // 2. the log shipper gets its own part, with the same values
     assert_eq!(

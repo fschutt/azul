@@ -7,23 +7,22 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use azlin_chain::{ChainId, Head, RestoreRecord, RestoreRefusal, RestoreTrust, VerifiedRestore};
+use azlin_chain::VerifiedRestore;
 use azlin_client::{
     Base, Client, ClientSettings, Found, HeadStep, History, Moved, NotDone, Ours, Survivor, Uploads,
 };
 use azlin_known::{Read, Why};
-use azlin_regbase::LeaderTime;
-use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch, SpaceId, UnixTime};
+use azlin_seams::{Epoch, SpaceId, UnixTime};
 use azlin_space_log::{
     testkit::{at, People, Person},
     Body, EntryName, EntryRef, FilesRoot, KeyChange, Kind, Members, Position, Versions, Written,
 };
-use azlin_testroom::Room;
 use azlin_wire::{
     ids::{ObjectName, RepositoryName},
     verbs::Platform,
 };
 use azul_crypto::hash::sha384_parts;
+use azul_testroom::Room;
 
 use super::{person::Random, seal::Seals, storage::Storage, LIMITS, SPACE};
 
@@ -87,28 +86,6 @@ pub struct Log<'a> {
     seals: Seals,
     people: Arc<People>,
     kept: Arc<Mutex<Kept>>,
-}
-
-/// The signed notice that the storage was set back to a copy for the time `epoch`, with this space
-/// in it. Whether real signatures are checked right is the business of `azlin-chain`.
-pub fn restore(epoch: u64, space: SpaceId) -> VerifiedRestore {
-    struct Signed;
-    impl RestoreTrust for Signed {
-        fn check(&self, _: &RestoreRecord) -> Result<(), RestoreRefusal> {
-            Ok(())
-        }
-    }
-    let record = RestoreRecord {
-        epoch: RestoreEpoch::new(epoch),
-        at: LeaderTime::from_secs(1_800_000_000),
-        positions: vec![Head {
-            chain: ChainId::space(space),
-            seq: ChainSeq::new(1),
-            hash: Hash48::from_bytes([6; 48]),
-        }],
-        signatures: Vec::new(),
-    };
-    azlin_chain::verify_record(&record, &Signed).unwrap()
 }
 
 pub fn settings(storage: &Storage, folder: &Room) -> ClientSettings {
@@ -231,19 +208,27 @@ impl Device {
 
     /// A person puts a file into the folder. The storage hears of it with the next [`Device::sync`].
     pub fn add(&self, file: &str) {
+        self.change(|files| {
+            files.insert(file.to_string());
+        });
+    }
+
+    /// A person takes a file away. The storage hears of that too.
+    pub fn remove(&self, file: &str) {
+        self.change(|files| {
+            files.remove(file);
+        });
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Files)) {
         let mut kept = self.kept();
-        kept.files.insert(file.to_string());
+        change(&mut kept.files);
         let after = kept.ours.take().and_then(|ours| match ours {
             Ours::At(entry) => Some(entry),
             Ours::Unsent { after, .. } => after,
         });
         let root = root_of(&kept.files);
         kept.ours = Some(Ours::Unsent { after, root });
-    }
-
-    /// A person takes a file away.
-    pub fn remove(&self, file: &str) {
-        self.kept().files.remove(file);
     }
 
     pub async fn look(&self, restore: Option<&VerifiedRestore>) -> HeadStep {

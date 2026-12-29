@@ -459,7 +459,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "aws-lc-rs",
- "azlin-beneath",
  "azlin-content",
  "azlin-creds",
  "azlin-keys",
@@ -1176,11 +1175,12 @@ name = "azlin-wire"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-chain",
  "azlin-content",
  "azlin-contract",
- "azlin-creds",
  "azlin-known",
  "azlin-links",
+ "azlin-merkle",
  "azlin-regbase",
  "azlin-seams",
  "azlin-sync-node",

@@ -15,9 +15,11 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::keys::{
     key_trust, KeyFault, KeyRefusal, KeyRow, MapKey, MapKeyCard, MapPin, MapTrust, PublicKeys,
-    Purpose, RootKey, KEY_OVERLAP_SECS,
+    Purpose, RestoreSigRefusal, RootKey, KEY_OVERLAP_SECS,
 };
-use crate::map::{ClusterMap, DiskId, DiskState, MapError, ServerId, ServerState, FORM};
+use crate::map::{
+    ClusterMap, DiskId, DiskState, GroupNumbers, MapError, ServerId, ServerState, FORM,
+};
 use crate::names::{LinkId, MapHash};
 use crate::seeds::SeedList;
 
@@ -256,6 +258,16 @@ pub enum Refusal {
         held: u32,
         seen: u32,
     },
+    /// A number of a metadata group's keys went back. A server that begins with it would take a key again
+    /// that was replaced.
+    LowerKeyNumbers {
+        held: GroupNumbers,
+        seen: GroupNumbers,
+    },
+    /// The numbers of a metadata group's keys are not in the map any more.
+    DroppedKeyNumbers {
+        group: u16,
+    },
 }
 
 impl Refusal {
@@ -275,7 +287,9 @@ impl Refusal {
             | Refusal::ServerBack { .. }
             | Refusal::DroppedServer { .. }
             | Refusal::OtherKeys { .. }
-            | Refusal::OlderFormats { .. } => true,
+            | Refusal::OlderFormats { .. }
+            | Refusal::LowerKeyNumbers { .. }
+            | Refusal::DroppedKeyNumbers { .. } => true,
             Refusal::NoTrustedKey
             | Refusal::Unsigned
             | Refusal::UntrustedKey { .. }
@@ -364,6 +378,15 @@ impl std::fmt::Display for Refusal {
                 f,
                 "the cluster version goes back from {held} to {seen}, and older programs cannot read what was written since"
             ),
+            Refusal::LowerKeyNumbers { held, seen } => write!(
+                f,
+                "the numbers of the keys of metadata group {} go back, from {held} to {seen}: a key that was replaced would sign again",
+                held.group
+            ),
+            Refusal::DroppedKeyNumbers { group } => write!(
+                f,
+                "the numbers of the keys of metadata group {group} are no longer in the map"
+            ),
         }
     }
 }
@@ -408,6 +431,8 @@ pub struct MapMemory {
     pub cluster_version: u32,
     /// The servers that were removed up to that map.
     pub removed: Vec<Gone>,
+    /// How far the keys of the metadata groups were counted in that map.
+    pub key_numbers: Vec<GroupNumbers>,
 }
 
 impl MapMemory {
@@ -432,6 +457,7 @@ impl MapMemory {
                     link: s.link,
                 })
                 .collect(),
+            key_numbers: map.key_numbers.clone(),
         }
     }
 }
@@ -516,8 +542,9 @@ pub struct Outcome {
 
 /// What `next`, the epoch right after `below`, changes that no map may change: a disk moves in a way
 /// [`DiskState::may_become`] does not allow or is no longer listed, a removed server is back, a server
-/// has other keys or is no longer listed, the formats go back, the root is another one. A disk or a
-/// server that `below` does not have is new and may enter as the operator gave it.
+/// has other keys or is no longer listed, the formats or the numbers of the metadata groups' keys go
+/// back, the root is another one. A disk or a server that `below` does not have is new and may enter as
+/// the operator gave it.
 #[must_use]
 pub fn bad_transition(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
     changed(below, next, DiskState::may_become)
@@ -542,6 +569,7 @@ fn changed(
         return Some(Refusal::OtherRoot);
     }
     older_formats(below.cluster_version, next)
+        .or_else(|| lower_key_numbers(&below.key_numbers, next))
         .or_else(|| server_moves(below, next))
         .or_else(|| disk_moves(below, next, allowed))
 }
@@ -550,6 +578,20 @@ fn older_formats(held: u32, next: &ClusterMap) -> Option<Refusal> {
     (next.cluster_version < held).then_some(Refusal::OlderFormats {
         held,
         seen: next.cluster_version,
+    })
+}
+
+fn lower_key_numbers(held: &[GroupNumbers], next: &ClusterMap) -> Option<Refusal> {
+    held.iter().find_map(|held| {
+        let group = held.group;
+        match next.key_numbers.iter().find(|n| n.group == group) {
+            None => Some(Refusal::DroppedKeyNumbers { group }),
+            Some(seen) if held.falls_to(seen) => Some(Refusal::LowerKeyNumbers {
+                held: *held,
+                seen: *seen,
+            }),
+            Some(_) => None,
+        }
     })
 }
 
@@ -576,18 +618,20 @@ fn came_back(server: ServerId, was: ServerState, now: ServerState) -> Option<Ref
 
 /// [`bad_transition_across`] with the memory alone, when the map it is of no longer reads.
 fn against_memory(held: &MapMemory, next: &ClusterMap) -> Option<Refusal> {
-    older_formats(held.cluster_version, next).or_else(|| {
-        held.removed.iter().find_map(|gone| {
-            let server = gone.server;
-            let Some(now) = next.server(server) else {
-                return Some(Refusal::DroppedServer { server });
-            };
-            if now.link != gone.link {
-                return Some(Refusal::OtherKeys { server });
-            }
-            came_back(server, ServerState::Removed, now.state)
+    older_formats(held.cluster_version, next)
+        .or_else(|| lower_key_numbers(&held.key_numbers, next))
+        .or_else(|| {
+            held.removed.iter().find_map(|gone| {
+                let server = gone.server;
+                let Some(now) = next.server(server) else {
+                    return Some(Refusal::DroppedServer { server });
+                };
+                if now.link != gone.link {
+                    return Some(Refusal::OtherKeys { server });
+                }
+                came_back(server, ServerState::Removed, now.state)
+            })
         })
-    })
 }
 
 fn disk_moves(

@@ -4595,7 +4595,7 @@ pub(crate) async fn node_add_written(
     if n.site.is_some() || n.profile.is_some() {
         sites::node_set_site(ctl, n.name, n.site, n.profile).await?;
     }
-    config::write_private(path, toml.to_toml().as_bytes())?;
+    config::write_node_toml(path, &toml)?;
     ctl.node_toml_written(n.name);
     Ok(node)
 }

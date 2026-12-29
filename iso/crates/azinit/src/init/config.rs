@@ -25,6 +25,7 @@ use super::own_settings;
 use super::parse::BootedPartition;
 use super::sys::Bounded;
 use super::upgrade::current_slot;
+use crate::contract::files::NODE_TOML_MAX;
 use crate::s3d::admin::Files;
 
 pub const FW_CFG: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/azlin/node.toml/raw";
@@ -828,7 +829,7 @@ fn own_owner() -> Result<Owner, String> {
 
 /// [`own_owner`] of the copy at `path`.
 fn own_owner_at(path: &std::path::Path) -> Result<Owner, String> {
-    let text = crate::util::safe_fs::read_regular_string(path, 1 << 20).map_err(|e| {
+    let text = crate::util::safe_fs::read_regular_string(path, NODE_TOML_MAX).map_err(|e| {
         format!(
             "this node's own node.toml ({}) does not read: {e}",
             path.display()
@@ -879,7 +880,7 @@ fn files_of_this_node(
     let mut files = Vec::new();
     let mut notes = Vec::new();
     for (name, path) in candidates {
-        match crate::util::safe_fs::read_regular_string(path, 1 << 20) {
+        match crate::util::safe_fs::read_regular_string(path, NODE_TOML_MAX) {
             Ok(text) => match Owner::of(&text) {
                 Ok(owner) if owner == *me => files.push(path.clone()),
                 Ok(owner) if owner.node_id == me.node_id => notes.push(format!(

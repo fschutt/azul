@@ -528,7 +528,12 @@ fn a_new_server_is_one_line_with_its_datacenter_disks_and_size() {
                 name: "s2".into(),
                 dc: "dc1".into(),
                 disks: 12,
+                ready: 0,
                 bytes: 192_000_000_000_000,
+                key: "key2".into(),
+                link: d.map.servers[1].link.to_string()[..16].into(),
+                address: "10.0.0.2:9100".into(),
+                apps: d.map.servers[1].udp[0].to_string(),
             }
         ]
     );
@@ -584,7 +589,15 @@ fn the_operator_the_voters_and_an_address_are_lines_of_their_own() {
             Change::Voters {
                 servers: vec!["s1".into(), "s2".into(), "s4".into()]
             },
-            Change::ServerMoves { name: "s2".into() },
+            Change::MayVote {
+                servers: vec!["s1".into(), "s2".into(), "s4".into()]
+            },
+            Change::Value {
+                of: MapPart::Server { name: "s2".into() },
+                field: MapField::Address,
+                from: Some(published.servers[1].cluster_addr.clone()),
+                to: Some("10.0.7.7:9100".into()),
+            },
         ]
     );
     // the first of the servers leaves: another one votes, and apps ask another one first
@@ -598,7 +611,10 @@ fn the_operator_the_voters_and_an_address_are_lines_of_their_own() {
                 servers: others.clone()
             },
             Change::Seeds { servers: others },
-            Change::ServerLeaves { name: "s1".into() },
+            Change::ServerLeaves {
+                name: "s1".into(),
+                still_votes: false
+            },
         ]
     );
 }
@@ -616,7 +632,10 @@ fn an_emptied_server_is_one_line_and_a_removed_one_too() {
     map::remove_server(Some(&published), &mut d.map, 4, true).unwrap();
     assert_eq!(
         changes(Some(&published), &d.map),
-        vec![Change::ServerLeaves { name: "s4".into() }]
+        vec![Change::ServerLeaves {
+            name: "s4".into(),
+            still_votes: false
+        }]
     );
 }
 
@@ -628,13 +647,23 @@ fn the_first_map_says_it_is_the_first_and_lists_what_joins() {
         lines[0],
         Change::FirstMap {
             cluster: "eu1".into(),
+            operator: m.operator.clone(),
+            root: m.root.to_string()[..16].into(),
             rule: RuleChoice::ThreeServers
         }
     );
     let three = vec!["s1".into(), "s2".into(), "s3".into()];
-    assert_eq!(lines[1], Change::Voters { servers: three });
     assert_eq!(
-        lines[2],
+        lines[1..3],
+        [
+            Change::Voters {
+                servers: three.clone()
+            },
+            Change::Seeds { servers: three }
+        ]
+    );
+    assert_eq!(
+        lines[3],
         Change::DcJoins {
             name: "dc1".into(),
             metro: String::new()
@@ -642,8 +671,8 @@ fn the_first_map_says_it_is_the_first_and_lists_what_joins() {
     );
     assert_eq!(
         lines.len(),
-        6,
-        "the first map, who votes, its datacenter, its three servers"
+        7,
+        "the first map, who votes, whom apps ask first, its datacenter, its three servers"
     );
 }
 
