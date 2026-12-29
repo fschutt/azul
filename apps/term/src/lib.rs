@@ -47,8 +47,9 @@
 //! after a scroll), `AZTERM_FOLLOW <1|0>` (the active view starts / stops
 //! following the output), `AZTERM_STREAM <index>` / `AZTERM_STREAMED
 //! <index>` (the sample shell's `seq N` / `yes | head -n N` started /
-//! ended), `AZTERM_COPIED <chars>`, `AZTERM_EXITED <index>`, `AZTERM_CLOSE`
-//! (the last tab closed: the window closes).
+//! ended), `AZTERM_COPIED <chars>`, `AZTERM_OSC52 <chars>` (the output put a
+//! text on the clipboard) / `AZTERM_OSC52_REFUSED`, `AZTERM_EXITED <index>`,
+//! `AZTERM_CLOSE` (the last tab closed: the window closes).
 
 pub mod ids;
 pub mod l10n;
@@ -56,6 +57,8 @@ pub mod l10n;
 mod l10n_tests;
 #[cfg(test)]
 mod find_bar_tests;
+#[cfg(test)]
+mod output_copies_test;
 pub mod scroll;
 // The shell on a PTY and its screen: shared with AzCode's terminal panel.
 pub use azul_termkit::{sample, session, vt};
@@ -102,7 +105,11 @@ use azul_appkit::{
     ui as kit,
 };
 
-use crate::{scroll::ViewScroll, session::Session, vt::GridSize};
+use crate::{
+    scroll::ViewScroll,
+    session::{OutputCopies, OutputCopy, Session},
+    vt::GridSize,
+};
 
 // ==== The app's facts ====
 
@@ -300,6 +307,9 @@ pub struct AppState {
     pub sample: bool,
     /// Alt (Option) sends ESC + the key (Linux / Windows), or types (macOS).
     pub alt_sends_escape: bool,
+    /// Whether the output of this window's programs may put text on the clipboard (Shell menu). It
+    /// counts until the window closes: the next one refuses again.
+    pub output_copies: OutputCopies,
     pub font_size: f32,
     /// The last problem ("" = none).
     pub notice: String,
@@ -356,6 +366,7 @@ impl AppState {
             active: 0,
             sample,
             alt_sends_escape: !cfg!(target_os = "macos"),
+            output_copies: OutputCopies::default(),
             font_size: FONT_SIZE,
             notice: String::new(),
             about_open: false,
@@ -389,6 +400,35 @@ impl AppState {
             rebuild = true;
         }
         rebuild
+    }
+
+    /// What the output of the tabs, the ones behind as well, asked of the clipboard since the last
+    /// call. A refused copy is said in the notice.
+    pub fn note_copies(&mut self) -> OutputCopy {
+        let mut asked = OutputCopy::NotAsked;
+        for tab in &self.tabs {
+            match tab.session.signals.take_copy(self.output_copies) {
+                OutputCopy::NotAsked => {}
+                copy @ (OutputCopy::Refused | OutputCopy::Allowed(_)) => asked = copy,
+            }
+        }
+        match &asked {
+            OutputCopy::NotAsked => {}
+            OutputCopy::Refused => {
+                println!("AZTERM_OSC52_REFUSED");
+                self.notice = azul_appkit::l10n::t("azterm-copy-refused");
+            }
+            OutputCopy::Allowed(text) => println!("AZTERM_OSC52 {}", text.chars().count()),
+        }
+        asked
+    }
+
+    /// The Shell menu's "Allow Programs to Copy" and, once that is done, "Stop Programs from Copying".
+    pub fn switch_output_copies(&mut self) {
+        self.output_copies = match self.output_copies {
+            OutputCopies::Refused => OutputCopies::Allowed,
+            OutputCopies::Allowed => OutputCopies::Refused,
+        };
     }
 
     /// Opens a tab: the user's shell, or (sample) the next recording.
@@ -1049,10 +1089,15 @@ fn pane(app: &RefAny, st: &AppState) -> Dom {
 }
 
 /// The menu bar: what is not on the strip of tabs.
-fn menu_bar(app: &RefAny) -> Menu {
+fn menu_bar(app: &RefAny, st: &AppState) -> Menu {
     use azul_appkit::l10n::label;
     let item = |text: &str, callback: CallbackType| {
         MenuItem::string(StringMenuItem::create(label(text)).with_callback(app.clone(), callback))
+    };
+    // The words say what a click does, not a check mark: the menu bars of macOS and Windows draw none.
+    let output_copies = match st.output_copies {
+        OutputCopies::Refused => "azterm-menu-allow-copies",
+        OutputCopies::Allowed => "azterm-menu-refuse-copies",
     };
     let menu = |text: &str, items: Vec<MenuItem>| {
         MenuItem::string(StringMenuItem::create(label(text)).with_children(items))
@@ -1066,6 +1111,8 @@ fn menu_bar(app: &RefAny) -> Menu {
                 MenuItem::separator(),
                 item("azterm-menu-next-tab", on_next_tab),
                 item("azterm-menu-previous-tab", on_previous_tab),
+                MenuItem::separator(),
+                item(output_copies, on_output_copies),
             ],
         ),
         menu(
@@ -1151,7 +1198,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let root = column(vec![content, about_modal(&app, st), close_question(&app, st)]);
     Dom::create_body()
         .with_css("display: flex; flex-direction: column; margin: 0px; padding: 0px; height: 100%;")
-        .with_menu_bar(menu_bar(&app))
+        .with_menu_bar(menu_bar(&app, st))
         .with_child(
             ShellThemeScope::create(root)
                 .with_accent(ShellThemeAccent::Slate)
@@ -1538,24 +1585,27 @@ extern "C" fn output_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Time
                 rebuild = true;
             }
         }
-        // OSC 52: what the program copied goes to the system's clipboard.
-        if let Some(text) = signals.take_clipboard() {
-            println!("AZTERM_OSC52 {}", text.chars().count());
-            info.callback_info.set_clipboard_content(ClipboardContent {
-                plain_text: AzString::from(text.as_str()),
-                styled_runs: StyledTextRunVec::create(),
-                html: OptionString::None,
-                files: azul::vec::StringVec::create(),
-                image: azul::option::OptionU8Vec::None,
-                link: azul::option::OptionString::None,
-                concealed: false,
-            });
-        }
         if !tab.exited && signals.exited.load(Ordering::Acquire) {
             tab.exited = true;
             ended.push(i);
             println!("AZTERM_EXITED {i}");
         }
+    }
+    // OSC 52: the output asks for a copy.
+    let notice = st.notice.clone();
+    match st.note_copies() {
+        OutputCopy::NotAsked => {}
+        // (not again on every tick for a program that asks all the time)
+        OutputCopy::Refused => rebuild |= st.notice != notice,
+        OutputCopy::Allowed(text) => info.callback_info.set_clipboard_content(ClipboardContent {
+            plain_text: AzString::from(text.as_str()),
+            styled_runs: StyledTextRunVec::create(),
+            html: OptionString::None,
+            files: azul::vec::StringVec::create(),
+            image: azul::option::OptionU8Vec::None,
+            link: azul::option::OptionString::None,
+            concealed: false,
+        }),
     }
     // The bells: the shown terminal flashes, a tab behind is marked.
     rebuild |= st.note_bells();
@@ -1678,6 +1728,13 @@ extern "C" fn on_next_tab(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 extern "C" fn on_previous_tab(mut data: RefAny, mut info: CallbackInfo) -> Update {
     apply_key(&mut data, &mut info, WindowKey::PreviousTab)
+}
+
+extern "C" fn on_output_copies(mut data: RefAny, _info: CallbackInfo) -> Update {
+    if let Some(mut st) = data.downcast_mut::<AppState>() {
+        st.switch_output_copies();
+    }
+    Update::RefreshDom
 }
 
 extern "C" fn on_bigger_text(mut data: RefAny, mut info: CallbackInfo) -> Update {
