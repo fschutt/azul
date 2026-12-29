@@ -3,9 +3,32 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-export const WRANGLER = "wrangler@4.168.0";
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * The login to Cloudflare. It is taken out of the environment before anything else runs: the tests of a Worker, a build with cargo, `turso` and `gh` are
+ * programs with code of many people, and none of them finds a token. Only cloudflare.py gets it, for one command at a time.
+ */
+const LOGIN = { token: process.env.CLOUDFLARE_API_TOKEN?.trim() ?? "", file: process.env.CF_API_TOKEN_FILE ?? "" };
+// The last three are what Cloudflare's own programs read as well.
+for (const name of ["CLOUDFLARE_API_TOKEN", "CF_API_TOKEN_FILE", "CF_API_TOKEN", "CLOUDFLARE_API_KEY", "CF_API_KEY"]) delete process.env[name];
+
+/** The token, read anew each time: a file may hold a new one. */
+export function login() {
+  if (LOGIN.token) return LOGIN.token;
+  if (!LOGIN.file) throw new Stop("there is no token for Cloudflare. Name the file that holds one: CF_API_TOKEN_FILE=FILE scripts/workers/deploy.sh ... (deploy.sh --help says what it must be allowed to do)");
+  let token;
+  try {
+    token = readFileSync(LOGIN.file, "utf8").trim();
+  } catch (error) {
+    throw new Stop(`CF_API_TOKEN_FILE cannot be read: ${error.code}`);
+  }
+  if (!token) throw new Stop("the file of CF_API_TOKEN_FILE is empty");
+  return token;
+}
 
 /** An error whose text is for the person at the terminal. */
 export class Stop extends Error {}
@@ -25,16 +48,10 @@ export function run(program, args, { input, cwd, env = {}, timeout = 15 * 60_000
   return { ok: done.status === 0, code: done.status, out: done.stdout, err: done.stderr };
 }
 
-/** The pinned Wrangler. `token` and `account` go into its environment. */
-export function wrangler(args, { cloudflare, ...options } = {}) {
-  const env = {
-    WRANGLER_SEND_METRICS: "false", WRANGLER_HIDE_BANNER: "true", NO_COLOR: "1", FORCE_COLOR: "0",
-    // Both change the name of the Worker, and with it the one that gets our address.
-    CLOUDFLARE_ENV: undefined, WRANGLER_CI_OVERRIDE_NAME: undefined,
-    ...options.env,
-  };
-  if (cloudflare) env.CLOUDFLARE_ACCOUNT_ID = cloudflare.account;
-  return run("npx", ["--yes", WRANGLER, ...args], { ...options, env });
+/** cloudflare.py, which uploads and changes Workers and buckets. It gets the token only when `cloudflare` is given: `show` needs none. */
+export function uploader(args, { cloudflare, ...options } = {}) {
+  const env = cloudflare ? { CLOUDFLARE_API_TOKEN: login(), CLOUDFLARE_ACCOUNT_ID: cloudflare.account } : {};
+  return run("python3", ["-I", join(HERE, "cloudflare.py"), ...args], { ...options, env });
 }
 
 // ---- a stop by the person at the terminal ---------------------------------------------------------

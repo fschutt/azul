@@ -1,17 +1,22 @@
 // The check of a Worker on this computer: `wrangler dev` runs it in workerd, the program Cloudflare runs Workers with, and a small
 // server with SQLite stands in for Turso. Nothing leaves the computer, and every key is made for the run.
+//
+// This is the only place that takes Wrangler, because it brings the stand-ins for buckets, sites and rate limits. It is code of many people, so it comes
+// by the lock file of local/ (each package with its hash), no package runs a script when it is installed, and it gets an environment without any token and
+// a home folder of its own.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { KIND, LIST_KEY, SCHEMA, makeBundle, objectKey } from "../../doc/workers/downloads/list.js";
 import { migrate } from "./database.mjs";
 import { openClient } from "./net.mjs";
-import { Stop, WRANGLER, say, step, wrangler } from "./programs.mjs";
+import { Stop, run, say, step } from "./programs.mjs";
 import { applySchema } from "./schema.mjs";
 
 /** Turso's HTTP interface over a SQLite database in memory: `execute`, `sequence`, `close`, and one stream at a time by its baton. */
@@ -94,12 +99,39 @@ export function localFiles() {
   return { inBucket, atRelease, bundle, key: objectKey(files["check/bucket.bin"].sha256) };
 }
 
+const LOCAL = join(import.meta.dirname, "local");
+
+/** What the packages of npm may see: where the programs are, and a home folder of this run. Cargo and rustup keep theirs, for a Worker in Rust. */
+export function bareEnv(temp, env = process.env) {
+  const home = join(temp, "home");
+  mkdirSync(home, { recursive: true });
+  const kept = Object.fromEntries(["PATH", "TMPDIR", "LANG", "LC_ALL"].filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
+  return {
+    ...kept, HOME: home, CARGO_HOME: env.CARGO_HOME ?? join(homedir(), ".cargo"), RUSTUP_HOME: env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
+    WRANGLER_SEND_METRICS: "false", NO_COLOR: "1", CI: "1", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false",
+  };
+}
+
+/** Installs Wrangler as the lock file says, once, and gives its path. */
+function wranglerOf(temp) {
+  const program = join(LOCAL, "node_modules/wrangler/bin/wrangler.js");
+  const wanted = JSON.parse(readFileSync(join(LOCAL, "package.json"), "utf8")).devDependencies.wrangler;
+  const there = join(LOCAL, "node_modules/wrangler/package.json");
+  if (!existsSync(there) || JSON.parse(readFileSync(there, "utf8")).version !== wanted) {
+    say(`  Wrangler ${wanted} is installed into scripts/workers/local (about 200 MB)`);
+    const done = run("env", ["-i", ...Object.entries(bareEnv(temp)).map(([k, v]) => `${k}=${v}`), "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: LOCAL });
+    if (!done.ok) throw new Stop(`npm did not install it:\n${(done.err || done.out).trim().slice(-600)}`);
+  }
+  return program;
+}
+
 async function fillBucket(worker, dir, temp) {
   const { inBucket, atRelease, bundle, key: object } = localFiles();
   const put = (key, bytes) => {
     const file = join(temp, "object");
     writeFileSync(file, bytes);
-    const done = wrangler(["r2", "object", "put", `${worker.bucket}/${key}`, "--file", file, "--local", "--persist-to", join(temp, "state")], { cwd: dir });
+    const words = Object.entries(bareEnv(temp)).map(([k, v]) => `${k}=${v}`);
+    const done = run("env", ["-i", ...words, process.execPath, wranglerOf(temp), "r2", "object", "put", `${worker.bucket}/${key}`, "--file", file, "--local", "--persist-to", join(temp, "state")], { cwd: dir });
     if (!done.ok) throw new Stop(`the local bucket did not take ${key}: ${(done.err || done.out).slice(-400)}`);
   };
   put(object, inBucket);
@@ -119,10 +151,10 @@ async function fillBucket(worker, dir, temp) {
 /** Starts the Worker in workerd and runs `use(address)`. */
 async function inWorkerd(worker, dir, temp, vars, use) {
   const port = await freePort();
-  const args = ["--yes", WRANGLER, "dev", "--port", String(port), "--ip", "127.0.0.1", "--inspector-port", "0", "--persist-to", join(temp, "state"), "--show-interactive-dev-session=false", "--env", worker.env ?? ""];
+  const args = [wranglerOf(temp), "dev", "--port", String(port), "--ip", "127.0.0.1", "--inspector-port", "0", "--persist-to", join(temp, "state"), "--show-interactive-dev-session=false", "--env", worker.env ?? ""];
   for (const [k, v] of Object.entries(vars)) args.push("--var", `${k}:${v}`);
-  // A group of its own, so that npx, Wrangler and workerd all end with it.
-  const child = spawn("npx", args, { cwd: dir, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRANGLER_SEND_METRICS: "false", NO_COLOR: "1", CI: "1", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false", CLOUDFLARE_ENV: undefined, WRANGLER_CI_OVERRIDE_NAME: undefined } });
+  // A group of its own, so that Wrangler and workerd both end with it.
+  const child = spawn(process.execPath, args, { cwd: dir, detached: true, stdio: ["ignore", "pipe", "pipe"], env: bareEnv(temp) });
   let log = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (d) => (log = (log + d).slice(-20_000)));
   const ended = new Promise((done) => child.on("exit", done));
