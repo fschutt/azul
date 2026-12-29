@@ -189,7 +189,7 @@ impl Root {
 
     fn rules(place: &Place) -> Result<Rules, No> {
         match firewall::rules(place) {
-            Read::Known(rules) => rules.map_err(No::Firewall),
+            Read::Known(written) => written.map(|written| written.rules).map_err(No::Firewall),
             Read::NotThere => Err(No::NotLockedDown),
             Read::NotKnown(_) => Err(FirewallNo::NotWritten.into()),
         }

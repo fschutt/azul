@@ -25,7 +25,8 @@ pub enum Came {
     Brought,
     /// An older one was there.
     Replaced,
-    /// An older one is there and stays. It has the same orders, and the app got no newer file: its source could not be reached, or has none yet.
+    /// An older one is there and stays. It has the same orders, and there is no newer one for it: the source of the app could not be reached or has none
+    /// yet, or the machine did not take it.
     Older {
         version: Release,
     },
@@ -129,19 +130,21 @@ fn replace<S: OrderSet, W: Way, P>(
     rng: &mut dyn Rng,
 ) -> Ready<W::Error, P> {
     // with the same orders the old one can go on: a source of programs that is down keeps nobody from closing a port
-    let stays = |not| if have.orders == S::VERSION { Ready::Takes { known, came: Came::Older { version: have.version } } } else { not };
+    let stays = |known, not| if have.orders == S::VERSION { Ready::Takes { known, came: Came::Older { version: have.version } } } else { not };
     let file = match file::<S, W, P>(sender.way, program) {
         Ok(file) => file,
-        Err(not @ Ready::NoFile(_)) => return stays(not),
+        Err(not @ Ready::NoFile(_)) => return stays(known, not),
         Err(not) => return not,
     };
     let sha384 = Digest::of(&file);
     if sha384 == have.sha384 {
-        return stays(Ready::FileOlder { have: have.orders });
+        return stays(known, Ready::FileOlder { have: have.orders });
     }
     let order = frame::Order::NewProgram { sha384, bytes: u64::try_from(file.len()).unwrap_or(u64::MAX) };
     let now = match sender.frame::<S>(&mut known, order, &file, rng) {
         Sent::Ended(Ended::Done(frame::Done::Replaced { program })) => program.orders,
+        // nothing was changed, for example because the new one does not start there
+        not @ Sent::Ended(Ended::No(_) | Ended::Refused(_)) => return stays(known, Ready::NotReplaced(not)),
         not => return Ready::NotReplaced(not),
     };
     match now.cmp(&S::VERSION) {

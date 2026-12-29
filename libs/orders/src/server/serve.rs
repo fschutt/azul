@@ -333,11 +333,14 @@ fn new_program<W: Work>(home: &Home, machine: &dyn Machine, sha384: Digest, file
     };
     home.place().put(&new, &content).map_err(|_| frame::No::NotPlaced)?;
     let placed = match machine.ask(&home.place().at(&new)) {
-        Ok(program) if program.name == W::Orders::NAME && program.sha384 == sha384 => match home.place().rename(&new, &home.program()) {
+        Ok(program) if program.name != W::Orders::NAME || program.sha384 != sha384 => Err(frame::No::ProgramFails),
+        // whoever sends an old release again would bring its faults back
+        Ok(program) if program.version < W::Orders::RELEASE => Err(frame::No::OlderProgram),
+        Ok(program) => match home.place().rename(&new, &home.program()) {
             Ok(()) => return Ok(frame::Done::Replaced { program }),
             Err(_) => Err(frame::No::NotPlaced),
         },
-        Ok(_) | Err(Fails::NotStarted | Fails::Ended | Fails::NoAnswer) => Err(frame::No::ProgramFails),
+        Err(Fails::NotStarted | Fails::Ended | Fails::NoAnswer) => Err(frame::No::ProgramFails),
     };
     // drop: the next new program replaces what is left of this one
     let _ = home.place().remove(&new);
