@@ -13,7 +13,7 @@ use azul_testroom::Room as TempDir;
 use super::{Copied, Copying, Foreign, LeftOut, Modes, NotWalked, Over, Time, Walked, Who};
 use crate::{
     rel::{Rel, WhyGit, WhyNot},
-    theirs::Refused,
+    theirs::{Cleared, Refused},
     Kind,
 };
 
@@ -61,7 +61,7 @@ fn a_link_on_the_way_ends_every_step() {
     assert!(matches!(job.new_file(&rel("out/new"), MODES).unwrap_err().why, Refused::Another));
     assert!(matches!(job.folder_made(&rel("out/new"), 0o755).unwrap_err().why, Refused::Another));
     assert!(matches!(job.remove(&own).unwrap_err().why, Refused::Another));
-    assert!(matches!(job.clear(&own).unwrap_err().why, Refused::Another));
+    assert!(matches!(job.clear(&own, 9).unwrap_err().why, Refused::Another));
     job.write(&rel("a"), &mut "x".as_bytes(), MODES).unwrap();
     assert!(matches!(job.rename(&rel("a"), &job, &own).unwrap_err().why, Refused::Another));
     let why = job.copy_to(&rel("a"), &job, &rel("out/a"), HOW).unwrap_err();
@@ -83,7 +83,7 @@ fn a_link_in_the_place_is_replaced_or_removed_and_what_it_names_stays() {
     job.write(&rel("written"), &mut "new".as_bytes(), MODES).unwrap();
     job.copy_to(&rel("written"), &job, &rel("copied"), HOW).unwrap();
     job.remove(&rel("removed")).unwrap();
-    job.clear(&rel("cleared")).unwrap();
+    assert_eq!(job.clear(&rel("cleared"), 9).unwrap(), Cleared::All);
     assert_eq!((text(&job, "written"), text(&job, "copied")), ("new".to_string(), "new".to_string()));
     // a folder comes where a link was: with `Stays` the step ends, with `Goes` the link goes
     fs::create_dir(dir.path().join("job/real")).unwrap();
