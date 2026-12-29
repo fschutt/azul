@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
 --- a/iso/crates/azlin-registry/src/keys/custody.rs
 +++ b/iso/crates/azlin-registry/src/keys/custody.rs
-@@ -88,7 +88,7 @@
+@@ -91,7 +91,7 @@
      ///
      /// The store's failure, or [`StoreError::Corrupt`] when two keys of one kind claim one place.
      pub fn read(view: &impl RegistryRead, group: MetaGroupId) -> Result<KeyRows, StoreError> {

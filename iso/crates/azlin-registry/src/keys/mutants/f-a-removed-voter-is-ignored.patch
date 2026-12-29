@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/keys/rotation.rs b/iso/crates/azlin-registry/src/keys/rotation.rs
 --- a/iso/crates/azlin-registry/src/keys/rotation.rs
 +++ b/iso/crates/azlin-registry/src/keys/rotation.rs
-@@ -361,9 +361,6 @@
+@@ -378,9 +378,6 @@
      if broken.contains(&active.epoch) {
          return Some(ForceWhy::ChainBroken);
      }

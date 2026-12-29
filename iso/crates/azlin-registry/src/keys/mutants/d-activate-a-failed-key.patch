@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/keys/life.rs b/iso/crates/azlin-registry/src/keys/life.rs
 --- a/iso/crates/azlin-registry/src/keys/life.rs
 +++ b/iso/crates/azlin-registry/src/keys/life.rs
-@@ -117,11 +117,8 @@
+@@ -117,13 +117,9 @@
      let Some(row) = rows.find(kind, epoch) else {
          return Ok(refused(KeyRefusal::NoSuchEpoch));
      };
@@ -14,7 +14,9 @@ diff --git a/iso/crates/azlin-registry/src/keys/life.rs b/iso/crates/azlin-regis
 -    match row.state {
 -        KeyState::Probed => {}
 +    match row.state {
-+        KeyState::Probed | KeyState::Staged => {}
++        KeyState::Staged | KeyState::Probed => {}
          KeyState::Active => return Ok(stale()),
-         KeyState::Staged => return Ok(refused(KeyRefusal::NotProbed)),
+-        KeyState::Staged => return Ok(refused(KeyRefusal::NotProbed)),
          KeyState::Previous | KeyState::Retired | KeyState::Revoked => {
+             return Ok(refused(KeyRefusal::NotInThatState));
+         }

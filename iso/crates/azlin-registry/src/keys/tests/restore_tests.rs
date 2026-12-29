@@ -9,14 +9,8 @@ use crate::keys::{
     PlanError,
 };
 use crate::rows::{KeyKind, KeyState, RevokeReason};
+use crate::store::{Change, RegistryRead, RegistryStore};
 use crate::testkit::signing_key;
-
-/// The registry of an older day, with what the voters remember today.
-fn restored(copy: &World, today: &World) -> World {
-    let mut world = today.clone();
-    world.reg = copy.reg.clone();
-    world
-}
 
 /// The group is on key 3. The database is restored from the copy of day 5, in which key 1 is active and
 /// every voter's sealed copy of it is there. No voter opens it. The leader makes key 4, a number that was
@@ -46,6 +40,8 @@ fn an_older_key_does_not_sign_again_after_a_restore() {
     }
     let status = key_status(&world.reg, GROUP, v(1), now, &world.pinned()).unwrap();
     assert!(status.faults.contains(&KeyTrouble::ActiveOlderThanSeen));
+    let behind = KeyTrouble::RowsBehind(KeyKind::Credential);
+    assert!(status.faults.contains(&behind));
 
     let plan = world.plan(now);
     assert_eq!(plan.force, Some(ForceWhy::OlderThanSeen));
@@ -55,6 +51,12 @@ fn an_older_key_does_not_sign_again_after_a_restore() {
     let old = world.row(KeyKind::Credential, 1);
     assert_eq!(old.state, KeyState::Retired, "nobody finds it active");
     assert!(old.sealed.is_empty());
+    let rows = KeyRows::read(&world.reg, GROUP).unwrap();
+    assert_eq!(
+        rows.pin_of(KeyKind::Credential),
+        EpochPin::new(e(4), e(2)),
+        "key 1 is over for a server too that has nothing but these rows"
+    );
     world.lead(now);
     assert_eq!(world.open(2).unwrap().epoch(), e(4));
 }
@@ -107,15 +109,75 @@ fn an_old_waiting_key_is_not_taken_up_again() {
     assert_eq!(world.state(2), KeyState::Retired);
 }
 
-/// The identity key is pinned as well. The map of today names key 2; the restored registry has key 1.
+/// The copy was made while key 1 signed and nothing waited. Key 2 was made since, and it still waits: key 1 is
+/// the active one today as well, so it signs on. But the registry has forgotten that number 2 was given out,
+/// and the status line says so although no key is too old.
+#[test]
+fn a_registry_that_forgot_a_waiting_key_shows_in_the_status() {
+    let mut world = World::founded(&[1, 2, 3]);
+    let copy = world.clone();
+    let now = at(23, 0);
+    world.lead(now);
+    let world = restored(&copy, &world);
+    assert_eq!(world.open(1).unwrap().epoch(), e(1));
+    let status = key_status(&world.reg, GROUP, v(1), now, &world.pinned()).unwrap();
+    assert_eq!(status.faults, [KeyTrouble::RowsBehind(KeyKind::Credential)]);
+    assert_eq!(world.plan(now).stage.map(|stage| stage.epoch), Some(e(3)));
+}
+
+/// The registry has the anchors of an older map than the newest one its servers have checked. The older map can
+/// name an identity key that was dropped because it was stolen, so no key is opened, tried or made until the
+/// leader has written the newest anchors.
+#[test]
+fn the_anchors_of_an_older_map_are_not_used() {
+    let mut world = World::founded(&[1, 2, 3]);
+    world.lead(at(23, 0));
+    let copy = world.clone();
+    world.name_identities(&[1, 2]);
+    let newest = world.reg.anchors().unwrap();
+
+    let mut world = restored(&copy, &world);
+    let (now, holder, pinned) = (at(23, 60), world.holder(), world.pinned());
+    let (stored, seen) = (0, 1);
+    let behind = KeyError::AnchorsBehind { stored, seen };
+    assert_eq!(
+        open_live(&world.reg, &holder, GROUP, &pinned).unwrap_err(),
+        behind
+    );
+    assert_eq!(
+        open_identity(&world.reg, &holder, GROUP, &pinned).unwrap_err(),
+        behind
+    );
+    let mut ent = world.ent.clone();
+    assert_eq!(
+        try_waiting_key(&world.reg, &holder, GROUP, &pinned, now, &mut ent),
+        Err(behind)
+    );
+    assert_eq!(
+        plan_rotation(&world.reg, GROUP, now, &world.rules, &pinned),
+        Err(PlanError::AnchorsBehind { stored, seen })
+    );
+    let status = key_status(&world.reg, GROUP, v(1), now, &pinned).unwrap();
+    assert_eq!(status.faults, [KeyTrouble::AnchorsBehind]);
+
+    world.reg.commit(&[Change::PutAnchors(newest)]).unwrap();
+    assert_eq!(world.open(1).unwrap().epoch(), e(1));
+    world.lead(at(30, 0));
+    assert_eq!(world.active(), Some(e(2)));
+}
+
+/// The identity key is pinned as well. The map of today names key 2; the restored registry has key 1, and the
+/// leader has written the newest anchors into it.
 #[test]
 fn an_older_identity_key_certifies_nothing_after_a_restore() {
     let mut world = World::founded(&[1, 2, 3]);
     let copy = world.clone();
     world.name_identities(&[1, 2]);
+    let newest = world.reg.anchors().unwrap();
     assert_eq!(world.install(2, 2, at(1, 0)), KeyOutcome::Done);
 
-    let world = restored(&copy, &world);
+    let mut world = restored(&copy, &world);
+    world.reg.commit(&[Change::PutAnchors(newest)]).unwrap();
     let refused = open_identity(&world.reg, &world.holder(), GROUP, &world.pinned());
     assert_eq!(
         refused.unwrap_err(),
@@ -198,6 +260,7 @@ fn pins_never_go_back() {
     let named = |group, given_out, from| {
         KeyPins::of(
             group,
+            5,
             EpochPin::NONE_YET,
             EpochPin::new(e(given_out), e(from)),
         )
@@ -205,32 +268,37 @@ fn pins_never_go_back() {
     let raised = before.raised_to(&named(GROUP, 40, 41));
     let pin = raised.pin(KeyKind::Credential);
     assert_eq!((pin.given_out(), pin.signs_from()), (e(40), e(41)));
+    assert_eq!((before.map_epoch(), raised.map_epoch()), (0, 5));
     assert_eq!(raised.pin(KeyKind::Identity), before.pin(KeyKind::Identity));
     assert_eq!(raised.raised_to(&before), raised, "an older map");
     assert_eq!(before.raised_to(&named(other, 40, 41)), before);
 }
 
-/// The bytes a voter stores: 18, and nothing but these 18.
+/// The bytes a server stores: 30, and nothing but these 30.
 #[test]
 fn the_stored_form_of_the_pins_is_strict() {
-    let pins = KeyPins::of(
-        azlin_regbase::MetaGroupId::new(3),
-        EpochPin::new(e(2), e(1)),
-        EpochPin::new(e(9), e(8)),
-    );
-    let mut w = Writer::new();
-    pins.put(&mut w);
-    let bytes = w.into_bytes();
-    let expected = [0, 3, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 8];
-    assert_eq!(bytes, expected);
+    let expected = [
+        0, 3, // the group
+        0, 0, 0, 0, 0, 0, 0, 5, // the map
+        0, 0, 0, 2, 0, 0, 0, 1, // the identity key
+        0, 0, 0, 9, 0, 0, 0, 8, // the credential key
+        0, 0, 0, 7, // the lowest key whose credentials count
+    ];
     let read = |bytes: &[u8]| {
         let mut r = Reader::new(bytes);
         let pins = KeyPins::get(&mut r)?;
         r.finish()?;
         Ok::<KeyPins, crate::error::CanonError>(pins)
     };
-    assert_eq!(read(&bytes), Ok(pins));
-    assert!(read(&bytes[..17]).is_err(), "cut short is no pin");
+    let pins = read(&expected).unwrap();
+    assert_eq!((pins.group().get(), pins.map_epoch()), (3, 5));
+    assert_eq!(pins.pin(KeyKind::Identity), EpochPin::new(e(2), e(1)));
+    assert_eq!(pins.pin(KeyKind::Credential), EpochPin::new(e(9), e(8)));
+    assert_eq!((pins.counts(e(6)), pins.counts(e(7))), (false, true));
+    let mut w = Writer::new();
+    pins.put(&mut w);
+    assert_eq!(w.into_bytes(), expected);
+    assert!(read(&expected[..29]).is_err(), "cut short is no pin");
     assert!(read(&[expected.as_slice(), &[0]].concat()).is_err());
 }
 
@@ -266,7 +334,8 @@ fn after_a_restore_the_key_before_the_active_one_ends_as_well() {
 #[test]
 fn the_numbers_of_the_map_are_raised_by_the_log() {
     let mut world = World::founded(&[1, 2, 3]);
-    let of_the_map = KeyPins::of(GROUP, EpochPin::new(e(1), e(1)), EpochPin::new(e(1), e(1)));
+    let first = EpochPin::new(e(1), e(1));
+    let of_the_map = KeyPins::of(GROUP, 0, first, first);
     let copy = world.clone();
     for day in [23, 30] {
         world.lead(at(day, 0));

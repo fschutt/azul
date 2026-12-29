@@ -3,7 +3,7 @@
 //! signatures are real; only the seal is a double ([`Vault`]).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use azlin_creds::{Certificate, SeedSigner};
@@ -58,9 +58,22 @@ pub fn voters(numbers: &[u64]) -> VoterSet {
 #[derive(Clone, Default)]
 pub struct Vault {
     copies: Rc<RefCell<BTreeMap<u64, (SealLabel, Vec<u8>)>>>,
+    /// The servers that the newest signed map does not name as ones that may vote.
+    removed: Rc<RefCell<BTreeSet<VoterId>>>,
 }
 
 impl Vault {
+    /// The newest map does not name this server any more.
+    pub fn remove(&self, server: VoterId) {
+        self.removed.borrow_mut().insert(server);
+    }
+
+    /// For whom each copy was made, in the order in which they were made.
+    pub fn sealed_to(&self) -> Vec<VoterId> {
+        let copies = self.copies.borrow();
+        copies.values().map(|(label, _)| label.voter).collect()
+    }
+
     /// The holder of this voter's node key.
     pub fn holder(&self, me: VoterId) -> TestHolder {
         TestHolder {
@@ -126,6 +139,9 @@ impl KeyHolder for TestHolder {
         if !self.answers {
             return Err(HolderError::Unavailable);
         }
+        if self.vault.removed.borrow().contains(&label.voter) {
+            return Err(HolderError::UnknownVoter);
+        }
         let mut copies = self.vault.copies.borrow_mut();
         let ticket = copies.len() as u64 + 1;
         copies.insert(ticket, (*label, key.secret().to_vec()));
@@ -150,7 +166,7 @@ pub fn window(public: &SignerPublic) -> KeyWindow {
 
 /// The numbers the first map of a cluster names: no key was ever made.
 pub fn numbers_of_a_first_map(group: MetaGroupId) -> KeyPins {
-    KeyPins::of(group, EpochPin::NONE_YET, EpochPin::NONE_YET)
+    KeyPins::of(group, 0, EpochPin::NONE_YET, EpochPin::NONE_YET)
 }
 
 /// The group: its registry, the voters' copies, and what the leader remembers outside the registry.
@@ -373,13 +389,27 @@ impl World {
         self.set_windows(windows.collect());
     }
 
-    /// The map names the identity keys of the group with these windows now.
+    /// The next map names the identity keys of the group with these windows. The servers have checked it, and
+    /// the leader has written its anchors into the registry.
     pub fn set_windows(&mut self, windows: Vec<KeyWindow>) {
         let mut anchors = self.reg.anchors().unwrap();
         anchors.identity = windows.into_iter().map(|w| (GROUP, w)).collect();
         anchors.map_epoch += 1;
+        self.pins = self.pins.raised_to(&KeyPins::of(
+            GROUP,
+            anchors.map_epoch,
+            EpochPin::NONE_YET,
+            EpochPin::NONE_YET,
+        ));
         self.reg.commit(&[Change::PutAnchors(anchors)]).unwrap();
     }
+}
+
+/// The registry of an older day, with what the servers remember today.
+pub fn restored(copy: &World, today: &World) -> World {
+    let mut world = today.clone();
+    world.reg = copy.reg.clone();
+    world
 }
 
 /// The certificate a stage command carries.

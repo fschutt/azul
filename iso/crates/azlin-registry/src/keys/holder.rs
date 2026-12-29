@@ -10,9 +10,10 @@
 //! A sealed copy is bound to its [`SealLabel`]: which group, which kind of key, which number, which voter. A
 //! copy of key 5 that is shown as key 6 does not open.
 //!
-//! Before a key is opened ([`open_live`]): this voter has pins, it is a voter, the key is the active one and
-//! its number is not below the pin. After it was opened, its public half is compared with the row. Each of
-//! these is its own [`KeyError`], and none of them ends in "no key, then without".
+//! Before a key is opened ([`open_live`]): this voter has pins, the registry's anchors are not older than the
+//! newest map it has seen, it is a voter, the key is the active one and its number is not below the pin. After
+//! it was opened, its public half is compared with the row. Each of these is its own [`KeyError`], and none of
+//! them ends in "no key, then without".
 //!
 //! The rest of the file are the leader's acts, each of which gives a command to propose:
 //! [`identity_command`], [`make_credential_key`], [`try_waiting_key`], [`reseal_command`].
@@ -22,7 +23,7 @@ use azlin_creds::{
 };
 use azlin_keys::Entropy;
 use azlin_regbase::{
-    DocumentKey, KeyEpoch, KeyFault, LeaderTime, MetaGroupId, SealedBlob, VoterId,
+    AnchorSet, DocumentKey, KeyEpoch, KeyFault, LeaderTime, MetaGroupId, SealedBlob, VoterId,
 };
 
 use super::cmd::KeyCmd;
@@ -79,8 +80,8 @@ pub enum HolderError {
     /// The copy does not open: it is damaged, or its label is another one.
     #[error("the sealed copy does not open")]
     Broken,
-    /// The signed map has no key of this voter to seal to.
-    #[error("the signed map names no key of the voter to seal to")]
+    /// The newest signed map does not name this server as a member that may vote, so no key is sealed to it.
+    #[error("the newest signed map does not name the server as one that may vote")]
     UnknownVoter,
     /// The holder does not answer.
     #[error("the holder of the node's key does not answer")]
@@ -92,9 +93,15 @@ pub enum HolderError {
 
 /// The seam of the program that holds this node's own key.
 ///
-/// An implementation keeps two rules. The key it seals to is the voter's in the SIGNED cluster map, checked
-/// and not older than the newest map it has seen; it never comes from the caller or from a database. And
-/// [`SealLabel::to_bytes`] is bound into every seal.
+/// An implementation keeps three rules.
+///
+/// - It seals only to a server that the NEWEST signed cluster map it has seen names as a member and in
+///   `meta_eligible`. Any other is [`HolderError::UnknownVoter`]. The registry's list of voters does not decide
+///   this: it goes back with the database. An example: server 3 was removed, the database is restored from
+///   last week's copy, and its list has server 3 again. The map still has a row of server 3 with its key, so
+///   "the map has a key of it" is not enough either.
+/// - The key it seals to is the server's in that map. It never comes from the caller or from a database.
+/// - [`SealLabel::to_bytes`] is bound into every seal.
 ///
 /// Implements planning/architecture.md section 2.4 and section 2.19.
 ///
@@ -134,6 +141,15 @@ pub enum KeyError {
     /// This voter does not know which keys were given out.
     #[error("{0}")]
     Pin(#[from] PinFault),
+    /// The registry's anchors are of an older map than the newest one this voter has. The leader writes the
+    /// newest ones first, then the voters, then it goes on with the keys.
+    #[error("the registry has the anchors of map {stored}, and this voter has seen map {seen}")]
+    AnchorsBehind {
+        /// The number of the map the registry's anchors are from.
+        stored: u64,
+        /// The number of the newest map this voter has.
+        seen: u64,
+    },
     /// This node is no voter of the group (any more).
     #[error("this node is no voter of the group")]
     NotAVoter,
@@ -185,6 +201,11 @@ pub enum KeyError {
 
 /// The credential key of the group, opened: its number, its certificate and what signs with it.
 ///
+/// It is good until the NEXT entry of this module and no longer. Whoever holds one drops it with every such
+/// entry (and with an installed snapshot) and opens again: a `Revoke`, a new key that ended this one after a
+/// restore, or an `Activate`. A key that stayed in memory would go on signing credentials that every node
+/// refuses.
+///
 /// Caller: S9i (`CredentialIssuer::new` over `signer` and `certificate`).
 #[derive(Debug)]
 pub struct LiveKey {
@@ -210,13 +231,45 @@ impl LiveKey {
     }
 }
 
+/// What the registry says and this voter's pins, read once for one act of a voter.
+struct Present {
+    pins: KeyPins,
+    rows: KeyRows,
+    voters: VoterSet,
+    anchors: AnchorSet,
+}
+
+impl Present {
+    /// Reads them. Without pins, and with anchors of an older map, there is nothing to go on with.
+    fn read(
+        view: &impl RegistryRead,
+        group: MetaGroupId,
+        pins: &Pinned,
+    ) -> Result<Present, KeyError> {
+        let pins = pins.of_group(group)?;
+        let anchors = view.anchors()?;
+        if pins.anchors_behind(&anchors) {
+            return Err(KeyError::AnchorsBehind {
+                stored: anchors.map_epoch,
+                seen: pins.map_epoch(),
+            });
+        }
+        Ok(Present {
+            pins,
+            rows: KeyRows::read(view, group)?,
+            voters: view.voters()?,
+            anchors,
+        })
+    }
+}
+
 /// Opens this voter's copy of one key.
 fn open_key(
     holder: &impl KeyHolder,
-    voters: &VoterSet,
-    pins: &KeyPins,
+    present: &Present,
     row: &KeyEpochRow,
 ) -> Result<DocumentKey, KeyError> {
+    let Present { pins, voters, .. } = present;
     let (kind, epoch, me) = (row.kind, row.epoch, holder.me());
     if voters.is_empty() {
         return Err(KeyError::NoVoters);
@@ -250,8 +303,9 @@ fn open_key(
 
 /// Opens the active credential key with this voter's copy.
 ///
-/// The pins must be raised by the registry's rows (`KeyPins::raised_by`) and STORED before the key signs:
-/// that is what refuses it later, when it has ended and an old database brings it back.
+/// The pins are the ones raised by the registry's rows (`KeyPins::raised_by`) and STORED: that is what refuses
+/// this key later, when it has ended and an old database brings it back. When they have to be on disk stands
+/// in `pins`.
 ///
 /// Implements planning/architecture.md section 2.4 and section 2.19.
 ///
@@ -266,14 +320,12 @@ pub fn open_live(
     group: MetaGroupId,
     pins: &Pinned,
 ) -> Result<LiveKey, KeyError> {
-    let pins = pins.of_group(group)?;
-    let rows = KeyRows::read(view, group)?;
-    let voters = view.voters()?;
-    let Some(row) = rows.active(KeyKind::Credential) else {
+    let present = Present::read(view, group, pins)?;
+    let Some(row) = present.rows.active(KeyKind::Credential) else {
         return Err(KeyError::NoKey(KeyKind::Credential));
     };
     let cert = stored_cert(row)?;
-    let key = open_key(holder, &voters, &pins, row)?;
+    let key = open_key(holder, &present, row)?;
     Ok(LiveKey {
         epoch: row.epoch,
         cert,
@@ -294,13 +346,11 @@ pub fn open_identity(
     group: MetaGroupId,
     pins: &Pinned,
 ) -> Result<SeedSigner, KeyError> {
-    let pins = pins.of_group(group)?;
-    let rows = KeyRows::read(view, group)?;
-    let voters = view.voters()?;
-    let Some(row) = rows.active(KeyKind::Identity) else {
+    let present = Present::read(view, group, pins)?;
+    let Some(row) = present.rows.active(KeyKind::Identity) else {
         return Err(KeyError::NoKey(KeyKind::Identity));
     };
-    Ok(SeedSigner::new(open_key(holder, &voters, &pins, row)?))
+    Ok(SeedSigner::new(open_key(holder, &present, row)?))
 }
 
 /// The key, sealed to each voter of the registry's list.
@@ -419,17 +469,14 @@ pub fn try_waiting_key(
     now: LeaderTime,
     ent: &mut dyn Entropy,
 ) -> Result<KeyCmd, KeyError> {
-    let pins = pins.of_group(group)?;
-    let rows = KeyRows::read(view, group)?;
-    let voters = view.voters()?;
-    let anchors = view.anchors()?;
-    let Some(row) = rows.waiting() else {
+    let present = Present::read(view, group, pins)?;
+    let Some(row) = present.rows.waiting() else {
         return Err(KeyError::NoKey(KeyKind::Credential));
     };
     let epoch = row.epoch;
     let failed = |why: KeyFailure| Ok(KeyCmd::ProbeFailed { epoch, why });
     let cert = stored_cert(row)?;
-    let signer = match open_key(holder, &voters, &pins, row) {
+    let signer = match open_key(holder, &present, row) {
         Ok(key) => SeedSigner::new(key),
         Err(
             KeyError::Holder(HolderError::NotForMe | HolderError::Broken | HolderError::Key(_))
@@ -437,7 +484,7 @@ pub fn try_waiting_key(
         ) => return failed(KeyFailure::SealOpenFailed),
         Err(error) => return Err(error),
     };
-    match run_probe(&signer, &cert, &anchors, now, ent) {
+    match run_probe(&signer, &cert, &present.anchors, now, ent) {
         Ok(proof) => Ok(KeyCmd::ProbeOk { epoch, proof }),
         Err(why) => failed(why),
     }
@@ -458,16 +505,15 @@ pub fn reseal_command(
     pins: &Pinned,
     ent: &mut dyn Entropy,
 ) -> Result<KeyCmd, KeyError> {
-    let pins = pins.of_group(group)?;
-    let rows = KeyRows::read(view, group)?;
-    let voters = view.voters()?;
-    let Some(row) = rows
+    let present = Present::read(view, group, pins)?;
+    let Some(row) = present
+        .rows
         .sealed()
         .find(|row| row.kind == kind && row.epoch == epoch)
     else {
         return Err(KeyError::NoKey(kind));
     };
-    let key = open_key(holder, &voters, &pins, row)?;
+    let key = open_key(holder, &present, row)?;
     let label = SealLabel {
         group,
         kind,

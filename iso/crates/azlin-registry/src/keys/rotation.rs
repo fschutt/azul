@@ -226,6 +226,16 @@ pub enum PlanError {
     /// This voter does not know which keys were given out, so it makes none.
     #[error("{0}")]
     Pin(#[from] PinFault),
+    /// The registry's anchors are of an older map than the newest one this voter has: after a restore, or for
+    /// a moment after each new map. The leader writes the newest anchors first, then the voters; an older map
+    /// can name an identity key that was dropped because it was stolen.
+    #[error("the registry has the anchors of map {stored}, and this voter has seen map {seen}")]
+    AnchorsBehind {
+        /// The number of the map the registry's anchors are from.
+        stored: u64,
+        /// The number of the newest map this voter has.
+        seen: u64,
+    },
     /// The dates of the next certificate do not fit into a time.
     #[error("the next certificate would end after the last date there is")]
     Time,
@@ -237,7 +247,8 @@ pub enum PlanError {
 ///
 /// # Errors
 ///
-/// [`PlanError`]: the store did not answer, or this voter has no pins. Never an empty plan instead.
+/// [`PlanError`]: the store did not answer, this voter has no pins, or the registry has the anchors of an older
+/// map. Never an empty plan instead.
 ///
 /// Caller: the leader's loop (S9-int) at each tick.
 pub fn plan_rotation(
@@ -248,9 +259,15 @@ pub fn plan_rotation(
     pins: &Pinned,
 ) -> Result<RotationPlan, PlanError> {
     let pins = pins.of_group(group)?;
+    let anchors = view.anchors()?;
+    if pins.anchors_behind(&anchors) {
+        return Err(PlanError::AnchorsBehind {
+            stored: anchors.map_epoch,
+            seen: pins.map_epoch(),
+        });
+    }
     let rows = KeyRows::read(view, group)?;
     let voters = view.voters()?;
-    let anchors = view.anchors()?;
     let seen = pins.pin(KeyKind::Credential);
     let active = rows.active(KeyKind::Credential);
     let broken = broken_chains(&rows, &anchors, now)?;

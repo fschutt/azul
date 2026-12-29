@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
 --- a/iso/crates/azlin-registry/src/keys/custody.rs
 +++ b/iso/crates/azlin-registry/src/keys/custody.rs
-@@ -256,7 +256,7 @@
+@@ -269,7 +269,7 @@
          check_blob(blob)?;
      }
      let holders: Vec<VoterId> = in_order(sealed).iter().map(|(voter, _)| *voter).collect();

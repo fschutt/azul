@@ -24,6 +24,11 @@ pub enum KeyTrouble {
     NoActiveKey,
     /// The registry's active key is one that ended long ago. It is not used.
     ActiveOlderThanSeen,
+    /// The registry knows fewer numbers of this kind of key than this server remembers. Its database was set
+    /// back, or a leader whose own numbers were too low gave out one that was used before.
+    RowsBehind(KeyKind),
+    /// The registry has the anchors of an older map than the newest one this server has.
+    AnchorsBehind,
     /// The active key should have been replaced by now, and its certificate is about to end or has ended.
     Overdue,
     /// The certificate of the active key does not count any more.
@@ -85,11 +90,20 @@ pub fn key_status(
             // The numbers of the registry alone, so that the rest of the line can still be filled in.
             KeyPins::of(
                 group,
+                anchors.map_epoch,
                 rows.pin_of(KeyKind::Identity),
                 rows.pin_of(KeyKind::Credential),
             )
         }
     };
+    if known.anchors_behind(&anchors) {
+        faults.push(KeyTrouble::AnchorsBehind);
+    }
+    for kind in KeyKind::VARIANTS.iter().copied() {
+        if known.pin(kind).given_out() > rows.latest(kind) {
+            faults.push(KeyTrouble::RowsBehind(kind));
+        }
+    }
     let active = rows.active(KeyKind::Credential);
     match active {
         None => faults.push(KeyTrouble::NoActiveKey),
