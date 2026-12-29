@@ -35,11 +35,13 @@ pub mod widgets;
 pub mod window;
 
 // Cluster W3 (e2e, telemetry, services): its `pub mod` lines go here.
+pub mod debug_key;
 pub mod e2e;
 pub mod platform;
 pub mod services;
 pub mod telemetry;
 
+pub use debug_key::{DebugKey, Secret, DEBUG_KEY_VAR};
 pub use e2e::{E2eSettings, Scenarios, SHOT_DIR_VAR};
 pub use platform::PlatformEnv;
 pub use render::{PaintSwitches, RenderSettings};

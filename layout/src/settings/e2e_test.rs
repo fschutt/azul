@@ -25,6 +25,7 @@ fn every_variable_is_read_by_its_name() {
     let env = MapEnv::new()
         .with("AZ_RECORD", "/tmp/azul.log")
         .with("AZ_DEBUG", "8765")
+        .with("AZ_DEBUG_KEY", "0123456789abcdef0123456789abcdef")
         .with("AZ_E2E_RECORD", "1")
         .with("AZ_E2E_DUMP", "")
         .with("AZ_E2E_SHOT_DIR", "/tmp/shots")
@@ -40,6 +41,7 @@ fn every_variable_is_read_by_its_name() {
         E2eSettings {
             record: Some(PathBuf::from("/tmp/azul.log")),
             debug_port: Some(8765),
+            debug_key: DebugKey::Given(crate::settings::Secret::parse("0123456789abcdef0123456789abcdef").expect("a key")),
             record_baselines: true,
             dump_divergent_pixels: true,
             shot_dir: Some(PathBuf::from("/tmp/shots")),

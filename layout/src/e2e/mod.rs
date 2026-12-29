@@ -56,6 +56,9 @@ mod builder;
 // into (the `project_*` ops), every path confined to the project root.
 mod project;
 
+// The question before the window of a design closes: the engine asks it, because the window shows nothing of the app.
+mod close_question;
+
 // What a request may touch beyond the window: files, keys, other programs. A test of a stranger's project reaches none of them.
 mod reach;
 pub use reach::AskedBy;
@@ -70,6 +73,12 @@ mod export;
 // The caps on what one test may make the harness allocate, write or wait for:
 // a value past one is refused by name, never clamped.
 pub mod limits;
+
+// The links that let a browser into the server: each works once, and for a minute.
+#[cfg(feature = "std")]
+pub mod links;
+#[cfg(all(test, feature = "std"))]
+mod links_tests;
 
 // A window, image, string or wait past its cap is refused; one at the cap is not.
 #[cfg(test)]

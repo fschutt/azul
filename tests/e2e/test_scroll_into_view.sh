@@ -13,6 +13,7 @@
 #
 
 set -e
+. "$(dirname "$0")/../../scripts/debug_key.sh"
 
 PORT=8765
 BASE_URL="http://localhost:$PORT"
@@ -30,26 +31,26 @@ TESTS_FAILED=0
 # Helper functions
 send_key() {
     local key=$1
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"$key\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"$key\"}" > /dev/null
     sleep 0.1
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"$key\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"$key\"}" > /dev/null
     sleep 0.1
 }
 
 send_key_with_shift() {
     local key=$1
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"LShift\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"LShift\"}" > /dev/null
     sleep 0.05
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"$key\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"$key\"}" > /dev/null
     sleep 0.1
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"$key\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"$key\"}" > /dev/null
     sleep 0.05
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"LShift\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"LShift\"}" > /dev/null
     sleep 0.1
 }
 
 get_app_state() {
-    curl -s -X POST "$BASE_URL/" -d '{"op": "get_app_state"}' 2>/dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d '{"op": "get_app_state"}' 2>/dev/null
 }
 
 get_last_focused() {
@@ -57,9 +58,9 @@ get_last_focused() {
 }
 
 reset_focus() {
-    curl -s -X POST "$BASE_URL/" -d '{"op": "key_down", "key": "Escape"}' > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d '{"op": "key_down", "key": "Escape"}' > /dev/null
     sleep 0.1
-    curl -s -X POST "$BASE_URL/" -d '{"op": "key_up", "key": "Escape"}' > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d '{"op": "key_up", "key": "Escape"}' > /dev/null
     sleep 0.1
 }
 
@@ -79,9 +80,9 @@ check_test() {
 
 # Check server
 echo "Testing connection to debug server..."
-if ! curl -s --connect-timeout 2 "$BASE_URL/" > /dev/null 2>&1; then
+if ! debug_curl -sf --connect-timeout 2 "$BASE_URL/" > /dev/null 2>&1; then
     echo -e "${RED}Error: Debug server not responding on port $PORT${NC}"
-    echo "Start the test app with: AZ_DEBUG=$PORT ./focus_scroll"
+    echo "Start the test app and this script with the same AZ_DEBUG_KEY (32 digits, 0-9 and a-f): AZ_DEBUG=$PORT ./focus_scroll"
     exit 1
 fi
 echo -e "${GREEN}Connected to debug server${NC}"

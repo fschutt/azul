@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 use azul_css::env::EnvSource;
 
-use super::platform::os_var;
+use super::{debug_key::DebugKey, platform::os_var};
 
 /// The name of the variable that names the folder every screenshot is copied to ([`E2eSettings::shot_dir`]): for the
 /// messages that tell a person which setting a refusal is about, so the name is written here and nowhere else.
@@ -48,6 +48,8 @@ pub struct E2eSettings {
     pub record: Option<PathBuf>,
     /// `AZ_DEBUG=<port>`: the port of the debug server; `None` when it is unset or no port.
     pub debug_port: Option<u16>,
+    /// `AZ_DEBUG_KEY=<32 hex digits>`: the key that the starter of this run sends to the debug server.
+    pub debug_key: DebugKey,
     /// `AZ_E2E_RECORD=1` (or `true`): `assert_screenshot` writes the baseline it misses instead of
     /// failing. Off by default, on purpose: a missing reference is RED.
     pub record_baselines: bool,
@@ -105,6 +107,7 @@ impl E2eSettings {
         Self {
             record: env.var("AZ_RECORD").map(PathBuf::from),
             debug_port: env.var("AZ_DEBUG").and_then(|port| port.parse().ok()),
+            debug_key: DebugKey::from_lookup(env),
             record_baselines: env
                 .var("AZ_E2E_RECORD")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),

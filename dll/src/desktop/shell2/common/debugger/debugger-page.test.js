@@ -41,14 +41,16 @@ function element() {
     };
 }
 
-/** The page's script with a page that is not there: `{ app, ACTIONS, wire, testsOfImport, byId, posted }`. */
-function page() {
+/** The page's script with a page that is not there: `{ app, ACTIONS, wire, testsOfImport, byId, posted, asked }`. The page lies at
+ *  `pathname` of its server. */
+function page(pathname = '/') {
     const byId = {};
     const posted = [];
+    const asked = [];
     const source = fs.readFileSync(path.join(__dirname, 'debugger.js'), 'utf8');
     const start = source.indexOf('\nwire(document);');
     assert.ok(start > 0, 'debugger.js connects the page at its end');
-    const window = { location: { origin: 'http://127.0.0.1:1', port: '1' } };
+    const window = { location: { origin: 'http://127.0.0.1:1', port: '1', pathname } };
     const context = vm.createContext({
         window, console, setTimeout, performance,
         confirm: () => true,
@@ -66,12 +68,13 @@ function page() {
             addEventListener() {},
         },
         fetch: async (url, request) => {
+            asked.push(url);
             posted.push(JSON.parse(request.body));
             return { json: async () => ({ status: 'ok' }) };
         },
     });
     const parts = vm.runInContext(source.slice(0, start) + '\n;({ app, ACTIONS, wire, testsOfImport });', context);
-    return Object.assign({ byId, posted }, parts);
+    return Object.assign({ byId, posted, asked }, parts);
 }
 
 /** The elements of a markup as a browser reads it: `[{ tag, attrs }]`. */
@@ -185,6 +188,20 @@ test('an imported project starts nothing', async () => {
     assert.strictEqual(p.app.state.tests.length, 1);
     assert.strictEqual(p.app.state.executionStatus, 'idle');
     assert.deepStrictEqual(p.posted, []);
+});
+
+// The browser sends the cookie with the key to the folder of the run and to nothing beside it: a request to `/` comes without it and is refused.
+test('the page asks the server in the folder that it lies in', async () => {
+    const run = '/fedcba9876543210fedcba9876543210/';
+    for (const [pathname, folder] of [[run, run], [run + 'index.html', run], ['/', '/'], ['/index.html', '/']]) {
+        const p = page(pathname);
+        await p.app.api.post({ op: 'get_state' });
+        assert.deepStrictEqual(p.asked, ['http://127.0.0.1:1' + folder], pathname);
+    }
+    for (const file of ['debugger.html', 'debugger.css']) {
+        const text = fs.readFileSync(path.join(__dirname, file), 'utf8');
+        assert.ok(!/(src="|href="|url\(['"]?)\//.test(text), file + ' loads a file from outside the folder');
+    }
 });
 
 test('an element does only what the list of actions has', () => {

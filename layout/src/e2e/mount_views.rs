@@ -502,7 +502,8 @@ pub fn apply_tables(styled_dom: &mut StyledDom, tables: &[MountTable]) -> Result
 /// Put the virtual views the last `mount` asked for into the document a host just
 /// parsed from the mounted XML. Called by the in-process runner and by the dll's
 /// shells after they parse it, so every document the mount produces - the first,
-/// and one re-parsed after a theme switch - has them.
+/// and one re-parsed after a theme switch - has them. The document of a design gets the question before
+/// its window closes the same way (`close_question::put_beside`).
 ///
 /// The `mount` op refused any view that could not land on its own parse of the
 /// same XML, so a failure here is a document that no longer parses the way it
@@ -510,10 +511,9 @@ pub fn apply_tables(styled_dom: &mut StyledDom, tables: &[MountTable]) -> Result
 pub fn apply_mount_views(layout_window: &LayoutWindow, styled_dom: &mut StyledDom) {
     let views = super::e2e_mount_views(layout_window);
     let tables = super::e2e_mount_tables(layout_window);
-    if views.is_empty() && tables.is_empty() {
-        return;
-    }
     let landed = apply_views(styled_dom, &views).and_then(|()| apply_tables(styled_dom, &tables));
+    // Last: a selector of the views names what is in the document only.
+    super::close_question::put_beside(layout_window, styled_dom);
     if let Err(why) = landed {
         super::log(
             super::LogLevel::Error,

@@ -49,7 +49,9 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.append(os.path.join(HERE, "..", "..", "..", "scripts"))
 
+import debug_key  # noqa: E402
 import s3_server  # noqa: E402
 
 BUCKET = "azdrive-e2e"
@@ -143,7 +145,7 @@ class App:
             data=json.dumps(body).encode("utf-8"),
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with debug_key.urlopen(request, timeout=10) as response:
             return json.loads(response.read().decode("utf-8") or "{}")
 
     def must(self, op, dom_id=None, **params):
@@ -372,7 +374,7 @@ def run(args, logs):
     env = dict(os.environ)
     env.update({
         "AZ_BACKEND": "headless",
-        "AZ_DEBUG": str(args.debug_port),
+        **debug_key.env(args.debug_port),
         # Not the user's shared Azlin config (~/.azlin/config.json: the look, the endpoints),
         # which a settings save would also write.
         "AZLIN_CONFIG": "off",

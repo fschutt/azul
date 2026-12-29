@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mobile_e2e import Server, scenario_pictures  # noqa: E402
+from mobile_e2e import Server, debug_key, scenario_pictures  # noqa: E402
 
 
 def results_of(answer):
@@ -46,7 +46,7 @@ def main(argv):
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, AZ_DEBUG=str(args.port), AZ_BACKEND="headless", AZ_LOG="off")
+    env = dict(os.environ, **debug_key.env(args.port), AZ_BACKEND="headless", AZ_LOG="off")
     app = subprocess.Popen([args.exe], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     failed = 0
     try:

@@ -54,6 +54,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import azlin_e2e  # noqa: E402  (the shared driver: its `settle`)
+import debug_key  # noqa: E402
 
 
 def log(line):
@@ -123,7 +124,7 @@ class App:
             "http://127.0.0.1:%d/" % self.port,
             data=json.dumps(body).encode("utf-8"), method="POST",
         )
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with debug_key.urlopen(request, timeout=20) as response:
             return json.loads(response.read().decode("utf-8") or "{}")
 
     def must(self, op, **params):
@@ -355,7 +356,7 @@ def run(args, logs, out, data_root):
     env = dict(os.environ)
     env.update({
         "AZ_BACKEND": "headless",
-        "AZ_DEBUG": str(args.debug_port),
+        **debug_key.env(args.debug_port),
         # The sound goes to a sink that counts what it gets and plays nothing (6c).
         "AZ_SYNTHETIC_DEVICES": "audio_sink",
     })

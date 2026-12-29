@@ -57,6 +57,9 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+sys.path.append(os.path.join(REPO, "scripts"))
+import debug_key  # noqa: E402
+
 EVENT_FILE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$")
 DRAFT_TITLE = "(No title)"
 
@@ -131,7 +134,7 @@ class Debug:
     def op(self, body):
         data = json.dumps(body).encode()
         req = urllib.request.Request(self.url, data=data, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as res:
+        with debug_key.urlopen(req, timeout=15) as res:
             return json.loads(res.read().decode() or "{}")
 
     def must(self, body):
@@ -547,7 +550,7 @@ def run(opts, logs):
     log(f"AzCalendar: {binary}")
     log(f"logs and data: {logs}")
     env = dict(os.environ)
-    env.update({"AZ_BACKEND": "headless", "AZ_DEBUG": str(opts.port), "AZCAL_DATA": data})
+    env.update({"AZ_BACKEND": "headless", **debug_key.env(opts.port), "AZCAL_DATA": data})
     # This test makes no meeting links, so AzCalendar's default meeting server is never reached.
     env.pop("AZMEET_WORKER", None)
     out = open(os.path.join(logs, "azcalendar.out"), "w")

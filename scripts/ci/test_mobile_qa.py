@@ -2096,7 +2096,7 @@ class ExtraEnvTests(unittest.TestCase):
     def test_the_session_uses_the_helpers_on_both_platforms(self):
         source = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
         self.assertIn("android_env_property(args.port, qa_extra_env())", source)
-        self.assertIn('extra_env=dict({"AZ_DEBUG": str(args.port), "AZ_DUMP_PRESENT": "1"}, **qa_extra_env())', source)
+        self.assertIn('extra_env=dict(debug_key.env(args.port), AZ_DUMP_PRESENT="1", **qa_extra_env())', source)
         self.assertIn("scenario-{name}-shot-{k:03d}.png", source)
         self.assertIn("enumerate(scenario_pictures(answer))", source)
 

@@ -117,6 +117,7 @@ import urllib.request
 import azlin_client
 import azlin_e2e
 import azmail_seed_azlin
+import debug_key
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..'))
@@ -291,7 +292,7 @@ class Run:
             body['window_id'] = window
         request = urllib.request.Request(f'http://127.0.0.1:{self.debug}/',
                                          data=json.dumps(body).encode(), method='POST')
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with debug_key.urlopen(request, timeout=20) as response:
             return json.loads(response.read().decode('utf-8') or '{}')
 
     def must(self, op, window=None, **params):
@@ -453,7 +454,7 @@ class Run:
         log(f'AzMail: {binary} {" ".join(app_args)}'.rstrip())
         env = {
             'AZ_BACKEND': 'headless',
-            'AZ_DEBUG': str(self.debug),
+            **debug_key.env(self.debug),
             'AZMAIL_DATA': self.data,
             'AZMAIL_TEST_PASSWORD': self.password,
             # The kit's data root (settings.json, the To-Do bar's tasks) and the look every Azlin
@@ -816,7 +817,7 @@ class SampleRun(Run):
         binary = find_binary(self.args.bin)
         env = {
             'AZ_BACKEND': 'headless',
-            'AZ_DEBUG': str(self.debug),
+            **debug_key.env(self.debug),
             'AZMAIL_DATA': os.path.join(self.data, 'AzMail'),
             'AZLIN_DATA': self.data,
             # The look every Azlin app shares (~/.azlin/config.json) stays out of the run.
@@ -1319,7 +1320,7 @@ class LocalRun(Run):
         binary = find_binary(self.args.bin)
         env = {
             'AZ_BACKEND': 'headless',
-            'AZ_DEBUG': str(self.debug),
+            **debug_key.env(self.debug),
             'AZLIN_DATA': self.data,
             # The look every Azlin app shares (~/.azlin/config.json) stays out of the run.
             'AZLIN_CONFIG': 'off',
@@ -1938,7 +1939,7 @@ class AzlinRun(Run):
         binary = find_binary(self.args.bin)
         env = {
             'AZ_BACKEND': 'headless',
-            'AZ_DEBUG': str(self.debug),
+            **debug_key.env(self.debug),
             'AZMAIL_DATA': self.data,
             # The user's data root and shared Azlin config (its look, its endpoints) stay out of
             # the run.

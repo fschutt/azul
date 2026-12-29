@@ -12,6 +12,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+. "$ROOT/scripts/debug_key.sh"
 PORT=8799
 OUT_DIR="$ROOT/target/export_test"
 HELLO_BIN="$ROOT/target/release/hello-world"
@@ -42,7 +43,7 @@ trap cleanup EXIT
 # Wait for server to be ready
 echo "  -> Waiting for debug server on port $PORT..."
 for i in $(seq 1 30); do
-    if curl -s -o /dev/null -w '' "http://localhost:$PORT/" 2>/dev/null; then
+    if debug_curl -s -o /dev/null -w '' "http://localhost:$PORT/" 2>/dev/null; then
         echo "  -> Server ready (attempt $i)"
         break
     fi
@@ -51,7 +52,7 @@ done
 
 echo ""
 echo "=== Step 3: Test get_libraries API ==="
-LIBS=$(curl -s -X POST "http://localhost:$PORT/" \
+LIBS=$(debug_curl -s -X POST "http://localhost:$PORT/" \
     -H 'Content-Type: application/json' \
     -d '{"op":"get_libraries"}')
 echo "  -> Libraries response:"
@@ -59,7 +60,7 @@ echo "$LIBS" | python3 -m json.tool 2>/dev/null || echo "$LIBS"
 
 echo ""
 echo "=== Step 4: Test get_library_components API (builtin) ==="
-COMPS=$(curl -s -X POST "http://localhost:$PORT/" \
+COMPS=$(debug_curl -s -X POST "http://localhost:$PORT/" \
     -H 'Content-Type: application/json' \
     -d '{"op":"get_library_components","library":"builtin"}')
 COMP_COUNT=$(echo "$COMPS" | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d.get('data',{}).get('value',{}).get('components',[])))" 2>/dev/null || echo "?")
@@ -71,7 +72,7 @@ EXPORT_FILE="$OUT_DIR/export_response.json"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-curl -s -X POST "http://localhost:$PORT/" \
+debug_curl -s -X POST "http://localhost:$PORT/" \
     -H 'Content-Type: application/json' \
     -d '{"op":"export_code","language":"rust"}' \
     -o "$EXPORT_FILE"
@@ -120,7 +121,7 @@ fi
 echo ""
 echo "=== Step 7: Test component detail (div) ==="
 DETAIL_FILE="$OUT_DIR/detail_response.json"
-curl -s -X POST "http://localhost:$PORT/" \
+debug_curl -s -X POST "http://localhost:$PORT/" \
     -H 'Content-Type: application/json' \
     -d '{"op":"get_library_components","library":"builtin"}' \
     -o "$DETAIL_FILE"

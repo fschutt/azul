@@ -269,6 +269,9 @@ class FakePhone:
             return "" if self.blind else self.xml()
         return ""
 
+    def open_debug_port(self, _port):
+        pass
+
     def launch(self, cold=False):
         self.open, self.scroll = None, 0
 

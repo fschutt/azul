@@ -15,6 +15,8 @@ private heap ~2 GB in total, about half of it malloc "reclaimable" (freed after 
 import ctypes, json, os, re, subprocess, sys, tempfile, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.append(ROOT + "/scripts")
+import debug_key  # noqa: E402
 LIBDIR = os.environ.get("AZ_MEASURE_LIBDIR", ROOT + "/target/azul-lib")
 DYLIB = LIBDIR + "/libazul.dylib"
 OUT = os.environ.get("AZ_MEASURE_OUT", os.path.join(os.environ.get("AZ_WORK", os.path.expanduser("~/Development/azul-work")), "memprobe"))
@@ -29,13 +31,13 @@ TOTAL_CAP_MB = 4500
 def op(port, name, timeout=5, **params):
     body = json.dumps(dict(op=name, **params)).encode()
     req = urllib.request.Request("http://127.0.0.1:%d/" % port, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with debug_key.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode())
 
 
 def start(app, port):
     home = tempfile.mkdtemp(prefix="azmem-%s-" % app.lower())
-    env = dict(os.environ, HOME=home, AZ_BACKEND="headless", AZ_DEBUG=str(port), DYLD_LIBRARY_PATH=LIBDIR)
+    env = dict(os.environ, HOME=home, AZ_BACKEND="headless", **debug_key.env(port), DYLD_LIBRARY_PATH=LIBDIR)
     log = open(os.path.join(OUT, app + ".log"), "w")
     return subprocess.Popen([ROOT + "/target/release/" + app], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=home)
 
