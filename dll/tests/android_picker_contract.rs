@@ -145,7 +145,10 @@ fn a_request_that_could_not_start_is_answered_and_a_cancel_is_answered_at_once()
     let native = body(&rust, "pub unsafe extern \"system\" fn Java_com_azul_picker_AzulFilePicker_nativeOnActivityResult(");
     assert!(native.contains("FilePickerStatus::Cancelled"), "a cancel is answered on the spot");
     assert!(native.contains("result_code != RESULT_OK || data.is_null()"));
-    assert!(native.contains("classify_pick(&info)"), "the files are what the pure classifier says");
+    // the classifier leaves out what the app's own providers answer with, so it has to be told which those are
+    let own = native.find("open_files::android::own_package(").expect("the app's own package is asked for");
+    let classified = native.find("classify_pick(&info, &own)").expect("the files are what the pure classifier says");
+    assert!(own < classified, "asked for first, then handed to the classifier:\n{native}");
 }
 
 /// A picked file is copied (its grant is not kept: a folder is what a persisted grant is for); a folder's grant is kept.

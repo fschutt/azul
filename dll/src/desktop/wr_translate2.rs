@@ -4995,6 +4995,9 @@ mod gl_texture_lifetime_tests {
     }
 
     /// The app builds `dom`: of the body's children, the one at `from` is at `to` now.
+    ///
+    /// The window is told that its nodes were matched, as the shells tell it. Without that the layout pass
+    /// matches old and new nodes a second time, and what followed its node once is moved again.
     fn rebuild(lw: &mut LayoutWindow, dom: Dom, moved: &[(usize, usize)]) {
         let moved = moved
             .iter()
@@ -5004,6 +5007,7 @@ mod gl_texture_lifetime_tests {
             DomId::ROOT_ID,
             &NodeIdMap::from_pairs(core::iter::once(body).chain(moved)),
         );
+        lw.reconciled_dom = Some(DomId::ROOT_ID);
         lay_out(lw, dom);
     }
 
