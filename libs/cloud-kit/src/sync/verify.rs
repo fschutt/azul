@@ -310,7 +310,7 @@ fn run<R: SyncRemote + ?Sized>(
             // It came down from the drive again, into a new file without the mark of the old one.
             match made_here.origin(&entry.hash) {
                 Origin::ThisDevice => {}
-                Origin::Elsewhere => super::quarantine::mark_downloaded(&path_of(&root.path, &key)),
+                Origin::Elsewhere => super::mark_from_elsewhere(&path_of(&root.path, &key)),
             }
             report.restored.push(key.clone());
             if let Some(now) = entry_now(&root.path, &key, &entry.hash) {

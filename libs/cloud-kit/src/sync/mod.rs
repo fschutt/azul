@@ -5658,6 +5658,12 @@ fn content_hash(named: &str, blob: &[u8]) -> String {
     }
 }
 
+/// Sets the system's mark "downloaded from elsewhere" on a file that the sync has put into the folder of the user or into its trash. This is the one
+/// place of the sync that does so. An app gets no copy here: that is `Scratch::open_copy`.
+fn mark_from_elsewhere(path: &Path) {
+    quarantine::mark_downloaded(path);
+}
+
 fn fetch_one<R: SyncRemote + ?Sized>(
     remote_side: &R,
     root: &LocalRoot,
@@ -5746,7 +5752,7 @@ fn fetch_one<R: SyncRemote + ?Sized>(
     // entry is taken: setting the mark changes the file's change time.
     match MadeHere::beside(index_path).origin(&hash) {
         Origin::ThisDevice => {}
-        Origin::Elsewhere => quarantine::mark_downloaded(&path),
+        Origin::Elsewhere => mark_from_elsewhere(&path),
     }
     root.drive().note_written(key);
     // Into the base as it is NOW, never the one read before the download: "Free up space" made
