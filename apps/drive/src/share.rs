@@ -44,8 +44,13 @@ pub(crate) fn share_item(info: &mut CallbackInfo, s: &mut DriveState, key: &str)
     let Some(index) = s.current_drive() else {
         return;
     };
-    let Some(path) = s.local_dir(index, key) else {
-        return;
+    let path = match s.local_item(index, key) {
+        Ok(Some(path)) => path,
+        Ok(None) => return,
+        Err(e) => {
+            s.warn(crate::l10n::drive_error_text(&e));
+            return;
+        }
     };
     // WP-F share: `ShareRequest::file(path)`, its status
     let request = ShareRequest::file(AzString::from(path.display().to_string()));
