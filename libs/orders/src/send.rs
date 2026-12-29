@@ -2,6 +2,11 @@
 //!
 //! The crate opens no connection. The app brings one ([`Way`]), for example through the `ssh` of the computer.
 
+use std::{
+    fs::File,
+    io::{self, Read as _, Seek as _, Write},
+};
+
 use azul_crypto::{rng::Rng, sig::SigningKeys};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -113,13 +118,85 @@ pub enum Reached<E> {
     Broke(E),
 }
 
+/// What goes to the standard input of a command: an order or a claim, and what follows it.
+#[derive(Debug)]
+pub struct Input<'a> {
+    pub first: Zeroizing<Vec<u8>>,
+    pub file: Behind<'a>,
+}
+
+/// The file behind an order.
+#[derive(Clone, Copy, Debug)]
+pub enum Behind<'a> {
+    Nothing,
+    Bytes(&'a [u8]),
+    /// An open file, from its start to its end. For one that is too large for the memory, for example an image of a disk.
+    File(&'a File),
+}
+
+impl Input<'_> {
+    /// An order or a claim that nothing follows.
+    #[must_use]
+    pub fn of(first: Zeroizing<Vec<u8>>) -> Input<'static> {
+        Input { first, file: Behind::Nothing }
+    }
+
+    /// Writes all of it. A file goes in small pieces.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, or the connection does not take it.
+    pub fn write_to(&self, to: &mut dyn Write) -> io::Result<()> {
+        to.write_all(&self.first)?;
+        match self.file {
+            Behind::Nothing => {}
+            Behind::Bytes(bytes) => to.write_all(bytes)?,
+            Behind::File(mut file) => {
+                // the order can go twice, and the file then too
+                file.rewind()?;
+                let mut piece = vec![0; 1 << 16];
+                loop {
+                    match file.read(&mut piece) {
+                        Ok(0) => break,
+                        Ok(read) => to.write_all(&piece[..read])?,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
+        to.flush()
+    }
+
+    /// All of it in memory, for a connection that takes nothing else.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read.
+    pub fn whole(self) -> io::Result<Zeroizing<Vec<u8>>> {
+        match self.file {
+            Behind::Nothing => Ok(self.first),
+            Behind::Bytes(bytes) => {
+                // the first bytes can hold a password, so they do not stay behind in a buffer that grew
+                let mut all = Zeroizing::new(Vec::with_capacity(self.first.len() + bytes.len()));
+                self.write_to(&mut *all).map(|()| all)
+            }
+            Behind::File(file) => {
+                let length = usize::try_from(file.metadata()?.len()).map_err(|_| io::ErrorKind::OutOfMemory)?;
+                let mut all = Zeroizing::new(Vec::with_capacity(self.first.len().saturating_add(length)));
+                self.write_to(&mut *all).map(|()| all)
+            }
+        }
+    }
+}
+
 /// A connection to a machine.
 pub trait Way {
     /// Why there was none, in the words of the app.
     type Error;
 
     /// Starts `command`, writes `input` to its standard input, and closes that.
-    fn start(&self, command: Command, input: Zeroizing<Vec<u8>>) -> Reached<Self::Error>;
+    fn start(&self, command: Command, input: Input<'_>) -> Reached<Self::Error>;
 }
 
 /// What the app keeps about a machine that it owns.
@@ -167,7 +244,7 @@ pub enum MachineIs<E> {
 
 /// Asks the machine what it is.
 pub fn machine<S: OrderSet, W: Way>(way: &W) -> MachineIs<W::Error> {
-    let printed = match way.start(Command::machine::<S>(), Zeroizing::new(Vec::new())) {
+    let printed = match way.start(Command::machine::<S>(), Input::of(Zeroizing::new(Vec::new()))) {
         Reached::Ran { code: 0, printed } => printed,
         Reached::Ran { .. } | Reached::Broke(_) => return MachineIs::NotKnown,
         Reached::NotStarted(why) => return MachineIs::NotStarted(why),
@@ -200,13 +277,13 @@ pub enum Brought<E> {
 /// Copies `program` to a new machine and makes `owner` its owner. It can be done again after any failure: a machine that has this owner says so.
 pub fn bring<S: OrderSet, W: Way>(way: &W, login: Login, program: &[u8], owner: OwnerKey) -> Brought<W::Error> {
     let Some(claim) = (Claim { program: Digest::of(program), owner }).to_bytes() else { return Brought::TooLong };
-    match way.start(Command::place::<S>(login), Zeroizing::new(program.to_vec())) {
+    match way.start(Command::place::<S>(login), Input { first: Zeroizing::new(Vec::new()), file: Behind::Bytes(program) }) {
         Reached::Ran { code: 0, .. } => {}
         Reached::Ran { code, .. } => return Brought::NotCopied { code },
         Reached::NotStarted(why) => return Brought::NotStarted(why),
         Reached::Broke(why) => return Brought::Broke(why),
     }
-    match way.start(Command::claim::<S>(login), claim) {
+    match way.start(Command::claim::<S>(login), Input::of(claim)) {
         Reached::Ran { printed, .. } => Brought::Claim(read_answer(&printed).unwrap_or_else(|not| Ended::NotKnown(Unsure::from(not)))),
         Reached::NotStarted(why) | Reached::Broke(why) => Brought::Broke(why),
     }
@@ -224,15 +301,20 @@ impl<W: Way> Sender<'_, W> {
     ///
     /// `known` counts on before anything is sent, so the caller stores it whatever the answer is.
     pub fn own<S: OrderSet>(&self, known: &mut Known, order: S, file: &[u8], rng: &mut dyn Rng) -> Sent<S::Done, S::No, W::Error> {
-        self.send::<S, _, _>(known, &Act::Own(order), file, rng)
+        self.send::<S, _, _>(known, &Act::Own(order), Behind::Bytes(file), rng)
+    }
+
+    /// The same with a file that is too large for the memory. It is read while it is sent.
+    pub fn own_with<S: OrderSet>(&self, known: &mut Known, order: S, file: &File, rng: &mut dyn Rng) -> Sent<S::Done, S::No, W::Error> {
+        self.send::<S, _, _>(known, &Act::Own(order), Behind::File(file), rng)
     }
 
     /// Sends an order that every program understands to the program with the list `S`.
     pub fn frame<S: OrderSet>(&self, known: &mut Known, order: frame::Order, file: &[u8], rng: &mut dyn Rng) -> Sent<frame::Done, frame::No, W::Error> {
-        self.send::<S, _, _>(known, &Act::Frame(order), file, rng)
+        self.send::<S, _, _>(known, &Act::Frame(order), Behind::Bytes(file), rng)
     }
 
-    fn send<S: OrderSet, D: DeserializeOwned, N: DeserializeOwned>(&self, known: &mut Known, act: &Act<S>, file: &[u8], rng: &mut dyn Rng) -> Sent<D, N, W::Error> {
+    fn send<S: OrderSet, D: DeserializeOwned, N: DeserializeOwned>(&self, known: &mut Known, act: &Act<S>, file: Behind<'_>, rng: &mut dyn Rng) -> Sent<D, N, W::Error> {
         let first = self.once(known, act, file, rng);
         match first {
             // another computer of the owner has given orders since. This one was not carried out, and goes once more with the next number
@@ -247,17 +329,14 @@ impl<W: Way> Sender<'_, W> {
         }
     }
 
-    fn once<S: OrderSet, D: DeserializeOwned, N: DeserializeOwned>(&self, known: &mut Known, act: &Act<S>, file: &[u8], rng: &mut dyn Rng) -> Sent<D, N, W::Error> {
+    fn once<S: OrderSet, D: DeserializeOwned, N: DeserializeOwned>(&self, known: &mut Known, act: &Act<S>, file: Behind<'_>, rng: &mut dyn Rng) -> Sent<D, N, W::Error> {
         let Some(number) = known.last.next() else { return Sent::NoNumber };
         let sealed = match seal(self.keys, known.server, number, act, rng) {
             Ok(sealed) => sealed,
             Err(why) => return Sent::NotSealed(why),
         };
-        let mut input = Zeroizing::new(Vec::with_capacity(sealed.len() + file.len()));
-        input.extend_from_slice(&sealed);
-        input.extend_from_slice(file);
         known.last = number;
-        match self.way.start(Command::order::<S>(self.login), input) {
+        match self.way.start(Command::order::<S>(self.login), Input { first: sealed, file }) {
             Reached::Ran { code, printed } => match (read_answer(&printed), code) {
                 (Ok(ended), _) => Sent::Ended(ended),
                 // what a shell ends with when there is no such program, or none that starts here

@@ -79,8 +79,6 @@ impl OrderSet for Toy {
 mod work {
     use std::{path::Path, time::Duration};
 
-    use azlin_known::Read;
-
     use super::{Toy, ToyDone, ToyNo, Way};
     use crate::{
         server::{Again, Carried, CarriedBy, Desk, FileOf, NotAgain, NotChanged, Place, Right, Work},
@@ -141,9 +139,9 @@ mod work {
                 Toy::Name { name } => Carried::Done(ToyDone::Named(name)),
                 Toy::Password { password } => Carried::Done(ToyDone::Named(password.expose().len().to_string())),
                 Toy::Package { .. } => match desk.file() {
-                    FileOf::Here(file) => match desk.place().read(file.path(), Self::FILE_MOST) {
-                        Read::Known(content) => Carried::Done(ToyDone::Has(Digest::of(&content.bytes))),
-                        Read::NotThere | Read::NotKnown(_) => Carried::NotSeen,
+                    FileOf::Here(file) => match file.whole() {
+                        Ok(bytes) => Carried::Done(ToyDone::Has(Digest::of(&bytes))),
+                        Err(_) => Carried::NotSeen,
                     },
                     FileOf::Nothing => Carried::No(ToyNo::Broken),
                 },

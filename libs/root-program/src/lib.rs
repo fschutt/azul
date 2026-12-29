@@ -25,6 +25,7 @@ pub mod server;
 use std::collections::BTreeSet;
 
 use azlin_orders::OrderSet;
+pub use azlin_orders::Seen;
 use serde::{Deserialize, Serialize};
 
 /// The orders of this program. The ones that every program has (look, keep, another version, another owner) are in [`azlin_orders::frame`].
@@ -75,14 +76,6 @@ pub enum Done {
     PortOpen { others: BTreeSet<OtherFirewall> },
     PortClosed,
     UpdatesOn,
-}
-
-/// Something that was read on the server, or could not be.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Seen<T> {
-    Known(T),
-    NotKnown,
 }
 
 /// How the server stands. Each part says for itself when it could not be read.

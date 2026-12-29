@@ -128,6 +128,6 @@ fn a_transport_without_orders_says_so() {
     }
     let bed = Bed::new("orders-old", "", "", 0);
     let way = ToServer { ssh: &Old, target: &bed.target, limit: Duration::from_secs(1) };
-    let Reached::NotStarted(words) = way.start(Command::order::<Orders>(Login::Root), Zeroizing::new(Vec::new())) else { panic!("it was started") };
+    let Reached::NotStarted(words) = way.start(Command::order::<Orders>(Login::Root), Input::of(Zeroizing::new(Vec::new()))) else { panic!("it was started") };
     assert_eq!(words.key, "azworkspace-ssh-orders-unsupported");
 }
