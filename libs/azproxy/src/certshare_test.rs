@@ -41,14 +41,17 @@ fn member(name: &str) -> Member {
     Member { name: name.to_string(), id: "ab".repeat(16), link: crate::fixtures::link(1), addresses: Vec::new(), place: None, port: None }
 }
 
+fn main_account() -> AccountName {
+    AccountName::of("main", crate::acme::LETS_ENCRYPT).unwrap()
+}
+
 /// Puts the site under an authority on `store`, as `azproxy cert HOST --acme` does; the thumbprint of its account.
 fn on_authority(store: &Store, names: &[&str]) -> String {
     let key = azul_crypto::compat::Es256Key::from_secret(&[if store.root().ends_with("a") { 7u8 } else { 9u8 }; 32]).unwrap();
     let settings = Settings { directory: crate::acme::LETS_ENCRYPT.to_string(), contact: None, terms: None, way: Way::Http, names: names.iter().map(|name| (*name).to_string()).collect() };
-    perm::make_private_dir(&store.acme_dir()).unwrap();
-    perm::write_file(&store.acme_account_file(), crate::acme::key_pem(&key).as_bytes(), 0o600, true).unwrap();
     let thumbprint = crate::acme::thumbprint(&key);
-    perm::write_file(&store.acme_thumbprint_file(), format!("{thumbprint}\n").as_bytes(), 0o600, true).unwrap();
+    acme_site::keep_account(store, &main_account(), &crate::acme::key_pem(&key), &thumbprint).unwrap();
+    acme_site::use_account(&store.site(HOST).unwrap(), &main_account()).unwrap();
     perm::write_file(&store.site(HOST).unwrap().acme_file(), settings.to_text().as_bytes(), 0o600, true).unwrap();
     thumbprint
 }
@@ -70,7 +73,7 @@ fn a_new_server_answers_the_authority_as_the_others_do_and_orders_nothing() {
     assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(line) if line.contains("taken")));
     let site = b.site(HOST).unwrap();
     assert_eq!(Settings::load(&site).unwrap(), Settings::load(&a.site(HOST).unwrap()).unwrap());
-    assert_eq!(Store::read_text(&b.acme_thumbprint_file()).unwrap().trim(), thumbprint);
+    assert_eq!(Store::read_text(&b.acme_thumbprint_file(&main_account())).unwrap().trim(), thumbprint);
     assert_eq!(acme_site::orderer_of_site(&site).as_deref(), Some("eu1"), "the server that gave it orders the next one");
     assert!(!site.acme_hold_file().exists());
     assert_eq!(look(&b, HOST).sha256, shown.sha256);
@@ -115,11 +118,31 @@ fn what_does_not_go_together_is_refused_and_the_self_signed_one_is_never_handed_
     for (what, bytes) in bad {
         assert!(take(&b, HOST, "main", &bytes, &limits, NOW).is_err(), "{what}");
         let site = b.site(HOST).unwrap();
-        assert!(!site.bundle_file().exists() && !site.acme_file().exists() && !b.acme_account_file().exists(), "{what}: nothing is left of it");
+        assert!(!site.bundle_file().exists() && !site.acme_file().exists() && !b.acme_account_file(&main_account()).exists(), "{what}: nothing is left of it");
     }
     let other = pki::make(&["b.test"], pki::LONG, 1);
     let foreign = json!({"v": 1, "bundle": String::from_utf8(certs::join_bundle(&other.chain_pem, &other.key_pem)).unwrap(), "acme": null}).to_string();
     assert_eq!(take(&b, HOST, "main", foreign.as_bytes(), &limits, NOW).unwrap_err().code, "certificate-host");
+}
+
+/// The hostile act: a server of the network `main` asks for the certificate of a site that this server keeps with the account of another
+/// network. It gets the certificate, and not the key of that account, which is good for all websites of the other network.
+#[test]
+fn the_account_of_another_network_is_never_handed_out() {
+    let dir = TempDir::new("azproxy-certshare");
+    let limits = Limits::default();
+    let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
+    put(&a, HOST, &pki::make(&[HOST], pki::LONG, 1));
+    on_authority(&a, &[]);
+    let other = AccountName::of("other", crate::acme::LETS_ENCRYPT).unwrap();
+    acme_site::keep_account(&a, &other, "the key of the other network", "x").unwrap();
+    acme_site::use_account(&a.site(HOST).unwrap(), &other).unwrap();
+    look(&a, HOST);
+    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
+    let value: Value = serde_json::from_slice(&given).unwrap();
+    assert!(value["acme"].is_null() && !String::from_utf8_lossy(&given).contains("the key of the other network"));
+    assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(_)));
+    assert!(b.site(HOST).unwrap().bundle_file().exists() && !b.site(HOST).unwrap().acme_file().exists());
 }
 
 /// A server that already works with an account of its own keeps it: it takes the certificate and orders none.
@@ -137,7 +160,7 @@ fn a_server_with_another_account_takes_the_certificate_alone() {
     assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(_)));
     let site = b.site(HOST).unwrap();
     assert!(site.bundle_file().exists() && !site.acme_file().exists() && !site.acme_hold_file().exists());
-    assert_eq!(Store::read_text(&b.acme_thumbprint_file()).unwrap().trim(), own);
+    assert_eq!(Store::read_text(&b.acme_thumbprint_file(&main_account())).unwrap().trim(), own);
 }
 
 /// The seal of an answer is made with a public key that everybody can have: only the server that the list names can make one that is taken.
