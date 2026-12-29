@@ -43,6 +43,7 @@ use crate::{
         Ours, Refusal, Stands, Theirs, Unsure,
     },
     memory::{BadHead, Memory, Shown, Tried, Weighed},
+    node::NodeId,
     nodes::Whom,
     objects::Found,
     repeat::{Attempts, Next},
@@ -163,7 +164,7 @@ impl Client {
                 Read::NotKnown(why) => return Ok(HeadStep::NotKnown(Unsure::Ours(why))),
             };
             let looked = self.look_at(beside, ours.as_ref(), Whom::Anybody).await?;
-            self.step(space, ours, looked).await
+            self.step(space, looked).await
         })
         .await
     }
@@ -177,9 +178,10 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// The storage could not be asked. After [`NotDone::Unknown`] the head may have been moved: the
-    /// next [`Client::look`] says [`HeadStep::Same`] then. After [`NotDone::NoRightAnyMore`] nothing
-    /// is to be tried again, and the work stays on this device as it is.
+    /// The storage could not be asked. After [`NotDone::Unknown`] the head may have been moved, and
+    /// the next [`Client::look`] finds out: it says [`HeadStep::Same`] then, or [`HeadStep::Ahead`]
+    /// when the person has gone on working meanwhile. After [`NotDone::NoRightAnyMore`] nothing is to
+    /// be tried again, and the work stays on this device as it is.
     pub async fn move_head<H: History>(
         &self,
         base: &Base,
@@ -246,9 +248,10 @@ impl Client {
 
     /// Asks for the head and accepts it or not. The caller has the turn of the space.
     ///
-    /// Before a person hears of a refusal, the leading node is asked: another one may be late. It is
-    /// asked once. The caller has read the member list before it looks, so the leading node has
-    /// every entry that the list names, and a second question would get the same answer.
+    /// Before a person hears of a refusal, another node is asked, whatever the first one said about
+    /// itself: it may be late, or it may lie, and one server that lies is not to hold up a device that
+    /// has two honest ones beside it. One is enough. The caller has read the member list before it
+    /// looks, so a node that is not late has every entry that the list names.
     async fn look_at<H: History>(
         &self,
         beside: Beside<'_, H>,
@@ -259,11 +262,17 @@ impl Client {
             Ok(memory) => memory,
             Err(halt) => return Ok(Err(halt)),
         };
-        let (shown, seen) = self.head_get(beside.space, &memory, first).await?;
+        let (shown, seen, from) = self.head_get(beside.space, &memory, first).await?;
         let mut looked = self.accept(beside, &memory, shown, ours).await?;
-        if matches!(looked, Err(Halt::Refused(_))) && seen != Seen::Leader {
-            let (shown, _) = self.head_get(beside.space, &memory, Whom::Leader).await?;
-            looked = self.accept(beside, &memory, shown, ours).await?;
+        if matches!(looked, Err(Halt::Refused(_))) {
+            let other = Whom::Other(from);
+            match self.head_get(beside.space, &memory, other).await {
+                Ok((shown, ..)) => looked = self.accept(beside, &memory, shown, ours).await?,
+                // Nobody else is there. What the leading node shows is an alarm all the same.
+                Err(NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::Unknown(_))
+                    if seen == Seen::Leader => {}
+                Err(why) => return Err(why),
+            }
         }
         Ok(looked.map_err(|halt| match halt {
             // The entry that it names is missing. Nothing that was shown is false.
@@ -331,7 +340,7 @@ impl Client {
         space: SpaceId,
         memory: &Memory,
         whom: Whom,
-    ) -> Result<(Shown, Seen), NotDone> {
+    ) -> Result<(Shown, Seen, NodeId), NotDone> {
         // A server that has not come as far says so, and the question goes to the leading one.
         let newest = match memory
             .newest()
@@ -346,7 +355,8 @@ impl Client {
         if answer.said.seen == Seen::Leader {
             self.nodes.leads(Some(answer.from));
         }
-        Ok((shown(answer.said.head, answer.body)?, answer.said.seen))
+        let shown = shown(answer.said.head, answer.body)?;
+        Ok((shown, answer.said.seen, answer.from))
     }
 
     /// Sends a new head once. The caller has the turn of the space.
@@ -362,12 +372,16 @@ impl Client {
             Ok(memory) => memory,
             Err(halt) => return Ok(Sent::Other(Err(halt))),
         };
+        if known.has_tried(mine.note.entry()) {
+            attempts.sent_before();
+        }
         // First the note, then the question: a crash in between costs a look, and the other way
         // round nobody would know that this entry may have arrived.
-        let memory = known.trying(Tried {
+        let tried = Tried {
             entry: mine.note.clone(),
             root: *mine.entry.root(),
-        });
+        };
+        let memory = known.trying(base.entry(), tried);
         if memory != known {
             self.remember(space, memory.clone()).await?;
         }
@@ -396,7 +410,8 @@ impl Client {
                     hash: answer.said.hash,
                     restores: answer.said.restores,
                 };
-                self.has_landed(&memory, beside, said, &value, mine).await
+                self.has_landed(attempts, &memory, beside, said, &value, mine)
+                    .await
             }
             Err(Unanswered::Refused(
                 Refused::Conflict(Conflict {
@@ -407,7 +422,8 @@ impl Client {
                 let shown = shown(head, body)?;
                 let looked = self
                     .accept(beside, &memory, shown, Some(&mine.ours))
-                    .await?;
+                    .await
+                    .map_err(|why| after_lost(attempts, why))?;
                 Ok(Sent::Other(looked))
             }
             Err(Unanswered::Refused(
@@ -415,9 +431,24 @@ impl Client {
                     with: LostTo::KeyEpoch { epoch },
                 }),
                 _,
-            )) => Ok(Sent::OldKey(epoch)),
+            )) => {
+                self.take_back(attempts, space, known).await;
+                Ok(Sent::OldKey(epoch))
+            }
             Err(Unanswered::Look(lost)) => Ok(Sent::Lost(lost)),
-            Err(why) => Err(why.into_not_done()),
+            Err(why) => {
+                self.take_back(attempts, space, known).await;
+                Err(why.into_not_done())
+            }
+        }
+    }
+
+    /// The node has said no, or the question never left. When no other attempt got lost, nothing of
+    /// the entry is on its way, and the note becomes again what it was before. When that cannot be
+    /// written, a later look asks for an entry that is nowhere, and that does no harm.
+    async fn take_back(&self, attempts: &Attempts, space: SpaceId, before: Memory) {
+        if attempts.lost().is_none() {
+            let _ = self.remember(space, before).await;
         }
     }
 
@@ -425,6 +456,7 @@ impl Client {
     /// does not tell the truth. Then the next look says what stands there.
     async fn has_landed<H>(
         &self,
+        attempts: &mut Attempts,
         memory: &Memory,
         beside: Beside<'_, H>,
         said: Landed,
@@ -437,7 +469,7 @@ impl Client {
             && said.restores == body.restore_epoch;
         let number = Version::new(body.number.get()).filter(|_| is_mine);
         let Some(number) = number else {
-            return Ok(Sent::Lost(Lost::Odd));
+            return Ok(Sent::Lost(attempts.odd()));
         };
         let shown = Shown::Head {
             number,
@@ -445,9 +477,8 @@ impl Client {
             restores: said.restores,
             head: ShownHead::from_server(body.number, said.restores, value.as_bytes()),
         };
-        let weighed = match memory.weigh(&shown, beside.restore, beside.space) {
-            Ok(weighed) => weighed,
-            Err(why) => return Ok(Sent::Other(Err(why.into()))),
+        let Ok(weighed) = memory.weigh(&shown, beside.restore, beside.space) else {
+            return Ok(Sent::Lost(attempts.odd()));
         };
         let head = At {
             number,
@@ -476,52 +507,69 @@ impl Client {
             Read::Known(_) | Read::NotThere => return Ok(Moved::NotSent(NotReady::NotOurs)),
             Read::NotKnown(why) => return Ok(Moved::No(HeadStep::NotKnown(Unsure::Ours(why)))),
         }
+        let ours = Some(&mine.ours);
         let mut attempts = Attempts::new(&self.limits);
         loop {
             let _turn = self.heads.take(space).await;
             let sent = self.head_set(&mut attempts, beside, base, &mine).await?;
-            let (looked, lost) = match sent {
+            let (looked, not_yet) = match sent {
                 Sent::Yes(base) => return Ok(Moved::Yes(base)),
-                Sent::OldKey(now) => return Ok(Moved::OldKey { now }),
+                Sent::OldKey(now) if attempts.lost().is_none() => {
+                    return Ok(Moved::OldKey { now });
+                }
+                // The entry may have arrived with an earlier attempt, before the key changed.
+                Sent::OldKey(now) => {
+                    let looked = self.look_at(beside, ours, Whom::Leader).await;
+                    (looked, NotYet::OldKey(now))
+                }
                 // It is not the head, and the one that is there is refused. The look asks for it
                 // once more before a person hears of it.
                 Sent::Other(Err(Halt::Refused(_))) => {
-                    let ours = Some(&mine.ours);
-                    (self.look_at(beside, ours, Whom::Leader).await?, None)
+                    let looked = self.look_at(beside, ours, Whom::Leader).await;
+                    (looked, NotYet::OtherHead)
                 }
-                Sent::Other(looked) => (looked, None),
+                Sent::Other(looked) => (Ok(looked), NotYet::OtherHead),
                 // Nobody knows whether it was done. The head says it.
                 Sent::Lost(lost) => {
-                    let looked = self.look_at(beside, Some(&mine.ours), Whom::Leader).await;
-                    (looked.map_err(|why| after_lost(lost, why))?, Some(lost))
+                    let looked = self.look_at(beside, ours, Whom::Leader).await;
+                    (looked, NotYet::Lost(lost))
                 }
             };
-            let accepted = match looked {
+            let accepted = match looked.map_err(|why| after_lost(&attempts, why))? {
                 Ok(accepted) => accepted,
-                Err(halt) => return Ok(Moved::No(halt.into())),
-            };
-            if let Some(lost) = lost.filter(|_| accepted.base.is_same_head(base)) {
-                // The head has not moved. It may still be on its way, and then the storage takes
-                // the first of the two only: both expect the same head.
-                match attempts.not_there(lost, &mut OsRng) {
-                    Next::Again { wait, .. } => tokio::time::sleep(wait).await,
-                    Next::Look(lost) => return Err(NotDone::Unknown(lost)),
-                    Next::Over(why) => return Err(why),
+                Err(halt) => {
+                    let step = halt.into();
+                    return Ok(match attempts.lost() {
+                        Some(_) => Moved::NotKnown(step),
+                        None => Moved::No(step),
+                    });
                 }
-                continue;
-            }
+            };
             // A restore that is still open does not change where the entry is, so this comes before
             // the step.
-            if !accepted.has_arrived {
-                let step = self.step(space, Some(mine.ours), Ok(accepted)).await?;
-                return Ok(Moved::No(step));
+            if accepted.arrived == Some(*new) {
+                let base = accepted.base;
+                return match accepted.theirs {
+                    Some(theirs) if theirs.entry().point == new.point => Ok(Moved::Yes(base)),
+                    Some(entry) => Ok(Moved::Under(Theirs { entry, base })),
+                    None => Err(NotDone::Unknown(Lost::Odd)),
+                };
             }
-            let base = accepted.base;
-            return match accepted.theirs {
-                Some(theirs) if theirs.entry().point == new.point => Ok(Moved::Yes(base)),
-                Some(entry) => Ok(Moved::Under(Theirs { entry, base })),
-                None => Err(NotDone::Unknown(Lost::Odd)),
-            };
+            match not_yet {
+                NotYet::OldKey(now) => return Ok(Moved::OldKey { now }),
+                // The head has not moved. The entry may still be on its way, and then the storage
+                // takes the first of the two only: both expect the same head.
+                NotYet::Lost(lost) if accepted.base.is_same_head(base) => {
+                    match attempts.not_there(lost, &mut OsRng) {
+                        Next::Again { wait, .. } => tokio::time::sleep(wait).await,
+                        Next::Look(lost) => return Err(NotDone::Unknown(lost)),
+                        Next::Over(why) => return Err(why),
+                    }
+                }
+                NotYet::Lost(_) | NotYet::OtherHead => {
+                    return Ok(Moved::No(self.step(space, Ok(accepted)).await?));
+                }
+            }
         }
     }
 
@@ -529,19 +577,28 @@ impl Client {
     async fn step(
         &self,
         space: SpaceId,
-        ours: Option<Ours>,
         looked: Result<Accepted, Halt>,
     ) -> Result<HeadStep, NotDone> {
         let accepted = match looked {
             Ok(accepted) => accepted,
             Err(halt) => return Ok(halt.into()),
         };
-        if let (None, Some(epoch)) = (&ours, accepted.open) {
+        if let (None, Some(epoch)) = (&accepted.ours, accepted.open) {
             // A device that has nothing in this space has nothing to make good.
             self.heal(space, epoch).await?;
         }
-        Ok(step(ours, accepted))
+        Ok(step(accepted))
     }
+}
+
+/// Why an entry of this device is not the head after a `head_set`, as far as the answer goes.
+enum NotYet {
+    /// Another head is there.
+    OtherHead,
+    /// The entry is sealed with a key that does not count any more. This one does.
+    OldKey(Epoch),
+    /// There was no answer.
+    Lost(Lost),
 }
 
 /// What a node says about a `head_set` that it has done.
@@ -817,17 +874,46 @@ fn needs_earlier_restores(
         return false;
     };
     let seen = memory.newest().map(|newest| &newest.entry);
-    let tried = on_its_way(memory, ours).map(|tried| &tried.entry);
-    let mut entries = [seen, ours.and_then(Ours::on), tried].into_iter().flatten();
+    let on = ours.and_then(Ours::on);
+    let tried = memory.tried(on).iter().map(|tried| &tried.entry);
+    let mut entries = seen.into_iter().chain(on).chain(tried);
     entries.any(|entry| entry.restore_epoch() < newest.epoch() && entry.entry() != head.entry())
 }
 
-/// The entry that this device tried to send for the work that it has now.
-fn on_its_way<'a>(memory: &'a Memory, ours: Option<&Ours>) -> Option<&'a Tried> {
-    match ours? {
-        Ours::Unsent { root, .. } => memory.tried().filter(|tried| tried.root == *root),
-        Ours::At(_) => None,
+/// An entry that this device has sent for its work and that is in the history of `theirs`, and what
+/// the device has when that is so.
+///
+/// Example: Anna adds `2.txt` after entry 1, and the answer to her entry 2 gets lost. Her program goes
+/// on by entry 1. She deletes `2.txt`, and then the storage shows entry 2. Measured from entry 1 that
+/// is a new file of somebody else, and it would come back. Her work stands on entry 2: she had the file,
+/// and has deleted it.
+///
+/// Only what was sent after the same entry as the work of now can be meant. Without that question a
+/// file is lost another way: Anna adds `2.txt`, Bob deletes it, she takes that, and puts the file back.
+/// Her files are the same as in her entry 2, which has arrived long ago, and still nobody has the file.
+async fn arrived<H: History>(
+    beside: Beside<'_, H>,
+    memory: &Memory,
+    ours: Option<&Ours>,
+    theirs: &Checked,
+) -> Result<Option<(EntryRef, Ours)>, Halt> {
+    let Some(Ours::Unsent { after, root }) = ours else {
+        return Ok(None);
+    };
+    for Tried { entry, root: sent } in memory.tried(after.as_ref()) {
+        if let Walked::Yes(_) = walked(beside, entry, theirs).await? {
+            let ours = if sent == root {
+                Ours::At(entry.clone())
+            } else {
+                Ours::Unsent {
+                    after: Some(entry.clone()),
+                    root: *root,
+                }
+            };
+            return Ok(Some((*entry.entry(), ours)));
+        }
     }
+    Ok(None)
 }
 
 /// Measures what a node shows, and changes nothing: the note as it is to be from now on, and what
@@ -857,7 +943,8 @@ async fn weigh<H: History>(
             theirs: None,
             open: weighed.open,
             stands: Stands::Sound(Common::Nothing),
-            has_arrived: false,
+            ours: ours.cloned(),
+            arrived: None,
         };
         return Ok((memory.after(weighed, None), accepted));
     };
@@ -904,7 +991,11 @@ async fn weigh<H: History>(
         weighed.open = weighed.open.max(Some(*epoch));
     }
 
-    let on = ours.and_then(Ours::on);
+    let (arrived, ours) = match arrived(beside, memory, ours, theirs).await? {
+        Some((entry, ours)) => (Some(entry), Some(ours)),
+        None => (None, ours.cloned()),
+    };
+    let on = ours.as_ref().and_then(Ours::on);
     let on_is = match (on, newest) {
         (None, _) => None,
         (Some(on), Some(newest)) if on.entry() == newest.entry.entry() => newest_is,
@@ -938,11 +1029,6 @@ async fn weigh<H: History>(
             Stands::Misled(misled)
         }
     };
-    let has_arrived = match on_its_way(memory, ours) {
-        Some(tried) => matches!(walked(beside, &tried.entry, theirs).await?, Walked::Yes(_)),
-        None => false,
-    };
-
     let entry = match note {
         Some(note) => note,
         None => looked_back(beside, theirs, patience).await,
@@ -957,17 +1043,19 @@ async fn weigh<H: History>(
         theirs: Some(theirs.clone()),
         open: weighed.open,
         stands,
-        has_arrived,
+        ours,
+        arrived,
     };
     Ok((memory.after(weighed, Some(at)), accepted))
 }
 
-/// What the caller hears when a new head got lost and the look after it failed too. "No node" alone
-/// would say that nothing was done.
-fn after_lost(lost: Lost, why: NotDone) -> NotDone {
-    match why {
-        NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::NoMapYet => NotDone::Unknown(lost),
-        why => why,
+/// What the caller hears when the head cannot be looked at after a `head_set`. "No node" alone would
+/// say that nothing was done, and so would a refusal: it is about the question for the head, and not
+/// about the entry that got lost.
+fn after_lost(attempts: &Attempts, why: NotDone) -> NotDone {
+    match (attempts.lost(), why) {
+        (Some(lost), NotDone::Refused(_)) => NotDone::Unknown(lost),
+        (_, why) => attempts.over(why),
     }
 }
 

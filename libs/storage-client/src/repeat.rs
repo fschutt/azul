@@ -5,7 +5,7 @@
 //!
 //! | what happened | what follows |
 //! |---|---|
-//! | no connection | another node, or the same after a wait |
+//! | no connection | the next address, of the same node or of another one |
 //! | no answer, and a repeat does no harm | another node |
 //! | no answer to `head_set`, `log_append`, `team_log_append` | the caller first reads whether it was done |
 //! | `overloaded`, `lagging` | another node, or the leader |
@@ -38,6 +38,9 @@ const LONGEST: Duration = Duration::from_secs(8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum At {
     Same,
+    /// The next address, of the same node or of another one.
+    NextAddress,
+    /// Another node.
     Other,
     /// The one that leads the metadata group.
     Leader,
@@ -104,7 +107,7 @@ impl Attempts {
             | NoLink::Refused(_)
             | NoLink::TurnedAway(_)
             | NoLink::Network(_)
-            | NoLink::BadAddress => self.again(At::Other, None, NotDone::NoNode(why), rng),
+            | NoLink::BadAddress => self.again(At::NextAddress, None, NotDone::NoNode(why), rng),
         }
     }
 
@@ -118,6 +121,24 @@ impl Attempts {
             return Next::Look(lost);
         }
         self.again(At::Other, None, NotDone::Unknown(lost), rng)
+    }
+
+    /// After an answer to a write that says something else than what was asked. Nobody believes it, so
+    /// it is like no answer: the caller reads whether it was done.
+    pub(crate) fn odd(&mut self) -> Lost {
+        self.made += 1;
+        self.lost = Some(Lost::Odd);
+        Lost::Odd
+    }
+
+    /// The same was sent before these attempts, and may have been done.
+    pub(crate) fn sent_before(&mut self) {
+        self.lost = self.lost.or(Some(Lost::Earlier));
+    }
+
+    /// The attempt that may have been done, when there was one.
+    pub(crate) const fn lost(&self) -> Option<Lost> {
+        self.lost
     }
 
     /// After a look has shown that a write that got no answer was not done, at least not yet. The
@@ -176,11 +197,17 @@ impl Attempts {
         }
     }
 
+    /// What the caller hears for `end`, whatever has failed: a connection, or a newer map that was
+    /// needed for the next attempt.
+    ///
     /// "Nothing was done" is not true when an earlier attempt got lost. A refusal of the question
     /// itself stays: the caller can do something with it, and what he does next finds out the rest.
-    fn over(&self, end: NotDone) -> NotDone {
+    pub(crate) fn over(&self, end: NotDone) -> NotDone {
         match (self.lost, end) {
-            (Some(lost), NotDone::NoNode(_) | NotDone::Later { .. }) => NotDone::Unknown(lost),
+            (
+                Some(lost),
+                NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::NoMapYet | NotDone::Map(_),
+            ) => NotDone::Unknown(lost),
             (_, end) => end,
         }
     }

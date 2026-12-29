@@ -27,7 +27,8 @@ pub struct ClientSettings {
     pub anchors: Anchors,
     /// Nodes that are known without a map, for example the one of an `azlin://` text. After the
     /// first map only its nodes are asked. An address here then goes before the one in the map, for
-    /// a node that this device reaches another way. The node proves its key in every case.
+    /// a node that this device reaches another way, and the one in the map is tried after it. The node
+    /// proves its key in every case.
     pub nodes: Vec<NodeAt>,
     /// The version of the program. A node says so when it is too old.
     pub version: ClientVersion,

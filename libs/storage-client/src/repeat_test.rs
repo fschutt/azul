@@ -264,7 +264,13 @@ fn a_write_that_counts_once_is_never_repeated_blindly() {
         // A question that never left this device was not done, so it may be asked again.
         let next = attempts().no_link(NoLink::Silent, &mut Always(0));
         assert!(
-            matches!(next, Next::Again { at: At::Other, .. }),
+            matches!(
+                next,
+                Next::Again {
+                    at: At::NextAddress,
+                    ..
+                }
+            ),
             "{verb:?}: {next:?}"
         );
     }
@@ -292,11 +298,11 @@ fn a_write_that_was_looked_for_is_sent_five_times_at_most() {
     assert_eq!(sent, 5);
 }
 
-/// The first attempt got lost, and after it no node could be reached. "No node" would tell the caller
-/// that nothing was done.
+/// The first attempt got lost, and after it no node could be reached, or the newer map that the next
+/// attempt needs did not come. "No node" would tell the caller that nothing was done.
 #[test]
 fn a_lost_attempt_is_not_forgotten_by_the_ones_after_it() {
-    let mut attempts = attempts();
+    let (never_lost, mut attempts) = (attempts(), attempts());
     let next = attempts.no_answer(Verb::ObjectDelete, Lost::Cut, &mut Always(0));
     assert!(matches!(next, Next::Again { .. }), "{next:?}");
     loop {
@@ -308,6 +314,11 @@ fn a_lost_attempt_is_not_forgotten_by_the_ones_after_it() {
             }
         }
     }
+    assert_eq!(
+        attempts.over(NotDone::NoMapYet),
+        NotDone::Unknown(Lost::Cut)
+    );
+    assert_eq!(never_lost.over(NotDone::NoMapYet), NotDone::NoMapYet);
 }
 
 #[test]

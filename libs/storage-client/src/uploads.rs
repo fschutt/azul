@@ -213,6 +213,8 @@ impl Client {
                 let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
                 match answer {
                     Ok(_) | Err(Unanswered::Refused(Refusal::NotFound(_), _)) => {}
+                    // The node was taken out of the storage, and the bytes went with it.
+                    Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => {}
                     Err(why) => return Err(why.into_not_done()),
                 }
             }
