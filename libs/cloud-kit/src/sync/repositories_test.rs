@@ -16,7 +16,7 @@ fn down(key: &str) -> Action {
 /// The keys that stay in the plan, and the folders that the report names.
 fn held(mut actions: Vec<Action>, here: &[&str], there: &[&str]) -> (Vec<String>, Vec<String>) {
     let mut report = SyncReport::default();
-    hold(&mut actions, &keys(here), &drive(there), &mut report);
+    Repositories::of(&keys(here), &drive(there)).hold_files(&mut actions, &mut report);
     let stay = actions.iter().map(|action| action.key().to_string()).collect();
     (stay, report.problems.iter().map(|problem| problem.key.clone()).collect())
 }
@@ -44,6 +44,21 @@ fn an_own_repository_goes_up_and_takes_no_change() {
     let copy = Action::Conflict { key: "p.git/HEAD".to_string(), copy: "p.git/HEAD (2)".to_string() };
     let (stay, told) = held(vec![up, down("p.git/config"), copy], &own, &own);
     assert_eq!((stay, told), (vec!["p.git/refs/y".to_string()], vec!["p.git".to_string()]));
+}
+
+/// A folder without files is enough for git.
+#[test]
+fn an_empty_folder_does_not_complete_a_repository() {
+    let mut report = SyncReport::default();
+    let mut all = Repositories::of(&keys(&["b/HEAD", "b/objects", "c"]), &drive(&["b/refs/y"]));
+    let make = |key: &str| FolderAction::Make { key: key.to_string(), id: String::new() };
+    let mut folders = vec![make("b/refs"), make("b"), make("c/refs")];
+    all.hold_folders(&mut folders, &mut report);
+    assert_eq!(folders, [make("b"), make("c/refs")]);
+    let mut files = vec![down("b/refs/y")];
+    all.hold_files(&mut files, &mut report);
+    assert!(files.is_empty());
+    assert_eq!(report.problems.len(), 1, "one row for each folder");
 }
 
 #[test]
