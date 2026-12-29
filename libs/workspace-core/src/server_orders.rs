@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! let server = OwnedServer { ssh, target, keys: &signing_keys, program: &|processor| fetch(processor), limit };
-//! let mut known = server.take_orders(kept, &mut OsRng)?;           // the caller keeps `known` with the server
+//! let Taken { mut known, program } = server.take_orders(kept, &mut OsRng)?;   // the caller keeps `known` with the server, and shows an old program
 //! let around = server.look_around(&mut known, &mut OsRng)?;        // what listens, for the person to choose from
 //! let locked = server.lock_down(&mut known, open, &mut OsRng, &mut std::thread::sleep)?;
 //! ```
@@ -14,7 +14,7 @@ use std::{collections::BTreeSet, fmt::Debug, time::Duration};
 
 use azlin_orders::{
     frame,
-    ready::{ready, Ready},
+    ready::{ready, Ready, Stays},
     send::{Brought, Known, Login, Processor, Sender, Sent},
     ClaimNo, Ended, Left, Refusal, Rng,
 };
@@ -40,6 +40,22 @@ pub struct OwnedServer<'a> {
     pub program: &'a dyn Fn(Processor) -> Outcome<Vec<u8>>,
     /// How long one order may take. A lock down can install a package first, which takes minutes.
     pub limit: Duration,
+}
+
+/// A server that takes the orders of this workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// The caller keeps it with the server.
+    pub known: Known,
+    pub program: ProgramThere,
+}
+
+/// Which program a server has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProgramThere {
+    Newest,
+    /// It has the same orders as the newest one, so the server can be used. `says` is for the person, and `why` the reason that it was not replaced.
+    Old { says: Words, why: Words },
 }
 
 /// A server after its lock down.
@@ -144,14 +160,23 @@ impl OwnedServer<'_> {
     /// # Errors
     ///
     /// The words of the connection, those of the source of the program, or `azworkspace-orders-<reason>`.
-    pub fn take_orders(&self, kept: Option<Known>, rng: &mut dyn Rng) -> Outcome<Known> {
+    pub fn take_orders(&self, kept: Option<Known>, rng: &mut dyn Rng) -> Outcome<Taken> {
         let of_look = |sent: Sent<frame::Done, frame::No, Words>| match self.done(sent, |why| self.refused(&why)) {
             // an answer to another question
             Ok(_) => self.no_answer(),
             Err(words) => words,
         };
         Err(match self.with(|sender| ready::<Order, _, _>(sender, kept, self.program, rng)) {
-            Ready::Takes { known, .. } => return Ok(known),
+            Ready::Takes { known, .. } => return Ok(Taken { known, program: ProgramThere::Newest }),
+            Ready::TakesOld { known, version, why } => {
+                let why = match why {
+                    Stays::NoFile(words) => words,
+                    Stays::NoNewer => self.words("azworkspace-orders-file-older"),
+                    Stays::NotTaken(no) => self.refused(&no),
+                    Stays::Refused(refusal) => self.of_refusal(&refusal),
+                };
+                return Ok(Taken { known, program: ProgramThere::Old { says: self.words("azworkspace-orders-old-program").arg("version", version), why } });
+            }
             Ready::NotStarted(words) | Ready::NoFile(words) => words,
             Ready::NoAnswer => self.no_answer(),
             Ready::OtherMachine => self.words("azworkspace-orders-other-machine"),
