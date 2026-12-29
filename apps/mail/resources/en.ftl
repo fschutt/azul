@@ -396,7 +396,7 @@ azmail-acct-local-folder = Local mail folder:
 azmail-acct-imap-server = Incoming mail server (IMAP) and port:
 # Only DNS names these servers, and they lie outside of the domain of the address.
 azmail-acct-other-hosts = According to the name server of this network, the mail of { $domain } is at { $hosts }. Send the password there?
-azmail-acct-other-hosts-send = Send it there
+azmail-acct-other-hosts-send = Send password
 azmail-acct-other-hosts-keep = Don't send
 azmail-acct-server-not-found = The server was not found. Enter it.
 azmail-acct-user-name = User Name:
