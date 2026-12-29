@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""windows_imports.py FILE.exe [...]: are all libraries that a Windows program loads at its start those of Windows?
+"""windows_imports.py [--flag-counts] FILE.exe [...]: are all libraries that a Windows program loads at its start those of Windows?
 
 Windows loads the libraries of the import list before the first line of the program runs, and it looks for each one beside the program first. A
 `version.dll` that a web page put into the Downloads folder is then loaded by a program that is started from there (tried on Windows Server 2025,
@@ -9,7 +9,8 @@ Windows loads the libraries of the import list before the first line of the prog
 - the program carries the word of Microsoft's linker option /DEPENDENTLOADFLAG:0x800 ("only from System32"), which Windows 10 1607 and later follow.
 
 This check asks for the first one and says whether the second one is there. Exit 1 names each other library and the functions that are taken from it.
-They have to be got at run time through `azul_core::system_dll` (libs/system-dll), or the crate that needs them has to go.
+They have to be got at run time (`own_imports!` and `load` in libs/system-dll), or the crate that needs them has to go. With --flag-counts the
+word of the linker is enough: the apps with a window need many libraries of Windows.
 """
 import struct
 import sys
@@ -119,26 +120,31 @@ def is_safe(library):
     return name in KNOWN or name in NEEDED_BY_KNOWN or name.startswith("api-ms-win-")
 
 
-def check(path):
-    """The lines about one program, and whether it is good."""
+def check(path, flag_counts=False):
+    """The lines about one program, and whether it is good. `flag_counts`: the word of the linker option is enough."""
     with open(path, "rb") as file:
         program = Program(file.read())
     others = {library: functions for library, functions in sorted(program.imports().items()) if not is_safe(library)}
-    lock = "looks for them in System32 only (/DEPENDENTLOADFLAG)" if program.looks_in_system32_only() else "has no /DEPENDENTLOADFLAG"
+    has_flag = program.looks_in_system32_only()
+    lock = "looks for them in System32 only (/DEPENDENTLOADFLAG)" if has_flag else "has no /DEPENDENTLOADFLAG"
     if not others:
         return [f"{path}: good, every library of the import list comes from Windows; the program {lock}"], True
+    if flag_counts and has_flag:
+        return [f"{path}: good, the program {lock}; not in KnownDLLs: {', '.join(others)}"], True
     lines = [f"{path}: these libraries are looked for beside the program first; the program {lock}"]
     return lines + [f"  {library}: {', '.join(sorted(set(functions)))}" for library, functions in others.items()], False
 
 
-def main(paths):
-    if not paths:
+def main(args):
+    flag_counts = "--flag-counts" in args
+    paths = [arg for arg in args if arg != "--flag-counts"]
+    if not paths or any(path.startswith("-") for path in paths):
         print(__doc__)
         return 2
     good = True
     for path in paths:
         try:
-            lines, is_good = check(path)
+            lines, is_good = check(path, flag_counts)
         except (OSError, NotAProgram) as why:
             lines, is_good = [f"{path}: could not be read: {why}"], False
         print("\n".join(lines))

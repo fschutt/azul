@@ -1433,7 +1433,8 @@ class BuildTest(unittest.TestCase):
         cmd = demo_build.desktop_command(app, "", ["f"], app_bundle.windows_link_args("C:/w/AzX.res"))
         self.assertEqual(cmd[:3], ["cargo", "rustc", "--release"])
         behind = cmd[cmd.index("--") + 1:]
-        self.assertEqual(behind, ["-C", "link-arg=/SUBSYSTEM:WINDOWS", "-C", "link-arg=/ENTRY:mainCRTStartup", "-C", "link-arg=C:/w/AzX.res"])
+        self.assertEqual(behind, ["-C", "link-arg=/SUBSYSTEM:WINDOWS", "-C", "link-arg=/ENTRY:mainCRTStartup", "-C",
+                                  "link-arg=/DEPENDENTLOADFLAG:0x800", "-C", "link-arg=C:/w/AzX.res"])
         self.assertEqual(demo_build.desktop_command(app, "t", [])[:2], ["cargo", "build"])
         self.assertNotIn("--", demo_build.desktop_command(app, "t", []))
 
