@@ -1,6 +1,7 @@
 use crate::meta::{
-    tree::{apply, entry_at, folder_at, walk},
-    Change, Kind, MetaError, Mode, ObjectId, Objects, Tree,
+    merge::{keep_both, merge_trees},
+    tree::{apply, entry_at, folder_at, walk, LEVELS_MAX},
+    Change, Kind, MetaError, Mode, ObjectId, Objects, Tree, TreeEntry,
 };
 
 fn put(path: &str, id: ObjectId) -> Change {
@@ -43,6 +44,35 @@ fn changes_make_the_same_root_tree_as_git() {
         root.to_hex(),
         "442983fdfc7ec4ea2b5530daa53e70c1f97cc3d456bdda7cbbf48a99b5a66aca"
     );
+}
+
+/// A member can write such an index with some hundred kB, and it ended the program of everybody who opened the drive.
+#[test]
+fn folders_ten_thousand_levels_deep_are_an_error_and_do_not_end_the_program() {
+    let mut objects = Objects::new();
+    let mut deep = |content: &[u8]| {
+        let mut entry = TreeEntry { name: "a".to_string(), mode: Mode::File, id: objects.write_blob(content) };
+        for _ in 0..10_000 {
+            let tree = Tree::from_entries(vec![entry]).unwrap();
+            entry = TreeEntry { name: "a".to_string(), mode: Mode::Tree, id: objects.write_tree(&tree) };
+        }
+        entry.id
+    };
+    let (mine, theirs) = (deep(b"mine"), deep(b"theirs"));
+    assert!(matches!(walk(&objects, &mine), Err(MetaError::Corrupt { .. })));
+    let merged = merge_trees(&mut objects, None, &mine, &theirs, "Laptop", &mut keep_both);
+    assert!(matches!(merged, Err(MetaError::Corrupt { .. })));
+}
+
+/// What one device writes, the others can read.
+#[test]
+fn the_deepest_path_that_is_written_can_be_read() {
+    let mut objects = Objects::new();
+    let blob = objects.write_blob(b"x");
+    let path = vec!["a"; LEVELS_MAX].join("/");
+    let root = apply(&mut objects, None, &[put(&path, blob)]).unwrap();
+    assert_eq!(paths(&objects, &root).len(), LEVELS_MAX);
+    assert!(matches!(apply(&mut objects, None, &[put(&format!("{path}/a"), blob)]), Err(MetaError::Corrupt { .. })));
 }
 
 #[test]

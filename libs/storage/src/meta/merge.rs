@@ -20,7 +20,9 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::{
     objects::{Mode, ObjectId, Objects, Tree, TreeEntry},
-    shard, MetaError,
+    shard,
+    tree::below,
+    MetaError,
 };
 
 /// One side's entry at a path: what it is and its id.
@@ -162,14 +164,6 @@ fn free_copy_name(name: &str, device: &str, taken: &mut HashSet<String>) -> Stri
     candidate
 }
 
-fn join(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{prefix}/{name}")
-    }
-}
-
 /// Merges `mine` and `theirs` (root trees) against `base` (`None`: no common
 /// state, as two drives filled apart). `device` names this device in conflict
 /// copies; `resolve` decides each conflict.
@@ -259,7 +253,7 @@ fn merge_dir(
             put(&mut entries, name, ts);
             continue;
         }
-        let path = join(prefix, name);
+        let path = below(prefix, name)?;
         if let (Some((Mode::Tree, mine_id)), Some((Mode::Tree, theirs_id))) = (ms, ts) {
             let base_id = match bs {
                 Some((Mode::Tree, id)) => Some(id),
@@ -300,7 +294,7 @@ fn merge_dir(
                     put(&mut entries, name, ts);
                     let copy_name = free_copy_name(name, device, &mut taken);
                     put(&mut entries, &copy_name, ms);
-                    copy = Some(join(prefix, &copy_name));
+                    copy = Some(below(prefix, &copy_name)?);
                 }
                 ConflictKind::ChangedAndDeleted => match (ms, ts) {
                     // One side deleted a FOLDER and the other changed something in it: what the
@@ -342,7 +336,7 @@ fn merge_dir(
                     put(&mut entries, name, folder);
                     let copy_name = free_copy_name(name, device, &mut taken);
                     put(&mut entries, &copy_name, file);
-                    copy = Some(join(prefix, &copy_name));
+                    copy = Some(below(prefix, &copy_name)?);
                 }
             },
         }
