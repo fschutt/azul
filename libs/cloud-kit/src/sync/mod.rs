@@ -5126,7 +5126,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
         hooks.observe_plan(&mut actions, &readable, base, &mut report.problems);
         // The conflicts that are left make their copies: those names are asked of this disk now.
         hold_unnameable_copies(&mut actions, &names::Policy::here(volume), &mut report);
-        repositories::hold(&mut actions, &present_here(&scan), &readable, &mut report);
+        let mut repositories = repositories::Repositories::of(&present_here(&scan), &readable);
+        repositories.hold_files(&mut actions, &mut report);
         // The deletes the user confirmed in this pass: the keys the question named, when the
         // answer given is for exactly them (S8 - an answer is for the question it was given to,
         // not for whatever a later pass finds).
@@ -5225,6 +5226,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
         } else {
             Vec::new()
         };
+        repositories.hold_folders(&mut folder_actions, &mut report);
         if hooks.backup {
             // One way: nothing of the drive changes the folder, nothing deleted here goes.
             folder_actions.retain(|a| {

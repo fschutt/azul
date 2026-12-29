@@ -545,6 +545,7 @@ fn a_repository_under_another_name_reaches_no_other_device() {
         assert_eq!(b.tree().into_keys().collect::<Vec<_>>(), ["design.txt"]);
         let told: Vec<_> = summary.problems.problems.iter().map(|p| (p.code, p.key.as_str())).collect();
         assert_eq!(told, [(Code::Other, "design")]);
+        assert!(!path_of(b.folder.path(), "design/objects").exists());
     }
     assert!(parts.iter().all(|key| drive_index(&store).files.contains_key(*key)), "it stays on the drive");
     // the change of A goes up, and one of B does not come into it
@@ -570,5 +571,5 @@ fn a_folder_that_the_drive_renames_completes_no_repository() {
     fs::rename(path_of(a.folder.path(), "design/refs_"), path_of(a.folder.path(), "design/refs")).unwrap();
     a.pass(&store);
     b.pass(&store);
-    assert!(b.read("design/refs/y").is_none(), "{:?}", b.tree().keys());
+    assert!(!path_of(b.folder.path(), "design/refs").exists(), "{:?}", b.tree().keys());
 }

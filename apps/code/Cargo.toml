@@ -34,7 +34,7 @@ description = """
 publish = false
 
 [dependencies]
-# Runs git, the compilers and the formatters, and ends what they started.
+# Runs the compilers and the formatters, and ends what they started.
 azlin-run-program = { path = "../../libs/run-program" }
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
 azlin-app-identity = { path = "../../libs/app-identity" }

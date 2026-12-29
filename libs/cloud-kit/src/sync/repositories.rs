@@ -9,7 +9,13 @@ use std::collections::BTreeSet;
 
 use azlin_foreign_folder::repositories_by_content;
 
-use super::{folders, merge::Action, problems, remote::RemoteIndex, SyncReport};
+use super::{
+    folders::{self, FolderAction},
+    merge::Action,
+    problems,
+    remote::RemoteIndex,
+    SyncReport,
+};
 
 /// Whether the plan writes this file here.
 fn writes_here(action: &Action) -> bool {
@@ -20,32 +26,51 @@ fn writes_here(action: &Action) -> bool {
     }
 }
 
-/// The folder of `found` that `key` is in, the outermost one.
-fn holder<'a>(key: &str, found: &BTreeSet<&'a str>) -> Option<&'a str> {
-    let mut ends = std::iter::once(0).chain(key.match_indices('/').map(|(at, _)| at));
-    ends.find_map(|end| found.get(&key[..end]).copied())
+/// The folders of a pass that git takes for a repository.
+pub(crate) struct Repositories {
+    found: BTreeSet<String>,
+    /// Those that the report names already.
+    told: BTreeSet<String>,
 }
 
-/// Takes out of the plan what would write into such a folder, and says so once for each folder. `here` is every name on this disk: a drive can bring
-/// `HEAD` into a folder that has `objects` and `refs` already.
-pub(crate) fn hold(actions: &mut Vec<Action>, here: &BTreeSet<String>, there: &RemoteIndex, report: &mut SyncReport) {
-    let names = here.iter().chain(there.files.keys()).chain(there.folders.keys());
-    let found = repositories_by_content(names.map(String::as_str));
-    if found.is_empty() {
-        return;
+impl Repositories {
+    /// `here` is every name on this disk: a drive can bring `HEAD` into a folder that has `objects` and `refs` already.
+    pub(crate) fn of(here: &BTreeSet<String>, there: &RemoteIndex) -> Repositories {
+        let names = here.iter().chain(there.files.keys()).chain(there.folders.keys());
+        let found = repositories_by_content(names.map(String::as_str));
+        Repositories { found: found.into_iter().map(str::to_string).collect(), told: BTreeSet::new() }
     }
-    let mut held = BTreeSet::new();
-    actions.retain(|action| {
-        let folder = if writes_here(action) { holder(action.key(), &found) } else { None };
-        held.extend(folder);
-        folder.is_none()
-    });
-    for folder in held {
-        report.tell(
-            problems::Code::Other,
-            folder,
-            "git takes this folder for a repository, and its settings can start programs. Nothing of it is brought here; it stays on the drive",
-        );
+
+    /// Whether `key` is in one of them. The report says so once for each folder.
+    fn holds(&mut self, key: &str, report: &mut SyncReport) -> bool {
+        let mut ends = std::iter::once(0).chain(key.match_indices('/').map(|(at, _)| at));
+        let Some(folder) = ends.find_map(|end| self.found.get(&key[..end])) else { return false };
+        if self.told.insert(folder.clone()) {
+            let why = "git takes this folder for a repository, and its settings can start programs. Nothing of it is brought here; it stays on the drive";
+            report.tell(problems::Code::Other, folder, why);
+        }
+        true
+    }
+
+    /// Takes out of the plan the files that it would write into one of them.
+    pub(crate) fn hold_files(&mut self, actions: &mut Vec<Action>, report: &mut SyncReport) {
+        if !self.found.is_empty() {
+            actions.retain(|action| !writes_here(action) || !self.holds(action.key(), report));
+        }
+    }
+
+    /// The same for folders: an empty `refs` is enough beside a `HEAD` and `objects`.
+    pub(crate) fn hold_folders(&mut self, actions: &mut Vec<FolderAction>, report: &mut SyncReport) {
+        if !self.found.is_empty() {
+            actions.retain(|action| match action {
+                FolderAction::Make { key, .. } => !self.holds(key, report),
+                FolderAction::Agree { .. }
+                | FolderAction::Send { .. }
+                | FolderAction::RemoveHere { .. }
+                | FolderAction::RemoveThere { .. }
+                | FolderAction::Forget { .. } => true,
+            });
+        }
     }
 }
 
@@ -54,7 +79,8 @@ pub(crate) fn hold(actions: &mut Vec<Action>, here: &BTreeSet<String>, there: &R
 pub(crate) fn appear(here: &BTreeSet<String>, moves: &[(String, String)]) -> bool {
     let before: BTreeSet<String> = repositories_by_content(here.iter().map(String::as_str)).into_iter().map(|folder| folders::moved(folder, moves)).collect();
     let after: BTreeSet<String> = here.iter().map(|key| folders::moved(key, moves)).collect();
-    repositories_by_content(after.iter().map(String::as_str)).into_iter().any(|folder| !before.contains(folder))
+    let after = repositories_by_content(after.iter().map(String::as_str));
+    after.iter().any(|folder| !before.contains(*folder))
 }
 
 #[cfg(test)]

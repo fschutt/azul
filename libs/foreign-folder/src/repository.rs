@@ -230,7 +230,7 @@ fn refs_in(common: &Folder) -> Result<BTreeMap<String, String>, NoPlace> {
                         found.insert(full, commit);
                     }
                     Ok(Holds::To(to)) => leads.push((full, to)),
-                    // one that cannot be read is left out, and the others stay
+                    // drop: one that cannot be read is left out, and the others stay
                     Ok(Holds::Other) | Err(_) => {}
                 },
                 Some(Is::Folder | Is::Link | Is::Other) | None => {}

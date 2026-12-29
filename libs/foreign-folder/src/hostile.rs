@@ -14,10 +14,11 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime},
 };
+
+use azlin_run_program::{Env, NotStarted, Program, Ran, Run, Time, SYSTEM};
 
 use crate::own::OwnFolder;
 
@@ -55,24 +56,21 @@ impl Bed {
 
     /// Runs the git of this machine in a folder, with a home that is empty, and answers what it printed.
     pub fn git(&self, at: &Path, words: &[&str]) -> String {
-        let out = self.git_command(at).args(words).output().expect("the tests need the program git");
-        assert!(out.status.success(), "git {words:?} in {}: {}", at.display(), String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+        let ran = self.run_git(at, words).expect("the tests need the program git");
+        assert!(ran.went_well(), "git {words:?} in {}: {}", at.display(), ran.err.text());
+        ran.out.text().trim_end().to_string()
     }
 
-    fn git_command(&self, at: &Path) -> Command {
-        let mut command = Command::new("git");
-        command
-            .arg("-C")
-            .arg(at)
-            .args(["-c", "user.name=a", "-c", "user.email=a@example.org", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"])
-            .env("HOME", self.path().join("home"))
-            .env("XDG_CONFIG_HOME", self.path().join("home/.config"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_DATE", "1700000000 +0000")
-            .env("GIT_COMMITTER_DATE", "1700000000 +0000")
-            .stdin(std::process::Stdio::null());
-        command
+    fn run_git(&self, at: &Path, words: &[&str]) -> Result<Ran, NotStarted> {
+        let first = ["-c", "user.name=a", "-c", "user.email=a@example.org", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"];
+        Run::new(Program::on_path("git"), first.iter().chain(words), Env::ours(&[SYSTEM]), Time::AtMost(Duration::from_secs(60)))
+            .folder(at)
+            .variable("HOME", self.path().join("home"))
+            .variable("XDG_CONFIG_HOME", self.path().join("home/.config"))
+            .variable("GIT_CONFIG_NOSYSTEM", "1")
+            .variable("GIT_AUTHOR_DATE", "1700000000 +0000")
+            .variable("GIT_COMMITTER_DATE", "1700000000 +0000")
+            .run()
     }
 
     /// A repository with these files in one commit.
@@ -133,7 +131,7 @@ impl Act<'_> {
     pub fn springs(&self) -> bool {
         self.set();
         // some of the programs make git fail, and that is no answer to the question
-        let ran = self.bed.git_command(&self.folder).args(["--no-optional-locks", "status", "--porcelain"]).output();
+        let ran = self.bed.run_git(&self.folder, &["--no-optional-locks", "status", "--porcelain"]);
         let started = ran.is_ok() && self.started();
         self.set();
         started
@@ -142,6 +140,7 @@ impl Act<'_> {
     /// Sets the trap.
     pub fn set(&self) {
         touch(&self.file);
+        // drop: the marker of an earlier start goes, and there may be none
         let _ = self.started();
     }
 }
