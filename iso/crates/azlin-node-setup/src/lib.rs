@@ -398,7 +398,7 @@ pub enum RestartNo {
 }
 
 impl OrderSet for Order {
-    const NAME: &'static str = "azlin-setup";
+    const NAME: &'static str = "azlin-node-setup";
     const VERSION: u32 = 1;
     type Done = Done;
     type No = No;

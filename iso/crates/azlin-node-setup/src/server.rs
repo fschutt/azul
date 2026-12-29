@@ -42,7 +42,7 @@ use crate::{
 };
 
 /// Which image is on which disk, whole and compared. It lies beside the record of the orders, and is gone with the rescue system.
-const NOTE: &str = "/var/lib/azlin-setup/written";
+const NOTE: &str = "/var/lib/azlin-node-setup/written";
 
 /// The program. A test gives it another system, folders of its own and its own key.
 pub struct Setup {

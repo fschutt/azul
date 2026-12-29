@@ -751,6 +751,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-node-setup"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-orders",
+ "azlin-proto",
+ "azlin-run-program",
+ "crc32fast",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "zstd",
+]
+
+[[package]]
 name = "azlin-oprows"
 version = "0.1.0"
 dependencies = [
@@ -958,23 +975,6 @@ dependencies = [
  "azlin-keys",
  "thiserror 2.0.21",
  "zeroize",
-]
-
-[[package]]
-name = "azlin-setup"
-version = "0.1.0"
-dependencies = [
- "azlin-crypto",
- "azlin-known",
- "azlin-orders",
- "azlin-proto",
- "azlin-run-program",
- "crc32fast",
- "libc",
- "rustix",
- "serde",
- "serde_json",
- "zstd",
 ]
 
 [[package]]

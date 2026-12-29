@@ -1,5 +1,5 @@
 [package]
-name = "azlin-setup"
+name = "azlin-node-setup"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -35,11 +35,11 @@ azlin-run-program = { path = "../../../libs/run-program" }
 serde_json = { workspace = true }
 
 [lib]
-name = "azlin_setup"
+name = "azlin_node_setup"
 path = "src/lib.rs"
 
 [[bin]]
-name = "azlin-setup"
+name = "azlin-node-setup"
 path = "src/main.rs"
 
 # Gives the orders to a real rescue system in a virtual machine.

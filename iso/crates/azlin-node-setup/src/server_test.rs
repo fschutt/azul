@@ -332,7 +332,7 @@ fn a_connection_that_breaks_in_the_middle_writes_nothing() {
         })
     );
     bed.is_untouched("sda", &before);
-    let left: Vec<_> = std::fs::read_dir(bed.at("var/lib/azlin-setup"))
+    let left: Vec<_> = std::fs::read_dir(bed.at("var/lib/azlin-node-setup"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();

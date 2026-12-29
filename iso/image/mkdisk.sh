@@ -3,7 +3,7 @@
 # 256 MiB ESP labelled AZLINESP (FAT32) with Limine (BIOS + UEFI), limine.conf and the kernel in slots A
 # and B, compressed to OUT_ZST. The provisioning script writes /azlin/node.toml into the ESP afterwards and
 # the server's profile's boot arguments into limine.conf (image/provision-rescue.sh).
-# azlin-setup writes the settings of a server over /azlin/node.json and limine.conf without making them longer,
+# azlin-node-setup writes the settings of a server over /azlin/node.json and limine.conf without making them longer,
 # so both are 4096 bytes long from the start: node.json is all spaces (no settings yet), and limine.conf ends
 # with empty lines.
 set -euo pipefail

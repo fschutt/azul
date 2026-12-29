@@ -12,7 +12,7 @@ const START: u64 = 1 << 20;
 
 /// Looks for a file in this partition.
 fn file(name: &str, esp: &Esp, path: &[&str], bytes: u64) -> io::Result<(Vec<Piece>, Vec<u8>)> {
-    let bed = azlin_orders::testing::Bed::new(&format!("fat-{name}"), "azlin-setup");
+    let bed = azlin_orders::testing::Bed::new(&format!("fat-{name}"), "azlin-node-setup");
     let disk = bed.at("/disk");
     fs::write(&disk, [&vec![0; START as usize][..], &esp.0].concat()).unwrap();
     let disk = File::open(disk).unwrap();

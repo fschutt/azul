@@ -1,4 +1,4 @@
-//! `setup-trial`: gives the orders of `azlin-setup` to a real rescue system, one step at a time. For a virtual machine with disks that may be lost.
+//! `setup-trial`: gives the orders of `azlin-node-setup` to a real rescue system, one step at a time. For a virtual machine with disks that may be lost.
 //!
 //! ```text
 //! setup-trial USER@HOST --port 22 --key FILE --work DIR --program FILE --image FILE STEP
@@ -25,6 +25,10 @@ use std::{
     time::Duration,
 };
 
+use azlin_node_setup::{
+    Array, Console, Disk, Done, Identity, NodeJson, OldNode, Order, Port, Rest, Seen, SignedImage,
+    Speed, Use,
+};
 use azlin_orders::{
     send::{bring, Brought, Command, Input, Known, Login, Reached, Sender, Way},
     Digest, Ended, Number, OsRng, OwnerKey, Zeroizing,
@@ -35,10 +39,6 @@ use azlin_proto::{
     relkey::{fixture, Purpose},
 };
 use azlin_run_program::{Env, Program, Run, Time, NETWORK, SYSTEM};
-use azlin_setup::{
-    Array, Console, Disk, Done, Identity, NodeJson, OldNode, Order, Port, Rest, Seen, SignedImage,
-    Speed, Use,
-};
 use azul_crypto::{
     registry::SUITE_STRONG_1024,
     sig::{sig_keygen, SigningKeys},
