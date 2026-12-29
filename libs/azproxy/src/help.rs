@@ -381,7 +381,7 @@ static DEPLOY_FLAGS: [Flag; 35] = [
     FRAMEWORK_FLAG,
     OUTPUT_FLAG,
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other over ssh (default: the network the site was deployed to, else the only network there is)" },
-    Flag { name: "proxy", value: Some("NAME"), help: "the one server installed from this computer; the file and the records go to it over ssh" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the one server installed from this computer; the file and the records go to it over ssh. It takes no later version of this site from your other servers, and gives them none: that is what the servers of a network do (--network)" },
     Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the file is put there and the records are applied (run as the user the proxy runs as)" },
     Flag { name: "version", value: Some("N"), help: "with a folder: the number of this build (default: one more than the highest build of the site that this computer made or a server holds, 1 for a new site); with no folder: the version that gets the share" },
     Flag { name: "old", value: Some("N"), help: "with no folder: the version that the rest of the visitors keep (default: the live one; at 100 none is needed)" },
