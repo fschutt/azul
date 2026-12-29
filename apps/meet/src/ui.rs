@@ -1394,15 +1394,16 @@ const QR_MODULE: usize = 3;
 /// form chosen), the Call field, what the call does, the recent calls, Back.
 pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let d = &view.direct;
-    let (chosen, note) = match d.address.reach {
-        direct::Reach::Direct => (0, "azmeet-direct-with-addresses-note"),
-        direct::Reach::ThroughRelay => (1, "azmeet-direct-without-addresses-note"),
-        direct::Reach::SameNetwork => (1, "azmeet-direct-same-network-note"),
+    let (chosen, title, note) = match d.address.reach {
+        direct::Reach::Direct => (0, "azmeet-direct-your-address", t("azmeet-direct-with-addresses-note")),
+        direct::Reach::ThroughRelay => (1, "azmeet-direct-your-address", t("azmeet-direct-without-addresses-note")),
+        // (the title says it all: that no IP address is in it stands in the switch)
+        direct::Reach::SameNetwork => (1, "azmeet-direct-your-address-for-network", String::new()),
     };
     let mut card = Dom::create_div()
         .with_css(CARD)
         .with_id(ids::DIRECT)
-        .with_child(with_help(text(&t("azmeet-direct-your-address"), SECTION_TITLE), "azmeet-direct-intro"))
+        .with_child(with_help(text(&t(title), SECTION_TITLE), "azmeet-direct-intro"))
         .with_child(
             Segmented::create(strings(&[
                 t("azmeet-direct-with-addresses"),
@@ -1412,30 +1413,29 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
             .with_on_change(data.clone(), actions.direct_form)
             .dom()
             .with_id(ids::DIRECT_FORM),
-        )
-        .with_child(text(
-            &t(note),
-            &format!("margin: 4px 0px 6px 0px; white-space: normal; {SECONDARY}"),
-        ))
-        .with_child(
-            Dom::create_div()
-                .with_css(ROW)
-                .with_child(
-                    text(
-                        &d.address.text,
-                        "font-size: 0.75rem; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
-                         nowrap; text-overflow: ellipsis; margin-right: 6px;",
-                    )
-                    .with_id(ids::DIRECT_ADDRESS),
-                )
-                .with_child(
-                    Button::create(label(if d.copied { "azmeet-copied" } else { "azmeet-direct-copy" }))
-                        .with_on_click(data.clone(), actions.direct_copy)
-                        .dom()
-                        .with_id(ids::DIRECT_COPY)
-                        .with_css("flex-shrink: 0;"),
-                ),
         );
+    if !note.is_empty() {
+        card = card.with_child(text(&note, &format!("margin-top: 4px; white-space: normal; {SECONDARY}")));
+    }
+    card = card.with_child(
+        Dom::create_div()
+            .with_css(format!("{ROW} margin-top: 6px;").as_str())
+            .with_child(
+                text(
+                    &d.address.text,
+                    "font-size: 0.75rem; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
+                     nowrap; text-overflow: ellipsis; margin-right: 6px;",
+                )
+                .with_id(ids::DIRECT_ADDRESS),
+            )
+            .with_child(
+                Button::create(label(if d.copied { "azmeet-copied" } else { "azmeet-direct-copy" }))
+                    .with_on_click(data.clone(), actions.direct_copy)
+                    .dom()
+                    .with_id(ids::DIRECT_COPY)
+                    .with_css("flex-shrink: 0;"),
+            ),
+    );
     // The QR code of the address, when it fits one (a long ticket does not: its text is there).
     if let Ok(symbol) = azul_appkit::qr::QrCode::encode(d.address.text.as_bytes()) {
         card = card.with_child(
