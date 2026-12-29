@@ -392,7 +392,7 @@ impl Raised {
         };
         match &end {
             // only the program that asked for it has ended: those of the step are still there
-            BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NoAnswer(_) => self.end_all(),
+            BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::TakenBack(_) | BoxEnd::NoAnswer(_) => self.end_all(),
             BoxEnd::Passed | BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::NotStarted(_) => {}
         }
         match (end, self.rest()) {

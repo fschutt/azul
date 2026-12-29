@@ -669,7 +669,7 @@ impl Source {
     fn of(from: &Path, sha: &str) -> Result<Source, String> {
         let clone = git::Repository::at(from)?;
         clone.out(&["cat-file", "-e", &format!("{sha}^{{commit}}")]).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
-        let common = fs::canonicalize(&clone.common).map_err(|e| io_error(&clone.common, &e))?;
+        let common = fs::canonicalize(&clone.common).map_err(|e| crate::fsio::io_error(&clone.common, &e))?;
         Ok(Source { url: address_of(&clone)?, common })
     }
 }
