@@ -22,6 +22,8 @@ job-graph | python3 scripts/ci/check_job_graph.py check && python3 scripts/test_
 worker-deploys | python3 scripts/workers/test/cloudflare_test.py && python3 libs/azci-tools/worker/deploy-test.py && python3 libs/azci-cache/commands-test.py && node --test scripts/workers/test/*.test.mjs
 azproxy-action | node --test libs/azproxy/action/deploy.test.mjs
 git-in-one-place | python3 scripts/ci/git_gate.py
+temp-names | python3 scripts/ci/temp_names_gate.py
+workflow-rights | python3 scripts/ci/workflow_rights_gate.py && bash scripts/ci/pick_manylinux_image_test.sh
 shell-limits | python3 scripts/ci/shell_gate.py
 https-lines | python3 scripts/ci/https_lines_gate.py
 supply-chain-scripts | for t in scripts/supply-chain/*_test.py; do python3 -m unittest "$t" || exit 1; done

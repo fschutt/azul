@@ -125,8 +125,8 @@ fn somebody_who_comes_back_hears_that_something_of_them_is_in_the_file() {
 
 #[test]
 fn a_room_lists_its_recordings_the_newest_first_and_nothing_else_of_the_folder() {
-    let dir = std::env::temp_dir().join(format!("azmeet-shelf-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("a folder");
+    let room = azul_storage::testing::TempDir::new("meet-shelf");
+    let dir = room.path().to_path_buf();
     for name in ["1.wav", "10.wav", "9.wav", "10.json", "notes.wav", "2.wav.part"] {
         std::fs::write(dir.join(name), if name.ends_with("json") { "{\"started_unix_ms\": 1790000000000}" } else { "" }).expect("a file");
     }
@@ -179,6 +179,61 @@ fn a_recording_is_off_runs_and_says_when_nothing_is_heard() {
     assert!(own_state(&s).is_on() && own_state(&s).key().is_some());
 }
 
+/// The program was killed in the middle of a call: Ben was in the recording, Cleo never agreed.
+#[test]
+fn a_recording_of_a_killed_program_gets_its_end_when_the_page_lists_it() {
+    let _words = crate::l10n::in_english();
+    let room = azul_storage::testing::TempDir::new("meet-cut");
+    let dir = room.path().to_path_buf();
+    let sound = dir.join("1.wav");
+    let mut r = crate::record::Recordings::default();
+    r.start(5, 1_000, [(7, String::from("Ben")), (9, String::from("Cleo"))]);
+    r.heard(7, Word::Yes(5), 0);
+    let (mut tape, turns) = Tape::new();
+    for _ in 0..100 {
+        assert!(tape.turn([]));
+    }
+    std::fs::write(sound.with_extension("json"), as_text(&about("Ada", r.own().expect("it runs"), None, Some(&tape)))).expect("a file");
+    drop(tape);
+    drop(write(&sound, &turns, &mut || {}).expect("written"));
+    let sound_only = std::fs::read(&sound).expect("the sound");
+    let beside = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(sound.with_extension("json")).expect("a file")).expect("JSON");
+
+    let now = std::fs::metadata(&sound).and_then(|file| file.modified()).expect("a time");
+    end_cut_ones(&dir, None, now + Span::from_secs(1));
+    assert!(beside()["ended_unix_ms"].is_null(), "another window can still be writing it");
+    end_cut_ones(&dir, Some(&sound), now + Span::from_secs(60));
+    assert!(beside()["ended_unix_ms"].is_null(), "this window is writing it");
+
+    end_cut_ones(&dir, None, now + Span::from_secs(60));
+    let (about, noted) = (beside(), std::fs::read(&sound).expect("the sound"));
+    end_cut_ones(&dir, None, now + Span::from_secs(600));
+    let again = std::fs::read(&sound).expect("the sound");
+    assert_eq!(about["ended_unix_ms"], 3_000, "two seconds after it began");
+    assert_eq!(about["voices"][0]["in"], serde_json::json!([[1_000, 2_000]]));
+    assert!(noted.len() > sound_only.len() && String::from_utf8_lossy(&noted).contains("Not recorded: Cleo."));
+    assert_eq!(again, noted, "once");
+}
+
+/// The disk is slow: the last seconds and the note were missing when somebody closed the window twice.
+#[test]
+fn a_second_wish_to_close_waits_for_the_recording_but_not_for_the_service() {
+    use closing::{ask, Closing, OnClose};
+    let writing = || Some(Writing { file: PathBuf::from("1.wav"), about: Arc::default(), note: Arc::default(), done: Arc::default(), told: (OwnState::Finishing, 0) });
+    let (mut s, _) = in_a_call();
+    s.writing = writing();
+    assert!(matches!(ask(&mut s, 1_000, 0), OnClose::Leave(_)));
+    assert!(matches!(ask(&mut s, 1_100, 0), OnClose::FinishRecording));
+    assert_eq!(s.closing, Closing::Told { from_ms: 1_100, until_ms: 3_000 }, "the time does not begin again");
+    s.writing = None;
+    assert!(matches!(ask(&mut s, 1_200, 0), OnClose::Go), "it is saved");
+
+    let (mut s, _) = in_a_call();
+    s.writing = writing();
+    assert!(matches!(ask(&mut s, 1_000, 0), OnClose::Leave(_)));
+    assert!(matches!(ask(&mut s, 3_000, 0), OnClose::Go), "a disk that hangs keeps nobody");
+}
+
 #[test]
 fn the_page_of_a_room_never_lists_the_recordings_of_another() {
     let kept = vec![Kept { path: PathBuf::from("1.wav"), title: String::from("1"), note: String::new(), to_delete: false }];
@@ -212,8 +267,8 @@ fn the_oldest_question_comes_first_and_a_yes_counts_only_for_one_that_stood_a_mo
 
 #[test]
 fn a_recording_is_deleted_with_the_file_beside_it_and_nothing_else_is() {
-    let dir = std::env::temp_dir().join(format!("azmeet-delete-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("a folder");
+    let room = azul_storage::testing::TempDir::new("meet-delete");
+    let dir = room.path().to_path_buf();
     for name in ["1.wav", "1.json", "2.wav", "2.json", "3.wav"] {
         std::fs::write(dir.join(name), "").expect("a file");
     }
@@ -221,7 +276,6 @@ fn a_recording_is_deleted_with_the_file_beside_it_and_nothing_else_is() {
     delete(&dir.join("3.wav")).expect("one without its other half");
     let mut left: Vec<_> = std::fs::read_dir(&dir).expect("the folder").map(|entry| entry.expect("an entry").file_name()).collect();
     left.sort();
-    std::fs::remove_dir_all(&dir).expect("gone");
     assert_eq!(left, ["2.json", "2.wav"]);
 }
 

@@ -359,7 +359,8 @@ What the app must know besides the format:
   once per drive across all of them. A signature that is none of the drive's current keys answers
   403 `bad_recovery_signature` there (the drive token was accepted, so a 401 - "the token is gone" -
   would be wrong); the lockdown, its cancel, the lookup and a locked drive's proof, which no drive
-  token vouches for, answer 401 `unauthorized` as before.
+  token vouches for, answer 401 `unauthorized` as before. Only a drive that never had a key takes
+  its first one on the token alone: one whose keys are gone from the database answers 500 `internal`.
 - **A banned drive** (CONTRACT ban v1): a refresh answering `"status": "banned"` names
   `ban_reason` and `ban_until`: show "due to <ban_reason>, your account has been banned, but you
   have <hours until ban_until> hours to migrate your stuff". Its credentials read only and last an

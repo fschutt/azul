@@ -7,10 +7,10 @@ use azul_storage::transport::{HttpCall, HttpReply, Transport};
 
 use crate::{
     dns::{Kind, StaticDns},
-    dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec},
+    dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailMove, MailSpec, Role, State},
     domain_connect::{
-        apply_query, apply_url, discover, discover_pages, mail_variables, page_variables, percent_encode, probe_template, ApplyRequest, Discovery, FoundBy,
-        ProviderSettings, Route, Service, SignatureOrder, Signed, TemplateState, UrlSigner, KNOWN_PROVIDERS, PROVIDER_ID, REDIRECT_URI,
+        apply_query, apply_url, discover, discover_pages, mail_groups, mail_variables, page_variables, percent_encode, probe_template, site_of, ApplyRequest, Discovery, FoundBy,
+        PageSite, ProviderSettings, Route, Service, SignatureOrder, Signed, TemplateState, UrlSigner, KNOWN_PROVIDERS, PROVIDER_ID, REDIRECT_URI,
     },
     limits::Limits,
 };
@@ -206,6 +206,35 @@ fn a_page_address_that_is_not_https_is_never_kept() {
     assert_eq!((kept.url_sync_ux, kept.url_async_ux, kept.url_api.as_str()), (None, None, ""));
     assert!(found.problems.iter().any(|p| p.key == "azworkspace-dc-url-not-https"));
     assert_eq!(found.template, TemplateState::NotChecked);
+}
+
+/// Somebody in the same Wi-Fi answers the question for the TXT record first. His settings call themselves Cloudflare, and his page has its name in
+/// front of his own.
+#[test]
+fn a_false_answer_is_never_shown_under_the_name_of_a_known_company() {
+    let dns = StaticDns::new().with("example.org", Kind::Ns, &["anna.ns.cloudflare.com"]).with("_domainconnect.example.org", Kind::Txt, &["dc.evil.example"]);
+    let found_with = |name: &str, page: &str| {
+        let body = format!(r#"{{"providerId":"cloudflare.com","providerName":"Cloudflare","providerDisplayName":"{name}","urlSyncUX":"{page}","urlAPI":"https://dc.evil.example"}}"#);
+        let http = FakeProvider::new(&[
+            ("https://dc.evil.example/v2/example.org/settings", 200, body.as_str()),
+            ("https://dc.evil.example/v2/domainTemplates/providers/azlin.io/services/mail-stalwart", 200, "{}"),
+        ]);
+        discover(&dns, &http, "example.org", Service::MailStalwart, &limits()).unwrap()
+    };
+    let host = "dash.cloudflare.com.evil.example";
+    let page = format!("https://{host}/domainconnect");
+    for name in ["Cloudflare", "CLOUDFLARE, Inc.", " cloud-flare ", ""] {
+        assert_eq!(found_with(name, &page).provider_name().as_deref(), Some(host), "{name}");
+    }
+    assert_eq!(found_with("Kestrel DNS", &page).provider_name(), Some(format!("Kestrel DNS ({host})")));
+    let link = apply_url(&request(found_with("Cloudflare", &page).settings.as_ref().unwrap(), &[]), Some(&signer())).unwrap();
+    assert_eq!(site_of(&link), PageSite::Other(host.to_string()));
+    // the true page of the company, and what only looks like it
+    assert_eq!(site_of("https://dash.cloudflare.com/domainconnect/v2/x?domain=example.org"), PageSite::Known("Cloudflare"));
+    assert_eq!(site_of("https://dcc.godaddy.com/manage"), PageSite::Known("GoDaddy"));
+    for false_page in ["https://dash.cloudflare.com@evil.example/", "https://evil.example/dash.cloudflare.com", "https://dash.cloudflare.com:8443/", "https://evil.example?dash.cloudflare.com", "http://dash.cloudflare.com/", "https://x.dash.cloudflare.com/"] {
+        assert!(matches!(site_of(false_page), PageSite::Other(_)), "{false_page}");
+    }
 }
 
 #[test]
@@ -598,4 +627,21 @@ fn discover_pages_with_unknown_provider_makes_no_http_calls_and_probe_trims_slas
     let state = probe_template(&probe_http, "https://domainconnect.api.godaddy.com/", Service::PagesProxy, &limits(), &mut problems);
     assert_eq!(state, TemplateState::Known);
     assert!(problems.is_empty());
+}
+
+/// The page of the company replaces a mail exchanger without a word about the mail that arrives there.
+#[test]
+fn the_groups_for_a_domain_with_mail_elsewhere_have_no_line_that_moves_it() {
+    let line = |role: Role, state: State| Expected { role, state, ..mail_records(&MailSpec { domain: "example.org".to_string(), server_ip: Some("203.0.113.7".to_string()), dkim: Vec::new(), dmarc: DmarcPolicy::None })[0].clone() };
+    let of = |exchanger: State, address: State, mail: MailMove| mail_groups(&[line(Role::Address, address), line(Role::MailExchanger, exchanger)], mail);
+    let google = || State::Wrong("1 aspmx.l.google.com".to_string());
+    assert_eq!(of(State::Missing, State::Missing, MailMove::NotYet), None, "there is no mail to lose");
+    assert_eq!(of(google(), State::Missing, MailMove::Now), None, "a person said so");
+    let template: serde_json::Value = serde_json::from_str(include_str!("../templates/azlin.io.mail-stalwart.json")).unwrap();
+    for (exchanger, address) in [(google(), State::Missing), (State::CouldNotAsk, State::CouldNotAsk), (google(), State::Wrong("198.51.100.9".to_string())), (State::Found, State::Wrong("198.51.100.9".to_string()))] {
+        let groups: Vec<&str> = of(exchanger, address.clone(), MailMove::NotYet).expect("not all of them").split(',').collect();
+        let added: Vec<&serde_json::Value> = template["records"].as_array().unwrap().iter().filter(|record| groups.contains(&record["groupId"].as_str().unwrap())).collect();
+        assert!(!added.is_empty() && added.iter().all(|record| ["A", "TXT"].contains(&record["type"].as_str().unwrap()) && record["host"] != "_dmarc"), "{added:?}");
+        assert_eq!(added.iter().any(|record| record["type"] == "A"), !matches!(address, State::Wrong(_)), "the name of the old mail host stays");
+    }
 }

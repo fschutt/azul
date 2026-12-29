@@ -28,6 +28,11 @@
 // delete intent. Intents that differ only in extras are the SAME
 // PendingIntent, so the codes are what keeps two notifications apart.
 //
+// AzulActivity is open to every app on the phone, because the home screen starts
+// it. So a tap's intent also carries a random value of this installation
+// (EXTRA_KEY), and `onIntent` drops an intent without it. Example: a torch app
+// that starts the activity with the id of an alarm and "dismiss" ends no alarm.
+//
 // Lenient by construction: every entry point catches what it can and reports
 // a failure as a string (post) or drops the event, because an exception
 // escaping into NativeActivity or a receiver takes the app down.
@@ -46,6 +51,12 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.util.Base64;
+import android.util.Log;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -57,6 +68,8 @@ public final class AzulNotifications {
     public static final String EXTRA_ID = "azul.notification.id";
     public static final String EXTRA_ACTION = "azul.notification.action";
     public static final String EXTRA_PAYLOAD = "azul.notification.payload";
+    /** Says that the intent is from one of our own notifications ({@link #key}). */
+    private static final String EXTRA_KEY = "azul.notification.key";
     /** A tap on the body. `wire::ANDROID_DEFAULT_ACTION`. */
     public static final String ACTION_DEFAULT = "default";
     /** The delete intent. `wire::ANDROID_DISMISS_ACTION`. */
@@ -72,6 +85,7 @@ public final class AzulNotifications {
 
     private static final String PREFS = "azul.notifications";
     private static final String PREFS_QUEUE = "pending";
+    private static final String PREFS_KEY = "key";
     private static final int MAX_PERSISTED = 64;
 
     /** Set by AzulActivity once System.loadLibrary succeeded in THIS process. */
@@ -148,12 +162,31 @@ public final class AzulNotifications {
         return icon != 0 ? icon : android.R.drawable.ic_dialog_info;
     }
 
+    /**
+     * The random value of this installation, made at the first use and kept in the app's private
+     * settings. No other app can read it: not there, and not in the PendingIntents that carry it.
+     */
+    private static synchronized String key(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String key = prefs.getString(PREFS_KEY, null);
+        if (key == null) {
+            byte[] random = new byte[32];
+            new SecureRandom().nextBytes(random);
+            key = Base64.encodeToString(random, Base64.NO_WRAP);
+            if (!prefs.edit().putString(PREFS_KEY, key).commit()) {
+                throw new IllegalStateException("the settings of the app cannot be written");
+            }
+        }
+        return key;
+    }
+
     private static PendingIntent activityIntent(Context context, String activity, int requestCode,
                                                 String tag, String action, String payload,
                                                 int flags) {
         Intent intent = new Intent();
         intent.setClassName(context, activity);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        intent.putExtra(EXTRA_KEY, key(context));
         intent.putExtra(EXTRA_ID, tag);
         intent.putExtra(EXTRA_ACTION, action);
         intent.putExtra(EXTRA_PAYLOAD, payload);
@@ -252,22 +285,40 @@ public final class AzulNotifications {
     /**
      * An intent that reached AzulActivity: onCreate (launchedApp = true, for
      * the tap that cold-started the app) or onNewIntent (a tap on a running
-     * app). Returns whether it was a notification's. Consumes the extras, so
-     * a recreated activity does not report the same tap twice.
+     * app). Returns whether it was one of our own notifications: any app can
+     * send an intent with these extras, only ours have the key. Consumes the
+     * extras, so a recreated activity does not report the same tap twice.
      */
     public static boolean onIntent(Activity activity, Intent intent, boolean launchedApp) {
         if (intent == null) {
             return false;
         }
-        String id = intent.getStringExtra(EXTRA_ID);
-        if (id == null) {
+        String id;
+        String action;
+        String payload;
+        try {
+            id = intent.getStringExtra(EXTRA_ID);
+            if (id == null) {
+                return false;
+            }
+            action = intent.getStringExtra(EXTRA_ACTION);
+            payload = intent.getStringExtra(EXTRA_PAYLOAD);
+            String given = intent.getStringExtra(EXTRA_KEY);
+            intent.removeExtra(EXTRA_ID);
+            intent.removeExtra(EXTRA_ACTION);
+            intent.removeExtra(EXTRA_PAYLOAD);
+            intent.removeExtra(EXTRA_KEY);
+            if (given == null || !MessageDigest.isEqual(
+                    given.getBytes(StandardCharsets.UTF_8),
+                    key(activity).getBytes(StandardCharsets.UTF_8))) {
+                Log.w("azul", "a notification tap that is not from this app is dropped");
+                return false;
+            }
+        } catch (RuntimeException e) {
+            // Extras that cannot be read (another app's own types) or a key that cannot be kept.
+            Log.w("azul", "a notification tap could not be read: " + e);
             return false;
         }
-        String action = intent.getStringExtra(EXTRA_ACTION);
-        String payload = intent.getStringExtra(EXTRA_PAYLOAD);
-        intent.removeExtra(EXTRA_ID);
-        intent.removeExtra(EXTRA_ACTION);
-        intent.removeExtra(EXTRA_PAYLOAD);
         deliver(activity, id, action == null ? ACTION_DEFAULT : action,
                 payload == null ? "" : payload, launchedApp);
         return true;

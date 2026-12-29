@@ -929,6 +929,25 @@ mod owner {
         home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == member.id && record.link == member.link)
     }
 
+    /// Whether the server that this computer knows under the name of `member` is another machine: it has another key.
+    fn is_another_machine(home: &Home, member: &Member) -> bool {
+        home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) != member.id)
+    }
+
+    /// The refusal to put a machine into the network `network` under the name of the server `member`, which another computer put in.
+    fn name_is_taken(network: &str, member: &Member) -> Failure {
+        let name = &member.name;
+        let at = member.addresses.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+        let at = if at.is_empty() { String::new() } else { format!(" at {at}") };
+        Failure::new(exit::REFUSED, "name-taken", format!("the network {network} has another server {name}{at}, with another key. It stays in the network, and this one was not put in. Next: azproxy install USER@SERVER --name NEWNAME --network {network}   (when the other {name} is gone for good: azproxy network remove {network} {name}, then the same command again)"))
+    }
+
+    /// The refusal to sign while the servers `ahead` hold a list that is dated ahead of the clock of this computer.
+    fn clock_is_behind(network: &str, ahead: &[String]) -> Failure {
+        let which = ahead.join(", ");
+        Failure::new(exit::TRY_LATER, "clock-behind", format!("{which} holds a server list of {network} that is dated ahead of the clock of this computer. No server list was signed and nothing was changed. Next: set the clock of this computer, then the same command again"))
+    }
+
     fn names(list: &ProxyList) -> impl Iterator<Item = &String> {
         list.members.iter().map(|member| &member.name)
     }
@@ -975,7 +994,8 @@ mod owner {
     ///
     /// # Errors
     ///
-    /// A name that cannot be a network, a damaged file of the network, the disk.
+    /// A name that cannot be a network, a damaged file of the network, the disk. A server that the command puts in under the name of another machine of the
+    /// network (2, `name-taken`), and a list that is dated ahead of the clock here beside an older one (75, `clock-behind`): nothing was changed then.
     pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_>, now: u64, out: &mut dyn Write, err: &mut dyn Write) -> Result<CaughtUp, Failure> {
         let turn = Turn(Some(std::sync::Arc::new(home.turn(name)?)));
         let there = home.network_names().iter().any(|known| known == name);
@@ -987,6 +1007,8 @@ mod owner {
         };
         let fresh = named.iter().map(ToString::to_string).collect();
         let mut caught = CaughtUp { found: Found::NotAsked, silent: Vec::new(), newest: Newest::One, disputed: Vec::new(), leaves: leaving(home, name)?, bare: Vec::new(), fresh, turn };
+        // The names of servers that a person took out here before: another machine may have them.
+        let free = caught.leaves.clone();
         // What a person says of a server now goes before what was said of it earlier.
         if let About::Servers(names) = about {
             caught.leaves.retain(|server| !names.contains(&server.as_str()));
@@ -1013,6 +1035,8 @@ mod owner {
         }
         // Whether a server gave a list that the owner signed.
         let mut heard = false;
+        // The servers whose list is dated ahead of the clock here.
+        let mut ahead: Vec<String> = Vec::new();
         let mut at = 0;
         while let Some(server) = servers.get(at).cloned() {
             at += 1;
@@ -1026,6 +1050,9 @@ mod owner {
                     continue;
                 }
                 Err(failure) => {
+                    if failure.code == super::LIST_FUTURE {
+                        ahead.push(server.clone());
+                    }
                     let later = if network.members.contains(&server) || named.contains(&server.as_str()) { ", and it gets the new list from the others when it is back" } else { "" };
                     // drop: a reader that went away ends no command that is under way
                     let _ = writeln!(err, "azproxy: {server} did not say which server list of {name} it holds ({}). This goes on without it{later}", failure.message);
@@ -1046,7 +1073,22 @@ mod owner {
             let place = best.iter().position(|(_, _, have)| have.issued < list.issued).unwrap_or(best.len());
             best.insert(place, (Some(server), text, list));
         }
+        // One server holds an older list, another one a newer one that cannot be judged here: a list that is signed now goes over it, or loses against it.
+        if heard && !ahead.is_empty() {
+            return Err(clock_is_behind(name, &ahead));
+        }
         let before = network.clone();
+        // Joined here, and no list was signed with it yet.
+        let waits = |server: &String| matches!(&mine, Kept::List(mine) if !names(mine).any(|name| name == server));
+        // A name that another machine has in the network is not free, whoever put that one in. A server that this computer had in the network itself may
+        // come back with another key: it was set up anew.
+        if let About::Servers(_) = about {
+            let is_ours = |server: &String| free.contains(server) || (before.members.contains(server) && !waits(server));
+            let of_others = best.iter().flat_map(|(_, _, list)| &list.members).find(|member| named.contains(&member.name.as_str()) && !is_ours(&member.name) && is_another_machine(home, member));
+            if let Some(member) = of_others {
+                return Err(name_is_taken(name, member));
+            }
+        }
         // A list that the owner signed counts, whoever holds it.
         if !heard {
             if let Some(silent) = who_was_silent(home, &before, &mine, named, skipped, &caught.bare) {
@@ -1084,8 +1126,6 @@ mod owner {
         caught.leaves.extend(caught.disputed.iter().cloned());
         caught.leaves.sort();
         caught.leaves.dedup();
-        // Joined here, and no list was signed with it yet.
-        let waits = |server: &String| matches!(&mine, Kept::List(mine) if !names(mine).any(|name| name == server));
         let is_new = from.is_some();
         for server in &before.members {
             let stays = match list.members.iter().find(|member| member.name == *server) {

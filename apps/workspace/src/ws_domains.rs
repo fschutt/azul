@@ -17,6 +17,7 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
+    admin_model::MayMove,
     advanced::{AdvancedRow, AdvancedView, Dot},
     checks::Level,
     dns_records,
@@ -31,7 +32,7 @@ use crate::{
     ws_dns::{self, Row},
     ws_half,
     ws_lines::{Line, Place},
-    ws_look::{self, button, card, code, code_block, controls, dot, field, frame_page, grey_dot, heading, muted, plain, pressable, primary},
+    ws_look::{self, button, card, code, code_block, controls, dot, field, frame_page, grey_dot, heading, idle_button, muted, plain, pressable, primary},
     ws::Field,
     Manager,
 };
@@ -64,7 +65,7 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         let thing = Thing::Domain(domain.name.clone());
         let Some(stand) = ws.workspace.stand(&thing) else { continue };
         let (level, open) = level_of(lines, &domain.name);
-        let missing = domain.records.iter().filter(|record| record.need == dns_records::Need::Required && record.state != dns_records::State::Found).count();
+        let missing = domain.lines_to_have().iter().filter(|record| record.need == dns_records::Need::Required && record.state != dns_records::State::Found).count();
         let tally = match &stand {
             // what it waits for stands below it
             Stand::Needs(_) | Stand::Behind(_) => None,
@@ -228,7 +229,10 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
         }
     };
     let records = ws.workspace.lines_to_have(domain);
+    // the answer of the last look has every line in it, also those that wait for the move of the mail: then the lines to have are shown
+    let adv = view.adv.as_ref().filter(|_| ws.workspace.domain(domain).and_then(|d| d.mail_waits_at()).is_none());
     let mut children = vec![header(ws, app, view, &records)];
+    children.extend(move_card(ws, app, domain));
     if records.is_empty() {
         let (words, add) = if ws.workspace.first_mail_server().is_some() {
             ("azworkspace-half-no-mail-there", button(app, "azworkspace-half-use-for-mail", "workspace-names-use-for-mail", Act::Half(ws_half::HalfAct::MailAt(domain.to_string()))))
@@ -238,14 +242,14 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
         };
         children.push(card("workspace-names-empty", vec![plain(&t(words)), controls(vec![add])]));
     } else if view.advanced && view.lines == Lines::Zone {
-        let (text, hint) = match &view.adv {
+        let (text, hint) = match adv {
             Some(adv) => (adv.zone_text.clone(), t(&adv.zone_hint.key)),
             None => (ws_dns::zone_file(domain, &records), t("azworkspace-adv-zone-hint")),
         };
         children.push(heading(&t("azworkspace-adv-zone")));
         children.push(muted(&hint));
         children.push(code_block("workspace-zone-text", &text));
-    } else if let (true, Some(adv)) = (view.advanced, &view.adv) {
+    } else if let (true, Some(adv)) = (view.advanced, adv) {
         children.push(adv_table(ws, app, adv));
         children.push(muted(&ws_look::say(&adv.summary)));
     } else {
@@ -320,6 +324,21 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
         children.push(ws_look::asked_dns());
     }
     card("workspace-names-header", children)
+}
+
+/// The mail of `domain` arrives at somebody else today: who that is, and the one button that moves it. It works when everybody with an address at
+/// the domain has a mailbox. `None`: there is no mail to move.
+pub(crate) fn move_card(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
+    let found = ws.workspace.domain(domain)?.mail_waits_at()?;
+    let act = Act::MoveMail(domain.to_string());
+    let go = match ws.workspace.may_move_mail(domain) {
+        MayMove::Yes if ws.running == 0 => primary(app, "azworkspace-move-go", "workspace-move-mail", act),
+        MayMove::Yes => idle_button(app, "azworkspace-move-go", "workspace-move-mail", act, BUSY),
+        MayMove::NoMailbox => idle_button(app, "azworkspace-move-go", "workspace-move-mail", act, "azworkspace-move-needs-mailbox"),
+        MayMove::Without(_) => idle_button(app, "azworkspace-move-go", "workspace-move-mail", act, "azworkspace-move-needs-mailboxes"),
+    };
+    let inside = vec![heading(&t_args("azworkspace-move-title", &[("host", Arg::from(dns_records::first_host(&found)))])), muted(&t("azworkspace-move-text")), controls(vec![go])];
+    Some(card("workspace-move-card", inside))
 }
 
 /// Whether what the page shows was asked of the public DNS servers: by the last look, or, before any look, by the search for the provider.

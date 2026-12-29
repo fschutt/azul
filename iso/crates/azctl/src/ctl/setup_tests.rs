@@ -290,22 +290,18 @@ fn the_local_environments_database_tokens_are_sealed_by_design() {
 /// (`secrets::encrypt`): each form counts as encrypted, plain YAML does not.
 #[test]
 fn a_sealed_file_and_an_armored_age_file_count_as_encrypted() {
-    let strong = tempfile::tempdir().unwrap();
-    std::fs::write(
-        strong.path().join(".age-recipients"),
-        super::super::secrets::Identity::generate().public(),
-    )
-    .unwrap();
-    let sealed = super::super::secrets::encrypt(strong.path(), b"token: \"x\"\n").unwrap();
-    assert!(file_sealed(&sealed));
-    let dir = tempfile::tempdir().unwrap();
-    let id = age::x25519::Identity::generate();
-    std::fs::write(
-        dir.path().join(".age-recipients"),
-        format!("{}\n", id.to_public()),
-    )
-    .unwrap();
-    let sealed = super::super::secrets::encrypt(dir.path(), b"token: \"x\"\n").unwrap();
+    use super::super::sealed_to::{Accepted, Knows, LIST};
+    use super::super::secrets::Identity;
+    use age::secrecy::ExposeSecret;
+    let sealed_for = |id: Identity| {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join(LIST), id.public()).unwrap();
+        let list = Accepted::of(repo.path(), &Knows::Own(id)).unwrap();
+        list.seal(b"token: \"x\"\n").unwrap()
+    };
+    assert!(file_sealed(&sealed_for(Identity::generate())));
+    let older = age::x25519::Identity::generate().to_string();
+    let sealed = sealed_for(Identity::parse(older.expose_secret()).unwrap());
     assert!(file_sealed(&sealed), "{}", String::from_utf8_lossy(&sealed));
     assert!(file_sealed(b"age-encryption.org/v1\n-> X25519 abc\n"));
     assert!(!file_sealed(b"token: \"x\"\n"));

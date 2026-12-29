@@ -431,7 +431,12 @@ pub(crate) fn begin(io: Io) -> (Arc<Run>, Entered) {
 /// `text` into `sink`. Nobody reading stdout any more (`azctl logs --follow | head`) cancels the
 /// run, so a follow ends instead of writing into the void; a stderr that is gone only loses the
 /// text.
+///
+/// The text holds what servers and providers answered, so a control character in it is written as
+/// its number ([`azlin_proto::scrub::visible_lines`]): a server cannot clear the line that says
+/// what it did.
 fn write_to(run: &Run, sink: &Mutex<Box<dyn Write + Send>>, text: &str, stdout: bool) {
+    let text = azlin_proto::scrub::visible_lines(text);
     let Ok(mut w) = sink.lock() else { return };
     let written = w.write_all(text.as_bytes()).and_then(|()| w.flush());
     if let Err(e) = written {
@@ -441,7 +446,7 @@ fn write_to(run: &Run, sink: &Mutex<Box<dyn Write + Send>>, text: &str, stdout: 
     }
 }
 
-/// `text` on the run's stdout, as it is.
+/// `text` on the run's stdout, without a newline added.
 pub fn out_str(text: &str) {
     let run = current();
     write_to(&run, &run.out, text, true);
@@ -452,7 +457,7 @@ pub fn out_line(line: &str) {
     out_str(&format!("{line}\n"));
 }
 
-/// `text` on the run's stderr, as it is.
+/// `text` on the run's stderr, without a newline added.
 pub fn err_str(text: &str) {
     let run = current();
     write_to(&run, &run.err, text, false);

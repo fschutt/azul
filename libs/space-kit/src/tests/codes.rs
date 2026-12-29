@@ -36,6 +36,42 @@ fn a_second_use_is_refused_and_told() {
     assert!(owner.second_uses().unwrap().is_empty());
 }
 
+/// A folder whose notes cannot be read while the line is down.
+struct NoNotes {
+    below: ServiceFolder,
+    is_down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl azul_storage::DriveDelegate for NoNotes {
+    fn below(&self) -> &dyn Drive {
+        &self.below
+    }
+    fn get_limited(&self, key: &str, limit: azul_storage::Limit) -> Result<Vec<u8>> {
+        if key.starts_with("people/t/") && self.is_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(DriveError::Transport("the line dropped".into()));
+        }
+        self.below().get_limited(key, limit)
+    }
+}
+
+azul_storage::delegate_drive!(NoNotes);
+
+/// Somebody used a code a second time. While the line is down the owner is not told that nobody did.
+#[test]
+fn a_note_that_cannot_be_read_now_is_not_taken_for_none() {
+    let dir = folder();
+    let is_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let drive = NoNotes { below: ServiceFolder::new(dir.path()), is_down: Arc::clone(&is_down) };
+    let owner = Service::connect(Host { drive: Arc::new(drive), ..Computer::new(dir.path(), "owner").host() }, "owner").unwrap();
+    let code = owner.invite_member("anna").unwrap();
+    Computer::new(dir.path(), "anna").join(&code).unwrap();
+    denied(Computer::new(dir.path(), "thief").join(&code));
+    is_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(owner.second_uses(), Err(DriveError::Transport(_))));
+    is_down.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(owner.second_uses().unwrap().len(), 1);
+}
+
 /// Whoever can write into the folder has not the code: what he puts there is no note.
 #[test]
 fn a_note_that_the_code_did_not_sign_is_none() {

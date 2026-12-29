@@ -151,7 +151,8 @@ fn run_all_e2e_scenarios() {
     // under them.
     let settings = azul_layout::settings::LayoutSettings::from_lookup(&|name: &str| {
         std::env::var(name).ok()
-    });
+    })
+    .for_own_scenarios();
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .clamp(1, 16);

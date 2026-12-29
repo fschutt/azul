@@ -331,7 +331,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     }
     let key_rows: Vec<GenerationRow> = keys
         .iter()
-        .map(azlin_proto::control::rows::row_generation)
+        .filter_map(azlin_proto::control::rows::row_generation)
         .collect();
     // a dev server trusts the first map key it sees, as a dev node does
     let trust = mapsign::key_trust(&anchors, &[], &key_rows, cfg.dev);

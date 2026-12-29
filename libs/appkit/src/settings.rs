@@ -8,15 +8,22 @@
 //! file that is not JSON falls back to the default rather than refusing to
 //! start; writing is stable (sorted keys, pretty-printed) so the file diffs
 //! cleanly under version control or a sync.
+//!
+//! The defaults are never written over a file that was not read ([`load`]): a damaged file is kept beside, and one that the disk
+//! did not give is left alone until the next start.
 
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
 };
 
+use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
-use crate::args::{AppArgs, Choice, LanguagePref, ModePref, TextSize, Theme};
+use crate::{
+    args::{AppArgs, Choice, LanguagePref, ModePref, TextSize, Theme},
+    safe_write::put_beside,
+};
 
 /// The settings file's name in the app's folder.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -105,10 +112,26 @@ impl AppSettings {
 
     /// Reads a settings file. Never fails: what cannot be read is the default,
     /// and the second value says what was wrong (for a log line), if anything.
+    /// An app that writes the file again reads it with [`load`].
     #[must_use]
     pub fn parse(json: &str) -> (AppSettings, Option<String>) {
+        match AppSettings::read(json.as_bytes()) {
+            Read::Whole(settings) => (settings, None),
+            Read::Partly { settings, problem } => (settings, Some(problem)),
+            Read::Damaged { problem } => (AppSettings::default(), Some(problem)),
+        }
+    }
+
+    /// Reads the bytes of a settings file. An empty one has nothing in it to lose: it is the defaults.
+    #[must_use]
+    pub fn read(bytes: &[u8]) -> Read {
+        let damaged = |why: String| Read::Damaged { problem: format!("not a settings file: {why}") };
+        let json = match std::str::from_utf8(bytes) {
+            Ok(json) => json,
+            Err(e) => return damaged(e.to_string()),
+        };
         if json.trim().is_empty() {
-            return (AppSettings::default(), None);
+            return Read::Whole(AppSettings::default());
         }
         match serde_json::from_str::<SettingsFile>(json) {
             Ok(file) => {
@@ -134,13 +157,13 @@ impl AppSettings {
                     mode,
                     values: file.values,
                 };
-                let problem = (!problems.is_empty()).then(|| problems.join("; "));
-                (settings, problem)
+                if problems.is_empty() {
+                    Read::Whole(settings)
+                } else {
+                    Read::Partly { settings, problem: problems.join("; ") }
+                }
             }
-            Err(e) => (
-                AppSettings::default(),
-                Some(format!("not a settings file: {e}")),
-            ),
+            Err(e) => damaged(e.to_string()),
         }
     }
 
@@ -195,6 +218,62 @@ impl AppSettings {
     }
 }
 
+/// What the bytes of a settings file say.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Read {
+    Whole(AppSettings),
+    /// A theme or a mode in it is not known here: that one is the default.
+    Partly { settings: AppSettings, problem: String },
+    /// It is no settings file.
+    Damaged { problem: String },
+}
+
+/// What the settings file was at the start of the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// There was none: the first start.
+    New,
+    Whole,
+    /// [`Read::Partly`].
+    Partly { problem: String },
+    /// It was no settings file. It is beside its place now, under the name `name`.
+    KeptBeside { problem: String, name: String },
+    /// The disk did not give it, or it is damaged and could not be put beside. It may hold all the person has set, so this run does not
+    /// write it.
+    NotRead { why: String },
+}
+
+/// Reads the settings file `key` of the data folder `drive`: the settings the app starts with, and what the file was. A damaged file is put
+/// beside its place (`settings.json.damaged-1790000000`), so the next change does not write over the only record of what the person set.
+#[must_use]
+pub fn load(drive: &dyn Drive, key: &str) -> (AppSettings, Found) {
+    let bytes = match drive.get(key) {
+        Ok(bytes) => bytes,
+        Err(DriveError::NotFound { .. }) => return (AppSettings::default(), Found::New),
+        Err(e) => return (AppSettings::default(), Found::NotRead { why: e.to_string() }),
+    };
+    match AppSettings::read(&bytes) {
+        Read::Whole(settings) => (settings, Found::Whole),
+        Read::Partly { settings, problem } => (settings, Found::Partly { problem }),
+        Read::Damaged { problem } => {
+            let found = match put_beside(drive, key) {
+                Ok(name) => Found::KeptBeside { problem, name },
+                Err(e) => Found::NotRead { why: format!("{problem}; {e}") },
+            };
+            (AppSettings::default(), found)
+        }
+    }
+}
+
+/// Whether the settings file may be written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Gate {
+    #[default]
+    Open,
+    /// [`Found::NotRead`], for this reason.
+    Closed(String),
+}
+
 /// The settings file on its way to the disk. Two saves shortly after each other run on two threads: the one that writes later writes the
 /// newest settings, never the older ones it was started with.
 #[derive(Debug, Default)]
@@ -202,9 +281,26 @@ pub struct Outbox {
     newest: Mutex<Option<Vec<u8>>>,
     /// Held while the file is written.
     writer: Mutex<()>,
+    gate: Gate,
 }
 
 impl Outbox {
+    /// The way to the file that was `found` at the start.
+    #[must_use]
+    pub fn to(found: &Found) -> Self {
+        let gate = match found {
+            Found::New | Found::Whole | Found::Partly { .. } | Found::KeptBeside { .. } => Gate::Open,
+            Found::NotRead { why } => Gate::Closed(why.clone()),
+        };
+        Self { gate, ..Self::default() }
+    }
+
+    /// Whether the file may be written.
+    #[must_use]
+    pub fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
     /// `bytes` are what the file has to hold now.
     pub fn put(&self, bytes: Vec<u8>) {
         *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
@@ -217,6 +313,10 @@ impl Outbox {
         newest.map(write)
     }
 }
+
+#[cfg(test)]
+#[path = "settings_test.rs"]
+mod settings_test;
 
 #[cfg(test)]
 mod tests {

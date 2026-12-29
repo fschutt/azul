@@ -589,7 +589,8 @@ def phone(args, job, kind):
         work = job.logs / f"{tag}.work"
         work.mkdir(exist_ok=True)
         if kind == "android":
-            env.update(identity_env(app, variant), AZ_ANDROID_NO_DEPLOY="1", AZ_ANDROID_LINK_LIB=str(lib), AZ_ANDROID_BUILD_JSON=str(json_log),
+            # signed for trying: the emulator tests install it. demo_publish.py offers it only after release_sign.py has signed it
+            env.update(identity_env(app, variant), AZ_ANDROID_NO_DEPLOY="1", AZ_ANDROID_DEBUG_KEY="1", AZ_ANDROID_LINK_LIB=str(lib), AZ_ANDROID_BUILD_JSON=str(json_log),
                        VERSION_NAME=ver["name"], VERSION_CODE=ver["build"])
             env.update(documents_env(app, work / "documents"))
             if runtime:

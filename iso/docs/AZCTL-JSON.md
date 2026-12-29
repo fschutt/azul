@@ -101,6 +101,7 @@ The command's own fields follow at the same level.
 | `not_configured` | no Turso URL, no secrets repo, a secret missing | the message names what is missing |
 | `not_found` | no such block / node / bucket / drive / report / link / release | the message |
 | `refused` | a precondition holds the action back (rollouts halted, the gate closed, already there) | the message |
+| `host_key` | the rescue system of a server shows an SSH host key that its provider does not name; no secret was sent, and the server waits | the message as a question with the fingerprint; yes runs the same command with `--host-key <fingerprint>` |
 | `unreachable` | Turso, a node, a provider or the dev process did not answer | the message |
 | `denied` | Turso or a provider refused the credentials (401 / 403) | the message |
 | `failed` | anything else | the message |
@@ -724,6 +725,19 @@ promoted:<v>; `last_error`: init's newest warning; `dropped`: lines lost before 
 
 `releases`: the versions with active images, newest first (what `rollout start` and `rollback` accept);
 `targets` are the image lines active at that version, `created_at` when the newest of them went live.
+
+### `secrets recipients`, `secrets accept-recipients`
+
+The computers that open the secrets repo, named by the fingerprint of their keys. `state` says whether
+files are sealed for this list on this computer: `accepted`, `waiting` (this computer has not accepted a
+list yet) or `changed` (it is another list than the accepted one). `line` is `this_computer`, `accepted`,
+`new`, or `gone` for one that was accepted here and is not on the list any more.
+
+```json
+{"contract":1,"command":"secrets recipients","env":"trial","at":1759900000,
+ "fingerprint":"5d1c...","state":"changed",
+ "computers":[{"fingerprint":"77aa...","line":"this_computer"},{"fingerprint":"03fe...","line":"new"}]}
+```
 
 ### `secrets status`
 

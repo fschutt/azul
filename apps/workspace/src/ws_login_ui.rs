@@ -4,11 +4,13 @@
 //! desktop                                         phone
 //! +----------------------+----------------------+  +----------------------+
 //! |                      |######################|  |######################|
-//! |  Azlin Workspace     |######################|  |###### picture #######|
-//! |  --                  |######################|  |######################|
+//! |        Welcome to    |######################|  |###### picture #######|
+//! |        AZLIN         |######################|  |######################|
+//! |        W o r k s p a c e ##################|  |######################|
+//! |                      |######################|  |######################|
 //! |  [ Work  v][ Log in ]|###### picture #######|  +----------------------+
-//! |  last used today     |######################|  | Azlin Workspace      |
-//! |                      |######################|  | --                   |
+//! |  last used today     |######################|  | Welcome to           |
+//! |                      |######################|  | AZLIN Workspace      |
 //! |  [Create new account]|######################|  | [ Work  v][ Log in ] |
 //! +----------------------+----------------------+  | [Create new account] |
 //!                                                  +----------------------+
@@ -27,6 +29,7 @@ use azul::{
 use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
+    typeface::STACK,
 };
 use azworkspace_core::checks::Level;
 
@@ -37,12 +40,16 @@ use crate::{
     ws_host_login,
     ws_login::{self, Doing, LoginAct, Open, Refusal, Step},
     ws_login_art::{self, Miniature},
-    ws_look::{button, dot, idle_button, muted, plain, primary, say},
+    ws_look::{button, controls, dot, idle_button, muted, plain, primary, say},
     ws_recovery::Asks,
 };
 
 /// The ground of the form: the window's.
 const FORM_GROUND: &str = "background: system:window-background; color: system:text;";
+
+/// The two parts of the name of the app, the same in every language.
+const BRAND: &str = "AZLIN";
+const PRODUCT: &str = "Workspace";
 
 /// The id of the screen.
 pub(crate) const ID: &str = "workspace-login";
@@ -66,18 +73,19 @@ pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
     };
     let picture = ws.login_art.as_ref().map(|image| picture(image, ws_login_art::of(ws.login.month)));
     let body = if ws.phone {
-        let mut rows = vec![name(22)];
+        let mut rows = vec![small_name()];
         rows.extend(form());
         // without a picture the form stands at the foot all the same, where the thumb is
         let band = pieces::column("flex-grow: 1; min-height: 0px; overflow: hidden;", picture.into_iter().collect()).with_id("workspace-login-band");
         let form = pieces::column(&format!("flex-shrink: 0; padding: 24px 24px 32px 24px; gap: 12px; {FORM_GROUND}"), rows).with_id("workspace-login-form");
         pieces::column("flex-grow: 1; min-height: 0px;", vec![band, form])
     } else {
-        let mut rows = vec![name(28)];
+        let mut rows = vec![large_name()];
         rows.extend(form());
+        // The form stands at a fixed distance from the picture, so the last word of the name runs into it in a window of any width.
         let mut sides = vec![pieces::column(
-            &format!("box-sizing: border-box; width: 50%; min-width: 368px; flex-grow: 1; flex-shrink: 0; justify-content: center; align-items: center; padding: 48px 24px; {FORM_GROUND}"),
-            vec![pieces::column("width: 100%; max-width: 320px; gap: 12px;", rows).with_id("workspace-login-form")],
+            &format!("box-sizing: border-box; width: 50%; min-width: 384px; flex-grow: 1; flex-shrink: 0; justify-content: center; align-items: flex-end; padding: 48px 40px 48px 24px; {FORM_GROUND}"),
+            vec![pieces::column("width: 320px; gap: 12px;", rows).with_id("workspace-login-form")],
         )];
         if let Some(picture) = picture {
             sides.push(pieces::column("width: 50%; min-width: 0px; overflow: hidden;", vec![picture]).with_id("workspace-login-panel"));
@@ -141,15 +149,34 @@ fn with_code(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     rows
 }
 
-/// The name of the app in `size` px, and the one accent of the screen: a thin line under it.
-fn name(size: u32) -> Dom {
+/// One line of the name of the app, in Calmet.
+fn name_line(size: u32, css: &str, text: &str) -> Dom {
+    pieces::block(&format!("font-family: {STACK}; font-size: {size}px; line-height: 1.05; font-weight: normal; white-space: nowrap; {css}"), pieces::text(text))
+}
+
+/// The name on a desktop: three lines, and the last word is longer than the side of the form, so it runs into the picture. It lies above both sides.
+fn large_name() -> Dom {
     pieces::column(
-        "gap: 10px; padding-bottom: 12px;",
+        "position: relative; z-index: 1; width: 320px; padding-bottom: 28px; overflow: visible;",
         vec![
-            pieces::block(&format!("font-size: {size}px; font-weight: bold;"), pieces::text(t("azworkspace-title"))).with_id("workspace-login-name"),
-            pieces::column("width: 32px; height: 2px; flex-shrink: 0; background: system:accent;", Vec::new()),
+            name_line(34, "", &t("azworkspace-login-welcome")),
+            name_line(64, "letter-spacing: 0.12em;", BRAND),
+            name_line(104, "", PRODUCT).with_id("workspace-login-product"),
         ],
     )
+    .with_id("workspace-login-name")
+}
+
+/// The name on a phone, whose picture is above the form: two lines.
+fn small_name() -> Dom {
+    pieces::column(
+        "padding-bottom: 12px;",
+        vec![
+            name_line(20, "", &t("azworkspace-login-welcome")),
+            pieces::flex_row("gap: 10px; align-items: baseline; flex-wrap: wrap;", vec![name_line(38, "letter-spacing: 0.08em;", BRAND), name_line(38, "", PRODUCT)]),
+        ],
+    )
+    .with_id("workspace-login-name")
 }
 
 /// What a screen reader says of `miniature`.
@@ -220,7 +247,8 @@ fn buttons(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         if matches!(st.refusal(), Some(Refusal::KeyGone | Refusal::KeyDamaged)) && !ws.recovery.is_there {
             rows.push(muted(&t("azworkspace-login-key-gone-no-code")).with_id("workspace-login-no-code"));
         }
-        rows.push(pieces::column("padding-top: 12px; align-items: flex-start;", vec![button(app, ws_login::label(Doing::Create), create.0, create.1)]));
+        let below = std::iter::once(button(app, ws_login::label(Doing::Create), create.0, create.1)).chain(ws_accounts::remove_button(ws, app));
+        rows.push(pieces::column("padding-top: 12px;", vec![controls(below.collect())]));
     } else if st.leads() == Doing::LogIn {
         rows.push(primary(app, label, log_in.0, log_in.1));
         rows.push(button(app, ws_login::label(Doing::Create), create.0, create.1));

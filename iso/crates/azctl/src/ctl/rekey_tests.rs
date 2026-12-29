@@ -199,7 +199,7 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
 
 /// A block `b1` with one node `n1` and the bucket `bk1`, in a trial database whose token master is
 /// `master` (the keychain holds it).
-async fn one_block(ctl: &Ctl) -> (Block, BoxKey, Node, Bucket) {
+async fn one_block(ctl: &Ctl) -> (Signed<Block>, BoxKey, Signed<Node>, Bucket) {
     ctl.apply_schema().await.unwrap();
     let (block, key) = ctl
         .block_create("b1", "http://b1.test", 2, 1, "local")
@@ -352,13 +352,14 @@ fn k2_11_a_block_key_is_sealed_only_to_a_node_still_there_with_its_key() {
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
     super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         let (block, key, node, _) = one_block(&ctl).await;
+        let id = node.id;
         let count = || {
             let c = ctl.client.clone();
             async move {
                 let r = c
                     .query(
                         "select count(*) as n from block_keys where node_id = ?",
-                        args![node.id],
+                        args![id],
                     )
                     .await
                     .unwrap();

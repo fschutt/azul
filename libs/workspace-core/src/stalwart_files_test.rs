@@ -195,6 +195,10 @@ mod run {
         let first = bed.apply();
         assert!(first.code == 0 && first.said.contains("VERSION=9.9.9\nAZ-STATE=changed"), "{}", first.said);
         assert_eq!((first.link.as_str(), first.asked.len()), (NEW, 2));
+        // the service runs the program as a user of its own, and the look reads the checksums as the user that signs in
+        let mode = |path: &str| fs::metadata(bed.dir.path().join(path)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(["opt", "opt/releases", &format!("opt/releases/{NEW}"), &format!("opt/releases/{NEW}/stalwart")].map(mode), [0o755; 4]);
+        assert_eq!(mode(&format!("opt/releases/{NEW}/SHA256SUMS")), 0o644);
         let second = bed.apply();
         assert!(second.said.contains("AZ-STATE=unchanged") && second.asked.len() == 2, "{}", second.said);
         // a program that was changed is drift, and the same release puts it back

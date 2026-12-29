@@ -42,7 +42,8 @@ fn an_answer_that_is_not_whole_is_an_error_and_not_no_holes() {
     assert!(of_database(r#"{"results":[{}]}"#, 2).is_err());
     assert!(of_database(r#"{"results":[{"next_page_token":"t"}]}"#, 1).is_err());
     let package = Package { ecosystem: "crates.io".into(), name: "x".into(), version: "1.0.0".into() };
-    assert_eq!(question(&[package]), r#"{"queries":[{"package":{"ecosystem":"crates.io","name":"x"},"version":"1.0.0"}]}"#);
+    let asked: serde_json::Value = serde_json::from_str(&question(&[package])).unwrap();
+    assert_eq!(asked, serde_json::json!({"queries": [{"package": {"ecosystem": "crates.io", "name": "x"}, "version": "1.0.0"}]}));
 }
 
 #[test]

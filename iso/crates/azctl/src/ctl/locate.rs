@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::ops::Ops;
+use super::signed::Signed;
 use super::{health, map, out, sites};
 
 /// How long a node may take to ask its peers' disks about one chunk.
@@ -217,7 +218,7 @@ fn rule_doc(m: &ClusterMap) -> RuleDoc {
 }
 
 /// The published map and the nodes of its servers.
-async fn fleet(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec<Node>)> {
+async fn fleet(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec<Signed<Node>>)> {
     let Some((_, m)) = map::published(&ops.ctl, &ops.env, cluster).await? else {
         return Err(out::err(
             out::NOT_FOUND,
@@ -234,7 +235,7 @@ async fn fleet(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec<Node
     Ok((m, nodes))
 }
 
-fn node_of(nodes: &[Node], server: u32) -> Option<&Node> {
+fn node_of(nodes: &[Signed<Node>], server: u32) -> Option<&Signed<Node>> {
     nodes.iter().find(|n| n.id == i64::from(server))
 }
 
@@ -289,7 +290,7 @@ async fn where_chunk(
     ops: &Ops,
     m: &ClusterMap,
     placer: &Placer,
-    nodes: &[Node],
+    nodes: &[Signed<Node>],
     chunk: [u8; 16],
     len: Option<u32>,
 ) -> anyhow::Result<ChunkDoc> {
@@ -369,7 +370,7 @@ pub async fn object(
     let placer = Placer::new(&m);
     // any server of the block holds the metadata; the first that knows the object answers
     let mut errors = Vec::new();
-    let mut known: Option<(&Node, PgObjectDoc)> = None;
+    let mut known: Option<(&Signed<Node>, PgObjectDoc)> = None;
     for n in &nodes {
         let body = json!({ "bucket": bucket, "key": key });
         // a node that does not know the object answers 404 with why: that comes back as Err

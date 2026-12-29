@@ -8,7 +8,7 @@ use azlin_proto::keys::BoxKey;
 use serde_json::{json, Value as J};
 
 use crate::drives::pending_tests::{
-    body_of, call, entitled, logged_actions, rows, rows_of, steps, writes, T,
+    body_of, call, entitled, logged_actions, rows, rows_of, sign_buckets, steps, writes, T,
 };
 use crate::tests::{ready, scripted_sent, Row};
 
@@ -151,6 +151,7 @@ fn answers_frozen(found: Vec<Row>, reason: &str) -> Vec<(&'static str, Vec<Row>)
             }
         }
     }
+    sign_buckets(&mut a);
     a
 }
 
@@ -183,7 +184,11 @@ fn key_answers(status: &str, period: i64) -> Vec<(&'static str, Vec<Row>)> {
     let mut a = rows_of("owner", false, status);
     for (needle, found) in a.iter_mut() {
         if *needle == "from blocks where id" {
-            *found = vec![crate::control_tests::block_row(1, &key.public_b64(), None)];
+            *found = vec![crate::control_tests::block_row(
+                1,
+                &key.public_b64(),
+                Some(&crate::sqlite_db::master_of_these_tests()),
+            )];
         }
         if *needle == "from drives d" {
             for (col, v) in found[0].iter_mut() {
@@ -265,6 +270,7 @@ fn k1_1_a_refresh_past_the_grace_keeps_an_operators_reason() {
             }
         }
     }
+    sign_buckets(&mut a);
     let (svc, _, sent) = scripted_sent(a);
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));

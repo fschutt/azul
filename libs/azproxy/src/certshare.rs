@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use crate::{
+    acme::AccountName,
     acme_site::{self, Origin, Settings, Way},
     certs::{self, CertStatus, State},
     limits::Limits,
@@ -163,7 +164,10 @@ pub fn export(proxy: &Store, host: &str, network: &str, own: Option<&Member>, li
     let text = |path: &std::path::Path| Store::read_text(path).ok().map(Zeroizing::new);
     let authority = Settings::load(&site).ok().filter(|settings| settings.way == Way::Http).and_then(|settings| {
         let orderer = acme_site::orderer_of_site(&site).or_else(|| own.map(|member| member.name.clone()))?;
-        Some(json!({"settings": settings.to_text(), "orderer": orderer, "account": text(&proxy.acme_account_file())?.as_str(), "thumbprint": text(&proxy.acme_thumbprint_file())?.as_str()}))
+        // The account of this network and no other one: with the key of another one, its servers would get certificates for websites that are
+        // not theirs.
+        let account = AccountName::of(network, &settings.directory).ok().filter(|own| acme_site::account_of_site(&site).is_ok_and(|kept| kept == *own))?;
+        Some(json!({"settings": settings.to_text(), "orderer": orderer, "account": text(&proxy.acme_account_file(&account))?.as_str(), "thumbprint": text(&proxy.acme_thumbprint_file(&account))?.as_str()}))
     });
     Some(Zeroizing::new(json!({"v": 1, "bundle": std::str::from_utf8(&bundle).ok()?, "acme": authority}).to_string().into_bytes()))
 }
@@ -201,7 +205,7 @@ enum Joined {
     Now,
     /// The other server has the site under no authority.
     NothingToJoin,
-    /// This server has another account at the authority: only the certificate is taken.
+    /// This server has another account of this network at the authority: only the certificate is taken.
     OtherAccount,
 }
 
@@ -233,7 +237,7 @@ pub fn take(proxy: &Store, host: &str, network: &str, bytes: &[u8], limits: &Lim
         return Err(certs::on_acme(host));
     }
     // Only with the first certificate: a site that was taken off the authority does not come back to it by a server that did not hear of that.
-    let joined = if ours.is_none() && !site.acme_file().is_file() { join_authority(proxy, &site, &theirs, &value["acme"], now)? } else { Joined::NothingToJoin };
+    let joined = if ours.is_none() && !site.acme_file().is_file() { join_authority(&site, &theirs, network, &value["acme"], now)? } else { Joined::NothingToJoin };
     let (chain, key) = certs::split_bundle(bundle, limits)?;
     perm::make_private_dir(&site.tls_dir())?;
     remove_if_there(&Origin::file(&site))?;
@@ -272,7 +276,7 @@ fn remove_if_there(path: &std::path::Path) -> Result<(), Failure> {
 ///
 /// The settings are written before the certificate, with a hold on the first order, so that a server that ends in between does not have one
 /// without the other for good: it has no certificate then, and asks again.
-fn join_authority(proxy: &Store, site: &Store, theirs: &Loaded, acme: &Value, now: u64) -> Result<Joined, Failure> {
+fn join_authority(site: &Store, theirs: &Loaded, network: &str, acme: &Value, now: u64) -> Result<Joined, Failure> {
     let part = |name: &str| acme.get(name).and_then(Value::as_str);
     let (Some(settings), Some(orderer), Some(account), Some(thumbprint)) = (part("settings"), part("orderer"), part("account"), part("thumbprint")) else { return Ok(Joined::NothingToJoin) };
     let bad = |what: &str| Failure::new(exit::REFUSED, "certificate-share", format!("the settings of the authority that came with it are not right: {what}"));
@@ -284,16 +288,15 @@ fn join_authority(proxy: &Store, site: &Store, theirs: &Loaded, acme: &Value, no
     if orderer.is_empty() || orderer.len() > 64 || !orderer.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
         return Err(bad("the name of the server that orders"));
     }
-    // One account for each server. With another one here the certificate serves, and is taken again when the others renew it.
-    match Store::read_text(&proxy.acme_thumbprint_file()) {
+    // One account for each network, under the name that this server gives it: the one that answered cannot put its key in the place of the one
+    // of another network. With another one here the certificate serves, and is taken again when the others renew it.
+    let name = AccountName::of(network, &settings.directory)?;
+    match Store::read_text(&site.acme_thumbprint_file(&name)) {
         Ok(have) if have.trim() != thumbprint.trim() => return Ok(Joined::OtherAccount),
         Ok(_) => {}
-        Err(_) => {
-            perm::make_private_dir(&proxy.acme_dir())?;
-            perm::write_file(&proxy.acme_account_file(), account.as_bytes(), 0o600, true)?;
-            perm::write_file(&proxy.acme_thumbprint_file(), format!("{}\n", thumbprint.trim()).as_bytes(), 0o600, true)?;
-        }
+        Err(_) => acme_site::keep_account(site, &name, account, thumbprint.trim())?,
     }
+    acme_site::use_account(site, &name)?;
     // The settings last: with them alone this server would order by itself.
     perm::make_private_dir(&site.state_dir())?;
     perm::write_file(&site.acme_hold_file(), format!("{now}\n").as_bytes(), 0o600, true)?;

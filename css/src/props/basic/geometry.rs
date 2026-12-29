@@ -749,7 +749,8 @@ mod autotest_generated {
     #[test]
     fn contains_f32_survives_the_widest_non_overflowing_rect() {
         let r = rect(isize::MIN, isize::MIN, isize::MAX, isize::MAX);
-        assert!(r.contains_f32(-1.0e18, -1.0e18));
+        let inside = isize_to_f32(isize::MIN / 8);
+        assert!(r.contains_f32(inside, inside));
         assert!(!r.contains_f32(0.0, 0.0));
         assert!(!r.contains_f32(f32::INFINITY, f32::INFINITY));
     }

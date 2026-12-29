@@ -11,7 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError},
 };
@@ -359,6 +359,45 @@ pub fn add_note(path: &Path, note: &str) -> io::Result<()> {
     file.seek(SeekFrom::Start(4))?;
     file.write_all(&whole.to_le_bytes())?;
     file.sync_all()
+}
+
+/// Ends the file at `path`, whose program was killed: the header names all the whole turns in it, and `note` stands behind them
+/// ([`add_note`]; an empty one is left out). Returns how long the sound is, ms. A file that has its note already is not touched, and
+/// after a fault in the middle it can be called again.
+///
+/// # Errors
+///
+/// What the disk said, or that the file is no recording of this program.
+pub fn finish(path: &Path, note: &str) -> io::Result<u64> {
+    let turn = TURN as u64 * 2;
+    let mut file = File::options().read(true).write(true).open(path)?;
+    let mut head = [0; HEADER as usize];
+    file.read_exact(&mut head)?;
+    let number = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let (whole, named) = (u64::from(number(4)), u64::from(number(40)));
+    if head[..4] != header(0)[..4] || head[8..40] != header(0)[8..40] {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    if whole > named + HEADER - 8 {
+        return Ok(named / turn * TURN_MS);
+    }
+    // Behind the sound that the header names is the last second, or a note that was cut in the middle.
+    file.seek(SeekFrom::Start(HEADER + named))?;
+    let mut next = Vec::new();
+    Read::by_ref(&mut file).take(4).read_to_end(&mut next)?;
+    let bytes = if next == b"LIST" {
+        named
+    } else {
+        file.metadata()?.len().saturating_sub(HEADER).min(MOST_BYTES) / turn * turn
+    };
+    seal(&mut file, bytes)?;
+    file.set_len(HEADER + bytes)?;
+    file.sync_all()?;
+    drop(file);
+    if !note.is_empty() {
+        add_note(path, note)?;
+    }
+    Ok(bytes / turn * TURN_MS)
 }
 
 #[cfg(test)]

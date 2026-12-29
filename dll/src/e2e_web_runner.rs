@@ -1,33 +1,21 @@
 //! Embedded web-e2e executor.
 //!
 //! When `AZ_BACKEND` is an `http(s)://` URL and `AZ_E2E` is set, extracts the build-time
-//! brotli bundle (`scripts/e2e-web`) to a content-hashed temp dir, runs `run.mjs` under
+//! brotli bundle (`scripts/e2e-web`) to a new folder for this run, runs `run.mjs` under
 //! node/bun/deno (`AZ_E2E_RUNTIME` overrides), and exits with its status code.
-//! Dependency-free (TLV + FNV) so it builds into every flavor.
+//! The bundle is a plain list of names and contents (TLV), so this builds into every flavor.
 
 use azlin_run_program::{End, Env, Input, Output, Program, Run, Time, SYSTEM};
+use azul_layout::own_folder::NewFolder;
 
-/// FNV-1a 64-bit hash of the bundle for the extraction directory name so unchanged bundles reuse cached files.
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01B3);
-    }
-    h
-}
-
-fn extract_bundle() -> Result<std::path::PathBuf, String> {
+/// Unpacks the bundle into a folder that is new and that only this user can open: the scripts in it run as this user.
+fn extract_bundle() -> Result<NewFolder, String> {
     const BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/e2e_web_bundle.br"));
     let mut tlv = Vec::new();
     brotli_decompressor::BrotliDecompress(&mut &BUNDLE[..], &mut tlv)
         .map_err(|e| format!("bundle decompress failed: {e:?}"))?;
 
-    let dir = std::env::temp_dir().join(format!("azul-e2e-web-{:016x}", fnv1a64(BUNDLE)));
-    let marker = dir.join(".complete");
-    if marker.exists() {
-        return Ok(dir);
-    }
+    let dir = NewFolder::in_temp("azul-e2e-web-").map_err(|refused| refused.to_string())?;
     let mut p = 0usize;
     let read_u32 = |b: &[u8], p: &mut usize| -> Result<usize, String> {
         let v = u32::from_le_bytes(
@@ -51,13 +39,12 @@ fn extract_bundle() -> Result<std::path::PathBuf, String> {
         if rel.contains("..") {
             return Err(format!("refusing bundle path {rel:?}"));
         }
-        let dst = dir.join(&rel);
+        let dst = dir.path().join(&rel);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::write(&dst, content).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&marker, b"").map_err(|e| e.to_string())?;
     Ok(dir)
 }
 
@@ -98,13 +85,6 @@ pub fn maybe_run_and_exit(shell: &crate::desktop::shell_settings::ShellSettings)
         return;
     }
 
-    let dir = match extract_bundle() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("error: web-e2e bundle extraction failed: {e}");
-            std::process::exit(2);
-        }
-    };
     let Some((rt, extra)) = pick_runtime(shell) else {
         eprintln!(
             "error: no JS runtime found for the web-e2e executor — install node, bun, or deno (or \
@@ -112,7 +92,14 @@ pub fn maybe_run_and_exit(shell: &crate::desktop::shell_settings::ShellSettings)
         );
         std::process::exit(2);
     };
-    let run_mjs = dir.join("run.mjs");
+    let dir = match extract_bundle() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: web-e2e bundle extraction failed: {e}");
+            std::process::exit(2);
+        }
+    };
+    let run_mjs = dir.path().join("run.mjs");
     eprintln!(
         "[azul-e2e] executing embedded web harness via {rt}: AZ_BACKEND={backend} AZ_E2E={e2e}"
     );
@@ -121,7 +108,10 @@ pub fn maybe_run_and_exit(shell: &crate::desktop::shell_settings::ShellSettings)
     let words = extra.iter().map(std::ffi::OsStr::new).chain([run_mjs.as_os_str()]);
     let because = "each test in it has a limit of its own";
     let run = Run::new(Program::named(&rt), words, env, Time::NoLimit { because }).input(Input::Ours).out(Output::Ours).err(Output::Ours);
-    match run.run() {
+    let ran = run.run();
+    // `exit` below drops no value: the folder goes here
+    drop(dir);
+    match ran {
         Ok(ran) => std::process::exit(match ran.end {
             End::Code(code) => code,
             _ => 2,

@@ -12,8 +12,8 @@
 //!      convention of "internal/raw" in many Lisp libraries: `cl-fad`, `bordeaux-threads`, etc.).
 //!    - `:azul` — the user-facing package; exports CLOS classes, `with-*` macros, idiomatic
 //!      `make-*` constructors and named methods. Uses `:cl` and `:cffi`.
-//! 3. `cffi:define-foreign-library` + `cffi:use-foreign-library` that locate `libazul.{so,dylib}` /
-//!    `azul.dll` automatically.
+//! 3. `cffi:load-foreign-library` of the `libazul.{so,dylib}` / `azul.dll` that
+//!    `library_search.rs` finds.
 //! 4. Type definitions inside `:azul-internal`:
 //!    - `cffi:defcenum` for unit-only enums.
 //!    - `cffi:defcstruct` for POD structs.
@@ -62,11 +62,6 @@ use anyhow::Result;
 use super::{
     c_layout::sse_eightbytes, config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR,
 };
-
-/// Library name used in `cffi:define-foreign-library`. Matches the
-/// prebuilt artifact name without extension. CFFI resolves
-/// `libazul.so` / `libazul.dylib` / `azul.dll` automatically.
-pub const LIB_NAME: &str = "azul";
 
 /// Public entry point. Produces the complete `azul.lisp` source as a
 /// `String`. The caller writes it to disk (e.g.
@@ -250,40 +245,9 @@ fn emit_library_load(builder: &mut CodeBuilder) {
     builder
         .line(";; -----------------------------------------------------------------------------");
     builder.line(";; Foreign library");
-    builder.line(";;");
-    builder.line(";; CFFI's default search uses the OS dynamic loader, which on macOS's");
-    builder.line(";; hardened-runtime mode refuses to honour relative paths even with");
-    builder.line(";; DYLD_LIBRARY_PATH. Prepend the directory containing this .lisp file");
-    builder.line(";; plus AZ_LIB_DIR to *foreign-library-directories* so abs-path lookup");
-    builder.line(";; works alongside the system search path.");
     builder
         .line(";; -----------------------------------------------------------------------------");
-    builder.line("(let ((dir (and *load-pathname*");
-    builder
-        .line("                (make-pathname :directory (pathname-directory *load-pathname*)))))");
-    builder.line("  (when dir");
-    builder.line("    (pushnew dir cffi:*foreign-library-directories* :test #'equal)))");
-    builder.line("(let ((env (uiop:getenv \"AZ_LIB_DIR\")))");
-    builder.line("  (when (and env (not (string= env \"\")))");
-    builder.line("    (pushnew (pathname (concatenate 'string env \"/\"))");
-    builder.line("             cffi:*foreign-library-directories* :test #'equal)))");
-    builder.blank();
-    builder.line("(define-foreign-library libazul");
-    builder.line(&format!(
-        "  (:darwin (:or \"lib{}.dylib\" \"{}.dylib\"))",
-        LIB_NAME, LIB_NAME
-    ));
-    builder.line(&format!(
-        "  (:unix    (:or \"lib{}.so\" \"{}.so\"))",
-        LIB_NAME, LIB_NAME
-    ));
-    builder.line(&format!(
-        "  (:windows (:or \"{}.dll\" \"lib{}.dll\"))",
-        LIB_NAME, LIB_NAME
-    ));
-    builder.line(&format!("  (t (:default \"lib{}\")))", LIB_NAME));
-    builder.blank();
-    builder.line("(use-foreign-library libazul)");
+    super::library_search::lisp_load(builder);
     builder.blank();
 }
 

@@ -80,28 +80,13 @@ impl SegmentFile for DiskFile {
     }
 }
 
-/// Replaces `path` with `bytes` through a temporary file in the same folder and a rename: a reader
-/// (or a crash) sees the old file or the new one, never half of one.
+/// Replaces `path` with `bytes` through a new file in the same folder and a rename: a reader (or a crash) sees the old file or the new one,
+/// never half of one.
 ///
 /// # Errors
 /// The file could not be written or renamed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path.file_name().map_or_else(|| String::from("file"), |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!("{name}.tmp"));
-    {
-        // A side file that an earlier run left keeps its bits when it is opened again, so it goes first.
-        let _ = fs::remove_file(&tmp);
-        let mut f = durable::open_private(&tmp, OpenOptions::new().write(true).create_new(true))?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
-    if let Some(dir) = path.parent() {
-        if let Ok(d) = File::open(dir) {
-            let _ = d.sync_all();
-        }
-    }
-    Ok(())
+    durable::replace(path, bytes, durable::Mode::Private)
 }
 
 /// The manifest file of a session, written atomically.

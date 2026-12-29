@@ -11,7 +11,10 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::advanced::Dot;
+use azworkspace_core::{
+    advanced::Dot,
+    domain_connect::{site_of, PageSite},
+};
 
 use crate::{
     ws::{Sheet, Ws},
@@ -128,27 +131,36 @@ fn check_sheet(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
     pieces::column("gap: 8px; padding: 4px 4px 12px 4px; min-width: 0px;", children)
 }
 
-/// The provider's page that adds the lines. A sample run does not load a page: it shows the link.
+/// The provider's page that adds the lines. A sample run does not load a page: it shows the link. The page of a company that this program does not
+/// know opens in the browser only, where its address stands above it.
 fn connect_sheet(ws: &Ws, app: &RefAny, domain: &str, url: &str) -> Dom {
+    let site = site_of(url);
+    let check = ("azworkspace-connect-done", "workspace-connect-done", Act::ConnectDone(domain.to_string()));
+    let browser = ("azworkspace-connect-browser", "workspace-connect-browser", Act::OpenUrl(url.to_string()));
+    let (first, second) = match &site {
+        PageSite::Known(_) => (check, browser),
+        PageSite::Other(_) => (browser, check),
+    };
     let provider = ws
         .domain_view_of(domain)
         .and_then(|v| v.discovery.as_ref())
         .and_then(|d| d.provider_name())
         .unwrap_or_default();
-    let page = if ws.services.sample_dns.is_some() {
-        pieces::column("padding: 10px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 6px;", vec![code(url)])
+    let page = if let PageSite::Other(host) = &site {
+        plain(&t_args("azworkspace-connect-elsewhere", &[("host", Arg::from(host.as_str()))])).with_id(s("workspace-connect-elsewhere"))
+    } else if ws.services.sample_dns.is_some() {
+        pieces::column("padding: 10px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 6px;", vec![code(url)]).with_id(s("workspace-connect-page"))
     } else {
-        Dom::create_webview(s(url)).with_css(if ws.phone { "width: 100%; height: 420px;" } else { "width: 100%; height: 440px;" })
-    }
-    .with_id(s("workspace-connect-page"));
+        Dom::create_webview(s(url)).with_css(if ws.phone { "width: 100%; height: 420px;" } else { "width: 100%; height: 440px;" }).with_id(s("workspace-connect-page"))
+    };
     pieces::column(
         "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
         vec![
             heading(&crate::ws_look::say(&azworkspace_core::words::Words::new("azworkspace-connect-title").arg("provider", provider))),
             page,
             controls(vec![
-                primary(app, "azworkspace-connect-done", "workspace-connect-done", Act::ConnectDone(domain.to_string())),
-                button(app, "azworkspace-connect-browser", "workspace-connect-browser", Act::OpenUrl(url.to_string())),
+                primary(app, first.0, first.1, first.2),
+                button(app, second.0, second.1, second.2),
                 button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet),
             ]),
         ],

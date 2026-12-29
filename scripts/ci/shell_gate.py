@@ -6,7 +6,7 @@
 
 It reads the files as they are here, and a file that is not checked out from HEAD. A place that is right says why, on its line or the line above:
     # shell: the server of this test, it runs on this machine
-Files that cannot carry the comment, and folders of tries that nobody mends, stand in scripts/ci/shell_gate_left.txt with a reason.
+Files that cannot carry the comment, and folders of tries that nobody fixes, stand in scripts/ci/shell_gate_left.txt with a reason.
 
 Ends: 0 nothing found, 1 places found (each is printed), 3 it could not judge (no files, or a rule that finds nothing). 3 is not green.
 """
@@ -197,9 +197,9 @@ def main():
     if a.places: print(f"shell_gate: {len(fresh)} places in {len(all_files)} files: {dict(collections.Counter(f[1] for f in fresh))}"); return
     for rule in sorted({f[1] for f in fresh}): print(f"  {rule}: {RULES[rule]}")
     for glob, rule, word in idle: print(f"{LEFT}: `{glob} | {rule} | {word}` fits no place any more: take it out")
-    if fresh: print(f"shell_gate: {len(fresh)} places. Mend them, or say why each is right: `# shell: <reason>`")
+    if fresh: print(f"shell_gate: {len(fresh)} places. Fix them, or say why each is right: `# shell: <reason>`")
     if fresh or idle: sys.exit(1)
-    print(f"shell_gate: {len(all_files)} files, every place mended or with a reason")
+    print(f"shell_gate: {len(all_files)} files, every place fixed or with a reason")
 
 
 if __name__ == "__main__": main()

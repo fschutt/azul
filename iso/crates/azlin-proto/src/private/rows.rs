@@ -9,7 +9,8 @@ use crate::master::MasterKey;
 use crate::rowsig::{
     ban_msg, claim_msg, conflict, drive_mac_required, drive_msg, family_msg, mac_ok,
     recovery_key_msg, recovery_msg, row_family, row_mac, DriveFields, DriveMacs, DriveRead,
-    DriveReading, DriveRow, DriveTrust, FamilyRow, Remaced, VerifiedFamily, CAS_TRIES,
+    DriveReading, DriveRow, DriveTrust, FamilyRow, RecoveryKeys, Remaced, VerifiedFamily,
+    CAS_TRIES,
 };
 
 /// The insert of a new token family, MAC'd by `master`.
@@ -137,7 +138,8 @@ pub async fn mac_revoked_families<H: HttpPost>(
 /// MACs the token server's rows again with `master` (a rotation, an anchor, a rollout): every
 /// unrevoked family and every recovery key whose MAC one of `held` verifies; a row without a MAC
 /// only when `adopt` (the rows from before the MACs). Compare-and-swap on the MAC read, so a
-/// concurrent rotation keeps its own.
+/// concurrent rotation keeps its own. A drive with a recovery key that counts says so in its own row
+/// from then on ([`RecoveryKeys::HasHad`]).
 pub async fn remac_token_rows<H: HttpPost>(
     db: &Client<H>,
     held: &[MasterKey],
@@ -146,6 +148,8 @@ pub async fn remac_token_rows<H: HttpPost>(
 ) -> Result<Remaced, HranaError> {
     let mut out = Remaced::default();
     let mut stmts = Vec::new();
+    // the drives with a recovery key that counts
+    let mut with_keys = std::collections::BTreeSet::new();
     let sql = "select * from drive_tokens where revoked_at is null";
     for r in db.query(sql, vec![]).await?.iter() {
         let (f, old) = (row_family(&r), r.opt_str("mac"));
@@ -173,11 +177,13 @@ pub async fn remac_token_rows<H: HttpPost>(
         let mac = row_mac(master, &msg);
         if mac_ok(held, &msg, old.as_deref()) {
             let sql = "update drives set recovery_mac = ? where id = ? and recovery_mac = ?";
-            stmts.push(Stmt::new(sql, args![mac, id, old]));
+            stmts.push(Stmt::new(sql, args![mac, id.as_str(), old]));
+            with_keys.insert(id);
             out.recovery_keys += 1;
         } else if old.is_none() && adopt {
             let sql = "update drives set recovery_mac = ? where id = ? and recovery_mac is null and recovery_pubkey = ?";
-            stmts.push(Stmt::new(sql, args![mac, id, key]));
+            stmts.push(Stmt::new(sql, args![mac, id.as_str(), key]));
+            with_keys.insert(id);
             out.adopted += 1;
         } else {
             out.left += 1;
@@ -240,6 +246,7 @@ pub async fn remac_token_rows<H: HttpPost>(
         if mac_ok(held, &msg, old.as_deref()) {
             let sql = "update recovery_keys set mac = ? where id = ? and mac = ?";
             stmts.push(Stmt::new(sql, args![row_mac(master, &msg), id, old]));
+            with_keys.insert(drive);
             out.recovery_keys += 1;
         } else {
             out.left += 1;
@@ -251,20 +258,24 @@ pub async fn remac_token_rows<H: HttpPost>(
     match db.query("select * from drives", vec![]).await {
         Ok(rows) => {
             for r in rows.iter() {
-                let Ok(row) = DriveRow::of(&r) else {
+                let Ok(mut row) = DriveRow::of(&r) else {
                     out.left += 1;
                     out.drives_left += 1;
                     continue;
                 };
-                match row.trust(held) {
+                let trust = row.trust(held);
+                if with_keys.contains(&row.fields.id) {
+                    row.fields.recovery_keys = RecoveryKeys::HasHad;
+                }
+                match trust {
                     DriveTrust::Signed => {
                         let msg = drive_msg(&row.fields, row.version);
-                        let sql =
-                            "update drives set mac = ? where id = ? and version = ? and mac = ?";
+                        let sql = "update drives set mac = ?, had_recovery_key = ? where id = ? and version = ? and mac = ?";
                         stmts.push(Stmt::new(
                             sql,
                             args![
                                 row_mac(master, &msg),
+                                row.fields.recovery_keys.stored(),
                                 row.fields.id.as_str(),
                                 row.version,
                                 row.mac.as_deref()
@@ -275,11 +286,12 @@ pub async fn remac_token_rows<H: HttpPost>(
                     DriveTrust::Unsigned if adopt => {
                         let f = &row.fields;
                         let mac = row_mac(master, &drive_msg(f, 1));
-                        let sql = "update drives set version = 1, mac = ? where id = ? and version = 0 and mac is null and tier = ? and quota_bytes = ? and status = ? and period_until is ?";
+                        let sql = "update drives set version = 1, mac = ?, had_recovery_key = ? where id = ? and version = 0 and mac is null and tier = ? and quota_bytes = ? and status = ? and period_until is ?";
                         stmts.push(Stmt::new(
                             sql,
                             args![
                                 mac,
+                                f.recovery_keys.stored(),
                                 f.id.as_str(),
                                 f.tier.as_str(),
                                 f.quota_bytes,
@@ -316,7 +328,7 @@ pub fn drive_insert(
 ) -> Stmt {
     let mac = row_mac(master, &drive_msg(d, 1));
     Stmt::new(
-        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at, version, mac) values(?,?,?,?,?,?,?,?,1,?)",
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at, had_recovery_key, version, mac) values(?,?,?,?,?,?,?,?,?,1,?)",
         args![
             d.id.as_str(),
             d.bucket.as_str(),
@@ -326,6 +338,7 @@ pub fn drive_insert(
             d.status.as_str(),
             d.period_until.map(|t| t.get()),
             created_at.get(),
+            d.recovery_keys.stored(),
             mac
         ],
     )
@@ -484,7 +497,7 @@ impl DriveRow {
         let next = self.version + 1;
         let mac = row_mac(master, &drive_msg(&after, next));
         let stmt = Stmt::new(
-            "update drives set tier = ?, quota_bytes = ?, status = ?, period_until = ?, version = ?, mac = ? where id = ? and version = ?",
+            "update drives set tier = ?, quota_bytes = ?, status = ?, period_until = ?, version = ?, mac = ?, had_recovery_key = ? where id = ? and version = ?",
             args![
                 after.tier.as_str(),
                 after.quota_bytes,
@@ -492,6 +505,7 @@ impl DriveRow {
                 after.period_until.map(|t| t.get()),
                 next,
                 mac,
+                after.recovery_keys.stored(),
                 self.fields.id.as_str(),
                 self.version
             ],

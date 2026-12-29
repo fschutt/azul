@@ -15,6 +15,7 @@ fn block(db: &Sqlite, id: i64) {
         "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values({id}, 'b{id}', 'http://127.0.0.1:{}', 'bk', 2, 1, 'local', 1)",
         9000 + id
     ));
+    db.sign_rows();
 }
 
 /// Node `id`, the `slot`th of block `block`.
@@ -22,6 +23,7 @@ fn node(db: &Sqlite, id: i64, block: i64, slot: i64) {
     db.exec(&format!(
         "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values({id}, {block}, {slot}, 'n{id}', 'sign{id}', 'box{id}', '10.0.0.{id}:7000', 'http://10.0.0.{id}:9000', '10.0.0.{id}', 100)"
     ));
+    db.sign_rows();
 }
 
 /// Node `id`'s report, taken `age` seconds ago by the database's own clock (negative: ahead of

@@ -89,6 +89,10 @@ The server(s) node_config `turso_export_nodes` names export the control database
   node_config's set 1a2b3c4d" - the same 8 digits for the same set, in any order. A key that was
   removed still opens every export made before its removal and every file of the repo's history:
   rotate what it could read. After a lost key, add the new one before anything else.
+- **Whose list counts:** whoever can push to the secrets repo can write a key into its list. So each of
+  your computers keeps the list that it accepted, and azctl seals no file and no export for another one.
+  After `add-recipient`, `remove-recipient` or `rotate identity` on one computer, run `azctl secrets
+  accept-recipients <fingerprint>` on the others; the first command says the fingerprint.
 - **Opened:** nothing but the operator's key can open an export, so `azctl check` does it: its
   `node_export` row lists the copy's `backups/`, takes the newest export this computer did not make
   (the operator's own timer puts one there every day: a file that is byte for byte one of the

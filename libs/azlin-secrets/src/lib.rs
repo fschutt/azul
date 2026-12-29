@@ -23,6 +23,9 @@
 //! bound to the secret's scope, name and version. A Vault server encrypts its values
 //! itself.
 //!
+//! For a server of kind `libsql` this machine remembers the newest version of each secret that it has seen (`<root>/seen.json`), and
+//! takes no older one: [`SecretsError::Older`], [`SecretsError::Gone`].
+//!
 //! ```no_run
 //! use azlin_secrets::{MemoryKeyring, Scope, Secrets, LOCAL_STORE};
 //!
@@ -41,6 +44,7 @@ mod keyring;
 mod name;
 mod seal;
 mod secrets;
+mod seen;
 mod sql;
 mod stores;
 mod transport;

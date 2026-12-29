@@ -598,6 +598,8 @@ mod autotest_generated {
         assert!(AngleValue::const_turn(MIN_SAFE).to_degrees().is_finite());
     }
 
+    // where a panic ends the program (WASM) there is none to catch
+    #[cfg(panic = "unwind")]
     #[test]
     fn autotest_const_deg_isize_max_overflows_unchecked() {
         // `isize::MAX` degrees overflows `value * 1000` in `FloatValue::const_new` (debug panic or

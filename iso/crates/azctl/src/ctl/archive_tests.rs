@@ -812,6 +812,7 @@ fn release_live_without_a_verified_export_sends_no_purge() {
         )
         .await
         .unwrap();
+        crate::ctl::faulty_db_tests::sign_rows(&ops.ctl).await;
         db.execute(
             "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at, status, period_until) values('d_x', 'd-x', 1, '1TB', 1, 1, 'archived', ?)",
             azlin_proto::args![LOCKED - 104 * DAY],
@@ -972,6 +973,7 @@ async fn locked_with_a_verified_export(ops: &super::super::ops::Ops, verified: i
     )
     .await
     .unwrap();
+    crate::ctl::faulty_db_tests::sign_rows(&ops.ctl).await;
     db.execute(
         "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at, status, period_until) values('d_x', 'd-x', 1, '1TB', 1, 1, 'archived', ?)",
         azlin_proto::args![LOCKED - 104 * DAY],

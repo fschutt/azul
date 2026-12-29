@@ -124,7 +124,10 @@ impl Engine {
         let Collected { samples, gaps } = collected;
         let refused = match &mut self.journal {
             Some(journal) => journal.record(now, &samples),
-            None => samples.iter().filter_map(|s| self.loose.push(&s.key, s.kind, now, s.value).err()).collect(),
+            None => {
+                self.loose.set_clock(now);
+                samples.iter().filter_map(|s| self.loose.push(&s.key, s.kind, now, s.value).err()).collect()
+            }
         };
         for refusal in refused {
             self.note(refusal);
@@ -167,7 +170,7 @@ impl Engine {
     ///
     /// The server could not be reached.
     pub fn backfill(&mut self, ssh: &dyn SshTransport, target: &Target, server: &str, now: Time) -> Outcome<Backfill> {
-        let fetched = source_server::fetch(ssh, target, server, self.since(server))?;
+        let fetched = source_server::fetch(ssh, target, server, self.since(server), now)?;
         Ok(self.absorb(server, &fetched, now))
     }
 
@@ -181,7 +184,10 @@ impl Engine {
     /// timer is alive.
     pub fn absorb(&mut self, server: &str, fetched: &Fetched, now: Time) -> Backfill {
         let since = self.since(server);
-        let report = source_server::absorb(self.store_mut(), server, fetched);
+        let report = source_server::absorb(self.store_mut(), server, fetched, now);
+        if report.ahead > 0 {
+            self.note(Refusal::InFuture);
+        }
         if report.newest > since {
             self.read_until.insert(server.to_string(), report.newest);
         }
@@ -191,8 +197,15 @@ impl Engine {
                 // the dump was readable: the timer wrote it. It may have stopped since: the newest line
                 // it ever gave us (now or in an earlier read) is not recent
                 let newest = report.newest.max(since);
-                let stale = newest > 0 && now.saturating_sub(newest) > crate::metrics::alerts::STALE_AFTER;
-                self.set_sampler(server, if stale { Sampler::Stale } else { Sampler::Ok });
+                let is_recent = now.saturating_sub(newest) <= crate::metrics::alerts::STALE_AFTER;
+                self.set_sampler(server, match (is_recent, report.ahead, newest) {
+                    (true, _, _) => Sampler::Ok,
+                    // some lines were left out because of their time, and what is left is old
+                    (false, 1.., _) => Sampler::ClockAhead,
+                    // it has written nothing yet
+                    (false, 0, 0) => Sampler::Ok,
+                    (false, 0, _) => Sampler::Stale,
+                });
             }
         }
         report
@@ -203,9 +216,8 @@ impl Engine {
     /// # Errors
     ///
     /// The server could not be reached.
-    pub fn check_sampler(&mut self, ssh: &dyn SshTransport, target: &Target, server: &str) -> Outcome<Sampler> {
-        let output = ssh.run(target, &source_server::check_script(), source_server::LOOK_TIMEOUT)?;
-        let state = source_server::parse_check(&output.stdout);
+    pub fn check_sampler(&mut self, ssh: &dyn SshTransport, target: &Target, server: &str, now: Time) -> Outcome<Sampler> {
+        let state = source_server::check(ssh, target, now)?;
         self.set_sampler(server, state);
         Ok(state)
     }

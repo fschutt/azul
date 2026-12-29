@@ -187,8 +187,8 @@ fn generate_addtype_block(builder: &mut CodeBuilder) {
     builder.indent();
     builder.line("Write-Error \"Failed to load Azul native bindings: $($_.Exception.Message)\"");
     builder
-        .line("Write-Error 'Ensure azul.dll / libazul.so / libazul.dylib is on the search path,'");
-    builder.line("Write-Error 'or call Set-AzulLibraryPath to add the directory containing it.'");
+        .line("Write-Error 'Ensure azul.dll / libazul.so / libazul.dylib is installed,'");
+    builder.line("Write-Error 'or call Set-AzulLibraryPath to name the folder that holds it.'");
     builder.line("throw");
     builder.dedent();
     builder.line("}");
@@ -199,9 +199,8 @@ fn generate_addtype_block(builder: &mut CodeBuilder) {
 
 fn generate_helper_functions(builder: &mut CodeBuilder) {
     builder.line("# --------------------------------------------------------------------------");
-    builder.line("# Helper: prepend a directory to the native-library search path.");
-    builder.line("# Useful when azul.dll / libazul.so lives next to the .psm1 rather than");
-    builder.line("# in a system directory. Call BEFORE invoking any New-Azul* function.");
+    builder.line("# Helper: name the folder that holds azul.dll / libazul.so / libazul.dylib, by");
+    builder.line("# default the one of this module. Call it BEFORE any New-Azul* function.");
     builder.line("# --------------------------------------------------------------------------");
     builder.line("function Set-AzulLibraryPath {");
     builder.indent();
@@ -212,20 +211,8 @@ fn generate_helper_functions(builder: &mut CodeBuilder) {
     builder.line("[string]$Path = $PSScriptRoot");
     builder.dedent();
     builder.line(")");
-    builder.line("if ($IsWindows -or $env:OS -eq 'Windows_NT') {");
-    builder.indent();
-    builder.line("$env:PATH = \"$Path;$env:PATH\"");
-    builder.dedent();
-    builder.line("} else {");
-    builder.indent();
-    // `:` after `$Path` parses as a PowerShell namespace separator
-    // (think `$env:VAR`), so we have to use `${Path}` to delimit the
-    // variable name explicitly. Same fix for $env:LD_LIBRARY_PATH /
-    // $env:DYLD_LIBRARY_PATH.
-    builder.line("$env:LD_LIBRARY_PATH = \"${Path}:${env:LD_LIBRARY_PATH}\"");
-    builder.line("$env:DYLD_LIBRARY_PATH = \"${Path}:${env:DYLD_LIBRARY_PATH}\"");
-    builder.dedent();
-    builder.line("}");
+    // The resolver of the embedded Azul.cs looks there first (`library_search`).
+    builder.line("$env:AZ_LIB_DIR = (Resolve-Path -LiteralPath $Path).ProviderPath");
     builder.dedent();
     builder.line("}");
     builder.blank();

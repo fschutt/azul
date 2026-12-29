@@ -211,8 +211,8 @@ pub fn plan(
     }
 }
 
-/// The request's CSR, when the request counts: the node's row exists and (once generations
-/// exist) a master this server holds signed it, the row's signature verifies under that node's
+/// The request's CSR, when the request counts: the node's row exists, a master this server holds
+/// signed it, the row's signature verifies under that node's
 /// key, and the CSR asks for exactly the node's names ([`node_names`]; the block's only from a
 /// signed block row).
 pub fn check_request(
@@ -220,7 +220,7 @@ pub fn check_request(
     node: Option<&(Node, RowSig)>,
     block: Option<&(Block, RowSig)>,
     domains: &[String],
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
 ) -> Result<Csr, String> {
     let Some((n, sig)) = node else {
         return Err(format!("node {} has no nodes row", req.node_id));
@@ -228,18 +228,15 @@ pub fn check_request(
     if n.id != req.node_id {
         return Err(format!("the nodes row is node {}'s", n.id));
     }
-    if let Some(masters) = signers {
-        if !rowsig::node_signed(masters, n, sig) {
-            return Err(format!(
-                "node {}'s nodes row is not signed by a master this server holds",
-                n.id
-            ));
-        }
+    if !rowsig::node_signed(signers, n, sig) {
+        return Err(format!(
+            "node {}'s nodes row is not signed by a master this server holds",
+            n.id
+        ));
     }
     let block_name = block
         .filter(|entry| {
-            entry.0.id == n.block_id
-                && signers.is_none_or(|m| rowsig::block_signed(m, &entry.0, &entry.1))
+            entry.0.id == n.block_id && rowsig::block_signed(signers, &entry.0, &entry.1)
         })
         .map(|entry| entry.0.name.as_str());
     let expected = node_names(&n.name, block_name, domains);
@@ -283,8 +280,7 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
             return problems;
         }
     };
-    let domains = match crate::drives::signed_config(svc, TLS_DOMAINS_KEY, signers.as_deref()).await
-    {
+    let domains = match crate::drives::signed_config(svc, TLS_DOMAINS_KEY, &signers).await {
         Ok(Some(v)) => parse_domains(&v),
         // not set: per-node certificates are off, the shared one serves
         Ok(None) => return problems,
@@ -403,7 +399,7 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
         let node = nodes.get(&req.node_id);
         let block = node.and_then(|(n, _)| blocks.get(&n.block_id));
         let order = orders.get(&req.node_id);
-        match check_request(&req, node, block, &domains, signers.as_deref()) {
+        match check_request(&req, node, block, &domains, &signers) {
             Err(why) => {
                 if let Some(p) = refuse(svc, r, &req, order, &why, now).await {
                     fail(p);

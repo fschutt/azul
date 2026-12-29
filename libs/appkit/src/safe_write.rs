@@ -16,9 +16,11 @@ use std::{
 };
 
 use azul_storage::{Drive, DriveError, Precondition};
+use serde::{Deserialize, Serialize};
 
 /// The mark of a file's content (its SHA-256).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Mark(String);
 
 impl Mark {
@@ -229,6 +231,18 @@ impl Seen {
             Err(e) => Err(e),
         }
     }
+}
+
+/// Puts the file `key`, which is there and cannot be read, beside its place under a name of its own (`settings.json.damaged-1790000000`): what
+/// it holds stays, and its place is free for the next write. Gives the name.
+///
+/// # Errors
+/// The data folder is not on this computer, or the file cannot be renamed. It is where it was then, and must not be written over.
+pub fn put_beside(drive: &dyn Drive, key: &str) -> Result<String, DriveError> {
+    let path = drive.local_path(key).ok_or_else(|| DriveError::Unsupported(format!("{key}: the data folder is not on this computer")))?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let aside = azul_storage::durable::set_aside(&path, &now.to_string()).map_err(|e| DriveError::Io(format!("{key}: {e}")))?;
+    Ok(aside.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()))
 }
 
 /// `key` with a number: `a/Report.docx` is `a/Report (2).docx`.

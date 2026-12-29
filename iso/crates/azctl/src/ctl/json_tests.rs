@@ -3,6 +3,7 @@
 //! helpers the new commands (`connections`, `net`, `speed`, `selftest`, `secrets status`) are made
 //! of. No Turso, no network: the builders take rows and answer documents.
 
+use super::signed::Signed;
 use azlin_proto::control::{Block, Node, NodeStatus};
 use azlin_proto::hrana::HranaError;
 use azlin_proto::paging::BlockVerdict;
@@ -26,8 +27,8 @@ fn shape(v: &Value) -> Value {
     }
 }
 
-fn block(id: i64, name: &str) -> Block {
-    Block {
+fn block(id: i64, name: &str) -> Signed<Block> {
+    Signed::for_test(Block {
         id,
         name: name.into(),
         endpoint: format!("http://127.0.0.1:{}", 9000 + id),
@@ -36,11 +37,11 @@ fn block(id: i64, name: &str) -> Block {
         m: 1,
         created_at: 1_759_000_000,
         backend: "local".into(),
-    }
+    })
 }
 
-fn node(id: i64, block_id: i64, slot: u32) -> Node {
-    Node {
+fn node(id: i64, block_id: i64, slot: u32) -> Signed<Node> {
+    Signed::for_test(Node {
         id,
         block_id,
         slot,
@@ -57,7 +58,7 @@ fn node(id: i64, block_id: i64, slot: u32) -> Node {
         site: None,
         profile: None,
         datacenter: None,
-    }
+    })
 }
 
 fn status(node_id: i64, reported_at: i64, ready: bool) -> NodeStatus {
@@ -129,10 +130,12 @@ fn block_placement_without_a_block_is_every_blocks() {
         let r = super::Cli::try_parse_from(c.split_whitespace());
         assert!(r.is_ok(), "`{c}`: {:?}", r.err().map(|e| e.to_string()));
     }
-    let nodes: Vec<Node> = (0..3)
-        .map(|i| Node {
-            datacenter: Some(format!("dc{}", i + 1)),
-            ..node(i + 1, 1, u32::try_from(i).unwrap())
+    let nodes: Vec<Signed<Node>> = (0..3)
+        .map(|i| {
+            Signed::for_test(Node {
+                datacenter: Some(format!("dc{}", i + 1)),
+                ..(*node(i + 1, 1, u32::try_from(i).unwrap())).clone()
+            })
         })
         .collect();
     let b = block(1, "b1");

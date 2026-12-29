@@ -43,6 +43,8 @@ pub fn store_error(error: lib::SecretsError) -> StoreError {
         lib::SecretsError::Unreachable => StoreError::Unreachable,
         lib::SecretsError::ReadOnly => StoreError::ReadOnly,
         lib::SecretsError::Conflict { current } => StoreError::Conflict { current },
+        lib::SecretsError::Older { known, shown } => StoreError::Older { known, shown },
+        lib::SecretsError::Gone { known } => StoreError::Gone { known },
         lib::SecretsError::ActiveStore => StoreError::ActiveStore,
         lib::SecretsError::BuiltInStore => StoreError::BuiltInStore,
         lib::SecretsError::BadName => StoreError::BadName,

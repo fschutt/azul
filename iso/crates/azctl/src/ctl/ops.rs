@@ -10,8 +10,7 @@ use std::time::Duration;
 use azlin_proto::alerts::{Alert, Class, Notice};
 use azlin_proto::args;
 use azlin_proto::control::{
-    rows, Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN,
-    FILL_TARGET,
+    Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN, FILL_TARGET,
 };
 use azlin_proto::paging::{self, BlockVerdict, HEARTBEAT_DOWN_SECS};
 use azlin_proto::rowsig;
@@ -23,6 +22,7 @@ use serde_json::{json, Value};
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
+use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 use super::{dev, keychain};
 use azinit::util::{human_bytes, human_secs, now};
@@ -226,7 +226,7 @@ impl Ops {
 
     /// The admin endpoint of a node: the dev environment knows its ports; elsewhere `<host>:9100`.
     /// Always `https://`: the admin port speaks TLS only (ENTERPRISE27 B01).
-    pub fn admin_url(&self, n: &Node) -> String {
+    pub fn admin_url(&self, n: &Signed<Node>) -> String {
         if super::env::Env::of(&self.env).is_dev() {
             if let Ok(d) = dev::load_dev() {
                 if let Some(dn) = d.nodes.iter().find(|x| x.name == n.name) {
@@ -251,29 +251,22 @@ impl Ops {
         format!("https://{host}:{port}")
     }
 
-    /// The admin endpoint for a request that carries the admin token (AZLINSEC17 F10, B01):
-    /// outside dev the node's `nodes` row must carry the signature of the keychain's generation (or
-    /// of the one an unfinished rotation keeps in `-next`), so a Turso writer who changed its
-    /// address or key does not collect the token. The address and the key the TLS connection must
-    /// meet are the row's as read and checked here. Any row while Turso has no generation yet.
-    pub async fn checked_admin(&self, n: &Node) -> Result<AdminEndpoint, String> {
+    /// The admin endpoint for a request that carries the admin token (AZLINSEC17 F10, B01): the
+    /// server's row is read and checked once more, so a long run asks at the address and expects the
+    /// key that the row names now. The local stack knows its servers' ports itself.
+    pub async fn checked_admin(&self, n: &Signed<Node>) -> Result<AdminEndpoint, String> {
         if super::env::Env::of(&self.env).is_dev() {
             return AdminEndpoint::new(self.admin_url(n), &n.sign_pubkey);
         }
-        let sql = "select * from nodes where id = ?";
-        let found = self.ctl.client.query(sql, args![n.id]).await;
-        let found = found.map_err(|e| e.to_string())?;
-        let r = found
-            .first()
-            .ok_or_else(|| format!("{}: no nodes row", n.name))?;
-        let (row, sig) = (rows::row_node(r), rows::row_sig(r));
-        let gens = self.ctl.generations().await.map_err(|e| e.to_string())?;
-        admin_row_check(&self.ctl, !gens.is_empty(), &row, &sig)
-            .map_err(|why| format!("{}: {why}", n.name))?;
+        let row = self
+            .ctl
+            .signed_node(n.id)
+            .await
+            .map_err(|e| format!("{}: {e:#}", n.name))?;
         AdminEndpoint::new(self.admin_url(&row), &row.sign_pubkey)
     }
 
-    pub fn admin_token(&self, n: &Node) -> Option<String> {
+    pub fn admin_token(&self, n: &Signed<Node>) -> Option<String> {
         if super::env::Env::of(&self.env).is_dev() {
             if let Ok(d) = dev::load_dev() {
                 return d
@@ -286,7 +279,7 @@ impl Ops {
         self.ctl.node_admin_token(&n.name)
     }
 
-    pub async fn admin_get(&self, n: &Node, path: &str) -> Result<String, String> {
+    pub async fn admin_get(&self, n: &Signed<Node>, path: &str) -> Result<String, String> {
         let get = reqwest::Method::GET;
         let (st, text) = self
             .admin_send(n, get, path, None, Duration::from_secs(5))
@@ -302,7 +295,7 @@ impl Ops {
     /// error when the node does not answer or its answer is not a `T`, never a default.
     pub async fn admin_doc<T: serde::de::DeserializeOwned>(
         &self,
-        n: &Node,
+        n: &Signed<Node>,
         path: &str,
     ) -> Result<T, String> {
         let text = self.admin_get(n, path).await?;
@@ -312,7 +305,7 @@ impl Ops {
     /// Node `n`'s `GET /admin/status`.
     pub async fn node_status(
         &self,
-        n: &Node,
+        n: &Signed<Node>,
     ) -> Result<azlin_proto::admin_doc::NodeAdminStatus, String> {
         self.admin_doc(n, "/admin/status").await
     }
@@ -324,7 +317,7 @@ impl Ops {
     /// refused.
     pub async fn admin_send(
         &self,
-        n: &Node,
+        n: &Signed<Node>,
         method: reqwest::Method,
         path: &str,
         body: Option<&Value>,
@@ -368,7 +361,9 @@ impl Ops {
         Ok((answer.status, answer.body))
     }
 
-    pub async fn fleet(&self) -> anyhow::Result<(Vec<Block>, Vec<Node>, Vec<NodeStatus>)> {
+    pub async fn fleet(
+        &self,
+    ) -> anyhow::Result<(Vec<Signed<Block>>, Vec<Signed<Node>>, Vec<NodeStatus>)> {
         Ok((
             self.ctl.blocks().await?,
             self.ctl.nodes(None).await?,
@@ -559,7 +554,7 @@ impl Ops {
 
     async fn rollups(
         &self,
-        nodes: &[Node],
+        nodes: &[Signed<Node>],
         since: i64,
         level: Option<&str>,
         node_id: Option<i64>,
@@ -588,7 +583,7 @@ impl Ops {
     /// and whether the limit cut the answer.
     async fn events_after(
         &self,
-        nodes: &[Node],
+        nodes: &[Signed<Node>],
         since: i64,
         last_id: i64,
         level: Option<&str>,
@@ -626,7 +621,7 @@ impl Ops {
         since: i64,
         level: Option<&str>,
         node_id: Option<i64>,
-        nodes: &[Node],
+        nodes: &[Signed<Node>],
     ) -> anyhow::Result<Vec<LogEvent>> {
         let rows = self
             .ctl
@@ -1030,7 +1025,7 @@ impl Ops {
         let pooled = self.pooled_buckets().await?;
         let mut out = Vec::new();
         for b in &blocks {
-            let bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
+            let bnodes: Vec<&Signed<Node>> = nodes.iter().filter(|n| n.block_id == b.id).collect();
             let (used, total): (i64, i64) = bnodes
                 .iter()
                 .filter_map(|n| statuses.iter().find(|s| s.node_id == n.id))
@@ -1437,7 +1432,7 @@ pub fn fill_ratio(used: i64, total: i64, k: u32, m: u32) -> f64 {
     (used as f64 * k as f64 / (k + m) as f64) / sellable
 }
 
-fn name_of(nodes: &[Node], id: i64) -> String {
+fn name_of(nodes: &[Signed<Node>], id: i64) -> String {
     nodes
         .iter()
         .find(|n| n.id == id)
@@ -1445,7 +1440,7 @@ fn name_of(nodes: &[Node], id: i64) -> String {
         .unwrap_or_else(|| format!("#{id}"))
 }
 
-fn node_id_of(nodes: &[Node], node: Option<&str>) -> anyhow::Result<Option<i64>> {
+fn node_id_of(nodes: &[Signed<Node>], node: Option<&str>) -> anyhow::Result<Option<i64>> {
     match node {
         Some(n) => Ok(Some(
             nodes
@@ -1637,14 +1632,14 @@ pub fn block_health(v: Option<&BlockVerdict>) -> &'static str {
 
 /// One block's status from the fleet's rows.
 pub fn block_status(
-    b: &Block,
-    nodes: &[Node],
+    b: &Signed<Block>,
+    nodes: &[Signed<Node>],
     statuses: &[NodeStatus],
     verdict: Option<&BlockVerdict>,
     now: i64,
     down_secs: azlin_proto::units::Secs,
 ) -> BlockStatus {
-    let bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
+    let bnodes: Vec<&Signed<Node>> = nodes.iter().filter(|n| n.block_id == b.id).collect();
     let status_of = |n: &Node| statuses.iter().find(|s| s.node_id == n.id);
     let (used, total) = bnodes
         .iter()
@@ -2200,7 +2195,7 @@ pub struct DiskRow {
 /// not read looked clean).
 pub fn disk_row(
     r: &BTreeMap<String, String>,
-    nodes: &[Node],
+    nodes: &[Signed<Node>],
     statuses: &[azlin_proto::control::NodeStatus],
 ) -> DiskRow {
     let nid = int(r, "node_id");
@@ -2461,7 +2456,7 @@ fn order_day(now: i64, days: f64) -> Option<String> {
 /// One block's capacity: `used` / `total` raw bytes of its nodes, `quota` sold, `per_day` stored
 /// bytes of growth a day, at `now`.
 pub fn capacity_block(
-    b: &Block,
+    b: &Signed<Block>,
     nodes: usize,
     used: i64,
     total: i64,
@@ -2824,44 +2819,6 @@ pub fn trace_text(doc: &TraceDoc) -> String {
     out
 }
 
-/// Whether the admin token may go to a node whose `nodes` row is `row`, signed `sig`
-/// (AZLINSEC17 F10, RCONTROL17 RC22): the row must carry a signature of the keychain's token
-/// master (`pins`: its newest generation and an unfinished rotation's `-next`). Any row only on a
-/// fresh install, where neither the keychain holds a master nor Turso a generation. An emptied
-/// `master_generations` table does not switch the check off while the keychain holds a master
-/// (TESTREVIEW27 report 2: a Turso writer only had to delete those rows to collect the token).
-pub fn admin_row_trusted(
-    pins: &[azlin_proto::master::Pin],
-    generations_in_turso: bool,
-    row: &Node,
-    sig: &rowsig::RowSig,
-) -> Result<(), String> {
-    if pins.is_empty() && !generations_in_turso {
-        return Ok(());
-    }
-    if rowsig::node_signed_by_pins(pins, row, sig) {
-        return Ok(());
-    }
-    Err("its nodes row carries no signature of this keychain's token master (it may have been changed in Turso); the admin token is not sent there (`azctl secrets status`; RUNBOOKS.md \"Hard reset of a node\")".into())
-}
-
-/// The admin row check as `checked_admin` runs it: the keychain's token-master pins (the public
-/// halves: reading a node's state unlocks no master), then [`admin_row_trusted`]. A keychain that
-/// could not be read refuses: it is no fresh install, and an emptied `master_generations` with it
-/// must not let the token go anywhere (TESTREVIEW27 report 5).
-pub fn admin_row_check(
-    ctl: &Ctl,
-    generations_in_turso: bool,
-    row: &Node,
-    sig: &rowsig::RowSig,
-) -> Result<(), String> {
-    let (newest, next) = ctl.master_pins_checked().map_err(|e| {
-        format!("the keychain did not read ({e}); the admin token is not sent without its token master to check the row against")
-    })?;
-    let pins: Vec<_> = newest.into_iter().chain(next).collect();
-    admin_row_trusted(&pins, generations_in_turso, row, sig)
-}
-
 /// The pooled buckets from the read of `drives`. A read that does not work is an error and no pool
 /// (K5: it read as no pool, and the pool's unsold quota counted as sold), and a database that lacks
 /// the table - or a column of it - is the same, with the way out (`azctl schema apply`, X-AR3-N6,
@@ -2908,174 +2865,6 @@ mod pooled_tests {
             pooled_from(Err(down)).is_err(),
             "K5: a failed read of the pool read as no pool"
         );
-    }
-}
-
-#[cfg(test)]
-mod admin_row_tests {
-    use super::*;
-    use azlin_proto::master::{MasterKey, Pin};
-
-    fn node() -> Node {
-        Node {
-            id: 3,
-            block_id: 1,
-            slot: 2,
-            name: "n3".into(),
-            sign_pubkey: "sign3".into(),
-            mesh_id: String::new(),
-            box_pubkey: "box3".into(),
-            cluster_addr: "10.0.0.3:7000".into(),
-            public_url: "http://10.0.0.3:9000".into(),
-            desired_release: None,
-            created_at: 1,
-            ipv4: None,
-            ipv6: None,
-            site: None,
-            profile: None,
-            datacenter: None,
-        }
-    }
-
-    fn signed(m: &MasterKey, n: &Node) -> rowsig::RowSig {
-        rowsig::RowSig {
-            sig: Some(m.sign_row(&rowsig::node_msg(n, 4))),
-            version: 4,
-        }
-    }
-
-    /// TESTREVIEW27 (report 2, K12): with no generation in Turso (the table emptied, or gone)
-    /// azctl skipped the row check and sent the admin token to whatever address and key the row
-    /// named, although the keychain held the token master. An unsigned or foreign-signed row is
-    /// refused now whenever the keychain holds a master; only a fresh install takes any row.
-    #[test]
-    fn an_emptied_generations_table_does_not_switch_off_the_row_check() {
-        let master = MasterKey::generate(1);
-        let pins = vec![Pin::parse_anchor(&master.anchor()).unwrap()];
-        let row = node();
-        let unsigned = rowsig::RowSig::default();
-        let foreign = signed(&MasterKey::generate(1), &row);
-        assert!(
-            admin_row_trusted(&pins, false, &row, &unsigned).is_err(),
-            "an unsigned row with the generations gone"
-        );
-        assert!(admin_row_trusted(&pins, false, &row, &foreign).is_err());
-        assert!(admin_row_trusted(&pins, true, &row, &unsigned).is_err());
-        assert!(admin_row_trusted(&pins, false, &row, &signed(&master, &row)).is_ok());
-        assert!(
-            admin_row_trusted(&[], false, &row, &unsigned).is_ok(),
-            "a fresh install"
-        );
-        assert!(
-            admin_row_trusted(&[], true, &row, &signed(&master, &row)).is_err(),
-            "generations in Turso and no master here: nothing to check against"
-        );
-    }
-
-    /// A key store that holds nothing and cannot be read.
-    struct Unreadable;
-
-    impl crate::ctl::keychain::KeyStore for Unreadable {
-        fn get(&self, _name: &str) -> Option<String> {
-            None
-        }
-        fn read(&self, _name: &str) -> Result<Option<String>, String> {
-            Err("the keychain is locked".into())
-        }
-        fn set(&self, _name: &str, _value: &str) -> Result<(), String> {
-            Err("the keychain is locked".into())
-        }
-        fn delete(&self, _name: &str) -> Result<(), String> {
-            Err("the keychain is locked".into())
-        }
-        fn confirm(&self, _reason: &str) -> Result<(), String> {
-            Err("the keychain is locked".into())
-        }
-    }
-
-    /// An empty key store that reads: a fresh install's.
-    struct Empty;
-
-    impl crate::ctl::keychain::KeyStore for Empty {
-        fn get(&self, _name: &str) -> Option<String> {
-            None
-        }
-        fn set(&self, _name: &str, _value: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn delete(&self, _name: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn confirm(&self, _reason: &str) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    /// A key store holding trial's token-master public half (`g1:<key>` anchors) and nothing else.
-    struct Holding(String);
-
-    impl crate::ctl::keychain::KeyStore for Holding {
-        fn get(&self, name: &str) -> Option<String> {
-            (name == "trial/token-master.pub").then(|| self.0.clone())
-        }
-        fn set(&self, _name: &str, _value: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn delete(&self, _name: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn confirm(&self, _reason: &str) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    /// The admin row check as `checked_admin` runs it, over `store` and no generation in Turso.
-    fn check_with(
-        store: std::sync::Arc<dyn crate::ctl::keychain::KeyStore>,
-        sig: &rowsig::RowSig,
-    ) -> Result<(), String> {
-        let ring = std::sync::Arc::new(crate::ctl::keychain::Keyring::new(store));
-        let io = crate::Io::new(std::io::sink(), std::io::sink()).with_keyring(ring);
-        let (_run, _entered) = crate::ctx::begin(io);
-        azinit::util::install_crypto_provider();
-        let ctl = Ctl::with_token("http://127.0.0.1:9", None, "trial");
-        admin_row_check(&ctl, false, &node(), sig)
-    }
-
-    /// TESTREVIEW27 (report 5, P3): `admin_row_trusted` was tested with literal pins, and the pins
-    /// `checked_admin` reads came through a keychain read that turned a failure into "none": an
-    /// unreadable keychain with `master_generations` emptied looked like a fresh install, and
-    /// any row got the admin token. Through the check `checked_admin` runs, a keychain that cannot
-    /// be read refuses an unsigned row; an empty one that reads (a fresh install) takes it.
-    #[test]
-    fn an_unreadable_keychain_with_the_generations_deleted_sends_no_token() {
-        let unsigned = rowsig::RowSig::default();
-        let r = check_with(std::sync::Arc::new(Unreadable), &unsigned);
-        assert!(r.is_err(), "an unreadable keychain read as a fresh install");
-        assert!(
-            check_with(std::sync::Arc::new(Empty), &unsigned).is_ok(),
-            "a fresh install"
-        );
-        // the pins come from the keychain through the same read: one holding the master's
-        // public half refuses the unsigned row and takes the row that master signed
-        let master = MasterKey::generate(1);
-        let holding = || std::sync::Arc::new(Holding(master.anchor()));
-        assert!(check_with(holding(), &unsigned).is_err());
-        assert!(check_with(holding(), &signed(&master, &node())).is_ok());
-    }
-
-    /// A row an unfinished rotation's next master signed counts (the keychain's `-next`).
-    #[test]
-    fn a_row_signed_by_token_master_next_is_accepted() {
-        let (old, next) = (MasterKey::generate(1), MasterKey::generate(2));
-        let pins = vec![
-            Pin::parse_anchor(&old.anchor()).unwrap(),
-            Pin::parse_anchor(&next.anchor()).unwrap(),
-        ];
-        let row = node();
-        assert!(admin_row_trusted(&pins, true, &row, &signed(&next, &row)).is_ok());
-        let only_old = &pins[..1];
-        assert!(admin_row_trusted(only_old, true, &row, &signed(&next, &row)).is_err());
     }
 }
 

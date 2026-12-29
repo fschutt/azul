@@ -7,7 +7,7 @@ fn directories(pairs: &[(&str, &str)]) -> (String, String) {
     for (name, value) in pairs {
         env.set(name, value);
     }
-    let (data, cache) = persistent_directories_of("notes", &PlatformEnv::from_lookup(&env));
+    let (data, cache) = persistent_directories_of("notes", &PlatformEnv::from_lookup(&env), || String::from("/other"));
     (
         data.into_string().unwrap(),
         cache.into_string().unwrap(),
@@ -41,8 +41,8 @@ fn without_xdg_directories_the_home_decides() {
 }
 
 #[test]
-fn without_a_home_the_directories_fall_back_to_tmp() {
+fn without_the_variable_the_other_home_is_taken() {
     let (data, cache) = directories(&[]);
-    assert_eq!(data, "/tmp/.local/share/notes/webview");
-    assert_eq!(cache, "/tmp/.cache/notes/webview");
+    assert_eq!(data, "/other/.local/share/notes/webview");
+    assert_eq!(cache, "/other/.cache/notes/webview");
 }

@@ -199,7 +199,7 @@ fn a_new_token_master_goes_on_and_the_old_one_can_go() {
     let t: azlin_contract::credits::TopupAnswer = net
         .post('o', "/v1/credits/topup", &order)
         .expect("a top-up");
-    server.masters(&[(1, 9), (0, 7)]);
+    server.rotate(net.now);
     // the order's key and the payment find the row of the old generation
     net.now += 1;
     let again: azlin_contract::credits::TopupAnswer = net
@@ -433,7 +433,7 @@ fn rows_go_on_to_a_new_token_master_behind_one_that_does_not_open() {
         "update credit_topups set link = 'broken' where topup = '{}'",
         bad.id
     ));
-    server.masters(&[(1, 9), (0, 7)]);
+    server.rotate(net.now);
     server.credits_tick(net.now);
     let gen = |id: &str| {
         server.db.column(&format!(

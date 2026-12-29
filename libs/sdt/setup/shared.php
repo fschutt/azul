@@ -22,8 +22,13 @@ const AZL_BUSY = 4;
 const AZL_TAKEN = 5;
 const AZL_UNSURE = 6;
 
+/** Ends the setup with a sentence for the owner, and with one of the codes above. */
 final class AzlEnd extends Exception
 {
+    public function __construct(string $why, public readonly int $end = AZL_FAILED)
+    {
+        parent::__construct($why);
+    }
 }
 
 /** The database of the site, as far as the setup needs it. */
@@ -47,8 +52,11 @@ interface AzlDb
 /** The setup of one kind of app. */
 interface AzlApp
 {
-    /** Connects to the database. */
-    public function open(string $do, array $values): AzlDb;
+    /**
+     * Connects to the database. An app that looks at its tables while it starts, and ends the process when it finds only half of them, calls
+     * `$first` with the database before that look: it takes away what a setup that was cut off left. It may be called more than once.
+     */
+    public function open(string $do, array $values, callable $first): AzlDb;
 
     /** How the names of its tables begin, in small letters: two sites in one database have two. Empty when every table is the app's. */
     public function prefix(): string;
@@ -358,6 +366,40 @@ function azl_unmark(AzlApp $app): void
     }
 }
 
+/**
+ * Takes over a setup that began and has not ended, and drops the tables it left. Returns its row. While another server may still be at it, the
+ * run ends here.
+ */
+function azl_take_over(AzlApp $app, AzlDb $db, array $input, array $row, array $own): array
+{
+    [$id, $holder] = [(string) $input['id'], (string) $input['holder']];
+    $mark = azl_mark($app, $db);
+    if ($row['holder'] !== $holder && $db->now() < (int) $row['began'] + (int) $input['lease_seconds']) {
+        throw new AzlEnd('another server sets the site up', AZL_BUSY);
+    }
+    // Looked at before anything is changed, and again when the place is taken.
+    azl_left($app, $db, $row, $own);
+    if (!$mark->take_over($row, $id, $holder)) {
+        throw new AzlEnd('another server sets the site up', AZL_BUSY);
+    }
+    $row = $mark->read() ?? throw new AzlEnd('the line of the setup is gone');
+    azl_drop($app, $db, azl_left($app, $db, $row, azl_own($app, $db)), static fn () => $mark->hold($id, $holder));
+    return $row;
+}
+
+/**
+ * Takes away what a setup that was cut off left, before the app itself looks at its tables. An app can refuse to start on half of them: then
+ * no later setup would come as far as `azl_setup`, and the site could never be set up.
+ */
+function azl_clear(AzlApp $app, AzlDb $db, array $input): void
+{
+    $row = azl_mark($app, $db)->read();
+    [$code, , $own] = azl_stand($app, $db, $row);
+    if ($code === AZL_BUSY && $own !== []) {
+        azl_take_over($app, $db, $input, $row, $own);
+    }
+}
+
 function azl_setup(AzlApp $app, AzlDb $db, array $input): array
 {
     [$id, $holder, $values, $secrets] = [(string) $input['id'], (string) $input['holder'], $input['values'], $input['secrets']];
@@ -382,17 +424,7 @@ function azl_setup(AzlApp $app, AzlDb $db, array $input): array
             return [AZL_BUSY, 'something else fills the database'];
         }
     } else {
-        if ($row['holder'] !== $holder && $db->now() < (int) $row['began'] + (int) $input['lease_seconds']) {
-            return [AZL_BUSY, 'another server sets the site up'];
-        }
-        // Looked at before anything is changed, and again when the place is taken.
-        azl_left($app, $db, $row, $own);
-        if (!$mark->take_over($row, $id, $holder)) {
-            return [AZL_BUSY, 'another server sets the site up'];
-        }
-        $row = $mark->read() ?? throw new AzlEnd('the line of the setup is gone');
-        azl_drop($app, $db, azl_left($app, $db, $row, azl_own($app, $db)), static fn () => $mark->hold($id, $holder));
-        $fresh = $row['fresh'] === '1';
+        $fresh = azl_take_over($app, $db, $input, $row, $own)['fresh'] === '1';
     }
     $said = $app->make($values, $secrets, $fresh, new AzlTables($db, $mark, $id, $holder, $fresh));
     if (!$app->is_site(azl_own($app, $db))) {
@@ -562,7 +594,12 @@ function azl_main(AzlApp $app): void
     // What the app prints on the way is not for the log: it can hold anything.
     ob_start();
     try {
-        $db = $app->open($input['do'], $input['values']);
+        $first = static function (AzlDb $db) use ($app, $input): void {
+            if ($input['do'] === 'setup') {
+                azl_clear($app, $db, $input);
+            }
+        };
+        $db = $app->open($input['do'], $input['values'], $first);
         if ($input['do'] === 'setup') {
             [$end, $said] = azl_setup($app, $db, $input);
         } else {
@@ -572,7 +609,7 @@ function azl_main(AzlApp $app): void
             }
         }
     } catch (Throwable $error) {
-        [$end, $said] = [AZL_FAILED, azl_why($error)];
+        [$end, $said] = [$error instanceof AzlEnd ? $error->end : AZL_FAILED, azl_why($error)];
     }
     while (ob_get_level() > 0) {
         ob_end_clean();

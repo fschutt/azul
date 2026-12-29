@@ -307,7 +307,7 @@ fn the_message_is_one_byte_and_a_peer_that_does_not_know_it_takes_it_for_no_mess
         assert!(routes::decode_relay(&kind).is_none());
         assert!(chatroom::ChatRecord::decode(&kind).is_none());
         assert!(chatroom::ChatHave::decode(&kind).is_none());
-        assert!(direct::decode(&kind).is_none());
+        assert_eq!(direct::decode(&kind), direct::Decoded::NotDirect);
     }
 }
 

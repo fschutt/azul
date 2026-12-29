@@ -181,20 +181,33 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(doc.advice)
     })
     .await;
-    s.run_text("dns rdns: a PTR per node IP at the server's provider", || async {
-        let api = api();
-        // a node whose IP the fixtures know; the dev nodes' 127.0.0.1 is no provider's
-        ctl.client.execute("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 8, 'nptr', 'x', 'y', '203.0.113.10:7000', 'https://nptr', '203.0.113.10', 0)", vec![]).await.map_err(|e| e.to_string())?;
-        let r = providers::rdns(&api, ctl).await;
-        let _ = ctl.client.execute("delete from nodes where name = 'nptr'", vec![]).await;
-        let n = r.map_err(|e| e.to_string())?;
-        let calls = api.calls();
-        expect(
-            calls.iter().any(|c| c.dir == ROBOT && c.method == "PUT" && c.path == "/rdns/203.0.113.10"),
-            format!("{n} PTR records: {:?}", calls.iter().map(|c| format!("{} {}", c.method, c.path)).collect::<Vec<_>>()),
-        )?;
-        Ok(format!("{n} PTR records"))
-    })
+    s.run_text(
+        "dns rdns: a PTR per node IP at the server's provider",
+        || async {
+            let api = api();
+            // a node whose IP the fixtures know; the dev nodes' 127.0.0.1 is no provider's
+            let added = add_server(ctl, 8, "nptr", "203.0.113.10")
+                .await
+                .map_err(|e| e.to_string())?;
+            let r = providers::rdns(&api, ctl).await;
+            drop_server(ctl, added).await.map_err(|e| e.to_string())?;
+            let n = r.map_err(|e| e.to_string())?;
+            let calls = api.calls();
+            expect(
+                calls
+                    .iter()
+                    .any(|c| c.dir == ROBOT && c.method == "PUT" && c.path == "/rdns/203.0.113.10"),
+                format!(
+                    "{n} PTR records: {:?}",
+                    calls
+                        .iter()
+                        .map(|c| format!("{} {}", c.method, c.path))
+                        .collect::<Vec<_>>()
+                ),
+            )?;
+            Ok(format!("{n} PTR records"))
+        },
+    )
     .await;
     s.run_text(
         "node provision --dry-run plans the server, its calls and its image and writes nothing",
@@ -282,14 +295,21 @@ pub async fn run(ctl: &Ctl) -> Suite {
         || async {
             let api = api();
             let cfg = api.cfg.clone();
-            let add = "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, ?, ?, 'x', 'y', ?, ?, ?, 0)";
-            for (slot, name, ip) in [(7i64, "nfw1", "203.0.113.10"), (6, "nfw2", "203.0.113.50")] {
-                let args = azlin_proto::args![slot, name, format!("{ip}:7000"), format!("https://{name}"), ip];
-                ctl.client.execute(add, args).await.map_err(|e| e.to_string())?;
+            let mut added = Vec::new();
+            for (slot, name, ip) in [(7u32, "nfw1", "203.0.113.10"), (6, "nfw2", "203.0.113.50")] {
+                added.push(
+                    add_server(ctl, slot, name, ip)
+                        .await
+                        .map_err(|e| e.to_string())?,
+                );
             }
             let admin = vec!["198.51.100.7/32".to_string()];
-            let r = crate::ctl::firewall::sync(&cfg, dev::DEV_ENV, ctl, &api, Some("b1"), admin, false).await;
-            let _ = ctl.client.execute("delete from nodes where name in ('nfw1', 'nfw2')", vec![]).await;
+            let r =
+                crate::ctl::firewall::sync(&cfg, dev::DEV_ENV, ctl, &api, Some("b1"), admin, false)
+                    .await;
+            for id in added {
+                drop_server(ctl, id).await.map_err(|e| e.to_string())?;
+            }
             let a = r.map_err(|e| e.to_string())?;
             let calls = api.calls();
             let robot = calls
@@ -297,34 +317,95 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 .find(|c| c.dir == ROBOT && c.path == "/firewall/2345001")
                 .ok_or_else(|| format!("no POST /firewall/2345001: {:?}", a.steps))?;
             let body = robot.body.clone().unwrap_or_default();
-            expect(body["rules[input][0][dst_port]"] == "443" && body["whitelist_hos"] == "true", format!("{body}"))?;
+            expect(
+                body["rules[input][0][dst_port]"] == "443" && body["whitelist_hos"] == "true",
+                format!("{body}"),
+            )?;
             let from = |port: &str| {
                 let fields = body.as_object().cloned().unwrap_or_default();
-                fields.iter().filter(|(k, v)| k.ends_with("[dst_port]") && *v == port).count()
+                fields
+                    .iter()
+                    .filter(|(k, v)| k.ends_with("[dst_port]") && *v == port)
+                    .count()
             };
             // the admin port and the rescue ssh share one range rule; iroh's UDP port is open
-            expect(from("7000") >= 1 && from("22-9100") == 1 && from("7001") == 1, format!("{body}"))?;
             expect(
-                calls.iter().any(|c| c.dir == CLOUD && c.method == "POST" && c.path == "/firewalls"),
+                from("7000") >= 1 && from("22-9100") == 1 && from("7001") == 1,
+                format!("{body}"),
+            )?;
+            expect(
+                calls
+                    .iter()
+                    .any(|c| c.dir == CLOUD && c.method == "POST" && c.path == "/firewalls"),
                 "a Cloud Firewall for the cloud server".into(),
             )?;
-            Ok(format!("{} calls, {} warnings", calls.len(), a.warnings.len()))
+            Ok(format!(
+                "{} calls, {} warnings",
+                calls.len(),
+                a.warnings.len()
+            ))
         },
     )
     .await;
-    s.run_text("node reset/rescue by name at the server's provider", || async {
-        let api = api();
-        // a node whose IP the fixtures know
-        ctl.client.execute("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 8, 'nfix', 'x', 'y', '203.0.113.10:7000', 'https://nfix', '203.0.113.10', 0)", vec![]).await.map_err(|e| e.to_string())?;
-        let r1 = fleet::reset(ctl, &api, "nfix", true, false, true).await;
-        let r2 = fleet::rescue(ctl, &api, "nfix", None, false, true).await;
-        let _ = ctl.client.execute("delete from nodes where name = 'nfix'", vec![]).await;
-        r1.map_err(|e| e.to_string())?;
-        r2.map_err(|e| e.to_string())?;
-        let calls = api.calls();
-        expect(calls.iter().filter(|c| c.dir == ROBOT && c.path == "/reset/2345001").count() == 2, "two resets (one for the rescue)".into())?;
-        Ok("reset and rescue recorded".into())
-    })
+    s.run_text(
+        "node reset/rescue by name at the server's provider",
+        || async {
+            let api = api();
+            // a node whose IP the fixtures know
+            let added = add_server(ctl, 8, "nfix", "203.0.113.10")
+                .await
+                .map_err(|e| e.to_string())?;
+            let r1 = fleet::reset(ctl, &api, "nfix", true, false, true).await;
+            let r2 = fleet::rescue(ctl, &api, "nfix", None, false, true).await;
+            drop_server(ctl, added).await.map_err(|e| e.to_string())?;
+            r1.map_err(|e| e.to_string())?;
+            r2.map_err(|e| e.to_string())?;
+            let calls = api.calls();
+            expect(
+                calls
+                    .iter()
+                    .filter(|c| c.dir == ROBOT && c.path == "/reset/2345001")
+                    .count()
+                    == 2,
+                "two resets (one for the rescue)".into(),
+            )?;
+            Ok("reset and rescue recorded".into())
+        },
+    )
     .await;
     s
+}
+
+/// A server at the address `ip` in the local cluster `b1`, whose row is signed as `azctl` signs it.
+/// The recorded answers of the providers name this address.
+async fn add_server(ctl: &Ctl, slot: u32, name: &str, ip: &str) -> anyhow::Result<i64> {
+    let node = azlin_proto::control::Node {
+        id: ctl.next_node_id().await?,
+        block_id: 1,
+        slot,
+        name: name.to_string(),
+        sign_pubkey: "x".to_string(),
+        mesh_id: String::new(),
+        box_pubkey: "y".to_string(),
+        cluster_addr: format!("{ip}:7000"),
+        public_url: format!("https://{name}"),
+        desired_release: None,
+        created_at: 0,
+        ipv4: Some(ip.to_string()),
+        ipv6: None,
+        site: None,
+        profile: None,
+        datacenter: None,
+    };
+    let insert = azlin_proto::rowsig::node_insert(&ctl.token_master()?, &node, 1);
+    ctl.client.transaction(&[insert]).await?;
+    Ok(node.id)
+}
+
+/// Takes the server that [`add_server`] added away again.
+async fn drop_server(ctl: &Ctl, id: i64) -> anyhow::Result<()> {
+    ctl.client
+        .transaction(&crate::ctl::fleet::remove_node_stmts(id))
+        .await?;
+    ctl.seen.change(|seen| seen.remove(id)).await
 }

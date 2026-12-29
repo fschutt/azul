@@ -30,6 +30,7 @@ use std::{
 };
 
 use azlin_run_program::{Cap, End, Env, Output, Program, Ran, Run, Stop, Stream, Time, SYSTEM};
+use azul_storage::durable;
 
 use crate::{
     recorder_edl::{Edl, EdlSegment},
@@ -747,11 +748,10 @@ pub fn run(plan: &Plan, ffmpeg: &Path, cancel: &AtomicBool, progress: &mut dyn F
     if let Some(dir) = plan.output.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    std::fs::write(&plan.concat_list.0, &plan.concat_list.1).map_err(io)?;
-    for (path, text) in &plan.extra_lists {
-        std::fs::write(path, text).map_err(io)?;
+    let lists = std::iter::once(&plan.concat_list).chain(&plan.extra_lists).chain(std::iter::once(&plan.metadata));
+    for (path, text) in lists {
+        durable::replace(path, text.as_bytes(), durable::Mode::Private).map_err(io)?;
     }
-    std::fs::write(&plan.metadata.0, &plan.metadata.1).map_err(io)?;
     let steps = plan.commands.len();
     // The share of the whole each command is: by the video it makes, the join as much as the last cut.
     let weight_total: u64 = plan.commands.iter().map(|c| c.us.max(1)).sum();

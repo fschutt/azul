@@ -1,6 +1,7 @@
 //! Third rule: no two tests share a folder or a port. Read in every Rust file of the tree, tests as well (this is about tests):
 //!
-//! - `temp-dir`: `env::temp_dir`. A test takes `azul_testroom::Room` (or `azul_storage::testing::TempDir`), shipped code `Scratch`.
+//! - `temp-dir`: `env::temp_dir`. A test takes `azul_testroom::Room` (or `azul_storage::testing::TempDir`), shipped code `Scratch`,
+//!   and in azul-layout and azul-dll `own_folder::NewFolder`.
 //! - `freed-port`: a listener that is bound to be asked for its port and is gone in the same expression,
 //!   `TcpListener::bind(..).unwrap().local_addr()`. The port belongs to whoever binds next. A closed port is
 //!   `azul_testroom::closed_address`, a port for a program that has to be told one comes from `azul_testroom::on_free_port`.
@@ -19,8 +20,9 @@ use azul_srcgate::{lex::Tok, locate, Located};
 
 use super::temp_dir_reads;
 
-/// The files that make the folders of all others.
-const HOMES: &[&str] = &["libs/testroom/src/lib.rs", "libs/storage/src/scratch.rs", "libs/storage/src/testing.rs"];
+/// The files that make the folders of all others. `own_folder.rs` is the one of azul-layout, which does not know azlin-storage: its
+/// `NewFolder` has a random name and the mode 0700.
+const HOMES: &[&str] = &["layout/src/own_folder.rs", "libs/testroom/src/lib.rs", "libs/storage/src/scratch.rs", "libs/storage/src/testing.rs"];
 
 const LEFT: &str = include_str!("scratch_left.txt");
 

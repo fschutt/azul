@@ -178,8 +178,8 @@ The subprocess path can persist its work to disk:
 | Env var             | Effect                                                      |
 |---------------------|-------------------------------------------------------------|
 | `AZ_LIFT_CACHE=1`   | opt **into** the on-disk object cache (off by default)      |
-| `AZ_LIFT_CACHE_DIR` | absolute path for both caches (default `$TMPDIR/az-lift-cache`) |
-| `AZ_NO_LIFT_CACHE=1`| disable the raw-IR cache entirely                           |
+| `AZ_LIFT_CACHE_DIR` | absolute path for both caches (default `azul-lift` in your cache folder, on Linux `~/.cache/azul-lift`). What lies there goes into the built page, so name a folder that only you can write to |
+| `AZ_NO_LIFT_CACHE=1`| disable both caches                                         |
 | `AZ_LIFT_CACHE_CLEAR=1` | clear the cache on startup                              |
 
 The cache is content-addressed by each function's (post-rewrite) machine

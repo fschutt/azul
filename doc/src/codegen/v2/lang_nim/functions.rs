@@ -5,7 +5,7 @@
 //! single Nim `proc` whose body is an `importc` pragma. The Nim proc name
 //! is the exact C symbol (`AzDom_addChild`); the `importc: "..."` string
 //! restates it so Nim's identifier style-insensitivity can never mangle
-//! the symbol the dynamic loader looks up. `dynlib: azulLib` dlopens the
+//! the symbol the dynamic loader looks up. `dynlib: azulLibrary()` dlopens the
 //! shared library at run time.
 //!
 //! This raw layer is what the shipped `hello-world.nim` (and the e2e
@@ -132,7 +132,7 @@ fn emit_external(
     // under style-insensitivity (see `ProcDedup`); the `importc` string
     // below always carries the true, unchanged C symbol.
     let proc_name = procs.unique_external(&func.c_name, &arg_types.join(","));
-    let pragma = format!("{{.importc: \"{}\", cdecl, dynlib: azulLib.}}", func.c_name);
+    let pragma = format!("{{.importc: \"{}\", cdecl, dynlib: azulLibrary().}}", func.c_name);
 
     match &func.return_type {
         Some(ret) if ret.trim() != "void" && ret.trim() != "()" => {

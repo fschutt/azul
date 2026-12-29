@@ -381,7 +381,8 @@ pub fn evaluate(store: &Store, rules: &[Rule], places: &Places, state: &AlertSta
     for rule in rules.iter().filter(|r| r.enabled) {
         let level = rule.severity.level();
         for (key, series) in rule.series(store) {
-            let pts = &series.raw;
+            // a point with a time in the future would count as the newest one for years
+            let pts = series.raw_until(now);
             let Some(newest) = pts.last().map(|p| p.t) else { continue };
             seen.insert(AlertId { rule: rule.id.clone(), key: key.clone() });
             if now.saturating_sub(newest) > STALE_AFTER {

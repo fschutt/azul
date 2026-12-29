@@ -104,7 +104,7 @@ const COMPOSED: &[(&str, &str, &str)] = &[
     ),
     (
         "iso/crates/azctl/src/ctl/backup.rs",
-        "load_sqlite",
+        "loaded",
         "the tables of an export, by name",
     ),
     (

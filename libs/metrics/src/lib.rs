@@ -26,7 +26,7 @@ pub mod store;
 pub mod tally;
 
 pub use limits::Limits;
-pub use model::{Key, Kind, Refusal, Sample, Time, Unit};
+pub use model::{AHEAD_MAX, Key, Kind, Refusal, Sample, Time, Unit};
 pub use query::{Agg, Answer, Filter, Query, Range};
 pub use retention::Retention;
 pub use store::{Bucket, Point, Series, Store};

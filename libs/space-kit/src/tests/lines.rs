@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     log::{
-        log_test::{forge, forge_as_of, forge_loose, key, put_line},
+        log_test::{call_gone, forge, forge_as_of, forge_loose, key, put_line, put_line_of_another_history},
         Line,
     },
     space::Moment,
@@ -368,7 +368,8 @@ fn a_device_that_only_writes_puts_back_what_it_wrote() {
     assert_eq!(texts(&again.log("web").unwrap().read(1, 10).unwrap()), ["one", "two", "three"]);
 }
 
-/// Nobody has the line any more. An owner lets the log go on without it, for everybody.
+/// A line is gone from the drive. An owner lets the log go on without it, for everybody, and the audit names it. The computer that wrote it still has it, and
+/// writes it once more.
 #[test]
 fn an_owner_lets_a_log_go_on_that_has_lost_a_line_for_good() {
     let dir = folder();
@@ -384,17 +385,40 @@ fn an_owner_lets_a_log_go_on_that_has_lost_a_line_for_good() {
     let log = space.log("web").unwrap();
     space.bucket.delete(&key(&log, 2)).unwrap();
     damaged(log.read(1, 10));
-    // Her computer is lost, and with it the only copy.
     denied(hers.log("web").unwrap().accept());
     assert_eq!(log.accept().unwrap(), 4);
     assert_eq!(texts(&log.read(1, 10).unwrap()), ["one", "three", "four"]);
     assert_eq!(log.append("five").unwrap(), 5);
-    // She has read the lost line. She goes on like the others, and puts nothing back.
-    assert_eq!(texts(&anna.space("books", false).unwrap().log("web").unwrap().read(1, 10).unwrap()), ["one", "three", "four", "five"]);
+    let audit = space.audit().unwrap();
+    assert!(audit.iter().any(|line| line.text == "let a log go on up to the line 4, without these lines: 2"), "{audit:?}");
     assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "three", "four", "five"]);
+    let all = ["one", "three", "four", "five", "two"];
+    for _ in 0..2 {
+        assert_eq!(texts(&anna.space("books", false).unwrap().log("web").unwrap().read(1, 10).unwrap()), all, "once, and not again");
+    }
     // Whatever comes to lie there later does not count, and stops nobody.
     space.bucket.put(&key(&log, 2), b"x").unwrap();
-    assert_eq!(texts(&fresh_named(&dir, &owner, "tablet").log("web").unwrap().read(1, 10).unwrap()), ["one", "three", "four", "five"]);
+    assert_eq!(texts(&fresh_named(&dir, &owner, "tablet").log("web").unwrap().read(1, 10).unwrap()), all);
+}
+
+/// A changed program of an owner says that a line is gone which lies there and which everybody has read. The audit names the line, and its writer says it again.
+#[test]
+fn a_line_that_an_owner_calls_gone_is_named_and_written_again() {
+    let dir = folder();
+    let (_, space, anna) = two(&dir);
+    let (mine, books) = (space.log("web").unwrap(), anna.space("books", false).unwrap());
+    let hers = books.log("web").unwrap();
+    mine.append("one").unwrap();
+    for text in ["two", "three"] {
+        hers.append(text).unwrap();
+    }
+    mine.append("four").unwrap();
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "two", "three", "four"]);
+    call_gone(&mine, (2, 3));
+    assert!(space.audit().unwrap().iter().any(|line| line.text == "let a log go on up to the line 4, without these lines: 2 to 3"));
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "four"]);
+    assert_eq!(texts(&hers.read(1, 10).unwrap()), ["one", "four", "two", "three"]);
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "four", "two", "three"]);
 }
 
 fn fresh_named(dir: &TempDir, owner: &Service, name: &'static str) -> Space {
@@ -429,4 +453,85 @@ fn whoever_signs_lines_that_do_not_follow_is_taken_out_and_the_log_goes_on() {
     log.append("three").unwrap();
     assert_eq!(texts(&log.read(1, 10).unwrap()), ["one", "two", "three"]);
     assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "two", "three"]);
+}
+
+/// Anna wrote a line in a history of the space that gave way to another one, and the key of then has the same number as a key of now. The line is not passed
+/// over: the log ends before it, and it is said whose line it is. When the key is there everybody reads the line. A line whose key never comes stops the
+/// others only as long as its writer writes here.
+#[test]
+fn a_line_whose_key_is_missing_is_not_taken_for_no_text() {
+    let dir = folder();
+    let (owner, space, anna) = two(&dir);
+    let mine = space.log("web").unwrap();
+    mine.append("one").unwrap();
+    let key = azul_storage::crypto::DriveKey::from_bytes([9; 32]);
+    put_line_of_another_history(&mine, &anna, &key, "by Anna");
+    let her_id = owner.members().unwrap().into_iter().find(|one| one.name == "anna").map(|one| one.id);
+    for log in [&mine, &fresh(&dir, &owner).log("web").unwrap()] {
+        assert!(matches!(log.read(1, 10), Err(DriveError::NotArrived { .. })));
+        assert_eq!(log.held_up_by().unwrap(), her_id);
+    }
+    // Her own computer has the key, and looks into the log.
+    anna.space("books", false).unwrap().share_stray(&key).unwrap();
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "by Anna"]);
+    assert_eq!(texts(&fresh_named(&dir, &owner, "tablet").log("web").unwrap().read(1, 10).unwrap()), ["one", "by Anna"]);
+    assert_eq!(mine.append("two").unwrap(), 3);
+    put_line_of_another_history(&mine, &anna, &azul_storage::crypto::DriveKey::from_bytes([8; 32]), "under a key of nobody");
+    assert!(mine.read(1, 10).is_err());
+    space.revoke("anna").unwrap();
+    let again = owner.space("books", false).unwrap();
+    assert_eq!(texts(&again.log("web").unwrap().read(1, 10).unwrap()), ["one", "by Anna", "two"]);
+}
+
+/// Anna and Ben are managers, and neither has a network. Anna puts Cleo out, Ben puts Dora out, and each computer makes a new key with the number 2 and writes
+/// a line under it. When the folders come together one of the two keys is given up. Nobody's line is lost with it.
+fn two_change_the_key_at_the_same_time(is_ben_first: bool) {
+    let dir = folder();
+    let (annas, bens) = (Computer::new(dir.path(), "Anna"), Computer::new(dir.path(), "Ben"));
+    let anna = annas.connect().unwrap();
+    let space = anna.space("books", true).unwrap();
+    drop(bens.join(&anna.invite_member("Ben").unwrap()).unwrap());
+    space.grant("Ben", Role::Manager).unwrap();
+    for name in ["Cleo", "Dora"] {
+        drop(Computer::new(dir.path(), name).join(&anna.invite_member(name).unwrap()).unwrap());
+        space.grant(name, Role::Editor).unwrap();
+    }
+    let logs = ["a", "b"];
+    let look = |computer: &Computer| {
+        let space = computer.connect().unwrap().space("books", false).unwrap();
+        logs.map(|log| space.log(log).and_then(|log| log.read(1, 9)).map(|lines| lines.into_iter().map(|line| line.text).collect::<Vec<_>>()))
+    };
+    for log in logs {
+        space.log(log).unwrap().append("one").unwrap();
+    }
+    assert!(look(&bens).iter().all(Result::is_ok));
+    let copy = TempDir::new("space-kit-copy");
+    copy_tree(dir.path(), copy.path());
+    let bens = bens.at_copy(copy.path());
+    let his = bens.connect().unwrap().space("books", false).unwrap();
+    his.revoke("Dora").unwrap();
+    his.log("b").unwrap().append("by Ben").unwrap();
+    space.revoke("Cleo").unwrap();
+    space.log("a").unwrap().append("by Anna").unwrap();
+
+    come_together(copy.path(), dir.path(), is_ben_first);
+    let computers = [annas.at_copy(dir.path()), bens.at_copy(dir.path())];
+    // Each of them looks some times, as programs do that are open. What waits for the other computer is an error until then.
+    for _ in 0..4 {
+        computers.iter().for_each(|computer| drop(look(computer)));
+    }
+    for (computer, name) in computers.iter().zip(["Anna", "Ben"]) {
+        let [a, b] = look(computer).map(|lines| lines.unwrap_or_else(|why| panic!("{name}, Ben first: {is_ben_first}: {why}")));
+        assert_eq!((a, b), (vec!["one".to_string(), "by Anna".into()], vec!["one".to_string(), "by Ben".into()]), "{name}, Ben first: {is_ben_first}");
+    }
+}
+
+#[test]
+fn a_line_under_a_key_that_was_given_up_is_not_lost() {
+    two_change_the_key_at_the_same_time(false);
+}
+
+#[test]
+fn a_line_under_a_key_that_was_given_up_is_not_lost_when_the_other_one_arrives_first() {
+    two_change_the_key_at_the_same_time(true);
 }

@@ -1,6 +1,6 @@
 # Places that scripts/ci/shell_gate.py finds and lets through: `files | rule | what the line begins with, or * | reason`.
 # A new script does not come in here: it gets its limit, or says why it needs none with `# shell: <reason>` beside the line.
-# A row that fits no place any more makes the gate red, so that the list ends when the last place is mended.
+# A row that fits no place any more makes the gate red, so that the list ends when the last place is fixed.
 .github/workflows/ci-command.yml | job-without-limit | ci_run | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
 .github/workflows/ci-report.yml | job-without-limit | report | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
 .github/workflows/rust.yml | job-without-limit | supply_chain_preflight, docs_lock, content_state_lint, feature_matrix_check, cross_compile_check, miri, test_heavy, ffi_safety_tests, icu_parity, c_compile_check, export_code_e2e, build_linux_packages, build_website_skeleton, release_gate, deploy_pages, publish_pages, verify_install_linux, verify_install_brew, verify_install_windows, supply_chain, unsafe_audit, clippy, fuzz_build, sanitizers, dep_tree, docs_pdf, publish_safety, crates-io, pypi_wheels, pypi, build_dll_linux, go, npm, rubygems, nuget, maven-central, aur, luarocks | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines

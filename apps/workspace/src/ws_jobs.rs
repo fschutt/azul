@@ -21,9 +21,9 @@ use azworkspace_core::{
     admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, Went, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
-    cloudflare::Endpoints,
+    cloudflare::{Endpoints, InTheWay},
     dns_path::{self, Applied, PathInput},
-    dns_records::{self, Expected, MailSpec, State},
+    dns_records::{self, Expected, MailMove, MailSpec, State},
     dns_writer::{Wanted, WriteReport},
     domain_connect::{self, ApplyRequest, Discovery, Route, Service, SignatureOrder},
     domain_facts::{self, Availability, DomainFacts, WaitStep},
@@ -79,14 +79,14 @@ pub(crate) enum WsJob {
     /// Check a key at the company that keeps the names (`company`: another one than Cloudflare): it works, and the
     /// domain is in its account. The key is in this job and nowhere else; the job prints no more than its name.
     CfCheck { domain: String, company: crate::ws_cloudflare::Company, token: crate::ws_cloudflare::KeyFrom, services: Services },
-    /// Write the lines at that company (`replace`: also the lines of the user's that are in the way).
-    CfWrite { domain: String, company: crate::ws_cloudflare::Company, token: crate::ws_cloudflare::KeyFrom, records: Vec<Expected>, replace: bool, services: Services },
+    /// Write the lines at that company.
+    CfWrite { domain: String, company: crate::ws_cloudflare::Company, token: crate::ws_cloudflare::KeyFrom, records: Vec<Expected>, in_the_way: InTheWay, services: Services },
     /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
     /// servers, each one by itself, a public resolver, or a server the user named), `ptr` the
     /// reverse name of the mail server to look at too.
     Look { domain: String, records: Vec<Expected>, source: CheckSource, ptr: Option<PtrSpec>, services: Services },
     /// Make the link that has the provider add the lines of `domain` (signed by the signing service).
-    ApplyLink { domain: String, discovery: Box<Discovery>, spec: MailSpec, services: Services },
+    ApplyLink { domain: String, discovery: Box<Discovery>, spec: MailSpec, mail: MailMove, services: Services },
     /// Take the key the user pasted into the key store of the device. The text is in this job and
     /// nowhere else; it is no file and never in the workspace file. `keyring`: the keyring of the
     /// services that made the job; `None` in a sample run, which keeps it in memory and touches no keyring.
@@ -159,7 +159,7 @@ pub(crate) enum WsJob {
     Mesh(Box<crate::ws_mesh::Job>),
     Fleet(Box<crate::ws_fleet::Job>),
     /// Work of "New site": the making of a site, a new password for its admin. A password is in this job and nowhere else.
-    NewSite(Box<crate::ws_newsite::Job>),
+    NewSite(Box<crate::ws_newsite::Work>),
     File(Box<crate::ws_openfile::Job>),
     /// The work of a press of the login screen: the key made or read, and proven. The key store is in it.
     Login(Box<crate::ws_login::Job>),
@@ -434,8 +434,14 @@ fn states_from(records: &[Expected], view: &AdvancedView) -> Vec<Expected> {
 /// The link that has the provider add the lines, signed. When that way is not there (no signing
 /// service, one that does not answer or refuses, a provider without our template, name servers of
 /// the user's own) the answer is the calm sentence of the lines to copy, never a failure.
-fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result<String, Words> {
+fn apply_link(found: &Discovery, spec: &MailSpec, mail: MailMove, services: &Services) -> Result<String, Words> {
     let variables = domain_connect::mail_variables(spec)?;
+    let dns = services.discovery_dns();
+    // the company's page replaces what is in the way without a question about the mail: what DNS says now decides which lines it gets
+    let mut lines = dns_records::mail_records(spec);
+    if mail == MailMove::NotYet {
+        dns_records::verify(dns.as_ref(), &mut lines);
+    }
     let settings = found.settings.as_ref().ok_or_else(|| Words::new("azworkspace-dc-no-sync"))?;
     let request = ApplyRequest {
         settings,
@@ -443,19 +449,18 @@ fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result
         zone: &found.zone,
         host: found.host.as_deref(),
         variables: &variables,
-        groups: None,
+        groups: domain_connect::mail_groups(&lines, mail),
         state: None,
         order: SignatureOrder::default(),
     };
     let server_ips: Vec<String> = spec.server_ip.iter().cloned().collect();
-    let dns = services.discovery_dns();
     let input = PathInput {
         discovery: found,
         can_sign: false,
         // the page offers the link only where the app cannot write the lines itself
         cloudflare_token: false,
         own_servers: dns_path::own_servers(dns.as_ref(), &found.zone, &found.name_servers, &server_ips),
-        lines: dns_records::mail_records(spec).len(),
+        lines: lines.len(),
     };
     match dns_path::apply_or_rows(&input, &request, services.signer.as_deref()) {
         Applied::Link { url, .. } => Ok(url),
@@ -681,9 +686,9 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = token.clone().read(services.keyring.as_ref(), &domain).and_then(|key| crate::ws_cloudflare::check(services.http.as_ref(), limits, &domain, company, key));
             WsResult::CfChecked { domain, company, key: token, result }
         }
-        WsJob::CfWrite { domain, company, token, records, replace, services } => {
+        WsJob::CfWrite { domain, company, token, records, in_the_way, services } => {
             let wanted = Wanted { zone: domain.clone(), records, template: None };
-            let result = crate::ws_cloudflare::write_from(services.http.as_ref(), services.keyring.as_ref(), limits, &wanted, company, token, replace);
+            let result = crate::ws_cloudflare::write_from(services.http.as_ref(), services.keyring.as_ref(), limits, &wanted, company, token, in_the_way);
             WsResult::CfWritten { domain, company, result }
         }
         WsJob::Look { domain, records, source, ptr, services } => {
@@ -694,8 +699,8 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let records = states_from(&records, &view);
             WsResult::Looked { domain, records, view: Box::new(view), at }
         }
-        WsJob::ApplyLink { domain, discovery, spec, services } => {
-            let result = apply_link(&discovery, &spec, &services);
+        WsJob::ApplyLink { domain, discovery, spec, mail, services } => {
+            let result = apply_link(&discovery, &spec, mail, &services);
             WsResult::ApplyLink { domain, result }
         }
         WsJob::KeepShare { name, part, keyring } => {
@@ -795,7 +800,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
         WsJob::Pages(job) => WsResult::Pages(Box::new(crate::ws_deploy::run(*job))),
-        WsJob::NewSite(job) => WsResult::NewSite(Box::new(crate::ws_newsite::run(*job, &mut |said| emit(WsResult::NewSite(Box::new(said)))))),
+        WsJob::NewSite(job) => WsResult::NewSite(Box::new(crate::ws_newsite::run_in_turn(*job, crate::ws_accounts::TURN, &mut |said| emit(WsResult::NewSite(Box::new(said)))))),
         WsJob::File(job) => WsResult::File(Box::new(crate::ws_openfile::run(*job, &mut |said| emit(WsResult::File(Box::new(said)))))),
         WsJob::Fleet(job) => WsResult::Fleet(Box::new(crate::ws_fleet::run(*job, &mut |said| emit(WsResult::Fleet(Box::new(said)))))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),

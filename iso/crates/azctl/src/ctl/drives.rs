@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use azlin_proto::args;
+use azlin_proto::control::Block;
 use azlin_proto::creds::Perms;
 use azlin_proto::hrana::Row;
 use azlin_proto::s3req::{parse_list_v2, xml_all, S3Client};
@@ -20,6 +21,7 @@ use serde_json::json;
 use super::config;
 use super::control::Ctl;
 use super::out::{self, Action};
+use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 use super::testing;
 use azinit::util::now;
@@ -198,16 +200,20 @@ pub struct DriveFacts {
     pub bucket_deleted_at: Option<i64>,
 }
 
-const FACTS_SQL: &str = "select d.*, b.block_id as bucket_block, b.deleted_at as bucket_deleted_at, k.endpoint as block_endpoint from drives d left join buckets b on b.name = d.bucket left join blocks k on k.id = coalesce(b.block_id, d.block_id) where d.id = ? and d.deleted_at is null";
+const FACTS_SQL: &str = "select d.*, b.block_id as bucket_block, b.deleted_at as bucket_deleted_at from drives d left join buckets b on b.name = d.bucket where d.id = ? and d.deleted_at is null";
 
-fn facts_of(r: Row<'_>) -> DriveFacts {
+/// The block that holds the drive: its bucket's, else the one its record names.
+fn block_of(r: Row<'_>) -> i64 {
+    r.opt_i64("bucket_block")
+        .unwrap_or_else(|| r.i64("block_id"))
+}
+
+fn facts_of(r: Row<'_>, block: &Signed<Block>) -> DriveFacts {
     DriveFacts {
         id: r.str("id"),
         bucket: r.str("bucket"),
-        block_id: r
-            .opt_i64("bucket_block")
-            .unwrap_or_else(|| r.i64("block_id")),
-        endpoint: r.str("block_endpoint"),
+        block_id: block.id,
+        endpoint: block.endpoint.clone(),
         status: r.str("status"),
         ban_reason: r.opt_str("ban_reason"),
         ban_until: r.opt_i64("ban_until"),
@@ -217,9 +223,12 @@ fn facts_of(r: Row<'_>) -> DriveFacts {
 
 async fn facts(ctl: &Ctl, drive: &str) -> anyhow::Result<DriveFacts> {
     let rows = ctl.client.query(FACTS_SQL, args![drive]).await?;
-    rows.first()
-        .map(facts_of)
-        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no drive {drive}")))
+    let r = rows
+        .first()
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no drive {drive}")))?;
+    // the requests that carry our signature go to the endpoint of a block of ours
+    let block = ctl.block_by_id(block_of(r)).await?;
+    Ok(facts_of(r, &block))
 }
 
 /// An S3 client of the drive's bucket with an operator's credential (`perms`), issued now.

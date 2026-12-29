@@ -94,17 +94,22 @@ pub mod rebalance;
 pub mod release;
 pub mod relkey;
 pub mod relvault;
+pub mod rescue;
 pub mod schema;
+pub mod sealed_to;
 pub mod secrets;
+pub mod seen;
 pub mod servers;
 pub mod settlement;
 pub mod setup;
+pub mod signed;
 pub mod sites;
 pub mod speed;
 // the whole local stack from one call (`dev stack`, the GUI's Local stack card)
 pub mod stack;
 // the local environment's state folder, found or reported missing, and removed only through a proof
 pub mod statedir;
+pub mod strangers;
 // what a destructive command acts on, in words a person reads (the action document's `targets`)
 pub mod target;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
@@ -833,6 +838,14 @@ pub enum SecretsCmd {
     /// it could read stays readable by it (the repo's history, the exports already made).
     RemoveRecipient {
         pubkey: String,
+    },
+    /// The computers that open the secrets repo, by fingerprint, and whether their list counts here.
+    Recipients,
+    /// Seal files for the list of the repo from now on: for a list that another computer of yours
+    /// changed. Compare its fingerprint with the one that `azctl secrets recipients` shows there.
+    AcceptRecipients {
+        /// The fingerprint of the list.
+        fingerprint: String,
     },
     /// The presence and age of every secret ctl rotates or renews (never a value).
     Status,
@@ -1646,6 +1659,10 @@ pub enum BackupCmd {
         /// Restore even when the target holds rows.
         #[arg(long)]
         force: bool,
+        /// The short name of the key that signed the backup, when another computer or a server made
+        /// it. The refusal without it names the key.
+        #[arg(long, value_name = "KEY")]
+        maker: Option<String>,
     },
 }
 
@@ -3302,6 +3319,18 @@ pub enum NodeCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The rows of servers and clusters in the control database that azctl leaves out, because somebody
+    /// else wrote them or put them back; and the servers and clusters whose rows are gone.
+    Strangers {
+        /// Delete the rows that somebody else wrote. No server is cancelled or erased.
+        #[arg(long, conflicts_with = "take_back")]
+        remove: bool,
+        /// Take the rows as they are now: for a control database that you set back yourself.
+        #[arg(long)]
+        take_back: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// A reset at the node's provider, by node name (software, `--hard` for hardware).
     Reset {
         node: String,
@@ -3890,7 +3919,7 @@ pub enum BuildCmd {
 #[derive(serde::Serialize)]
 struct NodeListRow {
     #[serde(flatten)]
-    node: azlin_proto::control::Node,
+    node: signed::Signed<azlin_proto::control::Node>,
     release: Option<String>,
     ready: bool,
     reported_at: Option<i64>,
@@ -4288,7 +4317,7 @@ fn key_rights(perms: &str, prefix: Option<&str>) -> anyhow::Result<azlin_proto::
 async fn key_to_host(
     ctl: &Ctl,
     bucket: &azlin_proto::control::Bucket,
-    block: &azlin_proto::control::Block,
+    block: &signed::Signed<azlin_proto::control::Block>,
     rights: &azlin_proto::creds::KeyRights,
     key: control::NewKey,
     place: &backup_host::Place,
@@ -4487,7 +4516,7 @@ pub(crate) async fn node_add_written(
     ctl: &Ctl,
     n: NodeAdd<'_>,
     path: &std::path::Path,
-) -> anyhow::Result<azlin_proto::control::Node> {
+) -> anyhow::Result<signed::Signed<azlin_proto::control::Node>> {
     let b = ctl.block_by_name(n.block).await?;
     let key = ctl.block_key(n.block)?;
     let (node, toml) = ctl
@@ -5051,6 +5080,19 @@ async fn run(
                         json!({"node": node, "site": site, "profile": profile, "datacenter": datacenter}),
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                NodeCmd::Strangers {
+                    remove,
+                    take_back,
+                    dry_run,
+                } => {
+                    let step = match (remove, take_back) {
+                        (true, _) => strangers::Step::Remove,
+                        (false, true) => strangers::Step::TakeBack,
+                        (false, false) => strangers::Step::List,
+                    };
+                    let answer = strangers::run(&ctl, step, dry_run, yes).await?;
+                    out::emit(&answer, strangers::Answer::text)?;
                 }
                 NodeCmd::SyncDatacenters { dry_run } => {
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
@@ -6272,6 +6314,15 @@ async fn run(
                     let d = secrets::list_doc(&cfg)?;
                     out::emit(&d, secrets::list_text)?;
                 }
+                SecretsCmd::Recipients => {
+                    let list = sealed_to::show(&secrets::repo(&cfg, true)?)?;
+                    out::emit(&list, sealed_to::Answer::text)?;
+                }
+                SecretsCmd::AcceptRecipients { fingerprint } => {
+                    let repo = secrets::repo(&cfg, true)?;
+                    sealed_to::accept(&repo, &fingerprint)?;
+                    out::emit(&sealed_to::show(&repo)?, sealed_to::Answer::text)?;
+                }
                 SecretsCmd::Status => {
                     let d = secrets::status_doc(&cfg, &e).await?;
                     out::emit(&d, secrets::status_text)?;
@@ -6408,7 +6459,7 @@ async fn run(
             match cmd {
                 LbCmd::Sync { dry_run } => {
                     if providers::needs_plan_or_yes(out::json(), dry_run, yes) {
-                        let q = "lb sync changes Cloudflare and asks before each delete";
+                        let q = "lb sync changes the records at Cloudflare: see its plan first (--dry-run)";
                         return Err(out::needs_confirmation(q));
                     }
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
@@ -6514,7 +6565,7 @@ async fn run(
                     }
                     FailoverCmd::Enable { dry_run } => {
                         live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                        let a = failover::enable(&cfg, &e, &ctl, dry_run).await?;
+                        let a = failover::enable(&cfg, &e, &ctl, dry_run, yes).await?;
                         out::emit(&a, |a| {
                             action_text(a, |a| {
                                 format!(
@@ -7093,7 +7144,10 @@ async fn run(
                                 (false, true) => "disk",
                                 _ => return Err(out::err(out::USAGE, "one of --iso or --disk")),
                             };
-                            let path = image::media(&ctl, &image_slug, &version, what).await?;
+                            let image =
+                                image::checked(&ctl, &image_slug, &version, image::Wanted::File)
+                                    .await?;
+                            let path = image::media(&ctl, &image, what).await?;
                             let text = format!("{}\n", path.display());
                             out::emit(
                                 &json!({ "image_slug": image_slug, "version": version, "media": what, "path": path }),
@@ -7554,7 +7608,7 @@ async fn run(
                 BackupCmd::Drill { from } => {
                     let data = std::fs::read(&from)
                         .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;
-                    let ex = backup::decode(&secrets::decrypt(&data)?)?;
+                    let ex = backup::open(&secrets::decrypt(&data)?)?;
                     let rep = backup::drill(&ex)?;
                     out::emit(&rep, |r| {
                         let mut s = format!(
@@ -7582,13 +7636,15 @@ async fn run(
                     from,
                     into_env,
                     force,
+                    maker,
                 } => {
                     let into_env = checked_env(into_env)?;
                     // asked in live; the audit row comes after the restore (X-DELTA-OPS-CMD-7)
                     command_spec::ask_live_for(&into_env, yes)?;
                     let data = std::fs::read(&from)
                         .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;
-                    let ex = backup::decode(&secrets::decrypt(&data)?)?;
+                    let ex =
+                        backup::open(&secrets::decrypt(&data)?)?.for_restore(maker.as_deref())?;
                     // a new, empty database is what a disaster restore goes into: it has no tables
                     // yet, which the plain gate would refuse
                     let ctl = ctl_for_apply(&cfg, &into_env).await?;

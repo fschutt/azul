@@ -110,7 +110,7 @@ pub fn config_from_report_address(address: &str) -> Option<CrashMailConfig> {
 
 /// Registers the support mailbox crash reports go to — AND arms the
 /// reinvoke-reporter flow: from now on a panic in a process with NO OTLP
-/// endpoint writes its dump to a temp file and respawns this executable
+/// endpoint leaves its dump in the queue and respawns this executable
 /// with [`super::CRASH_DUMP_ENV`] pointing at it. The reinvoked process
 /// (`AzApp::run` checks the env var first) shows the dump and offers to
 /// mail it. With an endpoint configured nothing respawns — the automatic

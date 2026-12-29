@@ -405,19 +405,103 @@ fn with_what_is_there(wanted: &str, found: &[String]) -> Option<String> {
     if missing.is_empty() || !lets_somebody_send(one) {
         return None;
     }
-    let mut terms: Vec<&str> = one.split_whitespace().collect();
-    // in front of what says how everybody else is judged: nothing behind it is read
-    let end = |term: &&str| term.trim_start_matches(['+', '~', '-', '?']).eq_ignore_ascii_case("all") || term.to_ascii_lowercase().starts_with("redirect=");
-    let at = terms.iter().position(end).unwrap_or(terms.len());
+    Some(spf_with(one, missing))
+}
+
+/// Whether a term of an SPF line says how everybody who is not named before it is judged. No term behind it is read.
+fn judges_the_rest(term: &str) -> bool {
+    term.trim_start_matches(['+', '~', '-', '?']).eq_ignore_ascii_case("all") || term.to_ascii_lowercase().starts_with("redirect=")
+}
+
+/// The SPF line `line` with the terms `missing` put in.
+fn spf_with(line: &str, missing: Vec<&str>) -> String {
+    let mut terms: Vec<&str> = line.split_whitespace().collect();
+    let at = terms.iter().position(|term| judges_the_rest(term)).unwrap_or(terms.len());
     terms.splice(at..at, missing);
-    Some(terms.join(" "))
+    terms.join(" ")
+}
+
+/// The one SPF line that is there, with what it lacks of the wanted one put in: for the day the mail moves, when our server begins to send beside
+/// everybody who sends already. `None` when there is no such line, or several, or one that lets nobody send.
+pub(crate) fn spf_beside(wanted: &str, found: &[String]) -> Option<String> {
+    let lines = txt_starting(found, "v=spf1");
+    let [one] = lines.as_slice() else { return None };
+    if !lets_somebody_send(one) {
+        return None;
+    }
+    let has = |wanted: &str| one.split_whitespace().any(|term| term.trim_start_matches('+').eq_ignore_ascii_case(wanted));
+    let missing = wanted.split_whitespace().skip(1).filter(|term| !judges_the_rest(term) && !has(term)).collect();
+    Some(spf_with(one, missing))
+}
+
+/// Where the mail of a domain arrives today, as the last look at its lines says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MailToday {
+    /// DNS was not asked, or gave no answer.
+    NotKnown,
+    /// Nobody takes mail for the domain.
+    Nowhere,
+    /// At the server of the plan.
+    Here,
+    /// At somebody else: what stands in DNS now (`1 aspmx.l.google.com`).
+    Elsewhere(String),
+}
+
+/// Reads [`MailToday`] from the states of `records`.
+#[must_use]
+pub fn mail_today(records: &[Expected]) -> MailToday {
+    let Some(exchanger) = records.iter().find(|record| record.role == Role::MailExchanger) else { return MailToday::NotKnown };
+    match &exchanger.state {
+        State::Waiting | State::CouldNotAsk => MailToday::NotKnown,
+        State::Missing => MailToday::Nowhere,
+        State::Wrong(found) => MailToday::Elsewhere(found.clone()),
+        // the name of our mail host is in use already, at the machine of somebody else
+        State::Found => records
+            .iter()
+            .find_map(|record| match (&record.state, record.role) {
+                (State::Wrong(found), Role::Address) => Some(MailToday::Elsewhere(found.clone())),
+                _ => None,
+            })
+            .unwrap_or(MailToday::Here),
+    }
+}
+
+/// The host that [`MailToday::Elsewhere`] names first: `aspmx.l.google.com` of `1 aspmx.l.google.com, 5 alt1.aspmx.l.google.com`.
+#[must_use]
+pub fn first_host(found: &str) -> &str {
+    found.split(',').next().and_then(|one| one.split_whitespace().last()).unwrap_or(found).trim_end_matches('.')
+}
+
+/// Whether the lines of a domain may take the mail away from where it arrives today. New mail goes to our server from the change of these
+/// lines on, and there it needs a mailbox: so this is the last step, and a person says when.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MailMove {
+    /// The mail stays where it is.
+    #[default]
+    NotYet,
+    /// A person said so.
+    Now,
+}
+
+/// Whether a line of `role` changes nothing for a mail server of somebody else. The others move the mail, or say who may send for the domain:
+/// a new SPF or DMARC line would have the mail of the old provider refused, and the names for mail programs would send them to our server.
+pub(crate) const fn leaves_the_mail(role: Role) -> bool {
+    match role {
+        Role::Address | Role::Dkim | Role::TlsReport => true,
+        Role::MailExchanger | Role::Spf | Role::Dmarc | Role::Alias | Role::Service => false,
+    }
 }
 
 /// The lines as a person copies them and as they are written: the planned ones, but an SPF line that is there already is completed and not
-/// replaced. Made anew of each look, so a sender that the person took out of the line is not wanted for good.
+/// replaced. Made anew of each look, so a sender that the person took out of the line is not wanted for good. While the mail arrives at
+/// somebody else, the lines that would move it are left out until a person says so.
 #[must_use]
-pub fn to_have(records: &[Expected]) -> Vec<Expected> {
+pub fn to_have(records: &[Expected], mail: MailMove) -> Vec<Expected> {
     let mut lines = records.to_vec();
+    match (mail_today(records), mail) {
+        (MailToday::Elsewhere(_), MailMove::NotYet) => lines.retain(|line| leaves_the_mail(line.role) && !(line.role == Role::Address && matches!(line.state, State::Wrong(_)))),
+        (MailToday::Elsewhere(_), MailMove::Now) | (MailToday::NotKnown | MailToday::Nowhere | MailToday::Here, _) => {}
+    }
     for line in lines.iter_mut().filter(|line| line.role == Role::Spf) {
         if let State::Wrong(found) = &line.state {
             if let Some(whole) = with_what_is_there(&line.value, std::slice::from_ref(found)) {
@@ -578,6 +662,12 @@ pub fn counts(records: &[Expected]) -> Counts {
 pub fn required_ready(records: &[Expected]) -> bool {
     let c = counts(records);
     c.required_total > 0 && c.required_found == c.required_total
+}
+
+/// Whether the certificate of the mail host can be asked for: its name points to our server. No other line counts for that.
+#[must_use]
+pub fn host_ready(records: &[Expected]) -> bool {
+    !records.is_empty() && records.iter().filter(|record| record.role == Role::Address).all(|record| record.state == State::Found)
 }
 
 /// One line of the checklist for a provider that cannot add records itself.

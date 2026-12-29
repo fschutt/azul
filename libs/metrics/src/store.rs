@@ -8,12 +8,16 @@
 //! What a bucket keeps: the mean, the smallest, the biggest and the last value, and how many points
 //! it holds. A gauge is read by its mean (or its extremes), a counter by its last value, a state by
 //! its biggest value (the worst).
+//!
+//! The age of a point is judged by our own clock ([`Store::set_clock`]) and by the other points of the same series. A server whose clock is
+//! wrong therefore changes its own series only. Example: `web-1` sends a point of the year 2100. The points of `web-2` keep their tiers, and its
+//! alarms go on.
 
 use std::collections::BTreeMap;
 
 use crate::{
     limits::Limits,
-    model::{Key, Kind, Refusal, Time},
+    model::{Key, Kind, Refusal, Time, AHEAD_MAX},
     retention::Retention,
 };
 
@@ -127,16 +131,25 @@ impl Series {
         self.raw.len() + self.mid.len() + self.long.len()
     }
 
-    /// The newest point's time.
+    /// The raw points up to `now`. A point that is later by more than [`AHEAD_MAX`] has a wrong time and is left out.
     #[must_use]
-    pub fn newest(&self) -> Option<Time> {
-        self.raw.last().map(|p| p.t).or_else(|| self.mid.last().map(|b| b.last_t)).or_else(|| self.long.last().map(|b| b.last_t))
+    pub fn raw_until(&self, now: Time) -> &[Point] {
+        let end = now.saturating_add(AHEAD_MAX);
+        &self.raw[..self.raw.partition_point(|p| p.t <= end)]
     }
 
-    /// The newest value.
+    /// The newest value and its time, as far as it is not later than `now` (see [`Series::raw_until`]).
     #[must_use]
-    pub fn latest(&self) -> Option<f64> {
-        self.raw.last().map(|p| p.v).or_else(|| self.mid.last().map(|b| b.last)).or_else(|| self.long.last().map(|b| b.last))
+    pub fn last_until(&self, now: Time) -> Option<Point> {
+        let end = now.saturating_add(AHEAD_MAX);
+        let of = |list: &[Bucket]| list.iter().rev().find(|b| b.last_t <= end).map(|b| Point { t: b.last_t, v: b.last });
+        self.raw_until(now).last().copied().or_else(|| of(&self.mid)).or_else(|| of(&self.long))
+    }
+
+    /// The newest time in any of the three tiers, 0 for an empty series.
+    fn high(&self) -> Time {
+        let of = |list: &[Bucket]| list.last().map_or(0, |b| b.last_t);
+        self.raw.last().map_or(0, |p| p.t).max(of(&self.mid)).max(of(&self.long))
     }
 }
 
@@ -167,15 +180,15 @@ pub struct Store {
     pub limits: Limits,
     pub retention: Retention,
     series: BTreeMap<Key, Series>,
-    /// The newest time any point had: the cuts are counted back from it.
-    high: Time,
+    /// What our own clock said last ([`Store::set_clock`]), and [`Time::MAX`] as long as nobody told the store.
+    clock: Time,
 }
 
 impl Store {
     /// An empty store.
     #[must_use]
     pub fn new(limits: Limits, retention: Retention) -> Store {
-        Store { limits, retention, series: BTreeMap::new(), high: 0 }
+        Store { limits, retention, series: BTreeMap::new(), clock: Time::MAX }
     }
 
     /// An empty store with the default caps and tiers.
@@ -196,10 +209,16 @@ impl Store {
         self.series.is_empty()
     }
 
-    /// The newest time any point had (0 for an empty store).
+    /// The time of the newest point of all series, as far as it is not later than `now` (0 for an empty store).
     #[must_use]
-    pub fn high(&self) -> Time {
-        self.high
+    pub fn newest(&self, now: Time) -> Time {
+        self.series.values().filter_map(|s| s.last_until(now)).map(|p| p.t).max().unwrap_or(0)
+    }
+
+    /// Tells the store what our own clock says. [`Store::push`] then counts the age of a point back from `now` at the latest, also when the
+    /// series already holds a point of a later time.
+    pub fn set_clock(&mut self, now: Time) {
+        self.clock = now;
     }
 
     /// Every series with its key, in key order.
@@ -232,7 +251,7 @@ impl Store {
     }
 
     /// Adds a point. The time is cut down to the minute. A point older than the raw tier goes into
-    /// the bucket it belongs to.
+    /// the bucket it belongs to. Its age is counted back from the newest point of the same series.
     ///
     /// # Errors
     ///
@@ -243,10 +262,10 @@ impl Store {
         }
         let retention = self.retention;
         let t = t - t % retention.raw_step.max(1);
-        let high = self.high.max(t);
-        self.high = high;
+        let latest = self.clock.saturating_add(AHEAD_MAX);
         let series = self.entry(key, kind)?;
         series.kind = kind;
+        let high = series.high().max(t).min(latest);
         let raw_cut = retention.raw_cut(high);
         if t >= raw_cut {
             match series.raw.binary_search_by_key(&t, |p| p.t) {
@@ -274,7 +293,6 @@ impl Store {
         if ![bucket.mean, bucket.min, bucket.max, bucket.last].iter().all(|v| v.is_finite()) {
             return Err(Refusal::NotFinite);
         }
-        self.high = self.high.max(bucket.last_t);
         let series = self.entry(key, kind)?;
         series.kind = kind;
         match tier {
@@ -287,17 +305,17 @@ impl Store {
     /// Whether [`Store::compact`] would change anything at `now`.
     #[must_use]
     pub fn needs_compaction(&self, now: Time) -> bool {
-        let high = self.high.max(now);
-        let (raw_cut, mid_cut, long_cut) = (self.retention.raw_cut(high), self.retention.mid_cut(high), self.retention.long_cut(high));
+        let (raw_cut, mid_cut, long_cut) = (self.retention.raw_cut(now), self.retention.mid_cut(now), self.retention.long_cut(now));
         self.series.values().any(|s| s.raw.first().is_some_and(|p| p.t < raw_cut) || s.mid.first().is_some_and(|b| b.t < mid_cut) || s.long.first().is_some_and(|b| b.t < long_cut))
     }
 
     /// Folds what is older than its tier into the tier above, and drops what is older than the
-    /// last tier. A series that has nothing left is removed.
+    /// last tier. A series that has nothing left is removed. The age is counted back from `now`, our own clock, so a point with a wrong time
+    /// deletes nothing.
     pub fn compact(&mut self, now: Time) {
         let retention = self.retention;
-        let high = self.high.max(now);
-        let (raw_cut, mid_cut, long_cut) = (retention.raw_cut(high), retention.mid_cut(high), retention.long_cut(high));
+        self.clock = now;
+        let (raw_cut, mid_cut, long_cut) = (retention.raw_cut(now), retention.mid_cut(now), retention.long_cut(now));
         for series in self.series.values_mut() {
             let split = series.raw.partition_point(|p| p.t < raw_cut);
             let folded: Vec<Point> = series.raw.drain(..split).collect();

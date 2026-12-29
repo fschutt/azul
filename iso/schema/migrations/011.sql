@@ -1,0 +1,2 @@
+-- 011: whether a drive ever had a recovery key, schema version 11: nothing for this step to run beyond the schema files' additive apply. drives.had_recovery_key
+-- comes from `MIGRATIONS` and from the additive apply over accounts.sql. A drive from before says 0; signing the rows again sets it for each drive that has a key.

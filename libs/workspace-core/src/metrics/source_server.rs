@@ -15,7 +15,7 @@ use std::{sync::Arc, time::{Duration, Instant}};
 use azlin_metrics::{
     dump::{ingest, Ingest},
     host::{self, Options},
-    Kind, Store, Time,
+    Kind, Store, Time, AHEAD_MAX,
 };
 
 use crate::{
@@ -149,6 +149,8 @@ pub enum Sampler {
     None,
     /// The newest look is older than ten minutes: the timer stopped.
     Stale,
+    /// The times of the timer are later than our own clock, and none is recent.
+    ClockAhead,
     /// Alive.
     Ok,
 }
@@ -185,6 +187,7 @@ pub fn sampler_gap(server: &str, state: Sampler) -> Option<Gap> {
         Sampler::Old => "azworkspace-gap-sampler-old",
         Sampler::None => "azworkspace-gap-sampler-none",
         Sampler::Stale => "azworkspace-gap-sampler-stale",
+        Sampler::ClockAhead => "azworkspace-gap-sampler-clock",
     };
     Some(Gap::not_available(Part::Servers, &format!("server:{server}"), "history", Words::new(key)))
 }
@@ -192,14 +195,19 @@ pub fn sampler_gap(server: &str, state: Sampler) -> Option<Gap> {
 /// How long the install of the timer may take.
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Asks the server whether its timer is alive.
+/// Asks the server whether its timer is alive. The server judges that by its own clock. When it says that its newest look is later than `now`,
+/// our own clock, the answer is [`Sampler::ClockAhead`].
 ///
 /// # Errors
 ///
 /// The server could not be reached.
-pub fn check(ssh: &dyn SshTransport, target: &Target) -> Outcome<Sampler> {
+pub fn check(ssh: &dyn SshTransport, target: &Target, now: Time) -> Outcome<Sampler> {
     let output = ssh.run(target, &check_script(), LOOK_TIMEOUT)?;
-    Ok(parse_check(&output.stdout))
+    let newest = output.stdout.lines().find_map(|line| line.trim().strip_prefix("NEWEST=")?.parse::<Time>().ok());
+    Ok(match newest {
+        Some(newest) if newest > now.saturating_add(AHEAD_MAX) => Sampler::ClockAhead,
+        Some(_) | None => parse_check(&output.stdout),
+    })
 }
 
 /// Puts the history timer on the server ([`install_script`]).
@@ -224,6 +232,8 @@ pub struct Backfill {
     /// Lines read in all, across the pages.
     pub lines: usize,
     pub skipped: usize,
+    /// Of the skipped lines, those with a time later than our own clock.
+    pub ahead: usize,
     /// The newest time that was read (0 when nothing was).
     pub newest: Time,
     /// The server has no timer (or an old program): there was nothing to read.
@@ -244,12 +254,12 @@ pub struct Fetched {
 }
 
 /// Asks the server for what its timer wrote since `since` (seconds since 1970). A long history
-/// comes in pages: each page starts at the newest time of the one before.
+/// comes in pages: each page starts at the newest time of the one before. `now` is our own clock.
 ///
 /// # Errors
 ///
 /// The server could not be reached.
-pub fn fetch(ssh: &dyn SshTransport, target: &Target, server: &str, since: Time) -> Outcome<Fetched> {
+pub fn fetch(ssh: &dyn SshTransport, target: &Target, server: &str, since: Time, now: Time) -> Outcome<Fetched> {
     let mut fetched = Fetched::default();
     let mut from = since;
     // the pages are read once to find where the next one starts; the text is kept for `absorb`
@@ -260,7 +270,7 @@ pub fn fetch(ssh: &dyn SshTransport, target: &Target, server: &str, since: Time)
             fetched.sampler = Some(parse_check(&output.stdout));
             return Ok(fetched);
         }
-        let got: Ingest = ingest(&mut scratch, &output.stdout, &[("server", server)]);
+        let got: Ingest = ingest(&mut scratch, &output.stdout, &[("server", server)], now);
         fetched.pages.push(output.stdout);
         if !got.truncated || got.newest <= from {
             break;
@@ -270,13 +280,14 @@ pub fn fetch(ssh: &dyn SshTransport, target: &Target, server: &str, since: Time)
     Ok(fetched)
 }
 
-/// Puts what [`fetch`] found into `store`, every series with the label `server`.
-pub fn absorb(store: &mut Store, server: &str, fetched: &Fetched) -> Backfill {
+/// Puts what [`fetch`] found into `store`, every series with the label `server`. `now` is our own clock: a line with a later time is left out.
+pub fn absorb(store: &mut Store, server: &str, fetched: &Fetched, now: Time) -> Backfill {
     let mut report = Backfill { sampler: fetched.sampler, ..Backfill::default() };
     for page in &fetched.pages {
-        let got: Ingest = ingest(store, page, &[("server", server)]);
+        let got: Ingest = ingest(store, page, &[("server", server)], now);
         report.lines += got.points + got.buckets;
         report.skipped += got.skipped;
+        report.ahead += got.ahead;
         report.newest = report.newest.max(got.newest);
     }
     report
@@ -287,7 +298,7 @@ pub fn absorb(store: &mut Store, server: &str, fetched: &Fetched) -> Backfill {
 /// # Errors
 ///
 /// The server could not be reached.
-pub fn backfill(ssh: &dyn SshTransport, target: &Target, server: &str, store: &mut Store, since: Time) -> Outcome<Backfill> {
-    let fetched = fetch(ssh, target, server, since)?;
-    Ok(absorb(store, server, &fetched))
+pub fn backfill(ssh: &dyn SshTransport, target: &Target, server: &str, store: &mut Store, since: Time, now: Time) -> Outcome<Backfill> {
+    let fetched = fetch(ssh, target, server, since, now)?;
+    Ok(absorb(store, server, &fetched, now))
 }
