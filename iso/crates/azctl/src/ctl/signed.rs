@@ -12,13 +12,12 @@
 //! compile.
 //!
 //! Which keys count is asked of the keychain ([`Ctl::pins`]), never of the database: an emptied
-//! table `master_generations` changes nothing about which rows count.
+//! table `master_generations` changes nothing about which rows count. Which rows are old is asked of
+//! this computer's memory ([`super::seen`]): the row of a server that was replaced stays out when
+//! somebody puts it back.
 //!
 //! `signed_tests.rs` holds the gate: a statement elsewhere in azctl that reads these tables fails
 //! there with its file and its line.
-
-use std::collections::BTreeSet;
-use std::sync::Mutex;
 
 use azlin_proto::args;
 use azlin_proto::control::rows::{row_block, row_node, row_sig};
@@ -36,19 +35,31 @@ use super::out;
 /// A row of the control database that carries a signature of this keychain's token master, or of the
 /// next one of a rotation that was cut off.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signed<T>(T);
+pub struct Signed<T> {
+    row: T,
+    /// The version its signature covers; 0 for a cluster, whose row has none.
+    version: i64,
+}
+
+impl<T> Signed<T> {
+    /// The version its signature covers.
+    #[must_use]
+    pub fn version(&self) -> i64 {
+        self.version
+    }
+}
 
 impl<T> std::ops::Deref for Signed<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
-        &self.0
+        &self.row
     }
 }
 
 impl<T: serde::Serialize> serde::Serialize for Signed<T> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(s)
+        self.row.serialize(s)
     }
 }
 
@@ -56,7 +67,7 @@ impl<T: serde::Serialize> serde::Serialize for Signed<T> {
 impl<T> Signed<T> {
     /// `row` as if its signature had been checked, for a test that has no database.
     pub(crate) fn for_test(row: T) -> Signed<T> {
-        Signed(row)
+        Signed { row, version: 0 }
     }
 }
 
@@ -69,6 +80,10 @@ pub enum NotOurs {
     Name,
     /// Its public address is no plain address (`0.0.0.0/0` would open a firewall to everybody).
     Address,
+    /// Its server was removed: somebody put the row back.
+    Removed,
+    /// This computer saw a newer version of it: somebody put the older one back.
+    Older,
 }
 
 impl std::fmt::Display for NotOurs {
@@ -79,6 +94,8 @@ impl std::fmt::Display for NotOurs {
                 "has a name that no server or cluster has (small letters, digits and -, up to 63)"
             }
             NotOurs::Address => "has a public address that is no plain IP address",
+            NotOurs::Removed => "is the row of a server that was removed, put back",
+            NotOurs::Older => "is older than the one this computer saw before, put back",
         })
     }
 }
@@ -97,21 +114,6 @@ pub struct Stranger {
 pub struct Found<T> {
     pub ours: Vec<Signed<T>>,
     pub strangers: Vec<Stranger>,
-}
-
-/// The strangers this run has told the operator about already: a command reads the servers several
-/// times and says each of them once.
-#[derive(Debug, Default)]
-pub struct Told(Mutex<BTreeSet<String>>);
-
-impl Told {
-    /// Whether `line` is new, and from now on it is not.
-    fn is_new(&self, line: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(line.to_string())
-    }
 }
 
 /// What the name of a server or of a cluster looks like: `n1`, `block-eu-2`. The names stand in
@@ -202,13 +204,20 @@ fn check<T: Kept>(pins: &[Pin], r: Row<'_>) -> Result<Signed<T>, Stranger> {
     } else if !row.plain_addresses() {
         NotOurs::Address
     } else {
-        return Ok(Signed(row));
+        return Ok(Signed {
+            row,
+            version: row_sig(r).version,
+        });
     };
-    Err(Stranger {
+    Err(stranger(&row, why))
+}
+
+fn stranger<T: Kept>(row: &T, why: NotOurs) -> Stranger {
+    Stranger {
         id: row.id(),
         name: visible(row.name()).chars().take(63).collect(),
         why,
-    })
+    }
 }
 
 impl Ctl {
@@ -264,6 +273,59 @@ impl Ctl {
         Ok(found)
     }
 
+    /// The servers of one statement: each row checked, and asked of this computer's memory.
+    async fn servers(&self, sql: &str, args: Vec<Value>) -> anyhow::Result<Found<Node>> {
+        let Found {
+            ours,
+            mut strangers,
+        } = self.found::<Node>(sql, args).await?;
+        if ours.is_empty() {
+            return Ok(Found { ours, strangers });
+        }
+        let removed = self.removed_servers().await?;
+        let verdicts = self
+            .seen
+            .change(|seen| {
+                removed.iter().for_each(|id| seen.remove(*id));
+                ours.iter()
+                    .map(|n| seen.row(n.id, n.version))
+                    .collect::<Vec<_>>()
+            })
+            .await?;
+        let mut count = Vec::with_capacity(ours.len());
+        for (node, verdict) in ours.into_iter().zip(verdicts) {
+            match verdict {
+                Ok(()) => count.push(node),
+                Err(why) => strangers.push(stranger(&node.row, why)),
+            }
+        }
+        Ok(Found {
+            ours: count,
+            strangers,
+        })
+    }
+
+    /// The numbers of the servers that a signed word in the database calls removed.
+    async fn removed_servers(&self) -> anyhow::Result<Vec<i64>> {
+        let words = self
+            .client
+            .query(
+                "select key, value, version, sig from node_config where substr(key, 1, ?) = ?",
+                args![rowsig::NODE_REMOVED.len() as i64, rowsig::NODE_REMOVED],
+            )
+            .await?;
+        if words.iter().next().is_none() {
+            return Ok(Vec::new());
+        }
+        let pins = self.pins()?;
+        Ok(words
+            .iter()
+            .filter_map(|r| {
+                rowsig::removed_by_pins(&pins, &r.str("key"), &r.str("value"), &row_sig(r))
+            })
+            .collect())
+    }
+
     /// Our rows of `found`; the others are told to the operator, each once in a run.
     ///
     /// They are left out and do not stop the command: with one planted row a stranger could
@@ -271,7 +333,7 @@ impl Ctl {
     fn told<T: Kept>(&self, found: Found<T>) -> Vec<Signed<T>> {
         for s in &found.strangers {
             let line = left_out::<T>(s);
-            if self.told.is_new(&line) {
+            if self.seen.is_new(&line) {
                 say!("{line}");
             }
         }
@@ -343,14 +405,14 @@ impl Ctl {
     async fn found_nodes(&self, block_id: Option<i64>) -> anyhow::Result<Found<Node>> {
         match block_id {
             Some(b) => {
-                self.found(
+                self.servers(
                     "select * from nodes where block_id = ? order by slot",
                     args![b],
                 )
                 .await
             }
             None => {
-                self.found("select * from nodes order by block_id, slot", vec![])
+                self.servers("select * from nodes order by block_id, slot", vec![])
                     .await
             }
         }
@@ -373,7 +435,7 @@ impl Ctl {
     /// [`Ctl::block_row`].
     pub async fn node_row(&self, name: &str) -> anyhow::Result<Option<Signed<Node>>> {
         Ctl::one(
-            self.found("select * from nodes where name = ?", args![name])
+            self.servers("select * from nodes where name = ?", args![name])
                 .await?,
         )
     }
@@ -388,7 +450,7 @@ impl Ctl {
     /// The server with the number `id`.
     pub async fn signed_node(&self, id: i64) -> anyhow::Result<Signed<Node>> {
         Ctl::one(
-            self.found("select * from nodes where id = ?", args![id])
+            self.servers("select * from nodes where id = ?", args![id])
                 .await?,
         )?
         .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {id}")))
@@ -402,7 +464,7 @@ impl Ctl {
             .map(i64::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        self.found(
+        self.servers(
             &format!("select * from nodes where id in ({list})"),
             vec![],
         )
@@ -412,7 +474,7 @@ impl Ctl {
     /// The servers that hold the key of `block`: its own, and those of the other clusters it was
     /// sealed to (REVIEW27 R03). The rows that are none of ours come beside them.
     pub async fn key_holders(&self, block: &Signed<Block>) -> anyhow::Result<Found<Node>> {
-        self.found(
+        self.servers(
             "select * from nodes where block_id = ? or id in (select node_id from block_keys where block_id = ?) order by block_id, slot",
             args![block.id, block.id],
         )

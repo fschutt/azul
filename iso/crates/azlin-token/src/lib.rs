@@ -1732,7 +1732,7 @@ impl<H: HttpPost> Service<H> {
         };
         match self.current_master().await {
             Ok(master) => {
-                match upkeep::seal_epochs(&self.dbs.ctl, &master, signers.as_deref(), now).await {
+                match upkeep::seal_epochs(&self.dbs.ctl, &master, &signers, now).await {
                     Ok((n, refused)) => {
                         if n > 0 {
                             log_err(&format!("upkeep: {n} block secret(s) sealed ahead"));
@@ -1753,7 +1753,7 @@ impl<H: HttpPost> Service<H> {
                 &self.dbs.ctl,
                 self.dbs.ctl.http(),
                 p,
-                signers.as_deref(),
+                &signers,
                 now,
             );
             match renewed.await {
@@ -1781,7 +1781,7 @@ impl<H: HttpPost> Service<H> {
                 &self.dbs.ctl,
                 self.dbs.ctl.http(),
                 p,
-                signers.as_deref(),
+                &signers,
                 now,
             );
             match renewed.await {
@@ -1946,9 +1946,8 @@ impl<H: HttpPost> Service<H> {
         true
     }
 
-    /// `master_generations`; none while the table is empty (a database before generations). A
-    /// database without the table is behind the code (503) and no database before generations:
-    /// read as one, every row counted, signed or not (REVIEW28 X-AR3-N6).
+    /// `master_generations`; none while the table is empty. A database without the table is behind
+    /// the code (503, REVIEW28 X-AR3-N6).
     pub async fn generation_rows(&self) -> Result<Vec<master::GenerationRow>, Response> {
         let sql = "select * from master_generations order by gen";
         let rows = self.dbs.ctl.query(sql, vec![]).await.map_err(db_err)?;
@@ -1959,15 +1958,21 @@ impl<H: HttpPost> Service<H> {
     }
 
     /// The masters whose signatures count for this server's own checks of node-trusted rows
-    /// (RCONTROL17 RC1): `None` for a database before generations, where no row is signed yet
-    /// and every row counts (as on the nodes); else the masters it holds that are not retired at
-    /// `now` ([`counting_masters`], RC3).
-    pub async fn signers(&self, now: i64) -> Result<Option<Vec<MasterKey>>, Response> {
+    /// (RCONTROL17 RC1): those it holds that are not retired at `now` ([`counting_masters`], RC3).
+    /// Where the table of the generations was emptied, no row counts and the server answers 503
+    /// ([`master::published`]).
+    pub async fn signers(&self, now: i64) -> Result<Vec<MasterKey>, Response> {
         let rows = self.generation_rows().await?;
-        if rows.is_empty() {
-            return Ok(None);
+        let held = self.config().masters();
+        if let Err(why) = master::published(&held, &rows) {
+            log_err(&format!("{why}: no row counts until `azctl` writes it again"));
+            return Err(Response::error(
+                503,
+                "not_verified",
+                "this is not verified yet; try again later",
+            ));
         }
-        Ok(Some(counting_masters(&self.config().masters(), &rows, now)))
+        Ok(counting_masters(&held, &rows, now))
     }
 
     /// Who signs a row this server changes, and whose signature the row must carry before
@@ -1984,13 +1989,9 @@ impl<H: HttpPost> Service<H> {
     }
 
     /// The masters whose MACs count at `now` (the token server's own rows: families, recovery
-    /// keys, claim tickets, bans; RCONTROL17 RC3): [`Service::signers`], and every held master
-    /// before generations (MACs came with AZLINSEC17 F25, signatures with fix 5; both adopt).
+    /// keys, claim tickets, bans; RCONTROL17 RC3): the same as [`Service::signers`].
     pub async fn verifying_masters(&self, now: i64) -> Result<Vec<MasterKey>, Response> {
-        Ok(self
-            .signers(now)
-            .await?
-            .unwrap_or_else(|| self.config().masters()))
+        self.signers(now).await
     }
 
     pub fn config(&self) -> Config {

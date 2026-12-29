@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use azlin_proto::args;
 use azlin_proto::image::{Artifact, Channel, ImageManifest};
 use azlin_proto::outcome::MayHaveApplied;
+use azlin_proto::scrub::visible;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -1190,7 +1191,7 @@ pub async fn activate(
     });
     a.steps
         .push("set the image active: `azctl rollout start` can name its version".into());
-    if state != "verified" {
+    if !matches!(state.as_str(), "verified" | "active") {
         a.warnings.push(format!(
             "the image is {state}, not verified (`azctl image verify`)"
         ));
@@ -1203,8 +1204,10 @@ pub async fn activate(
             "put {image_slug} {version} live? (--confirm {version})"
         )));
     }
+    // one that is live already gets a new approval: the phone's holds for 30 days, and after that
+    // neither the servers nor azctl install the image
     anyhow::ensure!(
-        state == "verified",
+        matches!(state.as_str(), "verified" | "active"),
         "{image_slug} {version} is {state}: only a verified image goes live"
     );
     if m.channel == Channel::Release {
@@ -1325,53 +1328,243 @@ pub async fn push(
     Ok(a)
 }
 
-/// `image media <slug> <version> --iso|--disk`: the image's boot media from the control database,
-/// every chunk checked against the signed manifest, into the local cache (checked again on every
-/// use). Only a verified or active image: what a new server boots is what the nodes run.
-pub async fn media(
+/// What an image of the control database is wanted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// Its file on this computer (`image media`), also before it goes live: to try it.
+    File,
+    /// To install a server of ours with it: only what went live, a release image with a phone's
+    /// approval that still holds.
+    Server,
+}
+
+/// An image of the control database after its check: a release key signed exactly this manifest, the
+/// manifest names the image and the version that were asked for, no lowest version forbids it, and
+/// for a server it is approved. [`checked`] and [`for_profile`] alone make one, so whatever is
+/// written onto a disk or shown in a plan is what was signed, never what a row says about itself.
+///
+/// Example: somebody writes the manifest of last year's image, with its good signature, into the
+/// row of today's version. The signature holds, the version in the manifest is another one than the
+/// row's, and the image is refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedImage {
+    manifest: ImageManifest,
+}
+
+impl CheckedImage {
+    /// The image's name in its signed manifest.
+    #[must_use]
+    pub fn slug(&self) -> &str {
+        &self.manifest.image_slug
+    }
+
+    /// The version in its signed manifest.
+    #[must_use]
+    pub fn version(&self) -> &str {
+        &self.manifest.version
+    }
+
+    /// Its file `name` (`kernel`, `iso`, `disk`) as the signed manifest lists it.
+    ///
+    /// # Errors
+    /// The image has no such file.
+    pub fn artifact(&self, name: &str) -> anyhow::Result<&Artifact> {
+        self.manifest.artifact(name).ok_or_else(|| {
+            out::err(
+                out::NOT_FOUND,
+                format!("{} {} has no {name}", self.slug(), self.version()),
+            )
+        })
+    }
+}
+
+/// The image `image_slug` `version` of the control database, checked for what it is `wanted`.
+///
+/// # Errors
+/// There is no such image, or one of the checks of [`CheckedImage`] does not hold; the message says
+/// which.
+pub async fn checked(
     ctl: &Ctl,
     image_slug: &str,
     version: &str,
-    artifact: &str,
-) -> anyhow::Result<PathBuf> {
-    let file = FILES
-        .iter()
-        .find(|(n, _)| *n == artifact)
-        .map(|(_, f)| *f)
-        .ok_or_else(|| out::err(out::USAGE, "the media are iso or disk"))?;
-    let rows = ctl.client
+    wanted: Wanted,
+) -> anyhow::Result<CheckedImage> {
+    let rows = ctl
+        .client
         .query(
-            "select i.manifest, i.state, s.sig from images i join image_sigs s on s.image_id = i.id where i.image_slug = ? \
-             and i.version = ? and i.state in ('verified', 'active')",
+            "select id, image_slug, version, manifest from images \
+             where image_slug = ? and version = ? and state in ('verified', 'active')",
             args![image_slug, version],
         )
         .await?;
-    let row = rows.iter().next().ok_or_else(|| {
+    let row = rows.first().ok_or_else(|| {
         out::err(
             out::NOT_FOUND,
             format!("{image_slug} {version} is not a verified or active image"),
         )
     })?;
-    let bytes = row.str("manifest").into_bytes();
-    azlin_proto::image::verify_image(&super::release::trusted_pubkeys(), &bytes, &row.str("sig"))
-        .map_err(|e| anyhow::anyhow!("the image's signature: {e}"))?;
-    let m = ImageManifest::parse(&bytes).map_err(|e| anyhow::anyhow!(e))?;
-    let art = m.artifact(artifact).ok_or_else(|| {
-        out::err(
-            out::NOT_FOUND,
-            format!("{image_slug} {version} has no {artifact}"),
+    check_row(ctl, row, wanted).await
+}
+
+/// The image a server of `profile` is installed with: of the live images whose signed manifest
+/// covers the profile, the one with the highest signed version. The rows' own dates and versions
+/// choose nothing.
+///
+/// # Errors
+/// No live image covers the profile, or none of those that do passes its check: why, for the plan.
+pub async fn for_profile(ctl: &Ctl, profile: &str) -> anyhow::Result<CheckedImage> {
+    let rows = ctl
+        .client
+        .query(
+            "select i.id, i.image_slug, i.version, i.manifest from images i \
+             join image_profiles p on p.image_id = i.id \
+             where p.slug = ? and i.state = 'active' order by i.activated_at desc",
+            args![profile],
         )
-    })?;
-    let dir = staging(image_slug, version)?.join("media");
+        .await?;
+    let mut newest: Option<CheckedImage> = None;
+    let mut refused = Vec::new();
+    for row in rows.iter() {
+        let image = match check_row(ctl, row, Wanted::Server).await {
+            Ok(image) => image,
+            Err(why) => {
+                refused.push(format!("{why:#}"));
+                continue;
+            }
+        };
+        if !image.manifest.profiles.iter().any(|p| p.slug == profile) {
+            refused.push(format!(
+                "{} {} does not cover {profile} in its signed manifest",
+                image.slug(),
+                image.version()
+            ));
+            continue;
+        }
+        let key = |i: &CheckedImage| azlin_proto::release::version_key(i.version());
+        if newest.as_ref().is_none_or(|n| key(&image) > key(n)) {
+            newest = Some(image);
+        }
+    }
+    newest.ok_or_else(|| {
+        let mut why = super::fleet::no_image(profile);
+        if !refused.is_empty() {
+            why.push_str(&format!(" (left out: {})", refused.join("; ")));
+        }
+        out::err(out::REFUSED, why)
+    })
+}
+
+/// The one check of an image row.
+async fn check_row(
+    ctl: &Ctl,
+    row: azlin_proto::hrana::Row<'_>,
+    wanted: Wanted,
+) -> anyhow::Result<CheckedImage> {
+    let (id, slug, version) = (row.i64("id"), row.str("image_slug"), row.str("version"));
+    let bytes = row.str("manifest").into_bytes();
+    let texts = |sql: &'static str| async move {
+        let rows = ctl.client.query(sql, args![id]).await?;
+        anyhow::Ok(rows.iter().map(|r| r.str("text")).collect::<Vec<String>>())
+    };
+    let refuse = |why: String| {
+        out::err(
+            out::REFUSED,
+            format!("{} {}: {why}", visible(&slug), visible(&version)),
+        )
+    };
+    let sigs = texts("select sig as text from image_sigs where image_id = ?").await?;
+    let trusted = super::release::trusted_pubkeys();
+    let key_id = sigs
+        .iter()
+        .find_map(|sig| azlin_proto::image::verify_image(&trusted, &bytes, sig).ok())
+        .ok_or_else(|| {
+            refuse("no release key that this azctl knows signed the image's manifest".into())
+        })?;
+    let manifest = ImageManifest::parse(&bytes).map_err(&refuse)?;
+    if manifest.image_slug != slug || manifest.version != version {
+        return Err(refuse(format!(
+            "the signed manifest in this row is the one of {} {}: somebody else wrote the row",
+            manifest.image_slug, manifest.version
+        )));
+    }
+    let floor = ctl
+        .seen
+        .change(|seen| seen.image(&manifest.image_slug, manifest.floor.as_deref()))
+        .await?;
+    if let Some(floor) = floor {
+        if azlin_proto::release::version_key(&manifest.version).is_none()
+            || azlin_proto::release::is_downgrade(&manifest.version, &floor)
+        {
+            return Err(refuse(format!(
+                "it is below {floor}, the lowest version a signed image allows"
+            )));
+        }
+    }
+    match (wanted, manifest.channel) {
+        (Wanted::File, Channel::Release | Channel::Dev) => {}
+        (Wanted::Server, Channel::Dev) if cfg!(feature = "dev") => {}
+        (Wanted::Server, Channel::Dev) => {
+            return Err(refuse(
+                "it is a dev image, which our servers do not start".into(),
+            ));
+        }
+        (Wanted::Server, Channel::Release) => {
+            let approvals =
+                texts("select approval_text as text from image_approvals where image_id = ?")
+                    .await?;
+            approved(&approvals, &bytes, &manifest, &key_id, &approver_lists(ctl).await?).map_err(
+                |why| {
+                    refuse(format!(
+                        "{why}. `azctl image activate {slug} {version} --ask-phone --confirm {version}` asks the phone for a new approval"
+                    ))
+                },
+            )?;
+        }
+    }
+    Ok(CheckedImage { manifest })
+}
+
+/// Whether one of the stored `approvals` of the release image `m` still holds, as a server checks it
+/// before it installs the image.
+fn approved(
+    approvals: &[String],
+    bytes: &[u8],
+    m: &ImageManifest,
+    kid: &str,
+    lists: &[azlin_proto::approval::ListRow],
+) -> Result<String, String> {
+    let set = azlin_proto::approval::walk_chain(
+        None,
+        &super::release::approver_anchors(),
+        lists,
+        &super::release::trusted_pubkeys(),
+        m.approvers_min,
+    )?;
+    let now = azinit::util::now();
+    azlin_proto::approval::check_activation(approvals, bytes, m, kid, &set, now)
+}
+
+/// The file `artifact` (`iso` or `disk`) of a checked image, from the control database into the local
+/// cache: every chunk is checked against the signed manifest, and the file in the cache once more on
+/// every use.
+pub async fn media(ctl: &Ctl, image: &CheckedImage, artifact: &str) -> anyhow::Result<PathBuf> {
+    let file = FILES
+        .iter()
+        .find(|(n, _)| *n == artifact)
+        .map(|(_, f)| *f)
+        .ok_or_else(|| out::err(out::USAGE, "the media are iso or disk"))?;
+    let art = image.artifact(artifact)?;
+    let dir = staging(image.slug(), image.version())?.join("media");
     let path = dir.join(file);
     if let Ok(b) = std::fs::read(&path) {
         if Artifact::of(artifact, &b) == *art {
             return Ok(path);
         }
     }
-    let body = azlin_proto::image::read_artifact(&ctl.client, image_slug, version, art)
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
+    let body =
+        azlin_proto::image::read_artifact(&ctl.client, image.slug(), image.version(), art)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
     std::fs::create_dir_all(&dir)?;
     std::fs::write(&path, &body)?;
     Ok(path)

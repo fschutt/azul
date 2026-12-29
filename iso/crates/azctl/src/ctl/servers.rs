@@ -33,6 +33,7 @@ use super::control::Ctl;
 use super::keychain;
 use super::map::{self, Confirmed, Draft, PendingServer};
 use super::out::{self, Action};
+use super::signed::Signed;
 
 /// The operator's inventory key (X25519), made on first use when `create`; its public half goes
 /// to `node_config.inventory_pubkey` then ([`inventory_key_announced`]).
@@ -603,7 +604,7 @@ async fn block_for(
     ctl: &Ctl,
     env: &str,
     spec: &AddSpec,
-) -> anyhow::Result<(Block, BoxKey, u32, bool)> {
+) -> anyhow::Result<(Signed<Block>, BoxKey, u32, bool)> {
     // an add that stopped after the node's row (before its node.toml) is run again: the row's
     // block and slot, which `node_add_at` finishes from the kept seed (or refuses, without one).
     // Before, its first server's block was made again and refused (TESTREVIEW27 rf5_tests.rs:940)

@@ -14,6 +14,7 @@ use serde_json::json;
 use super::control::Ctl;
 use super::ops::Ops;
 use super::out::{self, Action};
+use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 
 /// The forget request for `name` on the node `node` (its name `n3` or its id `3`), or on every
@@ -22,7 +23,7 @@ pub fn forget_request(
     name: &str,
     node: Option<&str>,
     all: bool,
-    nodes: &[Node],
+    nodes: &[Signed<Node>],
     at: i64,
 ) -> Result<DnsForget, String> {
     let normalized = normalize_name(name);
@@ -189,7 +190,7 @@ pub fn stale_rows(status: &NodeAdminStatus) -> Vec<StaleRow> {
 /// `azctl dns stale [--node <id>]`: every node's `/admin/status` (the admin port and token).
 pub async fn stale(ops: &Ops, only: Option<&str>) -> anyhow::Result<StaleDoc> {
     let all = ops.ctl.nodes(None).await?;
-    let nodes: Vec<&Node> = match only {
+    let nodes: Vec<&Signed<Node>> = match only {
         Some(which) => vec![find_node(&all, which)
             .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {which} in Turso")))?],
         None => all.iter().collect(),
@@ -259,7 +260,7 @@ pub fn stale_text(d: &StaleDoc) -> String {
 }
 
 /// The node `which` names (`n3` or `3`).
-pub fn find_node<'a>(nodes: &'a [Node], which: &str) -> Option<&'a Node> {
+pub fn find_node<'a>(nodes: &'a [Signed<Node>], which: &str) -> Option<&'a Signed<Node>> {
     let which = which.trim();
     nodes.iter().find(|n| {
         n.name.eq_ignore_ascii_case(which) || which.parse::<i64>().is_ok_and(|id| id == n.id)
@@ -323,7 +324,7 @@ pub enum VswitchStep {
 /// the rows emptied first (the peers go back to the public addresses), then the sections removed.
 /// `addresses`: each node's address with its prefix.
 pub fn vswitch_steps(
-    nodes: &[Node],
+    nodes: &[Signed<Node>],
     vlan: Option<(u16, u16)>,
     addresses: &[(i64, String)],
 ) -> Vec<VswitchStep> {
@@ -495,7 +496,7 @@ pub async fn vswitch_status(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vs
 }
 
 /// The nodes of `block` (every node without one).
-pub async fn block_nodes(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vec<Node>> {
+pub async fn block_nodes(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vec<Signed<Node>>> {
     let all = ops.ctl.nodes(None).await?;
     let Some(name) = block else {
         return Ok(all);
@@ -685,7 +686,7 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
 /// `POST /admin/vswitch` on node `n` with its admin token; azctl's node.toml copy follows.
 async fn post_vswitch(
     ops: &Ops,
-    n: &Node,
+    n: &Signed<Node>,
     v: Option<&azlin_proto::node_toml::Vswitch>,
 ) -> anyhow::Result<()> {
     let token = ops
@@ -739,7 +740,7 @@ pub fn copy_key(name: &str, key: &str, value: Option<toml::Value>) -> anyhow::Re
 }
 
 /// Until node `n` reports its VLAN up.
-async fn wait_up(ops: &Ops, n: &Node) -> Result<(), String> {
+async fn wait_up(ops: &Ops, n: &Signed<Node>) -> Result<(), String> {
     wait_net_state(ops, n, NetWant::Vlan(VlanState::Up))
         .await
         .map(|_| ())
@@ -782,7 +783,7 @@ impl NetWant {
 /// `failed` state that lasts 10 s ends it with the node's reason). Answers init's status as the
 /// node said it last. A node without `net` (no init runs it, or a release before the network
 /// extras) ends it at once: nothing there applies node.toml's change.
-pub async fn wait_net_state(ops: &Ops, n: &Node, want: NetWant) -> Result<NetStatus, String> {
+pub async fn wait_net_state(ops: &Ops, n: &Signed<Node>, want: NetWant) -> Result<NetStatus, String> {
     let started = std::time::Instant::now();
     let mut failed_since: Option<std::time::Instant> = None;
     let mut unanswered = String::new();

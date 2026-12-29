@@ -18,6 +18,7 @@ use super::control::Ctl;
 use super::operation::{self, Operation};
 use super::ops::Ops;
 use super::out::{self, Action};
+use super::signed::Signed;
 use super::target::{self, Claim, Intent, Target, TargetKind, Targets};
 use super::{fleet, providers};
 use azinit::util::{human_bytes, now};
@@ -177,7 +178,7 @@ pub async fn node_set_datacenter(ctl: &Ctl, node: &str, datacenter: &str) -> any
 /// the free bytes from the latest heartbeats.
 #[derive(Debug, Clone)]
 pub struct Placement {
-    pub block: Block,
+    pub block: Signed<Block>,
     pub sites: Vec<String>,
     pub weight: i64,
     pub draining: bool,
@@ -205,7 +206,7 @@ pub async fn placements(ops: &Ops) -> anyhow::Result<Vec<Placement>> {
     Ok(blocks
         .into_iter()
         .map(|b| {
-            let bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
+            let bnodes: Vec<&Signed<Node>> = nodes.iter().filter(|n| n.block_id == b.id).collect();
             let site_names: Vec<String> = bnodes
                 .iter()
                 .filter_map(|n| n.site.clone())
@@ -237,7 +238,7 @@ pub async fn placements(ops: &Ops) -> anyhow::Result<Vec<Placement>> {
 
 /// The block new buckets go to: the best score among the local, non-draining blocks with weight > 0
 /// (§7.3: the block with the most free space; §7.14: scaled by the site preference).
-pub async fn pick_block(ops: &Ops, exclude: Option<i64>) -> anyhow::Result<Block> {
+pub async fn pick_block(ops: &Ops, exclude: Option<i64>) -> anyhow::Result<Signed<Block>> {
     let ps = placements(ops).await?;
     best_block(&ps, exclude.as_slice())
         .map(|p| p.block.clone())
@@ -314,13 +315,13 @@ pub async fn status_text(ops: &Ops) -> anyhow::Result<String> {
         out.push_str("no sites (`azctl site create --name dc-a --provider <provider> --location <where> --profile <profile>`)\n");
     }
     for s in &sites {
-        let snodes: Vec<&Node> = nodes
+        let snodes: Vec<&Signed<Node>> = nodes
             .iter()
             .filter(|n| n.site.as_deref() == Some(&s.name))
             .collect();
         let block_ids: std::collections::BTreeSet<i64> =
             snodes.iter().map(|n| n.block_id).collect();
-        let sblocks: Vec<&Block> = blocks
+        let sblocks: Vec<&Signed<Block>> = blocks
             .iter()
             .filter(|b| block_ids.contains(&b.id))
             .collect();
@@ -656,14 +657,14 @@ pub async fn drain_held(
 
 // ---- disks (§7.14): the node's runtime disk operations through its admin endpoint
 
-pub async fn admin_post(ops: &Ops, n: &Node, path: &str, body: Value) -> anyhow::Result<String> {
+pub async fn admin_post(ops: &Ops, n: &Signed<Node>, path: &str, body: Value) -> anyhow::Result<String> {
     admin_post_with(ops, n, path, body, std::time::Duration::from_secs(30)).await
 }
 
 /// [`admin_post`] with its own timeout (`azctl check` waits for a node's survey and reads).
 pub async fn admin_post_with(
     ops: &Ops,
-    n: &Node,
+    n: &Signed<Node>,
     path: &str,
     body: Value,
     timeout: std::time::Duration,
@@ -1095,7 +1096,7 @@ pub async fn node_move_held(
         Some(_) => (None, None),
         None => {
             let all = target::list_for_check(api, &provider).await;
-            let nodes = ctl.nodes(None).await?;
+            let nodes = ctl.all_nodes(None).await?;
             let check = target::check_server(
                 &provider.name,
                 &o.new_server,
@@ -1166,6 +1167,12 @@ pub async fn node_move_held(
             refuses.push(e.to_string());
         }
     }
+    // checked before the plan is shown and before the drain: a move without an image to write would
+    // stop with the new server in its rescue system
+    let image = super::image::for_profile(ctl, &profile).await;
+    if let Err(e) = &image {
+        refuses.push(format!("{e:#}"));
+    }
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{}.toml", o.node));
@@ -1189,6 +1196,7 @@ pub async fn node_move_held(
             server: checked.as_ref(),
             refuses: &refuses,
             leaves,
+            image: image.as_ref().ok(),
         }),
     );
     if o.dry_run {
@@ -1198,6 +1206,7 @@ pub async fn node_move_held(
         return Err(out::err(out::REFUSED, refuses.join("; ")));
     }
     let boot = boot?;
+    let image = image?;
     anyhow::ensure!(
         has_toml,
         "{shown} is not here: `node move` needs the node's own node.toml (written by `node provision`)"
@@ -1245,7 +1254,7 @@ pub async fn node_move_held(
     // 2.-3. the new server and its image: until the nodes row changes, the old server is the
     // node, so a stop here undrains it again (the exact undo)
     let ready = match move_to_server(
-        cfg, env, ctl, api, &provider, &o, &block, &profile, &boot, &toml_path, &mut p,
+        cfg, env, ctl, api, &provider, &o, &block, &profile, &image, &boot, &toml_path, &mut p,
     )
     .await
     {
@@ -1336,11 +1345,9 @@ pub async fn node_move_held(
     );
     let mut cancelled = false;
     if o.cancel_old {
-        if let Some(old_ip) = n.ipv4.as_deref() {
-            let r = fleet::cancel_by_ip(api, old_ip, o.yes).await;
-            p.check(r)?;
-            cancelled = true;
-        }
+        let r = fleet::cancel_server_of(ctl, api, &n, o.yes).await;
+        p.check(r)?;
+        cancelled = n.ipv4.is_some();
     }
     // the old machine is still up with the node's id and keys (and, drained, answers nobody's
     // requests but still takes part in the group): azctl has no power-off, and a rescue boot would
@@ -1375,6 +1382,8 @@ pub struct MoveCheck<'a> {
     /// server: it keeps running the node's image with its id and keys after the move
     /// (REVIEW28 C2-13).
     pub leaves: Option<&'a str>,
+    /// The image the new server gets, by its signed manifest; none when there is none to write.
+    pub image: Option<&'a super::image::CheckedImage>,
 }
 
 /// `node move`'s document: every step in order, and whether the run refuses (no node.toml, a
@@ -1447,7 +1456,11 @@ pub fn move_plan(
     let wipe_labelled =
         !o.keep_data && (o.wipe_labelled || check.and_then(|c| c.server).is_some_and(|c| c.own));
     a.steps.push(format!(
-        "over SSH into the rescue system: write the active image of profile {profile} to {}{}",
+        "over SSH into the rescue system: write {} to {}{}",
+        check.and_then(|c| c.image).map_or_else(
+            || format!("the active image of profile {profile}"),
+            |i| format!("the image {} {} (profile {profile})", i.slug(), i.version())
+        ),
         boot.device,
         if o.keep_data {
             ", the data disks kept".to_string()
@@ -1544,8 +1557,9 @@ async fn move_to_server(
     api: &providers::Api,
     provider: &providers::Configured,
     o: &MoveOpts,
-    block: &Block,
+    block: &Signed<Block>,
     profile: &str,
+    image: &super::image::CheckedImage,
     boot: &fleet::BootDisk,
     toml_path: &std::path::Path,
     p: &mut out::Progress,
@@ -1586,7 +1600,9 @@ async fn move_to_server(
         say!("  {why}");
         p.did(why.clone());
     }
-    let rescue = fleet::boot_rescue(api, provider, &claim, o.ssh_key.as_deref()).await?;
+    let answer = super::rescue::Answer::of(o.host_key.as_deref(), o.yes);
+    let rescue =
+        super::rescue::session(api, provider, &claim, o.ssh_key.as_deref(), answer).await?;
     p.did(format!("booted {server} into the rescue system"));
     // 3. the node's own node.toml with the new addresses
     let mut toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(toml_path)?)
@@ -1618,9 +1634,7 @@ async fn move_to_server(
     let moved_path = toml_path.with_extension("moved.toml");
     super::config::write_private(&moved_path, toml.to_toml().as_bytes())?;
     p.did(format!("wrote {}", moved_path.display()));
-    let image = fleet::image_ref(ctl, profile).await;
-    anyhow::ensure!(image.found, "{}", fleet::no_image(profile));
-    let media = super::image::media(ctl, &image.image_slug, &image.version, "disk").await?;
+    let media = super::image::media(ctl, image, "disk").await?;
     let _ = block;
     let disks = if o.data_disks.is_empty() {
         fleet::default_data_disks(&server, boot)?
@@ -1631,7 +1645,7 @@ async fn move_to_server(
     let flashed = fleet::flash(
         &claim,
         &media,
-        &image.sha256,
+        &image.artifact("disk")?.sha256,
         &super::profiles::get(profile)?.boot_args,
         &moved_path,
         boot,
@@ -1639,20 +1653,12 @@ async fn move_to_server(
         &walls,
         rescue.password.expose(),
         &rescue.host_keys,
-        o.host_key.as_deref(),
-        o.yes,
+        answer,
         false,
     );
-    let unverified = match flashed {
-        Ok(u) => u,
-        Err(e) => {
-            fleet::note_cut_flash(p, &e, &boot.device, &ip);
-            return Err(e);
-        }
-    };
-    // said among what the move did: a later step's `next` would hide it
-    if let Some(w) = unverified {
-        p.did(w);
+    if let Err(e) = flashed {
+        fleet::note_cut_flash(p, &e, &boot.device, &ip);
+        return Err(e);
     }
     p.did(format!(
         "wrote the image of profile {profile} to {} on {ip} and rebooted",

@@ -128,7 +128,8 @@ pub async fn save_image_media(
     artifact: &str,
     dest: &Path,
 ) -> anyhow::Result<SavedMedia> {
-    let cached = super::image::media(ctl, image_slug, version, artifact).await?;
+    let image = super::image::checked(ctl, image_slug, version, super::image::Wanted::File).await?;
+    let cached = super::image::media(ctl, &image, artifact).await?;
     say!("{image_slug} {version}: {artifact} checked against its signed manifest");
     std::fs::copy(&cached, dest).map_err(|e| anyhow::anyhow!("{}: {e}", dest.display()))?;
     saved(dest)

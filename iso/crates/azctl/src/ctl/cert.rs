@@ -26,6 +26,7 @@ use super::keychain;
 use super::out::{self, Action, Progress};
 use super::providers::Api;
 use super::secrets;
+use super::signed::Signed;
 use azinit::util::now;
 
 /// The names the environment's certificate covers: the wildcard for every block and node name
@@ -90,7 +91,7 @@ impl CertSigner {
 /// `box_pubkey`, signed at the block's next version (RC25).
 pub fn seal_rows(
     signer: &CertSigner,
-    blocks: &[Block],
+    blocks: &[Signed<Block>],
     chain_pem: &str,
     key_pem: &str,
     not_after: i64,
@@ -212,7 +213,7 @@ pub fn import_command(cert: &Path, key: &Path) -> String {
 /// signed at its next version, the domain signed too (RC25).
 pub fn seal_domain_rows(
     signer: &CertSigner,
-    blocks: &[Block],
+    blocks: &[Signed<Block>],
     domain: &str,
     chain_pem: &str,
     key_pem: &str,
@@ -258,7 +259,7 @@ fn first_der(pem: &str) -> Option<Vec<u8>> {
 
 /// The state of every block's certificate at `now` (`rows`: block id -> chain PEM; `own`: the
 /// blocks [`served_by_own`] found).
-pub fn states(blocks: &[Block], rows: &[(i64, String)], own: &[i64], now: i64) -> Vec<CertState> {
+pub fn states(blocks: &[Signed<Block>], rows: &[(i64, String)], own: &[i64], now: i64) -> Vec<CertState> {
     blocks
         .iter()
         .map(|b| {
@@ -316,7 +317,7 @@ pub fn reseal_rows(
     key_sealed: &str,
     source_key: &azlin_proto::keys::BoxKey,
     not_after: i64,
-    targets: &[Block],
+    targets: &[Signed<Block>],
 ) -> anyhow::Result<Vec<Stmt>> {
     let key = source_key
         .unseal_b64(key_sealed)
@@ -326,7 +327,7 @@ pub fn reseal_rows(
 }
 
 /// Every block with its `tls_certs` chain (none: no row).
-async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Block>, Vec<(i64, String)>)> {
+async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Signed<Block>>, Vec<(i64, String)>)> {
     let blocks = ctl.blocks().await?;
     let rows = ctl
         .rows("select block_id, cert_pem from tls_certs", vec![])
@@ -819,7 +820,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
     let mut spread: Vec<String> = Vec::new();
     if let (true, Some((source, targets))) = (o.only_when_due, spread_plan(&st)) {
         let src = &blocks[source];
-        let to: Vec<Block> = targets.iter().map(|i| blocks[*i].clone()).collect();
+        let to: Vec<Signed<Block>> = targets.iter().map(|i| blocks[*i].clone()).collect();
         spread = to.iter().map(|b| b.name.clone()).collect();
         a.steps.push(format!(
             "{}'s certificate to {} (its key resealed; no new order)",

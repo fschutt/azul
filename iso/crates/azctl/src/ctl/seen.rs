@@ -1,0 +1,234 @@
+//! What this computer remembers of the servers' rows.
+//!
+//! A signature has no end. Example: server n3 is replaced and its row is deleted. Whoever can write
+//! the control database kept a copy of the row and puts it back: the signature on it is still good,
+//! and azctl would hand the server that was thrown out the keys once more.
+//!
+//! So azctl remembers the highest version it has seen of every server's row, and which servers were
+//! removed. The servers do the same among themselves (`azlin_proto::rowsig::Sticky`). It learns of a
+//! removal from the signed word in the database (`node_removed:3`), or because it made the removal
+//! itself. The memory is a file in the configuration folder of this computer, where a writer of the
+//! database cannot change it.
+//!
+//! A computer that sees an environment for the first time takes every row with a good signature: it
+//! has seen no newer one yet.
+//!
+//! The owner may set the database back himself, with a backup of its provider. Then older rows are
+//! right, and `azctl node strangers --take-back` takes them ([`Seen::take_back`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use super::config;
+use super::env::Env;
+use super::file_lock::{FileLock, NotTaken};
+use super::signed::NotOurs;
+
+/// The servers this computer has seen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    /// The highest version of each server's row, by the server's number.
+    versions: BTreeMap<i64, i64>,
+    /// The numbers of the servers that were removed. A number is never given twice.
+    removed: BTreeSet<i64>,
+    /// For every line of images the lowest version that a signed image still allows.
+    #[serde(default)]
+    floors: BTreeMap<String, String>,
+}
+
+impl Seen {
+    /// Takes in the row of server `id` at `version`, which has a good signature.
+    ///
+    /// # Errors
+    /// The server was removed, or a newer version of its row was here before.
+    pub fn row(&mut self, id: i64, version: i64) -> Result<(), NotOurs> {
+        if self.removed.contains(&id) {
+            return Err(NotOurs::Removed);
+        }
+        let highest = self.versions.entry(id).or_insert(version);
+        if version < *highest {
+            return Err(NotOurs::Older);
+        }
+        *highest = version;
+        Ok(())
+    }
+
+    /// Server `id` was removed: none of its rows counts from now on.
+    pub fn remove(&mut self, id: i64) {
+        self.removed.insert(id);
+    }
+
+    /// Whether a row of server `id` counted here before.
+    #[must_use]
+    pub fn knows(&self, id: i64) -> bool {
+        self.versions.contains_key(&id)
+    }
+
+    /// Takes in the lowest version that a signed manifest of the image line `slug` names; the
+    /// highest of those this computer has seen. It never goes down, also when the newer images are
+    /// gone from the database.
+    pub fn image(&mut self, slug: &str, floor: Option<&str>) -> Option<String> {
+        let held = self.floors.get(slug);
+        if let Some(floor) = floor {
+            if held.is_none_or(|h| azlin_proto::release::is_downgrade(h, floor)) {
+                self.floors.insert(slug.to_string(), floor.to_string());
+            }
+        }
+        self.floors.get(slug).cloned()
+    }
+
+    /// The row of server `id` at `version` counts again, although this computer saw a newer one or
+    /// the server's removal: the owner set the database back.
+    pub fn take_back(&mut self, id: i64, version: i64) {
+        self.removed.remove(&id);
+        self.versions.insert(id, version);
+    }
+}
+
+/// Where the memory is kept.
+#[derive(Debug)]
+enum Place {
+    /// In a file: `<config folder>/seen-servers/<env>.json`.
+    File { dir: PathBuf, env: String },
+    /// For this run: the local stack, whose database is made and thrown away on this computer, and
+    /// the tests.
+    ThisRun(Mutex<Seen>),
+}
+
+/// What azctl remembers of an environment's rows, and what this run has said about them.
+#[derive(Debug)]
+pub struct Memory {
+    place: Place,
+    /// The lines this run has told the operator: a command reads the servers several times and
+    /// says each row that it leaves out once.
+    said: Mutex<BTreeSet<String>>,
+}
+
+/// How long a run waits for another one that is writing the file, which takes milliseconds.
+const PATIENCE: Duration = Duration::from_secs(5);
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+impl Memory {
+    /// The memory of the environment `env` on this computer.
+    #[must_use]
+    pub fn of(env: &str) -> Memory {
+        if Env::of(env).is_dev() {
+            return Memory::this_run();
+        }
+        Memory::at(Place::File {
+            dir: config::config_dir().join("seen-servers"),
+            env: env.to_string(),
+        })
+    }
+
+    /// A memory that ends with this run.
+    #[must_use]
+    pub fn this_run() -> Memory {
+        Memory::at(Place::ThisRun(Mutex::default()))
+    }
+
+    fn at(place: Place) -> Memory {
+        Memory {
+            place,
+            said: Mutex::default(),
+        }
+    }
+
+    /// Whether `line` was not said in this run yet; from now on it was.
+    pub fn is_new(&self, line: &str) -> bool {
+        held(&self.said).insert(line.to_string())
+    }
+
+    /// What `look` finds in the memory.
+    ///
+    /// # Errors
+    /// The file is there and could not be read.
+    pub fn read<R>(&self, look: impl FnOnce(&Seen) -> R) -> anyhow::Result<R> {
+        match &self.place {
+            Place::ThisRun(seen) => Ok(look(&held(seen))),
+            Place::File { dir, env } => Ok(look(&load(&file(dir, env)?)?)),
+        }
+    }
+
+    /// Does `step` with the memory and keeps what it changed.
+    ///
+    /// # Errors
+    /// The file could not be read or written: which rows are old is not known then, and the caller
+    /// takes none.
+    pub async fn change<R>(&self, step: impl Fn(&mut Seen) -> R) -> anyhow::Result<R> {
+        let (dir, env) = match &self.place {
+            Place::ThisRun(seen) => return Ok(step(&mut held(seen))),
+            Place::File { dir, env } => (dir, env),
+        };
+        let path = file(dir, env)?;
+        // most runs see what the runs before them saw: they need no lock and write no file
+        let before = load(&path)?;
+        let mut after = before.clone();
+        let found = step(&mut after);
+        if after == before {
+            return Ok(found);
+        }
+        let _lock = lock(dir, env).await?;
+        let mut seen = load(&path)?;
+        let found = step(&mut seen);
+        config::write_private(&path, &serde_json::to_vec_pretty(&seen)?)?;
+        Ok(found)
+    }
+}
+
+/// What a lock guards, also after a thread that held it panicked: every change of these values is
+/// one insertion, which is there or is not.
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn file(dir: &Path, env: &str) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(
+        azlin_proto::backup::plain_env(env),
+        "{env:?}: an environment is a plain name"
+    );
+    Ok(dir.join(format!("{env}.json")))
+}
+
+/// The memory in the file at `path`; an empty one when there is no file yet.
+fn load(path: &Path) -> anyhow::Result<Seen> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Seen::default()),
+        Err(e) => return Err(unreadable(path, &e)),
+    };
+    serde_json::from_slice(&bytes).map_err(|e| unreadable(path, &e))
+}
+
+fn unreadable(path: &Path, why: &dyn std::fmt::Display) -> anyhow::Error {
+    super::out::err(
+        super::out::FAILED,
+        format!(
+            "{}: {why}. The file says which servers of this environment this computer has seen and which were removed; without it azctl cannot tell an old row that was put back, so it goes on with none. Put the file back from a copy of the configuration folder. Without the file azctl starts to remember anew",
+            path.display()
+        ),
+    )
+}
+
+/// The lock of the file, waiting for a run that writes it at this moment.
+async fn lock(dir: &Path, env: &str) -> anyhow::Result<FileLock> {
+    let started = std::time::Instant::now();
+    loop {
+        match FileLock::try_in(dir, env) {
+            Ok(lock) => return Ok(lock),
+            Err(NotTaken::Held) if started.elapsed() < PATIENCE => {
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
+            Err(why) => anyhow::bail!("{}/{env}.lock: {why}", dir.display()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "seen_tests.rs"]
+mod tests;

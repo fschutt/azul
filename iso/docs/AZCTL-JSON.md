@@ -101,6 +101,7 @@ The command's own fields follow at the same level.
 | `not_configured` | no Turso URL, no secrets repo, a secret missing | the message names what is missing |
 | `not_found` | no such block / node / bucket / drive / report / link / release | the message |
 | `refused` | a precondition holds the action back (rollouts halted, the gate closed, already there) | the message |
+| `host_key` | the rescue system of a server shows an SSH host key that its provider does not name; no secret was sent, and the server waits | the message as a question with the fingerprint; yes runs the same command with `--host-key <fingerprint>` |
 | `unreachable` | Turso, a node, a provider or the dev process did not answer | the message |
 | `denied` | Turso or a provider refused the credentials (401 / 403) | the message |
 | `failed` | anything else | the message |

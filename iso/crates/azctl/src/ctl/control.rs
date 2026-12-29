@@ -18,7 +18,8 @@ use azlin_proto::units::{ByteSize, Days};
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
 use super::operation::Operation;
-use super::signed::{Signed, Told};
+use super::seen::Memory;
+use super::signed::Signed;
 use azinit::s3d::cluster::net::id_of;
 use azinit::s3d::control::row_bucket;
 use azinit::util::http::{control_client, ControlClient};
@@ -180,8 +181,8 @@ pub struct Ctl {
     /// Whether the other databases of the set (`ops`, `accounts`, `biz`) have providers of their own (ARCH29 9.12.4): this connection is then to `ctl`
     /// alone, and its schema is `ctl`'s file ([`Ctl::schema_sql`]) and not the whole set in one database.
     pub split: bool,
-    /// The rows of somebody else this run told the operator about ([`Ctl::nodes`]).
-    pub told: Told,
+    /// What this computer remembers of the servers' rows ([`super::seen`]).
+    pub seen: Memory,
 }
 
 /// The box key a new node's row names: the strong one where its block's key is strong, else the
@@ -242,7 +243,7 @@ impl Ctl {
             url,
             drive_mac_setting: super::workers::deployed_drive_mac_setting(cfg, env)?,
             split: super::dbcheck::is_split(cfg, env),
-            told: Told::default(),
+            seen: Memory::of(env),
         })
     }
 
@@ -255,7 +256,7 @@ impl Ctl {
             url: url.into(),
             drive_mac_setting: None,
             split: false,
-            told: Told::default(),
+            seen: Memory::this_run(),
         }
     }
 
@@ -541,11 +542,11 @@ impl Ctl {
     /// rows were there.
     pub async fn row_signers(&self) -> anyhow::Result<Vec<MasterKey>> {
         let mut held = self.token_masters()?;
-        if self.generations().await?.is_empty() {
+        if let Err(why) = master::published(&held, &self.generations().await?) {
             return Err(super::out::err(
                 super::out::REFUSED,
                 format!(
-                    "the keychain holds a token master for {} and the table `master_generations` of the control database is empty: somebody emptied it, or this is not the database of {0}. Nothing is signed. `azctl secrets anchor --all` writes the generation again once every row there carries our signature",
+                    "{why} for {}: somebody emptied it, or this is not the database of {0}. Nothing is signed. `azctl secrets anchor --all` writes the generation again once every row there carries our signature",
                     self.env
                 ),
             ));
@@ -559,7 +560,7 @@ impl Ctl {
     pub async fn signer(&self) -> anyhow::Result<rowsig::SignerKeys> {
         Ok(rowsig::SignerKeys {
             master: self.token_master()?,
-            counts: Some(self.row_signers().await?),
+            counts: self.row_signers().await?,
         })
     }
 

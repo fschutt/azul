@@ -14,6 +14,7 @@ use serde_json::json;
 
 use super::control::Ctl;
 use super::out;
+use super::signed::Signed;
 
 /// One log line as `azctl node logs --json` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,7 +67,7 @@ pub fn text_line(l: &LogLine) -> String {
 }
 
 /// The node named `who` (`n1`) or with id `who`.
-pub fn resolve_node<'a>(nodes: &'a [Node], who: &str) -> Option<&'a Node> {
+pub fn resolve_node<'a>(nodes: &'a [Signed<Node>], who: &str) -> Option<&'a Signed<Node>> {
     nodes.iter().find(|n| n.name == who).or_else(|| {
         let id: i64 = who.parse().ok()?;
         nodes.iter().find(|n| n.id == id)

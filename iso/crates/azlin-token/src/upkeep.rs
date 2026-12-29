@@ -280,19 +280,17 @@ pub fn missing_epochs(
 
 /// The blocks a secret may be sealed to (RCONTROL17 RC1): `(id, box_pubkey)` of each row of
 /// `rows` one of `signers` signed, and the ids of the others. `signers`: the generations that
-/// count now; none for a database before generations, where no row is signed yet and every row
-/// counts (as on the nodes).
+/// count now.
 pub fn sealable_blocks(
     rows: &[(Block, RowSig)],
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
 ) -> (Vec<(i64, String)>, Vec<i64>) {
     let (mut ok, mut refused) = (Vec::new(), Vec::new());
     for (b, sig) in rows {
-        match signers {
-            Some(masters) if !azlin_proto::rowsig::block_signed(masters, b, sig) => {
-                refused.push(b.id)
-            }
-            _ => ok.push((b.id, b.box_pubkey.clone())),
+        if azlin_proto::rowsig::block_signed(signers, b, sig) {
+            ok.push((b.id, b.box_pubkey.clone()));
+        } else {
+            refused.push(b.id);
         }
     }
     (ok, refused)
@@ -304,17 +302,11 @@ pub fn sealable_blocks(
 pub fn sealable_nodes(
     rows: &[(Node, RowSig)],
     blocks: &[i64],
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
 ) -> (Vec<(i64, String)>, Vec<i64>) {
     let (mut ok, mut refused) = (Vec::new(), Vec::new());
     for (n, sig) in rows {
-        let counts = match signers {
-            Some(masters) => {
-                blocks.contains(&n.block_id) && azlin_proto::rowsig::node_signed(masters, n, sig)
-            }
-            None => true,
-        };
-        if counts {
+        if blocks.contains(&n.block_id) && azlin_proto::rowsig::node_signed(signers, n, sig) {
             ok.push((n.id, n.box_pubkey.clone()));
         } else {
             refused.push(n.id);
@@ -339,7 +331,7 @@ async fn blocks_signed<H: HttpPost>(db: &Client<H>) -> Result<Vec<(Block, RowSig
 pub async fn seal_epochs<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
     now: i64,
 ) -> Result<(usize, Vec<i64>), String> {
     let (blocks, refused) = sealable_blocks(&blocks_signed(db).await?, signers);
@@ -375,7 +367,7 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
     db: &Client<H>,
     http: &P,
     p: &TursoPlatform,
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
     now: i64,
 ) -> Result<Renewal, String> {
     use azlin_proto::control::rows::{row_node, row_sig};
@@ -440,7 +432,7 @@ pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
     db: &Client<H>,
     http: &P,
     p: &TursoPlatform,
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
     now: i64,
 ) -> Result<Renewal, String> {
     use azlin_proto::control::rows::{row_node, row_sig};

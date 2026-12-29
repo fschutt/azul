@@ -19,6 +19,7 @@ use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::operation::{require, Operation};
 use super::out::{self, Action};
+use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 
 /// The release-signing public keys compiled into the image (§4.9: current and next). `AZLIN_RELEASE_PUBKEY`
@@ -604,14 +605,14 @@ pub struct RolloutStep {
 /// canary: the test drives' node list starts there once it reports), skipping the nodes already on
 /// `version`.
 pub fn rollout_order(
-    blocks: &[Block],
-    nodes: &[Node],
+    blocks: &[Signed<Block>],
+    nodes: &[Signed<Node>],
     statuses: &[NodeStatus],
     version: &str,
 ) -> Vec<RolloutStep> {
     let mut out = Vec::new();
     for b in blocks {
-        let mut bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
+        let mut bnodes: Vec<&Signed<Node>> = nodes.iter().filter(|n| n.block_id == b.id).collect();
         bnodes.sort_by_key(|n| std::cmp::Reverse(n.slot));
         for n in bnodes {
             let running = statuses
@@ -649,7 +650,7 @@ async fn covered_profiles(ctl: &Ctl, version: &str) -> anyhow::Result<Vec<String
 
 /// The nodes of `targets` no active image at `version` covers (their profile, or none named):
 /// a rollout or rollback naming them is refused before any row changes.
-pub fn uncovered(targets: &[&Node], covered: &[String]) -> Vec<String> {
+pub fn uncovered(targets: &[&Signed<Node>], covered: &[String]) -> Vec<String> {
     targets
         .iter()
         .filter(|n| n.profile.as_ref().is_none_or(|p| !covered.contains(p)))
@@ -664,7 +665,7 @@ pub fn uncovered(targets: &[&Node], covered: &[String]) -> Vec<String> {
 }
 
 /// Refuses `version` when an active image does not cover every node of `targets`.
-async fn image_gate(ctl: &Ctl, version: &str, targets: &[&Node]) -> anyhow::Result<()> {
+async fn image_gate(ctl: &Ctl, version: &str, targets: &[&Signed<Node>]) -> anyhow::Result<()> {
     let covered = covered_profiles(ctl, version).await?;
     let missing = uncovered(targets, &covered);
     if !missing.is_empty() {
@@ -1041,7 +1042,7 @@ pub async fn rollout_held(
     let nodes = ctl.nodes(None).await?;
     let statuses = ctl.statuses().await?;
     let order = rollout_order(&blocks, &nodes, &statuses, version);
-    let targets: Vec<&Node> = nodes
+    let targets: Vec<&Signed<Node>> = nodes
         .iter()
         .filter(|n| order.iter().any(|s| s.node_id == n.id))
         .collect();

@@ -316,6 +316,32 @@ pub fn key_id(pubkey_b64: &str) -> String {
     hex(&sha256(&raw))[..8].to_string()
 }
 
+/// The table `master_generations` is empty although this program holds a token master.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Emptied;
+
+impl std::fmt::Display for Emptied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the table master_generations is empty, and this program holds a token master")
+    }
+}
+
+/// Whether the control database names a generation, which azctl writes before the first row that is
+/// signed. azctl and the token server both ask this before they look at a signature.
+///
+/// Example of what it is for: the token server once took an empty table for a database from before
+/// the signatures, where every row counts. Whoever could write the database deleted the rows of the
+/// table, and from then on each server that he added got a token.
+///
+/// # Errors
+/// The table is empty and `held` is not: somebody emptied it, or this is another database.
+pub fn published(held: &[MasterKey], rows: &[GenerationRow]) -> Result<(), Emptied> {
+    if rows.is_empty() && !held.is_empty() {
+        return Err(Emptied);
+    }
+    Ok(())
+}
+
 /// One row of `master_generations`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GenerationRow {

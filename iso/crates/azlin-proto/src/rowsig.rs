@@ -960,8 +960,8 @@ pub const CAS_TRIES: usize = 5;
 #[derive(Clone, Copy)]
 pub struct Signer<'a> {
     pub master: &'a MasterKey,
-    /// None: a database before generations, whose rows carry no signature yet.
-    pub counts: Option<&'a [MasterKey]>,
+    /// The generations whose signature counts; with none of them no row is signed again.
+    pub counts: &'a [MasterKey],
 }
 
 /// A generation that takes only rows it signed itself.
@@ -969,7 +969,7 @@ impl<'a> From<&'a MasterKey> for Signer<'a> {
     fn from(master: &'a MasterKey) -> Signer<'a> {
         Signer {
             master,
-            counts: Some(std::slice::from_ref(master)),
+            counts: std::slice::from_ref(master),
         }
     }
 }
@@ -978,14 +978,14 @@ impl<'a> From<&'a MasterKey> for Signer<'a> {
 #[derive(Clone)]
 pub struct SignerKeys {
     pub master: MasterKey,
-    pub counts: Option<Vec<MasterKey>>,
+    pub counts: Vec<MasterKey>,
 }
 
 impl SignerKeys {
     pub fn signer(&self) -> Signer<'_> {
         Signer {
             master: &self.master,
-            counts: self.counts.as_deref(),
+            counts: &self.counts,
         }
     }
 }
@@ -1114,10 +1114,7 @@ pub async fn update_share_grant_with<'a, H: HttpPost>(
         };
         let (mut g, version) = (crate::control::rows::row_share_grant(r), r.i64("version"));
         let sig = r.opt_str("sig");
-        if by
-            .counts
-            .is_some_and(|m| !signed_by_any(m, &share_grant_msg(&g, version), sig.as_deref()))
-        {
+        if !signed_by_any(by.counts, &share_grant_msg(&g, version), sig.as_deref()) {
             return Err(not_ours(&format!("share grant {id}")));
         }
         change(&mut g);
@@ -1323,7 +1320,7 @@ pub async fn update_bucket_with<'a, H: HttpPost>(
         let Some(row) = read_bucket(db, name).await? else {
             return Ok(BucketWrite::NoBucket);
         };
-        if by.counts.is_some_and(|m| !row.signed_by(m)) {
+        if !row.signed_by(by.counts) {
             return Err(not_ours(&format!("bucket {name}")));
         }
         let (bucket, stmt) = row.change(by.master, &change)?;
@@ -1358,10 +1355,7 @@ pub async fn update_node<'a, H: HttpPost>(
             return Ok(false);
         };
         let (mut n, version) = (row_node(r), r.i64("version"));
-        if by
-            .counts
-            .is_some_and(|m| !node_signed(m, &n, &crate::control::rows::row_sig(r)))
-        {
+        if !node_signed(by.counts, &n, &crate::control::rows::row_sig(r)) {
             return Err(not_ours(&format!("node {}", n.name)));
         }
         change(&mut n);
@@ -1440,10 +1434,7 @@ pub async fn update_node_with<'a, H: HttpPost>(
             return Ok(NodeWrite::NoNode);
         };
         let (mut n, version) = (row_node(r), r.i64("version"));
-        if by
-            .counts
-            .is_some_and(|m| !node_signed(m, &n, &crate::control::rows::row_sig(r)))
-        {
+        if !node_signed(by.counts, &n, &crate::control::rows::row_sig(r)) {
             return Err(not_ours(&format!("node {}", n.name)));
         }
         change(&mut n);
@@ -1563,6 +1554,13 @@ pub const NODE_REMOVED: &str = "node_removed:";
 /// reads it on: whoever can write the database and deletes the word before that keeps it from that node.
 pub fn node_removed_stmt(master: &MasterKey, id: i64, now: UnixSecs<OperatorClock>) -> Stmt {
     config_stmt(master, &format!("{NODE_REMOVED}{id}"), "removed", 0, now.get())
+}
+
+/// The number of the node that a `node_config` row calls removed ([`node_removed_stmt`]), when one of
+/// `pins` signed the row.
+pub fn removed_by_pins(pins: &[crate::master::Pin], key: &str, value: &str, sig: &RowSig) -> Option<i64> {
+    let id = key.strip_prefix(NODE_REMOVED)?.parse().ok()?;
+    signed_by_pins(pins, &config_msg(key, value, sig.version), sig).then_some(id)
 }
 
 /// A new `revocations` row, signed.

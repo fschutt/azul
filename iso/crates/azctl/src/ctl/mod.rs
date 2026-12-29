@@ -94,11 +94,14 @@ pub mod rebalance;
 pub mod release;
 pub mod relkey;
 pub mod relvault;
+pub mod rescue;
 pub mod schema;
 pub mod secrets;
+pub mod seen;
 pub mod servers;
 pub mod settlement;
 pub mod setup;
+pub mod signed;
 pub mod sites;
 pub mod speed;
 // the whole local stack from one call (`dev stack`, the GUI's Local stack card)
@@ -4487,7 +4490,7 @@ pub(crate) async fn node_add_written(
     ctl: &Ctl,
     n: NodeAdd<'_>,
     path: &std::path::Path,
-) -> anyhow::Result<azlin_proto::control::Node> {
+) -> anyhow::Result<signed::Signed<azlin_proto::control::Node>> {
     let b = ctl.block_by_name(n.block).await?;
     let key = ctl.block_key(n.block)?;
     let (node, toml) = ctl
@@ -7093,7 +7096,10 @@ async fn run(
                                 (false, true) => "disk",
                                 _ => return Err(out::err(out::USAGE, "one of --iso or --disk")),
                             };
-                            let path = image::media(&ctl, &image_slug, &version, what).await?;
+                            let image =
+                                image::checked(&ctl, &image_slug, &version, image::Wanted::File)
+                                    .await?;
+                            let path = image::media(&ctl, &image, what).await?;
                             let text = format!("{}\n", path.display());
                             out::emit(
                                 &json!({ "image_slug": image_slug, "version": version, "media": what, "path": path }),

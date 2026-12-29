@@ -26,6 +26,7 @@ use super::control::Ctl;
 use super::keychain;
 use super::ops::Ops;
 use super::out::{self, Action};
+use super::signed::Signed;
 
 /// The columns sealed to the operator's own keys: the leaf of the key in the keychain, the table,
 /// its id and the sealed column. Constants, never input.
@@ -54,7 +55,7 @@ pub enum Says {
 #[derive(Debug, Clone, Default)]
 pub struct Left {
     pub nodes: Vec<(Node, String)>,
-    pub blocks: Vec<Block>,
+    pub blocks: Vec<Signed<Block>>,
     /// The operator's keys that are still X25519, by their leaf.
     pub own: Vec<&'static str>,
     /// The nodes that cannot be changed now, and why.
@@ -83,7 +84,7 @@ fn says(n: &Node, status: Result<azlin_proto::admin_doc::NodeAdminStatus, String
 }
 
 /// The work left, from the rows, the keychain and what each node said.
-fn left(nodes: Vec<(Node, Says)>, blocks: Vec<Block>, own: Vec<&'static str>) -> Left {
+fn left(nodes: Vec<(Node, Says)>, blocks: Vec<Signed<Block>>, own: Vec<&'static str>) -> Left {
     let mut l = Left {
         blocks: blocks
             .into_iter()
