@@ -111,7 +111,7 @@ fn no_two_links_lead_out_together() {
         })
     }
 
-    let folder = crate::test_folder::TempDir::new("two-links");
+    let folder = azul_testroom::Room::new("two-links");
     let top = folder.path().join("drive");
     fs::create_dir_all(top.join("d/e")).unwrap();
     fs::write(folder.path().join("secret"), "s").unwrap();

@@ -9,6 +9,8 @@ use std::{
     thread,
 };
 
+use azul_testroom::Room as TempDir;
+
 use super::{Folder, Refused, Step, DEEPEST};
 use crate::{test_folder::TempDir, Kind};
 

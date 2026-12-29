@@ -2,16 +2,13 @@
 //!
 //! ```
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! # let of_the_job = std::env::temp_dir().join(format!("azl-doc-{:x}", azlin_beneath::random_seed()));
-//! # std::fs::create_dir(&of_the_job)?;
+//! # let of_the_job = azul_testroom::Room::new("beneath-doc");
 //! use azlin_beneath::{Foreign, Modes, Rel, Who};
 //! let job = Foreign::open(&of_the_job, Who::Job)?;
 //! let june = Rel::parse("reports/june.txt")?;
 //! job.write(&june, &mut "12 tests".as_bytes(), Modes { file: 0o644, folders: 0o755 })?;
 //! let (file, stat) = job.read(&june)?;
 //! assert_eq!(stat.size, 8);
-//! # drop(file);
-//! # std::fs::remove_dir_all(&of_the_job)?;
 //! # Ok(())
 //! # }
 //! ```

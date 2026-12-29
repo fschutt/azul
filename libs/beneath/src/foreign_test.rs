@@ -8,10 +8,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use azul_testroom::Room as TempDir;
+
 use super::{Copied, Copying, Foreign, LeftOut, Modes, NotWalked, Over, Time, Walked, Who};
 use crate::{
     rel::{Rel, WhyGit, WhyNot},
-    test_folder::TempDir,
     theirs::Refused,
     Kind,
 };

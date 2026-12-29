@@ -47,5 +47,3 @@ pub use root::*;
 
 #[cfg(all(test, unix))]
 mod root_test;
-#[cfg(test)]
-mod test_folder;

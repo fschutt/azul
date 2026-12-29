@@ -29,6 +29,10 @@ windows-sys = { version = "0.61", default-features = false, features = [
     "Win32_System_Threading",
 ] }
 
+# A folder for each test.
+[dev-dependencies]
+azlin-testroom = { path = "../testroom" }
+
 [lib]
 name = "azlin_beneath"
 path = "src/lib.rs"
