@@ -1,10 +1,12 @@
 //! The git repositories among files that come from a drive. Every way that writes such files to this computer asks here: the sync, the copy of a folder and
 //! `azdrive get`. What comes and what stays on the drive is the list in [`crate::carried`].
 
-use std::{collections::BTreeSet, fmt, fs, path::Path};
+use std::{collections::BTreeSet, fmt, fs, io, path::Path};
+
+use azlin_beneath::{self as beneath, BeneathError, Dir, FileId, Kind, Stat, Tri};
 
 use crate::{
-    carried::{author, carried_of, is_carried_folder, Author, Carried, Content, Of, CONFIG_BYTES},
+    carried::{author, carried_of, is_carried_folder, Author, Carried, Content, Held, Of, CONFIG_BYTES},
     place::repositories_by_content,
 };
 
@@ -50,13 +52,35 @@ impl Repositories {
         Some((folder, carried_of(Of::folder(folder), way_in(folder, key), content)))
     }
 
-    /// Why the file `key` with this content is not written here.
-    #[must_use]
-    pub fn refused(&self, key: &str, content: Content<'_>) -> Option<String> {
-        match self.what_of(key, content)?.1 {
-            Carried::Brought(_) => None,
-            Carried::OwnConfig => Some(SETTINGS_STAY.to_string()),
-            Carried::Held(_) => Some(String::from("it is no file of this name as git writes one; it stays on the drive")),
+    /// Whether the file `key` with this content is one with data, when a repository of these is around it.
+    ///
+    /// # Errors
+    ///
+    /// [`Stays`]: it is not written.
+    pub fn takes(&self, key: &str, content: Content<'_>) -> Result<(), Stays> {
+        self.what_of(key, content).map_or(Ok(()), |(_, what)| is_data(what))
+    }
+
+    /// [`can_come`], and the content also for a repository of which only a part has come. `key` is the file as these names call it.
+    ///
+    /// # Errors
+    ///
+    /// As [`can_come`].
+    pub fn can_come(&self, key: &str, way: &[Dir], missing: &str, content: Content<'_>) -> Result<(), Stays> {
+        self.takes(key, content)?;
+        can_come(way, missing, New::File(content))
+    }
+
+    /// The same before the file is fetched, so that one that stays on the drive is not fetched for nothing. What lies in the folder already is no reason yet:
+    /// it counts only for a `HEAD` that git can read, and that is seen in its content.
+    ///
+    /// # Errors
+    ///
+    /// As [`can_come`].
+    pub fn can_be_fetched(&self, key: &str, way: &[Dir], missing: &str) -> Result<(), Stays> {
+        match self.can_come(key, way, missing, Content::Unread) {
+            Err(Stays::LiesHere(_)) => Ok(()),
+            answer => answer,
         }
     }
 }
@@ -66,6 +90,12 @@ impl Repositories {
 pub enum Stays {
     /// It is a setting or a hook of a repository.
     Settings,
+    /// Its name is one of a file with data, and git writes something else into such a file.
+    Content,
+    /// It is a link in a repository. git makes none there.
+    Link,
+    /// It lies on this disk already and would come into a repository under a new name. Nobody has looked into it.
+    Moved,
     /// It would make a repository of a folder in which this lies, and git would read it.
     LiesHere(String),
     /// Nobody knows what lies there.
@@ -76,105 +106,374 @@ impl fmt::Display for Stays {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Stays::Settings => f.write_str("settings and hooks of the git repository stay on the drive"),
+            Stays::Content => f.write_str("it is no file of this name as git writes one; it stays on the drive"),
+            Stays::Link => f.write_str("it is a link in a git repository; it stays on the drive"),
+            Stays::Moved => f.write_str("it would come into a git repository under this name"),
             Stays::LiesHere(name) => write!(f, "{name:?} lies in the folder already, and git would read it as a setting of this repository"),
             Stays::Unreadable(why) => write!(f, "the folder cannot be looked at: {why}"),
         }
     }
 }
 
-/// What git obeys beside a `HEAD`. Only for a folder that has no `objects` or no `refs` yet: the person can make these two at any time.
-static OBEYED: [&str; 8] = ["config", "config.worktree", "hooks", "info", "commondir", "modules", "worktrees", "objects/info"];
+/// What is to come to a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum New<'a> {
+    File(Content<'a>),
+    Link,
+    /// An empty folder.
+    Folder,
+    /// A file or a folder from another place of this disk, with everything in it.
+    Moved,
+}
 
-/// Whether one file from a drive can be written to `path`, by what lies around it on this disk. For a way that brings one file after the other.
+/// What git obeys beside a `HEAD`. Only for a folder that has no `objects` or no `refs` yet: the person can make these two at any time.
+static OBEYED: [&str; 8] = ["config", "config.worktree", "hooks", "info", "commondir", "modules", "worktrees", INFO];
+
+/// The folder with the file that names other folders with objects.
+const INFO: &str = "objects/info";
+
+/// The names in the folder of a repository that this file knows.
+static PARTS: [&str; 10] = ["HEAD", "objects", "refs", "config", "config.worktree", "hooks", "info", "commondir", "modules", "worktrees"];
+
+/// Where a place is, as git sees it with the new file.
+enum Around<'w> {
+    /// git reads nothing there.
+    Nothing,
+    /// In a folder that git takes for a repository. `folder` is `None` for one that is made together with the file.
+    Repository { folder: Option<&'w Dir>, of: Of, inside: String },
+    /// It has the name `HEAD`, in a folder without `objects` or without `refs`.
+    Head(&'w Dir),
+    /// It is `objects` beside such a `HEAD`.
+    Objects,
+    /// It is a setting beside such a `HEAD`, when git can read this one.
+    Setting,
+}
+
+/// Whether `what` can be written to `missing` below the last folder of `way`. Every way that brings files of a drive to this disk asks this, right before the
+/// file is written, with the open folders that it is written through.
+///
+/// The answer goes by what git finds on this disk and not by the names of the drive. Example: a drive has the repository `design` and somebody adds the file
+/// `de\u{17f}ign/hooks/pre-receive`. By its name it is in no repository, but a Mac opens `design` for it.
+///
+/// `way` are the folders that are there, the outermost first, each one in the one before. `missing` are the names below the last of them: folders that are made
+/// for the file, and the file.
 ///
 /// # Errors
 ///
-/// [`Stays`]: the file is not written.
-pub fn can_come(path: &Path) -> Result<(), Stays> {
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return Ok(()) };
-    let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
-    let folder = match fs::canonicalize(folder) {
-        Ok(folder) => folder,
-        // a folder that is made for this file holds nothing yet; one above it is looked at
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return parent_can_take(path),
-        Err(why) => return Err(Stays::Unreadable(why.to_string())),
-    };
-    can_come_below(&folder, name.to_string_lossy().into_owned())
-}
-
-/// [`can_come`] for a folder that is not there yet: the nearest one above it that is.
-fn parent_can_take(path: &Path) -> Result<(), Stays> {
-    for folder in path.ancestors().skip(1) {
-        let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
-        let Ok(real) = fs::canonicalize(folder) else { continue };
-        let below = path.strip_prefix(folder).unwrap_or(path);
-        let names: Vec<_> = below.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
-        return can_come_below(&real, names.join("/"));
-    }
-    Ok(())
-}
-
-/// `way` is the file as the real folder `folder` names it.
-fn can_come_below(folder: &Path, mut way: String) -> Result<(), Stays> {
-    for folder in folder.ancestors() {
-        // the names on the way that are not there yet count like those that are
-        let inner: Vec<usize> = way.match_indices('/').map(|(at, _)| at).collect();
-        if let Some(at) = inner.into_iter().find(|at| Of::folder(&way[..*at]) == Of::Checkout) {
-            return decide(&folder.join(&way[..at]), Of::Checkout, &way[at + 1..]);
-        }
-        let first = way.split('/').next().unwrap_or_default();
-        let has = |part: &str| folder.join(part).symlink_metadata().is_ok();
-        let is_whole = ["HEAD", "objects", "refs"].iter().all(|part| has(part) || first.eq_ignore_ascii_case(part));
-        let of = folder.file_name().map_or(Of::Bare, |name| Of::folder(&name.to_string_lossy()));
-        if is_whole || of == Of::Checkout {
-            return decide(folder, of, &way);
-        }
-        if way.eq_ignore_ascii_case("HEAD") {
+/// [`Stays`]: the file is not written, and no folder is made for it.
+pub fn can_come(way: &[Dir], missing: &str, what: New<'_>) -> Result<(), Stays> {
+    match around(way, missing)? {
+        Around::Nothing => Ok(()),
+        Around::Repository { folder, of, inside } => decide(folder, of, &inside, what),
+        Around::Setting => Err(Stays::Settings),
+        // one that is made here has no `info` in it
+        Around::Objects => match what {
+            New::File(_) | New::Folder => Ok(()),
+            New::Link => Err(Stays::Link),
+            New::Moved => Err(Stays::Moved),
+        },
+        Around::Head(folder) => {
+            match what {
+                // git reads only a file
+                New::Folder => return Ok(()),
+                New::File(Content::Whole(start) | Content::Start(start)) if !is_head(start) => return Ok(()),
+                New::File(_) | New::Link | New::Moved => {}
+            }
             for name in OBEYED {
-                if has(name) && (name != "config" || !is_ours(&folder.join(name))?) {
+                if lies(folder, name)? && (name != "config" || !is_ours(folder)?) {
                     return Err(Stays::LiesHere(name.to_string()));
                 }
             }
-        } else if has("HEAD") && OBEYED.iter().any(|name| leads_to(&way, name)) {
-            return Err(Stays::Settings);
-        }
-        if let Some(name) = folder.file_name() {
-            way = format!("{}/{way}", name.to_string_lossy());
+            Ok(())
         }
     }
-    Ok(())
 }
 
-/// Whether `way` is `name` or lies in it, on a disk that takes `Config` for `config` too.
-fn leads_to(way: &str, name: &str) -> bool {
-    way.get(..name.len()).is_some_and(|start| start.eq_ignore_ascii_case(name)) && matches!(way.as_bytes().get(name.len()), None | Some(b'/'))
+/// [`can_come`] for a path that the person chose. Its folders can be links of the person, and the ones above it count too.
+///
+/// # Errors
+///
+/// As [`can_come`].
+pub fn can_come_to(path: &Path, what: New<'_>) -> Result<(), Stays> {
+    let (way, missing) = way_to(path)?;
+    can_come(&way, &missing, what)
 }
 
-fn decide(folder: &Path, of: Of, way: &str) -> Result<(), Stays> {
-    match carried_of(of, way, Content::Unread) {
-        Carried::OwnConfig | Carried::Held(_) => return Err(Stays::Settings),
-        Carried::Brought(_) => {}
+/// Whether git takes a folder around `path` for a repository, when a file is there too. For a copy that keeps the settings of a repository beside it, in a
+/// folder that must be none.
+///
+/// # Errors
+///
+/// [`Stays::Unreadable`].
+pub fn is_in_repository(path: &Path) -> Result<bool, Stays> {
+    let (way, missing) = way_to(path)?;
+    Ok(match around(&way, &missing)? {
+        Around::Repository { .. } => true,
+        Around::Nothing | Around::Head(_) | Around::Objects | Around::Setting => false,
+    })
+}
+
+/// The open folders above `path`, as far as they are there, and the names that are not.
+fn way_to(path: &Path) -> Result<(Vec<Dir>, String), Stays> {
+    for folder in path.ancestors().skip(1) {
+        let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
+        let real = match fs::canonicalize(folder) {
+            Ok(real) => real,
+            Err(why) if why.kind() == io::ErrorKind::NotFound => continue,
+            Err(why) => return Err(unreadable(&why)),
+        };
+        let mut way = Vec::new();
+        for above in real.ancestors() {
+            match Dir::open_following(above) {
+                Ok(dir) => way.push(dir),
+                // Some servers let nobody list `/home`. A name in it can be asked for all the same, as git does.
+                Err(why) if why.kind() == io::ErrorKind::PermissionDenied && !way.is_empty() => {
+                    let has_head = above.ancestors().any(|folder| folder.join("HEAD").symlink_metadata().is_ok());
+                    if has_head {
+                        return Err(unreadable(&why));
+                    }
+                    break;
+                }
+                Err(why) => return Err(unreadable(&why)),
+            }
+        }
+        way.reverse();
+        let missing: Vec<_> = path.strip_prefix(folder).unwrap_or(path).components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+        return Ok((way, missing.join("/")));
     }
-    let has = |part: &str| folder.join(part).symlink_metadata().is_ok();
+    Ok((Vec::new(), String::new()))
+}
+
+fn around<'w>(way: &'w [Dir], missing: &str) -> Result<Around<'w>, Stays> {
+    let Some(last) = way.last().filter(|_| !missing.is_empty()) else { return Ok(Around::Nothing) };
+    // a folder `.git` that is made together with the file, or the file `.git`, which names a repository somewhere else
+    let mut rest = missing;
+    while !rest.is_empty() {
+        let (name, inside) = rest.split_once('/').unwrap_or((rest, ""));
+        if reads_as(last, name, &[GIT])?.is_some() {
+            return Ok(Around::Repository { folder: None, of: Of::Checkout, inside: inside.to_string() });
+        }
+        rest = inside;
+    }
+    let mut inside = missing.to_string();
+    for (at, folder) in way.iter().enumerate().rev() {
+        // the name of the first step into the folder, as git knows it
+        let first = inside.split('/').next().unwrap_or_default().to_string();
+        let above = at.checked_sub(1).and_then(|above| way.get(above));
+        let of = kind_of(above, folder)?;
+        // Without a `HEAD` git looks at nothing in the folder, and most folders have none.
+        let is_head_new = at + 1 == way.len() && could_be(&first, "HEAD");
+        if of != Of::Checkout && !is_head_new && look(folder, "HEAD")?.is_none() {
+            inside = format!("{}/{inside}", name_of(folder));
+            continue;
+        }
+        let mut there = Vec::new();
+        for part in PARTS {
+            if let Some(stat) = look(folder, part)? {
+                there.push((part, stat));
+            }
+        }
+        let step = match way.get(at + 1) {
+            Some(below) => {
+                let id = below.stat().map_err(|why| unreadable(&why))?.id();
+                there.iter().find(|(part, stat)| is_same(id, stat, &first, part)).map(|(part, _)| *part)
+            }
+            // without any part beside it, no name in this folder matters to git
+            None if there.is_empty() => None,
+            None => reads_as(folder, &first, &PARTS)?,
+        };
+        let has = |part: &str| step == Some(part) || there.iter().any(|(one, _)| *one == part);
+        if of == Of::Checkout || (has("HEAD") && has("objects") && has("refs")) {
+            return Ok(Around::Repository { folder: Some(folder), of, inside });
+        }
+        if step == Some("HEAD") && inside == first {
+            return Ok(Around::Head(folder));
+        }
+        if has("HEAD") {
+            let part = match step {
+                Some("objects") if inside == first => Some(Around::Objects),
+                Some("objects") if reads_info(way, at, &inside)? => Some(Around::Setting),
+                Some(part) if OBEYED.contains(&part) => Some(Around::Setting),
+                Some(_) | None => None,
+            };
+            if let Some(part) = part {
+                if has_head(folder)? {
+                    return Ok(part);
+                }
+            }
+        }
+        inside = format!("{}/{inside}", name_of(folder));
+    }
+    Ok(Around::Nothing)
+}
+
+const GIT: &str = ".git";
+
+/// Whether git can take a file with this start for the `HEAD` of a repository. A folder with pictures can have a file `head` and a folder `info`, and these are
+/// no parts of a repository. When the drive gives the file such a start later, it is asked for as a new one.
+fn is_head(start: &[u8]) -> bool {
+    start.starts_with(b"ref:") || (!start.is_empty() && start.iter().take(COMMIT_LENGTH).all(u8::is_ascii_hexdigit))
+}
+
+/// The letters of the shortest name that git gives a commit.
+const COMMIT_LENGTH: usize = 40;
+
+/// The same for the `HEAD` that lies in `folder`.
+fn has_head(folder: &Dir) -> Result<bool, Stays> {
+    match look(folder, "HEAD")?.map(|head| head.kind) {
+        None | Some(Kind::Dir) => Ok(false),
+        Some(Kind::File | Kind::Link | Kind::Fifo | Kind::Socket | Kind::Device | Kind::Other) => Ok(start_of(folder, "HEAD", COMMIT_LENGTH)?.is_none_or(|start| is_head(&start))),
+    }
+}
+
+/// The first bytes of the file `name`; `None` for a link: the file that it names can get other bytes later.
+fn start_of(folder: &Dir, name: &str, bytes: usize) -> Result<Option<Vec<u8>>, Stays> {
+    use io::Read;
+    let file = match folder.open_read(name) {
+        Ok((file, _)) => file,
+        Err(BeneathError::ThroughLink(_)) => return Ok(None),
+        Err(why) => return Err(Stays::Unreadable(why.to_string())),
+    };
+    let mut start = Vec::new();
+    file.take(bytes as u64).read_to_end(&mut start).map_err(|why| unreadable(&why))?;
+    Ok(Some(start))
+}
+
+/// Whether a way through `objects` goes on to `info`. `at` is the folder with the `objects`.
+fn reads_info(way: &[Dir], at: usize, inside: &str) -> Result<bool, Stays> {
+    let Some(name) = inside.split('/').nth(1) else { return Ok(false) };
+    match (way.get(at + 1), way.get(at + 2)) {
+        (Some(objects), Some(second)) => {
+            let id = second.stat().map_err(|why| unreadable(&why))?.id();
+            Ok(look(objects, "info")?.is_some_and(|stat| is_same(id, &stat, name, "info")))
+        }
+        (Some(objects), None) => Ok(reads_as(objects, name, &["info"])?.is_some()),
+        // `objects` is made together with the file, on the same disk as the folder that is there
+        (None, _) => way.last().map_or(Ok(false), |folder| Ok(reads_as(folder, name, &["info"])?.is_some())),
+    }
+}
+
+/// Which of `parts` this disk finds, once something with the name `name` is in `folder`.
+fn reads_as(folder: &Dir, name: &str, parts: &[&'static str]) -> Result<Option<&'static str>, Stays> {
+    if let Some(there) = look(folder, name)? {
+        for part in parts {
+            if look(folder, part)?.is_some_and(|stat| is_same(there.id(), &stat, name, part)) {
+                return Ok(Some(*part));
+            }
+        }
+        return Ok(None);
+    }
+    let part = parts.iter().find(|part| could_be(name, part)).copied();
+    // A disk takes two names in ASCII for one only by their upper and lower case. On a disk that keeps these apart the answer is too careful.
+    if part.is_none() || (name.is_ascii() && !name.ends_with(['.', ' '])) {
+        return Ok(part);
+    }
+    // For any other name nobody but the disk knows: a Mac finds `config` under `con\u{fb01}g`, and Windows makes `hooks` when it is asked for `hooks.`. So it
+    // is asked, with an empty file in a folder of its own.
+    let own = beneath::temp_name("name");
+    let probe = folder.make_child(&own).map_err(|why| Stays::Unreadable(why.to_string()))?;
+    let found = probe.create_new(name, 0o600).map(drop).map_err(|why| Stays::Unreadable(why.to_string())).and_then(|()| {
+        for part in parts {
+            if look(&probe, part)?.is_some() {
+                return Ok(Some(*part));
+            }
+        }
+        Ok(None)
+    });
+    // collapse-ok: no file is there when the disk refused the name
+    let _ = probe.unlink(name);
+    // collapse-ok: an empty folder with the name of a temporary one stays; no sync and no list shows it
+    let _ = folder.rmdir(&own);
+    found
+}
+
+/// Whether a disk could take `name` for `part`; `false` is certain. A disk can take a letter like `\u{17f}` or `\u{fb01}` for others, or pass over it. It keeps
+/// the letters of ASCII, only not their upper and lower case. So `con\u{fb01}g` could be `config`, and `\u{dc}bersicht` is nothing that git knows.
+fn could_be(name: &str, part: &str) -> bool {
+    let name = name.trim_end_matches(['.', ' ']);
+    if name.is_ascii() {
+        return name.eq_ignore_ascii_case(part);
+    }
+    let mut letters = part.chars();
+    name.chars().filter(char::is_ascii).all(|letter| letters.any(|other| other.eq_ignore_ascii_case(&letter)))
+}
+
+/// Whether a name means nothing to git, on any disk. Then the answer of [`can_come`] is the same for all files with such names in one folder.
+#[must_use]
+pub fn is_usual(name: &str) -> bool {
+    !PARTS.iter().chain([&GIT]).any(|part| could_be(name, part))
+}
+
+/// Whether the folder or file `id` is the one that the disk finds for `part`. A disk that gives its files no numbers leaves the name.
+fn is_same(id: FileId, part: &Stat, name: &str, called: &str) -> bool {
+    match id.same(&part.id()) {
+        Tri::Same => true,
+        Tri::Different => false,
+        Tri::Unknown => name.eq_ignore_ascii_case(called),
+    }
+}
+
+/// Whether the folder is the `.git` of the one above it.
+fn kind_of(above: Option<&Dir>, folder: &Dir) -> Result<Of, Stays> {
+    let name = name_of(folder);
+    let Some(above) = above else { return Ok(Of::folder(&name)) };
+    let Some(git) = look(above, GIT)? else { return Ok(Of::Bare) };
+    let id = folder.stat().map_err(|why| unreadable(&why))?.id();
+    Ok(if is_same(id, &git, &name, GIT) { Of::Checkout } else { Of::Bare })
+}
+
+fn name_of(folder: &Dir) -> String {
+    folder.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The entry `name`, a link as the link; `None`: there is none.
+fn look(folder: &Dir, name: &str) -> Result<Option<Stat>, Stays> {
+    match folder.lstat(name) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(unreadable(&why)),
+    }
+}
+
+/// Whether something lies at `way`, one or two names below `folder`.
+fn lies(folder: &Dir, way: &str) -> Result<bool, Stays> {
+    let Some((first, second)) = way.split_once('/') else { return Ok(look(folder, way)?.is_some()) };
+    match folder.child(first) {
+        Ok(inner) => lies(&inner, second),
+        Err(why) if why.is_not_found() => Ok(false),
+        // git goes through a link, and nobody here does
+        Err(BeneathError::ThroughLink(_) | BeneathError::CrossesMount(_)) => Ok(true),
+        Err(why) => Err(Stays::Unreadable(why.to_string())),
+    }
+}
+
+fn unreadable(why: &io::Error) -> Stays {
+    Stays::Unreadable(why.to_string())
+}
+
+fn decide(folder: Option<&Dir>, of: Of, way: &str, what: New<'_>) -> Result<(), Stays> {
+    match what {
+        New::File(content) => is_data(carried_of(of, way, content))?,
+        New::Folder if is_carried_folder(way) => {}
+        New::Folder => return Err(Stays::Settings),
+        New::Link => return Err(Stays::Link),
+        New::Moved => return Err(Stays::Moved),
+    }
+    let Some(folder) = folder else { return Ok(()) };
     // a repository of the person takes the data
-    if has("HEAD") && has("objects") && has("refs") {
+    if lies(folder, "HEAD")? && lies(folder, "objects")? && lies(folder, "refs")? {
         return Ok(());
     }
     for list in ["objects/info/alternates", "objects/info/http-alternates"] {
-        if has(list) {
+        if lies(folder, list)? {
             return Err(Stays::LiesHere(list.to_string()));
         }
     }
-    let entries = match fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(why) => return Err(Stays::Unreadable(why.to_string())),
-    };
-    for entry in entries {
-        let name = entry.map_err(|why| Stays::Unreadable(why.to_string()))?.file_name().to_string_lossy().into_owned();
-        let is_data = is_carried_folder(&name) || matches!(carried_of(of, &name, Content::Unread), Carried::Brought(_));
+    for name in folder.names().map_err(|why| unreadable(&why))? {
+        let name = name.to_string_lossy().into_owned();
+        let has_data = is_carried_folder(&name) || matches!(carried_of(of, &name, Content::Unread), Carried::Brought(_));
         // git reads no name that begins with a point
-        if is_data || name.starts_with('.') || (name == "config" && is_ours(&folder.join(&name))?) {
+        if has_data || name.starts_with('.') || (name == "config" && is_ours(folder)?) {
             continue;
         }
         return Err(Stays::LiesHere(name));
@@ -182,17 +481,17 @@ fn decide(folder: &Path, of: Of, way: &str) -> Result<(), Stays> {
     Ok(())
 }
 
-/// Whether this `config` is one that we wrote, in a folder that is no repository yet. Our first line is not enough: a drive can send that too.
-fn is_ours(config: &Path) -> Result<bool, Stays> {
-    use std::io::Read;
-    // the file that a link names can get other bytes later
-    if !config.symlink_metadata().map_err(|why| Stays::Unreadable(why.to_string()))?.is_file() {
-        return Ok(false);
+fn is_data(what: Carried) -> Result<(), Stays> {
+    match what {
+        Carried::Brought(_) => Ok(()),
+        Carried::OwnConfig | Carried::Held(Held::Name) => Err(Stays::Settings),
+        Carried::Held(Held::Content) => Err(Stays::Content),
     }
-    let mut start = Vec::new();
-    let read = fs::File::open(config).and_then(|file| file.take(CONFIG_BYTES as u64).read_to_end(&mut start));
-    read.map_err(|why| Stays::Unreadable(why.to_string()))?;
-    Ok(author(&start) == Author::Sync)
+}
+
+/// Whether the `config` of this folder is one that we wrote, in a folder that is no repository yet. Our first line is not enough: a drive can send that too.
+fn is_ours(folder: &Dir) -> Result<bool, Stays> {
+    Ok(start_of(folder, "config", CONFIG_BYTES)?.is_some_and(|start| author(&start) == Author::Sync))
 }
 
 /// The folder of a FILE with the name `.git`. It says in which other folder the repository of this checkout is, so it stays on the drive.

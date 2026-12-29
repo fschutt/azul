@@ -22,6 +22,7 @@ changes = ["dep:gix"]
 testing = []
 
 [dependencies]
+azlin-beneath = { path = "../beneath" }
 azlin-run-program = { path = "../run-program" }
 gix = { version = "=0.91.0", default-features = false, features = ["sha1", "status"], optional = true }
 

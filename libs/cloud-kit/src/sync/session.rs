@@ -1607,16 +1607,15 @@ impl SyncSession {
         // `Volume::default()` is the lenient side: the plan has refused what this disk refuses.
         if let Ok(tree) = azul_storage::beneath::Root::open(&self.setup.folder) {
             let policy = super::names::Policy::here(super::names::Volume::default());
-            for (key, _) in states.files.iter().filter(|(_, r)| r.cloud_only) {
-                let folder = azul_storage::beneath::split_key(key).0;
-                if folder.is_empty() {
-                    continue;
-                }
+            let ways = super::names::ways(&tree);
+            let in_the_cloud = states.files.iter().filter(|(_, record)| record.cloud_only);
+            let folders: BTreeSet<&str> = in_the_cloud.map(|(key, _)| azul_storage::beneath::split_key(key).0).filter(|folder| !folder.is_empty()).collect();
+            // one that opens is there, under this name or under one that the disk takes for it
+            for folder in folders.into_iter().filter(|folder| tree.dir_existing(folder).is_err()) {
                 // collapse-ok: a folder that cannot be made (a name the rows refuse, a link, a full
-                // disk) is a folder that is not there: the file stays cloud-only, as it was.
-                if let Ok(admitted) = policy.admit(folder, super::names::Purpose::Sync) {
-                    let _ = tree.dir_new(&admitted);
-                }
+                // disk, another folder that has its name here) is a folder that is not there: the file
+                // stays cloud-only, as it was.
+                let _ = super::names::make_folder(&ways, &policy, folder);
             }
         }
         let freed = self.keep_cap(states);

@@ -82,6 +82,8 @@ pub mod movein;
 pub mod named;
 pub mod names;
 pub mod objects;
+// Two folders of the drive that the disk takes for one.
+mod one_folder;
 // A backup pairing's plan: one way, from the folder to the drive.
 mod oneway;
 pub mod oplog;
@@ -114,7 +116,10 @@ use std::{
     time::Duration,
 };
 
-use azlin_foreign_folder::carried::{self, Step};
+use azlin_foreign_folder::{
+    carried::{self, Step},
+    incoming::{self, can_come, New, Stays},
+};
 use azul_crypto::hash::{blake3_256, Blake3Hasher};
 use azul_storage::{
     beneath::{self, BeneathError, Kind, Stat},
@@ -2445,14 +2450,21 @@ pub(crate) fn problem_of(key: &str, e: &BeneathError) -> problems::Problem {
     }
 }
 
-/// A step on this disk that failed for `key`: said in the report's sentences and its problems.
-fn failed_here(report: &mut SyncReport, verb: &str, key: &str, e: &BeneathError) {
-    report.file_failed(
-        key,
-        Some(format!("{verb} {key}: {e}")),
-        e.to_string(),
-        problem_of(key, e),
-    );
+/// A step on this disk that failed for `key`: said in the report's sentences and its problems. What git would obey here is no failure: it stays on the drive,
+/// and the report has a line for it.
+fn failed_here(report: &mut SyncReport, verb: &str, key: &str, why: impl Into<names::NoPlace>) {
+    use problems::{Code, Problem};
+    let why = why.into();
+    let problem = match &why {
+        names::NoPlace::Disk(e) => problem_of(key, e),
+        names::NoPlace::OneFolder(_) => Problem::new(Code::NameCollision, key, why.to_string()),
+        names::NoPlace::Repository(Stays::Unreadable(_)) => Problem::new(Code::IoError, key, why.to_string()),
+        names::NoPlace::Repository(Stays::Settings | Stays::Content | Stays::Link | Stays::Moved | Stays::LiesHere(_)) => {
+            report.tell(Code::RepositoryHeld, key, why.to_string());
+            return;
+        }
+    };
+    report.file_failed(key, Some(format!("{verb} {key}: {why}")), why.to_string(), problem);
 }
 
 /// The bytes of the file of `key` under `root`, read without following a link.
@@ -2649,8 +2661,10 @@ fn local_moves<'a>(
 /// source still as scanned, the target's name still free (or, on a disk that ignores case, the
 /// same file under another case - renamed through a third name). Its base entry under the new
 /// name; `None` when it changed meanwhile (the next run takes it).
+#[allow(clippy::too_many_arguments)]
 fn move_here(
     tree: &beneath::Root,
+    ways: &beneath::Ways<'_>,
     drive: &LocalDrive,
     root: &LocalRoot,
     scan: &Scan,
@@ -2658,7 +2672,7 @@ fn move_here(
     from: &str,
     to: &str,
     hooks: &RunHooks<'_>,
-) -> Result<Option<BaseEntry>, BeneathError> {
+) -> Result<Option<BaseEntry>, names::NoPlace> {
     let from_here = scan.here(from);
     let Some(expect) = scan.files.get(from) else {
         return Ok(None);
@@ -2670,7 +2684,7 @@ fn move_here(
     }
     // `to` is the DRIVE's new name: it passes the rows of a synced name before a folder of it is
     // made (X-DELTA-AZDRIVE-FILES-1).
-    let (target, target_name) = names::make_parent_of(tree, policy, to)?;
+    let (target, target_name) = names::make_parent_of(ways, policy, to, &|way, missing| can_come(way, missing, New::Moved))?;
     let target_name = target_name.as_str();
     // Another name for the same file: a case-only rename on a disk that ignores case. Only a
     // known identity says it is the same file; another file, or one whose identity cannot be
@@ -2720,7 +2734,7 @@ fn move_here(
         Ok(()) => {}
         // A name that was free at the look and is taken now: the next run takes it from there.
         Err(e) if e.is_already_exists() => return Ok(None),
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     }
     drive.note_renamed(from_here, to);
     Ok(local::entry_now(&root.path, to, &expect.hash))
@@ -2798,6 +2812,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
             return;
         }
     };
+    let ways = names::ways(&tree);
     let scanned_entry = |key: &str| scan.files.get(key).map(LocalFile::base_entry);
     let stamp = root::trash_stamp(crate::now());
     // E3: what the downloads planned so far take of the disk's free space.
@@ -2834,7 +2849,12 @@ fn apply_local<R: SyncRemote + ?Sized>(
     // renamed here, never trashed and fetched again.
     let read_there = |key: &str, file: &RemoteFile| remote_side.fetch(key, &file.hash, file.size);
     let mut repositories = repositories::Places::new(&tree, present_here(scan), committed, &read_there);
-    let moved_here = local_moves(actions, scan, committed);
+    let mut moved_here = local_moves(actions, scan, committed);
+    // Under its new name git could obey it. So it is fetched like a new file, which is looked into, and the old one goes.
+    moved_here.retain(|to, _| {
+        let asks = |way: &[beneath::Dir], missing: &str| can_come(way, missing, New::Moved);
+        !matches!(names::has_place(&ways, &policy, to, &asks), Err(names::NoPlace::Repository(_)))
+    });
     let moving: BTreeSet<&str> = moved_here.values().copied().collect();
     // What this run deletes here before its downloads are written: a file the drive renamed by
     // case only comes down under its new name once the old one is gone.
@@ -2883,7 +2903,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
             Action::DeleteLocal { .. } if moving.contains(key) => {}
             Action::Download { .. } if moved_here.contains_key(key) => {
                 let from = moved_here[key];
-                match move_here(&tree, &drive, root, scan, &policy, from, key, hooks) {
+                match move_here(&tree, &ways, &drive, root, scan, &policy, from, key, hooks) {
                     Ok(Some(entry)) => {
                         // The folder it left goes with it only where folders are no entries.
                         if !remote_side.keeps_folders() {
@@ -2894,7 +2914,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                         report.moved.push(format!("{from} -> {key}"));
                     }
                     Ok(None) => report.changed_during_sync.push(moved_on()),
-                    Err(e) => failed_here(report, "move", key, &e),
+                    Err(e) => failed_here(report, "move", key, e),
                 }
             }
             Action::DeleteLocal { .. } => {
@@ -2903,7 +2923,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                 let (dir, name) = match names::walk_entry(&tree, here) {
                     Ok(found) => found,
                     Err(e) => {
-                        failed_here(report, "delete", key, &e);
+                        failed_here(report, "delete", key, e);
                         continue;
                     }
                 };
@@ -2915,7 +2935,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                 let (trash, target, rel) = match root::trash_target(&tree, here, &stamp) {
                     Ok(target) => target,
                     Err(e) => {
-                        failed_here(report, "delete", key, &e);
+                        failed_here(report, "delete", key, e);
                         continue;
                     }
                 };
@@ -2953,7 +2973,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                         report.deleted_here += 1;
                         report.trashed.push((key.to_string(), rel));
                     }
-                    Err(e) => failed_here(report, "delete", key, &e),
+                    Err(e) => failed_here(report, "delete", key, e),
                 }
             }
             Action::Download { .. } => {
@@ -2979,7 +2999,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                     // A link is made from its entry: its target is all of it.
                     if let Some(target) = &f.link {
                         let made = Made {
-                            tree: &tree,
+                            ways: &ways,
                             drive: &drive,
                             root,
                             scan,
@@ -3016,7 +3036,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                 let (dir, name) = match names::walk_entry(&tree, here) {
                     Ok(found) => found,
                     Err(e) => {
-                        failed_here(report, "keep", key, &e);
+                        failed_here(report, "keep", key, e);
                         continue;
                     }
                 };
@@ -3032,7 +3052,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                 let (beside, _) = match names::walk_admitted(&tree, &policy, &copy_here) {
                     Ok(found) => found,
                     Err(e) => {
-                        failed_here(report, "keep", key, &e);
+                        failed_here(report, "keep", key, e);
                         continue;
                     }
                 };
@@ -3084,7 +3104,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                         if let Some(f) = committed.files.get(key) {
                             if let Some(target) = &f.link {
                                 let made = Made {
-                                    tree: &tree,
+                                    ways: &ways,
                                     drive: &drive,
                                     root,
                                     scan,
@@ -3105,7 +3125,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                     }
                     // Taken since the look: this side's file stays where it is, the next run looks again.
                     Err(e) if e.is_already_exists() => report.changed_during_sync.push(moved_on()),
-                    Err(e) => failed_here(report, "keep", key, &e),
+                    Err(e) => failed_here(report, "keep", key, e),
                 }
             }
             Action::MergeJson { .. } => {
@@ -3132,7 +3152,7 @@ fn apply_local<R: SyncRemote + ?Sized>(
                         report.files_up += 1;
                     }
                     Err(Replace::Changed) => report.changed_during_sync.push(moved_on()),
-                    Err(Replace::Failed(e)) => failed_here(report, "write", key, &e),
+                    Err(Replace::Failed(e)) => failed_here(report, "write", key, e),
                 }
             }
         }
@@ -3146,8 +3166,10 @@ fn apply_local<R: SyncRemote + ?Sized>(
             break;
         }
         repositories.wait(step, &mut turn, &policy, base, report);
+        let ways = names::ways(&tree);
         let landing = Landing {
             tree: &tree,
+            ways: &ways,
             drive: &drive,
             root,
             scan,
@@ -3155,13 +3177,45 @@ fn apply_local<R: SyncRemote + ?Sized>(
             made_here,
             repositories: &repositories.all,
         };
+        leave_without_place(&landing, &mut turn, report);
         write_downloads(remote_side, &landing, turn, opts, hooks, base, report);
     }
+}
+
+/// Takes out of a turn the files that have no place here. One that stays on the drive would be fetched again in every pass. The last word has the same question
+/// right before the file is written, with its content.
+fn leave_without_place(landing: &Landing<'_>, turn: &mut Vec<Download>, report: &mut SyncReport) {
+    // the folders with a place for every name that means nothing to git
+    let mut open: BTreeSet<String> = BTreeSet::new();
+    turn.retain(|download| {
+        let here = landing.scan.here(&download.key);
+        let (folder, name) = beneath::split_key(here);
+        let is_usual = incoming::is_usual(name);
+        if is_usual && open.contains(folder) {
+            return true;
+        }
+        let asks = |way: &[beneath::Dir], missing: &str| landing.repositories.can_be_fetched(&download.key, way, missing);
+        match names::has_place(landing.ways, landing.policy, here, &asks) {
+            Ok(()) => {
+                if is_usual {
+                    open.insert(folder.to_string());
+                }
+                true
+            }
+            // the write says why
+            Err(names::NoPlace::Disk(_)) => true,
+            Err(why) => {
+                failed_here(report, "write", &download.key, why);
+                false
+            }
+        }
+    });
 }
 
 /// Where the downloads of a pass are written, and what each of them has to pass.
 struct Landing<'a> {
     tree: &'a beneath::Root,
+    ways: &'a beneath::Ways<'a>,
     drive: &'a LocalDrive,
     root: &'a LocalRoot,
     scan: &'a Scan,
@@ -3270,7 +3324,7 @@ fn write_download(
     base: &mut BTreeMap<String, BaseEntry>,
     report: &mut SyncReport,
 ) {
-    let Landing { tree, drive, root, scan, policy, made_here, repositories } = *landing;
+    let Landing { tree, ways, drive, root, scan, policy, made_here, repositories } = *landing;
     let finished = |error: Option<String>| {
         hooks.tell(SyncEvent::Finished {
             key: d.key.clone(),
@@ -3315,25 +3369,20 @@ fn write_download(
             return;
         }
     }
-    let refused = match &blob {
-        Blob::Bytes(bytes) => repositories.refused(&d.key, carried::Content::Whole(bytes)),
-        Blob::File { file, .. } => match file.start() {
-            Ok(start) => repositories.refused(&d.key, carried::Content::Start(&start)),
-            Err(e) => Some(e.to_string()),
-        },
-    };
-    if let Some(why) = refused {
-        finished(Some(why.clone()));
-        report.tell(problems::Code::RepositoryHeld, &d.key, why);
-        return;
-    }
     // The folder of the file, made where missing, never through a link or into another disk - for a
     // name that passed the rows of a name from the drive (X-DELTA-AZDRIVE-FILES-1).
-    let (dir, name) = match names::make_parent_of(tree, policy, &here) {
+    let asks = |way: &[beneath::Dir], missing: &str| match &blob {
+        Blob::Bytes(bytes) => repositories.can_come(&d.key, way, missing, carried::Content::Whole(bytes)),
+        Blob::File { file, .. } => {
+            let start = file.start().map_err(|e| Stays::Unreadable(e.to_string()))?;
+            repositories.can_come(&d.key, way, missing, carried::Content::Start(&start))
+        }
+    };
+    let (dir, name) = match names::make_parent_of(ways, policy, &here, &asks) {
         Ok(found) => found,
         Err(e) => {
-            failed_here(report, "write", &d.key, &e);
             finished(Some(e.to_string()));
+            failed_here(report, "write", &d.key, e);
             return;
         }
     };
@@ -3420,8 +3469,8 @@ fn write_download(
             finished(Some(String::from("changed here during the run")));
         }
         Err(Replace::Failed(e)) => {
-            failed_here(report, "write", &d.key, &e);
             finished(Some(e.to_string()));
+            failed_here(report, "write", &d.key, e);
         }
     }
 }
@@ -3429,7 +3478,7 @@ fn write_download(
 /// Where a run writes here: the folder's tree (reached without a link), its drive (told of the
 /// run's own writes), the folder and the scan.
 struct Made<'a> {
-    tree: &'a beneath::Root,
+    ways: &'a beneath::Ways<'a>,
     drive: &'a LocalDrive,
     root: &'a LocalRoot,
     scan: &'a Scan,
@@ -3462,10 +3511,11 @@ fn write_link(
         );
         return;
     }
-    let (dir, name) = match names::make_parent_of(made.tree, made.policy, here) {
+    let asks = |way: &[beneath::Dir], missing: &str| can_come(way, missing, New::Link);
+    let (dir, name) = match names::make_parent_of(made.ways, made.policy, here, &asks) {
         Ok(found) => found,
         Err(e) => {
-            failed_here(report, "link", key, &e);
+            failed_here(report, "link", key, e);
             return;
         }
     };
@@ -3511,7 +3561,7 @@ fn write_link(
         }
         Err(e) => {
             let _ = dir.unlink(&temp);
-            failed_here(report, "link", key, &e);
+            failed_here(report, "link", key, e);
         }
     }
 }
@@ -3830,8 +3880,16 @@ fn move_folders_here(
     };
     let policy = names::Policy::here(*volume);
     for (made, (from, to)) in moves.iter().enumerate() {
-        let moved = names::walk_record(&tree, from).and_then(|(source, name)| {
-            let (target, target_name) = names::make_parent_of(&tree, &policy, to)?;
+        // the folder that was moved before this one has another name now
+        let ways = names::ways(&tree);
+        let moved = names::walk_record(&tree, from).map_err(names::NoPlace::from).and_then(|(source, name)| {
+            let (target, target_name) = names::make_parent_of(&ways, &policy, to, &|way, missing| can_come(way, missing, New::Moved))?;
+            // The disk can have another folder for this name already, and an empty one would be replaced. A new spelling of the same folder goes on.
+            if let Ok(there) = target.lstat(&target_name) {
+                if !source.lstat(&name)?.id().same(&there.id()).is_same() {
+                    return Err(BeneathError::Io(std::io::ErrorKind::AlreadyExists.into()).into());
+                }
+            }
             source.rename(&name, &target, &target_name)?;
             target.sync();
             source.sync();
@@ -3919,13 +3977,6 @@ fn align_folders(
             report.notes.push(String::from(
                 "a folder renamed on the drive cannot be renamed here (its new name is taken); \
                  its files follow one by one",
-            ));
-            return none();
-        }
-        if repositories::appear(&present, &found.here) {
-            report.notes.push(String::from(
-                "a folder renamed on the drive is not renamed here: git would take the folder around \
-                 it for a repository; its files follow one by one",
             ));
             return none();
         }
@@ -4068,6 +4119,7 @@ fn apply_folders(
     };
     let here = |key: &str| scan.folder_ids.get(key).copied().unwrap_or((0, 0));
     let policy = names::Policy::here(*volume);
+    let ways = names::ways(&tree);
     for action in actions {
         match action {
             FolderAction::Agree { key, id } | FolderAction::Send { key, id } => {
@@ -4081,11 +4133,7 @@ fn apply_folders(
                 base.insert(key.clone(), entry);
             }
             FolderAction::Make { key, id } => {
-                let made = policy
-                    .admit(key, names::Purpose::Sync)
-                    .map_err(BeneathError::from)
-                    .and_then(|admitted| tree.dir_new(&admitted))
-                    .and_then(|dir| dir.stat().map_err(BeneathError::from));
+                let made = names::make_folder(&ways, &policy, key).and_then(|dir| Ok(dir.stat()?));
                 match made {
                     Ok(st) => {
                         let entry = BaseFolder {
@@ -4097,7 +4145,7 @@ fn apply_folders(
                         base.insert(key.clone(), entry);
                         report.folders_made += 1;
                     }
-                    Err(e) => failed_here(report, "make", key, &e),
+                    Err(e) => failed_here(report, "make", key, e),
                 }
             }
             FolderAction::RemoveThere { key, .. } | FolderAction::Forget { key } => {
@@ -4489,10 +4537,13 @@ fn losing_folders(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_remote(
+    ways: &beneath::Ways<'_>,
     scan: &mut Scan,
     remote: &RemoteIndex,
     base: &BTreeMap<String, BaseEntry>,
+    base_folders: &BTreeMap<String, BaseFolder>,
     volume: &names::Volume,
     max_file_bytes: u64,
     report: &mut SyncReport,
@@ -4607,34 +4658,21 @@ fn check_remote(
             frozen.insert(key.clone());
         }
     }
+    // P1 for a folder that is here: the disk is asked, whatever its probe said of upper and lower case.
+    let sides = one_folder::Sides { scan: &*scan, base, base_folders, remote };
+    for other in one_folder::find(ways, &names::Policy::here(*volume), sides) {
+        one_folder::hold(&other, sides, &mut frozen, report);
+    }
     if !(volume.case_insensitive || volume.norm_insensitive) {
         return frozen;
     }
-    // P1 for folders: two spellings of one folder on the drive ("Applause Samples/",
+    // P1 for folders that are not here yet: two spellings of one folder on the drive ("Applause Samples/",
     // "applause samples/") are one folder to this disk, where the files of both would land
     // under names the drive does not know. The files of the spelling in the base or here,
     // else of the one committed first, come down; the other's stay on the drive, listed.
+    // It is a forecast from upper and lower case. Which other names are one is known when the first of the folders is made ([`names::make_parent_of`]).
     for (folder, winner) in losing_folders(remote, base, scan, volume, &frozen) {
-        let under = format!("{folder}/");
-        let keys: Vec<String> = remote
-            .files
-            .keys()
-            .filter(|k| k.starts_with(&under) && !frozen.contains(*k))
-            .cloned()
-            .collect();
-        for key in keys {
-            report.tell(
-                Code::NameCollision,
-                &key,
-                format!(
-                    "this disk takes its folder \"{}\" for \"{}\", which stays; it is not \
-                     downloaded here",
-                    names::escaped(&folder),
-                    names::escaped(&winner)
-                ),
-            );
-            frozen.insert(key);
-        }
+        one_folder::hold(&beneath::OtherName { asked: folder, here: Some(winner) }, sides, &mut frozen, report);
     }
     // P1: of two names of the drive this disk takes for one, the one in the base or here, else
     // the one committed first, comes down; the other stays on the drive, listed.
@@ -5112,10 +5150,13 @@ fn run_pass<R: SyncRemote + ?Sized>(
         }
         let mut readable = remote.readable(&unreadable);
         let mut scan = scanned.clone();
+        let tree = beneath::Root::open(&root.path)?;
         let mut frozen = check_remote(
+            &names::ways(&tree),
             &mut scan,
             &readable,
             base,
+            base_folders,
             &volume,
             opts.max_file_bytes,
             &mut report,
@@ -5292,7 +5333,6 @@ fn run_pass<R: SyncRemote + ?Sized>(
             oneway::backup_plan(&mut actions, &scan, base);
         }
         // Before the questions to the person: what stays where it is by a rule is none.
-        let tree = beneath::Root::open(&root.path)?;
         let read_there = |key: &str, file: &RemoteFile| remote_side.fetch(key, &file.hash, file.size);
         let mut repositories = repositories::Places::new(&tree, present_here(&scan), &readable, &read_there);
         repositories.hold_files(&mut actions, base, remote_side.keeps_folders(), &mut report);
@@ -5890,40 +5930,41 @@ fn fetch_one<R: SyncRemote + ?Sized>(
             fail!("{key}: {why}");
         }
     }
-    let (dir, name) = names::make_parent_of(&tree, &policy, key)?;
-    let name = name.as_str();
+    let ways = names::ways(&tree);
+    let before = |way: &[beneath::Dir], missing: &str| match origin {
+        Origin::ThisDevice => Ok(()),
+        Origin::Elsewhere => repositories.all.can_be_fetched(key, way, missing),
+    };
+    names::has_place(&ways, &policy, key, &before).context(key)?;
     let turned_up = || {
         CloudError::failed(format!(
             "{key} turned up on this device meanwhile; it is left as it is"
         ))
     };
     faults::check_write(&root.path)?;
-    let refused = |content: carried::Content<'_>| {
-        let bytes = match content {
-            carried::Content::Whole(bytes) => Some(bytes),
-            carried::Content::Start(_) | carried::Content::Unread => None,
+    let leads_elsewhere = |bytes: Option<&[u8]>| match origin {
+        Origin::ThisDevice => Ok(()),
+        Origin::Elsewhere => shortcut_refused(key, bytes, &root.file_servers).map_or(Ok(()), |why| Err(CloudError::failed(format!("{key}: {why}")))),
+    };
+    // The folder of the file, made where missing, and the file is written through it.
+    let place = |content: carried::Content<'_>| {
+        let asks = |way: &[beneath::Dir], missing: &str| match origin {
+            Origin::ThisDevice => Ok(()),
+            Origin::Elsewhere => repositories.all.can_come(key, way, missing, content),
         };
-        let why = match origin {
-            Origin::ThisDevice => None,
-            Origin::Elsewhere => shortcut_refused(key, bytes, &root.file_servers).or_else(|| repositories.all.refused(key, content)),
-        };
-        why.map(|why| CloudError::failed(format!("{key}: {why}")))
+        names::make_parent_of(&ways, &policy, key, &asks).context(key)
     };
     let hash = if file.size > BIG_BLOB {
-        if let Some(error) = refused(carried::Content::Unread) {
-            return Err(error);
-        }
+        leads_elsewhere(None)?;
         // Into the folder's spool first, never whole in memory.
         let blob = TempBlob::for_download(&root.path, key, &file.hash)?;
         let hash = remote_side.fetch_to(key, &file.hash, file.size, blob.path())?;
-        if let Some(error) = refused(carried::Content::Start(&blob.start()?)) {
-            return Err(error);
-        }
+        let (dir, name) = place(carried::Content::Start(&blob.start()?))?;
         match replace_from_spool(
             &tree,
             &blob,
             &dir,
-            name,
+            &name,
             None,
             file.exec,
             file.modified_ns(),
@@ -5934,12 +5975,11 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         }
     } else {
         let bytes = remote_side.fetch(key, &file.hash, file.size)?;
-        if let Some(error) = refused(carried::Content::Whole(&bytes)) {
-            return Err(error);
-        }
+        leads_elsewhere(Some(&bytes))?;
+        let (dir, name) = place(carried::Content::Whole(&bytes))?;
         match replace_checked(
             &dir,
-            name,
+            &name,
             None,
             &mut &bytes[..],
             file.exec,

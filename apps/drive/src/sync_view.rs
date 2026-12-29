@@ -1043,6 +1043,7 @@ fn restore_trashed(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ke
                     let why = match why {
                         Stays::Name(why) => l10n::Arg::from(why.as_str()),
                         Stays::Repository => l10n::Arg::word("azdrive-sync-trash-repository", &why.to_string()),
+                        Stays::OtherFolder(_) => l10n::Arg::word("azdrive-sync-trash-other-folder", &why.to_string()),
                     };
                     let refused = Phrase::new("azdrive-sync-trash-refused")
                         .arg("count", done.refused.len())

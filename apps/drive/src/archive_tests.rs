@@ -1189,6 +1189,26 @@ fn git_finds_no_repository_in_a_rescue_copy() {
     assert!(there("design/config") && there("notes/HEAD"));
 }
 
+/// The drive has two folders, and none of them is a repository. A Mac takes both for one, and then it would be one with the hooks of the first.
+#[test]
+fn the_head_of_another_folder_makes_no_repository_in_a_rescue_copy() {
+    let tmp = TempDir::new("rescue-letters");
+    let second = "de\u{17f}ign/HEAD";
+    let files: [(&str, &[u8]); 5] = [
+        ("design/config", b"x"),
+        ("design/hooks/post-update", b"x"),
+        ("design/objects/x", b"x"),
+        ("design/refs/heads/main", b"x"),
+        (second, b"ref: refs/heads/main\n"),
+    ];
+    let folder = tmp.path().join("copy");
+    let report = run_rescue(&Tagged::with(&files), &folder, NO_PROBE, None, &mut |_, _| {});
+    assert!(folder.join("design/hooks/post-update").exists(), "{report:?}");
+    assert!(!folder.join("design/HEAD").exists(), "{report:?}");
+    let is_one = folder.join("de\u{17f}ign/config").exists();
+    assert_eq!(report.missing, if is_one { vec![second.to_string()] } else { Vec::new() }, "the copy says what it does not have");
+}
+
 /// X-DELTA-AZDRIVE-FILES-33: the rescue copy that begins because the disk would not say its room
 /// matched `Posture::Degrade(_)` and dropped the sentence; its report says what was not checked.
 #[test]

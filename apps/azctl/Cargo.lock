@@ -738,6 +738,7 @@ dependencies = [
 name = "azlin-foreign-folder"
 version = "0.1.0"
 dependencies = [
+ "azlin-beneath",
  "azlin-run-program",
  "rustix",
 ]

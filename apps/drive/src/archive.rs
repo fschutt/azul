@@ -1511,6 +1511,16 @@ fn rescued_key(key: &str, repositories: &BTreeSet<&str>) -> String {
     names.join("/")
 }
 
+/// Whether git reads the file `path` of the copy as one with data only. [`rescued_key`] goes by the names of the drive, and the disk has the last word: a Mac
+/// opens `design` for `de\u{17f}ign`, so the `HEAD` of the second folder would make a repository of the first one, with its hooks. When nobody can tell, it is
+/// not copied either, and the copy says which files are missing.
+fn comes_into_no_repository(path: &Path) -> bool {
+    match azlin_foreign_folder::incoming::is_in_repository(path) {
+        Ok(is_in_one) => !is_in_one,
+        Err(_) => false,
+    }
+}
+
 /// Where each of `keys` goes under `folder`, parallel to `keys`: [`target_of`], except that two
 /// keys a disk would take for one name - case (APFS, NTFS) or Unicode form (APFS, HFS+) - get
 /// names of their own (`Report.txt`, `report (2).txt`), whatever disk the copy is made on: it
@@ -1801,7 +1811,8 @@ pub(crate) fn run_rescue(
             Step::Copy(expect) => {
                 let landed = target
                     .as_deref()
-                    .and_then(|path| Some((path, key_under(folder, path)?)));
+                    .and_then(|path| Some((path, key_under(folder, path)?)))
+                    .filter(|(path, _)| comes_into_no_repository(path));
                 let result = landed.as_ref().map(|(_, key)| {
                     transfer::copy_object_guarded(
                         source,

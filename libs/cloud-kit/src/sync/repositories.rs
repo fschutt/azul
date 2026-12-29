@@ -14,17 +14,17 @@ use std::{
 
 use azlin_foreign_folder::{
     carried::{author, carried, is_carried_folder, Author, Carried, Content, Layout, NoLayout, Step, CONFIG_BYTES},
-    incoming::{above, inside, is_in, way_in, SETTINGS_STAY},
+    incoming::{above, can_come, inside, is_in, way_in, New, SETTINGS_STAY},
     repositories_by_content,
 };
 pub(crate) use azlin_foreign_folder::incoming::Repositories;
-use azul_storage::beneath::{BeneathError, Root};
+use azul_storage::beneath::{split_key, BeneathError, Dir, Root};
 
 use super::{
-    folders::{self, FolderAction},
+    folders::FolderAction,
     local::{BaseEntry, BaseFolder},
     merge::Action,
-    names,
+    names::{self, NoPlace},
     problems::Code,
     remote::{RemoteFile, RemoteIndex},
     Download, Replace, SyncReport,
@@ -293,10 +293,12 @@ impl<'a> Places<'a> {
         self.tell_without(without, report);
     }
 
-    /// When a file is written: what is in no repository has no order.
+    /// When a file is written: what is in no repository has no order, except for a `HEAD`. It does not come beside settings of the drive, so all other
+    /// files of such a folder are here before it, and the one that stays is the same one on every computer.
     pub(crate) fn step(&self, key: &str) -> Step {
         match self.all.around(key).map(|folder| carried(way_in(folder, key), Content::Unread)) {
             Some(Carried::Brought(step)) => step,
+            None if is_head(split_key(key).1) => Step::Head,
             Some(Carried::OwnConfig | Carried::Held(_)) | None => Step::Objects,
         }
     }
@@ -336,13 +338,23 @@ impl<'a> Places<'a> {
 
     /// Writes our `config`, and makes `objects` and `refs`: git needs both, and a drive names no folder that is empty.
     fn settle(&mut self, folder: &str, layout: Layout, policy: &names::Policy) -> Result<(), String> {
-        let place = |way: &str| names::make_parent_of(self.tree, policy, &inside(folder, way)).map_err(|error| error.to_string());
-        place("objects/pack/x")?;
-        place("refs/heads/x")?;
+        let said = |error: NoPlace| error.to_string();
+        let ways = names::ways(self.tree);
+        // The folder is looked at as a whole, as for a single file: since the scan, or under a name that only this disk takes for this one, something can
+        // have come into it that git would obey.
+        let head = |way: &[Dir], missing: &str| can_come(way, missing, New::File(Content::Unread));
+        names::has_place(&ways, policy, &inside(folder, "HEAD"), &head).map_err(said)?;
+        if self.has_head(folder)? {
+            return Err(Why::LiesHere(String::from("HEAD")).to_string());
+        }
+        for way in ["objects/pack", "refs/heads"] {
+            names::make_folder(&ways, policy, &inside(folder, way)).map_err(said)?;
+        }
         // git obeys the file as soon as `HEAD` is there: it is this text, or `HEAD` does not come. A pass that was stopped can have written it.
         let text = layout.text();
         if self.config_here(folder).map_err(|why| why.to_string())?.as_deref() != Some(text.as_bytes()) {
-            let (dir, name) = place("config")?;
+            // this text is ours, so git is no question
+            let (dir, name) = names::make_parent_of(&ways, policy, &inside(folder, "config"), &|_, _| Ok(())).map_err(said)?;
             super::replace_checked(&dir, &name, None, &mut text.as_bytes(), false, 0).map_err(|error| match error {
                 Replace::Changed => String::from("a config turned up in this git repository here; it stays as it is"),
                 Replace::Failed(error) => error.to_string(),
@@ -352,6 +364,16 @@ impl<'a> Places<'a> {
         Ok(())
     }
 
+    /// Whether a `HEAD` lies in `folder` here now.
+    fn has_head(&self, folder: &str) -> Result<bool, String> {
+        let found = self.tree.dir_existing(folder).and_then(|dir| Ok(dir.lstat("HEAD")?));
+        match found {
+            Ok(_) => Ok(true),
+            Err(error) if error.is_not_found() => Ok(false),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     /// Asks for one file that somebody opens from the cloud, without a pass.
     ///
     /// # Errors
@@ -359,9 +381,7 @@ impl<'a> Places<'a> {
     /// When the file stays on the drive, or comes after others.
     pub(crate) fn open_one(&mut self, key: &str, policy: &names::Policy, base: &BTreeMap<String, BaseEntry>) -> Result<(), String> {
         let Some(folder) = self.all.around(key).cloned() else { return Ok(()) };
-        if let Some(why) = self.all.refused(key, Content::Unread) {
-            return Err(why);
-        }
+        self.all.takes(key, Content::Unread).map_err(|why| why.to_string())?;
         if self.there.files.get(key).is_some_and(|file| file.link.is_some()) {
             return Err(String::from("it is a link in a git repository; it stays on the drive"));
         }
@@ -409,16 +429,6 @@ pub(crate) fn names_for(tree: &Root, key: &str) -> CloudResult<BTreeSet<String>>
 pub(crate) fn is_head(name: &str) -> bool {
     let head = format!("r/{name}");
     !repositories_by_content([head.as_str(), "r/objects", "r/refs"]).is_empty()
-}
-
-/// Whether folders that the drive renamed would become such a folder here, or come into one: `team/refs_` gets the name `team/refs`, beside `team/HEAD`
-/// and `team/objects`, or `notes` gets the name `team/hooks`. One that is moved as a whole is none of them: it was here before.
-pub(crate) fn appear(here: &BTreeSet<String>, moves: &[(String, String)]) -> bool {
-    let before: BTreeSet<String> = repositories_by_content(here.iter().map(String::as_str)).into_iter().map(|folder| folders::moved(folder, moves)).collect();
-    let after: BTreeSet<String> = here.iter().map(|key| folders::moved(key, moves)).collect();
-    let after = repositories_by_content(after.iter().map(String::as_str));
-    let comes_into_one = |(_, to): &(String, String)| above(to).any(|folder| after.contains(folder));
-    after.iter().any(|folder| !before.contains(*folder)) || moves.iter().any(comes_into_one)
 }
 
 #[cfg(test)]

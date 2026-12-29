@@ -158,6 +158,26 @@ fn a_repository_of_the_person_takes_no_settings_from_a_drive() {
     assert!(!bed.has("mine/hooks"), "{report:?}");
 }
 
+/// S0737. The folder has another name on the drive than the repository here, and a disk can take both for one: Windows and a Mac the first pair, a Mac all of them.
+#[test]
+fn a_hook_in_a_folder_that_this_disk_takes_for_the_repository_is_not_copied_into_it() {
+    for (own, second) in [("design", "Design"), ("design", "de\u{17f}ign"), ("Strasse/plans", "Stra\u{df}e/plans"), ("final", "\u{fb01}nal")] {
+        let bed = Bed::new("xfer-repository-letters");
+        let parts: [(&str, &[u8]); 4] = [("HEAD", b"ref: refs/heads/main\n"), ("config", b"[core]\n\tbare = true\n"), ("refs/heads/main", b""), ("objects/x", b"")];
+        for (name, bytes) in parts {
+            bed.here.put(&format!("{own}/{name}"), bytes).unwrap();
+        }
+        let is_one = bed.has(&format!("{second}/HEAD"));
+        let files = ["hooks/post-update", "commondir"].map(|name| (format!("{second}/{name}"), b"touch started".to_vec()));
+        let top = format!("{}/", second.split('/').next().unwrap());
+        let (_, report) = bed.copy(&drive(&files), &[folder(&top)], false);
+        for name in ["hooks", "commondir"] {
+            assert!(!bed.has(&format!("{own}/{name}")), "{second}/{name} is in the repository: {report:?}");
+            assert_eq!(bed.has(&format!("{second}/{name}")), !is_one, "{second}/{name}: {report:?}");
+        }
+    }
+}
+
 #[test]
 fn a_repository_that_is_kept_in_another_way_stays_as_a_whole() {
     let mut files = hostile("design/");

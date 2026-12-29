@@ -7,15 +7,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
+    path::Path,
 };
 
 use azlin_foreign_folder::{
     carried::{is_carried_folder, Carried, Content, Layout, Of, Step, CONFIG_BYTES},
-    incoming::{self, inside, way_in, Repositories},
+    incoming::{self, inside, way_in, New, Repositories},
 };
-
-/// For a program that writes one file of a drive after the other, as `azdrive get` does.
-pub use azlin_foreign_folder::incoming::can_come;
 
 use super::plan::{Plan, PlannedFile};
 use crate::{ops, ByteRange, Drive, DriveError, Precondition};
@@ -165,10 +163,19 @@ fn names_around(target: &dyn Drive, keys: &BTreeSet<String>) -> Result<BTreeSet<
     Ok(names)
 }
 
+/// Whether a file of a drive can be written to `path` now, by what lies around it. For a program that writes one file after the other, as `azdrive get` does.
+///
+/// # Errors
+///
+/// Why it is not written.
+pub fn can_come(path: &Path) -> Result<(), incoming::Stays> {
+    incoming::can_come_to(path, New::File(Content::Unread))
+}
+
 /// Whether `file` can be written to this disk now, by what lies around it. A drive that is no folder here has nothing that git reads.
 pub(super) fn before(file: &PlannedFile, source: &dyn Drive, target: &dyn Drive) -> Result<(), DriveError> {
     match (source.local_path(&file.source_key), target.local_path(&file.target_key)) {
-        (None, Some(path)) => incoming::can_come(&path).map_err(|why| DriveError::Unsupported(why.to_string())),
+        (None, Some(path)) => can_come(&path).map_err(|why| DriveError::Unsupported(why.to_string())),
         (Some(_), _) | (None, None) => Ok(()),
     }
 }
