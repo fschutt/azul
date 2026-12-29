@@ -416,6 +416,12 @@ fn two_with_the_same_name_are_shown_with_a_part_of_their_id() {
     let mut s = in_a_call_with_ben();
     carl_comes_in_as(&mut s, &with_id("Ben", BEN));
     assert_eq!((remote_name(&s, BEN), remote_name(&s, CARL)), (with_id("Ben", BEN), with_id(&with_id("Ben", BEN), CARL)));
+    // nor does it make somebody who is not here a second one: an id at the end is the real one, whatever stands before it
+    for name in ["Dora (1398f62c6d)", "Dora \u{2768}1398f62c6d\u{2769}", "\u{3164}"] {
+        let mut s = in_a_call_with_ben();
+        carl_comes_in_as(&mut s, name);
+        assert_eq!((remote_name(&s, BEN), remote_name(&s, CARL)), ("Ben".to_string(), with_id(name, CARL)));
+    }
     // this side's own name
     let mut s = in_a_call_with_ben();
     carl_comes_in_as(&mut s, "Ada");

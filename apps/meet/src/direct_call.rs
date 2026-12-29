@@ -581,12 +581,14 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
 // ==== What the window shows ====
 
 /// The name `name` of the person with endpoint id `id`, as the window shows it in a direct call. Everybody chooses their own, so two
-/// people can have the same one, or this side's: then the beginning of their id stands behind it.
+/// people can have the same one, or this side's: then the beginning of their id stands behind it. So it does behind a name that looks
+/// as if it had one already ([`direct::needs_id`]): an id at the end of a name is always the real one.
 fn told_apart(s: &MeetState, id: &str, name: &str) -> String {
     let shown = ui::person_name(name);
-    let taken = direct::same_name(&shown, &ui::person_name(&s.name))
+    let marked = direct::needs_id(&shown)
+        || direct::same_name(&shown, &ui::person_name(&s.name))
         || s.direct.names_beside(id).any(|other| direct::same_name(&shown, &ui::person_name(other)));
-    if taken {
+    if marked {
         format!("{shown} ({})", short_id(id))
     } else {
         name.to_string()

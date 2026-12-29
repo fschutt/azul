@@ -174,12 +174,35 @@ pub fn safety_words(a: &str, b: &str) -> String {
     words.join(" ")
 }
 
-/// What a name is compared by: its letters and digits, in lower case, without what stands in brackets behind it.
+/// Whether `c` is a bracket of any kind (the opening and closing punctuation of Unicode 17 without the quotation marks, and what
+/// is called a bracket among the other signs).
+fn is_bracket(c: char) -> bool {
+    matches!(u32::from(c),
+        0x28 | 0x29 | 0x3C | 0x3E | 0x5B | 0x5D | 0x7B | 0x7D | 0x0F3A..=0x0F3D | 0x169B | 0x169C | 0x2045 | 0x2046
+        | 0x207D | 0x207E | 0x208D | 0x208E | 0x2308..=0x230B | 0x2329 | 0x232A | 0x239B..=0x23B6 | 0x23DC..=0x23E1
+        | 0x2768..=0x2775 | 0x27C5 | 0x27C6 | 0x27E6..=0x27EF | 0x2983..=0x2998 | 0x29D8..=0x29DB | 0x29FC | 0x29FD
+        | 0x2E02..=0x2E05 | 0x2E09 | 0x2E0A | 0x2E0C | 0x2E0D | 0x2E1C | 0x2E1D | 0x2E22..=0x2E29 | 0x2E55..=0x2E5C
+        | 0x3008..=0x3011 | 0x3014..=0x301B | 0xFD3E | 0xFD3F | 0xFE17 | 0xFE18 | 0xFE35..=0xFE44 | 0xFE47 | 0xFE48
+        | 0xFE59..=0xFE5E | 0xFF08 | 0xFF09 | 0xFF3B | 0xFF3D | 0xFF5B | 0xFF5D | 0xFF5F | 0xFF60 | 0xFF62 | 0xFF63)
+}
+
+/// Whether `c` shows nothing. Some of these are letters to Unicode, the blank ones of Hangul.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(u32::from(c),
+            0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
+            | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xE0000..=0xE0FFF)
+}
+
+/// What a name is compared by: its letters and digits, in lower case, without what stands in brackets behind it. A name without a
+/// letter is compared by the signs it shows.
 fn compared(name: &str) -> String {
-    let front = name.split(['(', '\u{ff08}']).next().filter(|front| !front.trim().is_empty()).unwrap_or(name);
-    let letters: String = front.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    let front = name.split(is_bracket).next().filter(|front| !front.chars().all(is_blank)).unwrap_or(name);
+    let shown = || front.chars().filter(|c| !is_blank(*c));
+    let letters: String = shown().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     if letters.is_empty() {
-        front.trim().to_string()
+        shown().collect()
     } else {
         letters
     }
@@ -190,6 +213,13 @@ fn compared(name: &str) -> String {
 #[must_use]
 pub fn same_name(one: &str, other: &str) -> bool {
     compared(one) == compared(other)
+}
+
+/// Whether `name` stands with a part of the id behind it even when nobody else has the same one: it has a bracket, so it could end like a
+/// name that AzMeet put an id behind ("Carl (1398f62c6d)"), or it shows nothing.
+#[must_use]
+pub fn needs_id(name: &str) -> bool {
+    name.chars().any(is_bracket) || name.chars().all(is_blank)
 }
 
 /// Which form of this computer's address the dialog shows, and with it how this computer is connected to everybody.

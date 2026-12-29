@@ -216,7 +216,9 @@ window).
   belong to two people, not to the call: the line that says who came in has the words with that
   person, and the list of people shows the words with each of them ("Show safety words"). Two
   people with the same name, or one with the name of this computer's person, are shown with the
-  beginning of their endpoint id behind it (`direct::same_name`).
+  beginning of their endpoint id behind it (`direct::same_name`). A name with brackets always is
+  (`direct::needs_id`), so nobody can write an id of their own there. Letters that only look alike,
+  such as a Cyrillic "a" in "Carl", count as another name.
 - **Recent calls.** The screen lists the last ten direct calls (who, when, which way) with Call
   again; they are kept in this device's settings (`meet/settings.json`, `direct_calls`), never
   sent anywhere.
