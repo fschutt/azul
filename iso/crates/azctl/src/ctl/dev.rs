@@ -235,7 +235,7 @@ impl DevJson {
                 Source::Stack(_) => true,
                 Source::Arg("--fast-raft") => self.fast_raft,
                 Source::Arg(flag) => self.extra_node_args.iter().any(|a| a == flag),
-                Source::Env("AZLIN_DISK_TOTAL") => self.disk_bytes.is_some(),
+                Source::Dev("disk_total_bytes") => self.disk_bytes.is_some(),
                 Source::Env(_) | Source::Dev(_) | Source::Toml(_) => {
                     self.nodes.iter().any(|n| n.shape.iter().any(|s| s == o.id))
                 }
@@ -2159,7 +2159,21 @@ fn write_disk_total(nd: &DevNode, bytes: u64) -> anyhow::Result<()> {
     std::fs::write(&file, bytes.to_string()).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))
 }
 
-/// Starts one node's `s3d` process with the arguments `up` used.
+/// Writes `bytes` as the size of every directory disk into the node.toml at `path`, before the node
+/// starts and reads it.
+fn give_disks_a_size(path: &Path, bytes: u64) -> anyhow::Result<()> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mut node = azlin_proto::node_toml::NodeToml::parse(&text)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let size = Some(azlin_proto::units::ByteSize::new(bytes));
+    if node.dev.disk_total_bytes == size {
+        return Ok(());
+    }
+    node.dev.disk_total_bytes = size;
+    super::config::write_private(path, node.to_toml().as_bytes())
+}
+
 /// The role a process-mode node runs as: azinit's own word, which azctl takes too.
 pub const NODE_ROLE: &str = "s3d";
 
@@ -2211,7 +2225,7 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyh
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(64u64 * 1024 * 1024 * 1024);
-    cmd.env("AZLIN_DISK_TOTAL", total.to_string());
+    give_disks_a_size(&ndir.join("node.toml"), total)?;
     if let Some(n) = nofile {
         anyhow::ensure!(cfg!(unix), "a node's file limit is set on Unix only");
         let mut sh = crate::ctx::command("/bin/sh");

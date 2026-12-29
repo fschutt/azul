@@ -1819,7 +1819,7 @@ async fn main_with(a: Args, mut cfg: NodeToml) -> anyhow::Result<i32> {
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(
         &format!("[{name}] "),
-        crate::util::logging::level_from_env(),
+        crate::util::logging::level_for(cfg.log_level),
         true,
     );
     // R05: the shard store's volume and index files and every S3 connection need more than the
@@ -2005,8 +2005,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let dirs = usable_data_dirs(dirs).map_err(Fault::environment_err)?;
     // ARCH27 C36: only this node's disks; a node.toml of another server never starts on them
     let dirs = owner::owned_dirs(dirs, cfg.node_id).map_err(Fault::environment_err)?;
-    // process mode's disk size, read once (store::disk_total)
-    store::disk_totals_from_env(&dirs, platform);
+    // process mode's disk size (store::disk_total)
+    store::disk_totals(&dirs, platform, cfg.dev.disk_total_bytes);
     // REVIEW27 R01: the metadata where the disks hold it (the SSD by its label when it mounted),
     // and the node's own state beside it (the control cache, the trust pins, the release floor,
     // the node's TLS key, ...), never on whichever data disk happened to mount first
@@ -4039,15 +4039,20 @@ mod tests {
             &[]
         };
         assert_eq!(said, expected, "a node as production has it");
-        // flags, a variable and a dev knob: each named by its row, the table's order kept
-        let env = |name: &str| (name == "AZLIN_DISK_TOTAL").then(|| "1".to_string());
+        // flags, a variable and dev knobs: each named by its row, the table's order kept
+        let env = |name: &str| (name == "AZLIN_RELEASE_OVERRIDE").then(|| "1".to_string());
         let flagged = node_shape_in(
-            &node("[dev]\npoll_interval_secs = 2\n[tls]\nenabled = true\n"),
+            &node("[dev]\npoll_interval_secs = 2\ndisk_total_bytes = 1\n[tls]\nenabled = true\n"),
             &["--fast-raft".to_string(), "--max-volume-bytes".to_string()],
             &env,
         );
-        let mut want = vec!["arg-fast-raft", "arg-max-volume-bytes", "env-disk-total"];
-        want.insert(0, "dev-poll-interval");
+        let want = [
+            "dev-poll-interval",
+            "dev-disk-total",
+            "arg-fast-raft",
+            "arg-max-volume-bytes",
+            "env-release-override",
+        ];
         let said: Vec<&str> = flagged
             .iter()
             .map(String::as_str)
@@ -4216,6 +4221,9 @@ mod tests {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
+            log_level: Default::default(),
+            native: None,
+            logs: None,
         }
     }
 

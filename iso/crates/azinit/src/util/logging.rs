@@ -100,7 +100,7 @@ impl EventBuf {
 /// Whether a line of `target` at `level` is logged under the level filter `max`. Our own lines
 /// (`azlin::<kind>` and the crates `azinit`, `azctl`, `azlin_*`) at the filter's level; every
 /// other crate's (a dependency: iroh's and quinn's spans, hyper, rustls, openraft) its warnings
-/// and errors only, unless the operator asks for debug (`AZLIN_LOG`, LEDGER ST-07).
+/// and errors only, unless the operator asks for debug (node.toml `log_level`, LEDGER ST-07).
 pub fn keeps(target: &str, level: Level, max: LevelFilter) -> bool {
     if level > max {
         return false;
@@ -400,8 +400,21 @@ macro_rules! event {
     };
 }
 
-/// The environment variable that sets the log level: init gives it to the children it starts.
+/// The environment variable that sets the log level of azctl's own programs. A node reads it from
+/// its node.toml ([`level_for`]).
 pub const LOG_ENV: &str = "AZLIN_LOG";
+
+/// The level a node logs with: node.toml's `log_level`.
+pub fn level_for(level: azlin_proto::node_toml::LogLevel) -> LevelFilter {
+    use azlin_proto::node_toml::LogLevel;
+    match level {
+        LogLevel::Error => LevelFilter::Error,
+        LogLevel::Warn => LevelFilter::Warn,
+        LogLevel::Info => LevelFilter::Info,
+        LogLevel::Debug => LevelFilter::Debug,
+        LogLevel::Trace => LevelFilter::Trace,
+    }
+}
 
 /// The level from `AZLIN_LOG` (`trace`, `debug`, `warn`, `error`); info when unset or unknown.
 pub fn level_from_env() -> LevelFilter {

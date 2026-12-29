@@ -647,6 +647,9 @@ mod tests {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
+            log_level: Default::default(),
+            native: None,
+            logs: None,
         };
         let p = dir.join("node.toml");
         std::fs::write(&p, n.to_toml()).unwrap();

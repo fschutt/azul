@@ -88,6 +88,7 @@ fn every_dev_field_is_registered() {
         read_slots: Some(1),
         start_step_budget_secs: Some(Secs::new(1)),
         start_delay_secs: Some(Secs::new(1)),
+        disk_total_bytes: Some(ByteSize::new(1)),
     };
     let wire = serde_json::to_value(&dev).unwrap();
     let fields: BTreeSet<String> = wire.as_object().unwrap().keys().cloned().collect();
@@ -98,7 +99,7 @@ fn every_dev_field_is_registered() {
             _ => None,
         })
         .collect();
-    assert_eq!(fields.len(), 17, "{fields:?}");
+    assert_eq!(fields.len(), 18, "{fields:?}");
     assert_eq!(rows, fields, "[dev] fields and OVERRIDES' Dev rows differ");
     // each field set to a sentinel reads as active, and the default Dev reads as none
     let mut n = production();
@@ -155,13 +156,9 @@ fn an_override_is_active_when_it_is_set_and_not_before() {
         shape_of(
             &production(),
             &["--max-volume-bytes", "4096"],
-            &[("AZLIN_DISK_TOTAL", "1"), ("AZLIN_RELEASE_OVERRIDE", "9.9")]
+            &[("AZLIN_RELEASE_OVERRIDE", "9.9")]
         ),
-        vec![
-            "arg-max-volume-bytes",
-            "env-release-override",
-            "env-disk-total"
-        ],
+        vec!["arg-max-volume-bytes", "env-release-override"],
         "in the table's order"
     );
     // the stack's own rows are not a node's to report

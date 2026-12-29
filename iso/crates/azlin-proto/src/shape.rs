@@ -99,6 +99,7 @@ pub const OVERRIDES: &[Override] = &[
     o("dev-read-slots", Dim::Transport, Source::Dev("read_slots"), "the write slots (8 to 256)", "R24 lowers the GET slots to fill the bound with a few stalled readers"),
     o("dev-start-step-budget", Dim::Timing, Source::Dev("start_step_budget_secs"), "20 min per step of the start", "the slowstart drill shortens the budget to see a step that hangs end the process with exit 70"),
     o("dev-start-delay", Dim::Timing, Source::Dev("start_delay_secs"), "none", "the slowstart drill pauses the start after the snapshots check, longer than init's old liveness grace"),
+    o("dev-disk-total", Dim::Storage, Source::Dev("disk_total_bytes"), "each disk's own size", "the dev stack gives a process-mode disk a size: a directory has none"),
     // ---- node.toml outside [dev] ----
     o("ntp-off", Dim::Clock, Source::Toml("ntp"), "the public pool and the anycast fallbacks", "a local VM keeps its host's clock (`[\"off\"]`; a release build ignores it and says so)"),
     o("bind", Dim::Transport, Source::Toml("bind"), "0.0.0.0 in the image", "process mode binds the loopback"),
@@ -112,7 +113,6 @@ pub const OVERRIDES: &[Override] = &[
     o("arg-fast-raft", Dim::Timing, Source::Arg("--fast-raft"), "the production election timeouts", "short Raft election timeouts so a failover test finishes in seconds (a release binary drops the flag)"),
     o("arg-max-volume-bytes", Dim::Storage, Source::Arg("--max-volume-bytes"), "the production volume size", "small volumes so rotation is reached by a test's few objects (a release binary drops the flag)"),
     o("env-release-override", Dim::Topology, Source::Env("AZLIN_RELEASE_OVERRIDE"), "unset", "the node re-executes itself with the version it was told to run (dev up, upgrade scenarios)"),
-    o("env-disk-total", Dim::Storage, Source::Env("AZLIN_DISK_TOTAL"), "unset: each disk's own size", "the dev stack gives a process-mode disk a size"),
     // ---- the stack, not the node ----
     o("intervals-dev", Dim::Timing, Source::Stack("azinit s3d::Intervals: the dev numbers"), "the production loop intervals", "a dev build looks at liveness, upgrades and maintenance in seconds, not minutes"),
     o("control-plane-engine", Dim::Topology, Source::Stack("sqld in the dev stack, Turso in production"), "Turso", "the local stack runs the control database in sqld: per-verb grants and Turso's limits are not exercised"),

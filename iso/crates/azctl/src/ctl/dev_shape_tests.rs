@@ -111,11 +111,11 @@ fn x_ar4_13_the_environment_names_the_rows_no_node_can_report() {
         dev.shape(),
         [
             "dev-poll-interval",
+            "dev-disk-total",
             "bind",
             "firewall-off",
             "arg-fast-raft",
             "arg-max-volume-bytes",
-            "env-disk-total",
             "intervals-dev",
             "control-plane-engine"
         ],

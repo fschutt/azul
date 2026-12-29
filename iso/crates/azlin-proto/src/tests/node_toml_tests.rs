@@ -1,0 +1,160 @@
+//! Unknown and broken keys, and the sections `[native]` and `[logs]`.
+
+use super::*;
+
+const SEED: &str = "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+fn with(more: &str) -> Result<NodeToml, ParseError> {
+    NodeToml::parse(&format!(
+        "node_id = 1\nseed = \"{SEED}\"\ncontrol_token = \"t\"\n{more}"
+    ))
+}
+
+/// The owner's rule of 29 December: an unknown setting stops the start and names itself. Before, a
+/// misspelt `admin_from` left the list empty and nobody heard of it.
+#[test]
+fn an_unknown_key_is_refused_by_its_name_in_every_section() {
+    for section in [
+        "",
+        "[[net]]\niface = \"eth0\"\n",
+        "[ports]\ns3 = 1\ncluster = 2\nadmin = 3\n",
+        "[dev]\n",
+        "[iroh]\n",
+        "[tls]\n",
+        "[firewall]\n",
+        "[vswitch]\nvlan_id = 4000\naddress = \"10.42.0.1/24\"\n",
+        "[map]\n",
+        "[meta]\n",
+        "[offsite]\n",
+        "[memory]\n",
+        "[native]\naddress = \"every\"\nport = 1\n",
+        "[native]\naddress = \"every\"\nport = 1\n[native.anchors]\n",
+        "[native]\naddress = \"every\"\nport = 1\n[[native.anchors.identity]]\ngroup = 0\nkey = \"AAAA\"\nfrom = 1\n",
+        "[native]\naddress = \"every\"\nport = 1\n[[native.anchors.operator]]\nkey = \"AAAA\"\nfrom = 1\n",
+        "[logs]\naddress = \"libsql://a\"\ntoken = \"t\"\n",
+    ] {
+        with(section).unwrap_or_else(|e| panic!("{section}: {e}"));
+        let why = with(&format!("{section}admin_form = 1\n"))
+            .expect_err(section)
+            .to_string();
+        assert!(why.contains("unknown field `admin_form`"), "{section}: {why}");
+        assert!(why.contains("line "), "{section}: {why}");
+    }
+}
+
+/// A token on a line of its own, with an `=` at its end from base64, is a key to the parser.
+#[test]
+fn a_token_in_the_place_of_a_key_is_not_repeated() {
+    for token in [
+        "c2VjcmV0LXNlZWQtYnl0ZXM",
+        "3f9c2b7a5d1e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
+        "sk-live-abc",
+    ] {
+        let why = with(&format!("{token} = 1\n")).unwrap_err().to_string();
+        assert!(!why.contains(token), "{why}");
+        assert!(why.contains("unknown field <value>"), "{why}");
+    }
+    assert_eq!(
+        without_a_pasted_name("missing field `node_id`"),
+        "missing field `node_id`"
+    );
+}
+
+#[test]
+fn the_door_has_an_address_a_port_and_keys_and_nothing_by_itself() {
+    assert_eq!(with("").unwrap().native, None, "no section, no door");
+    let native = with("[native]\naddress = \"every\"\nport = 12611\n")
+        .unwrap()
+        .native
+        .unwrap();
+    assert_eq!(native.address, ListenAddress::Every);
+    assert_eq!(native.port, NATIVE_PORT);
+    assert_eq!(native.anchors, AnchorsToml::default(), "it trusts nobody");
+    assert!(with("[native]\naddress = \"every\"\n").is_err(), "no port");
+    assert!(with("[native]\nport = 12611\n").is_err(), "no address");
+
+    let only = with("[native]\naddress = \"2001:db8::1\"\nport = 0\n").unwrap();
+    let ip = "2001:db8::1".parse().unwrap();
+    assert_eq!(only.native.unwrap().address, ListenAddress::Only(ip));
+    for (address, says) in [
+        ("0.0.0.0", "`every`"),
+        ("::", "`every`"),
+        ("example.com", "IP address"),
+        ("", "IP address"),
+    ] {
+        let why = with(&format!("[native]\naddress = \"{address}\"\nport = 1\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains(says), "{address}: {why}");
+    }
+}
+
+#[test]
+fn a_key_of_the_door_says_what_it_signs_and_when() {
+    let text = "[native]\naddress = \"every\"\nport = 1\n\
+        [[native.anchors.identity]]\ngroup = 2\nkey = \"AQID\"\nfrom = 1790000000\nuntil = 1800000000\n\
+        [[native.anchors.payments]]\nkey = \"BAUG\"\nfrom = 1790000000\n";
+    let node = with(text).unwrap();
+    let anchors = &node.native.as_ref().unwrap().anchors;
+    let [identity] = anchors.identity.as_slice() else {
+        panic!("{anchors:?}")
+    };
+    assert_eq!(
+        (identity.group, identity.key.as_bytes()),
+        (2, &[1, 2, 3][..])
+    );
+    assert_eq!(identity.from.get(), 1_790_000_000);
+    assert_eq!(
+        identity.until.map(crate::units::UnixSecs::get),
+        Some(1_800_000_000)
+    );
+    assert_eq!(anchors.payments[0].until, None);
+    assert!(anchors.operator.is_empty());
+    assert_eq!(
+        NodeToml::parse(&node.to_toml()).unwrap().native,
+        node.native
+    );
+
+    let key = |key: &str| {
+        with(&format!(
+            "[native]\naddress = \"every\"\nport = 1\n[[native.anchors.operator]]\nkey = \"{key}\"\nfrom = 1\n"
+        ))
+    };
+    assert!(key("").is_err() && key("not base64!").is_err());
+    let largest = crate::b64(&[7; ANCHOR_KEY_MAX]);
+    assert!(key(&largest).is_ok());
+    let larger = crate::b64(&vec![7; ANCHOR_KEY_MAX + 1]);
+    assert!(key(&larger).is_err());
+    let why = key(&crate::b64(&vec![7; 1 << 20])).unwrap_err().to_string();
+    assert!(why.len() < 300, "{why}");
+}
+
+#[test]
+fn the_token_of_the_log_is_written_to_the_file_and_shown_nowhere() {
+    let token = "token-of-the-log-never-shown";
+    let node = with(&format!(
+        "[logs]\naddress = \"libsql://logs.example\"\ntoken = \"{token}\"\n"
+    ))
+    .unwrap();
+    assert!(!format!("{node:?}").contains(token));
+    let back = NodeToml::parse(&node.to_toml()).unwrap();
+    assert_eq!(back.logs, node.logs);
+    assert_eq!(back.logs.unwrap().token.expose(), token);
+}
+
+#[test]
+fn the_log_level_has_five_words() {
+    assert_eq!(with("").unwrap().log_level, LogLevel::Info);
+    for (word, level) in [
+        ("error", LogLevel::Error),
+        ("warn", LogLevel::Warn),
+        ("info", LogLevel::Info),
+        ("debug", LogLevel::Debug),
+        ("trace", LogLevel::Trace),
+    ] {
+        let node = with(&format!("log_level = \"{word}\"\n")).unwrap();
+        assert_eq!(node.log_level, level);
+        assert_eq!(NodeToml::parse(&node.to_toml()).unwrap().log_level, level);
+    }
+    assert!(with("log_level = \"verbose\"\n").is_err());
+}
