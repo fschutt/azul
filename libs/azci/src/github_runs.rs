@@ -219,6 +219,8 @@ impl Local {
             };
             inputs.push((key.clone(), text));
         }
+        // a run says its inputs in the same order whatever the order of the question was
+        inputs.sort();
         if inputs.len() > MOST_INPUTS {
             return Err(Answer::error(422, "there are too many inputs"));
         }

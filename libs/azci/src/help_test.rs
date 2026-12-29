@@ -141,7 +141,7 @@ static NOT_LISTED: [(&str, &str); 7] = [
 ];
 
 /// The words of the dispatch that exist in a build with the mesh only.
-static MESH_WORDS: [&str; 9] = ["mesh", "join", "leave", "requests", "accept", "refuse", "update", "network", "set"];
+static MESH_WORDS: &[&str] = &["mesh", "join", "leave", "requests", "accept", "refuse", "update", "network", "set", "alert"];
 
 #[test]
 fn every_command_of_the_dispatch_is_in_the_help_and_every_command_in_the_help_exists() {
@@ -378,7 +378,8 @@ fn negative(sentence: &str) -> bool {
 }
 
 /// Sentences that keep a negative word, each with the reason. The names of two verdicts that azci check prints, a value of a flag and the name of a variable.
-static ALLOWED: [(&str, &str); 5] = [
+static ALLOWED: &[(&str, &str)] = &[
+    #[cfg(feature = "mesh")]
     ("it sees no keys of other users and no process that lives for less than half a second.", "whoever relies on the watch has to know what gets past it"),
     ("needs a tool the store does not have", "the name of a verdict, which azci check prints for a job in the same words"),
     ("cannot be told from the file alone", "the name of a verdict, which azci check prints for a job in the same words"),
