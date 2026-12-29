@@ -75,13 +75,14 @@ fn every_sub_page_is_a_screen_and_every_line_opens_one_that_exists() {
 }
 
 #[test]
-fn every_line_and_every_change_has_words_and_a_tooltip_in_a_full_sentence() {
+fn every_line_and_every_change_has_words_and_a_tooltip() {
     let _words = in_english();
     for st in steps() {
         assert_ne!(t(st.title), st.title, "{} has no name", st.id);
         let help = t(st.help);
         assert_ne!(help, st.help, "{} has no tooltip", st.id);
-        assert!(help.ends_with('.'), "{}: {help}", st.id);
+        // a tooltip is a label, and a label has no full stop (apps/DESLOP.md, section 3)
+        assert!(!help.ends_with('.'), "{}: {help}", st.id);
     }
     for sc in screens() {
         for a in sc.actions {
