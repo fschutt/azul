@@ -607,6 +607,19 @@ fn the_commit_has_the_files_as_they_are_and_a_file_with_a_filter_is_refused() {
 }
 
 #[test]
+fn git_answers_for_more_files_than_the_pipes_hold() {
+    let dir = scratch("offload-many");
+    git_here(&dir, &["init", "--quiet"]);
+    let repo = GitRepo { repository: Repository::at(&dir).unwrap(), remote: String::new(), index: dir.join("azci-index") };
+    let names: Vec<u8> = (0..20_000).flat_map(|number| format!("a/folder/with/a/name/of/some/length/{number}.txt\0").into_bytes()).collect();
+    // on a thread: one that waits for ever is a red test and not one that never ends
+    let (told, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || told.send(repo.git(&["check-attr", "-z", "--stdin", "filter"], Some(&names))));
+    let said = answer.recv_timeout(std::time::Duration::from_secs(300)).expect("git and azci wait for each other").unwrap();
+    assert_eq!((said.matches("unspecified").count(), filtered(&said)), (20_000, None));
+}
+
+#[test]
 fn the_files_that_come_back_are_capped_in_count_and_in_bytes() {
     let from = scratch("back-from");
     fs::create_dir_all(from.join("sub")).unwrap();

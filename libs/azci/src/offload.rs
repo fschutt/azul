@@ -16,9 +16,8 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use crate::{
@@ -357,18 +356,15 @@ fn is_behind_a_link(top: &Path, name: &[u8]) -> bool {
     })
 }
 
+/// What a git printed, without the blanks at the end, or the first line of why there is no answer.
 fn run_git(command: &mut Command, stdin: Option<&[u8]>) -> Result<String, String> {
-    command.stderr(Stdio::piped()).stdout(Stdio::piped()).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
-    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        pipe.write_all(bytes).map_err(|e| format!("git: {e}"))?;
-    }
-    let output = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
-    } else {
-        let said = String::from_utf8_lossy(&output.stderr);
-        Err(format!("git {}: {}", crate::git::word_of(command), said.lines().next().unwrap_or("failed")))
+    let said = match stdin {
+        Some(input) => crate::git::fed(command, input),
+        None => crate::git::out(command),
+    };
+    match said {
+        Ok(said) => Ok(String::from_utf8_lossy(&said).trim_end().to_string()),
+        Err(trouble) => Err(trouble.to_string().lines().next().unwrap_or("git failed").to_string()),
     }
 }
 

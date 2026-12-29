@@ -708,3 +708,19 @@ fn a_held_git_keeps_its_words_and_its_variables() {
     assert_eq!(words(&held), before);
     assert_eq!(line(&mut held).unwrap(), "true");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_is_fed_is_read_at_the_same_time_and_is_ended_when_it_never_ends() {
+    let shell = |text: &str| {
+        let mut command = Command::new("sh");
+        command.args(["-c", text]);
+        command
+    };
+    let much = vec![b'x'; 4 << 20];
+    assert!(fed(&shell("cat"), &much).unwrap() == much);
+    let hangs = fed_within(&shell("cat; exec sleep 600"), &much, Duration::from_millis(200)).unwrap_err();
+    assert!(matches!(&hangs, Trouble::Ended { code: None, said, .. } if said.starts_with("it did not end within")), "{hangs:?}");
+    let failed = fed(&shell("cat >/dev/null; echo why >&2; exit 3"), b"x").unwrap_err();
+    assert!(matches!(&failed, Trouble::Ended { code: Some(3), said, .. } if said == "why"), "{failed:?}");
+}

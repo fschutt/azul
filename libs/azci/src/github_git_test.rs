@@ -1,6 +1,6 @@
 //! A real git against the door of a job.
 
-use std::sync::Arc;
+use std::{process::Command, sync::Arc};
 
 use serde_json::json;
 
@@ -257,6 +257,6 @@ fn a_small_push_takes_no_more_memory_than_it_may() {
     let depot = Command::new("git").env(LARGEST_IN_MEMORY.0, LARGEST_IN_MEMORY.1).args(["--version"]).output().unwrap();
     assert!(depot.status.success(), "git reads the limit");
     let mut command = Command::new("git");
-    let said = fed(command.arg("-C").arg(job.bed.join("work")).env(LARGEST_IN_MEMORY.0, "1k").args(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"]), &"0".repeat(100_000)).unwrap();
-    assert_eq!(said, None, "git holds itself to the limit");
+    let said = git::fed(command.arg("-C").arg(job.bed.join("work")).env(LARGEST_IN_MEMORY.0, "1k").args(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"]), "0".repeat(100_000).as_bytes());
+    assert!(matches!(said, Err(git::Trouble::Ended { code: Some(_), .. })), "git holds itself to the limit: {said:?}");
 }

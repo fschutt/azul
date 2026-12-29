@@ -138,7 +138,7 @@ impl Commit {
             let mut command = repository.command();
             // the folder of the new files is the work tree: the .gitattributes of the change say nothing about them
             command.env("GIT_INDEX_FILE", there.0.join("index")).env("GIT_WORK_TREE", there.files()).args(words);
-            crate::github_git::fed(&mut command, input).map_err(|e| format!("git: {e}"))?.ok_or_else(|| format!("git {} of the branch that the change goes to", words.join(" ")))
+            crate::git::fed(&command, input.as_bytes()).map_err(|why| format!("the branch that the change goes to: {why}"))
         };
         git(&["read-tree", commit], "")?;
         git(&["checkout-index", "--force", "-z", "--stdin"], &names)?;
