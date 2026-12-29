@@ -297,9 +297,7 @@ impl LocalRoot {
     /// Adds the lines of the folder's `.azcloudignore`, if it has one.
     #[must_use]
     pub fn with_ignore_file(mut self) -> LocalRoot {
-        if let Ok(text) = fs::read_to_string(self.path.join(rules::IGNORE_FILE)) {
-            self.rules.add_ignore_file(&text);
-        }
+        self.rules.read_ignore_file(&self.path);
         self
     }
 
@@ -5144,6 +5142,18 @@ fn run_pass<R: SyncRemote + ?Sized>(
                     .cloned(),
             );
         }
+        // An ignore file that cannot be read may leave out any file that is new here.
+        if let rules::IgnoreFile::Unreadable(why) = root.rules.ignore_file() {
+            let listed = |p: &problems::Problem| p.code == Code::Unreadable && p.key == rules::IGNORE_FILE;
+            if !report.problems.iter().any(listed) {
+                report.tell(
+                    Code::Unreadable,
+                    rules::IGNORE_FILE,
+                    format!("cannot be read ({why}): new files and deletes wait here until it can"),
+                );
+            }
+            frozen.extend(maybe_left_out(&scan, base, base_folders));
+        }
         // What the rules take in again and is not here: this device never had it.
         let back = taken_in_again(&root.rules, &scan, &frozen, base);
         let without_back: BTreeMap<String, BaseEntry>;
@@ -5560,12 +5570,14 @@ fn run_pass<R: SyncRemote + ?Sized>(
     }
     // Taken in again and not told by this pass whether it is here (locked, a folder that could not be
     // read): the mark stays until one can tell.
+    // So with an ignore file that could not be read: what was left out stays marked.
+    let unknown = matches!(root.rules.ignore_file(), rules::IgnoreFile::Unreadable(_));
     for (key, entry) in &mut index.files {
-        let untold = entry.left_out && !entry.cloud_only && !scan.files.contains_key(key);
+        let untold = entry.left_out && !entry.cloud_only && (unknown || !scan.files.contains_key(key));
         entry.left_out = untold || root.rules.excluded(key).is_some();
     }
     for (key, folder) in &mut index.folders {
-        let untold = folder.left_out && !scan.dirs.contains(key);
+        let untold = folder.left_out && (unknown || !scan.dirs.contains(key));
         folder.left_out = untold || root.rules.excluded_dir(key).is_some();
     }
     index.generation = committed.generation;
@@ -5594,6 +5606,38 @@ fn run_pass<R: SyncRemote + ?Sized>(
         .collect();
     report.remote = Some(committed);
     Ok(report)
+}
+
+/// What waits while the folder's ignore file cannot be read: files and folders that were not synced before
+/// or were left out the last time, for the file may name them, and what is gone here, for it may have moved
+/// to a new name that waits. A file that is synced and still here goes on in both directions, and new
+/// files of the drive come. The ignore file itself comes from the drive and does not go there: the other
+/// computers could not read it either.
+fn maybe_left_out(
+    scan: &Scan,
+    base: &BTreeMap<String, BaseEntry>,
+    base_folders: &BTreeMap<String, BaseFolder>,
+) -> Vec<String> {
+    let new_files = scan.files.keys().filter(|key| !base.contains_key(*key));
+    let new_folders = scan.dirs.iter().filter(|key| !base_folders.contains_key(*key));
+    let gone_or_left_out = base
+        .iter()
+        .filter(|(key, entry)| entry.left_out || !(entry.cloud_only || scan.files.contains_key(*key)))
+        .map(|(key, _)| key);
+    let folders = base_folders
+        .iter()
+        .filter(|(key, folder)| folder.left_out || !scan.dirs.contains(*key))
+        .map(|(key, _)| key);
+    let own = base.get_key_value(rules::IGNORE_FILE).filter(|(key, entry)| {
+        scan.files.get(*key).is_some_and(|file| file.hash != entry.hash)
+    });
+    new_files
+        .chain(new_folders)
+        .chain(gone_or_left_out)
+        .chain(folders)
+        .chain(own.map(|(key, _)| key))
+        .cloned()
+        .collect()
 }
 
 /// The keys of `base` that the rules left out of the last pass, take in now, and that are not here: the
