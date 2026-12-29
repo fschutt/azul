@@ -22,6 +22,7 @@ use crate::{
     job::{Job, State, Status, Store},
     refusal::{self, Refusal},
     remote::{self, Late, Record},
+    step_place::{self, Whose},
 };
 
 use azlin_mesh::Member as Membership;
@@ -576,18 +577,26 @@ fn files_left(what: String) -> Left {
     Left { number: None, step: String::new(), cause: Cause::FilesNotHere, what, agreed: Agreed::No }
 }
 
-/// The files the job wrote, copied to the folder `--out` named; a line for each file that could not be. A link is left in the work folder and named
-/// in the log: the file it points at is a file of this machine, and the copy would carry its bytes into the folder.
+/// The files the job wrote, copied to the folder `--out` named; a line for each file that could not be, for example because a link stands on its way in that
+/// folder. A link of the job is left in the work folder and named in the log: the file it points at is a file of this machine, and the copy would carry its
+/// bytes into the folder. The `.git` of the job is left there as well, with one line for all of its files.
 fn copy_out(job: &Job, dir: &Path, written: &[String]) -> Vec<String> {
     let work = job.work();
     let mut missing = Vec::new();
+    if let Err(why) = step_place::results_folder(dir, Whose::Person) {
+        return vec![why];
+    }
+    let (of_git, written): (Vec<&String>, Vec<&String>) = written.iter().partition(|name| step_place::names_git(name));
+    if !of_git.is_empty() {
+        end_note(job, &step_place::git_left_out(of_git.len()));
+    }
     for name in written {
-        let (from, to) = (work.join(name), dir.join(name));
+        let from = work.join(name);
+        if step_place::link_on_the_way(&work, name).is_some() {
+            end_note(job, &format!("{name}: a link stays in the work folder, its target is a file of this machine"));
+            continue;
+        }
         match fs::symlink_metadata(&from) {
-            Ok(found) if found.file_type().is_symlink() => {
-                end_note(job, &format!("{name}: a link stays in the work folder, its target is a file of this machine"));
-                continue;
-            }
             Ok(found) if !found.is_file() => continue,
             Err(e) => {
                 missing.push(format!("{name}: {e}"));
@@ -595,9 +604,8 @@ fn copy_out(job: &Job, dir: &Path, written: &[String]) -> Vec<String> {
             }
             Ok(_) => {}
         }
-        let copied = to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::copy(&from, &to).map(|_| ()));
-        if let Err(e) = copied {
-            missing.push(format!("{}: {e}", to.display()));
+        if let Err(why) = step_place::copy_below(dir, name, &from, Whose::Person) {
+            missing.push(format!("{name}: {why}"));
         }
     }
     missing

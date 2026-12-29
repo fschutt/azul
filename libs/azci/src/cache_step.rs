@@ -1588,7 +1588,7 @@ fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) ->
         let mut files = Vec::new();
         // the move goes through open folders: a link made after the check above is refused there as well
         for f in &entry.files {
-            crate::step_place::place_below(into, &f.path, &temp.join(&f.path))?;
+            crate::step_place::place_below(into, &f.path, &temp.join(&f.path), crate::step_place::Whose::Azci)?;
             files.push(f.path.clone());
         }
         Ok(files)

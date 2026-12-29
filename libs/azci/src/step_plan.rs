@@ -229,7 +229,7 @@ pub fn into_work(staging: &Path, work: &Path) -> Result<(), String> {
         }
         // the copy goes through open folders: a link made after the check above is refused there as well
         for path in speculate::scan(staging).keys() {
-            crate::step_place::copy_below(work, path, &staging.join(path))?;
+            crate::step_place::copy_below(work, path, &staging.join(path), crate::step_place::Whose::Azci)?;
         }
         fs::remove_dir_all(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     }

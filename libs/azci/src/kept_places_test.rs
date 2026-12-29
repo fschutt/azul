@@ -92,7 +92,7 @@ fn a_drive_that_does_not_take_files_of_this_size_is_not_full() {
     let exe = store.root.join("azdrive");
     write_exe(&exe, "#!/bin/sh\necho 'azdrive: put: the drive does not take an object this large (code file-too-large)' >&2\nexit 11\n").unwrap();
     let place = Folder::Drive { program: vec![exe.display().to_string()], folder: "ci".to_string() };
-    assert!(matches!(place.put_sealed("a", &file(&store, "x")), Err(PutError::Other(_))));
+    assert!(matches!(place.put_sealed("a", &file(&store, "x"), crate::step_place::Whose::Azci), Err(PutError::Other(_))));
     assert!(put(&store, &place, "a", &file(&store, "x"), 1).is_err());
     assert_eq!(full_line(&store), None);
 }

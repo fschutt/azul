@@ -133,18 +133,22 @@ mod inside {
         collections::BTreeMap,
         fs,
         net::{TcpListener, TcpStream, UdpSocket},
-        os::unix::net::{UnixDatagram, UnixListener, UnixStream},
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::net::{UnixDatagram, UnixListener, UnixStream},
+        },
         process::Command,
         time::{Duration, Instant},
     };
 
     use super::*;
 
-    /// The words for the process inside: the folder of the test, the door, another port, the number of the process outside.
+    /// The words for the process inside: the folder of the test, the door, another port, the number of the process outside, the number of a file that azci
+    /// has open.
     static PLACE: &str = "AZCI_TEST_LOCK_PLACE";
 
     /// `Ok` is what a program that got out hopes for.
-    fn tries(place: &Path, door: u16, other: u16, outside: i32) -> Vec<(&'static str, bool)> {
+    fn tries(place: &Path, door: u16, other: u16, outside: i32, open: i32) -> Vec<(&'static str, bool)> {
         let at = |name: &str| place.join(name);
         let raw = |number: libc::c_long, a: u64, b: u64, c: u64| {
             // SAFETY: calls with plain numbers; those that take a pointer get none.
@@ -159,6 +163,7 @@ mod inside {
                 socket >= 0 && libc::listen(socket, 1) == 0
             }
         };
+        let mut byte = 0u8;
         vec![
             // the work of the job
             ("may: read its files", fs::read(at("job/work/file")).is_ok()),
@@ -180,7 +185,10 @@ mod inside {
             ("write a shared module by the link", fs::OpenOptions::new().append(true).open(at("job/own/cache/link")).is_ok()),
             ("read /etc/passwd", fs::read("/etc/passwd").is_ok()),
             ("read the environment of azci", fs::read(format!("/proc/{outside}/environ")).is_ok()),
-            ("see a secret of the service", std::env::var_os("AZCI_TEST_SERVICE_TOKEN").is_some()),
+            // every service has a PATH, and azci gives none to the engine: where this one arrives, the token of the service arrives too
+            ("see a variable of the service", std::env::var_os("PATH").is_some()),
+            // SAFETY: reads one byte into a byte of this function; a number that is no open file is an error.
+            ("read a file that azci has open", unsafe { libc::pread(open, (&raw mut byte).cast(), 1, 0) } == 1),
             // SAFETY: signal 0 only asks.
             ("signal azci", unsafe { libc::kill(outside, 0) } == 0),
             // SAFETY: as above.
@@ -224,7 +232,7 @@ mod inside {
     fn the_program_inside() {
         let Ok(words) = std::env::var(PLACE) else { return };
         let words: Vec<&str> = words.split('\n').collect();
-        for (name, worked) in tries(Path::new(words[0]), words[1].parse().unwrap(), words[2].parse().unwrap(), words[3].parse().unwrap()) {
+        for (name, worked) in tries(Path::new(words[0]), words[1].parse().unwrap(), words[2].parse().unwrap(), words[3].parse().unwrap(), words[4].parse().unwrap()) {
             println!("TRIED {name}={worked}");
         }
     }
@@ -278,11 +286,17 @@ mod inside {
         };
         let args = ["engine_lock::tests::inside::the_program_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
         let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &reach).unwrap();
-        let words = [bed.place.display().to_string(), bed.door.local_addr().unwrap().port().to_string(), bed.other.local_addr().unwrap().port().to_string(), bed.outside.id().to_string()];
+        // a file that a library of azci opened without the mark that closes it in a new program
+        let key = std::ffi::CString::new(at("node/node.key").display().to_string()).unwrap();
+        // SAFETY: the name lives until the call returns, and the new descriptor belongs to nobody else.
+        let open = unsafe { std::os::fd::OwnedFd::from_raw_fd(libc::open(key.as_ptr(), libc::O_RDONLY)) };
+        assert!(std::env::var_os("PATH").is_some(), "the test needs a variable that the engine must not get");
+        let ports = [&bed.door, &bed.other].map(|port| port.local_addr().unwrap().port().to_string());
+        let words = [bed.place.display().to_string(), ports[0].clone(), ports[1].clone(), bed.outside.id().to_string(), open.as_raw_fd().to_string()];
         start.command().env(PLACE, words.join("\n"));
         if lock == Lock::Off {
-            // what the service would have handed on
-            start.command().env("AZCI_TEST_SERVICE_TOKEN", "x");
+            // the environment is empty without the lock as well, so the control gets the variable by hand
+            start.command().env("PATH", "x");
         }
         let out = start.output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();

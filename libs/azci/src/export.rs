@@ -18,6 +18,7 @@ use crate::{
     expr::{self, Tri},
     ready::Scope,
     shell::quote,
+    step_place,
     workflow::{self, Arch, Job, Os, Step, What, Workflow},
 };
 
@@ -324,6 +325,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         return Err(USAGE.to_string());
     }
     below(&dir)?;
+    step_place::named_folder(&std::env::current_dir().map_err(|e| e.to_string())?, Path::new(&dir)).map_err(|why| format!("--dir {why}"))?;
     let options = workflow::options_near(Path::new(&file));
     let mut workflow = workflow::read_file(Path::new(&file), &options)?;
     workflow.include_called(&options);
@@ -339,8 +341,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     }
     all.push(steps_file(&dir, &chosen));
     for file in &all {
-        let path = Path::new(&dir).join(&file.name);
-        fs::write(&path, &file.text).map_err(|e| format!("{}: {e}", path.display()))?;
+        // the texts are those of the workflow, and the folder can hold links that came with it
+        step_place::stream_below(Path::new(&dir), &file.name, &mut file.text.as_bytes(), step_place::mode_of_the_person())?;
     }
     crate::say(&format!(
         "{} jobs, {} files in {dir}; the line of each job is in {dir}/steps.txt",

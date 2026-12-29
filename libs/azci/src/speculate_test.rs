@@ -155,3 +155,56 @@ fn a_copy_of_a_folder_keeps_the_times_of_its_files() {
     copy_tree(&from, &to).unwrap();
     assert_eq!(fs::metadata(to.join("a/x")).unwrap().modified().unwrap(), old);
 }
+
+#[cfg(unix)]
+fn place_with_a_folder_outside(name: &str) -> (Scratch, [std::path::PathBuf; 3]) {
+    let base = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("{name}-{}-{}", std::process::id(), now_ms())));
+    let folders = ["copy", "merged", "outside"].map(|folder| base.join(folder));
+    for folder in &folders {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(folders[2].join("theirs.txt"), "theirs").unwrap();
+    (base, folders)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_a_step_put_in_the_place_of_a_link_is_a_folder_in_the_result() {
+    let (_base, [copy, merged, outside]) = place_with_a_folder_outside("apply-link");
+    for root in [&copy, &merged] {
+        for link in ["agents", "alone"] {
+            std::os::unix::fs::symlink(&outside, root.join(link)).unwrap();
+        }
+    }
+    let before = scan(&copy);
+    fs::remove_file(copy.join("agents")).unwrap();
+    fs::create_dir(copy.join("agents")).unwrap();
+    fs::write(copy.join("agents/new.plist"), "of the step").unwrap();
+    let applied = apply(&changes(&before, &scan(&copy)), &copy, &merged);
+    assert!(!outside.join("new.plist").exists(), "the file went through the link");
+    applied.unwrap();
+    assert_eq!(fs::read_to_string(merged.join("agents/new.plist")).unwrap(), "of the step");
+    assert_eq!(fs::read_link(merged.join("alone")).unwrap(), outside, "a link that the step left alone stays a link");
+    assert_eq!(fs::read_to_string(outside.join("theirs.txt")).unwrap(), "theirs");
+}
+
+/// Two steps began with the same files. The first put a link in the place of the folder `gen`; the second wrote a file into its own `gen` and removed one.
+#[cfg(unix)]
+#[test]
+fn a_link_that_an_earlier_step_made_takes_no_file_and_loses_none() {
+    let (_base, [copy, merged, outside]) = place_with_a_folder_outside("apply-made-link");
+    fs::create_dir(copy.join("gen")).unwrap();
+    fs::write(copy.join("gen/theirs.txt"), "of the checkout").unwrap();
+    std::os::unix::fs::symlink(&outside, merged.join("gen")).unwrap();
+    let before = scan(&copy);
+    fs::write(copy.join("gen/new.txt"), "of the step").unwrap();
+    let wrote = apply(&changes(&before, &scan(&copy)), &copy, &merged);
+    assert!(!outside.join("new.txt").exists(), "the file went through the link");
+    let before = scan(&copy);
+    fs::remove_file(copy.join("gen/theirs.txt")).unwrap();
+    let removed = apply(&changes(&before, &scan(&copy)), &copy, &merged);
+    assert!(outside.join("theirs.txt").exists(), "a file was removed through the link");
+    for why in [wrote.unwrap_err(), removed.unwrap_err()] {
+        assert!(why.contains("gen") && why.contains("link"), "{why}");
+    }
+}

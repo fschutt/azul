@@ -1,12 +1,23 @@
-//! Puts the files of a restore below the checkout through open folders, so a link made after the check cannot send them elsewhere.
+//! Puts files into a folder that somebody else may have filled, without following a link that is in it.
 //!
-//! The check of `cache_step::real_folders_below` looks at the folders by name, and the move that follows looks at the names again: a
-//! process that swaps a folder for a link in between sends the write outside of the checkout. [`place_below`] holds each folder open
-//! (`openat` with `O_NOFOLLOW`), makes a missing one with `mkdirat` in the folder it holds, and moves the file with `renameat` into the
-//! last folder it holds. [`copy_below`] does the same for an entry that is copied (a folder, a file or a link). A link on the way is
-//! refused with one line. The calls are direct system calls through `libc`.
+//! A checkout can hold the link `agents -> ~/Library/LaunchAgents`, and a step can make one. A copy that uses plain paths sends `agents/new.plist` to that
+//! folder of the person. Here each folder on the way is opened from the one before it (`openat` with `O_NOFOLLOW`), a missing one is made in the folder that
+//! is open, and the file is written, renamed or removed in the last open folder. A link on the way ends the call with one line, also when it is put there
+//! while the call runs. The calls are direct system calls through `libc`; a system without them looks at the names before each step.
+//!
+//! - [`place_below`] moves a file, [`copy_below`] copies a folder, a file or a link, [`stream_below`] writes a stream. What is in the place stays when it
+//!   is of another kind: a folder is not replaced by a file.
+//! - [`put_below`] makes the place what the source is. For a folder that must become what a job made of it: where the job replaced a link by a folder, the
+//!   link goes and the folder comes.
+//! - [`remove_below`] removes a file, a link or an empty folder.
+//!
+//! A folder of the person ([`Whose::Person`]) takes no `.git`: the settings of a repository can name programs, and the next `git status` starts them.
+//! On Windows azci writes results only into a new folder that it makes itself ([`results_folder`]), because there is no link of somebody else in it.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 /// Whether a name in the folder of a job is one of azci's own: the home and the temporary files of the job, the values of an action, the files
 /// that a step writes for the next one. They are outside of the workspace on GitHub, so no artifact, cache or page takes them.
@@ -16,6 +27,61 @@ pub fn is_ours(name: &str) -> bool {
 
 /// The most parts of the path of an output (a longer path is refused with one line).
 pub const MOST_PARTS: usize = 64;
+
+/// Whose folder the files go to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// One of azci, for example the work folder of a job. A repository in it belongs to the job.
+    Azci,
+    /// One of the person, for example a checkout. The `.git` of a job does not come into it.
+    Person,
+}
+
+/// Whether a part of the path names the `.git` of a repository on any system. This is git's own rule: `.GIT` is the same folder on a Mac, `GIT~1` and
+/// `.git.` are the same on Windows.
+pub fn names_git(rel: &str) -> bool {
+    use gix_validate::path::component;
+    let rule = component::Options { protect_windows: false, protect_hfs: true, protect_ntfs: true };
+    rel.split(['/', '\\']).any(|part| matches!(component(part.as_bytes().into(), None, rule), Err(component::Error::DotGitDir)))
+}
+
+/// What a person reads who gets the files of a job without its `.git`.
+pub fn git_left_out(count: usize) -> String {
+    let files = if count == 1 { "1 file of a .git was left out".to_string() } else { format!("{count} files of a .git were left out") };
+    format!("{files}: the settings of a repository can name programs that the next git command starts")
+}
+
+fn is_git(shown: &str) -> String {
+    format!("{shown}: this is the .git of a repository, whose settings can name programs, and no file of a job goes into it")
+}
+
+/// The error with the path in front. It keeps its kind: whoever sends files to a place asks whether the disk is full.
+fn at(shown: &Path, why: io::Error) -> io::Error {
+    io::Error::new(why.kind(), format!("{}: {why}", shown.display()))
+}
+
+/// The time that a copied file has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Time {
+    Now,
+    /// That of its source. git and cargo read a file again that has another time than before.
+    OfSource,
+}
+
+/// What happens to a thing that stands in the place and is of another kind, for example a link where a folder comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Other {
+    Stays,
+    Goes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Folder,
+    Link,
+    /// A file, or something like a pipe.
+    File,
+}
 
 /// An open folder, closed when it goes.
 #[cfg(unix)]
@@ -29,10 +95,160 @@ impl Drop for Dir {
     }
 }
 
-/// Holds the folders of `rel` below `root` open one by one (`mkdirat` for a folder that is missing, `openat` with `O_NOFOLLOW`), and
-/// returns the last folder, the name below it and the path as shown in a message. With `whole` the last part is a folder as well.
 #[cfg(unix)]
-fn walk(root: &Path, rel: &str, whole: bool) -> Result<(Dir, std::ffi::CString, PathBuf), String> {
+impl Dir {
+    /// Opens the folder `name` in this one. A link is an error.
+    fn open(&self, name: &std::ffi::CStr) -> io::Result<Dir> {
+        // SAFETY: `self.0` is an open folder and `name` a C string that lives through the call.
+        let raw = unsafe { libc::openat(self.0, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        if raw < 0 { Err(io::Error::last_os_error()) } else { Ok(Dir(raw)) }
+    }
+
+    /// The same, and a folder that is missing is made.
+    fn open_or_make(&self, name: &std::ffi::CStr) -> io::Result<Dir> {
+        match self.open(name) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => {
+                // SAFETY: as above.
+                let made = unsafe { libc::mkdirat(self.0, name.as_ptr(), 0o777) };
+                let why = io::Error::last_os_error();
+                // another copy into the same folder can be first
+                if made < 0 && why.kind() != io::ErrorKind::AlreadyExists { Err(why) } else { self.open(name) }
+            }
+            opened => opened,
+        }
+    }
+
+    /// What the system says of `name` in this folder. A link is a link, wherever it leads.
+    fn look(&self, name: &std::ffi::CStr) -> io::Result<Option<libc::stat>> {
+        // SAFETY: a plain struct of numbers, for which zeros are a value.
+        let mut found: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: an open folder, a C string and a struct that live through the call.
+        if unsafe { libc::fstatat(self.0, name.as_ptr(), &raw mut found, libc::AT_SYMLINK_NOFOLLOW) } < 0 {
+            let why = io::Error::last_os_error();
+            return if why.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(why) };
+        }
+        Ok(Some(found))
+    }
+
+    fn kind(&self, name: &std::ffi::CStr) -> io::Result<Option<Kind>> {
+        Ok(self.look(name)?.map(|found| match found.st_mode & libc::S_IFMT {
+            libc::S_IFDIR => Kind::Folder,
+            libc::S_IFLNK => Kind::Link,
+            _ => Kind::File,
+        }))
+    }
+
+    /// Whether the open folder `inner` is the `.git` of this one, by whatever name it was opened: a disk can have a second name for it that no rule about
+    /// names knows. The number of the disk and the number of the folder on it are compared.
+    fn has_as_git(&self, inner: &Dir) -> io::Result<bool> {
+        let Some(git) = self.look(c".git")? else { return Ok(false) };
+        // SAFETY: a plain struct of numbers, for which zeros are a value.
+        let mut opened: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: an open folder and a struct that lives through the call.
+        if unsafe { libc::fstat(inner.0, &raw mut opened) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((git.st_dev, git.st_ino) == (opened.st_dev, opened.st_ino))
+    }
+
+    /// Opens or makes the folder `name` on the way to a file. `shown` is its path for a message.
+    fn step(&self, name: &std::ffi::CStr, missing: Missing, whose: Whose, shown: &Path) -> io::Result<Option<Dir>> {
+        let next = if missing == Missing::Made { self.open_or_make(name) } else { self.open(name) };
+        let next = match next {
+            Ok(next) => next,
+            Err(why) if missing == Missing::Ends && why.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(why) => return Err(blocked(shown, why)),
+        };
+        if whose == Whose::Person && self.has_as_git(&next).map_err(|e| at(shown, e))? {
+            return Err(io::Error::other(is_git(&shown.display().to_string())));
+        }
+        Ok(Some(next))
+    }
+
+    /// Removes `name` from this folder: a link itself, a folder only when it is empty.
+    fn unlink(&self, name: &std::ffi::CStr, kind: Kind) -> io::Result<()> {
+        let flag = if kind == Kind::Folder { libc::AT_REMOVEDIR } else { 0 };
+        // SAFETY: an open folder and a C string that lives through the call.
+        if unsafe { libc::unlinkat(self.0, name.as_ptr(), flag) } < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    /// The names in this folder. One that could not be read is missing here, and the folder is then not empty when it is removed.
+    fn names(&self) -> io::Result<Vec<std::ffi::CString>> {
+        // SAFETY: the copy of the handle belongs to the stream, which closes it. An entry is read before the next call.
+        unsafe {
+            let copy = libc::fcntl(self.0, libc::F_DUPFD_CLOEXEC, 0);
+            if copy < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let stream = libc::fdopendir(copy);
+            if stream.is_null() {
+                let why = io::Error::last_os_error();
+                libc::close(copy);
+                return Err(why);
+            }
+            let mut names = Vec::new();
+            loop {
+                let entry = libc::readdir(stream);
+                if entry.is_null() {
+                    break;
+                }
+                let name = std::ffi::CStr::from_ptr((&raw const (*entry).d_name).cast::<libc::c_char>()).to_owned();
+                if !matches!(name.as_bytes(), b"." | b"..") {
+                    names.push(name);
+                }
+            }
+            libc::closedir(stream);
+            Ok(names)
+        }
+    }
+
+    /// Removes `name` with all that is in it, `depth` folders below the place where it began.
+    fn clear(&self, name: &std::ffi::CStr, kind: Kind, depth: usize) -> io::Result<()> {
+        if kind == Kind::Folder {
+            if depth > MOST_PARTS {
+                return Err(io::Error::other(format!("more than {MOST_PARTS} folders in each other")));
+            }
+            let inner = self.open(name)?;
+            for name in inner.names()? {
+                if let Some(kind) = inner.kind(&name)? {
+                    inner.clear(&name, kind, depth + 1)?;
+                }
+            }
+        }
+        self.unlink(name, kind)
+    }
+}
+
+/// The last folder of a path, open, and the name in it.
+#[cfg(unix)]
+struct Way {
+    held: Dir,
+    last: std::ffi::CString,
+    /// The path as a message shows it.
+    shown: PathBuf,
+}
+
+/// Whether the folders on the way are made when they are missing.
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    Made,
+    /// The way ends there.
+    Ends,
+}
+
+/// Why a folder of the way did not open.
+#[cfg(unix)]
+fn blocked(shown: &Path, why: io::Error) -> io::Error {
+    match why.raw_os_error() {
+        Some(libc::ELOOP | libc::ENOTDIR) => io::Error::other(format!("{}: a symbolic link or a file is where a folder belongs, and azci writes into real folders only", shown.display())),
+        _ => at(shown, why),
+    }
+}
+
+/// Opens the folders of `rel` below `root` one by one, up to the last name. `None`: a folder is missing, and it was not to be made.
+#[cfg(unix)]
+fn walk(root: &Path, rel: &str, missing: Missing, whose: Whose) -> io::Result<Option<Way>> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Component;
@@ -40,130 +256,220 @@ fn walk(root: &Path, rel: &str, whole: bool) -> Result<(Dir, std::ffi::CString, 
     let mut names = Vec::new();
     for part in Path::new(rel).components() {
         let Component::Normal(name) = part else {
-            return Err(format!("{rel}: the path of an output holds a part that is no plain name"));
+            return Err(io::Error::other(format!("{rel}: the path of an output holds a part that is no plain name")));
         };
-        names.push(CString::new(name.as_bytes()).map_err(|_| format!("{rel}: the path of an output holds a zero byte"))?);
-    }
-    if names.is_empty() {
-        return Err(format!("{rel}: the path of an output is empty"));
+        names.push(CString::new(name.as_bytes()).map_err(|_| io::Error::other(format!("{rel}: the path of an output holds a zero byte")))?);
     }
     if names.len() > MOST_PARTS {
-        return Err(format!("{rel}: the path of an output has more than {MOST_PARTS} parts"));
+        return Err(io::Error::other(format!("{rel}: the path of an output has more than {MOST_PARTS} parts")));
     }
-    let start = CString::new(root.as_os_str().as_bytes()).map_err(|_| format!("{}: the path holds a zero byte", root.display()))?;
+    let Some(last) = names.pop() else {
+        return Err(io::Error::other(format!("{rel}: the path of an output is empty")));
+    };
+    if whose == Whose::Person && names_git(rel) {
+        return Err(io::Error::other(is_git(rel)));
+    }
+    let start = CString::new(root.as_os_str().as_bytes()).map_err(|_| io::Error::other(format!("{}: the path holds a zero byte", root.display())))?;
     // SAFETY: `start` is a C string that lives through the call.
     let raw = unsafe { libc::open(start.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
     if raw < 0 {
-        return Err(format!("{}: {}", root.display(), std::io::Error::last_os_error()));
+        return Err(at(root, io::Error::last_os_error()));
     }
     let mut held = Dir(raw);
     let mut shown = root.to_path_buf();
-    let folders = if whole { names.len() } else { names.len() - 1 };
-    for name in &names[..folders] {
+    for name in &names {
         shown.push(std::ffi::OsStr::from_bytes(name.as_bytes()));
-        // SAFETY: `held.0` is an open folder and `name` a C string that lives through the call.
-        let made = unsafe { libc::mkdirat(held.0, name.as_ptr(), 0o777) };
-        if made < 0 {
-            let why = std::io::Error::last_os_error();
-            if why.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(format!("{}: {why}", shown.display()));
+        let Some(next) = held.step(name, missing, whose, &shown)? else { return Ok(None) };
+        held = next;
+    }
+    shown.push(std::ffi::OsStr::from_bytes(last.as_bytes()));
+    Ok(Some(Way { held, last, shown }))
+}
+
+/// The same with the folders on the way made.
+#[cfg(unix)]
+fn way_to(root: &Path, rel: &str, whose: Whose) -> io::Result<Way> {
+    walk(root, rel, Missing::Made, whose)?.ok_or_else(|| io::Error::other(format!("{}: a folder on the way is gone again", root.join(rel).display())))
+}
+
+#[cfg(unix)]
+impl Way {
+    fn failed(&self, why: io::Error) -> io::Error {
+        at(&self.shown, why)
+    }
+
+    /// Makes room for a thing of the kind `coming`: what is of another kind goes. A file or a link that a file replaces stays until then, so that a reader
+    /// always finds one of the two.
+    fn make_room(&self, coming: Kind) -> io::Result<()> {
+        let there = self.held.kind(&self.last).map_err(|e| self.failed(e))?;
+        match there {
+            Some(there) if (there == Kind::Folder) != (coming == Kind::Folder) => self.held.clear(&self.last, there, 0).map_err(|e| self.failed(e)),
+            _ => Ok(()),
+        }
+    }
+
+    fn link(&self, target: &Path) -> io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let target = std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|_| io::Error::other(format!("{}: the target of the link holds a zero byte", self.shown.display())))?;
+        // a file or a link of that name goes; a folder stays, and then the link is not made
+        if let Err(why) = self.held.unlink(&self.last, Kind::Link) {
+            if self.held.kind(&self.last).map_err(|e| self.failed(e))?.is_some() {
+                return Err(self.failed(why));
             }
         }
-        // SAFETY: as above; O_NOFOLLOW makes a link at `name` an error.
-        let next = unsafe { libc::openat(held.0, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-        if next < 0 {
-            let why = std::io::Error::last_os_error();
-            return Err(match why.raw_os_error() {
-                Some(libc::ELOOP | libc::ENOTDIR) => {
-                    format!("{}: a symbolic link or a file where a folder of the checkout belongs; the step cache restores into real folders only", shown.display())
-                }
-                _ => format!("{}: {why}", shown.display()),
-            });
-        }
-        held = Dir(next);
+        // SAFETY: C strings that live through the call, and an open folder.
+        if unsafe { libc::symlinkat(target.as_ptr(), self.held.0, self.last.as_ptr()) } < 0 { Err(self.failed(io::Error::last_os_error())) } else { Ok(()) }
     }
-    let last = names.pop().expect("a path with a part");
-    Ok((held, last, shown))
+
+    /// Makes the file under a name of its own with `fill`, and renames it into the place: a reader never sees half of it. A link in the place is replaced.
+    fn file(&self, mut fill: impl FnMut(&Dir, &std::ffi::CStr) -> io::Result<()>) -> io::Result<()> {
+        let mut tries = 0;
+        loop {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let part = std::ffi::CString::new(format!(".azci-copy-{}-{nanos}", std::process::id())).expect("a name without a zero byte");
+            tries += 1;
+            match fill(&self.held, &part) {
+                // two copies into one folder began in the same moment: the name belongs to the other one
+                Err(why) if why.kind() == io::ErrorKind::AlreadyExists && tries < 100 => continue,
+                Err(why) if why.kind() == io::ErrorKind::AlreadyExists => return Err(self.failed(why)),
+                filled => {
+                    // SAFETY: two C strings that live through the call, and an open folder.
+                    let done = filled.and_then(|()| if unsafe { libc::renameat(self.held.0, part.as_ptr(), self.held.0, self.last.as_ptr()) } < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+                    return done.map_err(|why| {
+                        // drop: the first error is the one that is told
+                        let _ = self.held.unlink(&part, Kind::File);
+                        self.failed(why)
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Writes a new file `part` in the open folder.
+#[cfg(unix)]
+fn write_new<R: io::Read + ?Sized>(held: &Dir, part: &std::ffi::CStr, input: &mut R, mode: u32, time: Option<std::time::SystemTime>) -> io::Result<()> {
+    use std::os::{fd::{FromRawFd, OwnedFd}, unix::fs::PermissionsExt};
+    // SAFETY: an open folder and a C string; O_EXCL and O_NOFOLLOW keep the name from being a link that was there.
+    let raw = unsafe { libc::openat(held.0, part.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a new descriptor that nothing else owns.
+    let mut out = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+    io::copy(input, &mut out)?;
+    if let Some(time) = time {
+        // drop: git and cargo read a file with another time once more, and that is all
+        let _ = out.set_times(std::fs::FileTimes::new().set_modified(time));
+    }
+    out.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+/// Copies an open file as the new file `part` in the open folder. On a disk of macOS both share their blocks until one of them changes, so a big work
+/// folder is copied at once.
+#[cfg(unix)]
+fn copy_new(held: &Dir, part: &std::ffi::CStr, mut source: &std::fs::File, mode: u32, time: Option<std::time::SystemTime>) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: an open file, an open folder and a C string that lives through the call.
+        if unsafe { libc::fclonefileat(source.as_raw_fd(), held.0, part.as_ptr(), 0) } == 0 {
+            // SAFETY: the same folder and name; the file is the new one from the line above.
+            let marked = unsafe {
+                libc::fchmodat(held.0, part.as_ptr(), mode as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) == 0
+                    && (time.is_some() || libc::utimensat(held.0, part.as_ptr(), std::ptr::null(), libc::AT_SYMLINK_NOFOLLOW) == 0)
+            };
+            return if marked { Ok(()) } else { Err(io::Error::last_os_error()) };
+        }
+        // a disk that shares no blocks made no file: the bytes are copied. A name that is taken is an error there as well.
+    }
+    io::Seek::rewind(&mut source)?;
+    write_new(held, part, &mut source, mode, time)
 }
 
 /// Moves the file `from` to `rel` below the folder `root`, making the folders of `rel` that are missing. Where `rel` names a link, the
 /// link is replaced and not followed.
 #[cfg(unix)]
-pub fn place_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
+pub fn place_below(root: &Path, rel: &str, from: &Path, whose: Whose) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
-    let (held, last, _) = walk(root, rel, false)?;
+    let way = way_to(root, rel, whose).map_err(|e| e.to_string())?;
     let source = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|_| format!("{}: the path holds a zero byte", from.display()))?;
     // SAFETY: both names are C strings that live through the call, and `held.0` is an open folder.
-    let moved = unsafe { libc::renameat(libc::AT_FDCWD, source.as_ptr(), held.0, last.as_ptr()) };
-    if moved < 0 {
-        return Err(format!("{}: {}", root.join(rel).display(), std::io::Error::last_os_error()));
-    }
-    Ok(())
+    if unsafe { libc::renameat(libc::AT_FDCWD, source.as_ptr(), way.held.0, way.last.as_ptr()) } < 0 { Err(way.failed(io::Error::last_os_error()).to_string()) } else { Ok(()) }
 }
 
-/// Copies the entry `from` (a folder, a file or a link, not followed) to `rel` below the folder `root` through open folders, as
-/// [`place_below`] does. A file is written to a name of its own and renamed into place, so a reader never sees half of it.
+/// Copies the entry `from` (a folder without what is in it, a file or a link, not followed) to `rel` below the folder `root`. A folder does not take the
+/// place of a link, and a file not that of a folder.
+pub fn copy_below(root: &Path, rel: &str, from: &Path, whose: Whose) -> Result<(), String> {
+    copy_below_io(root, rel, from, whose).map_err(|e| e.to_string())
+}
+
+/// The same with an error that keeps its kind, for example that the disk is full.
+pub fn copy_below_io(root: &Path, rel: &str, from: &Path, whose: Whose) -> io::Result<()> {
+    copied(root, rel, from, whose, Other::Stays, Time::Now)
+}
+
+/// Makes `rel` below the folder `root` what `from` is: a folder without what is in it, a file or a link. What is there and is of another kind goes first,
+/// a folder with all that is in it. A link on the way to `rel` is refused as in [`copy_below`].
+pub fn put_below(root: &Path, rel: &str, from: &Path, whose: Whose, time: Time) -> Result<(), String> {
+    copied(root, rel, from, whose, Other::Goes, time).map_err(|e| e.to_string())
+}
+
+/// Makes the folder `rel` below the folder `root`, and those on the way to it.
 #[cfg(unix)]
-pub fn copy_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
-    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
-    let failed = |e: std::io::Error| format!("{}: {e}", root.join(rel).display());
-    let meta = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    if meta.is_dir() {
-        walk(root, rel, true).map(|_| ())
-    } else if meta.file_type().is_symlink() {
-        let (held, last, _) = walk(root, rel, false)?;
-        let target = std::fs::read_link(from).map_err(|e| format!("{}: {e}", from.display()))?;
-        let target = std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|_| format!("{}: a link target holds a zero byte", from.display()))?;
-        // SAFETY: C strings that live through the calls, and an open folder; a file or link of that name goes, a folder stays.
-        let (gone, linked) = unsafe { (libc::unlinkat(held.0, last.as_ptr(), 0), libc::symlinkat(target.as_ptr(), held.0, last.as_ptr())) };
-        let _ = gone;
-        if linked < 0 {
-            return Err(failed(std::io::Error::last_os_error()));
+pub fn make_below(root: &Path, rel: &str, whose: Whose) -> Result<(), String> {
+    way_to(root, rel, whose).and_then(|way| way.held.step(&way.last, Missing::Made, whose, &way.shown)).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(unix)]
+fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time: Time) -> io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let unread = |e: io::Error| at(from, e);
+    let meta = std::fs::symlink_metadata(from).map_err(unread)?;
+    let way = way_to(root, rel, whose)?;
+    let kind = if meta.is_dir() { Kind::Folder } else if meta.file_type().is_symlink() { Kind::Link } else { Kind::File };
+    if other == Other::Goes {
+        way.make_room(kind)?;
+    }
+    match kind {
+        Kind::Folder => way.held.step(&way.last, Missing::Made, whose, &way.shown).map(|_| ()),
+        Kind::Link => way.link(&std::fs::read_link(from).map_err(unread)?),
+        Kind::File => {
+            // a link that came in the meantime is not followed, and a pipe does not hold azci
+            let source = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(from).map_err(unread)?;
+            let meta = source.metadata().map_err(unread)?;
+            if !meta.is_file() {
+                return Err(io::Error::other(format!("{} is no file, no folder and no link", from.display())));
+            }
+            let modified = if time == Time::OfSource { meta.modified().ok() } else { None };
+            way.file(|held, part| copy_new(held, part, &source, meta.permissions().mode() & 0o777, modified))
         }
-        Ok(())
-    } else {
-        let mut input = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
-        stream_below(root, rel, &mut input, meta.permissions().mode() & 0o777)
     }
 }
 
-/// Writes what `input` gives to the file `rel` below the folder `root` through open folders. A link in the place of the file is replaced.
+/// Writes what `input` gives to the file `rel` below a folder of azci through open folders. A link in the place of the file is replaced.
 #[cfg(unix)]
-pub fn stream_below(root: &Path, rel: &str, input: &mut dyn std::io::Read, mode: u32) -> Result<(), String> {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::fs::PermissionsExt;
-    let failed = |e: std::io::Error| format!("{}: {e}", root.join(rel).display());
-    {
-        let (held, last, _) = walk(root, rel, false)?;
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let temp = std::ffi::CString::new(format!(".azci-copy-{}-{nanos}", std::process::id())).expect("a name without a zero byte");
-        // SAFETY: an open folder and a C string; O_EXCL and O_NOFOLLOW keep the name from being a link that was there.
-        let raw = unsafe { libc::openat(held.0, temp.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600) };
-        if raw < 0 {
-            return Err(failed(std::io::Error::last_os_error()));
-        }
-        // SAFETY: `raw` is a new descriptor that nothing else owns.
-        let mut out = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) });
-        let written = std::io::copy(input, &mut out).and_then(|_| out.set_permissions(std::fs::Permissions::from_mode(mode)));
-        drop(out);
-        let result = match written {
-            // SAFETY: the same folder and names as above.
-            Ok(()) if unsafe { libc::renameat(held.0, temp.as_ptr(), held.0, last.as_ptr()) } >= 0 => Ok(()),
-            Ok(()) => Err(failed(std::io::Error::last_os_error())),
-            Err(e) => Err(failed(e)),
-        };
-        if result.is_err() {
-            // SAFETY: the same folder and name; the temporary file goes.
-            unsafe { libc::unlinkat(held.0, temp.as_ptr(), 0) };
-        }
-        result
+pub fn stream_below(root: &Path, rel: &str, input: &mut dyn io::Read, mode: u32) -> Result<(), String> {
+    // a name that is taken is an error before the first byte is read, so another name gets all of them
+    way_to(root, rel, Whose::Azci).and_then(|way| way.file(|held, part| write_new(held, part, &mut *input, mode, None))).map_err(|e| e.to_string())
+}
+
+/// Removes `rel` below a folder of azci: a file, a link itself, or an empty folder. A folder that still holds something stays, and a path that is not
+/// there is fine. A link on the way is refused: what it leads to belongs to somebody else.
+#[cfg(unix)]
+pub fn remove_below(root: &Path, rel: &str) -> Result<(), String> {
+    let Some(way) = walk(root, rel, Missing::Ends, Whose::Azci).map_err(|e| e.to_string())? else { return Ok(()) };
+    let Some(kind) = way.held.kind(&way.last).map_err(|e| way.failed(e).to_string())? else { return Ok(()) };
+    match way.held.unlink(&way.last, kind) {
+        Err(why) if !matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) => Err(way.failed(why).to_string()),
+        _ => Ok(()),
     }
 }
 
 /// Moves the file `from` to `rel` below the folder `root` (a platform without `openat`: the folders are checked by name).
 #[cfg(not(unix))]
-pub fn place_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
-    crate::cache_step::real_folders_below(root, rel)?;
+pub fn place_below(root: &Path, rel: &str, from: &Path, whose: Whose) -> Result<(), String> {
+    real_way(root, rel, whose)?;
     let target = root.join(rel);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -171,31 +477,108 @@ pub fn place_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
     std::fs::rename(from, &target).map_err(|e| format!("{}: {e}", target.display()))
 }
 
-/// Copies the entry `from` to `rel` below the folder `root` (a platform without `openat`: the folders are checked by name).
+/// The checks before a step of the calls below: real folders on the way, and no `.git` in a folder of the person.
 #[cfg(not(unix))]
-pub fn copy_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
+fn real_way(root: &Path, rel: &str, whose: Whose) -> Result<(), String> {
+    if whose == Whose::Person && names_git(rel) {
+        return Err(is_git(rel));
+    }
+    crate::cache_step::real_folders_below(root, rel)
+}
+
+/// What a path is on a system without `openat`. A junction of Windows is a link as well.
+#[cfg(not(unix))]
+fn kind_at(path: &Path) -> Result<Option<Kind>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Ok(Some(Kind::Link)),
+        Ok(meta) => Ok(Some(if meta.is_dir() { Kind::Folder } else { Kind::File })),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Removes a link and not what it leads to: Windows has links to files and links to folders.
+#[cfg(not(unix))]
+fn remove_link(path: &Path) -> Result<(), String> {
+    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time: Time) -> io::Result<()> {
+    let told = |why: String| io::Error::other(why);
+    real_way(root, rel, whose).map_err(told)?;
+    let target = root.join(rel);
+    let failed = |e: io::Error| at(&target, e);
+    let kind = kind_at(from).map_err(told)?.ok_or_else(|| told(format!("{}: not there", from.display())))?;
+    match (kind_at(&target).map_err(told)?, other) {
+        // a file in the place of a link is a new file, never one written through it
+        (Some(Kind::Link), Other::Goes) => remove_link(&target).map_err(told)?,
+        (Some(Kind::Link), Other::Stays) if kind != Kind::Folder => remove_link(&target).map_err(told)?,
+        (Some(Kind::Link), Other::Stays) => return Err(told(format!("{}: a symbolic link is where a folder belongs", target.display()))),
+        (Some(Kind::Folder), Other::Goes) if kind != Kind::Folder => std::fs::remove_dir_all(&target).map_err(failed)?,
+        (Some(Kind::File), Other::Goes) if kind == Kind::Folder => std::fs::remove_file(&target).map_err(failed)?,
+        _ => {}
+    }
+    match kind {
+        Kind::Folder => std::fs::create_dir_all(&target).map_err(failed),
+        Kind::Link => Err(told(format!("{}: a link is not copied on this system", from.display()))),
+        Kind::File => {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(failed)?;
+            }
+            std::fs::copy(from, &target).map_err(failed)?;
+            if let (Time::OfSource, Ok(modified)) = (time, std::fs::metadata(from).and_then(|meta| meta.modified())) {
+                // drop: git and cargo read a file with another time once more, and that is all
+                let _ = std::fs::File::options().write(true).open(&target).and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(modified)));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Makes the folder `rel` below the folder `root` (a platform without `openat`: the folders are checked by name).
+#[cfg(not(unix))]
+pub fn make_below(root: &Path, rel: &str, whose: Whose) -> Result<(), String> {
+    real_way(root, rel, whose)?;
+    let target = root.join(rel);
+    if kind_at(&target)? == Some(Kind::Link) {
+        return Err(format!("{}: a symbolic link is where a folder belongs", target.display()));
+    }
+    std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))
+}
+
+/// Removes `rel` below the folder `root` (a platform without `openat`: the folders are checked by name).
+#[cfg(not(unix))]
+pub fn remove_below(root: &Path, rel: &str) -> Result<(), String> {
     crate::cache_step::real_folders_below(root, rel)?;
     let target = root.join(rel);
-    if from.is_dir() {
-        return std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()));
+    let gone = match kind_at(&target)? {
+        None => return Ok(()),
+        Some(Kind::Link) => return remove_link(&target),
+        Some(Kind::Folder) => std::fs::remove_dir(&target),
+        Some(Kind::File) => std::fs::remove_file(&target),
+    };
+    match gone {
+        Err(why) if !matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) => Err(format!("{}: {why}", target.display())),
+        _ => Ok(()),
     }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::copy(from, &target).map(|_| ()).map_err(|e| format!("{}: {e}", target.display()))
 }
 
 /// Writes what `input` gives to the file `rel` below the folder `root` (a platform without `openat`: the folders are checked by name).
 #[cfg(not(unix))]
-pub fn stream_below(root: &Path, rel: &str, input: &mut dyn std::io::Read, _mode: u32) -> Result<(), String> {
+pub fn stream_below(root: &Path, rel: &str, input: &mut dyn io::Read, _mode: u32) -> Result<(), String> {
     crate::cache_step::real_folders_below(root, rel)?;
     let target = root.join(rel);
-    let failed = |e: std::io::Error| format!("{}: {e}", target.display());
+    let failed = |e: io::Error| format!("{}: {e}", target.display());
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
     }
+    // a step can have left a link of this name, and the file would be written where it leads
+    if kind_at(&target)? == Some(Kind::Link) {
+        remove_link(&target)?;
+    }
     let mut out = std::fs::File::create(&target).map_err(failed)?;
-    std::io::copy(input, &mut out).map(|_| ()).map_err(failed)
+    io::copy(input, &mut out).map(|_| ()).map_err(failed)
 }
 
 /// `path` below `folder` as one plain path: `.` and doubled slashes go. For the calls above, which take plain names only.
@@ -214,6 +597,69 @@ pub fn link_on_the_way(root: &Path, rel: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Refuses a folder for results that is reached through a link of the project. The person writes `--out dist`, and `dist` can be a link that came with the
+/// checkout. A folder that is not below `here`, the current one, is taken as it was written.
+pub fn named_folder(here: &Path, dir: &Path) -> Result<(), String> {
+    let Some(below) = (if dir.is_absolute() { dir.strip_prefix(here).ok() } else { Some(dir) }) else { return Ok(()) };
+    let mut at = here.to_path_buf();
+    for part in below.components() {
+        at.push(part);
+        if std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(format!("{}: {} is a link, and the files would go to where it leads", dir.display(), at.display()));
+        }
+    }
+    Ok(())
+}
+
+/// The same before a job begins that will write its results there. On Windows the folder has to be a new one ([`results_folder`]).
+pub fn named_results(dir: &Path) -> Result<(), String> {
+    let here = std::env::current_dir().map_err(|e| format!("the current folder: {e}"))?;
+    if cfg!(not(unix)) && std::fs::symlink_metadata(here.join(dir)).is_ok() {
+        return Err(not_new(dir));
+    }
+    named_folder(&here, dir)
+}
+
+fn not_new(dir: &Path) -> String {
+    format!("{} is there already: on Windows azci writes results only into a new folder that it makes itself, so name one that is not there", dir.display())
+}
+
+/// Makes the folder that results are written to. One of the person has to be new on Windows, where azci checks for links by name: another program could put a
+/// link into a folder that was there before.
+pub fn results_folder(dir: &Path, whose: Whose) -> Result<(), String> {
+    let failed = |e: io::Error| format!("{}: {e}", dir.display());
+    if cfg!(unix) || whose == Whose::Azci {
+        return std::fs::create_dir_all(dir).map_err(failed);
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
+    std::fs::create_dir(dir).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { not_new(dir) } else { failed(e) })
+}
+
+/// The folder and the name of a file that the person named.
+fn named_file(to: &Path) -> Result<(&Path, &str), String> {
+    let name = to.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("{}: this names no file", to.display()))?;
+    Ok((to.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new(".")), name))
+}
+
+/// Copies a file to a path that the person named. A link at that path is replaced by the file: it can have come with the checkout.
+pub fn copy_to(from: &Path, to: &Path) -> Result<(), String> {
+    let (folder, name) = named_file(to)?;
+    copy_below(folder, name, from, Whose::Person)
+}
+
+/// Writes a text to a path that the person named, in the way of [`copy_to`].
+pub fn write_to(to: &Path, text: &str) -> Result<(), String> {
+    let (folder, name) = named_file(to)?;
+    stream_below(folder, name, &mut text.as_bytes(), mode_of_the_person())
+}
+
+/// The rights of a new file in a folder of the person, by the umask that azci was started with.
+pub fn mode_of_the_person() -> u32 {
+    0o666 & !crate::private::user_umask(std::env::var(crate::private::UMASK_VARIABLE).ok().as_deref(), 0o077)
 }
 
 #[cfg(test)]
