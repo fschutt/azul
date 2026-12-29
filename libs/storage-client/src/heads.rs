@@ -133,6 +133,12 @@ impl Client {
     /// asks for it with [`Client::restore_record`]. A device that was off during several restores
     /// may need the earlier ones too, and the client asks for those itself.
     ///
+    /// The caller reads the member list of the space before he calls this, and
+    /// [`History::members`] answers from that list. An example: the list names entry 12, and the
+    /// leading node shows entry 11. The list was there first, so the node had entry 12 already, and
+    /// the answer is [`Unsure::Behind`](crate::Unsure::Behind). With a list that was read during the
+    /// look, entry 12 may be newer than the answer of the node, and a sound storage is blamed.
+    ///
     /// # Errors
     ///
     /// The storage could not be asked. That a head is not to be believed is no error, it is
