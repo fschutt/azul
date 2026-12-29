@@ -537,3 +537,37 @@ fn k7_2_a_restore_page_takes_exactly_its_prefix() {
         );
     }
 }
+
+/// A list and a single read name the same version of an object: after its first write, after another
+/// write over it, and after it was deleted and written again. RED when a list leaves the version out
+/// or counts by itself: a device that replaces "version 7" would then replace something else.
+#[test]
+fn a_list_names_the_version_that_a_read_names() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let same = |db: &MetaDb, keys: &[&str]| {
+        for prefix in ["", "s/"] {
+            let page = db.list(B, prefix, None, None, 1000).unwrap();
+            let listed: Vec<(&str, u64)> = page
+                .entries
+                .iter()
+                .map(|row| (row.key.as_str(), row.version))
+                .collect();
+            let read: Vec<(&str, u64)> = keys
+                .iter()
+                .map(|key| (*key, db.object(B, key, false).unwrap().unwrap().version))
+                .collect();
+            assert_eq!(listed, read, "with the prefix `{prefix}`");
+        }
+    };
+    for (index, key) in [(5, "s/a"), (6, "s/b"), (9, "s/c")] {
+        apply(&mut db, index, &put(key, index as i64));
+    }
+    same(&db, &["s/a", "s/b", "s/c"]);
+    apply(&mut db, 12, &put("s/b", 12));
+    same(&db, &["s/a", "s/b", "s/c"]);
+    apply(&mut db, 13, &delete("s/a", 13));
+    same(&db, &["s/b", "s/c"]);
+    apply(&mut db, 20, &put("s/a", 20));
+    same(&db, &["s/a", "s/b", "s/c"]);
+    assert_eq!(db.object(B, "s/a", false).unwrap().unwrap().version, 20);
+}

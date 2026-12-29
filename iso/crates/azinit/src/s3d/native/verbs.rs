@@ -1,0 +1,226 @@
+//! The questions of `azlin/1` and what the node does for each. This part knows who is asking and what he may do;
+//! it knows no socket (`door.rs`).
+//!
+//! Each verb is a function that ends in an answer or in a [`Refused`], and one function sends either of them.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use azlin_proto::contract4::native::{CONNECTIONS_PER_DEVICE, OPEN_UPLOAD_SESSIONS_PER_DEVICE};
+use azlin_regbase::ClientVersion;
+use azlin_wire::question::Question;
+use azlin_wire::verbs::Hello;
+use futures::StreamExt;
+
+use super::answer::Refused;
+use super::between::{After, Behind, Body, Link, Out};
+use super::counts::Counts;
+use super::credential::Judge;
+use super::reply::tell;
+use super::session::{Guest, Who};
+use super::store::Store;
+use super::uploads::{Keep, Uploads};
+use crate::s3d::placed::BodyWritten;
+
+/// The numbers that the verbs go by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    /// An older app than this can only ask for its update.
+    pub smallest: ClientVersion,
+    pub connections_per_device: u64,
+    pub uploads_per_device: u64,
+    pub keep: Keep,
+    /// How often somebody looks for uploads that nobody comes for any more.
+    pub sweep: Duration,
+}
+
+impl Rules {
+    pub const STANDARD: Rules = Rules {
+        // there is no older one yet
+        smallest: ClientVersion::new(0, 0, 0),
+        connections_per_device: CONNECTIONS_PER_DEVICE,
+        uploads_per_device: OPEN_UPLOAD_SESSIONS_PER_DEVICE,
+        keep: Keep {
+            open: Duration::from_secs(24 * 3600),
+            done: Duration::from_secs(600),
+        },
+        sweep: Duration::from_secs(60),
+    };
+}
+
+/// What the node does behind the door.
+pub struct Verbs<S: Store> {
+    inner: Arc<Inner<S>>,
+}
+
+impl<S: Store> Clone for Verbs<S> {
+    fn clone(&self) -> Verbs<S> {
+        Verbs {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+/// What all questions share.
+pub(super) struct Inner<S: Store> {
+    pub(super) store: Arc<S>,
+    pub(super) judge: Judge,
+    pub(super) devices: Counts<Who>,
+    pub(super) uploads: Uploads,
+    pub(super) rules: Rules,
+}
+
+impl<S: Store> Verbs<S> {
+    #[must_use]
+    pub fn new(store: S, judge: Judge, rules: Rules) -> Verbs<S> {
+        let inner = Inner {
+            store: Arc::new(store),
+            judge,
+            devices: Counts::new(rules.connections_per_device),
+            uploads: Uploads::new(rules.uploads_per_device, rules.keep),
+            rules,
+        };
+        Verbs {
+            inner: Arc::new(inner),
+        }
+    }
+
+    /// Gives up uploads that nobody comes for any more, as long as there are verbs.
+    pub async fn clear_away(self) {
+        let (inner, every) = (Arc::downgrade(&self.inner), self.inner.rules.sweep);
+        drop(self);
+        loop {
+            tokio::time::sleep(every).await;
+            let Some(inner) = inner.upgrade() else {
+                return;
+            };
+            let left = inner.uploads.sweep();
+            inner.forget(left).await;
+        }
+    }
+
+    /// Takes no more uploads and gives up the ones that are open. The node stops after this.
+    pub async fn close(&self) {
+        let left = self.inner.uploads.close().await;
+        self.inner.forget(left).await;
+    }
+}
+
+impl<S: Store> Inner<S> {
+    async fn forget(&self, left: Vec<BodyWritten>) {
+        if left.is_empty() {
+            return;
+        }
+        log::info!(target: "azlin::native", "azlin/1: {} uploads without a commit are given up", left.len());
+        let all = futures::stream::iter(&left);
+        all.for_each_concurrent(16, |written| self.store.forget(written))
+            .await;
+    }
+
+    async fn hello_and_after(
+        &self,
+        guest: &Guest,
+        ask: Hello,
+        body: &mut impl Body,
+        out: &mut impl Out,
+    ) -> After {
+        let said = self.hello(guest, ask, body).await;
+        let done = said.is_ok();
+        let status = tell(&*self.store, said, out).await;
+        match (guest.session(), status) {
+            // the credential that was refused was a new one, and the old one still holds
+            (Some(_), Ok(_)) if done => After::Known,
+            (Some(_), _) => After::Same,
+            (None, Ok(_)) if done => After::Same,
+            // whoever shows something that does not hold gets no second try on this connection
+            (None, Ok(status)) => After::End(status),
+            // he left
+            (None, Err(_)) => After::Same,
+        }
+    }
+}
+
+impl<S: Store> Behind for Verbs<S> {
+    type Guest = Guest;
+
+    fn enter(&self, link: Link) -> Guest {
+        Guest::new(link)
+    }
+
+    async fn answer(
+        &self,
+        guest: &Guest,
+        question: Question,
+        body: &mut impl Body,
+        out: &mut impl Out,
+    ) -> After {
+        let inner = &*self.inner;
+        let said = match question {
+            Question::Hello(ask) => return inner.hello_and_after(guest, ask, body, out).await,
+            Question::Ping(_) => inner.ping(),
+            Question::Map(ask) => inner.map(guest, ask),
+            Question::PackPut(ask) => inner.pack_put(guest, ask, body).await,
+            Question::PackCommit(ask) => inner.pack_commit(guest, ask).await,
+            Question::ObjectGet(ask) => inner.object_get(guest, ask).await,
+            Question::Delete(ask) => inner.delete(guest, ask, body).await,
+            Question::Cancel(ask) => inner.cancel(guest, ask).await,
+            Question::ObjectList(ask) => inner.object_list(guest, ask).await,
+            Question::HeadGet(ask) => inner.head_get(guest, ask).await,
+            Question::HeadCas(ask) => inner.head_cas(guest, ask, body).await,
+            // they need the registry of the accounts, the logs of the spaces, or the shards one by one
+            Question::Prices(_)
+            | Question::Refresh(_)
+            | Question::Watch(_)
+            | Question::Lockdown(_)
+            | Question::DeviceEnrollBegin(_)
+            | Question::DeviceEnrollFinish(_)
+            | Question::DeviceRemove(_)
+            | Question::MemberAssert(_)
+            | Question::PushRegister(_)
+            | Question::ShardPut(_)
+            | Question::ShardForward(_)
+            | Question::Locate(_)
+            | Question::HeadHistory(_)
+            | Question::RestoreAsOf(_)
+            | Question::SpaceKeysGet(_)
+            | Question::SpaceCreate(_)
+            | Question::SpaceRekey(_)
+            | Question::LogAppend(_)
+            | Question::LogRead(_)
+            | Question::RetentionSet(_)
+            | Question::SpaceChainGet(_)
+            | Question::SpaceHistory(_)
+            | Question::LinkCreate(_)
+            | Question::LinkUpdate(_)
+            | Question::LinkRevoke(_)
+            | Question::LinkList(_)
+            | Question::LinkResolve(_)
+            | Question::LinkLogin(_)
+            | Question::GrantAdd(_)
+            | Question::GrantRemove(_)
+            | Question::RequestCreate(_)
+            | Question::RequestUpload(_)
+            | Question::RequestRevoke(_)
+            | Question::InboxList(_)
+            | Question::TeamLogAppend(_)
+            | Question::TeamLogGet(_)
+            | Question::EntitlementPut(_)
+            | Question::AuditConfig(_)
+            | Question::IsMember(_)
+            | Question::Verify(_)
+            | Question::LockSet(_)
+            | Question::LockGet(_)
+            | Question::LegalHold(_)
+            | Question::ReplicateStream(_)
+            | Question::ReplicaStatus(_)
+            | Question::SpacePromote(_) => Err(Refused::NotBuilt),
+        };
+        // that the client left changes nothing for the others on this connection
+        let _ = tell(&*inner.store, said, out).await;
+        After::Same
+    }
+}
+
+#[cfg(test)]
+#[path = "verbs_test.rs"]
+mod tests;

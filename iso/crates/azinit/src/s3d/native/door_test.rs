@@ -1,0 +1,617 @@
+//! The door with real sockets, and in place of the store something that counts what comes to it.
+
+use std::net::{Ipv4Addr, UdpSocket};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use azlin_content::pack::{pack_id, pack_name};
+use azlin_proto::contract4::native::{
+    ResponsePrefix, Verb, REQUEST_HEADER_MAX_BYTES, REQUEST_PREFIX_BYTES,
+};
+use azlin_proto::units::{ByteSize, Secs};
+use azlin_regbase::{ClientVersion, Features, SpaceId};
+use azlin_wire::bad::Bad;
+use azlin_wire::ids::{MapEpoch, UploadId};
+use azlin_wire::question::Question;
+use azlin_wire::refuse::{Refusal, UnsupportedVerb};
+use azlin_wire::values::{ObjectLength, ReadBytes};
+use azlin_wire::verbs::*;
+use bytes::Bytes;
+use tokio::sync::{mpsc, Notify, Semaphore};
+
+use super::super::between::{Body, Broke, Gone};
+use super::super::test_client::{answer, written, Client, Got, LABEL, SOON};
+use super::*;
+use crate::s3d::cluster::tls::hybrid_provider;
+
+const SPACE: SpaceId = SpaceId::from_bytes([5; 16]);
+
+fn hello() -> Hello {
+    Hello {
+        client: ClientVersion::new(1, 0, 0),
+        platform: Platform::Linux,
+        features: Features::default(),
+        map: HasMap::Never,
+        caller: Caller::Stranger,
+    }
+}
+
+/// A question that says its body is `body`.
+fn put(body: &[u8]) -> PackPut {
+    let hash = pack_name(body);
+    PackPut {
+        space: SPACE,
+        pack: pack_id(&hash),
+        length: ObjectLength::new(body.len() as u64).unwrap(),
+        hash,
+        map: MapEpoch::FIRST,
+    }
+}
+
+fn get() -> ObjectGet {
+    ObjectGet {
+        space: SPACE,
+        object: Wanted::Pack {
+            id: pack_id(&pack_name(b"an object")),
+        },
+        from: ReadBytes::new(0).unwrap(),
+        much: HowMuch::ToTheEnd,
+    }
+}
+
+/// The question that waits behind the door until the test lets it go on.
+fn waits() -> Cancel {
+    Cancel {
+        upload: UploadId::from_bytes([1; 16]),
+    }
+}
+
+/// What arrived behind the door.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Asked(Verb),
+    /// How a body ended, and after how many bytes.
+    Body(usize, Result<(), Broke>),
+    /// How an answer ended that had no end of its own.
+    Taken(Result<(), Gone>),
+}
+
+/// Stands where the verbs of the node stand. What it does is chosen by the verb of the question.
+struct Behindhand {
+    seen: mpsc::UnboundedSender<Seen>,
+    /// `cancel` waits here.
+    gate: Arc<Semaphore>,
+    running: Arc<AtomicUsize>,
+    most: Arc<AtomicUsize>,
+}
+
+/// The first bytes of an answer whose header is an empty map: the door does not look into it.
+fn start(status: Status) -> Start {
+    let prefix = ResponsePrefix {
+        status,
+        header_len: 1,
+    };
+    Start {
+        status,
+        bytes: Bytes::from([&prefix.to_bytes()[..], &[0xa0]].concat()),
+    }
+}
+
+impl Behind for Behindhand {
+    type Guest = Link;
+
+    fn enter(&self, link: Link) -> Link {
+        link
+    }
+
+    async fn answer(
+        &self,
+        guest: &Link,
+        question: Question,
+        body: &mut impl Body,
+        out: &mut impl Out,
+    ) -> After {
+        let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(running, Ordering::SeqCst);
+        self.seen.send(Seen::Asked(question.verb())).unwrap();
+        let after = match question {
+            Question::Hello(_) => {
+                let _ = out.begin(start(Status::Ok)).await;
+                let _ = out.piece(Bytes::copy_from_slice(&guest.exporter)).await;
+                let _ = out.end();
+                After::Known
+            }
+            Question::Refresh(_) => {
+                let _ = out.begin(start(Status::Revoked)).await;
+                let _ = out.end();
+                After::End(Status::Revoked)
+            }
+            // counts its body
+            Question::PackPut(_) => {
+                let mut bytes = 0;
+                let end = loop {
+                    match body.next(64 << 10).await {
+                        Ok(Some(piece)) => bytes += piece.len(),
+                        Ok(None) => break Ok(()),
+                        Err(broke) => break Err(broke),
+                    }
+                };
+                self.seen.send(Seen::Body(bytes, end)).unwrap();
+                let _ = out.begin(start(Status::Ok)).await;
+                let _ = out.piece(Bytes::from(bytes.to_be_bytes().to_vec())).await;
+                let _ = out.end();
+                After::Same
+            }
+            // reads nothing of its body
+            Question::Delete(_) => {
+                let _ = out.begin(start(Status::Forbidden)).await;
+                let _ = out.end();
+                After::Same
+            }
+            // more than any client takes without reading
+            Question::ObjectGet(_) => {
+                let mut taken = out.begin(start(Status::Ok)).await;
+                for _ in 0..1024 {
+                    if taken.is_ok() {
+                        taken = out.piece(Bytes::from(vec![7; 64 << 10])).await;
+                    }
+                }
+                if taken.is_ok() {
+                    taken = out.end();
+                }
+                self.seen.send(Seen::Taken(taken)).unwrap();
+                After::Same
+            }
+            // breaks off in the middle
+            Question::HeadGet(_) => {
+                let _ = out.begin(start(Status::Ok)).await;
+                let _ = out.piece(Bytes::from_static(b"half")).await;
+                After::Same
+            }
+            Question::Cancel(_) => {
+                let _turn = self.gate.acquire().await.unwrap();
+                let _ = out.begin(start(Status::Ok)).await;
+                let _ = out.end();
+                After::Same
+            }
+            _ => {
+                let _ = out.begin(start(Status::Ok)).await;
+                let _ = out.end();
+                After::Same
+            }
+        };
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        after
+    }
+}
+
+/// Proves nothing: it sends the exporter back, when the test lets it.
+struct Echo(Arc<Notify>);
+
+impl Prove for Echo {
+    async fn prove(&self, exporter: [u8; EXPORTER_BYTES]) -> Result<Vec<u8>, NotProved> {
+        self.0.notified().await;
+        self.0.notify_one();
+        Ok(exporter.to_vec())
+    }
+}
+
+struct Bed {
+    door: Door,
+    seen: mpsc::UnboundedReceiver<Seen>,
+    prove: Arc<Notify>,
+    gate: Arc<Semaphore>,
+    most: Arc<AtomicUsize>,
+}
+
+fn limits() -> Limits {
+    Limits::for_memory(ByteSize::gib(1))
+}
+
+fn socket() -> UdpSocket {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    socket
+}
+
+impl Bed {
+    /// A door that proves itself at once.
+    fn new(limits: Limits) -> Bed {
+        let bed = Bed::silent(limits);
+        bed.prove.notify_one();
+        bed
+    }
+
+    /// A door that waits with its proof until the test says so.
+    fn silent(limits: Limits) -> Bed {
+        let (tell, seen) = mpsc::unbounded_channel();
+        let prove = Arc::new(Notify::new());
+        let gate = Arc::new(Semaphore::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let behind = Behindhand {
+            seen: tell,
+            gate: Arc::clone(&gate),
+            running: Arc::default(),
+            most: Arc::clone(&most),
+        };
+        let settings = Settings {
+            sockets: vec![socket()],
+            limits,
+        };
+        let tls = Tls {
+            provider: Arc::new(hybrid_provider()),
+            exporter: LABEL,
+        };
+        let door = open(settings, tls, Echo(Arc::clone(&prove)), behind).unwrap();
+        Bed {
+            door,
+            seen,
+            prove,
+            gate,
+            most,
+        }
+    }
+
+    async fn client(&self) -> Client {
+        let client = Client::connect(self.door.address()).await.unwrap();
+        assert_eq!(client.proof().await, client.exporter(LABEL));
+        client
+    }
+
+    async fn sees(&mut self) -> Seen {
+        timeout(SOON, self.seen.recv()).await.unwrap().unwrap()
+    }
+}
+
+fn ok(body: &[u8]) -> Got {
+    Got {
+        status: Status::Ok,
+        header: vec![0xa0],
+        body: body.to_vec(),
+    }
+}
+
+/// A client that does not wait for the proof and asks at once: its question is not even read before the
+/// node has proved itself. RED when the door reads questions first.
+#[tokio::test]
+async fn the_node_proves_itself_first() {
+    let mut bed = Bed::silent(limits());
+    let client = Client::connect(bed.door.address()).await.unwrap();
+    let (mut send, receive) = client.begin(&written(Ping {}, b"")).await;
+    send.finish().unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        bed.seen.try_recv().is_err(),
+        "a question was read before the proof"
+    );
+    bed.prove.notify_one();
+    assert_eq!(client.proof().await, client.exporter(LABEL));
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Ping));
+    assert_eq!(answer(receive).await, Some(ok(b"")));
+}
+
+/// Both ends have the same value of their connection, and another connection has another one: so a proof
+/// that somebody in the middle passes on is good for nothing.
+#[tokio::test]
+async fn each_connection_has_a_value_of_its_own() {
+    let bed = Bed::new(limits());
+    let (one, two) = (bed.client().await, bed.client().await);
+    let of_one = one.ask(hello(), b"").await;
+    assert_eq!(of_one.body, one.exporter(LABEL));
+    assert_ne!(one.exporter(LABEL), two.exporter(LABEL));
+}
+
+/// A client that offers only classical key exchanges gets no connection, and a door is not opened with
+/// one: neither falls back to it in silence.
+#[tokio::test]
+async fn a_key_exchange_that_is_not_hybrid_gets_nowhere() {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    let classical = || CryptoProvider {
+        kx_groups: vec![kx_group::X25519, kx_group::SECP256R1],
+        ..default_provider()
+    };
+    let bed = Bed::new(limits());
+    let refused = Client::connect_with(bed.door.address(), classical()).await;
+    assert!(refused.is_err(), "a connection without a hybrid exchange");
+    let mut mixed = hybrid_provider();
+    mixed.kx_groups.push(kx_group::X25519);
+    for provider in [classical(), mixed] {
+        let refused = tls_config(Arc::new(provider));
+        assert!(matches!(refused, Err(NoDoor::NotHybrid)));
+    }
+}
+
+#[tokio::test]
+async fn bytes_that_are_no_question_get_an_answer_and_reach_nobody() {
+    let mut bed = Bed::new(limits());
+    let client = bed.client().await;
+    let ping = written(Ping {}, b"");
+    let changed = |from: usize, new: &[u8]| {
+        let mut bytes = ping.clone();
+        bytes[from..from + new.len()].copy_from_slice(new);
+        bytes
+    };
+    let head = written(
+        HeadGet {
+            space: SPACE,
+            newest: Newest::Never,
+        },
+        b"",
+    );
+    let too_long = u32::try_from(REQUEST_HEADER_MAX_BYTES + 1).unwrap();
+    for (bytes, why) in [
+        (vec![], Bad::CutOff.into()),
+        (vec![0, 2, 0], Bad::CutOff.into()),
+        // a number that is no verb
+        (changed(0, &[0xff, 0xff]), Refusal::from(UnsupportedVerb {})),
+        // a bit that nobody defined, and data before the handshake was over
+        (changed(2, &[0x80, ping[3]]), Bad::Flags.into()),
+        (changed(2, &[0, ping[3] | 2]), Bad::Flags.into()),
+        // none of its header is there, and the node does not wait for it
+        (
+            changed(4, &too_long.to_be_bytes()),
+            Bad::TooLong {
+                bytes: u64::from(too_long),
+                most: REQUEST_HEADER_MAX_BYTES,
+            }
+            .into(),
+        ),
+        (head[..head.len() - 1].to_vec(), Bad::CutOff.into()),
+        // `ping` has no body
+        ([&ping[..], b"more"].concat(), Bad::Body.into()),
+    ] {
+        let got = client.ask_bytes(&bytes).await;
+        let refusal: Refusal = why;
+        assert_eq!(
+            Refusal::decode(got.status, &got.header),
+            Ok(refusal),
+            "{bytes:?}"
+        );
+    }
+    assert_eq!(ping.len(), REQUEST_PREFIX_BYTES + 1);
+    assert!(bed.seen.try_recv().is_err());
+    // and the connection goes on
+    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
+}
+
+/// A body that breaks off is not a body that ended, and neither is one of another length than its header
+/// says: a pack of which only half arrived must never count. RED when the door says `None` for a stream
+/// that was reset, or does not count.
+#[tokio::test]
+async fn a_body_that_breaks_off_is_not_whole() {
+    let mut bed = Bed::new(limits());
+    let client = bed.client().await;
+    let body = b"the whole body";
+    assert_eq!(
+        client.ask(put(body), body).await,
+        ok(&14usize.to_be_bytes())
+    );
+    bed.sees().await;
+    assert_eq!(bed.sees().await, Seen::Body(14, Ok(())));
+
+    for (sent, came, why) in [
+        (&b"the whole bod"[..], 13, Bad::CutOff),
+        (b"", 0, Bad::CutOff),
+        (
+            b"the whole body.",
+            0,
+            Bad::TooLong {
+                bytes: 15,
+                most: 14,
+            },
+        ),
+    ] {
+        client.ask(put(body), sent).await;
+        bed.sees().await;
+        assert_eq!(bed.sees().await, Seen::Body(came, Err(Broke::Wrong(why))));
+    }
+
+    let question = written(put(body), b"the first half");
+    let (mut send, receive) = client.begin(&question[..question.len() - 1]).await;
+    assert!(matches!(bed.sees().await, Seen::Asked(..)));
+    send.reset(VarInt::from_u32(0)).unwrap();
+    let Seen::Body(_, end) = bed.sees().await else {
+        panic!("the end of the body")
+    };
+    assert_eq!(end, Err(Broke::Gone(Gone::Left)));
+    drop(receive);
+
+    // the same when the whole connection goes
+    let (_send, _receive) = client.begin(&question[..question.len() - 1]).await;
+    assert!(matches!(bed.sees().await, Seen::Asked(..)));
+    client.connection.close(VarInt::from_u32(0), b"");
+    let Seen::Body(_, end) = bed.sees().await else {
+        panic!("the end of the body")
+    };
+    assert_eq!(end, Err(Broke::Gone(Gone::Left)));
+}
+
+/// Whoever is refused in the middle of his body hears with the number of the same status that he can stop.
+#[tokio::test]
+async fn a_body_that_nobody_wants_is_stopped() {
+    let bed = Bed::new(limits());
+    let client = bed.client().await;
+    let question = written(Delete { space: SPACE }, b"the first of many names");
+    let (send, receive) = client.begin(&question).await;
+    let stopped = timeout(SOON, send.stopped()).await.unwrap();
+    assert_eq!(
+        stopped.unwrap(),
+        Some(VarInt::from_u32(u32::from(Status::Forbidden.number())))
+    );
+    let got = timeout(SOON, answer(receive)).await.unwrap().unwrap();
+    assert_eq!(got.status, Status::Forbidden);
+}
+
+/// An answer that the node cannot bring to its end is cut, so that nobody takes half an object for a whole
+/// one. RED when a stream that is dropped ends in the ordinary way, as the library does it.
+#[tokio::test]
+async fn half_an_answer_does_not_look_whole() {
+    let bed = Bed::new(limits());
+    let client = bed.client().await;
+    let head = HeadGet {
+        space: SPACE,
+        newest: Newest::Never,
+    };
+    let (mut send, receive) = client.begin(&written(head, b"")).await;
+    send.finish().unwrap();
+    assert_eq!(timeout(SOON, answer(receive)).await.unwrap(), None);
+}
+
+/// A device that is refused hears why, and then the connection is over with the number of the same status.
+#[tokio::test]
+async fn who_is_refused_hears_it_before_the_end() {
+    let bed = Bed::new(limits());
+    let client = bed.client().await;
+    let got = client.ask(Refresh {}, b"a request").await;
+    assert_eq!(got.status, Status::Revoked);
+    assert_eq!(
+        client.closed_with().await,
+        u64::from(Status::Revoked.number())
+    );
+}
+
+/// Whoever never says who he is loses his connection, also when he asks other things meanwhile; whoever
+/// says it stays.
+#[tokio::test]
+async fn a_stranger_does_not_stay() {
+    let bed = Bed::new(Limits {
+        stranger: Duration::from_millis(1500),
+        ..limits()
+    });
+    let (stranger, known) = (bed.client().await, bed.client().await);
+    assert_eq!(bed.door.connections(), (2, 2));
+    known.ask(hello(), b"").await;
+    stranger.ask(Ping {}, b"").await;
+    assert_eq!(stranger.closed_with().await, 0);
+    assert_eq!(known.ask(Ping {}, b"").await, ok(b""));
+    assert_eq!(bed.door.connections(), (1, 0));
+}
+
+/// Two places, three clients: the third one is refused, and gets in when another one has left.
+#[tokio::test]
+async fn a_full_node_refuses_and_goes_on() {
+    let bed = Bed::new(Limits {
+        connections: 2,
+        ..limits()
+    });
+    let (one, two) = (bed.client().await, bed.client().await);
+    assert!(Client::connect(bed.door.address()).await.is_err());
+    assert_eq!(two.ask(Ping {}, b"").await, ok(b""));
+    one.connection.close(VarInt::from_u32(0), b"");
+    let free = async {
+        while bed.door.connections().0 > 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(SOON, free).await.unwrap();
+    bed.client().await;
+}
+
+/// When no place is left on trust, a client shows that it gets what is sent to its address, and comes in.
+/// To an honest one that is one round trip more and nothing else.
+#[tokio::test]
+async fn a_client_shows_its_address_when_many_are_there() {
+    let bed = Bed::new(Limits {
+        strangers_on_trust: 0,
+        strangers_on_trust_of_one_address: 0,
+        ..limits()
+    });
+    let client = bed.client().await;
+    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
+}
+
+/// A client takes its question back and asks the next one, again and again, while the node still works on
+/// the first. It gets no more work done at the same time than any other. RED when the door sets no limit
+/// for the streams of a connection.
+#[tokio::test]
+async fn questions_that_were_taken_back_still_count() {
+    let bed = Bed::new(Limits {
+        streams_of_a_stranger: 3,
+        streams: 3,
+        ..limits()
+    });
+    let client = bed.client().await;
+    let question = written(waits(), b"");
+    for _ in 0..20 {
+        let opened = timeout(Duration::from_millis(100), client.begin(&question)).await;
+        if let Ok((mut send, mut receive)) = opened {
+            // the whole question, so that it comes to the verbs
+            let _ = send.finish();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = send.reset(VarInt::from_u32(0));
+            let _ = receive.stop(VarInt::from_u32(0));
+        }
+    }
+    assert_eq!(bed.most.load(Ordering::SeqCst), 3);
+    bed.gate.add_permits(100);
+    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
+}
+
+/// A client asks for much and reads nothing. Others get their answers meanwhile, and after a time of
+/// silence the node lets him go and has its memory back.
+#[tokio::test]
+async fn a_slow_reader_does_not_hold_the_node() {
+    let limits = Limits {
+        pace: azlin_proto::budget::Budget {
+            idle: Secs::new(2),
+            ..limits().pace
+        },
+        ..limits()
+    };
+    let mut bed = Bed::new(limits);
+    let slow = bed.client().await;
+    let question = written(get(), b"");
+    let mut unread = Vec::new();
+    for _ in 0..3 {
+        let (mut send, receive) = slow.begin(&question).await;
+        send.finish().unwrap();
+        unread.push((send, receive));
+    }
+    for _ in 0..3 {
+        assert!(matches!(bed.sees().await, Seen::Asked(..)));
+    }
+    let other = bed.client().await;
+    assert_eq!(other.ask(Ping {}, b"").await, ok(b""));
+    // it was answered before the node had enough of the slow one
+    assert!(matches!(bed.sees().await, Seen::Asked(Verb::Ping)));
+    for _ in 0..3 {
+        assert_eq!(bed.sees().await, Seen::Taken(Err(Gone::TooSlow)));
+    }
+}
+
+/// Large bodies and answers go through while the window grows and shrinks.
+#[tokio::test]
+async fn large_things_arrive_whole() {
+    let mut bed = Bed::new(limits());
+    let client = bed.client().await;
+    let body = vec![3; 20 << 20];
+    let put = client.ask(put(&body), &body).await;
+    assert_eq!(put, ok(&body.len().to_be_bytes()));
+    bed.sees().await;
+    assert_eq!(bed.sees().await, Seen::Body(body.len(), Ok(())));
+    let got = client.ask(get(), b"").await;
+    assert_eq!(got.body.len(), 64 << 20);
+    assert!(got.body.iter().all(|byte| *byte == 7));
+}
+
+/// A node that is stopped brings the answers it has begun to their end, and the clients hear that they
+/// have to go to another one.
+#[tokio::test]
+async fn a_door_that_closes_ends_what_it_began() {
+    let mut bed = Bed::new(limits());
+    let client = bed.client().await;
+    let (mut send, receive) = client.begin(&written(waits(), b"")).await;
+    send.finish().unwrap();
+    assert!(matches!(bed.sees().await, Seen::Asked(..)));
+    let address = bed.door.address();
+    let closing = tokio::spawn(bed.door.close(SOON));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    bed.gate.add_permits(1);
+    assert_eq!(answer(receive).await, Some(ok(b"")));
+    assert_eq!(
+        client.closed_with().await,
+        u64::from(Status::Overloaded.number())
+    );
+    timeout(SOON, closing).await.unwrap().unwrap();
+    let late = timeout(Duration::from_secs(2), Client::connect(address)).await;
+    assert!(!matches!(late, Ok(Ok(_))), "a connection after the end");
+}
