@@ -292,6 +292,24 @@ pub fn keep(home: &Home, envelope: &Value, release: &Release, file: Option<&Path
     Ok(true)
 }
 
+/// Takes a release off the record whose program did not start here, with its file, and puts back what this machine held `before`. While a release
+/// stands on the record, the watch of this machine takes its program for one of ours, and others get it from here.
+pub fn take_off(home: &Home, release: &Release, before: Option<&(Value, Release)>) -> Result<(), String> {
+    let remove = |file: &Path| match fs::remove_file(file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+        Ok(()) | Err(_) => Ok(()),
+    };
+    let record = record_file(home, &release.target);
+    match before {
+        Some((envelope, _)) => write_private(&record, &serde_json::to_vec(envelope).map_err(|e| e.to_string())?)?,
+        None => remove(&record)?,
+    }
+    match before {
+        Some((_, held)) if held.id == release.id => Ok(()),
+        Some(_) | None => remove(&blob_file(home, &release.id)),
+    }
+}
+
 /// The owner keys that the body of a record names (the record is checked against the pinned ones elsewhere).
 fn envelope_owner_keys(envelope: &Value) -> Result<String, String> {
     let body_hex = envelope.get("body").and_then(Value::as_str).ok_or("the record has no body")?;
