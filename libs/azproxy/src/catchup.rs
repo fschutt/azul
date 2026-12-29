@@ -20,6 +20,8 @@
 //! answering, never give it a file that the owner's publisher did not sign. Only sites that the asking server has or that the owner put on the
 //! network are taken, only a version newer than its live one, and never for a site that follows a link (it asks the link itself).
 //!
+//! What a server hears of a site, and of which sites it hears nothing, is decided in one place: [`crate::mayhave`].
+//!
 //! That is what a server can do with its key by this way. What the servers of a network trust each other with besides is in
 //! [`crate::peers`].
 
@@ -43,6 +45,7 @@ use crate::{
     deploykey::ticket::Signed,
     http,
     limits::Limits,
+    mayhave::{Bytes, Peer},
     netsite,
     proxylist::{self, Member, ProxyList},
     records::fingerprint,
@@ -247,79 +250,44 @@ pub fn question(path: &str) -> Option<Question> {
     Some(Question { network: (*network).to_string(), key, what })
 }
 
-/// The answer of the redirect listener to a peer: `None` when the path is no question of a peer; 403 for a key that is no member of
-/// the network or an address that is not the member's; 404 for a site or a version this server does not hold live; else the sealed
-/// answer.
+/// The answer of the redirect listener to a peer: `None` when the path is no question of a peer; 403 for a network that this server is not in, a
+/// key that is no member of the network, or an address that is not the member's, with the same words; 404 for what this server does not have, or
+/// does not tell this member ([`crate::mayhave`]); else the sealed answer.
 pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn Rng, now: u64) -> Option<http::Response> {
     if !path.starts_with(PREFIX) {
         return None;
     }
     let Some(asked) = question(path) else { return Some(http::plain(404, "not found", now)) };
-    let Ok(Some(list)) = proxylist::held(proxy.root(), &asked.network) else { return Some(http::plain(404, "not found", now)) };
-    if !is_member_at(&list, &asked.key, client) {
-        return Some(http::plain(403, "this key is not a server of this network at this address", now));
-    }
-    let plain = match &asked.what {
-        What::Live => {
-            let mut text = live_text(proxy, &fingerprint(&asked.key), now);
-            if let Some(limits) = limits_of(proxy) {
-                text.extend(proxy.site_names().iter().filter_map(|host| certshare::line(proxy, host, &asked.network, &limits)));
-            }
-            text.into_bytes()
-        }
-        What::File { host, version } => match signed_file(proxy, host, *version) {
-            Some(bytes) => bytes,
-            None => return Some(http::plain(404, "not found", now)),
-        },
-        What::Access { host } => match proxy.site(host).ok().and_then(|site| crate::visitor::share::export(&site, &fingerprint(&asked.key), now)) {
-            Some(bytes) => bytes,
-            None => return Some(http::plain(404, "not found", now)),
-        },
-        What::Releases => released::list_text(proxy, &asked.network).into_bytes(),
-        // Only a release of the network that the question is about: a member of one network learns nothing of another one.
-        What::Release { host } => match released::held(proxy.root(), host).filter(|release| release.network == asked.network).and_then(|_| released::held_text(proxy.root(), host)) {
-            Some(text) => text.into_bytes(),
-            None => return Some(http::plain(404, "not found", now)),
-        },
-        What::Pauses => crate::pause::list_text(proxy, &asked.network).into_bytes(),
-        What::Pause { host } => match crate::pause::held_text(proxy.root(), &asked.network, host) {
-            Some(text) => text.into_bytes(),
-            None => return Some(http::plain(404, "not found", now)),
-        },
-        What::Deploys { host } => match proxy.site(host).ok().and_then(|site| crate::deploykey::share::export(&site, &fingerprint(&asked.key), now)) {
-            Some(bytes) => bytes,
-            None => return Some(http::plain(404, "not found", now)),
-        },
-        What::Build { host, root } => match proxy.site(host).ok().and_then(|site| crate::deploykey::share::package(&site, &fingerprint(&asked.key), &unhex(root)?, now)) {
-            Some(bytes) => bytes,
-            None => return Some(http::plain(404, "not found", now)),
-        },
-        What::Sites => netsite::list_text(proxy, &asked.network).into_bytes(),
-        What::Site { host } => match netsite::held_text(proxy.root(), &asked.network, host) {
-            Ok(Some(text)) => text.into_bytes(),
-            // one that cannot be read is said by the look of this server
-            Ok(None) | Err(_) => return Some(http::plain(404, "not found", now)),
-        },
-        What::Certificate { host } => {
-            let own = proxy.bridge_public().ok().and_then(|key| { let id = fingerprint(&key); list.members.iter().find(|member| member.id == id).cloned() });
-            match limits_of(proxy).and_then(|limits| certshare::export(proxy, host, &asked.network, own.as_ref(), &limits, now)) {
-                // It is wiped after it was sealed.
-                Some(bytes) => return Some(match certshare::signed(proxy, &asked.network, host, &asked.key, &bytes, rng, now) {
-                    Ok(bytes) => sealed(&asked, &bytes, rng, now),
-                    Err(failure) => http::plain(500, &failure.message, now),
-                }),
-                None => return Some(http::plain(404, "not found", now)),
-            }
-        }
-    };
-    Some(sealed(&asked, &plain, rng, now))
+    let Some(peer) = Peer::of(proxy, &asked.network, &asked.key, client, now) else { return Some(http::plain(403, "this key is not a server of this network at this address", now)) };
+    Some(match told(&peer, &asked.what, rng) {
+        // It is wiped after it was sealed.
+        Ok(Some(bytes)) => sealed(&asked, &bytes, rng, now),
+        Ok(None) => http::plain(404, "not found", now),
+        Err(failure) => http::plain(500, &failure.message, now),
+    })
 }
 
-/// The settings of this server; `None` when they cannot be read. It names and hands out no certificate then.
-fn limits_of(proxy: &Store) -> Option<Limits> {
-    let mut limits = Limits::default();
-    crate::control::load_limits(proxy, &mut limits).ok()?;
-    Some(limits)
+/// What `peer` hears. It is made from what the peer may have, and from no folder of this server: so no kind of question can forget to ask
+/// whether the site is one of the network.
+fn told(peer: &Peer<'_>, what: &What, rng: &mut dyn Rng) -> Result<Option<Bytes>, Failure> {
+    let text = |text: String| Bytes::new(text.into_bytes());
+    Ok(match what {
+        What::Live => Some(text(peer.live_text())),
+        What::File { host, version } => peer.site(host).and_then(|site| site.file(*version)),
+        What::Access { host } => peer.site(host).and_then(|site| site.settings()),
+        What::Releases => Some(text(peer.releases())),
+        What::Release { host } => peer.release(host).map(text),
+        What::Pauses => Some(text(peer.pauses())),
+        What::Pause { host } => peer.pause(host).map(text),
+        What::Deploys { host } => peer.site(host).and_then(|site| site.deploys()),
+        What::Build { host, root } => unhex::<32>(root).and_then(|root| peer.site(host)?.build(&root)),
+        What::Sites => Some(text(peer.site_words())),
+        What::Site { host } => peer.site_word(host).map(text),
+        What::Certificate { host } => match peer.site(host) {
+            Some(site) => site.certificate(rng)?,
+            None => None,
+        },
+    })
 }
 
 /// The answer that only the server that asked opens.
@@ -328,51 +296,6 @@ fn sealed(asked: &Question, plain: &[u8], rng: &mut dyn Rng, now: u64) -> http::
         Ok(sealed) => http::bytes(200, sealed, now),
         Err(why) => http::plain(500, &format!("the answer could not be sealed: {why}"), now),
     }
-}
-
-/// Whether `key` is a member of `list` (not this server is checked by the caller) and `client` is one of its addresses.
-fn is_member_at(list: &ProxyList, key: &[u8], client: Option<IpAddr>) -> bool {
-    let id = fingerprint(key);
-    list.members.iter().any(|member| member.id == id && client.is_some_and(|ip| member.addresses.contains(&ip)))
-}
-
-/// `HOST VERSION` for each site with a live version whose signed file is kept, one line each, and `access HOST DIGEST` for each site with
-/// access settings that are for the server `asker` too, `closed HOST` for one whose settings do not name that server, and
-/// `deploys HOST DIGEST` for each with deploy keys (a server that does not know them reads no version in such a line and goes on). While a version of a deploy key is live, `HOST VERSION` is the last one of the owner: the other one is signed by the
-/// key, and what the owner let comes before it.
-#[must_use]
-pub fn live_text(proxy: &Store, asker: &str, now: u64) -> String {
-    let mut text = String::new();
-    for host in proxy.site_names() {
-        let Ok(site) = proxy.site(&host) else { continue };
-        if let Some(bytes) = crate::visitor::share::export(&site, asker, now) {
-            text.push_str(&format!("access {host} {}\n", crate::visitor::share::digest(&bytes)));
-        } else if !matches!(crate::visitor::access::held_text(&site), Ok(None)) {
-            text.push_str(&format!("closed {host}\n"));
-        }
-        if let Some(bytes) = crate::deploykey::share::export(&site, asker, now) {
-            text.push_str(&format!("deploys {host} {}\n", crate::deploykey::share::digest(&bytes)));
-        }
-        let Some((version, name)) = crate::deploykey::take::of_owner(&site) else { continue };
-        if site.versions_dir().join(&name).join(SIGNED_FILE).is_file() {
-            text.push_str(&format!("{host} {version}\n"));
-        }
-    }
-    text
-}
-
-/// The signed file of the version `version` of `host`, when it is the one that is offered and is kept, and not too big.
-fn signed_file(proxy: &Store, host: &str, version: u64) -> Option<Vec<u8>> {
-    let site = proxy.site(host).ok()?;
-    let (offered, name) = crate::deploykey::take::of_owner(&site)?;
-    if offered != version {
-        return None;
-    }
-    let path = site.versions_dir().join(name).join(SIGNED_FILE);
-    if fs::metadata(&path).ok()?.len() > MOST_FILE_BYTES {
-        return None;
-    }
-    fs::read(path).ok()
 }
 
 /// The address of a question to a peer at `address` and `port` (its redirect listener).
@@ -676,6 +599,10 @@ impl CatchUp<'_> {
                 lines.extend(netsite::settle(self.store, self.limits, host, now).unwrap_or_else(|failure| Some(format!("{host}: {}", failure.message))));
             }
         }
+        // A server that the settings of a site do not name hears that it is closed, and no version of it. The log says why nothing comes.
+        for host in closed.iter().take(MOST_SITES_TOLD).filter(|host| self.store.site(host).is_ok_and(|site| netsite::waits_for_first(&site))) {
+            lines.extend(netsite::not_yet(self.store, host, true).and_then(|why| netsite::say_once(self.store, host, why)));
+        }
         lines
     }
 
@@ -932,4 +859,4 @@ impl CatchUp<'_> {
 
 #[cfg(test)]
 #[path = "catchup_test.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -17,7 +17,7 @@ const HOST: &str = "site.example.org";
 const A: &str = "203.0.113.1";
 const B: &str = "203.0.113.2";
 
-fn server(dir: &TempDir, name: &str, public: &azul_crypto::sig::VerifyKeys) -> Store {
+pub(crate) fn server(dir: &TempDir, name: &str, public: &azul_crypto::sig::VerifyKeys) -> Store {
     let store = Store::new(dir.path().join(name));
     commands::keygen(store.root(), &mut Vec::new()).unwrap();
     trust(&store, &public_text(public), false).unwrap();
@@ -25,12 +25,29 @@ fn server(dir: &TempDir, name: &str, public: &azul_crypto::sig::VerifyKeys) -> S
 }
 
 /// Puts version `version` of the test site, signed by `keys`, on `proxy`.
-fn deploy(dir: &TempDir, proxy: &Store, keys: &Keyset, version: u64, front: &[u8]) {
+pub(crate) fn deploy(dir: &TempDir, proxy: &Store, keys: &Keyset, version: u64, front: &[u8]) {
     let site = proxy.ensure_site(HOST).unwrap();
     let (bytes, _) = container(keys, SITE, version, &[("index.html", front)]);
     let path = dir.path().join(format!("push-{version}.sdt"));
     std::fs::write(&path, bytes).unwrap();
     crate::push::accept(&site, &Limits::default(), NOW, &path, crate::push::Put::AsSet).unwrap();
+}
+
+/// The owner put the site of the tests on the network `main`: the text that says so, as a server keeps it once it has checked the signature.
+fn on_main(proxies: &[&Store], keys: &Keyset, mode: crate::plan::Mode) {
+    use azdrive_cli::tools::perm;
+    let site = netsite::NetworkSite { network: "main".to_string(), host: HOST.to_string(), publisher: keys.owner.publisher(), mode, closed: false, approval: None, gone: false, issued: NOW };
+    for proxy in proxies {
+        let folder = netsite::dir(proxy.root());
+        perm::make_private_dir(&folder).unwrap();
+        perm::make_private_dir(&folder.join("main")).unwrap();
+        perm::write_file(&folder.join("main").join(format!("{HOST}.txt")), format!("{}sig 00\n", site.body()).as_bytes(), 0o600, true).unwrap();
+    }
+}
+
+/// What the server `proxy` tells the one with the public key `key`, which asks from `from`.
+pub(crate) fn live_text(proxy: &Store, network: &str, key: &[u8], from: &str) -> String {
+    Peer::of(proxy, network, key, Some(from.parse().unwrap()), NOW).unwrap().live_text()
 }
 
 /// The network: the servers by address, each answering as its redirect listener does; `from` is the address the questions come from.
@@ -102,7 +119,10 @@ fn a_server_that_was_off_takes_the_newer_live_version_from_its_peer() {
     deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
     // b was off: the deploy of version 2 reached a only.
     deploy(&dir, &a, &keys, 2, b"<h1>two</h1>");
-    assert!(live_text(&a, "", NOW).contains(&format!("{HOST} 2\n")));
+    let (key_a, key_b) = (a.bridge_public().unwrap(), b.bridge_public().unwrap());
+    assert_eq!(live_text(&a, "main", &key_b, B), "", "the owner gave the site to each of the two alone");
+    on_main(&[&a, &b], &keys, crate::plan::Mode::Auto);
+    assert!(live_text(&a, "main", &key_b, B).contains(&format!("{HOST} 2\n")));
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone()), (B.parse().unwrap(), b.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
     let limits = Limits::default();
     let lines = CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW);
@@ -110,7 +130,7 @@ fn a_server_that_was_off_takes_the_newer_live_version_from_its_peer() {
     assert!(lines[0].starts_with(&format!("{HOST}: version 2 taken from a")), "{lines:?}");
     assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 2);
     // b kept the signed file too, so a third server could take it from b.
-    assert!(live_text(&b, "", NOW).contains(&format!("{HOST} 2\n")));
+    assert!(live_text(&b, "main", &key_a, A).contains(&format!("{HOST} 2\n")));
     // Up to date: the next round asks for the list and takes nothing.
     assert!(CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW).is_empty());
     assert!(net.asked.lock().unwrap().iter().all(|url| url.starts_with(&format!("http://{A}/"))), "b never asks itself");
@@ -120,8 +140,10 @@ fn a_server_that_was_off_takes_the_newer_live_version_from_its_peer() {
 fn a_file_of_another_publisher_is_refused_as_a_push_is() {
     let dir = TempDir::new("azproxy-catchup");
     let (a, b) = two(&dir);
-    deploy(&dir, &b, &keyset(), 1, b"<h1>mine</h1>");
+    let mine = keyset();
+    deploy(&dir, &b, &mine, 1, b"<h1>mine</h1>");
     deploy(&dir, &a, &keyset(), 5, b"<h1>stranger</h1>");
+    on_main(&[&a, &b], &mine, crate::plan::Mode::Auto);
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
     let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
     assert!(lines.len() == 1 && lines[0].contains("version 5 of a refused") && lines[0].contains("pinned"), "{lines:?}");
@@ -132,14 +154,21 @@ fn a_file_of_another_publisher_is_refused_as_a_push_is() {
 fn a_question_from_a_stranger_or_from_another_address_is_refused() {
     let dir = TempDir::new("azproxy-catchup");
     let (a, b) = two(&dir);
-    deploy(&dir, &a, &keyset(), 1, b"<h1>one</h1>");
+    let keys = keyset();
+    deploy(&dir, &a, &keys, 1, b"<h1>one</h1>");
+    on_main(&[&a], &keys, crate::plan::Mode::Auto);
     let member = hex(&b.bridge_public().unwrap());
     let stranger = hex(&keyset().bridge.announced_public().unwrap());
     let ask = |key: &str, from: &str| answer(&a, &format!("{PREFIX}main/{key}/live"), Some(from.parse().unwrap()), &mut OsRng, NOW).unwrap().status;
     assert_eq!(ask(&member, B), 200);
     assert_eq!(ask(&member, "198.51.100.9"), 403, "the key of b from an address that is not b's");
     assert_eq!(ask(&stranger, B), 403, "a key that is no member");
-    assert_eq!(answer(&a, &format!("{PREFIX}nope/{member}/live"), Some(B.parse().unwrap()), &mut OsRng, NOW).unwrap().status, 404, "a network a does not hold");
+    let whole = |network: &str, key: &str| {
+        let answer = answer(&a, &format!("{PREFIX}{network}/{key}/live"), Some(B.parse().unwrap()), &mut OsRng, NOW).unwrap();
+        let http::Body::Bytes(body) = answer.body else { panic!("no body") };
+        (answer.status, body)
+    };
+    assert_eq!(whole("nope", &stranger), whole("main", &stranger), "a stranger does not hear in which networks this server is");
     let file = |version: u64| answer(&a, &format!("{PREFIX}main/{member}/file/{HOST}/{version}"), Some(B.parse().unwrap()), &mut OsRng, NOW).unwrap().status;
     assert_eq!((file(1), file(2)), (200, 404), "only the live version is handed out");
 }
@@ -147,10 +176,19 @@ fn a_question_from_a_stranger_or_from_another_address_is_refused() {
 #[test]
 fn a_site_that_no_publisher_is_pinned_to_takes_nothing_from_a_peer() {
     let dir = TempDir::new("azproxy-catchup");
-    let (a, b) = two(&dir);
-    deploy(&dir, &a, &keyset(), 1, b"<h1>one</h1>");
+    let (_, b) = two(&dir);
     b.ensure_site(HOST).unwrap();
-    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    // The other server is in the hands of a stranger: it names a version of a site that the owner did not put on the network.
+    struct Says(Vec<u8>);
+    impl Transport for Says {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            if !call.url.ends_with("/live") {
+                return Err("nothing comes".to_string());
+            }
+            Ok(HttpReply { status: 200, headers: Vec::new(), body: seal(&self.0, "main", "live", format!("{HOST} 1\n").as_bytes(), &mut OsRng).unwrap() })
+        }
+    }
+    let net = Says(b.bridge_public().unwrap());
     let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
     assert!(lines.len() == 1 && lines[0].contains("no publisher is pinned"), "{lines:?}");
     assert!(live_of(&b.site(HOST).unwrap()).is_none());
@@ -164,6 +202,7 @@ fn a_version_that_waits_for_a_rollout_is_fetched_once() {
     deploy(&dir, &a, &keys, 1, b"<h1>one</h1>");
     deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
     deploy(&dir, &a, &keys, 2, b"<h1>two</h1>");
+    on_main(&[&a, &b], &keys, crate::plan::Mode::Staged);
     let site = b.site(HOST).unwrap();
     crate::plan::Plan::update(&site, |plan| {
         plan.mode = crate::plan::Mode::Staged;
@@ -203,8 +242,10 @@ impl Transport for Meanwhile<'_> {
 fn a_site_that_is_removed_while_its_file_is_on_the_way_stays_removed() {
     let dir = TempDir::new("azproxy-catchup");
     let (a, b) = two(&dir);
-    deploy(&dir, &b, &keyset(), 1, b"<h1>mine</h1>");
+    let mine = keyset();
+    deploy(&dir, &b, &mine, 1, b"<h1>mine</h1>");
     deploy(&dir, &a, &keyset(), 5, b"<h1>stranger</h1>");
+    on_main(&[&a, &b], &mine, crate::plan::Mode::Auto);
     let site = b.site(HOST).unwrap();
     let net = || Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
     let removed = dir.path().join("removed");
@@ -383,6 +424,7 @@ fn a_version_that_the_owner_tries_on_one_server_stays_there() {
     let dir = TempDir::new("azproxy-catchup");
     let (a, b, keys, _) = staged_two(&dir);
     two_is_live_on_a(&dir, &a, &keys);
+    on_main(&[&a, &b], &keys, crate::plan::Mode::Staged);
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
     let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
     assert!(lines.len() == 1 && lines[0].contains("version 2 taken from a"), "{lines:?}");
@@ -582,6 +624,7 @@ fn a_site_whose_settings_did_not_come_is_taken_from_no_server() {
         deploy(&dir, store, &keys, 1, b"<h1>one</h1>");
     }
     deploy(&dir, &c, &keys, 2, b"<h1>for some only</h1>");
+    on_main(&[&a, &b, &c], &keys, crate::plan::Mode::Auto);
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone()), (C.parse().unwrap(), c.clone()), (B.parse().unwrap(), b.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
     let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &Lost(net) }.look(NOW);
     assert!(lines.iter().any(|line| line.contains("did not answer")), "{lines:?}");
@@ -675,7 +718,9 @@ fn a_site_for_some_visitors_shows_nothing_on_a_new_server_before_its_settings_ar
     let file = crate::visitor::access::file(&a.site(HOST).unwrap());
     azdrive_cli::tools::perm::make_private_dir(file.parent().unwrap()).unwrap();
     azdrive_cli::tools::perm::write_file(&file, b"settings that do not name b\n", 0o600, true).unwrap();
-    assert!(live_text(&a, "nobody", NOW).contains(&format!("closed {HOST}\n")));
+    assert_eq!(live_text(&a, "main", &b.bridge_public().unwrap(), B), format!("closed {HOST}\n"), "that it is closed, and no version of it");
+    let file_of_one = answer(&a, &format!("{PREFIX}main/{}/file/{HOST}/1", hex(&b.bridge_public().unwrap())), Some(B.parse().unwrap()), &mut OsRng, NOW).unwrap();
+    assert_eq!(file_of_one.status, 404);
     let lines = look();
     assert_eq!(lines.iter().filter(|line| line.contains("only some visitors may see it")).count(), 1, "{lines:?}");
     assert!(b.site_names() == [HOST] && live_of(&b.site(HOST).unwrap()).is_none());
@@ -716,7 +761,7 @@ fn a_site_that_the_owner_took_from_the_network_goes_from_a_server_that_was_off_a
 fn a_version_that_was_refused_is_asked_for_again_hours_later() {
     let dir = TempDir::new("azproxy-catchup");
     let (a, b, keys, _) = staged_two(&dir);
-    let _ = keys;
+    on_main(&[&a, &b], &keys, crate::plan::Mode::Staged);
     let other = keyset();
     std::fs::remove_file(a.site(HOST).unwrap().publisher_file()).unwrap();
     set_plan(&a, |plan| plan.mode = crate::plan::Mode::Auto);
