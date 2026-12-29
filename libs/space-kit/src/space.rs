@@ -1397,6 +1397,8 @@ impl Space {
             return Ok(());
         }
         let waiting = self.own_index.waiting();
+        // This device may have read a newer index than any that it wrote itself. The computer that wrote it brings that one in.
+        let floor = floor.max(self.seen_revision(key));
         // This device can have written one of them under a key from before, or under one of the list that gave way.
         let others = if waiting.iter().all(|(_, own)| is_sealed_by(own, key)) {
             Vec::new()
