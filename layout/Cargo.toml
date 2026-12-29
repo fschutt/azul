@@ -354,6 +354,12 @@ path = "tests/all.rs"
 name = "a_new_app_light_relights_the_materials_of_a_window"
 path = "tests/a_new_app_light_relights_the_materials_of_a_window.rs"
 
+# A process of its own: it counts the memory of the whole process.
+[[test]]
+name = "a_small_page_of_a_stranger_is_drawn_soon"
+path = "tests/a_small_page_of_a_stranger_is_drawn_soon.rs"
+required-features = ["cpurender", "text_layout", "font_loading"]
+
 # A process of its own: it sets the glyph mode of macOS.
 [[test]]
 name = "textinput_lcd_seam"
