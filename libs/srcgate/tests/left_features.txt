@@ -44,6 +44,7 @@
 1 libs/erp-sync/Cargo.toml#lane-l4 | switches the tests on that wait for a part of AzERP that is not built yet; the owner keeps them
 1 libs/forge/Cargo.toml#real-forgejo-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/forge/Cargo.toml#real-github-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/local-account/Cargo.toml#real-pam-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/mail-crypt/Cargo.toml#gnupg | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/mail-crypt/Cargo.toml#tests-by-hand | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/office-core/Cargo.toml#real-documents | tests that a person starts: they need a machine, an account or a program that no job has
@@ -52,7 +53,6 @@
 1 libs/srcgate/Cargo.toml#tests-by-hand | tools that a person starts: they write lower numbers into a register, or print one
 1 libs/storage/Cargo.toml#release-gate | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/syscalls/Cargo.toml#tests-by-hand | a measurement that a person starts on a quiet machine
-1 libs/workspace-core/Cargo.toml#real-pam-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/workspace-core/Cargo.toml#real-sshd-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/workspace-core/Cargo.toml#real-stalwart-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/workspace-core/Cargo.toml#tests-by-hand | tests that a person starts: they need a machine, an account or a program that no job has
