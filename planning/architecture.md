@@ -4093,8 +4093,11 @@ and a duplicate is recognized by its index.
     refused as before, although there was a restore.
   - The number of an entry does not say whether both have it. So a device notes the hashes of its own history: the last
     256 entries, and before them single ones, each at most twice as far back as the one after it. The common entry is
-    the newest one of the storage whose hash is in the note. When the true one was left out, it is an older one: then a
-    file can come back, and none is lost.
+    the newest one of the storage whose hash is in the note.
+  - When the true common entry is not in the note, or was deleted, an older one is found. Then the program offers no
+    deletion: a file that is gone here and still in the storage comes back. Otherwise it could delete a file that
+    somebody has added again after the restore. It offers deletions only when the common entry is the last one of the
+    copy.
   - The common entry can lie before the one that the record names. Restore 1 goes back to entry 90, the device writes
     on, and restore 2 brings a better copy with 95 entries. The device never had 91 to 95. If it went on from 95, it
     would take their files for deleted here. With each restore the note forgets what the storage has lost.
@@ -4103,8 +4106,9 @@ and a duplicate is recognized by its index.
 - **A device that was shown another history before the restore**: a hacked server has shown one computer false entries
   91 to 97, and the operator sets the storage back to the true entry 95. The computer had an entry 95 too, another one.
   Its note says so: one of its hashes up to the end of the copy is not in the storage's history, or the end of the copy
-  is not in the note. What the operator has signed is the true history. The device goes on from the last entry that both
-  have, tells the person, and offers no deletion, because a false entry can have taken those files away.
+  is not in the note. What the operator has signed is the true history, also when the false one is the shorter one. The
+  device goes on from the last entry that both have, tells the person, and offers no deletion, because a false entry can
+  have taken those files away.
 - **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
   with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
   one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has

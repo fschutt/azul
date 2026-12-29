@@ -7,7 +7,7 @@
 //!
 //! So a device writes down the hashes of its own history: the last [`KEPT_IN_A_ROW`] entries, and before them single ones, each about twice
 //! as far back as the one after it. When the entry that both have was left out, an older one is found. Then a file may come back or lie there
-//! twice, and none is lost.
+//! twice, and none is lost, because the program offers no deletion then ([`crate::Deletions`]).
 //!
 //! An entry that the device has read stands here with its number and its name, so it can be fetched. One that it only knows from the list of a
 //! checkpoint has a hash and nothing else. That it lies in the history is the word of the one who made the checkpoint, and he may write in the

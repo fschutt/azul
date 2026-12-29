@@ -19,12 +19,13 @@ use crate::check::{
     check_named, history_is_named, still_counts, Checked, Claim, NotTaken, Refusal, Unknown,
 };
 use crate::codec;
+use crate::cuts::{Cut, Cuts};
 use crate::guests::GuestPlaces;
 pub use crate::guests::{MOST_GUESTS, MOST_PLACES};
 use crate::history::History;
 pub use crate::history::KEPT_IN_A_ROW;
 use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
-use crate::space::{Cut, Place, Space};
+use crate::space::{Place, Space};
 
 /// The most entries that one walk opens. With checkpoints that is a history of many millions of entries.
 pub const MOST_OPENED: usize = 16_384;
@@ -126,8 +127,9 @@ pub enum GoesOn {
     /// device goes on from the entry that [`crate::part()`] finds.
     OursFell(Refusal),
     /// The storage was set back to a copy, and the last entry of this device is not in there. The restore was announced with the signature
-    /// that counts, and the history goes on from the entry that it names, so nobody has shown two histories. [`crate::part()`] says from
-    /// which entry on this device has something that the storage has lost, and the program offers it again.
+    /// that counts, and the history goes on from the entry that it names, so the storage shows no other history now than the one that is
+    /// signed. [`crate::part()`] says from which entry on this device has something that the storage has lost, and the program offers it
+    /// again. It also says whether this device had been shown something false before.
     ///
     /// Whether that entry still counts is not asked. After a restore of a whole server the signed lists are shorter too: at the place that
     /// the entry names stands nothing now, and later something else. Whether a guest has gone back in the log of his account is said by
@@ -287,10 +289,10 @@ pub struct Walk<'a> {
     from: Remembered,
     /// Every entry that was read, the newest first.
     way: Vec<Checked>,
-    /// The newest restore that may have taken away the last entry of this device. When the way ends without that entry, it has.
-    set_back: Option<RestoreEpoch>,
-    /// All of those restores, until the history has shown that it goes on from one of the copies. A history that shows none of them is
-    /// another one than this device knows, and no restore is a reason for that.
+    /// The restores after the last entry of this device. When the way ends without that entry, one of them can be the reason.
+    cuts: Cuts,
+    /// Those of them whose copy ended before the entry, until the history has shown that it goes on from one of the copies. A history that
+    /// shows none of them is another one than this device knows, and no restore is a reason for that.
     unseen: Vec<Cut>,
     /// What is still to be read. The one with the highest number comes first, so an entry that two later ones name is read once.
     open: BTreeMap<LogPoint, Wanted>,
@@ -306,14 +308,13 @@ impl<'a> Walk<'a> {
     /// The way from `to` back to `from`.
     #[must_use]
     pub fn new(space: Space<'a>, from: &Remembered, to: &Checked) -> Walk<'a> {
-        let unseen: Vec<Cut> = space
-            .set_back_behind(&from.entry.point, from.restore_epoch)
-            .collect();
+        let cuts = Cuts::after(&space, from.entry.point, from.restore_epoch);
+        let unseen: Vec<Cut> = cuts.behind().copied().collect();
         let mut walk = Walk {
             space,
             from: from.clone(),
             way: Vec::new(),
-            set_back: unseen.iter().map(|cut| cut.epoch).max(),
+            cuts,
             unseen,
             open: BTreeMap::new(),
             asked: None,
@@ -322,7 +323,7 @@ impl<'a> Walk<'a> {
             answer: None,
         };
         // An entry that was lost with a restore is judged by nobody any more. So first it has to be seen whether this one was.
-        if walk.set_back.is_none() {
+        if walk.cuts.is_empty() {
             walk.answer = walk.ours_falls();
         }
         if walk.answer.is_none() {
@@ -374,7 +375,8 @@ impl<'a> Walk<'a> {
                 continue;
             }
             // The numbers fall on the way back, so what is looked for cannot lie behind this one.
-            if wanted.entry.number() <= self.reads_down_to() {
+            if wanted.entry.number() <= self.reads_down_to() && !self.is_beside_ours(&wanted.entry)
+            {
                 continue;
             }
             if self.way.len() > MOST_OPENED {
@@ -384,14 +386,17 @@ impl<'a> Walk<'a> {
             self.asked = Some(wanted);
             return Step::Open(entry);
         }
-        let answer = match (self.met, self.set_back) {
-            (true, None) => self.goes_on_from_ours(),
+        let answer = if !self.met {
+            match self.is_set_back() {
+                Some(epoch) => GoesOn::SetBack { epoch },
+                None => self.not_met(),
+            }
+        } else if self.cuts.is_empty() {
+            self.goes_on_from_ours()
+        } else {
             // It is in the copy, and so are the lists as far as it names them.
-            (true, Some(_)) => self
-                .ours_falls()
-                .unwrap_or_else(|| self.goes_on_from_ours()),
-            (false, Some(epoch)) if self.unseen.is_empty() => GoesOn::SetBack { epoch },
-            (false, Some(_) | None) => self.not_met(),
+            self.ours_falls()
+                .unwrap_or_else(|| self.goes_on_from_ours())
         };
         self.end(answer)
     }
@@ -438,6 +443,16 @@ impl<'a> Walk<'a> {
         Some(last)
     }
 
+    /// The restore that is the reason why ours is not in the history. See [`crate::cuts`].
+    fn is_set_back(&self) -> Option<RestoreEpoch> {
+        let is_behind = self.cuts.behind().next().is_some();
+        if is_behind && self.unseen.is_empty() {
+            return self.cuts.newest();
+        }
+        let has = |point: &LogPoint| self.has(point);
+        self.cuts.says_it_is_false(self.way.iter(), has)
+    }
+
     /// The number at which the way ends: that of ours, or that of the last entry of a copy that was not seen yet. After a restore the
     /// numbers go on above every one that the storage knows of, and it may not know how far this device had come.
     fn reads_down_to(&self) -> EntryNumber {
@@ -448,6 +463,13 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Whether this is another entry than ours with the same number, and a copy ends with it. It says whether that copy was made at the time
+    /// of ours, so it is read.
+    fn is_beside_ours(&self, entry: &EntryRef) -> bool {
+        let is_an_end = self.cuts.ends().any(|end| *end == entry.point);
+        is_an_end && !self.met && entry.number() == self.from.entry.number()
+    }
+
     fn end(&mut self, answer: GoesOn) -> Step<GoesOn> {
         self.answer = Some(answer);
         Step::Done(answer)
@@ -456,6 +478,12 @@ impl<'a> Walk<'a> {
     /// Ours is not in the history. When a manager has named an entry of that history since, with this number or a later one, it is the true
     /// one, and ours was false.
     fn not_met(&self) -> GoesOn {
+        // After a restore to a copy that ended before ours the lists can be too short to judge it.
+        if self.cuts.behind().next().is_none() {
+            if let Some(answer) = self.ours_falls() {
+                return answer;
+            }
+        }
         let number = self.from.entry.number();
         match (
             self.space.place,
