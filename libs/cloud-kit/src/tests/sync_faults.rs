@@ -32,7 +32,6 @@ use crate::{
         faults,
         journal::JOURNAL_FILE,
         problems::Code,
-        quarantine::OwnDevices,
         remote::{index_key, RemoteIndex},
         session::{Resolution, SyncSession, SyncSetup, SyncStates, PASS_LOCK},
         sync_to, LocalRoot, RunHooks, SyncOptions, SyncReport, Target,
@@ -1113,11 +1112,7 @@ fn unattended(
 ) -> std::thread::Result<(CloudResult<SyncReport>, PassSummary)> {
     catch_unwind(AssertUnwindSafe(|| {
         let root = folder.to_path_buf();
-        let engine = Engine::new(
-            state,
-            folder,
-            Box::new(OwnDevices(vec![device.to_string()])),
-        )
+        let engine = Engine::new(state, folder)
         .with_points(Box::new(move |name: &str| faults::point(&root, name)));
         let local = LocalRoot::folder(folder);
         let opts = SyncOptions::new(PREFIX, "d-faults", device).unwrap();

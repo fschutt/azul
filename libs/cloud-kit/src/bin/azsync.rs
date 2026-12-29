@@ -7,7 +7,6 @@
 //! ```text
 //! azsync pair   --root DIR --state DIR --remote DIR --device NAME [--links skip|in-root]
 //!               [--reserve BYTES] [--max-file BYTES] [--here SYSTEM] [--settle-ms MS]
-//!               [--own-devices a,b]
 //! azsync sync   --state DIR [--confirm-deletes]
 //! azsync watch  --state DIR [--seconds N]
 //! azsync problems --state DIR
@@ -37,7 +36,6 @@ use azcloud_kit::{
         engine::{Engine, PassSummary},
         folder_remote::{self, FolderRemote},
         problems::{harness_json, ProblemList},
-        quarantine::OwnDevices,
         retry::PassBackoff,
         LocalRoot, RunHooks, SyncOptions, SyncReport,
     },
@@ -59,8 +57,6 @@ struct Config {
     /// The system whose name rules apply here (`macos`, `linux`, `windows`).
     here: String,
     settle_ms: u64,
-    /// The user's own devices: files from any other get the quarantine mark.
-    own_devices: Vec<String>,
 }
 
 /// The longest a pass the user asked for waits for the drive's Retry-After before it gives up
@@ -211,13 +207,6 @@ fn pair(flags: &BTreeMap<String, String>) {
         fail(format!("{}: {e}", root.display()));
     }
     let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let mut own_devices = vec![device.clone()];
-    own_devices.extend(
-        flags
-            .get("own-devices")
-            .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>())
-            .unwrap_or_default(),
-    );
     let config = Config {
         root: abs(&root),
         remote: abs(&remote),
@@ -227,7 +216,6 @@ fn pair(flags: &BTreeMap<String, String>) {
         max_file: number(flags, "max-file", azcloud_kit::sync::MAX_FILE_BYTES),
         here: flags.get("here").cloned().unwrap_or_else(|| std::env::consts::OS.to_string()),
         settle_ms: number(flags, "settle-ms", 0),
-        own_devices,
     };
     if let Err(e) = write_json(&state.join("config.json"), &config, true) {
         fail(e);
@@ -273,7 +261,7 @@ fn options(config: &Config, confirm: bool) -> SyncOptions {
 }
 
 fn engine(state: &Path, config: &Config) -> Engine {
-    Engine::new(state, &config.root, Box::new(OwnDevices(config.own_devices.clone())))
+    Engine::new(state, &config.root)
         .with_clock(clock_offset())
         .with_points(points())
 }
