@@ -4,10 +4,10 @@
 use azlin_contract::links::{LinkAudience, LinkNotify, LinkRights, LINK_OPTIONS};
 use azlin_regbase::{strong_columns_len_max, SMALL_TEXT_MAX};
 use azlin_wire::{
-    head::Worth,
+    head::{Header, Worth},
     limits::*,
     shape::Kind,
-    verbs::{Audience, LinkKind, LinkOption, News, NodeLimits, Notify, Rights},
+    verbs::{Audience, LinkKind, LinkOption, News, NodeLimits, Notify, Rights, SignedRestore},
 };
 
 #[test]
@@ -60,6 +60,16 @@ fn the_wire_carries_what_the_libraries_write() {
     assert!(
         longest_keys <= DEVICE_KEYS_MOST as usize,
         "the keys of a device have {longest_keys} bytes"
+    );
+}
+
+/// The client takes at most `RESTORE_MOST` bytes for the answer, so the longest document has to be shorter.
+#[test]
+fn the_longest_restore_fits_into_its_answer() {
+    assert!(
+        SignedRestore::MOST <= u64::from(RESTORE_MOST),
+        "{} bytes",
+        SignedRestore::MOST
     );
 }
 
