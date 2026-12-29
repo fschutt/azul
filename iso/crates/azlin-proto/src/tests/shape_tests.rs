@@ -193,7 +193,7 @@ fn every_cfg_dev_site_is_accounted() {
         Allow::exactly("iso/crates/azinit/src/s3d/mod.rs", NEEDLE, 2, "BUILD, the dev release behaviour hook"),
         Allow::exactly("iso/crates/azinit/src/s3d/meta/db.rs", NEEDLE, 1, "all_chunks, the simulation's read of every live chunk"),
         Allow::exactly("iso/crates/azctl/src/ctx.rs", NEEDLE, 1, "a helper only a dev build calls (dead_code allowance)"),
-        Allow::exactly("iso/crates/azctl/src/lib.rs", NEEDLE, 4, "the node role: a dev build runs any node, what ships the local cluster's only; the build's name; the cluster's servers bind the loopback alone"),
+        Allow::exactly("iso/crates/azctl/src/lib.rs", NEEDLE, 2, "the build's name; the cluster's servers bind the loopback alone"),
         Allow::exactly("iso/crates/azctl/src/ctl/command_spec.rs", NEEDLE, 1, "the row of `test sim`: AzCtl for a customer has no simulation in it"),
         Allow::exactly("iso/crates/azctl/src/ctl/dev.rs", NEEDLE, 1, "the shipped cluster trusts no key"),
         Allow::exactly("iso/crates/azctl/src/ctl/devsim.rs", NEEDLE, 1, "servers in VMs need a dev build's image (`vms_ok`)"),
