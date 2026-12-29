@@ -17,7 +17,7 @@
 product = "ci"
 intro = "Build and test on the servers, desktops, and laptops you already own."
 hero_terminal = [
-  "$ curl -fsSL ci.azlin.io/install.sh | bash",
+  "$ curl -fsSL https://ci.azlin.io/install.sh | bash",
   "$ azci run -- 'echo hello'",
   "k7m-q2xw-9bn",
   "$ azci wait k7m-q2xw-9bn",

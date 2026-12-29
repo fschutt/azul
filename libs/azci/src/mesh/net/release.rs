@@ -68,7 +68,7 @@ impl std::fmt::Display for NotReplaced {
         match self {
             NotReplaced::IllegalInstruction => write!(f, "the new file stopped on an illegal instruction: its processor level is above this one; the program is unchanged"),
             NotReplaced::Owned { program, by } => write!(f, "{} belongs to {by}; update it with that, not with `azci update`", program.display()),
-            NotReplaced::ThisSystem => write!(f, "a program that runs cannot be replaced on Windows: `irm ci.azlin.io/install.ps1 | iex` puts the newest one there"),
+            NotReplaced::ThisSystem => write!(f, "a program that runs cannot be replaced on Windows: `irm https://ci.azlin.io/install.ps1 | iex` puts the newest one there"),
             NotReplaced::OtherBytes(copy) => write!(f, "{} does not have the bytes that the signed text names: it was not started, and the program is unchanged", copy.display()),
             NotReplaced::DoesNotFit(why) => write!(f, "{why}; nothing was changed"),
             NotReplaced::Disk(why) => write!(f, "{why}; the program is unchanged"),

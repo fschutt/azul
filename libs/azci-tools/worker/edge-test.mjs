@@ -557,6 +557,16 @@ async function run(world) {
   noStore(wrongMethod.answer, "405");
   assert.equal((await counted(world, TOOLS, "/nowhere")).answer.status, 404);
 
+  // over http there is no script and no file, only the way to https
+  const bare = (host, path) => world.worker.fetch(new Request(`http://${host}${path}`), world.env, world.ctx);
+  for (const [host, path] of [["ci.azlin.io", "/install.sh"], ["proxy.azlin.io", "/install.ps1"], [TOOLS, "/v1/tools-list"], [TOOLS, "/install/azci/manifest"]]) {
+    const refused = await bare(host, path);
+    assert.equal(refused.status, 403, `${host}${path}`);
+    assert.equal(await refused.text(), `# This address answers over https only: https://${host}${path}\n`);
+  }
+  const toHttps = await bare("ci.azlin.io", "/");
+  assert.deepEqual([toHttps.status, toHttps.headers.get("location")], [301, "https://ci.azlin.io/"]);
+
   world.store.clear();
   const logged = console.error;
   console.error = () => {};
