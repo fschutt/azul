@@ -27,6 +27,27 @@ fn a_failed_save_stands_over_the_page_until_one_succeeds() {
     assert_eq!(shows(&m), (false, false));
 }
 
+/// A tap beside the sheet of a phone went to the page behind it. Now a cover is between the two, and the tap closes a sheet only when that loses nothing.
+#[test]
+fn a_tap_beside_the_sheet_of_a_phone_goes_to_the_cover() {
+    use crate::{ws::Sheet, ws_groups::GroupSheet, ws_sheet::{beside, Beside}};
+    let window = over_the_page(Dom::create_div().with_id(s("workspace-sheet")), &RefAny::new(()));
+    let parts = window.children.as_slice();
+    assert_eq!(parts.iter().map(|part| (has_id(part, BESIDE), has_id(part, "workspace-sheet"))).collect::<Vec<_>>(), [(true, false), (false, true)], "the cover, then the sheet on top");
+    assert!(parts[0].root.callbacks.as_slice().iter().any(|one| one.callback.cb == on_beside as usize), "the cover takes the tap");
+
+    let (config, _) = AzlinConfig::parse("{}");
+    let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);
+    let mut of = |sheet: Sheet| {
+        m.ws.sheet = sheet;
+        beside(&m.ws)
+    };
+    assert_eq!(of(Sheet::Groups(GroupSheet::Detail { group: "g".to_string() })), Beside::Closes);
+    assert_eq!(of(Sheet::Groups(GroupSheet::Add { group: "g".to_string() })), Beside::Stays, "somebody is picked there");
+    assert_eq!(of(Sheet::Password { address: "ada@example.org".to_string(), password: "Kestrel-Lagoon-7".to_string(), ended: None }), Beside::Stays, "it is shown once");
+    assert_eq!(of(Sheet::NewSite(crate::ws_newsite::NewSheet::Made)), Beside::Stays, "so is this one");
+}
+
 /// The sentence about the lock is the only one with a way into the settings.
 #[test]
 fn the_sentence_about_the_lock_leads_to_the_settings() {
