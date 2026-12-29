@@ -225,8 +225,7 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool, counted: Cou
 fn wait_for_body(stream: &UnixStream, request: &http::Request) {
     if let Some(pause) = crate::bridge::pause_of(request) {
         // Zero seconds would switch the limit off.
-        // drop: a socket that takes no limit is closed, and the next read of it says so
-        let _ = stream.set_read_timeout(Some(pause.max(Duration::from_secs(1))));
+        let _ = stream.set_read_timeout(Some(pause.max(Duration::from_secs(1)))); // drop: a socket that takes no limit is closed, and the next read of it says so
     }
 }
 
