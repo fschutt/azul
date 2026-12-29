@@ -258,7 +258,8 @@ fn publish(
                 "[Wayland Clipboard] native wl_data_source selection taken: {:?}",
                 copy
             );
-            Published::Done
+            // `set_selection` has no answer. A compositor that refuses it cancels the source later.
+            Published::NotKnown
         }
         Claim::NotTaken => {
             let published = other_way(copy);
@@ -579,10 +580,10 @@ mod tests {
         let (a, b) = (SourceId(0xa0), SourceId(0xb0));
         let parked = Parked::empty();
 
-        assert_eq!(publish_from(&parked, "copied in A", a), Published::Done);
+        assert_eq!(publish_from(&parked, "copied in A", a), Published::NotKnown);
         assert_eq!(plain_from(&parked, a).as_deref(), Some(&b"copied in A"[..]));
 
-        assert_eq!(publish_from(&parked, "cut in B", b), Published::Done);
+        assert_eq!(publish_from(&parked, "cut in B", b), Published::NotKnown);
         parked.cancelled(a);
         assert_eq!(plain_from(&parked, b).as_deref(), Some(&b"cut in B"[..]));
         // Who still asks the source of A does not get what was copied after it, which may be a password.
@@ -599,7 +600,7 @@ mod tests {
     fn a_refused_copy_leaves_the_text_that_was_cut_before() {
         let source = SourceId(0xa3);
         let parked = Parked::empty();
-        assert_eq!(publish_from(&parked, "cut", source), Published::Done);
+        assert_eq!(publish_from(&parked, "cut", source), Published::NotKnown);
 
         let second =
             |x11: Published| publish(&parked, &copy_of("second"), |_| Claim::NotTaken, |_| x11);
