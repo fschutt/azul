@@ -8,16 +8,17 @@ use std::num::NonZeroU64;
 
 use azlin_chain::{LogEnd, RestoreRefusal, VerifiedRestore};
 use azlin_client::{
-    BadHead, Found, HeadStep, Lost, Moved, NoNotice, NotDone, NotReady, Ours, Refusal, Survivor,
-    Unsure,
+    BadHead, Common, Found, HeadStep, Lost, Moved, NoNotice, NotDone, NotReady, Ours, Refusal,
+    Survivor, Unsure,
 };
 use azlin_cluster_map::fixture::{map_key, map_key_of, root};
 use azlin_contract::native::{Status, Verb};
 use azlin_known::Why;
 use azlin_regbase::LeaderTime;
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId, VerifyError};
+use azlin_seams::{ChainSeq, Epoch, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::{
-    self as log, testkit::at, Contradiction, EntryNumber, EntryRef, KeyChange, Unknown, UpTo,
+    self as log, testkit::at, Before, Contradiction, EntryNumber, EntryRef, KeyChange, Unknown,
+    UpTo,
 };
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
@@ -57,6 +58,8 @@ fn number(number: u64) -> EntryNumber {
 
 /// Looks, and expects this answer and no other byte in the folder of the client.
 async fn hears(device: &Device, notice: Option<&VerifiedRestore>, expected: HeadStep) {
+    // The first question of a new client brings the map, and that one is written down.
+    device.client.ping().await.unwrap();
     let (before, files) = (bytes_of_folder(device.folder.path()), device.files());
     assert_eq!(device.look(notice).await, expected);
     assert_eq!(bytes_of_folder(device.folder.path()), before);
@@ -319,10 +322,12 @@ async fn a_signed_restore_is_the_one_exception_and_keeps_what_only_we_have() {
     match anna.look(Some(&notice)).await {
         HeadStep::Restored {
             epoch,
+            common: Common::Entry(common),
             theirs: Survivor::Head(theirs),
             ..
         } => {
             assert_eq!(epoch, RestoreEpoch::new(1));
+            assert_eq!(common.entry(), &entry_of(&heads[0]));
             assert_eq!(theirs.entry().entry(), &entry_of(&heads[0]));
         }
         other => panic!("{other:?}"),
@@ -340,10 +345,15 @@ async fn a_signed_restore_is_the_one_exception_and_keeps_what_only_we_have() {
 /// What a storage does after a restore: the old entry gets the number after the highest that was
 /// ever given out.
 fn set_back(storage: &Storage, to: &Head) {
+    set_back_with(storage, to, 1);
+}
+
+/// The same with the number of the restore.
+fn set_back_with(storage: &Storage, to: &Head, restore: u64) {
     let next = head(storage).number.get() + 1;
     let mut state = storage.state();
-    state.restores.insert(SPACE, RestoreEpoch::new(1));
-    state.show(SPACE, next, to.value.clone(), 1);
+    state.restores.insert(SPACE, RestoreEpoch::new(restore));
+    state.show(SPACE, next, to.value.clone(), restore);
 }
 
 /// What the signed notice of a restore says about the space, when this was the head in the copy.
@@ -362,9 +372,20 @@ async fn announced(
     space: SpaceId,
     end: LogEnd,
 ) -> VerifiedRestore {
-    storage.announce(&[map_key(0)], 1, space, end);
-    let record = device.client.restore_record(space, RestoreEpoch::new(1));
-    match record.await.unwrap() {
+    announced_with(storage, device, space, end, 1).await
+}
+
+/// The same with the number of the restore.
+async fn announced_with(
+    storage: &Storage,
+    device: &Device,
+    space: SpaceId,
+    end: LogEnd,
+    restore: u64,
+) -> VerifiedRestore {
+    storage.announce(&[map_key(0)], restore, space, end);
+    let number = RestoreEpoch::new(restore);
+    match device.client.restore_record(space, number).await.unwrap() {
         Found::Here(notice) => notice,
         Found::NotThere => panic!("there is none"),
     }
@@ -528,6 +549,312 @@ async fn a_restore_stays_open_until_it_is_healed() {
     let anna = anna.restarted(&storage).await;
     let step = anna.look(Some(&notice)).await;
     assert!(matches!(step, HeadStep::Same(_)), "{step:?}");
+}
+
+/// The folder of the client is gone, and the files of the program are not. The device begins again
+/// with the notice of a restore that took its last file out of the storage. That is no second
+/// history: it hears of the restore, and offers the file again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_is_no_alarm_after_the_folder_was_lost() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    set_back(&storage, &heads[0]);
+    let notice = announced(&storage, &anna, SPACE, end_of(&heads[0])).await;
+    let ours = anna.ours().unwrap();
+    let mut anna = anna.restarted_without_folder(&storage).await;
+    anna.client.join(SPACE, Some(&notice)).await.unwrap();
+    let number = RestoreEpoch::new(1);
+    for _ in 0..2 {
+        match anna.look(Some(&notice)).await {
+            HeadStep::Restored {
+                epoch,
+                common: Common::Entry(common),
+                ours: still,
+                theirs: Survivor::Head(theirs),
+            } => {
+                assert_eq!((epoch, still), (number, ours.clone()));
+                assert_eq!(common.entry(), &entry_of(&heads[0]));
+                assert_eq!(theirs.entry().entry(), &entry_of(&heads[0]));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Whoever says too early that it is done hears of it again: the files say something else.
+        anna.client.healed(SPACE, number).await.unwrap();
+        anna = anna.restarted(&storage).await;
+    }
+    anna.sync(Some(&notice)).await.unwrap();
+    let step = anna.look(Some(&notice)).await;
+    assert!(matches!(step, HeadStep::Same(_)), "{step:?}");
+    assert_eq!(anna.files(), ["1.txt", "2.txt"]);
+}
+
+/// The same with a copy from before the first file: there is no head at all. When the storage loses
+/// what was made after the restore, the notice explains nothing any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_to_nothing_is_no_alarm_after_the_folder_was_lost() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 2).await;
+    storage.state().heads.clear();
+    storage.state().restores.insert(SPACE, RestoreEpoch::new(1));
+    let notice = announced(&storage, &anna, SPACE, LogEnd::Empty).await;
+    let anna = anna.restarted_without_folder(&storage).await;
+    anna.client.join(SPACE, Some(&notice)).await.unwrap();
+    let step = anna.look(Some(&notice)).await;
+    assert!(
+        matches!(
+            step,
+            HeadStep::Restored {
+                theirs: Survivor::Nothing(_),
+                ..
+            }
+        ),
+        "{step:?}"
+    );
+    anna.sync(Some(&notice)).await.unwrap();
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(Some(&notice)).await.unwrap();
+    assert_eq!(bob.files(), ["1.txt", "2.txt"]);
+
+    storage.state().heads.clear();
+    let anna = anna.restarted_without_folder(&storage).await;
+    anna.client.join(SPACE, Some(&notice)).await.unwrap();
+    hears(&anna, Some(&notice), refused(BadHead::Vanished)).await;
+}
+
+/// A restore explains what is missing from before it, and no more. The storage loses an entry that
+/// was made after the restore, and another history goes on in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_does_not_explain_what_is_lost_after_it() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    set_back(&storage, &heads[0]);
+    let after_the_restore = head(&storage);
+    let notice = announced(&storage, &anna, SPACE, end_of(&heads[0])).await;
+    anna.sync(Some(&notice)).await.unwrap();
+
+    storage.state().heads.insert(SPACE, after_the_restore);
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(Some(&notice)).await.unwrap();
+    for file in ["b.txt", "c.txt"] {
+        bob.add(file);
+        bob.sync(Some(&notice)).await.unwrap();
+    }
+    assert_eq!(head(&storage).number.get(), 5);
+    let other = HeadStep::Refused(Refusal::OtherHistory);
+    hears(&anna, Some(&notice), other).await;
+}
+
+/// Bob and a hacked server use a true restore. The copy ends with entry 3, and the history that they
+/// show goes on from entry 1. Its newest entry looks right by itself. A device that has less than the
+/// copy sees it on the way back, and so does one that has more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_that_leaves_out_the_copy_is_refused() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 4).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    let carl = Device::new(&storage, &shared, CARL).await;
+    storage.state().heads.insert(SPACE, heads[0].clone());
+    let HeadStep::Forward { theirs } = bob.look(None).await else {
+        panic!("there is a first file");
+    };
+    storage.state().heads.insert(SPACE, heads[1].clone());
+    carl.sync(None).await.unwrap();
+    storage.state().heads.insert(SPACE, heads[3].clone());
+    set_back(&storage, &heads[2]);
+    let notice = announced(&storage, &anna, SPACE, end_of(&heads[2])).await;
+
+    let restore = RestoreEpoch::new(1);
+    let mut body = bob.body(theirs.base());
+    body.number = number(6);
+    body.restore_epoch = restore;
+    let on_the_first = bob.store_entry(&body).await.unwrap();
+    body.number = number(7);
+    body.before = Before::After(on_the_first);
+    let newest = bob.store_entry(&body).await.unwrap();
+    storage.state().show(SPACE, 7, value(&newest), 1);
+    let leaves_out = log::Refusal::NotOnTheRestored {
+        number: number(6),
+        epoch: restore,
+        set_back_to: UpTo::Entry(entry_of(&heads[2]).point),
+    };
+    for device in [&anna, &carl] {
+        hears(device, Some(&notice), refused(leaves_out)).await;
+    }
+}
+
+/// Expects a restore with this number, and that this head has the newest entry that the device and the
+/// storage both have.
+fn is_restored(step: &HeadStep, restore: u64, both_have: &Head) {
+    match step {
+        HeadStep::Restored {
+            epoch,
+            common: Common::Entry(common),
+            ..
+        } => {
+            assert_eq!(*epoch, RestoreEpoch::new(restore));
+            assert_eq!(common.entry(), &entry_of(both_have));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The storage does not have this entry any more, and neither does the program of the device.
+fn is_gone(storage: &Storage, device: &Device, entry: &EntryRef) {
+    let name = RepositoryName::parse(&entry.object()).unwrap();
+    let at = (SPACE, ObjectName::Repository { name });
+    storage.state().objects.remove(&at).expect("it was there");
+    device.cannot_read(None);
+}
+
+/// Anna's laptop was off during two restores. The first one lost her last entries, and the second one
+/// brought a copy that is newer than that. The notice of the second does not say why hers are gone,
+/// so the client asks for the first one too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_was_off_during_two_restores_hears_of_both() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 3).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    set_back(&storage, &heads[0]);
+    let first = announced(&storage, &bob, SPACE, end_of(&heads[0])).await;
+    bob.sync(Some(&first)).await.unwrap();
+    bob.add("bob.txt");
+    bob.sync(Some(&first)).await.unwrap();
+    let after_the_first = head(&storage);
+    set_back_with(&storage, &after_the_first, 2);
+    let end = end_of(&after_the_first);
+    let second = announced_with(&storage, &bob, SPACE, end, 2).await;
+
+    // A server that hides the first notice gets an alarm, and nothing is taken.
+    let of_the_first = (SPACE, RestoreEpoch::new(1));
+    let hidden = storage.state().notices.remove(&of_the_first).unwrap();
+    let other = HeadStep::Refused(Refusal::OtherHistory);
+    hears(&anna, Some(&second), other).await;
+    storage.state().notices.insert(of_the_first, hidden);
+
+    // The entry between the two is gone, as after a prune. With both notices nobody needs it.
+    is_gone(&storage, &anna, &entry_of(&heads[1]));
+    is_restored(&anna.look(Some(&second)).await, 2, &heads[0]);
+    anna.sync(Some(&second)).await.unwrap();
+    assert_eq!(anna.files(), ["1.txt", "2.txt", "3.txt", "bob.txt"]);
+}
+
+/// The first restore loses `2.txt`, and Bob comes into the space after it. The third one brings a
+/// better copy, with `2.txt` in it. Bob never had that file. A client that says "you both had it"
+/// makes his program delete it, so what counts is how far the first restore went.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_better_copy_has_files_that_this_device_never_had() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (_anna, heads) = anna_with(&storage, &shared, 2).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    set_back(&storage, &heads[0]);
+    let first = announced(&storage, &bob, SPACE, end_of(&heads[0])).await;
+    bob.sync(Some(&first)).await.unwrap();
+    bob.add("bob.txt");
+    bob.sync(Some(&first)).await.unwrap();
+    let after_the_first = head(&storage);
+    set_back_with(&storage, &after_the_first, 2);
+    let end = end_of(&after_the_first);
+    let second = announced_with(&storage, &bob, SPACE, end, 2).await;
+    bob.sync(Some(&second)).await.unwrap();
+    assert_eq!(bob.files(), ["1.txt", "bob.txt"]);
+
+    set_back_with(&storage, &heads[1], 3);
+    let third = announced_with(&storage, &bob, SPACE, end_of(&heads[1]), 3).await;
+    is_restored(&bob.look(Some(&third)).await, 3, &heads[0]);
+    bob.sync(Some(&third)).await.unwrap();
+    assert_eq!(bob.files(), ["1.txt", "2.txt", "bob.txt"]);
+}
+
+/// The restore lost nothing that Carl has: his last entry is in the history. The entry itself was
+/// deleted by a prune, and he does not need it to know that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_does_not_ask_for_an_entry_that_a_prune_took() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 1).await;
+    let carl = Device::new(&storage, &shared, CARL).await;
+    carl.sync(None).await.unwrap();
+    anna.add("2.txt");
+    anna.sync(None).await.unwrap();
+    let copy = head(&storage);
+    set_back(&storage, &copy);
+    let notice = announced(&storage, &carl, SPACE, end_of(&copy)).await;
+    is_gone(&storage, &carl, &entry_of(&heads[0]));
+    let step = carl.look(Some(&notice)).await;
+    assert!(
+        matches!(
+            step,
+            HeadStep::Restored {
+                common: Common::Ours,
+                ..
+            }
+        ),
+        "{step:?}"
+    );
+}
+
+/// A guest's account has taken an old laptop out of its team log at place 12. The guest's new laptop
+/// names that place in entry 2, so everybody in the space knows. The storage is set back to entry 3,
+/// and the old laptop tries again. Carl was ahead of the copy, and he still knows of place 12.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_does_not_let_the_old_device_of_a_guest_back_in() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    let carl = Device::new(&storage, &shared, CARL).await;
+    carl.sync(None).await.unwrap();
+    let new_laptop = Device::of_a_guest(&storage, &shared, 4, 12).await;
+    new_laptop.sync(None).await.unwrap();
+    new_laptop.add("guest.txt");
+    new_laptop.sync(None).await.unwrap();
+    let mut heads = Vec::new();
+    for file in ["3.txt", "4.txt"] {
+        anna.sync(None).await.unwrap();
+        anna.add(file);
+        anna.sync(None).await.unwrap();
+        heads.push(head(&storage));
+    }
+    carl.sync(None).await.unwrap();
+
+    set_back(&storage, &heads[0]);
+    let notice = announced(&storage, &carl, SPACE, end_of(&heads[0])).await;
+    carl.sync(Some(&notice)).await.unwrap();
+    assert_eq!(head(&storage).number.get(), 6);
+    let old_laptop = Device::of_a_guest(&storage, &shared, 5, 11).await;
+    old_laptop.sync(Some(&notice)).await.unwrap();
+    old_laptop.add("old.txt");
+    old_laptop.sync(Some(&notice)).await.unwrap();
+    let fell = log::Refusal::GuestFell {
+        number: number(7),
+        named: ChainSeq::new(11),
+        before: ChainSeq::new(12),
+    };
+    hears(&carl, Some(&notice), refused(fell)).await;
+}
+
+/// The storage is set back while a device makes its entry. The entry is not sent, because it stands
+/// on one that may be lost. The device looks again, and its work goes on top of the copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_from_before_a_restore_is_made_again() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    anna.add("3.txt");
+    let HeadStep::Ahead { theirs, .. } = anna.look(None).await else {
+        panic!("new work, and nobody else has any");
+    };
+    let old = anna.make_entry(theirs.base()).await.unwrap();
+    set_back(&storage, &heads[0]);
+    let notice = announced(&storage, &anna, SPACE, end_of(&heads[0])).await;
+    let sent = storage.state().count(Verb::HeadCas);
+    let moved = anna
+        .client
+        .move_head(theirs.base(), &old, Some(&notice), &anna.log())
+        .await
+        .unwrap();
+    assert_eq!(moved, Moved::NotSent(NotReady::OtherBase));
+    assert_eq!(storage.state().count(Verb::HeadCas), sent);
+
+    anna.sync(Some(&notice)).await.unwrap();
+    assert_eq!(anna.files(), ["1.txt", "2.txt", "3.txt"]);
+    assert_eq!(head(&storage).number.get(), 4);
 }
 
 /// An entry on the way back cannot be read now. Whether the work of this device is in the history is
@@ -712,14 +1039,13 @@ fn new_key_after(head: &Head) -> KeyChange {
 
 /// Bob was taken out of the space, and a server that works with him shows Carl an entry of his that
 /// takes `1.txt` away. Carl has not heard of the removal yet, and the file goes. Then the new key of
-/// the space comes, and with it what became of Bob: the file is back, and what Carl did meanwhile is
-/// in the space too.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_file_that_a_false_entry_took_away_comes_back() {
-    let (storage, shared) = (Storage::start(1), Shared::default());
-    let (anna, heads) = anna_with(&storage, &shared, 1).await;
-    let bob = Device::new(&storage, &shared, BOB).await;
-    let carl = Device::new(&storage, &shared, CARL).await;
+/// the space comes, and Anna puts `anna.txt` into the space with it. Gives Carl's device, which knows
+/// the new key by then, and the head with the first file.
+async fn carl_with_a_false_entry(storage: &Storage, shared: &Shared) -> (Device, Head) {
+    let (anna, heads) = anna_with(storage, shared, 1).await;
+    let first = heads[0].clone();
+    let bob = Device::new(storage, shared, BOB).await;
+    let carl = Device::new(storage, shared, CARL).await;
     carl.sync(None).await.unwrap();
     let HeadStep::Forward { theirs } = bob.look(None).await else {
         panic!("there is a first file");
@@ -732,8 +1058,8 @@ async fn a_file_that_a_false_entry_took_away_comes_back() {
     carl.sync(None).await.unwrap();
     assert_eq!(carl.files(), ["nothing here.txt"]);
 
-    storage.state().heads.insert(SPACE, heads[0].clone());
-    let change = new_key_after(&heads[0]);
+    storage.state().heads.insert(SPACE, first.clone());
+    let change = new_key_after(&first);
     storage.state().key = change.epoch;
     shared.team.change(|people| {
         people.take_out(&bob.who, 1);
@@ -742,10 +1068,14 @@ async fn a_file_that_a_false_entry_took_away_comes_back() {
     anna.reads(&change);
     anna.add("anna.txt");
     anna.sync(None).await.unwrap();
-
     carl.reads(&change);
-    carl.add("carl.txt");
-    match carl.look(None).await {
+    (carl, first)
+}
+
+/// Expects that Carl hears of the false entry, and that the entry with the first file is the newest
+/// one that he and the storage both have.
+fn is_false(step: &HeadStep, first: &Head) {
+    match step {
         HeadStep::OursFell {
             why,
             common: Some(common),
@@ -755,10 +1085,20 @@ async fn a_file_that_a_false_entry_took_away_comes_back() {
                 matches!(why, log::Refusal::NoRightAtTheNewKey { .. }),
                 "{why}"
             );
-            assert_eq!(common.entry(), &entry_of(&heads[0]));
+            assert_eq!(common.entry(), &entry_of(first));
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// With the new key it comes out what became of Bob: the file is back, and what Carl did meanwhile is
+/// in the space too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_a_false_entry_took_away_comes_back() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (carl, first) = carl_with_a_false_entry(&storage, &shared).await;
+    carl.add("carl.txt");
+    is_false(&carl.look(None).await, &first);
     carl.sync(None).await.unwrap();
     for file in ["1.txt", "anna.txt", "carl.txt"] {
         assert!(
@@ -767,6 +1107,31 @@ async fn a_file_that_a_false_entry_took_away_comes_back() {
         );
     }
     assert_eq!(head(&storage).number.get(), 3);
+}
+
+/// The storage was restored too before Carl looks. First he hears that the entry was false. With the
+/// restore alone his program would offer again what it "changed", and `1.txt` would be gone for
+/// everybody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_does_not_hide_a_false_entry() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (carl, first) = carl_with_a_false_entry(&storage, &shared).await;
+    let copy = head(&storage);
+    set_back(&storage, &copy);
+    let notice = announced(&storage, &carl, SPACE, end_of(&copy)).await;
+    is_false(&carl.look(Some(&notice)).await, &first);
+    carl.sync(Some(&notice)).await.unwrap();
+    let step = carl.look(Some(&notice)).await;
+    assert!(matches!(step, HeadStep::Restored { .. }), "{step:?}");
+    carl.sync(Some(&notice)).await.unwrap();
+    let step = carl.look(Some(&notice)).await;
+    assert!(matches!(step, HeadStep::Same(_)), "{step:?}");
+    for file in ["1.txt", "anna.txt"] {
+        assert!(
+            carl.files().iter().any(|there| there == file),
+            "{file} is not there"
+        );
+    }
 }
 
 /// Bob's right ended while his laptop was closed. What he wrote there meanwhile is his, and it stays

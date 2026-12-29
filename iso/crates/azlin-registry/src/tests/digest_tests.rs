@@ -27,12 +27,16 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The digest of `golden_registry()` as a hex literal: the format is pinned (any change of a field's
 /// encoding, of a section, of the domain or of the golden registry changes it, and fails S9A-08).
+///
+/// The two values are also computed without this crate, by `digest_by_hand.py` beside this file: it puts the
+/// messages together from the tables in `canon.rs` and `digest.rs` and hashes them with a BLAKE3 of its own.
+/// Whoever changes the format changes that program too, and does not copy the values out of the failed test.
 const GOLDEN_REGISTRY_DIGEST: &str =
-    "008be2a738d2bc2443765c3dcd781a854367bdd13f2eaca6883851f1feddb226";
+    "f696449441053f65f03c869732ebcebae9d2ebd0a49a5525ba41cc2facd0944a";
 
 /// The digest of the golden account (its one account).
 const GOLDEN_ACCOUNT_DIGEST: &str =
-    "a303c5381fc842b64792d0761dd8c5de49097f4989e23321416ca6eabf9583b4";
+    "e4c55eb583163d3c216746a8cdd78981d4d89eef3c3d0d11ef146297b92995d7";
 
 /// S9A-08 `state_digest_golden`: the digest of the golden registry equals a hex literal; the hashed
 /// message starts with the domain `azlin-registry-state-v1` and a version byte, and its BLAKE3 is

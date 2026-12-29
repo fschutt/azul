@@ -7,13 +7,14 @@
 //! 2. The number and the count of restores are measured against the note of what this device has
 //!    accepted before ([`crate::memory`]).
 //! 3. The entries before it are fetched and checked, back to the one that this device has accepted
-//!    and to the one on which its files stand ([`azlin_space_log::walk`]).
+//!    and to the one on which its files stand ([`azlin_space_log::walk`]). After a restore too: the
+//!    history has to go on from the entry that the signed notice names.
 //! 4. The note is written to the disk.
 //! 5. The caller hears a step ([`crate::head`]).
 //!
 //! Whatever is refused on the way leaves every byte of the note as it was.
 
-use azlin_chain::VerifiedRestore;
+use azlin_chain::{LogEnd, VerifiedRestore};
 use azlin_known::Read;
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
@@ -34,12 +35,14 @@ use crate::{
     disk::{Name, Trouble},
     fault::{Lost, NotDone},
     head::{
-        step, Accepted, At, Base, Fell, Halt, HeadStep, History, Moved, NotReady, Ours, Refusal,
-        Theirs, Unsure,
+        step, Accepted, At, Base, Common, Fell, Halt, HeadStep, History, Moved, NotReady, Ours,
+        Refusal, Theirs, Unsure,
     },
     memory::{BadHead, Memory, Shown, Tried, Weighed},
     nodes::Whom,
+    objects::Found,
     repeat::{Attempts, Next},
+    restored::NoNotice,
 };
 
 /// What came of one `head_cas`.
@@ -53,10 +56,16 @@ enum Sent {
     Lost(Lost),
 }
 
+/// The most earlier restores for which one look asks, the newest first.
+const MOST_RESTORES: usize = 64;
+
 /// What a caller gives for a look.
 struct Beside<'a, H> {
     space: SpaceId,
+    /// The newest restore.
     restore: Option<&'a VerifiedRestore>,
+    /// The same one, with the earlier ones when they are needed.
+    restores: &'a [&'a VerifiedRestore],
     history: &'a H,
 }
 
@@ -75,7 +84,7 @@ impl<H: History> Beside<'_, H> {
             id: self.space,
             place: Place::OneAfterTheOther,
             members: self.history.members(),
-            restores: self.restore.as_slice(),
+            restores: self.restores,
         }
     }
 }
@@ -117,7 +126,8 @@ impl Client {
     /// is one: the only reason for which a head may go back. The caller keeps it and gives it with
     /// every look, because a head from after a restore counts only together with it. Whoever does
     /// not have it hears [`BadHead::UnannouncedRestore`](crate::BadHead::UnannouncedRestore) and
-    /// asks for it with [`Client::restore_record`].
+    /// asks for it with [`Client::restore_record`]. A device that was off during several restores
+    /// may need the earlier ones too, and the client asks for those itself.
     ///
     /// # Errors
     ///
@@ -132,6 +142,7 @@ impl Client {
         let beside = Beside {
             space,
             restore,
+            restores: restore.as_slice(),
             history,
         };
         self.until_stopped(async {
@@ -169,6 +180,7 @@ impl Client {
         let beside = Beside {
             space: base.space(),
             restore,
+            restores: restore.as_slice(),
             history,
         };
         self.until_stopped(self.moving(beside, base, new)).await
@@ -267,6 +279,19 @@ impl Client {
         shown: Shown,
         ours: Option<&Ours>,
     ) -> Result<Result<Accepted, Halt>, NotDone> {
+        let earlier = match beside.restore {
+            Some(newest) if needs_earlier_restores(newest, memory, &shown, ours) => {
+                self.earlier_restores(beside.space, newest).await?
+            }
+            Some(_) | None => Vec::new(),
+        };
+        let restores: Vec<_> = beside.restore.into_iter().chain(&earlier).collect();
+        let beside = Beside {
+            space: beside.space,
+            restore: beside.restore,
+            restores: &restores,
+            history: beside.history,
+        };
         let (after, accepted) = match weigh(beside, memory, &shown, ours).await {
             Ok(good) => good,
             Err(halt) => return Ok(Err(halt)),
@@ -275,6 +300,26 @@ impl Client {
             self.remember(beside.space, after).await?;
         }
         Ok(Ok(accepted))
+    }
+
+    /// The notices of the restores before the newest one. The numbers go through all restores of the
+    /// storage, and most of them can be about other spaces. So a number without a notice is no fault.
+    /// A notice that does not count explains nothing, and is left out like one that is not there.
+    async fn earlier_restores(
+        &self,
+        space: SpaceId,
+        newest: &VerifiedRestore,
+    ) -> Result<Vec<VerifiedRestore>, NotDone> {
+        let mut earlier = Vec::new();
+        for number in (1..newest.epoch().get()).rev().take(MOST_RESTORES) {
+            let notice = self.restore_record(space, RestoreEpoch::new(number));
+            match notice.await {
+                Ok(Found::Here(notice)) => earlier.push(notice),
+                Ok(Found::NotThere) | Err(NoNotice::Refused(_)) => {}
+                Err(NoNotice::NotDone(why)) => return Err(why),
+            }
+        }
+        Ok(earlier)
     }
 
     async fn head_get(
@@ -535,7 +580,10 @@ async fn prepared<H: History>(
         Halt::Refused(Refusal::Entry(log::Refusal::OldKey { needed, .. })) => {
             Err(Box::new(Moved::OldKey { now: needed }))
         }
-        Halt::Refused(Refusal::Entry(log::Refusal::Behind { .. })) => not_sent(NotReady::OtherBase),
+        // The base is older than the member list, or than a restore that was announced meanwhile.
+        Halt::Refused(Refusal::Entry(
+            log::Refusal::Behind { .. } | log::Refusal::BeforeTheRestore { .. },
+        )) => not_sent(NotReady::OtherBase),
         Halt::Refused(Refusal::Entry(why)) => not_sent(NotReady::Entry(why)),
         halt => Err(Box::new(Moved::No(halt.into()))),
     };
@@ -559,8 +607,8 @@ async fn prepared<H: History>(
         None => entry.remember(),
         Some(before) => match walked(beside, before, &entry).await {
             Ok(Walked::Yes(note)) => note,
-            // The base itself does not count any more.
-            Ok(Walked::No | Walked::Fell(_)) => return not_sent(NotReady::OtherBase),
+            // The base itself does not count any more, or the storage has lost it.
+            Ok(Walked::Not(_)) => return not_sent(NotReady::OtherBase),
             Err(halt) => return refused(halt),
         },
     };
@@ -575,9 +623,18 @@ async fn prepared<H: History>(
 enum Walked {
     /// It is in there. This is the note about the newer one.
     Yes(Remembered),
-    No,
+    Not(Missing),
+}
+
+/// Why an entry that this device knows is not in the history of a newer one.
+enum Missing {
+    /// The way back does not show a reason.
+    Unexplained,
     /// It does not count any more.
     Fell(log::Refusal),
+    /// The storage lost it with this restore, which was announced, and the history of the newer one
+    /// goes on from the copy.
+    SetBack { epoch: RestoreEpoch },
 }
 
 /// Goes back from `to` until it meets `from`. Fetches the entries on the way and checks each.
@@ -602,24 +659,29 @@ async fn walked<H: History>(
         GoesOn::Yes => Ok(Walked::Yes(
             walk.remember().unwrap_or_else(|| to.remember()),
         )),
-        GoesOn::No => Ok(Walked::No),
-        GoesOn::OursFell(why) => Ok(Walked::Fell(why)),
+        GoesOn::No => Ok(Walked::Not(Missing::Unexplained)),
+        GoesOn::OursFell(why) => Ok(Walked::Not(Missing::Fell(why))),
+        GoesOn::SetBack { epoch } => Ok(Walked::Not(Missing::SetBack { epoch })),
         GoesOn::Refused(why) => Err(Halt::of(&last, why.into())),
         GoesOn::NotKnown(why) => Err(Halt::of(&last, why.into())),
     }
 }
 
-/// Where the history of this device and that of the storage part.
+/// Where the history of this device and that of the storage part, and the note about the newer entry.
 async fn parted<H: History>(
     beside: Beside<'_, H>,
     ours: &Remembered,
     theirs: &Checked,
-) -> Result<Part, Halt> {
+) -> Result<(Part, Remembered), Halt> {
     let mut parting = Parting::new(beside.log(), ours, theirs);
     let mut last = *theirs.entry();
     loop {
         match parting.step() {
-            log::Step::Done(answer) => return answer.map_err(|why| Halt::of(&last, why)),
+            log::Step::Done(answer) => {
+                let part = answer.map_err(|why| Halt::of(&last, why))?;
+                let note = parting.remember().unwrap_or_else(|| theirs.remember());
+                return Ok((part, note));
+            }
             log::Step::Open(entry) => {
                 last = entry;
                 let opened = beside.history.opened(&entry).await;
@@ -630,30 +692,98 @@ async fn parted<H: History>(
 }
 
 /// How a newer entry stands to one that this device has taken.
-enum Came {
-    /// It goes on from there. This is the note about it.
-    From(Remembered),
-    /// The one that this device has taken does not count any more.
-    Beside(Fell),
+struct Came {
+    /// What this device writes down about the newer one. It keeps what the entries before have said
+    /// about guests, as far as they still count. Example: a guest's account has taken an old laptop
+    /// out. A device that forgets that with a restore would take an entry of the laptop again.
+    note: Remembered,
+    ours: Became,
 }
 
-/// Whether `theirs` goes on from an entry that this device has taken. When it does not, and every
-/// entry of this device counts, the storage shows another history than the one that it showed
-/// before.
+/// What an entry of this device is for the head that a node shows now.
+enum Became {
+    /// It is in the history.
+    There,
+    /// It does not count any more.
+    False(Fell),
+    /// The storage lost it with this restore. It was announced, so it is no other history. `common`
+    /// is the newest entry that both have.
+    Lost {
+        epoch: RestoreEpoch,
+        common: Option<Checked>,
+    },
+}
+
+/// Whether `theirs` goes on from an entry that this device has taken. When it does not, every entry
+/// of this device counts, and no restore explains it, the storage shows another history than the
+/// one that it showed before.
 async fn came_from<H: History>(
     beside: Beside<'_, H>,
     ours: &Remembered,
     theirs: &Checked,
 ) -> Result<Came, Halt> {
-    let fell = match walked(beside, ours, theirs).await? {
-        Walked::Yes(note) => return Ok(Came::From(note)),
-        Walked::No => None,
-        Walked::Fell(why) => Some(why),
+    let missing = match walked(beside, ours, theirs).await? {
+        Walked::Yes(note) => {
+            return Ok(Came {
+                note,
+                ours: Became::There,
+            });
+        }
+        Walked::Not(missing) => missing,
     };
-    let Part { common, ours_fell } = parted(beside, ours, theirs).await?;
-    match ours_fell.or(fell) {
-        Some(why) => Ok(Came::Beside(Fell { why, common })),
-        None => Err(Halt::Refused(Refusal::OtherHistory)),
+    let (Part { common, ours: left }, note) = parted(beside, ours, theirs).await?;
+    let ours = match (left, missing) {
+        (log::Ours::Lost { epoch }, _) | (log::Ours::Count, Missing::SetBack { epoch }) => {
+            Became::Lost { epoch, common }
+        }
+        (log::Ours::Fell(why), _) | (log::Ours::Count, Missing::Fell(why)) => {
+            Became::False(Fell { why, common })
+        }
+        (log::Ours::Count, Missing::Unexplained) => {
+            return Err(Halt::Refused(Refusal::OtherHistory));
+        }
+    };
+    Ok(Came { note, ours })
+}
+
+/// The restore to a copy without any entry of this space, when the files of this device stand on an
+/// entry from before it. An entry that names this restore was made after it, and no restore explains
+/// that one is missing.
+fn lost_with_all<H>(beside: Beside<'_, H>, ours: Option<&Ours>) -> Option<RestoreEpoch> {
+    let (restore, on) = (beside.restore?, ours?.on()?);
+    match restore.log(&beside.space)? {
+        LogEnd::Empty => Some(restore.epoch()).filter(|epoch| on.restore_epoch() < *epoch),
+        LogEnd::Entry { .. } => None,
+    }
+}
+
+/// Whether the notices of earlier restores are needed: an entry of this device is from before the
+/// newest restore, and the head points to another one.
+///
+/// They are asked for before anything is measured, because the answer without them does not always
+/// show that one is missing. Example: restore 1 went back to entry 90, this device stands on 97 and
+/// was off, and restore 2 went back to 99. The notice of restore 2 does not say why 97 is gone. When
+/// the storage does not have 96 any more either, the answer would be "not known", for ever.
+fn needs_earlier_restores(
+    newest: &VerifiedRestore,
+    memory: &Memory,
+    shown: &Shown,
+    ours: Option<&Ours>,
+) -> bool {
+    let Shown::Head { head: Ok(head), .. } = shown else {
+        return false;
+    };
+    let seen = memory.newest().map(|newest| &newest.entry);
+    let tried = on_its_way(memory, ours).map(|tried| &tried.entry);
+    let mut entries = [seen, ours.and_then(Ours::on), tried].into_iter().flatten();
+    entries.any(|entry| entry.restore_epoch() < newest.epoch() && entry.entry() != head.entry())
+}
+
+/// The entry that this device tried to send for the work that it has now.
+fn on_its_way<'a>(memory: &'a Memory, ours: Option<&Ours>) -> Option<&'a Tried> {
+    match ours? {
+        Ours::Unsent { root, .. } => memory.tried().filter(|tried| tried.root == *root),
+        Ours::At(_) => None,
     }
 }
 
@@ -674,12 +804,16 @@ async fn weigh<H: History>(
         ..
     } = *shown
     else {
-        let weighed = weighed?;
+        let mut weighed = weighed?;
+        if let Some(epoch) = lost_with_all(beside, ours) {
+            weighed.open = Some(epoch);
+        }
         let accepted = Accepted {
             base: Base::empty(space, weighed.epoch),
             theirs: None,
             open: weighed.open,
             fell: None,
+            common: Common::Nothing,
             has_arrived: false,
         };
         return Ok((memory.after(weighed, None), accepted));
@@ -705,54 +839,67 @@ async fn weigh<H: History>(
         .map_err(|halt| because(halt, &weighed))?;
     let theirs = taken.entry();
 
-    let mut note = theirs.remember();
-    let mut newest_fell = None;
-    // After a restore the storage does not have to know what this device had accepted: that is what
-    // a restore is.
-    let is_restored = matches!(&weighed, Ok(weighed) if weighed.epoch != memory.epoch());
-    let newest = memory.newest().filter(|_| !is_restored);
-    if let Some(newest) = newest {
-        match came_from(beside, &newest.entry, theirs).await {
-            Ok(Came::From(new)) => note = new,
-            // The number of a head whose entry does not count is no number to hold on to: honest
-            // people may have written another entry with the same one.
-            Ok(Came::Beside(fell)) => {
-                newest_fell = Some(fell);
-                weighed = memory.without_newest().weigh(shown, restore, space);
-            }
-            Err(halt) => return Err(because(halt, &weighed)),
+    // After an announced restore too. The head alone does not show whether the history goes on from
+    // the copy, or leaves out what is in there.
+    let newest = memory.newest();
+    let came = match newest {
+        Some(newest) => {
+            let came = came_from(beside, &newest.entry, theirs).await;
+            Some(came.map_err(|halt| because(halt, &weighed))?)
         }
-    }
-    let weighed = weighed?;
-
-    let stands = ours.and_then(Ours::on).filter(|_| weighed.open.is_none());
-    let fell = match (stands, newest) {
-        (None, _) => None,
-        (Some(on), Some(newest)) if on.entry() == newest.entry.entry() => newest_fell,
-        // The files of this device are older than its note, after a crash between the two. Or the
-        // note was lost with the folder.
-        (Some(on), _) => match came_from(beside, on, theirs).await? {
-            Came::From(_) => None,
-            Came::Beside(fell) => Some(fell),
-        },
+        None => None,
     };
-    let has_arrived = match (ours, memory.tried()) {
-        (Some(Ours::Unsent { root, .. }), Some(tried)) if tried.root == *root => {
-            matches!(walked(beside, &tried.entry, theirs).await?, Walked::Yes(_))
+    let (mut note, newest_is) = came.map(|came| (came.note, came.ours)).unzip();
+    if let Some(Became::False(_)) = &newest_is {
+        // The number of a head whose entry does not count is no number to hold on to: honest people
+        // may have written another entry with the same one. That of an entry that was lost still
+        // counts, because after a restore the storage goes on above it.
+        weighed = memory.without_newest().weigh(shown, restore, space);
+    }
+    let mut weighed = weighed?;
+    if let Some(Became::Lost { epoch, .. }) = &newest_is {
+        weighed.open = weighed.open.max(Some(*epoch));
+    }
+
+    let on = ours.and_then(Ours::on);
+    let on_is = match (on, newest) {
+        (None, _) => None,
+        (Some(on), Some(newest)) if on.entry() == newest.entry.entry() => newest_is,
+        // The files of this device are older than its note, after a crash between the two. Or the
+        // note was lost with the folder, and then what the program has written down stands for it.
+        (Some(on), _) => {
+            let came = came_from(beside, on, theirs).await?;
+            note.get_or_insert(came.note);
+            Some(came.ours)
         }
-        _ => false,
+    };
+    let (fell, common) = match on_is {
+        None => (None, Common::Nothing),
+        Some(Became::There) => (None, Common::Ours),
+        Some(Became::False(fell)) => (Some(fell), Common::Nothing),
+        Some(Became::Lost { epoch, common }) => {
+            // The note may know of the restore already, and the files are from before it. So what
+            // the storage lost was not offered again yet.
+            weighed.open = weighed.open.max(Some(epoch));
+            (None, common.map_or(Common::Nothing, Common::Entry))
+        }
+    };
+    let has_arrived = match on_its_way(memory, ours) {
+        Some(tried) => matches!(walked(beside, &tried.entry, theirs).await?, Walked::Yes(_)),
+        None => false,
     };
 
     let at = At {
         number,
         value,
-        entry: note,
+        entry: note.unwrap_or_else(|| theirs.remember()),
     };
     let accepted = Accepted {
         base: Base::at(space, at.clone(), taken.next()),
         theirs: Some(theirs.clone()),
         open: weighed.open,
         fell,
+        common,
         has_arrived,
     };
     Ok((memory.after(weighed, Some(at)), accepted))

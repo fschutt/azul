@@ -651,3 +651,7 @@ pub fn verify_entitlement_with(
     }
     Ok(VerifiedEntitlement::new(claims, e.key))
 }
+
+#[cfg(test)]
+#[path = "entitlement_test.rs"]
+mod entitlement_test;

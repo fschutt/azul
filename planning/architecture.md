@@ -692,7 +692,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     registry's own list of voters does not decide this, because it goes back with the database.
   - **After a restore** the leader writes the anchors of the newest map first, then the list of voters, then it makes a
     new key. While the registry has the anchors of an older map than a server has seen, that server opens no key and
-    makes none: the older map can name an identity key that was dropped because it was stolen.
+    makes none: the older map can name an identity key that was dropped because it was stolen. Whoever only checks a
+    connection does not wait: a node takes the newer anchors of the two, those of its own newest map or those of the
+    registry, and a revocation that one of the two knows counts. So a new map without a leader stops no reader.
   - **A certificate alone is not enough.** A node also looks for the key in its copy of the registry: the same number,
     the same key, and in use. A voter that was removed may remember the identity key and certify a key of its own, but it
     cannot write the row.
@@ -3325,7 +3327,7 @@ The server stores the wraps and never opens them. All wraps live here, not in th
 **`reg_revocation`**: `subject` (family, device, member or credential nonce[^nonce]), `at` and `reason`. Operator-wide
 revocations in `ctl` are replayed into it only when they carry the operator key's signature (4.1).
 
-**`reg_group`**: `account_id`, `group_id`, `parent` (nesting), `kind` (team, department, project or everyone), `state` (active or archived), `ends_at` (the last day of a project), `name_sealed`, `key_epoch`, `log_seq`. The metadata group writes it from the team log's `group_create`, `group_kind`, `group_rename`, `group_state` and `group_move` entries. The name is sealed under the account's seal key. Sibling names are unique, ignoring case. An account has at most one `everyone` group. An admin or an owner of the account makes it with a `group_kind` entry on a top-level group that has no children and no direct member. Its kind never changes. It is never renamed, moved or archived, and has no policy patch. It holds every active member who is not a guest, without a row for each of them.
+**`reg_group`**: `account_id`, `group_id`, `parent` (nesting), `kind` (team, department, project or everyone), `state` (active or archived), `ends_at` (the first day on which a project is over; to be shown, access is asked of the team log), `name_sealed`, `key_epoch`, `log_seq`. The metadata group writes it from the team log's `group_create`, `group_kind`, `group_rename`, `group_state` and `group_move` entries. The name is sealed under the account's seal key. Sibling names are unique, ignoring case. An account has at most one `everyone` group. An admin or an owner of the account makes it with a `group_kind` entry on a top-level group that has no children and no direct member. Its kind never changes. It is never renamed, moved or archived, and has no policy patch. It holds every active member who is not a guest, without a row for each of them.
 
 **`reg_group_member`**: `account_id`, `group_id`, `member_id`, `role`, `added_by`, `added_at`, `expires_at`, `log_seq`. One row for each person or app that was put into a group by a `group_member` entry. The `role` is the role in this group: member, admin or owner. A `group_role` entry sets the role and the end day. `added_by` is the member who signed the entry. `added_at` and `expires_at` are day starts. The row holds the first day start at or after the end stamp of the entry, so it never says an end earlier than the log does. A membership counts as gone from its `expires_at` on, and the next admin device takes the row out. Membership in the groups above is computed and never stored.
 

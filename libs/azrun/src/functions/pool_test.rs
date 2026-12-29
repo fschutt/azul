@@ -364,7 +364,7 @@ fn a_shutdown_ends_every_process() {
 #[test]
 fn many_calls_make_more_sandboxes_stand_by_and_quiet_makes_them_fewer() {
     let set = Arc::new(guest::set("shop.test", 1, std::path::Path::new("/nowhere")));
-    let mut entry = Entry { set, id: String::new(), logs: Logs::open(None, &Limits::default()), ready: VecDeque::new(), starting: Vec::new(), wanted: 0, recent: VecDeque::new(), last_call: None, trouble: None, start_ms: 400, counts: Counts::default() };
+    let mut entry = Entry { set, program: Program::Ready, id: String::new(), logs: Logs::open(None, &Limits::default()), ready: VecDeque::new(), starting: Vec::new(), wanted: 0, recent: VecDeque::new(), last_call: None, trouble: None, start_ms: 400, counts: Counts::default() };
     let now = Instant::now();
     assert_eq!(entry.ahead(now, 3), 1);
     // Three calls a second, and a start takes 0.4 seconds.

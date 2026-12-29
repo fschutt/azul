@@ -59,7 +59,7 @@ pub enum GroupWrite {
         kind: GroupKind,
         /// Whether it takes members.
         state: GroupState,
-        /// The last day of a project; `None`: no end.
+        /// The first day on which the project is over; `None`: no end. See [`GroupRow::ends_at`].
         ends_at: Option<DayStart>,
         /// The position of the entry.
         log_seq: u64,
@@ -91,7 +91,8 @@ pub enum GroupWrite {
         member: MemberId,
         /// The role in the group.
         role: GroupRole,
-        /// The day the membership ends; `None`: no end.
+        /// The first day on which the membership is over; `None`: no end. See
+        /// [`GroupMemberRow::expires_at`].
         expires_at: Option<DayStart>,
         /// The position of the entry.
         log_seq: u64,

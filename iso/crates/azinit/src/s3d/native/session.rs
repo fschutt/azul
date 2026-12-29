@@ -143,7 +143,15 @@ impl<S: Store> Inner<S> {
         let who = Who::of(&credential);
         let mut session = guest.held();
         let place = match (session.as_ref(), credential.holder()) {
-            (Some(before), _) if before.who == who => before.place.clone(),
+            (Some(before), holder) if before.who == who => match (&before.place, holder) {
+                (Some(place), Holder::Key(_)) => Some(Arc::clone(place)),
+                (None, Holder::WhoeverHasIt) => None,
+                // It came with a link and goes on as an app, or the other way round. An app would then have a
+                // connection that nobody counts.
+                (None, Holder::Key(_)) | (Some(_), Holder::WhoeverHasIt) => {
+                    return Err(Refused::SecondCaller);
+                }
+            },
             (Some(_), _) => return Err(Refused::SecondCaller),
             (None, Holder::Key(_)) => {
                 let place = self.devices.one_more(&who).ok_or(Refused::Busy)?;
@@ -212,8 +220,9 @@ impl<S: Store> Inner<S> {
             space: *space,
             need: need_perms,
         };
-        // A device's credential has no scopes: who it is stands in it, and what it may do in the registry. This
-        // node has no registry yet, so it refuses.
+        // Only an app has a scope on a space. A device's credential has no scopes: who it is stands in it, and what
+        // it may do in the registry. The scope of a link or a file request names the link or the request, and not
+        // what is behind it. This node has neither the registry nor the links yet, so it refuses them all.
         let scopes = session.credential.scopes();
         if !scopes.is_some_and(|scopes| scopes.allows(&op)) {
             return Err(Refused::OutOfScope);

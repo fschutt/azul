@@ -15,7 +15,7 @@ use azlin_regbase::{
 };
 
 use crate::support::*;
-use crate::vectors::{check_or_update, parse_json, vector_path, Row};
+use crate::vectors::{app_credential, check_or_update, parse_json, vector_path, Row};
 
 fn account() -> AccountId {
     AccountId::from_bytes([0x11; 16])
@@ -506,11 +506,12 @@ fn day(n: u64) -> DayStart {
 
 fn valid_answers() -> Vec<(&'static str, RefreshAnswerWire)> {
     let (_, credential) = real_credential();
+    let of_the_app = app_credential().encode().expect("encodes");
     vec![
         (
             "granted_device",
             RefreshAnswerWire::granted(
-                credential.clone(),
+                credential,
                 Some(token()),
                 Some(day(20_090)),
                 vec![word("sign_in_soon")],
@@ -518,7 +519,7 @@ fn valid_answers() -> Vec<(&'static str, RefreshAnswerWire)> {
         ),
         (
             "granted_app",
-            RefreshAnswerWire::granted(credential, None, None, Vec::new()),
+            RefreshAnswerWire::granted(of_the_app, None, None, Vec::new()),
         ),
         (
             "refused_token_reuse",
@@ -767,7 +768,7 @@ fn answer_rows() -> Vec<Row> {
                 "refresh_answer",
                 "",
                 &to_hex(&bytes),
-                "credential: the fixture's credential_device_wire where present",
+                "credential: credential_device_wire for the device, credential_app_wire for the app",
                 "ok",
             )
         })
@@ -806,6 +807,12 @@ fn s9e_14_the_refresh_vector_files_decode_without_the_code_that_wrote_them() {
                 }
                 "refresh_answer" => {
                     let a = RefreshAnswerWire::decode(&bytes).expect("an answer");
+                    // Who reads these files to write a client sees whose credential an answer carries.
+                    if let Some(inner) = &a.credential {
+                        let device = Credential::decode(inner).expect("whole").claims().device;
+                        let for_a_device = row.name == "refresh_answer_granted_device";
+                        assert_eq!(device.is_some(), for_a_device, "{}", row.name);
+                    }
                     assert_eq!(
                         a.encode().expect("again").as_slice(),
                         bytes.as_slice(),

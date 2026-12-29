@@ -52,6 +52,10 @@ pub trait History: Sync {
     fn opened(&self, entry: &EntryRef) -> impl Future<Output = Read<Vec<u8>>> + Send;
 
     /// Who may write in this space, from its signed member list and the signed log of the team.
+    ///
+    /// The answer depends on the lists and on the time of the day: a device that an administrator let
+    /// in counts after its waiting time. So a program makes it anew for each call of the client, and
+    /// does not keep one from its start.
     fn members(&self) -> &dyn Members;
 }
 
@@ -191,6 +195,19 @@ pub enum Survivor {
     Nothing(Base),
 }
 
+/// The newest entry that this device and the storage both have after a restore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Common {
+    /// The one on which this device stands: [`Ours`] names it. The storage lost nothing that this
+    /// device had taken from there. It may not have the entry itself any more, only later ones that
+    /// name it.
+    Ours,
+    /// This one. The storage lost what came after it.
+    Entry(Checked),
+    /// There is none, so everything on this device counts as new.
+    Nothing,
+}
+
 /// What the head of a space means for this device. It is the only form in which a head comes out of
 /// this crate.
 #[must_use]
@@ -210,9 +227,14 @@ pub enum HeadStep {
     Merge { ours: FilesRoot, theirs: Theirs },
     /// The storage was set back to a copy and says so with a signature. What only this device has
     /// stays here and is offered again. Every look says this until the caller reports with
-    /// [`Client::healed`](crate::Client::healed) that it is done, also after a restart.
+    /// [`Client::healed`](crate::Client::healed) that it is done, also after a restart. While the
+    /// files of this device stand on an entry that the storage lost, it is not done, whatever was
+    /// reported.
+    ///
+    /// What this device has changed since the entry in `common` is what it offers.
     Restored {
         epoch: RestoreEpoch,
+        common: Common,
         ours: Ours,
         theirs: Survivor,
     },
@@ -223,7 +245,7 @@ pub enum HeadStep {
     /// `common` is the newest entry that both histories have. What this device itself has changed
     /// since then stays, and is offered again on top of theirs. What the false entry has changed is
     /// left out, so a file that it took away comes back. Without a common entry everything on this
-    /// device counts as new.
+    /// device counts as new. When there was a restore too, the look after this one says so.
     OursFell {
         why: log::Refusal,
         common: Option<Checked>,
@@ -384,6 +406,9 @@ pub(crate) struct Accepted {
     pub(crate) open: Option<RestoreEpoch>,
     /// The entry on which this device stands does not count any more.
     pub(crate) fell: Option<Fell>,
+    /// The newest entry that this device and the storage both have. When the entry of this device
+    /// does not count any more, `fell` says it.
+    pub(crate) common: Common,
     /// The entry that this device tried to send for the work that it has now is in the history of
     /// the head: it has arrived, and only the answer got lost.
     pub(crate) has_arrived: bool,
@@ -396,6 +421,7 @@ pub(crate) fn step(ours: Option<Ours>, accepted: Accepted) -> HeadStep {
         theirs,
         open,
         fell,
+        common,
         has_arrived,
     } = accepted;
     let theirs = theirs.map(|entry| Theirs {
@@ -409,10 +435,24 @@ pub(crate) fn step(ours: Option<Ours>, accepted: Accepted) -> HeadStep {
             None => HeadStep::NoneYet(base),
         };
     };
+    // Before the restore: what a false entry has changed is no work of this device, and is not to be
+    // offered again as if it were.
+    let theirs = match (fell, theirs) {
+        (Some(Fell { why, common }), Some(theirs)) => {
+            return HeadStep::OursFell {
+                why,
+                common,
+                ours,
+                theirs,
+            };
+        }
+        (_, theirs) => theirs,
+    };
     if let Some(epoch) = open {
         let theirs = theirs.map_or(Survivor::Nothing(base), Survivor::Head);
         return HeadStep::Restored {
             epoch,
+            common,
             ours,
             theirs,
         };
@@ -425,14 +465,6 @@ pub(crate) fn step(ours: Option<Ours>, accepted: Accepted) -> HeadStep {
             None => HeadStep::NoneYet(base),
         };
     };
-    if let Some(Fell { why, common }) = fell {
-        return HeadStep::OursFell {
-            why,
-            common,
-            ours,
-            theirs,
-        };
-    }
     let is_on_theirs = is_same(ours.on(), base.entry());
     match ours {
         Ours::At(_) if is_on_theirs => HeadStep::Same(base),

@@ -13,8 +13,8 @@
 //! - a voter opens no key below the second number, and a leader gives a new key a number above the first one;
 //! - every node refuses what such a key signed, although its row says that it is active
 //!   ([`super::credential_key_standing`]);
-//! - nobody goes by the anchors of a map that is older than the newest one ([`KeyPins::anchors_behind`]): they
-//!   can name an identity key that was dropped since.
+//! - no key is opened or made by the anchors of a map that is older than the newest one
+//!   ([`KeyPins::anchors_behind`]): they can name an identity key that was dropped since.
 //!
 //! A server that has no pins ([`Pinned::Missing`]) opens nothing and lets nobody in: a missing pin is a
 //! refusal, never "everything is new".
@@ -148,7 +148,11 @@ impl KeyPins {
     /// yesterday then: the registry was set back, or the newest map is not written into it yet. An identity
     /// key they name can be one that was dropped because it was stolen.
     ///
-    /// Caller: `plan_rotation`, `open_live`, `key_status`; REGCHECK, before `verify_credential`.
+    /// This is for whoever opens, makes or seals a key: he can wait for the leader. The check of a connection does
+    /// not ask it, or a new map would lock everybody out until the leader has written the new anchors. It takes
+    /// the newer anchors of the two, those of the node's own newest map or those of the registry.
+    ///
+    /// Caller: `plan_rotation`, `open_live`, `open_identity`, `try_waiting_key`, `reseal_command`, `key_status`.
     pub const fn anchors_behind(&self, anchors: &AnchorSet) -> bool {
         anchors.map_epoch < self.map_epoch
     }

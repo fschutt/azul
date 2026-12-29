@@ -168,7 +168,7 @@ tested: azlin-optimize       # azci_tests, the step "Run azlin-sdt tests" (small
 # ── the Azlin engine's crates (no libazul): the step "Run the Azlin engine crates' tests" of dll_tests
 tested: azlin-cbor           # dll_tests (strict deterministic CBOR, the one codec of the wire and signed formats)
 tested: azlin-chain          # dll_tests (signed hash chains: entries, links, pins, peers, checkpoints, restore)
-tested: azlin-content        # dll_tests (FastCDC chunker, AZL2 chunks, AZP2 packs, signed pointers, chunk index, dedup, client prune)
+tested: azlin-content        # dll_tests (FastCDC chunker, AZL2 chunks, AZP2 packs, pointers, chunk index, dedup, client prune)
 tested: azlin-creds          # dll_tests (credential v2, certificates, member assertions, signed entitlements, the refresh frames)
 tested: azlin-enroll         # dll_tests (enrollment holds, recovery paths, escrow-opening waits)
 tested: azlin-escalate-e1    # dll_tests (the reference model of the first escalation: the table, the printer, the probes, the stories, the near misses)

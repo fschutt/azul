@@ -1,6 +1,6 @@
 //! Who gets in, and how far.
 
-use azlin_creds::{GrantClaims, Scope, Scopes};
+use azlin_creds::{GrantClaims, LinkRef, Scope, Scopes};
 use azlin_proto::contract4::native::Status;
 use azlin_regbase::{ClientVersion, DeviceId, HelloFrom, LeaderTime};
 use azlin_seams::RestoreEpoch;
@@ -9,7 +9,7 @@ use azlin_wire::refuse::{
     BadRequest, ClientTooOld, Forbidden, Overloaded, Refusal, RetryAfter, Revoked, WhatRevoked,
     WhyBad, WhyForbidden,
 };
-use azlin_wire::values::{Count, List, ReadBytes};
+use azlin_wire::values::{Count, CredentialBytes, List, ReadBytes};
 use azlin_wire::verbs::*;
 
 use super::super::between::After as Then;
@@ -284,6 +284,53 @@ async fn a_device_may_nothing_without_a_registry() {
     assert_eq!(got.status(), Status::Ok, "{got:?}");
     let got = bed.ask(&guest, head(HERS), b"").await;
     assert_eq!(got.refused(), forbidden(WhyForbidden::Role));
+}
+
+/// What somebody shows who opens a link that `person` has made. It has no key, so there is no proof.
+fn link_of(bed: &Bed, person: &Person) -> HelloBody {
+    let link = LinkRef::from_bytes([3; 16]);
+    let claims = GrantClaims {
+        scopes: Some(Scopes::new(vec![Scope::LinkRead { link }]).unwrap()),
+        holder: Holder::WhoeverHasIt,
+        ..person.claims()
+    };
+    HelloBody {
+        credential: CredentialBytes::new(bed.authority.sign(claims)).unwrap(),
+        proof: Proof::None,
+    }
+}
+
+/// The scope of a link names the link. Which files are behind it this node cannot say yet. RED when a credential
+/// that has any scope gets into the space.
+#[tokio::test]
+async fn a_link_may_nothing_as_long_as_the_node_knows_no_links() {
+    let bed = Bed::new();
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let (guest, _) = bed.stranger();
+    let (got, _) = bed.hello(&guest, &link_of(&bed, &alice)).await;
+    assert_eq!(got.status(), Status::Ok, "{got:?}");
+    for (question, body) in questions(&bed, HERS) {
+        let got = bed.ask(&guest, question, &body).await;
+        assert_eq!(got.refused(), forbidden(WhyForbidden::Role));
+    }
+}
+
+/// Many people have the same link, so their connections are not counted, and those of an app are. RED when somebody
+/// can come with the link and go on as the app: it then has as many connections as it likes.
+#[tokio::test]
+async fn whoever_came_with_a_link_does_not_go_on_as_an_app() {
+    let bed = Bed::new();
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let order = Refusal::from(BadRequest { why: WhyBad::Order });
+    let (guest, exporter) = bed.stranger();
+    let (got, _) = bed.hello(&guest, &link_of(&bed, &alice)).await;
+    assert_eq!(got.status(), Status::Ok, "{got:?}");
+    let (got, then) = bed.hello(&guest, &alice.shows(exporter)).await;
+    assert_eq!((got.refused(), then), (order.clone(), Then::Same));
+
+    let guest = bed.guest(&alice).await;
+    let (got, then) = bed.hello(&guest, &link_of(&bed, &alice)).await;
+    assert_eq!((got.refused(), then), (order, Then::Same));
 }
 
 #[tokio::test]
