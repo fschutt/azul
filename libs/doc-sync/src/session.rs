@@ -650,11 +650,19 @@ impl Session {
         changed
     }
 
+    /// Whether lines with the own steps were in the log two times and did not count: the steps stay on this device ([`Standing::NotTaken`]).
+    fn is_not_taken(&self) -> bool {
+        self.said_nothing == Lost::Twice || self.taken_away == Lost::Twice
+    }
+
     fn tell(&mut self, links: &mut Links<'_>, now: u64, role: Role) {
+        // The others show a step that they are told of, because its line comes a moment later. These steps have no such line. Example: the line with Ben's
+        // word does not count any more. The word stays on Ben's screen, and the others see the document as the log has it.
+        let role = if self.is_not_taken() { role.min(Role::View) } else { role };
         // One answer for all who asked, now and then. (Here and not where the question comes in: an answer
         // has only steps that are in the journal, because the others build on them.)
         if now.saturating_sub(self.answered) >= ANSWER_EVERY {
-            if let Some(from) = self.asked.take() {
+            if let Some(from) = self.asked.take().filter(|_| role >= Role::Comment) {
                 self.answered = now;
                 for change in self.replica.steps_from(from) {
                     links.peers.send(&Message::Change(change).encode());
@@ -704,7 +712,7 @@ impl Session {
                 Err(why) => Standing::Offline(why.0),
             };
         }
-        if self.said_nothing == Lost::Twice || self.taken_away == Lost::Twice {
+        if self.is_not_taken() {
             return Standing::NotTaken;
         }
         let since = *self.waiting_since.get_or_insert(now);
