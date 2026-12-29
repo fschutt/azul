@@ -34,12 +34,15 @@ const PROOF_SECONDS: u64 = 86_400;
 #[must_use]
 pub fn export(site: &Store, asker: &str, now: u64) -> Option<Vec<u8>> {
     let access = access::held(site, now).ok()??;
-    if !access.servers.iter().any(|server| server == asker) {
-        return None;
-    }
+    access.servers.iter().any(|server| server == asker).then(|| given(site, &access, now))?
+}
+
+/// As [`export`], for a server that `access`, the settings that this server holds, names: [`crate::mayhave`] has looked.
+#[must_use]
+pub fn given(site: &Store, access: &access::Access, now: u64) -> Option<Vec<u8>> {
     let text = access::held_text(site).ok()??;
     let visitors = journal::load(site).ok()?.to_text();
-    let proof = Ring::new(&access).ok()?.seal(Purpose::Share, &json!({"h": hex(&blake3_256(visitors.as_bytes())), "t": now}), now).ok()?;
+    let proof = Ring::new(access).ok()?.seal(Purpose::Share, &json!({"h": hex(&blake3_256(visitors.as_bytes())), "t": now}), now).ok()?;
     Some(json!({"v": 1, "access": text.as_str(), "visitors": visitors, "proof": proof}).to_string().into_bytes())
 }
 

@@ -2,7 +2,8 @@
 //!
 //! The proxy sends the request over the unix socket with `X-Azrun-Site` (and `X-Azrun-Version` for a preview). This module reads the
 //! body first, within the `body_mb` of the site (kept in memory up to a cap, in a file of the runner above it), so that a slow
-//! upload never holds a place of the gate. It then takes a place at the gate of the site (a database file is touched by one
+//! upload never holds a place of the gate. The files of one site, and of all sites, have only so much of the disk ([`crate::bodies::Space`]):
+//! the visitor who would take more gets a 507. It then takes a place at the gate of the site (a database file is touched by one
 //! request at a time), opens a connection to the loopback port of the app and sends the request with the headers an app behind a
 //! proxy needs: `Host` as the visitor wrote it, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For` as the proxy set it and an
 //! `X-Request-Id`. Hop-by-hop headers and the `X-Azrun-` headers stay behind.
@@ -34,6 +35,7 @@ use azlin_sdt::rng::{OsRng, Rng};
 use azul_storage::beneath::Stat;
 
 use crate::{
+    bodies::{NoSpace, Space},
     files,
     gate::{Denied, Permit, Rank},
     http::{self, Framing, ReadError, Request},
@@ -54,35 +56,61 @@ pub(crate) const PERSONS: usize = 2;
 /// Interim answers (`100 Continue`) that are skipped before the real one.
 const MAX_INTERIM: usize = 4;
 
-/// The body of a request: in memory up to a cap, then in a file of the runner that is removed when this is dropped.
+/// Why the runner does not keep a body.
+enum NotKept {
+    NoSpace(NoSpace),
+    Failed(io::Error),
+}
+
+impl NotKept {
+    /// The sentence for the visitor. What the system said goes into the log of the site alone.
+    fn sentence(&self) -> &'static str {
+        match self {
+            NotKept::NoSpace(why) => why.sentence(),
+            NotKept::Failed(_) => "the runner cannot keep the body of the request",
+        }
+    }
+
+    /// The words for the log.
+    fn words(&self) -> String {
+        match self {
+            NotKept::NoSpace(why) => why.sentence().to_string(),
+            NotKept::Failed(error) => format!("the runner cannot keep the body of the request: {error}"),
+        }
+    }
+}
+
+/// The body of a request: in memory up to a cap, then in a file of the runner.
 struct Spool {
     memory: Vec<u8>,
     memory_cap: usize,
-    file: Option<(PathBuf, File)>,
+    /// It has no name any more: the system takes it away when it is closed, also when this program ends in the middle of a request.
+    file: Option<File>,
     length: u64,
     dir: PathBuf,
     name: String,
-    failed: Option<String>,
+    space: Space,
+    failed: Option<NotKept>,
 }
 
 impl Spool {
-    fn new(dir: PathBuf, memory_cap: usize, name: String) -> Spool {
-        Spool { memory: Vec::new(), memory_cap, file: None, length: 0, dir, name, failed: None }
+    fn new(dir: PathBuf, memory_cap: usize, name: String, space: Space) -> Spool {
+        Spool { memory: Vec::new(), memory_cap, file: None, length: 0, dir, name, space, failed: None }
     }
 
     fn spill(&mut self) -> io::Result<()> {
-        mounts::make_private_dir(&self.dir)?;
         let path = self.dir.join(&self.name);
         let mut file = OpenOptions::new().create_new(true).read(true).write(true).mode(0o600).open(&path)?;
+        fs::remove_file(&path)?;
         file.write_all(&self.memory)?;
         self.memory = Vec::new();
-        self.file = Some((path, file));
+        self.file = Some(file);
         Ok(())
     }
 
     fn send(&mut self, out: &mut dyn Write) -> io::Result<()> {
         match &mut self.file {
-            Some((_, file)) => {
+            Some(file) => {
                 file.seek(SeekFrom::Start(0))?;
                 io::copy(file, out).map(|_| ())
             }
@@ -92,15 +120,23 @@ impl Spool {
 }
 
 impl Spool {
-    fn store(&mut self, buffer: &[u8]) -> io::Result<()> {
-        if self.file.is_none() && self.memory.len() + buffer.len() > self.memory_cap {
-            self.spill()?;
+    fn store(&mut self, buffer: &[u8]) -> Result<(), NotKept> {
+        if self.file.is_none() {
+            if self.memory.len() + buffer.len() <= self.memory_cap {
+                self.memory.extend_from_slice(buffer);
+                return Ok(());
+            }
+            // The folder is there before the disk is asked what is free.
+            mounts::make_private_dir(&self.dir).map_err(NotKept::Failed)?;
+        }
+        self.space.up_to(self.length + buffer.len() as u64, &self.dir).map_err(NotKept::NoSpace)?;
+        if self.file.is_none() {
+            self.spill().map_err(NotKept::Failed)?;
         }
         match &mut self.file {
-            Some((_, file)) => file.write_all(buffer)?,
-            None => self.memory.extend_from_slice(buffer),
+            Some(file) => file.write_all(buffer).map_err(NotKept::Failed),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -111,23 +147,15 @@ impl Write for Spool {
                 self.length += buffer.len() as u64;
                 Ok(buffer.len())
             }
-            Err(error) => {
-                self.failed = Some(error.to_string());
-                Err(error)
+            Err(why) => {
+                self.failed = Some(why);
+                Err(io::Error::from(io::ErrorKind::StorageFull))
             }
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    }
-}
-
-impl Drop for Spool {
-    fn drop(&mut self) {
-        if let Some((path, _)) = self.file.take() {
-            let _ = fs::remove_file(path);
-        }
     }
 }
 
@@ -313,11 +341,10 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
         stream.flush()
     })();
     if let Err(error) = sent {
-        if spool.failed.is_none() && matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
             return Err(Failure { status: 504, text: format!("the app did not take the request within {} seconds", instance.plan.run.limits.request_seconds), retry_after: Some(30), restart: true });
         }
-        let text = if let Some(why) = &spool.failed { format!("the runner cannot read back the body it kept: {why}") } else { format!("the app closed the connection before it had the request: {error}") };
-        return Err(Failure::new(502, text));
+        return Err(Failure::new(502, format!("the app closed the connection before it had the request: {error}")));
     }
     let mut app = BufReader::new(Limited { stream, deadline });
     let mut answer = None;
@@ -635,7 +662,8 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     let run_limits = &instance.plan.run.limits;
     let body_cap = run_limits.body_mb.saturating_mul(1024 * 1024);
     let id = request_id(request);
-    let mut spool = Spool::new(runner.context().home.join("spool"), limits.memory_body_bytes, format!("{}-{id}", std::process::id()));
+    let space = instance.bodies().space(&runner.context().on_disk, limits.bodies_on_disk(body_cap));
+    let mut spool = Spool::new(runner.context().home.join("spool"), limits.memory_body_bytes, format!("{}-{id}", std::process::id()), space);
     let too_large = format!("the body is over {} MiB, the limit of this site", run_limits.body_mb);
     if framing != Framing::None && request.header("Expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) {
         if matches!(framing, Framing::Fixed(length) if length > body_cap) {
@@ -656,10 +684,14 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         Framing::Chunked => http::read_chunked(&mut body, body_cap, &mut spool).map(|_| ()),
     };
     if let Err(error) = read {
+        if let Some(why) = &spool.failed {
+            refuse(writer, 507, why.sentence(), Some(30), stands());
+            instance.logs().line("request", &format!("{id} {} {} 507 {}ms 0B v{} ({})", request.method, request.path(), started.elapsed().as_millis(), instance.plan.version, why.words()));
+            return false;
+        }
         match error {
             ReadError::BodyTooLarge => refuse(writer, 413, &too_large, None, stands()),
             ReadError::Bad(why) => refuse(writer, 400, why, None, stands()),
-            ReadError::Io(_) if spool.failed.is_some() => refuse(writer, 507, &format!("the runner cannot keep the body of the request: {}", spool.failed.as_deref().unwrap_or("")), Some(30), stands()),
             error if error.is_timeout() => refuse(writer, 408, "the body of the request did not arrive in time", None, stands()),
             _ => {}
         }

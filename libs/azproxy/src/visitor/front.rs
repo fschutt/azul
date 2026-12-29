@@ -119,9 +119,10 @@ fn local_name(site: &str) -> bool {
     site == "localhost" || site.ends_with(".localhost")
 }
 
-/// The address of the visitor, for the counts of tries. A request that comes from this computer comes from a front that does not say for whom it
-/// asks (one that does is in `proxy-from`): all visitors would share one count, so the address is not known then.
-fn visitor_address(address: Option<IpAddr>, site: &str) -> Option<IpAddr> {
+/// The address of the visitor, for the counts of tries and for the app. A request that comes from this computer comes from a front that does not say
+/// for whom it asks (one that does is in `proxy-from`): all visitors would share one count, and the app would take each of them for the person at this
+/// computer. So the address is not known then.
+pub(crate) fn visitor_address(address: Option<IpAddr>, site: &str) -> Option<IpAddr> {
     address.filter(|address| !address.to_canonical().is_loopback() || local_name(site))
 }
 
