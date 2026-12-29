@@ -1,0 +1,15 @@
+# row: W1S9F-b-seal-set-not-compared
+# why: one copy more, for somebody who is no voter, is not noticed
+# killers: azlin-registry:s9f_03_the_sealed_set_is_exactly_the_voters
+diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
+--- a/iso/crates/azlin-registry/src/keys/custody.rs
++++ b/iso/crates/azlin-registry/src/keys/custody.rs
+@@ -256,7 +256,7 @@
+         check_blob(blob)?;
+     }
+     let holders: Vec<VoterId> = in_order(sealed).iter().map(|(voter, _)| *voter).collect();
+-    if holders.as_slice() != voters.as_slice() {
++    if holders.len() < voters.as_slice().len() {
+         return Err(KeyRefusal::SealSet);
+     }
+     Ok(())

@@ -1,0 +1,15 @@
+# row: W1S9F-l-the-key-before-stays-after-a-restore
+# why: a key that was revoked after the backup counts again after the restore
+# killers: azlin-registry:after_a_restore_the_key_before_the_active_one_ends_as_well
+diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
+--- a/iso/crates/azlin-registry/src/keys/custody.rs
++++ b/iso/crates/azlin-registry/src/keys/custody.rs
+@@ -510,7 +510,7 @@
+     if rows.older_than(seen) {
+         let kind = KeyKind::Credential;
+         let over = rows.active(kind).filter(|row| !seen.may_sign(row.epoch));
+-        for row in over.into_iter().chain(rows.previous(kind)) {
++        for row in over {
+             changes.push(Change::PutKeyEpoch(ended(row, KeyState::Retired)));
+         }
+     }

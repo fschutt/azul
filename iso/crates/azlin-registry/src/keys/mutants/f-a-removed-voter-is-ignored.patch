@@ -1,0 +1,16 @@
+# row: W1S9F-f-a-removed-voter-is-ignored
+# why: a removed voter keeps the key that signs
+# killers: azlin-registry:s9f_10_a_removed_voter_forces_a_rotation
+diff --git a/iso/crates/azlin-registry/src/keys/rotation.rs b/iso/crates/azlin-registry/src/keys/rotation.rs
+--- a/iso/crates/azlin-registry/src/keys/rotation.rs
++++ b/iso/crates/azlin-registry/src/keys/rotation.rs
+@@ -361,9 +361,6 @@
+     if broken.contains(&active.epoch) {
+         return Some(ForceWhy::ChainBroken);
+     }
+-    if held_by_a_stranger(active, voters) {
+-        return Some(ForceWhy::VoterRemoved);
+-    }
+     None
+ }
+ 
