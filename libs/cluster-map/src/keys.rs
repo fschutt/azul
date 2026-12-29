@@ -21,7 +21,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::names::{digest, MapKeyId, RootId};
+use crate::names::{digest, MapKeyId, RootId, SignerId};
 
 /// The bytes of a public key pair of suite 3: 32 of Ed25519 and 2,592 of ML-DSA-87.
 pub const PUBLIC_BYTES: usize = 2_624;
@@ -112,6 +112,17 @@ impl PublicKeys {
     #[must_use]
     pub fn map_key_id(&self) -> MapKeyId {
         MapKeyId::from_bytes(digest("azlin-map-key-id-1", &self.to_bytes()))
+    }
+
+    /// The name of this key when it signs documents, as an identity key or a payments key does. It is the name that the registry has
+    /// for it (planning/tables.md 2.5, "id of a key"): the hash begins with the number of the suite, unlike the two above.
+    #[must_use]
+    pub fn signer_id(&self) -> SignerId {
+        let suite = SUITE_STRONG_1024.0.to_be_bytes();
+        SignerId::from_bytes(digest(
+            "azlin-signer-id-v1",
+            &[suite.as_slice(), &self.to_bytes()].concat(),
+        ))
     }
 
     /// Whether both keys signed `message` for `purpose`.

@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use azlin_proto::placement::gate::{self, GateRefusal, Stopped};
 use azlin_proto::placement::map::{
-    ClusterMap, DcId, Disk, DiskId, DiskState, Founding, Rule, ServerId, ServerState, MAX_RELAX,
-    MAX_TEXT, MAX_WEIGHT_MILLI,
+    ClusterMap, DcId, Disk, DiskId, DiskState, Founding, Rule, ServerId, MAX_RELAX, MAX_TEXT,
+    MAX_WEIGHT_MILLI,
 };
 use azlin_proto::placement::names::{MapHash, RootId, NAME_BYTES};
 use azlin_proto::placement::sign::map_hash;
@@ -32,6 +32,9 @@ use super::control::Ctl;
 use super::map::{self, same_content, Draft};
 use super::out::{self, Action};
 use super::rebalance::RebalanceDoc;
+
+/// What the draft changes: the lines of `azctl map plan`, as values.
+pub use super::map::changes::{changes, Change, KeyUse, MapField, MapPart, TrustedFor};
 
 /// A gigabyte as the map counts disk sizes (10^9 bytes).
 const GB: u64 = 1_000_000_000;
@@ -588,196 +591,6 @@ pub fn layout(
             }
         })
         .collect()
-}
-
-// ---- the changes ----------------------------------------------------------------------------------
-
-/// One change of the draft against the published map, as data the window words in a sentence
-/// ("Add server s2 in dc1 with 12 disks (192 TB)", "Disk 7 on s1: share 100 % to 50 %").
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "change")]
-pub enum Change {
-    /// Nothing is published yet: this is the cluster's first map, placing by `rule`.
-    FirstMap { cluster: String, rule: RuleChoice },
-    /// Who runs the cluster, as an app shows it.
-    Operator { from: String, to: String },
-    /// The placement rule changes.
-    Rule { from: RuleChoice, to: RuleChoice },
-    /// Other servers vote on what the cluster stores (`servers`: their names).
-    Voters { servers: Vec<String> },
-    /// The servers that apps ask first are others now.
-    Seeds { servers: Vec<String> },
-    /// A server is called or reached in another way than before.
-    ServerMoves { name: String },
-    /// A datacenter joins.
-    DcJoins { name: String, metro: String },
-    /// A server joins `dc` with `disks` disks of `bytes` in all.
-    ServerJoins {
-        name: String,
-        dc: String,
-        disks: usize,
-        bytes: u64,
-    },
-    /// Every disk of a server that took data starts being emptied.
-    ServerDrains { name: String },
-    /// A server leaves the map: its disks go out.
-    ServerLeaves { name: String },
-    /// A disk joins a server that is in the map already.
-    DiskJoins {
-        disk: DiskId,
-        server: String,
-        bytes: u64,
-    },
-    /// A disk's state changes.
-    DiskState {
-        disk: DiskId,
-        server: String,
-        from: DiskState,
-        to: DiskState,
-    },
-    /// A disk's share changes (1000 is its full share).
-    DiskShare {
-        disk: DiskId,
-        server: String,
-        from: u32,
-        to: u32,
-    },
-}
-
-/// The changes of `draft` against `published`, a line each: the rule first, then what joins,
-/// then per server. A new server's disks are in its own line, so is a server that is emptied or
-/// leaves as a whole.
-pub fn changes(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<Change> {
-    let mut out = Vec::new();
-    match published {
-        None => out.push(Change::FirstMap {
-            cluster: draft.cluster.clone(),
-            rule: RuleChoice::of(draft.rule()),
-        }),
-        Some(old) => {
-            if old.operator != draft.operator {
-                out.push(Change::Operator {
-                    from: old.operator.clone(),
-                    to: draft.operator.clone(),
-                });
-            }
-            if old.rule() != draft.rule() {
-                out.push(Change::Rule {
-                    from: RuleChoice::of(old.rule()),
-                    to: RuleChoice::of(draft.rule()),
-                });
-            }
-        }
-    }
-    let names = |ids: &[ServerId]| ids.iter().map(|id| server_name(draft, *id)).collect();
-    let votes = draft.voting();
-    if !votes.is_empty() && published.is_none_or(|m| m.voting() != votes) {
-        out.push(Change::Voters {
-            servers: names(&votes),
-        });
-    }
-    if published.is_some_and(|m| m.seeds != draft.seeds) {
-        out.push(Change::Seeds {
-            servers: names(&draft.seeds),
-        });
-    }
-    for d in &draft.dcs {
-        if published.is_none_or(|m| m.dc(d.id).is_none()) {
-            out.push(Change::DcJoins {
-                name: d.name.clone(),
-                metro: d.metro.clone(),
-            });
-        }
-    }
-    let dc_name = |id: DcId| draft.dc(id).map(|d| d.name.clone()).unwrap_or_default();
-    for s in &draft.servers {
-        let disks: Vec<&Disk> = draft.disks_of(s.id).collect();
-        let was = published.and_then(|m| Some((m, m.server(s.id)?)));
-        let Some((old, before_it)) = was else {
-            let joining: Vec<&&Disk> = disks.iter().filter(|k| k.state != DiskState::Out).collect();
-            out.push(Change::ServerJoins {
-                name: s.name.clone(),
-                dc: dc_name(s.dc),
-                disks: joining.len(),
-                bytes: joining
-                    .iter()
-                    .map(|k| u64::from(k.capacity_gb).saturating_mul(GB))
-                    .fold(0u64, u64::saturating_add),
-            });
-            continue;
-        };
-        match (before_it.state, s.state) {
-            (ServerState::Member, ServerState::Removed) => {
-                out.push(Change::ServerLeaves {
-                    name: s.name.clone(),
-                });
-                continue;
-            }
-            (ServerState::Removed, ServerState::Removed) => continue,
-            // no server takes a map in which a removed one is back: the plan refuses it
-            (_, ServerState::Member) => {}
-        }
-        if (
-            &before_it.name,
-            &before_it.cluster_addr,
-            &before_it.udp,
-            before_it.dc,
-        ) != (&s.name, &s.cluster_addr, &s.udp, s.dc)
-        {
-            out.push(Change::ServerMoves {
-                name: s.name.clone(),
-            });
-        }
-        let before: Vec<&Disk> = old
-            .disks_of(s.id)
-            .filter(|k| k.state != DiskState::Out)
-            .collect();
-        let after_live: Vec<&&Disk> = disks.iter().filter(|k| k.state != DiskState::Out).collect();
-        let drains = before.iter().any(|k| k.state == DiskState::In)
-            && !after_live.is_empty()
-            && after_live.iter().all(|k| k.state == DiskState::Draining)
-            && after_live
-                .iter()
-                .any(|k| old.disk(k.id).is_some_and(|o| o.state == DiskState::In));
-        if drains {
-            out.push(Change::ServerDrains {
-                name: s.name.clone(),
-            });
-        }
-        for k in &disks {
-            let Some(o) = old.disk(k.id) else {
-                out.push(Change::DiskJoins {
-                    disk: k.id,
-                    server: s.name.clone(),
-                    bytes: u64::from(k.capacity_gb).saturating_mul(GB),
-                });
-                continue;
-            };
-            // the server's own line says it is emptied: its disks' moves to draining and its
-            // untested disks going out are in it
-            let in_drain_line = drains
-                && ((o.state == DiskState::In && k.state == DiskState::Draining)
-                    || (matches!(o.state, DiskState::New | DiskState::BurnIn)
-                        && k.state == DiskState::Out));
-            if o.state != k.state && !in_drain_line {
-                out.push(Change::DiskState {
-                    disk: k.id,
-                    server: s.name.clone(),
-                    from: o.state,
-                    to: k.state,
-                });
-            }
-            if o.weight_milli != k.weight_milli {
-                out.push(Change::DiskShare {
-                    disk: k.id,
-                    server: s.name.clone(),
-                    from: o.weight_milli,
-                    to: k.weight_milli,
-                });
-            }
-        }
-    }
-    out
 }
 
 // ---- what stands in the way ------------------------------------------------------------------------

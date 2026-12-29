@@ -856,26 +856,80 @@ azctl-mapedit-discard-ask = Alle unveröffentlichten Änderungen verwerfen? Das 
 azctl-mapedit-discard-sure = Verwerfen
 azctl-mapedit-preview = Vorschau der Änderung
 azctl-mapedit-preview-tip = Ermittelt, was das Veröffentlichen Ihrer Änderungen verschieben würde, wie lange das dauert und was der Cluster vorher, währenddessen und danach übersteht
-azctl-mapedit-change-first = Die erste Karte des Clusters { $cluster } veröffentlichen, Platzierung nach: { $rule }
+azctl-mapedit-change-first = Die erste Karte des Clusters { $cluster } veröffentlichen, Betreiber { $operator }, Wurzelschlüssel { $root }, Platzierung nach: { $rule }
 azctl-mapedit-change-rule = Platzierungsregel: { $from } → { $to }
+azctl-mapedit-change-class = Speicherklasse { $name } hinzufügen: { $data } + { $spare } Teile, { $rule }
+azctl-mapedit-change-class-rule = Speicherklasse { $name }: { $from } → { $to }
+azctl-mapedit-change-class-gone = Speicherklasse { $name } entfernen
 azctl-mapedit-change-operator = Betreiber: { $from } → { $to }
 azctl-mapedit-change-voters = { $count ->
+    [0] Kein Server stimmt ab
     [one] Ein Server stimmt ab: { $servers }
    *[other] { $count } Server stimmen ab: { $servers }
 }
+azctl-mapedit-change-may-vote = Zur Abstimmung wählbar: { $servers }
+azctl-mapedit-change-may-vote-all = Jeder Server ist zur Abstimmung wählbar
 azctl-mapedit-change-seeds = Apps fragen zuerst: { $servers }
-azctl-mapedit-change-address = Neuer Name oder neue Adresse: Server { $name }
+azctl-mapedit-change-seeds-none = Apps bekommen keinen Server genannt, den sie zuerst fragen
 azctl-mapedit-change-dc = Rechenzentrum { $name } hinzufügen
 azctl-mapedit-change-dc-metro = Rechenzentrum { $name } in { $metro } hinzufügen
+azctl-mapedit-change-dc-gone = Rechenzentrum { $name } entfernen
 azctl-mapedit-change-server = { $disks ->
     [one] Server { $name } in { $dc } mit 1 Platte ({ $size }) hinzufügen
    *[other] Server { $name } in { $dc } mit { $disks } Platten ({ $size }) hinzufügen
 }
+azctl-mapedit-change-server-ready = { $disks ->
+    [one] 1 Platte nimmt sofort Daten auf
+   *[other] { $disks } Platten nehmen sofort Daten auf
+}
+azctl-mapedit-change-server-key = Schlüssel { $key }, Schlüssel für Verbindungen { $link }, Adresse { $address }, für Apps { $apps }
 azctl-mapedit-change-drain = Server { $name } leeren: seine Daten ziehen auf die anderen Server
 azctl-mapedit-change-leave = Server { $name } aus der Karte entfernen
-azctl-mapedit-change-disk = Platte { $disk } ({ $size }) zu { $server } hinzufügen
+azctl-mapedit-change-leave-votes = Server { $name } aus der Karte entfernen. Falls er noch läuft, lassen Sie ihn an, bis die anderen ohne ihn abstimmen
+azctl-mapedit-change-returns = Entfernten Server { $name } zurückholen
+azctl-mapedit-change-barred = Server { $name } als entfernt eintragen: Sein Schlüssel { $key } wird nie eingelassen
+azctl-mapedit-change-server-gone = Server { $name } steht nicht mehr in der Liste
+azctl-mapedit-change-disk = Platte { $disk } ({ $size }) zu { $server } hinzufügen: { $state }
+azctl-mapedit-change-disk-gone = Platte { $disk } auf { $server } steht nicht mehr in der Liste
 azctl-mapedit-change-state = Platte { $disk } auf { $server }: { $from } → { $to }
 azctl-mapedit-change-share = Platte { $disk } auf { $server }: Anteil { $from } → { $to }
+azctl-mapedit-change-key = Neu: { $use } ({ $key }), { $time }
+azctl-mapedit-change-key-time = { $use } ({ $key }): { $from } → { $to }
+azctl-mapedit-change-key-gone = { $use } ({ $key }): nicht mehr in der Karte
+azctl-mapedit-change-value = { $of }, { $field }: { $from } → { $to }
+azctl-mapedit-change-order = Dasselbe wie zuvor, in anderer Reihenfolge
+azctl-mapedit-key-identity = Identitätsschlüssel der Metadatengruppe { $group }
+azctl-mapedit-key-payments = Zahlungsschlüssel
+azctl-mapedit-trusted-on = gilt ab { $from }
+azctl-mapedit-trusted-until = gilt von { $from } bis { $until }
+azctl-mapedit-part-map = Cluster
+azctl-mapedit-part-class = Speicherklasse { $name }
+azctl-mapedit-part-dc = Rechenzentrum { $name }
+azctl-mapedit-part-server = Server { $name }
+azctl-mapedit-part-disk = Platte { $disk } auf { $server }
+azctl-mapedit-part-group = Metadatengruppe { $group }
+azctl-mapedit-field-name = Name
+azctl-mapedit-field-root = Wurzelschlüssel
+azctl-mapedit-field-formats = Version der Formate
+azctl-mapedit-field-placement = Version der Platzierung
+azctl-mapedit-field-group-bits = Platzierungsgruppen als Zweierpotenz
+azctl-mapedit-field-votes = Anzahl der Stimmen
+azctl-mapedit-field-pieces = Teile mit Daten + Reserve
+azctl-mapedit-field-every-dc = gleicher Anteil für jedes Rechenzentrum
+azctl-mapedit-field-every-server = gleicher Anteil für jeden Server
+azctl-mapedit-field-metro = Region
+azctl-mapedit-field-dc = Rechenzentrum
+azctl-mapedit-field-key = Schlüssel
+azctl-mapedit-field-link-key = Schlüssel für Verbindungen
+azctl-mapedit-field-address = Adresse
+azctl-mapedit-field-app-address = Adresse für Apps
+azctl-mapedit-field-server = Server
+azctl-mapedit-field-tag = Kennzeichen
+azctl-mapedit-field-capacity = Größe
+azctl-mapedit-field-identity-given-out = höchste Nummer eines Identitätsschlüssels
+azctl-mapedit-field-identity-signs-from = niedrigster Identitätsschlüssel, der unterschreiben darf
+azctl-mapedit-field-credential-given-out = höchste Nummer eines Ausweisschlüssels
+azctl-mapedit-field-credential-signs-from = niedrigster Ausweisschlüssel, der unterschreiben darf
 azctl-mapedit-problem-outdated = Diese Änderungen bauen auf Kartenversion { $base } auf, inzwischen ist aber Version { $published } veröffentlicht. Verwerfen Sie sie und machen Sie sie neu.
 azctl-mapedit-problem-too-few-disks = { $have ->
     [one] Nur 1 Platte nimmt Daten auf, ein Block braucht aber { $need } verschiedene Platten. Fügen Sie Platten hinzu oder nehmen Sie getestete Platten in Betrieb.

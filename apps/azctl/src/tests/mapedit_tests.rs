@@ -107,9 +107,15 @@ fn every_change_reads_as_a_sentence() {
             name: "s2".into(),
             dc: "dc1".into(),
             disks: 12,
+            ready: 0,
             bytes: 192 * TB,
+            key: "c2lnbmVy".into(),
+            link: "5b0c6e0f9a417d22".into(),
+            address: "10.0.0.2:9001".into(),
+            apps: "203.0.113.12:12611".into(),
         }),
-        "Add server s2 in dc1 with 12 disks (192.0 TB)"
+        "Add server s2 in dc1 with 12 disks (192.0 TB). Key c2lnbmVy, key for links 5b0c6e0f9a417d22, \
+         address 10.0.0.2:9001, for apps 203.0.113.12:12611"
     );
     assert_eq!(
         change_words(&Change::DiskShare {
@@ -139,6 +145,8 @@ fn every_change_reads_as_a_sentence() {
     let all = [
         Change::FirstMap {
             cluster: "eu1".into(),
+            operator: "Azlin".into(),
+            root: "abababababababab".into(),
             rule: RuleChoice::OneServer,
         },
         Change::Operator {
@@ -154,7 +162,6 @@ fn every_change_reads_as_a_sentence() {
         Change::Seeds {
             servers: vec!["s1".into(), "s2".into()],
         },
-        Change::ServerMoves { name: "s2".into() },
         Change::DcJoins {
             name: "dc2".into(),
             metro: String::new(),
@@ -164,17 +171,61 @@ fn every_change_reads_as_a_sentence() {
             metro: "fra".into(),
         },
         Change::ServerDrains { name: "s4".into() },
-        Change::ServerLeaves { name: "s4".into() },
+        Change::ServerLeaves {
+            name: "s4".into(),
+            still_votes: false,
+        },
         Change::DiskJoins {
             disk: 40,
             server: "s1".into(),
             bytes: 16 * TB,
+            state: DiskState::BurnIn,
         },
     ];
     for c in &all {
         let w = change_words(c);
         assert!(!w.starts_with("azctl-") && !w.contains('{'), "{c:?}: {w}");
     }
+}
+
+/// What the operator signs besides servers and disks, as `azctl` writes it: a stranger's key or address in the
+/// map must stand in the window before Apply, with what tells it apart.
+#[test]
+fn a_new_key_and_a_changed_value_are_shown_with_what_they_are() {
+    en();
+    let words = |change: serde_json::Value| {
+        change_words(&serde_json::from_value(change).expect("a change as azctl writes it"))
+    };
+    let day = 1_760_000_000;
+    assert_eq!(
+        words(serde_json::json!({
+            "change": "key_joins", "of": { "use": "payments" }, "key": "101dae1b5a7336e5",
+            "trusted": { "from": day, "until": null },
+        })),
+        "New payments key (101dae1b5a7336e5): counts from 2025-10-09 08:53:20 UTC"
+    );
+    assert_eq!(
+        words(serde_json::json!({
+            "change": "key_dates", "of": { "use": "identity", "group": 0 }, "key": "101dae1b5a7336e5",
+            "was": { "from": day, "until": null }, "trusted": { "from": day, "until": day + 60 },
+        })),
+        "identity key of metadata group 0 (101dae1b5a7336e5): counts from 2025-10-09 08:53:20 UTC \u{2192} \
+         counts from 2025-10-09 08:53:20 UTC to 2025-10-09 08:54:20 UTC"
+    );
+    assert_eq!(
+        words(serde_json::json!({
+            "change": "value", "of": { "part": "server", "name": "s1" }, "field": "address",
+            "from": "10.0.0.1:9001", "to": "192.0.2.9:9001",
+        })),
+        "Server s1, address: 10.0.0.1:9001 \u{2192} 192.0.2.9:9001"
+    );
+    assert_eq!(
+        words(serde_json::json!({
+            "change": "value", "of": { "part": "class", "name": "wide" }, "field": "every_dc",
+            "from": "no", "to": null,
+        })),
+        "Storage class wide, even share for each datacenter: no \u{2192} \u{2013}"
+    );
 }
 
 #[test]
@@ -645,7 +696,8 @@ fn the_fakes_documents_read_into_the_editors_own_types() {
     assert_eq!(d.rules.len(), RuleChoice::PRESETS.len());
     assert_eq!(
         change_words(&d.changes[0]),
-        "Add server ams1-s2 in ams1 with 6 disks (96.0 TB)"
+        "Add server ams1-s2 in ams1 with 6 disks (96.0 TB). Key dGhlIG1hZGUgdXAga2V5IG9mIGFtczEtczIgLi4uLi4=, key for links 5b0c6e0f9a417d22, \
+         address 10.0.0.2:9001, for apps 203.0.113.12:12611"
     );
     assert!(step_words(&d.steps[0]).starts_with("operator, "));
     let MapBody::Editor(e) = map_body(fixture!("map-editor-edited.json")) else {

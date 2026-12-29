@@ -36,6 +36,16 @@ fn the_name_of_a_root_key_is_the_golden_one() {
     );
 }
 
+/// The name of a key that signs documents, computed by another program from planning/tables.md 2.5. The registry has the same one.
+#[test]
+fn the_name_of_a_signing_key_is_the_registrys() {
+    let key = PublicKeys::from_bytes(&[7; PUBLIC_BYTES]).expect("a key");
+    assert_eq!(
+        key.signer_id().to_string(),
+        "101dae1b5a7336e52b358665b118a49451e44acb909418202c85b9eafea221c3d6ab9744001b6ef5fa3049be65d28f69"
+    );
+}
+
 #[test]
 fn a_stored_map_key_reads_back_and_is_never_printed() {
     let key = map_key(3);
