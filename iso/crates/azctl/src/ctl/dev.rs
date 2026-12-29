@@ -887,6 +887,14 @@ fn dev_secret_env(dir: &Path) {
     }
 }
 
+/// The secrets for an environment that begins with an empty database. This program may have run another one in
+/// the same folder a moment ago (AzCtl, or a test with one server and then one with three). The map key of
+/// that one is gone from the folder but may still be in memory, and the new root key does not vouch for it.
+fn secrets_of_a_new_environment(dir: &Path) {
+    super::keychain::lock();
+    dev_secret_env(dir);
+}
+
 /// [`dev_secret_env`]'s files, made once (0600) and read into `AZLIN_SECRET_DEV_*`.
 fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
     // the Setup page and `secrets` write these before any start: they make the folder the stack's, or
@@ -1105,7 +1113,7 @@ async fn up_inner(
             }
         }
     }
-    dev_secret_env(&dir);
+    secrets_of_a_new_environment(&dir);
     let (k, m, n, v1) = block_layout(&opts)?;
     let run = starts(&local.services, &opts);
     // the services' own ports, so later commands on this state find them
@@ -3474,6 +3482,10 @@ pub fn dev_ctl(dev: &DevJson) -> Ctl {
 #[cfg(test)]
 #[path = "dev_db_tests.rs"]
 mod db_tests;
+
+#[cfg(test)]
+#[path = "dev_secrets_tests.rs"]
+mod secrets_tests;
 
 #[cfg(test)]
 #[path = "dev_shape_tests.rs"]
