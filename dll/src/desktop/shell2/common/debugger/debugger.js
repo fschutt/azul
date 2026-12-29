@@ -1062,7 +1062,7 @@ const app = {
                 node.events.forEach(function(ev) {
                     html += '<div class="event-row">';
                     html += '<span class="event-type">' + esc(ev.event) + '</span>';
-                    html += '<span class="event-ptr" title="Click to resolve" data-addr="' + esc(ev.callback_ptr) + '" onclick="app.handlers.resolvePtr(this)">' + esc(ev.callback_ptr) + '</span>';
+                    html += '<span class="event-ptr" title="Click to resolve" data-addr="' + esc(ev.callback_ptr) + '" data-on-click="resolvePtr">' + esc(ev.callback_ptr) + '</span>';
                     html += '</div>';
                 });
                 html += '</div>';
@@ -1093,6 +1093,7 @@ const app = {
             html += '</div>';
 
             panel.innerHTML = html;
+            wire(panel);
 
             // Fetch screenshot, layout (for box model) and CSS properties async
             app._loadNodeScreenshot();
@@ -1185,23 +1186,24 @@ const app = {
                 div.className = 'step-item ' + cls;
 
                 var thumbHtml = step.screenshot
-                    ? '<img class="screenshot-thumb" src="' + step.screenshot + '" style="max-width:40px;max-height:24px;margin-left:5px;vertical-align:middle;cursor:pointer" onclick="app.ui.showScreenshot(this.src)">'
+                    ? '<img class="screenshot-thumb" src="' + esc(step.screenshot) + '" style="max-width:40px;max-height:24px;margin-left:5px;vertical-align:middle;cursor:pointer" data-on-click="showScreenshot">'
                     : '';
 
                 // Compact param display: only show if params exist and have values
                 var paramEntries = Object.entries(step.params || {}).filter(function(e) { return e[1] !== '' && e[1] !== undefined && e[1] !== null; });
                 var paramStr = paramEntries.length ? paramEntries.map(function(e) { return e[0] + '=' + e[1]; }).join(' ') : '';
-                var durationStr = step.duration_ms != null ? ' <span style="color:var(--text-muted)">' + step.duration_ms + 'ms</span>' : '';
+                var durationStr = step.duration_ms != null ? ' <span style="color:var(--text-muted)">' + esc(step.duration_ms) + 'ms</span>' : '';
 
                 div.innerHTML =
-                    '<div class="step-gutter"><div class="breakpoint ' + (step.breakpoint ? 'active' : '') + '" onclick="app.handlers.toggleBreakpoint(' + idx + ', event)"></div></div>' +
-                    '<div class="step-content" onclick="app.ui.showStepDetails(' + idx + ')">' +
+                    '<div class="step-gutter"><div class="breakpoint ' + (step.breakpoint ? 'active' : '') + '" data-on-click="toggleBreakpoint" data-arg="' + idx + '"></div></div>' +
+                    '<div class="step-content" data-on-click="showStepDetails" data-arg="' + idx + '">' +
                     '<span class="step-title">' + esc(step.op) + '</span>' +
                     (paramStr ? ' <span class="step-params">' + esc(paramStr) + '</span>' : '') +
                     durationStr + thumbHtml +
                     (step.error ? '<div style="color:var(--error);font-size:10px">' + esc(step.error) + '</div>' : '') +
                     '</div>' +
-                    '<div class="step-gutter"><span class="material-icons" style="font-size:14px;cursor:pointer" onclick="app.handlers.deleteStep(' + idx + ', event)">close</span></div>';
+                    '<div class="step-gutter"><span class="material-icons" style="font-size:14px;cursor:pointer" data-on-click="deleteStep" data-arg="' + idx + '">close</span></div>';
+                wire(div);
                 container.appendChild(div);
             });
         },
@@ -1287,7 +1289,7 @@ const app = {
 
         showAddStepInline: function() {
             var container = document.getElementById('details-content');
-            var ops = '<select id="new-step-op" class="form-control" onchange="app.ui.updateStepParamsForm()">';
+            var ops = '<select id="new-step-op" class="form-control" data-on-change="updateStepParamsForm">';
             for (var op in app.schema.commands) ops += '<option value="' + op + '">' + op + '</option>';
             ops += '</select>';
             container.innerHTML =
@@ -1295,8 +1297,9 @@ const app = {
                 '<div class="form-group"><label class="form-label">Operation</label>' + ops + '</div>' +
                 '<div id="step-variant-selector"></div>' +
                 '<div id="step-params-container"></div>' +
-                '<div style="padding:6px 10px"><button class="btn-sm" onclick="app.handlers.addStepFromForm()">Add Step</button></div>' +
+                '<div style="padding:6px 10px"><button class="btn-sm" data-on-click="addStepFromForm">Add Step</button></div>' +
                 '</div>';
+            wire(container);
             this.updateStepParamsForm();
         },
 
@@ -1317,10 +1320,11 @@ const app = {
                 var activeVariant = variantContainer.dataset.active || variants[0];
                 var vhtml = '<div class="form-group"><label class="form-label">Target by</label><div class="variant-tabs">';
                 variants.forEach(function(v) {
-                    vhtml += '<span class="variant-tab' + (v === activeVariant ? ' active' : '') + '" onclick="this.parentElement.parentElement.parentElement.dataset.active=\'' + v + '\'; app.ui.updateStepParamsForm()">' + esc(v) + '</span>';
+                    vhtml += '<span class="variant-tab' + (v === activeVariant ? ' active' : '') + '" data-on-click="chooseVariant" data-arg="' + esc(v) + '">' + esc(v) + '</span>';
                 });
                 vhtml += '</div></div>';
                 variantContainer.innerHTML = vhtml;
+                wire(variantContainer);
                 variantContainer.dataset.active = activeVariant;
 
                 // Filter params: show only params that match the variant
@@ -1368,12 +1372,13 @@ const app = {
             var container = document.getElementById('details-content');
             var html = '<h3>Step ' + (idx + 1) + ': ' + esc(step.op) + '</h3>';
             html += '<div class="mono" style="font-size:11px;margin:10px 0;background:var(--bg-input);padding:8px;border-radius:3px;white-space:pre-wrap;">' + esc(JSON.stringify(step.params || {}, null, 2)) + '</div>';
-            if (step.status) html += '<div style="margin-bottom:10px"><strong>Status:</strong> <span style="color:' + (step.status === 'pass' ? 'var(--success)' : 'var(--error)') + '">' + step.status.toUpperCase() + '</span></div>';
+            if (step.status) html += '<div style="margin-bottom:10px"><strong>Status:</strong> <span style="color:' + (step.status === 'pass' ? 'var(--success)' : 'var(--error)') + '">' + esc(String(step.status).toUpperCase()) + '</span></div>';
             if (step.error) html += '<div style="color:var(--error);margin-bottom:10px">' + esc(step.error) + '</div>';
-            if (step.screenshot) html += '<div style="margin:10px 0"><img src="' + step.screenshot + '" style="max-width:100%;cursor:pointer;border:1px solid var(--border)" onclick="app.ui.showScreenshot(this.src)"></div>';
+            if (step.screenshot) html += '<div style="margin:10px 0"><img src="' + esc(step.screenshot) + '" style="max-width:100%;cursor:pointer;border:1px solid var(--border)" data-on-click="showScreenshot"></div>';
             html += '<h4>Response</h4>';
             html += '<div id="step-response-tree" style="max-height:300px;overflow:auto;"></div>';
             container.innerHTML = html;
+            wire(container);
             // Render response as collapsible JSON tree (read-only)
             if (step.lastResponse) {
                 app.json.render('step-response-tree', step.lastResponse, true);
@@ -1400,9 +1405,10 @@ const app = {
                 var imgData = d.data || d.image || d.png || null;
                 if (imgData) {
                     var html = '<div class="detail-section-header">Screenshot</div>';
-                    html += '<img src="' + imgData + '" style="max-width:100%;max-height:300px;object-fit:contain;border:1px solid var(--border);border-radius:4px;cursor:pointer" ';
-                    html += 'title="Click to enlarge" onclick="document.getElementById(\'screenshot-modal-img\').src=this.src;document.getElementById(\'screenshot-modal\').classList.add(\'active\')" />';
+                    html += '<img src="' + esc(imgData) + '" style="max-width:100%;max-height:300px;object-fit:contain;border:1px solid var(--border);border-radius:4px;cursor:pointer" ';
+                    html += 'title="Click to enlarge" data-on-click="showScreenshot" />';
                     section.innerHTML = html;
+                    wire(section);
                 } else {
                     section.innerHTML = '<div class="detail-section-header">Screenshot</div><div class="placeholder-text">No image data</div>';
                 }
@@ -1504,7 +1510,7 @@ const app = {
                     var displayValue = isOverridden ? overrides[name] : value;
                     html += '<div class="css-prop-row">';
                     html += '<span class="css-prop-name">' + esc(name) + '</span>';
-                    html += '<span class="css-prop-value' + (isOverridden ? ' overridden' : '') + '" title="Click to edit" onclick="app.handlers.editCssProp(' + nodeId + ', \'' + esc(name) + '\', this)">' + esc(displayValue) + '</span>';
+                    html += '<span class="css-prop-value' + (isOverridden ? ' overridden' : '') + '" title="Click to edit" data-on-click="editCssProp" data-node="' + esc(nodeId) + '" data-arg="' + esc(name) + '">' + esc(displayValue) + '</span>';
                     html += '</div>';
                 });
             }
@@ -1513,11 +1519,12 @@ const app = {
             // Add new override row
             html += '<div class="css-add-row">';
             html += '<input type="text" class="form-control" id="css-add-name" placeholder="property" style="width:40%;font-size:11px;padding:2px 4px;font-family:monospace;">';
-            html += '<input type="text" class="form-control" id="css-add-value" placeholder="value" style="flex:1;font-size:11px;padding:2px 4px;font-family:monospace;" onkeydown="if(event.key===\'Enter\') app.handlers.addCssOverride(' + nodeId + ')">';
-            html += '<span class="material-icons clickable" style="font-size:14px" onclick="app.handlers.addCssOverride(' + nodeId + ')" title="Add override">add</span>';
+            html += '<input type="text" class="form-control" id="css-add-value" placeholder="value" style="flex:1;font-size:11px;padding:2px 4px;font-family:monospace;" data-on-keydown="addCssOverrideOnEnter" data-node="' + esc(nodeId) + '">';
+            html += '<span class="material-icons clickable" style="font-size:14px" data-on-click="addCssOverride" data-node="' + esc(nodeId) + '" title="Add override">add</span>';
             html += '</div>';
 
             section.innerHTML = html;
+            wire(section);
         } catch(e) {
             section.innerHTML = '<div class="detail-section-header">CSS Properties</div><div class="placeholder-text" style="color:var(--error)">Failed to load</div>';
         }
@@ -1543,7 +1550,7 @@ const app = {
                 html += '<div class="detail-row"><span class="detail-key">clip_depth</span><span class="detail-value">' + (nodeItem.clip_depth || 0) + '</span></div>';
                 html += '<div class="detail-row"><span class="detail-key">scroll_depth</span><span class="detail-value">' + (nodeItem.scroll_depth || 0) + '</span></div>';
                 if (nodeItem.content_size) html += '<div class="detail-row"><span class="detail-key">content_size</span><span class="detail-value">' + round(nodeItem.content_size.width || 0) + ' × ' + round(nodeItem.content_size.height || 0) + '</span></div>';
-                if (nodeItem.scroll_id) html += '<div class="detail-row"><span class="detail-key">scroll_id</span><span class="detail-value">' + nodeItem.scroll_id + '</span></div>';
+                if (nodeItem.scroll_id) html += '<div class="detail-row"><span class="detail-key">scroll_id</span><span class="detail-value">' + esc(nodeItem.scroll_id) + '</span></div>';
             } else {
                 html += '<div class="placeholder-text" style="padding:4px 0">No display list entry for this node.</div>';
             }
@@ -1665,12 +1672,11 @@ const app = {
                 try {
                     var project = JSON.parse(e.target.result);
                     if (!confirm('Replace current project with imported data?')) return;
-                    if (project.tests) app.state.tests = project.tests;
+                    if (project.tests) app.state.tests = testsOfImport(project.tests);
                     if (project.cssOverrides) app.state.cssOverrides = project.cssOverrides;
                     if (project.snapshots) app.state.snapshots = project.snapshots;
                     // (these are not the ones that the open project folder has)
                     if (window.azProject) window.azProject.state.known = {};
-                    if (project.resolvedSymbols) app.state.resolvedSymbols = project.resolvedSymbols;
                     app.handlers.save();
                     app.ui.renderTestList();
                     app.ui.renderSnapshots();
@@ -1724,7 +1730,6 @@ const app = {
                 tests: cleanTests,
                 cssOverrides: app.state.cssOverrides,
                 snapshots: app.state.snapshots,
-                resolvedSymbols: app.state.resolvedSymbols,
                 apiUrl: app.config.apiUrl,
             };
             // Include live metadata if available
@@ -2108,7 +2113,7 @@ const app = {
             if (info.source_file) {
                 var shortFile = info.source_file.split('/').pop();
                 var lineStr = info.source_line ? ':' + info.source_line : '';
-                html += ' <a class="source-link" href="#" onclick="app.handlers.openSourceFile(\'' + esc(info.source_file) + '\', ' + (info.source_line || 0) + '); return false;" title="' + esc(info.source_file + lineStr) + '">' + esc(shortFile + lineStr) + '</a>';
+                html += ' <a class="source-link" href="#" data-on-click="openSourceFile" data-arg="' + esc(info.source_file) + '" data-line="' + (Number(info.source_line) || 0) + '" title="' + esc(info.source_file + lineStr) + '">' + esc(shortFile + lineStr) + '</a>';
                 if (info.approximate) {
                     html += ' <span style="color:var(--warning);font-size:9px" title="Location found by heuristic search">≈</span>';
                 }
@@ -2120,19 +2125,19 @@ const app = {
                 html += ' <span style="color:var(--warning);font-size:9px" title="' + esc(info.hint) + '">⚠</span>';
             }
             el.innerHTML = html;
+            wire(el);
             el.onclick = null;
             el.title = JSON.stringify(info, null, 2);
         },
 
         openSourceFile: async function(file, line) {
+            // The program opens only a source file that it named itself in this run (layout/src/e2e/reach.rs).
             try {
-                await app.api.post({ op: 'open_file', file: file, line: line || 0 });
+                var res = await app.api.post({ op: 'open_file', file: file, line: line || 0 });
+                if (res.status !== 'ok') throw new Error(res.message || res.status);
                 app.log('Opening ' + file + (line ? ':' + line : ''), 'info');
             } catch(e) {
-                // Fallback: try vscode:// URL
-                var url = 'vscode://file/' + file + (line ? ':' + line : '');
-                window.open(url, '_blank');
-                app.log('Opening via vscode:// URL', 'info');
+                app.log('Cannot open ' + file + ': ' + e.message, 'error');
             }
         },
 
@@ -2441,13 +2446,13 @@ const app = {
                 // Find original index for showComponentDetail
                 var origIdx = components.indexOf(c);
                 var lib = app.state.selectedLibrary || '';
-                html += '<div class="list-item" draggable="true" onclick="app.handlers.showComponentDetail(' + origIdx + ')"';
-                html += ' ondragstart="event.dataTransfer.setData(\'text/plain\', JSON.stringify({type:\'component\',library:\'' + esc(lib) + '\',component:\'' + esc(c.tag || '') + '\'}));event.dataTransfer.effectAllowed=\'copy\'"';
-                html += '>';
+                html += '<div class="list-item" draggable="true" data-on-click="showComponentDetail" data-on-dragstart="dragComponent" data-arg="' + origIdx + '"'
+                    + ' data-library="' + esc(lib) + '" data-component="' + esc(c.tag || '') + '">';
                 html += '<span style="font-weight:500">' + esc(c.display_name || c.tag) + '</span>';
                 html += '</div>';
             });
             container.innerHTML = html;
+            wire(container);
         },
 
         createLibrary: async function() {
@@ -4778,7 +4783,7 @@ const app = {
                     var alias = (step.params && step.params.alias) || '';
                     var snapshot = app.state.snapshots[alias];
                     if (!snapshot) throw new Error('Snapshot not found: ' + alias);
-                    res = await app.api.post({ op: 'set_app_state', state: snapshot });
+                    res = await app.api.post({ op: 'set_app_state', state: snapshot, asked_by: 'test' });
                 } else if (step.op.indexOf('assert_') === 0) {
                     // An assertion is no op of its own: the engine checks it as a test of one step
                     var checked = await app.api.postE2e({ name: step.op, steps: [Object.assign({ op: step.op }, step.params || {})] });
@@ -4786,7 +4791,9 @@ const app = {
                     if (!said) throw new Error(checked.message || 'The assertion was not checked');
                     res = { status: 'ok', data: { type: 'assertion', value: { passed: said.status === 'pass', message: said.error } } };
                 } else {
-                    res = await app.api.post({ op: step.op, ...step.params });
+                    // A test can be a stranger's: the mark is what keeps its step in the window (layout/src/e2e/reach.rs). The page itself
+                    // may open folders and write files, so the mark and the op stand last, over the params.
+                    res = await app.api.post({ ...step.params, op: step.op, asked_by: 'test' });
                 }
                 step.lastResponse = res;
                 step.duration_ms = Math.round(performance.now() - t0);
@@ -4907,7 +4914,125 @@ const app = {
  * HELPERS (global)
  * ================================================================ */
 function esc(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/**
+ * What a click, a key or a choice on an element does.
+ *
+ * The program sends this page with a policy (content-security-policy.txt) under which the browser runs the page's own files and no script
+ * that stands in the text of the page. A component of somebody else's project that is called `x'+fetch('/')+'` stays a name. So an element
+ * never holds code: it names one of these actions, `data-on-click="deleteStep" data-arg="3"`, and `wire` connects it.
+ *
+ * An action gets the element and the event.
+ */
+const ACTIONS = {
+    // the menus
+    importProject: function() { app.handlers.importProject(); },
+    importE2eTests: function() { app.handlers.importE2eTests(); },
+    importComponentLibrary: function() { app.handlers.importComponentLibrary(); },
+    exportProject: function() { app.handlers.exportProject(); },
+    exportE2eTests: function() { app.handlers.exportE2eTests(); },
+    handleProjectImport: function(el) { app.handlers.handleProjectImport(el); },
+    handleE2eImport: function(el) { app.handlers.handleE2eImport(el); },
+    handleComponentLibraryImport: function(el) { app.handlers.handleComponentLibraryImport(el); },
+    setMode: function(el) { app.mode.set(el.dataset.arg); },
+    // the views
+    switchView: function(el) { app.ui.switchView(el.dataset.arg); },
+    switchPanel: function(el) { app.ui.switchPanel(el.dataset.arg); },
+    togglePalette: function() { app.ui.togglePalette(); },
+    refreshSidebar: function() { app.handlers.refreshSidebar(); },
+    loadAppState: function() { app.handlers.loadAppState(); },
+    loadNodeDataset: function() { app.handlers.loadNodeDataset(); },
+    loadWindowState: function() { app.handlers.loadWindowState(); },
+    saveSnapshot: function() {
+        var alias = (prompt('Snapshot name:') || '').trim();
+        if (alias) app._saveSnapshot(alias);
+    },
+    // the picture of a step or a node
+    showScreenshot: function(el) { app.ui.showScreenshot(el.src); },
+    closeScreenshot: function() { document.getElementById('screenshot-modal').classList.remove('active'); },
+    stayOpen: function(el, event) { event.stopPropagation(); },
+    // tests
+    newTest: function() { app.handlers.newTest(); },
+    runTest: function() { app.runner.run(); },
+    pauseTest: function() { app.runner.pause(); },
+    stepTest: function() { app.runner.step(); },
+    resetTest: function() { app.runner.reset(); },
+    runServerSide: function() { app.runner.runServerSide(); },
+    runAllServerSide: function() { app.runner.runAllServerSide(); },
+    showAddStepInline: function() { app.ui.showAddStepInline(); },
+    addStepFromForm: function() { app.handlers.addStepFromForm(); },
+    updateStepParamsForm: function() { app.ui.updateStepParamsForm(); },
+    chooseVariant: function(el) {
+        document.getElementById('step-variant-selector').dataset.active = el.dataset.arg;
+        app.ui.updateStepParamsForm();
+    },
+    showStepDetails: function(el) { app.ui.showStepDetails(Number(el.dataset.arg)); },
+    toggleBreakpoint: function(el, event) { app.handlers.toggleBreakpoint(Number(el.dataset.arg), event); },
+    deleteStep: function(el, event) { app.handlers.deleteStep(Number(el.dataset.arg), event); },
+    // a node
+    resolvePtr: function(el) { app.handlers.resolvePtr(el); },
+    openSourceFile: function(el, event) {
+        event.preventDefault();
+        app.handlers.openSourceFile(el.dataset.arg, Number(el.dataset.line));
+    },
+    editCssProp: function(el) { app.handlers.editCssProp(Number(el.dataset.node), el.dataset.arg, el); },
+    addCssOverride: function(el) { app.handlers.addCssOverride(Number(el.dataset.node)); },
+    addCssOverrideOnEnter: function(el, event) {
+        if (event.key === 'Enter') app.handlers.addCssOverride(Number(el.dataset.node));
+    },
+    ctxInsertChild: function(el) { app.handlers.ctxInsertChild(el.dataset.arg); },
+    ctxCreateComponentFromSubtree: function() { app.handlers.ctxCreateComponentFromSubtree(); },
+    ctxDeleteNode: function() { app.handlers.ctxDeleteNode(); },
+    // components
+    onLibraryChange: function(el) { app.handlers.onLibraryChange(el.value); },
+    createLibrary: function() { app.handlers.createLibrary(); },
+    createComponent: function() { app.handlers.createComponent(); },
+    filterComponents: function(el) { app.handlers.filterComponents(el.value); },
+    showComponentDetail: function(el) { app.handlers.showComponentDetail(Number(el.dataset.arg)); },
+    dragComponent: function(el, event) {
+        event.dataTransfer.setData('text/plain', JSON.stringify({ type: 'component', library: el.dataset.library, component: el.dataset.component }));
+        event.dataTransfer.effectAllowed = 'copy';
+    },
+    // the terminal
+    terminalInput: function(el) { app.handlers.terminalInput(el); },
+    terminalKeydown: function(el, event) { app.handlers.terminalKeydown(event, el); },
+    terminalFocus: function(el) { if (el.value.startsWith('/')) app.handlers.terminalInput(el); },
+    terminalBlur: function() { setTimeout(function() { app._hideAutocomplete(); }, 200); },
+};
+
+const ACTION_EVENTS = ['click', 'change', 'input', 'keydown', 'focus', 'blur', 'dragstart'];
+
+/** Connects the elements below `root` that name an action. Call it after each `innerHTML` with such elements. */
+function wire(root) {
+    ACTION_EVENTS.forEach(function(event) {
+        root.querySelectorAll('[data-on-' + event + ']').forEach(function(el) {
+            var name = el.getAttribute('data-on-' + event);
+            if (!Object.prototype.hasOwnProperty.call(ACTIONS, name)) {
+                console.error('[dbg] no action is called ' + name);
+                return;
+            }
+            el['on' + event] = function(e) { ACTIONS[name](el, e); };
+        });
+    });
+}
+
+/** The tests of an exported project, each with only the fields that `exportProject` writes: the results of a run are of the run, not of the file. */
+function testsOfImport(tests) {
+    if (!Array.isArray(tests)) throw new Error('"tests" is not a list');
+    return tests.map(function(t) {
+        var one = {
+            id: Date.now() + Math.random(),
+            name: String((t && t.name) || 'Imported Test'),
+            steps: ((t && t.steps) || []).map(function(s) {
+                return { op: String(s.op), params: Object.assign({}, s.params), breakpoint: s.breakpoint === true };
+            }),
+        };
+        if (t && t.more && typeof t.more === 'object') one.more = t.more;
+        if (t && typeof t.path === 'string') one.path = t.path;
+        return one;
+    });
 }
 function round(n) {
     return Math.round(n * 10) / 10;
@@ -5014,6 +5139,7 @@ function _parseSlashCommand(input) {
     return payload;
 }
 
+wire(document);
 // The mode first, before the page is shown: a pinned mode must not flash
 // the desktop's.
 app.mode.init();
