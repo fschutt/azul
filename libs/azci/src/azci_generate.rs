@@ -417,7 +417,7 @@ fn joined(folder: &str, path: &str) -> Option<String> {
     for part in folder.split('/').chain(path.split('/')) {
         match part {
             "" | "." => {}
-            ".." => drop(parts.pop()?),
+            ".." => _ = parts.pop()?,
             part => parts.push(part),
         }
     }
