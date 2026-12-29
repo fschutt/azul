@@ -76,10 +76,23 @@ pub fn ymd_clamped(year: i32, month: u32, day: u32) -> NaiveDate {
 /// length: the step of a to-do that repeats monthly.
 #[must_use]
 pub fn add_months_clamped(date: NaiveDate, months: i32, day: u32) -> NaiveDate {
-    let index = date.year() * 12 + i32::try_from(date.month0()).unwrap_or(0) + months;
-    let year = index.div_euclid(12);
+    let index = i64::from(date.year()) * 12 + i64::from(date.month0()) + i64::from(months);
+    let year = i32::try_from(index.div_euclid(12)).unwrap_or(i32::MAX);
     let month = u32::try_from(index.rem_euclid(12)).unwrap_or(0) + 1;
     ymd_clamped(year, month, day)
+}
+
+/// `date` when it is in the years 1 to 9999, else `None`: the years that a file can name (`2026-10-02`) and that dates are reckoned
+/// with. chrono reads and holds many more, and stops the program when a sum leaves its range.
+#[must_use]
+pub fn in_the_calendar(date: NaiveDate) -> Option<NaiveDate> {
+    (1..=9999).contains(&date.year()).then_some(date)
+}
+
+/// `days` days after `date`; `None` outside the years 1 to 9999.
+#[must_use]
+pub fn days_after(date: NaiveDate, days: i64) -> Option<NaiveDate> {
+    date.checked_add_signed(Duration::try_days(days)?).and_then(in_the_calendar)
 }
 
 /// The `(year, month)` `months` months after `(year, month)` (negative: before); `None` outside
