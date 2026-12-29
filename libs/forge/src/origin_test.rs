@@ -4,73 +4,74 @@ use super::*;
 
 const CONFIG: &str = "[core]\n\trepositoryformatversion = 0\n[remote \"upstream\"]\n\turl = https://github.com/up/stream.git\n\tfetch = +refs/heads/*:refs/remotes/upstream/*\n[remote \"origin\"]\n\turl = git@github.com:acme/widgets.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n";
 
-#[test]
-fn the_url_of_origin_is_read_from_a_config() {
-    assert_eq!(url_in(CONFIG).as_deref(), Some("git@github.com:acme/widgets.git"), "origin, though upstream comes first");
+/// A git folder without commits, with these settings.
+fn git_dir(at: &Path, config: &str) {
+    for folder in ["objects", "refs"] {
+        std::fs::create_dir_all(at.join(folder)).expect("a folder");
+    }
+    std::fs::write(at.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    std::fs::write(at.join("config"), config).expect("config");
 }
 
-#[test]
-fn the_remote_comes_with_its_name_for_a_fetch() {
-    assert_eq!(
-        remote_in(CONFIG),
-        Some((String::from("origin"), String::from("git@github.com:acme/widgets.git")))
-    );
-    let config = "[remote \"fork\"]\n\turl = https://example.org/me/repo\n";
-    assert_eq!(remote_in(config), Some((String::from("fork"), String::from("https://example.org/me/repo"))));
-    assert_eq!(remote_in("[core]\n\tbare = false\n"), None);
-}
-
-#[test]
-fn a_config_without_origin_gives_the_first_remote() {
-    let config = "[remote \"fork\"]\n\turl = https://example.org/me/repo\n[remote \"other\"]\n\turl = https://example.org/x/y\n";
-    assert_eq!(url_in(config).as_deref(), Some("https://example.org/me/repo"));
-}
-
-#[test]
-fn a_config_with_no_remote_or_no_url_gives_none() {
-    assert_eq!(url_in("[core]\n\tbare = false\n"), None);
-    assert_eq!(url_in("[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"), None);
-    assert_eq!(url_in("[remote \"origin\"]\n\turl =\n"), None, "an empty url is none");
-    assert_eq!(url_in(""), None);
-}
-
-#[test]
-fn comments_quotes_and_other_sections_with_a_url_key_are_read_right() {
-    let config = "# a comment\n[submodule \"lib\"]\n\turl = https://example.org/not/this\n[REMOTE \"origin\"]\n\t; another\n\tURL = \"https://example.org/acme/app.git\" # trailing\n";
-    assert_eq!(url_in(config).as_deref(), Some("https://example.org/acme/app.git"));
+/// The path without links on the way: a Mac has its folder for temporary files behind one.
+fn real(at: &Path) -> PathBuf {
+    std::fs::canonicalize(at).expect("the folder is there")
 }
 
 #[test]
 fn a_folder_inside_a_repository_finds_the_remote_of_the_repository() {
     let dir = Room::new("nested");
-    std::fs::create_dir_all(dir.join(".git")).expect("git dir");
+    git_dir(&dir.join(".git"), CONFIG);
     std::fs::create_dir_all(dir.join("src/deep")).expect("folders");
-    std::fs::write(dir.join(".git/config"), CONFIG).expect("config");
     let repo = find_repo(&dir.join("src/deep")).expect("a repository");
-    assert_eq!(repo.root, dir.path());
-    assert_eq!(repo.git_dir, dir.join(".git"));
+    assert_eq!(repo.root, real(dir.path()));
+    assert_eq!(repo.git_dir, real(&dir.join(".git")));
+    // `origin`, though `upstream` comes first
     assert_eq!(remote_url(&dir.join("src/deep")).as_deref(), Some("git@github.com:acme/widgets.git"));
+    assert_eq!(remote_of(&dir), Some((String::from("origin"), String::from("git@github.com:acme/widgets.git"))));
+}
+
+#[test]
+fn a_repository_without_origin_gives_the_first_remote_with_an_address() {
+    let dir = Room::new("fork");
+    for (config, url) in [
+        ("[remote \"none\"]\n\turl =\n[remote \"fork\"]\n\turl = https://example.org/me/repo\n[remote \"other\"]\n\turl = https://example.org/x/y\n", Some("https://example.org/me/repo")),
+        ("# a comment\n[submodule \"lib\"]\n\turl = https://example.org/not/this\n[REMOTE \"origin\"]\n\t; another\n\tURL = \"https://example.org/acme/app.git\" # trailing\n", Some("https://example.org/acme/app.git")),
+        ("[core]\n\tbare = false\n", None),
+        ("[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n", None),
+        ("", None),
+    ] {
+        git_dir(&dir.join(".git"), config);
+        assert_eq!(remote_url(&dir).as_deref(), url, "{config}");
+    }
 }
 
 #[test]
 fn a_folder_with_no_git_directory_is_not_the_root_of_a_repository() {
     // A parent of the temp folder may be a repository (a developer's home); the folder itself is not the root.
     let dir = Room::new("none");
-    assert!(find_repo(&dir).is_none_or(|repo| repo.root != dir.path()));
+    assert!(find_repo(&dir).is_none_or(|repo| repo.root != real(dir.path())));
 }
 
 #[test]
 fn a_worktree_reads_the_config_of_the_main_repository() {
     let dir = Room::new("worktree");
     let main = dir.join("main");
-    std::fs::create_dir_all(main.join(".git/worktrees/wt")).expect("main git dir");
-    std::fs::write(main.join(".git/config"), CONFIG).expect("config");
-    std::fs::write(main.join(".git/worktrees/wt/commondir"), "../..\n").expect("commondir");
+    git_dir(&main.join(".git"), CONFIG);
+    let record = main.join(".git/worktrees/wt");
+    std::fs::create_dir_all(&record).expect("the record of the worktree");
     let tree = dir.join("wt");
     std::fs::create_dir_all(&tree).expect("worktree");
-    std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/wt").display())).expect(".git file");
+    for (file, text) in [
+        (record.join("HEAD"), String::from("ref: refs/heads/main\n")),
+        (record.join("commondir"), String::from("../..\n")),
+        (record.join("gitdir"), format!("{}\n", tree.join(".git").display())),
+        (tree.join(".git"), format!("gitdir: {}\n", record.display())),
+    ] {
+        std::fs::write(file, text).expect("a file of git");
+    }
     let repo = find_repo(&tree).expect("a repository");
-    assert_eq!(repo.root, tree, "the working tree is the worktree's folder");
+    assert_eq!(repo.root, real(&tree), "the working tree is the worktree's folder");
     assert_eq!(remote_url(&tree).as_deref(), Some("git@github.com:acme/widgets.git"));
 }
 

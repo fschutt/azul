@@ -344,14 +344,18 @@ impl AccountsJob {
                             if view.dry.is_none() {
                                 view.check(reach.provider.as_mut(), now_ms);
                             }
-                            let mut store =
-                                ShardStore::new(GitRepo::new(&folder, Arc::clone(spawner)));
-                            view.run_copy(
-                                reach.provider.as_mut(),
-                                &mut store,
-                                &CryptoHasher,
-                                now_ms,
-                            );
+                            match GitRepo::open(&folder, Arc::clone(spawner)) {
+                                Ok(copy) => view.run_copy(
+                                    reach.provider.as_mut(),
+                                    &mut ShardStore::new(copy),
+                                    &CryptoHasher,
+                                    now_ms,
+                                ),
+                                Err(error) => {
+                                    view.step = MigrateStep::Copy;
+                                    view.error = Some(ForgeError::Store(error.to_string()));
+                                }
+                            }
                         }
                     }
                 } else {

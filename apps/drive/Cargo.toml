@@ -41,13 +41,10 @@ azlin-search = { path = "../../libs/search" }
 # A drive's full-text index (tantivy) for the search box's contents: the text of plain files,
 # office documents, mail and - through azul's reader - PDFs, asked before the files are read.
 azlin-search-index = { path = "../../libs/search-index" }
-# The git awareness of a folder on this computer (the address row's branch chip, the quick
-# switcher's branches, the check before a switch): gitoxide, pure Rust, the version azctl uses.
-# SHA-1 repositories, and `status` for the uncommitted changes (it brings the index, the folder
-# walk with the ignore rules and the tree diff). It never runs a git program and never talks to
-# a remote; the switch itself runs `git switch` in the command bar. Pinned exactly: gix may break its API in any 0.x release and moves
-# its gix-* crates together, so the set changes in one edit.
-gix = { version = "=0.91.0", default-features = false, features = ["sha1", "status"] }
+# The git awareness of a folder on this computer (the address row's branch chip, the quick switcher's branches, the check before a switch). The folder
+# can come from somebody else: this crate starts no program that it names, and never talks to a remote. The switch itself runs `git switch` in the
+# command bar.
+azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["changes"] }
 # The repository's page: the forge's views of the open folder's remote (azlin-forge-ui's place) over the accounts, the
 # keyring and the doors of azlin-forge. The words of the views are azlin-forge-ui's own, joined to AzDrive's (l10n.rs).
 azlin-forge = { path = "../../libs/forge" }
@@ -94,6 +91,8 @@ azlin-cloud-kit = { path = "../../libs/cloud-kit", features = ["testing"] }
 # shipped AzDrive takes them from the provider table alone (azul_appkit::anchors).
 azlin-appkit = { path = "../../libs/appkit", features = ["azul", "test-hooks"] }
 azlin-page-approval = { path = "../../libs/page-approval", features = ["testing"] }
+# Folders whose settings name a program (`hostile`): a look at them must start none.
+azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["changes", "testing"] }
 
 [features]
 # Add drive > Connect data source offers OpenDAL's services and the databases (tables as

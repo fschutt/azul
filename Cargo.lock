@@ -1580,6 +1580,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-bridge",
  "azlin-cloud-kit",
+ "azlin-foreign-folder",
  "azlin-forge",
  "azlin-forge-ui",
  "azlin-importer",
@@ -1596,7 +1597,6 @@ dependencies = [
  "azul-dll",
  "chrono",
  "ctor",
- "gix",
  "serde",
  "serde_json",
  "zeroize",
@@ -1787,6 +1787,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-crypto",
+ "azlin-foreign-folder",
  "azlin-run-program",
  "azlin-storage",
  "azlin-storage-azul",

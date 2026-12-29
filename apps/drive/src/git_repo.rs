@@ -1,51 +1,26 @@
-//! The git side of a folder on this computer, read through gix (gitoxide, pure Rust): which
-//! repository holds it, the branch it is on (or the commit of a detached HEAD), whether its work
-//! tree has uncommitted changes, how far the branch is ahead of and behind its upstream, the
-//! local branches for the quick switcher, and whether a switch to another branch would keep the
-//! changes or lose them. No azul types and no git program: `ui_git` runs these on a worker
-//! thread and the address row shows the answer.
+//! The git side of a folder on this computer: which repository holds it, the branch it is on (or
+//! the commit of a detached HEAD), whether its work tree has uncommitted changes, how far the
+//! branch is ahead of and behind its upstream, the local branches for the quick switcher, and
+//! whether a switch to another branch would keep the changes or lose them. No azul types:
+//! `ui_git` runs these on a worker thread and the address row shows the answer.
 //!
-//! Nothing here writes to a repository. gix's status could refresh the index's file times; its
-//! changes are never written back, so a look never wakes a watcher of `.git`.
+//! The folder can come from somebody else, by a shared drive for example, and its git settings
+//! can name programs. `azlin-foreign-folder` reads the repository and starts none of them. It
+//! writes only in a folder of its own, so a look never wakes a watcher of `.git`.
 //!
-//! A huge repository stays cheap ([`Limits`]): past `max_index_entries` tracked files the
-//! change scan is skipped, a scan that runs past `deadline` is stopped (gix checks an interrupt
-//! flag a watchdog sets), and the ahead / behind walks stop after `walk_cap` commits. What could
-//! not be told is said ([`Changes::Unknown`]), never guessed.
+//! A huge repository stays cheap ([`Limits`]): with more tracked files than the limit the change
+//! scan is not run, a scan that takes too long is stopped, and the ahead / behind counts end at a
+//! limit. What could not be told is said ([`Changes::Unknown`]) and not guessed.
 
 use std::{
-    collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
     time::{Duration, SystemTime},
 };
 
-/// How much a look at a repository may cost.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
-    /// Tracked files (index entries) past which the change scan is not run.
-    pub max_index_entries: usize,
-    /// How long the change scan may run; zero stops it before it starts (the tests).
-    pub deadline: Duration,
-    /// The changed paths kept for the check before a switch; past it the check cannot tell.
-    pub max_paths: usize,
-    /// The commits each ahead / behind walk counts at most.
-    pub walk_cap: usize,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Limits {
-            max_index_entries: 150_000,
-            deadline: Duration::from_secs(3),
-            max_paths: 20_000,
-            walk_cap: 1_000,
-        }
-    }
-}
+use azlin_foreign_folder::{
+    changes::{self, Apart, Limits, New, NotKnown, Renames},
+    Head, Kind, NoPlace, Repository,
+};
 
 /// How often a quick repository is looked at again where no cheap watcher of its work tree
 /// exists (`ui_git`: every system but macOS).
@@ -61,41 +36,8 @@ pub fn poll_due(took: Duration, since: Duration) -> bool {
     took < POLL_MAX_LOOK && since >= POLL_EVERY
 }
 
-/// The hex digits a detached HEAD's commit is shown with (git's default short id).
-pub const SHORT_ID: usize = 7;
-
-/// What HEAD names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Head {
-    /// A branch with commits (its short name: `main`, `feature/login`).
-    Branch(String),
-    /// A branch without a commit yet (a new repository).
-    Unborn(String),
-    /// A commit and no branch: its short id.
-    Detached(String),
-}
-
-impl Head {
-    /// The branch, unless HEAD is detached.
-    #[must_use]
-    pub fn branch(&self) -> Option<&str> {
-        match self {
-            Head::Branch(name) | Head::Unborn(name) => Some(name),
-            Head::Detached(_) => None,
-        }
-    }
-}
-
-/// Why the uncommitted changes are not known.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unknown {
-    /// More tracked files than [`Limits::max_index_entries`]: the scan was not run.
-    TooBig,
-    /// The scan ran past [`Limits::deadline`] and was stopped.
-    TimedOut,
-    /// gix could not read the index or the work tree; its words.
-    Failed(String),
-}
+/// The signs of a commit that the chip shows (as many as git shows).
+const SHORT_ID: usize = 7;
 
 /// The uncommitted changes of a work tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,18 +50,7 @@ pub enum Changes {
     /// files or folders are new to git (a new folder counts once).
     Dirty { changed: usize, untracked: usize },
     /// Not looked at, or the look did not finish.
-    Unknown(Unknown),
-}
-
-/// How far the branch is from its upstream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AheadBehind {
-    /// Commits of the branch the upstream does not have.
-    pub ahead: usize,
-    /// Commits of the upstream the branch does not have.
-    pub behind: usize,
-    /// A walk stopped at [`Limits::walk_cap`]: the counts are "at least".
-    pub capped: bool,
+    Unknown(NotKnown),
 }
 
 /// What the address row's branch chip says about the repository holding a folder.
@@ -138,7 +69,7 @@ pub struct RepoInfo {
     /// The upstream's short name (`origin/main`), when the branch has one.
     pub upstream: Option<String>,
     /// Ahead / behind the upstream; `None` without one (or when its commit is missing).
-    pub ahead_behind: Option<AheadBehind>,
+    pub ahead_behind: Option<Apart>,
 }
 
 impl RepoInfo {
@@ -189,252 +120,52 @@ pub fn stamp(files: &[PathBuf]) -> Stamp {
     )
 }
 
-/// Whether `dir` itself looks like a git folder: what a bare repository is.
-fn is_git_dir(dir: &Path) -> bool {
-    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
-}
-
-/// The nearest of `dir` and its parents a repository holds: one with a `.git` (a folder, or the
-/// file of a linked worktree or a submodule), or a git folder itself (a bare repository). Cheap
-/// (a few `stat`s per level): most folders are in no repository, and gix is not asked about
-/// them at all.
-#[must_use]
-pub fn holder_of(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
-        .find(|level| level.join(".git").exists() || is_git_dir(level))
-        .map(Path::to_path_buf)
-}
-
-/// The repository holding `dir`, as the chip shows it; `None` when no repository holds it.
+/// The repository holding `dir`, as the chip shows it; `None` when no repository holds it. A folder
+/// without `.git` that holds the files of a repository itself is none: its settings would count for
+/// whoever opens it.
 ///
 /// # Errors
-/// A repository is there but gix cannot read it (a damaged HEAD, an unknown format): its words.
+/// A repository is there and it is not read: a damaged HEAD, a link in the place of a folder, a
+/// `.git` file that names the repository of somebody else.
 pub fn probe(dir: &Path, limits: &Limits) -> Result<Option<RepoInfo>, String> {
-    if holder_of(dir).is_none() {
-        return Ok(None);
-    }
-    let repo = gix::discover(dir).map_err(|e| e.to_string())?;
-    let head = head_of(&repo)?;
-    let work_dir = repo.workdir().map(Path::to_path_buf);
-    let changes = if work_dir.is_none() {
-        Changes::NoWorkTree
-    } else {
-        match scan(&repo, limits) {
-            Ok(found) if found.is_empty() => Changes::Clean,
-            Ok(found) => Changes::Dirty {
-                changed: found.changed,
-                untracked: found.untracked,
-            },
-            Err(why) => Changes::Unknown(why),
-        }
+    let repository = match Repository::around(dir) {
+        Ok(found) => found,
+        Err(NoPlace::None(_)) => return Ok(None),
+        Err(why) => return Err(why.to_string()),
     };
-    let (upstream, ahead_behind) = match &head {
-        Head::Branch(_) => upstream_of(&repo, limits.walk_cap),
-        Head::Unborn(_) | Head::Detached(_) => (None, None),
+    let changes = match scan(&repository, limits) {
+        Ok(found) if found.known == 0 && found.new == 0 => Changes::Clean,
+        Ok(found) => Changes::Dirty {
+            changed: found.known,
+            untracked: found.new,
+        },
+        Err(NotKnown::NoFiles) => Changes::NoWorkTree,
+        Err(why) => Changes::Unknown(why),
     };
+    let (upstream, ahead_behind) = match (&repository.head, repository.upstream()) {
+        (Head::Branch { commit, .. }, Some((upstream, theirs))) => (
+            Some(upstream),
+            theirs.and_then(|theirs| repository.apart(commit, theirs, limits).ok()),
+        ),
+        _ => (None, None),
+    };
+    let place = &repository.place;
     Ok(Some(RepoInfo {
-        head,
-        work_dir,
-        git_dir: repo.git_dir().to_path_buf(),
-        common_dir: repo.common_dir().to_path_buf(),
-        linked_worktree: matches!(repo.kind(), gix::repository::Kind::LinkedWorkTree),
+        head: repository.head.clone(),
+        work_dir: place.top.clone(),
+        git_dir: place.folder.clone(),
+        common_dir: place.common.clone(),
+        linked_worktree: place.kind == Kind::Worktree,
         changes,
         upstream,
         ahead_behind,
     }))
 }
 
-/// HEAD of `repo` as the chip names it.
-fn head_of(repo: &gix::Repository) -> Result<Head, String> {
-    // gix 0.91 keeps the kind of a `Head` private. The owned snapshot has public variants and borrows nothing.
-    let head = repo.head().map_err(|e| e.to_string())?.detach_repo();
-    Ok(match &head {
-        gix::HeadOwned::Symbolic(reference) => Head::Branch(reference.name.shorten().to_string()),
-        gix::HeadOwned::Unborn(name) => Head::Unborn(name.shorten().to_string()),
-        gix::HeadOwned::Detached { target, peeled } => {
-            Head::Detached(short_id((*peeled).unwrap_or(*target)))
-        }
-    })
-}
-
-/// A commit's short id (`a1b2c3d`).
-fn short_id(id: gix::ObjectId) -> String {
-    id.to_hex_with_len(SHORT_ID).to_string()
-}
-
-/// What a change scan found.
-#[derive(Debug, Default)]
-struct Found {
-    /// Tracked files that differ from the last commit, in the index or in the work tree.
-    changed: usize,
-    /// Files and folders git does not track (not ignored).
-    untracked: usize,
-    /// Their paths (relative to the work tree, `/`-separated), up to [`Limits::max_paths`].
-    tracked_paths: BTreeSet<String>,
-    untracked_paths: BTreeSet<String>,
-    /// More paths changed than were kept.
-    truncated: bool,
-}
-
-impl Found {
-    fn is_empty(&self) -> bool {
-        self.changed == 0 && self.untracked == 0
-    }
-}
-
-/// Sets `flag` when `after` has passed, unless dropped first: the deadline of a change scan.
-/// Dropping it hangs up its channel, which ends the watchdog thread at once.
-struct Deadline {
-    _hang_up: Option<mpsc::Sender<()>>,
-}
-
-impl Deadline {
-    fn start(after: Duration, flag: Arc<AtomicBool>) -> Deadline {
-        if after.is_zero() {
-            flag.store(true, Ordering::Release);
-            return Deadline { _hang_up: None };
-        }
-        let (hang_up, wait) = mpsc::channel::<()>();
-        let spawned = std::thread::Builder::new()
-            .name(String::from("git-scan-deadline"))
-            .spawn(move || {
-                if let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(after) {
-                    flag.store(true, Ordering::Release);
-                }
-            });
-        // Without a watchdog the scan has no deadline; the size cap still holds.
-        Deadline {
-            _hang_up: spawned.ok().map(|_| hang_up),
-        }
-    }
-}
-
-/// The uncommitted changes of `repo`'s work tree within `limits`: the index against HEAD's tree
-/// (staged) and the work tree against the index (edited, deleted, new), the ignore rules
-/// applied, new folders collapsed to one entry as `git status` shows them.
-fn scan(repo: &gix::Repository, limits: &Limits) -> Result<Found, Unknown> {
-    let entries = repo
-        .index_or_empty()
-        .map_err(|e| Unknown::Failed(e.to_string()))?
-        .entries()
-        .len();
-    if entries > limits.max_index_entries {
-        return Err(Unknown::TooBig);
-    }
-    let interrupt = Arc::new(AtomicBool::new(false));
-    let _deadline = Deadline::start(limits.deadline, interrupt.clone());
-    if interrupt.load(Ordering::Acquire) {
-        return Err(Unknown::TimedOut);
-    }
-    let iter = repo
-        .status(gix::progress::Discard)
-        .map_err(|e| Unknown::Failed(e.to_string()))?
-        .untracked_files(gix::status::UntrackedFiles::Collapsed)
-        .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
-        .should_interrupt_owned(interrupt.clone())
-        .into_iter(Vec::<gix::bstr::BString>::new());
-    let iter = match iter {
-        Ok(iter) => iter,
-        Err(_) if interrupt.load(Ordering::Acquire) => return Err(Unknown::TimedOut),
-        Err(e) => return Err(Unknown::Failed(e.to_string())),
-    };
-    let mut found = Found::default();
-    let mut tracked_seen: BTreeSet<String> = BTreeSet::new();
-    for item in iter {
-        let item = match item {
-            Ok(item) => item,
-            Err(_) if interrupt.load(Ordering::Acquire) => return Err(Unknown::TimedOut),
-            Err(e) => return Err(Unknown::Failed(e.to_string())),
-        };
-        let untracked = match &item {
-            gix::status::Item::IndexWorktree(change) => match change.summary() {
-                // A stat-only difference (a file touched, its content the same): no change.
-                None => continue,
-                Some(gix::status::index_worktree::iter::Summary::Added) => true,
-                Some(_) => false,
-            },
-            gix::status::Item::TreeIndex(_) => false,
-        };
-        let path = item.location().to_string();
-        if untracked {
-            found.untracked += 1;
-            keep_path(&mut found.untracked_paths, &mut found.truncated, path, limits);
-        } else if tracked_seen.insert(path.clone()) {
-            // A file both staged and edited again is one changed file.
-            found.changed += 1;
-            keep_path(&mut found.tracked_paths, &mut found.truncated, path, limits);
-        }
-    }
-    if interrupt.load(Ordering::Acquire) {
-        return Err(Unknown::TimedOut);
-    }
-    Ok(found)
-}
-
-fn keep_path(paths: &mut BTreeSet<String>, truncated: &mut bool, path: String, limits: &Limits) {
-    if paths.len() < limits.max_paths {
-        paths.insert(path);
-    } else {
-        *truncated = true;
-    }
-}
-
-/// The upstream of HEAD's branch (its short name) and how far the branch is from it.
-fn upstream_of(repo: &gix::Repository, cap: usize) -> (Option<String>, Option<AheadBehind>) {
-    let Ok(Some(branch)) = repo.head_name() else {
-        return (None, None);
-    };
-    let Some(Ok(upstream)) =
-        repo.branch_remote_tracking_ref_name(branch.as_ref(), gix::remote::Direction::Fetch)
-    else {
-        return (None, None);
-    };
-    let short = upstream.shorten().to_string();
-    let full = upstream.as_bstr().to_string();
-    let theirs = repo
-        .try_find_reference(full.as_str())
-        .ok()
-        .flatten()
-        .and_then(|mut reference| reference.peel_to_id().ok())
-        .map(|id| id.detach());
-    let ours = repo.head_id().ok().map(|id| id.detach());
-    let (Some(ours), Some(theirs)) = (ours, theirs) else {
-        return (Some(short), None);
-    };
-    let ahead = count_between(repo, ours, theirs, cap);
-    let behind = count_between(repo, theirs, ours, cap);
-    let counts = match (ahead, behind) {
-        (Some((ahead, a_capped)), Some((behind, b_capped))) => Some(AheadBehind {
-            ahead,
-            behind,
-            capped: a_capped || b_capped,
-        }),
-        _ => None,
-    };
-    (Some(short), counts)
-}
-
-/// The commits reachable from `from` but not from `without` (`git rev-list --count
-/// without..from`), at most `cap`: the count, and whether the cap stopped it.
-fn count_between(
-    repo: &gix::Repository,
-    from: gix::ObjectId,
-    without: gix::ObjectId,
-    cap: usize,
-) -> Option<(usize, bool)> {
-    if from == without {
-        return Some((0, false));
-    }
-    let walk = repo.rev_walk([from]).with_hidden([without]).all().ok()?;
-    let mut count = 0;
-    for info in walk {
-        info.ok()?;
-        count += 1;
-        if count >= cap {
-            return Some((cap, true));
-        }
-    }
-    Some((count, false))
+/// The uncommitted changes, as the chip and the check before a switch count them: a new folder is
+/// one entry, and a file with a new name is one that went and one that came.
+fn scan(repository: &Repository, limits: &Limits) -> Result<changes::Changes, NotKnown> {
+    repository.changes(limits, New::ByFolder, Renames::AsTwo)
 }
 
 /// A local branch for the quick switcher.
@@ -453,37 +184,26 @@ pub struct Branch {
 /// branch is listed as the current one.
 ///
 /// # Errors
-/// No repository holds `dir`, or gix cannot read its refs.
+/// No repository holds `dir`, or it is not read.
 pub fn branches(dir: &Path) -> Result<Vec<Branch>, String> {
-    let repo = gix::discover(dir).map_err(|e| e.to_string())?;
-    let current = head_of(&repo)?.branch().map(str::to_string);
-    let platform = repo.references().map_err(|e| e.to_string())?;
-    let mut list = Vec::new();
-    for reference in platform.local_branches().map_err(|e| e.to_string())? {
-        // A ref that cannot be read is left out, not the whole list.
-        let Ok(mut reference) = reference else {
-            continue;
-        };
-        let name = reference.name().shorten().to_string();
-        let tip_time = reference
-            .peel_to_commit()
-            .ok()
-            .and_then(|commit| commit.time().ok())
-            .map_or(0, |time| time.seconds);
+    let repository = Repository::around(dir).map_err(|e| e.to_string())?;
+    let current = repository.head.branch();
+    let mut list: Vec<Branch> = repository
+        .tips(&Limits::default())
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|tip| Branch {
+            current: current == Some(tip.name.as_str()),
+            name: tip.name,
+            tip_time: tip.time,
+        })
+        .collect();
+    if let Head::Unborn(name) = &repository.head {
         list.push(Branch {
-            current: current.as_deref() == Some(name.as_str()),
-            name,
-            tip_time,
+            name: name.clone(),
+            tip_time: 0,
+            current: true,
         });
-    }
-    if let Some(current) = current {
-        if !list.iter().any(|b| b.name == current) {
-            list.push(Branch {
-                name: current,
-                tip_time: 0,
-                current: true,
-            });
-        }
     }
     sort_branches(&mut list);
     Ok(list)
@@ -508,6 +228,12 @@ pub fn filter_branches<'a>(list: &'a [Branch], query: &str) -> Vec<&'a Branch> {
         .collect()
 }
 
+/// The first signs of a commit (`a1b2c3d`).
+#[must_use]
+pub fn short_id(commit: &str) -> String {
+    commit.chars().take(SHORT_ID).collect()
+}
+
 /// What a switch to another branch would do with the work tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchPlan {
@@ -526,7 +252,7 @@ pub enum SwitchPlan {
     /// overwrite): git refuses. The first files, and how many more.
     Blocked { files: Vec<String>, more: usize },
     /// The changes could not be checked (size cap, deadline, too many paths, an error).
-    Unknown(Unknown),
+    Unknown(NotKnown),
 }
 
 /// Files a blocked switch names; the rest are counted.
@@ -539,54 +265,43 @@ const BLOCKED_SHOWN: usize = 8;
 /// equals the branch's version), this says Blocked - it never promises a switch git refuses.
 ///
 /// # Errors
-/// No repository holds `dir`, or gix cannot read it.
+/// No repository holds `dir`, or it is not read.
 pub fn plan_switch(dir: &Path, target: &str, limits: &Limits) -> Result<SwitchPlan, String> {
-    let repo = gix::discover(dir).map_err(|e| e.to_string())?;
-    if head_of(&repo)?.branch() == Some(target) {
+    let repository = Repository::around(dir).map_err(|e| e.to_string())?;
+    if repository.head.branch() == Some(target) {
         return Ok(SwitchPlan::Current);
     }
-    let full = format!("refs/heads/{target}");
-    let Some(mut reference) = repo
-        .try_find_reference(full.as_str())
-        .map_err(|e| e.to_string())?
-    else {
+    let Some(theirs) = repository.branch(target) else {
         return Ok(SwitchPlan::NoSuchBranch);
     };
-    if repo.workdir().is_none() {
-        return Ok(SwitchPlan::NoWorkTree);
-    }
-    let found = match scan(&repo, limits) {
+    let found = match scan(&repository, limits) {
         Ok(found) => found,
+        Err(NotKnown::NoFiles) => return Ok(SwitchPlan::NoWorkTree),
         Err(why) => return Ok(SwitchPlan::Unknown(why)),
     };
-    if found.is_empty() {
+    if found.list.is_empty() {
         return Ok(SwitchPlan::Clean);
     }
-    if found.truncated {
-        return Ok(SwitchPlan::Unknown(Unknown::TooBig));
+    if found.more > 0 {
+        return Ok(SwitchPlan::Unknown(NotKnown::TooManyFiles(found.list.len() + found.more)));
     }
-    let theirs = reference.peel_to_tree().map_err(|e| e.to_string())?;
-    // A branch without commits has the empty tree.
-    let ours = repo.head_tree().ok();
-    let differ = repo
-        .diff_tree_to_tree(ours.as_ref(), &theirs, gix::diff::Options::default())
-        .map_err(|e| e.to_string())?;
-    let mut differing: BTreeSet<String> = BTreeSet::new();
-    for change in &differ {
-        differing.insert(change.location().to_string());
-        differing.insert(change.source_location().to_string());
-    }
-    let blocked: Vec<String> = found
-        .tracked_paths
-        .iter()
-        .chain(found.untracked_paths.iter())
+    // A branch without commits has no files.
+    let differing = match repository.differing(repository.head.commit(), theirs, limits) {
+        Ok(differing) => differing,
+        Err(why) => return Ok(SwitchPlan::Unknown(why)),
+    };
+    let mut blocked: Vec<String> = found
+        .list
+        .into_iter()
+        .map(|change| change.path)
         .filter(|path| differing.iter().any(|other| paths_overlap(path, other)))
-        .cloned()
         .collect();
+    // A file that was staged and then edited again is in the list twice, one after the other.
+    blocked.dedup();
     if blocked.is_empty() {
         return Ok(SwitchPlan::Carry {
-            changed: found.changed,
-            untracked: found.untracked,
+            changed: found.known,
+            untracked: found.new,
         });
     }
     let more = blocked.len().saturating_sub(BLOCKED_SHOWN);
@@ -626,8 +341,8 @@ pub struct ChipText {
 #[must_use]
 pub fn chip_text(info: &RepoInfo) -> ChipText {
     let (name, detached) = match &info.head {
-        Head::Branch(name) | Head::Unborn(name) => (name.clone(), false),
-        Head::Detached(id) => (id.clone(), true),
+        Head::Branch { name, .. } | Head::Unborn(name) => (name.clone(), false),
+        Head::Commit(commit) => (short_id(commit), true),
     };
     let counts = match info.ahead_behind {
         Some(ab) if ab.ahead > 0 || ab.behind > 0 => {

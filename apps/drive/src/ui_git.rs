@@ -42,6 +42,10 @@ use azul::{
         TextInputState, TextInputValid,
     },
 };
+use azlin_foreign_folder::{
+    changes::{Apart, Limits, NotKnown},
+    Head,
+};
 use azul_appkit::l10n::{label, t, t_args, Arg, Text};
 use azul_forge::{
     cli::ProcessSpawner,
@@ -52,8 +56,7 @@ use azul_forge::{
 
 use crate::{
     git_repo::{
-        self, chip_text, filter_branches, AheadBehind, Branch, Changes, Head, Limits, RepoInfo,
-        Stamp, SwitchPlan, Unknown,
+        self, chip_text, filter_branches, short_id, Branch, Changes, RepoInfo, Stamp, SwitchPlan,
     },
     hot_row, look, rank, ui_add_drive::everywhere, ui_command_bar, ui_find, with_state,
     DriveState,
@@ -76,7 +79,7 @@ pub(crate) struct GitView {
     /// The folder of this computer the window shows (the chip's), `None` off a local folder.
     pub dir: Option<PathBuf>,
     /// What the last finished look at `dir` found: `None` = no repository (no chip), `Err` =
-    /// a repository gix could not read (a chip that says so).
+    /// a repository that is not read (a chip that says so).
     pub repo: Option<Result<RepoInfo, String>>,
     /// The address of the repository's remote (`origin`, else the first one), read by the same look: the
     /// repository's page ([`crate::forge_place`]) is offered where there is one.
@@ -542,9 +545,9 @@ fn chip_tooltip(s: &DriveState) -> String {
             "azdrive-git-tip-bare",
             &[("branch", Arg::from(info.head.branch().unwrap_or_default()))],
         ),
-        Head::Branch(branch) => t_args("azdrive-git-tip-branch", &[("branch", Arg::from(branch))]),
-        Head::Unborn(branch) => t_args("azdrive-git-tip-unborn", &[("branch", Arg::from(branch))]),
-        Head::Detached(id) => t_args("azdrive-git-tip-detached", &[("id", Arg::from(id))]),
+        Head::Branch { name, .. } => t_args("azdrive-git-tip-branch", &[("branch", Arg::from(name))]),
+        Head::Unborn(name) => t_args("azdrive-git-tip-unborn", &[("branch", Arg::from(name))]),
+        Head::Commit(commit) => t_args("azdrive-git-tip-detached", &[("id", Arg::from(short_id(commit)))]),
     }];
     if info.linked_worktree {
         parts.push(t("azdrive-git-tip-linked"));
@@ -559,14 +562,20 @@ fn chip_tooltip(s: &DriveState) -> String {
                 ("untracked", Arg::from(*untracked)),
             ],
         )),
-        Changes::Unknown(Unknown::TooBig) => parts.push(t("azdrive-git-tip-too-big")),
-        Changes::Unknown(Unknown::TimedOut) => parts.push(t("azdrive-git-tip-timed-out")),
-        Changes::Unknown(Unknown::Failed(why)) => parts.push(t_args(
+        Changes::Unknown(NotKnown::TooManyFiles(_)) => parts.push(t("azdrive-git-tip-too-big")),
+        Changes::Unknown(NotKnown::OutOfTime) => parts.push(t("azdrive-git-tip-timed-out")),
+        Changes::Unknown(
+            why @ (NotKnown::NoFiles
+            | NotKnown::Sha256
+            | NotKnown::ObjectsElsewhere(_)
+            | NotKnown::Fault(_)
+            | NotKnown::Failed(_)),
+        ) => parts.push(t_args(
             "azdrive-git-tip-scan-failed",
-            &[("detail", Arg::from(why.as_str()))],
+            &[("detail", Arg::from(why.to_string()))],
         )),
     }
-    if let (Some(upstream), Some(AheadBehind { ahead, behind, capped })) =
+    if let (Some(upstream), Some(Apart { ahead, behind, capped })) =
         (&info.upstream, info.ahead_behind)
     {
         let key = if capped {
@@ -1041,9 +1050,13 @@ fn confirm_view(
         Some(Ok(SwitchPlan::Unknown(why))) => {
             buttons.push(show_changes_button(app));
             let why = match why {
-                Unknown::TooBig => t("azdrive-git-why-too-big"),
-                Unknown::TimedOut => t("azdrive-git-why-timed-out"),
-                Unknown::Failed(detail) => detail.clone(),
+                NotKnown::TooManyFiles(_) => t("azdrive-git-why-too-big"),
+                NotKnown::OutOfTime => t("azdrive-git-why-timed-out"),
+                NotKnown::NoFiles
+                | NotKnown::Sha256
+                | NotKnown::ObjectsElsewhere(_)
+                | NotKnown::Fault(_)
+                | NotKnown::Failed(_) => why.to_string(),
             };
             t_args(
                 "azdrive-git-switch-unknown",

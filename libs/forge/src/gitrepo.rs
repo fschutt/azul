@@ -3,7 +3,8 @@
 //! One function of this module is the only way the shard store touches a repository on a desktop.
 //! Every child is `git -C <dir> -c gc.auto=0 ...` with a list of arguments (no shell), the
 //! environment set so it never asks a question (`GIT_TERMINAL_PROMPT=0`) and speaks English
-//! (`LC_ALL=C`), and the caps and the time limit of [`CliJob`].
+//! (`LC_ALL=C`), and the caps and the time limit of [`CliJob`]. Where the settings of the
+//! repository name a program no child starts ([`GitRepo::open`]).
 //!
 //! | store call   | git                                                                      |
 //! | ------------ | ------------------------------------------------------------------------ |
@@ -31,6 +32,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use azlin_foreign_folder::{
+    start::{Before, NoStart},
+    NoPlace,
+};
 
 use crate::cli::{CliJob, CliOutput, End, SpawnError, Spawner, GIT_OURS};
 use crate::limits::{cap_text, MAX_MESSAGE_LEN};
@@ -88,6 +94,8 @@ pub struct GitRepo {
     spawner: Arc<dyn Spawner>,
     program: String,
     dir: String,
+    /// What git gets before each command: which repository it is, and no hooks of it.
+    before: Before,
     name: String,
     email: String,
     fixed_time: Option<u64>,
@@ -106,13 +114,28 @@ impl std::fmt::Debug for GitRepo {
 }
 
 impl GitRepo {
-    /// The repository in `dir` (a working copy or a bare one), through `spawner`.
-    #[must_use]
-    pub fn new(dir: &str, spawner: Arc<dyn Spawner>) -> Self {
+    /// The repository in `dir` (a working copy, or a bare one that is exactly this folder), through `spawner`.
+    ///
+    /// # Errors
+    ///
+    /// There is no repository, or its settings can start a program.
+    pub fn open(dir: &str, spawner: Arc<dyn Spawner>) -> Result<Self, StoreError> {
+        let folder = std::path::Path::new(dir);
+        let before = match Before::around(folder) {
+            Err(NoStart::Place(NoPlace::None(_))) => Before::named(folder),
+            found => found,
+        };
+        let before = before.map_err(|why| StoreError::Backend(why_text(&why.to_string())))?;
+        Ok(GitRepo::told(dir, spawner, before))
+    }
+
+    /// The one in `dir`, where git gets `before`.
+    pub(crate) fn told(dir: &str, spawner: Arc<dyn Spawner>, before: Before) -> Self {
         GitRepo {
             spawner,
             program: String::from("git"),
             dir: dir.to_string(),
+            before,
             name: String::from("azlin"),
             email: String::from("noreply@azlin.invalid"),
             fixed_time: None,
@@ -145,14 +168,14 @@ impl GitRepo {
     }
 
     fn job(&self, args: &[&str], stdin: Vec<u8>, timeout_secs: u64, max_stdout: usize) -> CliJob {
-        let mut all: Vec<String> = vec![
-            String::from("-C"),
-            self.dir.clone(),
+        let mut all: Vec<String> = vec![String::from("-C"), self.dir.clone()];
+        all.extend(self.before.words.iter().map(|word| word.to_string_lossy().into_owned()));
+        all.extend([
             String::from("-c"),
             String::from("gc.auto=0"),
             String::from("-c"),
             String::from("maintenance.auto=false"),
-        ];
+        ]);
         all.extend(args.iter().map(|a| (*a).to_string()));
         CliJob {
             program: self.program.clone(),
@@ -160,6 +183,7 @@ impl GitRepo {
             ours: GIT_OURS,
             env: GIT_ENV
                 .iter()
+                .chain(&self.before.variables)
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
                 .collect(),
             stdin,
