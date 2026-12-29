@@ -58,11 +58,16 @@ pub trait History: Sync {
     /// [`Found::NotThere`](crate::Found::NotThere) can be passed on as it is. Whatever went wrong on the
     /// way is [`Read::NotKnown`].
     ///
-    /// [`Why::Unreadable`] says that the seal does not open with the key that belongs to the entry.
-    /// When this device does not have that key yet, the reason is another one, for example
-    /// [`Why::NoAnswer`]. An entry that only a false one names is passed over when it is unreadable or
-    /// too long ([`HeadStep::NotShown`]). With every other reason the look ends, and a later one asks
-    /// again.
+    /// [`Why::Unreadable`] says that this device will never open the seal. The key that belongs to it
+    /// does not open it, or the member list of the space does not name the key that it asks for, or that
+    /// is an old one that this device does not get. An entry that only a false one names is passed over
+    /// then, and also when it is too long ([`HeadStep::NotShown`]).
+    ///
+    /// With every other reason the look ends, and a later one asks again. So a missing key is such a
+    /// reason, for example [`Why::NoAnswer`], only when the member list names it and this device will
+    /// still get it. The number of the key stands beside the seal, and nobody has signed it there.
+    /// Example: Bob stores an entry with key 4,000,000,000 and leaves. A program that waits for this key
+    /// never looks past his entry.
     fn opened(&self, entry: &EntryRef) -> impl Future<Output = Read<Vec<u8>>> + Send;
 
     /// Who may write in this space, from its signed member list and the signed log of the team.
@@ -288,10 +293,17 @@ pub enum HeadStep {
     /// to write, and a server gave it out before the new key of the space was there. The storage
     /// goes on without it. That is no alarm.
     ///
-    /// `common` is the newest entry that both histories have. What this device itself has changed
-    /// since then stays, and is offered again on top of theirs. What the false entry has changed is
-    /// left out, so a file that it took away comes back. Without a common entry everything on this
-    /// device counts as new. When there was a restore too, the look after this one says so.
+    /// What this device itself has added, changed and deleted **since the entry in `ours`**, the one that
+    /// fell, stays so and is offered again on top of theirs. What the false entry has changed is left out,
+    /// so a file that it took away comes back. When there was a restore too, the look after this one says
+    /// so.
+    ///
+    /// `common` is the newest entry that both histories have, as far as this device can say. It can be
+    /// older than the last one that both had, so nothing counts as deleted because `common` has it.
+    /// Example: entry 2 has `list.txt`, Anna's entry 3 deletes it, and her entry 4 brings it back. This
+    /// device stands on a false entry that was built on 3, and `common` is 2. Compared with that one the
+    /// file looks deleted here, and it would go for everybody. Without a common entry everything on this
+    /// device counts as new.
     OursFell {
         why: log::Refusal,
         common: Option<Checked>,
@@ -317,9 +329,11 @@ pub enum HeadStep {
     NotShown {
         /// The entry that is not shown.
         entry: LogPoint,
-        /// Why it cannot be judged. It is not there, it has another hash than the false entry says, its
-        /// seal does not open, or it is too long: then something may be missing. With
+        /// Why it cannot be judged. It is not there, it has another hash or another number than the false
+        /// entry says, its seal does not open, or it is too long: then something may be missing. With
         /// [`Unknown::Newer`] a newer program has made it, and the person hears that an update may help.
+        /// With [`log::Refusal::NotAnnounced`] it was made after a restore, and this device does not have
+        /// the signed notice of that one.
         why: log::NotTaken,
         /// Why the entry on which this device stands does not count any more.
         fell: log::Refusal,
