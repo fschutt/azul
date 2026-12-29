@@ -8,10 +8,13 @@ use std::{
 };
 
 use azlin_drop::stream::StreamMeta;
-use azul_storage::verbs::{
-    self,
-    stream::{copy_object, open_stream, put_stream, Copied, Opened, StreamOptions, Unopened},
-    Control, OpsErrorKind,
+use azul_storage::{
+    key::local_file_name,
+    verbs::{
+        self,
+        stream::{copy_object, open_stream, put_stream, Copied, Opened, StreamOptions, Unopened},
+        Control, OpsErrorKind,
+    },
 };
 use serde_json::json;
 
@@ -158,16 +161,19 @@ enum Target {
     File(PathBuf),
 }
 
-fn target_of(key: &str, dest: Option<&String>) -> Target {
+fn target_of(key: &str, dest: Option<&String>) -> Result<Target, Failure> {
+    let name = || {
+        local_file_name(key).ok_or_else(|| Failure::usage(format!("get: \"{key}\" gives no name for a file here. Name the file: azdrive get <remote> FILE")))
+    };
     match dest.map(String::as_str) {
-        Some("-") => Target::Stdout,
-        None => Target::File(PathBuf::from(last_name(key))),
+        Some("-") => Ok(Target::Stdout),
+        None => Ok(Target::File(PathBuf::from(name()?))),
         Some(path) => {
             let path = Path::new(path);
             if path.is_dir() || path.as_os_str().to_string_lossy().ends_with('/') {
-                Target::File(path.join(last_name(key)))
+                Ok(Target::File(path.join(name()?)))
             } else {
-                Target::File(path.to_path_buf())
+                Ok(Target::File(path.to_path_buf()))
             }
         }
     }
@@ -199,7 +205,7 @@ pub fn get(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         (Some(path), false) => Some(keys::load_secret(path)?),
         _ => None,
     };
-    let target = target_of(&key, dest);
+    let target = target_of(&key, dest)?;
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
     // With a key only a sealed object is taken. The storage can put any other object under the name.
