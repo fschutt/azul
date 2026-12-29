@@ -372,6 +372,80 @@ fn no_invitation_stays_in_a_locked_window() {
     }
 }
 
+/// Anna makes a mailbox for Ben and reads something in her browser. The window signed her out, and then the server answers with the password. It is
+/// nowhere in the locked window: whoever reads its memory finds none. Anna signs in again, and is told to make another one.
+#[test]
+fn a_password_that_arrives_in_a_locked_window_is_not_kept() {
+    let _english = crate::l10n::in_english();
+    let (_mac, _home, mut ws, _id) = signed_in("lock-late-password");
+    ws.running = 1;
+    assert!(ws.person_left(Why::Away) == Locked::Now);
+    let password = azworkspace_core::stalwart_plan::Secret::from_string(SECRET.to_string());
+    let made = crate::ws_jobs::WsResult::MailboxMade { domain: "example.org".to_string(), local: "ben".to_string(), result: Ok(Some(password)), ended: None };
+    let turn = ws.turn;
+    let next = crate::ws_jobs::answered(&mut ws, Some(turn), made);
+    assert!(next.save, "the mailbox is there, and that is written down");
+    assert_eq!(ws.sheet, Sheet::None);
+    let (_dom, texts) = page(&ws);
+    assert!(!texts.iter().any(|text| text.contains("mailbox")), "the page that signs in says nothing of it: {texts:?}");
+
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!((said(&ws), &ws.sheet), (Some("azworkspace-left-mailbox-password"), &Sheet::None));
+    for key in ["azworkspace-mailbox-made-log", "azworkspace-left-mailbox-password"] {
+        assert!(ws.activity.iter().any(|one| one.words.key == key), "{key} is in the activity");
+    }
+}
+
+/// The same for every other secret that work brings once: the password of a website, a key that publishes one, an invitation, the link of a preview, and
+/// the key of a seller. After the button "Sign out" it is no different.
+#[test]
+fn no_secret_that_is_shown_once_waits_for_the_sign_in() {
+    use crate::{
+        ws_buy::Seller,
+        ws_deploy::ShownLink,
+        ws_newsite::{Made as Site, Ordered},
+        ws_sign_out::Left,
+        ws_site_keys::Made as SiteKey,
+        ws_team::TeamSheet,
+        ws_team_work::{ForWhom, Made as Invitation},
+    };
+    use azworkspace_core::{new_site::OrderEnd, stalwart_plan::Secret};
+    let _english = crate::l10n::in_english();
+    for signs_out in [false, true] {
+        let (_mac, _home, mut ws, _id) = signed_in("lock-late-secrets");
+        if signs_out {
+            login(&mut ws, LoginAct::SignOut);
+        } else {
+            assert!(ws.person_left(Why::Away) == Locked::Now);
+        }
+        let text = |text: &str| text.to_string();
+        let comes_with = |ws: &mut Ws, sheet: Sheet| {
+            ws.sheet = sheet;
+            let mut next = crate::ws_jobs::Next::nothing();
+            crate::ws_sign_out::hold_back(ws, &mut next);
+        };
+        ws.newsite_ui.made = Some(Site { host: text("shop.example.org"), admin: text("ada"), admin_url: text("https://shop.example.org/wp-admin/"), page: None, password: Some(Secret::from_string(text(SECRET))), what: Ordered::Password(OrderEnd::Done) });
+        comes_with(&mut ws, Sheet::NewSite(NewSheet::Made));
+        assert!(ws.newsite_ui.made.as_ref().is_some_and(|made| made.password.is_none()));
+        assert_eq!(ws.sheet, Sheet::NewSite(NewSheet::Made), "the sheet still says how the order ended");
+
+        ws.site_ui.keys.shown = Some(SiteKey { id: text("1"), name: text("GitHub"), key: text(SECRET).into(), missed: Vec::new() });
+        comes_with(&mut ws, Sheet::SiteKeys(KeySheet::Shown));
+        assert!(ws.site_ui.keys.shown.is_none() && ws.sheet == Sheet::None);
+
+        ws.team.code = Some(Invitation { id: text("1"), for_whom: ForWhom::OwnComputer, code: text(SECRET).into(), until: 1_800_000_000 });
+        comes_with(&mut ws, Sheet::Team(TeamSheet::Code));
+        assert!(ws.team.code.is_none() && ws.sheet == Sheet::None);
+
+        ws.deploy_ui.shown = vec![ShownLink { network: text("home"), url: text(SECRET).into(), until: 1_800_000_000 }];
+        ws.buy.session = Some((Seller::Epik, Secret::from_string(text(SECRET))));
+        comes_with(&mut ws, Sheet::None);
+        assert!(ws.deploy_ui.shown.is_empty() && ws.buy.session.is_none());
+
+        assert_eq!(ws.left_off, [Left::SitePassword, Left::SiteKey, Left::Invitation], "each is told with the next sign-in");
+    }
+}
+
 /// Whoever comes back finds the form he had open. A sheet that shows a secret, and a question whose answer cannot be taken back, are closed.
 #[test]
 fn a_sheet_with_a_secret_or_a_question_closes_and_a_form_stays() {

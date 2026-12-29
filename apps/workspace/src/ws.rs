@@ -24,6 +24,7 @@ use azworkspace_core::{
     dns_records::Expected,
     domain_connect::{Discovery, Route, UrlSigner},
     limits::Limits,
+    secrets_flow,
     ssh::{HostKey, SshTransport},
     ssh_keys::KeyRef,
     stalwart_approved::Approved,
@@ -1026,6 +1027,7 @@ impl Ws {
         self.readable = Field::None;
         self.opened = None;
         match std::mem::take(&mut self.sheet) {
+            Sheet::Password { mut password, .. } => secrets_flow::wipe(&mut password),
             Sheet::Mail(sheet) => crate::ws_mail_work::closed(self, &sheet),
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
             Sheet::Programs(_) => crate::ws_host_programs::closed(self),

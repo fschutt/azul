@@ -7,7 +7,8 @@
 //!
 //! - The place stays ([`Ws::person_left`]). Behind the page that signs in lie the page, the sheet and the texts as they were, and whoever
 //!   signs in to the same account goes on there. No secret is among them: a pasted key, a token, a password, a recovery code and a value
-//!   on the screen go, and with them the sheets that show one or ask for a yes ([`after_lock`]).
+//!   on the screen go, and with them the sheets that show one or ask for a yes ([`after_lock`]). One that work brings later goes too, as soon as it
+//!   arrives (`ws_sign_out`).
 //! - Work goes on. An install that runs on a server is carried to its end with the keys of its own session
 //!   ([`azul_storage::keyring::KeyringGate::leave`]), which never gives out the key of an account. What it needs of a secret it has with it;
 //!   the steps of "Connect" keep their token until they are done.
