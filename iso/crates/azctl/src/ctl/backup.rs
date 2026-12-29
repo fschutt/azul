@@ -1270,7 +1270,7 @@ fn schedule_load(env: &str) -> anyhow::Result<()> {
         let uid = scheduler("id", &["-u"])?;
         let uid = uid.out.text().trim().to_string();
         anyhow::ensure!(!uid.is_empty(), "this user's id could not be read");
-        // a schedule loaded before is replaced (not loaded yet: this fails, and that is fine)
+        // drop: the schedule of an earlier call is taken out first, and the first time none is there
         let _ = scheduler(
             "launchctl",
             &["bootout", &format!("gui/{uid}/{}", schedule_label(env))],

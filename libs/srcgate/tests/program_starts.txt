@@ -13,7 +13,6 @@
 22 doc/src/reftest/apply_midlevel.rs
 1 doc/src/reftest/autodebug.rs
 34 doc/src/spec/executor.rs
-2 iso/crates/azctl/src/ctl/inputs.rs
 1 iso/crates/azctl/src/ctx.rs
 1 iso/crates/azinit/src/init/format.rs
 1 iso/crates/azinit/src/init/supervisor.rs | the first process of a machine: its services live for as long as the machine runs
