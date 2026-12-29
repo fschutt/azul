@@ -373,7 +373,7 @@ pub fn plain_settings(files: &Path) -> String {
             out.push_str(&format!("[{}]\n\t{} = {value}\n", one.section, one.name));
         }
     }
-    let url = git::Repository::at(files).ok().and_then(|repository| address_of(&repository).ok()).filter(|url| url.starts_with("https://github.com/")).unwrap_or_default();
+    let url = git::Repository::at(files).ok().and_then(|repository| address_of(&repository).ok()).filter(|url| url.starts_with("https://github.com/") && !url.contains(char::is_control)).unwrap_or_default();
     out + &format!("[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n")
 }
 

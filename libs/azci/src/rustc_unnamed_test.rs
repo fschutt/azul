@@ -100,7 +100,7 @@ fn a_crate_of_the_registry_counts_only_what_can_change() {
     bed.says("cargo:rerun-if-changed=build.rs");
     assert_eq!(bed.key().unwrap(), "");
     bed.says("cargo:rerun-if-env-changed=FLAVOUR");
-    assert_eq!(bed.key().unwrap(), "script-env FLAVOUR=unset\n");
+    assert_eq!(bed.key().unwrap(), "script-env FLAVOUR unset\n");
 }
 
 #[test]
