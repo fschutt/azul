@@ -16,11 +16,13 @@ fn no_path_stands_in_the_text_of_the_profile() {
     let odd = place.join("a\") (allow default) (literal \"");
     std::fs::create_dir_all(&odd).unwrap();
     let door = Net::Door("127.0.0.1:4711".parse().unwrap());
-    let reach = Reach { write: vec![odd.clone()], loopback: Some(place.join("loop")), net: door, ..Reach::nothing(Lock::Mac) };
+    let reach = Reach { write: vec![odd.clone()], loopback: Some(place.join("loop")), services: vec![place.join("node/5432")], net: door, ..Reach::nothing(Lock::Mac) };
     let (text, named) = profile(Path::new("/bin/cat"), &reach).unwrap();
     assert!(!text.contains("allow default") && !text.contains("azci-engine-lock"), "{text}");
     assert!(text.contains("(remote tcp \"localhost:4711\")") && !text.contains("udp"), "{text}");
     assert!(named.iter().any(|(_, path)| *path == odd.canonicalize().unwrap()));
+    let (service, _) = named.iter().find(|(_, path)| path.ends_with("node/5432")).unwrap();
+    assert!(text.contains(&format!("(allow network-outbound (literal (param \"{service}\")))")) && text.matches(&format!("\"{service}\"")).count() == 1, "{text}");
 }
 
 #[test]

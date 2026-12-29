@@ -68,6 +68,12 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
         // the sockets of the job, by where they really lie
         place(folder, "network-outbound network-bind network-inbound", By::Azci)?;
     }
+    for socket in &reach.services {
+        // by its path as azci made it: where a link at this name leads now could be the choice of the service
+        let name = format!("P{}", named.len());
+        text.push_str(&format!("(allow network-outbound (literal (param \"{name}\")))\n"));
+        named.push((name, socket.clone()));
+    }
     match &reach.net {
         Net::Closed => {}
         // a rule for an address knows `localhost` and `*` only

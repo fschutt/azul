@@ -325,7 +325,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         return Err(USAGE.to_string());
     }
     below(&dir)?;
-    step_place::named_folder(&std::env::current_dir().map_err(|e| e.to_string())?, Path::new(&dir)).map_err(|why| format!("--dir {why}"))?;
+    step_place::named_here(Path::new(&dir)).map_err(|why| format!("--dir {why}"))?;
     let options = workflow::options_near(Path::new(&file));
     let mut workflow = workflow::read_file(Path::new(&file), &options)?;
     workflow.include_called(&options);
