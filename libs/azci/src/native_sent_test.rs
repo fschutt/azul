@@ -1,7 +1,6 @@
-use std::{
-    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
-    time::Duration,
-};
+#[cfg(unix)]
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::time::Duration;
 
 use super::*;
 use crate::{
@@ -117,6 +116,7 @@ fn put(at: &Path, text: &str) {
     fs::write(at, text).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_place_keeps_what_is_the_same_and_loses_what_was_not_sent() {
     let (_keep, from, to) = beds("same");
@@ -155,6 +155,7 @@ fn a_file_that_waited_is_newer_than_what_was_built_meanwhile() {
     assert!(fs::metadata(to.join("lib.rs")).unwrap().modified().unwrap() > built, "a build tool takes it for changed");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_that_changed_takes_the_build_folders_away() {
     let (_keep, from, to) = beds("link-time");
@@ -173,6 +174,7 @@ fn a_link_that_changed_takes_the_build_folders_away() {
     assert!(!to.join("target").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn no_link_leads_out_of_a_place() {
     let (keep, from, to) = beds("link");
@@ -198,6 +200,7 @@ fn no_link_leads_out_of_a_place() {
 
 /// Each of the two links stays in the tree by its text. The first one is sent and leads to a name in a build folder, which stays between two jobs. The
 /// second one has that name, and the command before put it there.
+#[cfg(unix)]
 #[test]
 fn two_links_that_lead_out_together_say_nothing_of_the_machine() {
     let (keep, from, to) = beds("two-links");
@@ -400,7 +403,7 @@ impl own_box::Stands for InBed {
 }
 
 /// The azci.json of the files that are sent.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 const FILE: &str = r#"{"version": 1, "native": {"cpus": 2}, "emulate": ["arm64", "x64"]}"#;
 
 #[cfg(target_os = "linux")]
