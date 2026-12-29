@@ -231,7 +231,7 @@ pub async fn reconcile_loop(node: std::sync::Arc<Node>) {
     const JOB: &str = "remote_reconcile";
     const DAY: i64 = 86_400;
     loop {
-        tokio::time::sleep(super::leader_jobs::look_every()).await;
+        tokio::time::sleep(super::leader_jobs::look_every(&node.intervals())).await;
         let t = crate::util::now();
         if client(&node).is_none() || !node.jobs.due(JOB, DAY, t) || !node.raft.is_leader().await {
             continue;

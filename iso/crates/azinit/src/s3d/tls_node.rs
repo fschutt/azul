@@ -188,17 +188,17 @@ pub fn needs_publish(
 /// 10 s in a dev build, whose chaos runs wait a minute for a renewal to be served (CHAOSBLOCK28
 /// tls-renewal: the renewed certificate was in Turso, the node looked again 5 minutes later). The
 /// value is the node's [`super::Intervals`] entry `tls_fetch`.
-pub fn fetch_every() -> i64 {
-    azlin_proto::units::Secs::new(super::Intervals::as_built().tls_fetch).to_i64()
+pub fn fetch_every(intervals: &super::Intervals) -> i64 {
+    azlin_proto::units::Secs::new(intervals.tls_fetch).to_i64()
 }
 
 /// Whether to look for the certificate now: at the first poll, at every poll while the node has
-/// no certificate of its own, else every [`fetch_every`].
-pub fn fetch_due(fetched_at: Option<i64>, has_own: bool, now: i64) -> bool {
+/// no certificate of its own, else `every` so many seconds ([`fetch_every`]).
+pub fn fetch_due(every: i64, fetched_at: Option<i64>, has_own: bool, now: i64) -> bool {
     match fetched_at {
         None => true,
         Some(_) if !has_own => true,
-        Some(f) => now.saturating_sub(f) >= fetch_every(),
+        Some(f) => now.saturating_sub(f) >= every,
     }
 }
 
@@ -328,7 +328,12 @@ pub async fn run(node: Arc<Node>) {
                 Err(e) => say_once(&mut said, format!("tls_requests not written: {e}")),
             }
         }
-        if !fetch_due(fetched_at, node.tls.own().is_some(), t) {
+        if !fetch_due(
+            fetch_every(&node.intervals()),
+            fetched_at,
+            node.tls.own().is_some(),
+            t,
+        ) {
             continue;
         }
         fetched_at = Some(t);

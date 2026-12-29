@@ -483,7 +483,7 @@ pub async fn compact(
 pub async fn compaction_loop(node: std::sync::Arc<Node>) {
     const JOB: &str = ROWS;
     loop {
-        tokio::time::sleep(super::leader_jobs::look_every()).await;
+        tokio::time::sleep(super::leader_jobs::look_every(&node.intervals())).await;
         let interval = node
             .control
             .get()

@@ -822,7 +822,7 @@ impl Firewall {
             node,
             nf,
             azlin_proto::units::Secs::new(now),
-            !crate::s3d::dev_build(),
+            !crate::s3d::BUILD.is_dev(),
         )
     }
 

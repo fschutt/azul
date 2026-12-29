@@ -724,7 +724,7 @@ pub async fn export_loop(node: std::sync::Arc<Node>) {
     const JOB: &str = "cold_export";
     const DAY: i64 = 86_400;
     loop {
-        tokio::time::sleep(super::leader_jobs::look_every()).await;
+        tokio::time::sleep(super::leader_jobs::look_every(&node.intervals())).await;
         let t = crate::util::now();
         if !node.jobs.due(JOB, DAY, t)
             || !node.raft.is_leader().await

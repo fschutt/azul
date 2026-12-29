@@ -177,6 +177,7 @@ async fn the_start_of_s3d_maps_each_known_error_to_its_code() {
         fast_raft: false,
         max_volume_bytes: crate::s3d::store::DEFAULT_MAX_VOLUME,
         release: None,
+        kind: crate::s3d::BUILD,
     };
     let err = crate::s3d::start(cfg(), args(vec![file.join("azlin-data0")]))
         .await
@@ -219,6 +220,7 @@ async fn exit_classes_pair() {
                 fast_raft: false,
                 max_volume_bytes: crate::s3d::store::DEFAULT_MAX_VOLUME,
                 release: None,
+                kind: crate::s3d::BUILD,
             },
         )
         .await

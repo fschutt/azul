@@ -39,7 +39,7 @@ use azlin_proto::units::{NodeClock, Secs, UnixSecs};
 use serde::{Deserialize, Serialize};
 
 use super::release_floor::Floor;
-use super::Node;
+use super::{BuildKind, Node};
 use crate::util::durable::{Durable, DurableFile};
 use crate::util::now;
 
@@ -498,7 +498,7 @@ pub async fn stage(
         floor: &held,
         signed_floor: None,
         permission: floor.permission_for(version),
-        release_build: !super::dev_build(),
+        release_build: !node.kind().is_dev(),
     };
     let keys = trusted_pubkeys(node);
     let mut why = Vec::new();
@@ -663,10 +663,11 @@ pub fn take_failure_in(dir: &Path) -> Option<String> {
 pub(crate) async fn drain(node: &Node) {
     node.draining
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    let secs = node.cfg.dev.drain_secs.map_or(
-        super::Intervals::as_built().drain,
-        azlin_proto::units::Secs::get,
-    );
+    let secs = node
+        .cfg
+        .dev
+        .drain_secs
+        .map_or(node.intervals().drain, azlin_proto::units::Secs::get);
     log::info!(target: "azlin::upgrade", "draining for {secs} s before the handover");
     tokio::time::sleep(Duration::from_secs(secs)).await;
     // in-flight requests finish; the balancer stopped sending new ones after its health pass
@@ -762,10 +763,7 @@ pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     }
     #[cfg(feature = "local")]
     {
-        let node_toml = super::NODE_TOML_PATH
-            .get()
-            .ok_or("this node was started without a node.toml")?;
-        leave_next_release(Path::new(node_toml), &plan.version)?;
+        leave_next_release(&node.node_toml, &plan.version)?;
         super::status::status_event(
             azlin_proto::events::EventKind::Upgrade,
             format!(
@@ -800,11 +798,10 @@ pub const HANDOVER_QUIET: Secs = Secs::new(24 * 3600);
 
 /// The quiet period of a build: a release image keeps init's day; the dev suites (process mode, no
 /// init) run in seconds.
-pub const fn handover_quiet(dev: bool) -> Secs {
-    if dev {
-        Secs::new(30)
-    } else {
-        HANDOVER_QUIET
+pub const fn handover_quiet(kind: BuildKind) -> Secs {
+    match kind {
+        BuildKind::Dev => Secs::new(30),
+        BuildKind::Release => HANDOVER_QUIET,
     }
 }
 
@@ -900,12 +897,14 @@ fn follows_row(halted: bool, want: &str, floor: &Floor, now: UnixSecs<NodeClock>
 }
 
 pub async fn run(node: Arc<Node>) {
-    let poll = Duration::from_secs(node.cfg.dev.upgrade_poll_secs.map_or(
-        super::Intervals::as_built().upgrade_poll,
-        azlin_proto::units::Secs::get,
-    ));
-    let backoff = i64::try_from(super::Intervals::as_built().handover_backoff).unwrap_or(i64::MAX);
-    let quiet = handover_quiet(super::dev_build());
+    let poll = Duration::from_secs(
+        node.cfg
+            .dev
+            .upgrade_poll_secs
+            .map_or(node.intervals().upgrade_poll, azlin_proto::units::Secs::get),
+    );
+    let backoff = i64::try_from(node.intervals().handover_backoff).unwrap_or(i64::MAX);
+    let quiet = handover_quiet(node.kind());
     let mut failed_at: HashMap<String, i64> = HashMap::new();
     let mut last_wait: Option<(String, i64)> = None;
     // the releases handed over to init, across the restarts a hand-over makes (this loop is its
@@ -964,7 +963,7 @@ pub async fn run(node: Arc<Node>) {
         // Never below the highest release this node ran, unless the operator allowed it, and never
         // a version the floor cannot order (a dev build's test labels excepted: the chaos suite
         // rolls them out in process mode, where no init stages anything).
-        let refused = if release::version_key(&want).is_none() && !super::dev_build() {
+        let refused = if release::version_key(&want).is_none() && !node.kind().is_dev() {
             Some(format!(
                 "{want} is not an ordered release version (v1, v1.2, v1.2.3): the floor could not \
                  hold it"
@@ -1515,8 +1514,8 @@ mod tests {
     #[test]
     fn the_quiet_period_is_init_s_day_on_a_release_image() {
         assert_eq!(HANDOVER_QUIET, Secs::hours(24));
-        assert_eq!(handover_quiet(false), HANDOVER_QUIET);
-        assert_eq!(handover_quiet(true), Secs::new(30));
+        assert_eq!(handover_quiet(BuildKind::Release), HANDOVER_QUIET);
+        assert_eq!(handover_quiet(BuildKind::Dev), Secs::new(30));
         #[cfg(target_os = "linux")]
         assert_eq!(crate::init::upgrade::ROLLBACK_QUIET_SECS, HANDOVER_QUIET);
     }
