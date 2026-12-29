@@ -181,7 +181,8 @@ pub fn signature(original: &Path, program: &Program) -> Signature {
 pub fn version(program: &Path) -> Result<String, String> {
     let id = |name: &str| format!("--{name}={NOBODY}");
     let words = [id("reuid"), id("regid"), "--clear-groups".to_string(), "--no-new-privs".to_string(), program.display().to_string(), "--version".to_string()];
-    let ran = Run::new(Starts::usual("setpriv"), words, Env::Empty, Time::AtMost(VERSION_TIME)).folder("/").run().map_err(|why| why.to_string())?;
+    // root starts it: no folder that somebody else can write to is looked in
+    let ran = Run::new(Starts::file("/usr/bin/setpriv"), words, Env::Empty, Time::AtMost(VERSION_TIME)).folder("/").run().map_err(|why| why.to_string())?;
     let said = ran.out.text();
     let version = said.trim().strip_prefix("azci ").filter(|version| (1..=64).contains(&version.len()) && version.bytes().all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b)));
     match version {
