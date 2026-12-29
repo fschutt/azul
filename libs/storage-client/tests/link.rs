@@ -69,6 +69,61 @@ async fn nothing_is_sent_to_a_node_with_another_key() {
     }
 }
 
+/// Two honest nodes of one storage, and somebody has swapped their addresses. Each proves itself for
+/// this very connection, and neither is the one that was looked for there. Only the node that was
+/// looked for may hear who calls: one of the two could belong to somebody by now, and that must not
+/// make it all the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proof_of_another_node_of_the_same_storage_is_refused() {
+    let storage = Storage::start(2);
+    let [first, second] = storage.nodes()[..] else {
+        panic!("two nodes");
+    };
+    let folder = Room::new("client");
+    let settings = ClientSettings {
+        nodes: vec![
+            NodeAt {
+                address: second.address,
+                ..first
+            },
+            NodeAt {
+                address: first.address,
+                ..second
+            },
+        ],
+        ..settings(&storage, &folder)
+    };
+    let client = Client::start(settings).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    let why = client.ping().await.unwrap_err();
+    assert_eq!(why, NotDone::NoNode(NoLink::OtherNode));
+    client.stop().await;
+    let state = storage.state();
+    assert_eq!((state.heard, state.asked.len()), (0, 0));
+    assert_eq!(storage.person().was_asked(), 0);
+}
+
+/// The right node takes its time with the proof. Until it comes the client is silent: no question, no
+/// other stream, no datagram, and the person is not asked for a signature. With the proof the `hello`
+/// comes, and the question after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_leaves_before_the_proof_is_there() {
+    let mut storage = Storage::without_map();
+    storage.add_node(Proving::Late(Duration::from_millis(500)));
+    storage.publish_map(1);
+    let folder = Room::new("client");
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    let answer = client.ping().await;
+    {
+        let state = storage.state();
+        assert!(state.early.is_empty(), "too early: {:?}", state.early);
+        assert_eq!(state.count(Verb::Hello), 1);
+    }
+    answer.unwrap();
+    client.stop().await;
+}
+
 /// A node that gives no proof at all holds nobody for longer than the limit.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_that_is_not_there_ends_in_an_answer() {

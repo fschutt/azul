@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use azlin_client::{Anchors, NodeAt, NodeId};
@@ -104,6 +105,8 @@ pub struct State {
     pub asked: Vec<(usize, Verb)>,
     /// The bytes of all questions, `hello` included.
     pub heard: usize,
+    /// What a client did before a [`Proving::Late`] node had proved itself.
+    pub early: Vec<&'static str>,
     fates: Vec<(Verb, Fate)>,
     /// These nodes have not come as far as the others, and say so.
     pub late: BTreeSet<usize>,
@@ -163,6 +166,8 @@ pub enum Proving {
     Honestly,
     /// With bytes that somebody recorded on another connection.
     With(Vec<u8>),
+    /// Honestly, after so long. Until then it listens and notes in [`State::early`] what comes.
+    Late(Duration),
 }
 
 pub struct Storage {
@@ -213,6 +218,7 @@ impl Storage {
                 moves: 0,
                 asked: Vec::new(),
                 heard: 0,
+                early: Vec::new(),
                 fates: Vec::new(),
                 late: BTreeSet::new(),
                 leader: 0,
@@ -340,6 +346,14 @@ async fn serve(node: Arc<Node>, incoming: Incoming) -> Option<()> {
     let own = match &node.proving {
         Proving::Honestly => proof::make_for_client(&node.keys, &exporter, &mut OsRng).ok()?,
         Proving::With(bytes) => bytes.clone(),
+        Proving::Late(wait) => {
+            let came = tokio::time::timeout(*wait, first_sign_of(&connection)).await;
+            let was_asked = node.person.was_asked() > 0;
+            let mut state = node.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.early.extend(came.ok().flatten());
+            state.early.extend(was_asked.then_some("a signature"));
+            proof::make_for_client(&node.keys, &exporter, &mut OsRng).ok()?
+        }
     };
     let mut stream = connection.open_uni().await.ok()?;
     stream.write_all(&own).await.ok()?;
@@ -348,6 +362,15 @@ async fn serve(node: Arc<Node>, incoming: Incoming) -> Option<()> {
         let (send, receive) = connection.accept_bi().await.ok()?;
         let node = Arc::clone(&node);
         tokio::spawn(answer(node, connection.clone(), exporter, send, receive));
+    }
+}
+
+/// Waits for whatever a client can send on a connection. None when the connection ends.
+async fn first_sign_of(connection: &Connection) -> Option<&'static str> {
+    tokio::select! {
+        stream = connection.accept_bi() => stream.ok().map(|_| "a question"),
+        stream = connection.accept_uni() => stream.ok().map(|_| "a stream"),
+        datagram = connection.read_datagram() => datagram.ok().map(|_| "a datagram"),
     }
 }
 
