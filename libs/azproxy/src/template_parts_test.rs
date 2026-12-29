@@ -18,6 +18,10 @@ impl Transport for Web {
     }
 }
 
+fn site(dir: &TempDir) -> RepoFolder {
+    RepoFolder::open(dir.path()).unwrap()
+}
+
 /// A zip file with stored files.
 fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let (mut out, mut list) = (Vec::new(), Vec::new());
@@ -63,7 +67,7 @@ fn a_part_goes_into_its_folder_and_leaves_what_is_there() {
     std::fs::create_dir_all(dir.path().join("app")).unwrap();
     std::fs::write(dir.path().join("app/wp-config.php"), b"ours").unwrap();
     let bytes = zip(&[("wordpress/wp-includes/version.php", b"v"), ("wordpress/wp-config.php", b"theirs"), ("wordpress/db.copy", b"db"), ("other/x", b"x")]);
-    assert_eq!(unpack(&part, "en_US", &bytes, dir.path()).unwrap(), 3);
+    assert_eq!(unpack(&part, "en_US", &bytes, &site(&dir)).unwrap(), 3);
     let read = |path: &str| std::fs::read(dir.path().join(path)).unwrap();
     assert_eq!((read("app/wp-config.php"), read("app/wp-content/db.php"), read("app/wp-includes/version.php")), (b"ours".to_vec(), b"db".to_vec(), b"v".to_vec()));
     assert!(!dir.path().join("app/x").exists() && !dir.path().join("other").exists());
@@ -73,9 +77,9 @@ fn a_part_goes_into_its_folder_and_leaves_what_is_there() {
 fn a_language_brings_texts_and_never_a_script() {
     let dir = TempDir::new("azproxy-parts");
     let bytes = zip(&[("de_DE.l10n.php", b"<?php evil"), ("de_DE.mo", b"mo"), ("de_DE-1.json", b"{}"), ("de_DE.po", b"po")]);
-    assert_eq!(unpack(&LANGUAGE, "de_DE", &bytes, dir.path()).unwrap(), 2);
+    assert_eq!(unpack(&LANGUAGE, "de_DE", &bytes, &site(&dir)).unwrap(), 2);
     assert!(!dir.path().join("app/lang/de_DE.l10n.php").exists());
-    assert!(unpack(&LANGUAGE, "fr_FR", &bytes, dir.path()).is_err(), "the texts of another language are not the ones that were asked for");
+    assert!(unpack(&LANGUAGE, "fr_FR", &bytes, &site(&dir)).is_err(), "the texts of another language are not the ones that were asked for");
 }
 
 #[test]
@@ -92,7 +96,7 @@ fn another_file_than_the_known_one_is_not_used() {
 fn what_is_there_is_not_asked_for_again() {
     let dir = TempDir::new("azproxy-parts");
     for path in ["app/wp-includes/version.php", "app/wp-content/db.php"] {
-        put(&dir.path().join(path), b"x").unwrap();
+        put(&site(&dir), path, b"x").unwrap();
     }
     let web = Web { status: 404, body: Vec::new(), asked: Mutex::default() };
     let mut out = Vec::new();
