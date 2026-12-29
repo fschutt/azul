@@ -37,7 +37,7 @@ if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
       ;;
     macos-arm64) brew install coreutils || true ;;
   esac
-  python3 -m pip install --quiet --user tomli || true   # a runner's Python 3.10 has no tomllib
+  python3 -m pip install --quiet --user tomli==2.2.1 || true   # a runner's Python 3.10 has no tomllib
 fi
 
 mkdir -p demo-out/libs demo-out/apps demo-out/results

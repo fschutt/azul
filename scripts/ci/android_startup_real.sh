@@ -25,7 +25,7 @@ starts="${AZ_LAB_STARTS:-10}"
 mkdir -p "$out" demo-out/libs demo-out/apps demo-out/results
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
   sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL 2>/dev/null || true
-  python3 -m pip install --quiet --user tomli || true
+  python3 -m pip install --quiet --user tomli==2.2.1 || true
   command -v ffmpeg >/dev/null 2>&1 || sudo apt-get install -y ffmpeg >/dev/null 2>&1 || echo "ffmpeg could not be installed"
 fi
 # shellcheck source=scripts/ci/android_lab_common.sh

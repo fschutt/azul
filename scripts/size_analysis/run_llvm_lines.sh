@@ -7,7 +7,7 @@ OUT="${OUT:-size-out}/llvm-lines"
 mkdir -p "$OUT"
 sudo apt-get update -qq || true
 sudo apt-get install -y -qq clang libgl1-mesa-dev libx11-dev libv4l-dev >/dev/null 2>&1 || true
-cargo install cargo-llvm-lines --locked >/dev/null 2>&1 || cargo install cargo-llvm-lines >/dev/null 2>&1
+cargo install cargo-llvm-lines --version 0.4.48 --locked >/dev/null 2>&1
 # `release` (no LTO): the lib's own IR is kept, the opt level is the shipped one.
 export CARGO_PROFILE_RELEASE_DEBUG=0
 for crate in azul-css azul-core azul-layout; do

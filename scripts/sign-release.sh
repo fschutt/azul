@@ -431,7 +431,7 @@ The release did NOT verify. Do not publish it.
 
 If the failure names the artifact or a statement signature, the most likely cause is a LEGACY
 (non-prehashed) minisign signature: check that your minisign build honours -H, or use
-`cargo install rsign2`, which always prehashes.
+rsign2, which always prehashes.
 EOF
   exit 1
 fi

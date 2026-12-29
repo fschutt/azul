@@ -22,6 +22,7 @@ job-graph | python3 scripts/ci/check_job_graph.py check && python3 scripts/test_
 git-in-one-place | python3 scripts/ci/git_gate.py
 shell-limits | python3 scripts/ci/shell_gate.py
 https-lines | python3 scripts/ci/https_lines_gate.py
+supply-chain-scripts | for t in scripts/supply-chain/*_test.py; do python3 -m unittest "$t" || exit 1; done
 public-tree | python3 scripts/check_public_tree.py --self-test && python3 scripts/check_public_tree.py
 panic-surface | python3 scripts/panic_surface.py
 workspace-test-coverage | bash scripts/workspace_test_coverage.sh

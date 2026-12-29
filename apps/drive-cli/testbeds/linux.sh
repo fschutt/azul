@@ -8,6 +8,7 @@
 # `PASS name` or `FAIL name`, and ends with `TESTBED-RESULT PASS` or `TESTBED-RESULT FAIL`. The sources of every
 # stand-in and the known deviations from a real deployment are in apps/drive-cli/testbeds/README.md.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../../../libs/azci-tools/fetch.sh"
 
 AZDRIVE="${AZDRIVE:?set AZDRIVE to the path of the azdrive program}"
 case "$AZDRIVE" in /*) ;; *) AZDRIVE="$PWD/$AZDRIVE" ;; esac
@@ -54,8 +55,9 @@ setup_s3() {
     for _ in $(seq 1 60); do curl -s -m 5 -o /dev/null "$S3_URL/" 2>/dev/null && break; sleep 0.5; done
   fi
   check "the S3 server answers" curl -s -m 5 -o /dev/null "$S3_URL/"
-  # The bucket is made with the AWS CLI (on the runners of GitHub; pip install awscli elsewhere).
-  command -v aws >/dev/null || python3 -m pip install --quiet --user awscli >/dev/null 2>&1
+  # The bucket is made with the AWS CLI (on the runners of GitHub; pip install awscli==1.46.3 elsewhere).
+  command -v aws >/dev/null || python3 -m pip install --quiet --user awscli==1.46.3 >/dev/null 2>&1
+  # fetch: the password of the S3 server that this script has started on this machine
   export AWS_ACCESS_KEY_ID=$S3_USER AWS_SECRET_ACCESS_KEY=$S3_PASS AWS_DEFAULT_REGION=us-east-1
   aws --endpoint-url "$S3_URL" s3 mb s3://azdrive >/dev/null 2>&1 || true
   check "the bucket is there" aws --endpoint-url "$S3_URL" s3 ls s3://azdrive
@@ -234,7 +236,7 @@ bed_mariadb() {
 bed_mongodb() {
   command -v docker >/dev/null || { note "mongodb: no docker here, the bed is skipped"; return 0; }
   if ! command -v mongodump >/dev/null; then
-    curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$WORK/mongotools.deb" https://fastdl.mongodb.org/tools/db/mongodb-database-tools-ubuntu2204-x86_64-100.9.4.deb && sudo dpkg -i "$WORK/mongotools.deb" >/dev/null 2>&1 || { fail "mongodb: install of the database tools"; return 0; }
+    fetch https://fastdl.mongodb.org/tools/db/mongodb-database-tools-ubuntu2204-x86_64-100.9.4.deb 041e939a99a5b169930b705b8d422c748364aa293fdec0e0da47c5708e36f5dd "$WORK/mongotools.deb" && sudo dpkg -i "$WORK/mongotools.deb" >/dev/null 2>&1 || { fail "mongodb: install of the database tools"; return 0; }
   fi
   docker rm -f azd-mongo >/dev/null 2>&1
   docker run -d --name azd-mongo -p 127.0.0.1:27017:27017 mongo:7 >/dev/null || { fail "mongodb: the container starts"; return 0; }

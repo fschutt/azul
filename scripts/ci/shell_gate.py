@@ -19,6 +19,7 @@ RULES = {
     "cd-into-a-command": "`cd \"$(find_it)\"` stays where it is when find_it fails, because cd takes the empty word. Take `d=\"$(find_it)\"; cd \"$d\"`",
     "request-without-limit": "curl and wget wait for ever for a server that is silent. Take --max-time, or --speed-limit with --speed-time (wget: --timeout), or fetch of libs/azci-tools/fetch.sh",
     "newest-version": "the newest version is another program tomorrow, and nobody has read it. Name the version, and its SHA-256 where it is a file",
+    "ssh-key-outside-ci": "a test that lets its own key in by ssh opens the computer of whoever starts it by hand. Before that line: `test -n \"${CI:-}\" || { echo \"for CI runners only\"; exit 1; }`",
     "job-without-limit": "a job that hangs holds its machine for six hours. Give it timeout-minutes, three times of what it takes",
 }
 REASON = re.compile(r"# shell: \S+(?: \S+){2,}")
@@ -47,6 +48,7 @@ def shell(text, strict):
         if re.search(BEGIN + r"cd \"?\$\((?!\s*dirname\b)", code): found.append(("cd-into-a-command", n))
         if re.search(BEGIN + r"curl\s", code) and not re.search(r"--max-time|--speed-time|\s-[a-zA-Z]*m\s*\d|\bcurl --(?:version|help)", code): found.append(("request-without-limit", n))
         if re.search(BEGIN + r"wget\s", code) and not re.search(r"--timeout|--read-timeout|\s-T\s*\d|\bwget --(?:version|help)", code): found.append(("request-without-limit", n))
+        if re.search(r">\s*\"?(?:~|\$HOME|\$\{HOME\})/\.ssh/authorized_keys", code) and not re.search(r"^\s*test -n \"\$\{CI:-\}\" \|\| \{.*exit", "\n".join(text.splitlines()[:n]), re.M): found.append(("ssh-key-outside-ci", n))
         if re.search(r"@latest\b|/releases/latest/", code): found.append(("newest-version", n))
     return found
 
@@ -102,19 +104,19 @@ def places(name, text, strict_files=frozenset()):
     return out
 
 
-def left_out(text):
+def left_out(text, rules=RULES):
     """The rows of the list: (files, rule, words, reason). `words` are what the line begins with, `*` is every line."""
     rows = []
     for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"): continue
         part = [p.strip() for p in line.split("|", 3)]
-        if len(part) != 4 or part[1] not in RULES or len(part[3].split()) < 3: raise ValueError(f"line {n} is not `files | rule | words or * | reason of three words or more`: {line[:120]}")
+        if len(part) != 4 or part[1] not in rules or len(part[3].split()) < 3: raise ValueError(f"line {n} is not `files | rule | words or * | reason of three words or more`: {line[:120]}")
         rows.append((part[0], part[1], [w.strip() for w in part[2].split(",")], part[3]))
     return rows
 
 
-def judge(files, rows):
-    """(places without a reason, words of the list that fit no place). `files`: name and text."""
+def judge(files, rows, places=places):
+    """(places without a reason, words of the list that fit no place). `files`: name and text. https_lines_gate.py gives its own `places`."""
     strict_files = {n.rsplit("/", 1)[-1] for n, t in files if not is_workflow(n) and PIPEFAIL.search(t)}
     fresh, used = [], set()
     for name, text in files:
@@ -138,6 +140,7 @@ CASES = [  # (file, text, the rules it must find): a rule that a change has brok
     ("a.sh", "curl -fsSL -m 60 -o a https://example.org/a\ncurl -f --speed-limit 1000 \\\n  --speed-time 60 https://example.org/a\nneeds curl wget\nwget -q --timeout=30 https://example.org/b\ncurl --version\n", []),
     ("a.sh", "# shell: the server of this test\ncurl http://127.0.0.1/\ncurl http://127.0.0.1/ # shell: our server\n", ["request-without-limit"]),
     ("a.sh", "npx --yes tool@latest\n# not tool@latest\nfetch https://example.org/a/b/releases/latest/download/c\n", ["newest-version"] * 2),
+    ("a.sh", "cat key.pub >> ~/.ssh/authorized_keys\ntest -n \"${CI:-}\" || { echo no; exit 1; }\ncat key.pub >> \"$HOME/.ssh/authorized_keys\"\n", ["ssh-key-outside-ci"]),
     (".github/workflows/a.yml", "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: a\n        timeout-minutes: 3\n  b:\n    timeout-minutes: 5\n    steps: []\n  c:\n    uses: ./d.yml\n", ["job-without-limit"]),
     (".github/workflows/a.yml", "jobs:\n  a:\n    timeout-minutes: 5\n    steps:\n      - shell: bash\n        run: ls | grep -q x\n      - run: ls | grep -q x\n      - run: |\n          curl -O https://example.org/a\n", ["grep-q-after-a-pipe", "request-without-limit"]),
 ]

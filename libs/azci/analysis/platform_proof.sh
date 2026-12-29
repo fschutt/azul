@@ -12,6 +12,7 @@
 # with its version, size and sha384 printed; both are built with the feature mesh, so a Mac that runs one is a member of the mesh.
 # The output of each step is in azci-out/platform.
 set -u
+test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
 PHASE=${1:-headless}
 HERE="$PWD"
 OUT="$HERE/azci-out/platform"

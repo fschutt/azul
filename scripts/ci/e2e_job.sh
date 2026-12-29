@@ -23,7 +23,7 @@ case "$platform" in
     case "$target" in aarch64-linux-android) col=android-arm64 ;; *) col=android-x86_64 ;; esac
     if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
       sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL 2>/dev/null || true
-      python3 -m pip install --quiet --user tomli || true
+      python3 -m pip install --quiet --user tomli==2.2.1 || true
     fi
     export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
     SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"

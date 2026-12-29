@@ -75,6 +75,7 @@ for job in $JOBS; do
 done
 
 if [ "$PY" = py ]; then
+  test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
   echo "E6 py: the python steps of two jobs, WASM, two ssh nodes of this runner"
   base="$W/py"
   mkdir -p "$base/nomaster" ~/.ssh

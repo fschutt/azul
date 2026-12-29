@@ -43,8 +43,8 @@ echo "=== STEP desktop AzMeet: built $bin"
 # 2. iroh's relay (the version the workspace runs), and the signature check of the stand-in
 cargo install iroh-relay@1.2.0 --locked --features server --root "$HOME/.cache/azul/iroh-relay" 2>&1 | tail -3
 echo "=== STEP iroh-relay: $([ -x "$HOME/.cache/azul/iroh-relay/bin/iroh-relay" ] && echo built || echo MISSING)"
-python3 -m pip install --quiet --user cryptography 2>&1 | tail -2
-python3 -c "import cryptography" 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages cryptography 2>&1 | tail -2
+python3 -m pip install --quiet --user cryptography==51.0.1 2>&1 | tail -2
+python3 -c "import cryptography" 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages cryptography==51.0.1 2>&1 | tail -2
 python3 -c "import cryptography; print('cryptography', cryptography.__version__)"
 
 # 3. the unit tests of the pieces the proof reads

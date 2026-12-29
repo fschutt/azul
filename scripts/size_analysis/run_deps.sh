@@ -7,7 +7,7 @@ FEATURES="${FEATURES:-dist}"
 mkdir -p "$OUT"
 sudo apt-get update -qq || true
 sudo apt-get install -y -qq clang libgl1-mesa-dev libx11-dev libv4l-dev >/dev/null 2>&1 || true
-cargo install cargo-machete --locked >/dev/null 2>&1 || cargo install cargo-machete >/dev/null 2>&1
+cargo install cargo-machete --version 0.10.1 --locked >/dev/null 2>&1
 echo "=== cargo machete, the library crates"
 cargo machete --with-metadata css core layout dll webrender 2>&1 | tee "$OUT/machete_libs.txt" | tail -n 60
 echo "=== cargo machete, the whole workspace"
@@ -21,7 +21,7 @@ done > "$OUT/feature_origins.txt"
 wc -l "$OUT/feature_origins.txt"
 
 echo "=== cargo udeps (RUSTC_BOOTSTRAP: the tool needs a nightly compiler)"
-if cargo install cargo-udeps --locked >/dev/null 2>&1; then
+if cargo install cargo-udeps --version 0.1.61 --locked >/dev/null 2>&1; then
   for p in azul-css azul-core azul-layout; do
     echo "--- $p"
     RUSTC_BOOTSTRAP=1 cargo udeps -p "$p" --lib 2>&1 | tail -n 25

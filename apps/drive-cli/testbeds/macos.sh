@@ -37,7 +37,8 @@ setup_s3() {
   ROOT_ACCESS_KEY=$S3_USER ROOT_SECRET_KEY=$S3_PASS nohup "$WORK/versitygw" --port 127.0.0.1:9000 posix "$WORK/s3data" >"$WORK/s3.log" 2>&1 &
   for _ in $(seq 1 60); do curl -s -m 5 -o /dev/null "$S3_URL/" 2>/dev/null && break; sleep 0.5; done
   check "the S3 server answers" curl -s -m 5 -o /dev/null "$S3_URL/"
-  command -v aws >/dev/null || python3 -m pip install --quiet --user awscli >/dev/null 2>&1
+  command -v aws >/dev/null || python3 -m pip install --quiet --user awscli==1.46.3 >/dev/null 2>&1
+  # fetch: the password of the S3 server that this script has started on this machine
   export AWS_ACCESS_KEY_ID=$S3_USER AWS_SECRET_ACCESS_KEY=$S3_PASS AWS_DEFAULT_REGION=us-east-1
   aws --endpoint-url "$S3_URL" s3 mb s3://azdrive >/dev/null 2>&1 || true
   check "the bucket is there" aws --endpoint-url "$S3_URL" s3 ls s3://azdrive

@@ -35,7 +35,7 @@ case "$platform" in
     target=x86_64-linux-android; col=android-x86_64
     if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
       sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL 2>/dev/null || true
-      python3 -m pip install --quiet --user tomli || true
+      python3 -m pip install --quiet --user tomli==2.2.1 || true
       # the emulator's qemu needs libpulse (scripts/ci/android_keyboard_lab.sh)
       sudo apt-get install -y libpulse0 >/dev/null 2>&1 || echo "libpulse0 could not be installed"
     fi

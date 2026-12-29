@@ -57,8 +57,8 @@ if [ -n "${PROOF_PACK:-}" ] && [ -n "${link:-}" ]; then
 fi
 
 # the stand-in checks the devices' Ed25519 signatures when this is installed (it says in its answer when it is not)
-python3 -m pip install --quiet --user cryptography 2>&1 | tail -2
-python3 -c "import cryptography" 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages cryptography 2>&1 | tail -2
+python3 -m pip install --quiet --user cryptography==51.0.1 2>&1 | tail -2
+python3 -c "import cryptography" 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages cryptography==51.0.1 2>&1 | tail -2
 python3 -c "import cryptography; print('cryptography', cryptography.__version__)"
 
 case ",$phases," in

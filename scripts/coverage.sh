@@ -34,7 +34,7 @@ if [[ "$SKIP_INSTALL" == false ]]; then
 
   if ! command -v grcov &>/dev/null; then
     echo "Installing grcov..."
-    cargo install grcov
+    cargo install grcov --version 0.10.7 --locked
   else
     echo "grcov already installed."
   fi
