@@ -79,7 +79,7 @@ use self::{
 use crate::desktop::{
     shell2::common::{
         event::{self, PlatformWindow, BUTTON_STATE_LEFT, BUTTON_STATE_NONE},
-        Compositor, WindowError,
+        first_finger, Compositor, WindowError,
     },
     wr_translate2::{
         create_program_cache, default_renderer_options, translate_document_id_wr,
@@ -3563,6 +3563,12 @@ impl Win32Window {
         self.route_main_window_result(hwnd, r);
     }
 
+    /// The release of a held button will not come to this window (`first_finger::the_button_is_lost`).
+    fn let_go_of_the_lost_button(&mut self, hwnd: HWND, site: &str) {
+        let result = first_finger::the_button_is_lost(self, site);
+        self.route_main_window_result(hwnd, result);
+    }
+
     /// Arm one-shot `WM_MOUSELEAVE` tracking; re-armed after each move and after mouse capture
     /// ends so deferred leaves outside the client area are not lost.
     unsafe fn arm_mouse_leave(&self) {
@@ -3835,6 +3841,8 @@ unsafe extern "system" fn window_proc(
     const WM_POINTERUPDATE: u32 = 0x0245;
     const WM_POINTERDOWN: u32 = 0x0246;
     const WM_POINTERUP: u32 = 0x0247;
+    const WM_CANCELMODE: u32 = 0x001F;
+    const WM_CAPTURECHANGED: u32 = 0x0215;
 
     // IME (Input Method Editor) messages
     const WM_IME_SETCONTEXT: u32 = 0x0281;
@@ -4511,9 +4519,35 @@ unsafe extern "system" fn window_proc(
             def_window_proc_w(hwnd, msg, wparam, lparam)
         }
         WM_POINTERUP => {
+            const POINTER_MESSAGE_FLAG_CANCELED: usize = 0x8000;
             let pointer_id = (wparam & 0xFFFF) as u32;
             window.feed_pointer_and_dispatch(hwnd, pointer_id, true);
+            // The system called the touch off (a palm, a gesture of its own). The mouse it made of the last finger clicks and
+            // drops nothing, whether `WM_LBUTTONUP` still comes or not.
+            let state = window.common.current_window_state();
+            if (wparam >> 16) & POINTER_MESSAGE_FLAG_CANCELED != 0
+                && state.touch_state.num_touches == 0
+                && state.mouse_state.pointer_source == azul_core::events::PointerSource::Touchscreen
+            {
+                window.let_go_of_the_lost_button(hwnd, "windows.wm_pointerup.called_off");
+            }
             def_window_proc_w(hwnd, msg, wparam, lparam)
+        }
+
+        WM_CANCELMODE => {
+            // A dialog came up, or this window was switched off: the release of a held button does not come here any more.
+            window.let_go_of_the_lost_button(hwnd, "windows.wm_cancelmode");
+            // It lets go of the capture.
+            def_window_proc_w(hwnd, msg, wparam, lparam)
+        }
+
+        WM_CAPTURECHANGED => {
+            // `lparam` is the window that has the mouse now. None, or this one: that is a `ReleaseCapture` or a `SetCapture` of
+            // our own, which comes in the middle of a handler, and nothing is lost.
+            if lparam != 0 && lparam != hwnd as dlopen::LPARAM {
+                window.let_go_of_the_lost_button(hwnd, "windows.wm_capturechanged");
+            }
+            0
         }
 
         WM_LBUTTONDOWN => {

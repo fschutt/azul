@@ -341,6 +341,123 @@ fn a_finger_drags_a_card_onto_a_day() {
     nothing_is_left(&window);
 }
 
+/// The pass after a change of the window's state, and the frame it owes.
+fn tell_the_page(window: &mut HeadlessWindow) {
+    let result = window.process_window_events(0);
+    if result > azul_core::events::ProcessEventResult::DoNothing {
+        window.service_frame(result);
+    }
+}
+
+/// A finger as Windows tells it (`feed_pointer`): the list of the fingers and the gestures, in a message of its own. The mouse that
+/// the system makes of it comes in others ([`mouse_of_windows`]).
+fn pointer_of_windows(window: &mut HeadlessWindow, phase: TouchPhase, at: (f32, f32)) {
+    let _ = azul_core::task::advance_test_clock_ms(10);
+    window.snapshot_window_state_baseline("headless.test.wm_pointer");
+    let finger = point(0, at);
+    let down = match phase {
+        TouchPhase::Began | TouchPhase::Moved => vec![finger],
+        TouchPhase::Ended | TouchPhase::Cancelled => Vec::new(),
+    };
+    let touch_state = window.common.touch_state_mut();
+    touch_state.num_touches = down.len();
+    touch_state.touch_points = down.into();
+    let now = azul_core::task::Instant::now();
+    let window_position = window.common.current_window_state().position;
+    let gestures = &mut window
+        .common
+        .layout_window
+        .as_mut()
+        .expect("layout window")
+        .gesture_drag_manager;
+    let at = finger.position;
+    match phase {
+        TouchPhase::Began => gestures.touch_down(0, at, now, window_position, at),
+        TouchPhase::Moved => assert!(gestures.touch_move(0, at, now, at), "the finger is down"),
+        TouchPhase::Ended | TouchPhase::Cancelled => gestures.touch_up(0, at, now, at),
+    }
+    tell_the_page(window);
+}
+
+/// The mouse that Windows makes of the finger: `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`.
+fn mouse_of_windows(window: &mut HeadlessWindow, at: (f32, f32), down: bool) {
+    let _ = azul_core::task::advance_test_clock_ms(10);
+    window.snapshot_window_state_baseline("headless.test.wm_mouse");
+    let at = LogicalPosition { x: at.0, y: at.1 };
+    let mouse = window.common.mouse_state_mut();
+    let was_down = mouse.left_down;
+    mouse.cursor_position = CursorPosition::InWindow(at);
+    mouse.left_down = down;
+    window.update_hit_test_at(at);
+    record_headless_input(window, down && !was_down, was_down && !down);
+    tell_the_page(window);
+}
+
+/// A finger drags the card onto the day, up to the moment before it lifts.
+fn drag_the_card_as_on_windows(window: &mut HeadlessWindow) {
+    pointer_of_windows(window, TouchPhase::Began, CARD);
+    mouse_of_windows(window, CARD, true);
+    for step in 1..=10 {
+        let at = (CARD.0, CARD.1 + (DAY.1 - CARD.1) * step as f32 / 10.0);
+        pointer_of_windows(window, TouchPhase::Moved, at);
+        mouse_of_windows(window, at, true);
+    }
+}
+
+/// Windows tells the lift of the finger first and the release of the button after it. The card is dropped once, with the button.
+///
+/// Mutation: the lift ends the drag while the button is held (since 14 December): nothing was dropped.
+#[test]
+fn a_finger_on_windows_drops_what_it_drags() {
+    let (heard, mut window) = settled_window();
+    drag_the_card_as_on_windows(&mut window);
+    assert_eq!(heard.count("card drag begins"), 1, "{:?}", heard.all());
+    pointer_of_windows(&mut window, TouchPhase::Ended, DAY);
+    assert_eq!(heard.count("card drag ends"), 0, "the button is still held");
+    mouse_of_windows(&mut window, DAY, false);
+    assert_eq!(heard.count("card drag ends"), 1, "{:?}", heard.all());
+    assert_eq!(heard.count("dropped on the day"), 1);
+    // The mouse stays where the finger was, and tells nothing more.
+    mouse_of_windows(&mut window, OTHER, false);
+    assert_eq!(heard.count("card drag ends"), 1);
+    assert_eq!(heard.count("dropped on the day"), 1);
+}
+
+/// The button never comes up: a dialog, another window that takes the mouse, or a touch that the system calls off. The drag ends
+/// all the same, once, whether the finger or the button is lost first, and also when the release comes after all. Nothing is
+/// dropped or clicked, and the next tap is a click.
+///
+/// Mutation: no `the_button_is_lost`: the card hangs on the pointer until something else lets go.
+#[test]
+fn a_button_that_never_comes_up_ends_the_drag_once() {
+    use azul_core::events::ProcessEventResult;
+    for finger_lifts_first in [true, false] {
+        let (heard, mut window) = settled_window();
+        drag_the_card_as_on_windows(&mut window);
+        if finger_lifts_first {
+            pointer_of_windows(&mut window, TouchPhase::Ended, DAY);
+        }
+        let result = first_finger::the_button_is_lost(&mut window, "headless.test.lost");
+        window.service_frame(result);
+        assert_eq!(heard.count("card drag ends"), 1, "{:?}", heard.all());
+        let again = first_finger::the_button_is_lost(&mut window, "headless.test.lost");
+        assert_eq!(again, ProcessEventResult::DoNothing, "nothing is held");
+        if !finger_lifts_first {
+            pointer_of_windows(&mut window, TouchPhase::Ended, DAY);
+        }
+        nothing_is_left(&window);
+
+        mouse_of_windows(&mut window, DAY, false);
+        assert_eq!(heard.count("card drag ends"), 1, "{:?}", heard.all());
+        assert_eq!(heard.count("dropped on the day"), 0);
+        assert_eq!(heard.count("card clicked") + heard.count("day clicked"), 0);
+
+        mouse_of_windows(&mut window, BUTTON, true);
+        mouse_of_windows(&mut window, BUTTON, false);
+        assert_eq!(heard.count("button clicked"), 1, "{:?}", heard.all());
+    }
+}
+
 /// A drag that the system takes away drops nothing, and the card hears that it is over.
 #[test]
 fn a_drag_that_the_system_takes_away_drops_nothing() {

@@ -1539,7 +1539,9 @@ pub fn determine_all_events(
     if let Some(manager) = gesture_manager {
         let event_was_mouse_release = !current_mouse_down && previous_mouse_down;
         // A finger that lifts ends a drag as the release of the button does. `mouse_down()` never says it: the touch points are the
-        // pointer of the primary seat while no button is held. Several fingers: the last one to lift is the release.
+        // pointer of the primary seat while no button is held. Several fingers: the last one to lift is the release. While a button
+        // is held, its release is the end: Windows makes a mouse of the finger and tells the lift first and the button after it, and
+        // an end told with the lift would leave the button no drag to drop.
         let primary_touches = |state: &FullWindowState| {
             state
                 .touch_state
@@ -1549,7 +1551,9 @@ pub fn determine_all_events(
                 .filter(|point| point.seat_id == azul_core::window::PRIMARY_POINTER_SEAT)
                 .count()
         };
-        let event_was_touch_release = primary_touches(previous_state) > 0 && primary_touches(current_state) == 0;
+        let event_was_touch_release = !current_mouse_down
+            && primary_touches(previous_state) > 0
+            && primary_touches(current_state) == 0;
         let event_was_release = event_was_mouse_release || event_was_touch_release;
 
         // W3C: DragStart / Drag / DragEnd fire on the drag SOURCE — the node
@@ -4141,6 +4145,48 @@ mod autotest_generated {
 
         let one_of_two = run(&touching(&[2]), &touching(&[1, 2]), &hover, Some(&g), None);
         assert_eq!(count(&one_of_two, EventType::DragEnd), 0, "the last finger to lift ends it");
+    }
+
+    /// Windows makes a mouse of the finger and tells both, the lift first and the release of the button in a message of its own. The
+    /// drag ends once, with the button, and drops on the node under the mouse.
+    ///
+    /// Mutation: the lift ends the drag while the button is held: `DragEnd` comes with the lift, and no `Drop` at all.
+    #[test]
+    fn a_finger_that_lifts_before_its_button_ends_the_drag_with_the_button() {
+        use azul_core::window::{TouchPoint, TouchPointVec, TouchToolType, PRIMARY_POINTER_SEAT};
+        let source = node(0, 1);
+        let hover = hover_with(hits(&[(0, 1)]), hits(&[(0, 9)]));
+        let mut held = cursor_at(5.0, 5.0);
+        held.mouse_state.left_down = true;
+        let mut touching = held.clone();
+        touching.touch_state.touch_points = TouchPointVec::from_vec(vec![TouchPoint {
+            id: 3,
+            seat_id: PRIMARY_POINTER_SEAT,
+            position: LogicalPosition::new(5.0, 5.0),
+            force: 0.5,
+            major: 0.0,
+            minor: 0.0,
+            orientation_rad: 0.0,
+            tool_type: TouchToolType::Finger,
+        }]);
+        touching.touch_state.num_touches = 1;
+        let g = dragging_from(source);
+
+        let lifted = run(&held, &touching, &hover, Some(&g), None);
+        assert_eq!(
+            count(&lifted, EventType::DragEnd),
+            0,
+            "the button is still held"
+        );
+        assert_eq!(count(&lifted, EventType::Drop), 0);
+
+        let released = run(&cursor_at(5.0, 5.0), &held, &hover, Some(&g), None);
+        assert_eq!(only(&released, EventType::DragEnd).target, source);
+        assert_eq!(
+            only(&released, EventType::Drop).target,
+            node(0, 9),
+            "the node under the mouse"
+        );
     }
 
     /// The first finger is the mouse of the window, and the lift of a finger that dragged releases the button over nothing (it is

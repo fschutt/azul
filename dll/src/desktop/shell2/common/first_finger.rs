@@ -12,12 +12,13 @@
 //! - A finger that has moved further than that scrolls or drags. Its lift releases the button over nothing, so it clicks nothing.
 //! - Touch has no hover. When the finger is gone the pointer leaves too, or the tapped button would keep its hover colours.
 //!
-//! Windows is the one system that is not here: it makes the mouse events for the first finger itself.
+//! Windows is the one system that is not here: it makes the mouse events for the first finger itself, and tells the lift of the
+//! finger first and the release of the button after it. Only when that release does not come it asks for [`the_button_is_lost`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use azul_core::{
-    events::ProcessEventResult,
+    events::{MouseButton, ProcessEventResult},
     geom::LogicalPosition,
     task::Instant,
     window::{
@@ -484,6 +485,40 @@ fn over_nothing<W: PlatformWindow>(window: &mut W, seat_id: u64) {
             azul_core::hit_test::FullHitTest::empty(None),
         );
     }
+}
+
+/// A button is held, and its release will not come here: a dialog came up, another window took the mouse, the system called the
+/// touch off that it had made a mouse of. What was pressed hears the release now and over nothing, so it is no click. A drag ends
+/// and drops nothing, a held scrollbar lets go.
+///
+/// Without a held button it does nothing. So a second word for the same loss, or the release after all, ends no second time.
+pub fn the_button_is_lost<W: PlatformWindow>(window: &mut W, site: &str) -> ProcessEventResult {
+    let mouse = &window.get_current_window_state().mouse_state;
+    if !mouse.mouse_down() {
+        return ProcessEventResult::DoNothing;
+    }
+    let at = match mouse.cursor_position {
+        CursorPosition::InWindow(at) | CursorPosition::OutOfWindow(at) => at,
+        CursorPosition::Uninitialized => LogicalPosition::zero(),
+    };
+    let scrollbar = window
+        .end_scrollbar_drag(at, MouseButton::Left, site)
+        .unwrap_or(ProcessEventResult::DoNothing);
+
+    // The state before it, which the events are the difference to. Not `snapshot_window_state_baseline`: the system may say this
+    // in the middle of a pass (a callback that opens a dialog).
+    let before = window.get_current_window_state().clone();
+    if let Some(lw) = window.get_layout_window_mut() {
+        lw.cancel_touch_gestures();
+    }
+    leave(window, PRIMARY_POINTER_SEAT);
+    over_nothing(window, PRIMARY_POINTER_SEAT);
+    let mouse = window.get_common_mut().mouse_state_mut();
+    mouse.left_down = false;
+    mouse.right_down = false;
+    mouse.middle_down = false;
+    window.set_previous_window_state(before);
+    scrollbar.max(window.process_window_events(0))
 }
 
 /// One finger of a system that tells them one at a time.

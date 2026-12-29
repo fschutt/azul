@@ -494,21 +494,30 @@ fn every_platform_with_a_touch_screen_tells_the_first_finger_here() {
         }
         if place == MAKES_THE_MOUSE_ITSELF {
             windows_seen = true;
-            let up = code
-                .split("WM_POINTERUP=>{")
-                .nth(1)
-                .expect("windows/mod.rs handles WM_POINTERUP");
-            let arm = &up[..up
-                .find("WM_LBUTTONDOWN=>")
-                .expect("and WM_LBUTTONDOWN after it")];
+            // What the window does with a message, up to the next one.
+            let arm = |message: &str| {
+                let after = code
+                    .split(&format!("{message}=>{{"))
+                    .nth(1)
+                    .unwrap_or_else(|| panic!("{place} handles {message}"));
+                &after[..after.find("WM_").unwrap_or(after.len())]
+            };
             assert!(
-                arm.contains("def_window_proc_w("),
+                arm("WM_POINTERUP").contains("def_window_proc_w("),
                 "{place}: without DefWindowProc nobody makes the mouse for the finger"
             );
             assert!(
                 !tells(code),
                 "{place}: the system makes the mouse already, this would be a second click"
             );
+            // A lift ends no drag while the button is held (`event_determination`), so every way to lose the button lets go of it.
+            for message in ["WM_POINTERUP", "WM_CANCELMODE", "WM_CAPTURECHANGED"] {
+                assert!(
+                    arm(message).contains("let_go_of_the_lost_button("),
+                    "{place}: a drag stays held for ever after {message}"
+                );
+            }
+            assert!(code.contains("first_finger::the_button_is_lost("));
             continue;
         }
         assert!(

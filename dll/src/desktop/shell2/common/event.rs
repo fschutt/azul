@@ -14140,6 +14140,8 @@ mod tests {
             ("WM_XBUTTONUP", "0x020C"),
             ("WM_ENTERSIZEMOVE", "0x0231"),
             ("WM_EXITSIZEMOVE", "0x0232"),
+            ("WM_CANCELMODE", "0x001F"),
+            ("WM_CAPTURECHANGED", "0x0215"),
         ] {
             assert!(
                 WINDOWS_MOD_RS.contains(&format!("const {name}: u32 = {value};")),
