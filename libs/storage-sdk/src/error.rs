@@ -51,7 +51,7 @@ impl SyncError {
     /// Whether the call may work when tried again.
     #[must_use]
     pub fn is_transient(&self) -> bool {
-        matches!(self.kind, SyncErrorKind::Transport)
+        matches!(self.kind, SyncErrorKind::Transport | SyncErrorKind::NotArrived)
     }
 }
 
@@ -117,6 +117,7 @@ mod engine {
                 DriveError::Unsupported(_) => SyncErrorKind::Unsupported,
                 DriveError::InvalidConfig(_) => SyncErrorKind::InvalidConfig,
                 DriveError::Conflict { .. } => SyncErrorKind::Conflict,
+                DriveError::NotArrived { .. } => SyncErrorKind::NotArrived,
                 DriveError::Corrupt { .. } => SyncErrorKind::Corrupt,
                 DriveError::Cancelled => SyncErrorKind::Cancelled,
             };

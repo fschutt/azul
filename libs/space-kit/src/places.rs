@@ -784,10 +784,37 @@ pub(crate) fn behind_a_gap(drive: &dyn Drive, folder: &str, end: u64, near: bool
     Ok(found)
 }
 
-/// Whether something that was to be said again is done with: it was said, or this device may not say it any more. Anything else, also a server that is
-/// late, is no answer.
-pub(crate) fn is_settled(said: &Result<()>) -> bool {
-    matches!(said, Ok(()) | Err(DriveError::Denied { .. }))
+/// What became of an entry that was to be added to a log. An error is neither: the drive gave no answer, or it refused the write, as a full one or a
+/// read-only one does. The same entry can be added later.
+///
+/// Only [`Added::Refused`] proves that something may be forgotten. Example: Anna took Ben out of a space, and her entry was lost when two histories of
+/// the space met. Her computer keeps the entry and adds it again. If the drive refuses that because it is full, the entry stays on her computer until
+/// there is room. If the rules refuse it because Anna is no manager any more, her computer forgets it.
+#[derive(Debug)]
+pub(crate) enum Added {
+    /// It is in the log, or the log says already what it would say.
+    Done,
+    /// The rules of the log do not allow it. This device checks them before it sends anything, so the entry is not on the drive.
+    Refused(DriveError),
+}
+
+impl Added {
+    /// The refusal in what the rules of a log said to a new entry; `None` when they allow it.
+    pub(crate) fn refused(judged: Result<Option<DriveError>>) -> Result<Option<Added>> {
+        match judged.map_or_else(Some, |refused| refused) {
+            None => Ok(None),
+            Some(why @ DriveError::Denied { .. }) => Ok(Some(Added::Refused(why))),
+            Some(why) => Err(why),
+        }
+    }
+
+    /// For a caller who only needs to know whether the entry is there.
+    pub(crate) fn done(self) -> Result<()> {
+        match self {
+            Added::Done => Ok(()),
+            Added::Refused(why) => Err(why),
+        }
+    }
 }
 
 pub(crate) fn damaged(key: &str, why: impl std::fmt::Display) -> DriveError {

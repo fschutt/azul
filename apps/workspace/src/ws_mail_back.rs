@@ -105,10 +105,20 @@ impl KeyringStore for ReadOnly {
 /// The words of a drive that did not open or answer.
 fn drive_words(e: &DriveError) -> Words {
     match e {
-        DriveError::Transport(_) => Words::new("azworkspace-sync-code-storage-down"),
+        DriveError::Transport(_) | DriveError::NotArrived { .. } => Words::new("azworkspace-sync-code-storage-down"),
         DriveError::Locked { .. } | DriveError::KeyRefused { .. } => Words::new("azworkspace-back-no-key"),
         DriveError::Denied { .. } => Words::new("azworkspace-back-sign-in"),
-        _ => Words::new("azworkspace-back-storage"),
+        DriveError::InvalidKey { .. }
+        | DriveError::NotFound { .. }
+        | DriveError::InvalidRange { .. }
+        | DriveError::Service(_)
+        | DriveError::Io(_)
+        | DriveError::Protocol(_)
+        | DriveError::Unsupported(_)
+        | DriveError::InvalidConfig(_)
+        | DriveError::Conflict { .. }
+        | DriveError::Corrupt { .. }
+        | DriveError::Cancelled => Words::new("azworkspace-back-storage"),
     }
 }
 

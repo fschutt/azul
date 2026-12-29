@@ -49,6 +49,7 @@ use crate::{
     chain::{AsOf, Noted, Whose, NOTED_MAX},
     held,
     keys::{id16, PublicKeys, SecretKeys},
+    older::{not_arrived, KeyOf},
     space::{uploads_keys, waiting, Bucket, Ended, Files, Gate, Ready, Role, Space, Waits},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, of_the_drive, random, unb64, unhex, Result},
 };
@@ -155,12 +156,11 @@ pub(crate) fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> R
     let what = "an upload";
     let bad = |why: &str| corrupt(what, why);
     let epoch: u32 = name.split('-').next().and_then(|e| e.parse().ok()).ok_or_else(|| bad("its name has no epoch"))?;
-    // This device lacks the key: another one may have it.
-    let no_key = || DriveError::Locked { drive: format!("the upload {name}") };
-    let back = ready.epoch.checked_sub(epoch).ok_or_else(no_key)?;
-    let key = match back {
-        0 => &ready.key,
-        n => ready.older.get(n as usize - 1).ok_or_else(no_key)?,
+    let key = match ready.key_of(epoch) {
+        KeyOf::Is(key) => key,
+        KeyOf::NotArrived { file } => return Err(not_arrived(file)),
+        // This device lacks the key: another one may have it.
+        KeyOf::Unknown => return Err(DriveError::Locked { drive: format!("the upload {name}") }),
     };
     let plain = uploads_keys(key)?.open(what, &context(&space.id, name), sealed)?;
     let (len, rest) = plain.split_at_checked(4).ok_or_else(|| bad("it is cut"))?;
@@ -452,7 +452,9 @@ fn adopt_one(space: &Space, ready: &Ready, key: &str) -> Result<Adopted> {
     let (name, opened, sent) = match look_at(space, ready, key, &sealed) {
         Ok(found) => found,
         Err(e) if of_the_drive(&e) => return Err(e),
-        Err(e) => return Ok(Adopted::Stays { for_good: !matches!(e, DriveError::Locked { .. }) }),
+        // This device lacks the key, or the key is still on its way.
+        Err(DriveError::Locked { .. } | DriveError::NotArrived { .. }) => return Ok(Adopted::Stays { for_good: false }),
+        Err(_) => return Ok(Adopted::Stays { for_good: true }),
     };
     let moved = if sent.may {
         put(&ready.files, &opened, &sent.path, sent.replace).map(|_| ())

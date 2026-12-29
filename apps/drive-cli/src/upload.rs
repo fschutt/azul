@@ -261,7 +261,8 @@ impl Failure {
 #[must_use]
 pub fn classify(e: &DriveError) -> Failure {
     let (kind, code) = match e {
-        DriveError::Transport(_) => (Kind::Down, "storage-down"),
+        // A file that is still on its way to the drive comes by itself, as a drive that is down does.
+        DriveError::Transport(_) | DriveError::NotArrived { .. } => (Kind::Down, "storage-down"),
         DriveError::Denied { .. } | DriveError::Locked { .. } | DriveError::KeyRefused { .. } => {
             (Kind::Denied, "storage-denied")
         }
@@ -301,7 +302,13 @@ pub fn classify(e: &DriveError) -> Failure {
         DriveError::InvalidConfig(_) => (Kind::Denied, "link-bad:config"),
         DriveError::Io(_) => (Kind::File, "spool-read"),
         DriveError::Protocol(_) => (Kind::Down, "storage-down"),
-        _ => (Kind::File, "upload-failed"),
+        DriveError::InvalidKey { .. }
+        | DriveError::NotFound { .. }
+        | DriveError::InvalidRange { .. }
+        | DriveError::Unsupported(_)
+        | DriveError::Conflict { .. }
+        | DriveError::Corrupt { .. }
+        | DriveError::Cancelled => (Kind::File, "upload-failed"),
     };
     Failure {
         kind,
