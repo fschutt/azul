@@ -3998,6 +3998,7 @@ azworkspace-team-owner-only = Das können nur Inhaber des Arbeitsbereichs.
 azworkspace-team-no-folder = Den Ordner { $path } gibt es nicht.
 azworkspace-team-no-drive = Dieses Laufwerk ist nicht mehr in AzDrive auf diesem Computer.
 azworkspace-team-place-down = Der Ordner des gemeinsamen Arbeitsbereichs antwortet nicht ({ $why }).
+azworkspace-team-on-the-way = Einige Dateien des gemeinsamen Arbeitsbereichs sind noch auf dem Weg zu diesem Computer. Er öffnet sich, sobald sie da sind.
 azworkspace-team-place-taken = In diesem Ordner gibt es schon einen gemeinsamen Arbeitsbereich. Bitten Sie um eine Einladung.
 azworkspace-team-place-unfit = Dort lässt sich kein Arbeitsbereich freigeben ({ $why }).
 azworkspace-team-failed = Der gemeinsame Arbeitsbereich ließ sich nicht lesen ({ $why }).

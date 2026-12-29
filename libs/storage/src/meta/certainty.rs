@@ -45,6 +45,8 @@ impl DriveError {
             | DriveError::KeyRefused { .. }
             | DriveError::Unsupported(_)
             | DriveError::InvalidConfig(_)
+            // The call needed a file first, and stopped before its change.
+            | DriveError::NotArrived { .. }
             | DriveError::Cancelled => Certainty::NotAttempted,
             // A node that says no for a reason of policy - a drive that is frozen, over its quota,
             // banned, being moved - refused before it wrote anything; any other answer of a
