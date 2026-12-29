@@ -306,7 +306,7 @@ fn a_machine_believes_nothing_that_a_job_says_of_its_azci_json() {
     assert_eq!(take(&sent, Err(Shut::NoKeys)), Err(NotTaken::Shut(Shut::NoKeys)));
     assert_eq!(take(&Sent { repository: "github.com/acme/other".to_string(), ..sent.clone() }, Ok(Some(approval(&["a.example"])))), Err(NotTaken::Shut(Shut::NoRecord)));
     // what the record of this machine does not have stays closed, whatever counts at the sender; and what does not count there is closed here
-    let open = |sent: &Sent, held: &[&str]| take(sent, Ok(Some(approval(held)))).unwrap().rules.asks;
+    let open = |sent: &Sent, held: &[&str]| take(sent, Ok(Some(approval(held)))).unwrap().rules.asks.clone();
     assert_eq!(hosts(&open(&sent, &["a.example"])), ["a.example"]);
     assert!(open(&sent, &["b.example"]).is_empty());
     let none = Sent { asks: BTreeSet::new(), ..sent.clone() };
