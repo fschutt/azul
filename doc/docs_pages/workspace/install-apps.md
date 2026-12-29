@@ -35,7 +35,7 @@ Settings, sub-page Updates: channel and automatic updates for All apps and for I
 A release reaches the computers in stages.
 
 ## Limits
-Updates need an update source, a web address that starts with https://. The sub-page Apps says "No update source yet." until one is set. A build without the update signing key says "This build cannot install or update apps".
+Updates need an update source, a web address that starts with https://. Until one is set, the sub-page Apps says "No update source yet. Enter the web address the apps are loaded from." A build without the update signing key says "This build cannot install or update apps: it has no update signing key."
 The install folder must be one you can write to.
 
 ## Works with
