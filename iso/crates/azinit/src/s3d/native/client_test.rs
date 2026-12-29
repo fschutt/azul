@@ -5,9 +5,9 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_proto::contract4::native::{
-    RequestFrame, ResponsePrefix, Status, Verb, RESPONSE_PREFIX_BYTES,
-};
+use azlin_proto::contract4::native::{ResponsePrefix, Status, RESPONSE_PREFIX_BYTES};
+use azlin_wire::open::ALPN;
+use azlin_wire::question::Question;
 use noq::crypto::rustls::QuicClientConfig;
 use noq::{Connection, ConnectionError, Endpoint, RecvStream, SendStream, TransportConfig, VarInt};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -17,7 +17,6 @@ use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, Uni
 use rustls::{DigitallySignedStruct, SignatureScheme};
 
 use super::between::EXPORTER_BYTES;
-use super::door::PROTOCOL;
 
 /// The label of the tests that open a door without the keys of a node.
 pub(crate) const LABEL: &[u8] = b"EXPORTER-azlin-test";
@@ -105,7 +104,7 @@ impl Client {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AnyKey(provider)))
             .with_no_client_auth();
-        tls.alpn_protocols = vec![PROTOCOL.to_vec()];
+        tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.enable_sni = false;
         tls.resumption = Resumption::disabled();
         let mut config = noq::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls).unwrap()));
@@ -145,9 +144,8 @@ impl Client {
     }
 
     /// Asks one question and waits for the whole answer.
-    pub(crate) async fn ask(&self, verb: Verb, header: &[u8], body: &[u8]) -> Got {
-        let question = RequestFrame::join(verb, 0, header, body).unwrap();
-        self.ask_bytes(&question).await
+    pub(crate) async fn ask(&self, question: impl Into<Question>, body: &[u8]) -> Got {
+        self.ask_bytes(&written(question, body)).await
     }
 
     /// The same with bytes that need not be a question.
@@ -173,6 +171,13 @@ impl Client {
             other => panic!("{other}"),
         }
     }
+}
+
+/// A question as it goes over the wire.
+pub(crate) fn written(question: impl Into<Question>, body: &[u8]) -> Vec<u8> {
+    let mut bytes = question.into().start().unwrap();
+    bytes.extend_from_slice(body);
+    bytes
 }
 
 /// Reads one answer to its end. `None`: it was cut.

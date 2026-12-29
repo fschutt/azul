@@ -1,7 +1,7 @@
 //! The door for `azlin/1`: UDP sockets, QUIC, and the frame around each question.
 //!
 //! What a stranger sends is read here and nowhere else, so this part has nothing worth taking. It holds
-//! no key of the node, no disk and no name of the store; `native_gate_test.rs` reads its source for that.
+//! no key of the node, no disk and no name of the store; `gate_test.rs` reads its source for that.
 //! For the one thing that needs the key, the proof of which node this is, it asks [`Prove`].
 //!
 //! A connection goes like this:
@@ -30,7 +30,7 @@ use std::time::Duration;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use azlin_proto::contract4::native::Status;
-use bytes::Bytes;
+use azlin_wire::open::ALPN;
 use noq::crypto::rustls::QuicServerConfig;
 use noq::{
     Connection, Endpoint, EndpointConfig, IdleTimeout, RecvStream, SendStream, ServerConfig,
@@ -47,11 +47,8 @@ use tokio::time::{sleep_until, timeout, Instant};
 use self::places::{Address, Entry, Full, Place, Places};
 use self::stream::{code, read_question, Answer, NoQuestion, Rest};
 use self::window::{Budget, Windows};
-use super::between::{After, Behind, Link, NotProved, Out, Prove, EXPORTER_BYTES};
+use super::between::{After, Behind, Link, NotProved, Out, Prove, Start, EXPORTER_BYTES};
 use super::settings::{Limits, Settings};
-
-/// The name of the protocol in TLS.
-pub const PROTOCOL: &[u8] = b"azlin/1";
 
 /// The key exchanges that a computer of the future does not open: P-256 and X25519 with ML-KEM-768, P-384
 /// with ML-KEM-1024, by their numbers in TLS.
@@ -236,7 +233,7 @@ fn tls_config(provider: Arc<CryptoProvider>) -> Result<QuicServerConfig, NoDoor>
         .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(Arc::new(
             key,
         ))));
-    config.alpn_protocols = vec![PROTOCOL.to_vec()];
+    config.alpn_protocols = vec![ALPN.to_vec()];
     // Every connection has a key exchange and a proof of its own. With a ticket a client could begin
     // where an earlier connection ended, and send before the node has proved itself.
     config.send_tls13_tickets = 0;
@@ -395,7 +392,8 @@ async fn questions<B: Behind, P: Prove>(
                     log::error!(target: "azlin::native", "azlin/1: the answer to a question broke off: {broken}");
                 }
             },
-            () = sleep_until(stranger_until), if place.is_stranger() => break Status::Forbidden,
+            // it was not refused anything: a page that wanted the list of servers is simply done
+            () = sleep_until(stranger_until), if place.is_stranger() => break Status::Ok,
             () = closing(&mut phase) => {
                 while running.join_next().await.is_some() {}
                 break Status::Overloaded;
@@ -428,24 +426,32 @@ async fn question<B: Behind, P: Prove>(
 ) -> After {
     let limits = &inside.limits;
     let mut answer = Answer::new(send, limits, Arc::clone(&windows));
-    let asked = match read_question(&mut receive, limits.header).await {
-        Ok(asked) => asked,
-        Err(NoQuestion::Wrong(wrong)) => {
-            if answer.begin(wrong.status(), Bytes::new()).await.is_ok() {
-                // the client may have left meanwhile
-                let _ = answer.end();
+    let question = match read_question(&mut receive, limits.header).await {
+        Ok(question) => question,
+        Err(NoQuestion::Wrong(refusal)) => {
+            match Start::refusal(refusal) {
+                Ok(start) => {
+                    if answer.begin(start).await.is_ok() {
+                        // the client may have left meanwhile
+                        let _ = answer.end();
+                    }
+                }
+                Err(fault) => {
+                    log::error!(target: "azlin::native", "azlin/1: a refusal cannot be written: {fault}");
+                }
             }
+            // it has ended when the client sent no more than this
+            let _ = receive.stop(code(answer.status()));
             return After::Same;
         }
         Err(NoQuestion::Gone(_)) => return After::Same,
     };
-    let mut body = Rest::new(receive, limits, windows);
+    let mut body = Rest::new(receive, limits, windows, question.body());
     let after = inside
         .behind
-        .answer(&guest, asked, &mut body, &mut answer)
+        .answer(&guest, question, &mut body, &mut answer)
         .await;
-    // what the client still sends is not wanted any more
-    drop(body);
+    body.stop(answer.status());
     match (after, answer.still_large(limits)) {
         (After::End(_), _) => answer.arrived(limits.farewell).await,
         // its window is lent until the client has the last bytes; the next question does not wait for that

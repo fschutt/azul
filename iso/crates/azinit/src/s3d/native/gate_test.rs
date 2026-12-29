@@ -95,6 +95,8 @@ fn the_door_may(path: &str) -> bool {
         "bytes",
         "log",
         "thiserror",
+        // the bytes of questions and answers, and nothing that acts on them
+        "azlin_wire",
     ];
     // its own files, and what they import by one name (`use std::io`)
     let own = ["places", "stream", "window", "io", "watch"];

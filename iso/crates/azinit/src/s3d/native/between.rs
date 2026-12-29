@@ -3,12 +3,16 @@
 //! The door holds the socket and reads what strangers send. It has no key, no disk and no name of the
 //! store. The verbs know who may do what, and no socket. They meet in the types of this file, and
 //! nothing else goes from one to the other: a connection with the value that only its two ends know, a
-//! question, a stream of bytes in and one out. All of that fits through a pair of local sockets, so the
+//! question whose header was read, a stream of bytes in and one out. All of that fits through a pair of local sockets, so the
 //! door can become a program of its own, and whoever takes it over has an open socket and no more.
 
 use std::future::Future;
 
-use azlin_proto::contract4::native::{RequestPrefix, Status};
+use azlin_proto::contract4::native::Status;
+use azlin_wire::bad::{Bad, NotWritten};
+use azlin_wire::question::{Answer, Answered, Question};
+use azlin_wire::refuse::Refusal;
+use azlin_wire::verbs::PingAnswer;
 use bytes::Bytes;
 
 /// How many bytes both ends of a connection derive from its TLS session, and nobody else can: the
@@ -21,11 +25,31 @@ pub struct Link {
     pub exporter: [u8; EXPORTER_BYTES],
 }
 
-/// One question: its first bytes were read and are in order. The header is what the client wrote.
-#[derive(Debug, Clone)]
-pub struct Asked {
-    pub prefix: RequestPrefix,
-    pub header: Bytes,
+/// The first bytes of an answer: the status and the header, as they go over the wire. The status stands
+/// beside them once more, because the door ends a stream with its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    pub status: Status,
+    pub bytes: Bytes,
+}
+
+impl Start {
+    /// # Errors
+    /// Fields that contradict each other: a fault of the verb that made them.
+    pub fn of<A: Answer>(answered: &Answered<A>) -> Result<Start, NotWritten> {
+        Ok(Start {
+            status: answered.status(),
+            bytes: Bytes::from(answered.start()?),
+        })
+    }
+
+    /// The header of a refusal belongs to its status, so it is the same for every verb.
+    ///
+    /// # Errors
+    /// See [`Start::of`].
+    pub fn refusal(refusal: Refusal) -> Result<Start, NotWritten> {
+        Start::of(&Answered::<PingAnswer>::Refused(refusal))
+    }
 }
 
 /// What the door does with a connection after one question of it was answered.
@@ -50,14 +74,22 @@ pub enum Gone {
     TooSlow,
 }
 
+/// Why the rest of a body does not come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Broke {
+    Gone(Gone),
+    /// It is longer or shorter than its header says. The client is still there and gets an answer.
+    Wrong(Bad),
+}
+
 /// The bytes that follow the header of a question.
 pub trait Body: Send {
     /// The next bytes, `most` at the most and never zero of them. `None`: the client ended the body in
-    /// the ordinary way.
+    /// the ordinary way, and it was as long as the header says.
     ///
-    /// A body that breaks off is [`Gone`] and never `None`. That the length is the one the header names
-    /// is asked by the verb: only it can read the header.
-    fn next(&mut self, most: usize) -> impl Future<Output = Result<Option<Bytes>, Gone>> + Send;
+    /// Example: a header says 1,000 bytes and the client ends after 900. That is [`Broke::Wrong`] and
+    /// never `None`, so no verb can take a part for the whole.
+    fn next(&mut self, most: usize) -> impl Future<Output = Result<Option<Bytes>, Broke>> + Send;
 }
 
 /// The answer to one question: once [`Out::begin`], any number of pieces, once [`Out::end`].
@@ -65,11 +97,7 @@ pub trait Body: Send {
 /// An answer that is dropped before its end is cut: the client sees that it is not whole, and takes
 /// none of it for the object.
 pub trait Out: Send {
-    fn begin(
-        &mut self,
-        status: Status,
-        header: Bytes,
-    ) -> impl Future<Output = Result<(), Gone>> + Send;
+    fn begin(&mut self, start: Start) -> impl Future<Output = Result<(), Gone>> + Send;
 
     fn piece(&mut self, piece: Bytes) -> impl Future<Output = Result<(), Gone>> + Send;
 
@@ -90,7 +118,7 @@ pub trait Behind: Send + Sync + 'static {
     fn answer(
         &self,
         guest: &Self::Guest,
-        asked: Asked,
+        question: Question,
         body: &mut impl Body,
         out: &mut impl Out,
     ) -> impl Future<Output = After> + Send;

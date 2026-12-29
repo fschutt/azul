@@ -3,23 +3,74 @@
 use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use azlin_content::pack::{pack_id, pack_name};
 use azlin_proto::contract4::native::{
-    RequestFrame, Verb, FLAG_IDEMPOTENT, REQUEST_HEADER_MAX_BYTES,
+    ResponsePrefix, Verb, REQUEST_HEADER_MAX_BYTES, REQUEST_PREFIX_BYTES,
 };
 use azlin_proto::units::{ByteSize, Secs};
+use azlin_regbase::{ClientVersion, Features, SpaceId};
+use azlin_wire::bad::Bad;
+use azlin_wire::ids::{MapEpoch, ObjectName, UploadId};
+use azlin_wire::question::Question;
+use azlin_wire::refuse::{Refusal, UnsupportedVerb};
+use azlin_wire::values::{ObjectBytes, ObjectLength};
+use azlin_wire::verbs::*;
+use bytes::Bytes;
 use tokio::sync::{mpsc, Notify, Semaphore};
 
-use super::super::between::{Asked, Body, Gone};
-use super::super::test_client::{answer, Client, Got, LABEL, SOON};
+use super::super::between::{Body, Broke, Gone};
+use super::super::test_client::{answer, written, Client, Got, LABEL, SOON};
 use super::*;
 use crate::s3d::cluster::tls::hybrid_provider;
+
+const SPACE: SpaceId = SpaceId::from_bytes([5; 16]);
+
+fn hello() -> Hello {
+    Hello {
+        client: ClientVersion::new(1, 0, 0),
+        platform: Platform::Linux,
+        features: Features::default(),
+        map: HasMap::Never,
+        caller: Caller::Stranger,
+    }
+}
+
+/// A question that says its body is `body`.
+fn put(body: &[u8]) -> PackPut {
+    let hash = pack_name(body);
+    PackPut {
+        space: SPACE,
+        pack: pack_id(&hash),
+        length: ObjectLength::new(body.len() as u64).unwrap(),
+        hash,
+        map: MapEpoch::FIRST,
+    }
+}
+
+fn get() -> ObjectGet {
+    ObjectGet {
+        space: SPACE,
+        object: ObjectName::Pack {
+            id: pack_id(&pack_name(b"an object")),
+        },
+        from: ObjectBytes::new(0).unwrap(),
+        much: HowMuch::ToTheEnd,
+    }
+}
+
+/// The question that waits behind the door until the test lets it go on.
+fn waits() -> Cancel {
+    Cancel {
+        upload: UploadId::from_bytes([1; 16]),
+    }
+}
 
 /// What arrived behind the door.
 #[derive(Debug, PartialEq, Eq)]
 enum Seen {
-    Asked(Verb, Vec<u8>),
+    Asked(Verb),
     /// How a body ended, and after how many bytes.
-    Body(usize, Result<(), Gone>),
+    Body(usize, Result<(), Broke>),
     /// How an answer ended that had no end of its own.
     Taken(Result<(), Gone>),
 }
@@ -27,10 +78,22 @@ enum Seen {
 /// Stands where the verbs of the node stand. What it does is chosen by the verb of the question.
 struct Behindhand {
     seen: mpsc::UnboundedSender<Seen>,
-    /// `locate` waits here.
+    /// `cancel` waits here.
     gate: Arc<Semaphore>,
     running: Arc<AtomicUsize>,
     most: Arc<AtomicUsize>,
+}
+
+/// The first bytes of an answer whose header is an empty map: the door does not look into it.
+fn start(status: Status) -> Start {
+    let prefix = ResponsePrefix {
+        status,
+        header_len: 1,
+    };
+    Start {
+        status,
+        bytes: Bytes::from([&prefix.to_bytes()[..], &[0xa0]].concat()),
+    }
 }
 
 impl Behind for Behindhand {
@@ -43,48 +106,50 @@ impl Behind for Behindhand {
     async fn answer(
         &self,
         guest: &Link,
-        asked: Asked,
+        question: Question,
         body: &mut impl Body,
         out: &mut impl Out,
     ) -> After {
         let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(running, Ordering::SeqCst);
-        let verb = asked.prefix.verb;
-        self.seen
-            .send(Seen::Asked(verb, asked.header.to_vec()))
-            .unwrap();
-        let ok = || Bytes::from_static(&[0xa0]);
-        let after = match verb {
-            Verb::Hello => {
-                let _ = out.begin(Status::Ok, ok()).await;
+        self.seen.send(Seen::Asked(question.verb())).unwrap();
+        let after = match question {
+            Question::Hello(_) => {
+                let _ = out.begin(start(Status::Ok)).await;
                 let _ = out.piece(Bytes::copy_from_slice(&guest.exporter)).await;
                 let _ = out.end();
                 After::Known
             }
-            Verb::Refresh => {
-                let _ = out.begin(Status::Revoked, ok()).await;
+            Question::Refresh(_) => {
+                let _ = out.begin(start(Status::Revoked)).await;
                 let _ = out.end();
                 After::End(Status::Revoked)
             }
             // counts its body
-            Verb::PackPut => {
+            Question::PackPut(_) => {
                 let mut bytes = 0;
                 let end = loop {
                     match body.next(64 << 10).await {
                         Ok(Some(piece)) => bytes += piece.len(),
                         Ok(None) => break Ok(()),
-                        Err(gone) => break Err(gone),
+                        Err(broke) => break Err(broke),
                     }
                 };
                 self.seen.send(Seen::Body(bytes, end)).unwrap();
-                let _ = out.begin(Status::Ok, ok()).await;
+                let _ = out.begin(start(Status::Ok)).await;
                 let _ = out.piece(Bytes::from(bytes.to_be_bytes().to_vec())).await;
                 let _ = out.end();
                 After::Same
             }
+            // reads nothing of its body
+            Question::Delete(_) => {
+                let _ = out.begin(start(Status::Forbidden)).await;
+                let _ = out.end();
+                After::Same
+            }
             // more than any client takes without reading
-            Verb::ObjectGet => {
-                let mut taken = out.begin(Status::Ok, ok()).await;
+            Question::ObjectGet(_) => {
+                let mut taken = out.begin(start(Status::Ok)).await;
                 for _ in 0..1024 {
                     if taken.is_ok() {
                         taken = out.piece(Bytes::from(vec![7; 64 << 10])).await;
@@ -97,19 +162,19 @@ impl Behind for Behindhand {
                 After::Same
             }
             // breaks off in the middle
-            Verb::HeadGet => {
-                let _ = out.begin(Status::Ok, ok()).await;
+            Question::HeadGet(_) => {
+                let _ = out.begin(start(Status::Ok)).await;
                 let _ = out.piece(Bytes::from_static(b"half")).await;
                 After::Same
             }
-            Verb::Locate => {
+            Question::Cancel(_) => {
                 let _turn = self.gate.acquire().await.unwrap();
-                let _ = out.begin(Status::Ok, ok()).await;
+                let _ = out.begin(start(Status::Ok)).await;
                 let _ = out.end();
                 After::Same
             }
             _ => {
-                let _ = out.begin(Status::Ok, asked.header).await;
+                let _ = out.begin(start(Status::Ok)).await;
                 let _ = out.end();
                 After::Same
             }
@@ -211,8 +276,7 @@ fn ok(body: &[u8]) -> Got {
 async fn the_node_proves_itself_first() {
     let mut bed = Bed::silent(limits());
     let client = Client::connect(bed.door.address()).await.unwrap();
-    let question = RequestFrame::join(Verb::Ping, 0, &[0xa0], b"").unwrap();
-    let (mut send, receive) = client.begin(&question).await;
+    let (mut send, receive) = client.begin(&written(Ping {}, b"")).await;
     send.finish().unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
@@ -221,7 +285,7 @@ async fn the_node_proves_itself_first() {
     );
     bed.prove.notify_one();
     assert_eq!(client.proof().await, client.exporter(LABEL));
-    assert_eq!(bed.sees().await, Seen::Asked(Verb::Ping, vec![0xa0]));
+    assert_eq!(bed.sees().await, Seen::Asked(Verb::Ping));
     assert_eq!(answer(receive).await, Some(ok(b"")));
 }
 
@@ -231,7 +295,7 @@ async fn the_node_proves_itself_first() {
 async fn each_connection_has_a_value_of_its_own() {
     let bed = Bed::new(limits());
     let (one, two) = (bed.client().await, bed.client().await);
-    let of_one = one.ask(Verb::Hello, &[0xa0], b"").await;
+    let of_one = one.ask(hello(), b"").await;
     assert_eq!(of_one.body, one.exporter(LABEL));
     assert_ne!(one.exporter(LABEL), two.exporter(LABEL));
 }
@@ -260,64 +324,123 @@ async fn a_key_exchange_that_is_not_hybrid_gets_nowhere() {
 async fn bytes_that_are_no_question_get_an_answer_and_reach_nobody() {
     let mut bed = Bed::new(limits());
     let client = bed.client().await;
-    let too_long = u32::try_from(REQUEST_HEADER_MAX_BYTES + 1)
-        .unwrap()
-        .to_be_bytes();
-    let ping = Verb::Ping.number().to_be_bytes();
-    let of = |verb: [u8; 2], flags: [u8; 2], length: [u8; 4]| {
-        [&verb[..], &flags[..], &length[..]].concat()
+    let ping = written(Ping {}, b"");
+    let changed = |from: usize, new: &[u8]| {
+        let mut bytes = ping.clone();
+        bytes[from..from + new.len()].copy_from_slice(new);
+        bytes
     };
-    for (bytes, status) in [
-        (vec![], Status::BadRequest),
-        (vec![0, 2, 0], Status::BadRequest),
-        (of([6, 1], [0, 0], [0; 4]), Status::UnsupportedVerb),
-        (of(ping, [0x80, 0], [0; 4]), Status::BadRequest),
-        // 0-RTT is for shards only
-        (of(ping, [0, 2], [0; 4]), Status::BadRequest),
+    let head = written(
+        HeadGet {
+            space: SPACE,
+            newest: Newest::Never,
+        },
+        b"",
+    );
+    let unknown = || Refusal::from(UnsupportedVerb {});
+    let too_long = u32::try_from(REQUEST_HEADER_MAX_BYTES + 1).unwrap();
+    for (bytes, why) in [
+        (vec![], Bad::CutOff.into()),
+        (vec![0, 2, 0], Bad::CutOff.into()),
+        // a number that is no verb, and a verb that this version has no fields for
+        (changed(0, &[0xff, 0xff]), unknown()),
+        (changed(0, &Verb::Locate.number().to_be_bytes()), unknown()),
+        // a bit that nobody defined, and data before the handshake was over
+        (changed(2, &[0x80, ping[3]]), Bad::Flags.into()),
+        (changed(2, &[0, ping[3] | 2]), Bad::Flags.into()),
         // none of its header is there, and the node does not wait for it
-        (of(ping, [0, 0], too_long), Status::BadRequest),
-        // a header that ends before its end
-        (of(ping, [0, 0], [0, 0, 0, 9]), Status::BadRequest),
+        (
+            changed(4, &too_long.to_be_bytes()),
+            Bad::TooLong {
+                bytes: u64::from(too_long),
+                most: REQUEST_HEADER_MAX_BYTES,
+            }
+            .into(),
+        ),
+        (head[..head.len() - 1].to_vec(), Bad::CutOff.into()),
+        // `ping` has no body
+        ([&ping[..], b"more"].concat(), Bad::Body.into()),
     ] {
         let got = client.ask_bytes(&bytes).await;
-        assert_eq!(got.status, status, "{bytes:?}");
-        assert_eq!(got.header, [0xa0], "a header is a map");
+        let refusal: Refusal = why;
+        assert_eq!(
+            Refusal::decode(got.status, &got.header),
+            Ok(refusal),
+            "{bytes:?}"
+        );
     }
+    assert_eq!(ping.len(), REQUEST_PREFIX_BYTES + 1);
     assert!(bed.seen.try_recv().is_err());
     // and the connection goes on
-    let flags = RequestFrame::join(Verb::Ping, FLAG_IDEMPOTENT, b"header", b"").unwrap();
-    assert_eq!(client.ask_bytes(&flags).await.header, b"header");
+    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
 }
 
-/// A body that breaks off is not a body that ended: a head of which only half arrived must never count.
-/// RED when the door says `None` for a stream that was reset.
+/// A body that breaks off is not a body that ended, and neither is one of another length than its header
+/// says: a pack of which only half arrived must never count. RED when the door says `None` for a stream
+/// that was reset, or does not count.
 #[tokio::test]
 async fn a_body_that_breaks_off_is_not_whole() {
     let mut bed = Bed::new(limits());
     let client = bed.client().await;
-    let question = RequestFrame::join(Verb::PackPut, 0, &[0xa0], b"the first half").unwrap();
-    let whole = client.ask_bytes(&question).await;
-    assert_eq!(whole, ok(&14usize.to_be_bytes()));
+    let body = b"the whole body";
+    assert_eq!(
+        client.ask(put(body), body).await,
+        ok(&14usize.to_be_bytes())
+    );
     bed.sees().await;
     assert_eq!(bed.sees().await, Seen::Body(14, Ok(())));
 
-    let (mut send, receive) = client.begin(&question).await;
+    for (sent, came, why) in [
+        (&b"the whole bod"[..], 13, Bad::CutOff),
+        (b"", 0, Bad::CutOff),
+        (
+            b"the whole body.",
+            0,
+            Bad::TooLong {
+                bytes: 15,
+                most: 14,
+            },
+        ),
+    ] {
+        client.ask(put(body), sent).await;
+        bed.sees().await;
+        assert_eq!(bed.sees().await, Seen::Body(came, Err(Broke::Wrong(why))));
+    }
+
+    let question = written(put(body), b"the first half");
+    let (mut send, receive) = client.begin(&question[..question.len() - 1]).await;
     assert!(matches!(bed.sees().await, Seen::Asked(..)));
     send.reset(VarInt::from_u32(0)).unwrap();
     let Seen::Body(_, end) = bed.sees().await else {
         panic!("the end of the body")
     };
-    assert_eq!(end, Err(Gone::Left));
+    assert_eq!(end, Err(Broke::Gone(Gone::Left)));
     drop(receive);
 
     // the same when the whole connection goes
-    let (_send, _receive) = client.begin(&question).await;
+    let (_send, _receive) = client.begin(&question[..question.len() - 1]).await;
     assert!(matches!(bed.sees().await, Seen::Asked(..)));
     client.connection.close(VarInt::from_u32(0), b"");
     let Seen::Body(_, end) = bed.sees().await else {
         panic!("the end of the body")
     };
-    assert_eq!(end, Err(Gone::Left));
+    assert_eq!(end, Err(Broke::Gone(Gone::Left)));
+}
+
+/// Whoever is refused in the middle of his body hears with the number of the same status that he can stop.
+#[tokio::test]
+async fn a_body_that_nobody_wants_is_stopped() {
+    let bed = Bed::new(limits());
+    let client = bed.client().await;
+    let question = written(Delete { space: SPACE }, b"the first of many names");
+    let (send, receive) = client.begin(&question).await;
+    let stopped = timeout(SOON, send.stopped()).await.unwrap();
+    assert_eq!(
+        stopped.unwrap(),
+        Some(VarInt::from_u32(u32::from(Status::Forbidden.number())))
+    );
+    let got = timeout(SOON, answer(receive)).await.unwrap().unwrap();
+    assert_eq!(got.status, Status::Forbidden);
 }
 
 /// An answer that the node cannot bring to its end is cut, so that nobody takes half an object for a whole
@@ -326,8 +449,11 @@ async fn a_body_that_breaks_off_is_not_whole() {
 async fn half_an_answer_does_not_look_whole() {
     let bed = Bed::new(limits());
     let client = bed.client().await;
-    let question = RequestFrame::join(Verb::HeadGet, 0, &[0xa0], b"").unwrap();
-    let (mut send, receive) = client.begin(&question).await;
+    let head = HeadGet {
+        space: SPACE,
+        newest: Newest::Never,
+    };
+    let (mut send, receive) = client.begin(&written(head, b"")).await;
     send.finish().unwrap();
     assert_eq!(timeout(SOON, answer(receive)).await.unwrap(), None);
 }
@@ -337,7 +463,7 @@ async fn half_an_answer_does_not_look_whole() {
 async fn who_is_refused_hears_it_before_the_end() {
     let bed = Bed::new(limits());
     let client = bed.client().await;
-    let got = client.ask(Verb::Refresh, &[0xa0], b"").await;
+    let got = client.ask(Refresh {}, b"a request").await;
     assert_eq!(got.status, Status::Revoked);
     assert_eq!(
         client.closed_with().await,
@@ -355,13 +481,10 @@ async fn a_stranger_does_not_stay() {
     });
     let (stranger, known) = (bed.client().await, bed.client().await);
     assert_eq!(bed.door.connections(), (2, 2));
-    known.ask(Verb::Hello, &[0xa0], b"").await;
-    stranger.ask(Verb::Ping, &[0xa0], b"").await;
-    assert_eq!(
-        stranger.closed_with().await,
-        u64::from(Status::Forbidden.number())
-    );
-    assert_eq!(known.ask(Verb::Ping, &[0xa0], b"").await, ok(b""));
+    known.ask(hello(), b"").await;
+    stranger.ask(Ping {}, b"").await;
+    assert_eq!(stranger.closed_with().await, 0);
+    assert_eq!(known.ask(Ping {}, b"").await, ok(b""));
     assert_eq!(bed.door.connections(), (1, 0));
 }
 
@@ -374,7 +497,7 @@ async fn a_full_node_refuses_and_goes_on() {
     });
     let (one, two) = (bed.client().await, bed.client().await);
     assert!(Client::connect(bed.door.address()).await.is_err());
-    assert_eq!(two.ask(Verb::Ping, &[0xa0], b"").await, ok(b""));
+    assert_eq!(two.ask(Ping {}, b"").await, ok(b""));
     one.connection.close(VarInt::from_u32(0), b"");
     let free = async {
         while bed.door.connections().0 > 1 {
@@ -395,7 +518,7 @@ async fn a_client_shows_its_address_when_many_are_there() {
         ..limits()
     });
     let client = bed.client().await;
-    assert_eq!(client.ask(Verb::Ping, &[0xa0], b"").await, ok(b""));
+    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
 }
 
 /// A client takes its question back and asks the next one, again and again, while the node still works on
@@ -409,10 +532,12 @@ async fn questions_that_were_taken_back_still_count() {
         ..limits()
     });
     let client = bed.client().await;
-    let question = RequestFrame::join(Verb::Locate, 0, &[0xa0], b"").unwrap();
+    let question = written(waits(), b"");
     for _ in 0..20 {
         let opened = timeout(Duration::from_millis(100), client.begin(&question)).await;
         if let Ok((mut send, mut receive)) = opened {
+            // the whole question, so that it comes to the verbs
+            let _ = send.finish();
             tokio::time::sleep(Duration::from_millis(20)).await;
             let _ = send.reset(VarInt::from_u32(0));
             let _ = receive.stop(VarInt::from_u32(0));
@@ -420,7 +545,7 @@ async fn questions_that_were_taken_back_still_count() {
     }
     assert_eq!(bed.most.load(Ordering::SeqCst), 3);
     bed.gate.add_permits(100);
-    assert_eq!(client.ask(Verb::Ping, &[0xa0], b"").await, ok(b""));
+    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
 }
 
 /// A client asks for much and reads nothing. Others get their answers meanwhile, and after a time of
@@ -436,18 +561,20 @@ async fn a_slow_reader_does_not_hold_the_node() {
     };
     let mut bed = Bed::new(limits);
     let slow = bed.client().await;
-    let question = RequestFrame::join(Verb::ObjectGet, 0, &[0xa0], b"").unwrap();
+    let question = written(get(), b"");
     let mut unread = Vec::new();
     for _ in 0..3 {
-        unread.push(slow.begin(&question).await);
+        let (mut send, receive) = slow.begin(&question).await;
+        send.finish().unwrap();
+        unread.push((send, receive));
     }
     for _ in 0..3 {
         assert!(matches!(bed.sees().await, Seen::Asked(..)));
     }
     let other = bed.client().await;
-    assert_eq!(other.ask(Verb::Ping, &[0xa0], b"").await, ok(b""));
+    assert_eq!(other.ask(Ping {}, b"").await, ok(b""));
     // it was answered before the node had enough of the slow one
-    assert!(matches!(bed.sees().await, Seen::Asked(Verb::Ping, _)));
+    assert!(matches!(bed.sees().await, Seen::Asked(Verb::Ping)));
     for _ in 0..3 {
         assert_eq!(bed.sees().await, Seen::Taken(Err(Gone::TooSlow)));
     }
@@ -459,11 +586,11 @@ async fn large_things_arrive_whole() {
     let mut bed = Bed::new(limits());
     let client = bed.client().await;
     let body = vec![3; 20 << 20];
-    let put = client.ask(Verb::PackPut, &[0xa0], &body).await;
+    let put = client.ask(put(&body), &body).await;
     assert_eq!(put, ok(&body.len().to_be_bytes()));
     bed.sees().await;
     assert_eq!(bed.sees().await, Seen::Body(body.len(), Ok(())));
-    let got = client.ask(Verb::ObjectGet, &[0xa0], b"").await;
+    let got = client.ask(get(), b"").await;
     assert_eq!(got.body.len(), 64 << 20);
     assert!(got.body.iter().all(|byte| *byte == 7));
 }
@@ -474,8 +601,7 @@ async fn large_things_arrive_whole() {
 async fn a_door_that_closes_ends_what_it_began() {
     let mut bed = Bed::new(limits());
     let client = bed.client().await;
-    let question = RequestFrame::join(Verb::Locate, 0, &[0xa0], b"").unwrap();
-    let (mut send, receive) = client.begin(&question).await;
+    let (mut send, receive) = client.begin(&written(waits(), b"")).await;
     send.finish().unwrap();
     assert!(matches!(bed.sees().await, Seen::Asked(..)));
     let address = bed.door.address();

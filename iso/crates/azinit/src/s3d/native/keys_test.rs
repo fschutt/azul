@@ -4,17 +4,31 @@ use std::net::{Ipv4Addr, UdpSocket};
 
 use azlin_mesh::proof::{Claim, CLIENT_EXPORTER};
 use azlin_mesh::{Id, Member};
-use azlin_proto::contract4::native::Verb;
 use azlin_proto::keys::Seed;
 use azlin_proto::units::ByteSize;
+
+use azlin_wire::question::Question;
 
 use super::*;
 use crate::s3d::cluster::net::id_of;
 use crate::s3d::cluster::tls::hybrid_provider;
+use crate::s3d::native::between::{After, Behind, Body, Link, Out};
 use crate::s3d::native::door::{open, Door, Tls};
 use crate::s3d::native::settings::{Limits, Settings};
 use crate::s3d::native::test_client::Client;
-use crate::s3d::native::verbs::Verbs;
+
+/// Nobody asks anything here.
+struct NoVerbs;
+
+impl Behind for NoVerbs {
+    type Guest = ();
+
+    fn enter(&self, _: Link) {}
+
+    async fn answer(&self, (): &(), _: Question, _: &mut impl Body, _: &mut impl Out) -> After {
+        After::Same
+    }
+}
 
 fn node(seed: &Seed) -> (Door, Id) {
     let nobody = Arc::new(|_: &str, _: &Id| Member::No);
@@ -30,7 +44,7 @@ fn node(seed: &Seed) -> (Door, Id) {
         exporter: CLIENT_EXPORTER,
     };
     let keys = OwnKeys::new(Arc::new(me));
-    let door = open(settings, tls, keys, Verbs::default()).unwrap();
+    let door = open(settings, tls, keys, NoVerbs).unwrap();
     (door, id_of(seed))
 }
 
@@ -57,6 +71,4 @@ async fn the_proof_is_of_this_node_on_this_connection() {
     let mut changed = proof;
     *changed.last_mut().unwrap() ^= 1;
     assert!(judge(&changed, &id, &client).is_err(), "another signature");
-    // the connection is good for questions
-    client.ask(Verb::Ping, &[0xa0], b"").await;
 }
