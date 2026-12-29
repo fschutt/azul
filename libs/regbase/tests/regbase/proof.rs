@@ -1,24 +1,20 @@
-//! S9A-27 `key_proofs` and S9A-28 `the_signing_input_is_pinned`.
+//! S9A-27 `key_proofs` and S9A-28 `the_signing_input_is_pinned`: what a device signs when it refreshes
+//! with its key and when it says `hello`.
 
 use std::collections::BTreeSet;
 
 use azlin_keys::sign::{ENVELOPE_V2, LOG_RECORD_V1, POINTER_V2};
-use azlin_keys::{Secret, SignKeypair};
-use azlin_regbase::sign::{APP_REFRESH_V1, ENROLL_FINISH_V1, PROOF_DOMAINS, REFRESH_V1};
+use azlin_regbase::sign::{
+    APP_HELLO_V1, APP_REFRESH_V1, ENROLL_FINISH_V1, HELLO_V1, PROOF_DOMAINS, REFRESH_V1,
+};
 use azlin_regbase::{
-    proof_message, sign_key_proof, signing_input, verify_key_proof, AccountId, Challenge, DeviceId,
-    Domain, KeyProof, ProofError, ProofPurpose, PublicKey32, Signature64,
+    hello_message, proof_message, sign_hello_proof, sign_key_proof, signing_input,
+    verify_hello_proof, verify_key_proof, AccountId, Challenge, DeviceId, DocumentKey, Domain,
+    Exporter, HelloFrom, HelloProof, KeyFault, KeyProof, MemberId, ProofError, ProofKeys,
+    ProofPurpose, SignatureSet, SignerPublic,
 };
 
-use crate::common::{Counting, Failing};
-
-fn keypair(n: u8) -> SignKeypair {
-    SignKeypair::from_seed(&Secret::from_bytes([n; 32]))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+use crate::common::{filler_signer, hex, records, signing_key, Counting, Failing};
 
 fn account(n: u8) -> AccountId {
     AccountId::from_bytes([n; 16])
@@ -32,190 +28,153 @@ fn challenge(n: u8) -> Challenge {
     Challenge::from_bytes([n; 16])
 }
 
-/// The proof the tests start from: purpose, account 1, subject 2, challenge 3, key 7.
-fn proof_for(purpose: ProofPurpose) -> KeyProof {
+fn exporter(n: u8) -> Exporter {
+    Exporter::from_bytes([n; Exporter::LEN])
+}
+
+/// The proof the tests start from: purpose, account 1, subject 2, challenge 3.
+fn proof_for(purpose: ProofPurpose, key: &DocumentKey) -> KeyProof {
     sign_key_proof(
         purpose,
         &account(1),
         &subject(2),
         &challenge(3),
-        &keypair(7),
+        key,
+        &mut Counting(70),
     )
+    .unwrap()
 }
 
-fn verify(purpose: ProofPurpose, proof: &KeyProof) -> Result<(), ProofError> {
-    verify_key_proof(
-        purpose,
-        &account(1),
-        &subject(2),
-        &keypair(7).verify_key(),
-        proof,
-    )
+fn verify_as(
+    purpose: ProofPurpose,
+    account: &AccountId,
+    subject: &[u8; 16],
+    public: &SignerPublic,
+    proof: &KeyProof,
+) -> Result<(), ProofError> {
+    let keys = ProofKeys {
+        public,
+        hardware: None,
+    };
+    verify_key_proof(purpose, account, subject, &keys, proof)
+}
+
+fn verify(
+    purpose: ProofPurpose,
+    public: &SignerPublic,
+    proof: &KeyProof,
+) -> Result<(), ProofError> {
+    verify_as(purpose, &account(1), &subject(2), public, proof)
 }
 
 #[test]
-fn s9a_27_a_proof_for_exactly_this_purpose_account_subject_and_challenge_verifies() {
+fn s9a_27_a_proof_holds_for_exactly_its_purpose_account_subject_and_challenge() {
+    let key = signing_key(7);
+    let public = key.public();
     for purpose in ProofPurpose::ALL {
-        let proof = proof_for(purpose);
+        let proof = proof_for(purpose, &key);
         assert_eq!(proof.challenge, challenge(3));
-        assert_eq!(verify(purpose, &proof), Ok(()), "{purpose:?}");
-    }
-}
-
-#[test]
-fn s9a_27_a_proof_for_another_purpose_account_subject_or_challenge_is_refused() {
-    let key = keypair(7).verify_key();
-    for purpose in ProofPurpose::ALL {
-        let proof = proof_for(purpose);
-        // another purpose: every other one fails
         for other in ProofPurpose::ALL {
-            if other != purpose {
-                assert_eq!(
-                    verify(other, &proof),
-                    Err(ProofError::Bad),
-                    "{purpose:?} as {other:?}"
-                );
-            }
+            let want = if other == purpose {
+                Ok(())
+            } else {
+                Err(ProofError::Bad)
+            };
+            assert_eq!(
+                verify(other, public, &proof),
+                want,
+                "{purpose:?} as {other:?}"
+            );
         }
-        // another account, subject, challenge
         assert_eq!(
-            verify_key_proof(purpose, &account(9), &subject(2), &key, &proof),
+            verify_as(purpose, &account(9), &subject(2), public, &proof),
             Err(ProofError::Bad),
             "account"
         );
         assert_eq!(
-            verify_key_proof(purpose, &account(1), &subject(9), &key, &proof),
+            verify_as(purpose, &account(1), &subject(9), public, &proof),
             Err(ProofError::Bad),
             "subject"
         );
         let swapped = KeyProof {
             challenge: challenge(9),
-            signature: proof.signature,
+            ..proof.clone()
         };
-        assert_eq!(verify(purpose, &swapped), Err(ProofError::Bad), "challenge");
+        assert_eq!(
+            verify(purpose, public, &swapped),
+            Err(ProofError::Bad),
+            "challenge"
+        );
         // the account and the subject are not interchangeable (same 16 bytes, other slot)
         assert_eq!(
-            verify_key_proof(
+            verify_as(
                 purpose,
                 &AccountId::from_bytes(subject(2)),
                 account(1).as_bytes(),
-                &key,
+                public,
                 &proof
             ),
             Err(ProofError::Bad),
             "swapped"
         );
-    }
-}
-
-#[test]
-fn s9a_27_a_changed_signature_a_different_key_and_a_truncated_signature_are_refused() {
-    for purpose in ProofPurpose::ALL {
-        let proof = proof_for(purpose);
-        // every single bit of the signature
-        for byte in 0..64 {
-            for bit in 0..8 {
-                let mut bytes = *proof.signature.as_bytes();
-                bytes[byte] ^= 1 << bit;
-                let flipped = KeyProof {
-                    challenge: proof.challenge,
-                    signature: Signature64::from_bytes(bytes),
-                };
-                assert_eq!(
-                    verify(purpose, &flipped),
-                    Err(ProofError::Bad),
-                    "byte {byte} bit {bit}"
-                );
-            }
+        // another key, and bytes that are no key
+        for foreign in [signing_key(8).public(), &filler_signer(0)] {
+            assert_eq!(verify(purpose, foreign, &proof), Err(ProofError::Bad));
         }
-        // a different key
-        assert_eq!(
-            verify_key_proof(
-                purpose,
-                &account(1),
-                &subject(2),
-                &keypair(8).verify_key(),
-                &proof
-            ),
-            Err(ProofError::Bad)
-        );
-        // an all-zero key is no key (small order / not a point): refused like any bad proof
-        assert_eq!(
-            verify_key_proof(
-                purpose,
-                &account(1),
-                &subject(2),
-                &PublicKey32::from_bytes([0; 32]),
-                &proof
-            ),
-            Err(ProofError::Bad)
-        );
-        // an all-zero signature
-        let zero = KeyProof {
-            challenge: proof.challenge,
-            signature: Signature64::from_bytes([0; 64]),
+    }
+}
+
+/// One changed bit anywhere in either signature refuses the proof. Every eighth byte of the first one and
+/// a few of the second one are enough to see that both are read to the end.
+#[test]
+fn s9a_27_a_changed_signature_is_refused() {
+    let key = signing_key(7);
+    let proof = proof_for(ProofPurpose::Refresh, &key);
+    let places =
+        (0..64)
+            .step_by(8)
+            .map(|byte| (0, byte))
+            .chain([(0, 63), (1, 0), (1, 2000), (1, 4626)]);
+    for (signature, byte) in places {
+        let mut set = records(proof.signature.as_bytes());
+        set.records[signature].bytes[byte] ^= 0x10;
+        let changed = KeyProof {
+            signature: SignatureSet::from_bytes(&set.to_bytes()).unwrap(),
+            ..proof.clone()
         };
-        assert_eq!(verify(purpose, &zero), Err(ProofError::Bad));
-    }
-    // a truncated or padded signature never becomes a proof
-    let proof = proof_for(ProofPurpose::Refresh);
-    let bytes = proof.signature.as_bytes();
-    for len in [0, 1, 32, 63, 65, 128] {
-        let mut cut = bytes.to_vec();
-        cut.resize(len, 0);
         assert_eq!(
-            KeyProof::from_parts(proof.challenge, &cut),
-            Err(ProofError::SignatureLength),
-            "{len} bytes"
+            verify(ProofPurpose::Refresh, key.public(), &changed),
+            Err(ProofError::Bad),
+            "signature {signature} byte {byte}"
         );
     }
-    // the exact 64 bytes are the proof
-    assert_eq!(KeyProof::from_parts(proof.challenge, bytes), Ok(proof));
+    assert_eq!(verify(ProofPurpose::Refresh, key.public(), &proof), Ok(()));
 }
 
 #[test]
-fn s9a_27_the_three_domains_are_distinct_and_listed_literally() {
-    assert_eq!(ProofPurpose::Refresh.domain().as_str(), "azlin-refresh-v1");
+fn s9a_27_the_domains_are_distinct_and_listed_literally() {
+    assert_eq!(ProofPurpose::Refresh.domain(), REFRESH_V1);
+    assert_eq!(ProofPurpose::EnrollFinish.domain(), ENROLL_FINISH_V1);
+    assert_eq!(ProofPurpose::AppRefresh.domain(), APP_REFRESH_V1);
+    let listed: Vec<&str> = PROOF_DOMAINS.iter().map(Domain::as_str).collect();
     assert_eq!(
-        ProofPurpose::EnrollFinish.domain().as_str(),
-        "azlin-enroll-finish-v1"
+        listed,
+        [
+            "azlin-refresh-v1",
+            "azlin-enroll-finish-v1",
+            "azlin-app-refresh-v1",
+            "azlin-hello-v1",
+            "azlin-app-hello-v1",
+        ]
     );
-    assert_eq!(
-        ProofPurpose::AppRefresh.domain().as_str(),
-        "azlin-app-refresh-v1"
-    );
-    assert_eq!(REFRESH_V1.as_str(), "azlin-refresh-v1");
-    assert_eq!(ENROLL_FINISH_V1.as_str(), "azlin-enroll-finish-v1");
-    assert_eq!(APP_REFRESH_V1.as_str(), "azlin-app-refresh-v1");
-    let domains: BTreeSet<&str> = PROOF_DOMAINS.iter().map(Domain::as_str).collect();
-    assert_eq!(domains.len(), 3);
-    assert_eq!(PROOF_DOMAINS.len(), ProofPurpose::ALL.len());
+    let domains: BTreeSet<&str> = listed.iter().copied().collect();
+    assert_eq!(domains.len(), PROOF_DOMAINS.len());
     for domain in PROOF_DOMAINS {
         assert!(domain.is_wellformed(), "{domain:?}");
     }
     // and none is one of the domains azlin-keys defines
     for other in [ENVELOPE_V2, POINTER_V2, LOG_RECORD_V1] {
         assert!(!domains.contains(other.as_str()));
-    }
-}
-
-#[test]
-fn s9a_27_the_message_of_one_purpose_never_verifies_as_another() {
-    let key = keypair(7);
-    let public = key.verify_key();
-    for a in ProofPurpose::ALL {
-        for b in ProofPurpose::ALL {
-            let ma = proof_message(a, &account(1), &subject(2), &challenge(3));
-            let mb = proof_message(b, &account(1), &subject(2), &challenge(3));
-            assert_eq!(ma == mb, a == b, "{a:?} {b:?}");
-            // a signature over a's message is no signature over b's
-            let proof = sign_key_proof(a, &account(1), &subject(2), &challenge(3), &key);
-            assert_eq!(
-                verify_key_proof(b, &account(1), &subject(2), &public, &proof).is_ok(),
-                a == b,
-                "{a:?} presented as {b:?}"
-            );
-        }
     }
 }
 
@@ -228,12 +187,6 @@ fn s9a_27_the_message_is_the_domain_framed_account_subject_challenge() {
         &subject(2),
         &challenge(3),
     );
-    let mut expected = b"azlin-refresh-v1".to_vec();
-    expected.push(0);
-    expected.extend([1u8; 16]);
-    expected.extend([2u8; 16]);
-    expected.extend([3u8; 16]);
-    assert_eq!(message, expected);
     assert_eq!(
         hex(&message),
         format!(
@@ -255,19 +208,6 @@ fn s9a_27_the_message_is_the_domain_framed_account_subject_challenge() {
 }
 
 #[test]
-fn s9a_27_a_proof_signed_by_the_key_of_the_proof_domain_only_is_deterministic() {
-    // ed25519 is deterministic: the same inputs give the same proof (so a test can pin one)
-    assert_eq!(
-        proof_for(ProofPurpose::Refresh),
-        proof_for(ProofPurpose::Refresh)
-    );
-    assert_ne!(
-        proof_for(ProofPurpose::Refresh),
-        proof_for(ProofPurpose::EnrollFinish)
-    );
-}
-
-#[test]
 fn s9a_27_a_challenge_comes_from_the_entropy_seam_and_fails_with_it() {
     let mut entropy = Counting(0);
     let first = Challenge::generate(&mut entropy).expect("entropy");
@@ -275,6 +215,111 @@ fn s9a_27_a_challenge_comes_from_the_entropy_seam_and_fails_with_it() {
     assert_ne!(first, second);
     assert_eq!(first.as_bytes()[0], 1);
     assert!(Challenge::generate(&mut Failing).is_err());
+    // no random bytes, no proof
+    let proof = sign_key_proof(
+        ProofPurpose::Refresh,
+        &account(1),
+        &subject(2),
+        &first,
+        &signing_key(7),
+        &mut Failing,
+    );
+    assert!(matches!(proof, Err(KeyFault::Entropy(_))));
+}
+
+// ---- hello --------------------------------------------------------------------------------------
+
+const DEVICE: HelloFrom = HelloFrom::Device(DeviceId::from_bytes([2; 16]));
+
+fn hello(from: &HelloFrom, n: u8, key: &DocumentKey) -> HelloProof {
+    sign_hello_proof(from, &account(1), &exporter(n), key, &mut Counting(71)).unwrap()
+}
+
+/// `domain || 0x00 || account || device || exporter`.
+#[test]
+fn the_hello_message_has_the_connection_in_it() {
+    let message = hello_message(&DEVICE, &account(1), &exporter(4));
+    let mut expected = b"azlin-hello-v1\0".to_vec();
+    expected.extend([1u8; 16]);
+    expected.extend([2u8; 16]);
+    expected.extend([4u8; 64]);
+    assert_eq!(message, expected);
+    // an app principal with the same 16 bytes as id signs under a domain of its own
+    let app = HelloFrom::App(MemberId::from_bytes([2; 16]));
+    assert!(hello_message(&app, &account(1), &exporter(4)).starts_with(b"azlin-app-hello-v1\0"));
+}
+
+/// Whoever records a `hello` and sends it on a connection of his own is refused: his connection has
+/// another exporter.
+#[test]
+fn a_proof_from_another_connection_is_refused() {
+    let key = signing_key(7);
+    let named = key.public().id();
+    let proof = hello(&DEVICE, 4, &key);
+    let on = |n: u8| verify_hello_proof(&DEVICE, &account(1), &exporter(n), &named, None, &proof);
+    assert_eq!(on(4), Ok(()));
+    assert_eq!(on(5), Err(ProofError::Bad));
+}
+
+#[test]
+fn a_hello_of_another_device_account_or_kind_is_refused() {
+    let key = signing_key(7);
+    let named = key.public().id();
+    let proof = hello(&DEVICE, 4, &key);
+    let other_device = HelloFrom::Device(DeviceId::from_bytes([9; 16]));
+    let app = HelloFrom::App(MemberId::from_bytes([2; 16]));
+    for (what, from, who) in [
+        ("device", other_device, account(1)),
+        ("account", DEVICE, account(9)),
+        ("kind", app, account(1)),
+    ] {
+        assert_eq!(
+            verify_hello_proof(&from, &who, &exporter(4), &named, None, &proof),
+            Err(ProofError::Bad),
+            "{what}"
+        );
+    }
+}
+
+/// The key a `hello` brings counts only when it is the one named: a thief who signs with a key of his own
+/// and brings that key is refused, and so is one who brings the right key and signs with his.
+#[test]
+fn a_hello_with_another_key_than_the_named_one_is_refused() {
+    let (key, thief) = (signing_key(7), signing_key(8));
+    let named = key.public().id();
+    let check = |proof: &HelloProof| {
+        verify_hello_proof(&DEVICE, &account(1), &exporter(4), &named, None, proof)
+    };
+    let own = hello(&DEVICE, 4, &thief);
+    assert_eq!(check(&own), Err(ProofError::OtherKey));
+    let dressed = HelloProof {
+        public: key.public().clone(),
+        ..own
+    };
+    assert_eq!(check(&dressed), Err(ProofError::Bad));
+}
+
+/// A proof made for a refresh is no `hello`, although the same key made it.
+#[test]
+fn a_refresh_proof_is_no_hello() {
+    let key = signing_key(7);
+    let refresh = proof_for(ProofPurpose::Refresh, &key);
+    let as_hello = HelloProof {
+        public: key.public().clone(),
+        signature: refresh.signature,
+        hardware: None,
+    };
+    assert_eq!(
+        verify_hello_proof(
+            &DEVICE,
+            &account(1),
+            &exporter(3),
+            &key.public().id(),
+            None,
+            &as_hello
+        ),
+        Err(ProofError::Bad)
+    );
 }
 
 /// S9A-28: the preimage of every signature is `domain || 0x00 || bytes`, built once by
@@ -335,6 +380,8 @@ fn s9a_28_two_domains_never_give_the_same_input() {
         REFRESH_V1,
         ENROLL_FINISH_V1,
         APP_REFRESH_V1,
+        HELLO_V1,
+        APP_HELLO_V1,
         ENVELOPE_V2,
         POINTER_V2,
         LOG_RECORD_V1,
