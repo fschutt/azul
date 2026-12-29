@@ -81,6 +81,13 @@ fn into_a_folder_that_was_moved_no_file_comes() {
     assert!(matches!(asks(), Err(Stays::Unreadable(_))), "{:?}", asks());
 }
 
+#[test]
+fn a_head_counts_when_git_finds_something_beside_it() {
+    let ways = ["HEAD", "a/HEAD", "a/objects/pack/x", "b/Head", "b/hook\u{17f}/update", "c/HEAD", "c/x/config", "d/HEAD/x", "d/config", "objects.txt"];
+    assert_eq!(heads(ways), ["a/HEAD", "b/Head"].into());
+    assert_eq!(heads(["HEAD", "packed-refs", "info/exclude"]), ["HEAD"].into());
+}
+
 /// A copy that was stopped has written it, right before `HEAD`.
 #[test]
 fn beside_our_own_config_the_head_comes_and_beside_a_link_to_one_it_does_not() {

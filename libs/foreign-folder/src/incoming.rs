@@ -404,6 +404,31 @@ fn could_be(name: &str, part: &str) -> bool {
     ascii.trim_end_matches(is_left_out).eq_ignore_ascii_case(part)
 }
 
+/// The files among these that git reads as the `HEAD` of a repository, now or when one more file comes: beside each lies something that git looks for there, for
+/// example `objects` or `config`. For a copy that keeps every file: without its `HEAD` such a folder is one with files. After `git gc` all branches are in the
+/// file `packed-refs`. Then `refs` has no file, and a list of files does not name it.
+///
+/// ```
+/// use azlin_foreign_folder::incoming::heads;
+/// assert_eq!(heads(["a.git/HEAD", "a.git/config", "notes/HEAD", "notes/a.txt"]), ["a.git/HEAD"].into());
+/// ```
+pub fn heads<'w>(ways: impl IntoIterator<Item = &'w str>) -> BTreeSet<&'w str> {
+    let (mut heads, mut read) = (Vec::new(), BTreeSet::new());
+    for way in ways {
+        let mut start = 0;
+        for name in way.split('/') {
+            let folder = &way[..start];
+            start += name.len() + 1;
+            if start > way.len() && could_be(name, "HEAD") {
+                heads.push((folder, way));
+            } else if PARTS.iter().any(|part| *part != "HEAD" && could_be(name, part)) {
+                read.insert(folder);
+            }
+        }
+    }
+    heads.into_iter().filter(|(folder, _)| read.contains(folder)).map(|(_, way)| way).collect()
+}
+
 /// Whether a name means nothing to git, on any disk. Then the answer of [`can_come`] is the same for all files with such names in one folder.
 #[must_use]
 pub fn is_usual(name: &str) -> bool {

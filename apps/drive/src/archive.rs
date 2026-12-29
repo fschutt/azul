@@ -1499,14 +1499,12 @@ fn rescued_name(name: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// `key` with each name of it as the rescue copy spells it ([`rescued_name`]). git takes a folder for a repository by
-/// what it holds, whatever its name is (`repositories`, `_.git` too): the file `HEAD` of such a one is `_HEAD` in the
+/// what it holds, whatever its name is (`_.git` too): the file `HEAD` of such a one (`heads`) is `_HEAD` in the
 /// copy, and without a `HEAD` it is a folder with files.
-fn rescued_key(key: &str, repositories: &BTreeSet<&str>) -> String {
-    let (folder, name) = key.rsplit_once('/').unwrap_or(("", key));
-    let head = repositories.contains(folder) && names::fold(name, &STRONGEST) == names::fold("HEAD", &STRONGEST);
+fn rescued_key(key: &str, heads: &BTreeSet<&str>) -> String {
     let mut names: Vec<_> = key.split('/').map(rescued_name).collect();
-    if let Some(last) = names.last_mut().filter(|_| head) {
-        *last = format!("_{name}").into();
+    if let Some(last) = names.last_mut().filter(|_| heads.contains(key)) {
+        *last = format!("_{last}").into();
     }
     names.join("/")
 }
@@ -1537,8 +1535,8 @@ fn targets_of(
 ) -> Vec<Option<PathBuf>> {
     // The names as the copy spells them, then told apart: a drive's `_.git` and its `.git` (copied
     // as `_.git`) are two files.
-    let repositories = azlin_foreign_folder::repositories_by_content(keys.iter().copied());
-    let rescued: Vec<String> = keys.iter().map(|key| rescued_key(key, &repositories)).collect();
+    let heads = azlin_foreign_folder::incoming::heads(keys.iter().copied());
+    let rescued: Vec<String> = keys.iter().map(|key| rescued_key(key, &heads)).collect();
     let rescued: Vec<&str> = rescued.iter().map(String::as_str).collect();
     azul_storage::key::without_twins_keeping(&rescued, kept, held, &|name| {
         names::fold(name, &STRONGEST)

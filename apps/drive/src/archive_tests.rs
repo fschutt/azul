@@ -1189,6 +1189,22 @@ fn git_finds_no_repository_in_a_rescue_copy() {
     assert!(there("design/config") && there("notes/HEAD"));
 }
 
+/// After `git clone --bare` or `git gc` all branches are in one file, and the folder `refs` has none. A file that is missing would start the copy again and again.
+#[test]
+fn a_repository_whose_branches_are_in_one_file_is_in_a_rescue_copy_as_a_whole() {
+    let tmp = TempDir::new("rescue-packed-refs");
+    let names = ["HEAD", "config", "description", "hooks/pre-commit", "info/exclude", "objects/pack/pack-1.pack", "packed-refs"];
+    let files: Vec<(String, &[u8])> = names.iter().map(|name| (format!("plans.git/{name}"), b"x".as_slice())).collect();
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(key, bytes)| (key.as_str(), *bytes)).collect();
+    let (folder, state) = (tmp.path().join("copy"), tmp.path().join("d_x.rescue.json"));
+    for _ in 0..2 {
+        let report = run_rescue(&Tagged::with(&files), &folder, NO_PROBE, Some(&state), &mut |_, _| {});
+        assert!(report.missing.is_empty() && report.copied == names.len(), "{report:?}");
+        assert!(folder.join("plans.git/_HEAD").exists() && !folder.join("plans.git/HEAD").exists());
+        assert!(folder.join("plans.git/hooks/pre-commit").exists());
+    }
+}
+
 /// The drive has two folders, and none of them is a repository. A Mac takes both for one, and then it would be one with the hooks of the first.
 #[test]
 fn the_head_of_another_folder_makes_no_repository_in_a_rescue_copy() {
