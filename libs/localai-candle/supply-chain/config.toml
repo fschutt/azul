@@ -82,6 +82,11 @@ criteria = "safe-to-deploy"
 version = "0.12.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.blowfish]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "Read: the whole difference 0.9.1 -> 0.10.0, not 0.9.1 itself. The macro that wrote the cipher traits is now written-out impls for the RustCrypto traits of cipher 0.5; the S-box and P-array tables are unchanged. No unsafe, build script, I/O or environment access."
+
 [[exemptions.bytemuck]]
 version = "1.25.2"
 criteria = "safe-to-deploy"
@@ -117,6 +122,11 @@ criteria = "safe-to-deploy"
 [[exemptions.chacha20poly1305]]
 version = "0.9.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.cipher]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+notes = "Not read in full. Read: the block and stream traits, their backends and the buffering wrapper, without the doc comments. Not read: the tweak traits and the test helpers behind the feature dev. The crate forbids unsafe code; no build script, I/O or environment access."
 
 [[exemptions.cmov]]
 version = "0.5.4"

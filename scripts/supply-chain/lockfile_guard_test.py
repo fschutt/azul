@@ -536,14 +536,19 @@ class TrackedLocks(unittest.TestCase):
             else:
                 self.assertIsNone(p["source"], f'{p["name"]} comes from a source that is not crates.io')
 
-    def test_the_runtime_lock_is_covered_by_a_store_of_cargo_vet(self):
-        store = ROOT / RUNTIME_LOCK.parent / "supply-chain"
-        for name in ("config.toml", "audits.toml", "imports.lock"):
-            self.assertTrue((store / name).is_file(), f"{store / name} is missing: `cargo vet --locked` in the crate needs the store")
-        # the store trusts the same peers as the store of the workspace
+    def test_every_tracked_lock_is_covered_by_a_store_of_cargo_vet(self):
+        # `cargo vet --locked` runs in the folder of every tracked lock and stops when that folder has no store. A crate that gets a
+        # Cargo.lock of its own (a tool of the tool store, for example) therefore needs `cargo vet init` in the same commit.
+        if not (ROOT / ".git").exists():
+            self.skipTest("not a git checkout")
         peers = lambda text: sorted(re.findall(r"(?m)^\[imports\.([^\]]+)\]", text))
-        self.assertEqual(peers((store / "config.toml").read_text(encoding="utf-8")),
-                         peers((ROOT / "supply-chain" / "config.toml").read_text(encoding="utf-8")))
+        trusted = peers((ROOT / "supply-chain" / "config.toml").read_text(encoding="utf-8"))
+        for lock in sc.tracked_locks(ROOT):
+            store = ROOT / lock.parent / "supply-chain"
+            for name in ("config.toml", "audits.toml", "imports.lock"):
+                self.assertTrue((store / name).is_file(), f"{store / name} is missing: `cargo vet --locked` needs the store of {lock}")
+            # every store trusts the same peers as the store of the workspace
+            self.assertEqual(peers((store / "config.toml").read_text(encoding="utf-8")), trusted, str(lock))
 
 
 class MetadataOfSeveralWorkspaces(unittest.TestCase):
