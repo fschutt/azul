@@ -192,7 +192,7 @@
 1 libs/azci/src/mesh/settings.rs
 1 libs/azci/src/metrics_cmd.rs
 2 libs/azci/src/metrics_flow.rs
-4 libs/azci/src/nodehome.rs
+3 libs/azci/src/nodehome.rs
 6 libs/azci/src/own_box.rs
 1 libs/azci/src/own_jail.rs
 17 libs/azci/src/own_lane.rs
@@ -215,6 +215,7 @@
 2 libs/azci/src/service.rs
 1 libs/azci/src/speculate.rs
 1 libs/azci/src/stats.rs
+66 libs/azci/src/step_names.rs | the list of our variables that a step of a native job gets; it reads none
 1 libs/azci/src/step_plan.rs
 1 libs/azci/src/tool_use.rs
 3 libs/azci/src/tools.rs

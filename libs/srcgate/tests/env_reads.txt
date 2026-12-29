@@ -53,7 +53,6 @@
 1 apps/review/src/recorder_export_job.rs
 1 apps/review/src/voice.rs
 8 apps/review/src/whiteboard_demo.rs
-1 apps/review/src/whiteboard_git.rs
 2 apps/review/src/whiteboard_plug.rs
 5 apps/selftest/src/lib.rs
 1 apps/selftest/src/probes/files.rs
@@ -111,11 +110,9 @@
 1 libs/azci/src/ci_run.rs
 2 libs/azci/src/ci_watch.rs
 2 libs/azci/src/compile_room.rs
-1 libs/azci/src/compiled.rs
 2 libs/azci/src/credits.rs
 7 libs/azci/src/door_guest.rs
 2 libs/azci/src/engine.rs
-1 libs/azci/src/engine_cache.rs
 1 libs/azci/src/engine_embedded.rs
 1 libs/azci/src/environment.rs
 4 libs/azci/src/git.rs
@@ -181,6 +178,8 @@
 1 libs/cloud-kit/src/shared.rs
 1 libs/cloud-kit/src/state.rs
 1 libs/cloud-kit/src/sync/session.rs
+4 libs/foreign-folder/src/formatter.rs | where rustup and rustfmt keep the settings of the person, whose files it reads as data
+3 libs/foreign-folder/src/person.rs | where git keeps the settings of the person, whose files it reads as data
 3 libs/forge/src/bin/git-credential-azlin.rs
 2 libs/localai/src/local.rs
 1 libs/optimize/examples/try.rs

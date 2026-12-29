@@ -128,7 +128,6 @@
 1 libs/storage/src/dir_read.rs
 1 libs/storage/src/umask_child.rs
 2 libs/storage/src/watcher.rs
-1 libs/storage/src/win.rs
 1 webrender/api/src/display_list.rs
 1 webrender/api/src/lib.rs
 1 webrender/build/src/lib.rs
