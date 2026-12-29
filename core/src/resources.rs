@@ -5496,8 +5496,8 @@ pub struct RemoteControlConfig {
     /// Whether the debug server is allowed to serialize/deserialize `RefAny` state (default: true).
     pub allow_introspection: bool,
     /// Whether the debug server answers only requests that carry a key made for this run (default: false).
-    /// The key is in the address `RemoteControlConfig::running_address` returns; the first visit to that
-    /// address hands it to the browser as a cookie. A `debug_port` of 0 asks for a free port.
+    /// `RemoteControlConfig::running_address` makes a link that lets one browser in: the first visit hands
+    /// it the key as a cookie. A `debug_port` of 0 asks for a free port.
     pub require_key: bool,
 }
 

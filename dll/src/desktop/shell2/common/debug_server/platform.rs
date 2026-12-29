@@ -10,7 +10,11 @@ use alloc::{string::String, vec::Vec};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
-use super::guard::{Access, Guard};
+use azul_layout::e2e::links::Secret;
+#[cfg(feature = "debug-server")]
+use azul_layout::e2e::links::Links;
+
+use super::guard::{Access, Guard, OPEN_AGAIN};
 
 /// The most connections the server serves at once; past it a client is told so (503).
 #[cfg(feature = "debug-server")]
@@ -55,21 +59,23 @@ pub fn start_debug_server_with_startup(
     }
 }
 
-/// The key of one run: 16 random bytes of the system as 32 hex digits; `None` when the system gives none
-/// (a server that was asked for a key does not start without one).
+/// The key of one run, or the word of one link: random bytes of the system.
+///
+/// # Errors
+///
+/// The system gives none, in its own words (a server that was asked for a key does not start without one).
 #[cfg(feature = "std")]
-#[cfg(feature = "debug-server")]
-fn fresh_key() -> Option<String> {
+fn fresh_secret() -> Result<Secret, getrandom::Error> {
     let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes).ok()?;
-    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    getrandom::getrandom(&mut bytes)?;
+    Ok(Secret::from_random(bytes))
 }
 
 /// [`start_debug_server_with_startup`] that says why it could not start instead of ending the process.
 ///
 /// `port` 0 asks the system for a free one, and `require_key` makes the server answer only requests
-/// that carry a key made for this run ([`Guard`]); the port and the key are those of the
-/// returned handle (`debug_server_address` is the address with both).
+/// that carry a key made for this run ([`Guard`]). The returned handle has the port, never the key:
+/// `debug_server_address` makes a link that lets one browser in.
 ///
 /// # Errors
 ///
@@ -91,9 +97,7 @@ pub fn start_debug_server_checked(
     use azul_layout::e2e::init_debug_server_statics;
 
     let key = if require_key {
-        Some(fresh_key().ok_or_else(|| {
-            "Debug server not started: the system gave no random bytes for its key".to_string()
-        })?)
+        Some(fresh_secret().map_err(|why| format!("Debug server not started: the system gave no random bytes for its key: {why}"))?)
     } else {
         None
     };
@@ -115,7 +119,9 @@ pub fn start_debug_server_checked(
     let request_tx = Arc::new(Mutex::new(request_tx));
     let request_tx_for_thread = request_tx.clone();
     let startup_for_thread = startup;
-    let guard = Guard::new(port, key.clone());
+    let links = Arc::new(Links::default());
+    let links_of_the_app = key.is_some().then(|| links.clone());
+    let guard = Guard::new(port, key, links);
     // The connections being served (the server's own count, read and moved by its threads only).
     let open_connections = Arc::new(AtomicUsize::new(0));
 
@@ -240,30 +246,40 @@ pub fn start_debug_server_checked(
         shutdown_tx,
         thread_handle: Mutex::new(Some(thread_handle)),
         port,
-        key: key.unwrap_or_default(),
+        links: links_of_the_app,
         request_tx,
     });
     set_debug_server(handle.clone());
     Ok((handle, request_rx))
 }
 
-/// The address of the debug server this process runs, `http://127.0.0.1:<port>/`, with `?key=<key>`
-/// when it was started with a key; `None` when none runs (a handle without a port is the in-process
-/// channel of a scripted run).
+/// The address of the debug server this process runs, `http://127.0.0.1:<port>/`; `None` when none runs
+/// (a handle without a port is the in-process channel of a scripted run).
+///
+/// A server with a key gets a new link at each call: `?enter=<word>`, which works once and for a minute
+/// (`azul_layout::e2e::links`). The key itself is in no address.
 #[cfg(feature = "std")]
 #[must_use]
 pub fn debug_server_address() -> azul_css::OptionString {
-    match azul_layout::e2e::get_debug_server() {
-        Some(handle) if handle.port != 0 => {
-            let address = if handle.key.is_empty() {
-                format!("http://127.0.0.1:{}/", handle.port)
-            } else {
-                format!("http://127.0.0.1:{}/?key={}", handle.port, handle.key)
-            };
-            azul_css::OptionString::Some(azul_css::AzString::from(address))
-        }
-        _ => azul_css::OptionString::None,
-    }
+    let Some(handle) = azul_layout::e2e::get_debug_server().filter(|handle| handle.port != 0) else {
+        return azul_css::OptionString::None;
+    };
+    let address = match &handle.links {
+        None => format!("http://127.0.0.1:{}/", handle.port),
+        Some(links) => match fresh_secret() {
+            Ok(word) => links.address(handle.port, word, std::time::Instant::now()),
+            Err(why) => {
+                log(
+                    LogLevel::Error,
+                    LogCategory::DebugServer,
+                    format!("No link to the debug server: the system gave no random bytes for it: {why}"),
+                    None,
+                );
+                return azul_css::OptionString::None;
+            }
+        },
+    };
+    azul_css::OptionString::Some(azul_css::AzString::from(address))
 }
 
 // HTTP Server
@@ -405,16 +421,20 @@ fn handle_http_connection(
     let path = parts[1];
 
     // Who may ask: this computer's own names, its own pages, and with a key only whoever holds it.
-    match guard.judge(method, path, &request) {
+    match guard.judge(method, path, &request, std::time::Instant::now()) {
         Access::Open => {}
         Access::Enter { to } => {
-            // The key came in the address: the cookie keeps it, the address bar does not.
+            // The word of a link came in the address: the browser gets the key as its cookie, and an address without the word.
             let header = format!(
                 "HTTP/1.0 302 Found\r\nLocation: {to}\r\nSet-Cookie: {}\r\nCache-Control: \
                  no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 guard.set_cookie().unwrap_or_default()
             );
             serve_response(stream, &header, b"");
+            return;
+        }
+        Access::OpenAgain => {
+            answer(stream, "403 Forbidden", "text/html; charset=utf-8", "Cache-Control: no-store\r\n", OPEN_AGAIN.as_bytes());
             return;
         }
         Access::Refuse(why) => {

@@ -190422,8 +190422,8 @@
                                     "type": "bool",
                                     "doc": [
                                         "Whether the debug server answers only requests that carry a key made for this run (default: false).",
-                                        "The key is in the address `RemoteControlConfig::running_address` returns; the first visit to that",
-                                        "address hands it to the browser as a cookie. A `debug_port` of 0 asks for a free port."
+                                        "`RemoteControlConfig::running_address` makes a link that lets one browser in: the first visit hands",
+                                        "it the key as a cookie. A `debug_port` of 0 asks for a free port."
                                     ]
                                 }
                             }
@@ -190431,8 +190431,9 @@
                         "functions": {
                             "running_address": {
                                 "doc": [
-                                    "`http://127.0.0.1:<port>/` of the running debug server, with `?key=<key>` when the app's config",
-                                    "asked for a key (`RemoteControlConfig::require_key`); `None` when no debug server runs."
+                                    "`http://127.0.0.1:<port>/` of the running debug server; `None` when no debug server runs. When the",
+                                    "app's config asked for a key (`RemoteControlConfig::require_key`), each call makes a new link with",
+                                    "`?enter=<word>`: it works once, and for one minute, so ask for it when the person opens or copies it."
                                 ],
                                 "fn_args": [],
                                 "returns": {

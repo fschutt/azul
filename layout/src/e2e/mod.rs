@@ -71,6 +71,12 @@ mod export;
 // a value past one is refused by name, never clamped.
 pub mod limits;
 
+// The links that let a browser into the server: each works once, and for a minute.
+#[cfg(feature = "std")]
+pub mod links;
+#[cfg(all(test, feature = "std"))]
+mod links_tests;
+
 // A window, image, string or wait past its cap is refused; one at the cap is not.
 #[cfg(test)]
 mod limits_tests;

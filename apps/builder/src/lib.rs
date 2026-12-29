@@ -12,9 +12,9 @@
 //!
 //! The download works with a double click: no environment variable, no flag, no terminal. The app
 //! asks the engine for its debug server in its own config (`RemoteControlConfig`: a free port on
-//! 127.0.0.1, a key made for this run), asks the system to open the address the engine gives
+//! 127.0.0.1, a key made for this run), asks the system to open a link the engine makes
 //! (`RemoteControlConfig::running_address`), and says what is missing in a window of its own
-//! (`editor`) when the address cannot be opened or the library it links has no server. That
+//! (`editor`) when the link cannot be opened or the library it links has no server. That
 //! library is the static archive with the debug server that the demos pipeline builds for this one
 //! app (scripts/demo_apps.toml, `[lib.desktop-debug]`), linked into the executable.
 
@@ -22,7 +22,7 @@ use azul::{prelude::*, widgets::Button};
 
 mod editor;
 
-use editor::Notice;
+use editor::{Link, Notice, Offer};
 
 /// What the app's windows share: the window that tells the user something shows this.
 #[derive(Default)]
@@ -65,7 +65,7 @@ fn headless() -> bool {
         && headless_in(true, std::env::var("AZ_BACKEND").ok().as_deref())
 }
 
-/// The text on the clipboard: plain, nothing secret about a link that only works on this machine.
+/// The text on the clipboard: plain, a link that works once and for a minute, on this machine only.
 fn plain_text(text: &str) -> azul::dom::ClipboardContent {
     azul::dom::ClipboardContent {
         plain_text: azul::str::String::from(text),
@@ -86,8 +86,16 @@ fn open_in_browser(address: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The window that tells the user what the start found (`editor::Outcome::notice`): a few lines, the
-/// address to copy when there is one, and the button that copies it.
+/// A new link to the editor, from the engine: it works once, and for a minute.
+fn new_link() -> Link {
+    match azul::image::RemoteControlConfig::running_address().into_option() {
+        Some(address) => Link::To(address.as_str().to_string()),
+        None => Link::NoServer,
+    }
+}
+
+/// The window that tells the user what the start found (`editor::Outcome::notice`): a few lines, and
+/// the button that copies a link when there is an editor.
 extern "C" fn notice_layout(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
     let Some((notice, copied)) = data
         .downcast_ref::<Builder>()
@@ -95,18 +103,12 @@ extern "C" fn notice_layout(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
     else {
         return Dom::create_body();
     };
-    let mut body = Dom::create_body()
+    let body = Dom::create_body()
         .with_css("padding: 20px;")
         .with_child(Dom::create_p_with_text(notice.title).with_css("font-size: 18px; font-weight: bold; margin: 0 0 12px 0;"))
         .with_child(Dom::create_p_with_text(notice.text).with_css("margin: 0 0 12px 0;"));
-    if let Some(address) = &notice.address {
-        body = body.with_child(
-            Dom::create_p_with_text(address.as_str())
-                .with_css("font-family: monospace; font-size: 12px; word-break: break-all; margin: 0 0 12px 0;"),
-        );
-    }
     let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row;");
-    if notice.address.is_some() {
+    if notice.offer == Offer::CopyLink {
         let mut copy = Button::create(editor::copy_label(copied));
         copy.set_on_click(data.clone(), on_copy);
         buttons = buttons.with_child(copy.dom().with_css("margin-right: 8px;"));
@@ -116,16 +118,18 @@ extern "C" fn notice_layout(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
     body.with_child(buttons.with_child(close.dom()))
 }
 
-/// The copy button: the address on the clipboard.
+/// The copy button: a new link on the clipboard, at each press.
 extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(mut builder) = data.downcast_mut::<Builder>() else {
         return Update::DoNothing;
     };
-    let Some(address) = builder.notice.as_ref().and_then(|n| n.address.clone()) else {
-        return Update::DoNothing;
-    };
-    builder.copied = true;
-    info.set_clipboard_content(plain_text(&address));
+    match new_link() {
+        Link::To(address) => {
+            builder.copied = true;
+            info.set_clipboard_content(plain_text(&address));
+        }
+        Link::NoServer => builder.notice = Some(editor::no_editor()),
+    }
     Update::RefreshDom
 }
 
@@ -149,12 +153,10 @@ extern "C" fn on_start(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if scripted() || headless() {
         return Update::DoNothing;
     }
-    // The engine says where the editor is (a free port, this run's key); the system's browser is asked for it.
-    let address = azul::image::RemoteControlConfig::running_address()
-        .into_option()
-        .map(|address| address.as_str().to_string());
-    let outcome = editor::start(address, &open_in_browser);
-    if let Some(line) = outcome.line() {
+    // The engine makes a link to the editor (a free port of this computer); the system's browser is asked for it.
+    let outcome = editor::start(new_link(), &open_in_browser);
+    // A link of its own for the terminal: the browser used the other one.
+    if let Some(line) = editor::line(&new_link()) {
         eprintln!("{line}");
     }
     if let Some(notice) = outcome.notice() {

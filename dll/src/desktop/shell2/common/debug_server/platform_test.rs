@@ -1,5 +1,5 @@
 #[cfg(feature = "debug-server")]
-use std::io::{Read, Write};
+use std::io::{Read as _, Write as _};
 
 use super::{answer_head, PAGE_POLICY};
 
@@ -55,30 +55,59 @@ fn no_element_of_the_page_holds_code() {
     assert!(scripts > 0 && page.matches("<script src=\"./").count() == scripts, "a script in the text of the page");
 }
 
-/// One connection to the real server code, over a real socket: the page and the answer to somebody without the key come with the policy.
+/// The answer of the real server code to `head`, over a real socket.
 #[cfg(feature = "debug-server")]
-#[test]
-fn the_page_and_a_refusal_come_with_the_policy() {
+fn answer_to(guard: &super::Guard, head: &str) -> String {
     let (requests, _taken) = spmc::channel::<super::DebugRequest>();
     let requests = std::sync::Arc::new(std::sync::Mutex::new(requests));
     let startup = crate::desktop::startup_timeline::StartupTimeline::disabled();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
-    let port = listener.local_addr().expect("bound").port();
-    let guard = super::Guard::new(port, Some("abcdef".to_string()));
-    for (key, status) in [("X-Azul-Key: abcdef\r\n", "HTTP/1.0 200 OK"), ("", "HTTP/1.0 403 Forbidden")] {
-        let answer = std::thread::scope(|scope| {
-            let asking = scope.spawn(move || {
-                let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server listens");
-                write!(stream, "GET / HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{key}\r\n").expect("sent");
-                let mut answer = Vec::new();
-                stream.read_to_end(&mut answer).expect("answered");
-                String::from_utf8_lossy(&answer).into_owned()
-            });
-            let (mut stream, _) = listener.accept().expect("a connection");
-            super::handle_http_connection(&mut stream, &requests, &startup, &guard);
-            asking.join().expect("no panic")
+    let to = listener.local_addr().expect("bound");
+    std::thread::scope(|scope| {
+        let asking = scope.spawn(move || {
+            let mut stream = std::net::TcpStream::connect(to).expect("the server listens");
+            stream.write_all(head.as_bytes()).expect("sent");
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer).expect("answered");
+            String::from_utf8_lossy(&answer).into_owned()
         });
+        let (mut stream, _) = listener.accept().expect("a connection");
+        super::handle_http_connection(&mut stream, &requests, &startup, guard);
+        asking.join().expect("no panic")
+    })
+}
+
+#[cfg(feature = "debug-server")]
+fn guard_with_a_key() -> super::Guard {
+    super::Guard::new(41000, Some(super::Secret::from_random([0xab; 16])), std::sync::Arc::default())
+}
+
+/// The page and the answer to somebody without the key come with the policy.
+#[cfg(feature = "debug-server")]
+#[test]
+fn the_page_and_a_refusal_come_with_the_policy() {
+    let guard = guard_with_a_key();
+    let key = format!("X-Azul-Key: {}\r\n", "ab".repeat(16));
+    for (key, status) in [(key.as_str(), "HTTP/1.0 200 OK"), ("", "HTTP/1.0 403 Forbidden")] {
+        let answer = answer_to(&guard, &format!("GET / HTTP/1.0\r\nHost: 127.0.0.1:41000\r\n{key}\r\n"));
         assert!(answer.starts_with(status), "{answer:.200}");
         assert!(answer.contains(&format!("\r\nContent-Security-Policy: {}\r\n", PAGE_POLICY.trim())), "{answer:.600}");
     }
+}
+
+/// The browser gets the key as its cookie, once. Whoever reads the address in the list of programs gets a page and no key.
+#[cfg(feature = "debug-server")]
+#[test]
+fn the_second_visit_with_a_link_gets_a_page_and_no_key() {
+    let guard = guard_with_a_key();
+    let address = guard.links.address(41000, super::Secret::from_random([7; 16]), std::time::Instant::now());
+    let target = address.strip_prefix("http://127.0.0.1:41000").expect("this server");
+    let head = format!("GET {target} HTTP/1.0\r\nHost: 127.0.0.1:41000\r\n\r\n");
+    let first = answer_to(&guard, &head);
+    assert!(first.starts_with("HTTP/1.0 302 Found\r\nLocation: /\r\n"), "{first}");
+    assert!(first.contains(&format!("\r\nSet-Cookie: azul_key_41000={};", "ab".repeat(16))), "{first}");
+    let second = answer_to(&guard, &head);
+    assert!(second.starts_with("HTTP/1.0 403 Forbidden\r\n"), "{second}");
+    assert!(second.contains("Open it again from AzBuilder"), "{second}");
+    assert!(!second.contains(&"ab".repeat(16)), "{second}");
 }

@@ -7,14 +7,15 @@ What it proves (every line is a check of azbuilder-proof/proof.json, and the exi
 
   start    the executable runs under `env -i` with PATH and HOME and nothing else (a DISPLAY is added only when it cannot find the
            display without one, and the result says so), opens a window, and prints its editor address on stderr;
-  opener   the system's opener (a stand-in `xdg-open` that writes its argument to a file) was asked for that very address;
-  guard    the address answers; without the key, with a wrong key, from another Host and from another Origin it is refused (403);
-           with the key a redirect hands the key over as a cookie and the address bar does not keep it; the debug server's JSON
-           endpoint answers with the cookie and with the X-Azul-Key header; an idle connection does not hold up the next request;
-  editor   headless Chrome loads the editor from the address and shows the builder (its palette cards); screenshot editor.png;
+  opener   the system's opener (a stand-in `xdg-open` that writes its argument to a file) was asked for a link of its own;
+  guard    without a link, with a wrong one, from another Host and from another Origin the server refuses (403); a link is answered with
+           the cookie and a redirect, once: the second visit with it gets a page that says so, and no key stands in an address or in the
+           app's output; the debug server's JSON endpoint answers with the cookie and with the X-Azul-Key header; an idle connection does
+           not hold up the next request;
+  editor   headless Chrome loads the editor from the opener's link and shows the builder (its palette cards); screenshot editor.png;
   window   the native window: screenshot native.png (the X server's root window) and native-op.png (the engine's own capture);
-  notice   with no opener on the PATH the app shows a window with the address and a Copy button (native-notice.png; its text
-           is read back with OCR when tesseract is installed) and the same address still works;
+  notice   with no opener on the PATH the app shows a window with a Copy button (native-notice.png; its text is read back with OCR
+           when tesseract is installed), and the link in the terminal works;
   none     with the server unable to start (AZ_DEBUG, a developer's override, names a port that is taken) the app prints no
            address and shows a window that says the editor is not running (native-noserver.png);
   stop     the app ends when asked.
@@ -25,6 +26,7 @@ tesseract; what is missing is said, and a missing optional tool is a skipped che
 import argparse
 import base64
 import http.client
+import http.server
 import json
 import os
 import pathlib
@@ -35,9 +37,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
-ADDRESS = re.compile(r"AzBuilder editor: (http://127\.0\.0\.1:(\d+)/\?key=([0-9a-f]{32}))\s*$", re.M)
+ADDRESS = re.compile(r"AzBuilder editor: (http://127\.0\.0\.1:(\d+)/\?enter=([0-9a-f]{32}))\s*$", re.M)
 CHECKS = []
 SKIPPED = []
 NOTES = []
@@ -104,7 +107,8 @@ class App:
         self.env = {"PATH": ":".join(path_dirs), "HOME": str(self.home)}
         if display:
             self.env["DISPLAY"] = display
-        self.address = self.port = self.key = None
+        self.address = self.port = self.word = None
+        self.key = None      # what a visit with the link brought (`guard_checks`)
 
     def start(self):
         out = open(self.log, "wb")
@@ -123,7 +127,7 @@ class App:
         while time.time() < end:
             found = ADDRESS.search(self.text())
             if found:
-                self.address, self.port, self.key = found.group(1), int(found.group(2)), found.group(3)
+                self.address, self.port, self.word = found.group(1), int(found.group(2)), found.group(3)
                 return True
             if self.process.poll() is not None:
                 return False
@@ -160,34 +164,39 @@ def request(port, method, path, headers=None, body=None, timeout=20):
         conn.close()
 
 
-def cookie_of(headers, port, key):
-    """The cookie header value the server's Set-Cookie asks the browser to send back."""
-    value = headers.get("set-cookie", "")
-    return f"azul_key_{port}={key}" if value.startswith(f"azul_key_{port}={key}") else ""
+def key_of(headers, port):
+    """The key of the run, out of the cookie that a visit with a link gets; empty when there is none for this port."""
+    found = re.match(rf"azul_key_{port}=([0-9a-f]{{32}});", headers.get("set-cookie", ""))
+    return found.group(1) if found else ""
 
 
 def guard_checks(app, label):
     """The server's refusals and the way in, by hand."""
-    port, key = app.port, app.key
+    port, word = app.port, app.word
     own = {"Host": f"127.0.0.1:{port}"}
     status, _, body = request(port, "GET", "/", own)
-    check(f"{label}: the address without the key is refused", status == 403 and b"Refused" in body, f"{status} {body[:80]!r}")
-    status, _, _ = request(port, "GET", "/?key=" + "0" * 32, own)
-    check(f"{label}: a wrong key is refused", status == 403, status)
-    status, _, _ = request(port, "GET", f"/?key={key}", {"Host": f"evil.example:{port}"})
-    check(f"{label}: another Host (DNS rebinding) is refused even with the key", status == 403, status)
+    check(f"{label}: the address without a link is refused", status == 403 and b"Refused" in body, f"{status} {body[:80]!r}")
+    status, _, _ = request(port, "GET", "/?enter=" + "0" * 32, own)
+    check(f"{label}: a link the app never made is refused", status == 403, status)
+    status, _, _ = request(port, "GET", f"/?enter={word}", {"Host": f"evil.example:{port}"})
+    check(f"{label}: another Host (DNS rebinding) is refused even with a link", status == 403, status)
+
+    status, headers, _ = request(port, "GET", f"/?enter={word}", own)
+    key = app.key = key_of(headers, port)
+    flags = headers.get("set-cookie", "")
+    check(f"{label}: a link answers with a redirect to / and the cookie",
+          status == 302 and headers.get("location") == "/" and bool(key) and "HttpOnly" in flags and "SameSite=Strict" in flags,
+          f"{status} {headers.get('location')} {flags[:20]}")
+    status, headers, body = request(port, "GET", f"/?enter={word}", own)
+    check(f"{label}: the same link lets nobody else in, and the page says what to do",
+          status == 403 and "set-cookie" not in headers and b"Open it again from AzBuilder" in body, f"{status} {body[:160]!r}")
+    check(f"{label}: the key stands in no output of the app", bool(key) and key not in app.text())
     status, _, _ = request(port, "POST", "/", dict(own, **{"X-Azul-Key": key, "Origin": "https://evil.example"}), b'{"op":"get_state"}')
     check(f"{label}: a POST from another web page is refused even with the key", status == 403, status)
     status, _, _ = request(port, "POST", "/", dict(own, **{"Content-Type": "text/plain"}), b'{"op":"get_state"}')
     check(f"{label}: a POST without the key is refused", status == 403, status)
 
-    status, headers, _ = request(port, "GET", f"/?key={key}", own)
-    cookie = cookie_of(headers, port, key)
-    flags = headers.get("set-cookie", "")
-    check(f"{label}: the address with the key answers with a redirect to / and the cookie",
-          status == 302 and headers.get("location") == "/" and bool(cookie) and "HttpOnly" in flags and "SameSite=Strict" in flags,
-          f"{status} {headers.get('location')} {flags[:90]}")
-    with_cookie = dict(own, Cookie=cookie)
+    with_cookie = dict(own, Cookie=f"azul_key_{port}={key}")
     status, headers, body = request(port, "GET", "/", with_cookie)
     check(f"{label}: the editor's page is served with the cookie", status == 200 and "text/html" in headers.get("content-type", "")
           and len(body) > 1000, f"{status} {headers.get('content-type')} {len(body)} bytes")
@@ -212,6 +221,33 @@ def guard_checks(app, label):
     finally:
         idle.close()
     check(f"{label}: an idle connection does not hold up the next request", status == 200 and waited < 2.0, f"{waited:.1f} s")
+
+
+class Doorway:
+    """A page on another port of this computer that sets the app's cookie and leads to the app (cookies do not keep ports apart). It lets
+    a browser with an empty profile in when the links of the run are used up."""
+
+    def __init__(self, port, key):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{port}/")
+                self.send_header("Set-Cookie", f"azul_key_{port}={key}; Path=/; HttpOnly; SameSite=Strict")
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.address = f"http://127.0.0.1:{self.server.server_address[1]}/"
+
+    def __enter__(self):
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self.address
+
+    def __exit__(self, *_):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 def chrome_binary():
@@ -333,7 +369,7 @@ def main(argv):
         opener.write_text(f'#!/bin/sh\nprintf %s "$1" > "{work / "A" / "opened.txt"}"\n', encoding="utf-8")
         opener.chmod(0o755)
         app, needed_display = start_with_display(args.app, work, "A", [str(shim), "/usr/bin", "/bin"], display.name, args.wait)
-        check("start: the executable prints the editor address (a free port, a key of 32 hex digits)", app.address is not None,
+        check("start: the executable prints a link to the editor (a free port, a word of 32 hex digits)", app.address is not None,
               app.text()[-400:])
         if app.address is None:
             raise SystemExit(finish(work, 1))
@@ -343,21 +379,24 @@ def main(argv):
         check("start: the port is not the old fixed one", app.port != 8765 and app.port > 1024, app.port)
         time.sleep(1.0)
         opened = (work / "A" / "opened.txt")
-        check("opener: the system's opener was asked for exactly that address",
-              opened.exists() and opened.read_text() == app.address, opened.read_text() if opened.exists() else "never called")
+        link = opened.read_text(encoding="utf-8") if opened.exists() else ""
+        check("opener: the system's opener was asked for a link of its own to the same editor",
+              re.fullmatch(rf"http://127\.0\.0\.1:{app.port}/\?enter=[0-9a-f]{{32}}", link) and link != app.address, link or "never called")
         check("start: the app is still running", app.alive(), app.text()[-300:])
         guard_checks(app, "A")
 
         if args.no_chrome or chrome_binary() is None:
             skip("editor: headless Chrome", "no Chrome on this runner" if not args.no_chrome else "--no-chrome")
         else:
-            ok, dom = chrome(work, app.address, dump=True)
+            # (the opener's own link, the way a person's browser gets it: within its minute)
+            ok, dom = chrome(work, link or app.address, dump=True)
             (work / "editor-dom.html").write_text(dom, encoding="utf-8")
-            check("editor: Chrome loads the editor from the address and shows the builder (palette cards)",
+            check("editor: Chrome loads the editor from the link and shows the builder (palette cards)",
                   ok and "azb-card" in dom, f"{len(dom)} characters of DOM, azb-card: {'azb-card' in dom}")
             ok, _ = chrome(work, f"http://127.0.0.1:{app.port}/", shot=str(work / "refused.png"), budget=3000)
-            check("editor: the address a visitor types without the key shows the refusal", ok and png_ok(work / "refused.png", 1000))
-            ok, why = chrome(work, app.address, shot=str(work / "editor.png"), budget=25000)
+            check("editor: the address a visitor types without a link shows the refusal", ok and png_ok(work / "refused.png", 1000))
+            with Doorway(app.port, app.key) as door:
+                ok, why = chrome(work, door, shot=str(work / "editor.png"), budget=25000)
             check("editor: screenshot editor.png", ok and png_ok(work / "editor.png"), why)
         got = native_shot(display.name, work / "native.png")
         if got is None:
@@ -387,8 +426,8 @@ def main(argv):
                           "browser" in text.lower() and ("copy" in text.lower() or "link" in text.lower()), text[:200].replace("\n", " "))
                 else:
                     skip("notice: its text read back", "no tesseract")
-            status, headers, _ = request(app.port, "GET", f"/?key={app.key}", {"Host": f"127.0.0.1:{app.port}"})
-            check("notice: the address it shows works", status == 302, status)
+            status, _, _ = request(app.port, "GET", f"/?enter={app.word}", {"Host": f"127.0.0.1:{app.port}"})
+            check("notice: the link in the terminal works", status == 302, status)
         ended, took = app.stop()
         check("stop: the second run ends when asked", ended, f"{took:.1f} s")
 
