@@ -4,7 +4,7 @@
 //! What a server sends is hostile until it is checked. The pack goes into a folder of its own beside the objects, is measured there against [`Limits`]
 //! (bytes, count and size of the objects, length of a chain of differences, time), gets its index from `gix-pack`, which computes the name of each object
 //! from its content, and only a pack that has every commit that was asked for is moved to the objects. Example: a server that is asked for the commit
-//! `09723a51…` and sends another one gets [`Fault::Lacks`], and the repository stays as it was.
+//! `09723a51...` and sends another one gets [`Fault::Lacks`], and the repository stays as it was.
 //!
 //! A login goes to the host that it is for and to no other: when the server sends azci on to another host, azci asks there without it, and only if the
 //! rules of the caller open that host.
@@ -246,7 +246,7 @@ impl Address {
         last.strip_suffix(".git").unwrap_or(last)
     }
 
-    /// Another address, written from this one: `../napi.git` is the neighbour of it, and `https://…` is itself.
+    /// Another address, written from this one: `../napi.git` is the neighbour of it, and `https://...` is itself.
     pub fn join(&self, other: &str) -> Result<Address, Fault> {
         if !other.starts_with("./") && !other.starts_with("../") {
             return Address::read(other);
