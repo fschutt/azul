@@ -1101,7 +1101,7 @@ const fn translate_log_level(log_level: AppLogLevel) -> log::LevelFilter {
 ///
 /// Dispatches to the appropriate platform's discovery module:
 /// - macOS: `shell2/macos/system_style.rs` (dlopen + AppKit)
-/// - Windows: `shell2/windows/system_style.rs` (LoadLibrary + User32/Dwmapi)
+/// - Windows: `shell2/windows/system_style.rs` (User32 and Dwmapi, loaded at run time)
 /// - Linux: `shell2/linux/system_style.rs` (D-Bus + gsettings)
 pub(crate) fn discover_system_style(
     known_languages: &[azul_css::system::SystemLanguage],

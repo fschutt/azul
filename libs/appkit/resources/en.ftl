@@ -334,6 +334,11 @@ kit-repeat-month-day = the { $day }{ $day ->
  }
 kit-repeat-after-completion = { $rule } after completion
 
+## Links and files that did not open (files::open_link, files::open_file)
+kit-link-refused = “{ $address }” was not opened: only web, mail and phone links are.
+kit-link-no-program = This computer has no program that opens “{ $address }”.
+kit-file-not-opened = “{ $path }” could not be opened.
+
 ## The update banner (update::app)
 kit-update-banner = A new version of { $app } is available ({ $version }). Update now?
 kit-update-now = Update now

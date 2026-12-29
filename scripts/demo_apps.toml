@@ -27,7 +27,7 @@
 #
 # ON-DEVICE AI (`local_ai = true`): the app opens the runtime library of the on-device AI (libs/localai-candle, a cdylib that carries
 # candle) when the person asks a downloaded model. The library is part of the app's bundle, built once per column (scripts/ci/localai_runtime.sh,
-# the runtime_* jobs of demos.yml): next to the program in the .tar.gz of a desktop app, in lib/<abi>/ of an Android app and in Frameworks/ of
+# the runtime_* jobs of demos.yml): in runtime/ in the .tar.gz of a desktop app, in lib/<abi>/ of an Android app and in Frameworks/ of
 # an iOS app. `demo_apps.py check` holds the flag to the app's Cargo.toml (a dependency on azlin-localai with the feature `loader`), and
 # scripts/ci/check_localai_bundle.py holds every bundle to the flag: the library is in the bundle of an app that says true and in none other.
 #

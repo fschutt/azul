@@ -12,37 +12,13 @@
 use std::path::{Path, PathBuf};
 
 use azul_appkit::share::Arrived;
+use azul_storage::file_name::FileName;
 
 /// The folder under the data root where a copy waits for the share sheet.
 pub const FOLDER: &str = "exports";
 
 /// The copies kept in it: the oldest beyond this many are removed when a new one is written.
 pub const KEPT: usize = 12;
-
-/// The extension of a name is at most this long, letters and digits.
-const EXTENSION_MAX: usize = 8;
-
-/// `name` as a file name that stays in the folder: its stem cleaned as a book's title is (`library::safe_file_stem`: no separator, no control
-/// character, no leading dot, at most 80 characters), its extension (letters and digits after the last dot) kept.
-#[must_use]
-pub fn file_name(name: &str) -> String {
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension))
-            if !extension.is_empty()
-                && extension.len() <= EXTENSION_MAX
-                && extension.chars().all(|c| c.is_ascii_alphanumeric()) =>
-        {
-            (stem, extension)
-        }
-        _ => (name, ""),
-    };
-    let stem = crate::library::safe_file_stem(stem);
-    if extension.is_empty() {
-        stem
-    } else {
-        format!("{stem}.{extension}")
-    }
-}
 
 /// What the library takes from the files an open request brought (`arrived`: [`azul_appkit::share::arrived_files`]): the paths of those that arrived, in order,
 /// and the sentence of the first that did not (a file that failed is not imported; the rest still are).
@@ -76,7 +52,7 @@ pub const fn by_share_sheet(phone: bool, can_share: bool) -> bool {
 pub fn write(root: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let dir = root.join(FOLDER);
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(file_name(name));
+    let path = dir.join(FileName::whole(name, "book"));
     std::fs::write(&path, bytes)?;
     prune(&dir, KEPT);
     Ok(path)

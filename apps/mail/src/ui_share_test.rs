@@ -9,35 +9,13 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
 --b\r\nContent-Type: text/plain; name=\"note.txt\"\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\n\r\nhello\r\n--b--\r\n";
 
 #[test]
-fn a_display_name_keeps_what_a_file_name_may_hold() {
-    assert_eq!(display_name("Report 2026.pdf", "x"), "Report 2026.pdf");
-    assert_eq!(display_name("a/b\\c:d*e?f\"g<h>i|j", "x"), "a_b_c_d_e_f_g_h_i_j");
-    assert_eq!(display_name("tab\there\nnewline", "x"), "tab_here_newline");
-    assert_eq!(display_name("  .hidden  ", "x"), "hidden");
-    assert_eq!(display_name("..", "fallback"), "fallback");
-    assert_eq!(display_name("", "fallback"), "fallback");
-    assert_eq!(display_name("   ", "fallback"), "fallback");
-}
-
-#[test]
-fn a_display_name_is_cut_at_a_character_not_in_the_middle_of_one() {
-    let long = "ä".repeat(MAX_NAME_CHARS + 20);
-    let cut = display_name(&long, "x");
-    assert_eq!(cut.chars().count(), MAX_NAME_CHARS);
-    assert!(cut.chars().all(|c| c == 'ä'));
-    // the ending says what opens the file
-    let long = format!("{}.exe.pdf", "R".repeat(MAX_NAME_CHARS - 4));
-    assert_eq!(display_name(&long, "x"), format!("{}.pdf", "R".repeat(MAX_NAME_CHARS - 4)));
-}
-
-#[test]
 fn a_message_is_an_eml_file_named_after_its_subject() {
     let offer = message_offer(b"Subject: Hi\r\n\r\nbody".to_vec(), "Hi: there/you").unwrap();
-    assert_eq!(offer.name, "Hi_ there_you.eml");
+    assert_eq!(offer.name.as_str(), "Hi_ there_you.eml");
     assert_eq!(offer.mime, "message/rfc822");
     assert_eq!(offer.title, "Hi_ there_you");
     let nameless = message_offer(b"x".to_vec(), "").unwrap();
-    assert_eq!(nameless.name, "message.eml");
+    assert_eq!(nameless.name.as_str(), "message.eml");
 }
 
 #[test]

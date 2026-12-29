@@ -1,6 +1,6 @@
 //! Windows `<webview>` backend powered by Microsoft Edge `WebView2`.
 //!
-//! Dynamically loads `WebView2Loader.dll` via `LoadLibraryW` on first web view creation
+//! Loads `webview2\WebView2Loader.dll`, which the app ships, at the first web view
 //! (requires the Evergreen `WebView2` runtime on Windows 10; preinstalled on Windows 11).
 //!
 //! - [`WebView2Views`] manages per-process/store environments under `%TEMP%` (ephemeral) or
@@ -31,8 +31,10 @@ use super::{
 };
 use crate::desktop::shell2::common::{webview::WebViewBackend, DlError, DynamicLibrary as _};
 
-/// The loader the app ships next to its executable.
+/// The loader the app ships in [`WEBVIEW2_FOLDER`] next to its executable.
 pub const WEBVIEW2_LOADER: &str = "WebView2Loader.dll";
+/// The folder next to the executable with the loader.
+pub const WEBVIEW2_FOLDER: &str = "webview2";
 
 const S_OK: HRESULT = 0;
 #[allow(clippy::cast_possible_wrap)]
@@ -188,7 +190,8 @@ pub fn unavailable_reason(found: &WebView2) -> Option<String> {
         )),
         WebView2::LoaderMissing(_) => Some(format!(
             "This web view needs Microsoft Edge WebView2, but {WEBVIEW2_LOADER} was not found \
-             next to the program: the app ships it (from the Microsoft.Web.WebView2 package)."
+             in the folder {WEBVIEW2_FOLDER} next to the program: the app ships it (from the \
+             Microsoft.Web.WebView2 package)."
         )),
     }
 }
@@ -323,7 +326,7 @@ fn loader() -> Result<&'static Loader, WebView2> {
 }
 
 fn load_loader() -> Result<&'static Loader, WebView2> {
-    let lib = DynamicLibrary::load(WEBVIEW2_LOADER).map_err(WebView2::LoaderMissing)?;
+    let lib = DynamicLibrary::load_shipped(WEBVIEW2_FOLDER, WEBVIEW2_LOADER).map_err(WebView2::LoaderMissing)?;
     // SAFETY: each type is the documented signature of the export named.
     let symbols = unsafe {
         (

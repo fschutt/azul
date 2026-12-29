@@ -53,7 +53,7 @@ fn api() -> Result<&'static DxgiApi, String> {
     static API: std::sync::OnceLock<Result<DxgiApi, String>> = std::sync::OnceLock::new();
     API.get_or_init(|| unsafe {
         let load = |name: &str| -> Result<&'static libloading::Library, String> {
-            libloading::Library::new(name)
+            crate::desktop::system_library(name)
                 .map(|lib| &*Box::leak(Box::new(lib)))
                 .map_err(|e| format!("{name}: {e}"))
         };

@@ -25,7 +25,6 @@ azterm-find-older = Früherer Treffer
 azterm-find-newer = Späterer Treffer
 azterm-find-close = Suche schließen
 azterm-link-not-here = { $url } verweist auf einen anderen Rechner und lässt sich hier nicht öffnen.
-azterm-link-not-opened = { $url } konnte nicht geöffnet werden.
 azterm-no-tab = Kein Tab ist geöffnet
 azterm-menu-shell = Shell
 azterm-menu-new-tab = Neuer Tab

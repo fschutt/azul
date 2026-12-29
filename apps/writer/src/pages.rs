@@ -12,7 +12,8 @@
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, CallbackInfo, RefAny, RichTextEditorOnChangeCallbackType, Update,
+        ButtonOnClickCallbackType, CallbackInfo, RefAny, RichTextEditorOnChangeCallbackType,
+        RichTextEditorOnLinkCallbackType, Update,
     },
     dom::Dom,
     shells::ShellEmptyState,
@@ -173,6 +174,7 @@ fn editor_at(app: &RefAny, st: &AppState, doc: &crate::model::DocumentModel, sca
         // nor a document whose host lets this person read it only
         .with_read_only(doc.is_read_only() || is_view_only)
         .with_on_change(app.clone(), on_editor_change as RichTextEditorOnChangeCallbackType)
+        .with_on_link(app.clone(), azul_appkit::notice::on_link::<AppState> as RichTextEditorOnLinkCallbackType)
 }
 
 /// What a tap on a page of the preview needs: the app, and the first and the last block the page shows.

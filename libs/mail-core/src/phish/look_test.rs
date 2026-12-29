@@ -660,20 +660,8 @@ fn an_honest_mail_that_looked_like_a_fraud_gets_no_warning() {
 
 #[test]
 fn an_attachment_is_judged_by_the_name_it_is_saved_under() {
-    let long = |name: &str| format!("{}{name}", "R".repeat(96));
-    assert_eq!(
-        saved_name(&long(".exe.pdf")),
-        format!("{}.pdf", "R".repeat(96))
-    );
-    assert_eq!(saved_name("a.pdf .exe. "), "a.pdf .exe");
-    assert_eq!(saved_name("a\u{202E}fdp.exe"), "afdp.exe");
-    assert_eq!(saved_name("../..\\x:y"), "_.._x_y");
-    assert!(
-        saved_name(&format!("a.{}", "b".repeat(300)))
-            .chars()
-            .count()
-            == MOST_NAME
-    );
+    // so long that the cut takes the first of two endings away
+    let long = |name: &str| format!("{}{name}", "R".repeat(FileName::LONGEST - 4));
     let signs = |name: &str| {
         let bytes = format!("From: a@b.example\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=c\r\n\r\n--c\r\n\r\nx\r\n--c\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{name}\"\r\n\r\nx\r\n--c--\r\n");
         look(bytes.as_bytes(), &person(), &[]).files
@@ -681,7 +669,7 @@ fn an_attachment_is_judged_by_the_name_it_is_saved_under() {
     assert_eq!(signs(&long(".pdf.exe")), [(0, FileSign::Program)]);
     assert_eq!(signs("Rechnung.exe. "), [(0, FileSign::Program)]);
     assert_eq!(
-        signs(&format!("{}.exe.{}", "R".repeat(95), "x".repeat(20))),
+        signs(&format!("{}.exe.{}", "R".repeat(FileName::LONGEST - 5), "x".repeat(20))),
         [(0, FileSign::Program)]
     );
     assert_eq!(signs(&long(".exe.pdf")), []);

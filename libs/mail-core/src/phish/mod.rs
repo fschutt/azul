@@ -15,6 +15,7 @@ use azlin_lookalike::{
     companies::{self, Company},
     is_like, link, readable, registered, How, Known, Source,
 };
+use azul_storage::file_name::FileName;
 use mail_parser::{ContentType, Message, MessageParser, MessagePart, MimeHeaders, PartType};
 
 use crate::{
@@ -36,8 +37,6 @@ pub const SUSPICIOUS: i32 = 5;
 const MOST_TEXT: usize = 200_000;
 /// The most attached pages that are read; every attachment is looked at by its name.
 const MOST_PAGES: usize = 50;
-/// The longest name of a saved attachment.
-pub const MOST_NAME: usize = 100;
 /// The most people whose names are compared.
 const MOST_PEOPLE: usize = 20_000;
 /// A web page as an attachment is read up to this size.
@@ -361,43 +360,6 @@ pub fn arrived(bytes: &[u8]) -> Option<i64> {
     let (_, line) = head.fields().find(|(name, _)| *name == "received")?;
     let date = line.rsplit_once(';')?.1.trim();
     Some(mail_parser::DateTime::parse_rfc822(date)?.to_timestamp())
-}
-
-/// The name an attachment is saved and handed on under: no sign a file name may not hold, no letter that turns or hides, at
-/// most [`MOST_NAME`] characters with its ending kept, because the ending says what opens it. Empty when nothing is left.
-#[must_use]
-pub fn saved_name(name: &str) -> String {
-    // Windows leaves dots and blanks at the end out: "a.pdf .exe. " is a program there
-    let ended = |name: &str| {
-        name.trim_end_matches(|c: char| c == '.' || c.is_whitespace())
-            .to_string()
-    };
-    let clean: String = name
-        .chars()
-        .filter(|c| !azlin_lookalike::is_invisible(*c))
-        .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let clean = ended(clean.trim().trim_start_matches('.'));
-    if clean.chars().count() <= MOST_NAME {
-        return clean;
-    }
-    let ending = clean
-        .rsplit_once('.')
-        .map(|(_, ending)| ending)
-        .filter(|ending| ending.chars().count() <= 16)
-        .map(|ending| format!(".{ending}"))
-        .unwrap_or_default();
-    let stem: String = clean
-        .chars()
-        .take(MOST_NAME - ending.chars().count())
-        .collect();
-    ended(&format!("{}{ending}", stem.trim_end()))
 }
 
 /// Looks at a mail. `codes` are the texts of the QR codes in its pictures, when somebody read them.
@@ -1070,13 +1032,13 @@ static DOCUMENTS: &[&str] = &[
     "png", "gif", "html", "htm", "csv", "mp3", "mp4", "zip",
 ];
 
-/// Whether a file is a program by the name it is saved under ([`saved_name`]), and whether it pretends to be a document.
+/// Whether a file is a program by the name it is saved under ([`FileName`]), and whether it pretends to be a document.
 fn program(name: &str) -> Option<bool> {
     // a mark that turns the direction of writing: "Rechnung\u{202E}fdp.exe" is shown as "Rechnungexe.pdf"
     let turned = name
         .chars()
         .any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'));
-    let name = saved_name(name).to_lowercase();
+    let name = FileName::whole(name, "file").as_str().to_lowercase();
     let mut parts = name.rsplit('.').map(str::trim);
     let last = parts.next()?;
     let before = parts.next()?;

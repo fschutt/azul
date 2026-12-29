@@ -111,7 +111,7 @@ def tar_desktop(app, col, src, dst, runtime=None, speech=None, azci=None):
     """<Name>-<os>[.exe] -> <same>.tar.gz with what makes it an app of its system: on Linux the desktop file, the metainfo and the icons in
     share/, on macOS the .app that the build job packed beside the program (<src>.app.tar.gz) and the script that clears its quarantine; a
     Windows program carries its icon and names itself. `runtime`: the runtime library of the on-device AI (a path), for an app that offers
-    it: it goes next to the program, where the app looks first. `speech`: {path: (bytes, mode)} of the speech engine, for an app that ships it.
+    it: it goes into runtime/ next to the program. `speech`: {path: (bytes, mode)} of the speech engine, for an app that ships it.
     `azci`: the program azci (a path), for an app that brings it."""
     name = src.name
     beside = {}

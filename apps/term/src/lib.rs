@@ -1322,7 +1322,7 @@ fn row_text<T>(term: &alacritty_terminal::Term<T>, line: Line) -> String {
 /// where the system opens it, a mail address in the mail app.
 fn open_link(url: &str) -> Result<(), String> {
     if let Some(path) = azul_termkit::links::file_path(url) {
-        return azul_appkit::files::open_external(&path);
+        return azul_appkit::files::open_file(std::path::Path::new(&path));
     }
     if url.starts_with("file://") {
         return Err(azul_appkit::l10n::t_args(
@@ -1330,16 +1330,7 @@ fn open_link(url: &str) -> Result<(), String> {
             &[("url", azul_appkit::l10n::Arg::from(url))],
         ));
     }
-    if url.starts_with("mailto:") {
-        return match azul::url::Url::parse(url).into_result() {
-            Ok(address) if address.open() => Ok(()),
-            _ => Err(azul_appkit::l10n::t_args(
-                "azterm-link-not-opened",
-                &[("url", azul_appkit::l10n::Arg::from(url))],
-            )),
-        };
-    }
-    azul_appkit::files::open_external(url)
+    azul_appkit::files::open_link(url)
 }
 
 /// The view's actions: bytes to the program, the scroll, the selection,

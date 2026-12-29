@@ -205,10 +205,11 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/storage/src/quarantine.rs",
         RAW,
-        1,
+        2,
         "Windows: the Zone.Identifier stream of a downloaded file - a named stream of that file, \
          not a file put in place (moved down from azcloud-kit, AzDrive's Open and Download mark \
-         too: AZ-W20)",
+         too: AZ-W20). And `save_received`, which writes the attachment of a mail at the name the \
+         person chose: in place, because macOS asks before an app makes a second file in Downloads",
     ),
     // ---- B. the test harness plays other actors on the disk on purpose ----
     Allow::exactly(

@@ -17,7 +17,7 @@
 1 apps/selftest/src/lib.rs
 1 apps/selftest/src/probes/render.rs
 5 apps/workspace/src/model.rs
-1 core/src/url.rs | a published crate cannot use libs/run-program, which is not on crates.io
+2 core/src/opener.rs | a published crate cannot use libs/run-program, which is not on crates.io
 2 dll/build.rs
 2 dll/src/web_package/restart.rs | it becomes the other program (exec), which keeps the number of the process
 1 doc/src/assemble_context.rs
@@ -50,11 +50,9 @@
 2 layout/examples/telemetry_grafana.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/desktop/dialogs.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/desktop/file_picker.rs | a published crate cannot use libs/run-program, which is not on crates.io
-3 layout/src/e2e/full.rs | a published crate cannot use libs/run-program, which is not on crates.io
 2 layout/src/probe.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/telemetry/mod.rs | a published crate cannot use libs/run-program, which is not on crates.io
 1 layout/src/updater.rs | a published crate cannot use libs/run-program, which is not on crates.io
-4 libs/appkit/src/files.rs
 1 libs/azci/build.rs
 1 libs/azci/src/apt_index.rs
 2 libs/azci/src/bench.rs

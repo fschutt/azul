@@ -560,7 +560,7 @@ extern "C" fn on_row(mut data: RefAny, mut info: CallbackInfo) -> Update {
         match what {
             RowDo::Reveal => {
                 if let Some(path) = app.host.path_of(&name) {
-                    let _ = azul_appkit::files::open_external(&path.to_string_lossy());
+                    let _ = azul_appkit::files::open_file(&path);
                 }
             }
             RowDo::Delete => {
@@ -572,7 +572,7 @@ extern "C" fn on_row(mut data: RefAny, mut info: CallbackInfo) -> Update {
             RowDo::CancelExport => app.host.cancel_export(&name),
             RowDo::OpenVideo => {
                 if let Some(video) = app.host.video_of(&name) {
-                    let _ = azul_appkit::files::open_external(&video.to_string_lossy());
+                    let _ = azul_appkit::files::open_file(&video);
                 }
             }
         }

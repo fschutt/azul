@@ -466,7 +466,6 @@ use azul::{
     prelude::*,
     shells::ShellThemeScope,
     str::String as AzString,
-    url::Url,
     widgets::{AlertKind, Dialog, IconGridView, ToastKind},
 };
 use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, key, scratch::{self, Scratch}, Credentials, Drive, DriveError, LocalDrive};
@@ -3369,17 +3368,7 @@ fn failed(what: &str, e: &DriveError) -> Text {
 
 /// Opens `path` with the OS's default app.
 pub(crate) fn open_with_os(path: &Path) -> Result<(), Text> {
-    let url = browse::file_url(path);
-    match Url::parse(url.as_str()).into_result() {
-        Ok(url) if url.open() => Ok(()),
-        Ok(_) => Err(Phrase::new("azdrive-os-cannot-open")
-            .arg("path", path.display().to_string())
-            .into()),
-        Err(e) => Err(Phrase::new("azdrive-os-not-a-url")
-            .arg("url", url.as_str())
-            .arg("detail", e.message.as_str())
-            .into()),
-    }
+    azul_appkit::files::open_file(path).map_err(Text::from)
 }
 
 /// Whether the open folder is `prefix` of `drive_id`.

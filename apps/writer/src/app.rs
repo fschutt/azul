@@ -278,6 +278,10 @@ impl azul_appkit::notice::NoticeHost for AppState {
     fn clear_notice(&mut self) {
         self.notice.clear();
     }
+
+    fn say(&mut self, sentence: String) {
+        self.notice = sentence;
+    }
 }
 
 impl AppState {
