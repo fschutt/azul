@@ -205,11 +205,11 @@ pub static PROGRAMS: &[Root] = &[
 
 /// The engine and the program that makes its bindings and the site.
 pub static ENGINE: &[Root] = &[
-    Root { dir: "core", min_files: 20 },
-    Root { dir: "css", min_files: 5 },
-    Root { dir: "dll", min_files: 100 },
-    Root { dir: "doc", min_files: 5 },
-    Root { dir: "layout", min_files: 50 },
+    Root { dir: "core/src", min_files: 20 },
+    Root { dir: "css/src", min_files: 5 },
+    Root { dir: "dll/src", min_files: 100 },
+    Root { dir: "doc/src", min_files: 5 },
+    Root { dir: "layout/src", min_files: 50 },
 ];
 
 /// Every file below `base`, from `base` and in the order of the alphabet. Folders that a build makes (cargo marks them with a file
