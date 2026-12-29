@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "azlin-azci"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aegis",
  "azlin-agent-kit",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "azlin-azproxy"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "azlin-agent-kit",
  "azlin-azrun",
