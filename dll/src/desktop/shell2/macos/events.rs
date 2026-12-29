@@ -878,9 +878,8 @@ impl MacOSWindow {
             .and_then(|lw| lw.focus_manager.get_focused_node().copied());
         crate::log_debug!(
             LogCategory::Input,
-            "[handle_key_down] keyCode={}, char={:?}, cmd={}, ctrl={}, focused={:?}",
-            key_code,
-            character,
+            "[handle_key_down] letters={}, cmd={}, ctrl={}, focused={:?}",
+            character.iter().count(),
             modifiers.contains(NSEventModifierFlags::Command),
             modifiers.contains(NSEventModifierFlags::Control),
             focused
@@ -915,8 +914,8 @@ impl MacOSWindow {
                 let text_input = ch.to_string();
                 crate::log_debug!(
                     LogCategory::Input,
-                    "[handle_key_down] recording text '{}' for this pass",
-                    text_input
+                    "[handle_key_down] recording {} letters for this pass",
+                    text_input.chars().count()
                 );
                 if let Some(layout_window) = self.get_layout_window_mut() {
                     layout_window.record_text_input(&text_input);
@@ -976,8 +975,8 @@ impl MacOSWindow {
             .unwrap_or(false);
         crate::log_debug!(
             LogCategory::Input,
-            "[handle_text_input] text='{}', focused={:?}, has_cursor={}",
-            text,
+            "[handle_text_input] letters={}, focused={:?}, has_cursor={}",
+            text.chars().count(),
             focused,
             has_cursor
         );

@@ -47,6 +47,17 @@ impl CoreGraphicsFunctions {
     }
 }
 
+/// The number of the main display (the one with the menu bar). Any thread may ask, unlike AppKit's list of the screens.
+pub(crate) fn main_display() -> Option<CGDirectDisplayID> {
+    match CoreGraphicsFunctions::load() {
+        Ok(functions) => Some(functions.main_display_id()).filter(|number| *number != CG_MAIN_DISPLAY_ID),
+        Err(why) => {
+            crate::plog_warn!("[display] the number of the main display is not known: {why}");
+            None
+        }
+    }
+}
+
 /// Extracts `CGDirectDisplayID` from `NSScreen`'s `deviceDescription["NSScreenNumber"]`.
 pub(crate) fn get_display_id_from_screen(screen: &objc2_app_kit::NSScreen) -> Option<CGDirectDisplayID> {
     unsafe {

@@ -3752,8 +3752,8 @@ pub(super) extern "C" fn text_input_preedit_string_handler(
     };
     log_debug!(
         LogCategory::Platform,
-        "[Wayland] text_input_v3: preedit_string text={:?} cursor={}..{}",
-        preedit,
+        "[Wayland] text_input_v3: preedit_string letters={:?} cursor={}..{}",
+        preedit.as_ref().map(|preedit| preedit.chars().count()),
         cursor_begin,
         cursor_end
     );
@@ -3784,8 +3784,8 @@ pub(super) extern "C" fn text_input_commit_string_handler(
     };
     log_debug!(
         LogCategory::Platform,
-        "[Wayland] text_input_v3: commit_string text={:?}",
-        commit
+        "[Wayland] text_input_v3: commit_string letters={:?}",
+        commit.as_ref().map(|commit| commit.chars().count())
     );
     let seat_id = window.seat_of_text_input(text_input);
     if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {

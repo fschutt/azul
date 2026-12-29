@@ -38,7 +38,7 @@ const SC_FRAME_STATUS_STARTED: isize = 4;
 /// The frame rate when the request leaves it to the backend.
 const DEFAULT_SCREEN_FPS: u32 = 15;
 
-use azul_core::resources::RawImageFormat;
+use azul_core::{resources::RawImageFormat, screencap::ScreenCaptureSource};
 
 use crate::desktop::extra::camera::avfoundation::{cv_pixel_format_for, publish_pixel_buffer};
 
@@ -345,9 +345,10 @@ unsafe fn make_config(
     Some(config)
 }
 
-/// Opens display `index` (clamped) or `request.window` and starts an `SCStream`, returning a boxed handle.
+/// Opens the display or the window of `request.source` and starts an `SCStream`, returning a boxed handle. One that is not there is
+/// [`DeviceClosed::NoDevice`]: never another display in its place, because the person did not choose to show that one.
 pub(super) fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
-    let (index, width, height) = (request.index, request.width, request.height);
+    let (width, height) = (request.width, request.height);
     if !ensure_sck_loaded() {
         return Err(DeviceClosed::refused("ScreenCaptureKit cannot be loaded"));
     }
@@ -408,23 +409,26 @@ pub(super) fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
         if count == 0 {
             return Err(DeviceClosed::NoDevice);
         }
-        // The display by the system's own id when one is asked for (a display that is gone: the primary
-        // display, said), else by index.
-        let mut idx = (index as usize).min(count - 1);
-        if request.display_id != 0 {
-            let found = (0..count).find(|&i| {
-                let d: *mut AnyObject = msg_send![displays, objectAtIndex: i];
-                let id: u32 = msg_send![&*d, displayID];
-                id == request.display_id
-            });
-            match found {
-                Some(i) => idx = i,
-                None => {
-                    crate::plog_warn!("[screencap] display {} is not shareable (unplugged?) - capturing the first display instead", request.display_id);
-                    idx = 0;
+        let idx = match request.source {
+            // a window has a filter of its own (step 3): of the display only the size is read, for a window without one
+            ScreenCaptureSource::Window(_) => 0,
+            ScreenCaptureSource::PrimaryDisplay | ScreenCaptureSource::Display(_) | ScreenCaptureSource::DisplayId(_) => {
+                let numbers: Vec<u32> = (0..count)
+                    .map(|i| {
+                        let d: *mut AnyObject = msg_send![displays, objectAtIndex: i];
+                        msg_send![&*d, displayID]
+                    })
+                    .collect();
+                let main = crate::desktop::shell2::macos::coregraphics::main_display();
+                match crate::desktop::display::place_of_source(request.source, main, &numbers) {
+                    Some(place) => place,
+                    None => {
+                        crate::plog_warn!("[screencap] {:?} is not among the {count} displays: nothing is captured", request.source);
+                        return Err(DeviceClosed::NoDevice);
+                    }
                 }
             }
-        }
+        };
         let display: *mut AnyObject = msg_send![displays, objectAtIndex: idx];
 
         // Display size in points; SCK scales output to the config size.
@@ -446,14 +450,14 @@ pub(super) fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
         let empty: Retained<NSArray<AnyObject>> = NSArray::new();
         let mut filter: *mut AnyObject = core::ptr::null_mut();
         let (mut out_w, mut out_h) = (out_w, out_h);
-        if request.window != 0 {
+        if let ScreenCaptureSource::Window(window) = request.source {
             let windows: *mut AnyObject = msg_send![&*content, windows];
             if !windows.is_null() {
                 let windows = &*(windows as *const NSArray<AnyObject>);
                 for i in 0..windows.count() {
                     let w: *mut AnyObject = msg_send![windows, objectAtIndex: i];
                     let id: u32 = msg_send![&*w, windowID];
-                    if u64::from(id) == request.window {
+                    if u64::from(id) == window {
                         let f: *mut AnyObject = msg_send![sc_filter, alloc];
                         filter = msg_send![f, initWithDesktopIndependentWindow: w];
                         // The window's frame in points sizes a zero request.
@@ -467,11 +471,8 @@ pub(super) fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
                 }
             }
             if filter.is_null() {
-                crate::plog_warn!(
-                    "[screencap] window {} not shareable (closed / off-screen?) — capturing the \
-                     display instead",
-                    request.window
-                );
+                crate::plog_warn!("[screencap] window {window} cannot be captured (closed or off the screen?): nothing is captured");
+                return Err(DeviceClosed::NoDevice);
             }
         }
         // The apps left out of the picture - this process's own when `exclude_self`, and the apps whose
@@ -594,7 +595,7 @@ pub(super) fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
             out_h,
             request.format,
             request.fps_or(DEFAULT_SCREEN_FPS),
-            if request.window != 0 { " (window)" } else { "" },
+            if matches!(request.source, ScreenCaptureSource::Window(_)) { " (window)" } else { "" },
             if request.exclude_self {
                 ", own windows excluded"
             } else {

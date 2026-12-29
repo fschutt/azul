@@ -5378,8 +5378,8 @@ unsafe extern "system" fn window_proc(
                                     composed = comp_str;
                                     log_trace!(
                                         LogCategory::Input,
-                                        "IME Composition: {:?}",
-                                        window.ime_composition
+                                        "IME Composition: letters={:?}",
+                                        window.ime_composition.as_ref().map(|composed| composed.chars().count())
                                     );
                                 }
                             }
