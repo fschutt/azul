@@ -16,7 +16,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    process::Command,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -30,6 +29,7 @@ use crate::{
     cache::{self, CacheStore, ChainStore, Entry, LocalStore, POOL_SCOPE},
     cache_helper,
     cache_http::{self, Direct, HttpStore, Remote, Sender},
+    cache_pull_rust::Rust,
     cache_pull_target,
     cache_trust::{self, Trust},
     https::{self, Call, Reply},
@@ -716,8 +716,8 @@ pub fn graph_failure(program: &str, stderr: &str) -> String {
     )
 }
 
-/// The (crate, version) pairs the arguments ask for. `cargo` is the program that answers `--graph`.
-fn wanted_of(asked: &Asked, cargo: &str) -> Result<Wanted, String> {
+/// The (crate, version) pairs the arguments ask for. `rust` has the cargo that answers `--graph`.
+fn wanted_of(asked: &Asked, rust: &Rust) -> Result<Wanted, String> {
     if asked.all {
         return Ok(Wanted::All);
     }
@@ -727,42 +727,24 @@ fn wanted_of(asked: &Asked, cargo: &str) -> Result<Wanted, String> {
         pairs.extend(pairs_of_lock(&text).map_err(|why| format!("{lock}: {why}"))?);
     }
     if let Some(package) = &asked.graph {
-        let out = Command::new(cargo)
-            .args(["metadata", "--offline", "--format-version", "1"])
-            .output()
-            .map_err(|e| format!("--graph runs {cargo} metadata and {cargo} did not start ({e}); `azci cache pull --lock FILE` reads the packages of a Cargo.lock instead"))?;
-        if !out.status.success() {
-            return Err(graph_failure(cargo, &String::from_utf8_lossy(&out.stderr)));
-        }
-        pairs.extend(pairs_of_metadata(&String::from_utf8_lossy(&out.stdout), package)?);
+        pairs.extend(pairs_of_metadata(&rust.metadata()?, package)?);
     }
     Ok(Wanted::Pairs(pairs))
 }
 
 /// The host target and the first line of `rustc -V` of the active toolchain; `None` when rustc does not answer.
-fn host_of(get: &dyn Fn(&str) -> Option<String>) -> Option<(String, String)> {
-    let program = get("RUSTC").filter(|p| !p.is_empty()).unwrap_or_else(|| "rustc".to_string());
-    let out = Command::new(&program).arg("-vV").output().ok().filter(|o| o.status.success())?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+fn host_of(rust: &Rust) -> Option<(String, String)> {
+    let text = rust.rustc(&["-vV"]).ok()?;
     let host = text.lines().find_map(|l| l.strip_prefix("host: "))?.trim().to_string();
     Some((host, text.lines().next()?.trim().to_string()))
 }
 
 /// Makes the digest of the active toolchain, which a first build would make: the line to print.
-fn toolchain_line(get: &dyn Fn(&str) -> Option<String>, dir: &Path) -> String {
-    let program = get("RUSTC").filter(|p| !p.is_empty()).unwrap_or_else(|| "rustc".to_string());
-    let text = |args: &[&str]| -> Result<String, String> {
-        let out = Command::new(&program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            Err(format!("{program} {}: failed", args.join(" ")))
-        }
-    };
+fn toolchain_line(rust: &Rust, dir: &Path) -> String {
     let started = Instant::now();
     let made = (|| {
-        let version = text(&["-vV"])?;
-        let sysroot = text(&["--print", "sysroot"])?;
+        let version = rust.rustc(&["-vV"])?;
+        let sysroot = rust.rustc(&["--print", "sysroot"])?;
         let host = version.lines().find_map(|l| l.strip_prefix("host: ")).unwrap_or("").trim().to_string();
         rustc_toolchain::digest(dir, Path::new(sysroot.trim()), &[host.as_str(), ""]).map(|_| version.lines().next().unwrap_or("rustc").to_string())
     })();
@@ -777,7 +759,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     let (_, args) = take_values(args, "--dir");
     let asked = parse_args(&args)?;
-    let cargo = get("CARGO").filter(|p| !p.is_empty()).unwrap_or_else(|| "cargo".to_string());
+    let rust = Rust::of(&get, &std::env::current_dir().map_err(|e| format!("this folder: {e}"))?)?;
     // a target is read like `azci check` reads it: its jobs say which ecosystems, crates and tools are needed
     let (wanted, needs) = match &asked.target {
         Some(word) => {
@@ -790,7 +772,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
             }
             (needs.wanted(), Some(needs))
         }
-        None => (wanted_of(&asked, &cargo)?, None),
+        None => (wanted_of(&asked, &rust)?, None),
     };
     let release = cache_trust::release_key().ok();
     let Some(remote) = cache_http::remote_from(&get, release.is_some()) else {
@@ -821,7 +803,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         folder_limit: limit_bytes,
         dry: asked.dry,
         workers: asked.workers,
-        only: if asked.all_hosts { None } else { host_of(&get) },
+        only: if asked.all_hosts { None } else { host_of(&rust) },
     };
     let make_chain = |ecosystem: &str| -> Result<ChainStore, String> {
         let chain_local = LocalStore::open(dir, limit_bytes)?;
@@ -840,7 +822,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         crate::say(&line);
     }
     if !settings.dry && report.fetched + report.here > 0 {
-        crate::say(&toolchain_line(&get, dir));
+        crate::say(&toolchain_line(&rust, dir));
     }
     crate::say(&format!("pull: {} requests to the shared cache", requests.load(Ordering::Relaxed)));
     let Some(needs) = needs else { return Ok(0) };
