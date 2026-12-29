@@ -18,8 +18,10 @@ use azlin_proto::node_toml::AnchorsToml;
 use azlin_proto::units::{ByteSize, Days};
 use serde::Serialize;
 
-use crate::ctl::dev::{self, DevNode, NativeDoor, UpOpts};
+use super::relay::Front;
+use crate::ctl::dev::{self, DevNode, InTheMap, NativeDoor, NativeOpts, UpOpts};
 use crate::ctl::devsim::{Sizing, StoreKind};
+use crate::ctl::map;
 use crate::ctl::testing::dev_helpers::{self, DevView};
 use crate::localcfg;
 
@@ -71,6 +73,8 @@ pub struct Nodes {
     pub view: DevView,
     /// Where in the log of each node its last start begins. A log goes on over a restart.
     started_at: BTreeMap<String, u64>,
+    /// Where the signed map says that each node is. Only what the test puts behind them passes there.
+    fronts: BTreeMap<String, Front>,
 }
 
 impl Nodes {
@@ -101,10 +105,22 @@ impl Nodes {
             store: Some(StoreKind::V1),
         };
         let local = crate::ctl::localrun::settings();
-        dev::up_trusting(opts, &Sizing::default(), &local, anchors).await?;
+        let fronts = (0..servers).map(|_| Front::open());
+        let fronts = fronts.collect::<std::io::Result<Vec<Front>>>()?;
+        let native = NativeOpts {
+            anchors: anchors.clone(),
+            in_the_map: InTheMap::HeldByTheCaller(fronts.iter().map(Front::address).collect()),
+        };
+        dev::up_trusting(opts, &Sizing::default(), &local, &native).await?;
         let view = DevView::load()?;
         let started_at = view.nodes.iter().map(|n| (n.name.clone(), 0)).collect();
-        let nodes = Nodes { view, started_at };
+        let names = view.nodes.iter().map(|n| n.name.clone());
+        let nodes = Nodes {
+            fronts: names.zip(fronts).collect(),
+            view,
+            started_at,
+        };
+        nodes.the_map_leads_to_the_fronts().await?;
         for node in &nodes.view.nodes {
             nodes
                 .wait_open(&node.name)
@@ -112,6 +128,28 @@ impl Nodes {
                 .map_err(anyhow::Error::msg)?;
         }
         Ok(nodes)
+    }
+
+    /// Looks into the published map. With another address there a client would find a way around the
+    /// relays, and the tests would be green without the cuts that they speak of.
+    async fn the_map_leads_to_the_fronts(&self) -> anyhow::Result<()> {
+        let published = map::published(&self.view.ctl(), dev::DEV_ENV, dev::DEV_CLUSTER).await?;
+        let (_, map) = published.ok_or_else(|| anyhow::anyhow!("the cluster has no signed map"))?;
+        let said: BTreeMap<String, Vec<SocketAddr>> = map
+            .servers
+            .into_iter()
+            .map(|server| (server.name, server.udp))
+            .collect();
+        let held: BTreeMap<String, Vec<SocketAddr>> = self
+            .fronts
+            .iter()
+            .map(|(name, front)| (name.clone(), vec![front.address()]))
+            .collect();
+        anyhow::ensure!(
+            said == held,
+            "the map leads to {said:?}, and the test holds {held:?}"
+        );
+        Ok(())
     }
 
     /// Stops every process of the cluster and deletes its folder.
@@ -186,6 +224,15 @@ impl Nodes {
             .native
             .as_ref()
             .ok_or_else(|| format!("{name} has no port for azlin/1 on this computer"))
+    }
+
+    /// The port at which the signed map says that the node is.
+    ///
+    /// # Errors
+    /// No such node.
+    pub fn front(&self, name: &str) -> Result<&Front, String> {
+        let front = self.fronts.get(name);
+        front.ok_or_else(|| format!("there is no node {name}"))
     }
 
     fn log(&self, name: &str) -> Result<PathBuf, String> {

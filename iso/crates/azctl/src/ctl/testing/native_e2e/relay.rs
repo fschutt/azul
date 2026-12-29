@@ -8,6 +8,9 @@
 //! counts the bytes of each direction and drops datagrams while a direction is shut, as a broken line does.
 //! With it a test can say "the node has 2 MB of these 4 MB and gets no more" or "the answers of the node do
 //! not arrive", and neither the node nor the client needs a switch for that.
+//!
+//! A client also reads where the nodes are in the signed map of the storage. So the map of the test has a
+//! [`Front`] for each node, and with a relay behind it a client has no way around the relay.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -101,6 +104,30 @@ impl Shared {
     }
 }
 
+/// A port of this computer that stays the same while relays to a node come and go behind it. While none
+/// stands there, whatever arrives is lost, as on a line that leads nowhere.
+pub struct Front {
+    socket: std::net::UdpSocket,
+    address: SocketAddr,
+}
+
+impl Front {
+    /// A front at a port that the system picks.
+    ///
+    /// # Errors
+    /// The system gives no socket.
+    pub fn open() -> io::Result<Front> {
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_nonblocking(true)?;
+        let address = socket.local_addr()?;
+        Ok(Front { socket, address })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+}
+
 /// A running relay to one node. It ends when it is dropped.
 pub struct Relay {
     address: SocketAddr,
@@ -119,9 +146,21 @@ impl Relay {
     ///
     /// # Errors
     /// The system gives no socket.
-    pub async fn start(node: SocketAddr) -> io::Result<Relay> {
-        let front = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?);
-        let address = front.local_addr()?;
+    pub fn start(node: SocketAddr) -> io::Result<Relay> {
+        Relay::behind(&Front::open()?, node)
+    }
+
+    /// A relay to the node at `node` that clients reach at `front`. What arrived there before is not
+    /// passed on: it is from clients that have ended. At most one relay at a time stands behind a front.
+    ///
+    /// # Errors
+    /// The system gives no second handle of the socket.
+    pub fn behind(front: &Front, node: SocketAddr) -> io::Result<Relay> {
+        let socket = front.socket.try_clone()?;
+        let mut old = vec![0u8; DATAGRAM_MAX];
+        while socket.recv_from(&mut old).is_ok() {}
+        let address = front.address;
+        let front = Arc::new(UdpSocket::from_std(socket)?);
         let shared = Arc::new(Shared {
             gate: Mutex::new(Gate {
                 passes: Passes::All,
