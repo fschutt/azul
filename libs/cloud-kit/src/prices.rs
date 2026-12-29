@@ -13,13 +13,20 @@
 
 use azlin_contract::{PriceLadder, SignedLadderWire, TiersAnswer, MAX_LADDER_BODY};
 use azul_appkit_config::anchors;
-use azul_crypto::compat::ed25519_verify_strict;
+use azul_crypto::{
+    registry::SUITE_STRONG_1024,
+    sig::{self, SigSet},
+    Policy,
+};
 use azul_storage::operator::{OperatorTrust, PriceKey};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::Value;
 
 use crate::token::TokenError;
 
+/// What an operator signs its documents for, besides maps (`Purpose::Document` of azlin-cluster-map). The signature of a map never
+/// counts for a price list, nor the other way round.
+const DOCUMENT_DOMAIN: &str = "azlin-operator-document-v1";
 /// The most ladders of announced changes that are read.
 const MAX_COMING: usize = 32;
 
@@ -43,7 +50,10 @@ impl Whose<'_> {
     }
 
     /// [`Whose::azlin`] of the table `keys`, in a build that is one for tests or is not.
-    pub(crate) fn azlin_with(keys: &[(u32, &str)], test_build: bool) -> Result<Option<Whose<'static>>, TokenError> {
+    pub(crate) fn azlin_with(
+        keys: &[(u32, &str)],
+        test_build: bool,
+    ) -> Result<Option<Whose<'static>>, TokenError> {
         if test_build {
             return Ok(None);
         }
@@ -71,17 +81,11 @@ pub(crate) fn keys_of(table: &[(u32, &str)]) -> Result<Vec<PriceKey>, TokenError
     table
         .iter()
         .map(|(generation, key)| {
-            let bytes = STANDARD.decode(key.trim()).unwrap_or_default();
-            <[u8; 32]>::try_from(bytes.as_slice())
-                .map(|ed25519| PriceKey {
-                    generation: *generation,
-                    ed25519,
-                })
-                .map_err(|_| {
-                    TokenError::Config(format!(
-                        "The price key {generation} of this build is damaged."
-                    ))
-                })
+            PriceKey::read(*generation, key).map_err(|_| {
+                TokenError::Config(format!(
+                    "The price key {generation} of this build is damaged."
+                ))
+            })
         })
         .collect()
 }
@@ -104,11 +108,17 @@ pub fn check(answer: &Value, whose: &Whose<'_>, now: i64) -> Result<(), TokenErr
 /// # Errors
 ///
 /// [`TokenError::Protocol`]: a price that is not the signed one, or none.
-pub fn check_options(options: &Value, ladder: &PriceLadder, tier: &str, months: u32) -> Result<(), TokenError> {
+pub fn check_options(
+    options: &Value,
+    ladder: &PriceLadder,
+    tier: &str,
+    months: u32,
+) -> Result<(), TokenError> {
     let signed = |of: &Value| {
         let amount = of["amount_cents"].as_u64();
         let currency = of["currency"].as_str();
-        amount.is_some() && amount == currency.and_then(|currency| ladder.charge(tier, months, currency))
+        amount.is_some()
+            && amount == currency.and_then(|currency| ladder.charge(tier, months, currency))
     };
     let none = |of: &Value| of["amount_cents"].is_null() && of["currency"].is_null();
     let price = &options["price"];
@@ -124,12 +134,18 @@ pub fn check_options(options: &Value, ladder: &PriceLadder, tier: &str, months: 
     if good {
         Ok(())
     } else {
-        Err(TokenError::Protocol(String::from("The payment options are not shown: a price in them is not the signed one.")))
+        Err(TokenError::Protocol(String::from(
+            "The payment options are not shown: a price in them is not the signed one.",
+        )))
     }
 }
 
 /// [`check`], and the ladder that was signed; `None` for an answer that sells nothing.
-pub fn ladder_of(answer: &Value, whose: &Whose<'_>, now: i64) -> Result<Option<PriceLadder>, TokenError> {
+pub fn ladder_of(
+    answer: &Value,
+    whose: &Whose<'_>,
+    now: i64,
+) -> Result<Option<PriceLadder>, TokenError> {
     let refused = |why: &str| {
         Err(TokenError::Protocol(format!(
             "The prices are not shown: {why} (signed by {}).",
@@ -204,13 +220,22 @@ fn signed_by(whose: &Whose<'_>, signed: &SignedLadderWire) -> Result<PriceLadder
     }
     let ladder: PriceLadder =
         serde_json::from_str(&signed.body).map_err(|_| "the signed list does not read")?;
-    let signature = STANDARD.decode(signed.sig.trim()).unwrap_or_default();
-    let good = <[u8; 64]>::try_from(signature.as_slice()).is_ok_and(|signature| {
-        ed25519_verify_strict(&key.ed25519, &ladder.canonical(), &signature)
-    });
-    if good {
+    if both_signed(key, &ladder.canonical(), &signed.sig) {
         Ok(ladder)
     } else {
         Err("the signature is wrong")
     }
+}
+
+/// Whether `sig` holds the signatures of both algorithms of `key` over `message`. One of the two is none: a list with it is shown to
+/// nobody.
+fn both_signed(key: &PriceKey, message: &[u8], sig: &str) -> bool {
+    let policy = Policy::strongest();
+    let Ok(bytes) = STANDARD.decode(sig.trim()) else {
+        return false;
+    };
+    SigSet::from_bytes(&bytes, &policy.limits).is_ok_and(|set| {
+        set.suite == SUITE_STRONG_1024
+            && sig::verify(&policy, &key.key, DOCUMENT_DOMAIN, message, &set).is_verified()
+    })
 }
