@@ -94,6 +94,9 @@ fn drive_error(error: &SyncError, key: &str) -> DriveError {
         SyncErrorKind::Unsupported => DriveError::Unsupported(message),
         SyncErrorKind::InvalidConfig => DriveError::InvalidConfig(message),
         SyncErrorKind::Conflict => DriveError::Conflict { key: key.to_string() },
+        SyncErrorKind::NotArrived => {
+            DriveError::NotArrived { key: key.to_string(), what: "a file of the custom drive" }
+        }
         SyncErrorKind::Corrupt => DriveError::Corrupt { key: key.to_string(), reason: message },
         SyncErrorKind::Cancelled => DriveError::Cancelled,
         // The engine has no such kinds. The message keeps what the host said.

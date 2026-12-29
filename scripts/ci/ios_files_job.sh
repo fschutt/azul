@@ -44,7 +44,7 @@ if [ "${AZ_FILES_IDB:-0}" = "1" ]; then
   idbdir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/idb-$idbver"
   mkdir -p "$idbdir/companion" demo-out
   idburl="https://github.com/facebook/idb/releases/download/v$idbver"
-  if curl -fsSL -o "$idbdir/companion.tgz" "$idburl/idb-companion.macos-arm64.tar.gz" >demo-out/idb-install.log 2>&1 \
+  if curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$idbdir/companion.tgz" "$idburl/idb-companion.macos-arm64.tar.gz" >demo-out/idb-install.log 2>&1 \
      && tar -xzf "$idbdir/companion.tgz" -C "$idbdir/companion" >>demo-out/idb-install.log 2>&1; then
     export PATH="$idbdir/companion:$PATH"
     idbenv="$idbdir/venv"

@@ -127,7 +127,7 @@ for apk in "$@"; do
       [ -n "$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ] && alive=1
       # which app the system itself says is in front
       adb shell dumpsys activity activities >"$dir/activities.txt" 2>&1 || true
-      if grep -E "ResumedActivity" "$dir/activities.txt" | grep -q "$pkg/"; then resumed=yes; else resumed=no; fi
+      if grep -q "$pkg/" <<< "$(grep -E "ResumedActivity" "$dir/activities.txt")"; then resumed=yes; else resumed=no; fi
       # the text the manifest expects on the first screen ([app.smoke] expect): in uiautomator's dump of it
       expect_text="$(python3 -c 'import json,os,sys; print(json.loads(os.environ.get("AZ_SMOKE_EXPECTS") or "{}").get(sys.argv[1], ""))' "${app%-android-x86_64}")"
       if [ -n "$expect_text" ] && [ "$alive" = "1" ]; then

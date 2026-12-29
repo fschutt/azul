@@ -501,8 +501,7 @@ fn a_site_without_a_working_database_says_so_to_the_app_and_takes_the_next_one_a
     let (_, said) = App::greeted(&rig.front);
     assert_eq!(said[0], 0xFF);
     assert!(String::from_utf8_lossy(&said).contains("the secret DB_PASSWORD of wp.example.org is not set"));
-    let port = { TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
-    rig.front.set_target(Ok(target(port, 2, &rig.wrote)));
+    rig.front.set_target(Ok(target(azul_testroom::CLOSED_PORT, 2, &rig.wrote)));
     let (_, said) = App::greeted(&rig.front);
     assert!(String::from_utf8_lossy(&said).contains("nothing listens on 127.0.0.1"), "{}", String::from_utf8_lossy(&said));
     rig.front.set_target(Ok(target(rig.db.port, 2, &rig.wrote)));

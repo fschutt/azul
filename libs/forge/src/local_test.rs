@@ -161,7 +161,7 @@ fn a_missing_git_and_a_timeout_are_said_plainly() {
     s.push(Err(SpawnError::NotFound));
     assert!(matches!(run(&s, ForgeKind::Github, 7, "origin"), Err(ForgeError::Transport(w)) if w.contains("not installed")));
     let s = ScriptedSpawner::new();
-    s.push(Ok(CliOutput { code: None, timed_out: true, ..CliOutput::default() }));
+    s.push(Ok(CliOutput::silent(crate::cli::End::OverTime(Duration::from_secs(1)))));
     assert!(matches!(run(&s, ForgeKind::Github, 7, "origin"), Err(ForgeError::Transport(w)) if w.contains("too long")));
 }
 

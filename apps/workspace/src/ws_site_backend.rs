@@ -3,6 +3,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use azlin_watch::board::Board;
 use azproxy::outcome::Answer;
 use azworkspace_core::{
     site_day::SiteDay,
@@ -44,6 +45,14 @@ pub(crate) trait SiteBackend: Send + Sync {
     /// The last 24 hours of every site on the servers of `network`, asked once.
     fn every_day(&self, _network: &str) -> Result<Vec<SiteDay>, Words> {
         Err(Words::new("azworkspace-gap-pages-none"))
+    }
+    /// What the watch of the servers of `network` found.
+    fn alerts(&self, _network: &str) -> Result<Board, Words> {
+        Err(Words::new("azworkspace-gap-watch-none"))
+    }
+    /// `azproxy alert WORDS --network NETWORK`: what it prints.
+    fn alert_words(&self, _network: &str, _words: [&str; 2]) -> Result<String, Words> {
+        Err(Words::new("azworkspace-gap-watch-none"))
     }
     /// The numbers of the last `days` days on every server of `network`, put together.
     fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words>;
@@ -134,6 +143,19 @@ impl SiteBackend for AzproxySite {
             return Err(failed("the answer is too long"));
         }
         SiteDay::parse_all(&ran.out).ok_or_else(|| failed(&ran.why))
+    }
+
+    fn alerts(&self, network: &str) -> Result<Board, Words> {
+        let line = ["alert", "--network", network, "--json"].map(str::to_string);
+        let ran = self.0.run_up_to(MAX_DAY_BYTES, self.0.keychain()?, &line, None);
+        // a server of an older version does not know the word: no board
+        std::str::from_utf8(&ran.out).ok().and_then(|text| Board::parse(text).ok()).ok_or_else(|| failed(&ran.why))
+    }
+
+    fn alert_words(&self, network: &str, words: [&str; 2]) -> Result<String, Words> {
+        let ran = self.call(&["alert", words[0], words[1], "--network", network])?;
+        let text = String::from_utf8_lossy(&ran.out).trim().to_string();
+        if text.is_empty() { Err(failed(&ran.why)) } else { Ok(text) }
     }
 
     fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words> {

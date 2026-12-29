@@ -27,7 +27,7 @@ const WAIT: Duration = Duration::from_secs(10);
 fn trouble(why: DriveError) -> Trouble {
     let text = why.to_string();
     match why {
-        DriveError::Transport(_) | DriveError::Io(_) | DriveError::Cancelled => Trouble::NotReached(text),
+        DriveError::Transport(_) | DriveError::Io(_) | DriveError::NotArrived { .. } | DriveError::Cancelled => Trouble::NotReached(text),
         DriveError::Denied { .. } | DriveError::Locked { .. } | DriveError::KeyRefused { .. } => Trouble::NoRight(text),
         DriveError::Service(service) => match service.status {
             401 | 403 => Trouble::NoRight(text),

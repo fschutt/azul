@@ -41,9 +41,9 @@ fn an_action_is_named_by_its_repository_its_folder_and_a_version() {
 fn a_signed_tag_means_its_commit_and_a_tag_goes_before_a_branch() {
     let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
     let answer = format!("{a}\trefs/heads/v1\n{b}\trefs/tags/v1\n{c}\trefs/tags/v1^{{}}\n");
-    assert_eq!(commit_in(&answer, "v1"), Some(c));
-    assert_eq!(commit_in(&answer, "refs/heads/v1"), Some(a.clone()));
-    assert_eq!(commit_in(&format!("{a}\trefs/heads/main\n"), "main"), Some(a));
+    assert_eq!(commit_in(&answer, "v1"), Some(Points::Tag(c)));
+    assert_eq!(commit_in(&answer, "refs/heads/v1"), Some(Points::Branch(a.clone())));
+    assert_eq!(commit_in(&format!("{a}\trefs/heads/main\n"), "main"), Some(Points::Branch(a)));
     assert_eq!(commit_in("", "v1"), None);
     assert_eq!(commit_in("xyz\trefs/tags/v1\n", "v1"), None);
 }
@@ -109,8 +109,8 @@ struct Moving {
 }
 
 impl Source for Moving {
-    fn commit_of(&self, _: &str, _: &str) -> Result<String, String> {
-        self.commits.borrow_mut().pop().ok_or_else(|| "asked too often".to_string())
+    fn commit_of(&self, _: &str, _: &str) -> Result<Points, String> {
+        self.commits.borrow_mut().pop().map(Points::Tag).ok_or_else(|| "asked too often".to_string())
     }
 
     fn files(&self, repository: &str, commit: &str, to: &Path) -> Result<(), String> {
@@ -123,7 +123,7 @@ fn a_run_takes_a_tag_for_one_commit_also_when_it_moves() {
     let root = scratch("moving");
     let (inner, first) = server(&root, &[("action.yml", "name: first\n")]);
     let second = commit(&root.join("server/acme/tool"), &[("action.yml", "name: second\n")]);
-    let source = Moving { inner, commits: RefCell::new(vec![second.clone(), first.clone()]) };
+    let source = Moving { inner, commits: RefCell::new(vec![second.clone(), second.clone(), first.clone()]) };
     let record = root.join("run/actions.txt");
     let of_run = Shelf { root: root.join("shelf"), source: &source, record: Some(record.clone()), names_hold: None };
     assert_eq!(of_run.fetch(&named("acme/tool", "v1")).unwrap().commit, first);
@@ -131,6 +131,11 @@ fn a_run_takes_a_tag_for_one_commit_also_when_it_moves() {
     assert_eq!(fs::read_to_string(&record).unwrap(), format!("acme/tool@v1 {first}\n"));
     // the next run asks again
     let next = Shelf { root: root.join("shelf"), source: &source, record: Some(root.join("next/actions.txt")), names_hold: None };
+    let why = next.fetch(&named("acme/tool", "v1")).unwrap_err();
+    assert!(why.contains("held") && why.contains(&first) && why.contains(&second), "a moved tag starts nothing: {why}");
+    assert!(!next.record.as_ref().unwrap().exists());
+    assert_eq!(crate::action_tags::approve(&root.join("shelf"), &named("acme/tool", "v1"), &source, false, &mut |_| crate::person::Answer::Yes), Ok(0));
+    source.commits.borrow_mut().push(second.clone());
     assert_eq!(next.fetch(&named("acme/tool", "v1")).unwrap().commit, second);
     // a check takes the answer of the last hours
     let check = Shelf { root: root.join("shelf"), source: &source, record: None, names_hold: Some(Duration::from_secs(3600)) };

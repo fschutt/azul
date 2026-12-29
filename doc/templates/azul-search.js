@@ -8,7 +8,6 @@
 //
 // `source` is one of:
 //   { type: 'api-index', url: '/api/<v>.search.json' }
-//   { type: 'pagefind',  url: '/pagefind/' }   // adapter stub, not active yet
 //
 // The headless `search()` function takes an already-loaded index object and
 // is decoupled from any DOM. Tests/embedders can use it directly.
@@ -233,101 +232,11 @@
     };
   }
 
-  // Pagefind adapter. Dynamic-imports `<url>pagefind.js` (the runtime
-  // emitted by the pagefind CLI). Falls back to api-default if the
-  // pagefind bundle isn't reachable, so a guide page still has working
-  // search even when pagefind wasn't installed at deploy time.
-  function pagefindAdapter(url) {
-    url = url || '/pagefind/';
-    if (url.charAt(url.length - 1) !== '/') url += '/';
-    return {
-      load: function () {
-        return import(/* webpackIgnore: true */ url + 'pagefind.js')
-          .then(function (pf) {
-            // Initialise once. Older pagefind builds expose `init`; newer
-            // ones initialise lazily inside `search`.
-            var ready = pf.init ? Promise.resolve(pf.init()) : Promise.resolve();
-            return ready.then(function () { return pf; });
-          })
-          .then(function (pf) {
-            return {
-              type: 'pagefind',
-              // Each pagefind result expands into one entry per sub-result
-              // (heading anchor) when available, falling back to the page
-              // itself. Pagefind's excerpt is pre-marked HTML; we forward
-              // it via `_html` so renderResults skips re-highlighting.
-              search: function (q) {
-                if (!q) return Promise.resolve([]);
-                return pf.search(q).then(function (res) {
-                  var results = res.results.slice(0, 30);
-                  return Promise.all(results.map(function (r) {
-                    return r.data();
-                  })).then(function (datas) {
-                    var out = [];
-                    for (var i = 0; i < datas.length; i++) {
-                      var d = datas[i];
-                      var pageTitle = (d.meta && d.meta.title) || d.url;
-                      var subs = d.sub_results || [];
-                      // Score descending by pagefind's order; we cap at 50.
-                      var baseScore = 1000 - i;
-                      if (subs.length === 0) {
-                        out.push(makePagefindEntry(pageTitle, null,
-                          d.url, d.excerpt, baseScore));
-                      } else {
-                        for (var j = 0; j < subs.length; j++) {
-                          var s = subs[j];
-                          out.push(makePagefindEntry(s.title || pageTitle,
-                            pageTitle, s.url || d.url, s.excerpt, baseScore - j * 0.01));
-                        }
-                      }
-                    }
-                    return out.slice(0, 50);
-                  });
-                });
-              },
-              count: 0,
-            };
-          })
-          .catch(function (err) {
-            if (window.console) {
-              console.warn('AzulSearch: pagefind unavailable', err);
-            }
-            // Surface as an empty source — when used inside the
-            // composite adapter, the api side keeps working.
-            return {
-              type: 'pagefind-unavailable',
-              search: function () { return Promise.resolve([]); },
-              count: 0,
-            };
-          });
-      }
-    };
-  }
-
-  function makePagefindEntry(name, parent, url, excerptHtml, score) {
-    return {
-      score: score,
-      entry: {
-        k: 'g',
-        n: name,
-        p: parent || null,
-        a: url, // already starts with `/` — resolveHref passes through
-        d: excerptHtml ? stripTags(excerptHtml) : '',
-        _html: excerptHtml || null, // pre-marked snippet from pagefind
-      },
-    };
-  }
-
-  function stripTags(html) {
-    return String(html).replace(/<[^>]+>/g, '');
-  }
-
   function makeAdapter(source) {
     if (Array.isArray(source)) return compositeAdapter(source);
     if (!source || !source.type) throw new Error('AzulSearch: source.type required');
     if (source.type === 'api-default') return apiDefaultAdapter();
     if (source.type === 'api-index') return apiIndexAdapter(source.url);
-    if (source.type === 'pagefind') return pagefindAdapter(source.url);
     throw new Error('AzulSearch: unknown source.type ' + source.type);
   }
 
@@ -341,7 +250,7 @@
     return {
       load: function () {
         // Don't let one bad source kill the others — wrap each in a
-        // .catch so a missing pagefind bundle (404) just produces an
+        // .catch so a missing index (404) just produces an
         // empty no-op adapter rather than blocking api search.
         return Promise.all(inners.map(function (a) {
           return a.load().catch(function (err) {
@@ -455,14 +364,14 @@
   function resolveHref(entry, ctx) {
     if (!entry || !entry.a) return '#';
     if (entry.a.indexOf('http') === 0 || entry.a.indexOf('/') === 0) {
-      return entry.a; // Pagefind passes absolute URLs through
+      return entry.a; // a guide entry has the path of its page
     }
     return ctx.apiPageUrl + '/' + apiPage(entry, ctx) + '#' + entry.a;
   }
 
   // Compact one-liner shown for a result by default. Functions/methods
   // and constructors get a third dotted segment; structs/enums/fnptrs
-  // stop at `module.Class`. Modules render as `mod foo`. Pagefind hits
+  // stop at `module.Class`. Modules render as `mod foo`. Guide hits
   // (kind 'g') show the page title (and parent if any).
   function compactName(e) {
     if (!e) return '';
@@ -544,11 +453,8 @@
       // them is a column of noise. The section is the one thing that differs.
       var kindLabel = (e.k === 'g' && e.p) ? e.p : kindMeta.label;
       var compact = compactName(e);
-      // Pagefind hands us a pre-marked HTML excerpt; trust it verbatim.
-      // Otherwise build a snippet from plain doc text and highlight() it.
-      var snipHtml = e._html
-        ? e._html
-        : (e.d ? highlight(snippet(e.d, tokens), tokens) : '');
+      // A snippet from the plain doc text, with the words of the query marked.
+      var snipHtml = e.d ? highlight(snippet(e.d, tokens), tokens) : '';
       var sigLine = e.s ? ('<code class="azs-sig">' + escapeHtml(e.s) + '</code>') : '';
       var depth = r.depth || 0;
       // Prose result: the sentence that matched is the answer, so it is on
@@ -673,8 +579,8 @@
 
     function runDefaults() {
       ensureLoaded().then(function (l) {
-        // Defaults are looked up against the api index. Pagefind sources
-        // don't expose `_index`, so this no-ops there.
+        // Defaults are looked up against the api index. A source without
+        // `_index` shows an empty list.
         var idx = l && l._index;
         if (!idx) {
           renderResults(resultsEl, [], [], ctx, metaEl);

@@ -57,8 +57,9 @@ dh      = hex(dh_pk)
 - A run whose keyring answers `NotFound` makes a new seed and stores it. One whose keyring is
   unavailable (or refuses) runs with a seed that lives only until it quits, and says so.
 - Headless runs (`AZ_BACKEND=headless`) get azul's in-memory keyring: a new device every start.
-  `--identity-file <path>` (`AZMEET_IDENTITY_FILE`) keeps the same JSON in a file (created with
-  mode 0600) instead of the keyring - for tests and unattended machines; it is never the default.
+  `--identity-file <path>` keeps the same JSON in a file (created with mode 0600) instead of the
+  keyring - for tests and unattended machines; it is never the default, and only the typed switch
+  does it, not an environment variable.
 - `local` seals the secrets AzMeet keeps in its files (section 8).
 
 ### Safety codes

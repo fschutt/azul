@@ -263,14 +263,19 @@ struct Build {
 /// The manifest of the tools. Its `engines` pin the Wasmer of each target by digest.
 pub(crate) static MANIFEST: &str = include_str!("../../azci-tools/tools.json");
 
-/// What `manifest` says of the Wasmer engine of `target`.
-fn engine_in(manifest: &str, target: &str) -> Option<serde_json::Value> {
+/// The row of the Wasmer engine in `manifest`.
+fn wasmer_in(manifest: &str) -> Option<serde_json::Value> {
     let manifest: serde_json::Value = serde_json::from_str(manifest).ok()?;
     let wasmer = manifest.get("tools")?.as_array()?.iter().find(|tool| {
         tool.get("name").and_then(|v| v.as_str()) == Some("wasmer")
             && tool.get("version").and_then(|v| v.as_str()) == Some(WASMER_VERSION)
     })?;
-    wasmer.get("engines")?.get(target).cloned()
+    Some(wasmer.clone())
+}
+
+/// What `manifest` says of the Wasmer engine of `target`.
+fn engine_in(manifest: &str, target: &str) -> Option<serde_json::Value> {
+    wasmer_in(manifest)?.get("engines")?.get(target).cloned()
 }
 
 /// The digest (`sha384:<hex>`) that `manifest` pins for the Wasmer engine of `target`.
@@ -299,6 +304,20 @@ fn store_version_in(manifest: &str, target: &str) -> String {
 /// run. 0 for an engine from before the versions had one, and for a system without an engine.
 fn patches_in(manifest: &str, target: &str) -> u32 {
     store_version_in(manifest, target).rsplit_once("-p").and_then(|(_, patches)| patches.parse().ok()).unwrap_or(0)
+}
+
+/// Whether the engine that azci pins for this machine is built with that patch (`net-via.patch`).
+pub(crate) fn pins_patch(file: &str) -> bool {
+    target(std::env::consts::OS, std::env::consts::ARCH).is_some_and(|target| has_patch(MANIFEST, target, file))
+}
+
+/// The version of the engine counts its patches (`7.6.0-p64`): one further down the list is not in the pinned build yet.
+fn has_patch(manifest: &str, target: &str, file: &str) -> bool {
+    // a list that cannot be read pins no engine either
+    let (Some(_), Some(wasmer)) = (pinned_in(manifest, target), wasmer_in(manifest)) else { return false };
+    let built = usize::try_from(patches_in(manifest, target)).unwrap_or(0);
+    let mut patches = wasmer["patches"].as_array().into_iter().flatten().take(built);
+    patches.any(|patch| patch["file"].as_str().and_then(|path| path.rsplit('/').next()) == Some(file))
 }
 
 /// The number of patches of the engine of this machine. A Wasmer of the user's own (`AZCI_WASMER`) counts as the pinned one.

@@ -14,13 +14,11 @@
 
 use std::{
     fs,
-    io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use azlin_run_program::{self as run, Cap, End, Env, Input, NotStarted, Program, Rest, Run, Time, Zeroizing, NETWORK, SSH, SYSTEM};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -346,71 +344,33 @@ pub(crate) struct Raw {
     pub(crate) truncated: bool,
 }
 
-/// Reads a pipe to its end, keeps the first `max` bytes and drops the rest (the child must never
-/// block on a full pipe).
-fn drain(source: Option<impl Read + Send + 'static>, max: usize) -> thread::JoinHandle<(Vec<u8>, bool)> {
-    thread::spawn(move || {
-        let mut kept = Vec::new();
-        let mut cut = false;
-        let Some(mut source) = source else { return (kept, cut) };
-        let mut chunk = [0u8; 16 * 1024];
-        loop {
-            match source.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let room = max.saturating_sub(kept.len());
-                    if n > room {
-                        cut = true;
-                    }
-                    kept.extend_from_slice(&chunk[..n.min(room)]);
-                }
-            }
-        }
-        (kept, cut)
-    })
-}
-
-/// Runs `program`, feeds it `input` and waits at most `timeout`. `None`: it ran past the time (and
-/// was killed). `Err`: it could not be started.
-fn run_program(program: &str, args: &[String], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, std::io::Error> {
+/// Runs `program`, feeds it `input` and waits at most `timeout`. `None`: it ran past the time (and was ended, together with what it
+/// started, for example the program that `ProxyCommand` of the ssh config names). `Err`: it could not be started.
+fn run_program(program: &str, args: &[String], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, NotStarted> {
     run_program_env(program, args, &[], input, timeout, max)
 }
 
-/// [`run_program`] with environment variables for the child (a path, never a secret).
-pub(crate) fn run_program_env(program: &str, args: &[String], env: &[(&str, &Path)], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, std::io::Error> {
-    let mut command = Command::new(program);
-    command.args(args);
+/// Which of our own variables `ssh` and its tools get: the home with its config, the agent with the keys, and the proxy for a `ProxyCommand`.
+pub(crate) static SSH_OURS: &[&[&str]] = &[SYSTEM, NETWORK, SSH];
+
+/// [`run_program`] with environment variables for the child besides [`SSH_OURS`] (a path, never a secret).
+pub(crate) fn run_program_env(program: &str, args: &[String], env: &[(&str, &Path)], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, NotStarted> {
+    let mut run = Run::new(Program::named(program), args, Env::ours(SSH_OURS), Time::AtMost(timeout))
+        // the input may hold a secret (a key for `ssh-add`, a password in a script): the copy is wiped
+        .input(Input::Bytes(Zeroizing::new(input.to_vec())))
+        .out(run::Output::Kept(Cap::first(max)))
+        .err(run::Output::Kept(Cap::first(max)));
     for (name, value) in env {
-        command.env(name, value);
+        run = run.variable(name, value);
     }
-    let mut child = azlin_start_mode::no_console_window(&mut command).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let stdin = child.stdin.take();
-    // the input may hold a secret (a key for `ssh-add`, a password in a script): the copy is zeroed
-    let bytes = zeroize::Zeroizing::new(input.to_vec());
-    let writer = thread::spawn(move || {
-        if let Some(mut stdin) = stdin {
-            // a program that ends early closes the pipe: the error is not interesting
-            let _ = stdin.write_all(&bytes);
-        }
-    });
-    let out = drain(child.stdout.take(), max);
-    let err = drain(child.stderr.take(), max);
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) => break Some(status),
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            None => thread::sleep(Duration::from_millis(15)),
-        }
+    let ran = run.run()?;
+    let truncated = [&ran.out, &ran.err].into_iter().any(|printed| matches!(printed.rest, Rest::Dropped(1..) | Rest::StillOpen { dropped: 1.. }));
+    let code = match ran.end {
+        End::OverTime(_) => return Ok(None),
+        End::Code(code) => code,
+        End::Signal(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => -1,
     };
-    let _ = writer.join();
-    let (stdout, cut_out) = out.join().unwrap_or_default();
-    let (stderr, cut_err) = err.join().unwrap_or_default();
-    Ok(status.map(|status| Raw { code: status.code().unwrap_or(-1), stdout, stderr, truncated: cut_out || cut_err }))
+    Ok(Some(Raw { code, stdout: ran.out.bytes, stderr: ran.err.bytes, truncated }))
 }
 
 /// The real transport: the computer's own OpenSSH client.
@@ -718,32 +678,43 @@ pub fn known_host_name(host: &str, port: u16) -> String {
     }
 }
 
+/// The size limit for a `known_hosts` file.
+const KNOWN_HOSTS_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Reads the `known_hosts` file. A missing file gives an empty text. If reading fails, the caller has to stop: treating it as empty would
+/// make every known server look new and would overwrite the stored keys.
+fn known_hosts_text(known_hosts: &Path) -> Outcome<String> {
+    crate::known::text_of(known_hosts, KNOWN_HOSTS_BYTES)
+        .or_empty(String::new())
+        .map_err(|why| Words::new("azworkspace-ssh-known-hosts-unread").arg("file", known_hosts.display()).arg("why", why))
+}
+
 /// The lines pinned for `host:port` in the `known_hosts` file (none when there is no file or no
 /// line for the host).
-fn pinned_lines(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
+fn pinned_lines(known_hosts: &Path, host: &str, port: u16) -> Outcome<Vec<String>> {
     let name = known_host_name(host, port);
-    let Ok(text) = fs::read_to_string(known_hosts) else {
-        return Vec::new();
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|line| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|h| h == name)))
-        .map(str::to_string)
-        .collect()
+    let of_host = |line: &&str| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|h| h == name));
+    Ok(known_hosts_text(known_hosts)?.lines().map(str::trim).filter(of_host).map(str::to_string).collect())
 }
 
 /// The fingerprints pinned for `host:port` in the `known_hosts` file (none when there is no file
 /// or no line for the host).
-#[must_use]
-pub fn pinned_fingerprints(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
-    pinned_lines(known_hosts, host, port).iter().filter_map(|line| fingerprint_of_line(line).ok()).collect()
+///
+/// # Errors
+///
+/// `azworkspace-ssh-known-hosts-unread` when the file is there and cannot be read.
+pub fn pinned_fingerprints(known_hosts: &Path, host: &str, port: u16) -> Outcome<Vec<String>> {
+    Ok(pinned_lines(known_hosts, host, port)?.iter().filter_map(|line| fingerprint_of_line(line).ok()).collect())
 }
 
 /// The public key blobs pinned for `host:port` in the `known_hosts` file: what a transport that
 /// checks the host key itself compares the server's key with, byte for byte.
-#[must_use]
-pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Vec<Vec<u8>> {
-    pinned_lines(known_hosts, host, port).iter().filter_map(|line| blob_of_line(line).ok()).collect()
+///
+/// # Errors
+///
+/// As [`pinned_fingerprints`].
+pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Outcome<Vec<Vec<u8>>> {
+    Ok(pinned_lines(known_hosts, host, port)?.iter().filter_map(|line| blob_of_line(line).ok()).collect())
 }
 
 /// Writes the key the user confirmed into the workspace's `known_hosts` (once: the same line is
@@ -751,10 +722,11 @@ pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Vec<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// `azworkspace-ssh-key-write-failed` when the file cannot be written.
+/// `azworkspace-ssh-key-write-failed` when the file cannot be written, `azworkspace-ssh-known-hosts-unread` when it cannot be read. The file is left
+/// unchanged in both cases.
 pub fn pin(known_hosts: &Path, key: &HostKey) -> Outcome<()> {
     let failed = || Words::new("azworkspace-ssh-key-write-failed").arg("folder", known_hosts.display());
-    let mut text = fs::read_to_string(known_hosts).unwrap_or_default();
+    let mut text = known_hosts_text(known_hosts)?;
     if text.lines().any(|l| l.trim() == key.line.trim()) {
         return Ok(());
     }
@@ -773,10 +745,11 @@ pub fn pin(known_hosts: &Path, key: &HostKey) -> Outcome<()> {
 ///
 /// # Errors
 ///
-/// `azworkspace-ssh-key-write-failed` when the file cannot be written.
+/// `azworkspace-ssh-key-write-failed` when the file cannot be written, `azworkspace-ssh-known-hosts-unread` when it cannot be read. The file is left
+/// unchanged in both cases.
 pub fn unpin(known_hosts: &Path, host: &str, port: u16) -> Outcome<()> {
     let name = known_host_name(host, port);
-    let Ok(text) = fs::read_to_string(known_hosts) else { return Ok(()) };
+    let text = known_hosts_text(known_hosts)?;
     let of_host = |line: &str| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|one| one == name));
     if !text.lines().any(of_host) {
         return Ok(());
@@ -805,10 +778,11 @@ pub enum HostTrust {
 ///
 /// # Errors
 ///
-/// The server cannot be reached or shows no key.
+/// The server cannot be reached or shows no key, or `known_hosts` cannot be read.
 pub fn check_host_key(ssh: &dyn SshTransport, known_hosts: &Path, host: &str, port: u16) -> Outcome<HostTrust> {
-    let pinned = pinned_fingerprints(known_hosts, host, port);
-    let kinds: Vec<KeyKind> = KeyKind::ALL.into_iter().filter(|kind| pinned_lines(known_hosts, host, port).iter().any(|line| line.split_whitespace().nth(1).and_then(KeyKind::of) == Some(*kind))).collect();
+    let lines = pinned_lines(known_hosts, host, port)?;
+    let pinned: Vec<String> = lines.iter().filter_map(|line| fingerprint_of_line(line).ok()).collect();
+    let kinds: Vec<KeyKind> = KeyKind::ALL.into_iter().filter(|kind| lines.iter().any(|line| line.split_whitespace().nth(1).and_then(KeyKind::of) == Some(*kind))).collect();
     let mut shown = if kinds.is_empty() { Vec::new() } else { ssh.scan_host_keys_of(host, port, &kinds)? };
     if shown.is_empty() {
         shown = ssh.scan_host_keys(host, port)?;

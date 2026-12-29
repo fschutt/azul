@@ -15,8 +15,8 @@ description = """
 publish = false
 
 [dependencies]
-# No console window opens for the programs it starts (`no_console_window`; Windows).
-azlin-start-mode = { path = "../start-mode" }
+# Runs `gh`, `glab` and `git`: a time limit, caps, and the end of what they started.
+azlin-run-program = { path = "../run-program" }
 # azlin-storage (the `Transport` and `KeyringStore` seams, `durable`), serde and serde_json are in
 # Cargo.lock already.
 azlin-storage = { path = "../storage" }
@@ -32,6 +32,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+# A folder and a closed port of each test alone.
+azlin-testroom = { path = "../testroom" }
 # `MemoryKeyring` for the tests' keyring.
 azlin-storage = { path = "../storage", features = ["testing"] }
 # A private folder per test (the account index is a file); in Cargo.lock already.

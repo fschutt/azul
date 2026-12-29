@@ -15,19 +15,19 @@ The release key signs the manifest with two signatures, Ed25519 and ML-DSA-87. B
 1. On Linux or macOS, run the script:
 
 ```bash
-curl -fsSL ci.azlin.io/install.sh | bash
+curl -fsSL https://ci.azlin.io/install.sh | bash
 ```
 
 2. On Windows, run the PowerShell script:
 
 ```powershell
-irm ci.azlin.io/install.ps1 | iex
+irm https://ci.azlin.io/install.ps1 | iex
 ```
 
 3. To read the script first, download it, read it, run it:
 
 ```bash
-curl -fsSLo install.sh ci.azlin.io/install.sh
+curl -fsSLo install.sh https://ci.azlin.io/install.sh
 less install.sh
 bash install.sh
 ```

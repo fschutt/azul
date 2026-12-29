@@ -19,7 +19,7 @@ use std::{
 use crate::{
     ci_ref::RunRef,
     ci_run::{slug, Done, Entry},
-    dircache::{self, Hit},
+    dircache::{self, Hit, Shelf},
     end::Basis,
     fsio::field,
     git::{Repository, NOT_IN_SUBMODULES},
@@ -324,8 +324,8 @@ pub struct Files {
     pub run: Option<Code>,
     /// The folder of the run: what an unchanged job uploaded is linked into its `art`.
     pub run_dir: PathBuf,
-    /// The directory cache of this machine.
-    pub dircache: PathBuf,
+    /// The directory caches of this machine that the run reaches.
+    pub dircache: Shelf,
     /// The node that is this machine.
     pub here: String,
     /// The checkout and its files when the prints were made. A job copies them when it starts: a pass is remembered only when they are
@@ -447,8 +447,7 @@ impl Memory for Files {
         if node != self.here {
             return Vec::new();
         }
-        let cache = dircache::DirCache { root: self.dircache.clone() };
-        entry.caches.iter().map(|c| (c.key.clone(), cache.lookup(&c.key, &c.restore_keys, &c.paths))).collect()
+        entry.caches.iter().map(|c| (c.key.clone(), self.dircache.lookup(&c.key, &c.restore_keys, &c.paths).0)).collect()
     }
 }
 

@@ -194,7 +194,8 @@ pub(crate) fn query_of(instance: &Instance) -> &'static str {
     }
 }
 
-/// The script that reads what the server runs. It changes nothing.
+/// The script that reads what the server runs. It only reads. Files in the folder of the proxy or of the runner are
+/// read with the rights of the user of that service.
 ///
 /// # Errors
 ///
@@ -214,9 +215,9 @@ az_program AZPROXY {binary} {service}
   fi
 done
 echo "SERIAL=$($SUDO cat {binary}.serial 2>/dev/null | head -n 1)"
-$SUDO ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
-for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
-  echo "LIST=${{F%.txt}} $($SUDO sed -n 's/^issued //p' "$ROOT/proxylist/$F" | head -n 1)"
+$AS ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
+for F in $($AS ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+  echo "LIST=${{F%.txt}} $($AS sed -n 's/^issued //p' "$ROOT/proxylist/$F" | head -n 1)"
 done
 "#,
         privilege = instance.privilege(),
@@ -226,7 +227,7 @@ done
         service = instance.service(),
         // the app runner is a service of the system: a proxy that is a service of the user has none
         runner_line = match instance.mode() {
-            Mode::System => format!("if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $SUDO ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", azrun::unit::BINARY_PATH, service = names.service(), home = names.home()),
+            Mode::System => format!("{runner_as}if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $RAS ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", azrun::unit::BINARY_PATH, runner_as = crate::upgrade::runner_as(&names.user()), service = names.service(), home = names.home()),
             Mode::User => String::new(),
         },
     ))
@@ -390,11 +391,11 @@ if ! $SUDO test -f "$ROOT/bridge.key" || ! $SUDO test -f "$ROOT/link.key"; then 
 echo "VERSION=$("$BIN" version | head -n 1)"
 for K in bind port https-bind redirect-port; do echo "$K=$($SUDO sed -n "s/^$K //p" "$CONF" | head -n 1)"; done
 $AS "$BIN" keygen --root "$ROOT" | grep -E '^(BRIDGE_PUBLIC|LINK_ID)='
-$SUDO cat "$ROOT/control/owner.pub" 2>/dev/null | tr '\n' ' ' | sed 's/^/OWNER=/'
+$AS cat "$ROOT/control/owner.pub" 2>/dev/null | tr '\n' ' ' | sed 's/^/OWNER=/'
 echo
-for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+for F in $($AS ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
   printf '\nLISTED=%s\n' '{LIST_MARK}'
-  $SUDO sed 's/^/LISTED=/' "$ROOT/proxylist/$F" | head -n {lines}
+  $AS sed 's/^/LISTED=/' "$ROOT/proxylist/$F" | head -n {lines}
 done
 "#,
         privilege = instance.privilege(),
@@ -430,7 +431,7 @@ if ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
 F="$ROOT/proxylist/{network}.txt"
 if $SUDO test -f "$F"; then
   echo 'LISTED={LIST_MARK}'
-  $SUDO sed 's/^/LISTED=/' "$F" | head -n {lines}
+  $AS sed 's/^/LISTED=/' "$F" | head -n {lines}
 fi
 printf '\nLIST_READ=yes\n'
 "#,

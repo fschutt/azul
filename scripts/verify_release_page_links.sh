@@ -24,7 +24,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 PAGE="$WORK/page.html"
 
-curl -sSL --fail "$PAGE_URL" -o "$PAGE" || {
+curl -sSL --fail --connect-timeout 30 --speed-limit 1000 --speed-time 60 "$PAGE_URL" -o "$PAGE" || {
     echo "::error::cannot fetch the release page $PAGE_URL"
     exit 1
 }

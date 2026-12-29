@@ -72,7 +72,8 @@ pub fn rule_here(get: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
 
 /// Whether a key of the machine at `dir` is in the keyring.
 pub fn has_reference(dir: &Path) -> bool {
-    crate::landlock::machine_keys_beside(&dir.join("node.key")).iter().any(|path| matches!(key_file::peek(path), Ok(Some(Peek::Reference(_)))))
+    let keys = crate::landlock::machine_keys_beside(&dir.join("node.key"));
+    keys.is_ok_and(|keys| keys.iter().any(|path| matches!(key_file::peek(path), Ok(Some(Peek::Reference(_))))))
 }
 
 /// Whether the key of an owner may be made in the session `get` is the environment of. It says who is a member, so it belongs on the computer of a

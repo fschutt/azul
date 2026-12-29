@@ -300,7 +300,8 @@ fn rdap_answer(name: &str) -> HttpReply {
 /// restart waiting and a certificate that ends in 61 and a half days (so that it reads "61 days" for half a day after the look).
 fn sample_facts(now: u64) -> String {
     format!(
-        "AZ-STALWART=Stalwart Mail Server 1.2.4\nAZ-DRIVE=azdrive 0.2.0\nAZ-UPDATES=12\nAZ-SECURITY=3\nAZ-REBOOT=yes\nAZ-CERT-END={}\n",
+        "AZ-SAID stalwart Stalwart Mail Server 1.2.4\nAZ-CODE stalwart 0\nAZ-SAID azdrive azdrive 0.2.0\nAZ-CODE azdrive 0\nAZ-SAID updates 12\nAZ-SAID updates 3\nAZ-CODE updates 0\n\
+         AZ-SAID restart needed\nAZ-CODE restart 0\nAZ-SAID certificate notAfter={}\nAZ-CODE certificate 0\n",
         openssl_date(now + 61 * 86_400 + 43_200)
     )
 }
@@ -497,7 +498,7 @@ impl SshTransport for SampleSsh {
         if crate::ws_mail_fakes::is_relay_plan(script) {
             return said("AZ-STATE=changed\n".to_string());
         }
-        if script.contains("AZ-STALWART=") {
+        if script.contains("ask stalwart ") {
             return said(self.upgrade.facts(&sample_facts(azul_appkit::update::unix_now())));
         }
         if script.contains("healthz/ready") {

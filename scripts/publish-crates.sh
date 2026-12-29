@@ -47,8 +47,9 @@ version_of() {
 # expose each new version to the next crate's resolver.
 for crate in "${CRATES[@]}"; do
   version="$(version_of "$crate")"
-  status="$(curl -s -o /dev/null -w '%{http_code}' \
-    "https://crates.io/api/v1/crates/$crate/$version" -H "User-Agent: $UA")"
+  status="$(curl -s -m 60 -o /dev/null -w '%{http_code}' \
+    "https://crates.io/api/v1/crates/$crate/$version" -H "User-Agent: $UA")" \
+    || { echo "::error::crates.io did not say within a minute whether $crate $version is there"; exit 1; }
   if [ "$status" = "200" ]; then
     echo "::notice::$crate $version is already on crates.io — skipping (idempotent re-run)."
     continue

@@ -16,7 +16,7 @@ default = ["gui", "metrics-db"]
 # The window, and with it the system keyring. A headless build (--no-default-features) has
 # the command line only, without azul: it runs jobs and gets their secrets from the machine
 # that sends them.
-gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-storage", "dep:azlin-storage-azul"]
+gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-storage", "dep:azlin-storage-azul", "dep:azlin-watch", "dep:azlin-watch-ui"]
 # The database of a run's measurements (`--metrics-to`, `report`): an SQLite file. Without it the
 # command line still runs and measures; it cannot keep the numbers of a run in a file.
 metrics-db = ["dep:aegis"]
@@ -26,7 +26,7 @@ test-hooks = ["azul?/test-hooks"]
 # node's key), a request to join that a person accepts, signed jobs and files by hash. Off unless asked for: without it nothing of this
 # is built or listed in `help`. Local-network discovery only; the public relay is a named setting (off). Randomness for the keys: the OS
 # source of azlin-crypto.
-mesh = ["dep:azlin-storage", "dep:security-framework", "dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "dep:azlin-mesh", "azlin-tls/quic", "azlin-crypto/os-rng"]
+mesh = ["dep:azlin-storage", "dep:security-framework", "dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "dep:azlin-mesh", "dep:azlin-watch", "azlin-tls/quic", "azlin-crypto/os-rng"]
 # For tests: the tests that reach the internet (tools.azlin.io, archive.ubuntu.com) run instead of being ignored. Off by default.
 real-network-tests = []
 # For tests: the test that starts the cache Worker code with node runs instead of being ignored. Off by default.
@@ -59,6 +59,10 @@ azlin-contract = { path = "../../libs/contract" }
 azlin-metrics = { path = "../../libs/metrics" }
 # Does the name of a host only look like a well-known one (`azci config generate`): no dependencies, no network.
 azlin-lookalike = { path = "../../libs/lookalike" }
+# Is the person of the local account there (`person.rs`): the dialog of macOS, the password of Linux.
+azlin-local-account = { path = "../../libs/local-account" }
+# Read<T>: known, not there, or not known. For example, a file without read permission is "not known".
+azlin-known = { path = "../../libs/known" }
 # The records of the tool store.
 serde_json = "1"
 # A job code is written to JSON as its text (the version of serde_json's own).
@@ -88,6 +92,13 @@ zstd = { version = "0.14.3", default-features = false }
 # The tar streams of a job's files (to a node) and of what a job wrote (back to the user), unpacked in the program (src/safe_tar.rs)
 # with every entry checked first: the version of Cargo.lock already, the extended attributes of the stream left out.
 tar = { version = "0.4", default-features = false }
+# git in the program, in pure Rust (src/git_wire.rs, src/git_tree.rs): the version AzDrive uses, without the network of gix: azci asks a server
+# through its own HTTPS client. `gix-pack` with `streaming-input` writes the index of a pack that was fetched. Pinned exactly, with the one of apps/drive:
+# gix may change in any 0.x release, and its crates move together. SHA-1 repositories only.
+gix = { version = "=0.91.0", default-features = false, features = ["sha1", "status", "revision"] }
+gix-pack = { version = "=0.78.0", default-features = false, features = ["sha1", "streaming-input"] }
+# git's own rule for the names that mean `.git`, for example `GIT~1` on Windows (src/step_place.rs): the version of Cargo.lock already, through gix.
+gix-validate = "0.13"
 # The workflow files `inventory` and `check` read.
 serde_yaml = "0.9"
 # The made-up networks `plan --network fake:<file>` reads, and the cost model of the planner.
@@ -108,6 +119,10 @@ tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-t
 # The network between the machines of one owner: the signed list and its changes, the proof of both sides of a connection, the files in pieces.
 # The same crate azproxy and the storage server use.
 azlin-mesh = { path = "../../libs/mesh", features = ["tokio"], optional = true }
+# The watch of a server and its alerts (`azci alert`), the same crate as in azproxy.
+azlin-watch = { path = "../../libs/watch", optional = true }
+# Its list in the window, the same as in AzWorkspace.
+azlin-watch-ui = { path = "../../libs/watch-ui", optional = true }
 # The iroh transport of the feature `mesh`: the version, the features and the crypto provider of the dll's `iroh` feature (same lock entries).
 iroh = { version = "1.2", default-features = false, features = ["tls-ring"], optional = true }
 iroh-mdns-address-lookup = { version = "0.6.1", optional = true }
@@ -133,9 +148,9 @@ azlin-syscalls = { path = "../syscalls" }
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", optional = true }
 
-# Windows: the free space of a disk. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
+# Windows: the free space of a disk, and when a process started. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # Whether a client asks what the person has blocked (`azlin_trust::testing`).

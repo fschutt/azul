@@ -87,7 +87,30 @@ fn every_azmeet_variable_has_a_switch_that_wins_over_it_with_the_tone_pair() {
     assert_eq!(args.switch("AZMEET_WORKER"), Some("http://127.0.0.1:8790"));
     for switch in SWITCHES {
         assert!(usage().contains(switch.flag), "--help lists {}", switch.flag);
-        assert!(usage().contains(switch.var), "--help names {}", switch.var);
+        assert_eq!(
+            usage().contains(switch.var),
+            !TYPED_ONLY.contains(&switch.var),
+            "--help names the variable of a switch that has one: {}",
+            switch.var
+        );
+    }
+}
+
+/// A variable that stands in a shell profile does not move the device's private key into a file: only the typed switch does.
+#[test]
+fn the_key_file_is_typed_and_never_taken_from_the_environment() {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let env = |name: &str| {
+        asked.borrow_mut().push(name.to_string());
+        Some(String::from("/tmp/somebody.identity.json"))
+    };
+    let plain = parse(Vec::<String>::new()).expect("valid");
+    assert_eq!(plain.setting_with("AZMEET_IDENTITY_FILE", env), None);
+    assert!(asked.borrow().is_empty(), "read: {:?}", asked.borrow());
+    let typed = parse(["--identity-file", "/tmp/ada.identity.json"]).expect("valid");
+    assert_eq!(typed.setting_with("AZMEET_IDENTITY_FILE", env).as_deref(), Some("/tmp/ada.identity.json"));
+    for var in TYPED_ONLY {
+        assert!(SWITCHES.iter().any(|switch| switch.var == *var), "{var} is no switch");
     }
 }
 

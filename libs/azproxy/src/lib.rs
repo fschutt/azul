@@ -47,6 +47,7 @@ pub mod address;
 pub mod adopt;
 pub mod answers;
 #[cfg(feature = "server")]
+pub mod alert;
 pub mod app;
 pub mod app_database;
 pub mod app_jobs;
@@ -99,7 +100,6 @@ pub mod http2;
 pub mod app_install;
 #[cfg(feature = "install")]
 pub mod install;
-#[cfg(feature = "install")]
 pub mod server_program;
 #[cfg(feature = "install")]
 pub mod fleet;

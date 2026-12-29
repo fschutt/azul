@@ -227,6 +227,14 @@ fn a_report_that_could_not_be_read_is_told_with_its_number_and_is_not_counted() 
 }
 
 #[test]
+fn a_mail_log_and_reports_that_could_not_be_read_are_told() {
+    let (mut ws, _) = window_at(IP_GOOD);
+    let look = Look { at: 1, ip: Some(IP_GOOD.to_string()), rdns: None, lists: Vec::new(), delivery: None, dmarc: None, server: None };
+    ws.mail_ui.rep.looks.push(("example.org".to_string(), look));
+    assert_eq!((level_of(&ws, "rep-delivery"), level_of(&ws, "rep-reports")), (Some(Level::Warn), Some(Level::Warn)));
+}
+
+#[test]
 fn a_server_that_does_not_answer_is_told_and_the_reverse_name_still_shows() {
     let (mut ws, wire) = window_at(IP_DOWN);
     look(&mut ws);

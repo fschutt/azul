@@ -1,7 +1,7 @@
 //! X11 shell backend for Linux (`shell2` architecture).
 //!
 //! [`X11Window`] implements [`PlatformWindow`] and manages the X11 display connection,
-//! core/XI2 event dispatch, EGL/WebRender or CPU rendering, IME, XDND, tooltips, and GNOME menus.
+//! core/XI2 event dispatch, EGL/WebRender or CPU rendering, IME, XDND, and tooltips.
 //!
 //! Entry points:
 //! - [`X11Window::poll_event`] -- non-blocking event poll for the active loop.
@@ -2506,8 +2506,6 @@ pub struct X11Window {
     /// Processed in Phase 3 of the event loop
     pub pending_window_creates: Vec<WindowCreateOptions>,
 
-    // GNOME native menu V2 with dlopen (no compile-time dependency)
-    pub gnome_menu: Option<super::gnome_menu::GnomeMenuManager>,
 
     // Shared resources
     pub resources: Arc<super::AppResources>,
@@ -2581,16 +2579,10 @@ struct ImeSyncKey {
 
 // Lifecycle methods (formerly on PlatformWindow V1 trait)
 impl X11Window {
-    /// Non-blocking poll for timers, D-Bus menus, pending renders, and X11 events.
+    /// Non-blocking poll for timers, pending renders, and X11 events.
     pub fn poll_event(&mut self) -> Option<X11Event> {
         // Check timers and threads before processing X11 events
         self.check_timers_and_threads();
-
-        // Process GNOME menu DBus messages (non-blocking)
-        if let Some(ref manager) = self.gnome_menu {
-            manager.process_messages();
-        }
-        self.process_pending_menu_callbacks();
 
         // Measure and map unmapped size_to_content windows (menus/tooltips) before the first present.
         if self.size_to_content_pending {
@@ -3710,7 +3702,6 @@ impl X11Window {
             last_present_at: None,
             pace_fd: -1,
             pending_window_creates: Vec::new(),
-            gnome_menu: None, // New dlopen-based implementation
             resources: resources.clone(),
             dynamic_selector_context: {
                 let mut ctx = azul_css::dynamic_selector::DynamicSelectorContext::from_system_style(
@@ -3785,53 +3776,6 @@ impl X11Window {
             size,
             options.parent_window_id,
         );
-
-        // Initialize GNOME native menus V2 (dlopen-based)
-        // Only attempt if use_native_menus is true and GNOME is available
-        if options.window_state.flags.use_native_menus
-            && super::gnome_menu::should_use_gnome_menus(resources.linux(), resources.platform())
-        {
-            let menu_trace =
-                super::gnome_menu::MenuTrace::new(resources.linux().gnome_menu_debug);
-            // Get shared DBus library (loaded once, shared across all windows)
-            if let Some(dbus_lib) = super::gnome_menu::get_shared_dbus_lib_traced(menu_trace) {
-                let app_name = &options.window_state.title;
-
-                match super::gnome_menu::GnomeMenuManager::new(app_name, dbus_lib, menu_trace) {
-                    Ok(menu_manager) => {
-                        // Try to set window properties for GNOME Shell integration
-                        match menu_manager
-                            .set_window_properties(window.window as u64, display as *mut _)
-                        {
-                            Ok(_) => {
-                                menu_trace.log(&format!(
-                                    "GNOME menu V2 integration enabled for window: {}",
-                                    app_name
-                                ));
-                                window.gnome_menu = Some(menu_manager);
-                            }
-                            Err(e) => {
-                                menu_trace.log(&format!(
-                                    "Failed to set GNOME V2 window properties: {} - falling back \
-                                     to CSD menus",
-                                    e
-                                ));
-                                // Continue without GNOME menus - will use CSD fallback
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        menu_trace.log(&format!(
-                            "Failed to create GNOME menu V2 manager: {} - using CSD fallback",
-                            e
-                        ));
-                        // Continue without GNOME menus - will use CSD fallback
-                    }
-                }
-            } else {
-                menu_trace.log("DBus library not available - using CSD fallback");
-            }
-        }
 
         // Invoke create_callback after GL context init and before initial layout.
         if let Some(mut callback) = create_callback.into_option() {
@@ -4035,168 +3979,6 @@ impl X11Window {
                         azul_core::geom::PhysicalPositionI32::new(x, y),
                     );
                 });
-        }
-    }
-
-    /// Export the root DOM menu bar to GNOME Shell via DBus (no-op if inactive or absent).
-    fn update_gnome_menu(&self) {
-        let manager = match self.gnome_menu.as_ref() {
-            Some(m) => m,
-            None => return,
-        };
-
-        let menu_opt: Option<azul_core::menu::Menu> =
-            self.common.layout_window.as_ref().and_then(|lw| {
-                lw.layout_results
-                    .get(&azul_core::dom::DomId::ROOT_ID)
-                    .and_then(|lr| {
-                        lr.styled_dom
-                            .node_data
-                            .as_container()
-                            .get(azul_core::dom::NodeId::ZERO)
-                            .and_then(|n| n.get_menu_bar())
-                            .map(|boxed_menu| boxed_menu.clone())
-                    })
-            });
-
-        if let Some(menu) = menu_opt {
-            if let Err(e) = manager.sync_menu(&menu) {
-                super::gnome_menu::MenuTrace::new(self.resources.linux().gnome_menu_debug)
-                    .log(&format!("Failed to sync GNOME menu: {}", e));
-            }
-        }
-    }
-
-    /// Drain and invoke queued GNOME DBus menu callbacks with `CallbackInfo` context.
-    fn process_pending_menu_callbacks(&mut self) {
-        use super::gnome_menu::drain_pending_menu_callbacks;
-
-        let pending_callbacks = drain_pending_menu_callbacks();
-        if pending_callbacks.is_empty() {
-            return;
-        }
-
-        for pending in pending_callbacks {
-            log_debug!(
-                LogCategory::Callbacks,
-                "[X11Window] Processing menu callback for action: {}",
-                pending.action_name
-            );
-
-            // Convert CoreMenuCallback to layout MenuCallback
-            use azul_layout::callbacks::{Callback, MenuCallback};
-
-            let layout_callback = Callback::from_core(pending.menu_callback.callback);
-            let mut menu_callback = MenuCallback {
-                callback: layout_callback,
-                refany: pending.menu_callback.refany,
-            };
-
-            // Get layout window
-            let borrows = self.common.layout_borrows();
-            let layout_window = match borrows.layout_window {
-                Some(lw) => lw,
-                None => {
-                    log_warn!(
-                        LogCategory::Callbacks,
-                        "[X11Window] No layout window available for menu callback"
-                    );
-                    continue;
-                }
-            };
-
-            use azul_core::window::RawWindowHandle;
-
-            let raw_handle = RawWindowHandle::Xlib(azul_core::window::XlibHandle {
-                display: self.display as *mut _,
-                window: self.window as u64,
-            });
-
-            let (changes, update) = layout_window.invoke_single_callback(
-                &mut menu_callback.callback,
-                &mut menu_callback.refany,
-                &raw_handle,
-                borrows.gl_context_ptr,
-                borrows.system_style.clone(),
-                &azul_layout::callbacks::ExternalSystemCallbacks::rust_internal(),
-                borrows.previous_window_state,
-                borrows.current_window_state,
-                borrows.renderer_resources,
-            );
-
-            use crate::desktop::shell2::common::event::PlatformWindow;
-            let mut event_result = azul_core::events::ProcessEventResult::DoNothing;
-            for change in &changes {
-                event_result = event_result.max(self.apply_user_change(change));
-            }
-            use azul_core::callbacks::Update;
-            match update {
-                Update::RefreshDom => {
-                    event_result = event_result.max(
-                        azul_core::events::ProcessEventResult::ShouldRegenerateDomCurrentWindow,
-                    );
-                }
-                Update::RefreshDomAllWindows => {
-                    event_result = event_result
-                        .max(azul_core::events::ProcessEventResult::ShouldRegenerateDomAllWindows);
-                }
-                Update::DoNothing => {}
-            }
-
-            // Handle the event result
-            use azul_core::events::ProcessEventResult;
-            match event_result {
-                ProcessEventResult::ShouldRegenerateDomAllWindows => {
-                    // Refresh every registered window (skipping self here to avoid aliasing &mut self).
-                    for wid in super::registry::get_all_window_ids() {
-                        if wid == self.window as u64 {
-                            continue;
-                        }
-                        if let Some(wptr) = unsafe { super::registry::get_window(wid) } {
-                            if let super::LinuxWindow::X11(w) = unsafe { &mut *wptr } {
-                                w.common.request_regeneration(
-                                    azul_core::callbacks::RelayoutReason::RefreshDom,
-                                );
-                                w.request_redraw();
-                            }
-                        }
-                    }
-                    self.common
-                        .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
-                    self.request_redraw();
-                }
-                ProcessEventResult::ShouldIncrementalRelayout => {
-                    // Re-run layout on the existing StyledDom (restyle / runtime
-                    // edit) instead of a full regenerate_layout(). Mirrors the
-                    // macOS backend's ShouldIncrementalRelayout arm.
-                    let mut debug_messages = None;
-                    if let Err(e) = self.incremental_relayout_dispatching(
-                        crate::desktop::shell2::common::event::IncrementalRelayout::Restyle,
-                        &mut debug_messages,
-                    ) {
-                        log_warn!(LogCategory::Layout, "Incremental relayout failed: {}", e);
-                    }
-                    // Mark relayout-only + redraw so render_and_present sends the transaction without re-invoking layout().
-                    self.common.request_relayout_only();
-                    self.request_redraw();
-                }
-                ProcessEventResult::ShouldRegenerateDomCurrentWindow
-                | ProcessEventResult::UpdateHitTesterAndProcessAgain => {
-                    self.common
-                        .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
-                    self.request_redraw();
-                }
-                // ShouldUpdateDisplayListCurrentWindow: pending VirtualView updates are
-                // queued in layout_window.pending_virtual_view_updates and will be processed
-                // in the render path — no full layout regeneration needed.
-                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
-                | ProcessEventResult::ShouldReRenderCurrentWindow => {
-                    self.request_redraw();
-                }
-                ProcessEventResult::DoNothing => {
-                    // No action needed
-                }
-            }
         }
     }
 
@@ -5622,10 +5404,6 @@ impl X11Window {
 
         // Sync IME position after layout.
         self.sync_ime_state();
-
-        // Export the (possibly changed) application menu bar to GNOME Shell.
-        // No-op unless GNOME native menus are active for this window.
-        self.update_gnome_menu();
 
         Ok(result)
     }
@@ -7195,25 +6973,9 @@ impl PlatformWindow for X11Window {
         position: azul_core::geom::LogicalPosition,
         anchor: Option<azul_core::geom::LogicalRect>,
     ) {
-        // Check if native menus are enabled (GNOME menus on Linux)
-        if self
-            .common
-            .current_window_state()
-            .flags
-            .use_native_context_menus
-        {
-            // TODO: Show GNOME native menu via DBus
-            log_debug!(
-                LogCategory::Window,
-                "[X11] Native GNOME menu at ({}, {}) - not yet implemented, using fallback",
-                position.x,
-                position.y
-            );
-            self.show_fallback_menu(menu, position, anchor);
-        } else {
-            // Show fallback DOM-based menu
-            self.show_fallback_menu(menu, position, anchor);
-        }
+        // X11 has no menus of its own: `use_native_context_menus` changes how a menu looks on
+        // Windows and macOS, here it is always a popup window of the engine.
+        self.show_fallback_menu(menu, position, anchor);
     }
 
     // Tooltip Methods (X11 Implementation)
@@ -7816,7 +7578,7 @@ impl X11Window {
             }
 
             // Get shared D-Bus library (loaded once, shared across all windows)
-            let dbus_lib = match super::gnome_menu::get_shared_dbus_lib() {
+            let dbus_lib = match super::dbus::get_shared_dbus_lib() {
                 Some(lib) => lib,
                 None => {
                     log_warn!(LogCategory::Platform, "[X11] Failed to load D-Bus library");
@@ -7970,7 +7732,7 @@ impl X11Window {
             };
 
             // Get shared D-Bus library
-            let dbus_lib = match super::gnome_menu::get_shared_dbus_lib() {
+            let dbus_lib = match super::dbus::get_shared_dbus_lib() {
                 Some(lib) => lib,
                 None => {
                     log_warn!(LogCategory::Platform, "[X11] Failed to load D-Bus library");

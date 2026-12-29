@@ -16,6 +16,8 @@ pub struct Rules {
     pub compute: bool,
     /// Confidential compute only while nothing else runs there.
     pub compute_idle: bool,
+    /// Native runs of other machines, when the person at the machine allowed them there too.
+    pub native: bool,
     /// The names of the secrets its jobs may have. `None`: the ones that `azci.json` names and the machine approved.
     pub names: Option<BTreeSet<String>>,
     /// The ids of the members and agents that may send runs. `None`: every one of the network.
@@ -24,7 +26,7 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Rules {
-        Rules { builds: true, tests: true, heavy: None, compute: false, compute_idle: true, names: None, senders: None }
+        Rules { builds: true, tests: true, heavy: None, compute: false, compute_idle: true, native: false, names: None, senders: None }
     }
 }
 
@@ -39,6 +41,7 @@ impl Rules {
             self.heavy.is_some(),
             // the second switch belongs to the first
             self.compute != d.compute || self.compute_idle != d.compute_idle,
+            self.native != d.native,
             self.names.is_some(),
             self.senders.is_some(),
         ]
@@ -113,6 +116,17 @@ pub enum Hardware {
     NotSaid,
 }
 
+/// Whether a machine takes native runs of others, as it said itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Native {
+    Taken,
+    /// The settings of the network say no.
+    Off,
+    /// The person at the machine did not say yes.
+    OffThere,
+    NotSaid,
+}
+
 /// One machine of the network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runner {
@@ -129,6 +143,7 @@ pub struct Runner {
     pub follows: Follows,
     pub heavy: Heavy,
     pub compute: Hardware,
+    pub native: Native,
 }
 
 /// The network with the settings of its machines.

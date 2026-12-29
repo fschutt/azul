@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import hold_back_young as hby  # noqa: E402
 import lockfile_guard as lg  # noqa: E402
+import osv_guard as osv  # noqa: E402
 import sc_common as sc  # noqa: E402
 
 ROOT = HERE.parents[1]
@@ -485,7 +486,11 @@ class TrackedLocks(unittest.TestCase):
         for rel in (".github/actions/supply-chain-preflight/action.yml", "scripts/supply-chain/run_all.sh"):
             self.assertIn("iso/scripts/supply-chain/run_all.sh", (ROOT / rel).read_text(encoding="utf-8"), rel)
         self.assertIn("(cd iso && cargo vet --locked)", (ROOT / ".github/workflows/supply-chain.yml").read_text(encoding="utf-8"))
-        self.assertIn("(cd iso && cargo deny", (ROOT / ".github/workflows/rust.yml").read_text(encoding="utf-8"))
+        for name in ("rust.yml", "advisories.yml"):
+            self.assertRegex((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"), r"(?m)^\s+(run: )?scripts/supply-chain/advisories\.sh\b", name)
+        script = (ROOT / "scripts/supply-chain/advisories.sh").read_text(encoding="utf-8")
+        folders = re.search(r'(?m)^for folder in (.*); do deny "\$folder/Cargo\.lock" "\$folder"; done$', script).group(1).split()
+        self.assertEqual(sorted(folders), sorted(str(p.parent) for p in osv.every_lock(ROOT) if p.parts[0] == "iso"))
 
     def test_without_git_the_root_lock_is_the_only_one(self):
         with tempfile.TemporaryDirectory() as d:
@@ -510,7 +515,10 @@ class TrackedLocks(unittest.TestCase):
             for call in re.findall(r"lockfile_guard\.py(?: \\\n|[^\n])*(?:\\\n(?:[^\n]*))*", text):
                 self.assertNotIn(" --lock ", call, f"{rel}: a gate that names its lock reads one lock only: {call.strip()[:80]}")
         for rel in (".github/actions/supply-chain-preflight/action.yml", "scripts/supply-chain/run_all.sh"):
-            self.assertIn("--sync", files[rel], f"{rel}: the crates of the other locks are vendored with --sync")
+            self.assertRegex(files[rel], r"(?m)^\s*python3 scripts/supply-chain/vendor\.py ", f"{rel}: vendor.py writes the crates of every tracked lock")
+        vendor = (ROOT / "scripts/supply-chain/vendor.py").read_text(encoding="utf-8")
+        self.assertIn('"--list-locks"', vendor, "vendor.py asks git for the locks")
+        self.assertIn('"--sync"', vendor, "vendor.py gives cargo vendor the other locks with --sync")
         self.assertIn("cargo vet --locked", files[".github/workflows/supply-chain.yml"])
         self.assertIn('(cd "$dir" && cargo vet --locked)', files[".github/workflows/supply-chain.yml"])
         self.assertIn('(cd "$(dirname "$lock")" && cargo vet --locked)', files["scripts/supply-chain/run_all.sh"])
@@ -528,14 +536,19 @@ class TrackedLocks(unittest.TestCase):
             else:
                 self.assertIsNone(p["source"], f'{p["name"]} comes from a source that is not crates.io')
 
-    def test_the_runtime_lock_is_covered_by_a_store_of_cargo_vet(self):
-        store = ROOT / RUNTIME_LOCK.parent / "supply-chain"
-        for name in ("config.toml", "audits.toml", "imports.lock"):
-            self.assertTrue((store / name).is_file(), f"{store / name} is missing: `cargo vet --locked` in the crate needs the store")
-        # the store trusts the same peers as the store of the workspace
+    def test_every_tracked_lock_is_covered_by_a_store_of_cargo_vet(self):
+        # `cargo vet --locked` runs in the folder of every tracked lock and stops when that folder has no store. A crate that gets a
+        # Cargo.lock of its own (a tool of the tool store, for example) therefore needs `cargo vet init` in the same commit.
+        if not (ROOT / ".git").exists():
+            self.skipTest("not a git checkout")
         peers = lambda text: sorted(re.findall(r"(?m)^\[imports\.([^\]]+)\]", text))
-        self.assertEqual(peers((store / "config.toml").read_text(encoding="utf-8")),
-                         peers((ROOT / "supply-chain" / "config.toml").read_text(encoding="utf-8")))
+        trusted = peers((ROOT / "supply-chain" / "config.toml").read_text(encoding="utf-8"))
+        for lock in sc.tracked_locks(ROOT):
+            store = ROOT / lock.parent / "supply-chain"
+            for name in ("config.toml", "audits.toml", "imports.lock"):
+                self.assertTrue((store / name).is_file(), f"{store / name} is missing: `cargo vet --locked` needs the store of {lock}")
+            # every store trusts the same peers as the store of the workspace
+            self.assertEqual(peers((store / "config.toml").read_text(encoding="utf-8")), trusted, str(lock))
 
 
 class MetadataOfSeveralWorkspaces(unittest.TestCase):

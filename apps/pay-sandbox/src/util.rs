@@ -49,7 +49,7 @@ pub const EBANX_JWS_KID: &str = "sandbox-kid";
 pub fn rsa_sha1_sign(der: &[u8], msg: &[u8]) -> Option<String> {
     use rsa::pkcs8::DecodePrivateKey;
     use rsa::signature::{SignatureEncoding, Signer};
-    let key = rsa::RsaPrivateKey::from_pkcs8_der(der).ok()?;
+    let key = rsa::PrivateKey::from_pkcs8_der(der).ok()?;
     let sig = rsa::pkcs1v15::SigningKey::<sha1::Sha1>::new(key).try_sign(msg).ok()?;
     Some(b64(&sig.to_vec()))
 }
@@ -58,10 +58,10 @@ pub fn rsa_sha1_sign(der: &[u8], msg: &[u8]) -> Option<String> {
 pub fn rsa_sha256_ok(der: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     use rsa::pkcs8::DecodePublicKey;
     use rsa::signature::Verifier;
-    let (Ok(key), Ok(sig)) = (rsa::RsaPublicKey::from_public_key_der(der), rsa::pkcs1v15::Signature::try_from(sig)) else {
+    let (Ok(key), Ok(sig)) = (rsa::PublicKey::from_public_key_der(der), rsa::pkcs1v15::Signature::try_from(sig)) else {
         return false;
     };
-    rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(key).verify(msg, &sig).is_ok()
+    rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(key).verify(msg, &sig).is_ok()
 }
 
 /// Base64url without padding, decoded.

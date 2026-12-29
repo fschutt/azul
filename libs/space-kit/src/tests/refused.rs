@@ -1,8 +1,14 @@
 //! What the drive, or this computer, does not take: nobody goes on believing that it has happened. It is told, it is kept as open work, and it is done as
 //! soon as it can be.
 
-use super::*;
-use crate::{log::log_test::key, people::Rank, util::hex};
+use super::{removal::end_member_entry, *};
+use crate::{
+    chain::{chain_test::forge, ChainOp},
+    log::log_test::{key, lose, lost},
+    people::{people_test::append_at, PeopleOp, Rank},
+    service::entry_of,
+    util::{hex, now},
+};
 
 type Refused = Arc<Mutex<Option<Box<dyn Fn(&str) -> Answer + Send>>>>;
 
@@ -137,6 +143,121 @@ fn a_line_that_the_drive_does_not_take_back_is_told() {
     assert_eq!(log.add("four", None), Written::Done(4));
     assert!(space.bucket.get(&gone).is_ok());
     assert!(works(&owner).is_empty(), "{:?}", owner.unfinished());
+}
+
+/// Anna's line "one" was lost when two histories of the log met, and her computer writes it again. At first the space waits for a new key, because
+/// somebody went. Then the drive is full. The line stays on her computer until it is written. When she is a viewer, her computer forgets the next one:
+/// she writes no lines any more.
+#[test]
+fn a_lost_line_stays_until_it_is_written() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let pc = Computer::new(dir.path(), "anna");
+    pc.join(&owner.invite_member("anna").unwrap()).unwrap();
+    let books = owner.space("books", true).unwrap();
+    books.grant("anna", Role::Editor).unwrap();
+    let (host, refused) = moody(&pc, dir.path());
+    let anna = Service::connect(host, "anna").unwrap();
+    let space = anna.space("books", false).unwrap();
+    let log = space.log("web").unwrap();
+    log.append("one").unwrap();
+    let texts = || -> Vec<String> { log.read(1, 10).unwrap().into_iter().map(|line| line.text).collect() };
+    let is_told = || works(&anna).iter().any(|work| matches!(work, Work::SayAgainLog { .. }));
+
+    end_member_entry(&owner);
+    lose(&log, 1);
+    assert_eq!((texts().len(), lost(&log), is_told()), (1, 1, true), "the space waits for its key");
+    books.ready().unwrap();
+    assert_eq!((texts().len(), lost(&log), is_told()), (2, 0, false), "it has its key");
+
+    *refused.lock().unwrap() = Some(Box::new(|key: &str| if key.contains("/l/") { Answer::Denies } else { Answer::Takes }));
+    lose(&log, 1);
+    assert_eq!((texts().len(), lost(&log), is_told()), (2, 1, true), "the drive is full");
+    *refused.lock().unwrap() = None;
+    assert_eq!((texts(), lost(&log), is_told()), (vec![String::from("one"); 3], 0, false), "the drive has room");
+
+    books.grant("anna", Role::Viewer).unwrap();
+    lose(&log, 1);
+    assert_eq!((texts().len(), lost(&log), is_told()), (3, 0, false), "a viewer");
+}
+
+/// The owner took Ben out, and the entry that says so was lost when two histories met. The computer of the owner adds it again. The drive is full then, so
+/// the entry stays on the computer, and Ben is out as soon as there is room.
+#[test]
+fn a_lost_removal_stays_until_the_drive_takes_it() {
+    for which in ["people", "chain"] {
+        let dir = folder();
+        let pc = Computer::new(dir.path(), "owner");
+        let owner = pc.connect().unwrap();
+        Computer::new(dir.path(), "ben").join(&owner.invite_member("ben").unwrap()).unwrap();
+        let space = owner.space("books", true).unwrap();
+        space.grant("ben", Role::Editor).unwrap();
+        let id = hex(space.id.as_bytes());
+        let ben = space.members().unwrap().into_iter().find(|member| member.name == "ben").unwrap().id;
+
+        let other_history = folder();
+        let (drive, keys) = (ServiceFolder::new(other_history.path()), &owner.inner.me.keys);
+        let (lost_as, part, work) = if which == "people" {
+            let people = owner.inner.people().unwrap().clone();
+            append_at(&drive, &people, keys, now(), PeopleOp::RemoveMember { member: ben });
+            (String::from("people"), "people/", Work::SayAgainMembers)
+        } else {
+            space.with_chain(|chain, people| Ok(forge(&drive, chain, keys, people.next, ChainOp::Revoke { member: ben }))).unwrap();
+            (id.clone(), "/c/", Work::SayAgainSpace { space: id.clone() })
+        };
+        let at = other_history.path().join(if which == "people" { String::from("people") } else { format!("s/{id}/c") });
+        let kept = space.kept();
+        kept.lose(&lost_as, 1, &std::fs::read(files(&at).pop().unwrap()).unwrap()).unwrap();
+
+        let (host, refused) = moody(&pc, dir.path());
+        *refused.lock().unwrap() = Some(Box::new(move |key: &str| if key.contains(part) { Answer::Denies } else { Answer::Takes }));
+        let owner = Service::connect(host, "owner").unwrap();
+        let is_in = || owner.space("books", false).unwrap().members().unwrap().iter().any(|member| member.name == "ben");
+        assert_eq!((is_in(), kept.lost(&lost_as).len()), (true, 1), "{which}: the drive is full");
+        assert!(works(&owner).contains(&work), "{which}: {:?}", owner.unfinished());
+
+        *refused.lock().unwrap() = None;
+        let owner = pc.connect().unwrap();
+        let is_in = || owner.space("books", false).unwrap().members().unwrap().iter().any(|member| member.name == "ben");
+        assert_eq!((is_in(), kept.lost(&lost_as).len()), (false, 0), "{which}: the drive has room");
+        assert!(!works(&owner).contains(&work), "{which}: {:?}", owner.unfinished());
+    }
+}
+
+/// Anna joins with a code while the drive is full. Her computer keeps the keys that it has made for this code, and the code works when there is room.
+#[test]
+fn who_joins_while_the_drive_is_full_joins_later_with_the_same_code() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let code = owner.invite_member("anna").unwrap();
+    let pc = Computer::new(dir.path(), "anna");
+    let (host, refused) = moody(&pc, dir.path());
+    *refused.lock().unwrap() = Some(Box::new(|key: &str| if key.starts_with("people/") { Answer::Denies } else { Answer::Takes }));
+    assert_eq!(denied(Service::join(host.clone(), &code).map(drop)), "read only");
+    let keys = || pc.keyring.get(&entry_of(&pc.service)).unwrap();
+    assert!(keys().is_some());
+    assert_eq!(owner.members().unwrap().len(), 1);
+    *refused.lock().unwrap() = None;
+    let anna = Service::join(host, &code).unwrap();
+    assert_eq!((anna.members().unwrap().len(), owner.members().unwrap().len()), (2, 2));
+}
+
+/// The owner makes the space "books" while the drive takes no entry in the list of the account. A slow drive can answer in the same way and show the entry a
+/// minute later, so the folder of the space stays. "books" can be made again when the drive takes entries.
+#[test]
+fn the_folder_of_a_space_stays_when_the_drive_refuses_its_entry() {
+    let dir = folder();
+    let pc = Computer::new(dir.path(), "owner");
+    let (host, refused) = moody(&pc, dir.path());
+    let owner = Service::connect(host, "owner").unwrap();
+    let folders = || std::fs::read_dir(dir.path().join("s")).unwrap().count();
+    *refused.lock().unwrap() = Some(Box::new(|key: &str| if key.starts_with("people/") { Answer::Denies } else { Answer::Takes }));
+    assert_eq!(denied(owner.space("books", true).map(drop)), "read only");
+    assert_eq!(folders(), 1);
+    *refused.lock().unwrap() = None;
+    let space = owner.space("books", true).unwrap();
+    space.drive().unwrap().put("a.txt", b"one").unwrap();
+    assert_eq!((owner.space_names().unwrap().len(), folders()), (1, 2));
 }
 
 /// How a write ended, one answer for each end.

@@ -216,7 +216,7 @@ fn compile(store: &Store, engine: &dyn Runtime, lock: Lock, program: &Program, t
     };
     bytes?;
     let made = own.folder.join("made.wasmu");
-    let reach = Reach { write: vec![own.folder.clone()], kept: Kept::here(store), ..Reach::nothing(lock) };
+    let reach = Reach { write: vec![own.folder.clone()], kept: Kept::here(store)?, ..Reach::nothing(lock) };
     let words = ["compile", "--cranelift", "-o"].map(str::to_string).into_iter().chain([made.display().to_string(), module.display().to_string()]);
     let mut start = engine.command(&words.collect::<Vec<_>>(), &reach)?;
     let watch = crate::host_panic::Watch::new()?;

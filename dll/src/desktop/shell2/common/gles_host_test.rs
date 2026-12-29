@@ -280,6 +280,9 @@ impl<'a> GpuSession<'a> {
     fn present(&mut self) -> Result<AzulPixmap, String> {
         std::thread::sleep(Duration::from_millis(30));
         *self.new_frame_ready.0.lock().map_err(|e| e.to_string())? = false;
+        // Bound before the image callbacks run and not again after them, as the framebuffer of a desktop window is.
+        let framebuffer = self.framebuffer.as_ref().ok_or("no framebuffer")?;
+        framebuffer.bind();
         let parts = self.parts.as_mut().ok_or("the renderer is gone")?;
         let mut txn = Transaction::new();
         generate_frame(
@@ -307,8 +310,6 @@ impl<'a> GpuSession<'a> {
             }
         }
         std::thread::sleep(Duration::from_millis(30));
-        let framebuffer = self.framebuffer.as_ref().ok_or("no framebuffer")?;
-        framebuffer.bind();
         let renderer = &mut parts.renderer;
         renderer.update();
         let size = webrender::api::units::DeviceIntSize::new(self.size_px.0 as i32, self.size_px.1 as i32);
@@ -730,6 +731,45 @@ fn a_second_frame_shows_its_own_page_and_nothing_of_the_first() {
     let i = (((second.height - 4) * second.width + second.width - 4) * 4) as usize;
     let corner = [second.data()[i], second.data()[i + 1], second.data()[i + 2]];
     assert!(corner.iter().all(|c| *c > 240), "the corner of the second frame is white, not {corner:?}");
+}
+
+/// A 3D view that draws into a framebuffer of its own and returns with that one still bound.
+extern "C" fn leaves_its_framebuffer_bound(
+    _data: azul_core::refany::RefAny,
+    info: azul_layout::callbacks::RenderImageCallbackInfo,
+) -> azul_core::resources::ImageRef {
+    use azul_core::resources::{ImageRef, RawImageFormat};
+    if let Some(gl) = info.get_gl_context().as_ref() {
+        let own = gl.gen_framebuffers(1);
+        gl.bind_framebuffer(glconst::FRAMEBUFFER, own.get(0).copied().expect("a framebuffer"));
+    }
+    ImageRef::null_image(40, 40, RawImageFormat::BGRA8, Vec::new())
+}
+
+/// The picture of the window goes to the window, also when an image callback left its own framebuffer bound.
+#[test]
+fn a_page_with_a_callback_that_leaves_its_framebuffer_bound_is_drawn_into_the_window() {
+    let Some(gles) = gles_or_skip("a_page_with_a_callback_that_leaves_its_framebuffer_bound_is_drawn_into_the_window")
+    else {
+        return;
+    };
+    let view = azul_core::resources::ImageRef::callback(
+        azul_layout::callbacks::RenderImageCallback::create(leaves_its_framebuffer_bound).to_core(),
+        azul_core::refany::RefAny::new(()),
+    );
+    let mut session = GpuSession::new(&gles, 200.0, 100.0, 1.0).expect("a session");
+    session
+        .lay_out(
+            Dom::create_body()
+                .with_css("margin: 0px; background: #d32f2f;")
+                .with_child(Dom::create_image(view).with_css("width: 40px; height: 40px;")),
+        )
+        .expect("laid out");
+    let picture = session.present().expect("a frame");
+    // The corner far from the view: the red of the page, or black when the window got no picture.
+    let i = (((picture.height - 4) * picture.width + picture.width - 4) * 4) as usize;
+    let corner = [picture.data()[i], picture.data()[i + 1], picture.data()[i + 2]];
+    assert!(corner[0] > 180 && corner[1] < 90 && corner[2] < 90, "the corner of the page is red, not {corner:?}");
 }
 
 /// The programs of the first frame compiled ahead (`Renderer::warm_up_shaders`, what the iOS shell does before its first frame): a budget of nothing compiles one

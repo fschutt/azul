@@ -19,6 +19,11 @@ pub(crate) const SEAM: &[(Db, &str, &str)] = &[
     ),
     (
         Db::Ctl,
+        "drive_members",
+        "the hand-over makes the new owner a device again, beside the bucket row in one transaction (the bucket mirror, U3b)",
+    ),
+    (
+        Db::Ctl,
         "lockdown_log",
         "the drive's accounts rows beside the bucket row in one transaction (the bucket mirror, U3b)",
     ),

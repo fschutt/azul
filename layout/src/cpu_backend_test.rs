@@ -170,14 +170,15 @@ fn a_frame_follows_the_settings_of_its_window() {
     assert_eq!(backend.retained_frames.bytes(), 0);
 
     // A window that asks for dumps, a bound and one thread.
-    let text = dir.to_str().expect("a temp dir of text");
     let env = MapEnv::new()
-        .with("AZ_DUMP_FRAME_DIR", text)
-        .with("AZ_DUMP_DL_DIR", text)
         .with("AZ_CPU_RETAINED_MB", "7")
         .with("AZ_CPU_THREADS", "1");
+    let mut settings = LayoutSettings::from_lookup(&env);
+    // (by hand: this build takes no dump folder from the environment unless it has `e2e-server`)
+    settings.render.dump_frames = Some(dir.clone());
+    settings.render.dump_display_lists = Some(dir.clone());
     let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
-    lw.set_settings(LayoutSettings::from_lookup(&env));
+    lw.set_settings(settings);
     let mut backend = CpuBackend::new();
     lay_out(&mut lw, 300.0, 200.0);
     backend.render_frame(&lw, &resources, 300.0, 200.0, 1.0);

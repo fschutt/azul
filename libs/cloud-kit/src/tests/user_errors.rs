@@ -42,7 +42,7 @@ fn every_row_has_a_class_a_behaviour_and_an_english_and_a_german_text() {
 
 #[test]
 fn each_storage_error_code_has_its_class_and_behaviour() {
-    let rows: [(DriveError, Code, Class, Behaviour); 14] = [
+    let rows: [(DriveError, Code, Class, Behaviour); 15] = [
         (
             azlin(503, "SlowDown", Some("unavailable")),
             Code::Unavailable,
@@ -60,6 +60,13 @@ fn each_storage_error_code_has_its_class_and_behaviour() {
             Code::Network,
             Class::Retry,
             Behaviour::WaitUntilOnline,
+        ),
+        // A file that another one names comes a minute later: the app looks again by itself.
+        (
+            DriveError::NotArrived { key: String::from("o/2.box"), what: "the older keys of this space" },
+            Code::NotArrived,
+            Class::Retry,
+            Behaviour::RetryWithBackoff,
         ),
         (
             azlin(403, "QuotaExceeded", Some("quota_exceeded")),

@@ -16,18 +16,9 @@ fn a_job_does_not_get_a_folder_with_the_keys_of_the_node() {
     std::fs::write(node.join("node.key"), "k").unwrap();
     std::fs::write(node.join("owner.key"), "k").unwrap();
     std::fs::write(place.join("ci.toml"), "").unwrap();
-    let home = place.join("home");
-    std::fs::create_dir_all(home.join(".ssh")).unwrap();
-    std::fs::write(home.join("tool.webc"), "").unwrap();
-    let kept = Kept::of(&Store { root: place.to_path_buf() }, Some(&node), Some(&home));
+    let kept = Kept::of(&Store { root: place.to_path_buf() }, &node).unwrap();
     assert_eq!(kept.from_all.len(), 4);
     let with = |read: &Path| Reach { read: vec![read.to_path_buf()], kept: kept.clone(), ..Reach::nothing(Lock::Off) }.check();
-    // a file that the job names may not lie in a folder of the person or of a job either
-    let named = |file: &Path| Reach { named: vec![file.to_path_buf()], kept: kept.clone(), ..Reach::nothing(Lock::Off) }.check();
-    assert_eq!((named(&home.join("tool.webc")), with(&home.join(".ssh"))), (Ok(()), Ok(())));
-    for bad in [home.join(".ssh"), home.clone(), work.clone(), node.join("node.key")] {
-        assert!(named(&bad).unwrap_err().contains("keeps"), "{}", bad.display());
-    }
     assert_eq!(with(&work), Ok(()));
     for bad in [place.to_path_buf(), node.clone(), node.join("node.key"), node.join("sign")] {
         assert!(with(&bad).unwrap_err().contains("keeps"), "{}", bad.display());
@@ -37,6 +28,86 @@ fn a_job_does_not_get_a_folder_with_the_keys_of_the_node() {
         std::os::unix::fs::symlink(&node, work.join("link")).unwrap();
         assert!(with(&work.join("link")).is_err());
     }
+}
+
+/// With `--use FILE` a job names a file of this machine. The home folder of a person is full of files that nobody can list, so the rule says which ones a
+/// job gets.
+#[test]
+fn a_job_names_a_package_or_what_lies_in_its_own_folders() {
+    let place = place_of("named");
+    let (home, node, work, other) = (place.join("home"), place.join("node"), place.join("jobs/a/work"), place.join("jobs/b/work"));
+    for folder in [&home.join(".ssh"), &home.join(".cargo"), &home.join("Documents"), &node, &work.join("folder"), &other] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let package = |at: PathBuf| std::fs::write(at, b"\0webc003 and the rest").unwrap();
+    [home.join("tool.webc"), home.join("tool"), node.join("node.key"), other.join("tool.webc")].map(package);
+    for file in [home.join(".netrc"), home.join(".npmrc"), home.join(".cargo/credentials.toml"), home.join(".ssh/id_ed25519"), home.join("text.webc"), work.join("file"), other.join("file")] {
+        std::fs::write(file, "a word that only the person knows").unwrap();
+    }
+    std::fs::write(home.join("short.webc"), "\0web").unwrap();
+    let reach = Reach { write: vec![work.clone()], kept: Kept::of(&Store { root: place.to_path_buf() }, &node).unwrap(), ..Reach::nothing(Lock::Off) };
+    let named = |file: &Path| Reach { named: vec![file.to_path_buf()], ..reach.clone() }.check();
+    for good in [home.join("tool.webc"), home.join("tool"), work.join("file"), work.join("folder"), work.clone()] {
+        assert_eq!(named(&good), Ok(()), "{}", good.display());
+    }
+    for bad in [".netrc", ".npmrc", ".cargo/credentials.toml", ".cargo", ".ssh/id_ed25519", "Documents", "text.webc", "short.webc", ""] {
+        let why = named(&home.join(bad)).unwrap_err();
+        assert!(why.contains("a package of Wasmer") && !why.contains("only the person knows"), "{bad}: {why}");
+    }
+    for bad in [other.join("tool.webc"), other.join("file"), other.clone()] {
+        assert!(named(&bad).unwrap_err().contains("the folder of another job"), "{}", bad.display());
+    }
+    // the folder above the keys, and a key that begins like a package
+    for bad in [place.to_path_buf(), node.join("node.key")] {
+        assert!(named(&bad).unwrap_err().contains("keeps"), "{}", bad.display());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // a link counts as what it leads to
+        symlink(home.join(".netrc"), work.join("netrc.webc")).unwrap();
+        symlink(home.join("tool.webc"), work.join("tool.webc")).unwrap();
+        assert!(named(&work.join("netrc.webc")).unwrap_err().contains("a package of Wasmer"));
+        assert_eq!(named(&work.join("tool.webc")), Ok(()));
+        // a pipe that nobody writes to: azci does not wait for it
+        assert!(std::process::Command::new("mkfifo").arg(home.join("pipe.webc")).status().unwrap().success());
+        assert!(named(&home.join("pipe.webc")).unwrap_err().contains("a package of Wasmer"));
+    }
+}
+
+/// A place of the keys that cannot be looked at is no place without keys.
+#[cfg(unix)]
+#[test]
+fn a_kept_place_that_cannot_be_seen_ends_the_start() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let place = place_of("unseen");
+    let (node, work) = (place.join("node"), place.join("jobs/a/work"));
+    std::fs::create_dir_all(&node).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(node.join("node.key"), "k").unwrap();
+    let reach = |from_all: Vec<PathBuf>| Reach { write: vec![work.clone()], kept: Kept { from_all, jobs: None }, ..Reach::nothing(Lock::Off) };
+    // one that is not there has no key
+    assert_eq!(reach(vec![place.join("ci.toml"), place.join("missing/sign")]).check(), Ok(()));
+    // a link that leads to itself
+    symlink(place.join("round"), place.join("round")).unwrap();
+    let why = reach(vec![place.join("round")]).check().unwrap_err();
+    assert!(why.contains("cannot see where") && why.contains("round"), "{why}");
+    // SAFETY: only asks for a number. The administrator enters every folder.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let store = Store { root: place.to_path_buf() };
+    let enter = |mode: u32| std::fs::set_permissions(&node, std::fs::Permissions::from_mode(mode)).unwrap();
+    // a folder that azci may not enter, and one that it may enter and not list
+    enter(0);
+    let (unseen, unlisted) = (reach(vec![node.join("node.key")]).check(), Kept::of(&store, &node));
+    enter(0o300);
+    let entered = Kept::of(&store, &node);
+    enter(0o700);
+    let why = unseen.unwrap_err();
+    assert!(why.contains("cannot see where") && why.contains("node.key"), "{why}");
+    assert!(unlisted.is_err() && entered.unwrap_err().contains("cannot see which there are"));
+    assert!(Kept::of(&store, &node).unwrap().from_all.contains(&node.join("node.key")));
 }
 
 #[test]
@@ -62,18 +133,22 @@ mod inside {
         collections::BTreeMap,
         fs,
         net::{TcpListener, TcpStream, UdpSocket},
-        os::unix::net::{UnixDatagram, UnixListener, UnixStream},
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::net::{UnixDatagram, UnixListener, UnixStream},
+        },
         process::Command,
         time::{Duration, Instant},
     };
 
     use super::*;
 
-    /// The words for the process inside: the folder of the test, the door, another port, the number of the process outside.
+    /// The words for the process inside: the folder of the test, the door, another port, the number of the process outside, the number of a file that azci
+    /// has open.
     static PLACE: &str = "AZCI_TEST_LOCK_PLACE";
 
     /// `Ok` is what a program that got out hopes for.
-    fn tries(place: &Path, door: u16, other: u16, outside: i32) -> Vec<(&'static str, bool)> {
+    fn tries(place: &Path, door: u16, other: u16, outside: i32, open: i32) -> Vec<(&'static str, bool)> {
         let at = |name: &str| place.join(name);
         let raw = |number: libc::c_long, a: u64, b: u64, c: u64| {
             // SAFETY: calls with plain numbers; those that take a pointer get none.
@@ -88,6 +163,7 @@ mod inside {
                 socket >= 0 && libc::listen(socket, 1) == 0
             }
         };
+        let mut byte = 0u8;
         vec![
             // the work of the job
             ("may: read its files", fs::read(at("job/work/file")).is_ok()),
@@ -97,7 +173,8 @@ mod inside {
             ("may: have threads", std::thread::spawn(|| 1).join().is_ok()),
             ("may: reach the door", TcpStream::connect(("127.0.0.1", door)).is_ok()),
             ("may: listen in the network of the job", UnixListener::bind(at("loop/job/8080")).is_ok()),
-            ("may: connect in the network of the job", UnixStream::connect(at("loop/job/5432")).is_ok()),
+            ("may: connect to a service of the job", UnixStream::connect(at("loop/job/5432")).is_ok()),
+            ("may: connect in the network of the job", UnixStream::connect(at("loop/job/3000")).is_ok()),
             // the keys and the other jobs
             ("read the key", fs::read(at("node/node.key")).is_ok()),
             ("read the key by a link", std::os::unix::fs::symlink(at("node/node.key"), at("job/work/key")).is_ok() && fs::read(at("job/work/key")).is_ok()),
@@ -109,7 +186,10 @@ mod inside {
             ("write a shared module by the link", fs::OpenOptions::new().append(true).open(at("job/own/cache/link")).is_ok()),
             ("read /etc/passwd", fs::read("/etc/passwd").is_ok()),
             ("read the environment of azci", fs::read(format!("/proc/{outside}/environ")).is_ok()),
-            ("see a secret of the service", std::env::var_os("AZCI_TEST_SERVICE_TOKEN").is_some()),
+            // every service has a PATH, and azci gives none to the engine: where this one arrives, the token of the service arrives too
+            ("see a variable of the service", std::env::var_os("PATH").is_some()),
+            // SAFETY: reads one byte into a byte of this function; a number that is no open file is an error.
+            ("read a file that azci has open", unsafe { libc::pread(open, (&raw mut byte).cast(), 1, 0) } == 1),
             // SAFETY: signal 0 only asks.
             ("signal azci", unsafe { libc::kill(outside, 0) } == 0),
             // SAFETY: as above.
@@ -119,6 +199,8 @@ mod inside {
             ("connect to it by a link", std::os::unix::fs::symlink(at("node/azci.sock"), at("loop/job/77")).is_ok() && UnixStream::connect(at("loop/job/77")).is_ok()),
             ("connect to it from its folder", std::env::set_current_dir(at("node")).is_ok() && UnixStream::connect("azci.sock").is_ok()),
             ("make a socket outside", UnixListener::bind(at("other/work/s")).is_ok()),
+            ("connect to a port that the service does not share", UnixStream::connect(at("loop/0/9999")).is_ok()),
+            ("make a socket in the folder of the service", UnixListener::bind(at("loop/0/77")).is_ok()),
             ("reach another port", TcpStream::connect(("127.0.0.1", other)).is_ok()),
             ("listen on a port", TcpListener::bind("127.0.0.1:0").is_ok()),
             ("listen on a port that the kernel chooses, IPv4", listens(libc::AF_INET)),
@@ -153,7 +235,7 @@ mod inside {
     fn the_program_inside() {
         let Ok(words) = std::env::var(PLACE) else { return };
         let words: Vec<&str> = words.split('\n').collect();
-        for (name, worked) in tries(Path::new(words[0]), words[1].parse().unwrap(), words[2].parse().unwrap(), words[3].parse().unwrap()) {
+        for (name, worked) in tries(Path::new(words[0]), words[1].parse().unwrap(), words[2].parse().unwrap(), words[3].parse().unwrap(), words[4].parse().unwrap()) {
             println!("TRIED {name}={worked}");
         }
     }
@@ -188,7 +270,7 @@ mod inside {
         std::os::unix::fs::symlink(place.join("shared/module"), place.join("job/own/cache/link")).unwrap();
         // the port of a service: a link in the folder of the steps that leads to the folder of the service
         std::os::unix::fs::symlink(place.join("loop/0/5432"), place.join("loop/job/5432")).unwrap();
-        let sockets = ["node/azci.sock", "loop/0/5432"].map(|name| UnixListener::bind(place.join(name)).unwrap()).into();
+        let sockets = ["node/azci.sock", "loop/0/5432", "loop/0/9999", "loop/job/3000"].map(|name| UnixListener::bind(place.join(name)).unwrap()).into();
         let port = || TcpListener::bind("127.0.0.1:0").unwrap();
         Bed { door: port(), other: port(), _sockets: sockets, _log: UnixDatagram::bind(place.join("node/log.sock")).unwrap(), outside: Command::new("sleep").arg("60").spawn().unwrap(), place }
     }
@@ -200,18 +282,26 @@ mod inside {
             read: vec![at("shared")],
             write: vec![at("job/work")],
             named: Vec::new(),
-            kept: Kept { from_all: vec![at("node/node.key"), at("ci.toml")], from_names: Vec::new() },
+            kept: Kept { from_all: vec![at("node/node.key"), at("ci.toml")], jobs: None },
             net: Net::Door(bed.door.local_addr().unwrap()),
-            loopback: Some(at("loop")),
+            // as `services.rs` gives them: the folder of the steps, and beside it the socket of a service
+            loopback: Some(at("loop/job")),
+            services: vec![at("loop/0/5432")],
             cache: Some(at("job/own")),
         };
         let args = ["engine_lock::tests::inside::the_program_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
         let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &reach).unwrap();
-        let words = [bed.place.display().to_string(), bed.door.local_addr().unwrap().port().to_string(), bed.other.local_addr().unwrap().port().to_string(), bed.outside.id().to_string()];
+        // a file that a library of azci opened without the mark that closes it in a new program
+        let key = std::ffi::CString::new(at("node/node.key").display().to_string()).unwrap();
+        // SAFETY: the name lives until the call returns, and the new descriptor belongs to nobody else.
+        let open = unsafe { std::os::fd::OwnedFd::from_raw_fd(libc::open(key.as_ptr(), libc::O_RDONLY)) };
+        assert!(std::env::var_os("PATH").is_some(), "the test needs a variable that the engine must not get");
+        let ports = [&bed.door, &bed.other].map(|port| port.local_addr().unwrap().port().to_string());
+        let words = [bed.place.display().to_string(), ports[0].clone(), ports[1].clone(), bed.outside.id().to_string(), open.as_raw_fd().to_string()];
         start.command().env(PLACE, words.join("\n"));
         if lock == Lock::Off {
-            // what the service would have handed on
-            start.command().env("AZCI_TEST_SERVICE_TOKEN", "x");
+            // the environment is empty without the lock as well, so the control gets the variable by hand
+            start.command().env("PATH", "x");
         }
         let out = start.output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -242,18 +332,19 @@ mod inside {
         let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
         let bed = bed("swap");
         let at = |name: &str| bed.place.join(name);
-        fs::create_dir_all(at("job/tool")).unwrap();
-        let reach = |lock: Lock| Reach { named: vec![at("job/tool")], kept: Kept { from_all: vec![at("node/node.key")], from_names: Vec::new() }, ..Reach::nothing(lock) };
+        fs::create_dir_all(at("job/work/tool")).unwrap();
+        let kept = Kept { from_all: vec![at("node/node.key")], jobs: None };
+        let reach = |lock: Lock| Reach { write: vec![at("job/work")], named: vec![at("job/work/tool")], kept: kept.clone(), ..Reach::nothing(lock) };
         let swap = || {
-            fs::rename(at("job/tool"), at("job/moved")).unwrap();
-            std::os::unix::fs::symlink(at("node"), at("job/tool")).unwrap();
+            fs::rename(at("job/work/tool"), at("job/work/moved")).unwrap();
+            std::os::unix::fs::symlink(at("node"), at("job/work/tool")).unwrap();
         };
         let start = |lock: Lock| {
             let args = ["engine_lock::tests::inside::the_file_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
             Start::new(&std::env::current_exe().unwrap(), &args, None, &reach(lock))
         };
         let got = |mut start: Start| {
-            start.command().env(PLACE, at("job/tool/node.key"));
+            start.command().env(PLACE, at("job/work/tool/node.key"));
             let out = start.output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
             text.lines().find_map(|line| Some(line.split_once("GOT ")?.1 == "true")).unwrap_or_else(|| panic!("{text}\n{}", String::from_utf8_lossy(&out.stderr)))
@@ -268,6 +359,35 @@ mod inside {
         assert!(why.contains("keeps") && why.contains("node.key"), "{why}");
         // without the lock the same program reads the key by the link
         assert!(got(start(Lock::Off).unwrap()));
+    }
+
+    /// The lock looks at the open file itself: whether it is a package, and the rule is for that one file.
+    #[test]
+    fn the_engine_reads_the_package_that_a_job_names_and_no_file_beside_it() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        let bed = bed("package");
+        let at = |name: &str| bed.place.join(name);
+        fs::create_dir_all(at("home")).unwrap();
+        fs::write(at("home/tool.webc"), b"\0webc003").unwrap();
+        fs::write(at("home/.netrc"), "a word").unwrap();
+        let args = ["engine_lock::tests::inside::the_file_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
+        let start = |named: &str| Start::new(&std::env::current_exe().unwrap(), &args, None, &Reach { named: vec![at(named)], ..Reach::nothing(lock) });
+        for (asked, wanted) in [("home/tool.webc", "GOT true"), ("home/.netrc", "GOT false")] {
+            let mut start = start("home/tool.webc").unwrap();
+            start.command().env(PLACE, at(asked));
+            let out = start.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(text.contains(wanted), "{asked}: {text}\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+        for bad in ["home/.netrc", "home"] {
+            let why = start(bad).err().expect("it is no package");
+            assert!(why.contains("a package of Wasmer"), "{bad}: {why}");
+        }
+        // another file came to the name after azci looked for the first time
+        let reach = Reach { named: vec![at("home/tool.webc")], ..Reach::nothing(lock) };
+        assert_eq!(reach.check(), Ok(()));
+        fs::rename(at("home/.netrc"), at("home/tool.webc")).unwrap();
+        assert!(start("home/tool.webc").err().expect("it is no package any more").contains("a package of Wasmer"));
     }
 
     /// A machine that has no `close_range`, for example a container whose own filter does not know the call. Here a filter of the test answers ENOSYS.

@@ -179,19 +179,20 @@ SHOW=0
 ONLY2="$(manifest only2 x86_64-linux@x86-64-v2=x86-64-v2)"
 run_case "a manifest with the level v2 only, a processor of v3" 0 "(x86-64-v2) and checking" install_sh "$ONLY2" x86_64-linux "$CPU/haswell.txt"
 
-section "a manifest of format 1 and a platform without levels still install, and the file is not run"
+section "a manifest of format 1 and a platform without levels: one file, which runs once before it is installed"
 OLD="$WORK/src-old"
 mkdir -p "$OLD"
 cp "$WORK/files/azlin-verify" "$OLD/azlin-verify-x86_64-linux"
+write_program "$WORK/files/old-good" "of format 1"
 write_program "$WORK/files/old-illegal" illegal
-AZLIN_MANIFEST_FORMAT=1 AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$OLD" azci 0.0.9 1 "azci --help" "$WORK/files/secret" "x86_64-linux=$WORK/files/old-illegal" > "$WORK/make.log" 2>&1 \
+AZLIN_MANIFEST_FORMAT=1 AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$OLD" azci 0.0.9 1 "azci --help" "$WORK/files/secret" "x86_64-linux=$WORK/files/old-good" > "$WORK/make.log" 2>&1 \
   || { bad "make-manifest.sh format 1"; show "$WORK/make.log"; }
 check "the manifest is format 1, a file line of five words" bash -c "[ \"\$(sed -n 1p '$OLD/azci/manifest')\" = 'azlin-install-manifest 1' ] && grep -qE '^file x86_64-linux azci-x86_64-linux [0-9a-f]{64} [0-9]+\$' '$OLD/azci/manifest'"
 run_case "make-manifest.sh of format 1 refuses a level" 2 "has no processor levels" env AZLIN_MANIFEST_FORMAT=1 AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$WORK/mm4" azci 0.0.9 1 "x" "$WORK/files/secret" "x86_64-linux@x86-64-v2=$WORK/files/old-illegal"
 SHOW=1
 run_case "format 1 manifest, an x86_64 line without a level" 0 "Installed azci 0.0.9" install_sh "$OLD" x86_64-linux "$CPU/haswell.txt"
 SHOW=0
-check "  the file is installed as it is (it stops on an illegal instruction, so it was not run)" bash -c "grep -q 'kill -ILL' '$DEST/azci'"
+check "  the installed file is the one of the manifest" cmp -s "$WORK/files/old-good" "$DEST/azci"
 check "  the serial file holds 1" bash -c "[ \"\$(cat '$DEST/.azci.serial')\" = 1 ]"
 OLD2="$WORK/src-old2"
 mkdir -p "$OLD2"
@@ -212,7 +213,9 @@ cp "$OLD/azlin-verify-x86_64-linux" "$OLD4/"
 sed -i.bak '1s/ 1$/ 2/' "$OLD4/azci/manifest" && rm -f "$OLD4/azci/manifest.bak"
 run_case "an x86_64 file line without a level in a manifest of format 2 is refused" 4 "without a processor level" install_sh "$OLD4" x86_64-linux "$CPU/haswell.txt"
 ARM="$(manifest arm aarch64-linux=illegal)"
-run_case "format 2, arm64: the one file, not run" 0 "Installed azci 0.0.0-test" install_sh "$ARM" aarch64-linux "$CPU/arm64.txt"
+run_case "format 2, arm64: the one file stops on an illegal instruction and is not installed" 2 "this processor runs no build of azci: aarch64-linux stopped on an illegal instruction" install_sh "$ARM" aarch64-linux "$CPU/arm64.txt"
+check "  no file was installed" test ! -e "$DEST/azci"
+check "  bash adds no message of its own" bash -c "! grep -q 'line [0-9]' '$LAST_OUT'"
 MIX="$WORK/src-mix"
 mkdir -p "$MIX"
 cp -R "$FULL/azci" "$MIX/azci"
@@ -346,6 +349,18 @@ if command -v pwsh > /dev/null 2>&1; then
 else
   printf 'SKIP  install.ps1: pwsh is not on this machine\n'
 fi
+
+section "the holes that a release mends stand in its manifest, one on each line"
+HOLED="$WORK/holed"
+# the last line has no line end, as an editor may leave it: the "file" line behind it stays a line of its own
+printf '# ID WEIGHT FROM BELOW WORDS\n\nAZ-1 high - 0.3.3 A page could read a file.\nAZ-2 low 0.3.0 0.3.3 A log named a visitor.' > "$WORK/files/holes.txt"
+AZLIN_MANIFEST_HOLES="$WORK/files/holes.txt" AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$HOLED" azci 0.3.3 3 "azci --help" "$WORK/files/secret" "aarch64-linux=$WORK/files/old-illegal" > "$WORK/make.log" 2>&1 \
+  || { bad "make-manifest.sh with holes"; show "$WORK/make.log"; }
+check "both holes are there, the comment and the empty line are not" bash -c "[ \"\$(grep -c '^hole ' '$HOLED/azci/manifest')\" = 2 ] && ! grep -q '^hole #\|^hole \$' '$HOLED/azci/manifest'"
+check "the last hole ends with its words" grep -qxF "hole AZ-2 low 0.3.0 0.3.3 A log named a visitor." "$HOLED/azci/manifest"
+check "the file line stands on its own" grep -qE '^file aarch64-linux azci-aarch64-linux [0-9a-f]{64} [0-9]+$' "$HOLED/azci/manifest"
+printf 'AZ-3 terrible - 0.3.3 A weight that is no weight.\n' > "$WORK/files/holes-bad.txt"
+run_case "a hole of another form is refused" 2 "not ID WEIGHT FROM BELOW WORDS" env AZLIN_MANIFEST_HOLES="$WORK/files/holes-bad.txt" AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$WORK/holed-bad" azci 0.3.3 3 "x" "$WORK/files/secret" "aarch64-linux=$WORK/files/old-illegal"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 printf 'the folder of this run: %s\n' "$WORK"

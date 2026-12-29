@@ -33,6 +33,18 @@ fn page() -> ResolutionContext {
 }
 
 #[test]
+fn the_limit_is_a_number_that_a_length_can_hold() {
+    // 32 bits hold 2,147,483 px in thousandths: a limit past that end would be cut to it without a word
+    let longest = if isize::BITS < 64 { 2_097_152.0 } else { 33_554_432.0 };
+    assert_eq!(MAX_LENGTH_PX, longest);
+    for sign in [1.0, -1.0] {
+        let value = PixelValue::px(sign * f32::MAX);
+        assert_eq!(value.number.get(), sign * MAX_LENGTH_PX);
+        assert!(value.number.number().abs() < isize::MAX, "held by the limit, not by the end of the number");
+    }
+}
+
+#[test]
 fn no_unit_makes_a_length_past_the_limit() {
     for metric in METRICS {
         for number in [1e9_f32, 1e20, f32::MAX, f32::INFINITY] {
@@ -105,7 +117,7 @@ fn a_length_past_the_limit_is_found_in_a_value() {
     }
     for fine in [
         "100%",
-        "33554432px",
+        "2097152px",
         "12px solid #99999999999",
         "400000000",
         "1e3px",
@@ -131,7 +143,7 @@ fn a_style_sheet_with_such_lengths_is_told_once() {
         .map(|w| w.warning.to_string())
         .collect();
     assert_eq!(said.len(), 1, "{warnings:?}");
-    assert!(said[0].contains("top") && said[0].contains("33554432"), "{}", said[0]);
+    assert!(said[0].contains("top") && said[0].contains(&format!("held at {MAX_LENGTH_PX} px")), "{}", said[0]);
     assert!(new_from_str("p { top: 50%; width: 9000px; }").1.is_empty());
 }
 

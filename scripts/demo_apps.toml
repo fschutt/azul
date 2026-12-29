@@ -212,6 +212,7 @@ weight = 2
 # AzChat's rooms are AzMeet's (azlin-room-core) and its peers connect over azul.iroh: the same library as AzMeet's.
 mobile_lib = "mobile-iroh"
 e2e = true   # the QA variants too: the scenario files and the audit pictures of the phone and the desktop layouts (artifacts, never shipped)
+e2e_features = ["test-hooks"]   # the QA build keeps the key of its device in the file that scripts/azchat_p2p_proof.py names; the shipped build asks the keyring
 e2e_lib = "mobile-e2e-iroh"
 needs = ["a meeting server (the `meet` worker) to introduce the devices of a conversation"]
 

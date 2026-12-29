@@ -3,16 +3,18 @@
 
   python3 scripts/ci/outcome_gate.py [--base REV] [--head REV]   what HEAD adds over the merge base with REV (default origin/master)
   ... --exact                                                    REV itself is the base (the CI has no older commits to look for one)
+  ... --since FILE                                               the base is the commit in FILE, the last one that was green here; a green run writes HEAD into it
   python3 scripts/ci/outcome_gate.py --all                       counts every place in HEAD, by folder and rule; judges nothing
 
-It needs git and Python, no build. Tests, benches and examples in Rust are read for one rule only (skipped-in-a-print). A place that moved to another file is not new.
+It needs git and Python, no build. In Rust it also reads the shell scripts that stand in strings, for the rule or-true.
+Tests, benches and examples in Rust are read for one rule only (skipped-in-a-print). A place that moved to another file is not new.
 
 A place that is right says why, on its line or the line above:   // drop: the receiver is gone when the window is closed
-In shell, Python and workflow files:                             # drop: grep finds nothing when the list is empty
+In shell, Python and workflow files, and in a script in Rust:    # drop: grep finds nothing when the list is empty
 
 Ends: 0 nothing new, 1 new places (each is printed), 3 it could not judge (no base commit, a rule that finds nothing). 3 is not green.
 """
-import argparse, ast, collections, re, subprocess, sys
+import argparse, ast, collections, os, re, subprocess, sys
 
 RULES = {
     "let-underscore": "`let _ = call()` drops the result of a call: handle it, hand it on, or show it",
@@ -36,8 +38,9 @@ WORD = r"(?:passed|failed|skipped|cancelled|refused|ok|done|partly|left out|no a
 OUTCOME = re.compile(r"\b\w*(?:Outcome|Verdict|Ending|Ended|Fate|Refusal|Status)::[A-Z]|\b(?!\w*(?:Error|ErrorKind)::)[A-Z]\w*::(?:Failed|Refused|LeftOut|Skipped|NoAnswer|NotKnown|Partly|TimedOut|Cancelled|Lost)\b")
 
 
-def blank(text, tests=False):
-    """Rust: comments, strings and (without `tests`) test items become spaces; every line keeps its number and length."""
+def blank(text, tests=False, strings=None):
+    """Rust: comments, strings and (without `tests`) test items become spaces; every line keeps its number and length.
+    `strings` takes (place of the first quote, begin, end, raw) of each string."""
     out = list(text)
     n, i = len(text), 0
     def wipe(a, b):
@@ -57,9 +60,11 @@ def blank(text, tests=False):
             wipe(i, e); i = e
         elif c in "rb" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and (m := re.compile(r'b?r(#*)"').match(text, i)):
             e = text.find('"' + m[1], m.end()); e = n if e < 0 else e + 1 + len(m[1]); wipe(m.end(), e - 1 - len(m[1])); i = e
+            if strings is not None: strings.append((m.end() - 1, m.end(), e - 1 - len(m[1]), True))
         elif c == '"':
             e = i + 1
             while e < n and text[e] != '"': e += 2 if text[e] == "\\" else 1
+            if strings is not None: strings.append((i, i + 1, min(e, n), False))
             wipe(i + 1, e); i = e + 1
         elif c == "'" and (m := re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^\\'\n])'").match(text, i)):
             wipe(i + 1, m.end() - 1); i = m.end()
@@ -103,8 +108,31 @@ def arms(code, at):
         at += 1
 
 
+def script(text, begin, end, raw):
+    """What a string holds, and for each of its lines the line of the source."""
+    if raw: return text[begin: end], [text.count("\n", 0, begin) + 1 + k for k in range(text.count("\n", begin, end) + 1)]
+    out, line = [], text.count("\n", 0, begin) + 1
+    lines, i = [line], begin
+    while i < end:
+        c = text[i]
+        if c == "\\" and i + 1 < end:
+            c = text[i + 1]; i += 2
+            if c == "\n":                                           # a line that goes on: the break and the spaces after it are not in the string
+                line += 1
+                while i < end and text[i].isspace(): line += text[i] == "\n"; i += 1
+                if out and out[-1] == "\n": lines[-1] = line
+                continue
+            c = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}.get(c, c)
+        else:
+            i += 1; line += c == "\n"
+        out.append(c)
+        if c == "\n": lines.append(line)
+    return "".join(out), lines
+
+
 def rust(text):
-    code = blank(text)
+    strings = []
+    code = blank(text, strings=strings)
     hit = lambda rule, pattern: [(rule, code.count("\n", 0, m.start("at")) + 1) for m in re.finditer(pattern, code)]
     found = []
     # `let _ = write!(text, ..)` into a String cannot fail; `let _ = name;` only says that a name is not used.
@@ -118,6 +146,10 @@ def rust(text):
     for m in re.finditer(r"\bmatch\b", code):
         patterns = list(arms(code, m.end()))
         if any(OUTCOME.search(re.split(r"\bif\b", p)[0]) for _, p in patterns): found += [("outcome-wildcard", code.count("\n", 0, at) + 1) for at, p in patterns if p == "_"]
+    for quote, begin, end, raw in strings:
+        if code[quote] != '"' or "||" not in text[begin: end]: continue      # it stands in a test, or it cannot have one
+        said, lines = script(text, begin, end, raw)
+        found += [(rule, lines[n - 1]) for rule, n in shell(said, whole=False)]
     kept = {line for rule, line in found if rule == "ok-dropped"}  # `let x = y.ok();` keeps the answer
     for line in kept:
         start = max(code.rfind(c, 0, pos(code, line)) for c in ";{}") if line > 1 else -1
@@ -228,6 +260,11 @@ CASES = [  # (file, text, the rules it must find): a rule that finds nothing mus
     ("tests/a.rs", "#[test]\nfn t() { if no { eprintln!(\"SKIPPED: no {x}\"); return; } }", ["skipped-in-a-print"]),
     ("a.rs", "fn f() { println!(\"skipped\"); return; }\n#[test]\nfn t() { if no { println!(\"left out, no php\");\n return } }", ["skipped-in-a-print"]),
     ("a_test.rs", "fn t() { println!(\"the rest\"); return; }", []),
+    ("a.rs", "static S: &str = r#\"set -e\nsystemctl stop x || true\necho \"done\"\n\"#;", ["or-true"]),
+    ("a.rs", "fn f() { run(\"a=$(systemctl is-active x 2>/dev/null || true)\\n\\\n      make it || :\\n\"); }", ["or-true"] * 2),
+    ("a.rs", "static S: &str = r\"\n# drop: the service may not be there yet\nsystemctl stop x || true\n\";\nfn f() {\n    // drop: the folder may hold a file of the person\n    run(\"rmdir x || true\"); }", []),
+    ("a.rs", "fn f() { ask(&|| true); say(\"`|| true` hides a failure\"); } // x || true\n#[test]\nfn t() { run(\"x || true\"); }", []),
+    ("a_test.rs", "fn t() { run(\"x || true\"); }", []),
     ("a.sh", "#!/bin/bash\nset -e\nmake it || true\n", ["or-true"]),
     ("a.sh", "set -e\ncargo test 2>&1 | tee out.txt\n", ["pipe-status"]),
     ("a.sh", "set -euo pipefail\ncargo test 2>&1 | tee out.txt\nls | sort\n", []),
@@ -265,9 +302,29 @@ def texts(names):
     return out
 
 
+def commit_since(path):
+    """The commit in the file: the last one that was judged and green in this checkout. None when there is no such file."""
+    try:
+        with open(path) as f: said = f.read().strip()
+    except FileNotFoundError: return None
+    if not re.fullmatch(r"[0-9a-f]{40,64}", said): print(f"outcome_gate: cannot judge: {path} names no commit", file=sys.stderr); sys.exit(3)
+    return said
+
+
+def base_since(path, head):
+    """The base for --since: that commit, or where the history of HEAD left it. The first time: the commit before HEAD."""
+    known = commit_since(path)
+    if known is None: print(f"outcome_gate: {path} is not there yet: only the last commit is judged")
+    wanted, depth = (known, 1) if known else (head, 2)
+    there = subprocess.run(["git", "rev-parse", "-q", "--verify", (known or f"{head}~1") + "^{commit}"], capture_output=True).returncode == 0
+    if not there: git("fetch", "-q", "--no-tags", f"--depth={depth}", "origin", wanted)
+    if known is None: return git("rev-parse", f"{head}~1").strip()
+    return git("merge-base", known, head, ok=(0, 1)).strip() or known      # 1: a checkout without the history between the two
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--base", default="origin/master"); ap.add_argument("--head", default="HEAD"); ap.add_argument("--all", action="store_true"); ap.add_argument("--exact", action="store_true")
+    ap.add_argument("--base", default="origin/master"); ap.add_argument("--head", default="HEAD"); ap.add_argument("--all", action="store_true"); ap.add_argument("--exact", action="store_true"); ap.add_argument("--since")
     a = ap.parse_args(); self_test()
     head = git("rev-parse", a.head + "^{commit}").strip()
     if a.all:
@@ -277,7 +334,7 @@ def main():
             for rule, _, _ in places(path, text or ""): count[("/".join(path.split("/")[:2]), rule)] += 1
         for (folder, rule), n in count.most_common(60): print(f"{n:6} {folder:<28} {rule}")
         print(f"outcome_gate: {sum(count.values())} places in {files} files"); return
-    base = (git("rev-parse", "--verify", a.base + "^{commit}") if a.exact else git("merge-base", a.base, head)).strip()
+    base = base_since(a.since, head) if a.since else (git("rev-parse", "--verify", a.base + "^{commit}") if a.exact else git("merge-base", a.base, head)).strip()
     old, new = collections.Counter(), []
     paths = [p for p in git("diff", "--name-only", "--no-renames", "-z", base, head).split("\0") if p and reader(p)]; files = len(paths)
     was, now = texts([f"{base}:{p}" for p in paths]) if paths else [], texts([f"{head}:{p}" for p in paths]) if paths else []
@@ -291,7 +348,10 @@ def main():
     for path, rule, n, text in fresh: print(f"{path}:{n}: {rule}: {text[:140]}")
     for rule in sorted({f[1] for f in fresh}): print(f"  {rule}: {RULES[rule]}")
     if fresh: print(f"outcome_gate: {len(fresh)} new places in {files} changed files. Mend them, or say why each is right: `// drop: <reason>` (shell, Python: `# drop: <reason>`)."); sys.exit(1)
+    if a.since:
+        os.makedirs(os.path.dirname(a.since) or ".", exist_ok=True)
+        with open(a.since, "w") as f: f.write(head + "\n")
     print(f"outcome_gate: nothing new in {files} changed files ({base[:10]}..{head[:10]})" if files else f"outcome_gate: no Rust, shell, Python or workflow file changed ({base[:10]}..{head[:10]})")
 
 
-main()
+if __name__ == "__main__": main()

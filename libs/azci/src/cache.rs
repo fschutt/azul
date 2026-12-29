@@ -78,8 +78,12 @@ pub fn id_of(role: HashRole, parts: &[&[u8]]) -> String {
 
 /// The id of a file, read in pieces.
 pub fn file_id(role: HashRole, path: &Path) -> io::Result<String> {
+    id_of_reader(role, fs::File::open(path)?)
+}
+
+/// The id of what a reader gives, as [`file_id`] has it.
+pub fn id_of_reader(role: HashRole, mut file: impl Read) -> io::Result<String> {
     let mut hasher = Hasher::for_role(role);
-    let mut file = fs::File::open(path)?;
     let mut chunk = vec![0u8; 1 << 16];
     loop {
         let n = file.read(&mut chunk)?;

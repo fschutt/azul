@@ -326,6 +326,8 @@ pub(crate) struct MonitorState {
     pub(crate) redrawn: Time,
     /// The page of the alerts.
     pub(crate) alerts: AlertsUi,
+    /// What the watch of the servers found, as the last look read it.
+    pub(crate) boards: crate::ws_watch::Boards,
     /// The alerts that fired and want a notification; the window tells the system and empties it.
     pub(crate) to_notify: Vec<Words>,
     /// The history comes from invented data (a scene or `--sample`): nothing is looked at.
@@ -361,6 +363,7 @@ impl MonitorState {
             installing: BTreeSet::new(),
             redrawn: 0,
             alerts: AlertsUi::default(),
+            boards: crate::ws_watch::Boards::default(),
             to_notify: Vec::new(),
             invented: !real,
             expiry,
@@ -404,6 +407,7 @@ fn env_of(ws: &Ws, now: Time) -> Env {
         expiry: ws.monitor.expiry.clone(),
         pages: Arc::new(ws_monitor_sources::Pages::of(ws, now)),
         runners: Arc::new(ws_monitor_sources::Runners::of(ws, now)),
+        watch: Arc::new(ws_monitor_sources::Watched::of(ws)),
         storage: Arc::new(NoStorage),
         known_hosts: ws.known_hosts(),
     }
@@ -647,6 +651,11 @@ fn home_of(ws: &Ws, key: &Key) -> (String, Place) {
             None => (value, Place::Alerts),
         },
         Subject::Runner => (value, Place::Runners),
+        // a network knows a server by its name
+        Subject::Watched => match ws.workspace.servers.iter().find(|server| server.name == value) {
+            Some(server) => (server.name.clone(), Place::Server(server.id.clone())),
+            None => (value, Place::Alerts),
+        },
         Subject::Domain | Subject::Storage | Subject::Workspace => (value, Place::Alerts),
     }
 }
@@ -742,6 +751,8 @@ pub(crate) enum MonitorAct {
     Alerts(Pane),
     /// Folds a part of that page open or shut.
     Fold(Part),
+    /// A button of the list of the watch.
+    Watch(azlin_watch_ui::Wish),
     /// Opens the page of what an alert is about.
     Go(Place),
     Silence { about: Box<About>, covers: Covers, how_long: HowLong },
@@ -810,7 +821,7 @@ fn say(ws: &mut Ws, key: &str) {
     ws.notice = Some(Words::new(key));
 }
 
-fn failed(ws: &mut Ws, words: Words) {
+pub(crate) fn failed(ws: &mut Ws, words: Words) {
     ws.notice = Some(words);
 }
 
@@ -998,6 +1009,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
                 ws.monitor.alerts.opened.insert(part);
             }
         }
+        MonitorAct::Watch(wish) => crate::ws_watch::reduce(ws, wish, out),
         MonitorAct::Go(place) => go(ws, &place),
         MonitorAct::Silence { about, covers, how_long } => {
             let at = now();

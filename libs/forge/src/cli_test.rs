@@ -167,11 +167,11 @@ fn a_long_error_text_is_capped() {
 #[test]
 fn a_timeout_a_cancel_and_an_overflow_are_their_own_errors() {
     let spawner = Arc::new(ScriptedSpawner::new());
-    spawner.push(Ok(CliOutput { timed_out: true, ..CliOutput::default() }));
+    spawner.push(Ok(CliOutput::silent(End::OverTime(Duration::from_secs(1)))));
     assert!(matches!(door(&spawner).send(&ApiRequest::get("user")), Err(ForgeError::Transport(_))));
     spawner.push(Err(SpawnError::Cancelled));
     assert_eq!(door(&spawner).send(&ApiRequest::get("user")), Err(ForgeError::Cancelled));
-    spawner.push(Ok(CliOutput { stdout_truncated: true, ..CliOutput::default() }));
+    spawner.push(Ok(CliOutput::silent(End::TooMuch)));
     assert!(matches!(door(&spawner).send(&ApiRequest::get("user")), Err(ForgeError::Limit(_))));
 }
 
@@ -298,7 +298,7 @@ mod real_children {
     //! The real spawner on small programs every Unix has: input closed, output capped, time
     //! limited, cancel honoured, a missing program told.
 
-    use std::sync::atomic::AtomicBool;
+    use std::{sync::atomic::AtomicBool, time::Instant};
 
     use super::*;
 
@@ -306,6 +306,7 @@ mod real_children {
         CliJob {
             program: program.to_string(),
             args: args.iter().map(|a| (*a).to_string()).collect(),
+            ours: &[SYSTEM],
             env: Vec::new(),
             stdin: Vec::new(),
             timeout: Duration::from_secs(10),
@@ -319,8 +320,7 @@ mod real_children {
         let out = ProcessSpawner::default().run(&job("sh", &["-c", "printf hello; printf oops >&2; exit 3"])).expect("ran");
         assert_eq!(out.stdout, b"hello".to_vec());
         assert_eq!(out.stderr, b"oops".to_vec());
-        assert_eq!(out.code, Some(3));
-        assert!(!out.timed_out && !out.stdout_truncated);
+        assert_eq!(out.end, End::Code(3));
     }
 
     #[test]
@@ -330,7 +330,7 @@ mod real_children {
         let out = ProcessSpawner::default().run(&j).expect("ran");
         // `cat` ends only because its input was closed: a child never waits for more.
         assert_eq!(out.stdout, b"line one\nline two\n".to_vec());
-        assert_eq!(out.code, Some(0));
+        assert_eq!(out.end, End::Code(0));
     }
 
     #[test]
@@ -344,7 +344,7 @@ mod real_children {
         let mut j = job("sh", &["-c", "yes | head -c 10000000"]);
         j.max_stdout = 100;
         let out = ProcessSpawner::default().run(&j).expect("ran");
-        assert!(out.stdout_truncated);
+        assert_eq!(out.end, End::TooMuch);
         assert_eq!(out.stdout.len(), 100);
     }
 
@@ -354,7 +354,18 @@ mod real_children {
         j.timeout = Duration::from_millis(200);
         let started = Instant::now();
         let out = ProcessSpawner::default().run(&j).expect("ran");
-        assert!(out.timed_out);
+        assert_eq!(out.end, End::OverTime(Duration::from_millis(200)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// `gh` starts git and ssh. They hold its output open, so without their end nobody would come back from here for 30 seconds.
+    #[test]
+    fn a_child_past_its_time_takes_its_own_children_along() {
+        let mut j = job("sh", &["-c", "sleep 30 & sleep 30"]);
+        j.timeout = Duration::from_millis(200);
+        let started = Instant::now();
+        let out = ProcessSpawner::default().run(&j).expect("ran");
+        assert_eq!(out.end, End::OverTime(Duration::from_millis(200)));
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 

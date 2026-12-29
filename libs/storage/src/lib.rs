@@ -651,6 +651,12 @@ pub enum DriveError {
     /// A conditional write lost ([`Drive::put_if`]): the object was there already, or it
     /// changed since it was read (S3: 412 Precondition Failed). Nothing was written.
     Conflict { key: String },
+    /// The file `key` was written, because another file says so, and it is not on this drive yet.
+    /// Example: Anna takes Ben out of a space, and her folder is copied to this computer file by
+    /// file. The entry with the new key of the space is here, and the file with the older keys
+    /// comes a minute later. The file is in order, and the same call works when it is there.
+    /// `what` names it for the user, like "the older keys of this space".
+    NotArrived { key: String, what: &'static str },
     /// The object is damaged, or was changed by someone without its key: an encrypted
     /// drive's object or key file that does not authenticate.
     Corrupt { key: String, reason: String },
@@ -707,6 +713,10 @@ impl fmt::Display for DriveError {
             DriveError::Conflict { key } => {
                 write!(f, "\"{key}\" was written by someone else in the meantime")
             }
+            DriveError::NotArrived { key, what } => write!(
+                f,
+                "still on the way to this drive: {what} (\"{key}\"). Try again in a moment"
+            ),
             DriveError::Corrupt { key, reason } => {
                 write!(f, "\"{key}\" is damaged or was changed ({reason})")
             }

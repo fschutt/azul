@@ -111,6 +111,8 @@ fn fake_runner(socket: &Path) -> Fake {
                     let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "image/png".to_string()), (azrun::forward::FILE_HEADER, "folder".to_string())], b"png");
                 } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/who") {
                     let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("for={} version={}", header("X-Forwarded-For"), header("X-Azrun-Version")).as_bytes());
+                } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/pause") {
+                    let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/plain".to_string())], header(azrun::bridge::PAUSE).as_bytes());
                 } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
                     // A page that may be kept: no cookie, and a number that says how many requests reached the runner.
                     let count = {
@@ -1451,6 +1453,8 @@ fn slow_uploads_of_one_address_end_and_leave_the_app_to_everybody_else() {
     let (late, many): (Vec<_>, Vec<_>) = ends.iter().partition(|(answer, _)| answer.starts_with("HTTP/1.1 408"));
     assert!(!late.is_empty() && many.iter().any(|(answer, _)| answer.contains("bodies-each")), "{ends:?}");
     assert_eq!(fake.seen().len(), 11, "none of the slow ones reached the app whole");
+    let told = talk(addr, from(8, &format!("{}hello", head(5).replace("/form", "/pause"))));
+    assert!(told.ends_with("\r\n\r\n1"), "the runner waits for a body as long as `read-seconds` here: {told}");
     stop.stop();
     handle.join().unwrap();
 }
@@ -1479,7 +1483,7 @@ fn the_source_of_an_app_is_no_answer_whatever_the_head_is() {
                 (path.to_string(), format!("{host}X-A: a\0b\r\n")),
                 (path.to_string(), String::new()),
                 (format!("{path}?\u{1}"), host.clone()),
-                (path.to_string(), "Host: [::1]\r\n".to_string()),
+                (path.to_string(), "Host: [2600:6666::6]\r\n".to_string()),
             ] {
                 let answer = ask(&format!("GET {line} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n"));
                 assert!(!answer.contains("SOURCE") && !answer.starts_with("HTTP/1.1 200"), "{line:?} {headers:?}: {answer}");

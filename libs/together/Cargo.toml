@@ -18,6 +18,8 @@ azlin-room-core = { path = "../room-core" }
 azlin-storage = { path = "../storage" }
 
 [dev-dependencies]
+# A person of together-sim whose computer breaks down.
+azlin-run-program = { path = "../run-program" }
 azlin-storage = { path = "../storage", features = ["encryption", "testing"] }
 # together-sim (examples/): real connections as azul's own endpoint makes them, without libazul.
 iroh = { version = "1.2", default-features = false, features = ["tls-ring"] }

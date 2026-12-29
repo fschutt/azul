@@ -50,6 +50,7 @@ fn entry(id: &str, needs: &[&str], pages: Option<Deploy>) -> Entry {
         print: None,
         secrets: Vec::new(),
         pages,
+        targets: Vec::new(),
     }
 }
 

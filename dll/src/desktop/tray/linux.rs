@@ -20,15 +20,12 @@ use azul_core::tray::{
 };
 
 use super::{queue_tray_event, render_named_icon, TrayError};
-use crate::desktop::shell2::linux::{
-    dbus::{
-        DBusConnection, DBusError, DBusLib, DBusMessage, DBusMessageIter, DBusObjectPathVTable,
-        DBUS_BUS_SESSION, DBUS_HANDLER_RESULT_HANDLED, DBUS_HANDLER_RESULT_NOT_YET_HANDLED,
-        DBUS_TYPE_ARRAY, DBUS_TYPE_BOOLEAN, DBUS_TYPE_BYTE, DBUS_TYPE_DICT_ENTRY, DBUS_TYPE_INT32,
-        DBUS_TYPE_OBJECT_PATH, DBUS_TYPE_STRING, DBUS_TYPE_STRUCT, DBUS_TYPE_UINT32,
-        DBUS_TYPE_VARIANT,
-    },
-    gnome_menu::get_shared_dbus_lib,
+use crate::desktop::shell2::linux::dbus::{
+    get_shared_dbus_lib, DBusConnection, DBusError, DBusLib, DBusMessage, DBusMessageIter,
+    DBusObjectPathVTable, DBUS_BUS_SESSION, DBUS_HANDLER_RESULT_HANDLED,
+    DBUS_HANDLER_RESULT_NOT_YET_HANDLED, DBUS_TYPE_ARRAY, DBUS_TYPE_BOOLEAN, DBUS_TYPE_BYTE,
+    DBUS_TYPE_DICT_ENTRY, DBUS_TYPE_INT32, DBUS_TYPE_OBJECT_PATH, DBUS_TYPE_STRING,
+    DBUS_TYPE_STRUCT, DBUS_TYPE_UINT32, DBUS_TYPE_VARIANT,
 };
 
 const SNI_IFACE: &str = "org.kde.StatusNotifierItem";

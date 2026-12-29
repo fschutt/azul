@@ -3,6 +3,7 @@
   "version": 1,
   "network": {
     "allow": [
+      "api.osv.dev",
       "archive.ubuntu.com",
       "azul.rs",
       "beta.quicklisp.org",

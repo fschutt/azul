@@ -32,6 +32,11 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[features]
+# A TEST build (scripts/azchat_p2p_proof.py): `AZCHAT_IDENTITY_FILE` names the file that keeps this device's key instead of the keyring.
+# The build for users is made without it. The marker that comes with azlin-appkit's feature makes the signing script refuse a test build.
+test-hooks = ["azlin-appkit/test-hooks"]
+
 [dev-dependencies]
 # The folders of the tests that delete themselves.
 azlin-storage = { path = "../../libs/storage", features = ["testing"] }

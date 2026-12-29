@@ -123,9 +123,8 @@ fn a_message_to_be_encrypted_is_on_the_disk_as_ciphertext_only() {
     assert_sealed(&dir, 2);
 
     // No server answers: the mail waits in the Outbox, a copy for each recipient group.
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let settings = send::SendSettings {
-        route: send::SendRoute::Smtp { host: String::from("127.0.0.1"), port },
+        route: send::SendRoute::Smtp { host: String::from("127.0.0.1"), port: azul_testroom::CLOSED_PORT },
         tls: send::TlsPolicy::Off,
         ..send::SendSettings::default()
     };

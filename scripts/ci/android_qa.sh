@@ -89,7 +89,7 @@ for mode in "${mode_list[@]}"; do
   d="$out/$mode${AZ_QA_BACKEND:+-$AZ_QA_BACKEND}"; mkdir -p "$d"   # AZ_QA_BACKEND=cpu|gpu|auto: a run of that renderer, its own folder
   echo "================ emulator GPU mode: $mode ================"
   adb kill-server >/dev/null 2>&1 || true
-  avdmanager list device -c 2>/dev/null | grep -qx "$device" || { echo "no device profile $device: pixel_6"; device=pixel_6; }
+  grep -qx "$device" <<< "$(avdmanager list device -c 2>/dev/null)" || { echo "no device profile $device: pixel_6"; device=pixel_6; }
   echo no | avdmanager create avd --force -n "qa_$mode" -k "$image" -d "$device" >"$d/avd.log" 2>&1 \
     || { cat "$d/avd.log"; echo '{"booted": false, "reason": "avdmanager failed"}' >"$d/boot.json"; continue; }
   # a soft keyboard on the screen (an emulator with a hardware keyboard shows none)
@@ -263,7 +263,7 @@ for mode in "${mode_list[@]}"; do
     adb shell cmd locale set-app-locales "$pkg" --locales en-US >/dev/null 2>&1
     (
       for _ in $(seq 1 180); do
-        if adb logcat -d -s RustStdoutStderr:I 2>/dev/null | grep -q A11Y_LANG_READY; then break; fi
+        if grep -q A11Y_LANG_READY <<< "$(adb logcat -d -s RustStdoutStderr:I 2>/dev/null)"; then break; fi
         sleep 2
       done
       sleep 3
@@ -298,7 +298,7 @@ for mode in "${mode_list[@]}"; do
     # about the rotation goes into <pass>/rotation.log at every step, so that a pass that stays portrait says why.
     wait_orientation() {   # wait_orientation <portrait|landscape> [seconds, default 45]: until the display is in it
       local want="cur=1080x2400"; [ "$1" = landscape ] && want="cur=2400x1080"
-      for _ in $(seq 1 "${2:-45}"); do adb shell dumpsys window displays 2>/dev/null | grep -q "$want" && return 0; sleep 1; done
+      for _ in $(seq 1 "${2:-45}"); do grep -q "$want" <<< "$(adb shell dumpsys window displays 2>/dev/null)" && return 0; sleep 1; done
       echo "the display did not turn to $1 within ${2:-45} s"; return 1
     }
     rotation_state() {   # one line of what the system says about the display and its rotation lock
