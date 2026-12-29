@@ -38,7 +38,7 @@
 
 use std::path::PathBuf;
 
-use azdrive_cli::tools::{exit::Failure, perm};
+use azdrive_cli::tools::{exit::{self, Failure}, perm};
 use azlin_sdt::text::{hex, unhex};
 use azul_crypto::compat::sha256;
 
@@ -655,7 +655,11 @@ impl Wanted {
 ///
 /// A failure (2) for a site that has none, (78) for a text that is no name.
 pub fn account_of_site(site: &Store) -> Result<AccountName, Failure> {
-    AccountName::parse(Store::read_text(&site.acme_account_name_file())?.trim())
+    let file = site.acme_account_name_file();
+    if !file.exists() {
+        return Err(Failure::new(exit::REFUSED, "acme-account", "this server has no account at the authority for this website"));
+    }
+    AccountName::parse(Store::read_text(&file)?.trim())
 }
 
 /// The key of the account that a site is kept with.
