@@ -1364,6 +1364,41 @@ fn a_file_of_a_repository_under_another_name_is_not_opened_from_the_cloud() {
     assert_eq!(fs::read(open("plain/config").expect("an ordinary folder")).unwrap(), hostile);
 }
 
+/// S0051: Windows signs in at the computer that a shortcut names as soon as somebody opens the folder.
+#[test]
+fn a_shortcut_of_another_member_to_another_computer_stays_on_the_drive() {
+    use crate::sync::{evict_file, fetch_file, sync_folder};
+    use azul_storage::shortcuts::{FileServers, ServerName};
+    let store = S3Bucket::new();
+    let (eve, b) = (Device::new("shortcut-eve"), Device::new("shortcut-b"));
+    let icon = |host: &str| format!("[InternetShortcut]\r\nURL=https://example.org\r\nIconFile=\\\\{host}\\s\\a.ico\r\n");
+    b.write("mine.url", icon("nas").as_bytes());
+    b.sync(&store);
+    eve.sync(&store);
+    for host in ["evil", "files"] {
+        eve.write(&format!("{host}.url"), icon(host).as_bytes());
+    }
+    eve.write("web.url", b"[InternetShortcut]\r\nURL=https://example.org\r\n");
+    eve.sync(&store);
+
+    let mut root = b.root();
+    root.file_servers = FileServers(vec![ServerName::parse("files").unwrap()]);
+    for pass in 0..2 {
+        let report = sync_folder(&store, &root, &b.index(), &b.opts()).unwrap();
+        let told: Vec<&str> = report.problems.iter().filter(|p| p.code == Code::LinkRefused).map(|p| p.key.as_str()).collect();
+        assert_eq!(told, ["evil.url"], "pass {pass}");
+        assert_eq!(b.tree().into_keys().collect::<Vec<_>>(), ["files.url", "mine.url", "web.url"], "pass {pass}");
+        assert!(index_of(&store).files.contains_key("evil.url"), "pass {pass}: it is no delete");
+    }
+    let open = |key: &str| fetch_file(Target::Index(&store), &root, &b.index(), &b.opts(), key);
+    let refused = open("evil.url").unwrap_err().to_string();
+    assert!(refused.contains("the computer \"evil\""), "{refused}");
+    // What this computer made comes back, wherever it leads.
+    evict_file(&root, &b.index(), "mine.url").unwrap();
+    open("mine.url").unwrap();
+    assert_eq!(b.read("mine.url").as_deref(), Some(icon("nas").as_bytes()));
+}
+
 /// AZ-W7: the same hostile entries as AZ-W1's, spelt as NTFS spells them (`GIT~1`, a dot at the
 /// end, a stream suffix, a code point the disk ignores): none lands, each is listed, the drive
 /// keeps them.
