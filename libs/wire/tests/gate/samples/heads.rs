@@ -78,17 +78,21 @@ pub(super) fn rows(rows: &mut Rows) {
 
     rows.ask(RestoreAsOf {
         space: space(),
-        now: number(6),
-        hash: head_hash(),
-        from: number(4),
+        what: Restoring::SetBack {
+            now: number(6),
+            hash: head_hash(),
+            from: number(4),
+        },
     });
     rows.add("restore_as_of", "body", &set_back());
     rows.answer::<RestoreAsOf>(
         "",
         &RestoreAsOfAnswer {
-            number: number(7),
-            hash: head_hash(),
-            time: time(NOW),
+            outcome: Restored::SetBack {
+                number: number(7),
+                hash: head_hash(),
+                time: time(NOW),
+            },
         },
     );
 

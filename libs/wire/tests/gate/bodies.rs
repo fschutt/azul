@@ -1,14 +1,14 @@
 //! What a header says about the body behind it, and a body of many documents.
 
 use azlin_contract::native::{RequestPrefix, Verb};
-use azlin_regbase::{RegionId, SpaceId};
-use azlin_seams::{ChainSeq, Hash48};
+use azlin_regbase::{LeaderTime, RegionId, SpaceId};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
     body::BodyLength,
     frame::{frame, room, FRAME_PREFIX_BYTES},
     head::Header,
-    ids::{HeadNumber, RecordNumber},
+    ids::{HeadNumber, RecordNumber, TreeHash},
     limits::{HEAD_MOST, RECORDS_BODY_MOST, REFRESH_ANSWER_MOST},
     question::{Answer, Ask, Question},
     refuse::{Conflict, Forbidden, Lost, Refusal, WhyForbidden},
@@ -166,7 +166,7 @@ fn a_refusal_has_the_body_that_the_client_needs_next() {
     assert_eq!(
         conflict(Lost::Head {
             head: HeadNow::Never {
-                restores: azlin_seams::RestoreEpoch::new(0),
+                restores: RestoreEpoch::ZERO,
             }
         }),
         BodyLength::None
@@ -246,12 +246,15 @@ fn an_order_is_signed_with_the_head_that_it_replaces() {
 fn a_restore_of_one_space_has_the_row_of_its_log_and_no_other() {
     let hash = Hash48::from_bytes([0x57; 48]);
     let number = |number| HeadNumber::new(number).unwrap();
-    let ask = RestoreAsOf {
+    let set_back_to = |from| RestoreAsOf {
         space: space(),
-        now: number(6),
-        hash: head_hash(),
-        from: number(4),
+        what: Restoring::SetBack {
+            now: number(6),
+            hash: head_hash(),
+            from: number(from),
+        },
     };
+    let ask = set_back_to(4);
     let good = set_back();
     assert_eq!(
         ask.entry(&good),
@@ -310,13 +313,44 @@ fn a_restore_of_one_space_has_the_row_of_its_log_and_no_other() {
     }
     assert_eq!(Ask::check(&ask), Ok(()));
     assert_eq!(
-        Ask::check(&RestoreAsOf {
-            from: number(6),
-            ..ask
-        }),
+        Ask::check(&set_back_to(6)),
         Err(Bad::NotAllowed { field: "from" }),
         "the head that is there is no former one"
     );
+}
+
+/// A record that comes again with the signature of a newer key is the same one. One with another root under the same number is not.
+#[test]
+fn a_record_is_the_same_whoever_signed_it() {
+    let first = set_back();
+    let mut again = first.clone();
+    again.signed = List::new(vec![RestoreSigned {
+        key: Hash48::from_bytes([0x59; 48]),
+        ..first.signed.as_slice()[0].clone()
+    }])
+    .unwrap();
+    again.shown = List::new(vec![]).unwrap();
+    assert!(first.says_the_same(&again));
+    for other in [
+        SignedRestore {
+            root: TreeHash::from_bytes([0x51; 48]),
+            ..first.clone()
+        },
+        SignedRestore {
+            rows: TreeRows::new(2).unwrap(),
+            ..first.clone()
+        },
+        SignedRestore {
+            time: LeaderTime::from_secs(1),
+            ..first.clone()
+        },
+        SignedRestore {
+            number: RestoreEpoch::new(3),
+            ..first.clone()
+        },
+    ] {
+        assert!(!first.says_the_same(&other), "{other:?}");
+    }
 }
 
 /// The bytes for a pack start behind the header, so the two are never mixed up: the prefix says where the header ends.

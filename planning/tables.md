@@ -381,8 +381,8 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RequestRevokeAnswer | `request_revoke` answer | 1 outcome: (1 Now / 2 Already) | 3 |
 | RequestUpload | `request_upload` question | 1 request: 16 bytes; 2 drop: 16 bytes; 3 length: 1 to 4259840; 4 hash: 32 bytes | 78 |
 | RequestUploadAnswer | `request_upload` answer | 1 outcome: (1 Now / 2 Already / 3 IdTaken / 4 Over / 5 TooManyFiles / 6 TooManyBytes / 7 OtherSender) | 3 |
-| RestoreAsOf | `restore_as_of` question | 1 space: 16 bytes; 2 now: number from 1; 3 hash: 48 bytes; 4 from: number from 1 | 90 |
-| RestoreAsOfAnswer | `restore_as_of` answer | 1 number: number from 1; 2 hash: 48 bytes; 3 time: 0 to 253402300799 | 72 |
+| RestoreAsOf | `restore_as_of` question | 1 space: 16 bytes; 2 what: (1 SetBack: now number from 1, hash 48 bytes, from number from 1 / 2 SignAgain) | 90 |
+| RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 SetBack: number number from 1, hash 48 bytes, time 0 to 253402300799 / 2 Signed) | 72 |
 | RetentionSet | `retention_set` question | 1 space: 16 bytes; 2 keep: (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365) | 21 |
 | RetentionSetAnswer | `retention_set` answer | 1 outcome: (1 Now: time 0 to 253402300799 / 2 Already / 3 NotInThePlan: longest (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365)) | 13 |
 | RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node) | 9 |

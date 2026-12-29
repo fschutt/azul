@@ -17,7 +17,7 @@ use azlin_wire::{
     ids::HeadNumber,
     limits::{RESTORE_SIGNERS_MOST, SIGNATURES_MOST},
     restore::NotSendable,
-    verbs::{RestoreAsOf, SignedRestore},
+    verbs::{RestoreAsOf, Restoring, SignedRestore},
 };
 
 fn account(byte: u8) -> AccountId {
@@ -200,9 +200,11 @@ fn a_restore_of_one_space_counts_and_names_its_entry() {
 
     let ask = |byte| RestoreAsOf {
         space: space(byte),
-        now: HeadNumber::new(9).unwrap(),
-        hash: Hash48::from_bytes([9; 48]),
-        from: HeadNumber::new(6).unwrap(),
+        what: Restoring::SetBack {
+            now: HeadNumber::new(9).unwrap(),
+            hash: Hash48::from_bytes([9; 48]),
+            from: HeadNumber::new(6).unwrap(),
+        },
     };
     let document = SignedRestore::decode(&bytes).unwrap();
     let entry = ask(1).entry(&document).unwrap();

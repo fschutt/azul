@@ -31,7 +31,8 @@ choice! {
         /// The signed log has this entry as its newest, so the one that was sent does not follow it. Whoever lost the answer to his own entry finds
         /// it again by this hash.
         5 Entry { seq: ChainSeq, hash: Hash48 },
-        /// The storage was restored in between. This is the number of the newest restore, so the record has to be signed again with the next one.
+        /// The storage has another restore with this number, or the number is not the next one. This is the number of the newest restore, so `azctl`
+        /// makes the record again with the one after it.
         6 Restore { newest: RestoreEpoch },
     }
 }

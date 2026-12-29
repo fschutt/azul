@@ -290,6 +290,15 @@ header! {
     }
 }
 
+impl SignedRestore {
+    /// Whether two documents are about one restore: all that is signed is the same. Who signed them and which rows they show may differ.
+    #[must_use]
+    pub fn says_the_same(&self, other: &SignedRestore) -> bool {
+        let signed = |one: &SignedRestore| (one.number, one.time, one.rows, one.root);
+        signed(self) == signed(other)
+    }
+}
+
 impl Ask for ObjectGet {
     const VERB: Verb = Verb::ObjectGet;
     type Answer = ObjectGetAnswer;

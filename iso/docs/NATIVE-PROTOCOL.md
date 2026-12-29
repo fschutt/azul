@@ -152,7 +152,7 @@ counted from 0 (X-DELTA-W1S5-2).
 
 Retries are bounded: 5 attempts (**est.**), with jittered backoff; then the error surfaces. A lost
 connection or a timeout counts as **elsewhere** for verbs flagged idempotent; for the verbs
-`head_cas`, `log_append`, `team_log_append`, `device_remove`, `restore_as_of`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`, `link_update`, `space_promote` the client first reads whether the write landed.
+`head_cas`, `log_append`, `team_log_append`, `device_remove`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`, `link_update`, `space_promote` the client first reads whether the write landed.
 
 ## Limits
 

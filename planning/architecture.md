@@ -869,7 +869,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
   - `restore_as_of` is the operator's alone. Its body is the signed record of the restore, with one row: the last entry of
     the log of this space. The list of the members has no row, so nobody who was removed is a member again. The node
-    checks the record against the former head that the question names, before it changes anything.
+    checks the record against the former head that the question names, before it changes anything. The same record a second
+    time moves nothing and gets the first answer; this is also how a new map key signs an old restore again.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
   - `space_history` says whether somebody who joins gets the older keys (5.4). It is no part of `space_rekey`: an app may
@@ -903,9 +904,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 Retries are bounded: five attempts (est.), with jittered backoff[^jittered-backoff]. After the last attempt the error
 surfaces; in AzDrive it appears as a per-file problem (6.10 O1). For verbs flagged idempotent, a lost connection or a
 timeout counts as **elsewhere**. For the others (`head_cas`, `log_append`, `team_log_append`, `device_remove`,
-`restore_as_of`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`,
-`link_update`, `space_promote`), the client first reads whether the write landed. Each of them would happen twice, or
-its repeat would get a `conflict` that comes from the client's own write.
+`space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`, `link_update`,
+`space_promote`), the client first reads whether the write landed. Each of them would happen twice, or its repeat would
+get a `conflict` that comes from the client's own write.
 
 **Limits** (1.4 rule 4): `hello` returns them; the values come from the signed `node_config` and are read at start.
 Every default is an estimate (est.). There are eleven limits, each with its own behaviour at the limit:

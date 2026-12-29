@@ -218,19 +218,37 @@ impl Answer for HeadHistoryAnswer {
 
 // ---- restore_as_of ----
 
+choice! {
+    /// What the operator wants with the record that he sends.
+    #[derive(Copy)]
+    Restoring {
+        /// The files of the space are to be again what they were with the head `from`. `now` and `hash` are the head that is there.
+        1 SetBack { now: HeadNumber, hash: HeadHash, from: HeadNumber },
+        /// The storage has this record already, and it brings the signature of a newer map key: a device believes only keys that sign the map now.
+        /// This is also the way for the record of a whole storage; the question names any space that has a row in it.
+        2 SignAgain,
+    }
+}
+
 header! {
     /// Sets the files of a space back to those of a former head. Only the operator can do this: the body is the signed record of the restore, a
     /// [`SignedRestore`], and the devices take the new head only with it. The files of today are not lost, their heads stay in the history.
     ///
     /// Example: the files of a space are to be again what they were on Thursday, with the head 4. `azctl` reads the entry that this head names out of
     /// `head_history`, makes a restore with the next number and the one row "the log of this space ends with that entry", and signs it with the key that
-    /// signs the map. An old record cannot be used a second time, because its number is taken.
+    /// signs the map.
     ///
-    /// The node changes nothing before all of this is true:
-    /// - The key signs the map, and the record has one row, the entry that the head `from` names. Otherwise the answer is `bad_request`.
-    /// - The head `from` is still kept, otherwise `not_found` with [`crate::refuse::Missing::Head`].
-    /// - The number is the next one of all restores of the storage, otherwise `conflict` with [`crate::refuse::Lost::Restore`].
-    /// - The head `now` is the one that is there, otherwise `conflict` with [`crate::refuse::Lost::Head`].
+    /// The node takes only signatures of keys that sign the map now, anything else is `bad_request`. Then it looks whether it has the record:
+    ///
+    /// - It has it, and it says the same ([`SignedRestore::says_the_same`]). Nothing moves. The node keeps the signatures that it does not have yet;
+    ///   when there are [`crate::limits::RESTORE_SIGNERS_MOST`] already, those of keys that count no longer make room. The answer is that of the first
+    ///   time, so `azctl` simply asks again when an answer was lost.
+    /// - It has another one with this number, or the number is not the next one of all restores of the storage: `conflict` with
+    ///   [`crate::refuse::Lost::Restore`]. So nobody can use an old record a second time.
+    /// - The number is the next one. Before anything changes, the head that is there is `now` (otherwise `conflict` with
+    ///   [`crate::refuse::Lost::Head`]), the head `from` is still kept (otherwise `not_found` with [`crate::refuse::Missing::Head`]), and the row is
+    ///   the entry that this head names (otherwise `bad_request`). For [`Restoring::SignAgain`] there is nothing to do with a new record: it is
+    ///   `not_found` with [`crate::refuse::Missing::Restore`].
     ///
     /// The new head of this space has the number of the record in `restores`, and no other head changes. The signed head of a chain does not take the
     /// number either, because the record has no row for one: the list of the members never goes back with this verb. Otherwise somebody who was
@@ -240,11 +258,7 @@ header! {
     /// head.
     RestoreAsOf {
         1 must space: SpaceId,
-        /// The head that is there now, and its hash.
-        2 must now: HeadNumber,
-        3 must hash: HeadHash,
-        /// The former head whose files come back.
-        4 must from: HeadNumber,
+        2 must what: Restoring,
     }
 }
 
@@ -257,8 +271,8 @@ pub struct RestoredEntry {
 }
 
 impl RestoreAsOf {
-    /// The entry with which the log of the space is to end, out of the body. `azctl` looks here before it sends the question, and the node before it
-    /// changes anything; the node compares the entry with the one that the head `from` names.
+    /// The entry with which the log of the space is to end, out of the body of a [`Restoring::SetBack`]. `azctl` looks here before it sends the
+    /// question, and the node before it changes anything; the node compares the entry with the one that the head `from` names.
     ///
     /// # Errors
     ///
@@ -283,13 +297,20 @@ impl RestoreAsOf {
     }
 }
 
+choice! {
+    /// What the node did with the record, now or when it came the first time.
+    #[derive(Copy)]
+    Restored {
+        /// The space has this head since then. Its value is that of the head `from`.
+        1 SetBack { number: HeadNumber, hash: HeadHash, time: LeaderTime },
+        /// The record has the new signatures.
+        2 Signed,
+    }
+}
+
 header! {
-    /// The number and the hash of the new head. Its value is that of the head `from`. Whoever lost this answer finds the head with `head_history`: the
-    /// number of his record stands beside it.
     RestoreAsOfAnswer {
-        1 must number: HeadNumber,
-        2 must hash: HeadHash,
-        3 must time: LeaderTime,
+        1 must outcome: Restored,
     }
 }
 
@@ -302,10 +323,11 @@ impl Ask for RestoreAsOf {
     }
 
     fn check(&self) -> Result<(), Bad> {
-        if self.from < self.now {
-            Ok(())
-        } else {
-            Err(Bad::NotAllowed { field: "from" })
+        match self.what {
+            Restoring::SetBack { now, from, .. } if from >= now => {
+                Err(Bad::NotAllowed { field: "from" })
+            }
+            Restoring::SetBack { .. } | Restoring::SignAgain => Ok(()),
         }
     }
 }
