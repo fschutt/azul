@@ -140,7 +140,7 @@ export async function openWorld() {
         const value = world.keychain.get(args[args.indexOf("-a") + 1]);
         return value === undefined ? { code: 44 } : { out: `${value}\n` };
       }
-      const [, account, value] = /^add-generic-password -a "([^"]+)" -s "io\.azlin\.workers" -w "([^"]+)"\n$/.exec(input);
+      const [, account, value] = /^add-generic-password -a "([^"]+)" -s "io\.azlin\.workers" -T "" -w "([^"]+)"\n$/.exec(input);
       if (world.keychain.has(account)) return { code: 45 };
       world.keychain.set(account, value);
       return {};

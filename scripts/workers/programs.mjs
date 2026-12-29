@@ -131,11 +131,14 @@ export function keychainGet(name) {
   return found.ok ? found.out.trim() : null;
 }
 
-/** Stores a new secret. It never replaces one. The value goes through the input of `security`, not through its arguments. */
+/**
+ * Stores a new secret. It never replaces one. The value goes through the input of `security`, not through its arguments. `-T ""`: the item trusts no
+ * program, so macOS asks for the login password each time it is read. Without that, any program of this account gets it from `security` without a question.
+ */
 export function keychainAdd(name, value) {
   if (process.platform !== "darwin") throw new Stop(`${name} is kept in the keychain of a Mac: run this on the Mac`);
   if (!/^[A-Za-z0-9+/=_.:-]{1,3800}$/.test(value)) throw new Stop(`${name} is not a text the keychain command takes`);
-  const added = run("security", ["-i"], { input: `add-generic-password -a "${name}" -s "${SERVICE}" -w "${value}"\n` });
+  const added = run("security", ["-i"], { input: `add-generic-password -a "${name}" -s "${SERVICE}" -T "" -w "${value}"\n` });
   if (!added.ok || keychainGet(name) !== value) throw new Stop(`the keychain did not take ${name}`);
 }
 
