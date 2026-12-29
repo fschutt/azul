@@ -263,8 +263,9 @@ which start the program themselves and see how it ends.",
 key and checked chunk by chunk. A cut, changed or reordered stream is refused with code 65 and the \
 partial file is removed. With - the data goes to standard output. The path is written under a \
 temporary name and renamed when everything checked out.\n\n\
-With a secret key (--secret-file or AZDRIVE_SECRET_FILE) only a sealed object is taken. One that is not sealed is \
-refused with code 65, because everybody who writes to the storage can have put it there. --raw writes it as it is.\n\n\
+With a secret key (--secret-file or AZDRIVE_SECRET_FILE) get takes sealed objects only, because everybody who writes to \
+the storage can put another object under the name. Any other object ends the command with code 65. --raw writes the \
+object as it is stored.\n\n\
 When the path is left out, the file is named by the last part of the object name and lands in the \
 current folder. An existing file is replaced only with --force.",
         flags: &[
