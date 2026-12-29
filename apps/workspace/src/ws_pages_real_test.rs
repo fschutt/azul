@@ -524,7 +524,8 @@ fn the_place_of_a_new_site_is_free_begun_or_taken() {
         one.services.app = app.map(|word| ServiceState::new(1, word, 1, ""));
         one
     };
-    let place = |proxies: Vec<ProxySites>| place_of(&serde_json::to_vec(&Listing { proxies }.to_json()).unwrap(), "shop.example.org");
+    let looked = |proxies: Vec<ProxySites>| place_of(&serde_json::to_vec(&Listing { proxies }.to_json()).unwrap(), "shop.example.org");
+    let place = |proxies: Vec<ProxySites>| looked(proxies).map(|looked| looked.place);
     let one = |site: SiteInfo| place(vec![sites("web1", Ok(vec![site]))]);
     assert_eq!(place(vec![sites("web1", Ok(vec![site("blog.example.org", 1, &[])]))]), Ok(Place::Free));
     assert_eq!(one(shop(false, &[], None)), Ok(Place::Free), "only its settings are there");
@@ -535,6 +536,14 @@ fn the_place_of_a_new_site_is_free_begun_or_taken() {
     let two = |first: SiteInfo, second: SiteInfo| place(vec![sites("web1", Ok(vec![first])), sites("web2", Ok(vec![second])), sites("web3", Err("refused".to_string()))]);
     assert_eq!(two(shop(true, &[], Some(Word::Unset)), shop(true, &[], Some(Word::Ready))), Ok(Place::Stands), "one server shows it");
     assert_eq!(place(vec![sites("web1", Err("refused".to_string()))]), Err(PagesError::Unreachable));
+
+    // The shop stands on web2 only, and web2 is off: web1 has never heard of it. The person is asked before the shop gets another site over it.
+    let web2_is_off = |on_web1: Vec<SiteInfo>| looked(vec![sites("web1", Ok(on_web1)), sites("web2", Err("timed out".to_string()))]).unwrap();
+    let asked = Err(PagesError::MayStand { host: "shop.example.org".to_string(), silent: names(&["web2"]) });
+    assert_eq!(web2_is_off(Vec::new()).may_begin("shop.example.org", &[]), asked);
+    assert_eq!(web2_is_off(vec![shop(false, &[1], None)]).may_begin("shop.example.org", &names(&["web3"])), asked, "the yes was for another server");
+    assert_eq!(web2_is_off(Vec::new()).may_begin("shop.example.org", &names(&["web2"])), Ok(()));
+    assert_eq!(looked(vec![sites("web1", Ok(Vec::new()))]).unwrap().may_begin("shop.example.org", &[]), Ok(()), "every server answered");
 }
 
 #[test]
@@ -597,7 +606,7 @@ fn a_new_site_from_a_folder_takes_the_folder_as_it_is() {
     let setup = FolderSetup { title: "My shop".to_string(), language: "de_DE_formal".to_string() };
     assert_eq!(look(), FolderLook::HasSiteFile { workflow: None, address: None, setup: Some(setup.clone()) }, "the address of the template is nobody's");
     let bind = BindPlan { host: "shop.kestrel.test".to_string(), alias: "main".to_string(), engine: Engine::MySql, url: "mysql://wp@db.kestrel.test/wp".to_string(), access: DbAccess::ReadWrite, secret_name: None };
-    let plan = MakePlan { kind: AppKind::WordPress, files: SiteFiles::Folder(folder.clone()), host: "shop.kestrel.test".to_string(), network: "main".to_string(), proxies: names(&["web1"]), title: "My shop".to_string(), admin: "ada".to_string(), email: "ada@kestrel.test".to_string(), language: "de_DE_formal".to_string(), database: bind };
+    let plan = MakePlan { kind: AppKind::WordPress, files: SiteFiles::Folder(folder.clone()), host: "shop.kestrel.test".to_string(), network: "main".to_string(), proxies: names(&["web1"]), without: Vec::new(), title: "My shop".to_string(), admin: "ada".to_string(), email: "ada@kestrel.test".to_string(), language: "de_DE_formal".to_string(), database: bind };
     let secrets = MakeSecrets { database: Secret::new("Kestrel-Lagoon-7") };
     // no server answers: nobody knows whether the address is free, and the folder stays as it is
     assert_eq!(pages.make_site(&plan, &secrets, &|_| {}).unwrap_err(), PagesError::Unreachable);

@@ -395,11 +395,36 @@ pub(crate) enum Place {
     Stands,
 }
 
+/// What the servers that answered have at the address, and the names of the others.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Looked {
+    pub(crate) place: Place,
+    pub(crate) silent: Vec<String>,
+}
+
+impl Looked {
+    /// Whether a site may be begun at `host`. A server that is silent may have one there that the others do not know, so the person is asked,
+    /// unless they went on `without` that server already.
+    pub(crate) fn may_begin(&self, host: &str, without: &[String]) -> Result<(), PagesError> {
+        let silent: Vec<String> = self.silent.iter().filter(|name| !without.contains(name)).cloned().collect();
+        match self.place {
+            Place::Free | Place::Begun if !silent.is_empty() => Err(PagesError::MayStand { host: host.to_string(), silent }),
+            Place::Free | Place::Begun | Place::Stands => Ok(()),
+        }
+    }
+}
+
 /// The place of `host` in `azproxy site list --network NAME --json`.
-pub(crate) fn place_of(json: &[u8], host: &str) -> Result<Place, PagesError> {
+pub(crate) fn place_of(json: &[u8], host: &str) -> Result<Looked, PagesError> {
     let value: Value = serde_json::from_slice(json).map_err(|error| PagesError::Failed(format!("the site list: {error}")))?;
     let proxies = value.get("proxies").and_then(Value::as_array).ok_or_else(|| PagesError::Failed("the site list names no proxies".to_string()))?;
-    if !proxies.is_empty() && proxies.iter().all(|proxy| proxy.get("reachable").and_then(Value::as_bool) != Some(true)) {
+    let silent: Vec<String> = proxies
+        .iter()
+        .filter(|proxy| proxy.get("reachable").and_then(Value::as_bool) != Some(true))
+        .map(|proxy| proxy.get("name").and_then(Value::as_str).unwrap_or("?").to_string())
+        .collect();
+    if !proxies.is_empty() && silent.len() == proxies.len() {
         return Err(PagesError::Unreachable);
     }
     let rows = proxies.iter().filter_map(|proxy| proxy.get("sites")?.as_array()).flatten().filter(|site| site.get("host").and_then(Value::as_str) == Some(host));
@@ -418,7 +443,7 @@ pub(crate) fn place_of(json: &[u8], host: &str) -> Result<Place, PagesError> {
             (Place::Free, Place::Free) => Place::Free,
         };
     }
-    Ok(place)
+    Ok(Looked { place, silent })
 }
 
 /// Whether the servers serve websites already.
@@ -664,7 +689,8 @@ impl PagesBackend for AzproxyPages {
         let tried = file.is_file();
         let setup = AzproxyPages::setup_of(plan)?;
         let same = tried && std::fs::read_to_string(&values).is_ok_and(|text| same_parts(&text, &setup));
-        let place = self.of_the_list(&plan.network, |json| place_of(json, &plan.host))?;
+        let looked = self.of_the_list(&plan.network, |json| place_of(json, &plan.host))?;
+        let place = looked.place;
         let is_open = match place {
             Place::Free => true,
             Place::Begun => tried,
@@ -673,6 +699,7 @@ impl PagesBackend for AzproxyPages {
         if !is_open {
             return Err(PagesError::Refused(Words::new("azworkspace-newsite-taken").arg("host", &plan.host)));
         }
+        looked.may_begin(&plan.host, &plan.without)?;
         let whole = match (place, &plan.files) {
             // it keeps the version that it has
             (Place::Stands, SiteFiles::Fetched | SiteFiles::Folder(_)) => true,

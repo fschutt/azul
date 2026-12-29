@@ -108,6 +108,17 @@ pub(crate) enum Ordered {
     Password(OrderEnd),
 }
 
+/// What became of the password that is shown once, as far as this window knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Password {
+    /// It is only on the sheet.
+    #[default]
+    OnTheSheet,
+    /// "Connect" would close the sheet, and the sheet says that the password goes with it.
+    Asked,
+    Copied,
+}
+
 /// What the screen holds.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NewUi {
@@ -128,7 +139,10 @@ pub(crate) struct NewUi {
     pub(crate) steps: Vec<MakeStep>,
     pub(crate) at: Option<MakeStep>,
     pub(crate) making: bool,
+    /// Servers that did not answer when the site was to be made. The next press of the button says to go on without them.
+    pub(crate) silent: Vec<String>,
     pub(crate) made: Option<Made>,
+    pub(crate) password: Password,
 }
 
 impl NewUi {
@@ -148,7 +162,10 @@ impl NewUi {
         let text: String = text.chars().take(1024).collect();
         match field {
             NewField::Title => self.title = text,
-            NewField::Address => self.address = text,
+            NewField::Address => {
+                self.address = text;
+                self.silent.clear();
+            }
             NewField::Admin => self.admin = text,
             NewField::Email => self.email = text,
             NewField::DbAddress => match split_password(&text) {
@@ -162,7 +179,9 @@ impl NewUi {
     /// The sheet was closed: no password outlives it. A site that is being made goes on.
     pub(crate) fn closed(&mut self) {
         self.made = None;
+        self.password = Password::OnTheSheet;
         self.db_password = None;
+        self.silent.clear();
     }
 
     /// Where the files of the site come from.
@@ -364,7 +383,8 @@ fn make(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
     }
     let form = st.form();
     let plan = match model.plan_new_site(&ctx(f), &form) {
-        Ok(plan) => plan,
+        // the yes is for this one press: a server that is off at the next try is asked about again
+        Ok(plan) => MakePlan { without: std::mem::take(&mut st.silent), ..plan },
         Err(words) => {
             cmds.push(Cmd::Notice(Some(words)));
             return;
@@ -423,7 +443,10 @@ pub(crate) fn update(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, sheet: Op
             }
         }
         NewAct::Language(word) => st.language = word,
-        NewAct::Network(id) => st.network = Some(id),
+        NewAct::Network(id) => {
+            st.network = Some(id);
+            st.silent.clear();
+        }
         NewAct::Data(pick) => st.data = Some(pick),
         NewAct::Make | NewAct::Enter if sheet == Some(&NewSheet::Form) => {
             if allowed(model, f, &mut cmds) {
@@ -445,10 +468,15 @@ pub(crate) fn update(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, sheet: Op
         NewAct::Copy => {
             if let Some(password) = st.made.as_ref().and_then(|made| made.password.as_ref()) {
                 cmds.push(Cmd::CopySecret(azworkspace_core::secret_stores::Zeroizing::new(password.expose().to_string())));
+                st.password = Password::Copied;
             }
         }
-        // The sheet of the password is closed first: no password outlives it.
-        NewAct::Connect(page) => cmds.extend([Cmd::Close, Cmd::Out(Out::Connect(page))]),
+        NewAct::Connect(page) => match st.password {
+            // nobody can read it again after the sheet closed: the next press is the answer
+            Password::OnTheSheet if st.made.as_ref().is_some_and(|made| made.password.is_some()) => st.password = Password::Asked,
+            // The sheet of the password is closed first: no password outlives it.
+            Password::OnTheSheet | Password::Asked | Password::Copied => cmds.extend([Cmd::Close, Cmd::Out(Out::Connect(page))]),
+        },
         NewAct::Close => cmds.push(Cmd::Close),
     }
     cmds
@@ -494,7 +522,12 @@ pub(crate) fn apply(st: &mut NewUi, model: &mut Workspace, f: &Facts<'_>, answer
                         Err(words) => cmds.push(Cmd::Notice(Some(words))),
                     }
                 }
-                Err(error) => failed(&error, at, &mut cmds),
+                Err(error) => {
+                    if let PagesError::MayStand { silent, .. } = &error {
+                        st.silent.clone_from(silent);
+                    }
+                    failed(&error, at, &mut cmds);
+                }
             }
         }
         Answer::Password { plan, admin_url, result, at } => {
@@ -503,6 +536,7 @@ pub(crate) fn apply(st: &mut NewUi, model: &mut Workspace, f: &Facts<'_>, answer
                 Ok(MadePassword { end, password }) => {
                     cmds.push(Cmd::Log(at, Words::new(end.password_log()).arg("host", &plan.host)));
                     st.made = Some(Made { host: plan.host, admin: plan.admin, admin_url, page: None, password: Some(password).filter(|_| end.password_holds()), what: Ordered::Password(end) });
+                    st.password = Password::OnTheSheet;
                     cmds.push(Cmd::Notice(None));
                     cmds.push(Cmd::Open(NewSheet::Made));
                 }

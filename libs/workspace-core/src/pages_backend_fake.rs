@@ -356,7 +356,8 @@ impl PagesBackend for FakePages {
             SiteFiles::Fetched => String::new(),
             SiteFiles::Folder(folder) => format!(" from {folder}"),
         };
-        self.world().start(format!("make {} on {}{from}", plan.host, plan.network))?;
+        let without = if plan.without.is_empty() { String::new() } else { format!(" without {}", plan.without.join(", ")) };
+        self.world().start(format!("make {} on {}{from}{without}", plan.host, plan.network))?;
         for step in MakeStep::ALL {
             on(step);
         }
