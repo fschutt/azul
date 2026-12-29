@@ -12,6 +12,7 @@ echo "$3  $ENGINE" | sha256sum -c -
 APPROVE=${APPROVE:-$(dirname "$AZCI")/approve_test_repository}
 [ ! -e "$W" ] || { echo "$W is there already"; exit 2; }
 mkdir -p "$W/repo/crate/src" "$W/home/node/sign"; W=$(realpath "$W"); chmod 700 "$W/home"
+# fetch: a made-up secret, the test looks whether a job can see it
 export AZCI_HOME=$W/home AZCI_WASMER=$ENGINE AZCI_TEST_SERVICE_TOKEN=a-secret-of-the-service
 cd "$W/repo"
 echo "tracked file" > input.txt; echo '{ "version": 1, "network": { "allow": ["static.crates.io"] } }' > azci.json
@@ -48,6 +49,7 @@ jobs:
   internet:
     runs-on: ubuntu-latest
     steps:
+      # fetch: the job only shows that the file arrives
       - run: curl -fsS -m 60 -o crate.tar https://static.crates.io/crates/libc/libc-0.2.0.crate; ls -l crate.tar
   node-files:
     runs-on: ubuntu-latest
@@ -196,14 +198,15 @@ gcc -O1 -w -o "$W/hostile" "$W/hostile.c" -DW="\"$W\"" -DOTHER="\"$OTHER\"" -DPE
 # its engine has no network, like the one of the kind closed.
 KINDS=${KINDS:-closed hosts shell python cargo node service}
 hostile() { # KIND LOCK
-  local kind=$1 lock=$2 code=0 words; touch "$W/before"
+  local kind=$1 lock=$2 code=0 registry=0 words; touch "$W/before"
   case $kind in
     closed) words=(run --attach -- true) ;;
-    hosts) words=(run --attach --use python/python -- true) ;;
+    # only a machine whose owner says so takes a package of the registry
+    hosts) words=(run --attach --use python/python -- true); registry=1 ;;
     node) words=(job .github/workflows/lock.yml node-files) ;;
     *) words=(job .github/workflows/lock.yml "$kind") ;;
   esac
-  AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 1200 "$AZCI" "${words[@]}" > "$W/hostile-$kind-$lock.txt" 2>&1 9< "$W/home/node/node.key" || code=$?
+  AZCI_BASE_REGISTRY=$registry AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 1200 "$AZCI" "${words[@]}" > "$W/hostile-$kind-$lock.txt" 2>&1 9< "$W/home/node/node.key" || code=$?
   # what a step prints stands in the log of its job
   find "$W"/home/jobs -name log -newer "$W/before" -exec cat {} + >> "$W/hostile-$kind-$lock.txt"
   sed -nE 's/.*((shut  |WRONG |lacks |given ) .*)/\1/p' "$W/hostile-$kind-$lock.txt" | sort -u > "$W/tried-$kind-$lock.txt"

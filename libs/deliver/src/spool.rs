@@ -1,21 +1,86 @@
-//! The spool folder: where sealed messages wait for the sync side. The deliver side writes `<name>.azx`
-//! (a temp file, flushed, then renamed, so the sync side never sees half a file), reads `<name>.ack` and
-//! removes what is done.
+//! The spool folder: where sealed messages wait for the sync side. The deliver side writes `<name>.azx`, the sync side
+//! answers with `<name>.ack` or `<name>.err`, and the deliver side removes what is done. Both sides use this one type.
+//!
+//! The two sides run as two users, so that a hole in one of them does not open the other. Both may write in this folder.
+//! Each side therefore reads the folder as one that somebody else fills. Example: the deliver side was taken over and puts a
+//! link named `<name>.azx` there, which leads to the storage key of the sync side. A sync side that follows the link uploads
+//! its own key. So:
+//!
+//! - The folder is opened once per pass, and every file in it is reached from that open folder by its name.
+//! - A link is never followed, and a pipe is never waited for: both are [`SpoolError::NoFile`].
+//! - A file is written as a new file under a random name, which nobody can put something at before, and then renamed. The
+//!   rename replaces whatever has the final name. When that is a link, the link is gone and what it leads to is as it was.
+//!
+//! A second name of a file (a hard link) needs no rule here: Linux gives a user no second name of a file that they may not
+//! read and write anyway (`fs.protected_hardlinks`, which systemd switches on).
 
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    path::{Path, PathBuf},
+    fmt,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::Path,
 };
 
 use azlin_drop::handover::{
-    ack_file, err_file, name_of_sealed, sealed_file, ErrNote, MAX_RECORD_BYTES,
+    ack_file, err_file, name_of_sealed, sealed_file, valid_name, ErrNote, MAX_RECORD_BYTES,
+};
+use azul_storage::{
+    beneath::{BeneathError, Dir, Kind, Names, Stat},
+    ids::random_seed,
 };
 
 /// The most entries of the folder that are looked at in one listing.
 pub const MAX_ENTRIES: usize = 200_000;
 /// The start of the name of a file that is being written.
 pub static TEMP_PREFIX: &str = ".tmp-";
+/// The two sides (one group) read a file, the one that wrote it writes it, nobody else sees it.
+const FILE_MODE: u32 = 0o640;
+
+/// Why a file of the spool was not read or written.
+#[derive(Debug)]
+pub enum SpoolError {
+    /// The folder has no such file.
+    Missing,
+    /// The name is there, and it is no plain file: a link, a pipe, a folder.
+    NoFile,
+    /// The file is bigger than the caller takes.
+    TooLarge,
+    /// The system refused it: the disk is full, or this user may not.
+    Io(io::Error),
+}
+
+impl fmt::Display for SpoolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SpoolError::Missing => f.write_str("there is no such file"),
+            SpoolError::NoFile => f.write_str("it is a link, or no plain file"),
+            SpoolError::TooLarge => f.write_str("the file is too large"),
+            SpoolError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for SpoolError {}
+
+impl From<io::Error> for SpoolError {
+    fn from(e: io::Error) -> SpoolError {
+        if e.kind() == io::ErrorKind::NotFound {
+            SpoolError::Missing
+        } else {
+            SpoolError::Io(e)
+        }
+    }
+}
+
+impl From<BeneathError> for SpoolError {
+    fn from(e: BeneathError) -> SpoolError {
+        match e {
+            BeneathError::Io(e) => e.into(),
+            BeneathError::ThroughLink(_) | BeneathError::CrossesMount(_) => SpoolError::NoFile,
+            BeneathError::BadName(_) => SpoolError::Io(io::Error::other(e.to_string())),
+        }
+    }
+}
 
 /// What the spool holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,154 +95,118 @@ pub struct Usage {
     pub capped: bool,
 }
 
-/// The spool folder.
-#[derive(Clone, Debug)]
+/// A sealed file, as the folder shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sealed {
+    pub bytes: u64,
+    /// When it was written, in seconds since 1970.
+    pub at: u64,
+}
+
+/// The spool folder, open.
+#[derive(Debug)]
 pub struct Spool {
-    dir: PathBuf,
+    dir: Dir,
 }
 
-fn text(e: &std::io::Error) -> String {
-    e.to_string()
+fn seconds(stat: &Stat) -> u64 {
+    stat.mtime_ns / 1_000_000_000
 }
 
-/// Opens a file of the folder to read it. The other side writes there too: what is no plain file (a pipe that
-/// nobody writes to, a link that leads elsewhere) is refused at once and never waited for.
-fn open_file(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+/// At most `max` bytes of a file, and [`SpoolError::TooLarge`] when it has more.
+fn read_whole(file: File, max: u64) -> Result<Vec<u8>, SpoolError> {
+    let mut bytes = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(SpoolError::TooLarge);
     }
-    let file = options.open(path)?;
-    if file.metadata()?.is_file() {
-        Ok(file)
-    } else {
-        Err(std::io::Error::other("no plain file"))
-    }
+    Ok(bytes)
 }
 
 impl Spool {
-    #[must_use]
-    pub fn new(dir: &Path) -> Spool {
-        Spool {
-            dir: dir.to_path_buf(),
-        }
-    }
-
-    #[must_use]
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// Makes the folder if it is not there. The install step makes it for the two sides (owner the
-    /// deliver user, group `azlin`, mode 2770); a folder that is there is left as it is. One that
-    /// this program makes (a test, a first start without the install step) is private to its owner
-    /// and the group.
+    /// Opens the folder at `path`. A link on the way to it is followed: the folder above belongs to root, who may have moved
+    /// the spool to a larger disk.
     ///
     /// # Errors
     ///
-    /// The reason it cannot be made.
-    pub fn ensure(&self) -> Result<(), String> {
-        let existed = self.dir.is_dir();
-        fs::create_dir_all(&self.dir).map_err(|e| text(&e))?;
-        #[cfg(unix)]
-        if !existed {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o770));
+    /// It is not there, is no folder, or this user may not read it.
+    pub fn open(path: &Path) -> io::Result<Spool> {
+        Dir::open_following(path).map(|dir| Spool { dir })
+    }
+
+    /// Opens the folder, and makes it before when it is not there. The install step makes it for the two sides (owner the
+    /// deliver user, group `azlin`, mode 2770); a folder that is there is left as it is. One that this program makes (a test,
+    /// a first start without the install step) is private to its owner and the group.
+    ///
+    /// # Errors
+    ///
+    /// The reason it cannot be made or opened.
+    pub fn open_or_make(path: &Path) -> io::Result<Spool> {
+        match Spool::open(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            opened => return opened,
         }
-        #[cfg(not(unix))]
-        let _ = existed;
+        fs::create_dir_all(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o770))?;
+        }
+        Spool::open(path)
+    }
+
+    /// Writes `file` whole: a new file under a random name, flushed to the disk, then renamed. The name of the new file ends in
+    /// nothing that the other side or a count looks for.
+    fn put(&self, file: &str, bytes: &[u8]) -> Result<(), SpoolError> {
+        let temp = format!("{TEMP_PREFIX}{:016x}", random_seed());
+        let mut new = self.dir.create_new(&temp, FILE_MODE)?;
+        let written = new.write_all(bytes).and_then(|()| new.sync_all());
+        drop(new);
+        let done = written
+            .map_err(SpoolError::from)
+            .and_then(|()| self.dir.rename(&temp, &self.dir, file).map_err(SpoolError::from));
+        if done.is_err() {
+            // drop: the error that is returned is the one that counts; a temp file that stays is swept when it is a day old.
+            let _ = self.dir.unlink(&temp);
+            return done;
+        }
+        self.dir.sync();
         Ok(())
     }
 
-    /// Writes the sealed file `name` whole: temp file, flush to disk, rename.
+    /// Removes `file`; a missing one is fine.
+    fn remove(&self, file: &str) {
+        // drop: what cannot be removed is in the folder at the next pass, which removes it again.
+        let _ = self.dir.unlink(file);
+    }
+
+    /// The names in the folder, at most [`MAX_ENTRIES`], and whether there are more. A folder that cannot be read has none.
+    fn names(&self) -> (Vec<String>, bool) {
+        let (names, capped) = match self.dir.names_up_to(MAX_ENTRIES) {
+            Ok(Names::All(names)) => (names, false),
+            Ok(Names::First(names)) => (names, true),
+            Err(_) => (Vec::new(), false),
+        };
+        // a name that is no text is none of ours
+        (names.into_iter().filter_map(|name| name.into_string().ok()).collect(), capped)
+    }
+
+    /// Writes the sealed file `name` whole.
     ///
     /// # Errors
     ///
     /// The reason it cannot be written; no half file is left under the final name.
-    pub fn write_sealed(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let temp = self.dir.join(format!("{TEMP_PREFIX}{name}"));
-        let final_path = self.dir.join(sealed_file(name));
-        let result = (|| -> Result<(), std::io::Error> {
-            let mut options = OpenOptions::new();
-            options.create(true).write(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                // The sync side (another user in the group `azlin`) reads it; nobody else.
-                options.mode(0o640);
-                options.custom_flags(libc::O_NOFOLLOW);
-            }
-            let mut file = options.open(&temp)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, &final_path)?;
-            if let Ok(dir) = File::open(&self.dir) {
-                let _ = dir.sync_all();
-            }
-            Ok(())
-        })();
-        if let Err(e) = result {
-            let _ = fs::remove_file(&temp);
-            return Err(text(&e));
-        }
-        Ok(())
+    pub fn write_sealed(&self, name: &str, bytes: &[u8]) -> Result<(), SpoolError> {
+        self.put(&sealed_file(name), bytes)
     }
 
-    /// Whether the sealed file `name` is in the spool.
-    #[must_use]
-    pub fn has_sealed(&self, name: &str) -> bool {
-        self.dir.join(sealed_file(name)).is_file()
-    }
-
-    /// The sealed file `name`, at most `max` bytes.
+    /// Writes the ack of `name`.
     ///
     /// # Errors
     ///
-    /// The reason it cannot be read, or that it is bigger than `max`.
-    pub fn read_sealed(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
-        let file = open_file(&self.dir.join(sealed_file(name))).map_err(|e| text(&e))?;
-        let mut bytes = Vec::new();
-        file.take(max.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|e| text(&e))?;
-        if bytes.len() as u64 > max {
-            return Err("too-large".to_string());
-        }
-        Ok(bytes)
-    }
-
-    /// The bytes of the ack of `name`, `None` when there is none.
-    ///
-    /// # Errors
-    ///
-    /// The reason it cannot be read.
-    pub fn read_ack(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        let file = match open_file(&self.dir.join(ack_file(name))) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(text(&e)),
-        };
-        let mut bytes = Vec::new();
-        file.take(MAX_RECORD_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| text(&e))?;
-        Ok(Some(bytes))
-    }
-
-    /// Removes the sealed file, the ack and the note of `name`; what is not there is fine.
-    pub fn remove_all(&self, name: &str) {
-        for file in [sealed_file(name), ack_file(name), err_file(name)] {
-            let _ = fs::remove_file(self.dir.join(file));
-        }
-    }
-
-    /// Removes the ack of `name` (so the sync side uploads and checks it again).
-    pub fn remove_ack(&self, name: &str) {
-        let _ = fs::remove_file(self.dir.join(ack_file(name)));
+    /// The reason it cannot be written.
+    pub fn write_ack(&self, name: &str, json: &str) -> Result<(), SpoolError> {
+        self.put(&ack_file(name), json.as_bytes())
     }
 
     /// Writes a note next to a file that is not done.
@@ -185,39 +214,110 @@ impl Spool {
     /// # Errors
     ///
     /// The reason it cannot be written.
-    pub fn write_note(&self, name: &str, json: &str) -> Result<(), String> {
-        fs::write(self.dir.join(err_file(name)), json).map_err(|e| text(&e))
+    pub fn write_note(&self, name: &str, json: &str) -> Result<(), SpoolError> {
+        self.put(&err_file(name), json.as_bytes())
+    }
+
+    /// The size and the time of the sealed file `name`; `None` when there is no such plain file.
+    #[must_use]
+    pub fn sealed(&self, name: &str) -> Option<Sealed> {
+        let stat = self.dir.lstat(&sealed_file(name)).ok()?;
+        (stat.kind == Kind::File).then(|| Sealed {
+            bytes: stat.size,
+            at: seconds(&stat),
+        })
+    }
+
+    /// Whether the sealed file `name` is in the spool.
+    #[must_use]
+    pub fn has_sealed(&self, name: &str) -> bool {
+        self.sealed(name).is_some()
+    }
+
+    /// Whether something has the name of the note of `name`.
+    #[must_use]
+    pub fn has_note(&self, name: &str) -> bool {
+        self.dir.lstat(&err_file(name)).is_ok()
+    }
+
+    /// The bytes of the sealed file `name`, at most `max`.
+    ///
+    /// # Errors
+    ///
+    /// The reason it cannot be read, or that it is bigger than `max`.
+    pub fn read_sealed(&self, name: &str, max: u64) -> Result<Vec<u8>, SpoolError> {
+        let (file, stat) = self.dir.open_read(&sealed_file(name))?;
+        if stat.size > max {
+            return Err(SpoolError::TooLarge);
+        }
+        read_whole(file, max)
+    }
+
+    /// The bytes of the ack of `name`, `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// The reason it cannot be read.
+    pub fn read_ack(&self, name: &str) -> Result<Option<Vec<u8>>, SpoolError> {
+        match self.dir.open_read(&ack_file(name)).map_err(SpoolError::from) {
+            Ok((file, _)) => read_whole(file, MAX_RECORD_BYTES as u64).map(Some),
+            Err(SpoolError::Missing) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// The code of the note next to `name`, when there is one.
     #[must_use]
     pub fn note_code(&self, name: &str) -> Option<String> {
-        let file = open_file(&self.dir.join(err_file(name))).ok()?;
-        let mut bytes = Vec::new();
-        file.take(MAX_RECORD_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
+        let (file, _) = self.dir.open_read(&err_file(name)).ok()?;
+        let bytes = read_whole(file, MAX_RECORD_BYTES as u64).ok()?;
         ErrNote::parse(&bytes).ok().map(|note| note.code)
     }
 
-    /// The names that have an ack, oldest listing order not promised.
+    /// Removes the sealed file, the ack and the note of `name`; what is not there is fine.
+    pub fn remove_all(&self, name: &str) {
+        for file in [sealed_file(name), ack_file(name), err_file(name)] {
+            self.remove(&file);
+        }
+    }
+
+    /// Removes the ack of `name` (so the sync side uploads and checks it again).
+    pub fn remove_ack(&self, name: &str) {
+        self.remove(&ack_file(name));
+    }
+
+    /// Removes the note of `name`.
+    pub fn remove_note(&self, name: &str) {
+        self.remove(&err_file(name));
+    }
+
+    /// The names that have an ack, in the order of the names. Something else than a file that has the name of an ack counts:
+    /// the deliver side cannot read it, removes it, and the sync side writes a new one.
     #[must_use]
     pub fn acked_names(&self) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        let mut names = Vec::new();
-        for entry in entries.flatten().take(MAX_ENTRIES) {
-            let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else {
-                continue;
-            };
-            if let Some(stem) = file_name.strip_suffix(".ack") {
-                if azlin_drop::handover::valid_name(stem) {
-                    names.push(stem.to_string());
-                }
-            }
-        }
+        let mut names: Vec<String> = self
+            .names()
+            .0
+            .iter()
+            .filter_map(|file| file.strip_suffix(".ack"))
+            .filter(|name| valid_name(name))
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The names of the sealed files that have no ack, in the order of the names.
+    #[must_use]
+    pub fn waiting(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .names()
+            .0
+            .iter()
+            .filter_map(|file| name_of_sealed(file))
+            .filter(|name| self.dir.lstat(&ack_file(name)).is_err())
+            .map(str::to_string)
+            .collect();
         names.sort();
         names
     }
@@ -225,37 +325,23 @@ impl Spool {
     /// How many seconds ago the ack of `name` was written; `None` when there is none.
     #[must_use]
     pub fn ack_age(&self, name: &str, now: u64) -> Option<u64> {
-        let modified = fs::metadata(self.dir.join(ack_file(name)))
-            .ok()?
-            .modified()
-            .ok()?;
-        let at = modified
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs();
-        Some(now.saturating_sub(at))
+        let stat = self.dir.lstat(&ack_file(name)).ok()?;
+        Some(now.saturating_sub(seconds(&stat)))
     }
 
     /// How much the spool holds.
     #[must_use]
     pub fn usage(&self) -> Usage {
-        let mut usage = Usage::default();
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return usage;
+        let (names, capped) = self.names();
+        let mut usage = Usage {
+            capped,
+            ..Usage::default()
         };
-        for (seen, entry) in entries.flatten().enumerate() {
-            if seen >= MAX_ENTRIES {
-                usage.capped = true;
-                break;
-            }
-            let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else {
-                continue;
-            };
-            if name_of_sealed(file_name).is_some() {
+        for file in &names {
+            if name_of_sealed(file).is_some() {
                 usage.files += 1;
-                usage.bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
-            } else if file_name.ends_with(".ack") {
+                usage.bytes += self.dir.lstat(file).map_or(0, |stat| stat.size);
+            } else if file.ends_with(".ack") {
                 usage.acks += 1;
             }
         }
@@ -264,25 +350,12 @@ impl Spool {
 
     /// Removes the temp files that a crash left, when they are older than `older_than` seconds.
     pub fn sweep_temp(&self, now: u64, older_than: u64) {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return;
-        };
-        for entry in entries.flatten().take(MAX_ENTRIES) {
-            let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else {
-                continue;
-            };
-            if !file_name.starts_with(TEMP_PREFIX) {
+        for file in self.names().0 {
+            if !file.starts_with(TEMP_PREFIX) {
                 continue;
             }
-            let modified = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs());
-            if modified.is_some_and(|m| now.saturating_sub(m) > older_than) {
-                let _ = fs::remove_file(entry.path());
+            if self.dir.lstat(&file).is_ok_and(|stat| now.saturating_sub(seconds(&stat)) > older_than) {
+                self.remove(&file);
             }
         }
     }

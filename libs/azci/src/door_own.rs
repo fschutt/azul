@@ -109,7 +109,7 @@ impl Own {
         let files = crate::runner::checkout_files(root).unwrap_or_default();
         let named = files.iter().filter(|file| matches!(file.rsplit('/').next(), Some("package.json" | "Cargo.toml" | "pyproject.toml")) && !file.contains("node_modules/"));
         for file in named.take(MOST_FILES) {
-            let Ok(text) = crate::fsio::read_text_capped(&root.join(file), LARGEST) else { continue };
+            let Some(text) = crate::step_read::text_inside(root, file, LARGEST) else { continue };
             if file.ends_with("package.json") {
                 own.npm.extend(serde_json::from_str::<Value>(&text).ok().and_then(|value| value["name"].as_str().map(str::to_string)));
                 continue;

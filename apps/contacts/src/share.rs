@@ -16,10 +16,7 @@ use azul_appkit::handover::{self, Handed};
 /// it). A headless or scripted run opens nothing and says `true`, as the engine's opener does.
 #[must_use]
 pub(crate) fn open_link(link: &str) -> bool {
-    match azul::url::Url::parse(link).into_result() {
-        Ok(url) => url.open(),
-        Err(_) => false,
-    }
+    azul_appkit::files::open_link(link).is_ok()
 }
 
 /// Whether the platform has a share sheet to offer (asked of the engine whenever the window has a

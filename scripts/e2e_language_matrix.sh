@@ -78,6 +78,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"  # absolute: survives the cd below for --single re-exec
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+. "$REPO_ROOT/libs/azci-tools/fetch.sh"
 cd "$REPO_ROOT" || { echo "FATAL: cannot cd to repo root $REPO_ROOT" >&2; exit 2; }
 
 # -----------------------------------------------------------------------------
@@ -781,7 +782,7 @@ lang_deps_install() {
       _choco_install sbcl=2.6.8
       # Bootstrap quicklisp if needed
       if command -v sbcl >/dev/null 2>&1 && [ ! -f "$HOME/quicklisp/setup.lisp" ]; then
-        curl -sfO --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://beta.quicklisp.org/quicklisp.lisp \
+        fetch https://beta.quicklisp.org/quicklisp.lisp 4a7a5c2aebe0716417047854267397e24a44d0cce096127411e9ce9ccfeb2c17 quicklisp.lisp \
           && sbcl --non-interactive \
                --load quicklisp.lisp \
                --eval '(quicklisp-quickstart:install)' 2>/dev/null || true

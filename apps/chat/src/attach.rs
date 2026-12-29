@@ -49,18 +49,6 @@ pub(crate) fn link_attachment(key: &str, size: u64) -> Attachment {
     Attachment { name, size, link: key.to_string(), ..Attachment::default() }
 }
 
-/// The name a received file is saved under: its last part, without what no file name may hold (the sender chose the name).
-pub(crate) fn save_name(name: &str) -> String {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let clean: String = last.chars().map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
-    let clean = clean.trim().trim_start_matches('.');
-    if clean.is_empty() {
-        String::from("file")
-    } else {
-        clean.to_string()
-    }
-}
-
 #[cfg(test)]
 #[path = "attach_test.rs"]
 mod attach_test;

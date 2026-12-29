@@ -129,28 +129,19 @@ fn the_base_is_given_to_wasmer_as_a_folder_and_the_job_runs_offline() {
 
 #[test]
 fn a_package_of_the_registry_is_not_offline_and_a_file_is() {
-    let named = |package: &str| Spec { packages: vec![package.to_string()], ..Spec::default() };
-    let args = wasmer_args(None, &named("python/python"), Some(&base()));
+    let named = |package: Package| Spec { packages: vec![package], ..Spec::default() };
+    let python = || Package::Registry("python/python".to_string());
+    let args = wasmer_args(None, &named(python()), Some(&base()));
     assert_eq!(flag_values(&args, "--include-webc").len(), 1);
     assert!(!args.iter().any(|a| a == "--offline"));
     // Wasmer takes the newest shell that it finds then, so the job looks at it first
-    assert_eq!(without_base(&args, 2), wasmer_args(None, &named("python/python"), None));
+    assert_eq!(without_base(&args, 2), wasmer_args(None, &named(python()), None));
     assert!(args.last().unwrap().starts_with(tool_use::SHELL_CHECK));
-    for local in ["/store/ready/grep-1.webc", "./grep.webc", "grep.webc", "/some/folder"] {
-        let args = wasmer_args(None, &named(local), Some(&base()));
+    for local in ["/store/ready/grep-1.webc", "/home/me/grep.webc"] {
+        let args = wasmer_args(None, &named(Package::File(local.to_string())), Some(&base()));
         assert!(args.iter().any(|a| a == "--offline"), "{local}");
         assert!(!args.last().unwrap().starts_with(tool_use::SHELL_CHECK), "{local}");
         assert_eq!(flag_values(&args, "--use"), [local]);
-    }
-}
-
-#[test]
-fn what_names_a_package_of_the_registry() {
-    for name in ["python/python", "wasmer/coreutils", "wasmer/bash@1.0.26", "python"] {
-        assert!(registry_name(name), "{name}");
-    }
-    for local in ["", "/abs/x.webc", "./x", "../x", "~/x", "x.webc", "dir/x.webc", "https://example.org/x.webc", "C:\\x"] {
-        assert!(!registry_name(local), "{local}");
     }
 }
 

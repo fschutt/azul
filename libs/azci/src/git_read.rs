@@ -284,24 +284,8 @@ enum Parents {
 impl Reader {
     /// `folder` is a repository with settings that azci wrote; `files` is where its files are.
     pub fn of(folder: &Path, files: Option<&Path>) -> Result<Reader, NotRead> {
-        let mut settings: Vec<gix::bstr::BString> = [
-            // a ref below refs/replace/ shows one commit in the place of another, and this file says which commit comes before which without the commits
-            "core.useReplaceRefs=false".to_string(),
-            "core.commitGraph=false".to_string(),
-            "core.fsmonitor=false".to_string(),
-            format!("gitoxide.objects.allocLimit={LARGEST_OBJECT}"),
-        ]
-        .into_iter()
-        .map(Into::into)
-        .collect();
-        if let Some(files) = files {
-            let mut place = b"core.worktree=".to_vec();
-            place.extend_from_slice(&gix::path::into_bstr(files).map_err(broken("the name of the folder"))?);
-            settings.push(place.into());
-        }
         // the folder was made by azci or judged by `git.rs`, and the owner of the files was looked at there
-        let options = gix::open::Options::isolated().open_path_as_is(true).with_enforced_trust(gix::sec::Trust::Full).config_overrides(settings);
-        let repository = gix::open_opts(folder, options).map_err(|e| {
+        let repository = azlin_foreign_folder::changes::open_ours(folder, files, LARGEST_OBJECT).map_err(|e| {
             let is_other = e.to_string().to_ascii_lowercase().contains("sha256");
             if is_other { NotRead::Sha256 } else { broken("the repository")(e) }
         })?;

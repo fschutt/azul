@@ -473,10 +473,14 @@ pub mod open_files;
 /// A locator is a path, an Android `content://` tree or an iOS bookmarked folder; the failures say what to do next. The behaviour is
 /// `azul-layout`'s.
 pub mod documents;
+/// Loads a library of Windows from the folder of Windows, never from beside the program.
+pub mod system_dll;
 /// Built-in user-agent default stylesheet.
 pub mod ua_css;
 /// Default font/text constants and small geometry helpers for layout.
 pub mod ui_solver;
+/// Hands a link or a file to the browser, the mail program, the phone or the program of the file.
+pub mod opener;
 /// URL POD type (`Url`/`UrlParseError`); parsing gated behind the `url` feature.
 pub mod url;
 /// Video-playback POD types (`VideoConfig`) for hardware-decoded shared textures.

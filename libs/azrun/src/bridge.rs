@@ -421,6 +421,9 @@ impl Link {
 /// The address in place of a visitor's for a request that the proxy makes itself, for a page that everybody gets: one that is reserved for examples
 /// and belongs to nobody. Nothing of any visitor is in such a request.
 pub const RENDERER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
+/// The address that the app sees for a visitor whose own one is not known: `X-Forwarded-For: 0.0.0.0`. With `127.0.0.1` many an app would take a
+/// stranger for the person at this computer, and show him its debug page or let him in without a password.
+pub const UNKNOWN: IpAddr = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
 /// The header that says so to the app ([`crate::phpwire`]). A visitor who sends it does not get through with it.
 pub static EVERYBODY: &str = "X-Azproxy-Everybody";
 

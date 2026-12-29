@@ -6,6 +6,7 @@
 //! The Python tools need python3 with PyYAML (and Python 3.11 for tomllib). Without them a test says
 //! SKIP, unless `AZ_REQUIRE=1`: then it fails, because a gate that passes by not running is no gate.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -105,8 +106,15 @@ fn c34_every_ignored_advisory_is_in_deny_toml_with_its_reason() {
         listed("RUSTSEC-2026-0253"),
         "RUSTSEC-2026-0253 (cargo audit lists it) is not in deny.toml"
     );
-    for id in ["RUSTSEC-2023-0071", "RUSTSEC-2023-0089", "RUSTSEC-2026-0387"] {
-        assert!(!listed(id), "{id} no longer reaches iso's lock: no ignore for it");
+    for id in [
+        "RUSTSEC-2023-0071",
+        "RUSTSEC-2023-0089",
+        "RUSTSEC-2026-0387",
+    ] {
+        assert!(
+            !listed(id),
+            "{id} no longer reaches iso's lock: no ignore for it"
+        );
     }
 }
 
@@ -1043,16 +1051,16 @@ fn g10_a_planned_row_without_a_finding_fails() {
 #[test]
 #[should_panic(expected = "a row of kind planned has no runner")]
 fn g10_a_planned_row_has_no_runner() {
-    ledger_rows(
-        "f.rs\tt1\tplanned\tcargo test\tX-PLAN-1 the sweep has no code\n",
-    );
+    ledger_rows("f.rs\tt1\tplanned\tcargo test\tX-PLAN-1 the sweep has no code\n");
 }
 
 // --- G7: a pin, a golden or a fixture that moves says why (lane rule 13) ---
 
 /// The day the rule starts: commits before it are not asked (`git log --since`), so neither is the
 /// history these folders brought along when they moved into azul. Pin-Change is a trailer of the commit
-/// message: `Pin-Change: <why nothing else moved>`.
+/// message: `Pin-Change: <why nothing else moved>`. The message of a pushed commit stays as it is, so for a
+/// commit without the trailer a later one gives the reason in a line of its own, by the whole hash:
+/// `Pin-Change-Of: <hash> <why nothing else moved>`.
 const PIN_CHANGE_FROM: &str = "2026-12-23T00:00:00+01:00";
 
 /// Whether `path` is a pin, a golden or a fixture: a file a test recomputes or a person blesses.
@@ -1072,29 +1080,91 @@ fn is_pin_file(path: &str) -> bool {
         )
 }
 
-/// The commits of a `git log --format=%x1e%H%x1f%B%x1f --name-only` that touch a pin file and carry
-/// no `Pin-Change: <reason>` line: "<hash>: <file>".
-fn pins_moved_without_a_reason(log: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for commit in log.split('\u{1e}').filter(|c| !c.trim().is_empty()) {
-        let mut parts = commit.splitn(3, '\u{1f}');
-        let (hash, body, files) = (
-            parts.next().unwrap_or("").trim(),
-            parts.next().unwrap_or(""),
-            parts.next().unwrap_or(""),
-        );
-        let says_why = body.lines().any(|l| {
+/// A commit of a `git log --format=%x1e%H%x1f%B%x1f --name-only`: its hash, its message and the files it touched.
+struct LoggedCommit<'a> {
+    hash: &'a str,
+    body: &'a str,
+    files: &'a str,
+}
+
+fn logged_commits(log: &str) -> Vec<LoggedCommit<'_>> {
+    log.split('\u{1e}')
+        .filter(|c| !c.trim().is_empty())
+        .map(|commit| {
+            let mut parts = commit.splitn(3, '\u{1f}');
+            LoggedCommit {
+                hash: parts.next().unwrap_or("").trim(),
+                body: parts.next().unwrap_or(""),
+                files: parts.next().unwrap_or(""),
+            }
+        })
+        .collect()
+}
+
+/// The commits that moved a pin and say no reason ("<hash>: <what moved>"), and the `Pin-Change-Of:` lines that give none.
+/// `log` holds every commit with its files, `schema` those whose diff changes the hash of the schema: a constant in schema.rs,
+/// which no path tells. One `Pin-Change-Of:` line is the reason of one commit: it names a commit of the log by its whole hash
+/// (a short one may fit a second commit later), that commit moved a pin and gave no reason itself, and no two get the same words.
+fn pins_moved_without_a_reason(log: &str, schema: &str) -> Vec<String> {
+    let (log, schema) = (logged_commits(log), logged_commits(schema));
+    let says_why = |body: &str| {
+        body.lines().any(|l| {
             l.strip_prefix("Pin-Change:")
                 .is_some_and(|r| !r.trim().is_empty())
-        });
-        if says_why {
-            continue;
-        }
-        for f in files.lines().map(str::trim).filter(|f| is_pin_file(f)) {
-            out.push(format!("{}: {f}", &hash[..hash.len().min(10)]));
+        })
+    };
+    let mut moved: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for c in log.iter().filter(|c| !says_why(c.body)) {
+        for f in c.files.lines().map(str::trim).filter(|f| is_pin_file(f)) {
+            moved.entry(c.hash).or_default().push(f);
         }
     }
+    for c in schema.iter().filter(|c| !says_why(c.body)) {
+        moved.entry(c.hash).or_default().push("SCHEMA_SHA256");
+    }
+    let mut given: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut out = Vec::new();
+    for c in &log {
+        for line in c.body.lines() {
+            let Some(line) = line.strip_prefix("Pin-Change-Of:").map(str::trim) else {
+                continue;
+            };
+            let (named, why) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            let why = why.trim();
+            let whole = named.len() == 40
+                && named
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            let wrong = if !whole {
+                "is no whole hash of 40 characters"
+            } else if why.is_empty() {
+                "gets no reason"
+            } else if given.contains_key(named) {
+                "is named a second time"
+            } else if given.values().any(|w| *w == why) {
+                "gets the words of another commit"
+            } else if moved.contains_key(named) {
+                given.insert(named, why);
+                continue;
+            } else {
+                match log.iter().find(|o| o.hash == named) {
+                    None => "is not in this log",
+                    Some(o) if says_why(o.body) => "has a Pin-Change: line itself",
+                    Some(_) => "moved no pin",
+                }
+            };
+            out.push(format!("{}: Pin-Change-Of: {named} {wrong}", short(c.hash)));
+        }
+    }
+    for (hash, what) in moved.iter().filter(|(hash, _)| !given.contains_key(*hash)) {
+        out.extend(what.iter().map(|w| format!("{}: {w}", short(hash))));
+    }
     out
+}
+
+/// The first ten characters of a hash, for a message.
+fn short(hash: &str) -> &str {
+    hash.get(..10).unwrap_or(hash)
 }
 
 fn git_out(args: &[&str]) -> Option<String> {
@@ -1107,12 +1177,15 @@ fn git_out(args: &[&str]) -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// A commit as `git log` prints it for the check.
+fn planted_commit(hash: &str, body: &str, files: &[&str]) -> String {
+    format!("\u{1e}{hash}\u{1f}{body}\u{1f}\n\n{}\n", files.join("\n"))
+}
+
 /// G7: the check, on planted logs.
 #[test]
 fn g7_the_pin_change_check_finds_a_pin_moved_without_a_reason() {
-    let log = |hash: &str, body: &str, files: &[&str]| {
-        format!("\u{1e}{hash}\u{1f}{body}\u{1f}\n\n{}\n", files.join("\n"))
-    };
+    let log = planted_commit;
     let planted = [
         log(
             "a111111111111",
@@ -1145,7 +1218,7 @@ fn g7_the_pin_change_check_finds_a_pin_moved_without_a_reason() {
     ]
     .concat();
     assert_eq!(
-        pins_moved_without_a_reason(&planted),
+        pins_moved_without_a_reason(&planted, ""),
         vec![
             "a111111111: iso/tests/s3tests-subset.txt".to_string(),
             "c333333333: iso/crates/azlin-proto/src/tests/raft_golden.txt".to_string(),
@@ -1153,6 +1226,107 @@ fn g7_the_pin_change_check_finds_a_pin_moved_without_a_reason() {
             "e555555555: iso/fixtures/rsa/notify-message.txt".to_string(),
         ],
         "a reason, a reason that is empty, a pin among other files, no pin at all"
+    );
+}
+
+/// G7: a later commit gives the reason of one commit by its whole hash; every other form of that line is red, and the commit stays open.
+#[test]
+fn g7_a_later_commit_gives_the_reason_of_one_commit() {
+    let pin = "iso/tests/s3tests-subset.txt";
+    let [moved, second, no_pin, own, schema, later] =
+        ["a", "b", "c", "d", "e", "f"].map(|c| c.repeat(40));
+    let of_the_schema = planted_commit(
+        &schema,
+        "fix: a column\n",
+        &["iso/crates/azctl/src/ctl/schema.rs"],
+    );
+    let check = |lines: &str| {
+        let log = [
+            planted_commit(
+                &later,
+                &format!("ci: the reasons\n\n{lines}\n"),
+                &["README.md"],
+            ),
+            planted_commit(&moved, "fix: x\n", &[pin]),
+            planted_commit(&second, "fix: y\n\nPin-Change:\n", &[pin]),
+            planted_commit(&no_pin, "fix: z\n", &["src/a.rs"]),
+            planted_commit(
+                &own,
+                "fix: w\n\nPin-Change: the list has one row more\n",
+                &[pin],
+            ),
+            of_the_schema.clone(),
+        ];
+        pins_moved_without_a_reason(&log.concat(), &of_the_schema)
+    };
+    let good = [
+        format!("Pin-Change-Of: {moved} one row more, the others are the same"),
+        format!("Pin-Change-Of: {second} one row less, the others are the same"),
+        format!("Pin-Change-Of: {schema} one column more, no table goes"),
+    ];
+    assert_eq!(check(&good.join("\n")), Vec::<String>::new());
+    let open = [
+        format!("aaaaaaaaaa: {pin}"),
+        format!("bbbbbbbbbb: {pin}"),
+        "eeeeeeeeee: SCHEMA_SHA256".to_string(),
+    ];
+    assert_eq!(check(""), open);
+    // a line that is not good leaves every commit open that no good line names
+    for (line, says) in [
+        (
+            format!("Pin-Change-Of: {} one row more", &moved[..12]),
+            "is no whole hash of 40 characters",
+        ),
+        (
+            format!("Pin-Change-Of: {} one row more", moved.to_uppercase()),
+            "is no whole hash of 40 characters",
+        ),
+        (
+            "Pin-Change-Of:".to_string(),
+            "is no whole hash of 40 characters",
+        ),
+        (format!("Pin-Change-Of: {moved}"), "gets no reason"),
+        (format!("Pin-Change-Of: {moved}   "), "gets no reason"),
+        (
+            format!("Pin-Change-Of: {} one row more", "9".repeat(40)),
+            "is not in this log",
+        ),
+        (
+            format!("Pin-Change-Of: {no_pin} one row more"),
+            "moved no pin",
+        ),
+        (
+            format!("Pin-Change-Of: {own} one row more"),
+            "has a Pin-Change: line itself",
+        ),
+    ] {
+        let found = check(&line);
+        assert!(
+            found[0].starts_with("ffffffffff: Pin-Change-Of: ") && found[0].ends_with(says),
+            "{line}: {found:?}"
+        );
+        assert_eq!(found[1..], open, "{line}");
+    }
+    let twice = check(&format!(
+        "{}\nPin-Change-Of: {moved} other words",
+        good.join("\n")
+    ));
+    assert_eq!(
+        twice,
+        [format!(
+            "ffffffffff: Pin-Change-Of: {moved} is named a second time"
+        )]
+    );
+    let shared = check(&format!(
+        "{}\nPin-Change-Of: {second} one row more, the others are the same\n{}",
+        good[0], good[2]
+    ));
+    assert_eq!(
+        shared,
+        [
+            format!("ffffffffff: Pin-Change-Of: {second} gets the words of another commit"),
+            open[1].clone()
+        ]
     );
 }
 
@@ -1193,54 +1367,34 @@ fn x_delta_testfix_9_every_exemption_of_the_ci_gates_names_its_register_id() {
     }
 }
 
-/// G7: since PIN_CHANGE_FROM no commit of this checkout moved a pin, golden or fixture without a
-/// `Pin-Change:` trailer, nor changed the schema's pinned hash (`SCHEMA_SHA256`) without one
+/// G7: since PIN_CHANGE_FROM no commit of this checkout moved a pin, golden or fixture, or the schema's
+/// pinned hash (`SCHEMA_SHA256`), without a `Pin-Change:` trailer or a `Pin-Change-Of:` line of a later commit
 /// (In a shallow clone the log is what the clone has; where there is
 /// no git it says SKIP.)
 #[test]
 fn g7_no_commit_moved_a_pin_without_a_reason() {
     let since = format!("--since={PIN_CHANGE_FROM}");
-    let Some(log) = git_out(&[
-        "log",
-        "--no-merges",
-        &since,
-        "--format=%x1e%H%x1f%B%x1f",
-        "--name-only",
-    ]) else {
+    let log = |what: &[&str]| {
+        let args: [&str; 4] = ["log", "--no-merges", &since, "--format=%x1e%H%x1f%B%x1f"];
+        git_out(&[&args[..], what].concat())
+    };
+    let Some(commits) = log(&["--name-only"]) else {
         eprintln!("SKIP: no git history to read");
         return;
     };
-    let bad = pins_moved_without_a_reason(&log);
-    assert!(
-        bad.is_empty(),
-        "commits that moved a pin, golden or fixture without a `Pin-Change: <why nothing else moved>` trailer: {bad:#?}"
-    );
     // the schema's hash is a constant in schema.rs: found by what the diff changes, not by the path
-    let schema = git_out(&[
-        "log",
-        "--no-merges",
-        &since,
+    let schema = log(&[
         "-G",
         "const SCHEMA_SHA256",
-        "--format=%x1e%H%x1f%B%x1f",
         "--",
         "iso/crates/azctl/src/ctl/schema.rs",
     ])
-    .unwrap_or_default();
-    let moved: Vec<String> = schema
-        .split('\u{1e}')
-        .filter(|c| !c.trim().is_empty())
-        .filter(|c| {
-            !c.lines().any(|l| {
-                l.strip_prefix("Pin-Change:")
-                    .is_some_and(|r| !r.trim().is_empty())
-            })
-        })
-        .map(|c| c.split('\u{1f}').next().unwrap_or("").trim().to_string())
-        .collect();
+    .expect("git read the log a moment ago");
+    let bad = pins_moved_without_a_reason(&commits, &schema);
     assert!(
-        moved.is_empty(),
-        "commits that changed SCHEMA_SHA256 without a `Pin-Change:` trailer: {moved:?}"
+        bad.is_empty(),
+        "a commit that moves a pin, golden or fixture says in its message why nothing else moved: `Pin-Change: <why>`. For one that is \
+         pushed without that line, a later commit says it: `Pin-Change-Of: <its whole hash> <why>`, one line for each commit. Open: {bad:#?}"
     );
 }
 

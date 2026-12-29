@@ -737,7 +737,7 @@ fn confirm_payment(s: &mut DriveState, drive_id: &str) {
     let Some(page) = page_to_open(s.renewals.get(drive_id)).map(str::to_string) else {
         return;
     };
-    match azul_appkit::files::open_external(&page) {
+    match azul_appkit::files::open_link(&page) {
         Ok(()) => {
             println!("AZDRIVE_PAYMENT_CONFIRM_OPENED {drive_id}");
             // the next resume asks at once: the payer is probably back from the page

@@ -58,6 +58,14 @@ pub mod display;
 /// The screen eyedropper (`CallbackInfo::pick_screen_color`).
 pub mod eyedropper;
 
+/// Loads a library of Windows, for example `dxgi.dll`, from the folder of Windows ([`azul_core::system_dll`]).
+#[cfg(target_os = "windows")]
+pub(crate) fn system_library(name: &str) -> Result<libloading::Library, azul_core::system_dll::NotLoaded> {
+    let module = azul_core::system_dll::load(name)?;
+    // SAFETY: a module that was loaded a line above; the library takes it over and gives it back when it is dropped.
+    Ok(unsafe { libloading::os::windows::Library::from_raw(module.as_ptr() as isize) }.into())
+}
+
 /// Loads the first available shared library from `names`, returning `None` under Miri.
 ///
 /// Centralizes optional backend `dlopen` calls (ALSA, v4l2, EGL/GLES, PipeWire, Vulkan,
@@ -78,9 +86,13 @@ pub(crate) fn open_first_lib(names: &[&str]) -> Option<libloading::Library> {
     }
     #[cfg(not(miri))]
     {
-        let mut last_err: Option<libloading::Error> = None;
+        #[cfg(target_os = "windows")]
+        let (open, mut last_err) = (|name: &&str| system_library(name), None);
+        #[cfg(not(target_os = "windows"))]
+        // SAFETY: the libraries that azul asks for run no code of their own when they are loaded.
+        let (open, mut last_err) = (|name: &&str| unsafe { libloading::Library::new(*name) }, None);
         for n in names {
-            match unsafe { libloading::Library::new(n) } {
+            match open(n) {
                 Ok(lib) => return Some(lib),
                 Err(e) => last_err = Some(e),
             }

@@ -136,6 +136,7 @@ mod app_state_test;
 mod private_state_test;
 // The shared config, in a crate of its own so that libazul can contain the storage engine
 // (see azlin-appkit-config's description). The modules keep their paths here.
+pub use azul_storage::file_name::FileName;
 pub use azul_appkit_config::{anchors, args, azlin_config, data, phrase};
 pub mod arrive;
 pub mod client_health;
@@ -264,6 +265,8 @@ pub mod pieces;
 pub mod ribbon;
 #[cfg(feature = "azul")]
 pub mod text_ribbon;
+#[cfg(feature = "azul")]
+pub mod picked;
 #[cfg(feature = "azul")]
 pub mod share;
 #[cfg(feature = "azul")]

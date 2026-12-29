@@ -6,6 +6,7 @@
 # PARTS (default "compute sys startup profile"). ROUNDS (3), REPS (4). BUDGET_MIN (105): sections stop starting work after that.
 # Programs: progs/kernels.c, progs/sys.c, progs/hello.c, built with clang and gcc natively (-O2) and with wasixcc (-O2), same flags, -ffp-contract=off.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/common.sh"
 wp_setup bench
@@ -22,7 +23,7 @@ wp_engine "$STORE_RUN" "$T/store" && ENGINE_STORE="$WP_ENGINE_FILE" || { echo "R
 export ENGINE_STORE
 if [ -n "${PERF_RUN:-}" ] && wp_engine "$PERF_RUN" "$T/perfeng"; then export ENGINE_PERF="$WP_ENGINE_FILE"; else echo "RESULT | engine | perf engine missing: LLVM and the knobs are not measured"; fi
 # the stock release of Wasmer 7.6.0 (no patch), for the starts
-wp_get "$T/dl/wasmer-stock.tar.gz" "$(bash "$TB/libs/azci-tools/pins.sh" wasmer-url)" && mkdir -p "$T/stock" && tar -xzf "$T/dl/wasmer-stock.tar.gz" -C "$T/stock" && export ENGINE_STOCK="$T/stock/bin/wasmer"
+get "$T/dl/wasmer-stock.tar.gz" "$(bash "$TB/libs/azci-tools/pins.sh" wasmer-url)" && mkdir -p "$T/stock" && tar -xzf "$T/dl/wasmer-stock.tar.gz" -C "$T/stock" && export ENGINE_STOCK="$T/stock/bin/wasmer"
 [ -x "${ENGINE_STOCK:-/nonexistent}" ] && echo "RESULT | engine | stock release | $("$ENGINE_STOCK" --version) | sha256 $(sha256sum "$ENGINE_STOCK" | cut -c1-16) | compilers: $("$ENGINE_STOCK" compilers 2>&1 | tr '\n' ' ' | cut -c1-100)"
 unset GH_TOKEN GITHUB_TOKEN
 
@@ -91,7 +92,7 @@ if part startup; then
   read -r PU PS < <(python3 -I -c 'import json,sys
 for t in json.load(open(sys.argv[1]+"/libs/azci-tools/tools.json"))["tools"]:
     if t["name"]=="python" and t.get("url"): print(t["url"], t["sha256"])' "$TB")
-  if [ -n "${PU:-}" ] && wp_get "$T/dl/python.webc" "$PU" && [ "$(sha256sum "$T/dl/python.webc" | cut -d' ' -f1)" = "$PS" ]; then export PYTHON_WEBC="$T/dl/python.webc"; fi
+  if [ -n "${PU:-}" ] && get "$T/dl/python.webc" "$PU" && [ "$(sha256sum "$T/dl/python.webc" | cut -d' ' -f1)" = "$PS" ]; then export PYTHON_WEBC="$T/dl/python.webc"; fi
   python3 -I "$HERE/bench.py" startup 2>&1 | tee "$OUTD/startup.txt"
   echo "RESULT | step time | startup done | $((SECONDS - START)) s"
 fi

@@ -2,7 +2,7 @@
 //! them into the folder of the site. A file that is there already is left as it is, so a call that was cut off goes on where it stopped: the
 //! file that proves a part is written last.
 
-use std::{fs, io::Write, path::Path};
+use std::{io::Write, path::Path};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::{
@@ -11,7 +11,10 @@ use azlin_sdt::{
 };
 use azul_storage::{CallLimits, HttpCall, Method, Transport};
 
-use crate::cli::say;
+use crate::{
+    cli::say,
+    repofolder::{Readers, RepoFolder},
+};
 
 /// Gets the bytes of a part and checks them.
 fn fetch(transport: &dyn Transport, part: &Part, language: &str) -> Result<Vec<u8>, Failure> {
@@ -31,24 +34,19 @@ fn fetch(transport: &dyn Transport, part: &Part, language: &str) -> Result<Vec<u
 }
 
 /// Writes a file that is not there: whole, or not at all. Whether it was written.
-fn put(path: &Path, bytes: &[u8]) -> Result<bool, SdtError> {
-    let failed = |error: std::io::Error| SdtError::io(format!("{}: {error}", path.display()));
-    if fs::symlink_metadata(path).is_ok() {
+fn put(site: &RepoFolder, path: &str, bytes: &[u8]) -> Result<bool, Failure> {
+    if site.kind(path)?.is_some() {
         return Ok(false);
     }
-    let parent = path.parent().ok_or_else(|| SdtError::io("a file without a folder"))?;
-    fs::create_dir_all(parent).map_err(failed)?;
-    let part = parent.join(format!(".azl-part-{}", std::process::id()));
-    fs::write(&part, bytes).map_err(failed)?;
-    fs::rename(&part, path).map_err(failed)?;
-    Ok(true)
+    // the write gives the file its name when it is whole, so a call that is cut off leaves none that the next one would keep
+    site.write(path, bytes, Readers::Everybody).map(|()| true)
 }
 
-/// Unpacks `bytes` into the folder `dir` of the site. How many files were written.
-fn unpack(part: &Part, language: &str, bytes: &[u8], dir: &Path) -> Result<usize, SdtError> {
+/// Unpacks `bytes` into the folder of the site. How many files were written.
+fn unpack(part: &Part, language: &str, bytes: &[u8], site: &RepoFolder) -> Result<usize, SdtError> {
     let mut count = 0;
     parts::unpack(part, language, bytes, &mut |path, body| {
-        count += usize::from(put(&dir.join(path), body)?);
+        count += usize::from(put(site, path, body).map_err(|failure| SdtError::io(failure.message))?);
         Ok(())
     })?;
     Ok(count)
@@ -62,15 +60,16 @@ fn unpack(part: &Part, language: &str, bytes: &[u8], dir: &Path) -> Result<usize
 /// one that is known, an IO failure (74).
 pub fn get(transport: &dyn Transport, name: &str, dir: &Path, language: &str, small: bool, out: &mut dyn Write) -> Result<(), Failure> {
     let list = parts::of(name, language, small).ok_or_else(|| Failure::usage(format!("template init: the template {name} is whole, so --download has nothing to get")))?;
+    let site = RepoFolder::open(dir)?;
     for part in list {
         let what = parts::fill(part.what, language);
-        if fs::symlink_metadata(dir.join(parts::fill(part.proof, language))).is_ok() {
+        if site.kind(&parts::fill(part.proof, language))?.is_some() {
             say(out, &format!("kept {what} (it is there already)\n"))?;
             continue;
         }
         say(out, &format!("gets {what} from {}\n", parts::fill(part.url, language)))?;
         let bytes = fetch(transport, part, language)?;
-        let count = unpack(part, language, &bytes, dir).map_err(|error| crate::packager::failure_of(&what, &error))?;
+        let count = unpack(part, language, &bytes, &site).map_err(|error| crate::packager::failure_of(&what, &error))?;
         say(out, &format!("wrote {what}: {count} files\n"))?;
     }
     Ok(())

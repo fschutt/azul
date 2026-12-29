@@ -15,9 +15,9 @@ is the Ed25519 seed (32 bytes), then the ML-DSA-87 seed (32 bytes).
 
 The Android signing key has no parts of its own: `backup-android` writes it into one encrypted file that two parts open. The file is
 sealed under the SECOND secret of the parts, the random coefficients of the split: (y1+y2)/(x1+x2) for each byte. Two parts give it, and
-so does one part with the release key. It is not derived from the release key itself, for two reasons. Every program of the owner's
-account can read the release key from the keychain without a question, while macOS asks for the Android key each time; next to a file
-under a derived key that question would be worth nothing. And whoever steals the release key could open every copy of the file ever made, also
+so does one part with the release key. It is not derived from the release key itself, for two reasons. An item of the release key that was
+made before 29 December 2026 may be one that every program of the owner's account gets without a question, while macOS asks for the Android
+key each time; next to a file under a derived key that question would be worth nothing. And whoever steals the release key could open every copy of the file ever made, also
 after a change of the release key. The second secret lies in no keychain. The price: new parts need a new file, and an old file stays open
 to whoever has two old parts, or one old part and the release key. So every copy of an old file is destroyed with the old parts.
 The file is text, each line ends with one line feed. The last line is the word `sealed`, a space and the box of azlin_keybox
@@ -940,8 +940,10 @@ def keychain_get(name):
 
 
 def keychain_add(name, value):
-    """A new item; an item that is there stays as it is. The value goes in on the standard input: the arguments of a program are public."""
-    run([SECURITY, "-i"], b'add-generic-password -a "%s" -s "%s" -w "%s"\n' % (ACCOUNT.encode("ascii"), name.encode("ascii"), value), timeout=300)
+    """A new item; an item that is there stays as it is. `-T ""`: it trusts no program, so macOS asks for the login password each time it is read.
+    Without that word it trusts `security`, which made it, and any program of this account can start `security` and get the key without a question.
+    The value goes in on the standard input: the arguments of a program are public."""
+    run([SECURITY, "-i"], b'add-generic-password -a "%s" -s "%s" -T "" -w "%s"\n' % (ACCOUNT.encode("ascii"), name.encode("ascii"), value), timeout=300)
 
 
 def keychain_add_android(text):
@@ -1488,7 +1490,7 @@ def give_part(screen, part, date, given, address):
 
 # --- the commands -----------------------------------------------------------------------------------------------------
 
-KEYCHAIN_QUESTION = "If macOS asks for the password of the keychain: it is your login password of this Mac."
+KEYCHAIN_QUESTION = "macOS may ask for the password of the keychain, once for each entry: it is your login password of this Mac. Choose Allow, not Always Allow."
 ANDROID_QUESTION = "macOS asks for the Android key now: enter the login password of this Mac and click Allow, never Always Allow."
 
 

@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::text::visible_line;
+
 /// The caps of one walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WalkLimits {
@@ -94,7 +96,7 @@ pub fn walk(root: &Path, limits: WalkLimits) -> io::Result<Tree> {
         for item in fs::read_dir(&dir)? {
             let item = item?;
             let Ok(name) = item.file_name().into_string() else {
-                tree.skipped.push((format!("{prefix}{}", item.file_name().to_string_lossy()), "a name that is not UTF-8"));
+                tree.skipped.push((visible_line(&format!("{prefix}{}", item.file_name().to_string_lossy())), "a name that is not UTF-8"));
                 continue;
             };
             let kind = item.file_type()?;
@@ -105,6 +107,11 @@ pub fn walk(root: &Path, limits: WalkLimits) -> io::Result<Tree> {
         let mut dirs = Vec::new();
         for (name, kind, size) in names {
             let path = format!("{prefix}{name}");
+            // No page has such a name, and it would come out on a terminal or in a list as something else.
+            if name.contains(char::is_control) {
+                tree.skipped.push((visible_line(&path), "a control character in the name"));
+                continue;
+            }
             if kind.is_symlink() {
                 tree.skipped.push((path, "a link (never followed)"));
             } else if kind.is_dir() {

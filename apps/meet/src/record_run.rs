@@ -222,8 +222,7 @@ pub(crate) extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Up
             return Update::DoNothing;
         }
     }
-    let link = azul_appkit::files::file_url(&path);
-    if azul::url::Url::parse(link.as_str()).into_result().is_ok_and(|url| url.open()) {
+    if azul_appkit::files::open_file(&path).is_ok() {
         return Update::DoNothing;
     }
     if let Some(mut s) = app.downcast_mut::<MeetState>() {

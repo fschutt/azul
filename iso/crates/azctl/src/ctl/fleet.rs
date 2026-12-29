@@ -874,11 +874,9 @@ pub fn flash(
     let mut copy_image = tools::command(Program::Scp, copy)?;
     let mut copy_toml = tools::command(Program::Scp, copy)?;
     let mut provision = tools::command(Program::Ssh, run)?;
-    let known = std::env::temp_dir().join(format!(
-        "azlin-rescue-{ip}-{}.known_hosts",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&known);
+    // a new folder with a random name, removed when this function returns: another user of the computer cannot put a list of hosts there
+    let folder = tempfile::Builder::new().prefix("azlin-rescue-").tempdir()?;
+    let known = folder.path().join("known_hosts");
     let pinned = !host_keys.is_empty();
     if pinned {
         std::fs::write(&known, known_hosts_text(ip, host_keys))?;
@@ -925,13 +923,7 @@ pub fn flash(
             .lines()
             .filter_map(|l| l.split_once(' ').map(|(_, key)| key.to_string()))
             .collect();
-        let confirmed = match super::rescue::check(server, &seen, answer) {
-            Ok(keys) => keys,
-            Err(why) => {
-                let _ = std::fs::remove_file(&known);
-                return Err(why);
-            }
-        };
+        let confirmed = super::rescue::check(server, &seen, answer)?;
         // from here on ssh takes the confirmed key and no other one
         std::fs::write(&known, known_hosts_text(ip, &confirmed))?;
         opts = ssh_opts(true);
@@ -961,7 +953,6 @@ pub fn flash(
         echo: true,
     };
     let ran = tools::run_fed(&mut provision, Program::Ssh, run, PROVISION, feed);
-    let _ = std::fs::remove_file(&known);
     let done = ran?.finished(Program::Ssh, "(the provisioning script)", PROVISION)?;
     anyhow::ensure!(done.status.success(), "provisioning script failed{why}");
     // the script ended with the restart into the new image

@@ -11,6 +11,11 @@
 //!    caller says so ([`Options::isp_database`]: a setting that is off until the owner decides, because the
 //!    request tells that service which domain a person is adding).
 //!
+//! DNS is answered by whoever runs the network. Example: in a café, `_imaps._tcp.example.org` names `imap.evil.example`, and that server has a valid
+//! certificate for its own name. A host that only an SRV record names and that lies outside of the domain of the address is therefore noted in
+//! [`Found::only_dns`], and the password goes there after the person said yes ([`account::AccountForm::hosts_to_ask`]; RFC 6186 section 6 asks for
+//! this). A host below the domain needs no question: it has to show a certificate for that name.
+//!
 //! Everything an answer says is untrusted: a host name is checked, a port is a number, a server that would
 //! take the password unencrypted is no answer, and the document's size is capped by the transport. The
 //! fetches and the lookups are blocking: call from a worker thread. No azul types.
@@ -57,6 +62,8 @@ pub struct Found {
     pub pop3: Option<(Server, Security)>,
     /// The domain speaks JMAP: the session URL, or empty for `https://<domain>/.well-known/jmap`.
     pub jmap: Option<String>,
+    /// The hosts among these servers that lie outside of the domain and that only DNS names.
+    pub only_dns: Vec<String>,
 }
 
 impl Found {
@@ -121,6 +128,22 @@ pub fn is_host_name(host: &str) -> bool {
 fn domain_of(email: &str) -> Option<String> {
     let domain = account::email_domain(email)?;
     is_host_name(&domain).then_some(domain)
+}
+
+/// Whether `host` is the domain itself or a name below it.
+fn is_of_domain(host: &str, domain: &str) -> bool {
+    host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+/// Those of `hosts` that lie outside of `domain`, each one once.
+fn outside_of<'a>(domain: &str, hosts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut outside: Vec<String> = Vec::new();
+    for host in hosts {
+        if !host.is_empty() && !is_of_domain(host, domain) && !outside.iter().any(|known| known == host) {
+            outside.push(host.to_string());
+        }
+    }
+    outside
 }
 
 fn percent(text: &str) -> String {
@@ -277,6 +300,8 @@ pub fn parse_config(xml: &str, email: &str, source: Source) -> Option<Found> {
         source,
         pop3: pop3.map(|(server, security, _)| (server, security)),
         jmap: None,
+        // the document came over https from the domain itself, or from the database that the person allowed
+        only_dns: Vec::new(),
     })
 }
 
@@ -286,7 +311,7 @@ fn best(mut records: Vec<Srv>) -> Option<Server> {
     records.retain(|r| r.port > 0 && is_host_name(&r.target));
     records.sort_by_key(|r| (r.priority, std::cmp::Reverse(r.weight)));
     records.into_iter().next().map(|r| Server {
-        host: r.target,
+        host: r.target.to_ascii_lowercase(),
         port: r.port,
     })
 }
@@ -307,10 +332,14 @@ pub fn discover_with(
     } else {
         jmap_session(&domain, probe, srv)
     };
+    // an address of the session comes from an SRV record; the domain's own well-known address is the empty text
+    let jmap_host = jmap.as_deref().and_then(account::host_of_url);
+    let jmap_outside = outside_of(&domain, jmap_host.as_deref());
     let with_jmap = |found: Option<Found>| {
         found.map(|mut found| {
             if jmap.is_some() {
                 found.jmap = jmap.clone();
+                found.only_dns.extend(jmap_outside.iter().cloned());
             }
             found
         })
@@ -333,6 +362,7 @@ pub fn discover_with(
                 source: Source::Jmap,
                 pop3: None,
                 jmap: Some(session),
+                only_dns: jmap_outside.clone(),
             });
         }
     }
@@ -396,6 +426,8 @@ fn discover_servers(
             .or_else(|| best(srv(&format!("_submission._tcp.{domain}"))))
             .or_else(|| account::guess_servers(email).map(|(_, smtp)| smtp))?;
         let imap_security = if imaps.is_some() { Security::Tls } else { Security::StartTls };
+        let named = [imap.as_ref(), pop3.as_ref().map(|(server, _)| server), Some(&smtp)];
+        let only_dns = outside_of(domain, named.into_iter().flatten().map(|server| server.host.as_str()));
         return Some(Found {
             imap: imap.unwrap_or(Server {
                 host: String::new(),
@@ -407,6 +439,7 @@ fn discover_servers(
             source: Source::Srv,
             pop3,
             jmap: None,
+            only_dns,
         });
     }
     if let Some(provider) = account::provider_for(email) {
@@ -432,6 +465,7 @@ fn discover_servers(
                 )
             }),
             jmap: provider.jmap_session.map(|_| String::new()),
+            only_dns: Vec::new(),
         });
     }
     if options.isp_database {

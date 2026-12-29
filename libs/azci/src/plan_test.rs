@@ -1005,11 +1005,11 @@ fn only_the_steps_that_compile_take_the_speed_ratio_longer() {
         run: git status
       - name: Build
         run: cargo build -p azul-css
-      - run: cargo check -p azul-css
+      - run: cargo check --target wasm32-wasip1 -p azul-css
       - name: Tests of the shell
         run: echo test
 ";
-    let costs = "[seconds]\n\"mixed\" = 1000\n[steps.\"mixed\"]\n\"Checkout\" = 100\n\"Build\" = 600\n\"Run cargo check -p azul-css\" = 200\n\"Tests of the shell\" = 100\n";
+    let costs = "[seconds]\n\"mixed\" = 1000\n[steps.\"mixed\"]\n\"Checkout\" = 100\n\"Build\" = 600\n\"Run cargo check --target wasm32-wasip1 -p azul-css\" = 200\n\"Tests of the shell\" = 100\n";
     let plan = plan_with(flow, costs, LANE_NETWORK, Some(lanes()));
     assert_eq!(plan.jobs[0].compile_s, Some(800));
     // 200 s of shell as measured, and 800 s of compile times 3.4
@@ -1021,7 +1021,7 @@ fn only_the_steps_that_compile_take_the_speed_ratio_longer() {
     let all = lanes().with_cache(Some(1.0)).unwrap();
     assert_eq!(run_of(&plan_with(flow, costs, LANE_NETWORK, Some(all)), "mixed"), 200);
     // a compiling step that the cost model does not know by name makes the whole job count
-    let without = costs.replace("\"Run cargo check -p azul-css\" = 200\n", "");
+    let without = costs.replace("\"Run cargo check --target wasm32-wasip1 -p azul-css\" = 200\n", "");
     let plan = plan_with(flow, &without, LANE_NETWORK, Some(lanes()));
     assert_eq!(plan.jobs[0].compile_s, None);
     assert_eq!(plan.compile_unknown(), 1);
@@ -1367,12 +1367,13 @@ jobs:
       - run: cargo build
 ";
 
-/// The plan of `DISPATCH_FLOW` with the arguments of `azci plan` after the file name.
+/// The plan of `DISPATCH_FLOW` with the arguments of `azci plan` after the file name. The file is in a checkout of its own: the `Cargo.lock` of this
+/// repository has packages from git, so here each cargo command would go to a native node.
 fn plan_of_file(extra: &[&str]) -> Result<Plan, String> {
     let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
     let folder = Scratch::new(checkout().join(format!("target/azci-plan-event-{}-{thread}", std::process::id())));
-    fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("f.yml");
+    let file = folder.join(".github/workflows/f.yml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, DISPATCH_FLOW).unwrap();
     let mut args = vec![file.display().to_string()];
     args.extend(extra.iter().map(|s| s.to_string()));

@@ -8,6 +8,7 @@ import argparse
 import contextlib
 import io
 import copy
+import hashlib
 import json
 import os
 import pathlib
@@ -20,6 +21,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+import zipfile
 from unittest import mock
 from xml.etree import ElementTree
 
@@ -35,6 +37,7 @@ import demo_icon  # noqa: E402
 import demo_publish  # noqa: E402
 import demo_status_now  # noqa: E402
 import icon_fixture  # noqa: E402
+import release_sign  # noqa: E402
 sys.path.insert(0, str(HERE / "ci"))
 import azbuilder_proof  # noqa: E402
 import png_compare  # noqa: E402
@@ -43,6 +46,25 @@ import smoke_verdict  # noqa: E402
 import ui_find  # noqa: E402
 
 _NO_SDK = mock.patch.dict(os.environ, {"ANDROID_HOME": "", "ANDROID_SDK_ROOT": ""})
+RELEASE_CERTIFICATE = b"the certificate of the release key"
+
+
+def plain_apk(name):
+    """A small APK without a signature."""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr(zipfile.ZipInfo("AndroidManifest.xml"), name)
+    return data.getvalue()
+
+
+def signed_apk(name, certificate=RELEASE_CERTIFICATE):
+    """A small APK that names `certificate` as its signer. The signature is made up: only a phone looks at that."""
+    return release_sign.signed(plain_apk(name), certificate, b"public key", lambda text: b"signature")
+
+
+def build_of(name):
+    """What a run staged under this name."""
+    return signed_apk(name) if name.endswith(".apk") else b"binary of " + name.encode()
 
 
 def setUpModule():
@@ -51,13 +73,19 @@ def setUpModule():
     # an SDK, so none sees one, wherever it is run.
     _NO_SDK.start()
     # the pictures of the apps: made up, the preflight host draws no SVG
-    global _ICONS, _ICONS_VAR
+    global _ICONS, _ICONS_VAR, _PIN
     _ICONS = tempfile.TemporaryDirectory()
+    # the release key of these tests
+    pin = pathlib.Path(_ICONS.name, "release_cert.sha256")
+    pin.write_text(hashlib.sha256(RELEASE_CERTIFICATE).hexdigest() + "\n")
+    _PIN = mock.patch.object(release_sign, "PIN", pin)
+    _PIN.start()
     _ICONS_VAR = mock.patch.dict(os.environ, {"AZ_APP_ICONS": icon_fixture.write(_ICONS.name)})
     _ICONS_VAR.start()
 
 
 def tearDownModule():
+    _PIN.stop()
     _ICONS_VAR.stop()
     _ICONS.cleanup()
     _NO_SDK.stop()
@@ -421,9 +449,9 @@ class E2eVariantTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             (root / "demoe2e-android-x86_64").mkdir()
-            (root / "demoe2e-android-x86_64" / "AzWidgets-e2e-android-x86_64.apk").write_bytes(b"an apk with the debug server")
+            (root / "demoe2e-android-x86_64" / "AzWidgets-e2e-android-x86_64.apk").write_bytes(signed_apk("an apk with the debug server"))
             (root / "demoapps-android-x86_64").mkdir()
-            (root / "demoapps-android-x86_64" / "AzWidgets-android-x86_64.apk").write_bytes(b"the shipped apk")
+            (root / "demoapps-android-x86_64" / "AzWidgets-android-x86_64.apk").write_bytes(signed_apk("the shipped apk"))
             listing = demo_publish.assemble(root, root / "release", "0.2.0", "abc")
         self.assertEqual([x["name"] for x in listing], ["AzWidgets-android-x86_64.apk"])
         for app in self.m["app"]:
@@ -1433,9 +1461,25 @@ class BuildTest(unittest.TestCase):
         cmd = demo_build.desktop_command(app, "", ["f"], app_bundle.windows_link_args("C:/w/AzX.res"))
         self.assertEqual(cmd[:3], ["cargo", "rustc", "--release"])
         behind = cmd[cmd.index("--") + 1:]
-        self.assertEqual(behind, ["-C", "link-arg=/SUBSYSTEM:WINDOWS", "-C", "link-arg=/ENTRY:mainCRTStartup", "-C", "link-arg=C:/w/AzX.res"])
+        self.assertEqual(behind, ["-C", "link-arg=/SUBSYSTEM:WINDOWS", "-C", "link-arg=/ENTRY:mainCRTStartup", "-C",
+                                  "link-arg=/DEPENDENTLOADFLAG:0x800", "-C", "link-arg=C:/w/AzX.res"])
         self.assertEqual(demo_build.desktop_command(app, "t", [])[:2], ["cargo", "build"])
         self.assertNotIn("--", demo_build.desktop_command(app, "t", []))
+
+    def test_a_windows_program_that_would_load_a_library_from_beside_it_is_not_staged(self):
+        import test_windows_imports as made  # noqa: E402
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "AzX-windows.exe"
+            path.write_bytes(made.program({"KERNEL32.dll": ["ExitProcess"], "dwmapi.dll": ["DwmFlush"]}))
+            self.assertIn("dwmapi.dll: DwmFlush", demo_build.check_windows_imports(path, "windows"))
+            self.assertEqual(demo_build.check_windows_imports(path, "linux"), "")
+            path.write_bytes(made.program({"dwmapi.dll": ["DwmFlush"]}, load_flag=0x800))
+            self.assertEqual(demo_build.check_windows_imports(path, "windows"), "")
+            self.assertIn("dwmapi.dll", demo_build.check_windows_imports(path, "windows", flag_counts=False))
+            path.write_bytes(b"no program")
+            self.assertIn("could not be read", demo_build.check_windows_imports(path, "windows"))
+        # the other script that makes a program for Windows asks the same question
+        self.assertIn("scripts/ci/windows_imports.py", (demo_apps.ROOT / "libs/azproxy/build-release.sh").read_text(encoding="utf-8"))
 
     def test_the_app_of_a_macos_program_holds_the_library_of_its_on_device_ai(self):
         app = next(a for a in demo_apps.load()["app"] if a["package"] == "AzMail")
@@ -1925,7 +1969,7 @@ class PublishListTest(unittest.TestCase):
         run = root / "run" / "demoapps-x"
         run.mkdir(parents=True)
         for n in names:
-            (run / n).write_bytes(b"binary of " + n.encode())
+            (run / n).write_bytes(build_of(n))
         out = root / "release"
         demo_publish.assemble(root / "run", out, "0.2.0", "abc")
         return out
@@ -2525,6 +2569,39 @@ class AndroidIdentityTest(unittest.TestCase):
         self.assertEqual(asked.count("POST_NOTIFICATIONS"), 1)
         self.assertNotIn("USE_BIOMETRIC", asked)
 
+    def test_no_file_or_setting_of_an_app_goes_into_a_backup_or_to_a_new_phone(self):
+        root, _, _, files = self.render("AzMail")
+        space = "{http://schemas.android.com/apk/res/android}"
+        application = root.find("application")
+        self.assertEqual(application.get(space + "allowBackup"), "false")
+        self.assertEqual(application.get(space + "dataExtractionRules"), "@xml/azul_data_rules")
+        rules = ElementTree.fromstring(files["res/xml/azul_data_rules.xml"])
+        domains = {prefix + name for prefix in ("", "device_") for name in ("root", "file", "database", "sharedpref")} | {"external"}
+        for way in ("cloud-backup", "device-transfer"):
+            self.assertEqual({(e.tag, e.get("domain"), e.get("path")) for e in rules.find(way)}, {("exclude", name, ".") for name in domains}, way)
+
+    def build(self, **settings):
+        """build-android.sh, started like a job that only makes the APK. It ends before cargo when it has no key."""
+        done = subprocess.run(["bash", str(HERE / "build-android.sh"), "aarch64-linux-android", "AzX", "org.example.x"], capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "AZ_ANDROID_NO_DEPLOY": "1", **settings}, timeout=60)
+        return done.returncode, done.stdout, done.stderr.splitlines()
+
+    def test_an_apk_to_hand_on_is_not_built_without_a_key(self):
+        code, out, said = self.build()
+        self.assertEqual((code, out, len(said)), (8, "", 1), said)
+        self.assertIn("no key to sign the APK with", said[0])
+        code, out, said = self.build(AZ_ANDROID_KEYSTORE="/nonexistent/our.keystore")
+        self.assertEqual((code, out, said), (8, "", ["AZ_ANDROID_KEYSTORE=/nonexistent/our.keystore is not a file"]))
+
+    def test_whoever_only_makes_an_apk_says_which_key_it_gets(self):
+        """`azul-doc mobile` and demo_build.py let build-android.sh make the APK and nothing else. Without a word about the key it ends with code 8."""
+        root = HERE.parent
+        files = [p for folder in ("doc/src", "scripts", ".github/workflows") for p in sorted((root / folder).rglob("*")) if p.suffix in (".rs", ".py", ".sh", ".yml")]
+        texts = {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8", errors="replace") for p in files}
+        callers = {name for name, text in texts.items() if "ANDROID_NO_DEPLOY" in text}
+        self.assertLessEqual({"doc/src/mobile/run.rs", "scripts/demo_build.py"}, callers)
+        self.assertEqual([name for name in sorted(callers) if not re.search("ANDROID_(DEBUG_KEY|KEYSTORE)", texts[name])], [])
+
     def test_an_app_that_is_not_ours_keeps_the_permissions_of_the_template(self):
         root, asked, label, _ = self.render("AzCalculator", environment={"AZ_ANDROID_PERMISSIONS": "android.permission.CAMERA"})
         self.assertEqual((root.get("package"), label), ("org.example.none", "none"))
@@ -2809,7 +2886,7 @@ class PublishTest(unittest.TestCase):
         out = root / "demoapps-x" / "demos-out"
         out.mkdir(parents=True)
         for n in names:
-            (out / n).write_bytes(b"binary of " + n.encode())
+            (out / n).write_bytes(build_of(n))
             icon_fixture.stage_app(out, n)
         (out / "logs").mkdir()
         (out / "logs" / "AzWidgets-linux").write_bytes(b"a log that happens to share the name")
@@ -2826,7 +2903,7 @@ class PublishTest(unittest.TestCase):
                 names = t.getnames()
                 self.assertEqual(sorted({n.split("/")[0] for n in names}), ["Azlin Widgets.app", "README-macOS.txt", "unquarantine.sh"])
                 self.assertEqual(t.getmember("Azlin Widgets.app/Contents/MacOS/AzWidgets").mode, 0o755)
-                self.assertIn(b'exec open "./Azlin Widgets.app"', t.extractfile("unquarantine.sh").read())
+                self.assertIn(b"\napp='./Azlin Widgets.app'\n", t.extractfile("unquarantine.sh").read())
             with tarfile.open(out / "AzWidgets-linux.tar.gz") as t:
                 self.assertEqual(t.getmember("AzWidgets-linux").mode, 0o755)
                 entry = t.extractfile("share/applications/io.azlin.widgets.desktop").read().decode("utf-8")
@@ -2855,12 +2932,85 @@ class PublishTest(unittest.TestCase):
             with self.assertRaises(app_meta.MetaError):
                 demo_publish.assemble(root, pathlib.Path(d) / "release", "0.2.0", "abc")
 
+    def unquarantine(self, change):
+        """Unpacks the macOS download of AzWidgets beside a program of somebody else, lets `change` touch the folder, and starts unquarantine.sh.
+        Two small programs write down what `xattr` and `open` were asked for."""
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            demo_publish.assemble(self.run_dir(d, ["AzWidgets-macos"]), d / "release", "0.2.0", "abc")
+            downloads, programs = d / "Downloads", d / "programs"
+            (downloads / "Invoice.app").mkdir(parents=True)
+            (downloads / "Invoice.app" / "run").write_bytes(b"of a stranger")
+            with tarfile.open(d / "release" / "AzWidgets-macos.tar.gz") as t:
+                t.extractall(downloads, filter="tar")
+            programs.mkdir()
+            for name in ("xattr", "open"):
+                (programs / name).write_text(f"#!/bin/bash\nprintf '%s\\n' \"{name} $*\" >> '{d}/calls'\n")
+                (programs / name).chmod(0o755)
+            change(downloads)
+            done = subprocess.run(["bash", str(downloads / "unquarantine.sh")], env={"PATH": f"{programs}:{os.environ['PATH']}"},
+                                  capture_output=True, text=True, timeout=60)
+            calls = d / "calls"
+            return done.returncode, calls.read_text().splitlines() if calls.exists() else [], done.stderr
+
+    def test_the_mark_goes_from_the_app_of_the_download_and_from_no_other_file(self):
+        self.assertEqual(self.unquarantine(lambda downloads: None),
+                         (0, ["xattr -dr com.apple.quarantine ./Azlin Widgets.app", "open ./Azlin Widgets.app"], ""))
+
+    def test_an_app_that_somebody_changed_keeps_its_mark(self):
+        app = "Azlin Widgets.app/Contents"
+        def other_app(downloads):
+            (downloads / "Azlin Widgets.app").rename(downloads / "old")
+            (downloads / "Azlin Widgets.app").symlink_to("Invoice.app")
+        changes = {
+            "another program": lambda downloads: (downloads / app / "MacOS" / "AzWidgets").write_bytes(b"of a stranger"),
+            "one file more": lambda downloads: (downloads / app / "MacOS" / "more").write_bytes(b"of a stranger"),
+            "a link more": lambda downloads: (downloads / app / "MacOS" / "more").symlink_to("/bin/sh"),
+            "one file less": lambda downloads: (downloads / app / "Info.plist").unlink(),
+            "another app under the name": other_app,
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                code, calls, said = self.unquarantine(change)
+                self.assertEqual((code, calls), (1, []), said)
+                self.assertIn("Unpack the download again", said)
+
+    def test_an_android_file_that_somebody_else_could_update_is_not_published(self):
+        """The debug key stands in the repository. An app that carries it takes an update from everybody."""
+        names = ["AzCompanion-android-arm64.apk", "AzCompanion-android-x86_64.apk", "AzWidgets-android-arm64.apk", "AzWidgets-android-x86_64.apk",
+                 "AzNotes-android-arm64.apk", "AzWidgets-linux"]
+        with tempfile.TemporaryDirectory() as d:
+            root = self.run_dir(pathlib.Path(d), names)
+            run = root / "demoapps-x" / "demos-out"
+            (run / names[1]).write_bytes(signed_apk("x", b"the certificate of the debug key"))
+            (run / names[2]).write_bytes(plain_apk("x"))
+            (run / names[3]).write_bytes(b"no APK")
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                listing = demo_publish.assemble(root, root / "release", "0.2.0", "abc")
+            self.assertEqual(sorted(x["name"] for x in listing), [names[0], "AzNotes-android-arm64.apk", "AzWidgets-linux.tar.gz", "companion.json"])
+            self.assertEqual(sorted(p.name for p in (root / "release").glob("*.apk")), [names[0], "AzNotes-android-arm64.apk"])
+            companion = json.loads((root / "release" / "companion.json").read_text())
+            self.assertEqual([f["name"] for f in companion["files"]], [names[0]])
+            self.assertEqual(len(said.getvalue().splitlines()), 1)
+            for name in names[1:4]:
+                self.assertIn(name, said.getvalue())
+
+    def test_without_a_release_key_no_android_file_is_published(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.run_dir(pathlib.Path(d), ["AzWidgets-android-arm64.apk", "AzWidgets-linux"])
+            said = io.StringIO()
+            with mock.patch.object(release_sign, "PIN", root / "none"), contextlib.redirect_stderr(said):
+                listing = demo_publish.assemble(root, root / "release", "0.2.0", "abc")
+            self.assertEqual([x["name"] for x in listing], ["AzWidgets-linux.tar.gz"])
+            self.assertIn("AzWidgets-android-arm64.apk (there is no release key for Android yet)", said.getvalue())
+
     def test_a_phone_file_is_shipped_as_it_is_and_the_listing_names_every_asset(self):
         with tempfile.TemporaryDirectory() as d:
             root = self.run_dir(pathlib.Path(d), ["AzCompanion-android-arm64.apk", "AzCompanion-ios-device.app.zip"])
             out = pathlib.Path(d) / "release"
             demo_publish.assemble(root, out, "0.2.0", "abc")
-            self.assertEqual((out / "AzCompanion-android-arm64.apk").read_bytes(), b"binary of AzCompanion-android-arm64.apk")
+            self.assertEqual((out / "AzCompanion-android-arm64.apk").read_bytes(), build_of("AzCompanion-android-arm64.apk"))
             listing = json.loads((out / "release-assets.json").read_text())
             self.assertEqual(sorted(x["name"] for x in listing),
                              ["AzCompanion-android-arm64.apk", "AzCompanion-ios-device.app.zip", "companion.json"])
@@ -3739,7 +3889,7 @@ class AssembleLimitsTest(unittest.TestCase):
         d = root / "demo-all"
         d.mkdir()
         for n in names:
-            (d / n).write_bytes(b"binary of " + n.encode() + b"." * size)
+            (d / n).write_bytes(build_of(n) + (b"" if n.endswith(".apk") else b"." * size))
             icon_fixture.stage_app(d, n)
         return d
 

@@ -382,4 +382,5 @@ recorded baseline. Its last lines say what ran and what did not (a missing tool 
 "not run", never "ok"): paste them into the commit message. Two more gates keep the tree
 honest. Every `#[ignore]` is a row of `scripts/ignored-tests.tsv` with what runs it and why
 (`g10_every_ignored_test_has_a_row`); a commit that moves a golden, a pin or a fixture carries a
-`Pin-Change: <why nothing else moved>` trailer (`g7_no_commit_moved_a_pin_without_a_reason`).
+`Pin-Change: <why nothing else moved>` trailer (`g7_no_commit_moved_a_pin_without_a_reason`). For a commit that was pushed
+without it, a later one gives the reason, one line for each commit: `Pin-Change-Of: <its whole hash> <why nothing else moved>`.

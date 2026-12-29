@@ -81,7 +81,6 @@ pub(crate) fn state(dir: &Path) -> CalState {
         queued_commands: Vec::new(),
         search_hits: Vec::new(),
         search_at: 0,
-        launched: Vec::new(),
         hour_px: 48.0,
         draft: None,
         drafts_made: 0,
@@ -402,16 +401,17 @@ fn import(s: &mut CalState, calendar: usize, text: &str) {
     crate::chrome::import(s, Path::new("backup.ics"), text);
 }
 
-/// Somebody opens a file with an event the server has: it is updated there, and does not move into the calendar of this device.
+/// Somebody opens a file with an event the server has: the server's stays as it is, and the file's becomes an event of this device.
 #[test]
-fn an_import_moves_nothing_out_of_a_servers_calendar() {
+fn an_import_changes_and_moves_nothing_of_a_servers_calendar() {
     let dir = TempDir::create();
     let mut s = with(&dir.0, entries(0, "a", &with_a_changed_date()));
+    let before = s.events.clone();
     import(&mut s, 0, &with_a_changed_date().replace("SUMMARY:Stand-up\r\n", "SUMMARY:Stand-up, new\r\n"));
-    assert_eq!(s.events.len(), 2, "no date is there twice: {:#?}", s.events);
-    let all = steps(&s);
-    assert!(!all.is_empty() && all.iter().flat_map(|step| &step.changes).all(|(_, to, change)| to == HOME && matches!(change, Change::Save { .. })), "{all:?}");
-    assert!(s.data_writes.is_idle(), "no file of this device");
+    assert_eq!(s.events[..2], before[..], "the server's two");
+    assert!(steps(&s).is_empty(), "the server is sent nothing: {:?}", steps(&s));
+    let [added] = &s.events[2..] else { panic!("the changed date says the same and is not added: {:#?}", s.events) };
+    assert_eq!((added.title.as_str(), added.calendar.as_str(), added.uid.as_str()), ("Stand-up, new", "", ""));
     // and one of this device does not move there
     let mut s = with(&dir.0, Vec::new());
     import(&mut s, 0, SERIES);
@@ -419,6 +419,32 @@ fn an_import_moves_nothing_out_of_a_servers_calendar() {
     let team = s.calendars.iter().position(|c| c.id == TEAM).unwrap();
     import(&mut s, team, SERIES);
     assert!(s.events.len() == 1 && s.events[0].calendar.is_empty() && steps(&s).is_empty());
+}
+
+/// A guest knows the number of the boss's event. His file has that number, another hour, another room and claims to be the boss's next version.
+#[test]
+fn a_file_of_a_stranger_changes_no_event_that_is_there() {
+    let boss = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:plan@boss.example\r\nORGANIZER:mailto:boss@boss.example\r\nSEQUENCE:1\r\n\
+        DTSTART:20260602T090000\r\nDTEND:20260602T100000\r\nSUMMARY:Planning\r\nX-AZCAL-MEETING:azlin://meet/a2h859hyqkfaa11nhzxfh3gd7f\r\n\
+        X-AZCAL-MEETING-SERVER:https://meet.boss.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let next = boss.replace("SEQUENCE:1", "SEQUENCE:2").replace("T09", "T11").replace("T10", "T12").replace("meet.boss", "meet.guest");
+    let dir = TempDir::create();
+    let mut s = with(&dir.0, Vec::new());
+    for guests in [next.clone(), next.replace("boss@boss.example", "guest@guest.example")] {
+        s.events.clear();
+        import(&mut s, 0, boss);
+        let before = s.events.clone();
+        assert_eq!(before.len(), 1);
+        import(&mut s, 0, &guests);
+        assert_eq!(s.events[..1], before[..], "the boss's stays");
+        assert_eq!((s.events.len(), s.events[1].start), (2, at(11)));
+        assert!(s.io_message.contains("1 event differs from the one you have"), "{}", s.io_message);
+        // both files once more: they are there
+        import(&mut s, 0, boss);
+        import(&mut s, 0, &guests);
+        assert_eq!(s.events.len(), 2);
+        assert!(!s.io_failed && s.io_message.contains("1 were there already"), "{}", s.io_message);
+    }
 }
 
 /// The list of calendars gets longer while a page names one of them by its place.

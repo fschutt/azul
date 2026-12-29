@@ -481,7 +481,7 @@ fn outward(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: For
 
 /// `address` in the browser; the notice says which, or why not.
 fn open_web(st: &mut AppState, address: &str) -> bool {
-    st.notice = match azul_appkit::files::open_external(address) {
+    st.notice = match azul_appkit::files::open_link(address) {
         Ok(()) => t_args("azcode-repo-opened", &[("address", Arg::from(address))]),
         Err(why) => t_args("azcode-repo-open-failed", &[("why", Arg::from(why.as_str()))]),
     };

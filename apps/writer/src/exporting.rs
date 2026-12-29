@@ -27,6 +27,7 @@ use azul_appkit::{
     phrase::Phrase,
     share::CopyAnswer,
 };
+use azul_storage::file_name::FileName;
 
 use crate::{
     app::AppState,
@@ -252,7 +253,7 @@ pub fn save_copy_word(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) 
     let Some(doc) = st.doc() else {
         return Update::DoNothing;
     };
-    let goes = Goes::Copy { name: format!("{}.docx", storage::safe_file_name(&doc.title())) };
+    let goes = Goes::Copy { name: FileName::of_title(&doc.title(), "Document", "docx").into() };
     let file = plan(doc);
     start(st, info, app, file, goes)
 }

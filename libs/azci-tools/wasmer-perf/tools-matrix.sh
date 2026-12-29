@@ -12,6 +12,7 @@
 # Nothing here uploads anything. Output: lines "RESULT | tmatrix | ..." and azci-out/wasmer-perf/tmatrix.tsv.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 . "$HERE/common.sh"
 wp_setup tmatrix
 wp_tools_branch || exit 1
@@ -43,10 +44,10 @@ echo "RESULT | tmatrix | native tools | $(grep --version | head -n 1) | $(sed --
 
 toolurl() { python3 -I -c 'import json,sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == sys.argv[2]))' "$TB/libs/azci-tools/tools.json" "$1"; }
 for t in python bash coreutils grep sed tar node-quickjs clang find curl gzip; do
-  wp_get "$T/dl/$t.webc" "$(toolurl "$t")" && echo "RESULT | tmatrix | store tool | $t | $(stat -c %s "$T/dl/$t.webc") bytes" || echo "RESULT | tmatrix | store tool | $t | download failed"
+  get "$T/dl/$t.webc" "$(toolurl "$t")" && echo "RESULT | tmatrix | store tool | $t | $(stat -c %s "$T/dl/$t.webc") bytes" || echo "RESULT | tmatrix | store tool | $t | download failed"
 done
-(cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust cargo && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/dl/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"; C="$T/dl/cargo/package"
 rustup toolchain install 1.98.1 --profile minimal --no-self-update -t wasm32-wasip1 >/dev/null 2>&1
 
@@ -105,7 +106,7 @@ sleep 1
 # --- awk and jq: the same source, built here for native and (x86-64 only) for WASM with wasixcc
 build_tool() { # <name> <url> <native build> <wasm build> <binary>
   local name="$1" url="$2" nb="$3" wb="$4" bin="$5" d="$T/src-$1"
-  wp_get "$T/dl/$name.src" "$url" || { echo "RESULT | tmatrix | build | $name | download failed"; return; }
+  get "$T/dl/$name.src" "$url" || { echo "RESULT | tmatrix | build | $name | download failed"; return; }
   mkdir -p "$d-nat" "$d-wasm"
   tar -xf "$T/dl/$name.src" -C "$d-nat" --strip-components=1
   (cd "$d-nat" && bash -c "$nb") > "$T/log/build-$name-nat.log" 2>&1 && cp "$d-nat/$bin" "$T/bin/$name-native" && echo "RESULT | tmatrix | build | $name | native built | $(stat -c %s "$T/bin/$name-native") bytes" || { echo "RESULT | tmatrix | build | $name | native FAILED"; tail -n 6 "$T/log/build-$name-nat.log" | cut -c1-200; }
@@ -137,7 +138,7 @@ mkdir -p "$T/clang-pkg" "$T/csrc"
 "$W" package unpack "$T/dl/clang.webc" -o "$T/clang-pkg" --format webc --overwrite > "$T/log/unpack-clang.log" 2>&1 || "$W" package unpack "$T/dl/clang.webc" --out-dir "$T/clang-pkg" >> "$T/log/unpack-clang.log" 2>&1
 H="$(find "$T/clang-pkg" -name stdio.h -path '*wasm32-wasi*' 2>/dev/null | head -n 1)"; [ -n "$H" ] || H="$(find "$T/clang-pkg" -name stdio.h 2>/dev/null | head -n 1)"
 [ -n "$H" ] && CLANGSR="$(dirname "$(dirname "$H")")"
-wp_get "$T/csrc/sqlite.zip" https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && python3 -I -m zipfile -e "$T/csrc/sqlite.zip" "$T/csrc" && cp "$(find "$T/csrc" -name sqlite3.c | head -n 1)" /a/sqlite3.c && SQL=/a/sqlite3.c
+get "$T/csrc/sqlite.zip" https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && python3 -I -m zipfile -e "$T/csrc/sqlite.zip" "$T/csrc" && cp "$(find "$T/csrc" -name sqlite3.c | head -n 1)" /a/sqlite3.c && SQL=/a/sqlite3.c
 sudo apt-get install -y -qq clang-16 >/dev/null 2>&1 || sudo apt-get install -y -qq clang >/dev/null 2>&1
 NCL="$(command -v clang-16 || command -v clang)"
 echo "RESULT | tmatrix | clang | sysroot ${CLANGSR:-none} | sqlite3.c ${SQL:-none} | native $("$NCL" --version 2>&1 | head -n 1)"

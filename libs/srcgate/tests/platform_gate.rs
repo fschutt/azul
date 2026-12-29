@@ -4,7 +4,7 @@
 //! Three rules over the shipped code of the four storage crates:
 //!
 //! - **`cfg-windows`**: `cfg!(windows)` (and `cfg!(target_os = "windows")`) as a value is written in
-//!   `System::here()` (`azul-storage/src/key.rs`) and nowhere else of the logic. A policy that
+//!   `System::here()` (`libs/beneath/src/name.rs`) and nowhere else of the logic. A policy that
 //!   differs by system asks `System::here()` or takes a `System` as an argument, so it is tested for
 //!   Windows on every host (the name policy and the open-target check are); the code that talks to
 //!   Windows is `cfg(windows)` ATTRIBUTES (`win.rs`, the Windows branches of `beneath.rs`), which
@@ -32,6 +32,10 @@ const CFG_UNIX: &str = "cfg-unix";
 const MAX_DEFAULT: &str = "max-default";
 
 const ROOTS: &[Root] = &[
+    Root {
+        dir: "libs/beneath/src",
+        min_files: 8,
+    },
     Root {
         dir: "libs/storage/src",
         min_files: 80,
@@ -254,7 +258,7 @@ fn rules() -> Vec<Rule> {
 /// Where each stands today. TO SHRINK, never to grow: the reason says who converts it.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "libs/storage/src/key.rs",
+        "libs/beneath/src/name.rs",
         CFG_WINDOWS,
         1,
         "`System::here()`: the one place that asks which system this is",
@@ -287,13 +291,6 @@ const ALLOWED: &[Allow] = &[
         CFG_UNIX,
         2,
         "links are made on Unix only: the refusal and its sentence ask the build (S8; B30-KIT)",
-    ),
-    Allow::exactly(
-        "apps/drive/src/command_line.rs",
-        CFG_WINDOWS,
-        1,
-        "`Platform::this()`, the command line's own two-valued platform, a `const fn` (and \
-         `System::here()` is not): the shell a line runs in (Z30-C2)",
     ),
     Allow::exactly(
         "apps/drive/src/ui_command_bar.rs",

@@ -18,7 +18,6 @@ use azul::{
     option::{OptionFileTypeList, OptionMenuItemIcon},
     prelude::*,
     str::String as AzString,
-    url::Url,
     vec::StyledTextRunVec,
 };
 use azcloud_kit::azlin_contract::BucketOp;
@@ -3542,9 +3541,9 @@ fn email_selected(s: &mut DriveState) {
         azul_storage::sigv4::uri_encode(&subject, true),
         azul_storage::sigv4::uri_encode(&body, true)
     );
-    match Url::parse(url.as_str()).into_result() {
-        Ok(url) if url.open() => s.info(Text::key("azdrive-email-opened")),
-        _ => s.error(Text::key("azdrive-email-no-app")),
+    match azul_appkit::files::open_link(&url) {
+        Ok(()) => s.info(Text::key("azdrive-email-opened")),
+        Err(_) => s.error(Text::key("azdrive-email-no-app")),
     }
 }
 

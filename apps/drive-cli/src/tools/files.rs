@@ -3,15 +3,18 @@
 
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
 use azlin_drop::stream::StreamMeta;
-use azul_storage::verbs::{
-    self,
-    stream::{get_stream, put_stream, StreamOptions},
-    Control, OpsErrorKind,
+use azul_storage::{
+    key::local_file_name,
+    verbs::{
+        self,
+        stream::{copy_object, open_stream, put_stream, Copied, Opened, StreamOptions, Unopened},
+        Control, OpsErrorKind,
+    },
 };
 use serde_json::json;
 
@@ -158,19 +161,28 @@ enum Target {
     File(PathBuf),
 }
 
-fn target_of(key: &str, dest: Option<&String>) -> Target {
+fn target_of(key: &str, dest: Option<&String>) -> Result<Target, Failure> {
+    let name = || {
+        local_file_name(key).ok_or_else(|| Failure::usage(format!("get: \"{key}\" gives no name for a file here. Name the file: azdrive get <remote> FILE")))
+    };
     match dest.map(String::as_str) {
-        Some("-") => Target::Stdout,
-        None => Target::File(PathBuf::from(last_name(key))),
+        Some("-") => Ok(Target::Stdout),
+        None => Ok(Target::File(PathBuf::from(name()?))),
         Some(path) => {
             let path = Path::new(path);
             if path.is_dir() || path.as_os_str().to_string_lossy().ends_with('/') {
-                Target::File(path.join(last_name(key)))
+                Ok(Target::File(path.join(name()?)))
             } else {
-                Target::File(path.to_path_buf())
+                Ok(Target::File(path.to_path_buf()))
             }
         }
     }
+}
+
+/// What a `get` wrote.
+enum Got {
+    Opened(Opened),
+    Copied(Copied),
 }
 
 /// `azdrive get <remote> [<path|->]`
@@ -193,36 +205,50 @@ pub fn get(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         (Some(path), false) => Some(keys::load_secret(path)?),
         _ => None,
     };
-    let target = target_of(&key, dest);
+    let target = target_of(&key, dest)?;
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
-    let control = Control::none();
-    let (report, shown_to) = match target {
-        Target::Stdout => {
-            let report = get_stream(drive, &key, &mut *cx.io.stdout, secret.as_ref(), raw, &[], &control)
-                .map_err(|e| from_ops(&e, "get"))?;
-            (report, "-".to_string())
+    // With a key only a sealed object is taken. The storage can put any other object under the name.
+    let read = |out: &mut dyn Write| -> Result<Got, Failure> {
+        let control = Control::none();
+        match &secret {
+            Some(secret) => open_stream(drive, &key, out, secret, &control).map(Got::Opened),
+            None if raw => copy_object(drive, &key, out, Unopened::AsStored, &control).map(Got::Copied),
+            None => copy_object(drive, &key, out, Unopened::NotSealed, &control).map(Got::Copied),
         }
+        .map_err(|e| from_ops(&e, "get"))
+    };
+    let (got, shown_to) = match target {
+        Target::Stdout => (read(&mut *cx.io.stdout)?, "-".to_string()),
         Target::File(path) => {
             let mut part = perm::PartFile::create(&path, 0o600, cx.parsed.has("force"))?;
-            let report = get_stream(drive, &key, part.writer(), secret.as_ref(), raw, &[], &control)
-                .map_err(|e| from_ops(&e, "get"))?;
+            let got = read(part.writer())?;
             part.commit()?;
-            (report, path.display().to_string())
+            (got, path.display().to_string())
         }
     };
-    let summary = json!({
-        "ok": true,
-        "command": "get",
-        "path": report.path,
-        "to": shown_to,
-        "bytes": report.bytes,
-        "stored": report.stored,
-        "sealed": report.sealed,
-        "sha256": report.sha256,
-        "key_id": report.key_id,
-        "meta": report.meta,
-    });
+    let (summary, path, bytes, sha256, checked) = match &got {
+        Got::Opened(o) => (
+            json!({
+                "ok": true, "command": "get", "path": o.path, "to": shown_to, "bytes": o.bytes, "stored": o.stored,
+                "sealed": true, "sha256": o.sha256, "key_id": o.key_id, "meta": o.meta,
+            }),
+            &o.path,
+            o.bytes,
+            &o.sha256,
+            "opened and checked",
+        ),
+        Got::Copied(c) => (
+            json!({
+                "ok": true, "command": "get", "path": c.path, "to": shown_to, "bytes": c.bytes, "stored": c.bytes,
+                "sealed": false, "sha256": c.sha256, "key_id": null, "meta": null,
+            }),
+            &c.path,
+            c.bytes,
+            &c.sha256,
+            "stored as it was",
+        ),
+    };
     if cx.settings.json {
         if shown_to == "-" {
             let _ = writeln!(cx.io.stderr, "{summary}");
@@ -230,13 +256,7 @@ pub fn get(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         }
         return cx.print_json(&summary);
     }
-    let checked = if report.sealed { "opened and checked" } else { "stored as it was" };
-    cx.note(&format!(
-        "get {} -> {shown_to}: {}, {checked}, sha256 {}",
-        session::shown(cx.settings, &report.path),
-        timefmt::size(report.bytes),
-        report.sha256.as_deref().unwrap_or("-")
-    ));
+    cx.note(&format!("get {} -> {shown_to}: {}, {checked}, sha256 {sha256}", session::shown(cx.settings, path), timefmt::size(bytes)));
     Ok(())
 }
 

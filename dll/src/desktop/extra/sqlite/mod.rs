@@ -351,11 +351,13 @@ fn value_error(message: impl Into<AzString>) -> DbValueResult {
     }
 }
 
-/// Where the local store of `local_name` lives on this machine.
-fn local_store_path(local_name: &str) -> String {
+/// Where the local store of `local_name` lives on this machine: in a folder that only this user can open. A user without a data folder
+/// (a service without a home) gets an error, because the shared folder for temporary files would show the data to everybody.
+fn local_store_path(local_name: &str) -> Result<String, DbError> {
     if local_name == ":memory:" {
-        return String::from(":memory:");
+        return Ok(String::from(":memory:"));
     }
+    let nowhere = |why: String| DbError::new(DbErrorKind::Io, format!("the local store {local_name} has no place: {why}"));
     let stem: String = local_name
         .chars()
         .map(|c| {
@@ -368,13 +370,13 @@ fn local_store_path(local_name: &str) -> String {
         .collect();
     let dir = azul_layout::file::FilePath::get_data_local_dir()
         .or_else(azul_layout::file::FilePath::get_data_dir)
-        .map(|p| p.as_str().to_string())
-        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
-    let dir = std::path::Path::new(&dir).join("azul-db");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join(format!("{stem}.sqlite"))
+        .ok_or_else(|| nowhere("this user has no data folder (HOME is not set)".to_string()))?;
+    let dir = std::path::Path::new(dir.as_str()).join("azul-db");
+    azul_layout::own_folder::private(&dir).map_err(|refused| nowhere(refused.to_string()))?;
+    Ok(dir
+        .join(format!("{stem}.sqlite"))
         .to_string_lossy()
-        .into_owned()
+        .into_owned())
 }
 
 impl Db {
@@ -429,7 +431,7 @@ impl Db {
         }
         #[cfg(az_db_engine)]
         {
-            let path = local_store_path(config.local_name.as_str());
+            let path = local_store_path(config.local_name.as_str())?;
             let handle = engine::open(&path).ok_or_else(|| {
                 DbError::new(
                     DbErrorKind::Io,

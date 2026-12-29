@@ -27,6 +27,7 @@ fn there(server: &Home, port: u16) -> impl FnMut(&[&str], &str) -> Result<String
         assert!(!text.contains('\n'), "one line of text");
         match words {
             ["__join", "ask"] => ran(answer(server, text)),
+            ["__join", "renew"] => ran(renew(server, text)),
             ["__join", "take"] => ran(take(server, text, &mut || Ok(port))),
             other => panic!("{other:?}"),
         }
@@ -49,6 +50,40 @@ fn a_server_joins_and_a_second_time_changes_nothing_but_the_name() {
     let again = bring(&two.owner, "ci 1", None, &mut there(&two.server, 7477)).unwrap();
     assert_eq!(again.name, "ci-1");
     assert_eq!(network::summary(&two.owner).unwrap().unwrap().machines, 2);
+}
+
+#[test]
+fn a_server_that_was_taken_out_joins_again_with_new_keys_and_the_old_ones_stay_out() {
+    let two = two("ssh-again");
+    let _mine = network::own_or_new(&two.owner, "main").unwrap();
+    let _first = bring(&two.owner, "ci", None, &mut there(&two.server, 7477)).unwrap();
+    let old = keys::load_or_create(&two.server).unwrap().id();
+    let Owned { network, owner, .. } = owned(&two.owner).unwrap();
+    let _out = network.remove(&owner, "ci").unwrap();
+    let again = bring(&two.owner, "ci", None, &mut there(&two.server, 7477)).unwrap();
+    assert_eq!((again.name.as_str(), again.listens), ("ci", Listens::On(7477)));
+    let new = keys::load_or_create(&two.server).unwrap().id();
+    assert_ne!(new, old);
+    let Owned { network, view, .. } = owned(&two.owner).unwrap();
+    assert!(network.is_removed(&old).unwrap() && !network.is_removed(&new).unwrap());
+    assert!(view.find(&old).is_none() && view.find(&new).is_some());
+    assert_eq!(network::summary(&two.server).unwrap().unwrap().machines, 2);
+}
+
+#[test]
+fn a_server_of_another_network_and_one_with_an_owner_key_make_no_new_keys() {
+    let two = two("ssh-renew");
+    let _mine = network::own_or_new(&two.owner, "main").unwrap();
+    let Owned { view, .. } = owned(&two.owner).unwrap();
+    let me = keys::load_or_create(&two.owner).unwrap();
+    let text = Question::new(&view, me.id(), me.dial(), "ci").unwrap().text();
+    let own = network::own_or_new(&two.server, "lab").unwrap();
+    let theirs = keys::load_or_create(&two.server).unwrap().id();
+    assert_eq!(renew(&two.server, &text).unwrap()["in"], "lab");
+    // the owner of the very network that asks
+    assert!(renew(&two.owner, &text).is_err());
+    assert_eq!((keys::load_or_create(&two.server).unwrap().id(), network::summary(&two.server).unwrap().unwrap().id), (theirs, own.id));
+    assert_eq!(keys::load_or_create(&two.owner).unwrap().id(), me.id());
 }
 
 #[test]

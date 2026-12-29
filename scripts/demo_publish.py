@@ -9,7 +9,7 @@
 same names from scripts/demo_apps.toml): a desktop program as <Name>-<os>[.exe].tar.gz (Linux: with the desktop file, the metainfo and the
 icons in share/; macOS: the .app the build job made, with the unquarantine.sh and README the page's "developer cannot be verified" note
 refers to; an app that offers on-device AI (`local_ai` in the manifest) with the runtime library of its platform next to the program,
-taken from --runtime, and on macOS inside the .app already), a phone file as it is,
+taken from --runtime, and on macOS inside the .app already), a phone file as it is (an Android file only with the signature of our release key),
 plus companion.json when AzCompanion's files are there, and release-assets.json listing everything with its
 sha256 and size. Nothing is uploaded here: the publish job of demos.yml runs `gh release upload` on --out, and
 only when the run was asked to publish.
@@ -30,6 +30,7 @@ import io
 import json
 import pathlib
 import re
+import shlex
 import shutil
 import sys
 import tarfile
@@ -38,31 +39,52 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "ci"))
+sys.path.insert(0, str(HERE / "android"))
 import app_bundle  # noqa: E402  (the desktop file and the icons of a Linux app)
 import app_icons  # noqa: E402
 import app_meta  # noqa: E402
 import check_localai_bundle  # noqa: E402  (where the runtime library of the on-device AI lives in a bundle)
 import demo_apps  # noqa: E402
+import release_sign  # noqa: E402  (who signed an APK, and the certificate of our release key)
 import speech_engine  # noqa: E402  (the speech engine beside the apps that ship it)
 
 UNQUARANTINE = """#!/bin/bash
-# Double-click me - I live next to "{app}". I clear the macOS
-# download quarantine on that app, then open it.
-cd "$(dirname "$0")" || exit 1
-xattr -dr com.apple.quarantine . 2>/dev/null || true
-echo "Unquarantined {app} - opening..."
-exec open "./{app}"
+# Takes the mark "from the internet" from the app that came with this script, and opens it.
+# Every other file in this folder keeps its mark: macOS goes on asking before it opens one of them.
+set -euo pipefail
+cd "$(dirname "$0")"
+app={app}
+# the SHA-256 of each file of the app, as it was packed
+files() {{ cat <<'FILES'
+{files}
+FILES
+}}
+stop() {{ echo "$1 Unpack the download again, into an empty folder." >&2; exit 1; }}
+[ -d "$app" ] && [ ! -L "$app" ] || stop "$app is not here."
+there=$(find "$app" ! -type d | LC_ALL=C sort)
+[ "$there" = "$(files | cut -c67-)" ] || stop "$app has other files than the ones it was packed with."
+files | shasum -a 256 -c - >/dev/null 2>&1 || stop "$app is not the app that came with this script."
+xattr -dr com.apple.quarantine "$app"
+echo "Opening $app"
+exec open "$app"
 """
 
 README_MACOS = """## How to run the demos on macOS ("developer cannot be verified" error)
 
-macOS marks everything downloaded from the web as quarantined,
-so to run the demo programs, you will need to strip the com.apple.quarantine attribute first with:
+macOS marks everything downloaded from the web as quarantined. This takes the mark from the demo app,
+after it has checked that the app is the one of this download, and opens it:
 
     chmod +x ./unquarantine.sh
     ./unquarantine.sh
 
 """
+
+
+def unquarantine_script(app, sums):
+    """The script beside a macOS app. `sums`: {path in the archive: SHA-256} for every file of the app."""
+    lines = [f"{sums[path]}  ./{path}" for path in sorted(sums, key=lambda path: f"./{path}".encode())]
+    return UNQUARANTINE.format(app=shlex.quote(f"./{app}"), files="\n".join(lines))
+
 
 LIMITS = "libs/review-link/src/limits.rs"
 
@@ -111,7 +133,7 @@ def tar_desktop(app, col, src, dst, runtime=None, speech=None, azci=None):
     """<Name>-<os>[.exe] -> <same>.tar.gz with what makes it an app of its system: on Linux the desktop file, the metainfo and the icons in
     share/, on macOS the .app that the build job packed beside the program (<src>.app.tar.gz) and the script that clears its quarantine; a
     Windows program carries its icon and names itself. `runtime`: the runtime library of the on-device AI (a path), for an app that offers
-    it: it goes next to the program, where the app looks first. `speech`: {path: (bytes, mode)} of the speech engine, for an app that ships it.
+    it: it goes into runtime/ next to the program. `speech`: {path: (bytes, mode)} of the speech engine, for an app that ships it.
     `azci`: the program azci (a path), for an app that brings it."""
     name = src.name
     beside = {}
@@ -127,10 +149,17 @@ def tar_desktop(app, col, src, dst, runtime=None, speech=None, azci=None):
     with open(dst, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=6, mtime=0) as zipped, \
             tarfile.open(fileobj=zipped, mode="w", format=tarfile.GNU_FORMAT) as tar:
         if col.startswith("macos"):
+            bundle, sums = app["meta"].name() + ".app", {}
             with tarfile.open(packed, mode="r:gz") as made:
                 for info in made:
-                    tar.addfile(info, made.extractfile(info) if info.isreg() else None)
-            add_bytes(tar, "unquarantine.sh", UNQUARANTINE.format(app=app["meta"].name() + ".app").encode(), 0o755)
+                    path = info.name.removeprefix("./")
+                    if not (info.isreg() or info.isdir()) or not (path == bundle or path.startswith(bundle + "/")) or "\\" in path or "\n" in path:
+                        raise app_meta.MetaError(f"{packed.name}: {info.name!r} is no file of {bundle}, so unquarantine.sh could not check it")
+                    data = made.extractfile(info).read() if info.isreg() else None
+                    if data is not None:
+                        sums[path] = hashlib.sha256(data).hexdigest()
+                    tar.addfile(info, None if data is None else io.BytesIO(data))
+            add_bytes(tar, "unquarantine.sh", unquarantine_script(bundle, sums).encode(), 0o755)
             add_bytes(tar, "README-macOS.txt", README_MACOS.encode(), 0o644)
             return
         info = tar.gettarinfo(str(src), arcname=name)
@@ -224,6 +253,30 @@ def companion_json(files, manifest, version, sha):
     }
 
 
+def not_ours(path):
+    """Why nobody may download an Android file, None when everybody may. A phone takes an update from whoever signed the installed app. The
+    key of a build for trying stands in the repository, so with it everybody could sign an "update" of our app that reads its data. What is
+    offered carries the certificate of our release key, and no other."""
+    try:
+        signers = release_sign.signers(path.read_bytes())
+        ours = release_sign.pinned()
+    except release_sign.SignError as e:
+        return str(e)
+    if ours is None:
+        return "there is no release key for Android yet"
+    return None if signers == {ours} else "not signed with our release key"
+
+
+def offered(files):
+    """`files` without the Android files that nobody may download, and one line on stderr that names those."""
+    refused = {name: not_ours(path) for name, (_, col, path) in files.items() if col.startswith("android")}
+    refused = {name: why for name, why in refused.items() if why}
+    if refused:
+        print("demo_publish: NOT published, scripts/android/release_sign.py has to sign them first: "
+              + ", ".join(f"{name} ({why})" for name, why in sorted(refused.items())), file=sys.stderr)
+    return {name: file for name, file in files.items() if name not in refused}
+
+
 def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None, speech_dir=None):
     """The release assets of the files of a run, in `out_dir`. `consume`: the input of a file is gone when its asset is made (a desktop
     binary is deleted after it was packed, a phone file is moved), so the publish job never holds the run twice on its disk: 34 apps are
@@ -232,7 +285,7 @@ def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None, spe
     AI; the phone files carry the library already (they were built with it). `speech_dir`: the folder of the speech engine
     (scripts/speech_engine.py fetch), packed beside every desktop app that ships it."""
     manifest = demo_apps.load()
-    files = staged_files(in_dir, manifest)
+    files = offered(staged_files(in_dir, manifest))
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     comp = companion_json(files, manifest, version, sha)     # reads the phone files, so before any of them is moved
@@ -329,7 +382,7 @@ def main(argv):
             print(f"  {x['size']:>12}  {x['name']}")
         return 0
     manifest = demo_apps.load()
-    comp = companion_json(staged_files(args.in_dir, manifest), manifest, args.version, args.sha)
+    comp = companion_json(offered(staged_files(args.in_dir, manifest)), manifest, args.version, args.sha)
     if comp is None:
         print("demo_publish: no AzCompanion file in the run, no companion.json", file=sys.stderr)
         return 1

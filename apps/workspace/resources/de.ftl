@@ -427,6 +427,9 @@ azworkspace-install-program-newer = azdrive { $version } auf dem Server ist neue
 azworkspace-install-other-release = Die Dateien von Version { $version } auf dem Server wurden verändert. Azlin hat sie nicht überschrieben.
 azworkspace-install-tools-missing = Diese Programme fehlen auf dem Server und ließen sich nicht installieren: { $tools }.
 azworkspace-install-recovery = Der Mailserver ist nicht im Einrichtungsmodus gestartet. Das Protokoll des Servers prüfen.
+azworkspace-mail-admin-port = Auf Port 8080 des Servers, über den der Mailserver verwaltet wird, lauscht ein anderes Programm. Dorthin wurde kein Passwort gesendet.
+azworkspace-mail-admin-unknown = Es ist nicht bekannt, welches Programm auf Port 8080 des Servers lauscht. Dorthin wurde kein Passwort gesendet.
+azworkspace-mail-admin-nobody = Der Mailserver antwortet nicht auf Port 8080 des Servers. Prüfen Sie, ob er läuft.
 azworkspace-install-archive = Die heruntergeladene Datei enthielt den Mailserver nicht.
 azworkspace-install-not-running = { $state ->
     [failed] Der Mailserver ist nach der Installation mit einem Fehler ausgefallen.
@@ -1009,6 +1012,7 @@ azworkspace-gap-sampler-missing = Auf diesem Server fehlt das Programm, das den 
 azworkspace-gap-sampler-old = Das Programm, das den Verlauf aufzeichnet, ist auf diesem Server zu alt. Aufgezeichnet wird nur, solange diese App geöffnet ist.
 azworkspace-gap-sampler-none = Noch keine Werte vom Server. Der Verlauf wird nur aufgezeichnet, solange diese App geöffnet ist.
 azworkspace-gap-sampler-stale = Der Server zeichnet nicht mehr auf. Der Verlauf wird nur aufgezeichnet, solange diese App geöffnet ist.
+azworkspace-gap-sampler-clock = Die Uhr dieses Servers geht vor, deshalb sind seine Aufzeichnungen nicht verwendbar. Der Verlauf wird nur aufgezeichnet, solange diese App geöffnet ist.
 azworkspace-gap-script-unreadable = Der Server hat geantwortet, aber die Antwort war nicht lesbar (Code { $code }).
 azworkspace-gap-source-failed = Diese Werte ließen sich nicht lesen.
 azworkspace-monitor-name-invalid = Der Name einer Messgröße ist leer, zu lang oder hat ein Zeichen, das nicht erlaubt ist.
@@ -1024,6 +1028,7 @@ azworkspace-monitor-file-broken = Die Verlaufsdatei ist beschädigt. Die Datei w
 azworkspace-monitor-file-tail = Das Ende der Verlaufsdatei war beschädigt und wurde abgeschnitten.
 azworkspace-monitor-file-newer = Die Verlaufsdatei stammt aus einer neueren Version dieser App. Die Datei blieb unberührt.
 azworkspace-monitor-line-skipped = Eine unlesbare Zeile im Verlauf wurde übersprungen.
+azworkspace-monitor-in-future = Ein Wert mit einer Zeit in der Zukunft wurde übersprungen.
 azworkspace-monitor-io = Die Verlaufsdatei konnte nicht gelesen oder geschrieben werden.
 azworkspace-monitor-import-invalid = Diese Datei ist kein Dashboard dieser App.
 azworkspace-monitor-import-newer = Dieses Dashboard stammt aus einer neueren Version dieser App.
@@ -1371,7 +1376,7 @@ azworkspace-ob-fingerprint-title = Ist dies Ihr Server?
 azworkspace-ob-fingerprint-lead = Vergleichen Sie den Fingerabdruck mit dem auf der Seite des Hosters.
 azworkspace-ob-fingerprint-wait = Fingerabdruck des Servers wird gelesen
 azworkspace-ob-hostcheck-title = Server wird geprüft
-azworkspace-ob-hostcheck-wait = Warte auf Antwort des Servers
+azworkspace-ob-hostcheck-wait = Wartet auf Antwort des Servers
 azworkspace-ob-install-title = Mailserver wird installiert
 azworkspace-ob-install-lead = Dieses Fenster offen lassen.
 azworkspace-ob-install-go = Jetzt installieren
@@ -4377,7 +4382,7 @@ azworkspace-pageconnect-network = { $name } ({ $count ->
     [one] 1 Server
    *[other] { $count } Server
 })
-azworkspace-pageconnect-no-target = Noch kein Server.
+azworkspace-pageconnect-no-target = Noch kein Server
 azworkspace-pageconnect-source = Quelle
 azworkspace-pageconnect-source-placeholder = Ordner, Website-Datei (.sdt) oder Link
 azworkspace-pageconnect-source-missing = Geben Sie den Ordner, die Datei oder den Link der Website an.

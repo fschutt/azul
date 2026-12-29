@@ -287,19 +287,16 @@ pub fn upload_rgba(gl: &GlContextPtr, texture_id: u32, frame: &VideoFrame) {
 /// next session preset up, the screen stream scaled down by the OS) and
 /// reports the actual size with every frame; it never delivers less than it
 /// can and is never asked for more than someone will look at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureRequest {
-    /// Camera device index / display index (0 = default).
+    /// Cameras: the index of the device (0 = default). Screens go by `source`.
     pub index: u32,
     /// Cameras: the side asked for. A backend that knows the side of its cameras counts `index`
     /// among those of this side, and takes the camera at `index` when it has none there.
     pub facing: azul_core::camera::CameraFacing,
-    /// Screens: the display by the system's own id (`0`: by `index`). On macOS the
-    /// `CGDirectDisplayID`; a backend that cannot tell displays by id uses the primary display.
-    pub display_id: u32,
-    /// A specific window to capture by platform id (`0` = the whole source).
-    /// Screens only; cameras ignore it.
-    pub window: u64,
+    /// Screens: the display or the window to capture, as the app chose it (cameras ignore it). A backend that cannot give exactly
+    /// this one answers [`DeviceClosed::NoDevice`]: somebody who shares screen 2 must not show screen 1.
+    pub source: azul_core::screencap::ScreenCaptureSource,
     /// Wanted frame width in px (`0` = the backend's default).
     pub width: u32,
     /// Wanted frame height in px (`0` = the backend's default).
@@ -331,8 +328,7 @@ impl CaptureRequest {
         Self {
             index,
             facing: azul_core::camera::CameraFacing::Back,
-            display_id: 0,
-            window: 0,
+            source: azul_core::screencap::ScreenCaptureSource::PrimaryDisplay,
             width,
             height,
             fps: 0,

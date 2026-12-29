@@ -103,7 +103,7 @@ fn go_sum_gives_one_pin_per_zip_line_with_the_hash_of_its_go_mod_line() {
     assert_eq!(parsed.notes.len(), 3, "{:?}", parsed.notes);
     assert!(parsed.notes.iter().any(|n| n.contains("three words")));
     assert!(parsed.notes.iter().any(|n| n.contains("no h1: hash")));
-    assert!(parsed.notes.iter().any(|n| n.contains("../evil")));
+    assert!(parsed.notes.iter().any(|n| n.contains("line 7: a module path")));
 }
 
 #[test]
@@ -118,9 +118,9 @@ fn requirements_join_continuations_and_give_one_pin_per_hash() {
     let pins: Vec<(&str, &str, &str)> = parsed.pins.iter().map(|p| (p.name.as_str(), p.version.as_str(), p.digest.as_str())).collect();
     let lower_b = b.to_ascii_lowercase();
     assert_eq!(pins, vec![("foo-bar", "1.0", a.as_str()), ("foo-bar", "1.0", lower_b.as_str()), ("zope-interface", "5.4.0", c.as_str())]);
-    assert!(parsed.notes.iter().any(|n| n.contains("unpinned")), "{:?}", parsed.notes);
+    assert!(parsed.notes.iter().any(|n| n.contains("line 8: the version is named with a sign other than ==")), "{:?}", parsed.notes);
     assert!(parsed.notes.iter().any(|n| n.contains("nohash==1.0 has no --hash")), "{:?}", parsed.notes);
-    assert!(parsed.notes.iter().any(|n| n.contains("md5:abc")), "{:?}", parsed.notes);
+    assert!(parsed.notes.iter().any(|n| n.contains("line 10: a hash that is no sha256 pin")), "{:?}", parsed.notes);
     assert_eq!(normalize_project("Zope.Interface__x"), "zope-interface-x");
 }
 
@@ -465,6 +465,34 @@ fn materialize_counts_misses_and_reads_only_the_lock_files_with_pins() {
     assert!(report.env.is_empty());
     let found: Vec<Kind> = lock_files(&project).into_iter().map(|(kind, _)| kind).collect();
     assert_eq!(found, [Kind::GoMod, Kind::Pip]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_is_a_link_out_of_the_project_is_not_read_and_its_text_is_in_no_line() {
+    let dir = folder("links");
+    let project = dir.join("project");
+    put(&dir.join("private"), b"machine example.org the-secret-word\nthe-secret-name==1 --hash=sha256:the-secret-hash\n");
+    put(&project.join("locks/go.sum"), CAMELCASE_SUM.as_bytes());
+    let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, project.join(name)).unwrap();
+    link(Path::new("locks/go.sum"), "go.sum");
+    link(&dir.join("private"), "requirements.txt");
+    link(&dir.join("private"), "package-lock.json");
+    let cache_dir = dir.join("cache");
+    let report = materialize(&project, &dir.join("out"), "pool", &|_kind: Kind| Ok(chain_in(&cache_dir))).unwrap();
+    // the link that stays in the project is read
+    assert_eq!((report.tallies.len(), report.tallies["gomod"].pins), (1, 1), "{:?}", report.tallies);
+    let said = report.lines.join("\n");
+    assert!(said.contains("requirements.txt: not read") && said.contains("package-lock.json: not read") && !said.contains("the-secret"), "{said}");
+}
+
+#[test]
+fn a_note_about_a_line_names_its_number_and_not_its_words() {
+    let sums = parse_go_sum("machine example.org the-secret-word\n");
+    let pins = parse(Kind::Pip, "the-secret-name>=1 --hash=sha256:the-secret-hash\n");
+    for notes in [sums.notes, pins.notes] {
+        assert!(!notes.is_empty() && notes.iter().all(|note| note.contains("line 1") && !note.contains("the-secret")), "{notes:?}");
+    }
 }
 
 #[test]

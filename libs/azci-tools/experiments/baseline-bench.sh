@@ -20,7 +20,7 @@ T="${RUNNER_TEMP:-$HOME}/azci-baseline"
 OUTD="$PWD/azci-out/baseline"
 mkdir -p "$T"/{dl,log,atoms,art,home,data,refuse} "$OUTD"
 START=$SECONDS
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 : "${WASMER_RUN:?WASMER_RUN (the run that built the engine of the store)}"
 MODS_WANTED="${MODULES:-python gzip coreutils}"
 REPEATS="${REPEATS:-7}"
@@ -76,8 +76,7 @@ done < "$T/webc.list"
 unset GH_TOKEN GITHUB_TOKEN # not for foreign code
 
 echo "=================== 2. Wasmer 7.6.0 with the patches and the LLVM backend (LLVM 23 from apt.llvm.org)"
-get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
-sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
+get_llvm 23 > "$T/log/llvm.log" 2>&1; echo "get_llvm exit $?"
 sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev time > "$T/log/apt-dev.log" 2>&1; echo "apt dev exit $?"
 LC="$(ls /usr/lib/llvm-23/bin/llvm-config 2>/dev/null || command -v llvm-config-23)"
 [ -x "$LC" ] || { echo "RESULT | baseline-bench | blocked | no llvm-config for 23"; exit 0; }

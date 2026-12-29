@@ -147,7 +147,7 @@ fn place<'a>(folder: &Folder, path: &'a str, folders: Folders) -> Result<(theirs
     opened.map(|at| (at, name)).map_err(|refused| match refused {
         Refused::Missing => ApiError::new(404, "there is no such file"),
         Refused::Another => ApiError::new(409, "a part of the path is no folder here"),
-        Refused::Taken | Refused::NoName | Refused::Io(_) => ApiError::new(500, refused.to_string()),
+        Refused::Taken | Refused::NoName | Refused::Git | Refused::HeldOpen | Refused::NotPossible | Refused::Io(_) => ApiError::new(500, refused.to_string()),
     })
 }
 
@@ -316,6 +316,11 @@ fn put_away(folder: &Folder, at: &theirs::Folder, name: &str, path: &str, most: 
                 return Err(error);
             }
             at.remove_file(name)?;
+        }
+        // The app can put a folder or a link in the place of the file at any moment. That is none of the old files, so it goes back.
+        Ok(()) if into.look(&free)?.kind != Kind::File => {
+            into.rename(&free, at, name)?;
+            return Err(Refused::Another.into());
         }
         done => done?,
     }

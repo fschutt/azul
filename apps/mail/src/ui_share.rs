@@ -15,11 +15,9 @@ use std::path::{Path, PathBuf};
 
 use azul::prelude::*;
 use azul_appkit::l10n::{t, t_args, Arg};
+use azul_storage::file_name::FileName;
 
 use crate::{message, MailApp};
-
-/// The most characters of a name or a title handed over (a longer subject is cut at a character).
-pub(crate) const MAX_NAME_CHARS: usize = crate::phish::MOST_NAME;
 
 /// The largest file one share carries: the engine's own limit (WP-F: 256 MiB a file).
 pub(crate) const MAX_SHARED_BYTES: usize = 256 * 1024 * 1024;
@@ -32,7 +30,7 @@ pub(crate) const STAGING_FOLDER: &str = "staged-shares";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Offer {
     pub bytes: Vec<u8>,
-    pub name: String,
+    pub name: FileName,
     pub mime: String,
     pub title: String,
 }
@@ -59,17 +57,6 @@ pub(crate) enum Handed {
     Refused(String),
 }
 
-/// A name for the receiver to show, as [`crate::phish::saved_name`] writes it; `fallback` where nothing is left.
-#[must_use]
-pub(crate) fn display_name(name: &str, fallback: &str) -> String {
-    let name = crate::phish::saved_name(name);
-    if name.is_empty() {
-        fallback.to_string()
-    } else {
-        name
-    }
-}
-
 /// Whether `len` bytes can be shared.
 fn check_size(len: usize) -> Result<(), Refusal> {
     match len {
@@ -82,13 +69,10 @@ fn check_size(len: usize) -> Result<(), Refusal> {
 /// The message itself, as the `.eml` file it is stored as, named after its subject.
 pub(crate) fn message_offer(bytes: Vec<u8>, subject: &str) -> Result<Offer, Refusal> {
     check_size(bytes.len())?;
-    // a subject has no ending that a cut has to keep
-    let start: String = subject.chars().take(MAX_NAME_CHARS).collect();
-    let base = display_name(&start, "message");
     Ok(Offer {
-        name: format!("{base}.eml"),
+        name: FileName::of_title(subject, "message", "eml"),
         mime: String::from("message/rfc822"),
-        title: base,
+        title: FileName::whole(subject, "message").into(),
         bytes,
     })
 }
@@ -101,9 +85,9 @@ pub(crate) fn attachment_offer(message_bytes: &[u8], index: usize) -> Result<Off
         .nth(index)
         .ok_or(Refusal::Nothing)?;
     check_size(part.bytes.len())?;
-    let name = display_name(&part.name, "attachment");
+    let name = FileName::whole(&part.name, "attachment");
     Ok(Offer {
-        title: name.clone(),
+        title: name.to_string(),
         name,
         mime: part.mime_type,
         bytes: part.bytes,
@@ -211,7 +195,7 @@ fn open_attachment_bytes(s: &MailApp, index: usize) -> Option<(u32, Vec<u8>, usi
 /// Hands a file the app made to the share sheet.
 pub(crate) fn share_file(s: &MailApp, info: &mut CallbackInfo, name: &str, bytes: Vec<u8>) -> Handed {
     let offer = Offer {
-        name: name.to_string(),
+        name: FileName::whole(name, "key"),
         mime: String::from("application/pgp-keys"),
         title: name.to_string(),
         bytes,
@@ -231,14 +215,15 @@ pub(crate) fn share_message(s: &mut MailApp, info: &mut CallbackInfo) {
     };
 }
 
-/// Save as: the `index`-th attachment of the open message in a file the user names. The status bar says what came of it.
+/// Save as: the `index`-th attachment of the open message in a file the user names, with the system's mark for a file that came from
+/// elsewhere. The status bar says what came of it.
 pub(crate) fn save_attachment(s: &mut MailApp, app: &RefAny, index: usize) {
     let Some((_, bytes, index)) = open_attachment_bytes(s, index) else {
         s.notice = t("azmail-notice-select-first");
         return;
     };
     match attachment_offer(&bytes, index) {
-        Ok(offer) => azul_appkit::share::save_as(app, &offer.name, &offer.mime, offer.bytes, |app, _info, answer| {
+        Ok(offer) => azul_appkit::share::save_received(app, "AzMail", &offer.name, &offer.mime, offer.bytes, |app, _info, answer| {
             crate::with_app(app, |s, _app| s.notice = answer.sentence().unwrap_or_default());
             Update::RefreshDom
         }),

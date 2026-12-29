@@ -156,8 +156,8 @@ impl Numbers {
     #[must_use]
     pub fn were_here(&self, boot: u64, count: u64) -> u64 {
         let of_start = self.starts.iter().filter(|start| start.boot == boot).flat_map(|start| &start.seen);
-        // both come from another server: any number is possible
-        of_start.map(|(from, to)| (*to).min(count).saturating_add(1).saturating_sub((*from).max(1))).fold(0, u64::saturating_add)
+        // both come from another server: any number is possible, the highest one too, so 1 is added after the subtraction
+        of_start.filter_map(|(from, to)| (*to).min(count).checked_sub((*from).max(1))).fold(0, |sum, more| sum.saturating_add(more).saturating_add(1))
     }
 
     /// An alert of a forgotten start came.

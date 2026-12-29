@@ -30,5 +30,14 @@ namespace_id = "7402"
 
 # Once a day the Worker takes the counters of days older than 90 out of the counter database (see pruneHits in worker.mjs), and every
 # five minutes it reads one row of the cache database so that the database stays awake (see WARM_CRON in worker.mjs).
+# New pages of the list of entries (/v2/index) for one address: a page that the edge has already does not count.
+[[ratelimits]]
+name = "INDEX_LIMITER"
+namespace_id = "7403"
+
+  [ratelimits.simple]
+  limit = 120
+  period = 60
+
 [triggers]
 crons = ["23 3 * * *", "*/5 * * * *"]

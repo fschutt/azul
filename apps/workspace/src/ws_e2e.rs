@@ -469,9 +469,10 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
     }
 }
 
-/// A folder of the scenes' own: nothing of a scene is written to the user's folder.
+/// A folder of the scenes' own, which only this user can open: a scene never writes to the user's folder.
 pub(crate) fn scratch() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("azworkspace-scene-{}", std::process::id()))
+    use azul_storage::scratch::{refused_dir, Scratch};
+    Scratch::new("workspace-scene").keep(&std::process::id().to_string()).unwrap_or_else(|_| refused_dir())
 }
 
 /// The window starts over with `workspace`: everything that was typed, opened or running is gone;

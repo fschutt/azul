@@ -35,7 +35,7 @@ use std::{
 use azul_crypto::hash::HashRole;
 
 use crate::{
-    cache::{self, CacheStore, ChainStore, Entry, LocalStore, Meta, Output, Producer, RemoteStore, SshTransport},
+    cache::{self, CacheStore, ChainStore, Entry, LocalStore, Mark, Meta, Output, Producer, RemoteStore, SshTransport},
     cache_meta::{self, MetaLog, Row},
     cache_trust::Trust,
     job::Store,
@@ -636,6 +636,12 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
     prepare_kind(config, args, if macros { Kind::Macro } else { Kind::Library })
 }
 
+/// The line of the key for a variable. The value is quoted, so a line break in it (the description of a package has some) starts no further line, and the
+/// value `unset` is another key than a variable that is not set.
+pub(crate) fn key_line(kind: &str, name: &str, value: Option<&str>) -> String {
+    value.map_or_else(|| format!("{kind} {name} unset\n"), |value| format!("{kind} {name}={value:?}\n"))
+}
+
 /// [`prepare_for`] for any kind. A test binary has a header of its own, so that its key never meets the key of a library, and the
 /// link environment in the key (see `rustc_test_bin.rs`).
 fn prepare_kind(config: &Config, args: &[String], kind: Kind) -> Result<Prepared, String> {
@@ -705,7 +711,7 @@ fn prepare_kind(config: &Config, args: &[String], kind: Kind) -> Result<Prepared
         .collect();
     pairs.sort();
     for (name, value) in pairs {
-        text.push_str(&format!("env {name}={value}\n"));
+        text.push_str(&key_line("env", &name, Some(&value)));
     }
     // the variables the crate reads: with a path of this machine in the value, the key has the word for the place; the
     // other key has the value as it is, for a crate whose files hold the path
@@ -716,16 +722,13 @@ fn prepare_kind(config: &Config, args: &[String], kind: Kind) -> Result<Prepared
         }
         match value {
             Some(v) if mapper.store(v) != *v => {
-                reads.push(format!("env-dep {name}={}\n", mapper.store(v)));
-                raw_reads.push(format!("env-dep {name}=raw {v}\n"));
+                reads.push(key_line("env-dep", name, Some(&mapper.store(v))));
+                raw_reads.push(key_line("env-dep-raw", name, Some(v)));
             }
-            Some(v) => {
-                reads.push(format!("env-dep {name}={v}\n"));
-                raw_reads.push(format!("env-dep {name}={v}\n"));
-            }
-            None => {
-                reads.push(format!("env-dep {name}=unset\n"));
-                raw_reads.push(format!("env-dep {name}=unset\n"));
+            value => {
+                let line = key_line("env-dep", name, value.as_deref());
+                reads.push(line.clone());
+                raw_reads.push(line);
             }
         }
     }
@@ -1500,15 +1503,14 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     };
     if let Some(old) = found.filter(|_| verify).map(|f| f.entry) {
         let differ = differing(&entry, &old);
-        let mut kept = old.clone();
-        if differ.is_empty() {
-            kept.verified = kept.verified.saturating_add(1);
-            log_event(config, "verify-ok", &crate_name, compile_ms, &format!("run {} of this entry", kept.verified));
+        let mark = if differ.is_empty() {
+            log_event(config, "verify-ok", &crate_name, compile_ms, &format!("run {} of this entry", old.verified.saturating_add(1)));
+            Mark::Same
         } else {
-            kept.bad = true;
             log_event(config, "verify-bad", &crate_name, compile_ms, &format!("differs: {}", differ.join(" ")));
-        }
-        if let Err(why) = chain.update(&found_key, &kept) {
+            Mark::Differs
+        };
+        if let Err(why) = chain.mark(&found_key, mark) {
             eprintln!("AzCI: compile cache: {why}");
         }
         return 0;

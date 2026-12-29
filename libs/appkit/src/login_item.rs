@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use azul_storage::durable;
 
+use crate::this_computer::Computer;
+
 /// The systems that have login items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum System {
@@ -23,14 +25,11 @@ impl System {
     /// This computer's; `None` on a phone.
     #[must_use]
     pub fn current() -> Option<System> {
-        if cfg!(target_os = "macos") {
-            Some(System::MacOs)
-        } else if cfg!(target_os = "windows") {
-            Some(System::Windows)
-        } else if cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")) {
-            Some(System::Linux)
-        } else {
-            None
+        match Computer::here() {
+            Computer::Mac => Some(System::MacOs),
+            Computer::Pc => Some(System::Windows),
+            Computer::Other if cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")) => Some(System::Linux),
+            Computer::Device | Computer::Other => None,
         }
     }
 }

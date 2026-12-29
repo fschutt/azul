@@ -8,6 +8,7 @@ use std::borrow::Cow;
 
 use azlin_together_ui::TextMark;
 use azul_appkit::{safe_write::Was, FileJob};
+use azul_storage::file_name::FileName;
 
 /// AzWriter's folder in the data root.
 pub const APP_FOLDER: &str = "writer";
@@ -159,29 +160,13 @@ pub fn id_of_origin(key: &str) -> Option<(&str, bool)> {
     }
 }
 
-/// `title` as a file name: letters, digits, blanks, `-` and `_` kept, the
-/// rest dropped; "Document" when nothing is left.
-#[must_use]
-pub fn safe_file_name(title: &str) -> String {
-    let kept: String = title
-        .chars()
-        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
-        .collect();
-    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    if kept.is_empty() {
-        "Document".to_string()
-    } else {
-        kept.chars().take(80).collect()
-    }
-}
-
 /// The key of an export of `title` with `extension` (`pdf`, `md`):
 /// `writer/exports/<title>.<extension>`.
 #[must_use]
 pub fn export_key(title: &str, extension: &str) -> String {
     azul_appkit::data::app_key(
         APP_FOLDER,
-        &format!("exports/{}.{extension}", safe_file_name(title)),
+        &format!("exports/{}", FileName::of_title(title, "Document", extension)),
     )
 }
 
@@ -349,8 +334,8 @@ mod tests {
     #[test]
     fn an_export_is_named_after_the_title_in_the_exports_folder() {
         assert_eq!(export_key("Quarterly report", "pdf"), "writer/exports/Quarterly report.pdf");
-        assert_eq!(export_key("a/b: c?", "md"), "writer/exports/ab c.md");
-        assert_eq!(export_key("???", "pdf"), "writer/exports/Document.pdf");
+        assert_eq!(export_key("a/b: c?", "md"), "writer/exports/a_b_ c_.md");
+        assert_eq!(export_key(" ", "pdf"), "writer/exports/Document.pdf");
     }
 
     #[test]

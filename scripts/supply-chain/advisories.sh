@@ -13,7 +13,7 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-command -v cargo-deny > /dev/null || { echo "advisories.sh: cargo-deny is not installed (cargo install cargo-deny --locked)" >&2; exit 2; }
+command -v cargo-deny > /dev/null || { echo "advisories.sh: cargo-deny is not installed (cargo install cargo-deny --version 0.20.2 --locked)" >&2; exit 2; }
 locks=$(python3 scripts/supply-chain/lockfile_guard.py --list-locks) && [ -n "$locks" ] || { echo "advisories.sh: git names no Cargo.lock" >&2; exit 2; }
 
 failed=()

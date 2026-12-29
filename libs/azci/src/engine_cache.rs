@@ -14,9 +14,13 @@ use std::{
     process::Stdio,
 };
 
+use azul_crypto::hash::HashRole;
+
 use crate::{
+    artifact::Machine,
     atoms, compiled,
     engine::Runtime,
+    engine_embedded::cache_name,
     engine_lock::{Kept, Lock, Reach, OWN_FOLDERS},
     fsio::io_error,
     job::{Engine, Store},
@@ -25,9 +29,25 @@ use crate::{
 
 static MODULES: &str = "compiled";
 
-/// The shared folder of an engine.
-pub fn shared(engine: &dyn Runtime) -> Option<PathBuf> {
-    engine.cache_dir().or_else(|| compiled::cache_dir(&|name| std::env::var(name).ok()))
+/// The shared folder of an engine. It lies in the data folder of azci, where the engine of a job only reads, and has the name of the engine: a module that
+/// another build compiled is not found in it. The folder of the person's own Wasmer (`~/.wasmer/cache`, `WASMER_CACHE_DIR`) is not taken, because each program
+/// of the person writes there, and the engine runs a compiled module as it finds it.
+pub fn shared(store: &Store, engine: &dyn Runtime) -> Result<PathBuf, String> {
+    let name = match engine.patch_set(store) {
+        Some(patches) => {
+            let baseline = Machine::here().and_then(|machine| machine.baselines.first().copied()).unwrap_or("base");
+            format!("{}-{}", cache_name(&patches, baseline), if engine.keeps_stored() { "inside" } else { "binary" })
+        }
+        // an engine that a person names (`AZCI_WASMER`): the same file gets the same folder
+        None => {
+            let program = engine.program();
+            let meta = fs::metadata(program).map_err(|e| io_error(program, &e))?;
+            let made = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_nanos());
+            let id = crate::cache::id_of(HashRole::Id, &[program.as_os_str().as_encoded_bytes(), format!(" {} {made}", meta.len()).as_bytes()]);
+            format!("named-{}", crate::textfmt::head(id.rsplit('-').next().unwrap_or(&id), 12))
+        }
+    };
+    Ok(store.root.join("engine").join("modules").join(name))
 }
 
 /// The files of a cache: the folder of the compiler, the name, the path.
@@ -61,7 +81,7 @@ fn is_module(file: &str) -> bool {
 }
 
 /// Makes the folder `own` of a job, or takes it as the steps before left it, and links the modules of `shared` that it lacks.
-pub fn open(own: &Path, shared: Option<&Path>) -> Result<(), String> {
+pub fn open(own: &Path, shared: &Path) -> Result<(), String> {
     for (_, folder) in OWN_FOLDERS {
         let folder = own.join(folder);
         crate::private::make_folder(&folder).map_err(|e| io_error(&folder, &e))?;
@@ -77,7 +97,6 @@ pub fn open(own: &Path, shared: Option<&Path>) -> Result<(), String> {
     if let Some(odd) = folders.iter().find(|folder| fs::symlink_metadata(folder).is_ok_and(|meta| !meta.is_dir())) {
         return Err(format!("{}: a step put something else in the place of this folder", odd.display()));
     }
-    let Some(shared) = shared else { return Ok(()) };
     let failed = |e: io::Error| io_error(shared, &e);
     let shared = match shared.canonicalize() {
         Ok(shared) => shared,
@@ -190,7 +209,13 @@ pub fn note(store: &Store, own: &Path, tools: &[Used]) -> Result<(), String> {
 /// Compiles the programs among `tools` that a job before had to compile for itself, for all jobs. A program that does not compile stays with the jobs.
 pub fn fill(store: &Store, engine: &dyn Runtime, backend: Engine, lock: Lock, tools: &[Used], say: &mut dyn FnMut(String)) {
     let folder = wanted(store);
-    let Some(shared) = shared(engine).filter(|_| backend == Engine::Cranelift && fs::read_dir(&folder).is_ok_and(|mut names| names.next().is_some())) else { return };
+    if backend != Engine::Cranelift || !fs::read_dir(&folder).is_ok_and(|mut names| names.next().is_some()) {
+        return;
+    }
+    let shared = match shared(store, engine) {
+        Ok(shared) => shared,
+        Err(why) => return say(format!("no program is compiled for all jobs: {why}")),
+    };
     for (key, program) in programs(store, tools) {
         let note = folder.join(&key);
         let Ok(compiler) = fs::read_to_string(&note) else { continue };

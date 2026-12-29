@@ -18,7 +18,7 @@ fn a_scene_has_a_week_of_history_and_nothing_is_written_or_looked_at() {
     let mut ws = window();
     scene(&mut ws, "monitor-overview").expect("a scene");
     assert!(ws.monitor.invented && !ws.monitor.engine.is_kept());
-    assert!(ws.dir.to_string_lossy().contains("azworkspace-scene-"));
+    assert!(ws.dir.to_string_lossy().contains("workspace-scene"));
     assert!(!crate::ws_monitor::due(&ws, now() + 1_000_000));
     let answer = ws.monitor.engine.answer(&Query::of("server.cpu.pct", Range::D7), now());
     assert_eq!(answer.lines.len(), 2, "one line per server");

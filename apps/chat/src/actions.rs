@@ -23,6 +23,7 @@ use azul_room_core::{
     entry::{place, Attachment, Entry},
     posting::WayOut,
 };
+use azul_storage::file_name::FileName;
 
 use crate::{
     attach, backup_run, ids,
@@ -1302,7 +1303,7 @@ fn open_meeting(s: &mut ChatApp, link: &str, camera: Option<bool>) {
         return;
     }
     let link = crate::net::entry_link(link, &s.me, s.mic_on, s.sound_on, camera);
-    let opened = azul::url::Url::parse(link.as_str()).into_result().is_ok_and(|url| url.open());
+    let opened = azul_appkit::files::open_link(&link).is_ok();
     if !opened {
         s.notice = t("azchat-call-not-opened");
     }
@@ -1322,7 +1323,8 @@ fn open_file(s: &mut ChatApp, app: &RefAny, file: &Attachment) {
         s.notice = t("azchat-file-not-sent");
         return;
     };
-    azul_appkit::share::save_as(app, attach::save_name(&file.name).as_str(), "", bytes, |app, info, answer| match answer.sentence() {
+    let name = FileName::received(&file.name, "file");
+    azul_appkit::share::save_received(app, "AzChat", &name, "", bytes, |app, info, answer| match answer.sentence() {
         Some(said) => ui::with_app(app, info, |s, _info, _| s.notice = said),
         None => Update::DoNothing,
     });

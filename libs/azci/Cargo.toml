@@ -50,6 +50,8 @@ azlin-secrets = { path = "../../libs/azlin-secrets" }
 azlin-service-parent = { path = "../../libs/service-parent" }
 # The one rule that decides whether a start opens the window, prints the short help or runs the command line.
 azlin-start-mode = { path = "../../libs/start-mode", optional = true }
+# Windows: the first act of the program and its import list, so that no library beside it is loaded in place of one of Windows.
+azlin-system-dll = { path = "../../libs/system-dll" }
 # What every program an agent may call has the same: who calls, the hint once per session, the MCP server loop and the skill verb.
 azlin-agent-kit = { path = "../../libs/agent-kit" }
 # The prepaid credits: the amounts and limits of the ledger, and the wire of the token server (azci credits).
@@ -96,6 +98,8 @@ tar = { version = "0.4", default-features = false }
 # through its own HTTPS client. `gix-pack` with `streaming-input` writes the index of a pack that was fetched. Pinned exactly, with the one of apps/drive:
 # gix may change in any 0.x release, and its crates move together. SHA-1 repositories only.
 gix = { version = "=0.91.0", default-features = false, features = ["sha1", "status", "revision"] }
+# The settings of git as data, and the one place that opens a repository with gix: shared with the apps.
+azlin-foreign-folder = { path = "../foreign-folder", features = ["changes"] }
 gix-pack = { version = "=0.78.0", default-features = false, features = ["sha1", "streaming-input"] }
 # git's own rule for the names that mean `.git`, for example `GIT~1` on Windows (src/step_place.rs): the version of Cargo.lock already, through gix.
 gix-validate = "0.13"

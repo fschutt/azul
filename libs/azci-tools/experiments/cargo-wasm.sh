@@ -4,19 +4,20 @@
 #   scripts/remote.sh run <branch> ubuntu-24.04 'bash libs/azci-tools/experiments/cargo-wasm.sh'
 # Their .wasm runs inside the engine; their driver scripts are not run.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 unset GH_TOKEN GITHUB_TOKEN
 HERE="$(cd "$(dirname "$0")" && pwd)"
 T="$PWD/azci-out/cargo"
 ENGINE="${ENGINE:-cranelift}"
 mkdir -p "$T/wasmer" "$T/rust" "$T/cargo" "$T/home" "$T/tmp" "$T/work" "$T/log"
-curl -fsSL --retry 5 --retry-all-errors -o "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
+get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer" PATH="$T/wasmer/bin:$PATH"
 # WASMER_BIN=<path> runs on another build of the engine (wasmer-spawn-fix.sh).
 if [ -n "${WASMER_BIN:-}" ]; then PATH="$(dirname "$WASMER_BIN"):$PATH"; fi
 echo "engine: $(command -v wasmer) $(wasmer --version)"
-(cd "$T/rust" && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/rust" && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 R="$T/rust/package"
 C="$T/cargo/package"
 

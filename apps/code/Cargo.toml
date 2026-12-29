@@ -34,8 +34,8 @@ description = """
 publish = false
 
 [dependencies]
-# No console window opens for git and the tools it runs (`no_console_window`; Windows).
-azlin-start-mode = { path = "../../libs/start-mode" }
+# Runs the compilers and the formatters, and ends what they started.
+azlin-run-program = { path = "../../libs/run-program" }
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
 azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
@@ -56,6 +56,8 @@ azlin-termkit = { path = "../../libs/termkit" }
 # The code index: scans Rust and Go source, answers go to definition, symbols, outline, hover, usages and
 # completion by name, and reads the output of cargo and go into diagnostics.
 azlin-codeindex = { path = "../../libs/codeindex" }
+# The folder's repository (branch, what changed) and the formatters: no program that the folder names is started.
+azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["changes"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Syntax colours: TextMate grammars, a line-oriented parse state (incremental by line), pure Rust
@@ -66,6 +68,10 @@ syntect = { version = "5.2", default-features = false, features = ["parsing", "d
 # AzWriter's do); on iOS and the desktop the binary's `main` does.
 [target.'cfg(target_os = "android")'.dependencies]
 ctor = "1.0"
+
+[dev-dependencies]
+# The hostile folders of the tests.
+azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["changes", "testing"] }
 
 [lib]
 name = "azcode"

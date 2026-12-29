@@ -152,6 +152,14 @@ pub fn schema_is_newer(error: &str) -> bool {
     error.contains("malformed database schema") && ["syntax error", "unknown table option"].iter().any(|why| error.contains(why))
 }
 
+/// Whether this `sqlite3 --version` has no `-safe`, which came with 3.37 (November 2021). With it the shell runs no program and
+/// touches no other file, whatever stands in a dump or in a database that somebody else made.
+#[must_use]
+pub fn is_before_safe_mode(version: &str) -> bool {
+    let mut numbers = version.split(['.', ' ']).map(str::parse::<u32>);
+    matches!((numbers.next(), numbers.next()), (Some(Ok(major)), Some(Ok(minor))) if (major, minor) < (3, 37))
+}
+
 /// Whether `arg` is the short flag that carries a password for the tool of `engine`: `-pSECRET` of
 /// mysqldump, `-p SECRET` of mongodump, `-a SECRET` of redis-cli (`-P` and pg_dump's `-p` are ports).
 fn short_password(engine: &str, arg: &str) -> bool {

@@ -4,12 +4,15 @@
 
 use std::{path::Path, process::Command, time::Duration};
 
+use azlin_foreign_folder::{
+    changes::{Apart, Limits, NotKnown},
+    Head,
+};
 use azul_storage::testing::TempDir;
 
 use crate::git_repo::{
     branches, chip_text, filter_branches, paths_overlap, plan_switch, poll_due, probe, stamp,
-    AheadBehind, Branch, Changes, Head, Limits, SwitchPlan, Unknown, POLL_EVERY,
-    POLL_MAX_LOOK,
+    Branch, Changes, SwitchPlan, POLL_EVERY, POLL_MAX_LOOK,
 };
 
 /// `git <args>` in `dir`, isolated from the user's and the system's configuration; its output.
@@ -93,7 +96,7 @@ fn a_folder_deep_in_a_repository_names_its_branch_and_a_clean_tree() {
     let tmp = TempDir::new("git-deep");
     repo_with_a_commit(tmp.path());
     let info = probed(&tmp.path().join("docs"));
-    assert_eq!(info.head, Head::Branch(String::from("main")));
+    assert_eq!(info.head.branch(), Some("main"));
     assert_eq!(info.changes, Changes::Clean);
     assert!(!info.bare());
     assert!(!info.linked_worktree);
@@ -129,7 +132,7 @@ fn a_detached_head_shows_the_short_commit_id() {
     git(tmp.path(), &["checkout", "-q", "--detach"]);
     let short = git(tmp.path(), &["rev-parse", "--short=7", "HEAD"]);
     let info = probed(tmp.path());
-    assert_eq!(info.head, Head::Detached(short.clone()));
+    assert_eq!(info.head, Head::Commit(git(tmp.path(), &["rev-parse", "HEAD"])));
     let chip = chip_text(&info);
     assert_eq!(chip.name, short);
     assert!(chip.detached);
@@ -154,24 +157,50 @@ fn a_linked_worktree_shows_its_own_branch() {
     let linked = tmp.path().join("linked");
     assert!(linked.join(".git").is_file(), "a linked worktree's .git is a file");
     let info = probed(&linked.join("docs"));
-    assert_eq!(info.head, Head::Branch(String::from("feature")));
+    assert_eq!(info.head.branch(), Some("feature"));
     assert!(info.linked_worktree);
     assert!(same_folder(info.work_dir.as_deref().expect("a work tree"), &linked));
     // The main work tree keeps its branch.
-    assert_eq!(probed(&main).head, Head::Branch(String::from("main")));
+    assert_eq!(probed(&main).head.branch(), Some("main"));
 }
 
 #[test]
-fn a_bare_repository_shows_its_branch_and_has_no_work_tree() {
+fn a_repository_under_another_name_shows_no_branch() {
     let tmp = TempDir::new("git-bare");
     let source = tmp.path().join("source");
     std::fs::create_dir_all(&source).expect("a folder");
     repo_with_a_commit(&source);
     git(tmp.path(), &["clone", "-q", "--bare", "source", "store.git"]);
-    let info = probed(&tmp.path().join("store.git"));
+    // Somebody who shares a drive can put such a folder there under any name, and its settings
+    // would count for whoever opens it.
+    let found = probe(&tmp.path().join("store.git"), &Limits::default()).expect("no error");
+    assert!(found.is_none());
+}
+
+#[test]
+fn a_repository_without_a_work_tree_names_its_branch() {
+    let tmp = TempDir::new("git-no-tree");
+    repo_with_a_commit(tmp.path());
+    git(tmp.path(), &["config", "core.bare", "true"]);
+    let info = probed(tmp.path());
     assert!(info.bare());
-    assert_eq!(info.head, Head::Branch(String::from("main")));
+    assert_eq!(info.head.branch(), Some("main"));
     assert_eq!(info.changes, Changes::NoWorkTree);
+}
+
+/// The folder can come from a shared drive, and its settings can name programs.
+#[cfg(unix)]
+#[test]
+fn a_look_at_a_folder_starts_no_program_that_the_folder_names() {
+    let bed = azlin_foreign_folder::hostile::Bed::new();
+    for act in azlin_foreign_folder::hostile::repositories(&bed) {
+        assert!(act.springs(), "{}: git itself starts no program", act.name);
+        let _ = probe(&act.folder, &Limits::default());
+        let _ = branches(&act.folder);
+        let _ = plan_switch(&act.folder, "other", &Limits::default());
+        let _ = azul_forge::origin::remote_url(&act.folder);
+        assert!(!act.started(), "{}", act.name);
+    }
 }
 
 #[test]
@@ -180,12 +209,12 @@ fn a_repository_past_the_size_cap_is_not_scanned_for_changes() {
     repo_with_a_commit(tmp.path());
     write(tmp.path(), "a.txt", "edited\n");
     let limits = Limits {
-        max_index_entries: 1,
+        files: 1,
         ..Limits::default()
     };
     let info = probe(tmp.path(), &limits).expect("reads").expect("a repository");
-    assert_eq!(info.changes, Changes::Unknown(Unknown::TooBig));
-    assert_eq!(info.head, Head::Branch(String::from("main")), "the branch still shows");
+    assert_eq!(info.changes, Changes::Unknown(NotKnown::TooManyFiles(2)));
+    assert_eq!(info.head.branch(), Some("main"), "the branch still shows");
     let chip = chip_text(&info);
     assert!(!chip.dirty, "no dot for what was not looked at");
     assert!(chip.unknown);
@@ -196,11 +225,11 @@ fn a_scan_past_its_deadline_says_it_could_not_tell() {
     let tmp = TempDir::new("git-deadline");
     repo_with_a_commit(tmp.path());
     let limits = Limits {
-        deadline: Duration::ZERO,
+        time: Duration::ZERO,
         ..Limits::default()
     };
     let info = probe(tmp.path(), &limits).expect("reads").expect("a repository");
-    assert_eq!(info.changes, Changes::Unknown(Unknown::TimedOut));
+    assert_eq!(info.changes, Changes::Unknown(NotKnown::OutOfTime));
 }
 
 #[test]
@@ -215,7 +244,7 @@ fn ahead_and_behind_count_the_commits_against_the_upstream() {
     assert_eq!(info.upstream.as_deref(), Some("origin/main"));
     assert_eq!(
         info.ahead_behind,
-        Some(AheadBehind {
+        Some(Apart {
             ahead: 0,
             behind: 0,
             capped: false
@@ -233,7 +262,7 @@ fn ahead_and_behind_count_the_commits_against_the_upstream() {
     let info = probed(&clone);
     assert_eq!(
         info.ahead_behind,
-        Some(AheadBehind {
+        Some(Apart {
             ahead: 1,
             behind: 2,
             capped: false
@@ -244,7 +273,7 @@ fn ahead_and_behind_count_the_commits_against_the_upstream() {
     let capped = probe(
         &clone,
         &Limits {
-            walk_cap: 1,
+            commits: 1,
             ..Limits::default()
         },
     )
@@ -252,7 +281,7 @@ fn ahead_and_behind_count_the_commits_against_the_upstream() {
     .expect("a repository");
     assert_eq!(
         capped.ahead_behind,
-        Some(AheadBehind {
+        Some(Apart {
             ahead: 1,
             behind: 1,
             capped: true

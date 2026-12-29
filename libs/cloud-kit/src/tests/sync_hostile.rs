@@ -344,7 +344,7 @@ const GOOD: &[u8] = b"the one good file";
 fn hostile_pass(name: &'static str, bad: usize) -> HostilePass {
     use super::sync::{Device, PREFIX};
     use crate::sync::{
-        engine::Engine, local::hash_bytes, quarantine::OwnDevices, remote::blob_key, sync_to,
+        engine::Engine, local::hash_bytes, remote::blob_key, sync_to,
         LocalRoot, RemoteFile, RunHooks, SyncOptions, Target,
     };
     let store = Arc::new(S3Bucket::new());
@@ -380,11 +380,7 @@ fn hostile_pass(name: &'static str, bad: usize) -> HostilePass {
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
             let cpu_before = thread_cpu_time();
-            let engine = Engine::new(
-                &state_dir,
-                &folder,
-                Box::new(OwnDevices(vec![String::from("dev")])),
-            );
+            let engine = Engine::new(&state_dir, &folder);
             let root = LocalRoot::folder(&folder);
             let opts = SyncOptions::new(PREFIX, "d-test", "dev").unwrap();
             let index_path = state_dir.join("index.json");

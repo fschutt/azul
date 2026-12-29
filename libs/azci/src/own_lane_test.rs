@@ -422,8 +422,9 @@ fn a_job_of_a_member_takes_what_members_left_and_never_what_the_person_has() {
     }
     assert!([&elsewhere, &other, &own.dir].iter().all(|dir| !leftovers_of(dir).exists()), "what was fetched and compiled goes with its place");
     assert!(own.dir.is_dir() && !own.dir.join("target").exists());
-    // the other way round the person comes first
+    // the other way round the person comes first. The place holds something again: an empty one takes no room, so it stays
     let taken = own.dir.clone();
+    fs::write(taken.join("result"), vec![0u8; 5000]).unwrap();
     drop(own);
     while taken.exists() {
         assert!(Instant::now() < until, "the place of the member stays");
@@ -998,6 +999,10 @@ fn a_run_of_another_branch_and_a_login_in_the_address_leave_nothing() {
     in_git(&repo, &["remote", "set-url", "origin", login]);
     in_git(&repo, &["config", "core.sshCommand", "touch /tmp/x"]);
     assert_eq!(address_of(&git::Repository::at(&repo).unwrap()).unwrap(), "https://github.com/alice/shop");
+    // the address of a submodule comes from a file of the repository
+    in_git(&repo, &["config", "remote.origin.url", "https://github.com/alice/shop/x\n[core]\n\tfsmonitor = touch"]);
+    assert!(!plain_settings(&repo).contains("fsmonitor"));
+    in_git(&repo, &["remote", "set-url", "origin", login]);
     let settings = plain_settings(&repo);
     assert!(settings.contains("\trepositoryformatversion = 0\n") && settings.contains("url = https://github.com/alice/shop\n") && !settings.contains("ghp_") && !settings.contains("ssh"), "{settings}");
 }

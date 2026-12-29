@@ -5,9 +5,10 @@
 #
 # STEP is one of: test, init-schema, init-hits-db, set-capacity, deploy, key, pool-list, fill, dry, store, evict, remove-entries, check.
 # Each step is one command of `azci cache` that does what its name says (only `store` sends entries). Every value is a variable that
-# the caller sets, and a step that lacks one stops with one line that names it. Values reach azci and wrangler through the
+# the caller sets, and a step that lacks one stops with one line that names it. Values reach azci and cloudflare.py through the
 # environment or standard input (azci reads a token with `--token -`, one line of standard input). Every step runs on this machine: the
-# Worker is deployed from here with the pinned wrangler.
+# Worker is deployed from here with scripts/workers/cloudflare.py, one file of this repository without any package. Give the variables to this one command
+# and do not `export` them: a step takes them out of the environment and hands each to the one program that needs it.
 #
 # The variables, by step:
 #   URL, TOKEN       the address and the token of the ONE database the step works on: the cache database (read-write token) for init-schema,
@@ -29,7 +30,10 @@ set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 AZCI="${AZCI:-azci}"
-WRANGLER="wrangler@4.168.0"
+WORKER=azci-cache
+
+# no program that is started below finds a token that it was not given: the names stay as variables of this script only
+export -n URL TOKEN READ_TOKEN HITS_URL HITS_TOKEN HIT_MARK_KEY CF_TOKEN CF_ACCOUNT
 
 step="${1:?usage: commands.sh test|init-schema|init-hits-db|set-capacity|deploy|key|pool-list|fill|dry|store|evict|remove-entries|check}"
 shift
@@ -48,6 +52,20 @@ remote() {
   cmd="$1"
   shift
   printf '%s\n' "$TOKEN" | "$AZCI" cache "$cmd" --url "$URL" --token - "$@"
+}
+
+# the one program that gets the token for Cloudflare
+cloudflare() {
+  CLOUDFLARE_API_TOKEN="$CF_TOKEN" CLOUDFLARE_ACCOUNT_ID="$CF_ACCOUNT" python3 -I "$HERE/../../scripts/workers/cloudflare.py" "$@"
+}
+
+# good_answer URL: the live Worker answers as it should, within ten tries
+good_answer() {
+  for _try in 1 2 3 4 5 6 7 8 9 10; do
+    if [ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$1")" = 200 ]; then return 0; fi
+    sleep 5
+  done
+  return 1
 }
 
 lock_flags() {
@@ -79,24 +97,29 @@ case "$step" in
     ;;
   deploy)
     # the Worker, from this machine: the read-only token and the address (and the counter database when HITS_URL and HITS_TOKEN are
-    # given) as secrets, piped to wrangler and kept out of every log
+    # given) as secrets of the new version, from standard input and kept out of every log. When the new version does not answer, the one before goes
+    # live again.
     need CF_TOKEN CF_ACCOUNT URL READ_TOKEN
-    cd "$HERE/worker"
-    (
-      export CLOUDFLARE_API_TOKEN="$CF_TOKEN"
-      export CLOUDFLARE_ACCOUNT_ID="$CF_ACCOUNT"
-      export TURSO_READ_URL="$URL"
-      export TURSO_READ_TOKEN="$READ_TOKEN"
-      if [ -n "${HITS_URL:-}" ] && [ -n "${HITS_TOKEN:-}" ]; then
-        export TURSO_HITS_URL="$HITS_URL"
-        export TURSO_HITS_TOKEN="$HITS_TOKEN"
-        if [ -n "${HIT_MARK_KEY:-}" ]; then export HIT_MARK_KEY; fi
-      else
-        echo "no HITS_URL and HITS_TOKEN: the Worker is deployed without the counter database and counts no hit" >&2
-      fi
-      npx --yes "$WRANGLER" deploy
-      node secrets.mjs | npx --yes "$WRANGLER" secret bulk
-    )
+    node "$HERE/test.mjs"
+    if [ -z "${HITS_URL:-}" ] || [ -z "${HITS_TOKEN:-}" ]; then
+      echo "no HITS_URL and HITS_TOKEN: the Worker is deployed without the counter database and counts no hit" >&2
+    fi
+    secrets="$(TURSO_READ_URL="$URL" TURSO_READ_TOKEN="$READ_TOKEN" TURSO_HITS_URL="${HITS_URL:-}" TURSO_HITS_TOKEN="${HITS_TOKEN:-}" HIT_MARK_KEY="${HIT_MARK_KEY:-}" \
+      node "$HERE/worker/secrets.mjs")"
+    code=0
+    before="$(cloudflare live "$WORKER")" || code=$?
+    # 3: there is no such Worker yet, so this is its first deploy
+    [ "$code" = 0 ] || [ "$code" = 3 ] || { echo "commands.sh deploy: the id of the live version cannot be read, so there would be no way back: nothing was deployed" >&2; exit 1; }
+    failed=""
+    printf '%s' "$secrets" | cloudflare deploy "$HERE/worker" --message "commands.sh deploy" --secrets || failed="the deploy ended with an error"
+    [ -n "$failed" ] || good_answer https://cache.azlin.io/v2/status.json || failed="https://cache.azlin.io/v2/status.json gives no good answer after ten tries"
+    if [ -n "$failed" ]; then
+      echo "commands.sh deploy: $failed" >&2
+      if [ -n "$before" ] && [ "$(cloudflare live "$WORKER")" != "$before" ]; then cloudflare go-to "$WORKER" "$before" --message "commands.sh deploy: the new version failed"; fi
+      echo "live now: $(cloudflare live "$WORKER" || echo unknown) (before: ${before:-none})" >&2
+      exit 1
+    fi
+    echo "live: $(cloudflare live "$WORKER") (before: ${before:-none})"
     ;;
   key)
     # the key this machine signs entries with, and its public half as a file for the pool list

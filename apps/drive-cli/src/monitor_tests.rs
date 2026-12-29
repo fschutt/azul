@@ -96,7 +96,7 @@ fn a_look_is_one_record_and_the_dump_gives_it_back() {
     assert_eq!(dumped.code, 0);
     assert!(dumped.stdout.starts_with("AZ-MONITOR=1\n"));
     let mut store = Store::standard();
-    let got = ingest(&mut store, &dumped.stdout, &[("server", "srv-1")]);
+    let got = ingest(&mut store, &dumped.stdout, &[("server", "srv-1")], NOW + 5 * 60);
     assert_eq!(got.skipped, 0);
     let answer = run(&store, &Query::of("server.cpu.pct", Range::H1), NOW + 5 * 60);
     assert_eq!(answer.lines.len(), 1);

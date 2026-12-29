@@ -217,7 +217,7 @@ kev-checks)
   if [ "${2:-}" = "exact-only" ]; then echo "ALL DONE"; exit 0; fi
   # LAI-10, the public part: the shipped file (Q4K) on real mail text of the Apache SpamAssassin public corpus (spam against ham; see the
   # top of py/corpus_eval.py for what it can and cannot say). The mail text stays under models/, which is not in the artifacts.
-  step corpus_fetch bash -c "curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o '$M/corpus_spam.tar.bz2' https://spamassassin.apache.org/old/publiccorpus/20030228_spam_2.tar.bz2 && curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o '$M/corpus_ham.tar.bz2' https://spamassassin.apache.org/old/publiccorpus/20030228_easy_ham_2.tar.bz2 && ls -l '$M'/corpus_*.tar.bz2"
+  step corpus_fetch bash -c ". '$B/../../azci-tools/fetch.sh' && fetch https://spamassassin.apache.org/old/publiccorpus/20030228_spam_2.tar.bz2 40bc444c596ff3e71505ae334f115b16f9b946786ee68f09b921b6b99217fd00 '$M/corpus_spam.tar.bz2' && fetch https://spamassassin.apache.org/old/publiccorpus/20030228_easy_ham_2.tar.bz2 b4bd3dc5ae5b40f38e99a0e41ad7d16b428b56e818e3a6ffa07330d62004dd38 '$M/corpus_ham.tar.bz2'"
   step corpus_prep python3 -I "$B/py/corpus_eval.py" prep "$M/corpus_spam.tar.bz2" "$M/corpus_ham.tar.bz2" "$M/corpus.jsonl" 400
   step corpus_kev env RAYON_NUM_THREADS=4 "$CB" kev-mail "$M/kevgguf/kev-q4k.gguf" "$M/kevsrc/tokenizer.json" "$M/corpus.jsonl" "$RULES" "$OUT/kev_corpus_q4k.json"
   step corpus_eval python3 -I "$B/py/corpus_eval.py" eval "$M/corpus.jsonl" "$OUT/kev_corpus_q4k.json"

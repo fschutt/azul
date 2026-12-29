@@ -96,6 +96,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "azlin-beneath"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "azlin-contract"
 version = "0.1.0"
 dependencies = [
@@ -153,11 +161,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-run-program"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-storage"
 version = "0.1.0"
 dependencies = [
+ "azlin-beneath",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-run-program",
  "base64 0.22.1",
  "hmac 0.12.1",
  "libc",
@@ -167,7 +186,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "unicode-normalization",
- "windows-sys",
  "zeroize",
 ]
 

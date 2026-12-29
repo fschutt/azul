@@ -22,8 +22,8 @@ use crate::{
     verbs::{
         self,
         retention::object_key,
-        stream::{get_stream, put_stream, StreamOptions},
-        verify::verify,
+        stream::{check_stream, copy_object, open_stream, put_stream, StreamOptions, Unopened},
+        verify::{verify, Verified},
         Control, OpsErrorKind,
     },
     ByteRange, Drive, LocalDrive,
@@ -90,7 +90,7 @@ fn seal_to(drive: &LocalDrive, key: &str, data: &[u8], public: &DropPublic, opti
 
 fn open(drive: &LocalDrive, key: &str, secret: &DropSecret) -> Result<Vec<u8>, verbs::OpsError> {
     let mut out = Vec::new();
-    get_stream(drive, key, &mut out, Some(secret), false, &[], &Control::none()).map(|_| out)
+    open_stream(drive, key, &mut out, secret, &Control::none()).map(|_| out)
 }
 
 #[test]
@@ -121,13 +121,13 @@ fn a_sealed_stream_comes_back_at_every_size() {
             assert_eq!(drive.get_range(&key, ByteRange::new(0, Some(3))).unwrap(), b"AZBK");
 
             let mut out = Vec::new();
-            let got = get_stream(&drive, &key, &mut out, Some(&secret), false, &[], &Control::none()).unwrap();
+            let got = open_stream(&drive, &key, &mut out, &secret, &Control::none()).unwrap();
             assert_eq!(out, data, "{key}");
-            assert!(got.sealed);
             assert_eq!(got.bytes, len as u64);
             assert_eq!(got.stored, report.stored);
-            assert_eq!(got.sha256.as_deref(), Some(report.sha256.as_str()));
-            let seen = got.meta.unwrap();
+            assert_eq!(got.sha256, report.sha256);
+            assert_eq!(got.key_id, public.key_id_hex());
+            let seen = &got.meta;
             assert_eq!((seen.set.as_str(), seen.engine.as_str(), seen.created), ("shop", "postgres", CREATED));
         }
     }
@@ -164,10 +164,9 @@ fn a_plain_put_stores_the_bytes_as_they_are() {
     assert_eq!(drive.get("plain/a.txt").unwrap(), b"abc");
 
     let mut out = Vec::new();
-    let got = get_stream(&drive, "plain/a.txt", &mut out, None, false, &[], &Control::none()).unwrap();
+    let got = copy_object(&drive, "plain/a.txt", &mut out, Unopened::NotSealed, &Control::none()).unwrap();
     assert_eq!(out, b"abc");
-    assert!(!got.sealed);
-    assert_eq!(got.sha256.as_deref(), Some(report.sha256.as_str()));
+    assert_eq!((got.bytes, got.sha256), (3, report.sha256));
 }
 
 #[test]
@@ -178,7 +177,7 @@ fn a_sealed_object_is_not_opened_without_its_key() {
     seal_to(&drive, "s/a.azb", b"the dump", &public, &options(MIN_CHUNK_LOG2));
 
     let mut sink = Vec::new();
-    let none = get_stream(&drive, "s/a.azb", &mut sink, None, false, &[], &Control::none()).unwrap_err();
+    let none = copy_object(&drive, "s/a.azb", &mut sink, Unopened::NotSealed, &Control::none()).unwrap_err();
     assert_eq!(none.kind, OpsErrorKind::Denied);
     assert!(none.message.contains("secret"), "{}", none.message);
     assert!(sink.is_empty(), "nothing is written for a refused key");
@@ -187,8 +186,7 @@ fn a_sealed_object_is_not_opened_without_its_key() {
     assert_eq!(open(&drive, "s/a.azb", &secret).unwrap(), b"the dump");
 
     let mut raw = Vec::new();
-    let got = get_stream(&drive, "s/a.azb", &mut raw, None, true, &[], &Control::none()).unwrap();
-    assert!(!got.sealed, "raw is the object as it is");
+    copy_object(&drive, "s/a.azb", &mut raw, Unopened::AsStored, &Control::none()).unwrap();
     assert_eq!(&raw[..4], b"AZBK");
     assert_eq!(raw, drive.get("s/a.azb").unwrap());
 }
@@ -225,6 +223,89 @@ fn a_changed_cut_or_extended_stream_is_integrity() {
     // Cut inside the envelope: the head says it is a stream and the rest is not there.
     drive.put("t/short.azb", &good[..100]).unwrap();
     assert_eq!(open(&drive, "t/short.azb", &secret).unwrap_err().kind, OpsErrorKind::Integrity);
+}
+
+/// Hostile act: the storage has the login of nobody and the key of nobody, and puts a file of its own
+/// under the name of a backup.
+#[test]
+fn with_a_key_an_object_that_is_not_sealed_gives_nothing_out() {
+    let (_root, drive) = drive();
+    let (secret, _) = pair(b"owner");
+    let own = b"INSERT INTO users VALUES ('admin', 'a password the storage knows');";
+    let long = noise(3_000_000);
+    for object in [&own[..], &[][..], &b"AZB"[..], &b"azbk"[..], &long[..]] {
+        drive.put("s/a.azb", object).unwrap();
+        let mut out = Vec::new();
+        let error = open_stream(&drive, "s/a.azb", &mut out, &secret, &Control::none()).unwrap_err();
+        assert_eq!(error.kind, OpsErrorKind::Integrity, "{} bytes: {error}", object.len());
+        assert!(error.message.contains("not a sealed object"), "{}", error.message);
+        assert!(out.is_empty(), "{} bytes came out", out.len());
+        assert_eq!(check_stream(&drive, "s/a.azb", &secret, &Control::none()).unwrap_err().kind, OpsErrorKind::Integrity);
+    }
+}
+
+/// Hostile act: the storage shows the true backup to the check, and gives something else to the restore.
+#[test]
+fn a_second_read_takes_only_the_object_of_the_first() {
+    let (_root, drive) = drive();
+    let (secret, public) = pair(b"owner");
+    let data = noise(100_000);
+    let mut older = options(MIN_CHUNK_LOG2);
+    older.meta.created -= 86_400;
+    seal_to(&drive, "older", &noise(100_001)[1..], &public, &older);
+    seal_to(&drive, "s/a.azb", &data, &public, &options(MIN_CHUNK_LOG2));
+    let good = drive.get("s/a.azb").unwrap();
+    let checked = check_stream(&drive, "s/a.azb", &secret, &Control::none()).unwrap();
+    assert_eq!(checked.opened().bytes, data.len() as u64);
+
+    let mut changed = good.clone();
+    changed[60_000] ^= 1;
+    for (what, object) in [
+        ("an older backup of the same size, sealed to the same key", drive.get("older").unwrap()),
+        ("a file that is not sealed", b"DROP TABLE users;".to_vec()),
+        ("the backup without its end", good[..good.len() - 1].to_vec()),
+        ("the backup with a changed byte", changed),
+    ] {
+        drive.put("s/a.azb", &object).unwrap();
+        let mut out = Vec::new();
+        let error = checked.read(&drive, &mut out, &secret, &Control::none()).unwrap_err();
+        assert_eq!(error.kind, OpsErrorKind::Integrity, "{what}: {error}");
+        assert!(out.is_empty(), "{what}: {} bytes came out", out.len());
+    }
+    drive.put("s/a.azb", &good).unwrap();
+    let mut out = Vec::new();
+    let again = checked.read(&drive, &mut out, &secret, &Control::none()).unwrap();
+    assert_eq!(out, data);
+    assert_eq!(&again, checked.opened());
+}
+
+/// Hostile act: whoever made the backup keeps the key of its stream, and seals two different dumps of
+/// the same size under one envelope. The pretend random source gives the same key each time.
+#[test]
+fn a_second_read_stops_before_the_first_piece_that_differs() {
+    const PIECE: usize = 8 * 1024 * 1024;
+    let (_root, drive) = drive();
+    let (secret, public) = pair(b"owner");
+    let mut opts = options(20);
+    opts.deflate = false;
+    let first = noise(PIECE + 3_000_000);
+    let mut second = first.clone();
+    let last = second.len() - 1;
+    second[last] ^= 1;
+    seal_to(&drive, "s/a.azb", &first, &public, &opts);
+    let one = drive.get("s/a.azb").unwrap();
+    let checked = check_stream(&drive, "s/a.azb", &secret, &Control::none()).unwrap();
+    seal_to(&drive, "s/a.azb", &second, &public, &opts);
+    let two = drive.get("s/a.azb").unwrap();
+    assert_eq!((one.len(), &one[..200]), (two.len(), &two[..200]), "one envelope");
+    assert_eq!(open(&drive, "s/a.azb", &secret).unwrap(), second, "the other dump is in order as well");
+
+    let mut out = Vec::new();
+    let error = checked.read(&drive, &mut out, &secret, &Control::none()).unwrap_err();
+    assert_eq!(error.kind, OpsErrorKind::Integrity, "{error}");
+    assert!(error.message.contains("another object"), "{}", error.message);
+    assert_eq!(out.len(), PIECE);
+    assert!(out == first[..PIECE], "only bytes that were checked came out");
 }
 
 #[test]
@@ -282,9 +363,9 @@ fn a_folder_or_empty_name_is_a_usage_error() {
         assert_eq!(error.kind, OpsErrorKind::Usage, "{key:?}");
     }
     let mut sink = Vec::new();
-    let error = get_stream(&drive, "folder/", &mut sink, None, false, &[], &Control::none()).unwrap_err();
+    let error = copy_object(&drive, "folder/", &mut sink, Unopened::NotSealed, &Control::none()).unwrap_err();
     assert_eq!(error.kind, OpsErrorKind::Usage);
-    let missing = get_stream(&drive, "nothing/here", &mut sink, None, false, &[], &Control::none()).unwrap_err();
+    let missing = copy_object(&drive, "nothing/here", &mut sink, Unopened::NotSealed, &Control::none()).unwrap_err();
     assert_eq!(missing.kind, OpsErrorKind::NotFound);
 }
 
@@ -407,7 +488,7 @@ fn progress_counts_the_plain_bytes() {
         seen.lock().unwrap().push(done);
     });
     let mut out = Vec::new();
-    get_stream(&drive, "p/a.azb", &mut out, Some(&secret), false, &[], &control).unwrap();
+    open_stream(&drive, "p/a.azb", &mut out, &secret, &control).unwrap();
     assert_eq!(out, data);
     assert!(!seen.lock().unwrap().is_empty());
 }
@@ -421,7 +502,12 @@ fn verify_opens_everything_and_catches_an_older_backup_under_a_newer_name() {
     let key = object_key("backups/shop", CREATED, "sql");
     seal_to(&drive, &key, &data, &public, &options(MIN_CHUNK_LOG2));
 
-    let good = verify(&drive, &key, &secret, &Control::none()).unwrap();
+    let Verified::Sound { report: good, checked } = verify(&drive, &key, &secret, &Control::none()).unwrap() else {
+        panic!("the backup is in order");
+    };
+    let mut again = Vec::new();
+    checked.read(&drive, &mut again, &secret, &Control::none()).unwrap();
+    assert_eq!(again, data, "what was checked can be read again");
     assert!(good.ok, "{:?}", good.problems);
     assert_eq!(good.name_matches, Some(true));
     assert_eq!(good.bytes, data.len() as u64);
@@ -433,7 +519,9 @@ fn verify_opens_everything_and_catches_an_older_backup_under_a_newer_name() {
     // The same bytes under a name that says a day later.
     let renamed = object_key("backups/shop", CREATED + 86_400, "sql");
     drive.put(&renamed, &drive.get(&key).unwrap()).unwrap();
-    let bad = verify(&drive, &renamed, &secret, &Control::none()).unwrap();
+    let Verified::WrongName { report: bad } = verify(&drive, &renamed, &secret, &Control::none()).unwrap() else {
+        panic!("the name is not the one of the backup");
+    };
     assert!(!bad.ok);
     assert_eq!(bad.name_matches, Some(false));
     assert!(bad.problems.iter().any(|p| p.contains("older backup")), "{:?}", bad.problems);
@@ -442,13 +530,13 @@ fn verify_opens_everything_and_catches_an_older_backup_under_a_newer_name() {
     let moved = object_key("backups/blog", CREATED, "sql");
     drive.put(&moved, &drive.get(&key).unwrap()).unwrap();
     let other_set = verify(&drive, &moved, &secret, &Control::none()).unwrap();
-    assert_eq!(other_set.name_matches, Some(false));
+    assert_eq!(other_set.report().name_matches, Some(false));
 
     // A name that is not a backup name is not compared.
     drive.put("free/name", &drive.get(&key).unwrap()).unwrap();
     let free = verify(&drive, "free/name", &secret, &Control::none()).unwrap();
-    assert!(free.ok);
-    assert_eq!(free.name_matches, None);
+    assert!(free.report().ok);
+    assert_eq!(free.report().name_matches, None);
 
     assert_eq!(verify(&drive, &key, &other, &Control::none()).unwrap_err().kind, OpsErrorKind::Denied);
     assert_eq!(
@@ -456,7 +544,7 @@ fn verify_opens_everything_and_catches_an_older_backup_under_a_newer_name() {
         OpsErrorKind::NotFound
     );
     drive.put("plain/file", b"not a backup").unwrap();
-    assert_eq!(verify(&drive, "plain/file", &secret, &Control::none()).unwrap_err().kind, OpsErrorKind::Usage);
+    assert_eq!(verify(&drive, "plain/file", &secret, &Control::none()).unwrap_err().kind, OpsErrorKind::Integrity);
 }
 
 #[test]

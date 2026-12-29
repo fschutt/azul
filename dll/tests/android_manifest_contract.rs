@@ -118,6 +118,27 @@ fn the_splash_screen_shows_the_icon_for_every_start_on_android_13() {
     }
 }
 
+/// Android copies the files and settings of an app into the cloud account of the phone's owner, unless the app says no. The mails, the notes and
+/// the texts of planned notifications (`AzulAlarms.java`) of our apps are such files.
+#[test]
+fn the_data_of_an_app_stays_on_the_phone() {
+    let manifest = xml_code("scripts/android/AndroidManifest.xml");
+    let application = &manifest[manifest.find("<application").expect("the application element")..];
+    let application = &application[..application.find('>').unwrap()];
+    for attribute in ["android:allowBackup=\"false\"", "android:dataExtractionRules=\"@xml/azul_data_rules\""] {
+        assert!(application.contains(attribute), "the application lacks {attribute}: {application}");
+    }
+    let rules = xml_code("scripts/android/res/xml/azul_data_rules.xml");
+    for way in ["cloud-backup", "device-transfer"] {
+        let start = rules.find(&format!("<{way}>")).unwrap_or_else(|| panic!("{way}"));
+        let end = rules.find(&format!("</{way}>")).unwrap_or_else(|| panic!("{way}"));
+        for domain in ["root", "file", "database", "sharedpref", "external"] {
+            assert!(rules[start..end].contains(&format!("<exclude domain=\"{domain}\" path=\".\" />")), "{way} takes {domain} along");
+        }
+        assert!(!rules[start..end].contains("<include"), "{way}");
+    }
+}
+
 /// Theme resources are compiled and linked into every APK, even without a generated icon.
 #[test]
 fn the_theme_is_compiled_into_every_apk() {

@@ -416,7 +416,7 @@ fn a_mailbox_with_no_password_given_gets_one_that_the_server_makes_and_prints_on
     assert!(plan.contains(PASSWORD_PLACEHOLDER));
     let script = mailbox_script(&plan).unwrap();
     assert!(script.contains("PASSWORD=$(make_secret)"));
-    assert!(script.contains("sed \"s/@@PASSWORD@@/$PASSWORD/g\""));
+    assert!(script.contains("put_password '@@PASSWORD@@' \"$TMP/mailbox.ndjson\"\n"));
     let apply = script.find("cli apply --file").unwrap();
     let print = script.find("echo \"AZ-SECRET=$PASSWORD\"").unwrap();
     assert!(print > apply, "the password is printed only after the tool took the plan");

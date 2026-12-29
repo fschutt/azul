@@ -15,6 +15,10 @@ use azul_srcgate::{macro_calls, Budget, Gate, Orphans, Root, Rule};
 
 const ROOTS: &[Root] = &[
     Root {
+        dir: "libs/beneath/src",
+        min_files: 8,
+    },
+    Root {
         dir: "libs/preflate/src",
         min_files: 10,
     },

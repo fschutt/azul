@@ -12,7 +12,10 @@
 #   bash scripts/build-android.sh aarch64-linux-android [APP_NAME] [PACKAGE]
 #
 # Env knobs:
-#   AZ_ANDROID_NO_DEPLOY=1   skip adb install + am start
+#   AZ_ANDROID_NO_DEPLOY=1   only make the APK, do not install it on the connected phone. Such a file can be handed on, so it needs a key:
+#   AZ_ANDROID_KEYSTORE=...  the key store to sign with (alias androiddebugkey, password android)
+#   AZ_ANDROID_DEBUG_KEY=1   or the word that this file is for trying: it gets the key that everybody has (scripts/android/debug.keystore).
+#                            What people download has the release key instead: scripts/android/release_sign.py
 #   AZ_ANDROID_FEATURES=...  override cargo --features list (default: same as Sprint F gate)
 #   AZ_ANDROID_LINK_LIB=...  the prebuilt libazul.so of this ABI (scripts/demo_lib.sh): the app is
 #                            built with link-dynamic against it (AZ_LINK_PATH, no engine crate
@@ -51,6 +54,18 @@ case "$TARGET" in
     i686-linux-android)       ABI=x86 ;;
     *) echo "unknown Android target: $TARGET" >&2; exit 2 ;;
 esac
+
+# Who signs, asked before the long build. A phone takes an update of an app from whoever signed the installed one. The debug key stands in the
+# repository with its password, so everybody could make an "update" of an app that carries it.
+KS="${AZ_ANDROID_KEYSTORE:-}"
+if [[ -z "$KS" && "${AZ_ANDROID_NO_DEPLOY:-}" == "1" && "${AZ_ANDROID_DEBUG_KEY:-}" != "1" ]]; then
+    echo "no key to sign the APK with: name one with AZ_ANDROID_KEYSTORE, or say with AZ_ANDROID_DEBUG_KEY=1 that this file is only for trying" >&2
+    exit 8
+fi
+if [[ -n "$KS" && ! -f "$KS" ]]; then
+    echo "AZ_ANDROID_KEYSTORE=$KS is not a file" >&2
+    exit 8
+fi
 
 : "${ANDROID_HOME:=/opt/homebrew/share/android-commandlinetools}"
 : "${ANDROID_NDK_HOME:=$ANDROID_HOME/ndk/27.0.12077973}"
@@ -405,9 +420,9 @@ if [[ -f "$ASSET_ROOT/scripts/android_elf_check.py" ]]; then
 fi
 
 # THE debug keystore: scripts/android/debug.keystore is in the repo (a public key, alias androiddebugkey,
-# password android), so every build of every demo is signed with the same key and a phone accepts an
-# update over an older install. Generated only when absent (a checkout that lost it).
-KS="${AZ_ANDROID_KEYSTORE:-$ASSET_ROOT/scripts/android/debug.keystore}"
+# password android), so every build for trying is signed with the same key and a phone accepts it
+# over an older install. Generated only when absent (a checkout that lost it).
+KS="${KS:-$ASSET_ROOT/scripts/android/debug.keystore}"
 if [[ ! -f "$KS" ]]; then
     echo "==> creating debug keystore at $KS"
     keytool -genkeypair \

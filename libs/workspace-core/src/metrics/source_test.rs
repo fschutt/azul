@@ -111,7 +111,7 @@ fn dump_of(count: u64, from: u64) -> String {
 fn a_backfill_reads_what_the_timer_wrote_with_the_label_of_the_server() {
     let ssh = FakeSsh::says(&dump_of(10, NOW - 3600));
     let mut store = Store::standard();
-    let report = source_server::backfill(&ssh, &target(), "srv-1", &mut store, 0).unwrap();
+    let report = source_server::backfill(&ssh, &target(), "srv-1", &mut store, 0, NOW).unwrap();
     assert_eq!((report.lines, report.skipped, report.sampler), (10, 0, None));
     assert_eq!(report.newest, NOW - 3600 + 9 * 60);
     assert_eq!(store.iter().next().unwrap().0.label("server"), Some("srv-1"));
@@ -130,7 +130,7 @@ fn a_long_history_is_read_in_pages() {
         Ok(ok(&text))
     });
     let mut store = Store::standard();
-    let report = source_server::backfill(&ssh, &target(), "srv-1", &mut store, 0).unwrap();
+    let report = source_server::backfill(&ssh, &target(), "srv-1", &mut store, 0, NOW).unwrap();
     assert_eq!(report.lines, 10, "two pages, the second one is the last");
     assert_eq!(ssh.calls().len(), 2);
 }
@@ -139,12 +139,12 @@ fn a_long_history_is_read_in_pages() {
 fn a_server_without_the_timer_has_no_history_and_the_page_says_so() {
     for (text, expected) in [("AZ-SAMPLER=missing\n", Sampler::Missing), ("AZ-SAMPLER=none\n", Sampler::None), ("", Sampler::Old)] {
         let mut store = Store::standard();
-        let report = source_server::backfill(&FakeSsh::says(text), &target(), "srv-1", &mut store, 0).unwrap();
+        let report = source_server::backfill(&FakeSsh::says(text), &target(), "srv-1", &mut store, 0, NOW).unwrap();
         assert_eq!(report.sampler, Some(expected));
         assert!(store.is_empty());
     }
     let mut store = Store::standard();
-    let error = source_server::backfill(&FakeSsh::new(|_| Err(Words::new("azworkspace-ssh-timeout"))), &target(), "srv-1", &mut store, 0).unwrap_err();
+    let error = source_server::backfill(&FakeSsh::new(|_| Err(Words::new("azworkspace-ssh-timeout"))), &target(), "srv-1", &mut store, 0, NOW).unwrap_err();
     assert_eq!(error.key, "azworkspace-ssh-timeout");
 }
 
@@ -384,9 +384,9 @@ impl WatchApi for Boards {
 #[test]
 fn a_server_has_the_worst_alert_that_nobody_looked_at_and_a_silent_watch_is_a_fault() {
     let one = r#"{"v":1,"network":"n","servers":[{"id":"1","name":"a","life":{"t":"silent","since_ms":1},"approved":{"t":"not-yet"}},{"id":"2","name":"b","life":{"t":"this-server"},"approved":{"t":"not-yet"}},{"id":"3","name":"c","life":{"t":"off"},"approved":{"t":"not-yet"}}],
-        "alerts":[{"id":"x","server":"b","about":"b","at_ms":1,"came_ms":1,"weight":"warning","kind":"changed","sentence":"s","times":1,"is_seen":false,"rings":true},{"id":"y","server":"b","about":"c","at_ms":1,"came_ms":1,"weight":"critical","kind":"changed","sentence":"s","times":1,"is_seen":true,"rings":false}]}"#;
+        "alerts":[{"id":"x","server":"b","about":"b","at_ms":1,"came_ms":1,"weight":"warning","kind":"changed","sentence":"s","times":1,"is_seen":false,"rings":true},{"id":"y","server":"b","about":"c","at_ms":1,"came_ms":1,"weight":"critical","kind":"changed","sentence":"s","times":1,"is_seen":true,"rings":false}],"more":[]}"#;
     let two = r#"{"v":1,"network":"m","servers":[{"id":"2","name":"b","life":{"t":"heard","ms_ago":4},"approved":{"t":"not-yet"}}],
-        "alerts":[{"id":"z","server":"b","about":"b","at_ms":1,"came_ms":1,"weight":"critical","kind":"changed","sentence":"s","times":1,"is_seen":false,"rings":true}]}"#;
+        "alerts":[{"id":"z","server":"b","about":"b","at_ms":1,"came_ms":1,"weight":"critical","kind":"changed","sentence":"s","times":1,"is_seen":false,"rings":true}],"more":[]}"#;
     let got = WatchSource(Arc::new(Boards(vec![one, two]))).collect(&Context::at(NOW)).samples;
     let of = |metric: &str, name: &str| value(&got, metric, Some(("member", name)));
     assert_eq!(["a", "b", "c"].map(|name| of("watch.alert", name)), [Some(0.0), Some(2.0), Some(0.0)]);
@@ -502,20 +502,22 @@ fn the_timer_is_put_on_a_server_and_a_server_that_cannot_take_it_says_why_in_wor
 
 #[test]
 fn a_check_of_the_timer_reads_what_the_program_said() {
-    assert_eq!(source_server::check(&answers_with(0, "STATE=ok\n"), &target()), Ok(Sampler::Ok));
-    assert_eq!(source_server::check(&answers_with(0, "STATE=stale\n"), &target()), Ok(Sampler::Stale));
-    assert_eq!(source_server::check(&answers_with(0, "AZ-SAMPLER=missing\n"), &target()), Ok(Sampler::Missing));
+    assert_eq!(source_server::check(&answers_with(0, "STATE=ok\n"), &target(), NOW), Ok(Sampler::Ok));
+    assert_eq!(source_server::check(&answers_with(0, "STATE=stale\n"), &target(), NOW), Ok(Sampler::Stale));
+    assert_eq!(source_server::check(&answers_with(0, "AZ-SAMPLER=missing\n"), &target(), NOW), Ok(Sampler::Missing));
+    // the server judges by its own clock, and that one is wrong
+    assert_eq!(source_server::check(&answers_with(0, "STATE=ok\nNEWEST=4102444800\nAGE=0\n"), &target(), NOW), Ok(Sampler::ClockAhead));
 }
 
 #[test]
 fn what_a_worker_fetched_is_put_in_by_the_thread_that_owns_the_history_and_the_result_equals_a_direct_backfill() {
     let text = dump_of(10, NOW - 3600);
-    let fetched = source_server::fetch(&FakeSsh::says(&text), &target(), "srv-1", 0).unwrap();
+    let fetched = source_server::fetch(&FakeSsh::says(&text), &target(), "srv-1", 0, NOW).unwrap();
     assert_eq!(fetched.pages.len(), 1);
     let mut store = Store::standard();
-    let report = source_server::absorb(&mut store, "srv-1", &fetched);
+    let report = source_server::absorb(&mut store, "srv-1", &fetched, NOW);
     let mut direct = Store::standard();
-    let same = source_server::backfill(&FakeSsh::says(&text), &target(), "srv-1", &mut direct, 0).unwrap();
+    let same = source_server::backfill(&FakeSsh::says(&text), &target(), "srv-1", &mut direct, 0, NOW).unwrap();
     assert_eq!(report, same);
     assert_eq!(store.len(), direct.len());
 }

@@ -3,22 +3,21 @@
 //! [`run`] starts a program with the prompt on its standard input (not on its command line: no
 //! limit on the size, nothing for `ps` to show), reads its standard output and standard error into
 //! buffers that are capped (a program that writes a gigabyte keeps the first megabytes and says so),
-//! and waits for it on the clock it is given: the deadline ends it, the window's cancel ends it, and
-//! "ends" means killed - the program and the group of programs it started, so no helper is left
-//! behind. [`find_program`] looks for the program where a program started from the Finder (a thin
-//! PATH) would not find it: on the PATH, then in the places such tools are installed.
+//! and waits for it on the clock it is given: the deadline ends it, and so does the window's cancel.
+//! Both end the helpers that it started too, for example the `node` behind `claude.cmd`.
+//! [`find_program`] looks for the program where a program started from the Finder (a thin PATH)
+//! would not find it: on the PATH, then in the places such tools are installed.
 //!
 //! Nothing here reads the environment: the PATH and the home folder come in as [`Host`], the
 //! environment the program gets is the app's own plus what the call adds.
 
 use std::{
-    io::{Read, Write},
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::mpsc::{sync_channel, Receiver, TryRecvError},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use azlin_run_program::{Cap, End, Env, Input, Output as Kept, Program, Rest, Run, Stop, Time, Why, Zeroizing};
 
 use crate::agent_backend::{AgentError, Control};
 
@@ -29,8 +28,8 @@ const POLL_MS: u64 = 15;
 /// outlives it may hold the pipe open).
 const TAIL: Duration = Duration::from_millis(1_500);
 
-/// Chunks the readers may be ahead of the collector by (a program that writes faster waits).
-const BACKLOG: usize = 64;
+/// How long, in real time, a program that is told to end has to write down what it did.
+const GRACE: Duration = Duration::from_secs(1);
 
 /// What to run.
 #[derive(Debug, Clone)]
@@ -81,9 +80,9 @@ pub enum Failure {
     NotFound,
     PermissionDenied,
     Spawn(String),
-    /// Killed at the deadline.
+    /// Ended at the deadline.
     TimedOut,
-    /// Killed because the window cancelled it.
+    /// Ended because the window cancelled it.
     Cancelled,
 }
 
@@ -112,171 +111,80 @@ impl Failure {
     }
 }
 
-/// A reader of one of the program's pipes: what it reads arrives in chunks.
-fn reader(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
-    let (send, receive) = sync_channel(BACKLOG);
-    thread::spawn(move || {
-        let mut buffer = [0_u8; 8 * 1024];
-        loop {
-            match pipe.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if send.send(buffer[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-                // a signal in the middle of the wait is no end of the pipe: read again
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-    });
-    receive
-}
-
-/// A capped buffer.
-#[derive(Default)]
-struct Capture {
-    bytes: Vec<u8>,
-    cap: usize,
-    cut: bool,
-}
-
-impl Capture {
-    fn add(&mut self, chunk: &[u8]) {
-        let room = self.cap.saturating_sub(self.bytes.len());
-        if chunk.len() > room {
-            self.cut = true;
-        }
-        self.bytes
-            .extend_from_slice(&chunk[..chunk.len().min(room)]);
-    }
-
-    /// Takes what has arrived; whether the pipe is closed.
-    fn drain(&mut self, receive: &Receiver<Vec<u8>>) -> bool {
-        loop {
-            match receive.try_recv() {
-                Ok(chunk) => self.add(&chunk),
-                Err(TryRecvError::Empty) => return false,
-                Err(TryRecvError::Disconnected) => return true,
-            }
-        }
-    }
-}
-
-/// Kills the program and the group of programs it started.
-fn kill(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        // the program leads a group of its own (see `run`): everything it started is in it
-        let _ = Command::new("/bin/kill")
-            .args(["-KILL", "--", &format!("-{}", child.id())])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// Runs `spec`, waiting on `ctl`'s clock.
 ///
 /// # Errors
 /// [`Failure`]: not found, not allowed, not startable, past its deadline, cancelled.
 pub fn run(spec: &Spec, ctl: &mut Control<'_>) -> Result<Output, Failure> {
-    let mut command = Command::new(&spec.program);
-    command
-        .args(&spec.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let program = std::path::absolute(&spec.program).map_err(|e| Failure::Spawn(e.to_string()))?;
+    let env = Env::WholeOfThePerson { because: "it is the person's own agent, and it finds its sign-in and its settings there, for example CLAUDE_CONFIG_DIR" };
+    let time = Time::NoLimit { because: "the clock of the caller ends it" };
+    let mut run = Run::new(Program::File(program), &spec.args, env, time)
+        .input(Input::Bytes(Zeroizing::new(spec.stdin.clone())))
+        .out(Kept::Kept(Cap::first(spec.max_stdout)))
+        .err(Kept::Kept(Cap::first(spec.max_stderr)))
+        .grace(GRACE)
+        .drain(TAIL);
     if let Some(dir) = &spec.cwd {
-        command.current_dir(dir);
+        run = run.folder(dir);
     }
     for (name, value) in &spec.env_set {
-        command.env(name, value);
+        run = run.variable(name, value);
     }
     for name in &spec.env_remove {
-        command.env_remove(name);
+        run = run.without(name);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = azlin_start_mode::no_console_window(&mut command).spawn().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => Failure::NotFound,
-        std::io::ErrorKind::PermissionDenied => Failure::PermissionDenied,
-        _ => Failure::Spawn(e.to_string()),
-    })?;
     let started = ctl.now_ms();
     let deadline = started.saturating_add(spec.timeout_ms);
-
-    // the prompt goes in on a thread of its own: a program that writes before it has read
-    // everything would otherwise wait on us while we wait on it
-    if let Some(mut stdin) = child.stdin.take() {
-        let bytes = spec.stdin.clone();
-        thread::spawn(move || {
-            let _ = stdin.write_all(&bytes);
-        });
+    let ended_by_us = Cell::new(None);
+    let clock = RefCell::new(&mut *ctl);
+    let ran = run.run_until(&|| {
+        let mut clock = clock.borrow_mut();
+        let why = if clock.cancelled() {
+            Failure::Cancelled
+        } else if clock.now_ms() >= deadline {
+            Failure::TimedOut
+        } else {
+            clock.sleep_ms(POLL_MS);
+            return Stop::GoOn;
+        };
+        ended_by_us.set(Some(why));
+        Stop::Now
+    });
+    let ran = ran.map_err(|not| match not.why {
+        Why::NoSuchProgram | Why::NeedsDeveloperTools => Failure::NotFound,
+        Why::NotAllowed => Failure::PermissionDenied,
+        Why::NoInterpreter
+        | Why::NoFolder
+        | Why::OtherMachine
+        | Why::Busy
+        | Why::NotAbsolute
+        | Why::OnTheWindowThread
+        | Why::Variable(_)
+        | Why::NoGroup(_)
+        | Why::Other(_) => Failure::Spawn(not.to_string()),
+    })?;
+    if let Some(why) = ended_by_us.take() {
+        return Err(why);
     }
-    let out_pipe = child.stdout.take().map(reader);
-    let err_pipe = child.stderr.take().map(reader);
-    let mut stdout = Capture {
-        cap: spec.max_stdout,
-        ..Capture::default()
+    let code = match ran.end {
+        End::Code(code) => Some(code),
+        End::Signal(_) => None,
+        End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => {
+            return Err(Failure::Spawn(format!("{} {}", spec.program.display(), ran.end)));
+        }
     };
-    let mut stderr = Capture {
-        cap: spec.max_stderr,
-        ..Capture::default()
+    let is_cut = |rest: Rest| match rest {
+        Rest::Complete => false,
+        Rest::StillOpen { dropped } => dropped > 0,
+        Rest::Dropped(_) | Rest::Broken(_) => true,
     };
-
-    let status = loop {
-        if let Some(pipe) = &out_pipe {
-            stdout.drain(pipe);
-        }
-        if let Some(pipe) = &err_pipe {
-            stderr.drain(pipe);
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(e) => {
-                kill(&mut child);
-                return Err(Failure::Spawn(e.to_string()));
-            }
-        }
-        if ctl.cancelled() {
-            kill(&mut child);
-            return Err(Failure::Cancelled);
-        }
-        if ctl.now_ms() >= deadline {
-            kill(&mut child);
-            return Err(Failure::TimedOut);
-        }
-        ctl.sleep_ms(POLL_MS);
-    };
-
-    // what it wrote last, until the pipes close (or a helper that outlived it holds them)
-    let tail_until = Instant::now() + TAIL;
-    let (mut out_open, mut err_open) = (out_pipe.is_some(), err_pipe.is_some());
-    while (out_open || err_open) && Instant::now() < tail_until {
-        if let Some(pipe) = &out_pipe {
-            out_open = !stdout.drain(pipe);
-        }
-        if let Some(pipe) = &err_pipe {
-            err_open = !stderr.drain(pipe);
-        }
-        if out_open || err_open {
-            thread::sleep(Duration::from_millis(2));
-        }
-    }
     Ok(Output {
-        code: status.code(),
-        stdout: stdout.bytes,
-        stderr: stderr.bytes,
-        stdout_cut: stdout.cut,
-        stderr_cut: stderr.cut,
+        code,
+        stdout_cut: is_cut(ran.out.rest),
+        stderr_cut: is_cut(ran.err.rest),
+        stdout: ran.out.bytes,
+        stderr: ran.err.bytes,
         elapsed_ms: ctl.now_ms().saturating_sub(started),
     })
 }
@@ -358,6 +266,13 @@ pub fn is_program(path: &Path) -> bool {
     }
 }
 
+/// What the file of a program ends with. npm puts a shell script `claude` beside `claude.cmd`, and
+/// Windows cannot start the first one.
+#[cfg(windows)]
+static ENDINGS: [&str; 3] = [".exe", ".cmd", ".bat"];
+#[cfg(not(windows))]
+static ENDINGS: [&str; 1] = [""];
+
 /// The program to run: `configured` (a path, or a name to look for; empty: `default_name`), looked
 /// for in `host`'s folders with `exists` (the real one is [`is_program`]).
 ///
@@ -385,12 +300,8 @@ pub fn find_program(
     }
     let folders = host.folders();
     for folder in &folders {
-        for candidate in [
-            name.to_string(),
-            format!("{name}.exe"),
-            format!("{name}.cmd"),
-        ] {
-            let path = folder.join(candidate);
+        for ending in ENDINGS {
+            let path = folder.join(format!("{name}{ending}"));
             if exists(&path) {
                 return Ok(path);
             }

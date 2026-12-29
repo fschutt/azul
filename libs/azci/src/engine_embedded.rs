@@ -21,7 +21,6 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    artifact::Machine,
     engine::Runtime,
     engine_lock::{Reach, Start},
     job::Store,
@@ -152,13 +151,11 @@ pub fn run_hidden() -> ExitCode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WasmerEmbedded {
     program: PathBuf,
-    cache: PathBuf,
 }
 
 impl WasmerEmbedded {
-    /// The engine of this program, with its cache folder under the data folder of `store`. An error says why this build or this
-    /// system has none.
-    pub fn new(store: &Store) -> Result<WasmerEmbedded, String> {
+    /// The engine of this program. An error says why this build or this system has none.
+    pub fn new() -> Result<WasmerEmbedded, String> {
         if !BUILT_IN {
             return Err(if cfg!(feature = "embedded") {
                 "this AzCI aborts on a panic, so Wasmer inside it cannot end a guest: build with --profile azci-embedded".to_string()
@@ -170,8 +167,7 @@ impl WasmerEmbedded {
             return Err("the Wasmer inside AzCI is for Linux and macOS".to_string());
         }
         let program = std::env::current_exe().map_err(|e| format!("the file of this program: {e}"))?;
-        let baseline = Machine::here().and_then(|machine| machine.baselines.first().copied()).unwrap_or("base");
-        Ok(WasmerEmbedded { cache: store.root.join("engine").join(cache_name(ENGINE_PATCH_SET, baseline)), program })
+        Ok(WasmerEmbedded { program })
     }
 
 }
@@ -200,10 +196,6 @@ impl Runtime for WasmerEmbedded {
 
     fn patch_set(&self, _: &Store) -> Option<String> {
         patch_set_of_manifest(MANIFEST).filter(|set| set == ENGINE_PATCH_SET)
-    }
-
-    fn cache_dir(&self) -> Option<PathBuf> {
-        Some(self.cache.clone())
     }
 
     fn keeps_stored(&self) -> bool {

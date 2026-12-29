@@ -36,6 +36,20 @@ pub trait NoticeHost: 'static {
 
     /// Empties the notice.
     fn clear_notice(&mut self);
+
+    /// Shows `sentence` as the notice.
+    fn say(&mut self, sentence: String);
+}
+
+/// The `on_link` of a text editor (`RichTextEditor::with_on_link`): opens the link, or shows as the app's notice why it did not open.
+pub extern "C" fn on_link<S: NoticeHost>(mut data: RefAny, _info: CallbackInfo, address: azul::str::String) -> Update {
+    let Err(why) = crate::files::open_link(address.as_str()) else {
+        return Update::DoNothing;
+    };
+    if let Some(mut state) = data.downcast_mut::<S>() {
+        state.say(why);
+    }
+    Update::RefreshDom
 }
 
 /// What the timer keeps between its looks.

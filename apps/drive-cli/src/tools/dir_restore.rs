@@ -19,10 +19,11 @@ use std::{
 
 use azlin_drop::DropSecret;
 use azul_storage::{
+    beneath::{InnerLink, Rel},
     key::last_segment,
     verbs::{
         retention::{self, parse_name},
-        stream::get_stream,
+        stream::{open_stream, Checked},
         Control,
     },
     Drive,
@@ -50,23 +51,33 @@ pub(super) struct Opened {
     pub host: String,
 }
 
+/// Which read of the list this is.
+pub(super) enum ListFrom<'a> {
+    /// The only one, of the object with this name.
+    Only(&'a str),
+    /// One after a check: only the list that was checked is taken.
+    Again(&'a Checked),
+}
+
 /// Reads and checks the list of a folder backup.
 ///
 /// # Errors
 ///
 /// 65 for a list that is damaged or not of the name it is under, 64 for another kind of backup, and
 /// what the drive answers.
-pub(super) fn open_list(drive: &dyn Drive, key: &str, secret: &DropSecret, what: &str) -> Result<Opened, Failure> {
+pub(super) fn open_list(drive: &dyn Drive, from: &ListFrom<'_>, secret: &DropSecret, what: &str) -> Result<Opened, Failure> {
     let broken = |why: &str| Failure::new(exit::INTEGRITY, "integrity", format!("{what}: the list of the backup is not usable: {why}"));
     let mut parser = ListParser::default();
-    let report = get_stream(drive, key, &mut parser, Some(secret), false, &[], &Control::none()).map_err(|e| from_ops(&e, what))?;
-    let Some(meta) = report.meta else {
-        return Err(broken("it is not sealed"));
-    };
+    let got = match from {
+        ListFrom::Only(key) => open_stream(drive, key, &mut parser, secret, &Control::none()),
+        ListFrom::Again(checked) => checked.read(drive, &mut parser, secret, &Control::none()),
+    }
+    .map_err(|e| from_ops(&e, what))?;
+    let (path, meta) = (got.path, got.meta);
     if meta.kind != KIND {
         return Err(Failure::usage(format!("{what}: this is a \"{}\" backup of {}, not a folder. Try: azdrive restore db", meta.kind, meta.engine)));
     }
-    let Some(name) = parse_name(key) else {
+    let Some(name) = parse_name(&path) else {
         return Err(Failure::usage(format!("{what}: a backup is named <set>/<UTC time>.dir.azb")));
     };
     if last_segment(&name.set) != meta.set || name.created != meta.created {
@@ -87,8 +98,8 @@ pub(super) fn open_list(drive: &dyn Drive, key: &str, secret: &DropSecret, what:
 /// # Errors
 ///
 /// What [`open_list`] and [`replay`] say; content that does not check out is in the report.
-pub(super) fn verify_content(drive: &dyn Drive, key: &str, secret: &DropSecret, what: &str) -> Result<(Opened, Replayed), Failure> {
-    let opened = open_list(drive, key, secret, what)?;
+pub(super) fn verify_content(drive: &dyn Drive, checked: &Checked, secret: &DropSecret, what: &str) -> Result<(Opened, Replayed), Failure> {
+    let opened = open_list(drive, &ListFrom::Again(checked), secret, what)?;
     let report = replay(drive, &opened.base, secret, &opened.list, &mut Nothing, false, what)?;
     Ok((opened, report))
 }
@@ -300,6 +311,14 @@ pub(super) struct Lacks {
     pub owners: u64,
     /// Files, folders and links whose mode or time could not be set, or that could not be made.
     pub others: Vec<String>,
+    /// Links that are there as in the backup and lead out of the folder, or can when others are followed first: `name -> place`.
+    /// A backup of `/etc` has many of them. In one that a stranger made, such a link can show a program a file of this computer.
+    pub links_out: Vec<String>,
+}
+
+/// Whether a link stays in the folder, whatever the other links in it are.
+fn stays_inside(entry: &Entry, to: &Name) -> bool {
+    Rel::parse(os_path(&entry.path)).is_ok_and(|at| InnerLink::read(&at, os_path(to)).is_ok())
 }
 
 fn time_of(entry: &Entry) -> Option<SystemTime> {
@@ -387,10 +406,12 @@ pub(super) fn build(drive: &dyn Drive, opened: &Opened, secret: &DropSecret, roo
     }
     for entry in of(Kind::Link) {
         let path = path_of(root, &entry.path);
-        let made = entry.link.as_ref().is_some_and(|to| make_link(&os_path(to), &path).is_ok());
-        if !made {
+        let Some(to) = entry.link.as_ref().filter(|to| make_link(&os_path(to), &path).is_ok()) else {
             lacks.others.push(entry.path.shown());
             continue;
+        };
+        if !stays_inside(entry, to) {
+            lacks.links_out.push(format!("{} -> {}", entry.path.shown(), to.shown()));
         }
         #[cfg(unix)]
         if !give_back(&path, entry, how) {
@@ -411,8 +432,8 @@ pub(super) fn build(drive: &dyn Drive, opened: &Opened, secret: &DropSecret, roo
 /// # Errors
 ///
 /// As [`build`].
-pub(super) fn try_out(drive: &dyn Drive, key: &str, secret: &DropSecret, path: &Path, what: &str) -> Result<u64, Failure> {
-    let opened = open_list(drive, key, secret, what)?;
+pub(super) fn try_out(drive: &dyn Drive, checked: &Checked, secret: &DropSecret, path: &Path, what: &str) -> Result<u64, Failure> {
+    let opened = open_list(drive, &ListFrom::Again(checked), secret, what)?;
     let work = Beside::make(path.to_path_buf(), what)?;
     build(drive, &opened, secret, &work.base, &How::default(), what).map(|(report, _)| report.files)
 }
@@ -521,7 +542,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
     let key = find(cx, drive, word, at)?;
-    let opened = open_list(drive, &key, &secret, WHAT)?;
+    let opened = open_list(drive, &ListFrom::Only(&key), &secret, WHAT)?;
     let target = match cx.parsed.value("to") {
         Some("") => return Err(Failure::usage("restore dir: --to takes a path")),
         Some(path) => std::path::absolute(path).map_err(|e| Failure::io(path, &e))?,
@@ -608,6 +629,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "without_setuid": lacks.setuid,
             "unknown_accounts": strangers,
             "not_set": lacks.others,
+            "links_out": lacks.links_out,
         }))?;
         return whole(cx, &left_out);
     }
@@ -652,6 +674,14 @@ fn say_lacks(cx: &mut Ctx<'_, '_>, lacks: &Lacks) {
             "azdrive: warning: the mode or the time of {} thing(s) could not be set, or a link could not be made: {}",
             lacks.others.len(),
             first(&lacks.others)
+        );
+    }
+    if !lacks.links_out.is_empty() {
+        let _ = writeln!(
+            cx.io.stderr,
+            "azdrive: warning: {} link(s) lead out of the folder, and what is behind them is not from the backup: {}",
+            lacks.links_out.len(),
+            first(&lacks.links_out)
         );
     }
 }

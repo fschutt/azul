@@ -454,11 +454,11 @@ fn a_pool_scope_entry_is_not_read_or_written_for_an_executable() {
     assert_eq!(entry.scope, "exe-pool");
     // the sync of the pool asks for the scope of the run: it moves no executable
     let other = LocalStore::open(&b.folder.join("other"), 1 << 30).unwrap();
-    assert_eq!(cache::copy_missing(&b.chain.local, &keys, &other, cache::POOL_SCOPE).unwrap(), 0);
+    assert_eq!(cache::pull_missing(&b.chain.local, &keys, &other, &Trust::default(), cache::POOL_SCOPE).unwrap(), cache::Copied::default());
     assert!(other.keys().is_empty());
     // a lookup in the scope of the pool does not see it, a lookup in the scope of the binaries does
-    assert!(find_local(&b.chain.local, &keys[0], cache::POOL_SCOPE).unwrap().is_none());
-    assert!(find_local(&b.chain.local, &keys[0], "exe-pool").unwrap().is_some());
+    assert!(b.chain.local.find(&keys[0], cache::POOL_SCOPE).unwrap().is_none());
+    assert!(b.chain.local.find(&keys[0], "exe-pool").unwrap().is_some());
 }
 
 #[test]

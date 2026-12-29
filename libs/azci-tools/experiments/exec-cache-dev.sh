@@ -10,7 +10,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 T="${RUNNER_TEMP:-$HOME}/azci-exec-cache"
 mkdir -p "$T"
-KEEP_TOKEN="${GH_TOKEN:-}"
 unset GH_TOKEN GITHUB_TOKEN
 echo "machine: $(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}'), $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')"
 WS="$T/wasmer"
@@ -45,14 +44,13 @@ grep -a -c '^warning' "$T/build.log" | sed 's/^/warnings in the build: /'
 grep -a -A6 '^warning' "$T/build.log" | grep -a -B2 -A4 -E 'exec_hashes|executable_identity|host_identity|KnownWasm' | head -n 20 | cut -c1-200
 export AZCI_ENGINE_PATCHED="$WS/target/release/wasmer"
 "$AZCI_ENGINE_PATCHED" --version
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 case "$(uname -m)" in aarch64 | arm64) ASSET=wasmer-linux-aarch64 ;; *) ASSET=wasmer-linux-amd64 ;; esac
 get "$T/stock.tar.gz" "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/$ASSET.tar.gz"
 mkdir -p "$T/stock" && tar -xzf "$T/stock.tar.gz" -C "$T/stock"
 export AZCI_ENGINE_STOCK="$T/stock/bin/wasmer"
 export AZCI_WORK="$T/work" AZCI_TOOLS_DIR="$T/tools"
 mkdir -p "$AZCI_WORK"
-export GITHUB_TOKEN="$KEEP_TOKEN"
 for role in patched stock; do
   echo "=================== the case exec-cache, role $role"
   python3 -I "$REPO/libs/azci-tools/regress/run_case.py" "$role" exec-cache 2>&1 | tail -n 40 | cut -c1-240

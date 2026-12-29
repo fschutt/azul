@@ -1474,9 +1474,9 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            let key_code = unsafe { event.keyCode() };
-            let chars = unsafe { event.characters() }.map(|s| s.to_string()).unwrap_or_default();
-            log_trace!(LogCategory::Input, "[IME keyDown] keyCode={} chars='{}' has_editing={}", key_code, chars,
+            // how many letters, never which: they can be those of a password (the key code would name them too)
+            let letters = unsafe { event.characters() }.map_or(0, |chars| chars.to_string().chars().count());
+            log_trace!(LogCategory::Input, "[IME keyDown] letters={} has_editing={}", letters,
                 self.ivars().window_ptr.get().and_then(|ptr| unsafe {
                     let w = &*(ptr as *const MacOSWindow);
                     w.common.layout_window.as_ref()
@@ -3356,9 +3356,9 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            let key_code = unsafe { event.keyCode() };
-            let chars = unsafe { event.characters() }.map(|s| s.to_string()).unwrap_or_default();
-            log_trace!(LogCategory::Input, "[IME keyDown] keyCode={} chars='{}' has_editing={}", key_code, chars,
+            // how many letters, never which: they can be those of a password (the key code would name them too)
+            let letters = unsafe { event.characters() }.map_or(0, |chars| chars.to_string().chars().count());
+            log_trace!(LogCategory::Input, "[IME keyDown] letters={} has_editing={}", letters,
                 self.ivars().window_ptr.get().and_then(|ptr| unsafe {
                     let w = &*(ptr as *const MacOSWindow);
                     w.common.layout_window.as_ref()
@@ -4915,8 +4915,8 @@ unsafe fn ime_set_marked_text(
         let preedit = ns_object_to_string(string);
         log_trace!(
             LogCategory::Input,
-            "[IME setMarkedText] text='{}' selectedRange=({},{})",
-            preedit,
+            "[IME setMarkedText] letters={} selectedRange=({},{})",
+            preedit.chars().count(),
             selected_range.location,
             selected_range.length
         );
@@ -5077,8 +5077,8 @@ unsafe fn ime_insert_text(window: *mut MacOSWindow, string: &NSObject, replaceme
         let committed_text = ns_object_to_string(string);
         log_trace!(
             LogCategory::Input,
-            "[IME insertText] text='{}'",
-            committed_text
+            "[IME insertText] letters={}",
+            committed_text.chars().count()
         );
         if committed_text.is_empty() {
             return;
@@ -9528,11 +9528,11 @@ impl MacOSWindow {
         } else if self.common.display_list_dirty {
             log_trace!(
                 LogCategory::Rendering,
-                "[RENDER] display_list_dirty=true, regenerating display list. preedit={:?}",
+                "[RENDER] display_list_dirty=true, regenerating display list. preedit letters={:?}",
                 self.common
                     .layout_window
                     .as_ref()
-                    .map(|lw| lw.text_edit_manager.preedit_text().map(String::from))
+                    .and_then(|lw| lw.text_edit_manager.preedit_text().map(|preedit| preedit.chars().count()))
             );
             // Regenerate the display list from the layout tree so it picks up
             // preedit text, cursor changes, selection changes, etc.

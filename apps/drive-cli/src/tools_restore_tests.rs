@@ -3,11 +3,15 @@
 
 use std::{
     fs,
+    io::Write,
     path::Path,
     sync::{Arc, Mutex},
 };
 
 use crate::tools_harness::{mode_of, Effect, Program, StdoutWhen, World};
+
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
 
 fn dump() -> Vec<u8> {
     let mut data = Vec::new();
@@ -319,10 +323,10 @@ fn mysql_restores_into_one_database_and_ignores_the_statements_of_the_others() {
     assert_eq!(
         starts,
         [
-            "mysql --host=db --user=root --batch --skip-column-names --execute=SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'shop'",
-            "mysql --host=db --user=root --execute=CREATE DATABASE `shop`",
-            "mysql --host=db --user=root --batch --skip-column-names --execute=SHOW COLLATION",
-            "mysql --host=db --user=root --batch --binary-mode --comments shop",
+            "mysql --host=db --user=root --local-infile=0 --batch --skip-column-names --execute=SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'shop'",
+            "mysql --host=db --user=root --local-infile=0 --execute=CREATE DATABASE `shop`",
+            "mysql --host=db --user=root --local-infile=0 --batch --skip-column-names --execute=SHOW COLLATION",
+            "mysql --host=db --user=root --local-infile=0 --batch --binary-mode --comments shop",
         ]
     );
     assert_eq!(w.fed().len(), 1);
@@ -376,7 +380,7 @@ fn a_sqlite_file_is_written_whole_checked_and_never_replaced_by_accident() {
     assert_eq!(fs::read(&target).unwrap(), b"SQLite format 3\0 pretend pages pretend pages");
     assert_eq!(mode_of(&target), 0o600);
     assert!(out.stderr.contains("PRAGMA integrity_check says ok"), "{}", out.stderr);
-    assert!(started(&w).iter().any(|s| s == &format!("sqlite3 -list -noheader {to} PRAGMA integrity_check")), "{:?}", started(&w));
+    assert!(started(&w).iter().any(|s| s == &format!("sqlite3 -safe -list -noheader {to} PRAGMA integrity_check")), "{:?}", started(&w));
 
     fs::write(&target, b"the file that was there").unwrap();
     let refused = restore(&mut w, &["sqlite", &set, "--to", &to]);
@@ -594,4 +598,353 @@ fn the_other_engines_have_nothing_to_ask() {
     let db = w.path("new.db").display().to_string();
     let set = sqlite_backup(&mut w, b"SQLite format 3\0 pretend pages");
     assert_eq!(restore(&mut w, &["sqlite", &set, "--to", &db]).code, 0);
+}
+
+/// Backups that somebody else made or changed: whoever has the public key and the login of one server can put one on the drive. The
+/// lines are commands of the clients, and statements that make a client read a file of the computer that restores.
+mod forged {
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    use azul_storage::{ByteRange, Credentials, Drive, DriveError, ListPage, ListRequest, LocalDrive, ObjectInfo};
+
+    use super::{
+        leave_out::{leave_out, Needs},
+        *,
+    };
+    use crate::{
+        link::DriveLink,
+        tools::{
+            proc::{Runner, SystemRunner},
+            restore_plan::{plan, RestoreOptions, Sink},
+        },
+        upload::{Handle, Opener},
+    };
+
+    /// Each start of a client of mysql, with the dump, the questions before it and the ones of a restore test.
+    #[test]
+    fn no_start_of_a_mysql_client_gives_away_a_file_of_this_computer() {
+        for (engine, dumper, client) in [("mysql", "mysqldump", "mysql"), ("mariadb", "mariadb-dump", "mariadb")] {
+            let mut w = world(&format!("forged-{engine}"));
+            // Behind another statement in one line: the reader of the dump looks at the start of a line only.
+            let dump = b"CREATE TABLE `t` (a text);\nSELECT 1; LOAD DATA LOCAL INFILE '/home/me/backups.key' INTO TABLE `t`;\n\\! touch /tmp/x\n;\n";
+            w.program(dumper, tool(dump, "a dump tool"));
+            backup(&mut w, &[engine, "shop", "--set", "s"]);
+            let answers: StdoutWhen = Arc::new(|spec| {
+                let sql = spec.args.last()?;
+                Some(if sql.contains("COUNT(*)") { b"0\n".to_vec() } else if sql.contains(" LIMIT ") { b"`t`\n".to_vec() } else { Vec::new() })
+            });
+            w.program(client, Program { stdout_when: Some(answers), ..tool(b"", "a client") });
+            assert_eq!(restore(&mut w, &[engine, "s", "--to", "copy"]).code, 0);
+            let tested = w.run(&["backup", "verify", "s", "--restore-test"], b"");
+            assert_eq!(tested.code, 0, "{}", tested.stderr);
+            let starts: Vec<_> = w.starts().into_iter().filter(|s| s.program == client && s.args != ["--version"]).collect();
+            assert!(starts.len() > 8, "{starts:?}");
+            for start in &starts {
+                assert!(start.args.contains(&"--local-infile=0".to_string()), "{engine}: {start:?}");
+            }
+            assert_eq!(w.fed().len(), 2, "the restore and the restore test");
+            for (spec, _) in w.fed() {
+                assert!(spec.args.contains(&"--binary-mode".to_string()), "{engine}, no line is a command of the client: {spec:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mysql_dump_that_asks_for_a_file_is_refused_by_name() {
+        for line in [
+            "LOAD DATA LOCAL INFILE '/home/me/backups.key' INTO TABLE `t`;",
+            "load data local infile '/home/me/backups.key' into table `t`;",
+            "/*!50000 LOAD DATA LOCAL INFILE '/home/me/backups.key' INTO TABLE `t` */;",
+            "LOAD/**/XML LOCAL INFILE '/home/me/backups.key' INTO TABLE `t`;",
+            "DELIMITER ;;\nLOAD DATA LOCAL INFILE '/home/me/backups.key' INTO TABLE `t` ;;",
+        ] {
+            let mut w = world("forged-load");
+            let text = format!("CREATE TABLE `t` (a text);\n{line}\n");
+            w.program("mysqldump", tool(text.as_bytes(), "a dump tool"));
+            backup(&mut w, &["mysql", "shop", "--set", "s"]);
+            w.program("mysql", tool(b"", "a client"));
+            let out = restore(&mut w, &["mysql", "s", "--to", "copy"]);
+            assert_eq!(out.code, 2, "{line}: {}", out.stderr);
+            assert!(out.stderr.contains("asks for a file (LOAD DATA)"), "{line}: {}", out.stderr);
+            let fed = String::from_utf8(w.fed()[0].1.clone()).unwrap();
+            assert!(!fed.contains("backups.key"), "{line}: it went to the client: {fed}");
+        }
+    }
+
+    /// `psql` has commands (`\!`, `\copy`), and `pg_restore` has none: it sends what it reads to the server. So the dump goes to
+    /// `pg_restore` alone, and `psql` gets questions of this program, one in each start.
+    #[test]
+    fn psql_never_reads_a_dump() {
+        let mut w = world("forged-pg");
+        let dump = b"\\! touch /tmp/x\n\\copy t from '/home/me/backups.key'\nCOPY t FROM PROGRAM 'touch /tmp/x';\n";
+        w.program("pg_dump", tool(dump, "pg_dump 16"));
+        backup(&mut w, &["postgres", "shop", "--set", "s"]);
+        pg_tools(&w, false);
+        assert_eq!(restore(&mut w, &["postgres", "s", "--to", "copy"]).code, 0);
+        let fed: Vec<String> = w.fed().iter().map(|(spec, _)| spec.program.clone()).collect();
+        assert_eq!(fed, ["pg_restore"]);
+        let asked: Vec<_> = w.starts().into_iter().filter(|s| s.program == "psql").collect();
+        assert!(asked.len() >= 2);
+        for start in asked {
+            assert!(start.args.contains(&"--no-psqlrc".to_string()), "{start:?}");
+            let questions: Vec<&String> = start.args.iter().filter(|a| a.starts_with("--command=")).collect();
+            assert!(questions.len() == 1 && questions[0].starts_with("--command=SELECT "), "{start:?}");
+            assert!(!start.args.iter().any(|a| a.starts_with("--file") || a == "-f"), "{start:?}");
+        }
+        // `COPY ... PROGRAM` runs on the server, for a superuser and for the role that may: such a user is refused.
+        w.program("psql", server(false, "the role pg_execute_server_program\n", "psql 16"));
+        let out = restore(&mut w, &["postgres", "s", "--to", "copy2"]);
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        assert!(out.stderr.contains("pg_execute_server_program"), "{}", out.stderr);
+    }
+
+    /// An archive holds documents and no commands. What it does choose are the names of the databases, and a name goes into the
+    /// arguments of `mongorestore` and into the scripts of `mongosh`.
+    #[test]
+    fn a_name_in_a_mongodb_archive_is_no_script_and_no_option() {
+        for name in ["a\"); require(\"child_process\").execSync(\"touch /tmp/x\"); (\"", "shop.$cmd", "*", "a\nb", ""] {
+            let mut w = world("forged-mongo");
+            w.program("mongodump", tool(&mongo_archive(&[name]), "mongodump 100.9.4"));
+            backup(&mut w, &["mongodb", "shop", "--set", "s"]);
+            w.program("mongosh", tool(b"", "2.3.4"));
+            w.program("mongorestore", tool(b"", "mongorestore 100.9.4"));
+            let out = restore(&mut w, &["mongodb", "s", "--to", "copy"]);
+            assert_ne!(out.code, 0, "{name:?}");
+            assert!(w.starts().iter().all(|s| s.program == "mongodump"), "{name:?}: {:?}", w.starts());
+        }
+        let mut w = world("forged-mongo-users");
+        w.program("mongodump", tool(&mongo_archive(&["shop"]), "mongodump 100.9.4"));
+        backup(&mut w, &["mongodb", "shop", "--set", "s"]);
+        w.program("mongosh", tool(b"", "2.3.4"));
+        w.program("mongorestore", tool(b"", "mongorestore 100.9.4"));
+        assert_eq!(restore(&mut w, &["mongodb", "s", "--to", "copy"]).code, 0);
+        let args = w.fed()[0].0.args.clone();
+        for option in ["--restoreDbUsersAndRoles", "--oplogReplay", "--oplogFile"] {
+            assert!(!args.iter().any(|a| a.starts_with(option)), "accounts and operations of the archive stay out: {args:?}");
+        }
+        assert!(w.starts().iter().filter(|s| s.program == "mongosh").all(|s| s.args.contains(&"--norc".to_string())));
+    }
+
+    #[test]
+    fn every_start_of_sqlite3_for_a_restore_is_safe_and_an_old_one_is_not_asked() {
+        let mut w = world("forged-sqlite");
+        let set = sqlite_backup(&mut w, b"SQLite format 3\0 pretend pages");
+        let before = w.starts().len();
+        let to = w.path("copy.db").display().to_string();
+        assert_eq!(restore(&mut w, &["sqlite", &set, "--to", &to]).code, 0);
+        let counted: StdoutWhen = Arc::new(|spec| {
+            let sql = spec.args.last()?;
+            Some(if sql.contains("COUNT(*)") { b"1\n".to_vec() } else if sql.contains(" LIMIT ") { b"\"t\"\n".to_vec() } else { b"ok\n".to_vec() })
+        });
+        w.program("sqlite3", Program { stdout_when: Some(counted), ..tool(b"ok\n", "3.45.1") });
+        let tested = w.run(&["backup", "verify", &set, "--restore-test"], b"");
+        assert_eq!(tested.code, 0, "{}", tested.stderr);
+        let starts: Vec<_> = w.starts().split_off(before).into_iter().filter(|s| s.args != ["--version"]).collect();
+        assert!(starts.len() >= 4, "{starts:?}");
+        assert!(starts.iter().all(|s| s.program == "sqlite3" && s.args.contains(&"-safe".to_string())), "{starts:?}");
+
+        w.program("sqlite3", tool(b"ok\n", "3.34.1 2021-01-20 14:10:07"));
+        let before = w.starts().len();
+        let to = w.path("copy2.db").display().to_string();
+        let out = restore(&mut w, &["sqlite", &set, "--to", &to]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(out.stderr.contains("older than 3.37"), "{}", out.stderr);
+        assert_eq!(w.run(&["backup", "verify", &set, "--restore-test"], b"").code, 2);
+        assert!(w.starts().split_off(before).iter().all(|s| s.args == ["--version"]), "nothing but its version was asked");
+    }
+
+    /// A storage that shows the true object until it was read to its end, and its own one from then on.
+    #[derive(Clone)]
+    struct TwoFaced {
+        honest: PathBuf,
+        own: PathBuf,
+        seen: Arc<AtomicBool>,
+    }
+
+    impl TwoFaced {
+        fn face(&self, key: &str) -> LocalDrive {
+            let own = LocalDrive::new(self.own.clone());
+            if self.seen.load(Ordering::SeqCst) && own.head(key).is_ok() {
+                return own;
+            }
+            LocalDrive::new(self.honest.clone())
+        }
+    }
+
+    impl Drive for TwoFaced {
+        fn list(&self, request: &ListRequest) -> Result<ListPage, DriveError> {
+            LocalDrive::new(self.honest.clone()).list(request)
+        }
+        fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
+            self.face(key).get(key)
+        }
+        fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
+            let face = self.face(key);
+            let bytes = face.get_range(key, range)?;
+            if LocalDrive::new(self.own.clone()).head(key).is_ok() && range.start + bytes.len() as u64 == face.head(key)?.size {
+                self.seen.store(true, Ordering::SeqCst);
+            }
+            Ok(bytes)
+        }
+        fn put(&self, key: &str, bytes: &[u8]) -> Result<(), DriveError> {
+            self.face(key).put(key, bytes)
+        }
+        fn delete(&self, key: &str) -> Result<(), DriveError> {
+            self.face(key).delete(key)
+        }
+        fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
+            self.face(key).head(key)
+        }
+    }
+
+    impl Handle for TwoFaced {
+        fn drive(&self) -> &dyn Drive {
+            self
+        }
+    }
+
+    impl Opener for TwoFaced {
+        fn open(&self, _link: &DriveLink, _credentials: Credentials, _resume: &Path) -> Result<Box<dyn Handle>, String> {
+            self.seen.store(false, Ordering::SeqCst);
+            Ok(Box::new(self.clone()))
+        }
+    }
+
+    /// Every file below `folder`, as names of objects.
+    fn objects(folder: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut open = vec![folder.to_path_buf()];
+        while let Some(at) = open.pop() {
+            for entry in fs::read_dir(at).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    open.push(path);
+                } else {
+                    found.push(path.strip_prefix(folder).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Hostile act: the storage shows the true backup to the check, and then gives the database a dump of its own, which is not
+    /// sealed, or an older backup, which is sealed with the right key and has another time in it.
+    #[test]
+    fn a_storage_that_answers_differently_the_second_time_gives_the_database_nothing() {
+        let old = b"INSERT INTO users VALUES ('admin', 'the password of last year');\n".to_vec();
+        let new = b"INSERT INTO users VALUES ('admin', 'the password of today');\n".to_vec();
+        for engine in ["postgres", "mysql", "sqlite"] {
+            for unsealed in [true, false] {
+                let mut w = world(&format!("two-faced-{engine}-{unsealed}"));
+                pg_tools(&w, false);
+                w.program("mysql", tool(b"", "a client"));
+                let database = w.write("shop.db", b"SQLite format 3\0 pretend pages");
+                let source = if engine == "sqlite" { database.display().to_string() } else { "shop".to_string() };
+                let mut made = Vec::new();
+                for content in [&old, &new] {
+                    w.program("pg_dump", tool(content, "pg_dump 16"));
+                    w.program("mysqldump", tool(content, "a dump tool"));
+                    let pages = [b"SQLite format 3\0", content.as_slice()].concat();
+                    let copy: Effect = Arc::new(move |spec| {
+                        if let Some(command) = spec.args.iter().find(|a| a.starts_with(".backup '")) {
+                            fs::write(command.trim_start_matches(".backup '").trim_end_matches('\''), &pages).unwrap();
+                        }
+                    });
+                    w.program("sqlite3", Program { effect: Some(copy), ..tool(b"ok\n", "3.45.1") });
+                    backup(&mut w, &[engine, &source, "--set", "s"]);
+                    let all = objects(&w.bucket);
+                    made.push(all.into_iter().find(|name| name.ends_with(".azb") && !made.contains(name)).expect("a new backup"));
+                    w.clock.advance(3600);
+                }
+                let forged = if unsealed { b"INSERT INTO users VALUES ('admin', 'a password of the storage');\n".to_vec() } else { fs::read(w.bucket.join(&made[0])).unwrap() };
+                let own = w.path("own");
+                fs::create_dir_all(own.join(&made[1]).parent().unwrap()).unwrap();
+                fs::write(own.join(&made[1]), &forged).unwrap();
+                w.parts.opener = Box::new(TwoFaced { honest: w.bucket.clone(), own, seen: Arc::default() });
+
+                let to = if engine == "sqlite" { w.path("copy.db").display().to_string() } else { "copy".to_string() };
+                let out = restore(&mut w, &[engine, "s", "--to", &to]);
+                assert_eq!(out.code, 65, "{engine}, unsealed {unsealed}: {}", out.stderr);
+                assert!(out.stderr.contains("another object") || out.stderr.contains("not a sealed object"), "{engine}: {}", out.stderr);
+                assert!(w.fed().iter().all(|(_, bytes)| bytes.is_empty()), "{engine}, unsealed {unsealed}: the tool was fed {:?}", w.fed());
+                assert!(!w.path("copy.db").exists(), "{engine}, unsealed {unsealed}");
+
+                let tested = w.run(&["backup", "verify", "s", "--restore-test", "--trust-backup"], b"");
+                assert_eq!(tested.code, 65, "{engine}, unsealed {unsealed}: {}", tested.stderr);
+                assert!(w.fed().iter().all(|(_, bytes)| bytes.is_empty()), "{engine}, unsealed {unsealed}: the restore test fed {:?}", w.fed());
+            }
+        }
+    }
+
+    /// Hostile act: the storage puts a file of its own under the name of a backup, and a script pipes it into the database.
+    #[test]
+    fn get_with_a_key_writes_nothing_of_an_object_that_is_not_sealed() {
+        let mut w = world("forged-get");
+        fs::create_dir_all(w.bucket.join("dumps")).unwrap();
+        fs::write(w.bucket.join("dumps/shop.dump"), b"DROP TABLE users;").unwrap();
+        let piped = w.run(&["get", "dumps/shop.dump", "-"], b"");
+        assert_eq!(piped.code, 65, "{}", piped.stderr);
+        assert!(piped.stdout.is_empty(), "{:?}", piped.out());
+        let target = w.path("shop.dump");
+        let saved = w.run(&["get", "dumps/shop.dump", &target.display().to_string()], b"");
+        assert_eq!(saved.code, 65, "{}", saved.stderr);
+        assert!(!target.exists());
+        let raw = w.run(&["get", "dumps/shop.dump", "-", "--raw"], b"");
+        assert_eq!((raw.code, raw.stdout.as_slice()), (0, &b"DROP TABLE users;"[..]), "{}", raw.stderr);
+    }
+
+    /// The real `sqlite3` with the arguments of a restore. The control without `-safe` shows that the lines do what they say.
+    #[cfg(unix)]
+    #[test]
+    fn the_real_sqlite3_runs_no_command_of_a_dump() {
+        let real = SystemRunner { path: std::env::var("PATH").ok() };
+        if real.find("sqlite3").is_none() {
+            leave_out(Needs::Sqlite, "there is no sqlite3 on the PATH");
+            return;
+        }
+        let w = World::bare("forged-sqlite-real");
+        let options = |file: PathBuf| RestoreOptions {
+            engine: "sqlite".to_string(),
+            kind: "sql".to_string(),
+            target: file.display().to_string(),
+            overwrite: false,
+            host: None,
+            port: None,
+            user: None,
+            password: None,
+            renames: Vec::new(),
+            work_dir: w.path("work"),
+        };
+        let mark = w.path("mark");
+        let lines = [
+            format!(".shell touch {}", mark.display()),
+            format!(".system touch {}", mark.display()),
+            format!(".output {}\nSELECT 1;\n.output", mark.display()),
+            format!("SELECT writefile('{}', 'x');", mark.display()),
+            format!("ATTACH '{}' AS a; CREATE TABLE a.t(x);", mark.display()),
+        ];
+        for (n, line) in lines.iter().enumerate() {
+            let Sink::Tool(safe) = plan(&options(w.path(&format!("safe{n}.db"))), &real).unwrap().sink else {
+                panic!("SQL text goes to a tool");
+            };
+            let mut plain = safe.clone();
+            plain.args.retain(|a| a != "-safe");
+            *plain.args.last_mut().unwrap() = w.path(&format!("plain{n}.db")).display().to_string();
+            for (spec, obeys) in [(plain, true), (safe, false)] {
+                let mut child = real.start_feeding(&spec).unwrap();
+                // drop: a shell that ends at the line reads no further, and then the rest of the text has nowhere to go
+                let _ = child.take_stdin().write_all(format!("CREATE TABLE t(a);\n{line}\n").as_bytes());
+                let end = child.wait().unwrap();
+                assert_eq!(mark.exists(), obeys, "{line}: {spec:?} {end:?}");
+                assert_eq!(end.success(), obeys, "{line}: {spec:?} {end:?}");
+                if obeys {
+                    fs::remove_file(&mark).unwrap();
+                }
+            }
+        }
+    }
 }

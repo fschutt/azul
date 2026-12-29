@@ -75,6 +75,7 @@ for job in $JOBS; do
 done
 
 if [ "$PY" = py ]; then
+  test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
   echo "E6 py: the python steps of two jobs, WASM, two ssh nodes of this runner"
   base="$W/py"
   mkdir -p "$base/nomaster" ~/.ssh
@@ -113,7 +114,7 @@ if [ "$PY" = py ]; then
   git checkout -q -- . 2>/dev/null
   git add -f "$EX" > /dev/null 2>&1
   start=$(date +%s.%N)
-  "$AZCI" split "$EX/py-steps.txt" --node all --use python/python --metrics-to here > "$base/split.log" 2>&1
+  "$AZCI" split "$EX/py-steps.txt" --node all --tool python --metrics-to here > "$base/split.log" 2>&1
   echo "E6 py split exit=$? wall=$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')"
   cut -c1-220 "$base/split.log" | tail -n 40 | sed 's/^/E6 py split: /'
   run=$(grep -o '^run [^:]*' "$base/split.log" | head -1 | awk '{print $2}')

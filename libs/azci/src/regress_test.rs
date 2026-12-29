@@ -489,6 +489,23 @@ fn the_tools_text_says_nothing_moved_or_what() {
 }
 
 #[test]
+fn the_scripts_of_a_folder_that_nobody_named_are_shown_and_not_started() {
+    // a checkout of somebody else with a folder `regress`: azci is started in it, without a word about the folder
+    let checkout = scratch("stranger");
+    let folder = checkout.join("regress");
+    add_case(&folder, "t1", &case_toml("t1", "", "echo ran > /tmp/ran.txt", "exit = 0"));
+    let found = Cases::find(None, None, &checkout).unwrap();
+    assert_eq!((&found, found.to_read()), (&Cases::Here(folder.clone()), folder.as_path()));
+    let why = found.to_start().unwrap_err();
+    assert!(why.contains("t1: echo ran > /tmp/ran.txt") && why.contains("None was started") && why.contains(&format!("--dir {}", folder.display())), "{why}");
+    // the same folder, named by the person
+    for named in [Cases::find(Some(&folder), None, &checkout), Cases::find(None, Some(folder.clone().into()), &checkout)] {
+        assert_eq!(named.unwrap().to_start(), Ok(folder.as_path()));
+    }
+    assert!(Cases::find(None, Some("".into()), &folder).unwrap_err().contains("--dir"));
+}
+
+#[test]
 fn the_baseline_is_not_changed_without_yes_and_nothing_is_run_then() {
     let dir = scratch("update-no");
     add_case(&dir, "t1", &case_toml("t1", "", "echo ran > ran.txt", "exit = 0").replace("kind = \"engine\"", "kind = \"tool\""));

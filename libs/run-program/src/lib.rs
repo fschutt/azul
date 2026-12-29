@@ -31,11 +31,14 @@
 //! - On Windows no console window opens.
 //! - A program that cannot be started is an answer of its own ([`Why`]).
 //!
+//! For git in a folder that a stranger can have written there is [`git::in_a_folder_of_anyone`].
+//!
 //! A program that runs beside this one is started with [`Run::start`]. One that belongs to the person and lives on, for example the browser, is
 //! started with [`Run::leave`].
 
 mod env;
 mod find;
+pub mod git;
 #[cfg(windows)]
 pub mod job;
 mod pipes;
@@ -493,6 +496,14 @@ impl Run {
         running::leave(self, ended)
     }
 
+    /// The path of a program, by the `PATH` that it is given, otherwise by ours.
+    fn look_for(&self, name: &str, places: Places) -> Result<PathBuf, NotFound> {
+        match self.variables.get("PATH") {
+            Some(path) => find_in(name, Some(path), places),
+            None => find(name, places),
+        }
+    }
+
     /// The command, and the name for messages.
     fn command(&self) -> Result<(Command, String), NotStarted> {
         let name = self.program.name();
@@ -500,8 +511,6 @@ impl Run {
         if let Some(why) = self.not_set {
             return Err(not(Why::Variable(why)));
         }
-        // the one that it is given, otherwise ours
-        let path = || self.variables.get("PATH").map_or_else(|| std::env::var_os("PATH"), |path| Some(path.to_os_string()));
         let missing = |found: Result<PathBuf, NotFound>| {
             found.map_err(|e| not(match e {
                 NotFound::Nowhere => Why::NoSuchProgram,
@@ -511,23 +520,27 @@ impl Run {
         let file = match &self.program {
             Program::File(path) if path.is_absolute() => path.clone(),
             Program::File(_) => return Err(not(Why::NotAbsolute)),
-            Program::OnPath(name) => missing(find_in(name, path().as_deref(), Places::Path))?,
-            Program::Usual(name) => missing(find_in(name, path().as_deref(), Places::PathAndUsual))?,
+            Program::OnPath(name) => missing(self.look_for(name, Places::Path))?,
+            Program::Usual(name) => missing(self.look_for(name, Places::PathAndUsual))?,
         };
         let mut command = Command::new(file);
         command.args(&self.words);
+        // `command` names each variable that the program gets: sys_unix.rs reads the list from it
+        command.env_clear();
         match &self.around {
             Around::Bare => {
-                command.env_clear();
                 // without it Windows does not find the libraries for random numbers and for the network
                 #[cfg(windows)]
                 if let Some(folder) = std::env::var_os("SystemRoot") {
                     command.env("SystemRoot", folder);
                 }
             }
-            Around::Ours { without } => without.iter().for_each(|name| {
-                command.env_remove(name);
-            }),
+            Around::Ours { without } => {
+                command.envs(std::env::vars_os());
+                without.iter().for_each(|name| {
+                    command.env_remove(name);
+                });
+            }
         }
         command.envs(self.variables.iter());
         if let Some(folder) = &self.folder {
@@ -661,7 +674,7 @@ pub enum Why {
     /// The folder that it shall run in is missing.
     NoFolder,
     NotAllowed,
-    /// It is built for another processor or another system.
+    /// It is built for another processor or another system. On Unix also a script without a first line like `#!/bin/sh`.
     OtherMachine,
     /// Its file is still being written, for longer than a second.
     Busy,
@@ -686,7 +699,8 @@ impl fmt::Display for NotStarted {
             Why::NoInterpreter => write!(f, "{program} is there, and the program that has to run it is not"),
             Why::NoFolder => write!(f, "{program} did not start: the folder for it does not exist"),
             Why::NotAllowed => write!(f, "{program} did not start: this user may not run it"),
-            Why::OtherMachine => write!(f, "{program} is made for another processor or system"),
+            Why::OtherMachine if cfg!(windows) => write!(f, "{program} is made for another processor or system"),
+            Why::OtherMachine => write!(f, "{program} is made for another processor or system, or it is a script without a first line like #!/bin/sh"),
             Why::Busy => write!(f, "{program} did not start: its file is still being written"),
             Why::NotAbsolute => write!(f, "{program} is not a full path"),
             Why::OnTheWindowThread => write!(f, "{program} was not started: the window would stand still"),

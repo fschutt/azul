@@ -1,6 +1,6 @@
 //! A process run off the UI thread, its output streamed back a hundred milliseconds at a time: the compile
 //! loop's `cargo check` and `go build ./...`. The thread reads both pipes, hands the lines over in batches,
-//! and ends with the exit code. A stop kills the process (and gives up on what it left running).
+//! and ends with the exit code. A stop ends the process and everything it started, for example the compilers of `cargo`.
 //!
 //! A Dock or Finder start of a Mac app has a short PATH (no `~/.cargo/bin`): the first run asks the user's
 //! login shell for its PATH once, and the window keeps it for the runs after.
@@ -8,7 +8,6 @@
 use std::{
     io::BufReader,
     path::PathBuf,
-    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
@@ -17,17 +16,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_run_program::{End, Env, Output, Program, Ran, Run, Stop, Time};
 use azul::{
     callbacks::{CallbackInfo, RefAny, WriteBackCallbackType},
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
 
-use crate::{filter::{Filter, FilterEnd}, linereader::read_lines};
+use azlin_foreign_folder::formatter::{formatted, Job, NoRun};
+
+use crate::linereader::read_lines;
 
 /// Lines in one batch at the most, and the time a line waits for its batch.
 const BATCH_LINES: usize = 200;
 const BATCH_WAIT: Duration = Duration::from_millis(100);
-/// How long a stopped run is waited for (a child of the process may keep the pipes open).
+/// How long the last lines are waited for (a child of the process may keep the pipes open).
 const STOP_GRACE: Duration = Duration::from_millis(1500);
 /// How long the login shell has to say its PATH.
 const SHELL_WAIT: Duration = Duration::from_secs(5);
@@ -59,8 +61,8 @@ pub enum Chunk {
     Lines(Vec<Line>),
     /// The end: the exit code (`None`: stopped or killed by a signal), or why the process could not start.
     Ended { code: Option<i32>, failure: Option<String> },
-    /// The end of a [`Filter`]: what it wrote (its standard output whole, its standard error as text).
-    Filtered { end: FilterEnd, stdout: Vec<u8>, stderr: String },
+    /// The formatter ended, or did not start.
+    Formatted(Result<Ran, NoRun>),
 }
 
 /// A chunk of run number `generation`.
@@ -92,7 +94,7 @@ struct Init {
 }
 
 /// Runs `spec` on an azul Thread as run number `generation`: `on_chunk(reply_to, reply, info)` gets every chunk on
-/// the UI thread (take it with [`take_reply`]); `cancel` set makes the thread kill the process.
+/// the UI thread (take it with [`take_reply`]); `cancel` set makes the thread end the process.
 pub fn spawn(
     info: &mut CallbackInfo,
     spec: Spec,
@@ -131,46 +133,38 @@ extern "C" fn run_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
             send(Chunk::Path(found.clone()));
         }
     }
-    let mut command = Command::new(&spec.program);
-    command
-        .args(&spec.args)
-        .current_dir(&spec.folder)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("CARGO_TERM_COLOR", "never")
-        .env("NO_COLOR", "1")
-        .env("TERM", "dumb");
+    let env = Env::WholeOfThePerson { because: "it is a build tool of the person, which finds its own settings there, for example CARGO_HOME" };
+    let mut run = Run::new(Program::named(&spec.program), &spec.args, env, Time::NoLimit { because: "a build can take hours; the person stops it" })
+        .folder(&spec.folder)
+        .out(Output::Read)
+        .err(Output::Read)
+        .variable("CARGO_TERM_COLOR", "never")
+        .variable("NO_COLOR", "1")
+        .variable("TERM", "dumb");
     if let Some(path) = &path {
-        command.env("PATH", path);
+        run = run.variable("PATH", path);
     }
-    let mut child = match azlin_start_mode::no_console_window(&mut command).spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            send(Chunk::Ended { code: None, failure: Some(format!("{}: {e}", spec.program)) });
+    let mut running = match run.start() {
+        Ok(running) => running,
+        Err(not) => {
+            send(Chunk::Ended { code: None, failure: Some(not.to_string()) });
             return;
         }
     };
     let (tx, rx) = mpsc::channel::<Line>();
-    let readers = [child.stdout.take().map(|p| (false, Box::new(p) as Box<dyn std::io::Read + Send>)), child.stderr.take().map(|p| (true, Box::new(p) as Box<dyn std::io::Read + Send>))];
-    for (stderr, pipe) in readers.into_iter().flatten() {
+    let out = running.output().take().map(|p| (false, Box::new(p) as Box<dyn std::io::Read + Send>));
+    let err = running.error_output().take().map(|p| (true, Box::new(p) as Box<dyn std::io::Read + Send>));
+    for (stderr, pipe) in [out, err].into_iter().flatten() {
         let tx = tx.clone();
         std::thread::spawn(move || {
             let _read = read_lines(BufReader::new(pipe), |text, _cut| tx.send(Line { text, stderr }).is_ok());
         });
     }
     drop(tx);
+    let is_stopped = || cancel.load(Ordering::Relaxed);
     let mut batch: Vec<Line> = Vec::new();
     let mut last_sent = Instant::now();
-    let mut stopped_at: Option<Instant> = None;
-    loop {
-        if stopped_at.is_none() && cancel.load(Ordering::Relaxed) {
-            let _killed = child.kill();
-            stopped_at = Some(Instant::now());
-        }
-        if stopped_at.is_some_and(|at| at.elapsed() > STOP_GRACE) {
-            break;
-        }
+    while !is_stopped() {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(line) => batch.push(line),
             Err(RecvTimeoutError::Timeout) => {}
@@ -181,38 +175,41 @@ extern "C" fn run_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
             last_sent = Instant::now();
         }
     }
+    let end = running.wait_until(&|| if is_stopped() { Stop::Now } else { Stop::GoOn }).end;
+    // What it said last. Both pipes are closed now, except when a child in a session of its own holds one.
+    let until = Instant::now() + STOP_GRACE;
+    while let Ok(line) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        batch.push(line);
+    }
     if !batch.is_empty() {
         send(Chunk::Lines(batch));
     }
-    let code = if stopped_at.is_some() {
-        let _killed = child.kill();
-        let _waited = child.wait();
-        None
-    } else {
-        child.wait().ok().and_then(|status| status.code())
+    let code = match end {
+        End::Code(code) if !is_stopped() => Some(code),
+        End::Code(_) | End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => None,
     };
     send(Chunk::Ended { code, failure: None });
 }
 
-struct FilterInit {
-    filter: Option<Filter>,
+struct FormatInit {
+    job: Option<Job>,
     generation: u64,
     on_chunk: WriteBackCallbackType,
 }
 
-/// Runs `filter` on an azul Thread as run number `generation`: `on_chunk(reply_to, reply, info)` gets a
-/// [`Chunk::Filtered`] when it ended (and a [`Chunk::Path`] before it when the shell was asked for the PATH).
-pub fn spawn_filter(info: &mut CallbackInfo, filter: Filter, generation: u64, reply_to: RefAny, on_chunk: WriteBackCallbackType) {
+/// Formats the text of `job` on an azul Thread as run number `generation`: `on_chunk(reply_to, reply, info)` gets a
+/// [`Chunk::Formatted`] when the formatter ended (and a [`Chunk::Path`] before it when the shell was asked for the PATH).
+pub fn spawn_formatter(info: &mut CallbackInfo, job: Job, generation: u64, reply_to: RefAny, on_chunk: WriteBackCallbackType) {
     info.add_thread(
         ThreadId::unique(),
-        Thread::create(RefAny::new(FilterInit { filter: Some(filter), generation, on_chunk }), reply_to, filter_thread),
+        Thread::create(RefAny::new(FormatInit { job: Some(job), generation, on_chunk }), reply_to, format_thread),
     );
 }
 
-extern "C" fn filter_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((filter, generation, on_chunk)) = init
-        .downcast_mut::<FilterInit>()
-        .and_then(|mut i| Some((i.filter.take()?, i.generation, i.on_chunk)))
+extern "C" fn format_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
+    let Some((mut job, generation, on_chunk)) = init
+        .downcast_mut::<FormatInit>()
+        .and_then(|mut i| Some((i.job.take()?, i.generation, i.on_chunk)))
     else {
         return;
     };
@@ -222,40 +219,22 @@ extern "C" fn filter_thread(mut init: RefAny, mut sender: ThreadSender, _receive
             RefAny::new(Reply { generation, chunk: Some(chunk) }),
         )));
     };
-    let mut filter = filter;
-    if filter.path.is_none() && cfg!(target_os = "macos") {
-        filter.path = shell_path();
-        if let Some(found) = &filter.path {
-            send(Chunk::Path(found.clone()));
+    if job.path.is_none() && cfg!(target_os = "macos") {
+        if let Some(found) = shell_path() {
+            job.path = Some(found.clone().into());
+            send(Chunk::Path(found));
         }
     }
-    let (end, stdout, stderr) = crate::filter::run(filter);
-    send(Chunk::Filtered { end, stdout, stderr });
+    send(Chunk::Formatted(formatted(job)));
 }
 
 /// The PATH of the user's login shell (what a terminal has), `None` when it does not say within [`SHELL_WAIT`].
 fn shell_path() -> Option<String> {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".to_string());
-    let mut child: Child = Command::new(shell)
-        .args(["-ilc", "printf '__AZPATH__%s__AZPATH__' \"$PATH\""])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut pipe = child.stdout.take()?;
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _read = std::io::Read::read_to_end(&mut std::io::Read::take(&mut pipe, 1 << 20), &mut bytes);
-        let _sent = tx.send(bytes);
-    });
-    let Ok(bytes) = rx.recv_timeout(SHELL_WAIT) else {
-        let _killed = child.kill();
-        return None;
-    };
-    let _waited = child.wait();
-    path_between_markers(&String::from_utf8_lossy(&bytes))
+    let env = Env::WholeOfThePerson { because: "it is the login shell of the person" };
+    let ask = ["-ilc", "printf '__AZPATH__%s__AZPATH__' \"$PATH\""];
+    let ran = Run::new(Program::named(&shell), ask, env, Time::AtMost(SHELL_WAIT)).err(Output::Dropped).run().ok()?;
+    path_between_markers(&ran.out.text())
 }
 
 /// The text between the two `__AZPATH__` markers of a shell's output (a shell may print noise around it).

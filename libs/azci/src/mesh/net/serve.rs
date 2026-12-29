@@ -1418,7 +1418,8 @@ impl Server {
             let (envelope, sealed) = body.split_at_checked(envelope).ok_or("the job is shorter than it says")?;
             let envelope = serde_json::from_slice(envelope).map_err(|e| format!("the job is no JSON: {e}"))?;
             let job = signed::open(&envelope, member, keys_hex, &self.identity.id_text(), now)?;
-            let mut spec = Spec::parse(&job.spec);
+            let mut spec = Spec::parse(&job.spec)?;
+            crate::package::only_here(&spec.packages)?;
             spec.command = crate::tool_use::received_command(&spec.command);
             // the settings of this machine come before the nonce, the secrets and the files
             self.takes(&sender, &spec.command)?;

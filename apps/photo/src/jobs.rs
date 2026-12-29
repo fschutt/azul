@@ -8,7 +8,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use azul::prelude::*;
-use azul_storage::Drive;
+use azul_storage::{file_name::FileName, Drive};
 
 use crate::{
     codec,
@@ -53,7 +53,7 @@ pub enum Job {
     Export {
         drive: Arc<dyn Drive>,
         uuid: String,
-        file: String,
+        file: FileName,
         format: ExportFormat,
         quality: u8,
         width: u32,
