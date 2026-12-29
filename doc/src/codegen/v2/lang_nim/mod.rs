@@ -52,9 +52,6 @@ pub mod fields;
 pub mod types;
 pub mod wrappers;
 
-/// Base library name (`azul.dll` / `libazul.so` / `libazul.dylib`).
-pub const LIB_NAME: &str = "azul";
-
 /// Public entry point. Produces the full `azul.nim` module source.
 pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     let mut builder = CodeBuilder::new("  "); // Nim idiom: 2-space indent.

@@ -63,9 +63,6 @@ use super::{
     c_layout::sse_eightbytes, config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR,
 };
 
-/// The prebuilt artifact's name without extension.
-pub const LIB_NAME: &str = "azul";
-
 /// Public entry point. Produces the complete `azul.lisp` source as a
 /// `String`. The caller writes it to disk (e.g.
 /// `target/codegen/v2/azul.lisp`) and emits the accompanying

@@ -448,6 +448,122 @@ const LISP: &str = r#";; The library is taken from the folder that AZ_LIB_DIR na
  (%azul-library (list #.(or *compile-file-truename* *load-truename*) *load-truename*)))
 "#;
 
+/// The members of the class `AzulLibrary` in `AzulLibrary.java`, whose `PATH` JNA is given.
+pub fn java_library(b: &mut CodeBuilder) {
+    emit(b, &JAVA.replace("{MACOS}", &quoted(&MACOS_LIB_DIRS, '"', ", ")));
+}
+
+const JAVA: &str = r#"/**
+ * The libazul that JNA loads: from a folder of -Djna.library.path, from the one
+ * that AZ_LIB_DIR names, from the one of this jar, out of the jar itself, or from
+ * those of the system. The current folder is not looked into: a file that lies
+ * there by chance would run with the rights of the person. (Windows and macOS
+ * would look there for a name without a folder.)
+ */
+final class AzulLibrary {
+    static final String PATH = find();
+
+    private AzulLibrary() {}
+
+    private static String find() {
+        boolean windows = com.sun.jna.Platform.isWindows();
+        boolean macos = com.sun.jna.Platform.isMac();
+        String file = windows ? "azul.dll" : macos ? "libazul.dylib" : "libazul.so";
+        List<String> dirs = split(System.getProperty("jna.library.path"));
+        dirs.add(System.getenv("AZ_LIB_DIR"));
+        dirs.add(ownFolder());
+        String found = firstWith(file, dirs);
+        if (found != null) return found;
+        try {
+            return Native.extractFromResourcePath("azul", AzulLibrary.class.getClassLoader()).getAbsolutePath();
+        } catch (java.io.IOException notInTheJar) {
+            // the folders of the system are next
+        }
+        if (!windows && !macos) return "azul";
+        if (macos) {
+            dirs = split(System.getenv("DYLD_LIBRARY_PATH"));
+            dirs.addAll(Arrays.asList({MACOS}));
+        } else {
+            dirs = split(System.getenv("PATH"));
+            dirs.removeIf(dir -> !new java.io.File(dir).isAbsolute());
+        }
+        found = firstWith(file, dirs);
+        if (found != null) return found;
+        throw new UnsatisfiedLinkError(file + " was not found. Put it next to the jar, or name its folder in AZ_LIB_DIR.");
+    }
+
+    private static List<String> split(String dirs) {
+        return new java.util.ArrayList<>(Arrays.asList((dirs == null ? "" : dirs).split(java.io.File.pathSeparator)));
+    }
+
+    private static String firstWith(String file, List<String> dirs) {
+        for (String dir : dirs) {
+            java.io.File path = new java.io.File(dir, file);
+            if (dir != null && !dir.isEmpty() && path.isFile()) return path.getAbsolutePath();
+        }
+        return null;
+    }
+
+    private static String ownFolder() {
+        try {
+            java.io.File own = new java.io.File(AzulLibrary.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            return own.isDirectory() ? own.getPath() : own.getParent();
+        } catch (java.net.URISyntaxException | RuntimeException elsewhere) {
+            return null; // the class does not come from a file
+        }
+    }
+}
+"#;
+
+/// The object `AzulLibrary` in `Azul.kt`, whose `path` JNA is given.
+pub fn kotlin_library(b: &mut CodeBuilder) {
+    emit(b, &KOTLIN.replace("{MACOS}", &quoted(&MACOS_LIB_DIRS, '"', ", ")));
+}
+
+const KOTLIN: &str = r#"/**
+ * The libazul that JNA loads: from a folder of -Djna.library.path, from the one
+ * that AZ_LIB_DIR names, from the one of this jar, out of the jar itself, or from
+ * those of the system. The current folder is not looked into: a file that lies
+ * there by chance would run with the rights of the person. (Windows and macOS
+ * would look there for a name without a folder.)
+ */
+internal object AzulLibrary {
+    val path: String = find()
+
+    private fun find(): String {
+        val windows = com.sun.jna.Platform.isWindows()
+        val macos = com.sun.jna.Platform.isMac()
+        val file = if (windows) "azul.dll" else if (macos) "libazul.dylib" else "libazul.so"
+        val named = split(System.getProperty("jna.library.path")) + listOf(System.getenv("AZ_LIB_DIR"), ownFolder())
+        firstWith(file, named)?.let { return it }
+        try {
+            return Native.extractFromResourcePath("azul", AzulLibrary::class.java.classLoader).absolutePath
+        } catch (notInTheJar: java.io.IOException) {
+            // the folders of the system are next
+        }
+        val system = when {
+            macos -> split(System.getenv("DYLD_LIBRARY_PATH")) + listOf({MACOS})
+            windows -> split(System.getenv("PATH")).filter { java.io.File(it).isAbsolute }
+            else -> return "azul"
+        }
+        return firstWith(file, system)
+            ?: throw UnsatisfiedLinkError("$file was not found. Put it next to the jar, or name its folder in AZ_LIB_DIR.")
+    }
+
+    private fun split(dirs: String?): List<String> = (dirs ?: "").split(java.io.File.pathSeparator)
+
+    private fun firstWith(file: String, dirs: List<String?>): String? =
+        dirs.filter { !it.isNullOrEmpty() }.map { java.io.File(it, file) }.firstOrNull { it.isFile }?.absolutePath
+
+    private fun ownFolder(): String? = try {
+        val own = java.io.File(AzulLibrary::class.java.protectionDomain.codeSource.location.toURI())
+        if (own.isDirectory) own.path else own.parent
+    } catch (elsewhere: Exception) {
+        null // the class does not come from a file
+    }
+}
+"#;
+
 #[cfg(test)]
 #[path = "library_search_test.rs"]
 mod library_search_test;

@@ -101,6 +101,18 @@ fn macos_and_windows_get_no_bare_name() {
         assert!(ends.is_some() && ends < asks, "{file}: nothing found is an error on the two systems, and the others ask for `{bare}`");
         assert_eq!(text.matches(bare).count(), 1, "{file}: one place asks for a name without a folder");
     }
+
+    // JNA gets the path that `AzulLibrary` has found, never the name.
+    let java: String = generated_tree("java", &["java"]).into_iter().map(|(_, text)| text).collect();
+    assert!(java.contains("if (!windows && !macos) return \"azul\";"), "the bare name is for the other systems");
+    let kotlin = generated("kotlin/Azul.kt");
+    let systems = kotlin.find("windows -> split(System.getenv(\"PATH\"))").expect("the folders of Windows");
+    assert!(kotlin[systems..].find("else -> return \"azul\"").is_some(), "the bare name is for the other systems");
+    for (language, text) in [("Java", java), ("Kotlin", kotlin)] {
+        for named in ["Native.register(\"", "Native.load(\"", "::class.java, \"azul"] {
+            assert!(!text.contains(named), "{language}: {named}");
+        }
+    }
 }
 
 /// The act itself, with the resolver as `azul.js` has it: somebody stands in an unpacked archive that holds a libazul for each system, and starts a
