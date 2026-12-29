@@ -591,6 +591,8 @@ Flags:
 - `--port PORT`: restore test: the port of the database server
 - `--user USER`: restore test: the database user
 - `--password-file FILE`: restore test: a file (mode 0600) with the password of the user
+- `--max-size GIB`: restore test, a dump of sqlite: how large the restored database may become, in GiB; default 20 times the dump, at least 1
+- `--max-minutes NUMBER`: restore test, a dump of sqlite: how long SQLite may work on the dump; default 60 minutes and a second for each MiB
 - `--secret-file FILE`: the secret key that opens the backup (a file written by azdrive keygen)
 - `--folder DIR`: the remote folder of all backups; default backups
 
@@ -648,7 +650,7 @@ Put a database backup into a new database or file.
 azdrive restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME] [--with-access-to-other-databases]
 ```
 
-Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb. azdrive runs an SQL dump of sqlite itself, statement by statement, in the new file alone. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup. When the newest one is a copy of a damaged database, or was made with its --pre and --post left out, the command stops with exit 65 and names it and the last good one: give the name of the one to take.
+Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb. azdrive runs an SQL dump of sqlite itself, statement by statement, in the new file alone. A dump of sqlite has a limit on the size of the database and on the time (--max-size, --max-minutes), and a tenth of the free disk stays free: past that the restore stops with exit 10 and the half file is removed. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup. When the newest one is a copy of a damaged database, or was made with its --pre and --post left out, the command stops with exit 65 and names it and the last good one: give the name of the one to take.
 
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that checks out reaches a database. The database gets it from a second read, which is compared with the first: when the storage gives something else this time, the restore stops with exit 65 before the first difference.
 
@@ -661,6 +663,8 @@ Flags:
 - `--to NAME|PATH`: where it goes: a new database (postgres, mysql, mongodb), or the path of a new file (sqlite, redis)
 - `--overwrite-confirm NAME`: restore into a target that is there. Must be the --to text, typed in full
 - `--with-access-to-other-databases`: postgres, mysql, mariadb: restore as a user that reaches other databases too; the SQL in the backup can then change them
+- `--max-size GIB`: sqlite, a dump of SQL: how large the restored database may become, in GiB; default 20 times the dump, at least 1
+- `--max-minutes NUMBER`: sqlite, a dump of SQL: how long SQLite may work on the dump; default 60 minutes and a second for each MiB
 - `--secret-file FILE`: the secret key that opens the backup (a file written by azdrive keygen)
 - `--host HOST`: the database server; default what the tool and its environment say
 - `--port PORT`: the port of the database server

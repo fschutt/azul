@@ -15,7 +15,7 @@
 //! * A database this command made is left as it is when the restore tool fails, and the message
 //!   says so, because what a half restore leaves is the owner's to look at.
 
-use std::{fs, io::Write, path::Path};
+use std::{fs, io::Write, path::Path, time::Duration};
 
 use azlin_drop::DropSecret;
 use azul_storage::{
@@ -215,6 +215,8 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         )));
     }
 
+    let limits = sqlite_limits(cx, "restore db", engine, report.bytes)?;
+
     // Before anything is written: a set may have the backups of several servers.
     cx.note(&format!(
         "restore db: {} was made on {} at {} UTC",
@@ -297,7 +299,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         }
         (Target::Path(path), Sink::Sqlite) => {
             let part = perm::PartFile::create(path, 0o600, false)?;
-            let (got, said) = run_sql(part.path(), "restore db", &mut |out| checked.read(drive, out, &secret, &Control::none()))?;
+            let (got, said) = run_sql(part.path(), limits, "restore db", &mut |out| checked.read(drive, out, &secret, &Control::none()))?;
             health = Some(said);
             remove_empty(path)?;
             part.commit()?;
@@ -580,10 +582,38 @@ pub(super) fn integrity_check(file: &Path) -> Result<String, Failure> {
     })
 }
 
+/// How large the database of an SQLite dump of `bytes` may become, and how long that may take: the flags of
+/// the user, or what fits the dump.
+///
+/// # Errors
+///
+/// A usage failure (64) for a flag that is no whole number, or that is given for another engine.
+pub(super) fn sqlite_limits(cx: &Ctx<'_, '_>, what: &str, engine: &str, bytes: u64) -> Result<sqlite::Limits, Failure> {
+    let given = |flag: &str| -> Result<Option<u64>, Failure> {
+        let Some(text) = cx.parsed.value(flag) else {
+            return Ok(None);
+        };
+        if engine != "sqlite" {
+            return Err(Failure::usage(format!("{what}: --{flag} is for sqlite. The server of {engine} has limits of its own. Remove --{flag}")));
+        }
+        let number = text.parse::<u32>().ok().filter(|n| *n > 0);
+        number.map(|n| Some(u64::from(n))).ok_or_else(|| Failure::usage(format!("{what}: --{flag} takes a whole number from 1")))
+    };
+    let mut limits = sqlite::Limits::for_a_dump_of(bytes);
+    if let Some(gigabytes) = given("max-size")? {
+        limits.size = gigabytes << 30;
+    }
+    if let Some(minutes) = given("max-minutes")? {
+        limits.time = Duration::from_secs(minutes * 60);
+    }
+    Ok(limits)
+}
+
 /// Runs the SQL of a backup into the empty file `file`, and asks SQLite whether the file is whole. `read`
 /// writes the backup to what it is given. The caller gives the file its name when all of this went well.
 pub(super) fn run_sql(
     file: &Path,
+    limits: sqlite::Limits,
     what: &str,
     read: &mut dyn FnMut(&mut dyn Write) -> Result<Opened, OpsError>,
 ) -> Result<(Opened, String), Failure> {
@@ -594,13 +624,16 @@ pub(super) fn run_sql(
             | sqlite::Problem::CannotOpen(_)
             | sqlite::Problem::Damaged(_)
             | sqlite::Problem::RowTooLong(_)
+            | sqlite::Problem::TooLarge(_)
+            | sqlite::Problem::TooLong(_)
+            | sqlite::Problem::DiskFull(..)
             | sqlite::Problem::NotWhole
             | sqlite::Problem::Said(_)
             | sqlite::Problem::Stopped => (exit::TOOL_FAILED, "restore-failed"),
         };
         Failure::new(exit, code, format!("{what}: {why}. No file was made"))
     };
-    let mut restore = sqlite::Restore::into_empty(file).map_err(|why| failed(&why))?;
+    let mut restore = sqlite::Restore::into_empty(file, limits).map_err(|why| failed(&why))?;
     let got = read(&mut restore);
     // The write that failed has made the read fail: this is the reason.
     if let Some(why) = restore.problem() {

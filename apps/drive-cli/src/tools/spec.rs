@@ -632,6 +632,18 @@ Opening needs the secret key, so run it on the computer that holds it.",
                 help: "restore test: a file (mode 0600) with the password of the user",
             },
             FlagSpec {
+                long: "max-size",
+                short: None,
+                value: Some("GIB"),
+                help: "restore test, a dump of sqlite: how large the restored database may become, in GiB; default 20 times the dump, at least 1",
+            },
+            FlagSpec {
+                long: "max-minutes",
+                short: None,
+                value: Some("NUMBER"),
+                help: "restore test, a dump of sqlite: how long SQLite may work on the dump; default 60 minutes and a second for each MiB",
+            },
+            FlagSpec {
                 long: "secret-file",
                 short: None,
                 value: Some("FILE"),
@@ -654,7 +666,7 @@ Opening needs the secret key, so run it on the computer that holds it.",
         summary: "put a database backup into a new database or file",
         usage: "restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME] [--with-access-to-other-databases]",
         details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
-engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb. azdrive runs an SQL dump of sqlite itself, statement by statement, in the new file alone. A \
+engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb. azdrive runs an SQL dump of sqlite itself, statement by statement, in the new file alone. A dump of sqlite has a limit on the size of the database and on the time (--max-size, --max-minutes), and a tenth of the free disk stays free: past that the restore stops with exit 10 and the half file is removed. A \
 sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
 a set name for its newest backup. When the newest one is a copy of a damaged database, or was made with its --pre and --post left out, the command stops \
 with exit 65 and names it and the last good one: give the name of the one to take.\n\n\
@@ -694,6 +706,18 @@ of several databases the one with that name is taken.",
                 short: None,
                 value: None,
                 help: "postgres, mysql, mariadb: restore as a user that reaches other databases too; the SQL in the backup can then change them",
+            },
+            FlagSpec {
+                long: "max-size",
+                short: None,
+                value: Some("GIB"),
+                help: "sqlite, a dump of SQL: how large the restored database may become, in GiB; default 20 times the dump, at least 1",
+            },
+            FlagSpec {
+                long: "max-minutes",
+                short: None,
+                value: Some("NUMBER"),
+                help: "sqlite, a dump of SQL: how long SQLite may work on the dump; default 60 minutes and a second for each MiB",
             },
             FlagSpec {
                 long: "secret-file",

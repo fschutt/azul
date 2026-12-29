@@ -448,6 +448,27 @@ fn sql_text_goes_into_a_new_sqlite_file_only() {
     assert!(started(&w).is_empty(), "{:?}", started(&w));
 }
 
+/// The two limits are for the SQL of sqlite: a wrong number is named, and another engine does not take them in silence.
+#[test]
+fn the_limits_of_a_restore_are_checked_before_anything_is_written() {
+    let mut w = world("restore-limits");
+    sealed_sql(&w, "app", b"CREATE TABLE t(a);\n");
+    let to = w.path("new.db");
+    let target = to.display().to_string();
+    for (flag, value) in [("--max-size", "0"), ("--max-size", "2GB"), ("--max-minutes", "1.5"), ("--max-minutes", "4294967296")] {
+        let out = restore(&mut w, &["sqlite", "app", "--to", &target, flag, value]);
+        assert_eq!(out.code, 64, "{flag} {value}: {}", out.stderr);
+        assert!(out.stderr.contains(flag) && !to.exists(), "{flag} {value}: {}", out.stderr);
+    }
+    let good = restore(&mut w, &["sqlite", "app", "--to", &target, "--max-size", "2", "--max-minutes", "5"]);
+    assert_eq!(good.code, 0, "{}", good.stderr);
+
+    assert_eq!(w.run(&["backup", "db", "postgres", "shop", "--set", "shop"], b"").code, 0);
+    let other = restore(&mut w, &["postgres", "shop", "--to", "shop2", "--max-size", "5"]);
+    assert_eq!(other.code, 64, "{}", other.stderr);
+    assert!(other.stderr.contains("--max-size is for sqlite"), "{}", other.stderr);
+}
+
 /// A backup that the sqlite3 program made before SQLite was a part of azdrive goes back, with its full-text tables.
 #[test]
 fn a_dump_of_the_sqlite3_program_still_goes_back() {
@@ -755,12 +776,14 @@ mod forged {
         sqlite_file(&other, "CREATE TABLE orders(a); INSERT INTO orders VALUES('mine');");
         let (at, db) = (mark.display().to_string().replace('\'', "''"), other.display().to_string().replace('\'', "''"));
         let before = fs::read(&other).unwrap();
-        // 10: SQLite does not know the word. 2: azdrive refuses it.
         let lines = [
             (2, format!(".shell touch {at}")),
             (2, format!(".system touch {at}")),
             (2, format!(".output {at}\nSELECT 1;\n.output")),
-            (10, format!("SELECT writefile('{at}', 'x');")),
+            (2, format!("SELECT writefile('{at}', 'x');")),
+            // SQLite does not know this function of the program.
+            (10, format!("INSERT INTO t VALUES(writefile('{at}', 'x'));")),
+            (2, "INSERT INTO t WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n;".to_string()),
             (2, format!("ATTACH '{at}' AS a; CREATE TABLE a.t(x);")),
             (2, format!("ATTACH '{db}' AS a; DELETE FROM a.orders;")),
             (2, format!(".open {db}\nDELETE FROM orders;")),

@@ -297,7 +297,7 @@ fn write_scratch(test: &Test<'_>, path: &Path) -> Result<(), Failure> {
     part.commit()
 }
 
-fn sqlite_file(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, work: &Path) -> Result<Proof, Failure> {
+fn sqlite_file(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, limits: sqlite::Limits, work: &Path) -> Result<Proof, Failure> {
     let path = work.join("scratch.db");
     let plan = restore_plan::plan(&options(cx, "sqlite", kind, &path.display().to_string(), work)?, &*cx.parts.runner)?;
     match &plan.sink {
@@ -307,7 +307,7 @@ fn sqlite_file(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, work: &Path) -> Re
         }
         Sink::Sqlite => {
             perm::write_file(&path, b"", 0o600, true)?;
-            restore::run_sql(&path, WHAT, &mut |out| test.checked.read(test.drive, out, test.secret, &Control::none()))?;
+            restore::run_sql(&path, limits, WHAT, &mut |out| test.checked.read(test.drive, out, test.secret, &Control::none()))?;
         }
         Sink::Tool(_) => return Err(Failure::new(exit::FAILED, "bad-plan", "no tool restores a sqlite file".to_string())),
     }
@@ -416,6 +416,7 @@ fn redis(cx: &Ctx<'_, '_>, test: &Test<'_>, base: &str, work: &Path) -> Result<P
 pub(super) fn run(cx: &mut Ctx<'_, '_>, drive: &dyn Drive, checked: &Checked, secret: &DropSecret) -> Result<Proof, Failure> {
     let test = Test { drive, checked, secret };
     let meta = &checked.opened().meta;
+    let limits = restore::sqlite_limits(cx, WHAT, &meta.engine, checked.opened().bytes)?;
     let now = cx.parts.clock.now();
     let mut random = [0u8; 4];
     cx.parts
@@ -428,7 +429,7 @@ pub(super) fn run(cx: &mut Ctx<'_, '_>, drive: &dyn Drive, checked: &Checked, se
         "postgres" | "mysql" | "mariadb" | "mongodb" => database(cx, &test, &meta.engine, &meta.kind, &base, &mut work, now)?,
         "sqlite" => {
             work.make(now)?;
-            sqlite_file(cx, &test, &meta.kind, &work.path)?
+            sqlite_file(cx, &test, &meta.kind, limits, &work.path)?
         }
         "redis" => {
             work.make(now)?;

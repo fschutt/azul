@@ -19,8 +19,12 @@ fn dump_of(file: &Path) -> Vec<u8> {
 
 /// Runs `sql` into the new file `to`, `piece` bytes at a time.
 fn restore(to: &Path, sql: &[u8], piece: usize) -> Result<(), Problem> {
+    restore_within(Limits::for_a_dump_of(sql.len() as u64), to, sql, piece)
+}
+
+fn restore_within(limits: Limits, to: &Path, sql: &[u8], piece: usize) -> Result<(), Problem> {
     fs::write(to, b"").unwrap();
-    let mut into = Restore::into_empty(to)?;
+    let mut into = Restore::into_empty(to, limits)?;
     for part in sql.chunks(piece) {
         if into.write_all(part).is_err() {
             return Err(into.problem().expect("a write that fails has a reason"));
@@ -180,7 +184,8 @@ fn a_dump_reaches_no_other_file() {
         (format!("ATTACH '{at}' AS a;"), Refusal::OtherFile),
         ("DETACH main;".to_string(), Refusal::OtherFile),
         (format!("VACUUM INTO '{at}';"), Refusal::OtherFile),
-        (format!("SELECT load_extension('{at}');"), Refusal::Function("load_extension".to_string())),
+        (format!("SELECT load_extension('{at}');"), Refusal::Question),
+        (format!("CREATE TABLE t(a); INSERT INTO t VALUES(load_extension('{at}'));"), Refusal::Function("load_extension".to_string())),
         ("PRAGMA trusted_schema=1;".to_string(), Refusal::Setting("trusted_schema".to_string())),
         ("PRAGMA writable_schema = 1;".to_string(), Refusal::Setting("writable_schema".to_string())),
         (format!(".output {at}\nSELECT 1;"), Refusal::Command(".output".to_string())),
@@ -191,6 +196,71 @@ fn a_dump_reaches_no_other_file() {
         refused(&format!("BEGIN;\nCREATE TABLE t(a);\n{sql}\n"));
         assert!(!other.exists(), "{sql}");
     }
+}
+
+/// A few lines that would make rows until the disk is full. No statement of a dump asks for rows, so none
+/// of these runs, in a trigger either.
+#[test]
+fn a_dump_that_makes_rows_for_ever_does_not_begin() {
+    let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n";
+    for sql in [
+        format!("CREATE TABLE t(a);\nINSERT INTO t {endless};"),
+        format!("CREATE TABLE t AS {endless};"),
+        format!("{endless};"),
+        format!("CREATE TABLE t(a); CREATE TABLE u(a);\nCREATE TRIGGER g AFTER INSERT ON u BEGIN INSERT INTO t {endless}; END;\nINSERT INTO u VALUES(1);"),
+        "CREATE TABLE t(a);\nINSERT INTO t SELECT a.a FROM t a, t b, t c;".to_string(),
+        "ANALYZE sqlite_schema; SELECT 1;".to_string(),
+    ] {
+        assert_eq!(refused(&sql), Problem::Refused(Refusal::Question), "{sql}");
+    }
+}
+
+#[test]
+fn a_restore_ends_at_its_size_its_time_and_the_room_of_the_disk() {
+    let dir = TestDir::new("sqlite-limits");
+    let to = dir.join("back.db");
+    let limits = Limits { size: 1 << 20, ..Limits::for_a_dump_of(0) };
+
+    // 40 bytes of the dump are 100 KB of the database.
+    let sql = format!("BEGIN;\nCREATE TABLE t(a);\n{}COMMIT;\n", "INSERT INTO t VALUES(zeroblob(100000));\n".repeat(50));
+    assert_eq!(restore_within(limits, &to, sql.as_bytes(), 4096), Err(Problem::TooLarge(1 << 20)));
+    assert!(fs::metadata(&to).unwrap().len() <= 1 << 20);
+    // One value that is far longer than the whole dump.
+    let one = b"CREATE TABLE t(a);\nINSERT INTO t VALUES(zeroblob(900000000));\n";
+    assert!(matches!(restore(&to, one, 4096), Err(Problem::Said(_))));
+
+    // A time that is over before the next statement.
+    let none = Limits { time: Duration::ZERO, ..limits };
+    assert_eq!(restore_within(none, &to, b"CREATE TABLE t(a);\n", 4096), Err(Problem::TooLong(Duration::ZERO)));
+    // One long statement: SQLite is stopped while it runs.
+    fs::write(&to, b"").unwrap();
+    let mut into = Restore::into_empty(&to, Limits::for_a_dump_of(0)).unwrap();
+    into.write_all(b"CREATE TABLE t(a);\n").unwrap();
+    into.write_all("INSERT INTO t VALUES(1);\n".repeat(3000).as_bytes()).unwrap();
+    into.left = Duration::from_millis(20);
+    let slow = b"CREATE INDEX i ON t(length(replace(hex(zeroblob(200000 + a)), '0', 'ab')));\n";
+    assert!(into.write_all(slow).is_err());
+    assert!(matches!(into.problem(), Some(Problem::TooLong(_))));
+
+    // Another program fills the disk in the meantime.
+    fs::write(&to, b"").unwrap();
+    let mut into = Restore::into_empty(&to, limits).unwrap();
+    let folder = to.parent().unwrap().to_path_buf();
+    {
+        let mut watch = into.watch.get();
+        watch.rooms.push(Room { folder: folder.clone(), keep: u64::MAX });
+        watch.looked = Instant::now().checked_sub(LOOK_AT_THE_DISKS).unwrap();
+    }
+    assert!(into.write_all(b"CREATE TABLE t(a);\n").is_err());
+    assert_eq!(into.problem(), Some(Problem::DiskFull(folder, u64::MAX)));
+}
+
+#[test]
+fn the_limits_grow_with_the_dump() {
+    let small = Limits::for_a_dump_of(300);
+    assert_eq!((small.size, small.time.as_secs()), (1 << 30, 3600));
+    let large = Limits::for_a_dump_of(100 << 30);
+    assert_eq!((large.size, large.time.as_secs()), (2000 << 30, 3600 + 102_400));
 }
 
 #[test]
