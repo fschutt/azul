@@ -415,7 +415,7 @@ mod outside;
 mod e2e;
 /// The synced drives' file states, shared by the window and the search.
 mod sync_store;
-/// The git side of a folder on this computer (gix): the address row's branch chip, the quick
+/// The git side of a folder on this computer: the address row's branch chip, the quick
 /// switcher's branches, the check before a switch.
 mod git_repo;
 #[cfg(test)]

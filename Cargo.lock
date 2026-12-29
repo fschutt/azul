@@ -1050,6 +1050,7 @@ dependencies = [
  "azlin-credits",
  "azlin-crypto",
  "azlin-fonts-calmet",
+ "azlin-foreign-folder",
  "azlin-known",
  "azlin-lan",
  "azlin-local-account",
@@ -1323,6 +1324,7 @@ dependencies = [
  "azlin-appkit-config",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-foreign-folder",
  "azlin-linkkit",
  "azlin-run-program",
  "azlin-srcgate",
@@ -1350,8 +1352,10 @@ dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
  "azlin-codeindex",
+ "azlin-foreign-folder",
  "azlin-forge",
  "azlin-forge-ui",
+ "azlin-run-program",
  "azlin-search",
  "azlin-start-mode",
  "azlin-storage",
@@ -1590,6 +1594,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-bridge",
  "azlin-cloud-kit",
+ "azlin-foreign-folder",
  "azlin-forge",
  "azlin-forge-ui",
  "azlin-importer",
@@ -1606,7 +1611,6 @@ dependencies = [
  "azul-dll",
  "chrono",
  "ctor",
- "gix",
  "serde",
  "serde_json",
  "zeroize",
@@ -1783,11 +1787,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-foreign-folder"
+version = "0.1.0"
+dependencies = [
+ "azlin-run-program",
+ "gix",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "azlin-forge"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-crypto",
+ "azlin-foreign-folder",
  "azlin-run-program",
  "azlin-storage",
  "azlin-storage-azul",

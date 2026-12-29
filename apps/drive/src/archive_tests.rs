@@ -1169,6 +1169,26 @@ fn x_delta_azdrive_files_32_a_repository_and_a_folder_called_underscore_git_are_
     }
 }
 
+/// git looks at what a folder holds and not at its name: `_.git` and `design` would both be repositories in the copy.
+#[test]
+fn git_finds_no_repository_in_a_rescue_copy() {
+    let tmp = TempDir::new("rescue-by-content");
+    let mut files: Vec<(String, &[u8])> = vec![(String::from("notes/HEAD"), b"a file of that name")];
+    for folder in ["proj/.git", "design"] {
+        for name in ["HEAD", "config", "objects/x", "refs/heads/main"] {
+            files.push((format!("{folder}/{name}"), b"x"));
+        }
+    }
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(key, bytes)| (key.as_str(), *bytes)).collect();
+    let folder = tmp.path().join("copy");
+    let report = run_rescue(&Tagged::with(&files), &folder, NO_PROBE, None, &mut |_, _| {});
+    assert_eq!((report.copied, report.total), (files.len(), files.len()), "{report:?}");
+    let there = |key: &str| folder.join(key).exists();
+    assert!(there("design/_HEAD") && !there("design/HEAD"));
+    assert!(there("proj/_.git/_HEAD") && !there("proj/_.git/HEAD"));
+    assert!(there("design/config") && there("notes/HEAD"));
+}
+
 /// X-DELTA-AZDRIVE-FILES-33: the rescue copy that begins because the disk would not say its room
 /// matched `Posture::Degrade(_)` and dropped the sentence; its report says what was not checked.
 #[test]

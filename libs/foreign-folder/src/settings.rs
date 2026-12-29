@@ -1,5 +1,5 @@
-//! The settings of git as data: what stands in the `config` of a repository, and what `git config --list -z` prints. Nothing that stands there is
-//! obeyed. `git.rs` takes the few values out that it needs, the address of a remote for example, and writes them into settings of its own.
+//! The settings of git as data: what stands in the `config` of a repository, and what `git config --list -z` prints. Nobody obeys what stands there. Whoever
+//! needs a value takes it out by its name, for example the address of a remote. A setting that names a program (`filter.lfs.clean`) stays a text.
 //!
 //! An `include.path` is not followed: it can name any file of the machine.
 
@@ -47,6 +47,11 @@ impl fmt::Display for Fault {
         };
         write!(to, "line {}: {what}", self.line)
     }
+}
+
+/// The signs that git takes for blanks. A wider rule could trim a value where git does not.
+fn is_blank(sign: char) -> bool {
+    matches!(sign, ' ' | '\t' | '\r' | '\n')
 }
 
 /// The signs of a file with their line; a line that ends as on Windows ends as any other.
@@ -131,7 +136,7 @@ impl Signs<'_> {
                     return Ok(value);
                 }
                 // blanks count when something follows them
-                sign if sign.is_whitespace() && !quoted => {
+                sign if is_blank(sign) && !quoted => {
                     if !value.is_empty() {
                         blanks.push(sign);
                     }
@@ -163,7 +168,7 @@ impl Settings {
         let mut at: Option<(String, Option<String>)> = None;
         while let Some(sign) = signs.next() {
             match sign {
-                sign if sign.is_whitespace() => {}
+                sign if is_blank(sign) => {}
                 '#' | ';' => signs.to_the_end_of_the_line(),
                 '[' => at = Some(signs.section()?),
                 sign if sign.is_ascii_alphabetic() => {
@@ -261,5 +266,5 @@ impl Settings {
 }
 
 #[cfg(test)]
-#[path = "git_config_test.rs"]
+#[path = "settings_test.rs"]
 mod tests;
