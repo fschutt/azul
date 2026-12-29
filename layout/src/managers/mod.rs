@@ -271,6 +271,30 @@ pub(crate) fn remap_background_slots<V>(
         .collect();
 }
 
+/// Remap the keys of a map keyed by the places the renderer keeps an image key for: a node's
+/// picture and a background layer follow their node, and go with it.
+pub(crate) fn remap_image_slots<V>(
+    map: &mut BTreeMap<azul_core::resources::ImageSlot, V>,
+    dom: DomId,
+    node_map: &NodeIdMap,
+) {
+    use azul_core::resources::ImageSlot;
+
+    *map = core::mem::take(map)
+        .into_iter()
+        .filter_map(|(slot, v)| {
+            let now = match slot {
+                ImageSlot::Node(of, node) if of == dom => ImageSlot::Node(of, node_map.resolve(node)?),
+                ImageSlot::Background(layer) => {
+                    ImageSlot::Background(remapped_background_slot(layer, dom, node_map)?)
+                }
+                ImageSlot::Node(..) | ImageSlot::TextHalo(_) => slot,
+            };
+            Some((now, v))
+        })
+        .collect();
+}
+
 /// [`remap_background_slots`] for a set of background layers.
 pub(crate) fn remap_background_slot_set(
     set: &mut alloc::collections::BTreeSet<azul_core::resources::BackgroundSlot>,

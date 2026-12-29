@@ -2330,6 +2330,7 @@ fn upload_overlay_images(layout_window: &mut LayoutWindow, txn: &mut WrTransacti
         SentLists::Right => {}
         SentLists::Outdated => result.new_slot = true,
     }
+    note_sent_frames(layout_window, &frames);
     result
 }
 
@@ -4141,9 +4142,28 @@ impl NamesSent {
     }
 }
 
+/// The frame the renderer has for each slot of the overlay, for [`take_keys_along`] of the next frame.
+fn note_sent_frames(layout_window: &mut LayoutWindow, frames: &OverlayFrames) {
+    let rr = &layout_window.renderer_resources;
+    let sent = frames
+        .keys()
+        .filter_map(|slot| Some((*slot, *rr.image_key_map.get(rr.image_slots.get(slot)?)?)))
+        // (A place kept for a picture to come shows the same pixel as every other one.)
+        .filter(|(_, frame)| *frame != ImageRefHash::PLACE)
+        .collect();
+    layout_window.content_overlay.set_sent_frames(sent);
+}
+
 /// A rebuild numbers a DOM's nodes anew: the frame of a node that moved is in another slot now. The
 /// key goes with the frame, so the lists that name it stay right and nothing is sent again.
-fn take_keys_along(rr: &mut azul_core::resources::RendererResources, frames: &OverlayFrames) {
+///
+/// A canvas can draw again and move before the new frame is sent. The renderer knows only the frame
+/// before it, so the key is looked for by that one first (`ContentOverlay::sent_frame`).
+fn take_keys_along(
+    rr: &mut azul_core::resources::RendererResources,
+    frames: &OverlayFrames,
+    overlay: &azul_layout::overlay::ContentOverlay,
+) {
     for (slot, frame) in frames {
         let has_a_key = rr
             .image_slots
@@ -4152,15 +4172,17 @@ fn take_keys_along(rr: &mut azul_core::resources::RendererResources, frames: &Ov
         if has_a_key {
             continue;
         }
-        let left_behind = rr
-            .image_slots
-            .iter()
-            .find(|(other, key)| {
-                is_overlay_slot(other)
-                    && !frames.contains_key(*other)
-                    && rr.image_key_map.get(*key) == Some(frame)
-            })
-            .map(|(other, key)| (*other, *key));
+        let shows = [overlay.sent_frame(slot), Some(*frame)];
+        let left_behind = shows.into_iter().flatten().find_map(|shown| {
+            rr.image_slots
+                .iter()
+                .find(|(other, key)| {
+                    is_overlay_slot(other)
+                        && !frames.contains_key(*other)
+                        && rr.image_key_map.get(*key) == Some(&shown)
+                })
+                .map(|(other, key)| (*other, *key))
+        });
         if let Some((from, key)) = left_behind {
             rr.image_slots.remove(&from);
             rr.image_slots.insert(*slot, key);
@@ -4244,7 +4266,11 @@ fn register_overlay_textures(
     use crate::desktop::gl_texture_cache;
 
     let frames = overlay_frames(layout_window);
-    take_keys_along(&mut layout_window.renderer_resources, &frames);
+    take_keys_along(
+        &mut layout_window.renderer_resources,
+        &frames,
+        &layout_window.content_overlay,
+    );
     let names = NamesSent::of(&layout_window.renderer_resources, &frames);
 
     // Collected first: the iteration borrows the window, the registration
@@ -4356,6 +4382,7 @@ fn register_overlay_textures(
         SentLists::Right => {}
         SentLists::Outdated => result.new_slot = true,
     }
+    note_sent_frames(layout_window, &frames);
 
     result.changed |= layout_window
         .gpu_state_manager

@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use azul_core::{
     dom::{DomId, NodeId, NodeType},
-    resources::{BackgroundSlot, ImageDirtyRect, ImageRef, ImageRefHash},
+    resources::{BackgroundSlot, ImageDirtyRect, ImageRef, ImageRefHash, ImageSlot},
     selection::TextCursor,
     styled_dom::StyledDom,
 };
@@ -426,6 +426,10 @@ pub struct ContentOverlay {
     /// list built again draws the frame without the callback being asked
     /// again; the GPU renderer keeps one image key per slot.
     backgrounds: BTreeMap<BackgroundSlot, ImageRef>,
+    /// The frame the GPU renderer has for each place the two maps above name. It follows its node
+    /// through a rebuild, as they do: a canvas that has drawn again and moved before the new frame
+    /// was sent is found by the frame that was.
+    sent_frames: BTreeMap<ImageSlot, ImageRefHash>,
     /// Text arm: edited inline content per IFC root ("optimistic state"),
     /// overriding the immutable DOM's text. Written only through
     /// `LayoutWindow::update_text_cache_after_edit` (the documented single
@@ -564,6 +568,17 @@ impl ContentOverlay {
     /// The renderer uploaded every node image it needs: nothing is pending.
     pub fn clear_image_dirty(&mut self) {
         self.image_dirty.clear();
+    }
+
+    /// The frame the renderer has for `slot` ([`Self::set_sent_frames`]).
+    #[must_use]
+    pub fn sent_frame(&self, slot: &ImageSlot) -> Option<ImageRefHash> {
+        self.sent_frames.get(slot).copied()
+    }
+
+    /// The renderer took the frames of this overlay: `sent` is what it has for each place now.
+    pub fn set_sent_frames(&mut self, sent: BTreeMap<ImageSlot, ImageRefHash>) {
+        self.sent_frames = sent;
     }
 
     pub(crate) fn set_text(
@@ -810,6 +825,11 @@ impl ContentOverlay {
         self.images.retain(|(d, _), _| *d != dom_id);
         self.image_dirty.retain(|(d, _), _| *d != dom_id);
         self.backgrounds.retain(|slot, _| slot.dom != dom_id);
+        self.sent_frames.retain(|slot, _| match slot {
+            ImageSlot::Node(dom, _) => *dom != dom_id,
+            ImageSlot::Background(layer) => layer.dom != dom_id,
+            ImageSlot::TextHalo(_) => true,
+        });
         self.text.retain(|(d, _), _| *d != dom_id);
         self.pending_structure.remove(&dom_id);
     }
@@ -820,6 +840,7 @@ impl NodeIdRemap for ContentOverlay {
         crate::managers::remap_dom_keys(&mut self.images, dom, map);
         crate::managers::remap_dom_keys(&mut self.image_dirty, dom, map);
         crate::managers::remap_background_slots(&mut self.backgrounds, dom, map);
+        crate::managers::remap_image_slots(&mut self.sent_frames, dom, map);
         crate::managers::remap_dom_keys(&mut self.text, dom, map);
         // The runs of an edit name the text nodes they came from, in the ids of the DOM the edit was
         // typed in: they follow their nodes as the key does, and a run whose node is gone names none
