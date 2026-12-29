@@ -97,6 +97,8 @@ tar = { version = "0.4", default-features = false }
 # gix may change in any 0.x release, and its crates move together. SHA-1 repositories only.
 gix = { version = "=0.91.0", default-features = false, features = ["sha1", "status", "revision"] }
 gix-pack = { version = "=0.78.0", default-features = false, features = ["sha1", "streaming-input"] }
+# git's own rule for the names that mean `.git`, for example `GIT~1` on Windows (src/step_place.rs): the version of Cargo.lock already, through gix.
+gix-validate = "0.13"
 # The workflow files `inventory` and `check` read.
 serde_yaml = "0.9"
 # The made-up networks `plan --network fake:<file>` reads, and the cost model of the planner.

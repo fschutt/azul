@@ -51,6 +51,8 @@ pub struct Via {
     pub word: String,
     /// The folder that is the loopback of the guest (`services.rs`); `None`: it has none.
     pub loopback: Option<PathBuf>,
+    /// The sockets of the services that a step finds behind the ports of its loopback ([`crate::services::sockets`]).
+    pub services: Vec<PathBuf>,
     /// The certificate of the door, as PEM: the one authority that the guest trusts (`guest_ca::trust`).
     pub authority: String,
 }
@@ -59,7 +61,7 @@ pub struct Via {
 pub fn note(work: &Path, via: Option<&Via>) -> Result<(), String> {
     let (Some(via), Some(folder)) = (via, work.parent()) else { return Ok(()) };
     let file = folder.join(FILE);
-    let told = json!({"address": via.address, "word": via.word, "loopback": via.loopback, "authority": via.authority});
+    let told = json!({"address": via.address, "word": via.word, "loopback": via.loopback, "services": via.services, "authority": via.authority});
     crate::private::write(&file, told.to_string()).map_err(|e| crate::fsio::io_error(&file, &e))
 }
 
@@ -73,7 +75,8 @@ pub fn take(work: &Path) -> Option<Via> {
     let word = value["word"].as_str()?.to_string();
     let authority = value["authority"].as_str().filter(|pem| pem.contains("-----BEGIN CERTIFICATE-----"))?.to_string();
     let loopback = value["loopback"].as_str().map(PathBuf::from);
-    (address.ip().is_loopback() && word.bytes().all(|b| (b' '..0x7f).contains(&b))).then(|| Via { address: address.to_string(), word, loopback, authority })
+    let services = value["services"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+    (address.ip().is_loopback() && word.bytes().all(|b| (b' '..0x7f).contains(&b))).then(|| Via { address: address.to_string(), word, loopback, services, authority })
 }
 
 /// Leads the guest of these arguments to the door: they are those of `wasmer run ...`.
@@ -183,6 +186,7 @@ pub struct Keeper {
     waiting: BTreeSet<String>,
     /// The network inside of the job.
     loopback: Option<PathBuf>,
+    sockets: Vec<PathBuf>,
     has_services: bool,
     /// How the packages come that cargo takes from git; `None` where the job has no door.
     pub packages: Option<crate::git_packages::Way>,
@@ -336,7 +340,7 @@ impl Keeper {
             if !loaded.rules.asks.is_empty() {
                 notes.push("this engine has no way to the hosts of azci.json: every step is closed (azci update brings a newer one)".to_string());
             }
-            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting, loopback: None, has_services: false, packages: None }, packed, names));
+            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting, loopback: None, sockets: Vec::new(), has_services: false, packages: None }, packed, names));
         }
         let answers = !ask.away && (!real || answer == Answer::GitHub);
         let provider: Option<Box<dyn Provider>> = match (ask.away, real) {
@@ -358,7 +362,7 @@ impl Keeper {
         let packages = Some(crate::git_packages::Way { store: ask.store.root.clone(), rules: loaded.rules.clone(), classical: classical.clone() });
         let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native, public_only: true };
         let door = Door::open("azci run", ask.seconds.saturating_add(3600), setup)?;
-        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting, loopback: None, has_services: false, packages }, packed, names))
+        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting, loopback: None, sockets: Vec::new(), has_services: false, packages }, packed, names))
     }
 
     /// The door of a command of the native lane, which has no workflow and no secret.
@@ -404,14 +408,14 @@ impl Keeper {
         if let Some(loopback) = &self.loopback {
             door.on_the_loopback(loopback, &mut pass)?;
         }
-        Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone(), loopback: self.loopback.clone(), authority: door.certificate() }, pass)))
+        Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone(), loopback: self.loopback.clone(), services: self.sockets.clone(), authority: door.certificate() }, pass)))
     }
 
     /// The way of a service of the job: it knocks at the door like a step that holds a secret, so nothing outside is open to it.
     pub fn for_a_service(&self, label: &str) -> Result<Via, String> {
         let door = self.door.as_ref().ok_or("the services of a job need its door")?;
         let pass = door.step(0, label, false, true)?;
-        Ok(Via { address: door.address().to_string(), word: pass.word, loopback: None, authority: door.certificate() })
+        Ok(Via { address: door.address().to_string(), word: pass.word, loopback: None, services: Vec::new(), authority: door.certificate() })
     }
 
     /// What a step has to know of the network inside of the job, after it has ended.
@@ -423,10 +427,12 @@ impl Keeper {
         ended.or_else(|| (self.has_services && self.vault.is_sealed(names)).then(|| "it holds a secret of in_job, so it had no network and reached no service of the job".to_string()))
     }
 
-    /// Gives the steps the network inside of the job; in a container they reach the services by their names.
-    pub fn join(&mut self, loopback: PathBuf, services: BTreeMap<String, PathBuf>, has_services: bool) {
+    /// Gives the steps the network inside of the job. On a runner they reach the `sockets` of the services by its ports, in a container the services by
+    /// their names.
+    pub fn join(&mut self, loopback: PathBuf, sockets: Vec<PathBuf>, services: BTreeMap<String, PathBuf>, has_services: bool) {
         self.has_services = has_services;
         self.loopback = Some(loopback);
+        self.sockets = sockets;
         if let Some(door) = &self.door {
             door.serves(services);
         }

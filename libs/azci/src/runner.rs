@@ -370,7 +370,7 @@ struct Asks<'a> {
 /// What of this machine the engine needs for a run: the folders that [`wasmer_args`] mounts, the files that it names, and where the job may connect to.
 fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
     let Asks { lock, spec, base, work, via, own, shared } = *asks;
-    let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store), ..Reach::nothing(lock) };
+    let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store)?, ..Reach::nothing(lock) };
     reach.read.extend(shared.filter(|shared| shared.exists()).map(Path::to_path_buf));
     reach.read.extend(base.map(|base| base.folder.clone()));
     let mut from_registry = base.is_none();
@@ -393,6 +393,7 @@ fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
     reach.net = match via {
         Some(via) => {
             reach.loopback.clone_from(&via.loopback);
+            reach.services.clone_from(&via.services);
             Net::Door(via.address.parse().map_err(|_| "the address of the door is none".to_string())?)
         }
         None => {
@@ -443,10 +444,12 @@ pub fn copy_files(from: &Path, to: &Path, names: &[String]) -> Result<(), String
         if let Some(folder) = target.parent() {
             fs::create_dir_all(folder).map_err(failed)?;
         }
-        #[cfg(unix)]
         if fs::symlink_metadata(&source).map_err(failed)?.file_type().is_symlink() {
-            let points_to = fs::read_link(&source).map_err(failed)?;
-            std::os::unix::fs::symlink(points_to, &target).map_err(failed)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&source).map_err(failed)?, &target).map_err(failed)?;
+            // the copy would carry the file it leads to, which can be any file of this computer
+            #[cfg(not(unix))]
+            crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
             continue;
         }
         fs::copy(&source, &target).map_err(failed)?;
@@ -473,22 +476,23 @@ fn wrote(job: &Job, back: &Back) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Copies the files a job wrote into the folder `to`. Links are left out.
+/// Copies the files a job wrote into the folder `to`. Links are left out. Where `to` has a link and the job made a folder of that name, the folder takes the
+/// place of the link. A `.git` stays out: native steps run in this folder afterwards.
 pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
-    for name in wrote(job, back)? {
-        let target = to.join(&name);
-        let failed = |e: std::io::Error| format!("copying {name}: {e}");
-        match step_read::below(&job.work(), &name)? {
-            Stands::Nothing => return Err(format!("copying {name}: it is not there")),
+    use crate::step_place::{git_left_out, names_git, put_open, Time, Whose};
+    let work = job.work();
+    let (of_git, names): (Vec<String>, Vec<String>) = wrote(job, back)?.into_iter().partition(|name| names_git(name));
+    match of_git.iter().filter(|name| !work.join(name).is_dir()).count() {
+        0 => {}
+        count => crate::say(&format!("job {}: {}", job.code, git_left_out(count))),
+    }
+    for name in names {
+        let failed = |why: String| format!("copying {name}: {why}");
+        // a program of the job can still run: what is looked at here is held open, and that is what is copied
+        match step_read::below(&work, &name).map_err(failed)? {
             Stands::Link(_) | Stands::Other(_) => {}
-            Stands::Folder(_) => fs::create_dir_all(&target).map_err(failed)?,
-            Stands::File(open) => {
-                if let Some(folder) = target.parent() {
-                    fs::create_dir_all(folder).map_err(failed)?;
-                }
-                let mut room = u64::MAX;
-                open.copy_to(&target, &mut room)?;
-            }
+            Stands::Nothing => return Err(failed("it is not there".to_string())),
+            made @ (Stands::Folder(_) | Stands::File(_)) => put_open(to, &name, made, Whose::Person, Time::Now).map_err(failed)?,
         }
     }
     Ok(())

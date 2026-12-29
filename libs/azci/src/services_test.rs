@@ -87,6 +87,16 @@ fn the_network_of_a_job_is_a_folder_of_its_user_and_goes_with_the_job() {
     assert!(!lock.exists() && job.cancel_requested() && job.is_for_another());
 }
 
+/// The lock of the engine opens exactly these: a port that the service has and the job does not name stays closed.
+#[cfg(unix)]
+#[test]
+fn a_step_reaches_the_named_ports_of_each_service() {
+    let loopback = Loopback::new().unwrap();
+    let job = job("      redis:\n        image: redis:7\n        ports: ['16379:6379']\n      quiet:\n        image: redis:7\n      cache:\n        image: redis:7\n        ports: [6380]\n", "echo");
+    let real = loopback.folder.canonicalize().unwrap();
+    assert_eq!(sockets(&job.services, &loopback), ["0/6379", "0/6379.6", "2/6380", "2/6380.6"].map(|name| real.join(name)));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_service_is_ready_when_it_answers_and_not_before() {

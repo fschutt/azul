@@ -38,6 +38,8 @@ pub struct Source {
 /// Why the git repositories of a `Cargo.lock` are not known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoLock {
+    /// The file is there and gives no text, with the reason: a link, a folder, too large, not allowed.
+    NotRead(String),
     /// The file is not TOML, with the reason of the reader.
     NotToml(String),
     /// A package from git without the whole id of its commit.
@@ -47,7 +49,7 @@ pub enum NoLock {
 impl fmt::Display for NoLock {
     fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NoLock::NotToml(why) => write!(to, "it cannot be read: {why}"),
+            NoLock::NotRead(why) | NoLock::NotToml(why) => write!(to, "it cannot be read: {why}"),
             NoLock::NoCommit { package } => write!(to, "the package {package} comes from git, and the whole id of its commit is missing"),
         }
     }
@@ -99,26 +101,36 @@ impl Folder {
     }
 }
 
-/// The repositories that `command` needs, by the `Cargo.lock` next to its package or in a folder above it.
-pub fn needed(root: &Path, folder: &Folder, command: &Command, sub: &str) -> Vec<Repository> {
+/// The repositories that `command` needs, by the `Cargo.lock` next to its package or in a folder above it. The error names the file that says
+/// nothing.
+pub fn needed(root: &Path, folder: &Folder, command: &Command, sub: &str) -> Result<Vec<Repository>, String> {
     if !READS_PACKAGES.contains(&sub) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let folder = match manifest_path(command) {
         Some(file) => folder.enter(file.strip_suffix("Cargo.toml").map_or(file, |folder| if folder.is_empty() { "." } else { folder })),
         None => folder.clone(),
     };
-    let Folder::At(folder) = folder else { return Vec::new() };
-    lock_above(root, &folder).map(|(_, text)| of_lock(&text)).unwrap_or_default()
+    let Folder::At(folder) = folder else { return Ok(Vec::new()) };
+    let named = |file: &Path, why: &NoLock| format!("{}: {why}", file.display());
+    match lock_above(root, &folder).map_err(|(file, why)| named(&file, &why))? {
+        Some((file, text)) => of_lock(&text).map_err(|why| named(&file, &why)),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// The `Cargo.lock` that counts for a package in `folder` of the checkout `root`, and its text: the one in this folder, else the next one above it.
-pub fn lock_above(root: &Path, folder: &Path) -> Option<(PathBuf, String)> {
-    folder.ancestors().find_map(|at| {
+/// `None`: there is none. One that cannot be read is an error with its name, and the next one above does not take its place.
+pub fn lock_above(root: &Path, folder: &Path) -> Result<Option<(PathBuf, String)>, (PathBuf, NoLock)> {
+    for at in folder.ancestors() {
         let file = at.join("Cargo.lock");
-        let text = crate::fsio::read_inside(root, file.to_str()?, MOST_LOCK).ok().flatten()?;
-        Some((file, text))
-    })
+        match crate::fsio::read_inside(root, &file.to_string_lossy(), MOST_LOCK) {
+            Ok(Some(text)) => return Ok(Some((file, text))),
+            Ok(None) => {}
+            Err(why) => return Err((file, NoLock::NotRead(why))),
+        }
+    }
+    Ok(None)
 }
 
 fn manifest_path(command: &Command) -> Option<&str> {
@@ -136,7 +148,7 @@ fn manifest_path(command: &Command) -> Option<&str> {
 
 /// Every git commit that a `Cargo.lock` names, once for each address and commit, in their order.
 pub fn sources(text: &str) -> Result<Vec<Source>, NoLock> {
-    let table = text.parse::<toml::Table>().map_err(|why| NoLock::NotToml(why.message().to_string()))?;
+    let table = table_of(text)?;
     let mut found: BTreeMap<(&str, String), &str> = BTreeMap::new();
     for (package, address, commit) in from_git(&table) {
         let whole = |id: &&str| matches!(id.len(), 40 | 64) && id.bytes().all(|sign| sign.is_ascii_hexdigit());
@@ -148,8 +160,8 @@ pub fn sources(text: &str) -> Result<Vec<Source>, NoLock> {
 }
 
 /// The git repositories of a `Cargo.lock`, in the order of their addresses, for a sentence: without logins, and not more than fit into one.
-pub fn of_lock(text: &str) -> Vec<Repository> {
-    let table: toml::Table = text.parse().unwrap_or_default();
+pub fn of_lock(text: &str) -> Result<Vec<Repository>, NoLock> {
+    let table = table_of(text)?;
     let mut found: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (package, address, _) in from_git(&table) {
         found.entry(crate::ci_watch::without_login(address)).or_default().push(package);
@@ -158,7 +170,11 @@ pub fn of_lock(text: &str) -> Vec<Repository> {
         names.sort_unstable();
         names.first().map(|first| Repository { address, package: (*first).to_string(), packages: names.len() })
     };
-    found.into_iter().filter_map(of).take(MOST_REPOSITORIES).collect()
+    Ok(found.into_iter().filter_map(of).take(MOST_REPOSITORIES).collect())
+}
+
+fn table_of(text: &str) -> Result<toml::Table, NoLock> {
+    text.parse().map_err(|why: toml::de::Error| NoLock::NotToml(why.message().to_string()))
 }
 
 /// The packages from git: the name, the address and what stands as the commit.
