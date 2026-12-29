@@ -12,11 +12,14 @@
 //! ## Usage
 //!
 //! ```bash
+//! # the key of this run, and `debug_curl`, which sends it (the server answers nobody without it)
+//! . scripts/debug_key.sh
+//!
 //! # Start app with debug server
-//! AZ_DEBUG=8765 cargo run --bin my_app
+//! AZ_DEBUG=8765 cargo run --bin my_app &
 //!
 //! # Send events (blocks until processed)
-//! curl -X POST http://localhost:8765/ -d '{"type":"get_state"}'
+//! debug_curl -X POST http://localhost:8765/ -d '{"op":"get_state"}'
 //! ```
 
 use alloc::{
