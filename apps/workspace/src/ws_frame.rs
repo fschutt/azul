@@ -350,10 +350,12 @@ fn notice(app: &RefAny, words: &Words) -> Dom {
 /// The workspace is not on the disk: the line stays until it is, whatever is pressed. `again` is the button, where somebody may press it.
 fn not_saved(ws: &Ws, again: Option<Dom>) -> Option<Dom> {
     let why = match &ws.access_ui.last_save {
-        LastSave::Failed { why, .. } => why,
         LastSave::Kept => return None,
+        // the reason names a folder, and whoever reads this page may be anybody
+        LastSave::Failed { .. } if ws.login.shown() || ws.is_stranger() => Words::new("azworkspace-not-saved-yet"),
+        LastSave::Failed { why, .. } => why.clone(),
     };
-    let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px; user-select: text;", pieces::text(crate::ws_look::say(why).as_str()))];
+    let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px; user-select: text;", pieces::text(crate::ws_look::say(&why).as_str()))];
     row.extend(again);
     Some(pieces::flex_row("gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;", row).with_id(s("workspace-not-saved")))
 }

@@ -338,6 +338,7 @@ azworkspace-model-not-read = Could not read { $path }. Nothing is saved until th
 azworkspace-model-unreadable = Could not read the workspace in { $path }. The file was left as it is.
 azworkspace-model-too-big = The saved workspace in { $path } is too big.
 azworkspace-model-save-failed = The workspace could not be saved in { $path }.
+azworkspace-not-saved-yet = The last changes are not saved yet.
 
 ## People and groups
 azworkspace-groups-kind-team = Team
@@ -3981,6 +3982,7 @@ azworkspace-own-what = { $servers ->
 azworkspace-own-yes = Yes, mine
 azworkspace-own-yes-as = Yes, I am { $address }
 azworkspace-own-taken = This workspace has an owner already.
+azworkspace-own-reason = confirm that { $name } is your workspace
 azworkspace-recovery-title = Recovery code
 azworkspace-recovery-needed = No recovery code
 azworkspace-recovery-there = Written down

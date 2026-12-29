@@ -256,6 +256,11 @@ fn the_owner_of_an_earlier_version_is_asked_once_and_is_the_owner() {
         let signed_in = std::mem::replace(&mut manager.ws.login.step, Step::Idle);
         assert!(reduce(&mut manager.ws, Act::Own(Some(owner.clone()))).is_empty() && manager.ws.actor_role().is_none(), "{version}");
         manager.ws.login.step = signed_in;
+        // nobody has shown who they are since the program started: the computer asks first
+        let effects = reduce(&mut manager.ws, Act::Own(Some(owner.clone())));
+        assert!(matches!(effects.first(), Some(Effect::AskPerson(_))) && !effects.contains(&Effect::Save), "{version}: {effects:?}");
+        assert!(manager.ws.is_unowned() && manager.ws.actor_role().is_none(), "{version}");
+        manager.ws.proof.given();
         let effects = reduce(&mut manager.ws, Act::Own(Some(owner.clone())));
         assert_eq!(effects, [Effect::Save]);
         assert_eq!((manager.ws.actor(), manager.ws.actor_role()), (owner.clone(), Some(Role::Owner)), "{version}");
@@ -285,6 +290,7 @@ fn an_owner_says_which_one_he_is() {
     let mut ws = start(&dir);
     assert_eq!(ws.workspace.owners(), ["anna@example.org", "ben@example.org"].map(|address| ws.workspace.key_of(address)));
     ws.login.step = Step::SignedIn(Account { key_id: anna.clone(), ..made_now() });
+    ws.proof.given();
     assert!(reduce(&mut ws, Act::Own(None)).is_empty() && ws.is_unowned());
     let ben = ws.workspace.key_of("ben@example.org");
     reduce(&mut ws, Act::Own(Some(ben)));

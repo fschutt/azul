@@ -248,6 +248,10 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
             | FleetAct::OpenApps
             | FleetAct::Close,
         ) => Wants::Nothing,
+        // a workspace of an earlier version goes to whoever says that it is theirs: not to somebody who made the first account of this computer a
+        // moment ago, and whom nobody has asked yet
+        Act::Own(_) if ws.is_unowned() => Wants::Proof(Words::new("azworkspace-own-reason").arg("name", crate::ws_login_ui::unowned_name(ws))),
+        Act::Own(_) => Wants::Nothing,
         // the question before an action asks nobody who he is, and what a yes to it does comes here by itself
         Act::Ask(_) | Act::Sure(_) => Wants::Nothing,
         // the sign-in and the removal of an account ask by themselves, each time
@@ -278,7 +282,6 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::Advanced(..)
         | Act::LinesAs(..)
         | Act::AskWho(..)
-        | Act::Own(_)
         | Act::CopyRow(..)
         | Act::CopyAll(_)
         | Act::CopyZone(_)

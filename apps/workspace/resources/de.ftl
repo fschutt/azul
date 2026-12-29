@@ -338,6 +338,7 @@ azworkspace-model-not-read = { $path } ließ sich nicht lesen. Gespeichert wird 
 azworkspace-model-unreadable = Der Arbeitsbereich in { $path } ließ sich nicht lesen. Die Datei bleibt unverändert.
 azworkspace-model-too-big = Der gespeicherte Arbeitsbereich in { $path } ist zu groß.
 azworkspace-model-save-failed = Der Arbeitsbereich ließ sich nicht in { $path } speichern.
+azworkspace-not-saved-yet = Die letzten Änderungen sind noch nicht gespeichert.
 
 ## Personen und Gruppen
 azworkspace-groups-kind-team = Team
@@ -3981,6 +3982,7 @@ azworkspace-own-what = { $servers ->
 azworkspace-own-yes = Ja, er gehört mir
 azworkspace-own-yes-as = Ja, ich bin { $address }
 azworkspace-own-taken = Dieser Arbeitsbereich gehört schon jemandem.
+azworkspace-own-reason = zu bestätigen, dass { $name } Ihr Arbeitsbereich ist
 azworkspace-recovery-title = Wiederherstellungscode
 azworkspace-recovery-needed = Kein Wiederherstellungscode
 azworkspace-recovery-there = Aufgeschrieben

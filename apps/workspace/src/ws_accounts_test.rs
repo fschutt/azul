@@ -554,6 +554,40 @@ fn a_recovery_code_can_be_made_before_an_account_goes() {
     assert_eq!(two.ws.login.signed_in_id(), Some(anna.as_str()));
 }
 
+/// Somebody found Anna's recovery code on a note, and sits at the locked window. The code says whose account it is, and not who they are: the
+/// computer asks, and nothing goes. Where it cannot ask, the code is the login.
+#[test]
+fn a_found_recovery_code_removes_no_account() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-found-code");
+    let anna = two.anna.clone();
+    login(&mut two.ws, LoginAct::Choose(anna.clone()));
+    login(&mut two.ws, LoginAct::Forget(anna.clone()));
+    login(&mut two.ws, LoginAct::ForgetCodeFirst);
+    let code = two.ws.recovery.code.as_ref().expect("a code").to_string();
+    two.ws.drafts.recovery_code = code.clone();
+    press(&mut two.ws, Act::Recovery(RecoveryAct::Save));
+    press(&mut two.ws, Act::CloseSheet);
+    assert!(two.ws.person_left(Why::Away));
+    let by_code = |two: &mut Two| {
+        login(&mut two.ws, LoginAct::Forget(anna.clone()));
+        login(&mut two.ws, LoginAct::ForgetWithCode);
+        two.ws.drafts.recovery_code = code.clone();
+        login(&mut two.ws, LoginAct::Recover);
+    };
+    for (does, words) in [(AtDialog::Closes, "azworkspace-login-closed"), (AtDialog::IsAnother, "azworkspace-login-wrong-password")] {
+        two.mac.at_dialog(does);
+        by_code(&mut two);
+        assert_eq!(refusal(&two.ws), words, "{does:?}");
+        login(&mut two.ws, LoginAct::ForgetNow);
+        assert!(two.has_anna() && two.has_berta(), "{does:?}");
+        login(&mut two.ws, LoginAct::Cancel);
+    }
+    two.mac.at_dialog(AtDialog::CannotBeAsked);
+    by_code(&mut two);
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::Works));
+}
+
 /// The only account goes: the page is the one of a first start.
 #[test]
 fn after_the_last_account_the_page_is_a_first_start() {

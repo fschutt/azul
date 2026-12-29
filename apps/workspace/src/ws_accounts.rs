@@ -571,10 +571,7 @@ pub(crate) fn run(job: &Job, limits: &Limits) -> Answer {
     let (what, came) = match &job.what {
         What::Relabel => ("name", relabel(job, limits)),
         What::Prove => ("remove", prove(job)),
-        What::ProveByCode(code) => ("remove", match crate::ws_recovery::proves(&job.dir, &job.account, code) {
-            Ok(()) => is_his(job),
-            Err(words) => Came::Refused(Stays::NoLogin(Refusal::Code(words))),
-        }),
+        What::ProveByCode(code) => ("remove", prove_by_code(job, code)),
         What::Confirm => ("remove", confirm(job)),
         What::Remove(by) => ("remove", remove(job, |known| whose(job, known, *by), limits)),
         What::RemoveWithoutKey => ("remove", remove(job, |_| nobodys(job), limits)),
@@ -643,6 +640,29 @@ fn prove(job: &Job) -> Came {
         Holds::Damaged => refused(Refusal::KeyDamaged),
         Holds::NotKnown(error) if !is_asked => Came::HasToAsk(Guard::of(error)),
         Holds::NotKnown(error) => refused(Refusal::of(error, Doing::LogIn)),
+    }
+}
+
+/// The code says whose account it is, and not who sits at the computer: whoever found it on a note is asked too, as at a login with it. On a
+/// computer that cannot ask, the code is the login.
+fn prove_by_code(job: &Job, code: &str) -> Came {
+    if let Err(words) = crate::ws_recovery::proves(&job.dir, &job.account, code) {
+        return Came::Refused(Stays::NoLogin(Refusal::Code(words)));
+    }
+    if !job.question.is_said() && !matches!(job.question, Question::NotNeeded) {
+        return Came::HasToAsk(Guard::Nobody);
+    }
+    std::thread::sleep(job.pause);
+    if job.stop.is_set() {
+        return Came::Stopped;
+    }
+    let said = job.question.wait();
+    if job.stop.is_set() {
+        return Came::Stopped;
+    }
+    match said {
+        Said::Yes | Said::No(Refusal::NotAsked | Refusal::NobodyAsks) => is_his(job),
+        Said::No(refusal) => Came::Refused(Stays::NoLogin(refusal)),
     }
 }
 
@@ -1123,9 +1143,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let stage = match answer.came {
         Came::HasToAsk(guard) => {
-            // the proof with the key, or the look whose key goes
+            // the proof with the code or with the key, or the look whose key goes
+            let is_by_code = ws.accounts_ui.removal.as_ref().is_some_and(|removal| removal.is_by_code);
             let what = match during {
                 During::Going => What::Remove(By::Code),
+                During::Proving | During::Asking if is_by_code => What::ProveByCode(Zeroizing::new(ws.drafts.recovery_code.to_string())),
                 During::Proving | During::Asking => What::Prove,
             };
             match asks(ws, &answer.id, &guard, what) {
