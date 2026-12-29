@@ -917,7 +917,7 @@ fn an_update_with_json_is_one_object_with_a_row_for_each_server() {
 
 #[test]
 fn a_rollback_of_a_server_that_keeps_nothing_says_so_and_ends_with_its_status() {
-    let ssh = Scripted::new(7).answering(vec![output(0, "", ""), output(48, "", "AZ-ERROR=nothing-kept\n"), output(0, "", "")]);
+    let ssh = Scripted::new(7).answering(vec![output(0, "", ""), no_watch(), output(48, "", "AZ-ERROR=nothing-kept\n"), output(0, "", "")]);
     let world = World::new(&ssh);
     let (status, out, _) = told(&world, &ssh, &["a"], Wish::Back, false);
     assert_eq!(status.unwrap(), exit::REFUSED);
