@@ -2413,6 +2413,72 @@ mod autotest_generated {
         }
     }
 
+    /// The names of an enum's variants, read from the source: a variant added tomorrow is asked about as well.
+    fn variants_of(name: &str) -> Vec<String> {
+        let (_, rest) = include_str!("events.rs").split_once(&format!("pub enum {name} {{\n")).expect(name);
+        let (body, _) = rest.split_once("\n}").expect(name);
+        body.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with('#'))
+            .map(|line| line.trim_end_matches(',').to_string())
+            .collect()
+    }
+
+    /// An app can register a callback for every filter, so every filter is asked about each event. The raw motion of a
+    /// mouse, the thumb buttons and the steps of an input method were forgotten here: the event came, and the app's
+    /// callback stayed silent.
+    #[test]
+    fn every_filter_is_asked_about_and_some_event_reaches_it() {
+        use crate::events::{ALL_APPLICATION, ALL_COMPONENT, ALL_EXTERNAL, ALL_FOCUS, ALL_HOVER, ALL_WINDOW};
+
+        let families: [(&str, Vec<(String, EventFilter)>); 6] = [
+            ("HoverEventFilter", ALL_HOVER.iter().map(|f| (format!("{f:?}"), EventFilter::Hover(*f))).collect()),
+            ("FocusEventFilter", ALL_FOCUS.iter().map(|f| (format!("{f:?}"), EventFilter::Focus(*f))).collect()),
+            ("WindowEventFilter", ALL_WINDOW.iter().map(|f| (format!("{f:?}"), EventFilter::Window(*f))).collect()),
+            (
+                "ComponentEventFilter",
+                ALL_COMPONENT.iter().map(|f| (format!("{f:?}"), EventFilter::Component(*f))).collect(),
+            ),
+            (
+                "ApplicationEventFilter",
+                ALL_APPLICATION.iter().map(|f| (format!("{f:?}"), EventFilter::Application(*f))).collect(),
+            ),
+            ("ExternalEventFilter", ALL_EXTERNAL.iter().map(|f| (format!("{f:?}"), EventFilter::External(*f))).collect()),
+        ];
+
+        // Each event as it comes: without a payload, and as a press of each button.
+        let mut payloads = vec![EventData::None];
+        for button in [
+            MouseButton::Left,
+            MouseButton::Right,
+            MouseButton::Middle,
+            MouseButton::Other(crate::events::MOUSE_BUTTON_BACK),
+            MouseButton::Other(crate::events::MOUSE_BUTTON_FORWARD),
+        ] {
+            payloads.push(EventData::Mouse(MouseEventData { button, ..Default::default() }));
+        }
+        let mut reached = BTreeSet::new();
+        for ty in all_event_types() {
+            for payload in &payloads {
+                reached.extend(event_type_to_filters(ty, payload));
+            }
+        }
+
+        for (family, table) in families {
+            let asked: Vec<&String> = table.iter().map(|(name, _)| name).collect();
+            let forgotten: Vec<String> = variants_of(family).into_iter().filter(|name| !asked.contains(&name)).collect();
+            assert!(forgotten.is_empty(), "{family}: no event is ever compared with {forgotten:?}");
+            let silent: Vec<&String> = table
+                .iter()
+                // The engine plans the clicks that select text itself.
+                .filter(|(_, filter)| !matches!(filter, EventFilter::Hover(hover) if hover.is_system_internal()))
+                .filter(|(_, filter)| !reached.contains(filter))
+                .map(|(name, _)| name)
+                .collect();
+            assert!(silent.is_empty(), "{family}: no event reaches a callback for {silent:?}");
+        }
+    }
+
     #[test]
     fn event_type_to_filters_omits_button_specific_filter_for_exotic_buttons() {
         // MouseButton::Other(n) has no dedicated filter: only the generic one.

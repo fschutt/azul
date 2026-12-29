@@ -6151,6 +6151,28 @@ fn determine_formatting_context_for_display(
     }
 }
 
+/// Whether what a kept box holds NOW makes another kind of box of it: a row with only words in it is laid out as
+/// lines, and with a block beside the words as a stack of blocks.
+///
+/// `was` and `display` are the formatting context and the display type the box was built with; its own style did not
+/// change. Every other kind (flex, table, inline-block) follows from that style alone.
+pub(crate) fn holds_another_kind_of_content(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    was: FormattingContext,
+    display: LayoutDisplay,
+) -> bool {
+    if !matches!(display, LayoutDisplay::Block | LayoutDisplay::ListItem) {
+        return false;
+    }
+    let now = determine_formatting_context_for_display(styled_dom, node_id, display);
+    matches!(
+        (was, now),
+        (FormattingContext::Inline, FormattingContext::Block { .. })
+            | (FormattingContext::Block { .. }, FormattingContext::Inline)
+    )
+}
+
 /// The logic now correctly identifies all BFC roots.
 fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> FormattingContext {
     let node_data = &styled_dom.node_data.as_container()[node_id];
