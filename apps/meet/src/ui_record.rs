@@ -24,13 +24,16 @@ use crate::{
 const MARK: f32 = 40.0;
 /// A window narrower than this has the words of a line over its buttons.
 const NARROW: f32 = 640.0;
-/// The words of a line: two lines of text have room in it.
-const WORDS: &str = "font-size: 0.875rem; line-height: 1.2; min-width: 0px; max-height: 34px; overflow: hidden; overflow-wrap: anywhere;";
+/// The words of a line: two lines of text have room in it, so they do not grow with the system's text size.
+const WORDS: &str = "font-size: 0.875rem; line-height: 1.2; min-width: 0px; max-height: 34px; overflow: hidden; overflow-wrap: anywhere; \
+                     --azul-text-scale-max: 1;";
 
-/// What a letter of the words takes of a line, px. They are 14 px high.
-const LETTER: f32 = 8.0;
 /// What " and 12 more." takes behind the names, px.
-const AND_MORE: f32 = 16.0 * LETTER;
+const AND_MORE: f32 = 128.0;
+/// The room at each end of a line, px.
+const SIDE: f32 = 12.0;
+/// What a button takes in a line besides its words, px: its padding, the gap before it, and that its letters are a little larger.
+const KEY: f32 = 56.0;
 
 /// How high a line without a button is.
 const PLAIN: f32 = 44.0;
@@ -67,22 +70,66 @@ pub(crate) fn below(rec: &View, window: &Window) -> Window {
 
 /// How wide the words of the mark are in `window`: beside its own controls and the red dot.
 fn line_width(window: &Window) -> f32 {
-    window.w - window.left.max(12.0) - window.right.max(12.0) - 26.0
+    window.w - window.left.max(SIDE) - window.right.max(SIDE) - 26.0
 }
 
-/// How wide `text` is, px, as far as the letters say it: a Chinese letter and a picture take the room of two.
+/// How wide the words of a line with `buttons` are in `window`: beside them, or above them in a narrow window ([`line`]).
+fn words_width(window: &Window, buttons: &[&str]) -> f32 {
+    let all = window.w - 2.0 * SIDE;
+    if window.w < NARROW {
+        return all;
+    }
+    all - buttons.iter().map(|button| KEY + width_of(button)).sum::<f32>()
+}
+
+/// How wide `c` is at most in the words, px. They are 14 px high. A name is another person's text: what it takes more than is counted here
+/// pushes the id behind it out of the strip. Measured in the usual fonts of a window (San Francisco, Helvetica, Arial, Verdana, Tahoma,
+/// DejaVu Sans, Noto Sans) and rounded up.
+fn widest(c: char) -> f32 {
+    match c {
+        ' ' | NO_BREAK | ',' | '.' | '\'' | 'i' | 'j' | 'l' => 5.0,
+        'f' | 'r' | 't' | 'I' | '(' | ')' | '[' | ']' | ':' | ';' | '!' => 7.0,
+        'm' | 'w' | 'M' | 'O' | 'Q' | 'W' => 16.0,
+        'a'..='z' | '0'..='9' | '"' | '-' | '/' => 9.0,
+        'A'..='Z' => 11.0,
+        // the other signs of a keyboard, letters with accents, Greek, Cyrillic
+        '#'..='\u{17f}' | '\u{370}'..='\u{45f}' => 16.0,
+        // no sign of these alphabets is wider than one and a half times its height
+        '\u{180}'..='\u{5ff}'
+        | '\u{606}'..='\u{6dc}'
+        | '\u{6de}'..='\u{aff}'
+        | '\u{e00}'..='\u{eff}'
+        | '\u{10a0}'..='\u{11ff}'
+        | '\u{1e00}'..='\u{1eff}'
+        | '\u{2010}'..='\u{2027}'
+        | '\u{3000}'..='\u{a4cf}'
+        | '\u{ac00}'..='\u{d7ff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{fe70}'..='\u{ffef}'
+        | '\u{1f1e6}'..='\u{1f1ff}'
+        | '\u{20000}'..='\u{3ffff}' => 21.0,
+        // three times: the other alphabets, pictures
+        '\u{600}'..='\u{1fff}' | '\u{a4d0}'..='\u{abff}' | '\u{1f300}'..='\u{1faff}' => 42.0,
+        // seven times: U+FDFD, a whole sentence in one sign
+        _ => 98.0,
+    }
+}
+
+/// How wide `text` is at most, px.
 fn width_of(text: &str) -> f32 {
-    text.chars().map(|c| if c < '\u{1100}' { LETTER } else { 2.0 * LETTER }).sum()
+    text.chars().map(widest).sum()
 }
 
-/// `name` in `room` px, cut in front of the id behind it ([`direct::with_id`]) and never in the id. No line breaks inside it: where a
-/// line has no room for the id, the name does not show without it either.
+/// `name` in `room` px, cut in front of the id behind it ([`direct::with_id`]) and never in the id. An id that somebody wrote into their
+/// name themselves does not stand there: the name ends before its first bracket. No line breaks inside it: where a line has no room for
+/// the id, the name does not show without it either.
 fn fitted(name: &str, room: f32) -> String {
-    let (front, id) = direct::split_at_id(name).map_or((name, String::new()), |(front, id)| (front, format!(" {id}")));
+    let (front, id) = direct::split_at_id(name).map_or((name, String::new()), |(own, id)| (direct::before_brackets(own), format!(" {id}")));
     let mut words = String::from(front);
-    if width_of(name) > room {
-        words = words.trim_end_matches('\u{2026}').to_string();
-        while !words.is_empty() && width_of(&words) + width_of(&id) + 2.0 * LETTER > room {
+    if front.len() + id.len() < name.len() || width_of(front) + width_of(&id) > room {
+        words = words.trim_end().trim_end_matches('\u{2026}').to_string();
+        while !words.is_empty() && width_of(&words) + widest('\u{2026}') + width_of(&id) > room {
             words.pop();
         }
         words = format!("{}\u{2026}", words.trim_end());
@@ -133,6 +180,16 @@ fn mark_words(rec: &View, names: impl Fn(&[String]) -> String) -> String {
     words
 }
 
+/// The question whether this side's voice may be in the recording of `name`, `room` px wide.
+fn ask_words(name: &str, room: f32) -> String {
+    t_args("azmeet-record-ask", &[("name", Arg::from(fitted(name, room)))])
+}
+
+/// The words of a line as they show. A screen reader says `all`, with every name in it and none cut.
+fn words(shown: &str, all: &str) -> Dom {
+    ui::text(shown, WORDS).with_accessibility_info(AccessibilityInfo::named(AzString::from(all), AccessibilityRole::StaticText))
+}
+
 /// The strip. It has no way to shut it: it goes when the recording ends.
 #[must_use]
 pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
@@ -170,24 +227,32 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
     // One question at a time: the next one comes with the answer.
     if let Some((key, name)) = rec.asks.first() {
         let who = about(vec![*key]);
+        let (yes, no) = (t("azmeet-record-yes"), t("azmeet-record-no"));
+        let shown = ask_words(name, words_width(window, &[&yes, &no]));
+        let all = t_args("azmeet-record-ask", &[("name", Arg::from(name.as_str()))]);
         strip.add_child(line(
             keys,
-            ui::text(&t_args("azmeet-record-ask", &[("name", Arg::from(name.as_str()))]), WORDS).with_id(ids::RECORD_ASK),
+            words(&shown, &all).with_id(ids::RECORD_ASK),
             vec![
-                small_pill(&STAGE_GROUND, ids::RECORD_YES, &t("azmeet-record-yes"), false, &who, record_run::on_yes),
-                small_pill(&STAGE_GROUND, ids::RECORD_NO, &t("azmeet-record-no"), false, &who, record_run::on_no),
+                small_pill(&STAGE_GROUND, ids::RECORD_YES, &yes, false, &who, record_run::on_yes),
+                small_pill(&STAGE_GROUND, ids::RECORD_NO, &no, false, &who, record_run::on_no),
             ],
         ));
     }
+    let recorders = |key: &str, names: &[String], room: f32| {
+        let with = |names: String| t_args(key, &[("names", Arg::from(names))]);
+        words(&with(some_of(names, room)), &with(and_list(names.to_vec())))
+    };
     if !rec.inside.is_empty() {
+        let out = t("azmeet-record-out");
         strip.add_child(line(
             keys,
-            ui::text(&t_args("azmeet-record-inside", &[("names", Arg::from(some_of(&rec.inside, line_px)))]), WORDS),
-            vec![small_pill(&STAGE_GROUND, ids::RECORD_OUT, &t("azmeet-record-out"), false, &about(rec.inside_of.clone()), record_run::on_no)],
+            recorders("azmeet-record-inside", &rec.inside, words_width(window, &[&out])),
+            vec![small_pill(&STAGE_GROUND, ids::RECORD_OUT, &out, false, &about(rec.inside_of.clone()), record_run::on_no)],
         ));
     }
     if !rec.leaving.is_empty() {
-        strip.add_child(line(PLAIN, ui::text(&t_args("azmeet-record-leaving", &[("names", Arg::from(some_of(&rec.leaving, line_px)))]), WORDS), Vec::new()));
+        strip.add_child(line(PLAIN, recorders("azmeet-record-leaving", &rec.leaving, words_width(window, &[])), Vec::new()));
     }
     Some(strip)
 }

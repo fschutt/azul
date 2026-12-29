@@ -195,10 +195,16 @@ fn shows_nothing(text: &str) -> bool {
     text.chars().all(|c| c.is_whitespace() || c.is_control() || azlin_lookalike::is_invisible(c) || azlin_lookalike::is_blank(c))
 }
 
+/// What stands before the first bracket in `name`; all of it when there is none.
+#[must_use]
+pub fn before_brackets(name: &str) -> &str {
+    name.split(is_bracket).next().unwrap_or_default()
+}
+
 /// What a name is compared by: what a person reads in it, without what stands in brackets behind it.
 fn compared(name: &str) -> NameAsRead {
-    let front = name.split(is_bracket).next().filter(|front| !shows_nothing(front)).unwrap_or(name);
-    NameAsRead::of(front)
+    let front = before_brackets(name);
+    NameAsRead::of(if shows_nothing(front) { name } else { front })
 }
 
 /// How many characters of an endpoint id stand for it where a person reads it.

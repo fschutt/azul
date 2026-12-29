@@ -118,7 +118,8 @@ The sound of a call is recorded, of everybody who says yes; the file stays on th
 
 The red strip at the top says who records. When there is no room for all of them, it shows the first
 names and a number ("Ada, Carl (1398f62c6d) and 2 more"), so no name stands there without the id
-that a direct call puts behind it. A screen reader says all names.
+that a direct call puts behind it. A name with an id ends before its first bracket there, and a wide
+one is cut; the id never is (`ui_record.rs`, `widest`). A screen reader says all names in full.
 
 - Whoever records does all of it on their own device: they tell every peer that they record
   (each window then shows it), write the audio (each participant's stream is separate already,
