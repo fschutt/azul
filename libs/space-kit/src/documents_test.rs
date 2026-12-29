@@ -3,7 +3,7 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{desk::PIECE_MAX, tests::Computer, Answer, Desk, FarFolder, Question, Role, Service};
+use crate::{desk::PIECE_MAX, tests::Computer, Answer, Desk, FarFolder, Question, Role, Service, WhichKey};
 
 struct World {
     root: TempDir,
@@ -117,7 +117,12 @@ fn a_stopped_link_writes_nothing_reads_nothing_new_and_a_replayed_state_does_not
     guest.add(0, b"one").unwrap();
     let before = anna.frame_keys().newest();
     anna.stop_link(&link.id).unwrap();
-    assert_eq!(anna.frame_keys().newest(), before + 1, "a new key for all that comes after");
+    assert_ne!(anna.frame_keys().newest(), before, "a new key for all that comes after");
+    // The guest's program knows the entry that ended the link, and works out what it can from the key of before.
+    guest.names = guest.chain.keys_of_document(&hex(&guest.folder));
+    assert_eq!(guest.newest_key(), before, "it has read nothing since");
+    unless_waiting(guest.refresh().map(drop)).unwrap();
+    assert_eq!(guest.newest_key(), None, "and what it reads leads to no key");
     anna.add(0, b"two").unwrap();
     assert!(guest.add(0, b"no").is_err());
     assert!(Document::open_link(w.drive(), &link.secret, [1; 16]).is_err());
@@ -143,7 +148,7 @@ fn a_state_that_never_was_and_bytes_that_are_no_line_are_passed_over() {
     let prev = ben.hash_of_line(3).unwrap().unwrap();
     let state = State { people: ben.people.next, chain: ben.chain.next + 5 };
     let body = LineBody {
-        v: 1,
+        v: FORMAT,
         space: hex(ben.space.as_bytes()),
         doc: hex(&ben.folder),
         number: 4,
@@ -152,7 +157,7 @@ fn a_state_that_never_was_and_bytes_that_are_no_line_are_passed_over() {
         by: ben.writer(),
         state,
         ends: hex(&[7; 32]),
-        epoch: 1,
+        key: ben.name_at(ben.chain.next).unwrap(),
         text: String::new(),
     };
     w.drive().put(&ben.line_at(4), &signed(ben.me.keys(), LINE_DOMAIN, &body).unwrap()).unwrap();
@@ -246,6 +251,11 @@ fn a_guest_opens_reads_and_writes_through_the_desk_and_gets_nothing_else() {
         assert_eq!(ask(&Question::Line(9)), Answer::Nothing);
         assert_eq!(ask(&Question::Note([0xab; 16])), Answer::Nothing);
     }
+    // The key by its number, as the document asks for it, and the newest one, as the program asks before it knows the number.
+    let by_number = |id| ask(&Question::Key(WhichKey::Number(id)));
+    assert_eq!(by_number(guest.newest_key().unwrap()), ask(&Question::Key(WhichKey::Newest)));
+    assert!(matches!(by_number(guest.newest_key().unwrap()), Answer::Piece { total, .. } if total > 0));
+    assert_eq!(by_number([9; 16]), Answer::Nothing);
     // Only the next line, only a whole one, only one's own.
     let line = std::fs::read(w.root.path().join(anna.line_at(2))).unwrap();
     assert_eq!(ask(&Question::AddLine(2, line.clone())), Answer::Done, "the answer to it was lost");
@@ -299,51 +309,40 @@ fn a_new_key_after_somebody_went_opens_for_those_who_were_there_all_the_time() {
     for (n, doc) in [&mut anna, &mut ben, &mut cleos].into_iter().enumerate() {
         doc.add(0, format!("{n}").as_bytes()).unwrap();
     }
+    let before = anna.newest_key();
     space.revoke("Cleo").unwrap();
-    // Ben's device is the first to see it, and makes the new key.
     ben.refresh().unwrap();
-    assert_eq!(ben.newest_key(), 2);
+    assert!(ben.newest_key().is_some() && ben.newest_key() != before);
     anna.refresh().unwrap();
-    assert_eq!(anna.newest_key(), 2, "she was there before the space had its new key");
+    assert_eq!(anna.newest_key(), ben.newest_key(), "each computer works it out by itself");
     assert_eq!(anna.add(0, b"after").unwrap(), 4);
     assert!(cleos.add(0, b"no").is_err() && cleos.my_right().is_none());
     assert_eq!(texts(&mut ben)[3].as_deref(), Some("after"));
 }
 
 /// Anna has typed "one" into "letter", and the space has got a new key. The file with the older keys is not there yet when she opens "letter" on her
-/// other computer. She finds "one" and types "two" behind it: the entry of the key change says where "letter" lies.
+/// other computer. She finds the same "letter", because the entry of the key change says where it lies. "one" is under the first key, which is in the file that is
+/// on its way. She is told so, and nothing is written before it. When the file is there she reads "one" and types "two" behind it.
 #[test]
-fn a_document_is_found_while_the_older_keys_are_missing() {
+fn a_document_waits_for_the_older_keys_and_goes_on_when_they_are_there() {
     let w = world(Role::Editor);
     let mut anna = w.doc(&w.anna);
     anna.add(0, b"one").unwrap();
     new_space_key(&w);
-    assert_eq!(texts(&mut w.doc(&w.anna)), [Some("one".to_string())]);
     let (at, late) = take_older_keys(&w);
     let space = w.computers[0].connect().unwrap().space("team", false).unwrap();
     let mut again = space.document("letter").unwrap();
-    assert_eq!((again.id(), texts(&mut again)), (anna.id(), vec![Some("one".to_string())]));
+    assert_eq!(again.id(), anna.id());
+    for why in [again.read(1, 9).map(drop).unwrap_err(), again.add(0, b"two").map(drop).unwrap_err()] {
+        assert!(matches!(&why, DriveError::NotArrived { key, .. } if at.ends_with(&format!("/{key}"))), "{why}");
+    }
+    assert!(!w.drive().head(&anna.line_at(2)).is_ok());
+    w.drive().put(&at, &late).unwrap();
+    assert_eq!(texts(&mut again), [Some("one".to_string())]);
     assert_eq!(again.add(1, b"two").unwrap(), 2);
     let folder = anna.at("");
     assert!(below(&w, "/d/").iter().all(|key| key.starts_with(&folder)), "there is one folder, {folder}");
-    w.drive().put(&at, &late).unwrap();
     assert_eq!(texts(&mut w.doc(&w.ben)), [Some("one".to_string()), Some("two".to_string())]);
-}
-
-/// The same, and "letter" was not open since the space got its new key. So the key of "letter" is still sealed under the first key of the space, which is in
-/// the file that is on its way. Anna is told so, and reads "one" when the file is there.
-#[test]
-fn a_document_whose_key_is_on_its_way_opens_when_it_is_there() {
-    let w = world(Role::Editor);
-    w.doc(&w.anna).add(0, b"one").unwrap();
-    new_space_key(&w);
-    let (at, late) = take_older_keys(&w);
-    let space = w.computers[0].connect().unwrap().space("team", false).unwrap();
-    let why = space.document("letter").map(drop).unwrap_err();
-    // (The error names the file as it lies in the folder of the space.)
-    assert!(matches!(&why, DriveError::NotArrived { key, .. } if at.ends_with(&format!("/{key}"))), "{why}");
-    w.drive().put(&at, &late).unwrap();
-    assert_eq!(texts(&mut space.document("letter").unwrap()), [Some("one".to_string())]);
 }
 
 /// A drive where the connection breaks once, at a file whose name ends with `at`.
@@ -366,47 +365,146 @@ impl azul_storage::DriveDelegate for Breaks {
 
 azul_storage::delegate_drive!(Breaks);
 
-/// "letter" has two keys, since Anna stopped a link. Ben's computer reads the first key file, and the connection breaks at the second one. With the next look
-/// he has both keys, and reads the line of each.
+/// "letter" has two keys, since Anna stopped a link. A guest with another link opens it, and the connection breaks at the file with the keys. With the next
+/// look the guest has both keys, and reads the line of each.
 #[test]
-fn both_keys_are_there_after_the_connection_broke_between_them() {
+fn a_guest_has_every_key_after_the_connection_broke() {
     let w = world(Role::Editor);
     let mut anna = w.doc(&w.anna);
     anna.add(0, b"one").unwrap();
     let link = anna.make_link(Right::Edit, 0).unwrap();
     anna.stop_link(&link.id).unwrap();
     anna.add(1, b"two").unwrap();
-    assert_eq!(anna.newest_key(), 2);
-    let mut ben = w.doc(&w.ben);
-    ben.keys.clear();
-    (ben.key_files, ben.key_state) = (0, State { people: 0, chain: 0 });
-    ben.drive = Arc::new(Breaks { below: Arc::clone(&ben.drive), at: std::sync::Mutex::new(Some("k/00000002.json")) });
-    assert!(matches!(ben.read_keys(), Err(DriveError::Transport(_))));
-    ben.read_keys().unwrap();
-    assert_eq!(ben.keys.keys().copied().collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(texts(&mut ben), [Some("one".to_string()), Some("two".to_string())]);
+    let link = anna.make_link(Right::Read, 0).unwrap();
+    let mut guest = w.guest(&link, 1);
+    guest.keys.clear();
+    guest.drive = Arc::new(Breaks { below: Arc::clone(&guest.drive), at: std::sync::Mutex::new(Some(".json")) });
+    assert!(matches!(guest.read_guests_file(), Err(DriveError::Transport(_))));
+    assert_eq!(texts(&mut guest), [Some("one".to_string()), Some("two".to_string())]);
+    assert_eq!(guest.keys.len(), 2);
+}
+
+/// The files of "letter" with a key for guests.
+fn files_for_guests(w: &World) -> Vec<String> {
+    below(w, "/d/").into_iter().filter(|key| key.contains("/k/") && key.ends_with(".json")).collect()
+}
+
+/// Anna and Ben both see that the last link was stopped, and that another one stands. Each computer makes the file with the new key for the guest, without
+/// asking the other one. It is one file with one key.
+#[test]
+fn two_devices_make_the_same_file_for_guests() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    let (stopped, link) = (anna.make_link(Right::Edit, 0).unwrap(), anna.make_link(Right::Read, 0).unwrap());
+    ben.refresh().unwrap();
+    let before = files_for_guests(&w);
+    // Ben has read that it is over, and has made his file before he saw the one of Anna.
+    anna.append(&ChainOp::LinkEnd { link: stopped.id.clone(), boxes: BTreeMap::new() }).unwrap();
+    for doc in [&mut ben, &mut anna] {
+        doc.read_lists().unwrap();
+        doc.read_keys().unwrap();
+    }
+    assert!(anna.newest_key().is_some() && anna.newest_key() == ben.newest_key());
+    let (name, key) = ben.newest().map(|(name, key)| (name, key.clone())).unwrap();
+    ben.put_guests_file((name, &key), &BTreeMap::new(), &BTreeSet::from([link.id.clone()])).unwrap();
+    // Anna's computer finds a file that lacks the older key, and completes it.
+    anna.hand_out().unwrap();
+    assert_eq!(files_for_guests(&w).len(), before.len() + 1);
+    let guest = w.guest(&link, 1);
+    assert_eq!((guest.newest_key(), guest.keys.len()), (anna.newest_key(), 2));
+}
+
+/// Ben's program puts a false key into the file for guests, and so does somebody who may only read. The guest then reads nothing, or is told to wait. Anna's
+/// computer puts the right file there, and the guest reads all lines, also in the document that was open all the time.
+#[test]
+fn a_false_file_for_guests_is_replaced_by_the_right_one() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    ben.refresh().unwrap();
+    let name = ben.name_at(ben.chain.next).unwrap();
+    let false_key = DocKey { bytes: Zeroizing::new([7; 32]) };
+    ben.put_guests_file((name, &false_key), &BTreeMap::new(), &BTreeSet::from([link.id.clone()])).unwrap();
+    let mut guest = w.guest(&link, 1);
+    assert_eq!((texts(&mut guest), guest.histories()), (vec![None], 0));
+    assert_eq!(texts(&mut w.doc(&w.anna)), [Some("one".to_string())], "opening it mends the file");
+    // The next look for the key is due after a minute.
+    guest.searched = None;
+    guest.refresh().unwrap();
+    assert_eq!(guest.histories(), 1, "the lines are to be read again");
+    assert_eq!(texts(&mut guest), [Some("one".to_string())]);
+    assert_eq!(guest.add(1, b"two").unwrap(), 2);
+    assert_eq!(texts(&mut anna), [Some("one".to_string()), Some("two".to_string())]);
+    // A file that nobody signed who may write here is none.
+    w.anna.space("team", false).unwrap().grant("Ben", Role::Viewer).unwrap();
+    ben.refresh().unwrap();
+    ben.put_guests_file((name, &false_key), &BTreeMap::new(), &BTreeSet::from([link.id.clone()])).unwrap();
+    assert!(matches!(Document::open_link(w.drive(), &link.secret, [2; 16]), Err(DriveError::NotArrived { .. })));
+    let _ = w.doc(&w.anna);
+    assert_eq!(texts(&mut w.guest(&link, 2)).len(), 2);
 }
 
 #[test]
-fn one_key_is_made_and_a_link_made_at_the_same_moment_gets_it() {
+fn a_link_that_was_made_while_the_key_changed_gets_the_new_one() {
     let w = world(Role::Editor);
     let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
     let stopped = anna.make_link(Right::Edit, 0).unwrap();
+    let link = anna.make_link(Right::Read, 0).unwrap();
     ben.refresh().unwrap();
     anna.stop_link(&stopped.id).unwrap();
-    // Ben saw that a key is due, and before he makes it Anna's is there.
-    ben.people.refresh(ben.drive.as_ref()).unwrap();
-    let mut people = ben.people.clone();
-    ben.chain.refresh(w.drive().as_ref(), &mut people).unwrap();
-    assert!(ben.key_due());
-    ben.make_key(false).unwrap();
-    assert_eq!((ben.newest_key(), anna.newest_key()), (2, 2));
-    // A link whose key was sealed for the key before the newest one.
-    let link = anna.make_link(Right::Read, 0).unwrap();
-    w.drive().delete(&anna.at(&format!("k/00000002-{}.box", link.id))).unwrap();
-    assert!(Document::open_link(w.drive(), &link.secret, [1; 16]).is_err());
+    // Nobody has sealed the new key for the other link.
+    for key in below(&w, "/d/").into_iter().filter(|key| key.contains(&format!("/k/{}", hex(&anna.newest_key().unwrap())))) {
+        w.drive().delete(&key).unwrap();
+    }
+    assert!(matches!(Document::open_link(w.drive(), &link.secret, [1; 16]), Err(DriveError::NotArrived { .. })));
     ben.refresh().unwrap();
     assert!(Document::open_link(w.drive(), &link.secret, [1; 16]).is_ok());
+}
+
+/// Cleo was put out. She still has the key of the space of before, and reads every list. The key of what is written after that does not follow from it.
+#[test]
+fn whoever_was_put_out_cannot_work_the_new_key_out() {
+    let w = world(Role::Editor);
+    let space = w.anna.space("team", false).unwrap();
+    let pc = Computer::new(w.root.path(), "Cleo");
+    let cleo = pc.join(&w.anna.invite_member("Cleo").unwrap()).unwrap();
+    space.grant("Cleo", Role::Editor).unwrap();
+    let (mut anna, mut cleos) = (w.doc(&w.anna), w.doc(&cleo));
+    anna.add(0, b"one").unwrap();
+    assert_eq!(texts(&mut cleos), [Some("one".to_string())]);
+    space.revoke("Cleo").unwrap();
+    anna.add(1, b"two").unwrap();
+    // Her program goes on with everything it has: the lists as they are now, and each key that follows from the one she had.
+    assert!(cleos.refresh().is_err());
+    let name = cleos.name_at(cleos.chain.next).unwrap();
+    assert_eq!(anna.name_at(anna.chain.next), Some(name), "she knows what it is called");
+    assert!(!cleos.work_out(&name));
+    let real = anna.newest().unwrap().1.bytes.clone();
+    let Me::Member(_, SpaceKeys { all, .. }) = &cleos.me else { panic!("she is a member") };
+    assert!(all.values().all(|under| DocKey::work_out(under, &cleos.space, &cleos.folder, &name).bytes != real));
+    let read = cleos.read(1, 9).unwrap();
+    assert_eq!(read.iter().filter(|line| line.said.is_some()).count(), 1, "what she had read stays read");
+}
+
+/// Dora joins after two changes of the key, and reads what was written before each of them, as every member does.
+#[test]
+fn whoever_joins_later_reads_the_lines_of_before() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    new_space_key(&w);
+    anna.add(1, b"two").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    anna.stop_link(&link.id).unwrap();
+    anna.add(2, b"three").unwrap();
+    let pc = Computer::new(w.root.path(), "Dora");
+    let dora = pc.join(&w.anna.invite_member("Dora").unwrap()).unwrap();
+    w.anna.space("team", false).unwrap().grant("Dora", Role::Viewer).unwrap();
+    let want = ["one", "two", "three"].map(|text| Some(text.to_string()));
+    assert_eq!(texts(&mut w.doc(&dora)), want);
+    let link = anna.make_link(Right::Read, 0).unwrap();
+    assert_eq!(texts(&mut w.guest(&link, 1)), want, "a guest, too");
 }
 
 #[test]
@@ -434,18 +532,17 @@ fn a_line_that_names_what_will_be_there_tomorrow_says_nothing_to_anybody() {
     assert_eq!(anna.add(0, b"two").unwrap(), 3);
     let want = vec![Some("one".to_string()), None, Some("two".into())];
     assert_eq!((texts(&mut guest), texts(&mut w.doc(&w.ben))), (want.clone(), want.clone()));
-    // The same with a key that is not there yet, and is made afterwards.
+    // A line under another key than the list says for its state: whoever was put out could have that key.
     let prev = ben.hash_of_line(3).unwrap().unwrap();
     ben.refresh().unwrap();
-    let key = ben.keys[&1].clone();
-    let mut early = w.doc(&w.ben);
-    early.keys.insert(2, key);
-    let line = early.line_file(4, prev, b"under the key of tomorrow").unwrap();
+    let (listed, other) = (ben.name_at(ben.chain.next).unwrap(), KeyName { space_key: ben.names[0].1.space_key, ended: [9; 32] });
+    assert!(ben.work_out(&other));
+    ben.names.push((ben.chain.next, other));
+    let line = ben.line_file(4, prev, b"under another key").unwrap();
     w.drive().put(&ben.line_at(4), &line).unwrap();
-    assert_eq!(texts(&mut anna).len(), 4);
-    anna.stop_link(&link.id).unwrap();
-    assert_eq!(anna.newest_key(), 2);
     assert_eq!((texts(&mut anna)[3].clone(), texts(&mut w.doc(&w.ben))[3].clone()), (None, None));
+    assert_eq!(anna.name_at(anna.chain.next), Some(listed));
+    assert!(anna.lacks.is_empty(), "nobody looks for it");
 }
 
 /// Anna has typed "one", and everybody has the key of this line. Ben's program signs the word "never" about the line, and about its key. Whoever opens the
@@ -461,49 +558,6 @@ fn nobody_takes_the_line_of_somebody_else_away_with_a_word() {
         let _ = ben.append(&ChainOp::Never { files: vec![crate::places::file_hash(&file)] });
     }
     assert_eq!(texts(&mut w.doc(&w.ben)), [Some("one".to_string())]);
-}
-
-#[test]
-fn a_key_that_names_what_will_be_there_tomorrow_is_none_for_anybody() {
-    let w = world(Role::Editor);
-    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
-    anna.add(0, b"one").unwrap();
-    let link = anna.make_link(Right::Edit, 0).unwrap();
-    ben.refresh().unwrap();
-    // Ben's program ends the link on a copy of the folder, and makes the key that is due then. Only the key goes to the others.
-    let copy = TempDir::new("space-kit-copy");
-    crate::tests::copy_tree(w.root.path(), copy.path());
-    let mut tomorrow = w.doc(&w.ben);
-    tomorrow.drive = Arc::new(crate::ServiceFolder::new(copy.path()));
-    tomorrow.append(&ChainOp::LinkEnd { link: link.id.clone(), boxes: BTreeMap::new() }).unwrap();
-    let (state, at) = (tomorrow.state(), tomorrow.at("k/00000002.json"));
-    let ends = tomorrow.ends(state).unwrap();
-    let body = KeyBody {
-        v: 1,
-        space: hex(tomorrow.space.as_bytes()),
-        doc: hex(&tomorrow.folder),
-        number: 2,
-        by: tomorrow.me.writer(),
-        state,
-        ends: hex(ends.as_bytes()),
-        key: String::new(),
-        older: String::new(),
-        space_epoch: 1,
-        space_box: String::new(),
-        links: BTreeMap::new(),
-    };
-    w.drive().put(&at, &signed(tomorrow.me.keys(), KEY_DOMAIN, &body).unwrap()).unwrap();
-    // A guest cannot say what it is, and goes on with the key there is.
-    let mut guest = w.guest(&link, 1);
-    assert_eq!((guest.newest_key(), guest.read(1, 9).unwrap().len()), (1, 1));
-    // A member's device settles it. Whoever ends the link then makes a key that all have.
-    anna.refresh().unwrap();
-    anna.stop_link(&link.id).unwrap();
-    assert_eq!(anna.newest_key(), 3);
-    assert_eq!(anna.add(0, b"two").unwrap(), 2);
-    let want = vec![Some("one".to_string()), Some("two".into())];
-    assert_eq!((texts(&mut ben), texts(&mut w.doc(&w.ben))), (want.clone(), want));
-    assert_eq!((ben.newest_key(), w.doc(&w.ben).newest_key()), (3, 3));
 }
 
 #[test]
@@ -540,6 +594,91 @@ fn a_line_stays_when_the_list_it_names_is_exchanged_for_another_one() {
     assert_eq!((texts(&mut anna), texts(&mut ben)), (want.clone(), want));
     assert_eq!(ben.add(2, b"three").unwrap(), 3);
     assert_eq!((texts(&mut anna).len(), texts(&mut w.doc(&services[0]))[2].clone()), (3, Some("three".into())));
+}
+
+/// The files below `from` come to lie in `to`. Where both have one, that of `from` counts, or the one that is there.
+fn come_together(from: &std::path::Path, to: &std::path::Path, is_from_first: bool) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let (path, target) = entry.map(|entry| (entry.path(), to.join(entry.file_name()))).unwrap();
+        if path.is_dir() {
+            come_together(&path, &target, is_from_first);
+        } else if is_from_first || !target.exists() {
+            std::fs::copy(path, target).unwrap();
+        }
+    }
+}
+
+/// Anna and Ben are managers, and neither has a network. Anna puts Cleo out and writes in "letter". Ben puts Dora out and writes in "plan". Each of the two
+/// computers has made a new key, and each key was sealed for somebody who is out by the list of the other computer. Then the two folders come together.
+fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
+    let w = world(Role::Manager);
+    let space = w.anna.space("team", false).unwrap();
+    let out: Vec<Service> = ["Cleo", "Dora"].map(|name| {
+        let service = Computer::new(w.root.path(), name).join(&w.anna.invite_member(name).unwrap()).unwrap();
+        space.grant(name, Role::Editor).unwrap();
+        service
+    }).into();
+    let doc = |service: &Service, name: &str| service.space("team", false).unwrap().document(name).unwrap();
+    for name in ["letter", "plan"] {
+        doc(&w.anna, name).add(0, b"one").unwrap();
+        assert_eq!(texts(&mut doc(&w.computers[1].connect().unwrap(), name)), [Some("one".to_string())]);
+    }
+    let copy = TempDir::new("space-kit-copy");
+    crate::tests::copy_tree(w.root.path(), copy.path());
+    let bens = w.computers[1].at_copy(copy.path());
+    let ben = bens.connect().unwrap();
+    ben.space("team", false).unwrap().revoke("Dora").unwrap();
+    doc(&ben, "plan").add(1, b"by Ben").unwrap();
+    space.revoke("Cleo").unwrap();
+    doc(&w.anna, "letter").add(1, b"by Anna").unwrap();
+
+    come_together(copy.path(), w.root.path(), is_ben_first);
+    let pcs = [w.computers[0].at_copy(w.root.path()), bens.at_copy(w.root.path())];
+    // Each of them looks some times, as programs do that are open.
+    for _ in 0..3 {
+        for (name, pc) in ["Anna", "Ben"].iter().zip(&pcs) {
+            let space = pc.connect().unwrap().space("team", false).unwrap();
+            space.ready().map(drop).unwrap_or_else(|why| panic!("{name}, Ben first: {is_ben_first}: {why}"));
+            for name in ["letter", "plan"] {
+                // drop: a line can wait for the other computer
+                let _ = space.document(name).and_then(|mut doc| doc.read(1, 9));
+            }
+        }
+    }
+    let [anna, ben] = pcs.map(|pc| pc.connect().unwrap());
+    doc(&anna, "letter").add(2, b"after").unwrap();
+    doc(&ben, "plan").add(2, b"after").unwrap();
+    let want = |by: &str| ["one", by, "after"].map(|text| Some(text.to_string()));
+    for service in [&anna, &ben] {
+        assert_eq!((texts(&mut doc(service, "letter")), texts(&mut doc(service, "plan"))), (want("by Anna").to_vec(), want("by Ben").to_vec()), "Ben first: {is_ben_first}");
+    }
+    // Neither Cleo nor Dora has a box with the key that the last lines are under.
+    let newest = doc(&anna, "letter").names.last().unwrap().1.space_key;
+    let boxes = below(&w, &format!("-{}/", hex(&newest[..16])));
+    assert!(boxes.iter().any(|at| at.contains(&hex(anna.inner.me.keys.id.as_bytes()))), "{boxes:?}");
+    for service in &out {
+        assert!(!boxes.iter().any(|at| at.contains(&hex(service.inner.me.keys.id.as_bytes()))), "Ben first: {is_ben_first}: {boxes:?}");
+        assert!(service.space("team", false).and_then(|space| space.document("letter")).is_err());
+    }
+    // Whoever joins now reads the lines of both, and so does a guest.
+    let erin = Computer::new(w.root.path(), "Erin").join(&anna.invite_member("Erin").unwrap()).unwrap();
+    anna.space("team", false).unwrap().grant("Erin", Role::Viewer).unwrap();
+    let mut plan = doc(&anna, "plan");
+    texts(&mut plan);
+    let link = plan.make_link(Right::Read, 0).unwrap();
+    assert_eq!((texts(&mut doc(&erin, "letter")), texts(&mut doc(&erin, "plan"))), (want("by Anna").to_vec(), want("by Ben").to_vec()));
+    assert_eq!(texts(&mut w.guest(&link, 1)), want("by Ben"));
+}
+
+#[test]
+fn two_are_put_out_at_the_same_time_and_neither_reads_on() {
+    two_are_put_out_at_the_same_time(false);
+}
+
+#[test]
+fn the_same_when_the_other_list_arrives_first() {
+    two_are_put_out_at_the_same_time(true);
 }
 
 #[test]
@@ -585,7 +724,7 @@ fn every_editor_ends_a_link_and_who_shares_no_more_takes_their_links_along() {
     let key = anna.newest_key();
     w.anna.space("team", false).unwrap().grant("Ben", Role::Viewer).unwrap();
     anna.refresh().unwrap();
-    assert_eq!(anna.newest_key(), key + 1, "whoever came by his link reads nothing new");
+    assert!(anna.newest_key().is_some() && anna.newest_key() != key, "whoever came by his link reads nothing new");
     assert!(Document::open_link(w.drive(), &his.secret, [1; 16]).is_err());
 }
 

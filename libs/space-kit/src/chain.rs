@@ -23,7 +23,7 @@
 //! | `seen` | nothing: the chain has an entry from after a removal | here: a manager, an owner |
 //! | `arrived` | files that landed in the moment somebody's right to send ended, each with the hash of its bytes | here: a manager |
 //! | `taken` | the notes of these files are used up: they are in the space, are held, are not there, or may not come in | here: a manager |
-//! | `never` | the files with these hashes, lines and keys of a document, name what never was | here: who writes in the space, an owner |
+//! | `never` | the files with these hashes, lines of a document, name a state of this chain that never was. A line that names a state from before this entry counts all the same | here: who writes in the space, an owner |
 //! | `link` | a permission link to one document (`documents`): its public key, the document, the right, the end | here: who shares in the space, for a document that was begun |
 //! | `link_end` | a link that takes files takes none any more, but those it names with their hash | here: who writes in the space. It counts when a manager or the maker of the link signed it |
 //! | `logs` | these logs begin, or were there in version 1. A line of a log is judged as of this entry at least | here: who writes in the space |
@@ -50,7 +50,7 @@ use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    documents::{Right, DOCUMENT_LINKS_MAX},
+    documents::{KeyName, Right, DOCUMENT_LINKS_MAX},
     keys::{id16, policy, PublicKeys, SecretKeys},
     names::{Carried, NameRule},
     people::{Device, People, PeopleOp, Rank},
@@ -100,7 +100,7 @@ pub(crate) enum ChainOp {
     /// The log in the folder `log` goes on with what lies there up to the place `number`, which has the running hash `hash` then. `gone`: the places
     /// where nothing lies, each from and to. Whatever comes to lie there does not count.
     Accept { log: String, number: u64, hash: String, gone: Vec<(u64, u64)> },
-    /// The lines and keys in these files, of a document, name a state of this chain, or a key, that never was.
+    /// The lines of a document in these files name a state of this chain that never was.
     Never { files: Vec<String> },
     /// A permission link to one document: whoever holds its secret may do `right` there (`documents`). `keys`: its
     /// public keys. `until`: when it is to end, in seconds since 1970; 0: when somebody ends it.
@@ -1306,6 +1306,42 @@ impl Chain {
     /// What the signed entries say of the keys that this space has had, each with its epoch.
     pub(crate) fn named_keys(&self) -> Vec<(u32, [u8; 32])> {
         self.done.iter().filter_map(|done| key_made(&done.what)).collect()
+    }
+
+    /// What the key of the document `doc` is worked out from, as the entries change it: each with the number of entries from which on it is so.
+    ///
+    /// Example: Anna makes a space (entry 0), and with entry 4 she stops a link to "letter". Then "letter" has one key in the states with 1 to 4 entries, and
+    /// another one from 5 entries on.
+    pub(crate) fn keys_of_document(&self, doc: &str) -> Vec<(u64, KeyName)> {
+        let mut out: Vec<(u64, KeyName)> = Vec::new();
+        let mut name = KeyName { space_key: [0; 32], ended: [0; 32] };
+        // The links to it that have not ended, each with who made it.
+        let mut links: BTreeMap<&str, String> = BTreeMap::new();
+        for done in &self.done {
+            let there_were = links.len();
+            if let Some((_, key)) = key_made(&done.what) {
+                name.space_key = key;
+            }
+            match &done.what {
+                ChainOp::Link { link, doc: of, .. } if of == doc => {
+                    links.insert(link, hex(done.by.as_bytes()));
+                }
+                ChainOp::LinkEnd { link, .. } => {
+                    links.remove(link.as_str());
+                }
+                // Whoever shares here no more takes the links along that he made.
+                ChainOp::Revoke { member } => links.retain(|_, by| by != member),
+                ChainOp::Grant { member, role } if !role.parse().is_ok_and(shares) => links.retain(|_, by| by != member),
+                _ => {}
+            }
+            if links.len() < there_were {
+                name.ended = self.head_as_of(done.seq + 1).map_or(name.ended, |hash| *hash.as_bytes());
+            }
+            if out.last().is_none_or(|(_, before)| *before != name) {
+                out.push((done.seq + 1, name));
+            }
+        }
+        out
     }
 
     /// The newest epoch whose key the index is sealed under. Lower than [`Chain::epoch`] while a key
