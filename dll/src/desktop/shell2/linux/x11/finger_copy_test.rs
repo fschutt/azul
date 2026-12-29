@@ -36,9 +36,9 @@ fn the_copy_of_a_finger_that_is_down_presses_nothing_and_tells_its_lift() {
     );
 }
 
-/// While a menu holds the pointer the copy is all that comes, so it has to press like a mouse.
+/// In a window that follows no finger the copy is all that tells of it, so it has to press like a mouse.
 ///
-/// Mutation: every event with `XIPointerEmulated` dropped (no finger could press an entry of a menu).
+/// Mutation: every event with `XIPointerEmulated` dropped (such a finger could press nothing).
 #[test]
 fn a_copy_without_a_finger_in_the_window_is_a_mouse() {
     for (evtype, detail) in [

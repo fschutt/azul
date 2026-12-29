@@ -1973,11 +1973,12 @@ enum FingerCopy {
 }
 
 /// Whether a pointer event is the copy of `finger`, the first finger that is down in this window. `None`: it is an event of its
-/// own. That is a real mouse, a wheel, or a copy while this window follows no finger: while a menu holds the pointer the copy is
-/// all that comes, and it has to press.
+/// own. That is a real mouse, a wheel, or a copy while this window follows no finger: nothing else tells that finger here, so the
+/// copy has to press.
 ///
 /// A window that asked for touches gets a copy only when a grab of ours (a menu, the pointer lock) turned the finger into a
-/// mouse. The touch is told no further then, so the copy tells the lift.
+/// mouse. The touch is told no further then, so the copy tells the lift. What an open menu itself hears does not come through
+/// here: its grab is `XGrabPointer`, which sends the core button events, and those go to `handle_mouse_button`.
 fn copy_of_the_finger(
     evtype: c_int,
     detail: c_int,

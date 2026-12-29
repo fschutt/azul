@@ -95,7 +95,7 @@ fn a_contact_the_slop_does_not_apply_to_lifts_where_it_is() {
     assert_eq!(plan.hit, HitPlan::AtCursor);
 }
 
-/// Lifting after a pan releases the mouse off-target (`HitTest::Nowhere`) without triggering a click.
+/// Lifting after a pan releases the mouse off-target (`HitPlan::Nowhere`) without triggering a click.
 #[test]
 fn the_lift_of_a_pan_is_no_click() {
     let plan = mouse_plan(TouchPhase::Ended, true, None, Some(Lift::Pan));
