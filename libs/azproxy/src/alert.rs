@@ -187,6 +187,16 @@ mod here {
     /// How often the runner of the apps is asked what its walls refused.
     const ASK_RUNNER: Duration = Duration::from_secs(5);
 
+    /// The services of a server with azproxy, and the programs that they start. The watch comes first, because its words hold the one of the proxy too.
+    pub(super) static SERVICES: [Service; 3] = [
+        // it asks the package manager about a file and about updates, and azrun for its unit
+        Service { program: "azproxy", word: "alert serve", starts: &["dpkg", "dpkg-query", "apt-get", "azrun"], depth: Depth::Children, connects: Connects::NotLimited },
+        Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
+        // azrun starts one `wasmer` process for each app. Where it connects to is not looked at: it has an account of its own, and the kernel shows
+        // the sockets of a process only to its own account.
+        Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All, connects: Connects::NotLimited },
+    ];
+
     /// What azproxy knows of its own programs.
     pub(super) struct Azproxy {
         pub(super) store: Store,
@@ -413,13 +423,7 @@ mod here {
             key_files: Vec::new(),
             key_folders: [Some(store.acme_dir()), store.link_key_file().parent().map(PathBuf::from), home.as_ref().map(|home| home.join(".ssh"))].into_iter().flatten().collect(),
             home,
-            services: vec![
-                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
-                Service { program: "azproxy", word: super::SERVE, starts: &["dpkg", "dpkg-query"], depth: Depth::Children, connects: Connects::NotLimited },
-                // azrun starts one `wasmer` process for each app. Where it connects to is not looked at: it has an account of its own, and the kernel shows
-                // the sockets of a process only to its own account.
-                Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All, connects: Connects::NotLimited },
-            ],
+            services: SERVICES.to_vec(),
             version: concat!(env!("CARGO_PKG_VERSION")).to_string(),
             account,
             desk,

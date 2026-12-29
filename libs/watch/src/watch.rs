@@ -97,13 +97,21 @@ pub enum Connects {
 /// A service of ours, and the programs that it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Service {
-    /// The name of the process, and a word that it was started with.
+    /// The name of the process, and what it was started with: a word, or several that stand one behind the other.
     pub program: &'static str,
     pub word: &'static str,
     /// The names of the programs that it starts. It may always start itself.
     pub starts: &'static [&'static str],
     pub depth: Depth,
     pub connects: Connects,
+}
+
+impl Service {
+    /// Whether a process with this name and these words is this service. A process belongs to the first service of the list that says yes.
+    #[must_use]
+    pub fn is(&self, program: &str, words: &str) -> bool {
+        self.program == program && format!(" {words} ").contains(&format!(" {} ", self.word))
+    }
 }
 
 /// What the program knows that uses the watch.
@@ -668,7 +676,7 @@ impl Watch {
             if self.processes.get(&id) == Some(&process) {
                 continue;
             }
-            if let Some(at) = self.setup.services.iter().position(|service| service.program == process.name && process.words.split(' ').any(|word| word == service.word)) {
+            if let Some(at) = self.setup.services.iter().position(|service| service.is(&process.name, &process.words)) {
                 self.services.insert(id, at);
             }
             self.processes.insert(id, process);

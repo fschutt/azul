@@ -41,6 +41,18 @@ fn the_dns_hook_of_a_website_is_known_below_the_proxy_only() {
     assert!(!host.is_named(&service("azrun"), words) && !host.is_named(&service("azproxy"), "/bin/sh /opt/other.sh present example.org abc"));
 }
 
+/// Two proxies on one server have two watches, and each sees the programs that the other one starts.
+#[cfg(all(feature = "server", target_os = "linux"))]
+#[test]
+fn the_watch_and_the_proxy_have_rules_of_their_own() {
+    let rule = |words: &str| here::SERVICES.iter().find(|service| service.is("azproxy", words)).map(|service| service.starts);
+    let unit = unit_text("/var/lib/azproxy-shop", &Instance::new(Some("shop")).unwrap());
+    let watch = unit.lines().find_map(|line| line.strip_prefix("ExecStart=")).unwrap();
+    assert_eq!(rule(watch), Some(&["dpkg", "dpkg-query", "apt-get", "azrun"][..]), "{watch}");
+    assert_eq!(rule("/usr/local/bin/azproxy serve --config /etc/azproxy/azproxy.conf --root /var/lib/azproxy"), Some(&["ps"][..]));
+    assert_eq!(rule("azproxy alert on --ssh web1"), None, "a command of a person");
+}
+
 /// The state of the runner as it answers on `/v1/state` (azrun runner.rs), with the counts of the walls only.
 #[cfg(all(feature = "server", target_os = "linux"))]
 #[test]
