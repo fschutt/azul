@@ -3462,6 +3462,7 @@ azworkspace-store-err-failed = Die Ablage hat einen Fehler gemeldet. Versuchen S
 azworkspace-kept-err-conflict = Dieses Geheimnis wurde inzwischen geändert (jetzt Version { $version }). Ihre Änderung wurde nicht gespeichert. Laden Sie den Wert neu und bearbeiten Sie ihn noch einmal.
 azworkspace-kept-err-older = Die Ablage zeigt Version { $shown } dieses Geheimnisses, dieser Computer kennt aber schon Version { $known }. Der ältere Wert wird nicht verwendet. Speichern Sie den aktuellen Wert noch einmal.
 azworkspace-kept-err-gone = Die Ablage zeigt dieses Geheimnis nicht mehr, dieser Computer kennt aber Version { $known }. Speichern Sie es noch einmal, wenn es dort sein soll.
+azworkspace-kept-err-letters = Der Repository-Name dieses Eintrags hat Großbuchstaben, und kein Runner bekommt seinen Wert. Speichern Sie den Wert als neues Geheimnis und löschen Sie dann diesen Eintrag.
 azworkspace-kept-check-denied = Fingerabdruck oder Passwort wurde nicht angenommen.
 azworkspace-kept-check-open = Dieser Computer fragt noch nach Ihrem Fingerabdruck oder Passwort. Beantworten Sie das zuerst.
 azworkspace-kept-check-cancelled = Fingerabdruck oder Passwort wurde nicht eingegeben.

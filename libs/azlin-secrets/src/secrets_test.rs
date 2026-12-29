@@ -47,6 +47,25 @@ fn a_value_that_an_older_version_saved_in_other_letters_can_be_deleted() {
 }
 
 #[test]
+fn a_change_of_a_value_in_old_letters_does_not_go_to_the_one_that_the_jobs_get() {
+    let root = test_folder("older-letters-change");
+    let secrets = Secrets::open(&root, Box::new(MemoryKeyring::default())).expect("open");
+    let (typed, known) = (Scope::Repo("Acme/Widgets".to_string()), Scope::Repo("acme/widgets".to_string()));
+    let value = |scope: &Scope| secrets.get(LOCAL_STORE, scope, "TOKEN").map(|(version, value)| (version, value.to_string()));
+    assert_eq!(secrets.put(LOCAL_STORE, &typed, "TOKEN", "of the jobs"), Ok(1));
+    // without an old value these letters mean the one of today
+    assert_eq!((value(&typed), secrets.edit(LOCAL_STORE, &typed, "TOKEN", 1, "of the jobs 2")), (Ok((1, "of the jobs".to_string())), Ok(2)));
+    assert_eq!(secrets.backend(LOCAL_STORE).expect("the store").write(&typed, "TOKEN", 0, "old"), Ok(Some(1)));
+    assert_eq!((value(&typed), value(&known)), (Ok((1, "old".to_string())), Ok((2, "of the jobs 2".to_string()))));
+    for version in [1, 2] {
+        assert_eq!(secrets.edit(LOCAL_STORE, &typed, "TOKEN", version, "new"), Err(SecretsError::OldLetters));
+    }
+    assert_eq!(secrets.exchange(LOCAL_STORE, &typed, "TOKEN", "new").err(), Some(SecretsError::OldLetters));
+    assert_eq!(secrets.rotate(LOCAL_STORE, &typed, "TOKEN"), Err(SecretsError::OldLetters));
+    assert_eq!((value(&typed), value(&known)), (Ok((1, "old".to_string())), Ok((2, "of the jobs 2".to_string()))));
+}
+
+#[test]
 fn without_the_key_the_values_stay_closed() {
     let root = test_folder("local-key");
     let secrets = Secrets::open(&root, Box::new(MemoryKeyring::default())).expect("open");

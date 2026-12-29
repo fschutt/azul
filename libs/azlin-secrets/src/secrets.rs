@@ -244,18 +244,30 @@ impl Secrets {
         Err(SecretsError::Conflict { current })
     }
 
+    /// The scope, as the stores know it, for a change of a secret that is there. A value in exactly these other letters is another one.
+    fn to_change(&self, store: &str, scope: &Scope, name: &str) -> Result<Scope> {
+        let known = self.check(scope, name)?;
+        if known != *scope && !self.backend(store)?.versions(scope, name)?.is_empty() {
+            return Err(SecretsError::OldLetters);
+        }
+        Ok(known)
+    }
+
     /// Saves a new random value (40 letters and digits) as a new version, creating the
     /// secret if there is none. Returns the version, not the value.
     pub fn rotate(&self, store: &str, scope: &Scope, name: &str) -> Result<u64> {
-        self.put(store, scope, name, &random_value()?)
+        self.put(store, &self.to_change(store, scope, name)?, name, &random_value()?)
     }
 
-    /// The newest version and its value. The caller decides who may see it.
+    /// The newest version and its value, of the same secret as [`Secrets::versions`]. The caller decides who may see it.
     pub fn get(&self, store: &str, scope: &Scope, name: &str) -> Result<(u64, Zeroizing<String>)> {
-        let scope = &self.check(scope, name)?;
-        self.backend(store)?
-            .read(scope, name)?
-            .ok_or(SecretsError::NotFound)
+        let known = self.check(scope, name)?;
+        let backend = self.backend(store)?;
+        let found = match backend.read(scope, name)? {
+            None if known != *scope => backend.read(&known, name)?,
+            found => found,
+        };
+        found.ok_or(SecretsError::NotFound)
     }
 
     /// Saves `new_value` only if the newest version is still `expected_version`, the one
@@ -269,7 +281,7 @@ impl Secrets {
         expected_version: u64,
         new_value: &str,
     ) -> Result<u64> {
-        let scope = &self.check(scope, name)?;
+        let scope = &self.to_change(store, scope, name)?;
         self.check_value(new_value)?;
         let backend = self.backend(store)?;
         let newest = || -> Result<u64> {

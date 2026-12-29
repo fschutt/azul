@@ -135,6 +135,11 @@ fn words(error: SecretsError) -> String {
                  says so here; `azci secret set NAME` saves it again"
             )
         }
+        SecretsError::OldLetters => {
+            "this value was saved for the repository in capital letters, and no job gets it: \
+             nothing was changed. With the same --repo, `azci secret set NAME` saves the value \
+             that jobs get, and `azci secret delete NAME` deletes this one"
+        }
         SecretsError::ActiveStore => {
             "that store is the active one: switch first, with `azci secret store use local`"
         }
