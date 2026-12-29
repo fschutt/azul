@@ -99,8 +99,9 @@ bad=0
 job() { # NAME ENGINE-WORD: a job of the workflow that has to be green, and what its engine was refused. A red one runs again without the lock: whose fault is it?
   local name=$1 engine=$2 code=0 began; began=$(date +%s%N)
   AZCI_ENGINE=$engine timeout 1200 "$AZCI" job .github/workflows/lock.yml "$name" > "$W/out-$name-$engine.txt" 2>&1 || code=$?
+  # sed, not grep -v: an engine that hangs leaves only the lines that are dropped here, and a grep without a line would end this script before its control
   if [ "$code" = 0 ]; then echo "ok     $name [$engine], $((($(date +%s%N) - began) / 1000000)) ms"; else
-    bad=1; echo "WRONG  $name [$engine]: exit $code"; grep -vE '^tools: .*(compiled module|the engine compiled|copied|the cache of Wasmer)|unused-command-line' "$W/out-$name-$engine.txt" | tail -12 | cut -c1-240 | sed 's/^/         /'
+    bad=1; echo "WRONG  $name [$engine]: exit $code"; sed -E '/^tools: .*(compiled module|the engine compiled|copied|the cache of Wasmer)|unused-command-line/d' "$W/out-$name-$engine.txt" | tail -12 | cut -c1-240 | sed 's/^/         /'
     cp "$W/home/ci.toml" "$W/kept.toml"; printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"
     if AZCI_ENGINE=$engine timeout 1200 "$AZCI" job .github/workflows/lock.yml "$name" > "$W/off-$name-$engine.txt" 2>&1; then echo "       and green WITHOUT the lock"; else echo "       and red without the lock too"; fi
     cp "$W/kept.toml" "$W/home/ci.toml"
