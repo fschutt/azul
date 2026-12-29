@@ -1,4 +1,4 @@
-//! `azproxy alert`: the watch of a server ([`azlin_watch`]) as azproxy has it. On the server it is a service of its own (`azproxy-alert`), because the service
+//! `azproxy alert`: the watch of a server ([`azlin_watch`]) as azproxy has it. On the server it is a service of its own (`alert-azproxy`), because the service
 //! of the proxy sees no other processes, and because it has to go on when the proxy is stopped. What the servers of a network tell each other goes
 //! over the links they have ([`crate::peers`]); the owner's computer asks over ssh and signs with the control key.
 
@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// The word of the watch itself, of a question from the owner's computer, and of an orderly end.
-pub(crate) static SERVE: &str = "serve";
+static SERVE: &str = "serve";
 static ASK: &str = "ask";
 pub(crate) static STOP: &str = "stop";
 /// The flags of `azlin_watch::command` that have a value.

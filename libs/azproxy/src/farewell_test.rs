@@ -81,7 +81,7 @@ impl Machine {
         ] {
             machine.write(path, text);
         }
-        machine.write("etc/systemd/system/azproxy-alert.service", &crate::alert::unit_text("/var/lib/azproxy", &Instance::default()));
+        machine.write("etc/systemd/system/alert-azproxy.service", &crate::alert::unit_text("/var/lib/azproxy", &Instance::default()));
         let at = machine.root();
         machine.program("usr/local/bin/azproxy", &KEEPER.replace('@', &at));
         machine.program("tools/sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n");
@@ -379,31 +379,30 @@ fn the_watch_says_goodbye_and_stops_before_the_proxy_does() {
     let asked = machine.asked();
     let at = |line: &str| asked.lines().position(|asked| asked == line).unwrap_or_else(|| panic!("{line}: {asked}"));
     let goodbye = at(&format!("azproxy alert stop --root {}/var/lib/azproxy", machine.root()));
-    let (watch, proxy) = (at("systemctl disable --now azproxy-alert.service"), at("systemctl disable --now azproxy.service"));
+    let (watch, proxy) = (at("systemctl disable --now alert-azproxy.service"), at("systemctl disable --now azproxy.service"));
     assert!(goodbye < watch && watch < proxy && proxy < at("userdel azproxy"), "{asked}");
-    assert!(!machine.there("etc/systemd/system/azproxy-alert.service") && !said.contains("SHARED="), "{said}");
+    assert!(!machine.there("etc/systemd/system/alert-azproxy.service") && !said.contains("SHARED="), "{said}");
 
     // a service that does not stop: the watch runs again as well
     let machine = Machine::new();
     machine.write("no-stop", "");
     let (code, said, err) = machine.run(&remove_script(&Instance::default()).unwrap());
     assert_eq!(code, 42, "{said}{err}");
-    assert!(machine.there("etc/systemd/system/azproxy-alert.service") && machine.asked().contains("systemctl start azproxy-alert.service\n"), "{}", machine.asked());
+    assert!(machine.there("etc/systemd/system/alert-azproxy.service") && machine.asked().contains("systemctl start alert-azproxy.service\n"), "{}", machine.asked());
 }
 
-/// An azproxy that is named "alert" has the service name that the watch of the default one would have.
+/// An azproxy may be named "alert". Its service has another name than the watch of the default one, and stays.
 #[test]
-fn another_azproxy_with_the_name_of_the_watch_is_not_touched() {
+fn another_azproxy_that_is_named_alert_is_not_touched() {
     let machine = Machine::new();
     let other = Instance::new(Some("alert")).unwrap();
-    assert_eq!(other.service(), Instance::default().watch_service());
     machine.write("etc/systemd/system/azproxy-alert.service", &crate::unit::unit_text("/var/lib/azproxy-alert", &other).unwrap());
     let (code, said, err) = machine.run(&look_script(&Instance::default()).unwrap());
-    assert!(code == 0 && !said.contains("HAS=watch-unit") && said.contains("SHARED=program\n"), "{said}{err}");
+    assert!(code == 0 && said.contains("HAS=watch-unit\n") && said.contains("SHARED=program\n"), "{said}{err}");
     let (code, said, err) = machine.run(&remove_script(&Instance::default()).unwrap());
     assert!(code == 0 && said.contains("SHARED=program\n") && !said.contains("STAYS="), "{said}{err}");
     assert!(machine.there("etc/systemd/system/azproxy-alert.service") && machine.there("usr/local/bin/azproxy"), "{said}");
-    assert!(!machine.asked().contains("alert"), "{}", machine.asked());
+    assert!(!machine.there("etc/systemd/system/alert-azproxy.service") && !machine.asked().contains("azproxy-alert"), "{}", machine.asked());
 }
 
 /// A disk that is mounted at the folder of the apps cannot be renamed: it is emptied, and only then the programs and the users go.

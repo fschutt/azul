@@ -13,7 +13,7 @@ use azrun::unit::Names;
 use azworkspace_core::ssh::{HostKey, Output, SshTransport, Target};
 
 use crate::{
-    alert::{SERVE, STOP},
+    alert::STOP,
     app_install::ENGINE_PATH,
     home::{split_login, Home, ProxyRecord},
     machines::check_not_in_network,
@@ -123,8 +123,6 @@ fn head(instance: &Instance) -> Result<String, Failure> {
          ctl() {{ {systemctl} \"$@\"; }}\n\
          is_there() {{ $SUDO test -e \"$1\" || $SUDO test -L \"$1\"; }}\n\
          WATCH={watch}; WUNIT=\"$UNIT_DIR/$WATCH\"\n\
-         # another azproxy of this server that is named \"alert\" has its own service under this name: that one is not touched\n\
-         if is_there \"$WUNIT\" && ! $SUDO grep -q '^ExecStart=.* alert {SERVE} ' \"$WUNIT\"; then WATCH=''; WUNIT=''; fi\n\
          {guard}\
          {HOLDS}{left}",
         privilege = instance.privilege(),
@@ -148,12 +146,12 @@ fn head(instance: &Instance) -> Result<String, Failure> {
 }
 
 /// The shell function that names, with the word `$1`, every part that is on the server. The programs count when no other instance uses them: the
-/// line of a program that stays for another one is `SHARED=...`. The watch of this instance is no other one.
-static PARTS: &str = r#"others() { for F in "$UNIT_DIR"/$1*.service; do [ -e "$F" ] || continue; [ "$F" = "$2" ] || [ "$F" = "$WUNIT" ] || { echo yes; return; }; done; }
+/// line of a program that stays for another one is `SHARED=...`.
+static PARTS: &str = r#"others() { for F in "$UNIT_DIR"/$1*.service; do [ -e "$F" ] || continue; [ "$F" = "$2" ] || { echo yes; return; }; done; }
 parts() {
   if is_there "$UNIT"; then echo "$1=unit"; fi
   if [ -n "$RUNIT" ] && is_there "$RUNIT"; then echo "$1=runner-unit"; fi
-  if [ -n "$WUNIT" ] && is_there "$WUNIT"; then echo "$1=watch-unit"; fi
+  if is_there "$WUNIT"; then echo "$1=watch-unit"; fi
   if is_there "$CONFIG"; then echo "$1=settings"; fi
   if holds "$ROOT" || is_there "$ROOT.going"; then echo "$1=folder"; fi
   if [ -n "$RHOME" ] && { holds "$RHOME" || is_there "$RHOME.going"; }; then echo "$1=runner-folder"; fi
@@ -206,7 +204,7 @@ again() {{
 # a connection that ends here leaves the server as it was
 trap 'again; exit 45' HUP INT TERM
 # The watch is told first that it ends: it takes the decoy files away that it put into the folders of keys, and tells the owner.
-if [ -n "$WUNIT" ] && is_there "$WUNIT"; then
+if is_there "$WUNIT"; then
   # drop: a watch that does not run says no goodbye
   $AS "$BIN" alert {STOP} --root "$ROOT" </dev/null >/dev/null 2>&1 || true
 fi
@@ -245,7 +243,7 @@ if [ -n "$RUNIT" ]; then
   $SUDO rm -f -- "$RUNIT" "$RUNIT.prev" "$UNIT.d/azrun.conf" "{share}"
   $SUDO rmdir -- "$UNIT.d" >/dev/null 2>&1
 fi
-if [ -n "$WUNIT" ]; then $SUDO rm -f -- "$WUNIT"; fi
+$SUDO rm -f -- "$WUNIT"
 ctl daemon-reload >/dev/null 2>&1
 for S in $SERVICE $RUNNER $WATCH; do ctl reset-failed "$S" >/dev/null 2>&1; done
 if [ -z "$(others azproxy "$UNIT")" ]; then $SUDO rm -f -- "$BIN" "$BIN.prev" "$BIN.serial" "$BIN.new"; fi

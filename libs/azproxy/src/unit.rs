@@ -128,10 +128,12 @@ impl Instance {
         format!("azproxy{}.service", self.suffix())
     }
 
-    /// The name of the service of the watch (`azproxy alert on`). Its unit lies beside the one of the proxy.
+    /// The name of the service of the watch (`azproxy alert on`): `alert-azproxy.service`, for the instance `shop` `alert-azproxy-shop.service`. Its unit
+    /// lies beside the one of the proxy. It begins with another word because the proxies of a server are found by the names `azproxy.service` and
+    /// `azproxy-NAME.service`: a watch with such a name counts as a second proxy, and an update stops when it finds two.
     #[must_use]
     pub fn watch_service(&self) -> String {
-        format!("azproxy-alert{}.service", self.suffix())
+        format!("alert-{}", self.service())
     }
 
     /// The user and the group of a service of the system. A service of the user runs as the user that signs in.
