@@ -8,6 +8,8 @@ use std::{fmt, net::Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
+use crate::names;
+
 /// The most bytes of a shortcut that are looked at. A real one has a few kB.
 pub const LOOK_BYTES: u64 = 256 * 1024;
 
@@ -15,6 +17,10 @@ pub const LOOK_BYTES: u64 = 256 * 1024;
 const NAME_CHARS: usize = 253;
 
 const SEPARATORS: [char; 2] = ['\\', '/'];
+
+/// What ends the name of a computer, besides a separator. Every other sign belongs to it, because Windows reads on. Example:
+/// `localhost\u{3002}evil.example` is a computer of `evil.example`: this full stop of Japanese texts counts as a dot in the name of a computer.
+const ENDS: [char; 6] = ['\0', '\r', '\n', '"', '<', '>'];
 
 /// How a shortcut is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +64,7 @@ impl Leads {
     pub fn refusal(&self) -> Option<String> {
         match self {
             Leads::Here => None,
-            Leads::To(host) => Some(format!("this shortcut leads to the computer \"{host}\", and Windows would sign in there by itself")),
+            Leads::To(host) => Some(format!("this shortcut leads to the computer \"{}\", and Windows would sign in there by itself", names::escaped(host))),
             Leads::Unclear => Some(String::from("nobody can say where this shortcut leads, and Windows could sign in there by itself")),
         }
     }
@@ -177,9 +183,12 @@ pub fn leads(kind: Kind, bytes: &[u8], ours: &FileServers) -> Leads {
     let texts = [narrow(bytes), wide(bytes), wide(bytes.get(1..).unwrap_or_default())];
     let found = texts.iter().find_map(|text| match kind {
         Kind::Link | Kind::Xml => first_host(kind, text, ours),
-        // A page in the web is opened by a browser, and its address may have `//` anywhere. It ends at each control character: nobody knows
-        // which of them end a line for Windows, and what comes after one is looked at too.
-        Kind::Lines => text.split(char::is_control).filter(|line| !is_web_address(line)).find_map(|line| first_host(kind, line, ours)),
+        // A page in the web is opened by a browser, and its address may have `//` anywhere. Nobody knows which control characters end a line for
+        // Windows, so each line is looked at as a whole, and what comes after such a character once more.
+        Kind::Lines => {
+            let lines = text.split(['\0', '\r', '\n']).chain(text.split(char::is_control));
+            lines.filter(|line| !is_web_address(line)).find_map(|line| first_host(kind, line, ours))
+        }
     });
     found.map_or(Leads::Here, Leads::To)
 }
@@ -241,12 +250,13 @@ fn is_this_computer(host: &str) -> bool {
 
 /// The computer that a way names where the separators `run` stand between `before` and `after`.
 fn host_at<'a>(kind: Kind, before: &str, run: &str, after: &'a str) -> Option<&'a str> {
-    let end = after.find(|c: char| !c.is_alphanumeric() && !"-._@%$~![]".contains(c)).unwrap_or(after.len());
+    let end = after.find(|c: char| SEPARATORS.contains(&c) || ENDS.contains(&c)).unwrap_or(after.len());
     let (host, then) = after.split_at(end);
+    let is_name = host.contains(char::is_alphanumeric);
     let two = run.len() >= 2;
     // `\\?\UNC\files\team`
     if before.eq_ignore_ascii_case("unc") {
-        return Some(host).filter(|host| !host.is_empty());
+        return Some(host).filter(|_| is_name);
     }
     // `\\?\C:\a`, `\??\C:\a`, `\\.\pipe\a`: a name of the system, and only a disk is known to be here
     let device = if before.ends_with("??") {
@@ -273,12 +283,12 @@ fn host_at<'a>(kind: Kind, before: &str, run: &str, after: &'a str) -> Option<&'
             Some(_) => two && run.contains('\\'),
             // `docs\\a` is a way below a folder. In a `.lnk` the byte before a text is its length.
             None if kind != Kind::Link && before.ends_with(char::is_alphanumeric) => false,
-            // `//nologo` is an option of a program, `//files/team` a way
-            None => two && (run.contains('\\') || then.starts_with(SEPARATORS)),
+            // `//nologo C:\a.vbs` is an option of a program, `//files/team` a way
+            None => two && (run.contains('\\') || then.starts_with(SEPARATORS) && !host.contains(' ')),
         }
     };
-    let is_drive = host.len() == 1 && then.strip_prefix([':', '|']).is_some_and(|then| then.starts_with(SEPARATORS));
-    Some(host).filter(|host| leads_out && !host.is_empty() && !is_drive)
+    let is_drive = matches!(host.as_bytes(), [_, b':' | b'|']) && then.starts_with(SEPARATORS);
+    Some(host).filter(|_| leads_out && is_name && !is_drive)
 }
 
 #[cfg(test)]
