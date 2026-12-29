@@ -247,7 +247,17 @@ fn the_docs_of_azworkspace_follow_the_screens_and_show_their_flow() {
         assert!(ids.contains(&id), "no section `{id}`: {ids:?}");
     }
     assert!(WORKSPACE_MD.contains("](/docs-flow/workspace/"), "the page shows a flow diagram");
-    // the page names the sidebar in the order of the app
-    let at = |word: &str| WORKSPACE_MD.find(word).unwrap_or_else(|| panic!("{word}"));
-    assert!(at("- Overview:") < at("- Servers:") && at("- Servers:") < at("- Domains:") && at("- Domains:") < at("- Mail:"));
+    // the page lists the sidebar as the app does: `name: "azworkspace-section-pages"` in its table is the line `- Websites:`
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/workspace");
+    let read = |file: &str| std::fs::read_to_string(app.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let (table, words) = (read("src/ws_nav.rs"), read("resources/en.ftl"));
+    let sections: Vec<&str> = table
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("name: \"azworkspace-section-")?.strip_suffix("\","))
+        .map(|section| words.lines().find_map(|line| line.strip_prefix(&format!("azworkspace-section-{section} = "))).unwrap_or_else(|| panic!("no words for {section}")))
+        .collect();
+    assert!(sections.len() > 5, "the sections of the sidebar: {sections:?}");
+    let (_, list) = WORKSPACE_MD.split_once("\n## The sections\n").expect("the part The sections");
+    let listed: Vec<&str> = list.lines().skip_while(|line| !line.starts_with("- ")).map_while(|line| line.strip_prefix("- ")?.split_once(':')).map(|(name, _)| name).collect();
+    assert_eq!(listed, sections, "the sidebar has these sections in this order");
 }
