@@ -4,7 +4,7 @@
 //! this program has a name that sorts first, and it says the same twice: once for all, and once in a `Match all` that stands before every other block.
 //! What holds in the end is not worked out here. sshd itself is asked (`sshd -T`), for root and for each account that has a password.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use azlin_known::Read;
 use azlin_orders::server::{Content, Place};
@@ -27,6 +27,9 @@ Match all
 const FILE_MOST: u64 = 1 << 20;
 /// More accounts with a password than a server of a team has. Each is one question to sshd.
 const ACCOUNTS_MOST: usize = 200;
+/// Stands for every account that is not in `/etc/shadow`, for example one of a directory (LDAP). No account has this name, and sshd answers for it as for
+/// any other.
+const OF_A_DIRECTORY: &str = "azlin-somebody";
 
 /// What `sshd -T` says about one account.
 fn judged(text: &str) -> Result<SignIn, SshdNo> {
@@ -71,6 +74,32 @@ fn check(system: &dyn System, otherwise: SshdNo) -> Result<(), SshdNo> {
     }
 }
 
+/// What `sshd -T` says for an account that comes in at `port`, with the settings on the disk.
+fn settings_for(system: &dyn System, name: &str, port: u16) -> Result<String, SshdNo> {
+    // an address that belongs to nobody (RFC 5737) stands for "somewhere on the internet"
+    let who = format!("user={name},host=somewhere.invalid,addr=203.0.113.1,laddr=203.0.113.2,lport={port}");
+    match system.ask("sshd", &["-T", "-C", &who]) {
+        Answered::Well(text) => Ok(text),
+        Answered::Badly | Answered::NoAnswer => Err(SshdNo::Broken),
+        Answered::NotThere => Err(SshdNo::NotThere),
+    }
+}
+
+/// The ports in the lines `listenaddress 0.0.0.0:22` and `listenaddress [::]:22`. The lines `port 22` do not count for an address with its own port.
+fn listens_at(text: &str) -> Result<BTreeSet<u16>, SshdNo> {
+    let port = |rest: &str| rest.split_whitespace().next()?.rsplit_once(':')?.1.parse::<u16>().ok();
+    match text.lines().filter_map(|line| line.strip_prefix("listenaddress ")).map(port).collect::<Option<BTreeSet<u16>>>() {
+        Some(ports) if !ports.is_empty() => Ok(ports),
+        Some(_) | None => Err(SshdNo::Broken),
+    }
+}
+
+/// Where sshd listens once it has read the settings on the disk. No other program is believed: each one can call itself `sshd`.
+fn ports(system: &dyn System) -> Result<BTreeSet<u16>, SshdNo> {
+    // a setting for one account or one address cannot change the ports
+    settings_for(system, "root", 22).and_then(|text| listens_at(&text))
+}
+
 /// How one can sign in with the settings on the disk.
 pub fn sign_in(system: &dyn System, place: &Place) -> Result<SignIn, SshdNo> {
     let shadow = match place.read(Path::new("/etc/shadow"), FILE_MOST) {
@@ -78,39 +107,39 @@ pub fn sign_in(system: &dyn System, place: &Place) -> Result<SignIn, SshdNo> {
         Read::NotThere | Read::NotKnown(_) => return Err(SshdNo::Accounts),
     };
     let shadow = std::str::from_utf8(&shadow.bytes).map_err(|_| SshdNo::Accounts)?;
+    let names = [&["root", OF_A_DIRECTORY][..], &with_password(shadow)?[..]].concat();
     let mut all = SignIn::KeyOnly;
-    for name in [&["root"][..], &with_password(shadow)?[..]].concat() {
-        // an address that belongs to nobody (RFC 5737) stands for "somewhere on the internet"
-        let who = format!("user={name},host=somewhere.invalid,addr=203.0.113.1,laddr=203.0.113.2,lport=22");
-        match system.ask("sshd", &["-T", "-C", &who]) {
-            Answered::Well(text) => match judged(&text)? {
+    // the settings can say something else for each port
+    for port in ports(system)? {
+        for name in &names {
+            match judged(&settings_for(system, name, port)?)? {
                 SignIn::KeyOnly => {}
                 SignIn::Password => all = SignIn::Password,
-            },
-            Answered::Badly | Answered::NoAnswer => return Err(SshdNo::Broken),
-            Answered::NotThere => return Err(SshdNo::NotThere),
+            }
         }
     }
     Ok(all)
 }
 
-/// Whether the settings read the folder of the addition.
+/// Whether the settings read the folder of the addition, and for everybody: below a `Match` the line would count for some connections only, and that block
+/// would come before the addition.
 fn reads_additions(settings: &str) -> bool {
-    settings.lines().any(|line| {
-        let mut words = line.split_whitespace();
-        words.next().is_some_and(|word| word.eq_ignore_ascii_case("include")) && words.any(|path| path.trim_matches('"').starts_with("/etc/ssh/sshd_config.d/*"))
+    let first = |line: &str| line.split_whitespace().next().map(str::to_ascii_lowercase);
+    settings.lines().take_while(|line| first(line).as_deref() != Some("match")).any(|line| {
+        first(line).as_deref() == Some("include") && line.split_whitespace().skip(1).any(|path| path.trim_matches('"').starts_with("/etc/ssh/sshd_config.d/*"))
     })
 }
 
-/// Looks whether the addition can be made. Nothing is changed.
-pub fn ready(system: &dyn System, place: &Place) -> Result<(), SshdNo> {
+/// Looks whether the addition can be made, and says where sshd listens. Nothing is changed.
+pub fn ready(system: &dyn System, place: &Place) -> Result<BTreeSet<u16>, SshdNo> {
     check(system, SshdNo::Broken)?;
     match place.read(Path::new(SETTINGS), FILE_MOST) {
         Read::Known(content) if std::str::from_utf8(&content.bytes).is_ok_and(reads_additions) => {}
         Read::Known(_) | Read::NotThere | Read::NotKnown(_) => return Err(SshdNo::NoAdditions),
     }
     // whether a key is enough, before anybody has to rely on it
-    sign_in(system, place).map(|_| ())
+    sign_in(system, place)?;
+    ports(system)
 }
 
 /// The file of the addition.

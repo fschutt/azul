@@ -31,19 +31,30 @@ impl Mark {
     #[must_use]
     pub fn of(root: &Path, host: &str, names: &[&String]) -> Option<Mark> {
         let folder = root.join("secrets").join(host);
-        let mut parts: Vec<Vec<u8>> = vec![b"azproxy-given-secrets\0".to_vec()];
+        let mut secrets: Vec<(&str, String)> = Vec::with_capacity(names.len());
         for name in names {
-            let value = perm::read_capped(&folder.join(name), crate::peers::secrets::MOST_VALUE as u64).ok()?;
-            let value = value.trim_ascii();
+            let bytes = perm::read_capped(&folder.join(name), crate::peers::secrets::MOST_VALUE as u64).ok()?;
+            // Cut as the program gets it (`secrets_of`), so that the two ways to a mark give the same one.
+            let value = String::from_utf8(bytes).ok()?.trim().to_string();
             if value.is_empty() {
                 return None;
             }
+            secrets.push((name.as_str(), value));
+        }
+        Some(Mark::of_values(secrets.iter().map(|(name, value)| (*name, value.as_str()))))
+    }
+
+    /// The mark of these names and values: what a program is started with, whatever is in the files by then.
+    #[must_use]
+    pub fn of_values<'a>(secrets: impl Iterator<Item = (&'a str, &'a str)>) -> Mark {
+        let mut parts: Vec<Vec<u8>> = vec![b"azproxy-given-secrets\0".to_vec()];
+        for (name, value) in secrets {
             // With both lengths, no two lists of secrets have the same bytes.
             parts.push(format!("{} {} {name} ", name.len(), value.len()).into_bytes());
-            parts.push(value.to_vec());
+            parts.push(value.as_bytes().to_vec());
         }
         let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-        Some(Mark(hex(&Suite::DEFAULT.digest(&parts))))
+        Mark(hex(&Suite::DEFAULT.digest(&parts)))
     }
 }
 
@@ -57,7 +68,7 @@ fn read(root: &Path, host: &str) -> Vec<(u64, Mark)> {
     text.lines().filter_map(|line| line.split_once(' ').and_then(|(number, mark)| Some((number.parse().ok()?, Mark(mark.to_string()))))).collect()
 }
 
-/// Notes what `version` is started with now. Without a mark, or on a disk that takes nothing, the note of the site goes: a line of an earlier start
+/// Notes what `version` is started with. Without a mark, or on a disk that takes nothing, the note of the site goes: a line of an earlier start
 /// would have the program started again and again.
 pub fn note(root: &Path, host: &str, version: u64, mark: Option<&Mark>) {
     let mut lines = read(root, host);

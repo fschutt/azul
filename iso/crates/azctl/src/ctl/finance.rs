@@ -2372,7 +2372,7 @@ pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
 
 /// Whether the row `id` the insert of `r` found (`held`: its payment day) says the payment day
 /// `r` names. `finance filed ustva P --corrected --paid D` repeated, or a typo in a first `--paid`
-/// mended, plans an insert whatever the newest row says; the insert found the identical row, wrote
+/// fixed, plans an insert whatever the newest row says; the insert found the identical row, wrote
 /// nothing and the command printed "done" - `tax_payments_of` then books no payment, or the old
 /// day. Refused, with the command that adds the day to that row.
 fn paid_day_recorded(r: &FilingRow, id: i64, held: Option<i64>) -> anyhow::Result<()> {

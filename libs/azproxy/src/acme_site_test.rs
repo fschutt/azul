@@ -382,6 +382,17 @@ fn a_host_that_is_no_site_with_settings_and_a_proxy_without_an_account_answer_no
 }
 
 #[test]
+fn a_website_without_an_account_is_told_from_one_whose_account_cannot_be_read() {
+    let dir = TempDir::new("azproxy-acme-site");
+    let site = proxy_with_account(&dir, THUMB).site(HOST).unwrap();
+    assert_eq!(account_of_site(&site).unwrap(), main_account());
+    perm::write_file(&site.acme_account_name_file(), b"\xff\xfe", 0o600, true).unwrap();
+    assert_eq!(account_of_site(&site).unwrap_err().code, "file-line");
+    std::fs::remove_file(site.acme_account_name_file()).unwrap();
+    assert_eq!(account_of_site(&site).unwrap_err().code, "acme-account");
+}
+
+#[test]
 fn a_thumbprint_file_that_is_damaged_gives_no_answer_and_the_answer_of_another_account_does_not_pass_for_this_one() {
     let dir = TempDir::new("azproxy-acme-site");
     let proxy = proxy_with_account(&dir, THUMB);

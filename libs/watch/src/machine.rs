@@ -69,7 +69,7 @@ impl Finding {
     }
 }
 
-/// The oldest version of a line of kernels that has the mends known on 28 December 2026.
+/// The oldest version of a line of kernels that has the fixes known on 28 December 2026.
 struct Floor {
     distribution: &'static str,
     release: &'static str,
@@ -118,7 +118,7 @@ impl Updates {
     }
 }
 
-/// What the watch tells by itself: a kernel with known holes, and a restart without which a mend does not count.
+/// What the watch tells by itself: a kernel with known holes, and a restart without which a fix does not count.
 #[must_use]
 pub fn weak(root: &Path, proc: &Path) -> Vec<Finding> {
     let found = [Finding { topic: Topic::Kernel, stands: kernel(root, proc) }, Finding { topic: Topic::RestartDue, stands: restart(root, proc) }];
@@ -190,7 +190,7 @@ fn kernel(root: &Path, proc: &Path) -> Stands {
     }
     match lines.find(|floor| floor.line == [runs[0], runs[1]]).map(|floor| &floor.least) {
         None => not_known(format!("no lowest version is known for the kernels {}.{}", runs[0], runs[1])),
-        Some(Line::Ended) => Stands::Bad { is: said(runs), wanted: format!("another line: {}.{} gets no mends any more", runs[0], runs[1]) },
+        Some(Line::Ended) => Stands::Bad { is: said(runs), wanted: format!("another line: {}.{} gets no fixes any more", runs[0], runs[1]) },
         Some(Line::From(least)) if runs < *least => Stands::Bad { is: said(runs), wanted: format!("{} or later", said(*least)) },
         Some(Line::From(_)) => Stands::Good,
     }

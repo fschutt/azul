@@ -5,7 +5,7 @@
 
 use azlin_contract::native::{
     FrameError, LimitId, LimitValue, RequestFrame, ResponseFrame, Status, Verb, VerbRange,
-    FEATURES_KNOWN, FLAG_IDEMPOTENT, FLAG_ZERO_RTT, KEY_CRIT, READ_BEFORE_REPEAT, REQUEST_LAYOUT,
+    FEATURES_KNOWN, FLAG_IDEMPOTENT, FLAG_ZERO_RTT, READ_BEFORE_REPEAT, REQUEST_LAYOUT,
     REQUEST_PREFIX_BYTES, RESERVED_RANGE, RESPONSE_LAYOUT, RESPONSE_PREFIX_BYTES, RETRY_ATTEMPTS,
     ZERO_RTT_VERBS,
 };
@@ -146,16 +146,13 @@ pub fn render() -> String {
         ));
     }
     line("");
-    line("## The header and `crit`");
+    line("## The header");
     line("");
-    line("The header is deterministic CBOR (RFC 8949 section 4.2): a map with unsigned-integer keys, read by");
-    line("`azlin-cbor`. **Unknown header keys are ignored.** Key 0 (`crit`) lists the keys the receiver must");
-    line(&format!(
-        "understand, or refuse: a request whose `crit` (key {KEY_CRIT}) names a key the receiver does not understand is"
-    ));
-    line("refused `bad_request`. The keys of each verb's header, and of an error answer (the map epoch `map_stale`");
-    line("names, the alternatives `overloaded` lists, the delay `retry_after` gives), are the verb's unit's: the plan");
-    line("lists none (X-DELTA-W1S5-4).");
+    line("The header is deterministic CBOR (RFC 8949 section 4.2): a map with the numbers of its fields as keys, from 1.");
+    line("**A header with a key that its verb does not have is refused** with `bad_request`, and so is one that is not");
+    line("written in the one shortest way. A side sends a new field only after both sides named its feature in `hello`.");
+    line("The fields of each verb and of each refusal (the map epoch that `map_stale` names, the other servers that");
+    line("`overloaded` lists, the delay that `retry_after` gives) are the types of the crate `azlin-wire` (`libs/wire`).");
     line("");
     line("## Verbs");
     line("");

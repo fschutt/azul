@@ -5,7 +5,7 @@
 //! model only for the rest. The rules are the same for every account: a change is written to the file of each account.
 //! Every change is written at once, one write of an account's file at a time ([`crate::writes::Writes`]).
 //!
-//! A file that cannot be read is left as it is: the page says why and writes nothing until the file is mended.
+//! A file that cannot be read is left as it is: the page says why and writes nothing until the file is fixed.
 
 use azul::{
     callbacks::{CheckBoxOnToggleCallbackType, NumberInputOnValueChangeCallbackType},

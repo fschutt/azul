@@ -1231,7 +1231,7 @@ fn state_of(result: &Value, name: &str) -> Option<RegState> {
 }
 
 /// The words for a refused register call. Cloudflare's own message is shown, cut; the few causes
-/// that the user can mend get their own sentence (matched on the message: the documentation names
+/// that the user can fix get their own sentence (matched on the message: the documentation names
 /// no codes for them, so this is a guess that fails safe: an unknown cause shows Cloudflare's text).
 /// The code `10000` is not taken for a refused token here: the documentation uses it for "Domain
 /// limit reached" at the Registrar, and only a `401` or `403` means a refused token.

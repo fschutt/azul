@@ -728,7 +728,7 @@ impl Watch {
         matches!(what, What::Left { left } if self.left.left.iter().any(|known| left.is_known_from(known)))
     }
 
-    /// What is not in order about the server itself. Each is told once, until it is mended and comes back.
+    /// What is not in order about the server itself. Each is told once, until it is fixed and comes back.
     fn look_at_machine(&self) -> Vec<News> {
         let file = self.setup.desk.own_folder().join("weak.json");
         let told: Vec<Finding> = read_json(&file).unwrap_or_default();

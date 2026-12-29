@@ -280,7 +280,7 @@ fn bytes_that_nobody_signed_are_passed_over_wherever_they_lie() {
     }
 }
 
-/// Bytes that nobody signed name nothing before them. The line behind them does, so whoever takes out what lies before them is seen, and mended.
+/// Bytes that nobody signed name nothing before them. The line behind them does, so whoever takes out what lies before them is seen, and fixed.
 #[test]
 fn nobody_cuts_a_log_at_a_place_that_nobody_signed() {
     let dir = folder();

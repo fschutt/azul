@@ -51,3 +51,35 @@ fn a_proof_that_was_changed_or_cut_is_none() {
     }
     assert!(Claim::read(&[&proof[..], &[0]].concat()).is_err());
 }
+
+#[test]
+fn a_client_takes_the_server_that_it_wanted_on_its_own_connection_only() {
+    let (wanted, other) = (keys(), keys());
+    let id_of = |keys: &(VerifyKeys, SigningKeys)| Id::of(&keys.0);
+    let read = |proof: Vec<u8>| Claim::read(&proof).unwrap();
+
+    let claim = read(make_for_client(&wanted.1, &HERE, &mut OsRng).unwrap());
+    assert_eq!(claim.check_for_client(&id_of(&wanted), &HERE), Ok(()));
+    let mut elsewhere = HERE;
+    elsewhere[0] ^= 1;
+    assert_eq!(claim.check_for_client(&id_of(&wanted), &elsewhere), Err(NotWanted::NoProof(NoProof::NotSigned)), "passed on by somebody in the middle");
+    assert_eq!(read(make_for_client(&other.1, &HERE, &mut OsRng).unwrap()).check_for_client(&id_of(&wanted), &HERE), Err(NotWanted::OtherServer));
+
+    let lie = Claim { id: id_of(&wanted), ..read(make_for_client(&other.1, &HERE, &mut OsRng).unwrap()) };
+    assert_eq!(lie.check_for_client(&id_of(&wanted), &HERE), Err(NotWanted::NoProof(NoProof::NotSigned)), "another server with the wanted name");
+}
+
+#[test]
+fn a_proof_for_a_client_opens_no_link_and_the_proof_of_a_link_is_none_for_a_client() {
+    let (public, secret) = keys();
+    let own = Id::of(&public);
+    let for_client = Claim::read(&make_for_client(&secret, &HERE, &mut OsRng).unwrap()).unwrap();
+    for part in [Part::Caller, Part::Answerer] {
+        assert_eq!(for_client.check(part, &own, &HERE), Err(NoProof::NotSigned));
+        // The same network and the same ids as in a proof for a client: only the part is another.
+        let of_a_link = Claim::read(&make(&secret, part, CLIENT_NETWORK, &own, &HERE, &mut OsRng).unwrap()).unwrap();
+        assert_eq!(of_a_link.check_for_client(&own, &HERE), Err(NotWanted::NoProof(NoProof::NotSigned)));
+    }
+    let of_a_network = Claim::read(&make(&secret, Part::ForClient, "main", &own, &HERE, &mut OsRng).unwrap()).unwrap();
+    assert_eq!(of_a_network.check_for_client(&own, &HERE), Err(NotWanted::NoProof(NoProof::NotSigned)));
+}

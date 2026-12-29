@@ -1,0 +1,397 @@
+//! The other types of single fields: times, lengths, lists, bytes that are only carried, and the answer that can say "not known".
+
+use std::fmt;
+
+use azlin_cbor::Value;
+use azlin_known::{Read, Why};
+use azlin_regbase::{ClientVersion, Features, LeaderTime, LogIndex, SmallText, FEATURES_MAX};
+
+use crate::{
+    bad::Bad,
+    head::{Parts, Worth},
+    ids::number,
+    limits::{
+        CREDENTIAL_MOST, NAMES_MOST, OBJECT_MOST, PUBLIC_KEY_MOST, SIGNATURES_MOST, TIME_MOST,
+        WAIT_MOST_MS,
+    },
+    shape::{Case, Kind, Part},
+};
+
+/// Seconds since 1970 by the clock of the metadata group's leader. Rules about time take only this one.
+impl Worth for LeaderTime {
+    const KIND: Kind = Kind::Number {
+        least: 0,
+        most: TIME_MOST,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Uint(self.as_secs())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        number(value, field).map(LeaderTime::from_secs)
+    }
+}
+
+/// The number of an entry in the log of a metadata group; 0 is "no entry yet".
+impl Worth for LogIndex {
+    const KIND: Kind = Kind::Number {
+        least: 0,
+        most: u64::MAX,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Uint(self.get())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        number(value, field).map(LogIndex::new)
+    }
+}
+
+/// A number with limits of its own.
+macro_rules! amount {
+    ($($(#[$about:meta])* $amount:ident = $least:expr, $most:expr;)+) => {
+        $($(#[$about])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $amount(u64);
+
+        impl $amount {
+            pub const LEAST: u64 = $least;
+            pub const MOST: u64 = $most;
+
+            /// Nothing for a number outside of the limits.
+            #[must_use]
+            pub const fn new(number: u64) -> Option<$amount> {
+                if number < Self::LEAST || number > Self::MOST {
+                    None
+                } else {
+                    Some($amount(number))
+                }
+            }
+
+            #[must_use]
+            pub const fn get(self) -> u64 {
+                self.0
+            }
+        }
+
+        impl Worth for $amount {
+            const KIND: Kind = Kind::Number { least: $least, most: $most };
+
+            fn to_value(&self) -> Value {
+                Value::Uint(self.0)
+            }
+
+            fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+                $amount::new(number(value, field)?).ok_or(Bad::OverLimit { field })
+            }
+        })+
+    };
+}
+
+amount! {
+    /// Seconds since 1970 by the clock of one node. It says how far two clocks are apart, and no rule about time takes it.
+    NodeTime = 0, TIME_MOST;
+    /// Seconds since a program was started.
+    Uptime = 0, TIME_MOST;
+    /// Milliseconds to wait before the next try.
+    Wait = 1, WAIT_MOST_MS;
+    /// The length of an object in bytes. There is no empty one: a pack has a header.
+    ObjectLength = 1, OBJECT_MOST as u64;
+    /// A place in an object, or the bytes of a part of it.
+    ObjectBytes = 0, OBJECT_MOST as u64;
+    /// The entries that somebody wants in one answer.
+    Count = 1, NAMES_MOST as u64;
+    /// A limit that a node tells, or bytes that are counted.
+    Amount = 0, u64::MAX;
+}
+
+impl Amount {
+    /// Every number is one.
+    #[must_use]
+    pub const fn of(number: u64) -> Amount {
+        Amount(number)
+    }
+}
+
+const PART_OF_A_VERSION: Kind = Kind::Number {
+    least: 0,
+    most: u16::MAX as u64,
+};
+
+/// The three numbers of a version of the client, `[0, 9, 2]`.
+impl Worth for ClientVersion {
+    const KIND: Kind = Kind::Row(&[PART_OF_A_VERSION, PART_OF_A_VERSION, PART_OF_A_VERSION]);
+
+    fn to_value(&self) -> Value {
+        Value::Array(
+            [self.major(), self.minor(), self.patch()]
+                .map(|part| Value::Uint(u64::from(part)))
+                .to_vec(),
+        )
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let Some([major, minor, patch]) = value.as_array() else {
+            return Err(Bad::OtherKind { field });
+        };
+        let part = |value: &Value| {
+            u16::try_from(number(value, field)?).map_err(|_| Bad::OverLimit { field })
+        };
+        Ok(ClientVersion::new(part(major)?, part(minor)?, part(patch)?))
+    }
+}
+
+const SMALL_TEXT: u32 = 64;
+
+/// A short text to show, such as the name of a release: printable ASCII. It is never an outcome.
+impl Worth for SmallText {
+    const KIND: Kind = Kind::Text {
+        least: 0,
+        most: SMALL_TEXT,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Text(self.as_str().to_string())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let text = value.as_text().ok_or(Bad::OtherKind { field })?;
+        SmallText::new(text).map_err(|_| Bad::NotAllowed { field })
+    }
+}
+
+/// The names of features, in order and each once. This is the one list where a name that nobody knows is no fault: a newer client asks an
+/// older node, and the node answers with those it has. A field that belongs to a feature is only sent when both sides named the feature.
+impl Worth for Features {
+    const KIND: Kind = Kind::List {
+        least: 0,
+        most: FEATURES_MAX as u32,
+        of: &Kind::Text {
+            least: 1,
+            most: SMALL_TEXT,
+        },
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Array(self.as_slice().iter().map(|name| name.to_value()).collect())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let names = value.as_array().ok_or(Bad::OtherKind { field })?;
+        let names = names
+            .iter()
+            .map(|name| SmallText::from_value(name, field))
+            .collect::<Result<Vec<_>, _>>()?;
+        // `Features` sorts them. A list that was not in order comes out in another spelling, and `Header::decode` refuses it there.
+        Features::new(names).map_err(|_| Bad::NotAllowed { field })
+    }
+}
+
+/// Bytes that this crate only carries. `Debug` shows how many there are.
+macro_rules! carried {
+    ($($(#[$about:meta])* $carried:ident = $most:expr;)+) => {
+        $($(#[$about])*
+        #[derive(Clone, PartialEq, Eq)]
+        pub struct $carried(Vec<u8>);
+
+        impl $carried {
+            pub const MOST: u32 = $most;
+
+            /// Nothing for no bytes at all, or for more than `MOST`.
+            #[must_use]
+            pub fn new(bytes: Vec<u8>) -> Option<$carried> {
+                if bytes.is_empty() || bytes.len() > Self::MOST as usize {
+                    None
+                } else {
+                    Some($carried(bytes))
+                }
+            }
+
+            #[must_use]
+            pub fn as_bytes(&self) -> &[u8] {
+                &self.0
+            }
+        }
+
+        impl fmt::Debug for $carried {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(out, concat!(stringify!($carried), "({} bytes)"), self.0.len())
+            }
+        }
+
+        impl Worth for $carried {
+            const KIND: Kind = Kind::Bytes { least: 1, most: $most };
+
+            fn to_value(&self) -> Value {
+                Value::Bytes(self.0.clone())
+            }
+
+            fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+                let bytes = value.as_bytes().ok_or(Bad::OtherKind { field })?;
+                $carried::new(bytes.to_vec()).ok_or(Bad::OverLimit { field })
+            }
+        })+
+    };
+}
+
+carried! {
+    /// A credential as `azlin_creds::Credential::encode` writes it, with the certificate of the key that signed it.
+    CredentialBytes = CREDENTIAL_MOST;
+    /// The public key with which somebody signs, as `azlin_regbase::SignerPublic::to_bytes` writes it.
+    PublicKey = PUBLIC_KEY_MOST;
+    /// A set of signatures as `azul_crypto::sig::SigSet::to_bytes` writes it.
+    Signatures = SIGNATURES_MOST;
+}
+
+/// A list of `LEAST` to `MOST` values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct List<T, const LEAST: u32, const MOST: u32>(Vec<T>);
+
+impl<T, const LEAST: u32, const MOST: u32> List<T, LEAST, MOST> {
+    /// Nothing for a list that is too short or too long.
+    #[must_use]
+    pub fn new(values: Vec<T>) -> Option<Self> {
+        if values.len() < LEAST as usize || values.len() > MOST as usize {
+            None
+        } else {
+            Some(List(values))
+        }
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[T] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_vec(self) -> Vec<T> {
+        self.0
+    }
+}
+
+impl<T: Worth, const LEAST: u32, const MOST: u32> Worth for List<T, LEAST, MOST> {
+    const KIND: Kind = Kind::List {
+        least: LEAST,
+        most: MOST,
+        of: &T::KIND,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Array(self.0.iter().map(Worth::to_value).collect())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let values = value.as_array().ok_or(Bad::OtherKind { field })?;
+        let values = values
+            .iter()
+            .map(|value| T::from_value(value, field))
+            .collect::<Result<Vec<_>, _>>()?;
+        List::new(values).ok_or(Bad::OverLimit { field })
+    }
+}
+
+words! {
+    /// Why a node cannot say whether something is there.
+    WhyNotKnown {
+        /// The node may not read it.
+        1 Refused,
+        /// It is longer than the node reads.
+        2 TooLong,
+        /// It was read and is damaged.
+        3 Unreadable,
+        /// The disk or the database failed.
+        4 Failed,
+        /// The server that was asked did not answer.
+        5 NoAnswer,
+    }
+}
+
+impl From<Why> for WhyNotKnown {
+    fn from(why: Why) -> WhyNotKnown {
+        match why {
+            Why::Refused => WhyNotKnown::Refused,
+            Why::TooLong { .. } => WhyNotKnown::TooLong,
+            Why::Unreadable => WhyNotKnown::Unreadable,
+            Why::Failed(_) | Why::Ended { .. } => WhyNotKnown::Failed,
+            Why::NoAnswer => WhyNotKnown::NoAnswer,
+        }
+    }
+}
+
+/// What a node says about something that may not be there. The three answers of [`azlin_known::Read`] stay three, and there is a fourth.
+///
+/// Example: a client asks for the lock of a pack. "There is none" lets it delete the pack, "the database cannot be read" does not.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told<T> {
+    Known(T),
+    NotThere,
+    NotKnown(WhyNotKnown),
+    /// It is there, and it is not signed by the one who should have signed it.
+    SignedByAnother,
+}
+
+impl<T> From<Read<T>> for Told<T> {
+    fn from(read: Read<T>) -> Told<T> {
+        match read {
+            Read::Known(value) => Told::Known(value),
+            Read::NotThere => Told::NotThere,
+            Read::NotKnown(why) => Told::NotKnown(why.into()),
+        }
+    }
+}
+
+impl<T: Worth> Worth for Told<T> {
+    const KIND: Kind = Kind::Choice(&[
+        Case {
+            number: 1,
+            name: "Known",
+            parts: &[Part {
+                name: "value",
+                kind: T::KIND,
+            }],
+        },
+        Case {
+            number: 2,
+            name: "NotThere",
+            parts: &[],
+        },
+        Case {
+            number: 3,
+            name: "NotKnown",
+            parts: &[Part {
+                name: "why",
+                kind: WhyNotKnown::KIND,
+            }],
+        },
+        Case {
+            number: 4,
+            name: "SignedByAnother",
+            parts: &[],
+        },
+    ]);
+
+    fn to_value(&self) -> Value {
+        Value::Array(match self {
+            Told::Known(value) => vec![Value::Uint(1), value.to_value()],
+            Told::NotThere => vec![Value::Uint(2)],
+            Told::NotKnown(why) => vec![Value::Uint(3), why.to_value()],
+            Told::SignedByAnother => vec![Value::Uint(4)],
+        })
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let (number, mut parts) = Parts::of(value, field)?;
+        let told = match number {
+            1 => Told::Known(parts.take("value")?),
+            2 => Told::NotThere,
+            3 => Told::NotKnown(parts.take("why")?),
+            4 => Told::SignedByAnother,
+            _ => return Err(Bad::UnknownWord { field }),
+        };
+        parts.end(field)?;
+        Ok(told)
+    }
+}

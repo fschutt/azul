@@ -60,7 +60,7 @@ mod together;
 mod worker;
 
 pub use azlin_doc_sync as doc_sync;
-pub use azlin_space_kit::documents::{Document, Right, Writer};
+pub use azlin_space_kit::documents::{Document, DocumentLinkInfo, Right, Writer};
 pub use files::{Files, Folder};
 pub use frame::View;
-pub use together::{left_copy, LeftCopy, Other, Report, Send, Setup, Together};
+pub use together::{left_copy, LeftCopy, Maker, Other, Report, Send, Setup, Together};

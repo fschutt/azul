@@ -68,7 +68,7 @@ fn a_plan_has_the_thumbprint_of_the_key_and_refuses_a_host_that_is_no_name() {
 }
 
 #[test]
-fn what_a_server_says_about_port_80_is_read_and_each_trouble_is_a_sentence_with_the_command_that_mends_it() {
+fn what_a_server_says_about_port_80_is_read_and_each_trouble_is_a_sentence_with_the_command_that_fixes_it() {
     let said = |https: &str, redirect: &str, port80: &str| format!("AZ-ACME-THUMBPRINT=abc-_\nAZ-ACME-HTTPS={https}\nAZ-ACME-REDIRECT={redirect}\nAZ-ACME-DIRECTORY=ca.test\nAZ-ACME-PORT80={port80}\n");
     let good = Facts::read(&said("on", "80", "ours")).unwrap();
     assert_eq!(good, Facts { https: true, redirect: Some(80), port80: Port80::Ours, thumbprint: "abc-_".to_string() });

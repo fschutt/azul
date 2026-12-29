@@ -13,7 +13,7 @@ use azlin_chain::{
     HeadPin, HeadRefusal, Kept, Moved, PinVerdict, RefusalClass, ResendRange, RestoreRecord,
     RestoreRefusal, RestoreSigner, StrictTrust, VerifiedRestore, MAX_PINNED_CHAINS,
 };
-use azlin_seams::{Hash32, VerifyError};
+use azlin_seams::{Hash48, VerifyError};
 
 mod common;
 use common::{
@@ -627,7 +627,7 @@ fn a_malformed_record_is_refused_before_its_signatures_are_looked_at() {
                     id,
                 },
                 seq: seq(1),
-                hash: Hash32::ZERO,
+                hash: Hash48::ZERO,
             }
         })
         .collect();

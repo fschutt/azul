@@ -208,6 +208,7 @@ azcalendar-azmeet-not-started = AzMeet could not be started ({ $why }), so the m
 azcalendar-azmeet-no-handler = no app on this device opens the link
 azcalendar-join-other-server = This meeting is on { $host }, not on your meeting server. Join there?
 azcalendar-join-open-server = { $host } has no encrypted connection. AzMeet does not join there.
+azcalendar-join-unusable-server = The address of this meeting's server is not valid. AzMeet does not join there.
 
 ## The event window
 

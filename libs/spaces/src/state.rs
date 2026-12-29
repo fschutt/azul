@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use azlin_chain::{Chain, ChainEntry, ChainId, Head};
 use azlin_keys::CommitKind;
 use azlin_seams::{
-    AccountId, ByteCount, ChainSeq, DeviceId, Digest, DigestWriter, Epoch, Hash32, HashVersion,
-    MemberId, RestoreEpoch, SpaceId, Stamp,
+    AccountId, ByteCount, ChainSeq, DeviceId, Epoch, Hash48, Hash48Writer, MemberId, RestoreEpoch,
+    SpaceId, Stamp,
 };
 
 use crate::epochs::EpochRecord;
@@ -55,8 +55,7 @@ pub const MAX_GRANTS: usize = 20_000;
 pub const MAX_CAPABILITIES: usize = 1_000;
 
 /// The hash domain of [`SpaceState::state_hash`]. It signs nothing: it separates this hash from every
-/// other digest of the engine (drift row X-DELTA-W1S16B-13). It names the layout of the fields, so it
-/// is the same for every version of the hash.
+/// other hash of the engine (drift row X-DELTA-W1S16B-13).
 ///
 /// Implements planning/architecture.md section 5.9 (a state replayed from the chain is the state the
 /// node holds) and section 2.5 (a domain string per structure).
@@ -143,8 +142,8 @@ impl Authority {
 pub struct EntryRecord {
     pub(crate) space: SpaceId,
     pub(crate) seq: ChainSeq,
-    pub(crate) prev: Hash32,
-    pub(crate) hash: Hash32,
+    pub(crate) prev: Hash48,
+    pub(crate) hash: Hash48,
     pub(crate) at: Stamp,
     pub(crate) epoch: RestoreEpoch,
     pub(crate) signer: DeviceId,
@@ -160,7 +159,7 @@ impl EntryRecord {
     }
 
     /// The hash of the entry.
-    pub fn hash(&self) -> Hash32 {
+    pub fn hash(&self) -> Hash48 {
         self.hash
     }
 
@@ -194,11 +193,11 @@ impl ChainEntry for EntryRecord {
         self.seq
     }
 
-    fn prev(&self) -> Hash32 {
+    fn prev(&self) -> Hash48 {
         self.prev
     }
 
-    fn hash(&self) -> Hash32 {
+    fn hash(&self) -> Hash48 {
         self.hash
     }
 
@@ -404,31 +403,15 @@ impl SpaceState {
         })
     }
 
-    /// A canonical digest of the whole state (every field, every collection in its order), of the
-    /// current version of the hash: SHA-384, 48 bytes. Two replicas that applied the same entries have
-    /// the same digest; a device that replays the chain gets the digest the node holds. A replica that
-    /// holds a digest of version 1 compares with [`SpaceState::state_digest`] of that version.
+    /// The hash of the whole state: every field, every collection in its order. Two replicas that applied
+    /// the same entries have the same hash; a device that replays the chain gets the hash the node holds.
     ///
     /// Implements planning/architecture.md section 5.9 (a replay of the chain is the state the node
     /// holds; "because the chain authenticates itself, any copy can restore it").
     ///
     /// Caller: the tests `replay_equals_incremental_state_hash`; the node's integrity check (SPACES-APPLY).
-    pub fn state_hash(&self) -> Digest {
-        self.state_digest(HashVersion::CURRENT)
-    }
-
-    /// The digest of the whole state under the hash of `version`. Version 1 is the BLAKE3 hash every
-    /// state hash was until version 2 (SHA-384) came, byte for byte, so a stored or sent version 1
-    /// stays readable and comparable: `state_digest(HashVersion::V1).as_hash32()`. The fields and their
-    /// order are the same in every version; only the hash differs.
-    ///
-    /// Implements planning/architecture.md section 5.9 (a replay of the chain is the state the node
-    /// holds).
-    ///
-    /// Caller: `state_hash`; the node's integrity check against a digest of version 1 (SPACES-APPLY);
-    /// the tests.
-    pub fn state_digest(&self, version: HashVersion) -> Digest {
-        let mut d = StateWriter::new(version);
+    pub fn state_hash(&self) -> Hash48 {
+        let mut d = StateWriter::new();
         d.bytes(self.id.as_bytes());
         d.bytes(self.account.as_bytes());
         match &self.core {
@@ -533,20 +516,17 @@ impl SpaceState {
     }
 }
 
-/// The writer of the state digest: a [`DigestWriter`] of the version under [`STATE_HASH_DOMAIN`],
-/// every field preceded by its length, so no two different states give the same input.
-struct StateWriter(DigestWriter);
+/// The writer of the state hash: a [`Hash48Writer`] under [`STATE_HASH_DOMAIN`], one part for each field.
+/// Each part stands behind its length, so no two different states give the same input.
+struct StateWriter(Hash48Writer);
 
 impl StateWriter {
-    fn new(version: HashVersion) -> StateWriter {
-        StateWriter(DigestWriter::new(version, STATE_HASH_DOMAIN))
+    fn new() -> StateWriter {
+        StateWriter(Hash48Writer::new(STATE_HASH_DOMAIN))
     }
 
-    /// A length-framed byte string.
     fn bytes(&mut self, bytes: &[u8]) {
-        self.0
-            .update(&ByteCount::of_len(bytes.len()).get().to_le_bytes());
-        self.0.update(bytes);
+        self.0.part(bytes);
     }
 
     fn byte(&mut self, byte: u8) {
@@ -616,7 +596,7 @@ impl StateWriter {
         }
     }
 
-    fn finish(self) -> Digest {
+    fn finish(self) -> Hash48 {
         self.0.finish()
     }
 }

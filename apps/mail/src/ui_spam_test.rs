@@ -52,7 +52,7 @@ fn a_list_of_senders_that_cannot_be_used_is_said_and_keeps_the_page_empty() {
     });
     assert_eq!(page.unreadable.as_deref(), Some("not a list of senders"));
     assert!(page.rows.is_empty());
-    // The next look finds the file mended.
+    // The next look finds the file fixed.
     page.found(Looked {
         learned: Ok(Learned::default()),
         rows: Ok(Scanned::default()),

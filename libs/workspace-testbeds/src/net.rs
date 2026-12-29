@@ -84,7 +84,7 @@ impl VirtualNet {
     }
 
     /// Undoes [`VirtualNet::break_host`].
-    pub fn mend_host(&self, host: &str) {
+    pub fn fix_host(&self, host: &str) {
         let host = host.to_ascii_lowercase();
         self.with(|inner| inner.broken.retain(|(h, _)| *h != host));
     }

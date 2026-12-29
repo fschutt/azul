@@ -29,7 +29,7 @@ https-lines | python3 scripts/ci/https_lines_gate.py
 supply-chain-scripts | for t in scripts/supply-chain/*_test.py; do python3 -m unittest "$t" || exit 1; done
 public-tree | python3 scripts/check_public_tree.py --self-test && python3 scripts/check_public_tree.py
 panic-surface | python3 scripts/panic_surface.py
-workspace-test-coverage | bash scripts/workspace_test_coverage.sh
+workspace-test-coverage | python3 -I scripts/ci/test_workspace_test_coverage.py && bash scripts/workspace_test_coverage.sh
 wasm-instant | bash scripts/check_wasm_instant.sh --self-test && STRICT_WASM_CFG=1 bash scripts/check_wasm_instant.sh
 package-includes | python3 scripts/check_package_includes.py
 tools-list | python3 -m unittest discover -s libs/azci-tools -p check_tools_list_signed_test.py && python3 libs/azci-tools/check_tools_list_signed.py --allow-missing-release-rows --key scripts/release_custody/release_public_key_suite3.hex

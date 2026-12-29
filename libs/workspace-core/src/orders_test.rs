@@ -2,7 +2,7 @@
 
 use std::{fs, os::unix::fs::PermissionsExt as _};
 
-use azlin_orders::{answer_line, Act, Ended, Number, OrderSet, Sealed, ServerId, Unsure};
+use azlin_orders::{answer_line, Act, Ended, Number, OrderSet, Release, Sealed, ServerId, Unsure};
 use azul_crypto::{
     rng::OsRng,
     sig::{default_suite, sig_keygen, SigningKeys},
@@ -21,6 +21,7 @@ enum Orders {
 impl OrderSet for Orders {
     const NAME: &'static str = "toy";
     const VERSION: u32 = 1;
+    const RELEASE: Release = Release::read("1.0.0").unwrap();
     type Done = ();
     type No = ();
 

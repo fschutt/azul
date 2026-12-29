@@ -991,7 +991,7 @@ def smoke_file(t, path):
         shutil.copyfile(path, target)
     if "in" in s:  # files for the program of another row: that one runs, with this package beside it
         other = next(o for o in json.load(open(HERE / "tools.json"))["tools"] if o["name"] == s["in"])
-        pin = other if "url" in other else other["source"]  # a package of the registry, or one that we mended: for this test the published one will do
+        pin = other if "url" in other else other["source"]  # a package of the registry, or one that we fixed: for this test the published one will do
         target = download(pin["url"], OUT / "tmp" / f"{other['name']}-{other['version']}.webc", pin["sha256"])
         flags += [*other["smoke"].get("flags", []), "--use", str(path)]
     command = [WASMER, "run", *flags, str(target), *rest]

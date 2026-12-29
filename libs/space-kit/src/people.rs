@@ -40,13 +40,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_seams::{hash32, AccountId, DeviceId, Domain, Hash32, MemberId, SpaceId};
+use azlin_seams::{hash48, AccountId, DeviceId, Domain, Hash48, MemberId, SpaceId};
 use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended},
+    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Fixed, Places, Settles, Side, Step, Two, Unfixed},
     util::{b64, conflict, corrupt, create, denied, hex, now, unb64, unhex, Result, RECORD_LIMIT},
 };
 
@@ -221,7 +221,7 @@ pub(crate) struct SpaceRecord {
     /// The name, sealed under the account's name key.
     pub(crate) name: String,
     /// The hash of the first entry of its chain.
-    pub(crate) first: Hash32,
+    pub(crate) first: Hash48,
 }
 
 /// A time the account was locked down: the entries `[from, to)`, and the one device that went on.
@@ -239,9 +239,9 @@ pub(crate) struct People {
     /// The device that made the account.
     pub(crate) founder: DeviceId,
     pub(crate) next: u64,
-    pub(crate) head: Hash32,
+    pub(crate) head: Hash48,
     /// The hash after each place, as it was checked.
-    hashes: Vec<Hash32>,
+    hashes: Vec<Hash48>,
     /// The places that were passed over, and those whose entry was refused.
     passed: BTreeSet<u64>,
     refused: BTreeSet<u64>,
@@ -257,7 +257,7 @@ pub(crate) struct People {
     /// The place where the drive goes on with another history than this device has read. It adds nothing then.
     fork: Option<Fork>,
     /// What the drive did not take back when this device compared the log with it. It adds nothing then, either.
-    unmended: Option<Unmended>,
+    unfixed: Option<Unfixed>,
     /// The file behind the last entry that made this device compare the whole log with the drive.
     doubted: Option<String>,
     /// Whether this device had copies of the log.
@@ -293,8 +293,8 @@ pub(crate) fn key_of(seq: u64) -> String {
     format!("people/{seq:012}.json")
 }
 
-fn hash_of(body: &[u8]) -> Hash32 {
-    hash32(PEOPLE_HASH, &[body])
+fn hash_of(body: &[u8]) -> Hash48 {
+    hash48(PEOPLE_HASH, &[body])
 }
 
 /// The entry, the bytes that were signed, and what they say. It may be a kind of entry that this program does not know.
@@ -321,7 +321,7 @@ impl Places for People {
         place < self.next && !self.passed.contains(&place) && !self.refused.contains(&place)
     }
 
-    fn hash_after(&self, place: u64) -> Option<Hash32> {
+    fn hash_after(&self, place: u64) -> Option<Hash48> {
         self.head_as_of(place + 1)
     }
 
@@ -342,7 +342,7 @@ impl Places for People {
             self.passed.remove(&self.next);
             self.hashes.pop();
         }
-        self.head = self.hashes.last().copied().unwrap_or(Hash32::ZERO);
+        self.head = self.hashes.last().copied().unwrap_or(Hash48::ZERO);
     }
 }
 
@@ -371,7 +371,7 @@ impl People {
                 return Err(corrupt(&key, "it is not there any more"));
             }
             people = known.replayed()?;
-            people.mend(drive)?;
+            people.fix(drive)?;
             people.refresh(drive)?;
             return Ok(Some(people));
         }
@@ -392,8 +392,8 @@ impl People {
     }
 
     /// `Ok` when the drive has what this device has read, as far as that was compared.
-    pub(crate) fn is_mended(&self) -> Result<()> {
-        places::is_mended(self.unmended.as_ref())
+    pub(crate) fn is_fixed(&self) -> Result<()> {
+        places::is_fixed(self.unfixed.as_ref())
     }
 
     /// Whether one of the places behind the first one is on the drive as this device has read it: then the log is the one that it knows.
@@ -446,24 +446,24 @@ impl People {
         Ok(people)
     }
 
-    /// Compares what this device has read with the drive, and puts back there what is damaged or gone, or takes what the drive has ([`places::mend`]).
-    fn mend(&mut self, drive: &dyn Drive) -> Result<()> {
+    /// Compares what this device has read with the drive, and puts back there what is damaged or gone, or takes what the drive has ([`places::fix`]).
+    fn fix(&mut self, drive: &dyn Drive) -> Result<()> {
         let key = key_of(0);
         let Some(first) = self.kept.get(&key) else { return Ok(()) };
         let start = People { kept: self.kept.clone(), ..People::found(&key, &first)? };
-        let mut unmended = None;
+        let mut unfixed = None;
         if places::place(drive, &key, RECORD_LIMIT)?.as_ref() != Some(&first) {
-            unmended = places::put_back(drive, &key, &first).err().map(|why| Unmended::now(&key, why));
+            unfixed = places::put_back(drive, &key, &first).err().map(|why| Unfixed::now(&key, why));
         }
-        let mended = places::mend("people", (&start, self), drive, &self.kept, &mut People::judge, &People::words)?;
+        let fixed = places::fix("people", (&start, self), drive, &self.kept, &mut People::judge, &People::words)?;
         self.fork = None;
-        match mended {
-            Mended::Whole => {}
-            Mended::Refused(left) => unmended = unmended.or(Some(left)),
-            Mended::Theirs(people) => *self = People { was_known: self.was_known, was_wrong: true, doubted: self.doubted.take(), ..people },
-            Mended::Open(fork) => self.fork = Some(fork),
+        match fixed {
+            Fixed::Whole => {}
+            Fixed::Refused(left) => unfixed = unfixed.or(Some(left)),
+            Fixed::Theirs(people) => *self = People { was_known: self.was_known, was_wrong: true, doubted: self.doubted.take(), ..people },
+            Fixed::Open(fork) => self.fork = Some(fork),
         }
-        self.unmended = unmended;
+        self.unfixed = unfixed;
         Ok(())
     }
 
@@ -534,7 +534,7 @@ impl People {
         let side = |acts: &[Act], own: &People, others: &[Act]| {
             // Nobody can say again that the code is another one, and its owner relies on the one that he has.
             let grade = if own.code_set_since(two.first) { 2 } else { u8::from(own.lost.is_some_and(|lost| lost >= two.first)) };
-            Side { is_there: !acts.is_empty(), said: places::weigh(acts, others), disputed: Settles::Nobody, key: 0, has_first: false, grade, hash: Hash32::ZERO }
+            Side { is_there: !acts.is_empty(), said: places::weigh(acts, others), disputed: Settles::Nobody, key: 0, has_first: false, grade, hash: Hash48::ZERO }
         };
         [side(&my_acts, two.mine, &their_acts), side(&their_acts, two.theirs, &my_acts)]
     }
@@ -592,7 +592,7 @@ impl People {
         let key = key_of(number);
         let (entry, raw, body) = parse_entry(&key, bytes).ok().filter(|(_, _, body)| body.seq == number)?;
         let (by, _) = self.signer(&key, &body.by, &raw, &unb64(&key, &entry.sig).ok()?).ok()?;
-        Some(Loose { by, prev: Hash32::from_bytes(unhex::<32>(&key, &body.prev).ok()?), hash: hash_of(&raw) })
+        Some(Loose { by, prev: Hash48::from_bytes(unhex::<48>(&key, &body.prev).ok()?), hash: hash_of(&raw) })
     }
 
     /// The device that signed `raw`, which may act now, and its member.
@@ -609,10 +609,16 @@ impl People {
             return Err(corrupt(key, "the first entry does not found an account"));
         };
         let device = keys.id()?;
-        if body.v != 1 || body.seq != 0 || !body.prev.is_empty() || body.by != hex(device.as_bytes()) {
-            return Err(corrupt(key, "the first entry is not about its own device"));
+        if body.v != 1 || body.seq != 0 || !body.prev.is_empty() {
+            return Err(corrupt(key, "the first entry is not the beginning of a list"));
         }
         keys.verify(key, PEOPLE_DOMAIN, &raw, &unb64(key, &entry.sig)?)?;
+        // The founder signed another id than his keys have. An older version made the ids with another hash, and nothing in such an account can be checked here.
+        if body.by != hex(device.as_bytes()) {
+            return Err(DriveError::Unsupported(String::from(
+                "an older version of this program made this account, and this version cannot open it. It has changed nothing",
+            )));
+        }
         let head = hash_of(&raw);
         let mut account = [0u8; 16];
         account.copy_from_slice(head.as_bytes().get(..16).unwrap_or(&[0; 16]));
@@ -632,7 +638,7 @@ impl People {
             raised: None,
             behind: None,
             fork: None,
-            unmended: None,
+            unfixed: None,
             doubted: None,
             was_known: false,
             was_wrong: false,
@@ -662,9 +668,9 @@ impl People {
     pub(crate) fn refresh(&mut self, drive: &dyn Drive) -> Result<bool> {
         self.follow_other_windows(drive)?;
         let mut grew = false;
-        if self.unmended.as_ref().is_some_and(Unmended::is_due) {
+        if self.unfixed.as_ref().is_some_and(Unfixed::is_due) {
             let head = self.head;
-            self.mend(drive)?;
+            self.fix(drive)?;
             grew = self.head != head;
         }
         if let Some(fork) = &self.fork {
@@ -680,11 +686,11 @@ impl People {
             }
         }
         grew |= self.read_on(drive)?;
-        // Something does not follow. Perhaps this device has passed over damage that another one has mended since.
+        // Something does not follow. Perhaps this device has passed over damage that another one has fixed since.
         let doubted = self.behind.as_ref().filter(|behind| behind.is_doubted).and_then(|behind| behind.files.first()).map(|(_, bytes)| places::file_hash(bytes));
         if doubted.is_some() && doubted != self.doubted {
             self.doubted = doubted;
-            self.mend(drive)?;
+            self.fix(drive)?;
             if self.was_wrong && self.fork.is_none() {
                 grew |= self.read_on(drive)?;
             }
@@ -739,7 +745,7 @@ impl People {
         if self.held >= ENTRIES_MAX {
             return Err(corrupt(&key, format!("the log has more than {ENTRIES_MAX} entries")));
         }
-        if body.seq != self.next || unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() {
+        if body.seq != self.next || unhex::<48>(&key, &body.prev)? != *self.head.as_bytes() {
             return Err(corrupt(&key, "it does not follow the entry before it"));
         }
         let sig = unb64(&key, &entry.sig)?;
@@ -838,7 +844,7 @@ impl People {
     }
 
     /// The hash of the newest entry when the log had `len` entries.
-    pub(crate) fn head_as_of(&self, len: u64) -> Option<Hash32> {
+    pub(crate) fn head_as_of(&self, len: u64) -> Option<Hash48> {
         self.hashes.get(usize::try_from(len.checked_sub(1)?).ok()?).copied()
     }
 
@@ -1006,7 +1012,7 @@ impl People {
             PeopleOp::Space { space, tag, name, first } => {
                 let id = SpaceId::from_bytes(id16(key, space)?);
                 unhex::<32>(key, tag)?;
-                let record = SpaceRecord { name: name.clone(), first: Hash32::from_bytes(unhex::<32>(key, first)?) };
+                let record = SpaceRecord { name: name.clone(), first: Hash48::from_bytes(unhex::<48>(key, first)?) };
                 if self.tags.contains_key(tag) || self.spaces.contains_key(&id) {
                     return Err(conflict("the space (another device made it just now)"));
                 }
@@ -1112,7 +1118,7 @@ impl People {
                 close(&mut self.invites, |invite| invite.is_over(at));
             }
             PeopleOp::Never { files } => {
-                if files.is_empty() || files.len() > places::LOOKED_AT_MAX || files.iter().any(|file| unhex::<32>(key, file).is_err()) {
+                if files.is_empty() || files.len() > places::LOOKED_AT_MAX || files.iter().any(|file| unhex::<48>(key, file).is_err()) {
                     return Err(corrupt(key, "it names files as nobody does"));
                 }
                 for file in files {
@@ -1288,15 +1294,15 @@ impl People {
     fn append_as(&mut self, drive: &dyn Drive, v: u32, what: &PeopleOp, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<Added> {
         for _ in 0..32 {
             self.refresh(drive)?;
-            if self.fork.is_some() || self.unmended.is_some() || !places::is_whole(self, drive, &self.kept)? {
+            if self.fork.is_some() || self.unfixed.is_some() || !places::is_whole(self, drive, &self.kept)? {
                 let next = self.next;
-                self.mend(drive)?;
+                self.fix(drive)?;
                 if self.next != next {
                     continue;
                 }
             }
             // Behind a hole nobody else would read it.
-            self.is_mended()?;
+            self.is_fixed()?;
             let by = self.devices.get(&keys.id).map_or(MemberId::from_bytes([0; 16]), |device| device.member);
             if let Some(fork) = self.fork.take() {
                 if fork.settles != Settles::Heaviest || !self.members.get(&by).is_some_and(Member::is_owner) {
@@ -1306,8 +1312,8 @@ impl People {
                 }
                 // With what he adds now this history has the word of an owner, and the other one has none.
                 if let Some(left) = places::impose(self, fork.first, drive, &self.kept) {
-                    (self.fork, self.unmended) = (Some(fork), Some(left));
-                    return self.is_mended().map(|()| Added::Done);
+                    (self.fork, self.unfixed) = (Some(fork), Some(left));
+                    return self.is_fixed().map(|()| Added::Done);
                 }
                 self.read_on(drive)?;
             }

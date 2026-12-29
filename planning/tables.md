@@ -214,7 +214,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | Range | Verbs |
 |---|---|
 | 0x00 session | `hello`, `ping`, `map`, `prices`, `refresh`, `watch`, `lockdown`, `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register` |
-| 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `locate` (direct shard reads), `delete`, `cancel` (D30) |
+| 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `locate` (direct shard reads), `delete`, `cancel` (D30), `object_list` |
 | 0x02 space | `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`, `space_rekey`, `log_append`, `log_read`, `retention_set` |
 | 0x03 sharing | `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_add`, `grant_remove`, `request_create`, `request_upload`, `request_revoke`, `inbox_list` |
 | 0x04 team | `team_log_append`, `team_log_get`, `entitlement_put`, `audit_config`, `is_member` |

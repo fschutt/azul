@@ -130,7 +130,7 @@ fn action_required_and_blocked_stop_the_polling() {
 }
 
 #[test]
-fn an_account_that_cannot_buy_is_told_what_to_mend_and_is_charged_nothing() {
+fn an_account_that_cannot_buy_is_told_what_to_fix_and_is_charged_nothing() {
     type Setup = fn(&CloudflareAccount);
     let cases: [(&str, Setup); 4] = [
         ("azworkspace-reg-no-payment", |a| a.registrar.no_payment_method()),

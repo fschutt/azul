@@ -1,6 +1,7 @@
-//! `Hash32` and `hash32`: domain separation, the length frame, strict lowercase hex.
+//! `Hash32` and `hash32`: domain separation, the length frame, strict lowercase hex. (`hash48.rs` has the
+//! hash of public things.)
 //!
-//! Implements planning/architecture.md section 5.9 (hash chains: `prev` is a hash) and section 2.5
+//! Implements planning/architecture.md section 5.9 (the hash of an invite secret) and section 2.5
 //! (a domain string per structure).
 
 use std::collections::BTreeSet;

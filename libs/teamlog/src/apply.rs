@@ -19,7 +19,7 @@
 use azlin_chain::{Admitted as ChainAdmitted, ChainEntry, ChainId};
 use azlin_policy::{apply as apply_patch, next_epoch, PolicyPatch};
 use azlin_seams::{
-    AccountId, ChainSeq, DeviceId, GroupId, Hash32, KeyId, MemberId, MemberKind, RestoreEpoch,
+    AccountId, ChainSeq, DeviceId, GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch,
     Stamp,
 };
 
@@ -51,9 +51,9 @@ pub(crate) struct EntryMeta {
     /// The position the entry claims.
     pub(crate) seq: ChainSeq,
     /// The hash of the entry before it.
-    pub(crate) prev: Hash32,
+    pub(crate) prev: Hash48,
     /// The hash of the entry.
-    pub(crate) hash: Hash32,
+    pub(crate) hash: Hash48,
     /// The restore epoch the entry was written in.
     pub(crate) epoch: RestoreEpoch,
 }
@@ -113,11 +113,11 @@ impl ChainEntry for Link<'_> {
         self.meta.seq
     }
 
-    fn prev(&self) -> Hash32 {
+    fn prev(&self) -> Hash48 {
         self.meta.prev
     }
 
-    fn hash(&self) -> Hash32 {
+    fn hash(&self) -> Hash48 {
         self.meta.hash
     }
 
@@ -184,7 +184,7 @@ impl Admitted {
     }
 
     /// The hash of the entry.
-    pub fn hash(&self) -> Hash32 {
+    pub fn hash(&self) -> Hash48 {
         self.meta.hash
     }
 

@@ -1,7 +1,7 @@
 //! The bytes of a sealed field: `version (1) || nonce (24) || ciphertext || tag (16)` with the
-//! associated data `"azlin-teamlog-sealed-v1" || 0x00 || entry hash || field name`. A field that was
-//! sealed before the AEAD role of azlin-crypto took over opens, and a field sealed now is the bytes the
-//! layout says (planning/architecture.md section 5.9 "`sealed`" and section 5.17).
+//! associated data `"azlin-teamlog-sealed-v1" || 0x00 || entry hash (48) || field name`. A field that
+//! was made by hand after this layout opens, and a field sealed here is the bytes the layout says
+//! (planning/architecture.md section 5.9 "`sealed`" and section 5.17).
 
 use azlin_seams::{Entropy, EntropyError, Secret};
 use azul_crypto::aead::{aead_seal_with_nonce, AeadAlg};
@@ -26,7 +26,7 @@ impl Entropy for Counting {
 fn by_hand(
     key: &[u8; 32],
     nonce: &[u8; 24],
-    entry: &[u8; 32],
+    entry: &[u8; 48],
     field: &str,
     plain: &[u8],
 ) -> Vec<u8> {

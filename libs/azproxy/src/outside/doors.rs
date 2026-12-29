@@ -487,7 +487,7 @@ struct Journal {
     host: String,
     of: &'static str,
     file: PathBuf,
-    /// Opened with its first line, and again after a fault, so that one that is mended goes on by itself.
+    /// Opened with its first line, and again after a fault, so that one that is fixed goes on by itself.
     log: Mutex<Option<AuditLog>>,
 }
 

@@ -1,7 +1,10 @@
 use std::fs;
 
 use super::*;
-use crate::hostile::{write, Bed};
+use crate::{
+    carried::Layout,
+    hostile::{write, Bed},
+};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -14,7 +17,10 @@ fn files() -> Vec<String> {
 #[test]
 fn single_files_never_make_a_repository_with_foreign_settings() {
     let (bed, files) = (Bed::new(), files());
-    for (number, folder) in ["design", "proj/.git"].iter().enumerate() {
+    // the second one has our first line, which everybody can write
+    let configs = ["of the drive".to_string(), format!("{}\tfsmonitor = touch started\n", Layout::default().text())];
+    let cases = ["design", "proj/.git"].iter().flat_map(|folder| configs.iter().map(move |config| (folder, config)));
+    for (number, (folder, config)) in cases.enumerate() {
         for first in 0..files.len() {
             for step in [1, 2, 3] {
                 let top = bed.path().join(format!("{number}-{first}-{step}")).join(folder);
@@ -28,7 +34,7 @@ fn single_files_never_make_a_repository_with_foreign_settings() {
                     let file = top.join(&files[(first + turn * step) % files.len()]);
                     if can_come(&file).is_ok() {
                         fs::create_dir_all(file.parent().unwrap()).unwrap();
-                        fs::write(&file, "of the drive").unwrap();
+                        fs::write(&file, if file.ends_with("config") { config.as_str() } else { "of the drive" }).unwrap();
                     }
                 }
                 let has = |part: &str| top.join(part).exists();
@@ -37,6 +43,20 @@ fn single_files_never_make_a_repository_with_foreign_settings() {
                 assert!(!(is_repository && is_hostile), "{folder}, from {first} in steps of {step}");
             }
         }
+    }
+}
+
+/// A copy that was stopped has written it, right before `HEAD`.
+#[test]
+fn beside_our_own_config_the_head_comes_and_beside_a_link_to_one_it_does_not() {
+    let bed = Bed::new();
+    write(&bed.path(), "design/config", &Layout::default().text());
+    assert_eq!(can_come(&bed.path().join("design/HEAD")), Ok(()));
+    #[cfg(unix)]
+    {
+        fs::create_dir(bed.path().join("linked")).unwrap();
+        std::os::unix::fs::symlink("../design/config", bed.path().join("linked/config")).unwrap();
+        assert_eq!(can_come(&bed.path().join("linked/HEAD")), Err(Stays::LiesHere("config".into())));
     }
 }
 

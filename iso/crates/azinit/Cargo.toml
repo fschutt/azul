@@ -46,6 +46,8 @@ azlin-content = { workspace = true }
 azlin-sync-node = { workspace = true }
 azlin-known = { workspace = true }
 azlin-beneath = { workspace = true }
+# The ids of accounts, spaces and devices.
+azlin-regbase = { workspace = true }
 tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

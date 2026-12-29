@@ -89,7 +89,7 @@ impl<A> Command<A> {
         Self { id: id.into(), label: label.into(), icon, act, held: Held::No, mark: Mark::None }
     }
 
-    /// The command, held for `reason` while `holds`. A reason that is there already stays: the first one is the one to mend.
+    /// The command, held for `reason` while `holds`. A reason that is there already stays: the first one is the one to fix.
     #[must_use]
     pub fn held_while(mut self, holds: bool, reason: &str) -> Self {
         if holds && self.held == Held::No {

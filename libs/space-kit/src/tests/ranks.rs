@@ -181,7 +181,7 @@ fn an_administrator_gives_herself_nothing_past_her_program() {
             // Whoever joins as the owner is one.
             "device of the owner" => PeopleOp::Invite { invite: anna.inner.me.keys.public.clone(), member: his, name: None, until: crate::util::now() + 60, with_keys: false },
             "remove the owner" => PeopleOp::RemoveMember { member: his },
-            _ => PeopleOp::Space { space: "ab".repeat(16), tag: "cd".repeat(32), name: String::new(), first: "ef".repeat(32) },
+            _ => PeopleOp::Space { space: "ab".repeat(16), tag: "cd".repeat(32), name: String::new(), first: "ef".repeat(48) },
         };
         let people = anna.inner.people().unwrap().clone();
         append_at(&ServiceFolder::new(dir.path()), &people, &anna.inner.me.keys, crate::util::now(), op);

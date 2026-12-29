@@ -164,7 +164,7 @@ fn the_limits_and_their_defaults_are_the_plans_limits_table() {
 
 /// 2.5's sentences that name verbs, features and the frame: the features of `hello`, the retry bound, the
 /// verbs whose write is read before it is repeated, the verb that may carry 0-RTT, the two frames, the
-/// flag bits and the key of `crit`.
+/// flag bits and the rule about unknown keys.
 #[test]
 fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     let plan = plan();
@@ -231,11 +231,10 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     assert_eq!((FLAG_IDEMPOTENT, FLAG_ZERO_RTT), (0x0001, 0x0002));
     assert!(
         flat.contains(
-            "Key 0 (`crit`) lists the keys that the receiver must understand, or else refuse the message."
+            "a header with a key that its verb does not have is refused with `bad_request`; nothing is skipped."
         ),
-        "the sentence about crit moved"
+        "the sentence about unknown keys moved"
     );
-    assert_eq!(KEY_CRIT, 0);
 }
 
 /// 2.5: "Signed structures, each with its own domain string": the seven strings of the list, in its order,
