@@ -1,0 +1,137 @@
+//! The hashes that name something: the key of a server, the root key, one state of the map. Each is SHA-384 and has a type of its
+//! own, so the hash of a map is never taken for the name of a server. All are written as 96 hexadecimal digits in lower case, and
+//! nothing else reads: a name has one spelling.
+
+use std::fmt;
+
+use azul_crypto::hash::sha384_parts;
+use serde::{Deserialize, Serialize};
+
+/// The bytes of a name: SHA-384, whole and not cut.
+pub const NAME_BYTES: usize = 48;
+
+/// A text that is no name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{what} is written as 96 hexadecimal digits in lower case")]
+pub struct NotAName {
+    pub what: &'static str,
+}
+
+/// The hash of `data` for one use; no two uses have the same `label`.
+pub(crate) fn digest(label: &str, data: &[u8]) -> [u8; NAME_BYTES] {
+    sha384_parts(&[label.as_bytes(), &[0], data])
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let digit = |nibble: u8| char::from_digit(u32::from(nibble), 16).unwrap_or('0');
+    bytes
+        .iter()
+        .flat_map(|b| [digit(b >> 4), digit(b & 15)])
+        .collect()
+}
+
+fn unhex(text: &str) -> Option<[u8; NAME_BYTES]> {
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    if text.len() != NAME_BYTES * 2 {
+        return None;
+    }
+    let mut out = [0u8; NAME_BYTES];
+    for (to, pair) in out.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+        let [high, low] = pair else { return None };
+        *to = (digit(*high)? << 4) | digit(*low)?;
+    }
+    Some(out)
+}
+
+macro_rules! name {
+    ($(#[$doc:meta])* $name:ident, $what:literal) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name([u8; NAME_BYTES]);
+
+        impl $name {
+            #[must_use]
+            pub const fn from_bytes(bytes: [u8; NAME_BYTES]) -> $name {
+                $name(bytes)
+            }
+
+            #[must_use]
+            pub const fn bytes(&self) -> &[u8; NAME_BYTES] {
+                &self.0
+            }
+
+            /// Reads 96 hexadecimal digits in lower case, the one way it is written.
+            ///
+            /// # Errors
+            /// Any other text.
+            pub fn parse(text: &str) -> Result<$name, NotAName> {
+                unhex(text).map($name).ok_or(NotAName { what: $what })
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                out.write_str(&hex(&self.0))
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(out, concat!(stringify!($name), "({})"), self)
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = NotAName;
+
+            fn try_from(text: String) -> Result<$name, NotAName> {
+                $name::parse(&text)
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(name: $name) -> String {
+                name.to_string()
+            }
+        }
+    };
+}
+
+name!(
+    /// Which key a server proves itself with, on the links between the servers and to an app that dials it: the same 48 bytes as
+    /// `azlin_mesh::Id`.
+    LinkId,
+    "the name of a server's key"
+);
+
+name!(
+    /// Which root key vouches for the map keys. It stands in `node.toml`, in every `azlin://` text and in the map itself.
+    RootId,
+    "the name of a root key"
+);
+
+name!(
+    /// One state of the map: the hash of the text that was signed. The next map names it, so nobody can tell two histories.
+    MapHash,
+    "the hash of a map"
+);
+
+impl MapHash {
+    /// What the first map names, which has none before it.
+    pub const NONE: MapHash = MapHash([0; NAME_BYTES]);
+
+    /// The hash of a signed text.
+    #[must_use]
+    pub fn of(body: &str) -> MapHash {
+        MapHash(digest("azlin-map-1", body.as_bytes()))
+    }
+}
+
+#[cfg(test)]
+#[path = "names_test.rs"]
+mod tests;
