@@ -894,6 +894,14 @@ fi
 exec "$@"
 "#;
 
+/// `rustc` of a box: azci with the loader and the libraries that came with it, all in [`PROGRAMS`]. It is Perl, which each Ubuntu has: cargo hands rustc
+/// variables such as `CARGO_BIN_EXE_git-remote-x`, and a shell drops a name with a hyphen.
+static RUSTC: &str = r#"#!/usr/bin/perl
+my $own = '/usr/local/lib/azci';
+my @loader = -e "$own/loader" ? ("$own/loader", '--library-path', $own) : ();
+exec(@loader, "$own/azci", @ARGV) or die "azci: $!";
+"#;
+
 /// Makes `to` a copy of the open file.
 fn copied(mut from: &fs::File, to: &Path) -> Result<(), String> {
     let mut file = private::create_new(to).map_err(|e| fsio::io_error(to, &e))?;
@@ -908,15 +916,17 @@ fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
     private::make_folder(folder).map_err(|e| fsio::io_error(folder, &e))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let libraries = libraries_in(&fs::read_to_string("/proc/self/maps").unwrap_or_default());
-    let loader = libraries.iter().filter_map(|path| path.file_name()?.to_str()).find(|name| name.starts_with("ld-linux")).map(str::to_string);
     for (from, name) in libraries.iter().filter_map(|path| Some((path.clone(), path.file_name()?.to_owned()))).chain([(exe, "azci".into())]) {
         let (to, from) = (folder.join(&name), own_sources::program_of(&from)?);
         if fs::symlink_metadata(&to).is_err() && own_jail::second_name(&from, &to).is_err() {
             copied(&from, &to)?;
         }
+        #[cfg(unix)]
+        if name.to_string_lossy().starts_with("ld-linux") && fs::symlink_metadata(folder.join("loader")).is_err() {
+            let loader = folder.join("loader");
+            std::os::unix::fs::symlink(&name, &loader).map_err(|e| fsio::io_error(&loader, &e))?;
+        }
     }
-    // in Perl, which each Ubuntu has: cargo hands rustc variables such as `CARGO_BIN_EXE_git-remote-x`, and a shell drops a name with a hyphen
-    let start = loader.map_or(format!("'{PROGRAMS}/azci'"), |loader| format!("'{PROGRAMS}/{loader}', '--library-path', '{PROGRAMS}', '{PROGRAMS}/azci'"));
     if let Some(rustup) = rustup {
         let bin = folder.join("rust");
         private::make_folder(&bin).map_err(|e| fsio::io_error(&bin, &e))?;
@@ -926,7 +936,7 @@ fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
             let _ = std::os::unix::fs::symlink("rustup", bin.join(name));
         }
     }
-    for (name, text) in [("rustc", format!("#!/usr/bin/perl\nexec({start}, @ARGV) or die \"azci: $!\";\n")), ("sudo", SUDO.to_string())] {
+    for (name, text) in [("rustc", RUSTC), ("sudo", SUDO)] {
         let script = folder.join(name);
         fs::write(&script, text).map_err(|e| fsio::io_error(&script, &e))?;
         #[cfg(unix)]

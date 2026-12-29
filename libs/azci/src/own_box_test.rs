@@ -1,5 +1,23 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn the_wrapper_of_rustc_takes_the_loader_when_there_is_one() {
+    let bed = crate::scratch::Scratch::new(std::env::temp_dir().join(format!("azci-wrapper-{}", std::process::id())));
+    fs::create_dir_all(&*bed).unwrap();
+    assert!(RUSTC.contains(&format!("$own = '{PROGRAMS}';")));
+    let say = "#!/bin/sh\nprintf '%s' \"${0##*/}\"\nprintf '<%s>' \"$@\"\n";
+    let wrapper = bed.join("rustc");
+    crate::scratch::write_exe(&wrapper, &RUSTC.replace(PROGRAMS, bed.to_str().unwrap())).unwrap();
+    crate::scratch::write_exe(&bed.join("azci"), say).unwrap();
+    let run = || String::from_utf8(std::process::Command::new(&wrapper).args(["a b", "$(x)"]).output().unwrap().stdout).unwrap();
+    assert_eq!(run(), "azci<a b><$(x)>");
+    crate::scratch::write_exe(&bed.join("ld-linux-x86-64.so.2"), say).unwrap();
+    std::os::unix::fs::symlink("ld-linux-x86-64.so.2", bed.join("loader")).unwrap();
+    let own = bed.display();
+    assert_eq!(run(), format!("loader<--library-path><{own}><{own}/azci><a b><$(x)>"));
+}
+
 #[test]
 fn a_label_of_github_names_the_release_and_the_machine_the_processor() {
     for (machine, word) in [("x86_64", "amd64"), ("aarch64", "arm64")] {
