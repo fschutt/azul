@@ -1,8 +1,10 @@
 //! The program of a site for the tests of the runner (`azrun/src/functions/host_test.rs`): it does what a function may do, and tries what it may not.
 //!
 //! ```text
-//! cargo build --release --target wasm32-wasip1 -p azlin-fn --features https --example hostile
+//! cargo rustc --release --target wasm32-wasip1 -p azlin-fn --features https --example hostile -- -C strip=debuginfo
 //! ```
+//!
+//! `strip`, because the release profile of this repository keeps debug information, and a program of a site has at most 16 MiB.
 
 use std::{
     cell::Cell,
