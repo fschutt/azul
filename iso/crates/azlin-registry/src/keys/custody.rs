@@ -44,6 +44,9 @@ pub const KEY_ROWS_KEPT: usize = 16;
 /// How far the number of a new key may lie above the registry's highest one. After a restore the numbers
 /// go on above what the voters remember; more than this is a mistake and not a restore (one key a day for
 /// eleven years).
+///
+/// Whoever raises the numbers in the signed map (after the loss of all servers) stays well below this: when
+/// they lie further apart than the step, no key can be made any more, because no number falls again.
 pub const EPOCH_STEP_MAX: u32 = 4_096;
 
 /// The end of an identity key's row when the map names none: 31 December 9999. The map decides how long an
@@ -154,15 +157,15 @@ impl KeyRows {
     }
 
     /// What these rows say about the numbers of a kind: the highest one given out, and the lowest one that
-    /// may still sign. That is the active key's number, or one above the last key that signed when none is
-    /// active (its successor is not there yet, and it itself is over).
+    /// may still sign. That is the active key's number, or one above the last key that is over when none is
+    /// active. A key that waits is above both: it was made last.
     pub fn pin_of(&self, kind: KeyKind) -> EpochPin {
         let signs_from = match self.active(kind) {
             Some(row) => row.epoch,
             None => {
                 let last = self
                     .of_kind(kind)
-                    .filter(|row| matches!(row.state, KeyState::Previous | KeyState::Revoked))
+                    .filter(|row| row.state == KeyState::Previous || has_ended(row.state))
                     .map(|row| row.epoch)
                     .max();
                 match last {
@@ -172,6 +175,16 @@ impl KeyRows {
             }
         };
         EpochPin::new(self.latest(kind), signs_from)
+    }
+
+    /// What these rows say about the credentials that still count: the number of the key before the active one
+    /// while there is one, else the lowest number that may still sign.
+    pub fn counts_from(&self) -> KeyEpoch {
+        let kind = KeyKind::Credential;
+        match self.previous(kind) {
+            Some(row) => row.epoch,
+            None => self.pin_of(kind).signs_from(),
+        }
     }
 
     /// The number the next key of a kind gets: one above everything these rows and `seen` (the leader's

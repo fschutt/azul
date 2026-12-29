@@ -678,12 +678,20 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     says why.
   - **The previous key** signs nothing from the change on, and its sealed copies are wiped in the same step. What it
     signed counts until its last credential has ended (12 hours, and 30 seconds for clocks).
-  - **The numbers of these keys never go back.** Each voter keeps two of them outside the registry's database: the
-    highest number ever given out, and the lowest that may still sign. An example: the database is restored from last
-    week's copy, in which a key is active that was revoked since. No voter opens that key, and the next one gets a
-    number above all that were given out. The signed map names both numbers for each group, and they never fall from
-    one map to the next. A server takes them from the map that first names it in `meta_eligible` and raises them with
-    each entry it follows. A voter without them opens no key.
+  - **The numbers of these keys never go back.** Every server with a copy of the registry keeps them outside the
+    registry's database: the highest number ever given out, the lowest that may still sign, and the lowest whose
+    credentials still count. An example: the database is restored from last week's copy, in which a key is active that
+    was revoked since. No voter opens that key, no server lets in what it signed, and the next one gets a number above
+    all that were given out. The signed map names the first two for each group, and they never fall from one map to the
+    next. A server takes them from the map that first names it and raises them with each entry it follows; they are on
+    its disk before the entry counts as applied, and before a snapshot counts as installed. A server without them opens
+    no key and lets nobody in. One that an older map named already does not take them from the map again, because the
+    map's numbers are behind the log's; the operator is told.
+  - **A key is sealed only to a server that the newest map names in `meta_eligible`** and that was not removed. The
+    registry's own list of voters does not decide this, because it goes back with the database.
+  - **After a restore** the leader writes the anchors of the newest map first, then the list of voters, then it makes a
+    new key. While the registry has the anchors of an older map than a server has seen, that server opens no key and
+    makes none: the older map can name an identity key that was dropped because it was stolen.
   - **A certificate alone is not enough.** A node also looks for the key in its copy of the registry: the same number,
     the same key, and in use. A voter that was removed may remember the identity key and certify a key of its own, but it
     cannot write the row.
@@ -1242,7 +1250,7 @@ a tree **datacenter > server > disk**, plus:
   placement function readers and writers use; it changes only with a planned map change);
 - the metadata groups' identity keys (2.4), the payments keys, and the seeds (2.3);
 - `key_numbers`: for each metadata group, for its identity key and for its credential key, the highest number that was given out and the
-  lowest that may still sign. A server that votes keeps them outside the group's database, and one that joins takes them from the map.
+  lowest that may still sign. Every server keeps them outside the group's database, and one that joins takes them from the map.
   Without them a database that was set back to last week would make a key good again that was stolen and replaced since. There is one
   entry for each group, always one for group 0, and in the first map all numbers are 0. No later map has a lower one, and a map
   without the entry of a group is refused;

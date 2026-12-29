@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
 --- a/iso/crates/azlin-registry/src/keys/custody.rs
 +++ b/iso/crates/azlin-registry/src/keys/custody.rs
-@@ -408,10 +408,7 @@
+@@ -421,10 +421,7 @@
          });
      }
      let key = public.id();

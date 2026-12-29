@@ -4,13 +4,13 @@
 diff --git a/iso/crates/azlin-registry/src/keys/standing.rs b/iso/crates/azlin-registry/src/keys/standing.rs
 --- a/iso/crates/azlin-registry/src/keys/standing.rs
 +++ b/iso/crates/azlin-registry/src/keys/standing.rs
-@@ -81,9 +81,6 @@
+@@ -121,9 +121,6 @@
      let Some(row) = page.first().filter(|row| KeyEpochKey::of(row) == wanted) else {
          return Ok(KeyStanding::Unknown);
      };
 -    if row.public.id() != *key {
 -        return Ok(KeyStanding::AnotherKey);
 -    }
-     Ok(match row.state {
-         KeyState::Active | KeyState::Previous if now >= row.not_after => KeyStanding::Ended,
-         KeyState::Active | KeyState::Previous => KeyStanding::Good,
+     let seen = pins.pin(KeyKind::Credential);
+     let still_counts = match row.state {
+         KeyState::Retired => return Ok(KeyStanding::Ended),

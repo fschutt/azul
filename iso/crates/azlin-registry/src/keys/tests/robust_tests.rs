@@ -242,7 +242,17 @@ fn s9f_16_a_store_failure_is_an_error_outside_the_commands_too() {
     });
     let key = world.row(KeyKind::Credential, 1).public.id();
     every_failed_read_is_named(reg, "the standing", store_failed, |view| {
-        credential_key_standing(&view, GROUP, e(1), &key, now)
+        credential_key_standing(&view, &pinned, GROUP, e(1), &key, now)
+    });
+    let mut later = World::founded(&[1, 2, 3]);
+    later.lead(at(23, 0));
+    later.lead(at(30, 0));
+    let (known, first) = (
+        later.pinned(),
+        later.row(KeyKind::Credential, 1).public.id(),
+    );
+    every_failed_read_is_named(&later.reg, "the key before", store_failed, |view| {
+        credential_key_standing(&view, &known, GROUP, e(1), &first, at(30, 0))
     });
     every_failed_read_is_named(reg, "the live key", key_failed, |view| {
         open_live(&view, &holder, GROUP, &pinned)

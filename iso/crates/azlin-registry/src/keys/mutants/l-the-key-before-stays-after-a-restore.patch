@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
 --- a/iso/crates/azlin-registry/src/keys/custody.rs
 +++ b/iso/crates/azlin-registry/src/keys/custody.rs
-@@ -510,7 +510,7 @@
+@@ -523,7 +523,7 @@
      if rows.older_than(seen) {
          let kind = KeyKind::Credential;
          let over = rows.active(kind).filter(|row| !seen.may_sign(row.epoch));

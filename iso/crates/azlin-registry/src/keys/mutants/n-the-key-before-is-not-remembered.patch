@@ -1,0 +1,15 @@
+# row: W1S9F-n-the-key-before-is-not-remembered
+# why: nobody remembers that the key before the active one was revoked
+# killers: azlin-registry:the_key_before_the_active_one_does_not_count_again_once_it_was_revoked
+diff --git a/iso/crates/azlin-registry/src/keys/custody.rs b/iso/crates/azlin-registry/src/keys/custody.rs
+--- a/iso/crates/azlin-registry/src/keys/custody.rs
++++ b/iso/crates/azlin-registry/src/keys/custody.rs
+@@ -183,7 +183,7 @@
+         let kind = KeyKind::Credential;
+         match self.previous(kind) {
+             Some(row) => row.epoch,
+-            None => self.pin_of(kind).signs_from(),
++            None => KeyEpoch::ZERO,
+         }
+     }
+ 

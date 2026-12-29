@@ -9,11 +9,12 @@ use azlin_regbase::KeyFault;
 
 use super::support::*;
 use crate::keys::{
-    key_status, open_identity, open_live, try_waiting_key, HolderError, KeyCmd, KeyError,
-    KeyHolder, KeyOutcome, KeyTrouble, SealLabel,
+    key_status, make_credential_key, open_identity, open_live, reseal_command, try_waiting_key,
+    HolderError, KeyCmd, KeyError, KeyHolder, KeyOutcome, KeyTrouble, SealLabel,
 };
 use crate::rows::{KeyFailure, KeyKind};
 use crate::store::RegistryRead;
+use crate::testkit::SeededEntropy;
 
 /// S9F-12: each voter opens the key with its own copy, and what it opens is the key the row names.
 #[test]
@@ -146,6 +147,41 @@ fn s9f_12_a_silent_holder_does_not_fail_the_key() {
             why: KeyFailure::SealOpenFailed
         }
     );
+}
+
+/// The hostile act: server 3 was removed from the cluster because somebody took it over. The registry is set back
+/// to a copy whose list of voters has server 3 again. The leader makes no new key as long as that list stands:
+/// the holder seals nothing to a server that the newest map does not name, and a key with one copy fewer is no
+/// way out, neither for a new key nor for a further copy of the old one. When the list is right again, the new
+/// key goes to servers 1 and 2 only.
+#[test]
+fn a_key_is_not_sealed_to_a_removed_server() {
+    let mut world = World::founded(&[1, 2, 3]);
+    let copy = world.clone();
+    let now = at(1, 0);
+    world.vault.remove(v(3));
+    world.set_voters(&[1, 2]);
+    world.lead(now);
+    assert_eq!(world.active(), Some(e(2)), "server 3 knew key 1");
+
+    let mut world = restored(&copy, &world);
+    let refused = KeyError::Holder(HolderError::UnknownVoter);
+    let made = world.vault.sealed_to().len();
+    let (holder, pinned) = (world.holder(), world.pinned());
+    let plan = world.plan(now).stage.expect("key 1 is too old");
+    let identity = open_identity(&world.reg, &holder, GROUP, &pinned).unwrap();
+    let mut ent = SeededEntropy::new(12);
+    let new = make_credential_key(&world.reg, &holder, &identity, GROUP, &plan, &mut ent);
+    assert_eq!(new.unwrap_err(), refused);
+    let missing = (KeyKind::Identity, e(1), v(3));
+    let more = reseal_command(&world.reg, &holder, GROUP, missing, &pinned, &mut ent);
+    assert_eq!(more.unwrap_err(), refused);
+
+    world.set_voters(&[1, 2]);
+    world.lead(now);
+    assert_eq!(world.active(), Some(e(3)));
+    let since = &world.vault.sealed_to()[made..];
+    assert!(!since.contains(&v(3)), "{since:?}");
 }
 
 /// The label of a sealed copy, written down by hand: a name, then group, kind, number and voter. A change
