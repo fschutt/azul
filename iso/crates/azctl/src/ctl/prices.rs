@@ -827,6 +827,34 @@ fn stage_of(cap: Option<&Capacity>) -> &'static ladder::StageCost {
     ladder::stage_cost(name).unwrap_or(&ladder::STAGES[0])
 }
 
+/// The number of the next list of a kind (`table`): the first one after the newest good list that no row holds. A row that does not
+/// count holds its number too, for example the price list 3 of somebody who had stolen the map key. The database takes no second 3.
+fn next_number(newest: Option<u64>, table: &str, refused: &[RowRefusal]) -> u64 {
+    let held: BTreeSet<u64> = refused
+        .iter()
+        .filter(|row| row.table == table)
+        .map(|row| row.id)
+        .collect();
+    let first = newest.map_or(1, |n| n.saturating_add(1));
+    (first..=u64::MAX)
+        .find(|number| !held.contains(number))
+        .unwrap_or(u64::MAX)
+}
+
+/// A line for every row between the newest good list and `next` ([`next_number`]): why the number goes up by more than one.
+fn passed_over(newest: Option<u64>, next: u64, table: &str, refused: &[RowRefusal]) -> Vec<String> {
+    refused
+        .iter()
+        .filter(|row| row.table == table && row.id < next && newest.is_none_or(|n| row.id > n))
+        .map(|row| {
+            format!(
+                "{table}:{} does not count ({}), and still holds its number: this one gets {next}. `azctl prices remove-refused {table}:{}` takes the row out",
+                row.id, row.refusal, row.id
+            )
+        })
+        .collect()
+}
+
 /// The plan of draft `name` signed as the next version from `from`: what new customers would pay
 /// against today, the margins, the gate with today's sold quota, the issuer keys of `year` that
 /// are not served yet (`keys`), and warnings.
@@ -835,6 +863,7 @@ pub fn plan_doc(
     name: &str,
     d: &Draft,
     book: &Book,
+    refused: &[RowRefusal],
     cap: Option<&Capacity>,
     sold: &Sold,
     keys: &BTreeSet<String>,
@@ -843,13 +872,20 @@ pub fn plan_doc(
     now: i64,
 ) -> PlanDoc {
     let mut l = d.ladder.clone();
-    let version = book.newest().map_or(1, |n| n.version.saturating_add(1));
+    let newest = book.newest().map(|l| l.version);
+    let version = next_number(newest, ListKind::Ladder.table(), refused);
     l.version = version;
     l.active_from = Some(from);
     let active = book.active(now);
     let mut warnings = vec![
         "a new version prices new customers only: customers of older versions keep their prices until `azctl prices schedule` moves them, with notice".to_string(),
     ];
+    warnings.extend(passed_over(
+        newest,
+        version,
+        ListKind::Ladder.table(),
+        refused,
+    ));
     let mut error = l.validate().err().map(|e| e.to_string());
     if error.is_none() {
         let prev: Vec<Ladder> = book.ladders.clone();
@@ -1270,7 +1306,7 @@ async fn plan_of(
 ) -> anyhow::Result<PlanDoc> {
     let conv = converter(ctl).await?;
     let currencies = currencies_of(currencies, &conv)?;
-    let (b, _) = book(ctl, env).await?;
+    let (b, refused) = book(ctl, env).await?;
     let t = now();
     let from = match from {
         Some(f) => when(f, t)?,
@@ -1281,7 +1317,18 @@ async fn plan_of(
     let sold = sold(ctl).await?;
     let year = this_year();
     let keys = served_keys(ctl, year).await;
-    let p = plan_doc(name, d, &b, cap.as_ref(), &sold, &keys, year, from, t);
+    let p = plan_doc(
+        name,
+        d,
+        &b,
+        &refused,
+        cap.as_ref(),
+        &sold,
+        &keys,
+        year,
+        from,
+        t,
+    );
     Ok(frozen_plan(p, &conv, &currencies))
 }
 
@@ -1489,8 +1536,17 @@ pub(super) async fn insert_signed(
             ],
         ),
     ];
-    ctl.client.execute_many(&stmts).await?;
     let own = kind.name(row.version);
+    ctl.client.execute_many(&stmts).await.map_err(|e| {
+        if e.kind() == Some(azlin_proto::hrana::StmtKind::Unique) {
+            out::err(
+                out::REFUSED,
+                format!("{own} is there already: somebody else signed it a moment ago, or a row that does not count holds the number (`azctl prices show` names it). Run the command again"),
+            )
+        } else {
+            e.into()
+        }
+    })?;
     if let Err(e) = ctl
         .seen
         .change(|seen| seen.signed_list(own.clone(), &row.hash))
@@ -1502,10 +1558,11 @@ pub(super) async fn insert_signed(
 }
 
 /// The change `prices schedule` would sign: the next id, the versions it names, an announcement
-/// not dated back, and the notice a change that costs customers more needs.
+/// not dated back, and the notice a change that costs customers more needs. `refused`: the rows that do not count.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_plan(
     book: &Book,
+    refused: &[RowRefusal],
     from_version: u64,
     to_version: u64,
     tiers: &[String],
@@ -1520,13 +1577,8 @@ pub fn schedule_plan(
             "an announcement is dated now or later: the notice counts from when customers can see it",
         ));
     }
-    let id = book
-        .changes
-        .iter()
-        .map(|c| c.id)
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+    let newest = book.changes.iter().map(|c| c.id).max();
+    let id = next_number(newest, ListKind::Change.table(), refused);
     let c = PriceChange {
         id,
         from_version,
@@ -1561,7 +1613,7 @@ pub async fn schedule(
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     let t = now();
-    let (b, _) = book(ctl, env).await?;
+    let (b, refused) = book(ctl, env).await?;
     let announced = match announce {
         Some(s) => when(s, t)?,
         None => t,
@@ -1569,6 +1621,7 @@ pub async fn schedule(
     let effective = when(effective, t)?;
     let c = schedule_plan(
         &b,
+        &refused,
         from_version,
         to_version,
         tiers,
@@ -1596,6 +1649,13 @@ pub async fn schedule(
     a.warnings.push(
         "customers must get the notice on a durable medium (AzDrive saves it as a document); a recurring payment needs their consent: see iso/docs/PRICES.md".to_string(),
     );
+    let newest = b.changes.iter().map(|c| c.id).max();
+    a.warnings.extend(passed_over(
+        newest,
+        c.id,
+        ListKind::Change.table(),
+        &refused,
+    ));
     a.details = serde_json::to_value(&c)?;
     if dry_run {
         return Ok(a);
@@ -1672,7 +1732,7 @@ pub async fn competitors_apply(
         }
         None => ladder::seed_competitors(),
     };
-    let (tables, _) = competitor_tables(ctl, env).await?;
+    let (tables, refused) = competitor_tables(ctl, env).await?;
     if let Some(top) = tables.first() {
         if top.plans == c.plans {
             return Err(out::err(
@@ -1681,12 +1741,8 @@ pub async fn competitors_apply(
             ));
         }
     }
-    c.version = tables
-        .iter()
-        .map(|t| t.version)
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+    let newest = tables.iter().map(|t| t.version).max();
+    c.version = next_number(newest, ListKind::Competitors.table(), &refused);
     c.validate()
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
     let mut a = Action::new(
@@ -1702,6 +1758,7 @@ pub async fn competitors_apply(
         ),
         "insert them into competitor_tables".to_string(),
     ];
+    a.warnings = passed_over(newest, c.version, ListKind::Competitors.table(), &refused);
     a.details = serde_json::to_value(&c)?;
     if dry_run {
         return Ok(a);
@@ -2113,7 +2170,7 @@ pub fn show_text(d: &ShowDoc) -> String {
         ));
     }
     for r in &d.refused {
-        out.push_str(&format!("REFUSED {} {}: {}\n", r.table, r.id, r.refusal));
+        out.push_str(&format!("REFUSED {}:{}: {}\n", r.table, r.id, r.refusal));
     }
     out.push_str(&format!("{} draft(s): ", d.drafts.len()));
     out.push_str(

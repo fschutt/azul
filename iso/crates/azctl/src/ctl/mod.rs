@@ -155,11 +155,11 @@ mod map_tests;
 #[cfg(test)]
 mod prices_tests;
 #[cfg(test)]
-mod rotate_tests;
-#[cfg(test)]
 mod provider_names_tests;
 #[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod rotate_tests;
 #[cfg(test)]
 mod secret_sinks_tests;
 // what a real sqld does with the tokens azctl mints (AZLIN_SQLD; ARCH31-4a, X-DELTA-ARCH31-1)
@@ -1833,6 +1833,15 @@ pub enum PricesCmd {
     Competitors {
         #[command(subcommand)]
         cmd: CompetitorsCmd,
+    },
+    /// Take rows out of the control database that count for nobody, because their signature is wrong or the map key under it was
+    /// replaced. `prices show` names them. A row that counts stays, and so does one that was signed on this computer.
+    RemoveRefused {
+        /// The rows, such as `price_ladders:3`.
+        #[arg(required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -9061,6 +9070,11 @@ async fn run(
                             )
                         })
                     })?;
+                }
+                PricesCmd::RemoveRefused { names, dry_run } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let a = signed_lists::remove_refused(&ctl, &e, &names, yes, dry_run).await?;
+                    out::emit(&a, done)?;
                 }
                 PricesCmd::Schedule {
                     from_version,

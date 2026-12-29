@@ -8,7 +8,9 @@ use azlin_proto::ladder::{self, LadderParams};
 use azlin_proto::placement::fixture;
 use azlin_proto::prices::{self, Book, Ladder, Sold, SoldTier};
 
+use super::out;
 use super::prices::*;
+use super::signed_lists::remove_refused;
 
 const T0: i64 = 1_791_255_600; // 2026-10-06T03:00:00Z
 const DAY: i64 = 86_400;
@@ -73,6 +75,7 @@ fn the_plan_of_a_draft_names_its_version_its_changes_and_the_keys_new_tiers_need
         "default",
         &draft("default"),
         &b,
+        &[],
         None,
         &Sold::default(),
         &keys,
@@ -147,6 +150,7 @@ fn a_plan_warns_about_tiers_that_lose_money_at_full_fill_and_tiers_that_do_not_f
         "default",
         &draft("default"),
         &b,
+        &[],
         Some(&cap),
         &sold,
         &keys,
@@ -205,10 +209,11 @@ fn a_change_that_costs_customers_more_needs_its_notice() {
         l
     };
     let b = book(&[decided(1, 0), v2]);
-    let short = schedule_plan(&b, 1, 2, &[], T0, T0 + 30 * DAY, "", T0);
+    let short = schedule_plan(&b, &[], 1, 2, &[], T0, T0 + 30 * DAY, "", T0);
     assert!(short.is_err(), "30 days is too short");
     let ok = schedule_plan(
         &b,
+        &[],
         1,
         2,
         &[],
@@ -221,11 +226,11 @@ fn a_change_that_costs_customers_more_needs_its_notice() {
     assert_eq!(ok.id, 1);
     assert_eq!((ok.from_version, ok.to_version), (1, 2));
     assert!(
-        schedule_plan(&b, 1, 9, &[], T0, T0 + 90 * DAY, "", T0).is_err(),
+        schedule_plan(&b, &[], 1, 9, &[], T0, T0 + 90 * DAY, "", T0).is_err(),
         "no version 9"
     );
     assert!(
-        schedule_plan(&b, 1, 2, &[], T0 - DAY, T0 + 90 * DAY, "", T0).is_err(),
+        schedule_plan(&b, &[], 1, 2, &[], T0 - DAY, T0 + 90 * DAY, "", T0).is_err(),
         "an announcement is not dated back"
     );
 }
@@ -249,6 +254,7 @@ fn plan_of_decided() -> PlanDoc {
         "decided",
         &draft("decided"),
         &b,
+        &[],
         None,
         &Sold::default(),
         &keys_all(),
@@ -496,6 +502,78 @@ async fn seeded(ctl: &super::control::Ctl) -> (Draft, String) {
     let d = super::prices::draft(ctl, "decided").await.unwrap();
     let hash = draft_hash(&d);
     (d, hash)
+}
+
+/// Somebody had stolen the map key and left price list 2 in the database. The key is replaced, and nobody takes the list any more, but it
+/// holds the number 2. The operator's next list gets 3, and the plan says why. `prices remove-refused` takes list 2 out. It leaves alone
+/// what counts, what may count for somebody who knows more keys, and what was signed on this computer.
+#[test]
+fn a_list_that_does_not_count_holds_its_number_until_it_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "dev", |ctl| async move {
+        let (_, hash) = seeded(&ctl).await;
+        let cfg = super::config::CtlConfig::default();
+        let (cfg, ctl, hash) = (&cfg, &ctl, hash.as_str());
+        let sell = || {
+            let planned = Some(hash);
+            apply(
+                cfg, ctl, "dev", "decided", None, None, None, true, false, planned,
+            )
+        };
+        let run = |sql: &'static str| async move {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        };
+        let numbers = || async move {
+            let sql = "select version from price_ladders order by version";
+            let rows = ctl.client.query(sql, vec![]).await.unwrap();
+            rows.iter().map(|r| r.i64("version")).collect::<Vec<_>>()
+        };
+        let remove = |name: &'static str, dry_run: bool| async move {
+            remove_refused(ctl, "dev", &[name.to_string()], true, dry_run).await
+        };
+
+        sell().await.expect("list 1");
+        let his = fixture::map_key_of(&fixture::root_of(2), 0, 5);
+        let his = prices::sign_ladder(&his, &decided(2, 0), 0).unwrap();
+        ctl.client
+            .execute(
+                "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(2, ?, ?, 0, ?, 0)",
+                azlin_proto::args![his.body, his.hash, his.sig],
+            )
+            .await
+            .unwrap();
+        let done = sell().await.expect("list 3");
+        assert_eq!(done.result["version"], 3);
+        let said = done.warnings.join(" ");
+        assert!(said.contains("price_ladders:2 does not count"), "{said}");
+
+        run("update price_ladders set sig = 'x' where version = 3").await;
+        for (name, why) in [
+            ("price_ladders:1", "its signature is good"),
+            ("price_ladders:3", "it was signed on this computer"),
+            ("price_ladders:9", "there is no such row"),
+            ("price_ladders", "this names no row"),
+            ("checkouts:2", "this names no row"),
+        ] {
+            let e = remove(name, false).await.expect_err(name);
+            assert_eq!(out::kind_of(&e), out::REFUSED, "{name}: {e:#}");
+            assert!(format!("{e:#}").contains(why), "{name}: {e:#}");
+        }
+        run("update price_ladders set key_gen = 7 where version = 2").await;
+        let e = remove("price_ladders:2", false).await.expect_err("key 7");
+        assert!(format!("{e:#}").contains("map key 7"), "{e:#}");
+        run("update price_ladders set key_gen = 0 where version = 2").await;
+
+        let plan = remove("price_ladders:2", true).await.expect("a plan");
+        assert!(plan.text().contains("price_ladders:2"), "{}", plan.text());
+        assert_eq!(numbers().await, [1, 2, 3], "a plan removes nothing");
+        let done = remove("price_ladders:2", false).await.expect("removed");
+        assert_eq!(
+            done.result["removed"],
+            serde_json::json!(["price_ladders:2"])
+        );
+        assert_eq!(numbers().await, [1, 3]);
+    });
 }
 
 /// REVIEW28 C6-TS3: the positive path of `prices apply`, which the refusal test never ran: the
