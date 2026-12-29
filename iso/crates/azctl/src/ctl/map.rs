@@ -1653,18 +1653,38 @@ pub fn newest_kept(env: &str, cluster: &str) -> anyhow::Result<Option<u64>> {
     Ok(newest)
 }
 
-/// The copies on this computer that lead from epoch `have` to `theirs`, oldest first; else the numbers
-/// of the epochs that are missing. `copy` gives a copy whose signature holds, with its map.
+/// The most epochs that are looked for on this computer at once. An operator signs a few in a week, and the
+/// number to reach comes from a heartbeat, which nobody signs: a server that says 9,000,000,000,000,000,000
+/// would keep this computer busy for years.
+const LOST_AT_MOST: u64 = 1_000;
+
+/// Why the copies of this computer do not lead back to the epoch that is held elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoWayBack {
+    /// It has no good copy of these epochs, lowest first.
+    Missing(Vec<u64>),
+    /// More epochs than an operator signs lie between the two ([`LOST_AT_MOST`]).
+    TooFar,
+}
+
+/// The copies on this computer that lead from epoch `have` to `theirs`, oldest first. `copy` gives a copy
+/// whose signature holds, with its map.
 ///
 /// Each one must be the one that the next names as the one before it, and the newest must be the one
 /// this computer remembers (`held`). A publish that lost a race left a copy of a map that no server
 /// has, and that one would split the cluster's history.
+///
+/// # Errors
+/// Copies are missing, or the two epochs are too far apart to be looked for.
 pub fn way_back(
     have: u64,
     theirs: u64,
     held: Option<&MapMemory>,
     copy: impl Fn(u64) -> Option<(MapRow, ClusterMap)>,
-) -> Result<Vec<MapRow>, Vec<u64>> {
+) -> Result<Vec<MapRow>, NoWayBack> {
+    if theirs.saturating_sub(have) > LOST_AT_MOST {
+        return Err(NoWayBack::TooFar);
+    }
     let mut wanted = held.filter(|h| h.epoch == theirs).map(|h| h.hash);
     let mut rows = Vec::new();
     let mut missing = Vec::new();
@@ -1688,30 +1708,45 @@ pub fn way_back(
     if missing.is_empty() {
         Ok(rows)
     } else {
-        Err(missing)
+        Err(NoWayBack::Missing(missing))
     }
 }
 
+/// Who holds a newer epoch than the control database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+    /// This computer, in a copy or in its memory.
+    ThisComputer,
+    /// The server with this number, as its heartbeat says.
+    Server(i64),
+}
+
+/// An epoch, and who holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldEpoch {
+    pub epoch: u64,
+    pub by: Holder,
+}
+
 /// The newest map epoch a live server reports holding (its heartbeat's `map_epoch`, fresh within
-/// [`SETTLED_FRESH`] by the control database's clock): among `servers` when given, else every
-/// node's. None when none does.
-pub async fn servers_epoch(ctl: &Ctl, servers: Option<&[i64]>) -> anyhow::Result<Option<u64>> {
+/// [`SETTLED_FRESH`] by the control database's clock), among `servers`. None when none does.
+pub async fn servers_epoch(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Option<HeldEpoch>> {
     let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     Ok(rows
         .iter()
-        .filter(|r| {
-            servers.is_none_or(|ids| {
-                r.get("node_id")
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .is_some_and(|id| ids.contains(&id))
+        .filter(|r| heard_recently(r, SETTLED_FRESH))
+        .filter_map(|r| {
+            let server = r.get("node_id")?.parse::<i64>().ok()?;
+            let epoch = r.get("map_epoch")?.parse::<u64>().ok()?;
+            servers.contains(&server).then_some(HeldEpoch {
+                epoch,
+                by: Holder::Server(server),
             })
         })
-        .filter(|r| heard_recently(r, SETTLED_FRESH))
-        .filter_map(|r| r.get("map_epoch").and_then(|v| v.parse::<u64>().ok()))
-        .max())
+        .max_by_key(|held| held.epoch))
 }
 
-/// The servers hold epochs of `cluster` up to `theirs` that the database lacks (it holds `have`):
+/// The servers hold epochs of `cluster` up to `newer` that the database lacks (it holds `have`):
 /// it was restored from an export made before they were applied. A new epoch on `have` would fork
 /// from what the servers hold, and they refuse a fork. The epochs this computer kept are published
 /// again, oldest first, each verified with the map key's trust, when it kept every one; else
@@ -1721,8 +1756,9 @@ async fn servers_ahead(
     env: &str,
     cluster: &str,
     have: u64,
-    theirs: u64,
+    newer: HeldEpoch,
 ) -> anyhow::Error {
+    let theirs = newer.epoch;
     let trust = match own_trust(ctl, env).await {
         Ok(t) => t,
         Err(e) => return e,
@@ -1739,13 +1775,25 @@ async fn servers_ahead(
     };
     let kept = match way_back(have, theirs, held.as_ref(), copy) {
         Ok(kept) => kept,
-        Err(missing) => {
+        Err(NoWayBack::TooFar) => {
             return out::err(
                 out::REFUSED,
                 format!(
-                    "the servers hold map epoch {theirs} (or this computer has seen it), the control database only {have}: rows were deleted from it, or it was restored from an export made before epochs {}..={theirs} were applied, and a new epoch on {have} would fork from the servers' (they refuse it). This computer has not kept epochs {missing:?} ({}): run `azctl map apply` on the computer that applied them (it keeps them there), or restore an export made after epoch {theirs} was applied; the servers serve on with epoch {theirs} meanwhile",
+                    "{} map epoch {theirs}, the control database only {have}: no operator signs that many epochs. {}",
+                    holds(newer.by),
+                    not_true(newer.by)
+                ),
+            )
+        }
+        Err(NoWayBack::Missing(missing)) => {
+            return out::err(
+                out::REFUSED,
+                format!(
+                    "{} map epoch {theirs}, the control database only {have}: rows were deleted from it, or it was restored from an export made before epochs {}..={theirs} were applied, and a new epoch on {have} would fork from the servers' (they refuse it). This computer has not kept epochs {missing:?} ({}): run `azctl map apply` on the computer that applied them (it keeps them there), or restore an export made after epoch {theirs} was applied; the servers serve on with epoch {theirs} meanwhile. {}",
+                    holds(newer.by),
                     have + 1,
-                    records_dir(env).display()
+                    records_dir(env).display(),
+                    not_true(newer.by)
                 ),
             )
         }
@@ -1762,6 +1810,24 @@ async fn servers_ahead(
             have + 1
         ),
     )
+}
+
+fn holds(by: Holder) -> String {
+    match by {
+        Holder::ThisComputer => "this computer has seen".to_string(),
+        Holder::Server(id) => format!("server {id} says that it holds"),
+    }
+}
+
+/// What to do when the holder is wrong. A heartbeat is not signed, so one server that somebody else runs
+/// could hold up every change of the map, its own removal too.
+fn not_true(by: Holder) -> String {
+    match by {
+        Holder::ThisComputer => "Restore a newer export of the control database".to_string(),
+        Holder::Server(id) => format!(
+            "If that is not true, remove the server: `azctl server remove {id} --force`, then `azctl map apply`. A server that the draft removes is not asked"
+        ),
+    }
 }
 
 /// `--dev-skip-burnin` is for the dev environment's process-mode disks only: refused for any
@@ -1817,19 +1883,27 @@ pub async fn apply(
         Published::NoMap => None,
         Published::Map(both) => Some(both.1),
         Published::Lost { have, seen } => {
-            return Err(servers_ahead(ctl, env, cluster, have, seen).await)
+            let newer = HeldEpoch {
+                epoch: seen,
+                by: Holder::ThisComputer,
+            };
+            return Err(servers_ahead(ctl, env, cluster, have, newer).await);
         }
     };
     let mut d = draft_on(ctl, env, cluster, published.as_ref()).await?;
     let fingerprint = draft_hash(&d);
     same_as_planned(planned, &fingerprint, "the draft")?;
     let have = published.as_ref().map(|m| m.epoch).unwrap_or(0);
-    let servers: Option<Vec<i64>> = published
-        .as_ref()
-        .map(|m| m.servers.iter().map(|s| i64::from(s.id)).collect());
-    let held = servers_epoch(ctl, servers.as_deref()).await?;
-    if let Some(theirs) = held.max(newest_kept(env, cluster)?).filter(|t| *t > have) {
-        return Err(servers_ahead(ctl, env, cluster, have, theirs).await);
+    // the servers that the draft keeps: one that says what is not true can be removed
+    let servers: Vec<i64> = d.map.members().map(|s| i64::from(s.id)).collect();
+    let kept = newest_kept(env, cluster)?.map(|epoch| HeldEpoch {
+        epoch,
+        by: Holder::ThisComputer,
+    });
+    let held = servers_epoch(ctl, &servers).await?;
+    let newest = held.into_iter().chain(kept).max_by_key(|held| held.epoch);
+    if let Some(newer) = newest.filter(|held| held.epoch > have) {
+        return Err(servers_ahead(ctl, env, cluster, have, newer).await);
     }
     if d.base_epoch != published.as_ref().map(|m| m.epoch).unwrap_or(0) {
         return Err(out::err(

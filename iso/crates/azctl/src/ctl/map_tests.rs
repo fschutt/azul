@@ -1077,20 +1077,60 @@ fn the_epochs_a_restored_database_lacks_are_named_until_every_one_is_kept() {
         })
         .map(|rows| rows.iter().map(|r| r.epoch).collect::<Vec<u64>>())
     };
+    let missing = |epochs: &[u64]| Err(map::NoWayBack::Missing(epochs.to_vec()));
     let [e1, e5, e6, e7] = [&ours[0], &ours[4], &ours[5], &ours[6]];
     assert_eq!(back(4, 7, None, &[e5, e6, e7]), Ok(vec![5, 6, 7]));
-    assert_eq!(back(4, 7, None, &[e5, e7]), Err(vec![6]));
-    assert_eq!(back(4, 7, None, &[]), Err(vec![5, 6, 7]));
+    assert_eq!(back(4, 7, None, &[e5, e7]), missing(&[6]));
+    assert_eq!(back(4, 7, None, &[]), missing(&[5, 6, 7]));
     assert_eq!(back(7, 7, None, &[]), Ok(vec![]), "not behind");
     assert_eq!(back(0, 1, None, &[e1]), Ok(vec![1]));
     // a copy of a map that lost a race, which no server has: it is not the one that epoch 7 names
-    assert_eq!(back(4, 7, None, &[e5, &fork[5], e7]), Err(vec![6]));
+    assert_eq!(back(4, 7, None, &[e5, &fork[5], e7]), missing(&[6]));
     // nor is it the newest one that this computer has seen
     let held = MapMemory::of(&e7.0, &e7.1);
     assert_eq!(back(4, 7, Some(&held), &[e5, e6, e7]), Ok(vec![5, 6, 7]));
-    assert_eq!(back(4, 7, Some(&held), &[e5, e6, &fork[6]]), Err(vec![7]));
+    assert_eq!(back(4, 7, Some(&held), &[e5, e6, &fork[6]]), missing(&[7]));
     // a record lives under the environment, one file per cluster and epoch
     assert!(map::records_dir("trial").ends_with("trial/maps"));
+}
+
+/// The hostile act: somebody runs server 8 and lets its heartbeat say that it holds map 9,223,372,036,854,775,807. Nobody signs a
+/// heartbeat. `map apply` answers at once instead of looking for that many maps, it names the server, and a draft that removes it is
+/// not held up by what it says.
+#[test]
+fn a_server_that_says_a_huge_map_number_is_named_and_can_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let key = map::map_key("trial").unwrap();
+        let mut second = first.successor(T0);
+        let dc = second.servers[0].dc;
+        map::put_server(&mut second, fixture::server(8, dc)).unwrap();
+        map::publish(&ctl, &key.sign(&second).unwrap())
+            .await
+            .unwrap();
+        let now = azlin_proto::control::DB_NOW_SQL;
+        ctl.client
+            .execute(
+                &format!("insert into node_status (node_id, received_at, reported_at, map_epoch) values (8, {now}, {now}, ?)"),
+                azlin_proto::args![i64::MAX],
+            )
+            .await
+            .unwrap();
+        let mut draft = Draft::on(&second, T0);
+        draft.map.operator = "Nord".into();
+        map::save_draft("trial", &draft).unwrap();
+        let plan = || map::apply(&ctl, "trial", "eu1", 1, true, true, false, None);
+        let why = format!(
+            "{:#}",
+            plan().await.expect_err("it says more than there is")
+        );
+        assert!(why.contains("server 8 says that it holds"), "{why}");
+        assert!(why.contains("azctl server remove 8 --force"), "{why}");
+
+        map::remove_server(Some(&second), &mut draft.map, 8, true).unwrap();
+        map::save_draft("trial", &draft).unwrap();
+        plan().await.expect("the server that says so is not asked");
+    });
 }
 
 /// A key store in memory whose writes of one name fail while `refuse` names it: the keychain
@@ -1738,11 +1778,20 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
         );
         assert_eq!(map::unsettled(&ctl, &published).await.unwrap(), vec![5]);
         assert_eq!(
-            map::servers_epoch(&ctl, None).await.unwrap(),
+            map::servers_epoch(&ctl, &[1, 2, 3])
+                .await
+                .unwrap()
+                .map(|held| held.epoch),
             Some(5),
             "the dead server's epoch 9 counted"
         );
-        assert_eq!(map::servers_epoch(&ctl, Some(&[1])).await.unwrap(), Some(5));
+        assert_eq!(
+            map::servers_epoch(&ctl, &[1]).await.unwrap(),
+            Some(map::HeldEpoch {
+                epoch: 5,
+                by: map::Holder::Server(1)
+            })
+        );
 
         // every heartbeat 700 s old by the database: nobody vouches for epoch 5
         ctl.client
@@ -1775,7 +1824,8 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
             Some(vec![5]),
             "the apply is held"
         );
-        assert_eq!(map::servers_epoch(&ctl, None).await.unwrap(), None);
+        let nobody = map::servers_epoch(&ctl, &[1, 2, 3]).await.unwrap();
+        assert_eq!(nobody, None);
     });
 }
 
