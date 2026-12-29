@@ -498,7 +498,7 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
         azlin_proto::version(),
         &evidence,
         &Machine::this(),
-        !crate::s3d::dev_build(),
+        !crate::s3d::BUILD.is_dev(),
         azlin_proto::units::UnixSecs::new(crate::util::now()),
     )?;
     let bytes = handover.kernel;

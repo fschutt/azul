@@ -369,7 +369,7 @@ pub async fn set_firewall_from(
     peer: Option<std::net::IpAddr>,
     body: &[u8],
 ) -> Result<serde_json::Value, AdminError> {
-    let ask = firewall_ask(body, Build::of(super::dev_build()))?;
+    let ask = firewall_ask(body, Build::of(node.kind().is_dev()))?;
     if let Some(why) = ask.lock_out_refusal(peer) {
         return Err(AdminError::BadRequest(why));
     }

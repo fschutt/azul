@@ -210,7 +210,7 @@ pub(crate) async fn caught_up_with_leader(node: &Node) -> bool {
 /// Seconds between slot audit passes (node_config `audit_interval_secs`, at least a minute).
 fn audit_interval(node: &Node) -> u64 {
     config_u64(node, "audit_interval_secs")
-        .unwrap_or(super::Intervals::as_built().audit)
+        .unwrap_or(node.intervals().audit)
         .max(60)
 }
 

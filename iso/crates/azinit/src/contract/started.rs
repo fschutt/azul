@@ -138,7 +138,7 @@ impl LogDatabase {
         match self {
             LogDatabase::Own { address, .. } => Some(address.clone()),
             LogDatabase::Shared { control_url, .. } => {
-                crate::s3d::control_url(control_url.as_deref())
+                crate::s3d::control_url(crate::s3d::BUILD, control_url.as_deref())
             }
         }
     }

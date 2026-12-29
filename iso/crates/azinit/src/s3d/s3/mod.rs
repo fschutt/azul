@@ -963,7 +963,7 @@ impl S3 for AzlinS3 {
     ) -> S3Result<S3Response<CreateBucketOutput>> {
         let cx = self.ctx(&req, "CreateBucket")?;
         let r = async {
-            if !auth::test_hooks() || cx.caller.bucket != "*" {
+            if !self.node.control.test_hooks() || cx.caller.bucket != "*" {
                 return Err(errors::plain(S3ErrorCode::NotImplemented, "buckets come from the token server", &cx.rid));
             }
             let st = self.node.control.get();
@@ -999,7 +999,7 @@ impl S3 for AzlinS3 {
     ) -> S3Result<S3Response<DeleteBucketOutput>> {
         let cx = self.ctx(&req, "DeleteBucket")?;
         let r = async {
-            if !auth::test_hooks() || cx.caller.bucket != "*" {
+            if !self.node.control.test_hooks() || cx.caller.bucket != "*" {
                 return Err(errors::plain(
                     S3ErrorCode::NotImplemented,
                     "buckets come from the token server",

@@ -32,6 +32,7 @@ use azlin_proto::rowsig::{self, Sticky};
 use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 
+use super::{BuildKind, BUILD};
 use crate::util::http::ControlClient;
 use crate::util::now;
 use azlin_proto::units::{Secs, UnixSecs};
@@ -176,8 +177,7 @@ pub struct TrustConfig {
     /// The overlap, seconds.
     pub overlap: i64,
     /// Whether a node with neither anchors nor pins may trust the first generation it sees: dev
-    /// builds only ([`crate::s3d::dev_build`]); a release build trusts nothing until it is
-    /// anchored.
+    /// builds only ([`Control::of_kind`]); a release build trusts nothing until it is anchored.
     pub allow_tofu: bool,
 }
 
@@ -300,6 +300,9 @@ pub struct ImageRow {
 pub struct Control {
     /// This node's id, the key of its own `nodes` row.
     pub node_id: i64,
+    /// What the node runs as ([`Control::of_kind`]). It stands here because the S3 front's checks see
+    /// of the node only this.
+    kind: BuildKind,
     /// The Turso client. None without a control plane (some tests).
     client: Option<ControlClient>,
     /// Where the snapshot is cached (`control-cache.json` in the state home). None: no cache.
@@ -430,6 +433,7 @@ impl Control {
         };
         Control {
             node_id,
+            kind: BUILD,
             client,
             cache_path,
             box_secret,
@@ -557,10 +561,26 @@ impl Control {
         self
     }
 
-    /// Trust on first use as this build allows it: a dev build ([`super::BUILD`]) may, a release
-    /// build never (ARCH27 RF7): what `start` gives every node.
-    pub fn allow_tofu_as_built(self) -> Self {
-        self.allow_tofu(super::dev_build())
+    /// What the node runs as; `start` says it for every node. A dev node may trust on first use and has
+    /// the test hooks ([`Control::test_hooks`]), a release node never (ARCH27 RF7).
+    #[must_use]
+    pub fn of_kind(mut self, kind: BuildKind) -> Self {
+        self.kind = kind;
+        self.allow_tofu(kind.is_dev())
+    }
+
+    /// What the node runs as.
+    #[must_use]
+    pub const fn kind(&self) -> BuildKind {
+        self.kind
+    }
+
+    /// Whether the node has what only the tests use (s3-tests, chaos): the wildcard key, CreateBucket,
+    /// `/admin/fault` and raw compaction. Decided by its kind alone: a release image has none, whatever
+    /// its environment says.
+    #[must_use]
+    pub const fn test_hooks(&self) -> bool {
+        self.kind.is_dev()
     }
 
     /// Whether this node may trust on first use (dev builds only).
@@ -836,7 +856,7 @@ impl Control {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        let hooks = super::s3::auth::test_hooks();
+        let hooks = self.test_hooks();
         let unsigned_bucket = |name: &str| hooks && name.starts_with(TEST_BUCKET_PREFIX);
         let policy = rowsig::Policy {
             now: t,
@@ -2188,29 +2208,29 @@ mod tests {
     }
 
     /// K10 (BuildKind, TESTREVIEW27): the Control `start` builds trusts a token-master root it
-    /// meets first exactly in a dev build; a release node pins nothing and trusts no root it was
-    /// not given.
+    /// meets first exactly in a dev node; a release node pins nothing, trusts no root it was not
+    /// given, and has no test hooks.
     #[test]
     fn k10_a_release_node_never_trusts_a_token_master_on_first_use() {
-        let f = fx();
-        let dir = tempfile::tempdir().unwrap();
-        let pins = dir.path().join(PINS_FILE);
-        let m0 = master(0, 1);
-        let c = control(
-            &f,
-            vec![],
-            Some(pins.clone()),
-            master::DEFAULT_OVERLAP_SECS.to_i64(),
-        )
-        .allow_tofu_as_built();
-        let gens = vec![GenerationRow::root(&m0, f.now - 60)];
-        c.install(snapshot(&f, vec![row(&f, &m0, Some(&m0))], gens));
-        let dev = cfg!(feature = "dev");
-        let trust = c.trust_status();
-        assert_eq!(trust.mode == master::TrustMode::Tofu, dev, "{trust:?}");
-        assert_eq!(pins.exists(), dev, "pinned exactly in a dev build");
-        if dev {
-            assert!(c.get().epoch_secret(f.epoch, f.now).is_some());
+        for (kind, dev) in [(BuildKind::Release, false), (BuildKind::Dev, true)] {
+            let f = fx();
+            let dir = tempfile::tempdir().unwrap();
+            let pins = dir.path().join(PINS_FILE);
+            let m0 = master(0, 1);
+            let c = control(
+                &f,
+                vec![],
+                Some(pins.clone()),
+                master::DEFAULT_OVERLAP_SECS.to_i64(),
+            )
+            .of_kind(kind);
+            let gens = vec![GenerationRow::root(&m0, f.now - 60)];
+            c.install(snapshot(&f, vec![row(&f, &m0, Some(&m0))], gens));
+            let trust = c.trust_status();
+            assert_eq!(trust.mode == master::TrustMode::Tofu, dev, "{trust:?}");
+            assert_eq!(pins.exists(), dev, "pinned exactly in a dev node");
+            assert_eq!(c.get().epoch_secret(f.epoch, f.now).is_some(), dev);
+            assert_eq!(c.test_hooks(), dev);
         }
     }
 

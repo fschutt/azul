@@ -105,7 +105,7 @@ fn a_range_of_an_empty_object_is_not_satisfiable_and_no_range_arithmetic_wraps()
 /// says.
 #[test]
 fn the_front_holds_request_bodies_to_what_one_node_can_afford() {
-    let c = crate::s3d::service_config();
+    let c = crate::s3d::service_config(crate::s3d::BuildKind::Release);
     assert!(c.xml_max_body_size <= 4 << 20, "{}", c.xml_max_body_size);
     assert!(
         c.aws_chunked_stream_max_chunk_size <= 16 << 20,
@@ -120,12 +120,9 @@ fn the_front_holds_request_bodies_to_what_one_node_can_afford() {
     assert!(!c.enable_sig_v2);
     // a dev build widens the skew s3s judges on the system clock (the node's clock decides); a
     // release build keeps the front's own 900 s
-    let skew = if cfg!(feature = "dev") {
-        400 * 86_400
-    } else {
-        900
-    };
-    assert_eq!(c.presigned_url_max_skew_time_secs, skew);
+    assert_eq!(c.presigned_url_max_skew_time_secs, 900);
+    let dev = crate::s3d::service_config(crate::s3d::BuildKind::Dev);
+    assert_eq!(dev.presigned_url_max_skew_time_secs, 400 * 86_400);
     assert_eq!(c.presigned_url_max_expires_secs, 7 * 86_400);
     assert!(
         c.unsigned_amz_header_allowlist.is_empty(),
