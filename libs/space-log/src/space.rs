@@ -1,0 +1,91 @@
+//! What the check has to know of a space.
+
+use azlin_chain::{ChainId, VerifiedRestore};
+use azlin_known::Read;
+use azlin_regbase::SignerPublic;
+use azlin_seams::{Epoch, RestoreEpoch, SpaceId};
+
+use crate::body::{Author, Position};
+use crate::names::UpTo;
+
+/// The space, as far as this device knows it.
+#[derive(Clone, Copy)]
+pub struct Space<'a> {
+    /// Its id.
+    pub id: SpaceId,
+    /// Where its log lies.
+    pub place: Place,
+    /// Who may write there.
+    pub members: &'a dyn Members,
+    /// The announced restores that this device holds, each with the signature that counts. The check looks for those that cover this space.
+    pub restores: &'a [&'a VerifiedRestore],
+}
+
+impl Space<'_> {
+    /// The epoch of the newest announced restore that covers this space; 0 when it was never set back.
+    pub(crate) fn newest_restore(&self) -> RestoreEpoch {
+        self.covering()
+            .map(VerifiedRestore::epoch)
+            .max()
+            .unwrap_or(RestoreEpoch::ZERO)
+    }
+
+    fn covering(&self) -> impl Iterator<Item = &VerifiedRestore> {
+        let chain = ChainId::space(self.id);
+        self.restores
+            .iter()
+            .copied()
+            .filter(move |restore| restore.covers(&chain))
+    }
+}
+
+/// Where the log of a space lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// On a storage that replaces a head only when it is still the expected one ("compare and swap"), as every Azlin server does. Of two
+    /// devices that write at the same time one is first, and each entry has one entry before it.
+    OneAfterTheOther,
+    /// In a place where nobody decides who was first, for example a folder that another program keeps the same on several computers. Two
+    /// entries can follow the same one, and a later entry brings them together.
+    AtTheSameTime,
+}
+
+/// Who may write in the space. The program answers from the signed member list of the space and the signed team log that it has checked
+/// (`azlin_spaces::access`), and not from anything that came with the entry.
+pub trait Members: Sync {
+    /// Whether this author may write, looked up at this position of the two lists: the member had a right to write there, the device was a
+    /// device of that member, and the key was the key of that device.
+    ///
+    /// - [`Writer::May`] and [`Writer::MayNot`] are for an author that the lists know.
+    /// - [`Read::NotThere`]: the lists do not know this member, device or key.
+    /// - [`Read::NotKnown`]: this device cannot say it now, for example because it has not read the lists as far as `at`.
+    fn writer(&self, author: &Author, at: &Position) -> Read<Writer>;
+
+    /// Every new key of the space so far (`space_rekey`), in the order of the member list. An empty list says that there was none.
+    fn key_changes(&self) -> Read<&[KeyChange]>;
+}
+
+/// Whether an author may write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Writer {
+    /// Yes, and this is the key of the device.
+    May(SignerPublic),
+    /// No: it could only read, its right had ended, or the device was taken out.
+    MayNot,
+}
+
+/// A new key of the space. Somebody who left still has the old one, so what is sealed with the old key says nothing about who may write.
+///
+/// After a removal a manager makes the new key and names an entry of the log with it. An entry after that one counts only when its author
+/// still had the right to write at the position of the new key, or at a later one that the entry itself names. Example: Bob is taken out
+/// at place 7 of the member list, and the new key at place 8 names entry 100. An entry 101 of Bob that claims "looked up at place 5" is
+/// refused. An entry 101 of Anna, who was still writing with the old key at that moment, counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyChange {
+    /// The number of the new key.
+    pub epoch: Epoch,
+    /// The place of the `space_rekey` in the member list, and the place in the team log that it names.
+    pub at: Position,
+    /// The entry of the log that it names.
+    pub after: UpTo,
+}

@@ -1,6 +1,96 @@
-//! The one client of an Azlin storage server over the protocol azlin/1 (planning/architecture.md 2.5 to 2.7), for the apps and
-//! for azctl.
+//! The client of an Azlin storage.
 //!
-//! Empty so far: the first commit only makes the place, so that the crates that build on it can name it.
+//! An app gives it sealed packs and hears when they are safe; it asks for the newest state of a
+//! space and hears what that means for the work on this device. Everything between the two is done
+//! here: which server is asked, whether it is the right one, what is asked again after a fault, and
+//! where an upload goes on after a crash.
+//!
+//! ```no_run
+//! # use std::sync::Arc;
+//! # use azlin_client::{Account, Client, ClientSettings, HeadStep, History, NotDone, Uploads};
+//! # async fn example<H: History>(
+//! #     settings: ClientSettings,
+//! #     account: Arc<dyn Account>,
+//! #     space: azlin_seams::SpaceId,
+//! #     pack: azlin_content::pack::SealedPack,
+//! #     history: H,
+//! # ) -> Result<(), Box<dyn std::error::Error>> {
+//! let client = Client::start(settings).await?;
+//! client.sign_in(account);
+//! client.store(space, pack).await?;
+//! match client.look(space, None, &history).await? {
+//!     HeadStep::Forward { theirs } => println!("take entry {}", theirs.entry().entry().number.get()),
+//!     HeadStep::Merge { .. } => println!("both have gone on"),
+//!     step => println!("{step:?}"),
+//! }
+//! client.stop().await;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # What holds for every caller
+//!
+//! - **Nothing leaves the device before the server has proved its key**: no name, no credential, no
+//!   question. Somebody else at the same address learns that a device has called.
+//! - **Only sealed things go out.** [`Client::store`] takes a sealed pack, and no call takes bytes.
+//! - **A lost answer is not a second commit.** After a fault the client first finds out what the
+//!   storage has.
+//! - **A head is a hint where to look, never a fact.** The entry behind it is signed, and it is
+//!   checked here. A head without the work of this device in its history is merged and never taken.
+//! - **What this device has accepted, it does not forget.** An older state is refused, also after a
+//!   restart, until a signed notice says that the storage was restored from a copy.
+//! - **All settings come from the caller**, in one value at the start. The crate reads no
+//!   environment and no settings file, and it has no global state.
+//!
+//! # The parts
+//!
+//! | part | what it does |
+//! |---|---|
+//! | `client` | start, stop, and the way of one question |
+//! | `link`, `pool`, `tls` | one connection with its proof, all connections, the encryption |
+//! | `nodes`, `chart` | which servers there are, from the signed map |
+//! | `repeat` | what is asked again, where and when |
+//! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
+//! | `objects` | reading, listing, deleting |
+//! | `heads`, `head`, `entry`, `memory` | the newest state of a space, and what this device knows of it |
+//! | `disk`, `tasks`, `turns` | small files, the tasks of this client, one after the other |
 
 #![forbid(unsafe_code)]
+
+mod account;
+mod chart;
+mod client;
+mod disk;
+mod entry;
+mod fault;
+mod head;
+mod heads;
+mod journal;
+mod link;
+mod memory;
+mod node;
+mod nodes;
+mod objects;
+mod pool;
+mod repeat;
+mod settings;
+mod tasks;
+mod tls;
+mod turns;
+mod uploads;
+
+pub use account::{Account, Holder, Introduction, NoCredential};
+pub use azlin_cluster_map::open::{Anchors, Refused as NoMap};
+pub use client::{Client, NoStart};
+pub use disk::Trouble;
+pub use entry::{BadEntry, Checked, Draft, EntryRef, Field, Members, Root, Wrote};
+pub use fault::{Lost, NoLink, NotDone};
+pub use head::{
+    Base, Gap, HeadStep, History, Moved, NotReady, Ours, Refusal, Survivor, Theirs, Unsure,
+};
+pub use memory::BadHead;
+pub use node::{NodeAt, NodeId};
+pub use objects::{Found, Page, Part};
+pub use settings::{BadLimit, ClientSettings, Limits};
+pub use tls::NoTls;
+pub use uploads::{Resumed, Step, Stored, Uploads};

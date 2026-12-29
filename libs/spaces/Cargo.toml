@@ -14,6 +14,8 @@ publish = false
 azlin-seams = { path = "../seams" }
 azlin-chain = { path = "../chain" }
 azlin-policy = { path = "../policy" }
+# The last entry of the old key, which a change of the key names.
+azlin-space-log = { path = "../space-log" }
 azlin-keys = { path = "../keys", default-features = false }
 azlin-crypto = { path = "../crypto", default-features = false }
 subtle = "2"

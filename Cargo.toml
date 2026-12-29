@@ -63,6 +63,7 @@ members = [
     "libs/cbor", # Strict deterministic CBOR: the one codec of the Azlin engine's wire and signed formats (W1-S14a)
     "libs/wire", # azlin-wire: the fields of every question and answer of the storage protocol azlin/1, once for the server and the client; no socket, builds for wasm32
     "libs/storage-client", # azlin-client: the one client of an Azlin storage server over azlin/1 (the proof of the server, the calls, the journal of an upload, the newest head seen); for the apps and azctl, no libazul
+    "libs/cluster-map", # azlin-cluster-map: the signed map of a storage cluster (servers with their keys and addresses, disks, how many pieces one of them may hold) and why a map is refused; for the servers, azctl, the Workers and the apps, builds for wasm32
     "libs/orders", # azlin-orders: orders to a program on another machine (typed, signed by the owner, for one machine, each once), the claim of a new machine, and the half on the machine with the undo of changes that nobody confirmed
     "libs/root-program", # azlin-root: the one program of Azlin that runs as root on a server, and the types of its orders for the app
     "libs/known", # azlin-known: an answer that can say "not known" (Read<T>), the reading of a file where only "no such file" is empty, and the questions of a script with value and exit code; std only
@@ -87,6 +88,7 @@ members = [
     "libs/enroll", # Azlin enroll: enrollment holds, recovery paths and escrow-opening waits (W1-S17e)
     "libs/escrow", # Azlin escrow: the escrow key as a split seed, sealed shares, wraps and an attested key agent, on azlin-crypto (W1-S17f)
     "libs/idtoken", # Azlin idtoken: strict checking of an identity provider's ID token for the key agent (W1-S17g)
+    "libs/space-log", # azlin-space-log: the log of a space, one signed entry for each time its head moves, and the check that refuses an entry of somebody who may not write there; no file, no clock, builds for wasm32
     "libs/sync-node", # Azlin sync: space heads, compare-and-swap, append logs and the device's head guard (W1-S16a)
     "libs/spaces", # Azlin spaces: space chains, grants and authorized key epochs (W1-S16b)
     "libs/links", # Azlin links: the server side of links: options, bounds, resolving, counters and credentials (W1-S16c1)

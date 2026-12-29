@@ -35,7 +35,7 @@ each with the status a node answers):
 
 Every other bit is reserved: a request that sets one is answered `bad_request`. The 0-RTT flag is allowed
 only on `shard_put` (a shard is named by (pack id, position) and verified by its BLAKE3 hash, so a repeated write is
-harmless).
+harmless). For now a node refuses it there too, because data in 0-RTT goes out before the node has proven who it is.
 
 A frame that is not one is refused, and the status a node answers is part of the contract:
 

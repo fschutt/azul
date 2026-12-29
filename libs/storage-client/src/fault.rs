@@ -1,0 +1,271 @@
+//! Why a question has no answer, one name for each case.
+//!
+//! The difference that counts is whether the node may have done what was asked:
+//!
+//! | what the caller hears | was it done? |
+//! |---|---|
+//! | [`NotDone::NoNode`], [`NotDone::NoMapYet`], [`NotDone::Map`] | no: the question never left this device |
+//! | [`NotDone::Refused`], [`NotDone::NoRightAnyMore`], [`NotDone::Later`] | no: a node said so |
+//! | [`NotDone::Unknown`] | nobody knows: it left, and no answer came |
+//! | [`NotDone::Stopped`], [`NotDone::Disk`] | nobody knows, when it was on its way |
+
+use std::{fmt, io, time::Duration};
+
+use azlin_cluster_map::open::Refused as NoMap;
+use azlin_contract::native::{Status, StatusClass};
+use azlin_mesh::proof::NoProof;
+use azlin_wire::{open::End, refuse::Refusal};
+use noq::{ConnectError, ConnectionError};
+
+use crate::disk::Trouble;
+
+/// Why there is no connection to a node. Nothing of a question, no name and no credential has left
+/// this device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoLink {
+    /// No node is known.
+    NoneKnown,
+    /// Another node answers at the address than the one that was looked for.
+    OtherNode,
+    /// What the other side says about itself proves nothing.
+    NoProof(NoProof),
+    /// Nobody answered in time.
+    Silent,
+    /// The node takes no new connection now.
+    Full,
+    /// The other side speaks something else, or another version of this.
+    OtherVersion,
+    /// The connection ended before the node had said who it is.
+    Ended,
+    /// The node read our `hello` and did not let this device in, for the reason that it gives: the
+    /// credential ran out, for example.
+    Refused(Refusal),
+    /// The node ended the connection with this status before it answered.
+    TurnedAway(Status),
+    /// This device could not say who it is, for example because its key cannot be read.
+    NoCredential,
+    /// The network of this device.
+    Network(io::ErrorKind),
+    /// This address cannot be reached from any socket, for example port 0.
+    BadAddress,
+}
+
+impl fmt::Display for NoLink {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoLink::NoneKnown => out.write_str("no storage server is known"),
+            NoLink::OtherNode => {
+                out.write_str("another server answers at the address of the storage server")
+            }
+            NoLink::NoProof(why) => write!(out, "the server at this address: {why}"),
+            NoLink::Silent => out.write_str("the storage server did not answer in time"),
+            NoLink::Full => out.write_str("the storage server takes no new connection now"),
+            NoLink::OtherVersion => {
+                out.write_str("the server speaks another protocol, or another version of it")
+            }
+            NoLink::Ended => out.write_str("the server ended the connection at once"),
+            NoLink::Refused(why) => refused(why.status(), out),
+            NoLink::TurnedAway(status) => refused(*status, out),
+            NoLink::NoCredential => out.write_str("this device could not say who it is"),
+            NoLink::Network(kind) => write!(out, "the network of this device: {kind}"),
+            NoLink::BadAddress => out.write_str("the address of the storage server cannot be used"),
+        }
+    }
+}
+
+fn refused(status: Status, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+        out,
+        "the storage server did not let this device in: {}",
+        status.name()
+    )
+}
+
+impl std::error::Error for NoLink {}
+
+impl From<ConnectError> for NoLink {
+    fn from(error: ConnectError) -> NoLink {
+        match error {
+            ConnectError::InvalidRemoteAddress(_) => NoLink::BadAddress,
+            ConnectError::EndpointStopping
+            | ConnectError::CidsExhausted
+            | ConnectError::InvalidServerName(_)
+            | ConnectError::NoDefaultClientConfig
+            | ConnectError::UnsupportedVersion => NoLink::Network(io::ErrorKind::Other),
+        }
+    }
+}
+
+impl From<ConnectionError> for NoLink {
+    fn from(error: ConnectionError) -> NoLink {
+        match error {
+            ConnectionError::TimedOut => NoLink::Silent,
+            ConnectionError::VersionMismatch => NoLink::OtherVersion,
+            ConnectionError::ConnectionClosed(close) => {
+                if close.error_code == noq::TransportErrorCode::CONNECTION_REFUSED {
+                    NoLink::Full
+                } else if close.error_code == noq::TransportErrorCode::crypto(NO_PROTOCOL) {
+                    NoLink::OtherVersion
+                } else {
+                    NoLink::Ended
+                }
+            }
+            ConnectionError::ApplicationClosed(close) => match status_of(close.error_code) {
+                Some(status) => NoLink::TurnedAway(status),
+                None => NoLink::Ended,
+            },
+            // Raised on this side, for example when the node picked no protocol.
+            ConnectionError::TransportError(error)
+                if error.code == noq::TransportErrorCode::crypto(NO_PROTOCOL) =>
+            {
+                NoLink::OtherVersion
+            }
+            ConnectionError::TransportError(_)
+            | ConnectionError::Reset
+            | ConnectionError::LocallyClosed
+            | ConnectionError::CidsExhausted => NoLink::Ended,
+        }
+    }
+}
+
+/// The alert of TLS for "we have no protocol in common".
+const NO_PROTOCOL: u8 = 120;
+
+/// The status that a node gave as the code of a close, a reset or a stop. 0 is the ordinary end.
+pub(crate) fn status_of(code: noq::VarInt) -> Option<Status> {
+    match End::from_number(code.into_inner())? {
+        End::Ordinary => None,
+        End::Refused(status) => Some(status),
+    }
+}
+
+/// What became of a question that left this device and got no answer. The node may have done what
+/// was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// No answer in time.
+    Late,
+    /// The connection ended first.
+    Ended,
+    /// The answer began and was cut off.
+    Cut,
+    /// Something came that is no answer to this question.
+    Odd,
+    /// The answer is longer than any answer to this question may be.
+    TooLong,
+    /// The node answered that it cannot say now whether it was done, for example because its group
+    /// chooses a new leader.
+    NotSaid,
+}
+
+impl fmt::Display for Lost {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Lost::Late => "the storage server did not answer in time",
+            Lost::Ended => "the connection ended before the answer came",
+            Lost::Cut => "the answer was cut off",
+            Lost::Odd => "the storage server sent something that is no answer",
+            Lost::TooLong => "the answer of the storage server is too long",
+            Lost::NotSaid => "the storage server cannot say now what became of it",
+        })
+    }
+}
+
+impl std::error::Error for Lost {}
+
+/// Why something was not done, or may not have been done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotDone {
+    /// No node could be reached, for the reason of the last one. Nothing was done.
+    NoNode(NoLink),
+    /// A node refused, and it will refuse the same question again. Nothing was done. The refusal has
+    /// what it said about it: which line of the plan is used up, until when an object is locked.
+    Refused(Refusal),
+    /// This device, or its person, had a right in the space, and it has ended. Nothing is tried
+    /// again, and whatever was not sent stays on the device as it is.
+    NoRightAnyMore,
+    /// The storage cannot do it now. Nothing was done. `after` is the time that it asked for.
+    Later { why: Refusal, after: Duration },
+    /// The question left this device and no answer came, also after every repeat that is allowed.
+    /// It may have been done. The journal and the next look at the head find out.
+    Unknown(Lost),
+    /// A node has sent a map of the storage that this device does not take.
+    /// [`NoMap::NewerThanThisProgram`] is the one that a person can do something about: this program
+    /// needs its update.
+    Map(NoMap),
+    /// No signed map of the storage has come yet, and this cannot be done without one.
+    NoMapYet,
+    /// The client was stopped.
+    Stopped,
+    /// The folder of the client cannot be read or written, so the next step was not taken.
+    Disk(Trouble),
+}
+
+impl NotDone {
+    /// Whether the same question will fail again until a person or a program does something: signs
+    /// in again, makes room, installs an update.
+    #[must_use]
+    pub fn is_final(&self) -> bool {
+        match self {
+            NotDone::NoRightAnyMore => true,
+            NotDone::Refused(why) | NotDone::NoNode(NoLink::Refused(why)) => {
+                why.status().class() == Some(StatusClass::Fatal)
+            }
+            // The node closed the connection before its answer to the `hello` was here. The status
+            // is the same.
+            NotDone::NoNode(NoLink::TurnedAway(status)) => {
+                status.class() == Some(StatusClass::Fatal)
+            }
+            NotDone::Map(why) => match why {
+                NoMap::NewerThanThisProgram { .. }
+                | NoMap::NotSigned
+                | NoMap::OtherCluster { .. }
+                | NoMap::Fork { .. } => true,
+                NoMap::Older { .. } | NoMap::Unreadable { .. } => false,
+            },
+            NotDone::NoNode(_)
+            | NotDone::Later { .. }
+            | NotDone::Unknown(_)
+            | NotDone::NoMapYet
+            | NotDone::Stopped
+            | NotDone::Disk(_) => false,
+        }
+    }
+}
+
+impl fmt::Display for NotDone {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotDone::NoNode(why) => why.fmt(out),
+            NotDone::Refused(why) => {
+                write!(
+                    out,
+                    "the storage server refused it: {}",
+                    why.status().name()
+                )
+            }
+            NotDone::NoRightAnyMore => {
+                out.write_str("this device may not read or write in this space any more")
+            }
+            NotDone::Later { why, after } => write!(
+                out,
+                "the storage server asks to come back in {} s: {}",
+                after.as_secs(),
+                why.status().name()
+            ),
+            NotDone::Unknown(lost) => write!(out, "{lost}; whether it was done is not known"),
+            NotDone::Map(why) => why.fmt(out),
+            NotDone::NoMapYet => out.write_str("the list of the storage servers has not come yet"),
+            NotDone::Stopped => out.write_str("the storage client was stopped"),
+            NotDone::Disk(trouble) => trouble.fmt(out),
+        }
+    }
+}
+
+impl std::error::Error for NotDone {}
+
+impl From<Trouble> for NotDone {
+    fn from(trouble: Trouble) -> NotDone {
+        NotDone::Disk(trouble)
+    }
+}

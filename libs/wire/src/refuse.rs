@@ -3,6 +3,7 @@
 use azlin_content::pack::NotSealed as PackNotSealed;
 use azlin_contract::native::{Status, REQUEST_HEADER_MAX_BYTES};
 use azlin_regbase::ClientVersion;
+use azlin_seams::Epoch;
 
 use crate::{
     bad::{Bad, NotWritten},
@@ -25,6 +26,8 @@ choice! {
         2 Version { version: ObjectVersion },
         /// The question expected a version, and there is no such object.
         3 NoObject,
+        /// The space has another key by now, because a member was removed. This one counts. The device seals its entry with it and tries again.
+        4 KeyEpoch { epoch: Epoch },
     }
 }
 
@@ -67,12 +70,15 @@ header! {
 }
 
 words! {
-    /// What there was too much of.
+    /// What the client waits for.
     WhyWait {
         /// The device has as many uploads open as it may.
         1 Uploads,
-        /// Too many questions in a short time.
+        /// The client asked too many questions in a short time.
         2 Questions,
+        /// The node cannot read or write what it needs now, for example because its group chooses a new leader. Nothing is known about the object,
+        /// in particular not that it is missing. A write may still have happened: whoever asks again learns it.
+        3 Node,
     }
 }
 
@@ -121,6 +127,12 @@ words! {
         5 NotProven,
         /// The credential ran out. A `refresh` helps.
         6 Expired,
+        /// The paid period of the account is over. It can be read, and its owner can still delete.
+        7 Unpaid,
+        /// The account takes no writes for another reason: its operator holds it, its recovery code was used, or it is being closed.
+        8 ReadOnly,
+        /// The device had a right in this space, and it has ended. It tries nothing again, and the files stay on the device.
+        9 Ended,
     }
 }
 
