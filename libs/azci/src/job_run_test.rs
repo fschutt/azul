@@ -1398,56 +1398,16 @@ fn a_native_step_that_a_signal_or_the_limit_ends_says_which() {
 
 const MULTI_LINE_STEPS: &str = include_str!("../testdata/multi-line-steps.yml");
 
-const MULTI_LINE_THEN_ECHO: &str = "jobs:
-  j:
-    runs-on: ubuntu-22.04
-    steps:
-      - name: cut
-        run: |
-          python3 -c 'import sys
-          print(1)'
-      - name: after
-        run: echo after
-";
-
 #[test]
-fn a_step_cut_in_a_guest_halts_the_job_unless_it_may_fail() {
-    let halting = of(MULTI_LINE_THEN_ECHO);
-    let plan = plan_of_first(&halting);
-    let mut exec = Fake::new("multi-halts", Place::Guest, Vec::new());
-    let report = run(&plan, &halting.jobs[0], &[], &mut exec, &Options::default(), &[]);
-    assert_eq!(state_of(&report, "cut"), StepEnd::CouldNotRun);
-    assert_eq!(state_of(&report, "after"), StepEnd::NotReached);
-    assert!(exec.commands.is_empty(), "{:?}", exec.commands);
-    // with continue-on-error the step after it runs
-    let may_fail = MULTI_LINE_THEN_ECHO.replace("      - name: cut\n", "      - name: cut\n        continue-on-error: true\n");
-    let workflow = of(&may_fail);
-    let plan = plan_of_first(&workflow);
-    let mut exec = Fake::new("multi-goes-on", Place::Guest, Vec::new());
-    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
-    assert_eq!(state_of(&report, "cut"), StepEnd::CouldNotRun);
-    assert_eq!(state_of(&report, "after"), StepEnd::Passed);
-    assert_eq!(exec.commands.len(), 1, "{:?}", exec.commands);
-}
-
-#[test]
-fn a_step_with_a_multi_line_argument_stays_unrun_in_a_guest_and_runs_on_a_native_node() {
+fn a_step_with_a_multi_line_argument_runs_in_a_guest_as_on_a_native_node() {
     let workflow = of(MULTI_LINE_STEPS);
-    for (job, program) in [("test_lib_e2e_build", "python3"), ("rubygems", "ruby")] {
+    for job in ["test_lib_e2e_build", "rubygems"] {
         let plan = plan(&workflow, job_of(&workflow, job), Unknown::Skip, Path::new("/there-is-no-such-checkout")).unwrap();
-        let mut guest = Fake::new(&format!("multi-guest-{job}"), Place::Guest, Vec::new());
-        let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut guest, &Options::default(), &[]);
-        let step = &report.steps[0];
-        assert_eq!(step.end, StepEnd::CouldNotRun, "{job}");
-        let begins = format!("a multi-line argument of {program} in step 1 is cut at the first line in the WASM lane: ");
-        assert!(step.reason.starts_with(&begins) && step.reason.contains("heredoc"), "{}", step.reason);
-        assert!(guest.commands.is_empty(), "the guest was started with {:?}", guest.commands);
-        assert_eq!(report.blockers.len(), 1, "{job}");
-        assert_eq!(report.blockers[0].number, 1);
-        let mut native = Fake::new(&format!("multi-native-{job}"), Place::Native, Vec::new());
-        let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut native, &Options::default(), &[]);
-        assert_eq!(report.steps[0].end, StepEnd::Passed, "{job}");
-        assert_eq!(native.commands.len(), 1, "{job}");
+        for place in [Place::Guest, Place::Native] {
+            let mut exec = Fake::new(&format!("multi-{job}"), place, Vec::new());
+            let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut exec, &Options::default(), &[]);
+            assert_eq!((report.steps[0].end, exec.commands.len()), (StepEnd::Passed, 1), "{job}");
+        }
     }
 }
 

@@ -41,6 +41,7 @@ use crate::{
     ci_cache::{self, Memory},
     ci_handover, ci_pages, ci_secrets, own_lane,
     dircache::{Listing, Shelf},
+    door_guest::{Feature, Has},
     end::{self, Basis, Cause, Judged, Left, Part, Silent, Standing, Verdict},
     job::{Code, Status, Store},
     job_run::{self, Act},
@@ -49,6 +50,7 @@ use crate::{
     runner, system,
     plan,
     process_id::{self, Note, Runs},
+    rust_target::Checked,
     standing::KeptFor,
     terminal::plain,
     tool_version::{self, Ours, Program},
@@ -131,6 +133,8 @@ pub struct Entry {
     pub stays: Option<String>,
     /// It deploys the pages of the workflow (`ci_pages.rs`).
     pub pages: Option<ci_pages::Deploy>,
+    /// The targets of its cargo commands, and what the WASM lane makes of each.
+    pub targets: Vec<Checked>,
 }
 
 /// One `actions/cache` step of a job, as planned.
@@ -377,6 +381,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 print: None,
                 secrets: ci_secrets::read_by(job).into_iter().collect(),
                 pages: ci_pages::deploy_of(workflow, job),
+                targets: verdict.map(|verdict| verdict.targets.clone()).unwrap_or_default(),
             }
         })
         .collect()
@@ -867,11 +872,12 @@ pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: 
         let node = if done.node.is_empty() { String::new() } else { format!(" on {}", done.node) };
         let cache = if done.cache.is_empty() { String::new() } else { format!("[{}]", done.cache) };
         let log = done.job.map_or(String::new(), |n| format!("(azci logs {n})"));
+        let targets = entry.targets.iter().filter_map(Checked::text).collect::<Vec<_>>().join("; ");
         let without = if done.without.is_empty() { String::new() } else { format!("passed without: {}", end::told(&done.without)) };
         let parts = match &done.end {
-            Final::Passed => vec![format!("{}{node}", done.job.map_or(String::new(), |n| format!("job {n}"))), done.basis.text(), without, done.note.clone(), cache],
-            Final::Unchanged(since) => vec![format!("unchanged since run {since}{node}"), done.basis.text()],
-            Final::Partly(_) => vec![done.end.reason(), log, done.basis.text(), done.note.clone(), cache],
+            Final::Passed => vec![format!("{}{node}", done.job.map_or(String::new(), |n| format!("job {n}"))), done.basis.text(), without, targets, done.note.clone(), cache],
+            Final::Unchanged(since) => vec![format!("unchanged since run {since}{node}"), done.basis.text(), targets],
+            Final::Partly(_) => vec![done.end.reason(), log, done.basis.text(), targets, done.note.clone(), cache],
             Final::Failed(why) | Final::TimedOut(why) | Final::Lost(why) | Final::Blocked(why) => vec![why.clone(), log, done.note.clone(), cache],
             Final::StoppedAnswering(_) => vec![done.end.reason(), log, done.note.clone(), cache],
             Final::Cancelled => vec![log],
@@ -902,6 +908,7 @@ pub fn summary_json(run: Code, event: &str, entries: &[Entry], done: &[Done], ve
             let mut row = json!({
                 "id": e.id, "key": e.key, "file": e.file.display().to_string(),
                 "seconds": d.seconds, "job": d.job.map(|c| c.to_string()), "node": d.node, "note": d.note, "cache": d.cache,
+                "rust_targets": e.targets.iter().map(Checked::json).collect::<Vec<_>>(),
             });
             d.end.put_into(&mut row, &d.without);
             d.basis.put_into(&mut row);
@@ -1935,6 +1942,16 @@ fn file_in(root: &Path, repo: &Path, file: &Path) -> PathBuf {
     }
 }
 
+/// What a run says about the network of its jobs in WASM; `None` when they have one.
+fn no_door_line(has: &Has) -> Option<String> {
+    match has {
+        Has::Here => None,
+        Has::WithTheRun => Some("the engine is not on this machine yet: a run fetches it".to_string()),
+        Has::No => Some("the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet".to_string()),
+        Has::NotKnown(why) => Some(format!("whether a job in WASM has a network is not known, so it gets none: {why}")),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, at: Option<&RunRef>, run: Option<Code>, dir: &Path, (logs_to, artifacts_to): (Option<&crate::location::Folder>, Option<&crate::location::Folder>)) -> Result<u8, String> {
     let from = check::repo_root().unwrap_or_else(|| root.to_path_buf());
@@ -1979,9 +1996,10 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     check::require_tool_list(&catalogue)?;
     let table = apt::Table::builtin();
     // the door of a job answers for GitHub and reaches what azci.json opens, when the engine of this machine has a way to it
-    let doors = native.is_none() && crate::door_guest::machine_has_one(store, !options.dry);
+    let door = native.is_none().then(|| crate::door_guest::machine_has(store, Feature::Door, !options.dry));
+    let doors = door.as_ref().is_some_and(Has::in_a_run);
     // the engine has a network inside of a job, for its services
-    let loopback = doors && crate::door_guest::machine_has(store, "net-loopback", !options.dry);
+    let loopback = doors && crate::door_guest::machine_has(store, Feature::Loopback, !options.dry).in_a_run();
     let listing = Listing::new(root);
     // a commit that this clone has from a pull request only is one of somebody else, whatever the run calls it
     let foreign = || native.is_none() && own_lane::head_of(root).is_ok_and(|sha| own_lane::own_commit(root, &sha).is_err());
@@ -2014,11 +2032,12 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         own_lane::in_its_box(&repo_of_lane, &opened.rules)?;
     }
     let own_door = native.is_some() && crate::door_guest::native_has_one();
-    if native.is_none() && !doors {
-        eprintln!("AzCI: the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet");
-    } else if native.is_some() && !own_door {
+    if let Some(line) = door.as_ref().and_then(no_door_line) {
+        eprintln!("AzCI: {}", plain(&line));
+    }
+    if native.is_some() && !own_door {
         eprintln!("AzCI: the jobs have no network: azci has no door for native jobs on this machine (a proxy is set in its variables, or the roots that it trusts are not found)");
-    } else if opened.takes_derived() {
+    } else if (doors || own_door) && opened.takes_derived() {
         let read: Vec<PathBuf> = files.iter().map(|file| read_from(root, file, options, word)).collect();
         let derived = crate::azci_derive::of_run(&store.root, root, &read, pull.then_some(at));
         derived.told().for_each(|line| eprintln!("AzCI: {}", plain(line)));
@@ -2083,6 +2102,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 }
                 // the programs are those of this machine
                 entry.tools.clear();
+                entry.targets.clear();
                 entry.stays = Some("a native job runs on the machine that starts the run".to_string());
                 // its place has every file of the commit, whatever its checkout step names, or without one
                 entry.reads = ci_cache::Reads::Whole;

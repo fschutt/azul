@@ -95,26 +95,75 @@ pub fn word(via: &Via) -> (&'static str, &str) {
 
 /// Whether the engine can lead a guest to a door.
 pub fn engine_has_one(engine: &dyn crate::engine::Runtime) -> bool {
-    engine.has("net-via").unwrap_or(false)
+    engine.has(Feature::Door.option()).unwrap_or(false)
 }
 
 /// The same for the network inside of a job.
 pub fn engine_has_loopback(engine: &dyn crate::engine::Runtime) -> bool {
-    engine_has_one(engine) && engine.has("net-loopback").unwrap_or(false)
+    engine_has_one(engine) && engine.has(Feature::Loopback.option()).unwrap_or(false)
 }
 
-/// Whether the jobs of this machine have one. An engine that is not here yet is fetched with `fetch`, and else has none.
-pub fn machine_has_one(store: &Store, fetch: bool) -> bool {
-    machine_has(store, "net-via", fetch)
+/// What the engine does for the network of a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    /// Every connection of a guest leads to the door.
+    Door,
+    /// The guests of one job reach each other.
+    Loopback,
 }
 
-/// The same for any feature of the engine.
-pub fn machine_has(store: &Store, feature: &str, fetch: bool) -> bool {
+impl Feature {
+    /// The option of the engine, without its dashes.
+    fn option(self) -> &'static str {
+        match self {
+            Feature::Door => "net-via",
+            Feature::Loopback => "net-loopback",
+        }
+    }
+
+    /// The patch of the pinned engine that brings it.
+    fn patch(self) -> &'static str {
+        match self {
+            Feature::Door => "net-via.patch",
+            Feature::Loopback => "job-loopback.patch",
+        }
+    }
+}
+
+/// Whether the jobs of this machine have a feature of the engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Has {
+    /// The engine that is here has it.
+    Here,
+    /// No engine is here yet: a run fetches the pinned one, and that has it.
+    WithTheRun,
+    /// The engine that is here, or the one that a run would fetch, does not have it.
+    No,
+    /// The engine did not come, or did not answer.
+    NotKnown(String),
+}
+
+impl Has {
+    /// Whether a job has it once it runs.
+    pub fn in_a_run(&self) -> bool {
+        match self {
+            Has::Here | Has::WithTheRun => true,
+            Has::No | Has::NotKnown(_) => false,
+        }
+    }
+}
+
+/// Whether the jobs of this machine have it. An engine that is not here yet is fetched with `fetch`; without, the pinned one is judged by its patches.
+pub fn machine_has(store: &Store, feature: Feature, fetch: bool) -> Has {
     if !fetch && std::env::var_os("AZCI_WASMER").is_none() && !crate::runtime::has(store) {
-        return false;
+        return if crate::runtime::pins_patch(feature.patch()) { Has::WithTheRun } else { Has::No };
     }
     let engine = crate::runtime::find_wasmer(store).and_then(|wasmer| crate::engine::select_from_env(crate::job::Engine::default(), wasmer, store));
-    engine.is_ok_and(|engine| engine.has(feature).unwrap_or(false))
+    match engine.and_then(|engine| engine.has(feature.option())) {
+        Ok(true) => Has::Here,
+        Ok(false) => Has::No,
+        Err(why) => Has::NotKnown(why),
+    }
 }
 
 /// The secrets of a job and its door.

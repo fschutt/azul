@@ -42,6 +42,19 @@
    "programs": []
   },
   {
+   "id": "bash-argument-of-two-lines",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'echo \"$# ${1//$2/+}\"' x $'a\\nb' $'\\n'",
+   "want": 0,
+   "stdout": "2 a+b\n",
+   "programs": []
+  },
+  {
    "id": "bash-empty-operator",
    "judged": [
     "bash"

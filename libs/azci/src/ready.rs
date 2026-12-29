@@ -411,27 +411,59 @@ pub fn uploads(workflow: &Workflow) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for job in &workflow.jobs {
         let mut scope = Scope::of_in(workflow, job);
-        upload_steps(workflow, &job.key, &job.steps, &mut scope, &mut out);
+        each_upload(workflow, &job.steps, &mut scope, &mut |scope, with| out.push((job.key.clone(), upload_name(scope, with))));
     }
     out.sort();
     out.dedup();
     out
 }
 
-fn upload_steps(workflow: &Workflow, job: &str, steps: &[workflow::Step], scope: &mut Scope, out: &mut Vec<(String, String)>) {
+/// An artifact that a job of the file makes: which one, its name, and its files as the workflow names them.
+pub struct Made {
+    pub maker: String,
+    name: String,
+    files: Vec<String>,
+}
+
+impl Made {
+    /// Whether it is the artifact `name` and holds the program.
+    pub fn holds(&self, name: &str, program: &str) -> bool {
+        let by_name = glob(&self.name, name) || glob(name, &self.name);
+        by_name && self.files.iter().any(|file| file.trim_end_matches(".exe").rsplit('/').next() == Some(program))
+    }
+}
+
+pub fn made(workflow: &Workflow) -> Vec<Made> {
+    let mut out = Vec::new();
+    for maker in &workflow.jobs {
+        let mut scope = Scope::of_in(workflow, maker);
+        each_upload(workflow, &maker.steps, &mut scope, &mut |scope, with| {
+            let files = with.get("path").map(|text| scope.fill(text)).unwrap_or_default();
+            let files = files.lines().map(|line| line.trim().to_string()).filter(|line| !line.is_empty() && !line.starts_with('!')).collect();
+            out.push(Made { maker: maker.key.clone(), name: upload_name(scope, with), files });
+        });
+    }
+    out
+}
+
+fn upload_name(scope: &Scope, with: &BTreeMap<String, String>) -> String {
+    wildcard(&scope.fill(with.get("name").map_or("artifact", String::as_str)))
+}
+
+/// Calls `on` for every upload of an artifact in `steps`, also in those of local actions.
+fn each_upload(workflow: &Workflow, steps: &[workflow::Step], scope: &mut Scope, on: &mut dyn FnMut(&Scope, &BTreeMap<String, String>)) {
     for step in steps {
         if step.condition == Tri::False {
             continue;
         }
         let What::Uses { action, with, .. } = &step.what else { continue };
         if action.contains("upload-artifact") {
-            let name = scope.fill(with.get("name").map_or("artifact", String::as_str));
-            out.push((job.to_string(), wildcard(&name)));
+            on(scope, with);
         } else if let Some(local) = action.starts_with("./").then(|| workflow.action(action)).flatten() {
             if scope.depth() < DEEPEST_ACTION {
                 let inputs = scope.bind(local, with);
                 scope.push(inputs);
-                upload_steps(workflow, job, &local.steps, scope, out);
+                each_upload(workflow, &local.steps, scope, on);
                 scope.pop();
             }
         }
@@ -551,7 +583,7 @@ fn join(set: &BTreeSet<String>) -> String {
 }
 
 /// The keys of the jobs that `job` waits for, through every `needs`.
-fn needs_closure(workflow: &Workflow, key: &str) -> BTreeSet<String> {
+pub fn needs_closure(workflow: &Workflow, key: &str) -> BTreeSet<String> {
     let by_id: BTreeMap<&str, &Job> = workflow.jobs.iter().map(|j| (j.id.as_str(), j)).collect();
     let mut keys = BTreeSet::new();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
