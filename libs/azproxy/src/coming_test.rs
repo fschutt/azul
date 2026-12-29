@@ -2,7 +2,7 @@ use super::*;
 
 /// Waits as a visitor does who sends `bytes` every `pause`, until `total` came or his time is over. Returns whether all of it came, and the time.
 fn sent(read_seconds: u64, bytes: usize, pause: Duration, total: usize) -> (bool, Duration) {
-    let (mut pace, mut here, mut took) = (Pace::new(read_seconds), 0, Duration::ZERO);
+    let (mut pace, mut here, mut took) = (Pace::new(Duration::from_secs(read_seconds)), 0, Duration::ZERO);
     while here < total {
         if pace.left() < pause {
             return (false, took + pace.left());
@@ -29,7 +29,7 @@ fn a_large_body_at_the_slowest_pace_comes_to_its_end_and_a_trickle_does_not() {
     let (whole, took) = sent(10, 7 * 1024, second, 1 << 30);
     assert!(!whole && took < second * 81, "{took:?}");
     // What came fast buys no trickle.
-    let mut pace = Pace::new(10);
+    let mut pace = Pace::new(Duration::from_secs(10));
     pace.came(Duration::ZERO, 100 << 20);
     assert_eq!(pace.left(), second * 10);
 }
