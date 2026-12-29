@@ -88,7 +88,7 @@ struct Upload {
 
 /// What the nodes of a storage share.
 pub struct State {
-    map: Option<(MapEpoch, Vec<u8>)>,
+    pub map: Option<(MapEpoch, Vec<u8>)>,
     pub objects: BTreeMap<(SpaceId, ObjectName), Object>,
     pub heads: BTreeMap<SpaceId, Head>,
     /// The restore that set a space back to a copy. A space that is not here was never set back.

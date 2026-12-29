@@ -12,8 +12,8 @@ use azlin_mesh::{
     proof::{self, NoProof},
     SUITE,
 };
-use azlin_testroom::Room;
 use azul_crypto::{rng::OsRng, sig::sig_keygen};
+use azul_testroom::Room;
 use common::{
     device::settings,
     person::NEW_CREDENTIAL,
@@ -132,7 +132,7 @@ async fn a_node_that_is_not_there_ends_in_an_answer() {
     let settings = ClientSettings {
         nodes: vec![NodeAt {
             id: NodeId::parse(&"07".repeat(48)).unwrap(),
-            address: azlin_testroom::closed_address(),
+            address: azul_testroom::closed_address(),
         }],
         limits: Limits {
             connect: Duration::from_millis(100),
