@@ -356,11 +356,11 @@ impl Machine<'_> {
                     problems.insert(Problem::NoRoomForData { disk: disk.clone() });
                 }
             }
-            match found.disk.starts {
-                Seen::Known(Starts::Perhaps) if !is_one => {
+            match (found.disk.starts, is_one) {
+                (Seen::Known(Starts::Perhaps), false) => {
                     problems.insert(Problem::OtherSystem { disk });
                 }
-                Seen::Known(Starts::Perhaps | Starts::Nothing) | Seen::NotKnown => {}
+                (Seen::Known(Starts::Perhaps | Starts::Nothing) | Seen::NotKnown, _) => {}
             }
         }
         if takes_it == 0 {
