@@ -559,8 +559,10 @@ can_hold() {
   SEEN=1
   for a in $(own_addresses); do
     for p in 25 465 993 443 22; do
+      # drop: curl fails where nobody answers; the time is 0 or empty then, and stood says no to both
       T=$(curl -s -k --noproxy '*' --connect-timeout 2 --max-time 5 -o /dev/null -w '%{time_connect}' "https://$a:$p/" 2>/dev/null </dev/null) || true
       if ! stood "$T"; then continue; fi
+      # drop: the program is meant to fail here, and the line below tells that from one that did not run
       T=$($SUDO systemd-run --quiet --wait --collect --pipe -p IPAddressDeny=any -p IPAddressAllow=localhost curl -s -k --noproxy '*' --connect-timeout 2 --max-time 5 -o /dev/null -w '%{time_connect}' "https://$a:$p/" 2>/dev/null </dev/null) || true
       # no answer at all means that the program did not run
       if [ -z "$T" ] || stood "$T"; then return 1; fi
@@ -588,7 +590,9 @@ systemctl set-property --runtime stalwart.service IPAddressDeny= IPAddressAllow=
 /// The functions that change something.
 const HELPERS: &str = r#"hold_on() {
   # whatever starts the service from now on: only this computer reaches it. The way out is there before the rule is
+  # drop: mostly there is no such timer; while one is there, systemd-run below refuses the name and the script ends
   $SUDO systemctl stop @@OPEN_UNIT@@.timer >/dev/null 2>&1 || true
+  # drop: mostly there is no such service; while a failed one is there, systemd-run below refuses the name too
   $SUDO systemctl reset-failed @@OPEN_UNIT@@.service >/dev/null 2>&1 || true
   LATE=$(cat <<'AZLIN_LATE'
 @@OPEN_LATE@@AZLIN_LATE
@@ -603,6 +607,7 @@ hold_off() {
   # the next start is open for everybody
   $SUDO rm -f @@HOLD_FILE@@
   $SUDO systemctl daemon-reload
+  # drop: a timer that still runs finds no file of the hold and changes nothing
   $SUDO systemctl stop @@OPEN_UNIT@@.timer >/dev/null 2>&1 || true
 }
 wait_until_down() {

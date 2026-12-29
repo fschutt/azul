@@ -7,7 +7,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use azlin_creds::{Canonical, CredentialClaims, SsoClaim};
+use azlin_creds::{Canonical, CredentialClaims, Holder, SsoClaim};
 use azlin_keys::Span;
 use azlin_regbase::KeyEpoch;
 
@@ -38,11 +38,16 @@ fn claims_of(facts: &GrantFacts, key_epoch: KeyEpoch) -> CredentialClaims {
             provider: sso.provider.clone(),
             auth_time: sso.auth_time,
         }),
+        holder: Holder::Key(facts.holder),
+        hardware: facts.hardware,
     }
 }
 
 /// The facts a set of claims came from.
 fn facts_of(claims: &CredentialClaims) -> GrantFacts {
+    let Holder::Key(holder) = claims.holder else {
+        panic!("a device credential names the key of its holder");
+    };
     GrantFacts {
         account: claims.account,
         member: claims.member,
@@ -57,6 +62,8 @@ fn facts_of(claims: &CredentialClaims) -> GrantFacts {
             provider: sso.provider.clone(),
             auth_time: sso.auth_time,
         }),
+        holder,
+        hardware: claims.hardware,
     }
 }
 

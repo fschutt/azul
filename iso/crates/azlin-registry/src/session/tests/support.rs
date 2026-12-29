@@ -6,10 +6,10 @@ use std::env::VarError;
 use std::fs;
 use std::path::PathBuf;
 
-use azlin_keys::{Entropy, EntropyError, Secret, SignKeypair, Span, UnixTime};
+use azlin_keys::{Entropy, EntropyError, Span, UnixTime};
 use azlin_regbase::{
-    sign_key_proof, AccountRole, Challenge, ClientVersion, CredentialNonce, DayStart, DeviceId,
-    FamilyId, KeyProof, LeaderTime, MemberId, MemberKind, ProofPurpose, SmallText, TokenHash,
+    AccountRole, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, FamilyId,
+    KeyProof, LeaderTime, MemberId, MemberKind, ProofPurpose, SmallText, TokenHash,
 };
 
 use crate::apply::Applied;
@@ -22,7 +22,9 @@ use crate::session::{
     apply_refresh, DeviceProof, Grant, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
 use crate::store::{Change, RegistryRead};
-use crate::testkit::{Fixture, SeededRng, TestToken};
+use crate::testkit::{key_proof, keys_with, signing_key, Fixture, TestToken};
+
+pub use crate::testkit::SeededEntropy;
 
 /// Seconds in a day.
 pub const DAY: u64 = 86_400;
@@ -235,35 +237,35 @@ pub fn next_family(fx: &mut Fixture) -> FamilyId {
 
 // ---- keys, proofs, apps ------------------------------------------------------------------------------
 
-/// A signing key of one repeated seed byte.
-pub fn key_of(seed: u8) -> SignKeypair {
-    SignKeypair::from_seed(&Secret::from_bytes([seed; 32]))
+/// The signing key of a seed byte.
+pub fn key_of(seed: u8) -> DocumentKey {
+    signing_key(seed)
 }
 
-/// Registers `key` as the device's `sign_pub`.
-pub fn give_device_key(fx: &mut Fixture, device: DeviceId, key: &SignKeypair) {
-    let public = key.verify_key();
-    edit_device(fx, device, |row| row.sign_pub = public);
+/// Registers `key` as the device's `sig_pub`.
+pub fn give_device_key(fx: &mut Fixture, device: DeviceId, key: &DocumentKey) {
+    let keys = keys_with(key);
+    edit_device(fx, device, |row| row.keys = keys);
 }
 
 /// The device's key proof for a challenge of one repeated byte.
-pub fn device_proof(fx: &Fixture, device: DeviceId, key: &SignKeypair, challenge: u8) -> KeyProof {
-    sign_key_proof(
+pub fn device_proof(fx: &Fixture, device: DeviceId, key: &DocumentKey, challenge: u8) -> KeyProof {
+    key_proof(
         ProofPurpose::Refresh,
         &fx.account,
         device.as_bytes(),
-        &Challenge::from_bytes([challenge; 16]),
+        challenge,
         key,
     )
 }
 
 /// The app principal's key proof for a challenge of one repeated byte.
-pub fn app_proof(fx: &Fixture, member: MemberId, key: &SignKeypair, challenge: u8) -> KeyProof {
-    sign_key_proof(
+pub fn app_proof(fx: &Fixture, member: MemberId, key: &DocumentKey, challenge: u8) -> KeyProof {
+    key_proof(
         ProofPurpose::AppRefresh,
         &fx.account,
         member.as_bytes(),
-        &Challenge::from_bytes([challenge; 16]),
+        challenge,
         key,
     )
 }
@@ -271,17 +273,17 @@ pub fn app_proof(fx: &Fixture, member: MemberId, key: &SignKeypair, challenge: u
 /// Adds an app principal of the primary account with `key`, expiring on `expires`.
 pub fn add_app(
     fx: &mut Fixture,
-    key: &SignKeypair,
+    key: &DocumentKey,
     expires: DayStart,
     state: MemberState,
     attestation: Option<&str>,
 ) -> MemberId {
     let account = fx.account;
     let member = fx.add_member(account, AccountRole::Member, state);
-    let public = key.verify_key();
+    let keys = keys_with(key);
     edit_member(fx, member, |row| {
         row.kind = MemberKind::App;
-        row.sign_pub = public;
+        row.keys = keys;
         row.app = Some(AppFacts {
             app_name: text("ci"),
             scopes: scopes(&[1, 2, 3]),
@@ -331,25 +333,6 @@ pub fn second_account(
 }
 
 // ---- entropy doubles ---------------------------------------------------------------------------------
-
-/// An entropy source over the kit's seeded generator: the same seed replays.
-pub struct SeededEntropy(SeededRng);
-
-impl SeededEntropy {
-    /// The source of this seed.
-    pub fn new(seed: u64) -> SeededEntropy {
-        SeededEntropy(SeededRng::new(seed))
-    }
-}
-
-impl Entropy for SeededEntropy {
-    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
-        for byte in out.iter_mut() {
-            *byte = (self.0.next_u64() >> 24) as u8;
-        }
-        Ok(())
-    }
-}
 
 /// An entropy source that serves `draws` draws and then fails for ever.
 pub struct FailsAfter {

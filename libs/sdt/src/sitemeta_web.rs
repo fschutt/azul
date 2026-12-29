@@ -26,7 +26,7 @@ use crate::{
     proxy::valid_host,
     rd::{problem, Known, Rd},
     sitemeta::{duration, rate, Kind, SiteMeta},
-    sitemeta_run::{Program, Rate},
+    sitemeta_run::{module_path_ok, parse_variables, secrets_of, Program, Rate},
     tomlite::Value,
 };
 
@@ -41,6 +41,11 @@ pub const PRERENDER_MOST: usize = 2000;
 pub const RENDER_USUAL_SECONDS: u64 = 3600;
 /// The most rows of `server_functions`.
 pub const MAX_FUNCTIONS: usize = 256;
+/// The most bytes of the program that a site brings for its functions. The server compiles it, and that takes time and memory for each byte.
+pub const MODULE_MOST_BYTES: u64 = 16 * MB;
+/// The variables under which software finds its database. The function of a site's own program that has none of them in its `env` gets no way to the
+/// database either.
+pub static DATABASE_NAMES: [&str; 8] = ["DB_HOST", "DB_PORT", "DB_NAME", "DB_DATABASE", "DB_USER", "DB_USERNAME", "DB_CONNECTION", "DATABASE_URL"];
 /// The most fields of `input`, `bind` or `output` of one function.
 pub const MAX_FIELDS: usize = 64;
 /// The most rows of `line.tcp` and of `line.udp`, each.
@@ -179,6 +184,38 @@ pub enum Code {
     Method { class: String, method: String },
     /// `Shop\begin_checkout`
     Function(String),
+    /// `files/server/pay.wasm::checkout_begin`: a function of a WebAssembly program that the site brings. No name of PHP has a `/` or a `.`, so the
+    /// two are never mixed up.
+    Module { file: String, function: String },
+}
+
+/// The program that has the code of a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeProgram<'a> {
+    /// The PHP of the site, which the server runs with a PHP of its own.
+    Php,
+    /// The program that the site brings, by its path (`files/server/pay.wasm`).
+    Module(&'a str),
+}
+
+impl std::fmt::Display for CodeProgram<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            CodeProgram::Php => "PHP",
+            CodeProgram::Module(file) => file,
+        })
+    }
+}
+
+impl Code {
+    /// Which program has this code.
+    #[must_use]
+    pub fn program(&self) -> CodeProgram<'_> {
+        match self {
+            Code::Method { .. } | Code::Function(_) => CodeProgram::Php,
+            Code::Module { file, .. } => CodeProgram::Module(file),
+        }
+    }
 }
 
 /// How a function reaches a host.
@@ -232,7 +269,43 @@ pub struct ServerFunction {
     /// Why `azproxy package` proposes this entry. A person has not confirmed it yet, so a site with one is not packaged: whoever has read
     /// the entry removes the key.
     pub proposed: Option<String>,
+    /// The variables of this function alone, written as in `run.env`; a secret is `${secret:NAME}`. Only a function of the site's own program has
+    /// them: the function that reads a webhook need not hold the key that the one beside it signs with. PHP functions share `run.env`.
+    pub env: Vec<(String, String)>,
     pub limits: FunctionLimits,
+}
+
+impl ServerFunction {
+    /// The names of the secrets in its own variables, each once.
+    #[must_use]
+    pub fn secrets(&self) -> Vec<String> {
+        secrets_of(&self.env)
+    }
+
+    /// Whether the function gets the way to the database of the site: one of PHP always does, one of the site's own program when its `env` has a name of
+    /// [`DATABASE_NAMES`].
+    #[must_use]
+    pub fn uses_database(&self) -> bool {
+        match self.code.program() {
+            CodeProgram::Php => true,
+            CodeProgram::Module(_) => names_a_database(&self.env),
+        }
+    }
+
+    /// Whether a call of this function gets a connection to any place. One that gets none cannot talk to a database, whatever its program tries; one that
+    /// may reach a host may find a database there.
+    #[must_use]
+    pub fn has_a_way_out(&self) -> bool {
+        self.uses_database() || !self.reach.is_empty()
+    }
+}
+
+/// Whether the variables of a function of the site's own program open the way to the database of the site: one of them has a name of
+/// [`DATABASE_NAMES`]. The runner asks this of the variables it was told when it answers a sandbox (`doors.rs` of azrun), and the packager, the approval
+/// and the proxy ask the same.
+#[must_use]
+pub fn names_a_database(env: &[(String, String)]) -> bool {
+    env.iter().any(|(name, _)| DATABASE_NAMES.contains(&name.as_str()))
 }
 
 /// A row of `line.tcp` or `line.udp`: the page asks for the name, and the server connects to this host and port.
@@ -349,6 +422,21 @@ impl Web {
     #[must_use]
     pub fn function(&self, name: &str) -> Option<&ServerFunction> {
         self.functions.iter().find(|function| function.name == name)
+    }
+
+    /// The program of the functions, which is one for all of them; `None` for a site without functions.
+    #[must_use]
+    pub fn program(&self) -> Option<CodeProgram<'_>> {
+        self.functions.first().map(|function| function.code.program())
+    }
+
+    /// The names of the secrets that functions have in variables of their own, each once.
+    #[must_use]
+    pub fn secrets(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.functions.iter().flat_map(ServerFunction::secrets).collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Whether the browser makes at least one page of a PHP site: then the package holds the PHP runtime for it.
@@ -527,7 +615,7 @@ static PAGE_KEYS: [(&str, &str); 7] = [
     ("from", "from = \"sitemap\""),
     ("query", "query = [\"page\"]"),
 ];
-static FUNCTION_KEYS: [(&str, &str); 10] = [
+static FUNCTION_KEYS: [(&str, &str); 11] = [
     ("name", "name = \"checkout.begin\""),
     ("code", "code = \"Shop\\\\Checkout::begin\""),
     ("who", "who = [\"user\"]"),
@@ -536,6 +624,7 @@ static FUNCTION_KEYS: [(&str, &str); 10] = [
     ("output", "output = { redirect = \"url(https://checkout.stripe.com/*)\" }"),
     ("reach", "reach = [\"https://api.stripe.com\"]"),
     ("hook", "hook = [\"Stripe-Signature\"]"),
+    ("env", "env = { STRIPE_KEY = \"${secret:STRIPE_KEY}\" }"),
     ("proposed", "proposed = \"why azproxy package proposes it\""),
     ("limits", "limits = { rate = \"10/min\", time = \"5s\", memory = \"128MB\" }"),
 ];
@@ -907,10 +996,39 @@ fn parse_code(rd: &Rd<'_>) -> Result<Code> {
     let body = text.strip_prefix('\\').unwrap_or(text);
     let read = match body.split_once("::") {
         Some((class, method)) if php_path(class) && method.len() <= 255 && php_name(method) => Some(Code::Method { class: class.to_string(), method: method.to_string() }),
+        Some(_) => module_code(text),
         None if php_path(body) => Some(Code::Function(body.to_string())),
-        _ => None,
+        None => None,
     };
-    read.ok_or_else(|| rd.fail("sdt-toml-value", "code", format!("code = {text:?} is a method (Shop\\Checkout::begin) or a function (begin_checkout) of the site's PHP")))
+    read.ok_or_else(|| {
+        rd.fail(
+            "sdt-toml-value",
+            "code",
+            format!("code = {text:?} is a method (Shop\\Checkout::begin) or a function (begin_checkout) of the site's PHP, or a function of a program that the site brings (files/server/pay.wasm::checkout_begin)"),
+        )
+    })
+}
+
+/// `files/server/pay.wasm::checkout_begin`. The name of the function is one that every language can write: letters, digits and `_`.
+fn module_code(text: &str) -> Option<Code> {
+    let (file, function) = text.rsplit_once("::")?;
+    let ok = module_path_ok(file) && file.ends_with(".wasm") && !file.contains("::") && !file.chars().any(char::is_control) && function.len() <= 64 && php_name(function);
+    ok.then(|| Code::Module { file: file.to_string(), function: function.to_string() })
+}
+
+/// `env` of a function. The server of a site has a port and a function has none.
+fn parse_function_env(rd: &Rd<'_>, code: &Code) -> Result<Vec<(String, String)>> {
+    match code.program() {
+        CodeProgram::Php if rd.has("env") => Err(rd.fail("sdt-toml-value", "env", "env is for a function of a program that the site brings (code = \"files/server/pay.wasm::checkout_begin\"): the functions of PHP have the variables of [run.env]")),
+        CodeProgram::Php => Ok(Vec::new()),
+        CodeProgram::Module(_) => {
+            let env = parse_variables(rd)?.env;
+            match env.iter().find(|(_, value)| value.contains("${PORT}")) {
+                Some((name, _)) => Err(rd.fail("sdt-toml-value", "env", format!("{name} holds ${{PORT}}, and a function has no port: it is started for one call and listens nowhere"))),
+                None => Ok(env),
+            }
+        }
+    }
 }
 
 /// The list `reach`: of a server function, and of `[run]`.
@@ -994,7 +1112,9 @@ fn parse_function(rd: &Rd<'_>) -> Result<ServerFunction> {
         return Err(rd.fail("sdt-toml-value", "limits", "the answer of a function has at most 1MB (output in limits); only a webhook may answer with up to 8MB"));
     }
     let who = if hook.is_some() { vec![Who::Anyone] } else { who_of(rd)? };
-    Ok(ServerFunction { name: name.to_string(), code: parse_code(rd)?, who, input, bind, output: parse_fields(rd, "output")?, reach: parse_reach(rd)?, hook, proposed: rd.str_opt("proposed")?.map(str::to_string), limits })
+    let code = parse_code(rd)?;
+    let env = parse_function_env(rd, &code)?;
+    Ok(ServerFunction { name: name.to_string(), code, who, input, bind, output: parse_fields(rd, "output")?, reach: parse_reach(rd)?, hook, proposed: rd.str_opt("proposed")?.map(str::to_string), env, limits })
 }
 
 /// `hook`: the headers of a webhook.
@@ -1085,13 +1205,13 @@ fn parse_databases(rd: &Rd<'_>) -> Result<Vec<DatabaseKind>> {
 }
 
 impl SiteMeta {
-    /// The kinds of database that the site can use. A file that does not say it: an app and a server function get their database as MySQL, the
-    /// pages of a site with `relay` send their statements to either kind, and any other site uses none.
+    /// The kinds of database that the site can use. A file that does not say it: an app and a server function that uses one get their database as
+    /// MySQL, the pages of a site with `relay` send their statements to either kind, and any other site uses none.
     #[must_use]
     pub fn databases(&self) -> Vec<DatabaseKind> {
         if !self.web.databases.is_empty() {
             self.web.databases.clone()
-        } else if self.run.is_some() || !self.web.functions.is_empty() {
+        } else if self.run.is_some() || self.web.functions.iter().any(ServerFunction::uses_database) {
             vec![DatabaseKind::MySql]
         } else if self.relay.is_some() {
             DatabaseKind::ALL.to_vec()
@@ -1152,6 +1272,14 @@ pub(crate) fn parse(root: &Rd<'_>) -> Result<Web> {
         if functions.iter().any(|before| before.name == function.name) {
             return Err(row.fail("sdt-toml-value", "name", format!("the function {} is written twice", function.name)));
         }
+        // One program for all functions of a version: the server starts one, and what a person approves has one owner.
+        if let Some(first) = functions.first().filter(|first| first.code.program() != function.code.program()) {
+            return Err(row.fail(
+                "sdt-toml-value",
+                "code",
+                format!("the functions of a site have one program, and {} is in {} while {} is in {}: put them into one program", function.name, function.code.program(), first.name, first.code.program()),
+            ));
+        }
         functions.push(function);
     }
     let line = match rd.table_opt("line", &LINE_KEYS)? {
@@ -1192,10 +1320,17 @@ pub(crate) fn check(meta: &SiteMeta, root: &Rd<'_>) -> Result<()> {
     let rd = Rd { table, label: "[site.web]".to_string() };
     let kind = meta.site.kind;
     if kind != Kind::Wasix {
-        let keys: &[&str] = if kind == Kind::ClientRun { &["php", "server_functions"] } else { &["php", "prerender", "prerender_max", "pages", "server_functions"] };
+        let keys: &[&str] = if kind == Kind::ClientRun { &["php"] } else { &["php", "prerender", "prerender_max", "pages"] };
+        let word = if kind == Kind::ClientRun { "an app that runs in the browser" } else { "files only" };
         if let Some(key) = keys.iter().find(|key| rd.has(key)) {
-            let word = if kind == Kind::ClientRun { "an app that runs in the browser" } else { "files only" };
             return Err(rd.fail("sdt-toml-kind", key, format!("{key} is for a site with a program on the server, and this one is {word}: remove it, or set kind = \"php\"")));
+        }
+        if web.program() == Some(CodeProgram::Php) {
+            return Err(rd.fail(
+                "sdt-toml-kind",
+                "server_functions",
+                format!("functions in PHP are for a site with a program on the server, and this one is {word}: set kind = \"php\", or bring a program for the functions (code = \"files/server/pay.wasm::checkout_begin\")"),
+            ));
         }
         for (at, rule) in web.pages.iter().enumerate() {
             let here = |key: &str, why: &str| {
@@ -1237,8 +1372,8 @@ pub(crate) fn check(meta: &SiteMeta, root: &Rd<'_>) -> Result<()> {
     if let Some(at) = web.pages.iter().position(|rule| rule.runs.is_some()) {
         return Err(rd.fail("sdt-toml-kind", "pages", format!("pages[{at}] says where PHP runs, and this site is no PHP site: remove runs, or set kind = \"php\"")));
     }
-    if !web.functions.is_empty() {
-        return Err(rd.fail("sdt-toml-kind", "server_functions", "server functions are PHP: set kind = \"php\""));
+    if web.program() == Some(CodeProgram::Php) {
+        return Err(rd.fail("sdt-toml-kind", "server_functions", "these server functions are PHP, and this site is no PHP site: set kind = \"php\", or bring a program for the functions (code = \"files/server/pay.wasm::checkout_begin\")"));
     }
     Ok(())
 }

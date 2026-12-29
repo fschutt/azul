@@ -265,6 +265,33 @@ fn a_variable_of_the_program_that_goes_to_every_visitor_asks_again() {
     assert!(site(r#""TZ""#).new_over(&site(r#""TZ", "SMTP_HOST""#)).is_empty());
 }
 
+/// The program of the functions comes with the site, so the admin reads that it is one of its own, where it lies and what secret each function gets.
+#[test]
+fn a_program_that_the_site_brings_and_each_secret_of_its_functions_are_asks() {
+    const MODULE: &str = include_str!("../testdata/contract-module.json");
+    let read = |text: &str| Asks::from_list(of_meta(&crate::sitefile::parse(text, "0.3.2").unwrap().meta)).unwrap();
+    let new = |now: &str, had: &str| read(now).new_over(&read(had)).into_iter().map(ToString::to_string).collect::<Vec<_>>();
+    let have = read(MODULE);
+    assert_eq!(have.of_group(Group::Secret).map(ToString::to_string).collect::<Vec<_>>(), ["secret STRIPE_HOOK function checkout.paid", "secret STRIPE_KEY function checkout.begin"]);
+    let own: Vec<String> = have.of_group(Group::App).filter(|ask| ask.word(0) == "own-program").map(ToString::to_string).collect();
+    assert_eq!(own, ["app own-program files/server/pay.wasm checkout.begin", "app own-program files/server/pay.wasm checkout.paid"]);
+    assert!(new(MODULE, MODULE).is_empty());
+
+    // The function of the webhook gets the key that pays: nothing is new for the site, and it is new for this function.
+    let key_for_both = MODULE.replace(r#""STRIPE_HOOK": "${secret:STRIPE_HOOK}""#, r#""STRIPE_HOOK": "${secret:STRIPE_KEY}""#);
+    assert_eq!(new(&key_for_both, MODULE), ["secret STRIPE_KEY function checkout.paid"]);
+    // A value that is no secret opens nothing. The name of the database opens the way to it.
+    assert!(new(&MODULE.replace(r#""eur""#, r#""usd""#), MODULE).is_empty());
+    assert_eq!(new(&MODULE.replace("CURRENCY", "DB_HOST"), MODULE), ["database site function checkout.begin"]);
+    let elsewhere = new(&MODULE.replace("server/pay.wasm", "server/other.wasm"), MODULE);
+    assert!(elsewhere.contains(&"app own-program files/server/other.wasm checkout.begin".to_string()), "{elsewhere:?}");
+    // From PHP to a program of its own: the same function of the same name is asked for again.
+    let php = asks_of_file(r#", "server_functions": [{ "name": "paid", "code": "paid" }]"#);
+    let module = asks_of_file(r#", "server_functions": [{ "name": "paid", "code": "files/pay.wasm::paid" }]"#);
+    assert!(module.new_over(&php).into_iter().any(|ask| ask.to_string() == "app own-program files/pay.wasm paid"));
+    assert_eq!(Asks::from_text(&have.to_text()).unwrap(), have);
+}
+
 #[test]
 fn an_open_function_that_becomes_a_webhook_asks_again() {
     let site = |more: &str| asks_of_file(&format!(r#", "server_functions": [{{ "name": "paid", "code": "Shop\\Checkout::paid"{more} }}]"#));

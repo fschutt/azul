@@ -296,8 +296,11 @@ fn s9a_22_secrets_never_print() {
         &crate::dump::dump_account(&registry, &account.account).unwrap()
     ));
 
-    // the planted patterns of golden_registry: blobs and signed bytes, and the token hashes
-    let blob_bytes = [0xa1u8, 0xb3, 0xb4, 0xe1, 0xf2, 0xf3, 0xf4, 0x83];
+    // the planted patterns of golden_registry: blobs, signed bytes and the bundles of the public keys,
+    // and the token hashes. A bundle is public, but 2,624 bytes of one in a log line hide the rest
+    let blob_bytes = [
+        0xa1u8, 0xb3, 0xb4, 0xe1, 0xf2, 0xf3, 0xf4, 0x82, 0x83, 0x84, 0x85, 0xb1, 0xb2,
+    ];
     for text in &texts {
         for byte in blob_bytes {
             let hex = format!("{byte:02x}");
@@ -324,7 +327,7 @@ fn s9a_22_secrets_never_print() {
         "blobs print their lengths"
     );
 
-    // no row field is a Secret, and a 32-byte array is a public key or the hash of public data
+    // no row field is a Secret, and a 32-byte array is a public id or the hash of public data
     for source in [
         azlin_proto::pins::gate::code(include_str!("../rows.rs")),
         azlin_proto::pins::gate::code(include_str!("../policy.rs")),
@@ -333,7 +336,7 @@ fn s9a_22_secrets_never_print() {
             assert!(!ty.contains("Secret"), "field {name}: {ty}");
             if ty.contains("[u8; 32]") {
                 assert!(
-                    ["kx_pub", "p2p_id", "genesis_hash", "digest"].contains(&name.as_str()),
+                    ["p2p_id", "genesis_hash", "digest"].contains(&name.as_str()),
                     "field {name}: a 32-byte array that is none of the known public ones"
                 );
             }
@@ -610,7 +613,7 @@ fn s9a_the_decoder_refuses_what_is_not_canonical() {
     );
     // an anchor set that breaks its own rules is refused whole, not decoded
     let window = crate::base::KeyWindow {
-        public: crate::base::PublicKey32::from_bytes([1; 32]),
+        public: crate::testkit::filler_signer(1),
         not_before: UnixTime::from_secs(0),
         not_after: None,
         revoked_from: None,

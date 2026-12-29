@@ -4,7 +4,8 @@
 
 use azlin_keys::Span;
 use azlin_regbase::{
-    AccountId, AccountRole, DeviceId, MemberId, MemberKind, SealedBlob, SmallText,
+    AccountId, AccountRole, DeviceId, HardwareChip, MemberId, MemberKind, SealedBlob, SmallText,
+    StrongColumns,
 };
 
 use crate::devices::{
@@ -14,10 +15,11 @@ use crate::devices::{
 use crate::events::{Audience, EventKind, EventSubject, LogSubject};
 use crate::policy::DeviceApproval;
 use crate::rows::{
-    DeviceEvidence, DeviceState, EnrolledBy, LogAction, LogActor, MemberState, PqPublic,
-    RevocationRow, RevocationSubject, RevokeReason,
+    DeviceEvidence, DeviceState, EnrolledBy, LogAction, LogActor, MemberState, RevocationRow,
+    RevocationSubject, RevokeReason,
 };
 use crate::store::{Change, PageLimit, RegistryRead};
+use crate::testkit::public_point;
 
 use super::support::*;
 
@@ -110,6 +112,11 @@ fn s9c_01_only_an_active_device_of_the_same_member_approves() {
     }
 }
 
+/// The bundles with the KEM key of one device and the signing key of another.
+fn joined(kem: &StrongColumns, sig: &StrongColumns) -> StrongColumns {
+    StrongColumns::new(kem.suite(), kem.kem_pub().to_vec(), sig.sig_pub().to_vec()).unwrap()
+}
+
 /// S9C-01 (continued): an approval names the keys the device registered; the keys of another device
 /// (the fingerprint phrase the approver compared is over them) are refused, whatever part differs.
 #[test]
@@ -123,9 +130,9 @@ fn s9c_01_an_approval_names_the_keys_the_device_registered() {
     for what in 0..3u8 {
         let mut facts = w.own_facts(alice, &n, Some(approver));
         match what {
-            0 => facts.keys.sign_pub = other.keys.sign_pub,
-            1 => facts.keys.kx_pub = other.keys.kx_pub,
-            _ => facts.keys.pq_pub = Some(PqPublic::new(vec![1, 2, 3]).unwrap()),
+            0 => facts.keys.bundles = joined(&n.keys.bundles, &other.keys.bundles),
+            1 => facts.keys.bundles = joined(&other.keys.bundles, &n.keys.bundles),
+            _ => facts.keys.hardware = Some(public_point(HardwareChip::Tpm)),
         }
         let applied = w.run(NOW, DeviceCmd::EnrollApprove(facts));
         assert_eq!(refusal(&applied), DeviceRefusal::KeysDiffer, "part {what}");
@@ -853,7 +860,8 @@ fn s9c_07_begin_is_idempotent_and_never_overwrites() {
         Some(SealedBlob::new(vec![1, 2, 3]).unwrap())
     );
     assert_eq!(stored.last_seen, day(NOW));
-    assert_eq!(stored.sign_pub, n.keys.sign_pub);
+    assert_eq!(stored.keys, n.keys.bundles);
+    assert_eq!(stored.hardware, None);
     // the same begin again, even later and with another label: nothing changes
     let cmd_again = DeviceCmd::EnrollBegin {
         account: w.account,

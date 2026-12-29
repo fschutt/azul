@@ -17,3 +17,8 @@ path = "src/lib.rs"
 
 [dependencies]
 serde_json = "1"
+
+[dev-dependencies]
+# For the example `hostile`: it checks the signature of a webhook. The library itself has serde_json alone.
+hmac = "0.12.1"
+sha2 = "0.10.9"

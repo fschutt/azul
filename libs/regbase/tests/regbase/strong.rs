@@ -4,7 +4,8 @@
 use azlin_keys::strong::{StrongKeys, StrongPublic};
 use azlin_keys::Secret;
 use azlin_regbase::{
-    strong_columns_len, strong_columns_len_max, BoundError, StrongColumns,
+    bundle_lens, new_key_suite, strong_columns_len, strong_columns_len_max, BoundError, SealPublic,
+    SignerPublic, StrongColumns,
 };
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::SuiteId;
@@ -142,5 +143,51 @@ fn debug_prints_the_lengths_and_no_byte() {
     assert_eq!(
         format!("{columns:?}"),
         "StrongColumns(suite 3, kem_pub 1665 bytes, sig_pub 2624 bytes)"
+    );
+}
+
+/// The key that signs for a member or a device is read out of its row, and it is the key of the
+/// `sig_pub` column: the same bytes, the same id.
+#[test]
+fn the_signer_of_a_row_is_its_sig_pub_column() {
+    let columns = StrongColumns::from_bytes(&public(5).to_bytes()).expect("a stored value");
+    let signer = columns.signer().expect("a suite that signs");
+    assert_eq!(signer.keys(), columns.sig_pub());
+    assert_eq!(
+        signer.id(),
+        SignerPublic::new(columns.suite(), columns.sig_pub())
+            .expect("the column's length")
+            .id()
+    );
+}
+
+/// An audit or escrow key is the KEM bundle alone: it reads back from its stored form, and a signing
+/// bundle, a cut one and one of an unknown suite are refused.
+#[test]
+fn a_key_to_seal_to_has_the_length_of_its_suite() {
+    let suite = new_key_suite();
+    let (kem_len, sig_len) = bundle_lens(suite).expect("the suite of new keys has bundles");
+    let key = SealPublic::new(suite, vec![7; kem_len]).expect("a KEM bundle");
+    assert_eq!(SealPublic::from_bytes(&key.to_bytes()), Ok(key.clone()));
+    assert_eq!((key.suite(), key.keys().len()), (suite, kem_len));
+    for len in [0, 32, kem_len - 1, kem_len + 1, sig_len] {
+        assert_eq!(
+            SealPublic::new(suite, vec![7; len]),
+            Err(BoundError::WrongLength {
+                what: "SealPublic",
+                len,
+                want: kem_len
+            })
+        );
+    }
+    assert!(matches!(
+        SealPublic::new(SuiteId(999), vec![7; kem_len]),
+        Err(BoundError::UnknownSuite { suite: 999, .. })
+    ));
+    assert!(SealPublic::from_bytes(&[0]).is_err());
+    assert_eq!(
+        format!("{key:?}"),
+        "SealPublic(suite 3, 1665 bytes)",
+        "the length, no byte of the key"
     );
 }

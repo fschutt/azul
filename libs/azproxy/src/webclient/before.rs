@@ -62,6 +62,7 @@ fn file_of(store: &Store) -> PathBuf {
 /// then, as with a version that is too old.
 #[must_use]
 pub fn load(store: &Store) -> Before {
+    // drop: a file that cannot be read names no version, and a tab with an older one gets the files of the live one
     perm::read_capped(&file_of(store), 1024).ok().and_then(|bytes| Before::parse(std::str::from_utf8(&bytes).ok()?)).unwrap_or_default()
 }
 

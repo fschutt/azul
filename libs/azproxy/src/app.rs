@@ -106,13 +106,18 @@ fn has_app(site: &Site) -> bool {
     site.meta.as_ref().is_some_and(|meta| meta.run.is_some())
 }
 
-/// The versions of the site that visitors can be shown now, each with the way the runner starts it: the live one, both versions of a share,
-/// the versions that a preview names, and the one that is made ready to go live.
+/// The versions with a program that visitors can be shown now, each with the way the runner starts it.
 fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
+    versions(shared, now, &has_app)
+}
+
+/// The versions of the site that visitors can be shown now and that have what is asked for (`has`): the live one, both versions of a share, the
+/// versions that a preview names, and the one that is made ready to go live.
+fn versions(shared: &Shared, now: u64, has: &dyn Fn(&Site) -> bool) -> Vec<(Arc<Site>, AppMode)> {
     let mut list: Vec<(Arc<Site>, AppMode)> = Vec::new();
     let mut add = |site: &Arc<Site>, mode: AppMode| {
         // The first one that names a number has it: the live version comes before a share, and that before a preview.
-        if has_app(site) && !list.iter().any(|(have, _)| have.version == site.version) {
+        if has(site) && !list.iter().any(|(have, _)| have.version == site.version) {
             list.push((Arc::clone(site), mode));
         }
     };
@@ -145,6 +150,12 @@ const fn stands_as(mode: AppMode) -> Stands {
         AppMode::Live | AppMode::Candidate => Stands::OnSite,
         AppMode::Preview => Stands::Preview,
     }
+}
+
+/// The versions of the site that visitors can be shown now and that have what is asked for. A site of files has no program and may have server
+/// functions, so [`shown`] would leave it out.
+pub(crate) fn shown_with(shared: &Shared, now: u64, has: &dyn Fn(&Site) -> bool) -> Vec<Arc<Site>> {
+    versions(shared, now, has).into_iter().map(|(site, _)| site).collect()
 }
 
 /// [`shown`], with how each of them stands.
