@@ -4,8 +4,8 @@ use azlin_known::{Read, Why};
 use azlin_seams::{Epoch, RestoreEpoch, UnixTime};
 use azlin_space_log::testkit::at;
 use azlin_space_log::{
-    may_name, to_name, Author, Dated, EntryRef, HeadMove, KeyChange, LookedBack, MayWrite, Moves,
-    NameAnother, Next, NotTaken, Place, Refusal, Taken, ToName, Unknown, UpTo,
+    may_name, to_name, Author, Dated, Entries, EntryRef, HeadMove, KeyChange, LookedBack, MayWrite,
+    Moves, NameAnother, Next, NotTaken, Place, Refusal, Taken, ToName, Unknown, UpTo, WithTheKey,
 };
 
 use crate::world::{number, refused, restored_to, second_key, World, SPACE};
@@ -59,10 +59,10 @@ fn an_old_position_in_the_team_log_does_not_help_either() {
 }
 
 /// A move of the head, as the node remembers it.
-fn moved(entry: &EntryRef, writer: MayWrite) -> HeadMove {
+fn moved(entry: &EntryRef, with_the_key: WithTheKey) -> HeadMove {
     HeadMove {
         entry: entry.point,
-        writer,
+        with_the_key,
     }
 }
 
@@ -84,14 +84,18 @@ fn a_new_key_is_taken_in_a_space_where_somebody_writes_all_the_time() {
     // Bob is taken out here. Anna goes on under the old key, because there is no other yet.
     let named = world.anna_writes(1);
     let mut moves = vec![
-        moved(&first, MayWrite::Still),
-        moved(&by_bob, NO_MORE),
-        moved(&named, MayWrite::Still),
+        moved(&first, WithTheKey::Counts),
+        moved(&by_bob, WithTheKey::Falls),
+        moved(&named, WithTheKey::Counts),
     ];
     let meanwhile: Vec<EntryRef> = (0..3)
         .map(|_| world.anna_writes_with(|body| body.position = at(6, 0)))
         .collect();
-    moves.extend(meanwhile.iter().map(|entry| moved(entry, MayWrite::Still)));
+    moves.extend(
+        meanwhile
+            .iter()
+            .map(|entry| moved(entry, WithTheKey::Counts)),
+    );
     assert_eq!(
         may_name(&UpTo::Entry(named.point), &[], &all(&moves)),
         Ok(())
@@ -110,9 +114,9 @@ fn a_new_key_that_would_lose_honest_work_has_to_name_a_later_entry() {
     let by_bob = world.bob_writes_with(|_| {});
     let last = world.anna_writes(1);
     let moves = [
-        moved(&last, MayWrite::Still),
-        moved(&by_bob, NO_MORE),
-        moved(&first, MayWrite::Still),
+        moved(&last, WithTheKey::Counts),
+        moved(&by_bob, WithTheKey::Falls),
+        moved(&first, WithTheKey::Counts),
     ];
     let at_least = Err(NameAnother::AtLeast(by_bob.point));
     assert_eq!(may_name(&UpTo::Nothing, &[], &all(&moves)), at_least);
@@ -143,8 +147,8 @@ fn a_node_that_forgot_who_wrote_says_so() {
     let third = world.anna_writes(3);
     let fourth = world.anna_writes(1);
     let list = [
-        moved(&world.anna_writes(1), MayWrite::Still),
-        moved(&world.anna_writes(1), MayWrite::Still),
+        moved(&world.anna_writes(1), WithTheKey::Counts),
+        moved(&world.anna_writes(1), WithTheKey::Counts),
     ];
     let moves = Moves {
         all_from: number(5),
@@ -263,6 +267,72 @@ fn a_change_on_the_other_side_of_a_merge_is_shown_to_the_managers_too() {
     assert_eq!(world.seen_late(Some(&by_anna), &both), late);
 }
 
+/// Anna sets up a new laptop, or was away since entry 1. Entries that nobody needs were deleted meanwhile. The new key does not wait for
+/// something that never comes back, and the managers get to see from where on the list is complete.
+#[test]
+fn a_new_key_is_made_when_old_entries_are_gone() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    world.bob_writes_with(|_| {});
+    let gone = world.anna_writes(1);
+    let by_bob = world.bob_writes_with(|_| {});
+    let newest = world.anna_writes(1);
+    world.people.take_out(&world.bob, 7);
+    world.log.lose(&gone);
+    for taken in [None, Some(&first)] {
+        let found = world.to_name(taken, &newest, Read::Known(NO_MORE)).unwrap();
+        assert_eq!(found.after, UpTo::Entry(newest.point));
+        assert_eq!(found.looked_back, LookedBack::NotTo(gone.number()));
+        let late: Vec<_> = found
+            .seen_late
+            .iter()
+            .map(|late| *late.entry.entry())
+            .collect();
+        assert_eq!(late, [by_bob]);
+    }
+    // The last entry that was taken was lost, for example with a restore. Then more is shown and not less.
+    let mut world = World::new();
+    let before = world.bob_writes_with(|_| {});
+    let taken = world.anna_writes(1);
+    world.log.go_back_to(&before);
+    let newest = world.anna_writes_with(|body| body.position = at(1, 0));
+    let taken = world.taken(&taken).remember();
+    world.log.lose(taken.entry());
+    let still = |_: &Author| Read::Known(NO_MORE);
+    let found = world
+        .in_space(|space| {
+            let newest = world.taken(&newest);
+            to_name(space, Some(&taken), &newest, still, &world.log)
+        })
+        .unwrap();
+    assert_eq!(found.looked_back, LookedBack::ToTheEnd);
+    assert_eq!(found.seen_late.len(), 2);
+}
+
+/// A storage that does not answer.
+struct NoAnswer;
+
+impl Entries for NoAnswer {
+    fn opened(&self, _: &EntryRef) -> Read<Vec<u8>> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+}
+
+/// "It is gone" and "I got no answer" are two things. After the second the program asks again.
+#[test]
+fn without_an_answer_the_list_is_not_made() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let first = world.taken(&first).remember();
+    world.bob_writes_with(|_| {});
+    let newest = world.anna_writes(1);
+    let newest = world.taken(&newest);
+    let still = |_: &Author| Read::Known(MayWrite::Still);
+    let answer = world.in_space(|space| to_name(space, Some(&first), &newest, still, &NoAnswer));
+    let unread = NotTaken::NotKnown(Unknown::NotRead(Why::NoAnswer));
+    assert_eq!(answer, Err(unread));
+}
+
 /// A program that cannot say who wrote an entry has no list for the managers, and says so. An empty one would mean that all is well.
 #[test]
 fn without_the_lists_nobody_says_that_there_is_nothing_to_look_at() {
@@ -290,7 +360,7 @@ fn after_a_restore_to_before_the_newest_key_the_next_key_is_taken() {
     let head = world.head(3, 1, &back);
     assert!(matches!(world.look_at(&head), Ok(Taken::Restored { .. })));
 
-    let mut moves = vec![moved(&back, MayWrite::Still)];
+    let mut moves = vec![moved(&back, WithTheKey::Counts)];
     assert_eq!(may_name(&second.after, &[second], &all(&moves)), Ok(()));
     // Nobody has named it: then it is an entry that this log does not have.
     assert_eq!(
@@ -330,7 +400,7 @@ fn after_a_restore_to_before_the_newest_key_the_next_key_is_taken() {
     ));
 
     // What somebody wrote after the restore, before he was taken out, is not lost with the old name.
-    moves.push(moved(&by_anna, NO_MORE));
+    moves.push(moved(&by_anna, WithTheKey::Falls));
     assert_eq!(
         may_name(&second.after, &[second], &all(&moves)),
         Err(NameAnother::AtLeast(by_anna.point))

@@ -530,6 +530,91 @@ async fn a_restore_stays_open_until_it_is_healed() {
     assert!(matches!(step, HeadStep::Same(_)), "{step:?}");
 }
 
+/// The folder of the client is gone, and the files of the program are not. The device begins again
+/// with the notice of a restore that took its last file out of the storage. That is no second
+/// history: it hears of the restore, and offers the file again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_is_no_alarm_after_the_folder_was_lost() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    set_back(&storage, &heads[0]);
+    let notice = announced(&storage, &anna, SPACE, end_of(&heads[0])).await;
+    let ours = anna.ours().unwrap();
+    let mut anna = anna.restarted_without_folder(&storage).await;
+    anna.client.join(SPACE, Some(&notice)).await.unwrap();
+    let number = RestoreEpoch::new(1);
+    for _ in 0..2 {
+        match anna.look(Some(&notice)).await {
+            HeadStep::Restored {
+                epoch,
+                ours: still,
+                theirs: Survivor::Head(theirs),
+            } => {
+                assert_eq!((epoch, still), (number, ours.clone()));
+                assert_eq!(theirs.entry().entry(), &entry_of(&heads[0]));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Whoever says too early that it is done hears of it again: the files say something else.
+        anna.client.healed(SPACE, number).await.unwrap();
+        anna = anna.restarted(&storage).await;
+    }
+    anna.sync(Some(&notice)).await.unwrap();
+    let step = anna.look(Some(&notice)).await;
+    assert!(matches!(step, HeadStep::Same(_)), "{step:?}");
+    assert_eq!(anna.files(), ["1.txt", "2.txt"]);
+}
+
+/// A restore explains what is missing from before it, and no more. The storage loses an entry that
+/// was made after the restore, and another history goes on in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_does_not_explain_what_is_lost_after_it() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    set_back(&storage, &heads[0]);
+    let after_the_restore = head(&storage);
+    let notice = announced(&storage, &anna, SPACE, end_of(&heads[0])).await;
+    anna.sync(Some(&notice)).await.unwrap();
+
+    storage.state().heads.insert(SPACE, after_the_restore);
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(Some(&notice)).await.unwrap();
+    for file in ["b.txt", "c.txt"] {
+        bob.add(file);
+        bob.sync(Some(&notice)).await.unwrap();
+    }
+    assert_eq!(head(&storage).number.get(), 5);
+    let other = HeadStep::Refused(Refusal::OtherHistory);
+    hears(&anna, Some(&notice), other).await;
+}
+
+/// The storage is set back while a device makes its entry. The entry is not sent, because it stands
+/// on one that may be lost. The device looks again, and its work goes on top of the copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_from_before_a_restore_is_made_again() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    anna.add("3.txt");
+    let HeadStep::Ahead { theirs, .. } = anna.look(None).await else {
+        panic!("new work, and nobody else has any");
+    };
+    let old = anna.make_entry(theirs.base()).await.unwrap();
+    set_back(&storage, &heads[0]);
+    let notice = announced(&storage, &anna, SPACE, end_of(&heads[0])).await;
+    let sent = storage.state().count(Verb::HeadCas);
+    let moved = anna
+        .client
+        .move_head(theirs.base(), &old, Some(&notice), &anna.log())
+        .await
+        .unwrap();
+    assert_eq!(moved, Moved::NotSent(NotReady::OtherBase));
+    assert_eq!(storage.state().count(Verb::HeadCas), sent);
+
+    anna.sync(Some(&notice)).await.unwrap();
+    assert_eq!(anna.files(), ["1.txt", "2.txt", "3.txt"]);
+    assert_eq!(head(&storage).number.get(), 4);
+}
+
 /// An entry on the way back cannot be read now. Whether the work of this device is in the history is
 /// not known then, and "take theirs" would be a guess.
 #[tokio::test(flavor = "multi_thread")]

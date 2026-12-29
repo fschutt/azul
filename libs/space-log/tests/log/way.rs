@@ -5,11 +5,11 @@ use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_space_log::testkit::{at, Person};
 use azlin_space_log::walk::to_list;
 use azlin_space_log::{
-    goes_on, part, Checked, Entries, EntryRef, GoesOn, Kind, Next, NotTaken, Part, Place, Refusal,
-    Remembered, Sealed, Step, Unknown, UpTo, Walk,
+    goes_on, part, Checked, Entries, EntryRef, GoesOn, Kind, Next, NotTaken, Ours, Part, Place,
+    Refusal, Remembered, Sealed, Step, Unknown, UpTo, Walk,
 };
 
-use crate::world::{number, restored_to_the_beginning, second_key, World, SPACE};
+use crate::world::{number, restored_to, restored_to_the_beginning, second_key, World, SPACE};
 
 impl World {
     fn goes_on(&self, from: &Remembered, to: &Checked) -> GoesOn {
@@ -138,10 +138,9 @@ fn a_position_never_falls_along_the_log() {
     }
 }
 
-/// A device that was away reads a checkpoint in place of the entries in its list. The one directly before it is read all the same, because
-/// a checkpoint can be wrong like any other entry.
+/// A checkpoint can be wrong like any other entry. A device that took the entry directly before it finds that out.
 #[test]
-fn a_checkpoint_is_compared_with_the_entry_before_it() {
+fn a_checkpoint_is_compared_with_the_entry_that_this_device_took() {
     let mut world = World::new();
     let first = world.anna_writes(1);
     let second = world.anna_writes_with(|body| body.position = at(5, 6));
@@ -149,42 +148,13 @@ fn a_checkpoint_is_compared_with_the_entry_before_it() {
         body.kind = checkpoint(&first, vec![second.hash()]);
         body.position = at(4, 6);
     });
-    let from = world.taken(&first).remember();
+    let from = world.taken(&second).remember();
     assert_eq!(
         world.goes_on(&from, &world.taken(&lower)),
         GoesOn::Refused(Refusal::PositionFell {
             number: number(3),
             named: at(4, 6),
             before: at(5, 6),
-        })
-    );
-}
-
-/// After a restore the numbers may leave a gap, once. Somebody writes a checkpoint with nearly the highest number there is, and says that
-/// his gap is the one of the restore. Taken, it would be the last entry but one that the space ever gets.
-#[test]
-fn a_checkpoint_cannot_use_up_the_numbers() {
-    let mut world = World::new();
-    world.restores.push(restored_to_the_beginning(SPACE, 1));
-    let mut write = |at: u64, kind: Option<Kind>| {
-        let entry = world.bob_writes_with(|body| {
-            body.number = number(at);
-            body.restore_epoch = RestoreEpoch::new(1);
-            body.kind = kind.unwrap_or(body.kind.clone());
-        });
-        let head = world.head(at, 1, &entry);
-        world.look_at(&head).unwrap().entry().clone()
-    };
-    let nearly_the_last = u64::MAX - 1;
-    let first = write(5, None);
-    let second = write(6, None);
-    let list = checkpoint(first.entry(), vec![second.entry().hash()]);
-    let last = write(nearly_the_last, Some(list));
-    assert_eq!(
-        world.goes_on(&first.remember(), &last),
-        GoesOn::Refused(Refusal::Numbers {
-            before: 6,
-            number: number(nearly_the_last),
         })
     );
 }
@@ -263,8 +233,8 @@ fn a_guest_cannot_go_back_in_the_log_of_his_own_account() {
     assert_eq!(world.goes_on(&note, &world.taken(&by_the_old)), fell);
 }
 
-/// 120 entries with a checkpoint after every 20. A device that was away since entry 7 opens the six checkpoints, the entry before each of
-/// them, and the few entries after the last one.
+/// 120 entries with a checkpoint after every 20. A device that was away since entry 7 opens the six checkpoints and the few entries after
+/// the last one.
 #[test]
 fn a_device_that_was_away_reads_checkpoints_and_not_every_entry() {
     let mut world = World::new();
@@ -285,8 +255,8 @@ fn a_device_that_was_away_reads_checkpoints_and_not_every_entry() {
     let to = world.taken(&last);
     let before = world.log.opened_so_far();
     assert_eq!(world.goes_on(&from, &to), GoesOn::Yes);
-    // `to` is there already. The two entries before it, six checkpoints and the entry before each of these are read, out of 124.
-    assert_eq!(world.log.opened_so_far() - before, 2 + 6 + 6);
+    // `to` is there already. The two entries before it and six checkpoints are read, out of 124.
+    assert_eq!(world.log.opened_so_far() - before, 2 + 6);
     // One that is in no list is not found, and that takes no more.
     let before_seventh = world.taken(&seventh.unwrap());
     let (number, before) = (before_seventh.body().number, before_seventh.body().before);
@@ -297,7 +267,7 @@ fn a_device_that_was_away_reads_checkpoints_and_not_every_entry() {
     let beside = world.taken(&beside).remember();
     let before = world.log.opened_so_far();
     assert_eq!(world.goes_on(&beside, &to), GoesOn::No);
-    assert_eq!(world.log.opened_so_far() - before, 2 + 6 + 6);
+    assert_eq!(world.log.opened_so_far() - before, 2 + 6);
     // A device finds its own entry behind a checkpoint too, when the answer to it got lost.
     let inside = inside.unwrap().point;
     assert!(world.walk(&from, &to, |walk| walk.has(&inside)));
@@ -332,8 +302,8 @@ fn a_device_that_took_a_false_entry_goes_on_from_the_last_true_one() {
         assert_eq!(common.entry(), &named);
         assert_eq!(*common.root(), with_the_file);
         assert!(matches!(
-            part.ours_fell,
-            Some(Refusal::NoRightAtTheNewKey { .. })
+            part.ours,
+            Ours::Fell(Refusal::NoRightAtTheNewKey { .. })
         ));
     }
 }
@@ -351,13 +321,13 @@ fn an_entry_beside_the_history_that_a_manager_named_falls() {
     let theirs = world.taken(&named);
     // Without a word of a manager two histories are two histories.
     assert_eq!(world.goes_on(&ours, &theirs), GoesOn::No);
-    assert_eq!(world.part(&ours, &theirs).unwrap().ours_fell, None);
+    assert_eq!(world.part(&ours, &theirs).unwrap().ours, Ours::Count);
     world.people.new_key(second_key(UpTo::Entry(named.point)));
     let fell = Refusal::OtherHistory { number: number(2) };
     assert_eq!(world.goes_on(&ours, &theirs), GoesOn::OursFell(fell));
     let part = world.part(&ours, &theirs).unwrap();
     assert_eq!(part.common.unwrap().entry(), &first);
-    assert_eq!(part.ours_fell, Some(fell));
+    assert_eq!(part.ours, Ours::Fell(fell));
 }
 
 #[test]
@@ -380,6 +350,80 @@ fn the_common_entry_is_found_behind_a_checkpoint_and_when_there_is_nothing_new()
     // Ours is the newest one, and the storage shows one that it goes on from.
     assert_eq!(found(&world, &ours, &common), common);
     assert_eq!(found(&world, &ours, &beside), beside);
+}
+
+/// The server burnt down on Friday, and the copy is of Thursday. The team log stood at 10 and stands at 6 now. Anna's computer has taken an
+/// entry that names place 10, and later there will be another entry at that place. So the lists say nothing about it.
+#[test]
+fn a_device_that_was_ahead_goes_on_after_a_restore_of_the_lists() {
+    let mut world = World::new();
+    let first = world.anna_writes_with(|body| body.position = at(4, 6));
+    let in_the_copy = world.anna_writes_with(|body| body.position = at(4, 6));
+    world.bob_writes_with(|body| body.position = at(5, 9));
+    let ahead = world.anna_writes_with(|body| body.position = at(5, 10));
+    let ours = world.taken(&ahead).remember();
+    let of_thursday = world.taken(&in_the_copy).remember();
+    world.log.lose(&ahead);
+    world.restores.push(restored_to(SPACE, 1, &in_the_copy));
+    world.people.read_only_to(at(4, 6));
+
+    let lost = RestoreEpoch::new(1);
+    let goes_on_from = |world: &World, theirs: &Checked, common: &EntryRef| {
+        let set_back = GoesOn::SetBack { epoch: lost };
+        assert_eq!(world.goes_on(&ours, theirs), set_back);
+        let part = world.part(&ours, theirs).unwrap();
+        assert_eq!(part.common.unwrap().entry(), common);
+        assert_eq!(part.ours, Ours::Lost { epoch: lost });
+        // A computer that was away since Thursday does not notice anything.
+        assert_eq!(world.goes_on(&of_thursday, theirs), GoesOn::Yes);
+    };
+    let taken = |world: &World, number: u64, entry: &EntryRef| {
+        let head = world.head(number, 1, entry);
+        world.look_at(&head).unwrap().entry().clone()
+    };
+    let write = |world: &mut World, number: u64, kind: Option<Kind>| {
+        let entry = world.bob_writes_with(|body| {
+            body.number = self::number(number);
+            body.restore_epoch = lost;
+            body.position = at(4, 6);
+            if let Some(kind) = kind {
+                body.kind = kind;
+            }
+        });
+        taken(world, number, &entry)
+    };
+    // The head stands under number 5 now, at the entry of the copy.
+    let set_back = taken(&world, 5, &in_the_copy);
+    goes_on_from(&world, &set_back, &in_the_copy);
+    // Then somebody writes, and somebody sums up. The list of the checkpoint has the entry of the copy, so the two part at its start.
+    world.log.go_back_to(&in_the_copy);
+    let after = write(&mut world, 6, None);
+    goes_on_from(&world, &after, &in_the_copy);
+    let listed = vec![in_the_copy.hash(), after.entry().hash()];
+    let summed_up = write(&mut world, 7, Some(checkpoint(&first, listed)));
+    goes_on_from(&world, &summed_up, &first);
+}
+
+/// Restore 1 brings a copy with two entries, and restore 2 a better one with three. The third entry was lost once and is there again.
+#[test]
+fn an_entry_that_a_second_restore_brings_back_is_not_lost() {
+    let mut world = World::new();
+    let second = world.anna_writes(2);
+    let third = world.anna_writes(1);
+    let ours = world.taken(&third).remember();
+    world.restores.push(restored_to(SPACE, 1, &second));
+    let head = world.head(4, 1, &second);
+    let after_the_first = world.look_at(&head).unwrap().entry().clone();
+    assert_eq!(
+        world.goes_on(&ours, &after_the_first),
+        GoesOn::SetBack {
+            epoch: RestoreEpoch::new(1),
+        }
+    );
+    world.restores.push(restored_to(SPACE, 2, &third));
+    let head = world.head(5, 2, &third);
+    let after_the_second = world.look_at(&head).unwrap().entry().clone();
+    assert_eq!(world.goes_on(&ours, &after_the_second), GoesOn::Yes);
 }
 
 /// Two computers write into a shared folder at the same moment. A third entry brings both together, and both computers go on from there.

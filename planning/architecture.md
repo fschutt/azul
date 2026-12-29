@@ -3481,12 +3481,14 @@ flowchart TB
   after the named one counts only when whoever made it still had the right to write when the key changed.
   - Whoever makes the key names the newest entry that he sees. The named entry need not be the newest one any more when
     the key arrives, so a space where somebody writes all the time gets its new key too. A node sends the key back when
-    somebody who may not write any more wrote a later entry, because that one was honest work. It also sends the key
-    back when it does not remember any more who wrote the entries after the named one.
+    a later entry would not count with it, because that one was honest work and every device has taken it. It asks what
+    the devices ask: may the author write now, and could he at the place and at the time that the key gets. It also
+    sends the key back when it does not remember any more who wrote the entries after the named one.
   - **Changes that were seen only after the removal are shown to the managers.** They can be honest work that came late,
     or were made after the removal with the help of a hacked server, and nobody can tell the two apart. The key does not
     wait for an answer. The window says "Bob's last changes: 3 files, seen only after he was removed", with a button
-    that sets them back. That is an ordinary new entry.
+    that sets them back. That is an ordinary new entry. Where old entries were deleted already, the window says from
+    which entry on the list is complete.
   - Nodes and devices refuse a new key whose place in the team log lies before the removal of somebody who had a right in
     the space. The author reads the team log again and signs the key anew.
   - After the new key a head below the named entry is refused.
@@ -3700,8 +3702,10 @@ that entry (`azlin-space-entry-v1`, suite 3).
   signed without a network arrives later.
 - Example: Bob left on Monday and still has the old key. On Tuesday he and a server put up a head without the file
   `contract.pdf`. Every device asks who signed the entry, and keeps the file.
-- A device that was away reads the checkpoints. Each names all entries since the one before it. The entry directly
-  before a checkpoint is read as well, and the numbers and places of the two are compared.
+- A device that was away reads the checkpoints. Each names all entries since the one before it.
+- After a restore the numbers go on above the highest one that the storage ever gave out, and at most 2^32 above the
+  entry of the copy. A head or an entry that leaves out more is refused. Otherwise one false number near the highest one
+  there is would be the last entry that the space ever gets.
 - An entry names, by length and sum, a sealed list of the versions of files that it brought. A version is the SHA-384
   hash of its pointer (5.7).
 - Compactions and checkpoints name a sealed table. It says for every version that the space keeps which entry brought
@@ -4074,6 +4078,9 @@ and a duplicate is recognized by its index.
   point only to the entry that the record names. The restore of one space has one row, the log of that space. Member
   lists and team logs do not go back with it, so a device goes on with them as before. An owner who sets one space back
   to yesterday needs none of this: he writes an ordinary new entry with yesterday's files.
+- **A device that was ahead of the copy** does not ask whether its last entry still counts: the signed lists were set
+  back too, and at the place that the entry names stands nothing, or later something else. It goes on from the entry
+  that the record names, and offers again what the storage has lost.
 - **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
   with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
   one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has

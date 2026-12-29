@@ -350,7 +350,9 @@ impl Origins {
         }
         match goes_on(*space, &from, newest, lists) {
             GoesOn::Yes => Ok(entry),
-            GoesOn::No | GoesOn::OursFell(_) => Err(Doubt::NotInTheLog { entry: number }),
+            GoesOn::No | GoesOn::OursFell(_) | GoesOn::SetBack { .. } => {
+                Err(Doubt::NotInTheLog { entry: number })
+            }
             GoesOn::Refused(why) => Err(not_judged(why.into())),
             GoesOn::NotKnown(why) => Err(not_judged(why.into())),
         }

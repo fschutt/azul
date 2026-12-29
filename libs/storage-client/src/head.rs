@@ -52,6 +52,10 @@ pub trait History: Sync {
     fn opened(&self, entry: &EntryRef) -> impl Future<Output = Read<Vec<u8>>> + Send;
 
     /// Who may write in this space, from its signed member list and the signed log of the team.
+    ///
+    /// The answer depends on the lists and on the time of the day: a device that an administrator let
+    /// in counts after its waiting time. So a program makes it anew for each call of the client, and
+    /// does not keep one from its start.
     fn members(&self) -> &dyn Members;
 }
 
@@ -210,7 +214,12 @@ pub enum HeadStep {
     Merge { ours: FilesRoot, theirs: Theirs },
     /// The storage was set back to a copy and says so with a signature. What only this device has
     /// stays here and is offered again. Every look says this until the caller reports with
-    /// [`Client::healed`](crate::Client::healed) that it is done, also after a restart.
+    /// [`Client::healed`](crate::Client::healed) that it is done, also after a restart. While the
+    /// files of this device stand on an entry that the storage lost, it is not done, whatever was
+    /// reported.
+    ///
+    /// [`azlin_space_log::part()`] says from which entry on this device has something that the
+    /// storage lost.
     Restored {
         epoch: RestoreEpoch,
         ours: Ours,
