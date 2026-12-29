@@ -10,7 +10,10 @@ use crate::{
     bad::Bad,
     head::{Parts, Worth},
     ids::number,
-    limits::{CREDENTIAL_MOST, NAMES_MOST, OBJECT_MOST, SIGNATURES_MOST, TIME_MOST, WAIT_MOST_MS},
+    limits::{
+        CREDENTIAL_MOST, NAMES_MOST, OBJECT_MOST, PUBLIC_KEY_MOST, SIGNATURES_MOST, TIME_MOST,
+        WAIT_MOST_MS,
+    },
     shape::{Case, Kind, Part},
 };
 
@@ -236,6 +239,8 @@ macro_rules! carried {
 carried! {
     /// A credential as `azlin_creds::Credential::encode` writes it, with the certificate of the key that signed it.
     CredentialBytes = CREDENTIAL_MOST;
+    /// The public key with which somebody signs, as `azlin_regbase::SignerPublic::to_bytes` writes it.
+    PublicKey = PUBLIC_KEY_MOST;
     /// A set of signatures as `azul_crypto::sig::SigSet::to_bytes` writes it.
     Signatures = SIGNATURES_MOST;
 }

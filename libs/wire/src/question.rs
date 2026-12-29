@@ -23,7 +23,23 @@ use crate::{
 
 /// A question: the header behind a verb.
 pub trait Ask: Header {
+    const VERB: Verb;
     type Answer: Answer;
+
+    /// What a client writes on a new stream before the body: the prefix and the header.
+    ///
+    /// # Errors
+    ///
+    /// Fields that contradict each other.
+    fn start(&self) -> Result<Vec<u8>, NotWritten> {
+        let header = written_question(self)?;
+        let prefix = RequestPrefix {
+            verb: Self::VERB,
+            flags: flags_of(Self::VERB),
+            header_len: length_of(&header)?,
+        };
+        Ok(framed(&prefix.to_bytes(), &header))
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::None
@@ -127,6 +143,17 @@ macro_rules! questions {
                 }
             }
 
+            /// See [`Ask::start`].
+            ///
+            /// # Errors
+            ///
+            /// Fields that contradict each other.
+            pub fn start(&self) -> Result<Vec<u8>, NotWritten> {
+                match self {
+                    $(Question::$verb(question) => question.start(),)+
+                }
+            }
+
             pub fn body(&self) -> BodyLength {
                 match self {
                     $(Question::$verb(question) => Ask::body(question),)+
@@ -156,6 +183,7 @@ macro_rules! questions {
             // The answer of this name is the answer of this question.
             const fn same<Q: Ask<Answer = A>, A: Answer>() {}
             same::<$verb, $answer>();
+            assert!(<$verb as Ask>::VERB as u16 == Verb::$verb as u16, "a question with the verb of another");
             assert!(<$verb as Header>::MOST <= REQUEST_HEADER_MAX_BYTES, "a header that no frame can carry");
             assert!(<$answer as Header>::MOST <= REQUEST_HEADER_MAX_BYTES, "a header that no frame can carry");
         };)+
@@ -248,23 +276,6 @@ fn within(length: u32, most: u64) -> Result<usize, Bad> {
         bytes: u64::from(length),
         most,
     })
-}
-
-impl Question {
-    /// What a client writes on a new stream before the body: the prefix and the header.
-    ///
-    /// # Errors
-    ///
-    /// Fields that contradict each other.
-    pub fn start(&self) -> Result<Vec<u8>, NotWritten> {
-        let header = self.encode()?;
-        let prefix = RequestPrefix {
-            verb: self.verb(),
-            flags: flags_of(self.verb()),
-            header_len: length_of(&header)?,
-        };
-        Ok(framed(&prefix.to_bytes(), &header))
-    }
 }
 
 /// What a node said to a question: it did it, or it refused.

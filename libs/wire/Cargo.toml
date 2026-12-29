@@ -29,4 +29,6 @@ azlin-known = { path = "../known" }
 azlin-regbase = { path = "../regbase" }
 # The number of a restore.
 azlin-seams = { path = "../seams" }
+# How long a head may be.
+azlin-sync-node = { path = "../sync-node" }
 thiserror = "2"

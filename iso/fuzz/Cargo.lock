@@ -684,6 +684,7 @@ dependencies = [
  "azlin-known",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-sync-node",
  "thiserror 2.0.21",
 ]
 

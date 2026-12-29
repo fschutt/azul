@@ -1,6 +1,7 @@
 //! Packs and the objects of a space's repository: `pack_put`, `pack_commit`, `object_get`, `delete`, `cancel`, `object_list`.
 
 use azlin_content::{pack::pack_id, PackId, PackName};
+use azlin_contract::native::Verb;
 use azlin_regbase::{LeaderTime, SpaceId};
 
 use crate::{
@@ -47,6 +48,7 @@ header! {
 }
 
 impl Ask for PackPut {
+    const VERB: Verb = Verb::PackPut;
     type Answer = PackPutAnswer;
 
     fn body(&self) -> BodyLength {
@@ -97,6 +99,7 @@ header! {
 }
 
 impl Ask for PackCommit {
+    const VERB: Verb = Verb::PackCommit;
     type Answer = PackCommitAnswer;
 }
 
@@ -138,6 +141,7 @@ header! {
 }
 
 impl Ask for ObjectGet {
+    const VERB: Verb = Verb::ObjectGet;
     type Answer = ObjectGetAnswer;
 }
 
@@ -229,6 +233,7 @@ impl Deletions {
 }
 
 impl Ask for Delete {
+    const VERB: Verb = Verb::Delete;
     type Answer = DeleteAnswer;
 
     fn body(&self) -> BodyLength {
@@ -270,6 +275,7 @@ header! {
 }
 
 impl Ask for Cancel {
+    const VERB: Verb = Verb::Cancel;
     type Answer = CancelAnswer;
 }
 
@@ -349,6 +355,7 @@ header! {
 }
 
 impl Ask for ObjectList {
+    const VERB: Verb = Verb::ObjectList;
     type Answer = ObjectListAnswer;
 
     fn check(&self) -> Result<(), Bad> {
