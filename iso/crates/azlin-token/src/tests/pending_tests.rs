@@ -120,6 +120,17 @@ pub(crate) fn sign_bucket(row: &mut Row, by: &MasterKey) {
     row.push(("sig", json!(sig)));
 }
 
+/// Signs the scripted `buckets` rows in `answers` again: a test that changes one calls it after that,
+/// because the server takes no row whose signature does not fit.
+pub(crate) fn sign_buckets(answers: &mut [(&'static str, Vec<Row>)]) {
+    let master = MasterKey::new(0, [7; 32]);
+    for (needle, found) in answers {
+        if *needle == "from buckets where name" {
+            found.iter_mut().for_each(|row| sign_bucket(row, &master));
+        }
+    }
+}
+
 /// The needle of the read the token server makes of ONE drive to act on its entitlement (WO-1:
 /// `azlin_proto::private::rows::read_drive`, which the tick and the writers use), apart from `find_drive`'s read
 /// (`from drives d`): a script that answers the drive for a handler answers this one separately.
@@ -171,8 +182,9 @@ pub(crate) fn steps(sent: &std::sync::Mutex<Vec<serde_json::Value>>) -> Vec<Step
             status: text(s, 2).unwrap_or_default(),
             period_until: int(s, 3),
             version: int(s, 4).unwrap_or(-1),
-            drive: text(s, 6).unwrap_or_default(),
-            was: int(s, 7).unwrap_or(-1),
+            // the arguments 5 and 6 are the MAC and whether the drive ever had a recovery key
+            drive: text(s, 7).unwrap_or_default(),
+            was: int(s, 8).unwrap_or(-1),
         })
         .collect()
 }
@@ -384,6 +396,7 @@ fn k1_1_a_voucher_redeemed_on_a_drive_the_operator_froze_leaves_it_frozen() {
             }
         }
     }
+    sign_buckets(&mut answers);
     let voucher: Row = vec![
         ("tier", json!(null)),
         ("months", json!(1)),

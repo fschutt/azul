@@ -260,9 +260,10 @@ fn a_new_token_master_during_an_automatic_charge_charges_nothing_twice() {
     // charged, and the webhook waits
     server.credits_tick(net.now);
     assert_eq!((server.charges(), net.balance().0), (1, 4_000_000));
-    server.masters(&[(1, 9), (0, 7)]);
+    let midnight = (net.now / DAY + 1) * DAY;
+    server.rotate(midnight - 60);
     // past the first tick of a day everything is under the new one, and the old one goes
-    net.now = (net.now / DAY + 1) * DAY + 10;
+    net.now = midnight + 10;
     server.credits_tick(net.now);
     server.masters(&[(1, 9)]);
     for _ in 0..3 {
@@ -535,7 +536,7 @@ fn an_automatic_charge_nobody_can_ask_about_ends_after_three_days() {
 #[test]
 fn the_card_of_the_latest_payment_is_charged() {
     let (mut net, server) = due();
-    server.masters(&[(1, 9), (0, 7)]);
+    server.rotate(net.now);
     // another card, kept under the new master while the old one's row is there
     keep_method(&mut net);
     net.now += 1;

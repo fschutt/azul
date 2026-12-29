@@ -401,7 +401,7 @@ fn tick(ca: &Arc<MockCa>, req: &TlsRequest, seed: &Seed, db: &mut Db, now: i64) 
                 (
                     "sig",
                     json!(master_of_these_tests().sign_row(&rowsig::config_msg(
-                        azlin_proto::control::FAILOVER_DOMAIN_KEY,
+                        azlin_proto::acme::node::TLS_DOMAINS_KEY,
                         "s3-trial.azlin.io",
                         0
                     ))),
