@@ -10,6 +10,9 @@ use std::{
 
 use crate::tools_harness::{mode_of, Effect, Program, StdoutWhen, World};
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
 fn dump() -> Vec<u8> {
     let mut data = Vec::new();
     for row in 0..3000u32 {
@@ -607,7 +610,10 @@ mod forged {
 
     use azul_storage::{ByteRange, Credentials, Drive, DriveError, ListPage, ListRequest, LocalDrive, ObjectInfo};
 
-    use super::*;
+    use super::{
+        leave_out::{leave_out, Needs},
+        *,
+    };
     use crate::{
         link::DriveLink,
         tools::{
@@ -616,10 +622,6 @@ mod forged {
         },
         upload::{Handle, Opener},
     };
-
-    #[path = "../../../../scripts/ci/leave_out.rs"]
-    mod leave_out;
-    use leave_out::{leave_out, Needs};
 
     /// Each start of a client of mysql, with the dump, the questions before it and the ones of a restore test.
     #[test]
