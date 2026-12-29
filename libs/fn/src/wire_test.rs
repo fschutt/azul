@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use super::*;
 use crate::variable;
 
@@ -29,8 +31,7 @@ fn init() -> Vec<u8> {
 /// Runs a program over these frames and gives the ones that it wrote after its beginning.
 fn run(frames: &[Vec<u8>], handler: impl FnOnce(&Call) -> Result<Value, Wrong>) -> (io::Result<()>, Vec<(char, Vec<u8>)>) {
     let kept = Kept::default();
-    let answers = Mutex::new(Answers { out: Box::new(kept.clone()), stand: Stand::NoCall });
-    let result = serve_on(&mut frames.concat().as_slice(), &answers, handler);
+    let result = serve_on(&mut frames.concat().as_slice(), &mut Answers { out: Box::new(kept.clone()) }, handler);
     let bytes = kept.0.lock().unwrap().clone();
     let start = [MAGIC, &frame(b'R', b"")].concat();
     let mut rest = bytes.strip_prefix(start.as_slice()).expect("the program says that it is ready");

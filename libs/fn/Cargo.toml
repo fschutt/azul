@@ -26,8 +26,7 @@ ureq = { version = "3.3", default-features = false, features = ["rustls-no-provi
 
 [dev-dependencies]
 # For the example `hostile`: it checks the signature of a webhook. The library itself, without `https`, has serde_json alone.
-hmac = "0.12.1"
-sha2 = "0.10.9"
+azlin-crypto = { path = "../crypto", default-features = false }
 
 # Not for wasm, so that the example still builds for the sandbox.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
