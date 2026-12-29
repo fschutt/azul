@@ -29,6 +29,7 @@ fn short_escape_forms_are_dropped() {
 #[test]
 fn other_control_characters_become_a_question_mark() {
     assert_eq!(plain("a\rb\u{8}c\u{0}d\u{7f}e\u{9b}f\u{7}g"), "a?b?c?d?e?f?g");
+    assert_eq!(plain("a\u{b}b\u{c}c\u{85}d\u{2028}e\u{2029}f"), "a?b?c?d?e?f", "signs that end a line somewhere");
 }
 
 #[test]

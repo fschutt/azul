@@ -251,11 +251,16 @@ mod presence {
         let app = App::create(RefAny::new(asking), AppConfig::create().with_theme("flora"));
         let mut window = WindowCreateOptions::create(layout);
         window.window_state.title = "AzCI".into();
-        window.window_state.size.dimensions = LogicalSize::create(460.0, 260.0);
+        window.window_state.size.dimensions = LogicalSize::create(460.0, 400.0);
         window.create_callback = Some(Callback::create(on_open)).into();
         app.run(window);
         // the window was closed without an answer
         Said::No
+    }
+
+    /// A word that is longer than a line goes on on the next one: beside the window nobody reads it.
+    fn text_of(text: &str) -> Dom {
+        Dom::create_p_with_text(text).with_css("word-break: break-word;")
     }
 
     /// The question is over: ends the process with its outcome.
@@ -271,10 +276,10 @@ mod presence {
             .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), data.clone(), on_close);
         let Some((page, is_last)) = shown else { return body };
         if page.of == 1 {
-            return body.with_child(Dom::create_p_with_text(format!("AzCI wants to {}.", page.text).as_str()));
+            return body.with_child(text_of(&format!("AzCI wants to {}.", page.text)));
         }
         body.add_child(Dom::create_p_with_text(format!("AzCI asks for your yes: {} of {}", page.number, page.of).as_str()).with_css("font-weight: bold;"));
-        body.add_child(Dom::create_p_with_text(page.text.as_str()));
+        body.add_child(text_of(&page.text));
         if !is_last {
             let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; justify-content: flex-end; gap: 8px; margin-top: 12px;");
             let (mut no, mut next) = (Button::create("No"), Button::create("Next"));

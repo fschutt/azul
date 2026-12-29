@@ -433,11 +433,13 @@ pub(crate) fn ask(info: &mut CallbackInfo, why: &Words) {
     ask_in_words(info, &ws_look::say(why));
 }
 
-/// The same with a sentence that is made already.
+/// The same with a sentence that is made already. The name of a server or of a folder in it can hold signs that the dialog draws as a new line or as nothing: a
+/// blank stands for them, so the end of the sentence stays in sight.
 pub(crate) fn ask_in_words(info: &mut CallbackInfo, why: &str) {
+    let why: String = azworkspace_core::local_account::signs::seen(why).collect();
     let _system = azul_appkit::l10n::for_system_dialog(info.get_system_style().language.id.as_str());
     info.request_biometric_auth(BiometricPrompt {
-        reason: AzString::from(why),
+        reason: AzString::from(why.as_str()),
         cancel_label: AzString::from(""),
         allow_device_credential: true,
     });

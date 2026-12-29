@@ -220,7 +220,7 @@ fn by_system(asked: &Asked, then: Then) -> End {
     };
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.title = "AzWorkspace".into();
-    window.window_state.size.dimensions = LogicalSize::create(460.0, 260.0);
+    window.window_state.size.dimensions = LogicalSize::create(460.0, 400.0);
     window.create_callback = Some(Callback::create(on_open)).into();
     azlin_app_identity::this_app!().create_app(RefAny::new(asking), config).run(window);
     // the window was closed without an answer
@@ -242,7 +242,8 @@ extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         let count = ws_look::say(&Words::new("azworkspace-ask-page").arg("number", page.number.to_string()).arg("of", page.of.to_string()));
         body.add_child(Dom::create_p_with_text(count.as_str()).with_css("font-weight: bold;"));
     }
-    body.add_child(Dom::create_p_with_text(page.text.as_str()));
+    // a word that is longer than a line goes on on the next one: beside the window nobody reads it
+    body.add_child(Dom::create_p_with_text(page.text.as_str()).with_css("word-break: break-word;"));
     // the last page has the buttons of the system
     if reason.is_none() {
         let button = |label: &str| Button::create(ws_look::say(&Words::new(label)).as_str());

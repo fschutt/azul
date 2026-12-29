@@ -3,15 +3,20 @@
 //! The dialog of a system shows a few lines and cuts the rest, and the rest could be what the person would say no to: the last host of a list, or the secret
 //! behind it. So a long question is cut into pages that are shown whole, one after the other. Each has a button for the next page and one for no, and only
 //! the last one takes the yes. Nobody reads page after page for ever, so a question of more than [`MOST_PAGES`] is not asked.
+//!
+//! A page is full by its lines too: thirty names of hosts have a line each, and the same letters in small words have a third of it. Room that shows nothing
+//! ([`crate::signs`]) is one blank.
 
 use std::fmt;
 
-use crate::dialog::Said;
+use crate::{dialog::Said, signs};
 
-/// So many characters the dialog of macOS shows whole. A question of no more is one page.
-const MOST_CHARS: usize = 300;
+/// What the dialog of macOS shows whole. A question that fits is one page.
+const WHOLE: Room = Room { signs: 300, lines: 9 };
 /// A page of several is shorter: the last one also says for how many pages the yes is.
-const PAGE_CHARS: usize = 250;
+const PAGE: Room = Room { signs: 250, lines: 8 };
+/// So many letters a line of a dialog has at least.
+const COLUMNS: usize = 42;
 pub const MOST_PAGES: usize = 8;
 
 /// The question has more pages than a person reads.
@@ -52,11 +57,11 @@ pub struct Pages(Vec<String>);
 
 impl Pages {
     pub fn of(question: &str) -> Result<Pages, TooLong> {
-        let question = question.trim();
-        if question.chars().count() <= MOST_CHARS {
-            return Ok(Pages(vec![question.to_string()]));
+        let question = signs::seen(question).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+        if question.split(' ').fold(Filled::NOTHING, Filled::and).fits(WHOLE) {
+            return Ok(Pages(vec![question]));
         }
-        let pages = cut(question);
+        let pages = cut(&question);
         if pages.len() > MOST_PAGES { Err(TooLong { pages: pages.len() }) } else { Ok(Pages(pages)) }
     }
 
@@ -94,31 +99,102 @@ impl Pages {
     }
 }
 
+/// So much a page has room for.
+#[derive(Clone, Copy)]
+struct Room {
+    signs: usize,
+    lines: usize,
+}
+
+/// So much of a page has words on it.
+#[derive(Clone, Copy)]
+struct Filled {
+    signs: usize,
+    lines: usize,
+    /// Of the last line.
+    columns: usize,
+}
+
+impl Filled {
+    const NOTHING: Filled = Filled { signs: 0, lines: 1, columns: 0 };
+
+    /// With one more word. One that has no room on the line any more starts a new one, and one that is longer than a line fills several.
+    fn and(self, word: &str) -> Filled {
+        let width: usize = word.chars().map(columns_of).sum();
+        let before = match self.columns {
+            0 => self,
+            columns if columns + 1 + width <= COLUMNS => Filled { signs: self.signs + 1, columns: columns + 1, ..self },
+            _ => Filled { signs: self.signs + 1, lines: self.lines + 1, columns: 0 },
+        };
+        word.chars().fold(before, Filled::and_sign)
+    }
+
+    fn and_sign(self, sign: char) -> Filled {
+        let (signs, width) = (self.signs + 1, columns_of(sign));
+        if self.columns + width <= COLUMNS { Filled { signs, columns: self.columns + width, ..self } } else { Filled { signs, lines: self.lines + 1, columns: width } }
+    }
+
+    fn fits(self, room: Room) -> bool {
+        self.signs <= room.signs && self.lines <= room.lines
+    }
+}
+
+/// How many letters are as wide as this sign, rather too many than too few.
+fn columns_of(sign: char) -> usize {
+    match sign {
+        // a whole sentence in one sign
+        '\u{fdfd}' => COLUMNS,
+        sign if sign.is_ascii() => 1,
+        sign if sign.is_alphanumeric() => 2,
+        _ => 4,
+    }
+}
+
 /// Cuts between two words, and where there is one behind the `;` between two lines of the question: the name of a host or of a secret stays in one piece. A word
-/// that is longer than a page goes on on the next one.
+/// that is longer than a page goes on on the next one. `question`: words with one blank between them.
 fn cut(question: &str) -> Vec<String> {
     let (mut pages, mut rest) = (Vec::new(), question);
     while !rest.is_empty() {
-        let end = match rest.char_indices().nth(PAGE_CHARS) {
-            None => rest.len(),
-            Some((full, _)) => end_in(&rest[..full], rest[full..].starts_with(' ')),
-        };
-        let (page, more) = rest.split_at(end);
+        let (page, more) = rest.split_at(end_of_page(rest));
         pages.push(page.trim_end().to_string());
         rest = more.trim_start();
     }
     pages
 }
 
-/// Where a page ends that `full` would fill. `is_word_end`: a space comes after it.
-fn end_in(full: &str, is_word_end: bool) -> usize {
-    match (full.rfind("; "), full.rfind(' ')) {
-        // a page that is half empty for the sake of a line only makes more pages
-        (Some(at), _) if at * 4 >= full.len() * 3 => at + 1,
-        _ if is_word_end => full.len(),
-        (_, Some(at)) => at,
-        (_, None) => full.len(),
+/// Where the page ends that `rest` begins with.
+fn end_of_page(rest: &str) -> usize {
+    // no more than this has room, whatever comes after it
+    let near = rest.char_indices().nth(PAGE.signs + 2).map_or(rest, |(at, _)| &rest[..at]);
+    let (mut filled, mut end, mut line) = (Filled::NOTHING, 0, 0);
+    for word in near.split_inclusive(' ') {
+        filled = filled.and(word.trim_end());
+        if !filled.fits(PAGE) {
+            return match (line, end) {
+                (_, 0) => part_of_a_word(near),
+                // a page that is half empty for the sake of a line only makes more pages
+                (line, end) if line * 4 >= end * 3 => line,
+                (_, end) => end,
+            };
+        }
+        end += word.len();
+        if word.ends_with("; ") {
+            line = end;
+        }
     }
+    end
+}
+
+/// As much of a word as a page has room for, when the word is longer than that.
+fn part_of_a_word(word: &str) -> usize {
+    let mut filled = Filled::NOTHING;
+    for (at, sign) in word.char_indices() {
+        filled = filled.and_sign(sign);
+        if !filled.fits(PAGE) {
+            return at;
+        }
+    }
+    word.len()
 }
 
 #[cfg(test)]

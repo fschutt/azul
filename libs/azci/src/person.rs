@@ -13,6 +13,7 @@ use azlin_local_account::{
     dialog::{self, Said},
     has_password,
     pages::Pages,
+    signs,
     terminal::{Terminal, Typed},
     Checked, HasPassword, OfTheSystem, Passwords, Way as PasswordWay,
 };
@@ -38,6 +39,8 @@ pub struct Question {
 
 impl Question {
     pub fn new(text: String, reason: &str) -> Question {
+        // its lines and the colours that `terminal::plain` takes out are control characters
+        let text = text.replace(|c: char| signs::is_unseen(c) && !c.is_control(), " ");
         Question { text, reason: one_line(reason, usize::MAX), instead: "ask for less at once" }
     }
 

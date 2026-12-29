@@ -598,7 +598,7 @@ fn the_limits_of_a_native_job_come_back_from_the_record_as_they_were() {
 fn a_text_that_a_terminal_would_show_in_another_order_is_refused() {
     let with = |mark: &str| format!(r#"{{"version": 1, "pass_without": [{{"step": "Send{mark} it"}}]}}"#);
     assert!(read(&with("")).is_ok());
-    for mark in ["\u{202e}", "\u{2066}", "\u{200f}", "\\u202e"] {
+    for mark in ["\u{202e}", "\u{2066}", "\u{200f}", "\\u202e", "\u{2028}", "\u{2029}"] {
         assert!(read(&with(mark)).unwrap_err().contains("one line of text"), "{mark:?}");
     }
 }

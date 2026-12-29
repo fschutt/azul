@@ -630,7 +630,7 @@ fn object<'a>(value: &'a Value, place: &str, known: &[&str]) -> Result<&'a Map<S
 }
 
 fn text<'a>(value: &'a Value, place: &str) -> Result<&'a str, String> {
-    value.as_str().filter(|text| !text.is_empty() && text.len() <= 1000 && !text.contains(|c: char| c.is_control() || crate::textfmt::turns(c))).ok_or_else(|| format!("{place} is one line of text"))
+    value.as_str().filter(|text| !text.is_empty() && text.len() <= 1000 && !text.contains(crate::textfmt::is_no_part_of_a_line)).ok_or_else(|| format!("{place} is one line of text"))
 }
 
 fn needed<'a>(map: &'a Map<String, Value>, key: &str, place: &str) -> Result<&'a str, String> {
