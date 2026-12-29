@@ -387,6 +387,20 @@ pub fn place_of(env: &[(String, String)]) -> Result<String, String> {
     }
 }
 
+/// How the name of a place begins that belongs to the runs of other branches. It stands in front, so that no name of a job makes the beginning of a
+/// member's place out of it.
+const OF_OTHER_BRANCHES: &str = "other+";
+
+/// The place of a job in its run. What a run of another branch leaves is not what the runs of the default branch begin with, so it has a place of its
+/// own, and no job of the default branch can name that one: a name has no `+`.
+fn place_in_run(env: &[(String, String)], leaves: Leaves) -> Result<String, String> {
+    let name = place_of(env)?;
+    Ok(match leaves {
+        Leaves::ForTheNext => name,
+        Leaves::Nothing => format!("{OF_OTHER_BRANCHES}{name}"),
+    })
+}
+
 /// A checkout of this lane, held by one job.
 #[derive(Debug)]
 pub struct Place {
@@ -1630,12 +1644,8 @@ impl Own {
         let let_in = admitted(&store.root, checkout)?;
         let Admitted { repo, top: checkout, .. } = &let_in;
         let line = in_its_box(repo, rules)?;
-        // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
         let leaves = leaves_of(kept_for.is_main());
-        let name = place_of(&plan.job_env)? + match leaves {
-            Leaves::ForTheNext => "",
-            Leaves::Nothing => "-other",
-        };
+        let name = place_in_run(&plan.job_env, leaves)?;
         let record = Record::start(store, &of.id, checkout)?;
         let job = record.job.clone();
         let entered = (|| -> Result<_, NotStarted> {
