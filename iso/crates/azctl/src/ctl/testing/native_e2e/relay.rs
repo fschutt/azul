@@ -18,6 +18,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use azlin_proto::units::ByteSize;
 use serde::Serialize;
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
@@ -68,7 +69,8 @@ struct Gate {
 
 impl Gate {
     /// Whether this datagram goes on. It is counted either way.
-    fn takes(&mut self, way: Way, bytes: u64) -> bool {
+    fn takes(&mut self, way: Way, length: ByteSize) -> bool {
+        let bytes = length.get();
         let passed = &mut self.passed;
         let open = match (way, self.passes) {
             (_, Passes::All) | (Way::ToClient, Passes::QuestionsUpTo(_)) => true,
@@ -95,10 +97,10 @@ struct Shared {
 }
 
 impl Shared {
-    fn takes(&self, way: Way, bytes: usize) -> bool {
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    fn takes(&self, way: Way, datagram: &[u8]) -> bool {
+        let length = ByteSize::of_len(datagram.len());
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        let open = gate.takes(way, bytes);
+        let open = gate.takes(way, length);
         self.changed.send_replace(gate.passed);
         open
     }
@@ -247,9 +249,10 @@ async fn questions(front: Arc<UdpSocket>, node: SocketAddr, shared: Arc<Shared>)
                 back
             }
         };
-        if shared.takes(Way::ToNode, bytes) {
+        let question = &datagram[..bytes];
+        if shared.takes(Way::ToNode, question) {
             // a node that was killed has no socket: the datagram is lost, as on a real line
-            let _ = back.send(&datagram[..bytes]).await;
+            let _ = back.send(question).await;
         }
     }
 }
@@ -271,8 +274,9 @@ async fn answers(
     loop {
         match back.recv(&mut datagram).await {
             Ok(bytes) => {
-                if shared.takes(Way::ToClient, bytes) {
-                    let _ = front.send_to(&datagram[..bytes], client).await;
+                let answer = &datagram[..bytes];
+                if shared.takes(Way::ToClient, answer) {
+                    let _ = front.send_to(answer, client).await;
                 }
             }
             // "connection refused": the node is down now, and it comes back at the same port

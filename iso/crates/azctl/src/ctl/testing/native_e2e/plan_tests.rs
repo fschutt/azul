@@ -39,7 +39,7 @@ fn a_kill_in_the_middle_is_never_at_an_edge() {
             assert!((5..=95).contains(&percent), "{kill:?}");
         }
         assert!(
-            kill.bytes < 4 * 1024 * 1024 - 256 * 1024,
+            kill.bytes < ByteSize::kib(4 * 1024 - 256),
             "{kill:?}: one pack cannot hold it"
         );
     }

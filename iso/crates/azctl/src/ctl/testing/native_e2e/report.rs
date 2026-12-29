@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use azlin_proto::units::Millis;
 use serde::Serialize;
 
 use super::nodes::Locks;
@@ -48,7 +49,7 @@ pub enum Event<'a> {
         sent_after_stored: Option<u64>,
     },
     /// A killed node serves again.
-    Back { node: &'a str, after_ms: u128 },
+    Back { node: &'a str, after_ms: Millis },
     /// A second client was shown the right head, with its entry or without.
     HeadFound {
         client: &'a str,
@@ -68,13 +69,17 @@ pub enum Event<'a> {
     /// Something is not as it has to be.
     Wrong { client: &'a str, why: &'a str },
     /// A test has ended.
-    Ended { test: &'a str, round: u32, ms: u128 },
+    Ended {
+        test: &'a str,
+        round: u32,
+        ms: Millis,
+    },
 }
 
 /// One line of the file.
 #[derive(Serialize)]
 struct Entry<'a> {
-    at_ms: u128,
+    at_ms: Millis,
     #[serde(flatten)]
     event: &'a Event<'a>,
 }
@@ -140,7 +145,7 @@ impl Files {
     /// The disk.
     pub fn say(&self, event: &Event<'_>) -> Result<(), String> {
         let entry = Entry {
-            at_ms: self.began.elapsed().as_millis(),
+            at_ms: Millis::from_duration(self.began.elapsed()),
             event,
         };
         let mut line = serde_json::to_vec(&entry).map_err(|e| format!("the report: {e}"))?;
@@ -159,7 +164,7 @@ impl Files {
         self.say(&Event::Ended {
             test,
             round,
-            ms: took.as_millis(),
+            ms: Millis::from_duration(took),
         })
     }
 }
