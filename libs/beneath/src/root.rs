@@ -1732,7 +1732,7 @@ pub(crate) mod sys {
         ffi::{CStr, CString, OsStr, OsString},
         io,
         os::{
-            fd::{AsRawFd, FromRawFd, OwnedFd},
+            fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
             unix::ffi::{OsStrExt, OsStringExt},
         },
         path::Path,
@@ -2100,49 +2100,79 @@ pub(crate) mod sys {
     }
 
     pub fn list(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
-        list_up_to(dir, usize::MAX).map(|(names, _)| names)
+        // SAFETY: an open descriptor.
+        let copy = owned(cvt(unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?);
+        List::over(copy)?.collect()
     }
 
-    /// The names in the folder, `most` at the most, and whether these are all of them.
-    pub fn list_up_to(dir: &OwnedFd, most: usize) -> io::Result<(Vec<OsString>, bool)> {
-        // A copy of the descriptor for the stream (closedir closes it); it shares the offset,
-        // so the stream starts again from the first entry.
-        // SAFETY: an open descriptor.
-        let dup = cvt(unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?;
-        // SAFETY: `dup` is open and ours; fdopendir takes it over on success.
-        let stream = unsafe { libc::fdopendir(dup) };
-        if stream.is_null() {
-            let e = io::Error::last_os_error();
-            // SAFETY: fdopendir failed, so `dup` is still ours to close.
-            unsafe { libc::close(dup) };
-            return Err(e);
+    /// The names of a folder, one after the other. The system hands them out in pieces, so a folder with a million names takes no more memory than
+    /// one with ten.
+    #[derive(Debug)]
+    pub struct List(std::ptr::NonNull<libc::DIR>);
+
+    // SAFETY: a stream belongs to no thread; two threads must not use it at the same time, and the only use takes the list for itself (`&mut`).
+    unsafe impl Send for List {}
+    // SAFETY: as above; through a shared reference nothing can be done with it.
+    unsafe impl Sync for List {}
+
+    impl List {
+        /// The names of the folder `dir`, from the first one. A copy of a descriptor shares its place with the first, so a folder that is listed twice
+        /// at the same time is opened twice ([`open_again`]).
+        pub fn over(dir: OwnedFd) -> io::Result<List> {
+            // SAFETY: the descriptor is open; the stream owns it when there is one.
+            let stream = std::ptr::NonNull::new(unsafe { libc::fdopendir(dir.as_raw_fd()) }).ok_or_else(io::Error::last_os_error)?;
+            // it is closed with the stream
+            let _: libc::c_int = dir.into_raw_fd();
+            // SAFETY: a valid stream.
+            unsafe { libc::rewinddir(stream.as_ptr()) };
+            Ok(List(stream))
         }
-        // SAFETY: a valid stream.
-        unsafe { libc::rewinddir(stream) };
-        let mut out = Vec::new();
-        let result = loop {
-            clear_errno();
-            // SAFETY: a valid stream; the entry stays valid until the next readdir.
-            let entry = unsafe { libc::readdir(stream) };
-            if entry.is_null() {
-                let e = io::Error::last_os_error();
-                break match e.raw_os_error() {
-                    Some(0) | None => Ok(true),
-                    Some(_) => Err(e),
-                };
-            }
-            // SAFETY: d_name is a NUL-terminated name inside the entry.
-            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
-            if name != b"." && name != b".." {
-                if out.len() == most {
-                    break Ok(false);
+    }
+
+    impl Iterator for List {
+        type Item = io::Result<OsString>;
+
+        fn next(&mut self) -> Option<io::Result<OsString>> {
+            loop {
+                clear_errno();
+                // SAFETY: a valid stream; the entry stays valid until the next readdir.
+                let entry = unsafe { libc::readdir(self.0.as_ptr()) };
+                if entry.is_null() {
+                    let error = io::Error::last_os_error();
+                    return match error.raw_os_error() {
+                        Some(0) | None => None,
+                        Some(_) => Some(Err(error)),
+                    };
                 }
-                out.push(OsString::from_vec(name.to_vec()));
+                // SAFETY: d_name is a NUL-terminated name inside the entry.
+                let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+                if name != b"." && name != b".." {
+                    return Some(Ok(OsString::from_vec(name.to_vec())));
+                }
             }
-        };
-        // SAFETY: a valid stream, closed once (it closes `dup`).
-        unsafe { libc::closedir(stream) };
-        result.map(|all| (out, all))
+        }
+    }
+
+    impl Drop for List {
+        fn drop(&mut self) {
+            // SAFETY: a valid stream, closed once; it closes its descriptor.
+            unsafe { libc::closedir(self.0.as_ptr()) };
+        }
+    }
+
+    /// Gives the open folder these rights.
+    pub fn chmod(dir: &OwnedFd, mode: u32) -> io::Result<()> {
+        // SAFETY: an open descriptor and a mode.
+        cvt(unsafe { libc::fchmod(dir.as_raw_fd(), mode as libc::mode_t) })?;
+        Ok(())
+    }
+
+    /// Gives `name` these rights without opening it, for a folder that nobody may read. A link is not followed.
+    pub fn chmod_itself(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<()> {
+        let c = cstr(name)?;
+        // SAFETY: an open descriptor, a valid C string, a mode and a plain flag.
+        cvt(unsafe { libc::fchmodat(dir.as_raw_fd(), c.as_ptr(), mode as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) })?;
+        Ok(())
     }
 
     /// The file system's type name (`apfs`, `msdos`, `exfat`).

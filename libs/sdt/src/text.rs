@@ -23,6 +23,34 @@ pub fn is_format_mark(c: char) -> bool {
     )
 }
 
+/// A text of several lines that somebody else wrote, as it is safe to print or to put into a report. Line ends and tabs stay. Every other
+/// control character, and every character that turns or hides text, is written out: `\u{1b}[2J` for the four bytes that empty a terminal.
+///
+/// Example: a repository has a file whose name colours the rest of the terminal like its background. The lines of the report after that
+/// name could not be read.
+#[must_use]
+pub fn visible_lines(text: &str) -> String {
+    visible(&text.replace("\r\n", "\n"), &['\n', '\t'])
+}
+
+/// As [`visible_lines`], for a name inside a line: a line end and a tab are written out too, so a name cannot begin a line of its own.
+#[must_use]
+pub fn visible_line(text: &str) -> String {
+    visible(text, &[])
+}
+
+fn visible(text: &str, stays: &[char]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !stays.contains(&c) && (c.is_control() || is_format_mark(c)) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// What a machine or an authority wrote, as words that are safe to print on a terminal or to keep in a file: a control character (ESC, a
 /// line break), a white space and a format mark each end a word, the words are joined by one space, and the line is at most `max` bytes (it
 /// ends between two words). Empty when the text holds no word.

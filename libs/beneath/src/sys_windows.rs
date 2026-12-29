@@ -169,8 +169,37 @@ pub fn unlinkat(folder: &File, name: &One<'_>, is_folder: bool) -> io::Result<()
     }
 }
 
-/// The names in an open folder, `most` at the most, and whether these are all.
-pub fn list_up_to(folder: &File, most: usize) -> io::Result<(Vec<OsString>, bool)> {
+/// The names of a folder, one after the other.
+///
+/// The first call reads all of them: a handle has one place in its folder, and [`open_again`] gives no second one yet.
+#[derive(Debug)]
+pub struct List(std::vec::IntoIter<OsString>);
+
+impl List {
+    pub fn over(folder: File) -> io::Result<List> {
+        names(&folder).map(|names| List(names.into_iter()))
+    }
+}
+
+impl Iterator for List {
+    type Item = io::Result<OsString>;
+
+    fn next(&mut self) -> Option<io::Result<OsString>> {
+        self.0.next().map(Ok)
+    }
+}
+
+/// What a folder needs to be emptied is a matter of its access list, and the list of the folder above holds for it.
+pub fn chmod(_folder: &File, _mode: u32) -> io::Result<()> {
+    Ok(())
+}
+
+/// Nobody but the owner of a folder can open it to him again, and this file changes no access list.
+pub fn chmod_itself(_folder: &File, _name: &One<'_>, _mode: u32) -> io::Result<()> {
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+fn names(folder: &File) -> io::Result<Vec<OsString>> {
     const HEAD: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
     // numbers of 8 bytes: the entries begin at such places
     let mut room = vec![0u64; 8192];
@@ -179,7 +208,7 @@ pub fn list_up_to(folder: &File, most: usize) -> io::Result<(Vec<OsString>, bool
         // SAFETY: the folder is open, and the room is as large as it is said to be.
         if unsafe { GetFileInformationByHandleEx(folder.as_raw_handle(), class, room.as_mut_ptr().cast(), (room.len() * 8) as u32) } == 0 {
             let why = io::Error::last_os_error();
-            return if why.raw_os_error() == Some(ERROR_NO_MORE_FILES.cast_signed()) { Ok((names, true)) } else { Err(why) };
+            return if why.raw_os_error() == Some(ERROR_NO_MORE_FILES.cast_signed()) { Ok(names) } else { Err(why) };
         }
         class = FileFullDirectoryInfo;
         // SAFETY: the numbers are plain bytes as well.
@@ -191,9 +220,6 @@ pub fn list_up_to(folder: &File, most: usize) -> io::Result<(Vec<OsString>, bool
             let name = bytes.get(at + HEAD..at + HEAD + length).ok_or(io::ErrorKind::InvalidData)?;
             let name = OsString::from_wide(&name.chunks_exact(2).map(|two| u16::from_ne_bytes([two[0], two[1]])).collect::<Vec<u16>>());
             if name != "." && name != ".." {
-                if names.len() == most {
-                    return Ok((names, false));
-                }
                 names.push(name);
             }
             match number(at)? {

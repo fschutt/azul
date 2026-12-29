@@ -168,6 +168,11 @@ pub struct Folder {
     fd: Held,
 }
 
+#[path = "clear.rs"]
+mod clear;
+pub(crate) use clear::take_away;
+pub use clear::Cleared;
+
 /// The names in a folder.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Names {
@@ -345,13 +350,21 @@ impl Folder {
     ///
     /// The error of the system.
     pub fn names(&self, most: usize) -> Result<Names, Refused> {
+        let mut list = self.list()?;
+        let names = list.by_ref().take(most).collect::<io::Result<Vec<_>>>()?;
+        Ok(Names { names, all: list.next().transpose()?.is_none() })
+    }
+
+    /// The names in the folder, one after the other.
+    fn list(&self) -> Result<sys::List, Refused> {
         // The copy of a handle shares the place in the folder with it, and two walks would take each other's names.
-        let own = sys::open_again(&self.fd)?;
-        let (names, all) = sys::list_up_to(&own, most)?;
-        Ok(Names { names, all })
+        Ok(sys::List::over(sys::open_again(&self.fd)?)?)
     }
 
     /// Goes through everything below this folder, `most` entries at the most.
+    ///
+    /// The names of a folder are read while the walk goes on. A program that changes the folder meanwhile can so be named twice, or be passed by
+    /// in what it changed.
     ///
     /// # Errors
     ///
@@ -363,7 +376,7 @@ impl Folder {
     }
 }
 
-/// How deep a walk goes: that many folders are open at once.
+/// How deep a walk goes: that many folders are open at once, each with a second handle for its names.
 pub const DEEPEST: usize = 128;
 
 /// A folder that a walk is in.
@@ -371,8 +384,7 @@ pub const DEEPEST: usize = 128;
 struct Level {
     folder: Folder,
     path: PathBuf,
-    names: std::vec::IntoIter<OsString>,
-    all: bool,
+    names: sys::List,
 }
 
 /// A walk through a folder ([`Folder::walk`]). Each folder on the way is opened from the open one that holds it.
@@ -410,8 +422,8 @@ pub enum Step<'a> {
 
 impl Walk {
     fn enter(&mut self, folder: Folder, path: PathBuf) -> Result<(), Refused> {
-        let Names { names, all } = folder.names(self.left)?;
-        self.open.push(Level { folder, path, names: names.into_iter(), all });
+        let names = folder.list()?;
+        self.open.push(Level { folder, path, names });
         Ok(())
     }
 
@@ -434,13 +446,14 @@ impl Walk {
         }
         loop {
             let level = self.open.last_mut()?;
-            let Some(name) = level.names.next() else {
-                if !level.all {
-                    self.open.clear();
-                    return Some(Step::TooMany);
+            let name = match level.names.next() {
+                Some(Ok(name)) => name,
+                // the rest of this folder is not read
+                Some(Err(error)) => return self.open.pop().map(|level| Step::Unreadable(level.path, error)),
+                None => {
+                    self.open.pop();
+                    continue;
                 }
-                self.open.pop();
-                continue;
             };
             if self.left == 0 {
                 self.open.clear();
