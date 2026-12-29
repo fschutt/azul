@@ -8,7 +8,7 @@
 //!
 //! A workflow job runs in a place: a checkout of azci's own below `places` of its folder, at exactly the commit of the run. Before a job
 //! everything goes that is not a file of the commit, but for the folders that a build tool marks as a cache (`CACHEDIR.TAG`, as cargo does for
-//! `target`). So the next commit compiles what it changed.
+//! `target`). So the next commit compiles what it changed. The job reads its commit and no other one of the clone (`own_commit.rs`).
 //!
 //! One number says how much of the disk azci may hold for this lane, the compile cache, the build folders and the files of its jobs together:
 //! `AZCI_DISK_MAX_MB`, else `[disk] max_mb` of ci.toml, else a third of the disk. A fifth of it is the compile cache's and a tenth the jobs'. When
@@ -40,6 +40,7 @@ use crate::{
     job_run::{self, StepReport},
     native_linux, nodejs,
     own_box::{self, By, Leaves},
+    own_commit::{self, Copied, History},
     own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
     own_leave::Leave,
     own_limits,
@@ -156,7 +157,7 @@ fn not_of_a_job(root: &Path, may: May, top: &Path) -> Result<Stands, Refused> {
     }
     let mut stands = Stands::Alone;
     let by_a_job = |inside: &Path| Err(Refused::OfAJob { made: top.to_path_buf(), inside: inside.to_path_buf() });
-    if let Some(folder) = [PLACES, own_box::FOLDER, "jobs"].iter().filter_map(|name| fs::canonicalize(root.join(name)).ok()).find(|folder| top.starts_with(folder)) {
+    if let Some(folder) = [PLACES, own_commit::COMMITS, own_box::FOLDER, "jobs"].iter().filter_map(|name| fs::canonicalize(root.join(name)).ok()).find(|folder| top.starts_with(folder)) {
         return by_a_job(&folder);
     }
     let not_known = |outer: &Path, why: git::Trouble| Refused::OuterNotKnown { made: top.to_path_buf(), outer: outer.to_path_buf(), why };
@@ -391,6 +392,8 @@ pub fn place_of(env: &[(String, String)]) -> Result<String, String> {
 pub struct Place {
     pub dir: PathBuf,
     _held: fs::File,
+    /// The commit whose files are in the place; `None`: another member sent them.
+    commit: Option<Copied>,
 }
 
 /// The variables that name a repository to every git below them (`git rev-parse --local-env-vars`): a hook, `git rebase -x` and a shell alias
@@ -534,23 +537,30 @@ impl Place {
         in_place(&self.dir, &["config", &format!("branch.{branch}.merge"), &full]).map(|_| ())
     }
 
+    /// The repository with the commit of the place, and with nothing else of the clone.
+    pub fn repository(&self) -> Result<&Path, String> {
+        self.commit.as_ref().map(Copied::repository).ok_or_else(|| format!("the place {} has files without a commit", self.dir.display()))
+    }
+
     /// Takes the place `name` for `repo` and puts the commit `sha` of the repository at `from` into it. Waits while another job has it, and says so.
     /// `stop` is asked while it waits.
     #[allow(clippy::too_many_arguments)]
-    pub fn take(root: &Path, from: &Path, repo: &str, sha: &str, name: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
+    pub fn take(root: &Path, from: &Path, repo: &str, sha: &str, history: History, name: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
         if !is_commit(sha) {
             return Err(format!("{sha:?} is no commit"));
         }
-        let place = Place::hold(root, repo, name, wait, stop, say)?;
+        let mut place = Place::hold(root, repo, name, wait, stop, say)?;
         let dir = &place.dir;
         let source = Source::of(from, sha)?;
-        if let Err(why) = prepare(dir, &source, sha, say) {
+        let commit = Copied::of(root, repo, &source.clone, sha, history, say)?;
+        if let Err(why) = prepare(dir, &source.url, &commit, sha, say) {
             // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
             say(&format!("the place {} is made anew: {why}", dir.display()));
-            remove_tree(dir).and_then(|()| prepare(dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+            remove_tree(dir).and_then(|()| prepare(dir, &source.url, &commit, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
         }
         // drop: a job of the person starts all the same, and the look at the disk before its box says what is missing for it
         let _ = place.room(root, 0, say);
+        place.commit = Some(commit);
         Ok(place)
     }
 
@@ -647,14 +657,13 @@ impl Place {
         if [&folder, &dir].iter().any(|at| fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink())) {
             return Err(format!("the place {} is a link: remove it", dir.display()));
         }
-        Ok(Place { dir, _held: held })
+        Ok(Place { dir, _held: held, commit: None })
     }
 }
 
 /// The clone of the person that a commit is taken from.
 struct Source {
-    /// The folder with its objects, by its full path without links: the box of the job has them at the same path that the place names.
-    common: PathBuf,
+    clone: git::Source,
     /// The address of its origin.
     url: String,
 }
@@ -669,14 +678,13 @@ impl Source {
     fn of(from: &Path, sha: &str) -> Result<Source, String> {
         let clone = git::Repository::at(from)?;
         clone.out(&["cat-file", "-e", &format!("{sha}^{{commit}}")]).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
-        let common = fs::canonicalize(&clone.common).map_err(|e| crate::fsio::io_error(&clone.common, &e))?;
-        Ok(Source { url: address_of(&clone)?, common })
+        Ok(Source { url: address_of(&clone)?, clone: git::Source::Here(Box::new(clone)) })
     }
 }
 
-/// Makes `dir` the checkout of `sha`. The objects are read from the clone, so a new commit costs no copy of the history.
-fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
-    let Source { common, url } = source;
+/// Makes `dir` the checkout of `sha`. The objects are read from `commit`, which all jobs of this commit share.
+fn prepare(dir: &Path, url: &str, commit: &Copied, sha: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let repository = commit.repository();
     let own = dir.join(".git");
     let there = fs::symlink_metadata(&own);
     // a link leads to the repository of somebody else, and what follows would write there
@@ -698,10 +706,10 @@ fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) ->
     }
     let info = own.join("objects/info");
     fs::create_dir_all(&info).map_err(|e| format!("{}: {e}", info.display()))?;
-    let objects = common.join("objects");
+    let objects = repository.join("objects");
     crate::fsio::write_whole(&info.join("alternates"), format!("{}\n", objects.display()))?;
-    // the history of a clone with a cut history ends where the clone says
-    match fs::read(common.join("shallow")) {
+    // the history ends where the copy says
+    match fs::read(repository.join("shallow")) {
         Ok(cut) => crate::fsio::write_whole(&own.join("shallow"), cut)?,
         Err(_) => {
             let _ = fs::remove_file(own.join("shallow"));
@@ -1620,7 +1628,7 @@ impl Own {
     #[allow(clippy::too_many_arguments)]
     pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, rules: &Rules, kept_for: &KeptFor) -> Result<Own, String> {
         let let_in = admitted(&store.root, checkout)?;
-        let Admitted { repo, top: checkout, common, .. } = &let_in;
+        let Admitted { repo, top: checkout, .. } = &let_in;
         let line = in_its_box(repo, rules)?;
         // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
         let leaves = leaves_of(kept_for.is_main());
@@ -1631,7 +1639,7 @@ impl Own {
         let record = Record::start(store, &of.id, checkout)?;
         let job = record.job.clone();
         let entered = (|| -> Result<_, NotStarted> {
-            let place = Place::take(&store.root, checkout, repo, sha, &name, MOST_WAIT, &|| job.cancel_requested(), &mut |text| crate::ci_log::line(&job, text))?;
+            let place = Place::take(&store.root, checkout, repo, sha, History::of(plan), &name, MOST_WAIT, &|| job.cancel_requested(), &mut |text| crate::ci_log::line(&job, text))?;
             let temporary = job.dir.join("tmp");
             private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
             if let Some(branch) = branch {
@@ -1640,7 +1648,7 @@ impl Own {
             let limits = own_limits::Limits::here(line)?;
             note_size(&job, line.beside(limits))?;
             let cache = cache_folder(&store.root).join(repo.replace('/', "--"));
-            let by = own_box::By::Person { repository: common, files: Whose::Azci, leaves, cache: &cache };
+            let by = own_box::By::Person { repository: place.repository()?, files: Whose::Azci, leaves, cache: &cache };
             let outside = own_box::Outside { by, store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, repo };
             place.note_box(&own_box::name_of(&job.dir))?;
             let emulation = emulation_of(plan, &place.dir)?;

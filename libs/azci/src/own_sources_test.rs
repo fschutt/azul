@@ -136,7 +136,7 @@ fn the_folder_of_azci_lies_in_no_checkout() {
 #[test]
 fn a_mount_has_the_real_path_of_its_source_and_no_way_out_of_it() {
     let (_scratch, base, private) = machine("mounts");
-    for folder in ["azci/run/programs", "azci/run/rustup", "azci/seen", "azci/tmp", "azci/cargo/registry", "azci/cache", "azci/node"] {
+    for folder in ["azci/run/programs", "azci/run/rustup", "azci/seen", "azci/tmp", "azci/cargo/registry", "azci/cache", "azci/node", "azci/commits/one/objects"] {
         fs::create_dir_all(base.join(folder)).unwrap();
     }
     fs::write(base.join("azci/run/programs/sudo"), "").unwrap();
@@ -154,13 +154,14 @@ fn a_mount_has_the_real_path_of_its_source_and_no_way_out_of_it() {
         (Source::Cache, "azci/cache"),
         (Source::Node(base.join("azci/node")), "azci/node"),
         (Source::Objects(base.join("home/p/.git/objects")), "home/p/.git/objects"),
+        (Source::Copied(base.join("azci/commits/one/objects")), "azci/commits/one/objects"),
         (Source::Repository(base.join("home/p/.git")), "home/p/.git"),
         (Source::Toolchains(base.join("home/.rustup/toolchains")), "home/.rustup/toolchains"),
     ] {
         assert_eq!(from(source.clone()), Ok(base.join(path)), "{source:?}");
         assert!(!from(source).unwrap().as_os_str().to_string_lossy().ends_with('/'));
     }
-    for source in [Source::Checkout("..".into()), Source::Checkout("a/../../x".into()), Source::Checkout("/etc".into()), Source::Objects(base.join("home/p/.git")), Source::Toolchains(base.join("home/.rustup")), Source::Toolchains(base.join("home/p/toolchains")), Source::Own("nothing")] {
+    for source in [Source::Checkout("..".into()), Source::Checkout("a/../../x".into()), Source::Checkout("/etc".into()), Source::Objects(base.join("home/p/.git")), Source::Copied(base.join("azci/commits/one")), Source::Toolchains(base.join("home/.rustup")), Source::Toolchains(base.join("home/p/toolchains")), Source::Own("nothing")] {
         assert!(matches!(from(source.clone()), Err(NoBox::Made(_))), "{source:?}");
     }
     assert_eq!(why(from(Source::Repository(base.join("azci/jobs")))), Hidden::Azci(base.join("azci")));
