@@ -136,6 +136,9 @@ pub enum What {
     OtherBaseline { server: String },
     /// Another server reports more alerts than have arrived here.
     AlertsMissing { server: String, count: u64 },
+    /// So many alerts of another server came from a start of its watch that is no longer known here, so their words are not kept. After hundreds of
+    /// starts that somebody made up with the key of that server, also the alerts of its real watch end here.
+    UnknownStart { server: String, count: u64 },
     #[serde(other)]
     NotKnown,
 }
@@ -148,7 +151,7 @@ impl What {
             What::Added { item, cause, .. } => explained(cause).unwrap_or(if is_loopback(item) { Weight::Note } else { Weight::Critical }),
             What::Changed { cause, .. } => explained(cause).unwrap_or(Weight::Critical),
             What::Removed { item, cause, .. } => explained(cause).unwrap_or(if item.kind == Kind::Port { Weight::Note } else { Weight::Warning }),
-            What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } => Weight::Critical,
+            What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
             What::Hole { .. } | What::NotLooked { .. } | What::Weak { .. } | What::Left { .. } | What::LeftNotRead { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
             What::SignIn { has_shell: true, .. } | What::Back { .. } | What::LeftNoMore { .. } | What::HeardAgain { .. } => Weight::Note,
@@ -182,6 +185,7 @@ impl What {
             What::HearsNobody { .. } => "hears-nobody",
             What::OtherBaseline { .. } => "other-baseline",
             What::AlertsMissing { .. } => "alerts-missing",
+            What::UnknownStart { .. } => "unknown-start",
             What::NotKnown => "not-known",
         }
     }
@@ -220,6 +224,7 @@ impl What {
             What::HearsNobody { .. } => "this server hears none of the others".to_string(),
             What::OtherBaseline { server } => format!("{server} goes by a state that the owner did not sign"),
             What::AlertsMissing { server, count } => format!("{count} alerts of {server} never came"),
+            What::UnknownStart { server, count } => format!("{count} alerts of {server} come from a start that is no longer known: somebody else may sign with its key"),
             What::NotKnown => "something that this version has no word for".to_string(),
         }
     }
@@ -228,7 +233,7 @@ impl What {
     #[must_use]
     pub fn about(&self) -> Option<&str> {
         match self {
-            What::Silent { server, .. } | What::HeardAgain { server } | What::OtherBaseline { server } | What::AlertsMissing { server, .. } => Some(server),
+            What::Silent { server, .. } | What::HeardAgain { server } | What::OtherBaseline { server } | What::AlertsMissing { server, .. } | What::UnknownStart { server, .. } => Some(server),
             What::Added { .. }
             | What::Changed { .. }
             | What::Removed { .. }

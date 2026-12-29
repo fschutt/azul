@@ -171,6 +171,7 @@ fn show(kept: &Kept) -> Vec<String> {
         | What::HearsNobody { .. }
         | What::OtherBaseline { .. }
         | What::AlertsMissing { .. }
+        | What::UnknownStart { .. }
         | What::NotKnown => (None, None),
     };
     out.extend(was.map(|mark| format!("was {}", plain(&mark.line(), 400))));

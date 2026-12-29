@@ -219,6 +219,8 @@ pub struct Watch {
     other_since: BTreeMap<String, u64>,
     /// How many alerts of a start were missing when this server first heard of it, or when it told so last.
     missing: BTreeMap<(String, u64), u64>,
+    /// How many alerts of a start that is no longer known were told, by server.
+    unknown: BTreeMap<String, u64>,
     refused: Option<BTreeMap<Wall, u64>>,
     canaries: Canaries,
     /// The connections that were looked at, by socket.
@@ -295,6 +297,7 @@ impl Watch {
             silence: Silence::new(now),
             other_since: BTreeMap::new(),
             missing: BTreeMap::new(),
+            unknown: BTreeMap::new(),
             refused: None,
             canaries: Canaries::set(&own, &setup.key_folders),
             connections: BTreeSet::new(),
@@ -771,6 +774,15 @@ impl Watch {
         }
         if now.saturating_sub(self.last.missing) >= 30_000 {
             self.last.missing = now;
+            for id in beats.keys() {
+                let count = desk.of_unknown_start(id);
+                let told = self.unknown.entry(id.clone()).or_insert(0);
+                // Again when there are twice as many: somebody who sends them without end does not fill the list of this server.
+                if count > 0 && count >= told.saturating_mul(2) {
+                    *told = count;
+                    out.push(What::UnknownStart { server: id.clone(), count });
+                }
+            }
             for (id, (came, beat)) in beats.iter().filter_map(|(id, beat)| Some((id, beat.as_ref()?))) {
                 let count = desk.missing(id, beat.boot, beat.alerts);
                 // An alert goes before the sign of life that counts it. Those from before this server heard of the start are no news.
