@@ -1062,7 +1062,6 @@ fn the_room_needed_counts_two_copies_and_is_per_file_system() {
 
 #[test]
 fn a_marker_that_is_not_whole_is_unreadable_and_a_server_without_one_has_none() {
-    let limits = Limits::default();
     assert_eq!(parse_marker("AZ-STATE=unchanged\n").unwrap(), None);
     let whole = "M_AZ-UPGRADE=in-progress\nM_FROM=v1.2.0-v2.0.1\nM_TO=v1.4.0-v2.0.1\nM_STAGE=backed-up\nM_STARTED=1700000000\nM_BASELINE={\"version\":\"x\",\"ports\":[25],\"domains\":[\"example.org\"],\"keys\":[]}\nM_BACKUP=/var/backups/azlin/v1.2.0-v2.0.1\n";
     let marker = parse_marker(whole).unwrap().unwrap();
