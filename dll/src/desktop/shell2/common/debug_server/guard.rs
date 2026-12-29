@@ -92,16 +92,17 @@ impl Guard {
         let Some(key) = self.key.as_deref() else {
             return Access::Open;
         };
+        // The redirect goes to a path of this server: never `//host` or `/\host`, which a browser reads as another site.
+        let is_path = target.starts_with('/') && !target[1..].starts_with(['/', '\\']);
+        if method == "GET" && is_path && query_value(target, "key").is_some_and(|given| same_key(given, key)) {
+            // (also for a browser that has the cookie already: the link brings a person back to the page after its tab was closed)
+            return Access::Enter { to: without_key(target) };
+        }
         let held = header(request, "x-azul-key")
             .or_else(|| cookie(request, &self.cookie_name()))
             .is_some_and(|given| same_key(given, key));
         if held {
             return Access::Open;
-        }
-        // The redirect goes to a path of this server: never `//host` or `/\host`, which a browser reads as another site.
-        let is_path = target.starts_with('/') && !target[1..].starts_with(['/', '\\']);
-        if method == "GET" && is_path && query_value(target, "key").is_some_and(|given| same_key(given, key)) {
-            return Access::Enter { to: without_key(target) };
         }
         Access::Refuse(REFUSED_KEY)
     }
