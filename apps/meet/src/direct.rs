@@ -1,8 +1,9 @@
 //! Direct calls: one AzMeet reaches another by its iroh address, with no meetings service at any
 //! point (ARCHITECTURE.md, "Direct calls").
 //!
-//! The caller dials the other computer's address (its full ticket, or its bare endpoint id, found
-//! through the relay) and, once connected, says hello: its name and its own ticket. The callee
+//! The caller dials the other computer's address (its full ticket, its ticket with the relay and no
+//! IP addresses, or its bare endpoint id, which is found in the same network only) and, once
+//! connected, says hello: its name and its own ticket. The callee
 //! never takes the call by itself: it shows a prompt with the caller's name and sixteen safety
 //! words made from both endpoint ids, which the two people read to each other, and answers Accept
 //! or Decline. iroh's connection is end-to-end encrypted and authenticated by both endpoint ids, so
@@ -154,18 +155,41 @@ pub enum AddressForm {
     /// but it shows this computer's IP addresses to whoever has it.
     #[default]
     WithAddresses,
-    /// The bare endpoint id: it holds no IP address and no relay, so the other side finds this computer by
-    /// looking on the local network, and only there.
-    IdOnly,
+    /// The endpoint id and the relay: no IP address in it.
+    WithoutAddresses,
 }
 
-/// This computer's address in `form`, from its `ticket` and its endpoint `id`.
+/// How a caller gets to this computer by the address shown, which the dialog says under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reach {
+    /// By its IP addresses, and from elsewhere through the relay.
+    #[default]
+    Direct,
+    /// Through the relay, from anywhere.
+    ThroughRelay,
+    /// The address is the bare endpoint id, as this computer has no relay: the other side finds it by looking on the local network,
+    /// and only there.
+    SameNetwork,
+}
+
+/// This computer's address as the dialog shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OwnAddress {
+    pub text: String,
+    pub reach: Reach,
+}
+
+/// This computer's address in `form`, from its `ticket`, its ticket without IP addresses (`relay_ticket`, empty without a relay)
+/// and its endpoint `id`.
 #[must_use]
-pub fn address(form: AddressForm, ticket: &str, id: &str) -> String {
-    match form {
-        AddressForm::WithAddresses if !ticket.is_empty() => ticket.to_string(),
-        _ => id.to_string(),
-    }
+pub fn address(form: AddressForm, ticket: &str, relay_ticket: &str, id: &str) -> OwnAddress {
+    let (text, reach) = match form {
+        AddressForm::WithAddresses if ticket.is_empty() => (id, Reach::Direct),
+        AddressForm::WithAddresses => (ticket, Reach::Direct),
+        AddressForm::WithoutAddresses if relay_ticket.is_empty() => (id, Reach::SameNetwork),
+        AddressForm::WithoutAddresses => (relay_ticket, Reach::ThroughRelay),
+    };
+    OwnAddress { text: text.to_string(), reach }
 }
 
 /// Whether `text` is a bare endpoint id (64 hex digits), which names the endpoint a connection
@@ -219,8 +243,9 @@ pub struct Outgoing {
     pub address: String,
     /// The connection it came up on, once it did.
     pub handle: Option<u64>,
-    /// The callee's endpoint id: known at once from a bare id, else from the connection.
-    pub id: Option<String>,
+    /// The callee's endpoint id, which the address names. Only a connection that comes from there is this call: somebody else who
+    /// connects while it is being dialed is not the one called.
+    pub id: String,
     /// The safety words, once connected; empty before.
     pub words: String,
     /// When it was dialed (the window's clock, ms): it rings [`RING_MS`] at most.
@@ -263,7 +288,7 @@ pub struct Incoming {
     pub id: String,
     /// The name the caller gave.
     pub name: String,
-    /// The caller's ticket: how a newcomer to the call dials it, and the recent call's address.
+    /// The caller's address, which names nobody else: how a newcomer to the call dials them, and the recent call's address.
     pub ticket: String,
     /// The safety words of both ids.
     pub words: String,
@@ -476,10 +501,15 @@ mod tests {
     }
 
     #[test]
-    fn the_id_only_address_shows_no_ip_address() {
-        assert_eq!(address(AddressForm::WithAddresses, "endpointxyz", ADA), "endpointxyz");
-        assert_eq!(address(AddressForm::IdOnly, "endpointxyz", ADA), ADA);
-        assert_eq!(address(AddressForm::WithAddresses, "", ADA), ADA, "no ticket yet: the id");
+    fn the_address_without_ip_addresses_has_the_relay_or_says_that_it_is_for_the_same_network() {
+        let shown = |form, ticket: &str, relay_ticket: &str| {
+            let own = address(form, ticket, relay_ticket, ADA);
+            (own.text, own.reach)
+        };
+        assert_eq!(shown(AddressForm::WithAddresses, "endpointxyz", "endpointrelay"), ("endpointxyz".into(), Reach::Direct));
+        assert_eq!(shown(AddressForm::WithoutAddresses, "endpointxyz", "endpointrelay"), ("endpointrelay".into(), Reach::ThroughRelay));
+        assert_eq!(shown(AddressForm::WithoutAddresses, "endpointxyz", ""), (ADA.into(), Reach::SameNetwork));
+        assert_eq!(shown(AddressForm::WithAddresses, "", ""), (ADA.into(), Reach::Direct), "no ticket yet: the id");
         assert!(is_bare_id(ADA) && !is_bare_id("endpointxyz"));
     }
 

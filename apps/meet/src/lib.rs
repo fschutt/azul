@@ -138,7 +138,8 @@
 //!   waiting room and print `AZMEET_LINK <link>` on stdout (`--screen call` does the same;
 //!   `--screen waiting` stops in the new meeting's waiting room, or in a preview of one when no
 //!   meeting server answers).
-//! - `--join <link>` (`AZMEET_JOIN`): join that meeting at start, without the waiting room.
+//! - `--join <link>` (`AZMEET_JOIN`): join that meeting at start, without the waiting room. When AzMeet is open already, its window
+//!   opens the meeting's waiting room (`wish.rs`).
 //! - `--waiting-room` (`AZMEET_WAITING_ROOM=1`): with `--join` / `--autocreate`, stop in the
 //!   waiting room (stdout `AZMEET_WAITING <link>`) until "Join now" / "Start meeting" is clicked.
 //! - `--relay <off|default|azlin|url>` (`AZMEET_RELAY`): this run's relay, over the one picked in
@@ -255,6 +256,7 @@ mod ui_record;
 mod ui_transcribe;
 mod video_wire;
 mod watch;
+mod wish;
 mod write_notes;
 // The app by concern (each reads the crate root with `use super::*`).
 mod call_audio;
@@ -313,7 +315,7 @@ use azul::{
 use azul_appkit::{
     azlin_config,
     l10n::{t, t_args, t_text, Arg, Phrase, Text},
-    one_program, said,
+    said,
     ui as kit,
 };
 use identity::Describe;
@@ -997,7 +999,7 @@ struct MeetState {
     /// category) and `meet/settings.json` - the one copy of the settings, which the kit writes.
     kit: RefAny,
     /// This program alone writes in the data folder; from the start on until the window is up, which keeps it then.
-    holder: Option<one_program::Holder>,
+    keeper: Option<wish::Keeper>,
     /// The On-device AI page's state (azlin-appkit `ai_page`): shown in the settings, kept for the whole run.
     ai: RefAny,
     /// AzMeet's settings changed in the kit since they were written last (`save_prefs`).
@@ -1112,7 +1114,7 @@ impl MeetState {
         MeetState {
             ai,
             kit,
-            holder: None,
+            keeper: None,
             prefs_unsaved: false,
             name: name.to_string(),
             endpoint: None,
@@ -3073,7 +3075,7 @@ fn azlin_endpoints() -> &'static azlin_config::EffectiveEndpoints {
     RESOLVED.get_or_init(|| {
         let args = launch_args();
         let flags = azlin_config::EndpointFlags {
-            meet: args.switch("AZMEET_WORKER").map(String::from),
+            meet: args.switch(args::WORKER_VAR).map(String::from),
             relay: args.switch("AZMEET_RELAY").map(String::from),
             ..azlin_config::EndpointFlags::default()
         };
@@ -3140,7 +3142,7 @@ fn shared_endpoint(endpoint: azlin_config::Endpoint) -> Option<(&'static str, St
 /// saved outranks the configuration there.
 fn meeting_server() -> (String, String) {
     let saved = store::Prefs::read(saved_settings()).server;
-    let flag = launch_args().switch("AZMEET_WORKER");
+    let flag = launch_args().switch(args::WORKER_VAR);
     // the production server is set at build time: empty in a build without one, which is this
     // constant's value here and not the answer of every build
     #[allow(clippy::const_is_empty)]
@@ -3172,7 +3174,7 @@ fn meeting_server() -> (String, String) {
 fn server_taken_out() -> bool {
     let off = |value: Option<&str>| value.is_some_and(|v| v.trim().eq_ignore_ascii_case(rooms::SERVER_OFF));
     let saved = store::Prefs::read(saved_settings()).server;
-    let flag = launch_args().switch("AZMEET_WORKER");
+    let flag = launch_args().switch(args::WORKER_VAR);
     off(flag) || (flag.is_none() && (off(saved.as_deref()) || (saved.is_none() && azlin_endpoints().is_off(azlin_config::Endpoint::Meet))))
 }
 
@@ -3289,6 +3291,9 @@ fn room_at_start(worker: String, relay: Relay, from: &str) -> RoomSession {
 /// empty; `from`: where its address came from). The server is asked once the window is up
 /// (`startup`); an unreachable or missing one is said on the start screen and, with a Retry
 /// button, under the settings' field: nothing else opens instead.
+// An unused `wish` is a link that the open window never gets. An unused `keeper` frees the data folder at the end of this function, and a
+// second AzMeet writes over the files of this one.
+#[deny(unused_variables)]
 fn start_rooms(worker: String, from: &str) {
     let relay = relay_for(&worker, store::Prefs::read(saved_settings()).relay.as_deref());
     let name = display_name();
@@ -3303,9 +3308,10 @@ fn start_rooms(worker: String, from: &str) {
         "AZMEET_TRANSPORT {}",
         rooms::transport_label(&relay, relay_only())
     );
-    let holder = files_root().and_then(|root| one_program::hold_or_end("AzMeet", root, "meet"));
+    let wish = wish::Wish::of_start(launch_args(), setting);
+    let keeper = files_root().and_then(|root| wish::keep(root, &wish));
     let mut me = MeetState::new(&name, make_kit());
-    me.holder = holder;
+    me.keeper = keeper;
     let room = room_at_start(worker.clone(), relay.clone(), from);
     if worker.is_empty() {
         me.notice = no_server_notice();

@@ -615,7 +615,7 @@ fn notes(plan: &mut Plan, found: Vec<NoteItem>, bundle: &mut Bundle, places: &Pl
 fn task_content(task: &task::Task) -> String {
     let mut task = task.clone();
     let day = chrono::NaiveDateTime::default();
-    (task.id, task.order, task.created, task.modified, task.reminded) = (String::new(), 0, day, day, None);
+    (task.id, task.order, task.created, task.changed, task.reminded) = (String::new(), 0, day, None, None);
     task.completed = task.completed.map(|_| day);
     task.started = task.started.map(|_| day);
     for (n, step) in task.subtasks.iter_mut().enumerate() {
@@ -651,7 +651,7 @@ fn tasks(plan: &mut Plan, found: Vec<TaskItem>, bundle: &mut Bundle, places: &Pl
         exported: None,
         doubt: 0,
         content: format!("{}\n{}\n{:?}", item.list_id, task_content(&item.task), item.assets.iter().map(|a| (&a.name, crc_of_body(bundle, &a.body, None))).collect::<Vec<_>>()),
-        modified: u64::try_from(item.task.modified.and_utc().timestamp()).ok(),
+        modified: item.task.changed.and_then(|at| u64::try_from(at.timestamp()).ok()),
         files: item.assets.len(),
         title: item.task.title.clone(),
     })?;

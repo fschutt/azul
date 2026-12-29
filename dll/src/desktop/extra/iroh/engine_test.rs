@@ -251,6 +251,22 @@ fn neighbour_id(seed: u8) -> iroh::EndpointId {
     SecretKey::from_bytes(&[seed; 32]).public()
 }
 
+/// Somebody gives out an address that shall not say where the computer stands: it has the relay, which carries a call to it, and no IP address.
+#[test]
+fn a_relay_ticket_leads_to_the_relay_and_has_no_ip_address() {
+    let relay = RelayUrl::from_str("https://relay.example.com").expect("a relay's address");
+    let without_relay = ["203.0.113.7:4433", "192.168.1.20:4433", "[2001:db8::7]:4433"]
+        .iter()
+        .fold(EndpointAddr::new(neighbour_id(9)), |addr, ip| addr.with_ip_addr(ip.parse().expect("an address")));
+    let given = relay_ticket_of(&without_relay.clone().with_relay_url(relay.clone()));
+    assert_eq!(address_in(&given), Ok(EndpointAddr::new(neighbour_id(9)).with_relay_url(relay)));
+    assert_eq!(relay_ticket_of(&without_relay), "", "nobody would find it");
+
+    let engine = bound(&quiet(), &Recording::default());
+    assert!(!engine.ticket().is_empty());
+    assert_eq!(engine.relay_ticket(), "", "its relays are switched off");
+}
+
 /// What the neighbour `seed` announces on the network: its text (if any) and one address.
 fn neighbour(seed: u8, advertised: Option<&str>, address: &str) -> EndpointInfo {
     let mut data = EndpointData::new(vec![TransportAddr::Ip(

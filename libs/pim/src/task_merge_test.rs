@@ -13,8 +13,8 @@ fn at(day: u32, hour: u32) -> NaiveDateTime {
 }
 
 /// The clock of the devices here, after every edit.
-fn now() -> NaiveDateTime {
-    at(10, 12)
+fn now() -> DateTime<Utc> {
+    at(10, 12).and_utc()
 }
 
 fn task() -> Task {
@@ -37,7 +37,7 @@ fn file(name: &str) -> Attachment {
 fn edited(base: &Task, day: u32, f: impl FnOnce(&mut Task)) -> Task {
     let mut t = base.clone();
     f(&mut t);
-    t.touch(at(day, 12));
+    t.touch(at(day, 12).and_utc());
     t
 }
 
@@ -62,7 +62,7 @@ fn different_fields_changed_on_two_devices_are_both_in() {
     let t = both(Some(&base), &x, &y);
     assert_eq!((t.title.as_str(), t.notes.as_str()), ("Pay the rent", "from the joint account"));
     assert_eq!((t.priority, t.flagged, t.due_time), (Priority::High, true, y.due_time));
-    assert_eq!(t.modified, y.modified);
+    assert_eq!(t.changed, y.changed);
     assert!(t.kept.is_empty());
 }
 
@@ -79,21 +79,39 @@ fn a_field_both_changed_shows_the_newer_value_and_keeps_the_other() {
     assert!(!take_kept(&mut t, 7));
 }
 
+/// The same title is typed in Tokyo and half an hour later in Berlin, where the clock on the wall shows the earlier time.
+#[test]
+fn the_later_change_shows_whatever_the_time_zones_are() {
+    let base = task();
+    let typed = |title: &str, at: &str| {
+        let mut t = base.clone();
+        t.title = title.into();
+        t.touch(DateTime::parse_from_rfc3339(at).unwrap().to_utc());
+        // as the other device reads it
+        task_from_json(&task_to_json(&t)).unwrap()
+    };
+    let tokyo = typed("Rent", "2026-12-08T19:00:00+09:00");
+    let berlin = typed("Rent for January", "2026-12-08T11:30:00+01:00");
+    let t = both(Some(&base), &tokyo, &berlin);
+    assert_eq!(t.title, "Rent for January");
+    assert_eq!(t.kept, [Kept { field: TITLE.into(), value: "Rent".into() }]);
+}
+
 #[test]
 fn a_clock_that_is_wrong_loses_nothing() {
     let base = task();
     // The later edit was made on a device whose clock is a year behind.
     let mut late = edited(&base, 9, |t| t.notes = "the last word".into());
-    late.modified -= chrono::Duration::days(365);
+    late.changed = late.changed.map(|at| at - chrono::Duration::days(365));
     let early = edited(&base, 2, |t| t.notes = "first".into());
     let t = both(Some(&base), &late, &early);
     assert_eq!(t.notes, "first");
     assert_eq!(t.kept[0].value, "the last word");
-    // A clock that is hours behind changes the merged task again: the stamp does not go back.
-    let before = t.modified;
+    // A clock that is a little behind changes the merged task again: the stamp does not go back.
+    let before = t.changed.expect("both changed it");
     let mut again = t;
-    again.touch(before - chrono::Duration::hours(5));
-    assert_eq!(again.modified, before);
+    again.touch(before - chrono::Duration::minutes(5));
+    assert_eq!(again.changed, Some(before));
 }
 
 /// A clock that is a year ahead, or a date somebody chose: it won over every change of the others, for a year.
@@ -105,9 +123,9 @@ fn a_date_that_is_still_to_come_does_not_win_over_the_changes_of_the_others() {
         // both change the title; the one whose clock is a year ahead does it first
         let mut ahead = shown.clone();
         ahead.title = format!("from next year {day}");
-        ahead.touch(at(day, 9) + year);
+        ahead.touch(at(day, 9).and_utc() + year);
         let mine = edited(&shown, day, |t| t.title = format!("Pay the rent {day}"));
-        assert_eq!(mine.modified, at(day, 12), "a change has the date of its own clock, whatever the task had before");
+        assert_eq!(mine.changed, Some(at(day, 12).and_utc()), "a change has the date of its own clock, whatever the task had before");
         assert_eq!(both(Some(&shown), &shown, &mine), mine, "a device that still has the date of next year does not bring it back");
         let t = both(Some(&shown), &mine, &ahead);
         assert_eq!(t.title, mine.title);
@@ -121,12 +139,14 @@ fn a_date_that_is_still_to_come_does_not_win_over_the_changes_of_the_others() {
     // two of them: the later one, as before
     let mut x = edited(&shown, 6, |t| t.notes = "x".into());
     let mut y = edited(&shown, 6, |t| t.notes = "y".into());
-    (x.modified, y.modified) = (at(6, 9) + year, at(6, 10) + year);
+    (x.changed, y.changed) = (Some(at(6, 9).and_utc() + year), Some(at(6, 10).and_utc() + year));
     assert_eq!(both(Some(&shown), &x, &y).notes, "y");
-    // a colleague ten time zones away has another clock on the wall and is right
-    y.modified = now() + chrono::Duration::hours(10);
-    x.modified = now();
-    assert_eq!(both(Some(&shown), &x, &y).notes, "y");
+    // two honest clocks are five minutes apart, and not ten
+    x.changed = Some(now());
+    for (minutes, shows) in [(5, "y"), (10, "x")] {
+        y.changed = Some(now() + chrono::Duration::minutes(minutes));
+        assert_eq!(both(Some(&shown), &x, &y).notes, shows, "{minutes} minutes ahead");
+    }
 }
 
 #[test]
@@ -188,8 +208,8 @@ fn a_repeating_task_completed_twice_leaves_one_next_occurrence() {
     let mut base = task();
     base.repeat = Some(Repeat::daily());
     let (mut x, mut y) = (base.clone(), base.clone());
-    let nx = x.complete(x.next_id(), at(5, 9)).expect("the next");
-    let ny = y.complete(y.next_id(), at(5, 11)).expect("the next");
+    let nx = x.complete(x.next_id(), at(5, 9), at(5, 9).and_utc()).expect("the next");
+    let ny = y.complete(y.next_id(), at(5, 11), at(5, 11).and_utc()).expect("the next");
     assert_eq!(nx.id, ny.id);
     assert!(task::is_id(&nx.id) && nx.id != base.id);
     assert_ne!(nx.next_id(), nx.id);
@@ -203,7 +223,7 @@ fn a_task_completed_here_while_its_rule_was_changed_there_keeps_the_rule_for_the
     let mut base = task();
     base.repeat = Some(Repeat::daily());
     let mut x = base.clone();
-    x.complete(x.next_id(), at(5, 9));
+    x.complete(x.next_id(), at(5, 9), at(5, 9).and_utc());
     let y = edited(&base, 9, |t| t.repeat = Some(Repeat::weekly()));
     let mut t = both(Some(&base), &x, &y);
     assert!(t.is_done() && t.repeat.is_none());

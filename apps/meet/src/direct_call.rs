@@ -40,9 +40,44 @@ fn own_ticket(s: &MeetState) -> String {
     })
 }
 
+/// This endpoint's ticket without its IP addresses, empty while it has no relay.
+fn own_relay_ticket(s: &MeetState) -> String {
+    s.endpoint
+        .as_ref()
+        .map(|endpoint| endpoint.relay_ticket().as_str().to_string())
+        .unwrap_or_default()
+}
+
 /// This computer's address in the form the direct-call screen shows.
-pub(crate) fn own_address(s: &MeetState) -> String {
-    direct::address(s.direct.form, &own_ticket(s), &own_id(s))
+pub(crate) fn own_address(s: &MeetState) -> direct::OwnAddress {
+    direct::address(s.direct.form, &own_ticket(s), &own_relay_ticket(s), &own_id(s))
+}
+
+/// The room tick looked at this endpoint's ticket. A computer knows its relay only some time after it is on the network: the
+/// direct-call screen shows the new address then, which nobody has copied yet. True when the window changes.
+pub(crate) fn on_own_ticket(s: &mut MeetState, ticket: OwnTicket) -> bool {
+    match ticket {
+        OwnTicket::AsBefore => false,
+        OwnTicket::Changed => {
+            s.direct.copied = false;
+            s.direct.open
+        }
+    }
+}
+
+/// The address of the person with endpoint id `id`: the `ticket` that they say is theirs, when it names them, else `known`, an
+/// address that does. "Call" in the list of recent calls dials it, and so do the others in a call.
+fn address_of(s: &MeetState, id: &str, ticket: String, known: &str) -> String {
+    let named = s
+        .endpoint
+        .as_ref()
+        .map(|endpoint| endpoint.id_in_ticket(ticket.as_str()).as_str().to_string())
+        .unwrap_or_default();
+    if !named.is_empty() && named.eq_ignore_ascii_case(id) {
+        ticket
+    } else {
+        known.to_string()
+    }
 }
 
 /// Sends `msg` on connection `handle`.
@@ -94,11 +129,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
     let me = own_id(s);
     let (name, ticket) = (s.name.clone(), own_ticket(s));
     if let Some(out) = s.direct.outgoing.as_mut() {
-        let ours = out.handle.is_none()
-            && out
-                .id
-                .as_deref()
-                .is_none_or(|want| want.eq_ignore_ascii_case(node_id));
+        let ours = out.handle.is_none() && out.id.eq_ignore_ascii_case(node_id);
         if ours && out.crosses(node_id) {
             // They called too and are in the call already: nothing rings over there.
             s.direct.outgoing = None;
@@ -107,7 +138,6 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
         }
         if ours {
             out.handle = Some(handle);
-            out.id = Some(node_id.to_string());
             out.words = direct::safety_words(&me, node_id);
             println!("AZMEET_DIRECT_RINGING {}", out.words);
             send(s, handle, &DirectMsg::Hello { name, ticket });
@@ -221,7 +251,7 @@ pub(crate) fn on_disconnected(s: &mut MeetState, handle: u64) -> bool {
     }
     if let Some(out) = s.direct.outgoing.take_if(|o| o.handle == Some(handle)) {
         // (who called too, and was accepted here, has not refused this one)
-        if !out.id.as_deref().is_some_and(|id| out.crosses(id)) {
+        if !out.crosses(&out.id) {
             s.direct.note = Text::key("azmeet-direct-no-answer");
         }
         changed = true;
@@ -309,6 +339,7 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool 
     let words = direct::safety_words(&own_id(s), &id);
     println!("AZMEET_DIRECT_INCOMING {words} {name}");
     eprintln!("[azmeet] {}: {name} calls directly ({})", s.name, short_id(&id));
+    let ticket = address_of(s, &id, ticket, &id);
     s.direct.incoming = Some(Incoming {
         handle,
         id,
@@ -329,21 +360,21 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bo
     };
     let name = chatroom::clean_name(name);
     let words = out.words.clone();
-    let address = if ticket.is_empty() { out.address.clone() } else { ticket.clone() };
+    let address = address_of(s, &out.id, ticket, &out.address);
     remember_call(
         s,
         Recent {
             name: name.clone(),
-            address,
+            address: address.clone(),
             at: now_secs(),
             outgoing: true,
         },
     );
-    let crossed = out.id.as_deref().is_some_and(|id| out.crosses(id) && s.direct.people.iter().any(|(_, p)| p.id.eq_ignore_ascii_case(id)));
+    let crossed = out.crosses(&out.id) && s.direct.people.iter().any(|(_, p)| p.id.eq_ignore_ascii_case(&out.id));
     let person = RosterPeer {
-        id: out.id.unwrap_or_default(),
+        id: out.id,
         name,
-        ticket,
+        ticket: address,
     };
     if crossed {
         // Two who called each other are in the call on both connections: both sides keep the same one.
@@ -485,7 +516,6 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
 
 /// The direct-call screen's facts.
 pub(crate) fn view(s: &MeetState) -> ui::DirectView {
-    let address = own_address(s);
     let status = match (&s.direct.outgoing, s.direct.note.is_empty()) {
         (Some(out), _) if out.handle.is_some() => ringing_text(out),
         (Some(_), _) => t("azmeet-direct-dialing"),
@@ -504,8 +534,7 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
         })
         .collect();
     ui::DirectView {
-        address,
-        id_only: s.direct.form == direct::AddressForm::IdOnly,
+        address: own_address(s),
         copied: s.direct.copied,
         call_text: s.direct.call_text.clone(),
         calling: s.direct.outgoing.is_some(),
@@ -581,13 +610,13 @@ pub(crate) extern "C" fn on_back(mut data: RefAny, _info: CallbackInfo) -> Updat
     Update::RefreshDom
 }
 
-/// "With direct addresses" / "Id only".
+/// "With direct addresses" / "Without IP addresses".
 pub(crate) extern "C" fn on_form(mut data: RefAny, _info: CallbackInfo, state: SegmentedState) -> Update {
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
     guard.direct.form = if state.selected_index == 1 {
-        direct::AddressForm::IdOnly
+        direct::AddressForm::WithoutAddresses
     } else {
         direct::AddressForm::WithAddresses
     };
@@ -602,7 +631,7 @@ pub(crate) extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Up
             return Update::DoNothing;
         };
         guard.direct.copied = true;
-        own_address(&guard)
+        own_address(&guard).text
     };
     if address.is_empty() {
         return Update::DoNothing;
@@ -662,12 +691,16 @@ fn dial(s: &mut MeetState) -> Update {
         s.direct.note = Text::key("azmeet-direct-no-network");
         return Update::RefreshDom;
     };
-    if !endpoint.connect(address.as_str()) {
+    let id = endpoint.id_in_ticket(address.as_str()).as_str().to_string();
+    if !id.is_empty() && id == own_id(s) {
+        s.direct.note = Text::key("azmeet-direct-yourself");
+        return Update::RefreshDom;
+    }
+    if id.is_empty() || !endpoint.connect(address.as_str()) {
         s.direct.note = Text::key("azmeet-direct-cannot-dial");
         return Update::RefreshDom;
     }
     println!("AZMEET_DIRECT_DIALING");
-    let id = direct::is_bare_id(&address).then(|| address.to_ascii_lowercase());
     s.direct.note = Text::default();
     s.direct.outgoing = Some(Outgoing {
         address,

@@ -760,6 +760,7 @@ fn x_delta_sync4_21_a_to_do_whose_old_file_cannot_be_read_is_not_written_over() 
         made,
     );
     rent.flagged = true;
+    rent.touch(made.and_utc());
     rent.subtasks = vec![Subtask {
         id: String::from("s1"),
         title: String::from("Check the amount"),
@@ -790,6 +791,7 @@ fn x_delta_sync4_21_a_to_do_whose_old_file_cannot_be_read_is_not_written_over() 
             .unwrap();
     assert_eq!(stored.title, "Pay the rent");
     assert!(stored.flagged && stored.subtasks.len() == 1, "{stored:?}");
+    assert!(stored.changed > rent.changed, "the program's change is the newer one: {stored:?}");
 }
 
 /// The same for an event: its file stops answering, the program's save is refused, nothing is

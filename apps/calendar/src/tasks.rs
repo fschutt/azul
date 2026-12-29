@@ -21,7 +21,7 @@ use azul_pim::{
     task_store,
 };
 use azul_storage::{Drive, DriveError, LocalDrive};
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime, Utc};
 
 pub use azul_pim::task::Task;
 
@@ -129,16 +129,16 @@ pub fn save(root: &Path, task: &Task) -> Result<(), DriveError> {
     LocalDrive::new(root).put(&task.key(), task_to_json(task).as_bytes())
 }
 
-/// Ticks a task off, or opens a done one again. A repeating task hands back its next
+/// Ticks a task off, or opens a done one again, at `now` on the user's wall, which is the moment `at`. A repeating task hands back its next
 /// occurrence (under a new id), which the caller saves and shows too - as AzTasks does.
-pub fn toggle_done(task: &mut Task, now: NaiveDateTime) -> Option<Task> {
+pub fn toggle_done(task: &mut Task, now: NaiveDateTime, at: DateTime<Utc>) -> Option<Task> {
     if task.is_done() {
-        task.reopen(now);
+        task.reopen(at);
         None
     } else {
         // The same id on every device: two that tick it off leave one next occurrence.
         let next = task.next_id();
-        task.complete(next, now)
+        task.complete(next, now, at)
     }
 }
 
@@ -167,7 +167,7 @@ mod tests {
         save(&dir.0, &a).unwrap();
         save(&dir.0, &b).unwrap();
         assert_eq!(load_all(&dir.0), vec![b.clone(), a.clone()]);
-        assert_eq!(toggle_done(&mut a, noon()), None, "a task that does not repeat");
+        assert_eq!(toggle_done(&mut a, noon(), noon().and_utc()), None, "a task that does not repeat");
         save(&dir.0, &a).unwrap();
         let c = new_task("Call Ana", DEFAULT_LIST, 3072, noon()).unwrap();
         save(&dir.0, &c).unwrap();
@@ -198,12 +198,12 @@ mod tests {
         let mut t = new_task("Water the plants", DEFAULT_LIST, 1024, noon()).unwrap();
         t.due = Some(noon().date());
         t.repeat = Some(azul_pim::repeat::Repeat::new(3, azul_pim::repeat::Unit::Day));
-        let next = toggle_done(&mut t, noon()).expect("the next occurrence");
+        let next = toggle_done(&mut t, noon(), noon().and_utc()).expect("the next occurrence");
         assert!(t.is_done() && t.repeat.is_none());
         assert_eq!(next.due, Some(noon().date() + chrono::Duration::days(3)));
         assert!(!next.is_done());
         assert_ne!(next.id, t.id);
-        assert_eq!(toggle_done(&mut t, noon()), None, "opened again: no second one");
+        assert_eq!(toggle_done(&mut t, noon(), noon().and_utc()), None, "opened again: no second one");
         assert!(!t.is_done());
     }
 

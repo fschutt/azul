@@ -2125,7 +2125,8 @@ pub(crate) fn todo_bar(s: &MailApp, app: &RefAny) -> Dom {
 
 extern "C" fn on_todo_event(mut data: RefAny, mut info: CallbackInfo, event: ToDoBarEvent) -> Update {
     with_app(&mut data, |s, app| {
-        let now = chrono::Local::now().naive_local();
+        let clock = chrono::Local::now();
+        let now = clock.naive_local();
         // Each changed task, and how it was before (`None`: a new one).
         let changed: Vec<ChangedTask> = match event.kind {
             ToDoBarEventKind::DatePicked => {
@@ -2157,7 +2158,7 @@ extern "C" fn on_todo_event(mut data: RefAny, mut info: CallbackInfo, event: ToD
                 };
                 // Ticking off a repeating task leaves its next occurrence, as in AzTasks.
                 let before = task.clone();
-                let next = crate::todo::toggle_done(task, now);
+                let next = crate::todo::toggle_done(task, now, clock.to_utc());
                 let mut changed = vec![(task.clone(), Some(before))];
                 // It may be there already: ticked off on another device too.
                 let next = next.filter(|next| !s.tasks.iter().any(|t| t.id == next.id));

@@ -16,7 +16,7 @@ use azul_pim::{
     task_store,
 };
 use azul_storage::LocalDrive;
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime, Utc};
 
 /// What the To-Do bar starts with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,15 +73,15 @@ pub fn new_task(
     })
 }
 
-/// Ticks a task off, or opens a done one again. A repeating task hands back its next
+/// Ticks a task off, or opens a done one again, at `now` on the user's wall, which is the moment `at`. A repeating task hands back its next
 /// occurrence (to save and show too), as AzTasks does: under the same id on every device.
-pub fn toggle_done(task: &mut Task, now: NaiveDateTime) -> Option<Task> {
+pub fn toggle_done(task: &mut Task, now: NaiveDateTime, at: DateTime<Utc>) -> Option<Task> {
     if task.is_done() {
-        task.reopen(now);
+        task.reopen(at);
         None
     } else {
         let next_id = task.next_id();
-        task.complete(next_id, now)
+        task.complete(next_id, now, at)
     }
 }
 
@@ -137,10 +137,10 @@ mod tests {
         write(&dir.0, put_job(&a, None));
         let mut there = a.clone();
         there.notes = "twenty".to_string();
-        there.touch(noon() + chrono::Duration::hours(1));
+        there.touch(noon().and_utc() + chrono::Duration::hours(1));
         LocalDrive::new(&dir.0).put(&there.key(), task_to_json(&there).as_bytes()).unwrap();
         let before = a.clone();
-        toggle_done(&mut a, noon());
+        toggle_done(&mut a, noon(), noon().and_utc());
         write(&dir.0, put_job(&a, Some(&before)));
         let now = load(&dir.0).tasks.remove(0);
         assert!(now.is_done());
@@ -184,12 +184,12 @@ mod tests {
         assert_eq!(new_task("   ", DEFAULT_LIST, &[], A.to_string(), noon()), None);
         let mut a = new_task("Agenda", DEFAULT_LIST, &[], A.to_string(), noon()).unwrap();
         let b = new_task("Book the room", DEFAULT_LIST, &[], B.to_string(), noon()).unwrap();
-        assert_eq!(toggle_done(&mut a, noon()), None, "it does not repeat");
+        assert_eq!(toggle_done(&mut a, noon(), noon().and_utc()), None, "it does not repeat");
         assert!(a.is_done());
         let mut tasks = vec![a.clone(), b.clone()];
         sort(&mut tasks);
         assert_eq!(tasks, vec![b, a.clone()]);
-        assert_eq!(toggle_done(&mut a, noon()), None);
+        assert_eq!(toggle_done(&mut a, noon(), noon().and_utc()), None);
         assert!(!a.is_done(), "ticked again: open again");
     }
 
@@ -198,7 +198,7 @@ mod tests {
         let mut t = new_task("Water the plants", DEFAULT_LIST, &[], A.to_string(), noon()).unwrap();
         t.due = Some(noon().date());
         t.repeat = Some(azul_pim::repeat::Repeat::new(3, azul_pim::repeat::Unit::Day));
-        let next = toggle_done(&mut t, noon()).expect("the next occurrence");
+        let next = toggle_done(&mut t, noon(), noon().and_utc()).expect("the next occurrence");
         assert_ne!(next.id, t.id);
         assert_eq!(next.due, Some(noon().date() + chrono::Duration::days(3)));
         assert!(t.is_done() && !next.is_done());
