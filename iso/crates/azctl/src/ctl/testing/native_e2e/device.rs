@@ -236,6 +236,7 @@ impl Process {
             // the storage of the test is never set back, and nobody loses a right
             (
                 other @ (HeadStep::Restored { .. }
+                | HeadStep::OnAnotherHistory { .. }
                 | HeadStep::OursFell { .. }
                 | HeadStep::Refused(_)),
                 _,
@@ -332,6 +333,7 @@ impl Process {
             } => Some(*theirs.entry().entry()),
             HeadStep::NotKnown(why) => return unsure(&why),
             other @ (HeadStep::Restored { .. }
+            | HeadStep::OnAnotherHistory { .. }
             | HeadStep::OursFell { .. }
             | HeadStep::Refused(_)) => {
                 return Try::Never(ours(format!("the head: {other:?}")));
