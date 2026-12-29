@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::fixture::{even, grid, link, map_key, map_key_of, root, root_of, vouched, vouched_by};
-use crate::map::{Classes, GroupKey, PaymentsKey, Rule, StorageClass, VoterCount};
+use crate::map::{Classes, GroupKey, KeyNumbers, PaymentsKey, Rule, StorageClass, VoterCount};
 use crate::names::RootId;
 
 const T0: i64 = 1_760_000_000;
@@ -44,6 +44,7 @@ fn memory_by(m: &ClusterMap, key_gen: u32) -> MapMemory {
         key_gen,
         cluster_version: m.cluster_version,
         removed: Vec::new(),
+        key_numbers: m.key_numbers.clone(),
     }
 }
 
@@ -74,13 +75,17 @@ fn with_body(row: &MapRow, body: String) -> MapRow {
 
 /// `body` signed by `key` as it is, whatever it says: what a careless or stolen map key can produce.
 fn signed_text(key: &MapKey, epoch: u64, body: &str) -> MapRow {
+    // a text that is no map has no list of seeds, and the reader refuses it before it asks for one
+    let seeds = read(body).map(|m| SeedList::of(&m, MapHash::of(body)).text());
+    let over_map = key.sign_map(body).expect("signs");
+    let over_seeds = key.sign_seeds(&seeds.unwrap_or_default()).expect("signs");
     MapRow {
         cluster: "eu1".into(),
         epoch,
         body: body.to_string(),
         hash: MapHash::of(body).to_string(),
         key_gen: key.gen,
-        sig: key.sign_map(body).expect("signs"),
+        sig: format!("{over_map}.{over_seeds}"),
         created_at: T0,
     }
 }
@@ -373,6 +378,16 @@ fn a_field_nobody_knows_is_refused() {
         ("a rule", r#""rule":{"#, r#""rule":{"note":"x","#),
         ("a group key", r#""groups":[{"#, r#""groups":[{"note":"x","#),
         (
+            "the numbers of a group",
+            r#""key_numbers":[{"#,
+            r#""key_numbers":[{"note":"x","#,
+        ),
+        (
+            "the numbers of a kind of key",
+            r#""identity":{"#,
+            r#""identity":{"note":"x","#,
+        ),
+        (
             "a payments key",
             r#""payments":[{"#,
             r#""payments":[{"note":"x","#,
@@ -383,6 +398,7 @@ fn a_field_nobody_knows_is_refused() {
         ("the end of a key", r#","until":null"#, ""),
         ("the eligible servers", r#""meta_eligible":[1,2],"#, ""),
         ("the state of a server", r#""state":"member","#, ""),
+        ("one of the four numbers", r#","signs_from":4"#, ""),
     ];
     for (what, from, to) in more.into_iter().chain(less) {
         assert!(body.contains(from), "setup: {what}");
@@ -562,6 +578,130 @@ fn the_cluster_version_never_goes_back() {
     }
 }
 
+/// Key 5 of a metadata group was replaced after a theft, and the map says so. A later map in which one of the numbers is lower, or the
+/// group's entry is gone, would let a new voter take key 5 again. The node refuses it when it holds the map below, when it missed the
+/// maps between, and when it has nothing but the memory of the map. The operator's own key signed each of them.
+#[test]
+fn the_numbers_of_the_groups_keys_never_fall() {
+    let key = map_key(0);
+    let trust = anchored(&key);
+    let numbers = |given_out, signs_from| KeyNumbers {
+        given_out,
+        signs_from,
+    };
+    let group = |group, identity, credential| GroupNumbers {
+        group,
+        identity,
+        credential,
+    };
+    let held = group(0, numbers(6, 6), numbers(9, 8));
+    let second = group(1, numbers(3, 3), numbers(3, 3));
+    let mut first = chain(&key, 1).remove(0).0;
+    first.key_numbers = vec![held, second];
+    let row = key.sign(&first).expect("signs");
+    let memory = MapMemory::of(&row, &first);
+    let judge = |list: Vec<GroupNumbers>, gap: u64, held_map: Option<&ClusterMap>| {
+        let mut next = first.successor(T0);
+        next.epoch += gap;
+        next.key_numbers = list;
+        let rows = [key.sign(&next).expect("signs")];
+        let out = accept_over(&trust, Some(&memory), held_map, "eu1", &rows, T0);
+        (taken(&out).map(|(epoch, _)| epoch), refused(&out))
+    };
+    for seen in [
+        group(0, numbers(5, 6), numbers(9, 8)),
+        group(0, numbers(6, 5), numbers(9, 8)),
+        group(0, numbers(6, 6), numbers(8, 8)),
+        group(0, numbers(6, 6), numbers(9, 7)),
+    ] {
+        for (gap, held_map) in [(0, Some(&first)), (3, Some(&first)), (0, None), (3, None)] {
+            let refusal = Refusal::LowerKeyNumbers { held, seen };
+            assert!(refusal.alerts());
+            assert_eq!(
+                judge(vec![seen, second], gap, held_map),
+                (None, vec![(2 + gap, refusal)])
+            );
+            assert_eq!(
+                judge(vec![held], gap, held_map),
+                (
+                    None,
+                    vec![(2 + gap, Refusal::DroppedKeyNumbers { group: 1 })]
+                )
+            );
+        }
+    }
+    // what is allowed: the same numbers in another order, higher ones, one more group
+    let higher = group(0, numbers(7, 6), numbers(10, 11));
+    let third = GroupNumbers::none_yet(2);
+    for list in [vec![second, held], vec![higher, second, third]] {
+        assert_eq!(judge(list, 0, Some(&first)), (Some(2), vec![]));
+    }
+}
+
+/// Zeros in place of numbers that are missing would mean "no key was ever replaced". So a map says them for each group, and the operator's
+/// program does not sign one that leaves them out. A node refuses such a text too, whoever signed it.
+#[test]
+fn a_map_without_the_numbers_of_its_group_is_refused() {
+    let key = map_key(0);
+    let trust = anchored(&key);
+    let mut good = golden();
+    good.epoch = 1;
+    let of = |group: u16| GroupNumbers {
+        group,
+        ..good.key_numbers[0]
+    };
+    let with = |change: &dyn Fn(&mut GroupNumbers)| {
+        let mut n = of(0);
+        change(&mut n);
+        vec![n]
+    };
+    let judge = |map: &ClusterMap| {
+        let by_node = match verify_row(&trust, &signed_text(&key, 1, &text_of(map)), T0) {
+            Ok(_) => true,
+            Err(Refusal::BadBody { .. }) => false,
+            Err(other) => panic!("not refused for its text: {other}"),
+        };
+        (key.sign(map).is_ok(), by_node)
+    };
+    assert_eq!(judge(&good), (true, true));
+    for (what, numbers) in [
+        ("none at all", vec![]),
+        ("those of another group", vec![of(1)]),
+        ("twice", vec![of(0), of(0)]),
+        (
+            "an identity key, and none was given out",
+            with(&|n: &mut GroupNumbers| n.identity = KeyNumbers::NONE_YET),
+        ),
+        (
+            "identity keys sign from a number that comes after the next",
+            with(&|n: &mut GroupNumbers| n.identity.signs_from = n.identity.given_out + 2),
+        ),
+        (
+            "credential keys sign from a number that comes after the next",
+            with(&|n: &mut GroupNumbers| n.credential.signs_from = n.credential.given_out + 2),
+        ),
+    ] {
+        let mut map = good.clone();
+        map.key_numbers = numbers;
+        assert_eq!(judge(&map), (false, false), "{what}");
+    }
+    // a key of group 1, and only group 0 has numbers
+    let mut map = good.clone();
+    map.groups[0].group = 1;
+    assert_eq!(judge(&map), (false, false));
+    map.key_numbers.push(of(1));
+    assert_eq!(judge(&map), (true, true));
+    // the whole field is gone
+    let body = text_of(&good);
+    let (before, rest) = body.split_once(r#""key_numbers":["#).expect("the field");
+    let (_, after) = rest.split_once("],").expect("its end");
+    let cut = signed_text(&key, 1, &format!("{before}{after}"));
+    assert!(matches!(
+        verify_row(&trust, &cut, T0),
+        Err(Refusal::BadBody { .. })
+    ));
+}
+
 /// A map with every field in use, written out by hand: this program and every later one read this text, and write it again.
 fn golden() -> ClusterMap {
     let key = |n: u8| PublicKeys::from_bytes(&[n; crate::keys::PUBLIC_BYTES]).expect("a key");
@@ -591,6 +731,17 @@ fn golden() -> ClusterMap {
         key: key(7),
         from: T0,
         until: None,
+    }];
+    m.key_numbers = vec![GroupNumbers {
+        group: 0,
+        identity: KeyNumbers {
+            given_out: 2,
+            signs_from: 2,
+        },
+        credential: KeyNumbers {
+            given_out: 5,
+            signs_from: 4,
+        },
     }];
     m.payments = vec![PaymentsKey {
         key: key(8),
