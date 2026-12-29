@@ -359,6 +359,9 @@ pub static LARAVEL: Platform = Platform {
         ("APP_EVENTS_CACHE", "/data/cache/events.php"),
     ],
     database: &[("DB_CONNECTION", "mysql"), ("DB_HOST", "127.0.0.1"), ("DB_PORT", "3306"), ("DB_DATABASE", "site"), ("DB_USERNAME", "site")],
+    // What `artisan config:cache` writes down holds the ports and the passwords of this start and of this version. So each environment has a file of
+    // its own, and the one that a job wrote without these lines is used by nobody after it.
+    start: "$azName = getenv();\nunset($azName['APP_CONFIG_CACHE']);\n$azName = sys_get_temp_dir() . '/config-' . hash('sha256', serialize($azName)) . '.php';\nputenv(\"APP_CONFIG_CACHE=$azName\");\n$_ENV['APP_CONFIG_CACHE'] = $_SERVER['APP_CONFIG_CACHE'] = $azName;\nis_file('/data/cache/config.php') && @unlink('/data/cache/config.php');\n",
     folders: &["/data/storage/app/public", "/data/storage/framework/cache/data", "/data/storage/framework/sessions", "/data/storage/framework/views", "/data/storage/logs"],
     // Version 11 reads LARAVEL_STORAGE_PATH itself; the older ones are told by this call, which they all have.
     patches: &[Patch {
