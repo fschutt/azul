@@ -16,6 +16,7 @@
 # Nothing is uploaded to the tool store. The baselines: x86_64 "x86-64-v3" = sse2 sse3 ssse3 sse4.1 sse4.2 popcnt avx avx2 bmi bmi2 fma lzcnt, and
 # "x86-64-v2" = the first six (BASELINE=x86-64-v2), both read from artifact.rs; aarch64 "armv8-neon" = neon (Wasmer's CpuFeature knows no more).
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 . "$HERE/store-common.sh"
@@ -58,8 +59,7 @@ mkdir -p "$T"/{atoms,art,h-llvm} "$PWD/azci-out/artifacts"
 ART="$PWD/azci-out/artifacts"
 
 echo "=================== 1. Wasmer 7.6.0 with the patches and the LLVM backend (LLVM 23 from apt.llvm.org)"
-get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
-sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
+get_llvm 23 > "$T/log/llvm.log" 2>&1; echo "get_llvm exit $?"
 sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev > "$T/log/apt-dev.log" 2>&1; echo "apt dev exit $?"
 LC="$(ls /usr/lib/llvm-23/bin/llvm-config 2>/dev/null || command -v llvm-config-23)"
 echo "llvm-config: $LC $("$LC" --version 2>&1 | head -n 1)"

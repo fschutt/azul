@@ -3,7 +3,7 @@
 
     python3 -m unittest scripts/supply-chain/env_guard_test.py
 
-No network and no cargo: each test writes a vendor tree of one crate.
+No network: each test writes a vendor tree of one crate, and cargo reads its manifest.
 """
 from __future__ import annotations
 
@@ -33,6 +33,8 @@ class Exceptions(unittest.TestCase):
         root = self.dir / "vendor" / f"{crate}-1.0.0"
         root.mkdir(parents=True)
         (root / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\nversion = "1.0.0"\nbuild = "build.rs"\n')
+        (root / "src").mkdir()
+        (root / "src" / "lib.rs").write_text("")
         (root / "build.rs").write_text(f'fn main() {{ let _ = std::env::var("{variable}"); }}\n')
         args = ["env_guard.py", "--vendor", str(self.dir / "vendor"), "--workflows", str(self.dir / "workflows"), "--no-build-deps"]
         if exceptions is not None:

@@ -1,6 +1,6 @@
 // The page shell of the AzCI hosts: tools.azlin.io (with its page /check), ci.azlin.io, proxy.azlin.io and cache.azlin.io.
 //
-// ONE file. The Worker azci-tools and the Worker azci-cache import it, and wrangler bundles it into each of them, so that the
+// ONE file. The Worker azci-tools and the Worker azci-cache import it, and it is uploaded with each of them, so that the
 // four hosts have the same header, the same single column, the same fonts, spacing, code blocks, lists and footer. A host
 // brings its own content (the body) and its own privacy sentence. The page is plain HTML with one inline style block: no
 // script (the CI file checker adds its own module script on its own page), no web font, no image, no link to another site.

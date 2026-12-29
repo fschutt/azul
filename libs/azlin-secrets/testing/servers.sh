@@ -6,6 +6,7 @@
 
 servers_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VAULT_VERSION=1.18.3
+. "$(dirname "${BASH_SOURCE[0]}")/../../azci-tools/fetch.sh"
 
 wait_for() {
     for _ in $(seq 1 90); do
@@ -24,14 +25,13 @@ start_fake_libsql() {
 start_vault() {
     if [ ! -x "$1/vault" ]; then
         case "$(uname -s)-$(uname -m)" in
-            Linux-x86_64) build=linux_amd64 ;;
-            Linux-aarch64) build=linux_arm64 ;;
-            Darwin-arm64) build=darwin_arm64 ;;
-            Darwin-x86_64) build=darwin_amd64 ;;
+            Linux-x86_64) build=linux_amd64 sum=405ec904a45c2261e2c091640fb805bf5904fd2fe8a991ebc58d2eb64f9a269e ;;
+            Linux-aarch64) build=linux_arm64 sum=816df690b9240cf50828331012081b4221da4eecf30e1ce4d85053113138aab7 ;;
+            Darwin-arm64) build=darwin_arm64 sum=88c22964804781934da7192174c9fdd00e9973b57f1b0f27c255cf7dbe333bad ;;
+            Darwin-x86_64) build=darwin_amd64 sum=2459ba9cb8123e9b177e7e5d0b7c893779593d141d5bca7d24e21ad9edccfb65 ;;
             *) echo "no vault for this system" >&2; return 1 ;;
         esac
-        curl -sSfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$1/vault.zip" \
-            "https://releases.hashicorp.com/vault/$VAULT_VERSION/vault_${VAULT_VERSION}_$build.zip"
+        fetch "https://releases.hashicorp.com/vault/$VAULT_VERSION/vault_${VAULT_VERSION}_$build.zip" "$sum" "$1/vault.zip" || return 1
         unzip -q -o "$1/vault.zip" vault -d "$1"
     fi
     "$1/vault" server -dev -dev-root-token-id=root-token -dev-listen-address="127.0.0.1:$2" \

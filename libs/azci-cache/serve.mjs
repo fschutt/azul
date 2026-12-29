@@ -16,6 +16,7 @@ const env = {
   TURSO_READ_TOKEN: process.env.TURSO_READ_TOKEN,
   CACHE_STORE_MAX_BYTES: process.env.CACHE_STORE_MAX_BYTES ?? "",
   LIMITER: { limit: async () => ({ success: true }) },
+  INDEX_LIMITER: { limit: async () => ({ success: true }) },
 };
 const delay = Number(process.env.DELAY_MS ?? 0);
 const server = createServer(async (request, response) => {

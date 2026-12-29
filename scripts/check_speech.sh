@@ -139,9 +139,10 @@ static_linux() {
   section "STATIC ENGINE ON LINUX: packages and files"
   # The Linux archive calls std::__hash_memory, which only a libc++ of LLVM 21 or newer has (the distributions'
   # libc++ 14 and 18 have not): libc++ and libc++abi of LLVM 21 come from apt.llvm.org.
-  wget --timeout=60 -qO /tmp/llvm-snapshot.gpg.key https://apt.llvm.org/llvm-snapshot.gpg.key
-  sudo cp /tmp/llvm-snapshot.gpg.key /etc/apt/trusted.gpg.d/apt.llvm.org.asc
-  echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" | sudo tee /etc/apt/sources.list.d/llvm21.list > /dev/null
+  . "$(dirname "${BASH_SOURCE[0]}")/../libs/azci-tools/fetch.sh"
+  fetch https://apt.llvm.org/llvm-snapshot.gpg.key 8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d /tmp/llvm-snapshot.gpg.key || return 1
+  sudo install -D -m 644 /tmp/llvm-snapshot.gpg.key /etc/apt/keyrings/llvm21.asc   # good for this list alone
+  echo "deb [signed-by=/etc/apt/keyrings/llvm21.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" | sudo tee /etc/apt/sources.list.d/llvm21.list > /dev/null
   sudo apt-get update > /tmp/apt-update.log 2>&1
   echo "apt update exit $?"
   sudo apt-get install -y libc++-21-dev libc++abi-21-dev espeak-ng > /tmp/apt.log 2>&1

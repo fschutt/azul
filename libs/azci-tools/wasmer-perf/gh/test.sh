@@ -9,6 +9,7 @@ ROOT="$PWD"
 T="${GH_TEST_DIR:-${TMPDIR:-/tmp}/gh-shim-test.$$}"
 mkdir -p "$T/bin" "$T/dist" "$T/up" "$T/dl" "$T/stale"
 PORT="${GH_TEST_PORT:-$((20000 + RANDOM % 20000))}"
+# fetch: the token of this test, no server knows it
 export GH_TOKEN="test-token-not-secret" GITHUB_API_URL="http://127.0.0.1:$PORT" GITHUB_REPOSITORY="o/r"
 unset GITHUB_TOKEN GH_REPO
 printf '#!/usr/bin/env bash\nexec bash "%s/gh.sh" "$@"\n' "$HERE" > "$T/bin/gh"

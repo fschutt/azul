@@ -12,6 +12,7 @@ echo "$3  $ENGINE" | sha256sum -c -
 APPROVE=${APPROVE:-$(dirname "$AZCI")/approve_test_repository}
 [ ! -e "$W" ] || { echo "$W is there already"; exit 2; }
 mkdir -p "$W/repo/crate/src" "$W/home/node/sign"; W=$(realpath "$W"); chmod 700 "$W/home"
+# fetch: a made-up secret, the test looks whether a job can see it
 export AZCI_HOME=$W/home AZCI_WASMER=$ENGINE AZCI_TEST_SERVICE_TOKEN=a-secret-of-the-service
 cd "$W/repo"
 echo "tracked file" > input.txt; echo '{ "version": 1, "network": { "allow": ["static.crates.io"] } }' > azci.json
@@ -48,6 +49,7 @@ jobs:
   internet:
     runs-on: ubuntu-latest
     steps:
+      # fetch: the job only shows that the file arrives
       - run: curl -fsS -m 60 -o crate.tar https://static.crates.io/crates/libc/libc-0.2.0.crate; ls -l crate.tar
   node-files:
     runs-on: ubuntu-latest

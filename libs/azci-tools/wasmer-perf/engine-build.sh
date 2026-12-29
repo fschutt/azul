@@ -7,17 +7,17 @@
 #   WASMER_REF (default v7.6.0), LOCAL (default "cranelift llvm"), SKIP_NINE=1 builds plain 7.6.0 without the nine.
 # The result file is azci-out/wasmer-perf/wasmer-perf-<arch>[-<suffix>] and its log.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/common.sh"
 wp_setup build
 wp_tools_branch || { echo "RESULT | engine-build | blocked | no tools branch"; exit 0; }
 ARCH="$(uname -m)"
 echo "=================== LLVM 23"
-wp_get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
-sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
-sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev time >> "$T/log/llvm-sh.log" 2>&1; echo "apt dev exit $?"
+get_llvm 23 > "$T/log/llvm.log" 2>&1; echo "get_llvm exit $?"
+sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev time >> "$T/log/llvm.log" 2>&1; echo "apt dev exit $?"
 LC="$(ls /usr/lib/llvm-23/bin/llvm-config 2>/dev/null || command -v llvm-config-23)"
-[ -x "$LC" ] || { tail -n 5 "$T/log/llvm-sh.log"; echo "RESULT | engine-build | blocked | no llvm-config 23"; exit 0; }
+[ -x "$LC" ] || { tail -n 5 "$T/log/llvm.log"; echo "RESULT | engine-build | blocked | no llvm-config 23"; exit 0; }
 echo "llvm-config: $LC $("$LC" --version)"
 echo "RESULT | step time | LLVM installed | $((SECONDS - START)) s"
 echo "=================== source"

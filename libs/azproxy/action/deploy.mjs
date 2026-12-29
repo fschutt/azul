@@ -2,7 +2,7 @@
 // pull request. For GitHub and Forgejo, whose API for comments is the same. Needs Node 18 or newer and no package.
 import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 const env = process.env;
 const MOST_PAGES = 10;
@@ -101,13 +101,16 @@ if (!env.AZPAGES_KEY) {
 if (!env.DEPLOY_FOLDER) fail("folder is empty", 64);
 if (!["", "preview", "ask"].includes(env.DEPLOY_MODE ?? "")) fail("mode is preview or ask", 64);
 
+// The program that install.mjs put there. Found by its name in PATH it could be one that a step before this one made, and it gets the key.
+if (!isAbsolute(env.AZPROXY_PROGRAM ?? "")) fail("AZPROXY_PROGRAM is the full path of azproxy", 64);
+
 const args = ["deploy", resolve(env.GITHUB_WORKSPACE ?? ".", env.DEPLOY_FOLDER), "--key-env", "AZPAGES_KEY", "--json"];
 if (env.DEPLOY_MODE) args.push(`--${env.DEPLOY_MODE}`);
 if (env.DEPLOY_COMMIT) args.push("--commit", env.DEPLOY_COMMIT);
 if (env.DEPLOY_MINUTES) args.push("--minutes", env.DEPLOY_MINUTES);
 for (const at of (env.DEPLOY_AT ?? "").split(/[\s,]+/).filter(Boolean)) args.push("--at", at);
 const forProgram = Object.fromEntries(Object.entries(env).filter(([name]) => !/^INPUT_|TOKEN/.test(name)));
-const run = spawnSync("azproxy", args, { env: forProgram, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
+const run = spawnSync(env.AZPROXY_PROGRAM, args, { env: forProgram, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
 if (run.error) fail(`azproxy did not run: ${run.error.message}`, 1);
 process.stdout.write(plain(run.stderr));
 const said = read(run.stdout);

@@ -1,4 +1,4 @@
-# `wrangler deploy` from iso/azworker/token. Secrets (never in this file): see README.md.
+# README.md has the commands of a deploy, which needs no package of npm, and the names of the secrets (never in this file).
 name = "azlin-token"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-09-01"

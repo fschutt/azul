@@ -1043,7 +1043,7 @@ class WithKey(Commands):
             subprocess.run = kept
         self.assertEqual(len(seen), 6)
         self.assertEqual([call for call, _ in seen if self.secret.hex()[:16] in call], [])
-        self.assertEqual(seen[0][1], b'add-generic-password -a "azlin-release" -s "one" -w "%s"\n' % self.secret.hex().encode())
+        self.assertEqual(seen[0][1], b'add-generic-password -a "azlin-release" -s "one" -T "" -w "%s"\n' % self.secret.hex().encode())
 
     def test_a_long_pause_and_a_sleep_of_the_mac_clear_the_screen(self):
         for idle, clock, expected in ((0, 0, "no key for"), (3600, 3600, "asleep")):

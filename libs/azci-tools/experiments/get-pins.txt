@@ -1,0 +1,37 @@
+# What `get` of get.sh may load beside the files of tools.json: SHA-256 and address. The sums were measured on 29 December 2026. Where the publisher names
+# one himself (GitHub's digest of a release file, the integrity of npm, static.rust-lang.org) it was the same; the LLVM key has the fingerprint
+# 6084 F3CF 814B 57C1 CF12 EFD5 15CF 4D18 AF4F 7421.
+255ab2388ce878a10a9f3247a8b5089feccde15daf9a9b554ae887dddf4cdf7e https://registry.npmjs.org/@ai-ecoverse/wasi-rustc/-/wasi-rustc-1.98.1-10.tgz
+895ef2afe82215292f9cd1fe7238b4238e4dc43c1297d086e9a78e27235d97aa https://registry.npmjs.org/@ai-ecoverse/wasi-cargo/-/wasi-cargo-0.99.0-6.tgz
+7884f3ba5934da538763473fd75f731aeba7b126a2b2dd04028ac2734a28ede2 https://registry.npmjs.org/@ai-ecoverse/wasi-rustc-names/-/wasi-rustc-names-1.98.1-10.tgz
+fd6526fdce3f8c68a8c3139e9b0e438991d04bafda3d0f091bf98c1600ea0401 https://github.com/wasmerio/wasmer/releases/download/v7.5.0/wasmer-darwin-arm64.tar.gz
+3c55abbe0490d0a4736dfe0caaf0763597ae3e50e587c447bf6397b841a0b096 https://github.com/wasix-org/wasixcc/releases/download/v0.4.3/wasixcc-x86_64-unknown-linux-gnu.tar.gz
+c728bcffd6536f38125a652ada1da814bcf46c8cae974a873ab8f402f8d95ed0 https://github.com/wasix-org/go/releases/download/go1.25.5-6-wasix/go-1.25.5-linux-x86_64.tar.gz
+662d75719d9619feb70f4b365592c195dc9f62adf9707d4c7f10b0feac938192 https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.11/wasmtime-v48.0.11-x86_64-linux.tar.xz
+b849d6f371f4affed3e2ad81183dfa0ce15db71e6fdf5f1c0c65f46cd0854ec7 https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.11/wasmtime-v48.0.11-aarch64-linux.tar.xz
+a13087bea96394e183a205d653e7337d50b596aca3090d496330efc770a54121 https://github.com/bytecodealliance/wasmtime/releases/download/v46.0.3/wasmtime-v46.0.3-x86_64-linux.tar.xz
+99aa698281ce7c18cb174899df86296d730bf39d6e4826ae6e56a773e0cbe53f https://github.com/bytecodealliance/wasmtime/releases/download/v46.0.3/wasmtime-v46.0.3-aarch64-linux.tar.xz
+e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-x86_64-linux.tar.gz
+1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz
+9dee1c7735f4aaff2a18bd62b6087147f49dff66e709de436ffa7560a208c4df https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-aarch64-linux.tar.gz
+07f4f72c1a2a52f58fc527b906b62c9d921e295795280e635fb581c9c63c904b https://github.com/oligamiq/rust_wasm/releases/download/v0.2.1-release/rustc_opt.wasm.tar.gz
+8b702098011c1074b795015109e0d01a9fe296020b449a92adc1ae6476fdf1ed https://github.com/oligamiq/rust_wasm/releases/download/v0.2.1-release/x86_64-unknown-linux-gnu.tar.gz
+3b9e5d282bd3eaecb52ca684dd35d1a0fa6bef661df6a77369e1c644f1e838cf https://github.com/oligamiq/rust_wasm/releases/download/v0.2.1-release/aarch64-unknown-linux-gnu.tar.gz
+a7c8774a5fd8441c997d94c029776cbc5eb111e9d72ab5d256fa69866644347e https://static.rust-lang.org/dist/channel-rust-1.98.1.toml
+bd9f35880de21dab0e387e84009c00001ae7836a4ba565cb16823f13f75f325f https://static.rust-lang.org/dist/rust-std-1.98.1-x86_64-unknown-linux-musl.tar.xz
+d8409f7aafc624770dcd050c8fa7e62578be8e6a10956bca3c86e8531c64c136 https://ziglang.org/download/0.10.0/zig-0.10.0.tar.xz
+8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d https://apt.llvm.org/llvm-snapshot.gpg.key
+77823cb110929c2bcb0f5d48e4833b5c59a8a6e40cdea3936b99e199dbbe5784 https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip
+036d96991646d0449ed0aa952e4fbe21b476ce994abc276e49d30e686708bd37 https://deb.debian.org/debian/pool/main/u/unzip/unzip_6.0.orig.tar.gz
+f0e8bb1f9b7eb0b01285495a2699df3a4b766784c1765a8f1aeedf63c0806369 https://deb.debian.org/debian/pool/main/z/zip/zip_3.0.orig.tar.gz
+9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30 https://www.lua.org/ftp/lua-5.4.7.tar.gz
+3a9080ac51d03615e7c1910a0a2a8df08424892b5f13b0628a204d3fcce0ea8b https://distfiles.ariadne.space/pkgconf/pkgconf-2.3.0.tar.xz
+821bdff48a3f683bc4bb3b6f0b5fe7b2d647cf65d52aeb63328c91a6c6df285a https://github.com/ninja-build/ninja/archive/refs/tags/v1.12.1.tar.gz
+1b354fe6fa0089a959ef912085e7a064236d15a7d3c9e6ce86456c3b87d3f464 https://github.com/onetrueawk/awk/archive/refs/tags/20261106.tar.gz
+2be64e7129cecb11d5906290eba10af694fb9e3e7f9fc208a311dc33ca837eb0 https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-1.8.1.tar.gz
+e9f7435c0fdc050c1f813f83d3b22388ba3b16d1303ced510915eb028a38abb4 https://github.com/wasix-org/wasix-libc/releases/download/v2026-05-12.1/sysroot.tar.gz
+096d96b900f586847ecccb92f7ebb4cc69c136665398f5f85e1129f4c55e3575 https://github.com/wasix-org/wasix-libc/releases/download/v2026-05-12.1/sysroot-eh.tar.gz
+d690568ed9554cf2a36392bcd40e0d48ca38f4291607d72438a7f0303d27b677 https://github.com/wasix-org/wasix-libc/releases/download/v2026-05-12.1/sysroot-ehpic.tar.gz
+edbd0b68f4606233ce317f5753709f1e329bbcd60979910f13ab0c45a3cfd24d https://github.com/wasix-org/wasix-libc/releases/download/v2026-05-12.1/sysroot-exnref-eh.tar.gz
+8799bd07ef7e882b39028cc8ab1b47c11a4128598adecdda26dc736a729f2ec6 https://github.com/wasix-org/wasix-libc/releases/download/v2026-05-12.1/sysroot-exnref-ehpic.tar.gz
+c18f9b2bbfa1bfa49459d173bed29e16f57222ef3fb2cf98080cc233a7fb0baf https://raw.githubusercontent.com/fschutt/wasmer/70cd6335848a541cd5ffe0c1ee5616ecfc5ce6ac/lib/wasix/tests/wasm_tests/path/hard-link-on-disk/main.c

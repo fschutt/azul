@@ -20,7 +20,7 @@ step() {
   return 0
 }
 
-python3 -m pip install --quiet --user cryptography || true
+python3 -c 'import cryptography' 2>/dev/null || python3 -m pip install --quiet --user cryptography==51.0.1 || exit 1
 step build bash scripts/ci/desktop_e2e_build.sh linux AzChat
 mkdir -p demo-out/azchat-p2p
 step proof python3 scripts/azchat_p2p_proof.py --bin demo-out/apps/AzChat-e2e-linux --out "$PWD/demo-out/azchat-p2p" --timeout 300

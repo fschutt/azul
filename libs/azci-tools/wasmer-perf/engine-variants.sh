@@ -20,6 +20,7 @@
 # ROUNDS (5), JOBS (4), HARD_S (6300: the job has 7200 s, the steps before and after this script take about 10 minutes), REC_CAP_S (2700), EN_CAP_S (1200), STORE_RUN (the store engine, for phase 6), ARTIFACT_RUN, MERGED_SHA, STRIPPED_SHA.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 . "$HERE/common.sh"
 REC="$(cd "$HERE/../record" && pwd)"
 ROUNDS="${ROUNDS:-5}"; JOBS="${JOBS:-4}"; HARD_S="${HARD_S:-6300}"; REC_CAP_S="${REC_CAP_S:-2700}"; EN_CAP_S="${EN_CAP_S:-1200}"
@@ -124,10 +125,9 @@ ph_setup() {
   gh run download "$ARTIFACT_RUN" --repo fschutt/azul -n remote-Linux -D "$T/arts" > "$T/log/dl-arts.log" 2>&1 || { cat "$T/log/dl-arts.log"; note "stored artifacts | none (run $ARTIFACT_RUN did not download)"; }
   unset GH_TOKEN GITHUB_TOKEN
   # LLVM 23 for the engine, as engine-build.sh installs it
-  wp_get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
-  sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
-  sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev >> "$T/log/llvm-sh.log" 2>&1; echo "apt dev exit $?"
-  [ -x /usr/lib/llvm-23/bin/llvm-config ] || { tail -n 5 "$T/log/llvm-sh.log"; note "setup | no llvm-config 23"; return 1; }
+  get_llvm 23 > "$T/log/llvm.log" 2>&1; echo "get_llvm exit $?"
+  sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev >> "$T/log/llvm.log" 2>&1; echo "apt dev exit $?"
+  [ -x /usr/lib/llvm-23/bin/llvm-config ] || { tail -n 5 "$T/log/llvm.log"; note "setup | no llvm-config 23"; return 1; }
   disk "after setup"
   return 0
 }
@@ -193,8 +193,8 @@ l3_compile() {
 ph_modules() {
   [ -x "$W" ] || { note "modules | no engine"; return 1; }
   rustup toolchain install 1.98.1 --profile minimal --no-self-update -t wasm32-wasip1 > /dev/null 2>&1
-  (cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts > /dev/null 2>&1 && tar -xzf ./*.tgz)
-  (cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts > /dev/null 2>&1 && tar -xzf ./*.tgz)
+  (cd "$T/dl" && mkdir -p rust cargo && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+  (cd "$T/dl/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
   R="$T/dl/rust/package"; C="$T/dl/cargo/package"
   [ -f "$R/bin/rustc.wasm" ] && [ -f "$C/bin/cargo.wasm" ] || { note "modules | the npm packages of rustc and cargo did not unpack"; return 1; }
   note "modules | rustc.wasm $(stat -c %s "$R/bin/rustc.wasm") bytes | cargo.wasm $(stat -c %s "$C/bin/cargo.wasm") bytes | native $(RUSTUP_TOOLCHAIN=1.98.1 rustc -vV | sed -n 2p)"

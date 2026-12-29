@@ -9,7 +9,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REGRESS="$HERE/../regress"
 T="${RUNNER_TEMP:-$HOME}/azci-regress"
 mkdir -p "$T"/{engines,work}
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 KEEP_TOKEN="${GH_TOKEN:-}"
 unset GH_TOKEN GITHUB_TOKEN
 echo "machine: $(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}'), $(python3 --version)"
@@ -46,7 +46,6 @@ PYX
   export AZCI_FILES="$T/ingest/files"
   echo "files: $(ls "$AZCI_FILES" 2>/dev/null | tr '\n' ' ')"
 fi
-export GITHUB_TOKEN="$KEEP_TOKEN" # the downloads of wasixcc ask the GitHub API; a case never gets it
 CASES="${CASES:-$(ls "$REGRESS/cases")}"
 ROLES="${ROLES:-patched stock}"
 [ -z "${AZCI_ENGINE_PATCHED:-}" ] && ROLES="${ROLES//patched/}" # no patched build for this machine: its cases are run on stock only

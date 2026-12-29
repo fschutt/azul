@@ -1,0 +1,24 @@
+# Places that scripts/ci/https_lines_gate.py finds and lets through: `files | rule | what the line begins with, or * | reason`.
+# A new place does not come in here: the file gets its SHA-256, the program its version and lock file, or the line says why it needs none with `# fetch: <reason>`.
+# A row that fits no place any more makes the gate red, so that the list ends when the last place is mended.
+.github/workflows/post-release.yml | download-uncompared | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
+.github/workflows/post-release.yml | pip-uncompared | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
+.github/workflows/rust.yml | download-uncompared | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
+.github/workflows/rust.yml | script-of-others | curl | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
+.github/workflows/rust.yml | pip-uncompared | * | the package is our own wheel, and the job tests that the documented line installs it
+.github/workflows/rust.yml | packages-unsigned | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
+.github/workflows/tools-worker.yml | npm-uncompared | * | libs/azci-tools/worker/deploy.sh does the same without npm; the owner decides whether this file goes
+api.json | script-of-others | * | the line with which Scala CLI and Pharo install themselves, as their own pages give it to the reader
+api.json | packages-unsigned | * | our own package lists have no signature until their keys are made, and the line has to work until then
+doc/guide/en/hello-world/*.md | packages-unsigned | * | our own package lists have no signature until their keys are made; the text belongs to a person
+doc/src/dllgen/bundles.rs | packages-unsigned | * | our own package lists have no signature until their keys are made, and the line has to work until then
+scripts/build_registry_mirrors.sh | packages-unsigned | * | our own package lists have no signature until their keys are made, and the line has to work until then
+scripts/build_registry_mirrors.sh | download-uncompared | landing | the text of a page: the line that adds our own list to dnf
+scripts/verify_install_commands.sh | packages-unsigned | * | it runs the lines of our own pages as they are, in a container
+scripts/ios/sideload.sh | download-uncompared | curl | an app of our own release for the owner's phone; its SHA-256 is in no file beside it yet
+scripts/e2e_language_matrix.sh | download-uncompared | cpanm | cpanmin.us always gives the newest cpanm; it runs on a machine that is thrown away after the test
+scripts/e2e_language_matrix.sh | npm-uncompared | [ -d node_modules/koffi ] | one package with its exact version and none below it; its own script unpacks the library that the test loads
+scripts/native_optionals_smoke.sh | npm-uncompared | [ -d "$out/node_modules/koffi" ] | one package with its exact version and none below it; its own script unpacks the library that the test loads
+libs/localai/bench/run.sh | pip-uncompared | python3 | a measurement that a person starts on a machine that is thrown away; torch takes the index of its own project
+libs/azci-tools/experiments/*.sh | cargo-uncompared | * | tries that a person starts; the compiler is the pinned one of get_wasix_rust, and cargo-wasix itself has a version and its lock file
+libs/azci-tools/experiments/unkernel-run.sh | npm-uncompared | npm | a try that a person starts; the version is exact and no script of a package runs

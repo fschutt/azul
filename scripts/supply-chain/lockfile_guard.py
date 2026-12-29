@@ -314,8 +314,12 @@ def verify_vendor(vendor: Path, lock: list[dict]) -> list[dict]:
     by_id: dict[tuple[str, str], list[dict]] = {}
     for p in lock:
         by_id.setdefault((p["name"], p["version"]), []).append(p)
-    problems = []
-    for crate in sc.walk_vendor(vendor):
+    crates = sc.walk_vendor(vendor)
+    # A crate that the lock names and that is not there is read by no gate, and cargo compiles it all the same.
+    there = {(crate.name, crate.version) for crate in crates}
+    problems = [{"crate": f"{name} {version}", "kind": "NOT-VENDORED", "detail": "in the lock file, and not in the vendored sources"}
+                for (name, version), locked in sorted(by_id.items()) if (name, version) not in there and any(p["source"] for p in locked)]
+    for crate in crates:
         manifest = crate.path / ".cargo-checksum.json"
         if not manifest.is_file():
             # Path/git sources legitimately have none; a registry crate without

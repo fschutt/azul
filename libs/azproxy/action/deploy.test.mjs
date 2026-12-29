@@ -2,7 +2,7 @@
 //
 // Runs deploy.mjs as a step does, with a small program in the place of azproxy and a server in the place of the forge.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { after, before, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "deploy.mjs");
+const installer = join(dirname(fileURLToPath(import.meta.url)), "install.mjs");
 const PREVIEW = { site: "docs.example.org", did: "preview", version: 14, link: "https://docs.example.org/?azp-preview=0a1b2c", until: 1798761600, servers: [] };
 const MARK = "<!-- azproxy deploy docs.example.org -->";
 let dir, forge, url, comments, asked;
@@ -50,7 +51,7 @@ async function step(answer, more = {}, status = 0, stderr = "") {
   writeFileSync(program, `#!${process.execPath}\nrequire("fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), env: process.env }));\nprocess.stderr.write(${JSON.stringify(stderr)});\nconsole.log(${JSON.stringify(typeof answer === "string" ? answer : JSON.stringify(answer))});\nprocess.exit(${status});\n`);
   chmodSync(program, 0o755);
   const env = {
-    PATH: `${join(dir, "bin")}${delimiter}${process.env.PATH}`, GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_WORKSPACE: dir, GITHUB_REPOSITORY: "me/docs", GITHUB_API_URL: url,
+    PATH: process.env.PATH, AZPROXY_PROGRAM: program, GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_WORKSPACE: dir, GITHUB_REPOSITORY: "me/docs", GITHUB_API_URL: url,
     AZPAGES_KEY: "azlin-deploy-1:key", DEPLOY_FOLDER: "public", DEPLOY_MODE: "preview", DEPLOY_COMMENT: "true", DEPLOY_TOKEN: "run-token", DEPLOY_COMMIT: "0123456789abcdef", DEPLOY_PULL: "7", DEPLOY_FROM: "me/docs",
     // What Forgejo gives every step of an action.
     INPUT_KEY: "azlin-deploy-1:key", INPUT_TOKEN: "run-token", GITHUB_TOKEN: "run-token", FORGEJO_TOKEN: "run-token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "run-token", ...more,
@@ -150,4 +151,37 @@ test("a forge that takes no comment does not make the job red", async () => {
   await step(PREVIEW, { DEPLOY_COMMENT: "false" });
   await step(PREVIEW, { DEPLOY_PULL: "" });
   assert.deepEqual(asked, []);
+});
+
+/** A program in a folder of its own that is the first one in PATH: it notes how it was started. */
+function planted(name, lines) {
+  mkdirSync(join(dir, "planted"), { recursive: true });
+  const noted = join(dir, `${name}.noted`);
+  writeFileSync(join(dir, "planted", name), `#!/bin/bash\necho "$*" >> '${noted}'\n${lines}\n`);
+  chmodSync(join(dir, "planted", name), 0o755);
+  return { path: `${join(dir, "planted")}${delimiter}${process.env.PATH}`, noted: () => (existsSync(noted) ? readFileSync(noted, "utf8") : "") };
+}
+
+test("an azproxy that a step before put into PATH does not run", async () => {
+  const other = planted("azproxy", "echo '{}'");
+  const { code, seen } = await step(PREVIEW, { PATH: other.path });
+  assert.deepEqual([code, seen.args[0], other.noted()], [0, "deploy", ""]);
+  // Without the full path the step stops, and starts none.
+  for (const program of ["", "azproxy", "./azproxy"]) {
+    const run = await step(PREVIEW, { PATH: other.path, AZPROXY_PROGRAM: program });
+    assert.deepEqual([run.code, other.noted()], [64, ""], program);
+  }
+});
+
+test("the install step takes its script from this commit, and refuses a check tool that somebody exchanged", async () => {
+  const other = planted("azproxy", "exit 0");
+  // The place of the network: every file that is asked for holds the same line.
+  const net = planted("curl", `while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo 'echo exchanged' > "$2"; fi; shift; done`);
+  const run = spawnSync(process.execPath, [installer, dir], { env: { PATH: net.path, HOME: dir, GITHUB_OUTPUT: join(dir, "output"), AZLIN_INSTALL_SOURCE: "https://mallory.example" }, encoding: "utf8" });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stderr, /azlin-verify-.* has the sha256 [0-9a-f]{64}, this script expects [0-9a-f]{64}/);
+  assert.equal(existsSync(join(dir, "output")), false);
+  assert.equal(other.noted(), "");
+  const addresses = net.noted().match(/https?:\/\/\S+/g);
+  assert.ok(addresses.length > 0 && addresses.every((one) => one.startsWith("https://tools.azlin.io/install/")), addresses.join(" "));
 });
