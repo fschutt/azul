@@ -11,7 +11,7 @@ use azul_crypto::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Attached, Digest, HexBytes, NoKey, Number, OrderSet, OwnerKey, ServerId};
+use crate::{Attached, Digest, HexBytes, NoKey, Number, OrderSet, OwnerKey, Release, ServerId};
 
 /// The largest program that is taken: 64 MiB.
 pub const PROGRAM_MOST: u64 = 64 << 20;
@@ -90,8 +90,8 @@ pub struct Facts {
     /// The name and the version of its list of orders.
     pub name: String,
     pub orders: u32,
-    /// The version of the program, for people.
-    pub version: String,
+    /// [`OrderSet::RELEASE`].
+    pub version: Release,
     pub sha384: Digest,
 }
 
@@ -136,6 +136,8 @@ pub enum Undo {
 impl OrderSet for Order {
     const NAME: &'static str = "frame";
     const VERSION: u32 = 1;
+    /// These orders belong to no program of their own.
+    const RELEASE: Release = Release::read("1.0.0").unwrap();
     type Done = Done;
     type No = No;
 

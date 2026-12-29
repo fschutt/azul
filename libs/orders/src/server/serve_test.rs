@@ -214,7 +214,7 @@ fn a_new_program_starts_here_and_is_the_right_one_before_it_counts() {
         let act = Act::Frame(frame::Order::NewProgram { sha384: Digest::of(file), bytes: file.len() as u64 });
         read::<_, Ended<frame::Done, frame::No>>(&owned.take(&[&owned.bytes(&act)[..], file].concat()))
     };
-    let facts = |name: &str, file: &[u8]| Facts { name: name.to_string(), orders: 8, version: "0.0.2".into(), sha384: Digest::of(file) };
+    let facts = |name: &str, file: &[u8]| Facts { name: name.to_string(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(file) };
     for says in [Err(Fails::NotStarted), Ok(facts("azproxy", b"newer")), Ok(facts("toy", b"another"))] {
         *owned.bed.machine.says.borrow_mut() = says;
         assert_eq!(send(b"newer"), Ended::No(frame::No::ProgramFails));
