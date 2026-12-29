@@ -8,6 +8,8 @@
 //! The notice comes from a node, and nothing in it counts before the signature and the proof of each
 //! row are checked. That happens here, so a caller never holds one that is not checked.
 
+use std::sync::Arc;
+
 use azlin_chain::{
     RestoreNotice, RestoreRecord, RestoreRefusal, RestoreSig, RestoreSigVerifier, VerifiedRestore,
 };
@@ -79,9 +81,9 @@ impl Client {
         space: SpaceId,
         number: RestoreEpoch,
     ) -> Result<Found<VerifiedRestore>, NoNotice> {
-        let work = async {
+        let work = Box::pin(async {
             let read = self.read(space, Wanted::Restore { number }, 0, HowMuch::ToTheEnd);
-            let Found::Here(part) = read.await? else {
+            let Found::Here(part) = Box::pin(read).await? else {
                 return Ok(Ok(Found::NotThere));
             };
             let odd = NotDone::Unknown(Lost::Odd);
@@ -89,16 +91,26 @@ impl Client {
                 Ok(document) if document.number == number => document,
                 Ok(_) | Err(_) => return Err(odd),
             };
-            let notice = RestoreNotice::from(document);
-            let mut checked = self.chart.check(&notice);
+            let notice = Arc::new(RestoreNotice::from(document));
+            let mut checked = self.checked(&notice).await?;
             if let Err(RestoreRefusal::BadSignature(_)) = checked {
                 // The operator may have a new map key, and the map of this device is still by the one
                 // before.
-                self.fetch_map().await?;
-                checked = self.chart.check(&notice);
+                Box::pin(self.fetch_map()).await?;
+                checked = self.checked(&notice).await?;
             }
             Ok(checked.map(Found::Here))
-        };
+        });
         self.until_stopped(work).await?.map_err(NoNotice::Refused)
+    }
+
+    /// Checks a notice by the newest map of this device.
+    async fn checked(
+        &self,
+        notice: &Arc<RestoreNotice>,
+    ) -> Result<Result<VerifiedRestore, RestoreRefusal>, NotDone> {
+        let (check, notice) = (self.chart.checker(), Arc::clone(notice));
+        let checked = self.tasks.blocking(move || check(&notice)).await;
+        checked.map_err(|_| NotDone::Stopped)
     }
 }

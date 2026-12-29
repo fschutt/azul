@@ -20,7 +20,8 @@ use crate::{node::NodeAt, uploads::Uploads};
 #[derive(Clone)]
 pub struct ClientSettings {
     /// Where the client keeps its journal and what it has seen. The folder belongs to this client
-    /// alone; a second one that opens it is refused.
+    /// alone; a second one that opens it is refused. In a backup it belongs together with the data of
+    /// the program: what the one has sent, the other has to know.
     pub folder: PathBuf,
     /// By what a map of the storage is believed: the name of the root key, out of the `azlin://`
     /// text. The client checks every map itself; there is no way to hand one in.

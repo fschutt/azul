@@ -13,7 +13,7 @@ use azlin_seams::{Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{EntryRef, FilesRoot, Remembered, ShownHead, Unknown};
 use azlin_sync_node::{judge, judge_none, NoHead, Seen, Served, Standing, Version};
 
-use crate::head::At;
+use crate::head::{At, Ours, UnderWay};
 
 /// The number of this form of the note. Another number is not read.
 const FORM: u64 = 1;
@@ -55,6 +55,16 @@ struct Trying {
 pub(crate) struct Tried {
     pub(crate) entry: Remembered,
     pub(crate) root: FilesRoot,
+    pub(crate) told: Told,
+}
+
+/// What the caller has heard of an entry that was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// Nothing yet, or that nobody knows.
+    Nothing,
+    /// That the storage has it.
+    ItIsThere,
 }
 
 /// What is right about a head, measured against the note.
@@ -140,7 +150,41 @@ impl Memory {
         }
     }
 
-    /// Whether this entry was sent before, and nobody heard what became of it.
+    /// The note when the caller hears that the storage has this entry.
+    pub(crate) fn told(&self, entry: &EntryRef) -> Memory {
+        let mut memory = self.clone();
+        for tried in &mut memory.trying.entries {
+            if tried.entry.entry() == entry {
+                tried.told = Told::ItIsThere;
+            }
+        }
+        memory
+    }
+
+    /// The note when the program says where its files stand. On another entry than the one after which
+    /// something was sent, or with nothing under way, it goes by none of what was sent any more. Should
+    /// one of those entries arrive later, it is like that of another device, and is merged.
+    pub(crate) fn settled(&self, ours: Option<&Ours>) -> Memory {
+        let trying = match self.under_way(ours) {
+            UnderWay::Maybe => self.trying.clone(),
+            UnderWay::Nothing => Trying::default(),
+        };
+        Memory {
+            trying,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn under_way(&self, ours: Option<&Ours>) -> UnderWay {
+        match ours {
+            Some(Ours::Unsent { after, .. }) if !self.tried(after.as_ref()).is_empty() => {
+                UnderWay::Maybe
+            }
+            Some(Ours::Unsent { .. } | Ours::At(_)) | None => UnderWay::Nothing,
+        }
+    }
+
+    /// Whether this entry was sent before.
     pub(crate) fn has_tried(&self, entry: &EntryRef) -> bool {
         let mut entries = self.trying.entries.iter();
         entries.any(|tried| tried.entry.entry() == entry)
@@ -270,10 +314,11 @@ impl Memory {
         }
         let Trying { after, entries } = &self.trying;
         if !entries.is_empty() {
-            let entries = entries.iter().map(|Tried { entry, root }| {
+            let entries = entries.iter().map(|Tried { entry, root, told }| {
                 Value::Array(vec![
                     Value::Bytes(entry.to_bytes()),
                     Value::Bytes(root.as_bytes().to_vec()),
+                    Value::Bool(*told == Told::ItIsThere),
                 ])
             });
             map = map.put(7, Value::Array(entries.collect()));
@@ -315,9 +360,14 @@ impl Memory {
             _ => return None,
         };
         let tried = |value: &Value| match value.as_array()? {
-            [entry, root] => Some(Tried {
+            [entry, root, told] => Some(Tried {
                 entry: Remembered::from_bytes(entry.as_bytes()?).ok()?,
                 root: FilesRoot::from_bytes(root.as_bytes()?.try_into().ok()?),
+                told: if told.as_bool()? {
+                    Told::ItIsThere
+                } else {
+                    Told::Nothing
+                },
             }),
             _ => None,
         };

@@ -54,6 +54,8 @@ use super::person::Person;
 /// What happens to the next question with a verb, instead of an ordinary answer.
 #[derive(Clone, Debug)]
 pub enum Fate {
+    /// Nothing special. For a test that means the question after the next one.
+    AsAlways,
     /// It never arrives.
     QuestionLost,
     /// The node does what was asked, and nobody hears of it.
@@ -474,7 +476,9 @@ async fn answer(
                 node.reply(&mut state, question, body, &exporter);
                 Said::Cut
             }
-            None => Said::This(node.reply(&mut state, question, body, &exporter)),
+            Some(Fate::AsAlways) | None => {
+                Said::This(node.reply(&mut state, question, body, &exporter))
+            }
         }
     };
     match answer {
