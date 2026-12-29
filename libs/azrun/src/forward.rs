@@ -31,11 +31,12 @@ use std::{
 };
 
 use azlin_sdt::rng::{OsRng, Rng};
+use azul_storage::beneath::Stat;
 
 use crate::{
+    files,
     gate::{Denied, Permit, Rank},
     http::{self, Framing, ReadError, Request},
-    inside,
     instance::{Entered, Instance, Reached},
     logs,
     mounts,
@@ -416,6 +417,8 @@ fn content_type_of(name: &str) -> &'static str {
 /// them (its plugin does, for WordPress), and no visitor reaches a name with a dot at its start.
 static FORMS: [(&str, &str); 2] = [("avif", "image/avif"), ("webp", "image/webp")];
 static FORMS_DIR: &str = ".azl-pic";
+/// The nanoseconds of a second.
+const SECOND: u64 = 1_000_000_000;
 
 /// A file of a persistent folder that a static route names, opened for one request.
 struct MountFile {
@@ -428,8 +431,8 @@ struct MountFile {
 }
 
 /// Finds the file that a static route of the version reads for `request`: the longest prefix that the decoded path starts with, the rest
-/// of the path as plain names (none empty, none starting with a dot, no backslash), a plain file inside the folder after its links are
-/// resolved. `None` for everything else, which the app answers.
+/// of the path as plain names (none empty, none starting with a dot, no backslash), a plain file inside the folder that no link leads to.
+/// `None` for everything else, which the app answers.
 fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     let path = http::percent_decode(request.path())?;
     let route = instance.plan.statics.iter().filter(|route| path.starts_with(&route.prefix)).max_by_key(|route| route.prefix.len())?;
@@ -443,23 +446,20 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     }
     let (host, persist) = instance.mounts().iter().find_map(|mount| mount.persist.as_ref().filter(|persist| persist.name == route.mount).map(|persist| (&mount.host, persist)))?;
     // Behind the own folder of a preview is the live one, which its app cannot reach.
-    let (base, (mut file, mut opened)) = std::iter::once(host).chain(&persist.behind).find_map(|base| Some((base, inside::open(base, relative)?)))?;
+    let (base, (mut file, mut opened)) = std::iter::once(host).chain(&persist.behind).find_map(|base| Some((base, files::open(base, relative)?)))?;
     let mut kind = content_type_of(name);
     let varies = matches!(kind, "image/jpeg" | "image/png");
     if let Some(accept) = request.header("Accept").filter(|_| varies) {
-        let forms = FORMS.iter().filter(|(_, kind)| azlin_sdt::text::accepts(accept, kind)).filter_map(|&(folder, kind)| Some((kind, inside::open(base, &format!("{FORMS_DIR}/{folder}/{relative}"))?)));
+        let forms = FORMS.iter().filter(|(_, kind)| azlin_sdt::text::accepts(accept, kind)).filter_map(|&(folder, kind)| Some((kind, files::open(base, &format!("{FORMS_DIR}/{folder}/{relative}"))?)));
         // The site gives a form the time of the picture it read. Another time is the one of the picture that was there before, also when that
         // one is newer: a picture that is put back keeps its old time.
-        let second = |file: &fs::Metadata| file.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs());
-        let picture = second(&opened);
-        let same = |form: &fs::Metadata| picture.is_some() && second(form) == picture;
-        if let Some((form_kind, form)) = forms.filter(|(_, (_, form))| form.len() > 0 && form.len() < opened.len() && same(form)).min_by_key(|(_, (_, form))| form.len()) {
+        let same = |form: &Stat| form.mtime_ns / SECOND == opened.mtime_ns / SECOND;
+        if let Some((form_kind, form)) = forms.filter(|(_, (_, form))| form.size > 0 && form.size < opened.size && same(form)).min_by_key(|(_, (_, form))| form.size) {
             (kind, (file, opened)) = (form_kind, form);
         }
     }
-    let modified = opened.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    let etag = format!("W/\"{:x}-{:x}-{:x}\"", opened.len(), modified.as_secs(), modified.subsec_nanos());
-    Some(MountFile { file, length: opened.len(), etag, kind, varies })
+    let etag = format!("W/\"{:x}-{:x}-{:x}\"", opened.size, opened.mtime_ns / SECOND, opened.mtime_ns % SECOND);
+    Some(MountFile { file, length: opened.size, etag, kind, varies })
 }
 
 /// Whether `request` is for a file of a folder that every server of the network has, and that is not here.

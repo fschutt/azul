@@ -60,8 +60,6 @@ pub mod gate;
 pub mod host_panic;
 pub mod http;
 #[cfg(feature = "runner")]
-pub mod inside;
-#[cfg(feature = "runner")]
 pub mod instance;
 #[cfg(feature = "runner")]
 pub mod jobs;
@@ -73,6 +71,8 @@ pub mod limits;
 pub mod logs;
 #[cfg(feature = "runner")]
 pub mod mounts;
+#[cfg(feature = "runner")]
+pub mod notes;
 #[cfg(feature = "runner")]
 pub mod outside;
 #[cfg(feature = "runner")]

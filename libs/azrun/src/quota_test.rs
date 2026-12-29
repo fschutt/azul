@@ -1,3 +1,5 @@
+use std::fs;
+
 use super::*;
 use crate::testkit::Scratch;
 
@@ -26,16 +28,17 @@ fn a_walk_that_hits_the_cap_says_it_is_not_complete() {
 }
 
 #[test]
-fn a_folder_over_its_quota_gets_the_marker_and_loses_it_when_it_is_under_again() {
+fn a_folder_over_its_quota_gets_a_note_and_loses_it_when_it_is_under_again() {
     let scratch = Scratch::new("quota3");
     fill(scratch.path(), "big", 2 * 1024 * 1024);
-    let over = check(scratch.path(), 1, 1000);
-    assert!(over.over);
-    assert!(scratch.path().join(FULL_MARKER).is_file());
+    let home = Scratch::new("quota3");
+    let notes = Notes::of(home.path(), "blog.test", "uploads");
+    let over = check(scratch.path(), &notes, 1, 1000);
+    assert!(over.over && over.told.is_ok() && notes.is_full());
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1, "nothing is written into the folder of the app");
     fs::remove_file(scratch.path().join("big")).unwrap();
-    let under = check(scratch.path(), 1, 1000);
-    assert!(!under.over);
-    assert!(!scratch.path().join(FULL_MARKER).exists());
+    let under = check(scratch.path(), &notes, 1, 1000);
+    assert!(!under.over && under.told.is_ok() && !notes.is_full());
 }
 
 #[test]
@@ -43,7 +46,7 @@ fn a_missing_folder_counts_as_empty() {
     assert_eq!(usage(Path::new("/definitely/not/here"), 10).bytes, 0);
 }
 
-/// A site over its quota puts a link in the place of the note that says so: the runner makes no file where the link leads.
+/// The runner once wrote the note that a folder is full into the folder. A site that put a link there had the runner make a file where the link leads.
 #[test]
 fn a_full_site_makes_no_file_in_the_folder_of_another_site() {
     let scratch = Scratch::new("quota4");
@@ -51,6 +54,6 @@ fn a_full_site_makes_no_file_in_the_folder_of_another_site() {
     fill(&own, "big", 2 * 1024 * 1024);
     fs::create_dir_all(&foreign).unwrap();
     std::os::unix::fs::symlink(foreign.join("made"), own.join(".azrun-full")).unwrap();
-    assert!(check(&own, 1, 1000).over);
+    assert!(check(&own, &Notes::of(scratch.path(), "blog.test", "uploads"), 1, 1000).over);
     assert_eq!(fs::read_dir(&foreign).unwrap().count(), 0);
 }

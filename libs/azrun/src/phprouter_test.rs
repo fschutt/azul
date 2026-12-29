@@ -71,9 +71,9 @@ fn an_app_with_a_start_file_of_its_own_has_it_before_its_router() {
     assert!(start.starts_with("<?php\n") && start.ends_with("    require get_cfg_var('azl.first');\n}\n") && !start.contains("DB_USER") && !start.contains("function mail("), "{start}");
     let router = fs::read_to_string(secrets.join(ROUTER_FILE)).unwrap();
     assert!(router.ends_with("\nrequire '/run/secrets/azl-prepend.php';\nreturn require '/app/public/azrun-router.php';\n"), "{router}");
-    // Its list of folders gets the two files and not the secrets beside them.
+    // Its list of folders gets the two files and not the secrets beside them, and the folder that says what is full.
     let line = |command: &str| with_prepend(words(command), &plan, &secrets).join(" ");
-    let ours = "-d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/azrun-start.php\" -d open_basedir=\"/app:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php\"";
+    let ours = "-d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/azrun-start.php\" -d open_basedir=\"/app:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php:/run/full\"";
     assert_eq!(line(SERVER), format!("php -c /app/azrun.ini -S 127.0.0.1:1 -t /app/public {ours} /run/secrets/azl-router.php"));
     // PHP reads the start file of a job by itself, so its command stays.
     for other in ["php -c /app/azrun.ini cron.php", "php cron.php", "php -d auto_prepend_file=/app/job.php cron.php", "php -c /etc/php.ini cron.php", "tool cron.php"] {
