@@ -95,7 +95,7 @@ fn labels_of(app: &str, text: &str) -> Vec<Label> {
         let Entry::Message(message) = entry else { continue };
         let Some(value) = &message.value else { continue };
         for one in texts_of(value) {
-            let inside = [("\"", "\""), ("“", "”"), ("„", "“")].into_iter().flat_map(|(open, close)| between(&one, open, close));
+            let inside = [("\"", "\""), ("“", "”"), ("„", "“")].into_iter().flat_map(|(open, close)| between(&one, open, close, Unclosed::Skipped));
             for words in inside.chain([one.as_str()]) {
                 let pieces: Vec<String> = plain(words).split(VARIABLE).map(str::to_string).collect();
                 if pieces.first().into_iter().chain(pieces.last()).any(|piece| piece.chars().any(char::is_alphanumeric)) {
@@ -140,13 +140,25 @@ impl Labels {
     }
 }
 
-/// The texts of `line` between `open` and `close`. One that is not closed on its line goes to the end of it, so a label that is broken
-/// over two lines is named as a text that no app has.
-fn between<'a>(line: &'a str, open: &str, close: &str) -> Vec<&'a str> {
+/// What a quote is that its line does not close.
+#[derive(Clone, Copy)]
+enum Unclosed {
+    /// A text up to the end of the line. On a page, so that a label which is broken over two lines is named as a text that no app has.
+    ToTheEnd,
+    /// Left out. In the word files: “ opens a quote in English and closes one in German, `„Miete“ zahlen` has no quote “ zahlen”.
+    Skipped,
+}
+
+/// The texts of `line` between `open` and `close`.
+fn between<'a>(line: &'a str, open: &str, close: &str, unclosed: Unclosed) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut rest = line;
     while let Some((_, after)) = rest.split_once(open) {
-        let (inside, tail) = after.split_once(close).unwrap_or((after, ""));
+        let (inside, tail) = match (after.split_once(close), unclosed) {
+            (Some(found), _) => found,
+            (None, Unclosed::ToTheEnd) => (after, ""),
+            (None, Unclosed::Skipped) => break,
+        };
         out.push(inside);
         rest = tail;
     }
@@ -162,7 +174,7 @@ fn quoted_of_page(text: &str, marks: &[(&str, &str)]) -> Vec<(usize, String)> {
             in_code = !in_code;
         } else if !in_code {
             let words: String = line.split('`').step_by(2).collect::<Vec<_>>().join("`");
-            out.extend(marks.iter().flat_map(|(open, close)| between(&words, open, close)).map(|quoted| (at + 1, quoted.to_string())));
+            out.extend(marks.iter().flat_map(|(open, close)| between(&words, open, close, Unclosed::ToTheEnd)).map(|quoted| (at + 1, quoted.to_string())));
         }
     }
     out
@@ -235,7 +247,7 @@ fn a_quoted_text_of_the_german_site_is_a_text_of_the_app_in_both_languages() {
     for (key, message) in &site_german.messages {
         let text = plain_text(&message.parts);
         let beside = site_english.message(key).map(|message| plain_text(&message.parts)).unwrap_or_default();
-        for quoted in between(&text, "„", "“") {
+        for quoted in between(&text, "„", "“", Unclosed::ToTheEnd) {
             seen.insert((key, quoted.to_string()));
             let keys: Vec<&Label> = german.that_show(None, quoted).collect();
             let fixed: Vec<&str> = keys.iter().filter(|label| !label.has_variables()).map(|label| label.key.as_str()).collect();
@@ -254,7 +266,7 @@ fn a_quoted_text_of_the_german_site_is_a_text_of_the_app_in_both_languages() {
 fn a_label_shows_its_words_with_any_value_of_its_variables() {
     let labels = labels_of(
         "drive",
-        "until = until { $date }\nmore = Upgrade…\nboth = { $name }: { $why }\ncopied = { $done } of { $all } files are copied.\nused = { $used } of { $all }\npay = Pay { $amount }\nadd = Add task: “Pay rent tomorrow 9am #home”\npoints = { $count ->\n    [one] 1 open point\n   *[other] { $count } open points\n}\n",
+        "until = until { $date }\nmore = Upgrade…\nboth = { $name }: { $why }\ncopied = { $done } of { $all } files are copied.\nused = { $used } of { $all }\npay = Pay { $amount }\nadd = Add task: “Pay rent tomorrow 9am #home”\nrent = „Miete“ zahlen\npoints = { $count ->\n    [one] 1 open point\n   *[other] { $count } open points\n}\n",
     );
     let shows = |words: &str| labels.iter().filter(|label| label.shows(&plain(words))).map(|label| label.key.as_str()).collect::<Vec<_>>();
     assert_eq!(shows("until 10 Mar"), ["drive: until"]);
@@ -264,7 +276,8 @@ fn a_label_shows_its_words_with_any_value_of_its_variables() {
     assert_eq!(shows("1 open point"), ["drive: points"]);
     assert_eq!(shows("Pay 20 EUR"), ["drive: pay"]);
     assert_eq!(shows("Pay rent tomorrow 9am #home"), ["drive: add"]);
-    for other in ["until", "Until 10 Mar", "Upgrade now", "of 8 files are copied", "a: b", "open points", "The name of a server"] {
+    assert_eq!(shows("Miete"), ["drive: rent"]);
+    for other in ["until", "Until 10 Mar", "Upgrade now", "of 8 files are copied", "a: b", "open points", "The name of a server", "zahlen"] {
         assert_eq!(shows(other), Vec::<&str>::new(), "{other}");
     }
 }
