@@ -379,3 +379,12 @@ fn a_locked_keyring_leaves_a_new_key_in_the_file() {
     }
     assert_eq!(state(&home()).unwrap().0, "keyring");
 }
+
+#[test]
+fn no_owner_key_is_made_in_a_session_over_ssh() {
+    let ssh = |value: &'static str| move |name: &str| (name == "SSH_CONNECTION").then(|| value.to_string());
+    let why = owner_key_belongs_here(&ssh("192.0.2.1 50000 192.0.2.2 22")).unwrap_err();
+    assert!(why.contains("your own computer") && why.contains(OWNER_KEY_HERE), "{why}");
+    assert_eq!(owner_key_belongs_here(&ssh("")), Ok(()));
+    assert_eq!(owner_key_belongs_here(&|_| None), Ok(()));
+}

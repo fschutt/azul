@@ -343,9 +343,12 @@ pub fn package(store: &Store, engine: &dyn Runtime, used: &Used) -> Result<PathB
         fs::copy(&blob, source.join("program.wasm")).map_err(failed)?;
         fs::write(source.join("wasmer.toml"), manifest(&used.name)).map_err(failed)?;
         let watch = crate::host_panic::Watch::new()?;
-        let mut command = engine.command(&["package".to_string(), "build".to_string(), "--out".to_string()]);
-        watch.give(&mut command);
-        let out = command.arg(&made).arg(&source).stdin(Stdio::null()).output().map_err(failed)?;
+        let reach = crate::engine_lock::Reach { write: vec![work.clone()], kept: crate::engine_lock::Kept::here(store), ..crate::engine_lock::Reach::nothing(crate::engine_lock::Lock::of(store)?) };
+        let mut start = engine.command(&["package".to_string(), "build".to_string(), "--out".to_string(), made.display().to_string(), source.display().to_string()], &reach)?;
+        watch.give(start.command());
+        // the engine makes its folders where these name them
+        start.command().envs(crate::engine_lock::OWN_FOLDERS.iter().map(|(name, folder)| (name, work.join(folder))));
+        let out = start.output().map_err(failed)?;
         // a panic of the engine fails the build whatever its exit code
         if let Some(reason) = crate::host_panic::reason_in_output(&String::from_utf8_lossy(&out.stderr), watch.tag()) {
             return Err(format!("preparing the tool {}: {reason}", used.name));

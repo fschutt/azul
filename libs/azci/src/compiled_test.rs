@@ -3,6 +3,11 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use super::*;
+
+/// The folder of the engine of the job.
+fn own(store: &Store) -> PathBuf {
+    store.root.join("own")
+}
 use crate::scratch::Scratch;
 use crate::{
     artifact::SETTINGS,
@@ -199,7 +204,7 @@ fn an_engine_that_keeps_the_stored_file_gets_a_link_and_the_stored_file_stays_in
     let (done, said, modules) = fixture.put_keeping(&fixture.setup(true), &machine);
     done.unwrap();
     assert_eq!(said, ["program: the cache of Wasmer has it"]);
-    assert!(modules.kept.is_empty() && modules.after().is_empty());
+    assert!(modules.kept.is_empty() && modules.after(&own(&fixture.store)).is_empty());
 }
 
 #[test]
@@ -315,7 +320,7 @@ fn a_wasmer_without_a_patch_set_is_said_for_a_program_and_for_a_package_and_anot
         }
     }
     assert!(!fixture.file().exists());
-    assert_eq!(modules.after(), Vec::<String>::new(), "nobody looked for a module, so none is told as compiled");
+    assert_eq!(modules.after(&own(&fixture.store)), Vec::<String>::new(), "nobody looked for a module, so none is told as compiled");
 }
 
 /// What the engine compiled of the two atoms of `testdata/two-atoms.webc`, in the bytes of the tests.
@@ -406,16 +411,19 @@ fn a_program_is_told_as_compiled_when_the_engine_compiled_it_and_one_that_the_jo
     let (done, said, modules) = fixture.put_keeping(&fixture.setup(true), &x86());
     done.unwrap();
     assert!(!said.iter().any(|line| line.contains(COMPILED)), "nothing is compiled before the job: {said:?}");
-    assert!(modules.after().is_empty(), "the job started no program of the package");
+    assert!(modules.after(&own(&fixture.store)).is_empty(), "the job started no program of the package");
     // the job starts the second one, and the engine writes its file
-    fs::create_dir_all(fixture.file_of(SECOND_KEY).parent().unwrap()).unwrap();
-    fs::write(fixture.file_of(SECOND_KEY), b"the engine's own compile").unwrap();
-    assert_eq!(modules.after(), ["pair:second: the engine compiled it"]);
+    let of_the_job = module_file(&own(&fixture.store).join("cache"), SECOND_KEY);
+    for file in [of_the_job, fixture.file_of(SECOND_KEY)] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, b"the engine's own compile").unwrap();
+    }
+    assert_eq!(modules.after(&own(&fixture.store)), ["pair:second: the engine compiled it"]);
     // in the next job it is there, and nothing is compiled
     let (done, said, modules) = fixture.put_keeping(&fixture.setup(true), &x86());
     done.unwrap();
     assert_eq!(said, ["pair:second: the cache of Wasmer has it".to_string(), none("first")]);
-    assert!(modules.after().is_empty());
+    assert!(modules.after(&own(&fixture.store)).is_empty());
 }
 
 #[test]

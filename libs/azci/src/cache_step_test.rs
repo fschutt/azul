@@ -964,7 +964,7 @@ fn a_step_entry_is_signed_by_the_signer_process_and_believed_for_its_public_keys
     let id = signing.key_id().to_string();
     let served = socket.clone();
     std::thread::spawn(move || {
-        let _ = crate::cache_signer::serve(&served, &signing);
+        let _ = crate::cache_signer::serve(&served, &signing, crate::cache_signer::Askers::SameUser);
     });
     for _ in 0..200 {
         if socket.exists() {

@@ -1,7 +1,7 @@
 # What the kernels 6.8, 6.12 and 7.0 have, as far as somebody looked at it (written by ../kernel.py, judged by hand). A call that stands only here stays closed.
 # calls: name, number on x86-64, number on ARM64, the function of the kernel. Open is only what calls.txt and engine.txt open.
 # symbols: more functions with the name of a call, for programs of 32 bit and for old forms.
-# prctl: name, value and who may ask for it: `engine` (everybody), `job`, `nobody`, or `value` for what is no operation but a word inside one.
+# prctl: name, value and who may ask for it: `engine` (everybody), `job`, `host` (a job, and the host of the server functions), `nobody`, or `value` for what is no operation but a word inside one.
 # ioctl: requests that every file or terminal takes. A job is refused the ones named in lib.rs, an engine has five.
 [calls]
 _sysctl 156 - ni_syscall
@@ -512,7 +512,7 @@ vm86
 vm86old
 waitpid
 [prctl]
-PR_SET_PDEATHSIG 1 engine
+PR_SET_PDEATHSIG 1 host
 PR_GET_PDEATHSIG 2 engine
 PR_GET_DUMPABLE 3 engine
 PR_SET_DUMPABLE 4 job

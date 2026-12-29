@@ -2,7 +2,8 @@
 //! with the address that is really connected and not with the name that led to it. What no rule names is refused, on every kernel: another address
 //! of the server, the port of another app, the app's own one, a name that is looked up. The rules know no difference between TCP and UDP.
 //!
-//! - **Takes:** connections to its own port, on any address that it chooses, from the ports of the runner ([`crate::callers`]).
+//! - **Takes:** connections to its own port, from the ports of the runner ([`crate::callers`]). It may name any address for it, and listens on the loopback
+//!   ([`azlin_syscalls::ways`]).
 //! - **Opens:** connections to the doors that the proxy has for it, on the loopback of the runner. [`Way`] names them all.
 
 use crate::{callers::Listens, plan::Plan};

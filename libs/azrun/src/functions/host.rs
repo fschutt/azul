@@ -261,7 +261,7 @@ fn start_host(start: impl Fn(Option<&Group>) -> io::Result<(Child, sys::Ear)> + 
                 Heard::Again => {}
             };
             // Kept until the host ends: what it holds counts for every sandbox too.
-            let _refused = heard.take().map(|ear: sys::Ear| ear.count(count)).and_then(|counted| counted.map_err(|error| say(&format!("nobody counts what it is refused by the system: {error}"))).ok());
+            let _refused = heard.take().map(|ear: sys::Ear| ear.count(child.id(), count)).and_then(|counted| counted.map_err(|error| say(&format!("nobody counts what it is refused by the system: {error}"))).ok());
             // While it compiles it holds as much as an app, and it is the one to end then, like an app.
             if let Err(error) = room::ends_first(child.id(), room::Mark::OfAnApp) {
                 say(&format!("process {} is not marked as one that ends when the memory of the server runs out: {error}", child.id()));

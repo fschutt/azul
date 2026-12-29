@@ -880,7 +880,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     }
     let home = Home::open()?;
     let dial = keys::own_dial(&home)?;
-    let custody = custody::state(&home);
+    let (custody, owner_key) = (custody::state(&home), custody::owner_state(&home));
     let view = members::load(&home)?.map(|(_, view)| view);
     // read from the list: the key stays in its keyring for a question like this
     let id = view.as_ref().map(|view| members::own(&home, view)).transpose()?.flatten().map(members::Member::id_text);
@@ -902,6 +902,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             "v": 1, "folder": home.dir.display().to_string(), "id": id, "dial": dial, "mesh": mesh,
             "settings": view.is_some().then(|| super::rights::status_json(&home)),
             "keys": custody.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence})),
+            "owner_key": owner_key.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence})),
             "disk_max_mb": limit >> 20, "disk_max_source": source, "disk_floor_mb": settings::MIN_DISK_MB, "disk_ceiling_percent": settings::MAX_DISK_PERCENT,
             "relay": conf.relay, "relay_state": relay.json(), "request_minutes": conf.request_minutes(), "port": conf.listener_port(),
             "listener": listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port, "lets_nobody_in": l.lets_in.trouble()})),
@@ -920,6 +921,9 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     }
     if let Some((_, sentence)) = &custody {
         crate::say(&format!("key of this machine: {sentence}"));
+    }
+    if let Some((_, sentence)) = &owner_key {
+        crate::say(&format!("owner key:           {sentence}"));
     }
     match &view {
         Some(view) => {
