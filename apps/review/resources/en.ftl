@@ -13,6 +13,7 @@ azreview-voice-note = { $count ->
  }
 azreview-no-files = No reviewable files under { $folder }
 azreview-save-failed = The session was not saved: { $why }
+azreview-close-not-saved = Not saved: { $why }. Close the window again to quit without saving.
 azreview-menu-ink = Ink
 azreview-cycle-nib = Cycle nib
 azreview-toggle-recording = Start / stop recording

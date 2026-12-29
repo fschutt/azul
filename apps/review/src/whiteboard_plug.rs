@@ -33,6 +33,7 @@ use azul_appkit::{
 };
 
 use crate::{
+    closing::Kept,
     column::nearest,
     ids,
     layout,
@@ -487,6 +488,14 @@ pub fn on_changed(app: &mut RefAny, info: &mut CallbackInfo) {
     }
 }
 
+/// Whether the disk has the open board as it is now.
+#[must_use]
+pub fn kept(app: &RefAny) -> Kept {
+    with_glue(app, |g, _| if g.persist && g.started { g.panel.wb.kept() } else { Kept::Yes })
+        // (the board is in use by the caller, and no window closes in the middle of that; a close that waited here would wait for ever)
+        .unwrap_or(Kept::Yes)
+}
+
 /// The Thread has written the file (or could not).
 extern "C" fn on_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some(result) = whiteboard_archive::take_saved(&mut msg) else {
@@ -514,6 +523,7 @@ extern "C" fn on_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
     if again {
         on_changed(&mut app, &mut info);
     }
+    crate::closing::board_written(&mut app, &mut info);
     Update::RefreshDom
 }
 

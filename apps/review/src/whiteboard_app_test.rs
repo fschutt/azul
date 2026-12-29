@@ -379,6 +379,22 @@ fn a_save_is_built_only_when_one_is_wanted_and_none_runs_and_the_next_waits() {
     assert!(wb.save_job(13).is_none(), "nothing changed since");
 }
 
+/// What the window asks before it closes: it does not go while a cutout is on its way to the disk, or was refused by it.
+#[test]
+fn a_board_is_kept_only_when_its_file_has_all_of_it() {
+    let mut wb = Whiteboard::new("/work/azul");
+    assert_eq!(wb.kept(), Kept::Yes, "nothing is on it");
+    drop_a_loop(&mut wb, 0);
+    wb.save_job(10).expect("a save");
+    assert_eq!(wb.kept(), Kept::OnItsWay);
+    wb.save_done(&Err("the disk is full".to_string()));
+    assert_eq!(wb.kept(), Kept::No("the disk is full".to_string()));
+    wb.save_job(11).expect("it is tried again");
+    assert_eq!(wb.kept(), Kept::OnItsWay);
+    wb.save_done(&Ok(()));
+    assert_eq!(wb.kept(), Kept::Yes);
+}
+
 #[test]
 fn a_save_that_failed_is_told_and_the_board_still_wants_keeping() {
     let mut wb = Whiteboard::new("/work/azul");

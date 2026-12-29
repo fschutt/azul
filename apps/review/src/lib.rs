@@ -67,6 +67,7 @@ pub mod census;
 pub mod chips;
 pub mod chips_op;
 pub mod clip_part;
+pub mod closing;
 pub mod code;
 pub mod agent_window;
 pub mod column;
@@ -421,6 +422,8 @@ pub struct AppState {
     pub data_root: PathBuf,
     /// The session archives on their way to and from the disk (one at a time).
     pub shelf: session_io::Shelf,
+    /// The window's close, held while the board is written, and once when the disk refuses something ([`closing`]).
+    pub close: azul_appkit::files::CloseHold,
     /// The session recorder (the screen, the camera, the voice) and its window; made at the start. What the review tells it
     /// goes through [`Self::recorder`], the hook, which reaches the recording that is going. (Not `recording`: that is the
     /// voice clip being made.)
@@ -555,6 +558,7 @@ impl AppState {
             kit,
             data_root,
             shelf: session_io::Shelf::default(),
+            close: azul_appkit::files::CloseHold::default(),
             session_recorder: None,
             wb,
             companion,
