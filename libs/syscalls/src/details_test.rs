@@ -158,7 +158,11 @@ fn a_value_that_the_list_does_not_have_is_refused() {
                             let answer = bed.ask(number, arguments);
                             // `ioctl` and `open` refuse some more of them in lib.rs
                             let right = fits(lines, at, value);
-                            assert!((answer == OPEN) == right || (right && ["ioctl", "open", "openat"].contains(&name)), "{name} {at} {value:#x} for {:?}: {answer:#x}", bed.who);
+                            let more = match bed.who {
+                                Who::Job { .. } => name == "ioctl",
+                                Who::Engine | Who::Host | Who::CiEngine(_) => ["open", "openat"].contains(&name),
+                            };
+                            assert!((answer == OPEN) == right || (right && more), "{name} {at} {value:#x} for {:?}: {answer:#x}", bed.who);
                             // what stands above the 32 bits that the kernel reads changes nothing, and is refused where it reads all 64
                             arguments[at as usize] |= 1 << 40;
                             let wide = bed.table.wide.contains(&(name, at));

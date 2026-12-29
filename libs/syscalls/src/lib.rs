@@ -394,7 +394,11 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Look {
         }
         // The watch looks at the address and makes the call, whoever hears of the refusals. A `listen` on a socket without a port takes one of the system's
         // choice on every address, and the rules of Landlock for ports look at `bind` and `connect` only. The host has sockets of this machine only.
-        "connect" | "bind" | "listen" => out.push(answer(if who == Who::Host { OPEN } else { TELL })),
+        "connect" | "bind" | "listen" => out.push(answer(match who {
+            Who::Engine | Who::CiEngine(_) => TELL,
+            // the network of a native job is its own
+            Who::Host | Who::Job { .. } => OPEN,
+        })),
         // Landlock looks at no mode of a file. The files of a step belong to its job alone.
         "fchmod" => out.push(answer(match who {
             Who::Engine => TELL,
@@ -402,6 +406,9 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Look {
             Who::Job { .. } | Who::CiEngine(_) => OPEN,
         })),
         "open" | "openat" => {
+            if let Who::Job { .. } = who {
+                return Look::First(out);
+            }
             out.extend([argument(if name == "open" { 1 } else { 2 }), Step { code: AND, yes: 0, no: 0, k: ACCESS | EMPTIED }]);
             ODD_OPENINGS.into_iter().for_each(|closed| out.extend(when(closed, &[answer(refused(NOT_ALLOWED))])));
             return Look::First(out);

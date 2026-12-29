@@ -24,7 +24,7 @@ fn own_port() -> u16 {
 }
 
 /// What nobody but a guest that got out would ask: name, first arguments, the error.
-static TRIED: [(&str, [u64; 3], u32); 51] = [
+static TRIED: [(&str, [u64; 3], u32); 62] = [
     ("ptrace", [0; 3], NOT_THERE),
     ("process_vm_readv", [0; 3], NOT_THERE),
     ("process_vm_writev", [0; 3], NOT_THERE),
@@ -65,6 +65,19 @@ static TRIED: [(&str, [u64; 3], u32); 51] = [
     ("openat", [0, 0, 3], crate::NOT_ALLOWED),
     // O_RDONLY with O_TRUNC
     ("openat", [0, 0, 0o1000], crate::NOT_ALLOWED),
+    // values that no kernel has yet, of calls that are open: a flag of `openat`, a place of `lseek`, a request to a file, an advice, a protection of memory
+    ("openat", [0, 0, 0x80_0000], crate::NO_SUCH_SETTING),
+    ("lseek", [0, 0, 5], crate::NO_SUCH_SETTING),
+    ("fcntl", [0, 1041, 1], crate::NO_SUCH_SETTING),
+    ("ioctl", [0, 0x5480, 0], crate::NO_SUCH_REQUEST),
+    ("madvise", [0, 0, 104], crate::NO_SUCH_SETTING),
+    ("mprotect", [0, 0, 0x8000_0000], crate::NO_SUCH_SETTING),
+    ("mprotect", [0, 0, 1 << 32], crate::NO_SUCH_SETTING),
+    ("pipe2", [0, 0o200, 0], crate::NO_SUCH_SETTING),
+    ("setsockopt", [0, 1, 85], crate::NO_SUCH_OPTION),
+    ("getsockopt", [0, 0, 64], crate::NO_SUCH_OPTION),
+    // MSG_OOB
+    ("recvmsg", [0, 0, 1], crate::NO_SUCH_SETTING),
     // Landlock before Linux 6.2 says nothing of a file that is cut by its path; `ftruncate` needs a handle that writes
     ("truncate", [0; 3], NOT_THERE),
     ("socketpair", [1, 2, 0], NO_SUCH_SOCKET),
@@ -485,4 +498,41 @@ fn the_numbers_are_the_ones_of_this_machine() {
     for (name, number) in known {
         assert_eq!(number_of(name, machine).map(libc::c_long::from), Some(number), "{name}");
     }
+}
+
+/// For a person who changes the lists: runs a command of this machine behind one of them and prints each call that was refused, with its arguments.
+///
+///     AZ_LIST=job AZ_RUN='tar xf linux.tar' cargo test -p azlin-syscalls --lib -- --ignored --nocapture what_a_command_is_refused
+#[test]
+#[ignore = "for a person: needs a command in AZ_RUN"]
+fn what_a_command_is_refused() {
+    let line = std::env::var("AZ_RUN").expect("AZ_RUN has a command for sh");
+    let who = match std::env::var("AZ_LIST").as_deref() {
+        Ok("job") => Who::Job { bound: false },
+        Ok("engine") => Who::Engine,
+        other => panic!("AZ_LIST is job or engine, and not {other:?}"),
+    };
+    let machine = Machine::here().unwrap();
+    let alone = compiled(machine, who, Told::Nobody);
+    let (ready, ear) = ready(who, Signals::ByLandlock).unwrap();
+    let mut command = Command::new("sh");
+    command.args(["-c", &line]);
+    behind(&mut command, ready);
+    let mut child = command.spawn().unwrap();
+    let listener = ear.listener().unwrap().expect("a listener");
+    let watching = Watching::begin("refused", move |stopped| {
+        let mut counts = std::collections::BTreeMap::new();
+        while let Some(asked) = receive(&listener, stopped) {
+            let number = u32::try_from(asked.number).unwrap();
+            // the pointers of a call are others each time
+            let arguments = asked.arguments.map(|one| if one >> 32 == 0 { format!("{one:#x}") } else { "..".to_string() }).join(" ");
+            *counts.entry(format!("{} {arguments}", crate::name_of(number, machine).unwrap_or("?"))).or_insert(0) += 1;
+            let error = crate::tests::run(&alone, machine.way(), number, asked.arguments) & 0xFFFF;
+            answer(&listener, asked.id, Err(Said::System(io::Error::from_raw_os_error(i32::try_from(error).unwrap()))), &mut |_| ());
+        }
+        counts.iter().for_each(|(what, times)| println!("REFUSED {times} times: {what}"));
+    });
+    let status = child.wait().unwrap();
+    drop(watching);
+    println!("ENDED {status}");
 }
