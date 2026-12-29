@@ -48,7 +48,7 @@ use client::{Client, End};
 use keys::{Flaw, Keys};
 use nodes::{Locks, Nodes};
 use orders::{Device, FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
-use relay::{Passed, Passes, Relay};
+use relay::{Passed, Relay};
 use report::{Event, Files};
 use verdict::{kept_at, Found, HeadIs, Ledger, Outcome, Shown, Up};
 
@@ -222,19 +222,23 @@ impl Bench<'_> {
         known.collect()
     }
 
-    /// The nodes as a client knows them that reaches only `only`. Whatever it sends to the others is lost in
-    /// a relay, for as long as the caller keeps the relays.
-    pub async fn only(&self, only: &str) -> Result<(Vec<KnownNode>, Vec<Relay>), String> {
-        let (mut known, mut relays) = (self.known()?, Vec::new());
-        let id = &self.nodes.door(only)?.node;
-        for node in known.iter_mut().filter(|node| node.id != *id) {
-            let relay = Relay::start(node.address).await;
-            let relay = relay.map_err(|e| format!("the relay: {e}"))?;
-            relay.let_pass(Passes::Nothing);
-            node.address = relay.address();
-            relays.push(relay);
-        }
-        Ok((known, relays))
+    /// The nodes as a client knows them that reaches only `only`. It knows the others at their fronts, which
+    /// is where the signed map has them too, and no relay may stand there meanwhile.
+    pub fn only(&self, only: &str) -> Result<Vec<KnownNode>, String> {
+        let names = self.nodes.names();
+        let known = names.iter().map(|name| {
+            let door = self.nodes.door(name)?;
+            let address = if name == only {
+                door.address
+            } else {
+                self.nodes.front(name)?.address()
+            };
+            Ok(KnownNode {
+                id: door.node.clone(),
+                address,
+            })
+        });
+        known.collect()
     }
 
     /// Runs one client to its end and passes what it was told to `hear`.
@@ -549,9 +553,7 @@ impl Bench<'_> {
             .len();
         let credential = u64::try_from(credential).unwrap_or(u64::MAX);
         let ask = |case: &'static str, id: String| async move {
-            let relay = Relay::start(door.address)
-                .await
-                .map_err(|e| format!("the relay: {e}"))?;
+            let relay = Relay::start(door.address).map_err(|e| format!("the relay: {e}"))?;
             let client = format!("{name}-{case}");
             let mut orders = self.orders(right, right, &client, space, vec![Step::ReadHead])?;
             orders.attempts = Some(1);

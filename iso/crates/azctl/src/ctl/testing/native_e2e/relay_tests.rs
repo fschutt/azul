@@ -26,7 +26,7 @@ async fn next(socket: &UdpSocket, limit: Duration) -> Option<(Vec<u8>, SocketAdd
 #[tokio::test]
 async fn each_client_gets_its_own_answers_and_the_bytes_are_counted() {
     let node = end().await;
-    let relay = Relay::start(node.local_addr().unwrap()).await.unwrap();
+    let relay = Relay::start(node.local_addr().unwrap()).unwrap();
     let (ada, ben) = (end().await, end().await);
     ada.send_to(b"from ada", relay.address()).await.unwrap();
     let (question, ada_at) = next(&node, SOON).await.unwrap();
@@ -45,7 +45,7 @@ async fn each_client_gets_its_own_answers_and_the_bytes_are_counted() {
 #[tokio::test]
 async fn after_the_limit_no_question_passes_and_answers_still_do() {
     let node = end().await;
-    let relay = Relay::start(node.local_addr().unwrap()).await.unwrap();
+    let relay = Relay::start(node.local_addr().unwrap()).unwrap();
     let client = end().await;
     relay.let_pass(Passes::QuestionsUpTo(250));
     for _ in 0..3 {
@@ -67,7 +67,7 @@ async fn after_the_limit_no_question_passes_and_answers_still_do() {
 #[tokio::test]
 async fn an_answer_that_is_held_back_never_comes_and_the_question_does() {
     let node = end().await;
-    let relay = Relay::start(node.local_addr().unwrap()).await.unwrap();
+    let relay = Relay::start(node.local_addr().unwrap()).unwrap();
     let client = end().await;
     relay.let_pass(Passes::NoAnswers);
     client.send_to(b"commit", relay.address()).await.unwrap();
@@ -85,7 +85,7 @@ async fn an_answer_that_is_held_back_never_comes_and_the_question_does() {
 async fn a_node_that_was_gone_is_reached_again_at_its_port() {
     let node = end().await;
     let at = node.local_addr().unwrap();
-    let relay = Relay::start(at).await.unwrap();
+    let relay = Relay::start(at).unwrap();
     let client = end().await;
     client.send_to(b"1", relay.address()).await.unwrap();
     assert!(next(&node, SOON).await.is_some());
@@ -100,4 +100,31 @@ async fn a_node_that_was_gone_is_reached_again_at_its_port() {
     assert_eq!(question, b"3");
     node.send_to(b"back", client_at).await.unwrap();
     assert_eq!(next(&client, SOON).await.unwrap().0, b"back");
+}
+
+#[tokio::test]
+async fn a_front_stays_and_a_new_relay_behind_it_passes_on_only_what_comes_after_it() {
+    let (node, client) = (end().await, end().await);
+    let at = node.local_addr().unwrap();
+    let front = Front::open().unwrap();
+    for early in [&b"nobody is there"[..], b"nobody is there again"] {
+        client.send_to(early, front.address()).await.unwrap();
+        let arrived = async {
+            while front.socket.peek_from(&mut [0; 64]).is_err() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(SOON, arrived).await.unwrap();
+        let relay = Relay::behind(&front, at).unwrap();
+        assert_eq!(relay.address(), front.address());
+        client.send_to(b"now", relay.address()).await.unwrap();
+        let (question, client_at) = next(&node, SOON).await.unwrap();
+        assert_eq!(question, b"now");
+        assert_eq!(relay.passed().to_node, 3, "the early one was counted");
+        node.send_to(b"yes", client_at).await.unwrap();
+        assert_eq!(
+            next(&client, SOON).await.unwrap(),
+            (b"yes".to_vec(), front.address())
+        );
+    }
 }

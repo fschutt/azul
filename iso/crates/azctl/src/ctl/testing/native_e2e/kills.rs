@@ -130,7 +130,7 @@ impl Round<'_, '_> {
     /// what the first of them found.
     async fn kill(&mut self, kill: &Kill) -> Result<Outcome, String> {
         let name = format!("{}-{}", self.name, kill.number);
-        let wires = Wires::to(&self.bench.nodes, kill).await?;
+        let wires = Wires::to(&self.bench.nodes, kill)?;
         let orders = self.orders(kill, &wires)?;
         let leader = self.bench.nodes.view.leader().await;
         let mut client = Client::start(self.bench.files.folder(), &name, &orders)?;
@@ -172,6 +172,9 @@ impl Round<'_, '_> {
             sent: wires.sent(),
             sent_after_stored: stored_at.map(|at| wires.sent().saturating_sub(at)),
         })?;
+        // from here on the fronts lead nowhere, and the last reader reaches the node that it is sent to
+        wires.let_pass(Passes::Nothing);
+        drop(wires);
 
         if kill.back == Back::AfterTheClient {
             self.comes_back(&victim).await?;
@@ -352,15 +355,11 @@ impl Round<'_, '_> {
         if up == Up::AllButOne {
             orders.patience_secs = READER_PATIENCE.as_secs();
         }
-        // they swallow what is for the other nodes until the look is over
-        let mut relays = Vec::new();
         if let Reach::Only(node) = from {
-            (orders.nodes, relays) = self.bench.only(node).await?;
+            orders.nodes = self.bench.only(node)?;
         }
         let look = self.bench.look(name, orders, packs, &mut self.ledger, up);
-        let found = look.await;
-        drop(relays);
-        found
+        look.await
     }
 
     /// Reads everything that the round has written, from each node alone.
@@ -389,21 +388,22 @@ enum Reach<'a> {
 /// The lines between the writer and the nodes: one relay for each node, new at each kill.
 struct Wires {
     relays: Vec<(String, Relay)>,
-    /// The nodes as the writer knows them: the ids of the nodes and the addresses of the relays.
+    /// The nodes as the writer knows them: at their fronts, behind which the relays stand. The signed map
+    /// has the same addresses, so the writer has no other way to a node.
     known: Vec<KnownNode>,
 }
 
 impl Wires {
     /// Lays the lines. For a kill in the middle each of them lets through only a part of the pack. Which
     /// node the writer takes is up to the client library: it begins at another one each time.
-    async fn to(nodes: &Nodes, kill: &Kill) -> Result<Wires, String> {
+    fn to(nodes: &Nodes, kill: &Kill) -> Result<Wires, String> {
         let mut wires = Wires {
             relays: Vec::new(),
             known: Vec::new(),
         };
         for name in nodes.names() {
             let door = nodes.door(&name)?;
-            let relay = Relay::start(door.address).await;
+            let relay = Relay::behind(nodes.front(&name)?, door.address);
             let relay = relay.map_err(|e| format!("a relay to {name}: {e}"))?;
             wires.known.push(KnownNode {
                 id: door.node.clone(),
