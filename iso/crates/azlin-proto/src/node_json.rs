@@ -30,7 +30,7 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::Zeroizing;
 
-use crate::Secret;
+use crate::{secret::Expose, Secret};
 
 /// The length of the file on a disk, and the most that any `node.json` may have.
 pub const MOST: usize = 4096;
@@ -42,7 +42,7 @@ pub struct NodeJson {
     pub v: Version,
     /// Lets the server ask to join, once. Whoever has it can ask too, so it is in no log and in no answer.
     #[serde(serialize_with = "crate::secret::exposed")]
-    pub join_code: Secret<String>,
+    pub join_code: JoinCode,
     /// Each card once.
     #[serde(
         default,
@@ -55,6 +55,12 @@ pub struct NodeJson {
     #[serde(default, skip_serializing_if = "PortMap::is_off")]
     pub port_map: PortMap,
 }
+
+/// `azlin-join-v1:` and letters, digits, `-` or `_` behind it. A text of another form is refused while the file is read, and that is before anything is
+/// written to a disk: a server with a wrong code would start, ask, and never be let in.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct JoinCode(Secret<String>);
 
 /// The number of this form of the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +161,7 @@ pub enum Refused {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoField {
     Version,
+    JoinCode,
     Mac,
     Address,
     /// The address and its router are of two kinds, one IPv4 and one IPv6.
@@ -171,6 +178,7 @@ impl fmt::Display for NoField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             NoField::Version => "this is not version 1",
+            NoField::JoinCode => "this is no join code",
             NoField::Mac => "this is no number of a network card",
             NoField::Address => "this is no address with the length of its network",
             NoField::Router => "one of the address and its router is IPv4 and the other IPv6",
@@ -190,6 +198,46 @@ impl From<AddrParseError> for NoField {
 impl From<ParseIntError> for NoField {
     fn from(_: ParseIntError) -> NoField {
         NoField::Address
+    }
+}
+
+impl TryFrom<String> for JoinCode {
+    type Error = NoField;
+
+    fn try_from(text: String) -> Result<JoinCode, NoField> {
+        // wiped also when it is refused
+        let text = Secret::new(text);
+        let is_code = text
+            .expose()
+            .strip_prefix(JoinCode::BEGINS)
+            .is_some_and(|code| {
+                !code.is_empty()
+                    && code
+                        .bytes()
+                        .all(|letter| letter.is_ascii_alphanumeric() || b"-_".contains(&letter))
+            });
+        if is_code {
+            Ok(JoinCode(text))
+        } else {
+            Err(NoField::JoinCode)
+        }
+    }
+}
+
+impl JoinCode {
+    /// What every code of this form begins with.
+    pub const BEGINS: &'static str = "azlin-join-v1:";
+
+    /// The whole code, for the one place that asks to join with it.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        self.0.expose()
+    }
+}
+
+impl Expose for JoinCode {
+    fn serialize_exposed<S: serde::Serializer>(&self, into: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize_exposed(into)
     }
 }
 
