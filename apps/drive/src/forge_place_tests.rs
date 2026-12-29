@@ -44,6 +44,20 @@ fn every_reason_has_its_own_sentence_and_name() {
 }
 
 #[test]
+fn a_file_that_the_forge_names_opens_only_from_the_working_tree() {
+    let tmp = azul_storage::testing::TempDir::new("azdrive-forge-file");
+    let root = tmp.path().join("widgets");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "x").unwrap();
+    std::fs::write(tmp.path().join("private.txt"), "x").unwrap();
+    assert_eq!(local_file(&root, "src/lib.rs"), Some(root.join("src/lib.rs")));
+    let outside = tmp.path().join("private.txt");
+    for name in ["../private.txt", "src/../../private.txt", outside.to_str().unwrap(), "src", "none.txt", ""] {
+        assert_eq!(local_file(&root, name), None, "{name}");
+    }
+}
+
+#[test]
 fn the_page_says_what_it_shows_for_a_scenario() {
     let mut view = ForgeView::default();
     assert_eq!(view.status(), "none", "not in front");
