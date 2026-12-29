@@ -589,7 +589,7 @@ fn of_source(target: &Path, modified: Option<std::time::SystemTime>) {
 }
 
 #[cfg(not(unix))]
-fn no_link(rel: &str) -> String {
+fn link_not_copied(rel: &str) -> String {
     format!("{rel}: a link is not copied on this system")
 }
 
@@ -601,7 +601,7 @@ fn copied(root: &Path, rel: &str, from: &Path, whose: Whose, other: Other, time:
     let failed = |e: io::Error| at(&target, e);
     match kind {
         Kind::Folder => std::fs::create_dir_all(&target).map_err(failed),
-        Kind::Link => Err(told(no_link(rel))),
+        Kind::Link => Err(told(link_not_copied(rel))),
         Kind::File => {
             std::fs::copy(from, &target).map_err(failed)?;
             if time == Time::OfSource {
@@ -621,7 +621,7 @@ pub(crate) fn put_open(root: &Path, rel: &str, what: Stands, whose: Whose, time:
             let target = place(Kind::Folder)?;
             std::fs::create_dir_all(&target).map_err(|e| at(&target, e).to_string())
         }
-        Stands::Link(_) => Err(no_link(rel)),
+        Stands::Link(_) => Err(link_not_copied(rel)),
         Stands::File(open) => {
             let (target, modified) = (place(Kind::File)?, open.modified);
             let mut room = u64::MAX;
