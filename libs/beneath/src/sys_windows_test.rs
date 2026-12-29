@@ -11,6 +11,7 @@ use std::{
     ptr,
     sync::atomic::{AtomicBool, Ordering},
     thread,
+    time::{Duration, Instant},
 };
 
 use windows_sys::Win32::{
@@ -235,7 +236,9 @@ fn a_folder_that_is_swapped_for_a_junction_leads_nowhere_else() {
             while !stop.load(Ordering::Relaxed) {
                 for (from, to) in [("sub", "aside"), ("link", "sub"), ("sub", "link"), ("aside", "sub")] {
                     // Windows does not rename a folder while something in it is open
-                    while fs::rename(at(from), at(to)).is_err() {
+                    let began = Instant::now();
+                    while let Err(why) = fs::rename(at(from), at(to)) {
+                        assert!(began.elapsed() < Duration::from_secs(20), "{from} to {to}: {why}");
                         thread::yield_now();
                     }
                     swaps += 1;
