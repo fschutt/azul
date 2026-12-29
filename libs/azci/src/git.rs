@@ -13,6 +13,7 @@
 //! here say. The first two get [`NOT_IN_SUBMODULES`], a fetch gets [`FETCH`], and `git add` of a checkout is not used.
 
 use std::{
+    collections::BTreeSet,
     ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, Read, Write},
@@ -25,7 +26,7 @@ use std::{
 use azlin_run_program::{Cap, End, Env, Input, Output, Program, Run, Time, Zeroizing};
 
 use crate::{
-    git_config::{Fault, Settings},
+    git_config::{Fault, Setting, Settings},
     owner::{self, Account},
 };
 
@@ -37,6 +38,8 @@ pub static FETCH: [&str; 4] = ["fetch", "--quiet", "--no-recurse-submodules", "-
 /// The most that is read of a settings file, and of the small files that name a folder or a commit.
 const LARGEST_SETTINGS: u64 = 4 << 20;
 const LARGEST_NAME: u64 = 16 << 10;
+/// The most addresses of the remotes of one repository. A rule of the settings can make a long one of each: `insteadOf`.
+const MOST_ADDRESSES: usize = 10_000;
 /// What another git left behind that was ended while it wrote a ref of azci.
 const STALE: Duration = Duration::from_secs(60);
 /// The parts of a split index that are taken along.
@@ -442,9 +445,9 @@ fn of_the_person(folder: &Path, real: &Settings) -> Result<Settings, Trouble> {
 fn question_of_the_person(folder: &Path, real: &Settings) -> Result<(Shadow, Command), Trouble> {
     let shadow = Shadow::new()?;
     let mut known = Settings::default();
-    for remote in real.parts("remote") {
-        real.all("remote", Some(remote), "url").into_iter().filter_map(|one| one.value.as_deref()).for_each(|url| known.put("remote", Some(remote), "url", url));
-    }
+    // git asks for the addresses of all remotes together, and prints the name of the remote before each
+    let urls = real.0.iter().filter(|one| one.section == "remote" && one.part.is_some() && one.name == "url").filter_map(|one| one.value.as_deref());
+    urls.for_each(|url| known.put("remote", Some("any"), "url", url));
     shadow.filled(&known, None, "ref: refs/heads/main\n")?;
     let refs = shadow.0.join("refs");
     fs::create_dir(&refs).map_err(broken(&refs))?;
@@ -455,8 +458,11 @@ fn question_of_the_person(folder: &Path, real: &Settings) -> Result<(Shadow, Com
 
 /// The rules of settings that say one address for another: `[url "git@github.com:"] insteadOf = gh:`.
 fn rules(settings: &Settings) -> Vec<(&str, &str)> {
-    let of = |base| settings.all("url", Some(base), "insteadof").into_iter().filter_map(move |one| one.value.as_deref().map(|start| (start, base)));
-    settings.parts("url").into_iter().flat_map(of).collect()
+    let mut found = Vec::new();
+    for (base, all) in settings.by_part("url") {
+        found.extend(all.into_iter().filter(|one| one.name == "insteadof").filter_map(|one| one.value.as_deref()).map(|start| (start, base)));
+    }
+    found
 }
 
 /// An address by these rules: the one with the longest start counts, as for git.
@@ -890,7 +896,7 @@ impl Repository {
 
     /// Whether it was cloned without all of its files.
     pub fn is_partial(&self) -> bool {
-        self.settings.last("extensions", None, "partialclone").is_some() || self.remotes().iter().any(|remote| self.settings.is_on("remote", Some(remote), "promisor") == Some(true))
+        self.settings.last("extensions", None, "partialclone").is_some() || self.has_remote("promisor", |one| one.is_on() == Some(true))
     }
 
     /// Whether it was cloned without its whole history (`--depth`).
@@ -900,7 +906,12 @@ impl Repository {
 
     /// Whether it was cloned without the folders of its commits (`--filter=tree:0`).
     pub fn lacks_folders(&self) -> bool {
-        self.remotes().iter().any(|remote| self.settings.last("remote", Some(remote), "partialclonefilter").is_some_and(|filter| filter.starts_with("tree:")))
+        self.has_remote("partialclonefilter", |one| one.value.as_deref().is_some_and(|filter| filter.starts_with("tree:")))
+    }
+
+    /// Whether the setting `name` of some remote is such a one. Of several for one remote the last one counts.
+    fn has_remote(&self, name: &str, is_such: impl Fn(&Setting) -> bool) -> bool {
+        self.settings.by_part("remote").iter().any(|(_, all)| all.iter().rev().find(|one| one.name == name).is_some_and(|one| is_such(one)))
     }
 
     /// A failure of git here: in a clone that lacks files it says so.
@@ -990,6 +1001,9 @@ fn settings_in(common: &Path, folder: &Path) -> Result<Settings, Trouble> {
     if settings.is_on("extensions", None, "worktreeconfig") == Some(true) {
         settings.0.extend(read(folder.join("config.worktree"))?);
     }
+    if settings.0.iter().filter(|one| one.section == "remote" && ["url", "pushurl"].contains(&one.name.as_str())).count() > MOST_ADDRESSES {
+        return Err(Trouble::Broken { at: common.join("config"), why: format!("the remotes have more than {MOST_ADDRESSES} addresses") });
+    }
     Ok(settings)
 }
 
@@ -1032,18 +1046,18 @@ fn settings_for_git(real: &Settings, person: &Settings, files: Files, whose: Who
     }
     // The part of a remote that says where it is. No program of it (`uploadpack`, `vcs`) and no proxy.
     let (own_rules, more) = (rules(real), rules(person));
-    for remote in real.parts("remote") {
+    for (remote, all) in real.by_part("remote") {
         for name in ["url", "pushurl"] {
-            for url in real.all("remote", Some(remote), name).into_iter().filter_map(|one| one.value.as_deref()) {
+            for url in all.iter().filter(|one| one.name == name).filter_map(|one| one.value.as_deref()) {
                 let short = || is_short(url).then(|| by_rules(url, &more)).flatten();
                 own.put("remote", Some(remote), name, &by_rules(url, &own_rules).or_else(short).unwrap_or_else(|| url.to_string()));
             }
         }
-        real.all("remote", Some(remote), "fetch").into_iter().filter_map(|one| one.value.as_deref()).for_each(|rule| own.put("remote", Some(remote), "fetch", rule));
+        all.iter().filter(|one| one.name == "fetch").filter_map(|one| one.value.as_deref()).for_each(|rule| own.put("remote", Some(remote), "fetch", rule));
     }
-    for branch in real.parts("branch") {
+    for (branch, all) in real.by_part("branch") {
         for name in ["remote", "merge"] {
-            real.all("branch", Some(branch), name).into_iter().filter_map(|one| one.value.as_deref()).for_each(|value| own.put("branch", Some(branch), name, value));
+            all.iter().filter(|one| one.name == name).filter_map(|one| one.value.as_deref()).for_each(|value| own.put("branch", Some(branch), name, value));
         }
     }
     if whose == Whose::Person {
@@ -1243,15 +1257,15 @@ impl LeftOut {
     }
 
     /// A setting for logins of the repository, by its name. The address in it can hold one too.
-    fn in_repository(one: &crate::git_config::Setting) -> LeftOut {
-        let plain = |part: &String| match part.split_once("://") {
+    fn in_repository(one: &Setting) -> LeftOut {
+        let plain = |part: &str| match part.split_once("://") {
             Some((way, rest)) => {
                 let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
                 format!("{way}://{}{path}", host.rsplit('@').next().unwrap_or(host))
             }
             None => part.rsplit('@').next().unwrap_or(part).to_string(),
         };
-        LeftOut::InRepository(one.part.as_ref().map(plain).map_or_else(|| format!("{}.{}", one.section, one.name), |part| format!("{}.{part}.{}", one.section, one.name)))
+        LeftOut::InRepository(one.part.as_deref().map(plain).map_or_else(|| format!("{}.{}", one.section, one.name), |part| format!("{}.{part}.{}", one.section, one.name)))
     }
 }
 
@@ -1301,8 +1315,9 @@ impl Repository {
         if has_ssh(&person) || has_ssh(&self.settings) {
             left_out.push(LeftOut::SshCommand);
         }
-        let logins = self.settings.0.iter().filter(|one| OF_A_SERVER.iter().any(|(of, names)| *of == one.section && (one.name == "helper" || names.contains(&one.name.as_str()))));
-        left_out.extend(logins.map(LeftOut::in_repository));
+        let logins = self.settings.0.iter().filter(|one| OF_A_SERVER.iter().any(|(of, names)| one.section == *of && (one.name == "helper" || names.contains(&one.name.as_str()))));
+        // each once from the start: a repository can say one long name many times
+        left_out.extend(logins.map(LeftOut::in_repository).collect::<BTreeSet<_>>());
         left_out.sort();
         left_out.dedup();
         Ok(Reached { repository: self, source: Source::Person(address.to_string()), left_out, of_the_person: own })

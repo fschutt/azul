@@ -174,7 +174,8 @@ impl Shelf {
             }
             let left = until.checked_duration_since(Instant::now()).ok_or(NoPackages::TooLate(limits.time))?;
             let fetch = git_wire::Limits { time: limits.fetch.time.min(left), ..limits.fetch.clone() };
-            for module in self.one(web, login, hosts, &package, &Limits { fetch, ..limits.clone() }, say)? {
+            let tree = git_tree::Limits { time: limits.tree.time.min(left), ..limits.tree.clone() };
+            for module in self.one(web, login, hosts, &package, &Limits { fetch, tree, time: left }, say)? {
                 let module = Wanted { krate: krate.clone(), package: Package { address: module.address, commit: module.commit } };
                 if !packages.modules.contains(&module) {
                     packages.modules.push(module.clone());

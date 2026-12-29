@@ -309,8 +309,8 @@ pub fn remote_of(addresses: &[String], repo: &str) -> Option<String> {
 fn addresses_of(repository: &Repository) -> Result<Vec<String>, Trouble> {
     let mut found = Vec::new();
     // one without an address is nothing to push to
-    let has = |remote: &&str| ["url", "pushurl"].iter().any(|name| !repository.settings.all("remote", Some(remote), name).is_empty());
-    for remote in repository.remotes().into_iter().filter(has) {
+    let remotes = repository.settings.by_part("remote").into_iter().filter(|(_, all)| all.iter().any(|one| ["url", "pushurl"].contains(&one.name.as_str())));
+    for (remote, _) in remotes {
         found.extend(repository.line(&["remote", "get-url", "--push", "--all", "--", remote])?.lines().map(str::to_string));
     }
     Ok(found)
