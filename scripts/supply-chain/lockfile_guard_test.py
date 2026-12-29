@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import hold_back_young as hby  # noqa: E402
 import lockfile_guard as lg  # noqa: E402
+import osv_guard as osv  # noqa: E402
 import sc_common as sc  # noqa: E402
 
 ROOT = HERE.parents[1]
@@ -485,7 +486,11 @@ class TrackedLocks(unittest.TestCase):
         for rel in (".github/actions/supply-chain-preflight/action.yml", "scripts/supply-chain/run_all.sh"):
             self.assertIn("iso/scripts/supply-chain/run_all.sh", (ROOT / rel).read_text(encoding="utf-8"), rel)
         self.assertIn("(cd iso && cargo vet --locked)", (ROOT / ".github/workflows/supply-chain.yml").read_text(encoding="utf-8"))
-        self.assertIn("(cd iso && cargo deny", (ROOT / ".github/workflows/rust.yml").read_text(encoding="utf-8"))
+        for name in ("rust.yml", "advisories.yml"):
+            self.assertRegex((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"), r"(?m)^\s+(run: )?scripts/supply-chain/advisories\.sh\b", name)
+        script = (ROOT / "scripts/supply-chain/advisories.sh").read_text(encoding="utf-8")
+        folders = re.search(r"(?m)^for folder in (.*); do deny \"\$folder\" Cargo\.toml; done$", script).group(1).split()
+        self.assertEqual(sorted(folders), sorted(str(p.parent) for p in osv.every_lock(ROOT) if p.parts[0] == "iso"))
 
     def test_without_git_the_root_lock_is_the_only_one(self):
         with tempfile.TemporaryDirectory() as d:
