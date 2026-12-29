@@ -1270,9 +1270,13 @@ fn seen_by_a_person(reason: &str) -> Result<(), String> {
     }
 }
 
-/// The answer to a deletion in letters under which there is no value: another entry than the one that was named is not deleted.
-fn other_letters(name: &str, typed: &Scope, known: &Scope) -> String {
-    format!("nothing was deleted: {name} is not there for the {}. The value that a job gets is saved in small letters. To delete that one:\n  azci secret delete {name} --{} {}", place(typed), known.kind(), known.target())
+/// The answer to a deletion in letters under which there is no value while there is one in small letters: another entry than the one that was named is not
+/// deleted. `None`: the entry that was named is the one that is meant, whether it has a value or not.
+fn other_letters(name: &str, typed: &Scope, there: &azlin_secrets::Versions) -> Option<String> {
+    let known = &there.scope;
+    (known != typed && !there.all.is_empty()).then(|| {
+        format!("nothing was deleted: {name} is not there for the {}. The value that a job gets is saved in small letters. To delete that one:\n  azci secret delete {name} --{} {}", place(typed), known.kind(), known.target())
+    })
 }
 
 fn delete(name: &str, rest: &[&str]) -> Result<(), String> {
@@ -1282,8 +1286,8 @@ fn delete(name: &str, rest: &[&str]) -> Result<(), String> {
     let secrets = open(Dialogs::Allowed)?;
     let store = active(&secrets)?;
     let there = secrets.versions(&store, &scope, name).map_err(words)?;
-    if there.scope != scope {
-        return Err(other_letters(name, &scope, &there.scope));
+    if let Some(why) = other_letters(name, &scope, &there) {
+        return Err(why);
     }
     // none: it was deleted on another machine, and this one can have it in its memory
     let versions = there.all.len();

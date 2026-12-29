@@ -668,3 +668,17 @@ mod the_list {
         assert!(!world.home.join("asked").exists() && world.opened.get() == 0);
     }
 }
+
+#[test]
+fn a_deletion_names_the_value_in_small_letters_only_when_there_is_one() {
+    let (typed, known) = (Scope::Repo("Alice/Shop".to_string()), Scope::Repo("alice/shop".to_string()));
+    let there = |scope: &Scope, versions: u64| azlin_secrets::Versions {
+        scope: scope.clone(),
+        all: (1..=versions).map(|version| azlin_secrets::VersionInfo { version, created_at: 1 }).collect(),
+    };
+    let why = other_letters("TOKEN", &typed, &there(&known, 1)).unwrap();
+    assert!(why.starts_with("nothing was deleted") && why.contains("--repo alice/shop"), "{why}");
+    assert_eq!(other_letters("TOKEN", &typed, &there(&known, 0)), None, "there is no value in small letters either");
+    assert_eq!(other_letters("TOKEN", &typed, &there(&typed, 1)), None, "the old entry is the one that was named");
+    assert_eq!(other_letters("TOKEN", &known, &there(&known, 1)), None);
+}
