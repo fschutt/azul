@@ -135,6 +135,23 @@ fn heavy_runs_are_told_by_their_words_and_labels() {
     }
 }
 
+/// Read once for each call, the scripts would never be weighed to their end, and the job of a stranger would hold the machine.
+#[test]
+fn a_script_that_starts_itself_in_each_line_is_read_once_for_each_depth() {
+    let asked = std::cell::Cell::new(0);
+    let read = |_: &str| {
+        asked.set(asked.get() + 1);
+        Some(format!("{}cargo test\n", "bash a.sh\n".repeat(5_000)))
+    };
+    let mut kinds = Kinds::default();
+    weigh_script("bash a.sh\nbash a.sh\n", Shell::Bash, Place { read: &read, depth: 0, moved: false }, &mut Seen::new(), &mut kinds);
+    assert_eq!((asked.get(), word(&kinds.weight)), (MOST_DEPTH, "unclear"));
+    // a heavy command of it is still seen
+    let read = |path: &str| (path == "b.sh").then(|| "cargo build --release\n".to_string());
+    weigh_script("bash gone.sh\nbash gone.sh\nbash b.sh\n", Shell::Bash, Place { read: &read, depth: 0, moved: false }, &mut Seen::new(), &mut kinds);
+    assert_eq!(word(&kinds.weight), "heavy");
+}
+
 #[test]
 fn every_step_of_a_workflow_job_counts() {
     let text = "on: push\njobs:\n  one:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo build && cargo test\n      - run: ./s.sh\n  two:\n    runs-on: [self-hosted, heavy]\n    steps:\n      - run: cargo build\n";

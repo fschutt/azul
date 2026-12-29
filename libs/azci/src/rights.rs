@@ -617,12 +617,16 @@ struct Place<'a> {
     moved: bool,
 }
 
+/// The scripts that were weighed, each with how many scripts started it. One that is started again weighs the same: a script can start another one in each of
+/// its 20,000 lines, and that one a third.
+type Seen = BTreeSet<(String, usize)>;
+
 /// Adds the weight of a script with the scripts that it starts. One that starts in another folder is not read: it counts as every kind.
-fn weigh_script(script: &str, shell: Shell, mut place: Place<'_>, kinds: &mut Kinds) {
+fn weigh_script(script: &str, shell: Shell, mut place: Place<'_>, seen: &mut Seen, kinds: &mut Kinds) {
     let functions = step_class::functions_of(script);
     for command in shell::commands(script, shell) {
         place.moved |= matches!(shell::program_base(&command.program), "cd" | "pushd" | "chdir" | "Set-Location" | "Push-Location");
-        weigh_command(&command, &functions, place, kinds);
+        weigh_command(&command, &functions, place, seen, kinds);
     }
 }
 
@@ -635,14 +639,14 @@ fn started(command: &shell::Command) -> Option<&str> {
     Some(command.program.as_str()).filter(|program| program.contains('/'))
 }
 
-fn weigh_command(command: &shell::Command, functions: &BTreeSet<String>, place: Place<'_>, kinds: &mut Kinds) {
+fn weigh_command(command: &shell::Command, functions: &BTreeSet<String>, place: Place<'_>, seen: &mut Seen, kinds: &mut Kinds) {
     let text = crate::textfmt::one_line(&command.text(), 160);
     let name = shell::program_base(&command.program);
     // `command cargo build` starts cargo
     if let ("command" | "builtin", Some((program, args))) = (name, command.args.split_first()) {
         if !program.starts_with('-') && place.depth < MOST_DEPTH {
             let inner = shell::Command { program: program.clone(), kind: Kind::Program, args: args.to_vec(), env: Vec::new(), wrappers: Vec::new() };
-            return weigh_command(&inner, functions, Place { depth: place.depth + 1, ..place }, kinds);
+            return weigh_command(&inner, functions, Place { depth: place.depth + 1, ..place }, seen, kinds);
         }
     }
     if is_heavy(command) {
@@ -660,8 +664,11 @@ fn weigh_command(command: &shell::Command, functions: &BTreeSet<String>, place: 
         kinds.note(true, true, &text);
         return kinds.weigh(Weight::Unclear(text));
     }
-    if let Some(script) = started.and_then(|path| (place.read)(path)).filter(|_| place.depth < MOST_DEPTH).filter(|script| is_shell(script)) {
-        return weigh_script(&script, Shell::Bash, Place { depth: place.depth + 1, ..place }, kinds);
+    if started.is_some_and(|path| !seen.insert((path.to_string(), place.depth))) {
+        return;
+    }
+    if let Some(script) = started.filter(|_| place.depth < MOST_DEPTH).and_then(|path| (place.read)(path)).filter(|script| is_shell(script)) {
+        return weigh_script(&script, Shell::Bash, Place { depth: place.depth + 1, ..place }, seen, kinds);
     }
     let open = match command.kind {
         Kind::Dynamic => true,
@@ -706,7 +713,7 @@ pub fn kinds_of(command: &str) -> Kinds {
             None => kinds.class(None, &said),
         }
     }
-    weigh_script(text, Shell::Bash, Place { read: &|_| None, depth: 0, moved: false }, &mut kinds);
+    weigh_script(text, Shell::Bash, Place { read: &|_| None, depth: 0, moved: false }, &mut Seen::new(), &mut kinds);
     kinds
 }
 
@@ -741,7 +748,7 @@ pub fn kinds_of_job(workflow: &Workflow, key: &str, root: &Path) -> Result<Kinds
                     shell @ (Shell::Bash | Shell::Pwsh) => {
                         let folder = step.working_directory.as_deref().or(step.raw.directory.as_deref()).unwrap_or("");
                         let moved = !matches!(folder.trim_end_matches('/'), "" | ".");
-                        weigh_script(script, shell, Place { read: &read, depth: 0, moved }, &mut kinds);
+                        weigh_script(script, shell, Place { read: &read, depth: 0, moved }, &mut Seen::new(), &mut kinds);
                     }
                     Shell::Interpreter(name) => kinds.weigh(Weight::Unclear(format!("a script for {name}"))),
                 },

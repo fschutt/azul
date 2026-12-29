@@ -451,3 +451,25 @@ fn the_script_of_a_shell_is_found_behind_its_options() {
         assert_eq!(text(line), Some(format!("{:?}", Script::NoShell)), "{line}");
     }
 }
+
+#[test]
+fn a_command_is_looked_for_in_the_scripts_that_a_script_starts_and_each_is_read_once() {
+    let is = |command: &Command| command.program == "docker";
+    let read = |file: &str| match file.trim_start_matches("./") {
+        "a.sh" => Some("bash -e b.sh\n".to_string()),
+        "b.sh" => Some("docker ps\n".to_string()),
+        _ => None,
+    };
+    let found = |script: &str| any_command(script, Shell::Bash, 2, &read, &is);
+    for script in ["docker ps", "bash b.sh", "./b.sh", "./a.sh", ". b.sh", "bash -o pipefail -c 'bash b.sh'", "bash gone.sh; bash b.sh"] {
+        assert!(found(script), "{script}");
+    }
+    assert!(!found("bash -c 'bash a.sh'"), "that is one script too deep");
+    let asked = std::cell::Cell::new(0);
+    let itself = |_: &str| {
+        asked.set(asked.get() + 1);
+        Some("bash a.sh\n".repeat(5_000))
+    };
+    assert!(!any_command("bash a.sh\nbash a.sh\n", Shell::Bash, 2, &itself, &is));
+    assert_eq!(asked.get(), 2);
+}

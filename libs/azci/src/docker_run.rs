@@ -55,25 +55,9 @@ pub fn is_docker(command: &Command) -> bool {
 
 /// Whether a script, or a script of the checkout that it starts, calls `docker`.
 pub fn calls_docker(root: &Path, script: &str, kind: Shell) -> bool {
-    calls_at(root, script, kind, 0)
-}
-
-fn calls_at(root: &Path, script: &str, kind: Shell, depth: usize) -> bool {
-    shell::commands(script, kind).iter().any(|command| {
-        if is_docker(command) || command.wrappers.iter().any(|wrapper| NAMES.contains(&wrapper.as_str())) {
-            return true;
-        }
-        if depth >= DEEPEST_SCRIPT {
-            return false;
-        }
-        let (file, kind) = match command.script() {
-            Script::Text(text) => return calls_at(root, &text, Shell::Bash, depth + 1),
-            Script::File(file) => (file, Shell::Bash),
-            Script::NoShell => (shell::unquote(&command.program), kind),
-            Script::Input => return false,
-        };
-        file.contains(['/', '.']) && plain_relative(file) && step_read::text_inside(root, file, LARGEST_SCRIPT).is_some_and(|text| calls_at(root, &text, kind, depth + 1))
-    })
+    let read = |file: &str| if plain_relative(file) { step_read::text_inside(root, file, LARGEST_SCRIPT) } else { None };
+    let is = |command: &Command| is_docker(command) || command.wrappers.iter().any(|wrapper| NAMES.contains(&wrapper.as_str()));
+    shell::any_command(script, kind, DEEPEST_SCRIPT, &read, &is)
 }
 
 /// What a `docker` command of a script needs, before it runs.
