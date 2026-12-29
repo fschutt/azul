@@ -1348,3 +1348,17 @@ fn a_check_that_left_something_out_says_so() {
     let jobs: String = (0..1_000).map(|job| format!("  job{job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./s.sh\n")).collect();
     assert!(with_root(&format!("on: push\njobs:\n{jobs}"), Some(&root)).is_cut);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_script_that_is_a_link_out_of_the_checkout_is_none_of_it() {
+    let root = scripts("links", &[("real.sh", "make\n")]);
+    let private = Scratch::new(root.with_extension("private"));
+    fs::write(&*private, "the-secret-word\n").unwrap();
+    std::os::unix::fs::symlink(&*private, root.join("out.sh")).unwrap();
+    std::os::unix::fs::symlink("real.sh", root.join("in.sh")).unwrap();
+    assert_eq!(checkout_text(Some(&root), "out.sh"), None);
+    assert!(matches!(checkout_path_state(Some(&root), "out.sh"), PathState::Missing));
+    assert_eq!(checkout_text(Some(&root), "./in.sh").as_deref(), Some("make\n"));
+    assert!(matches!(checkout_path_state(Some(&root), "in.sh"), PathState::Script));
+}

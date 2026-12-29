@@ -467,6 +467,34 @@ fn materialize_counts_misses_and_reads_only_the_lock_files_with_pins() {
     assert_eq!(found, [Kind::GoMod, Kind::Pip]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_is_a_link_out_of_the_project_is_not_read_and_its_text_is_in_no_line() {
+    let dir = folder("links");
+    let project = dir.join("project");
+    put(&dir.join("private"), b"machine example.org the-secret-word\nthe-secret-name==1 --hash=sha256:the-secret-hash\n");
+    put(&project.join("locks/go.sum"), CAMELCASE_SUM.as_bytes());
+    let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, project.join(name)).unwrap();
+    link(Path::new("locks/go.sum"), "go.sum");
+    link(&dir.join("private"), "requirements.txt");
+    link(&dir.join("private"), "package-lock.json");
+    let cache_dir = dir.join("cache");
+    let report = materialize(&project, &dir.join("out"), "pool", &|_kind: Kind| Ok(chain_in(&cache_dir))).unwrap();
+    // the link that stays in the project is read
+    assert_eq!((report.tallies.len(), report.tallies["gomod"].pins), (1, 1), "{:?}", report.tallies);
+    let said = report.lines.join("\n");
+    assert!(said.contains("requirements.txt: not read") && said.contains("package-lock.json: not read") && !said.contains("the-secret"), "{said}");
+}
+
+#[test]
+fn a_note_about_a_line_names_its_number_and_not_its_words() {
+    let sums = parse_go_sum("machine example.org the-secret-word\n");
+    let pins = parse(Kind::Pip, "the-secret-name>=1 --hash=sha256:the-secret-hash\n");
+    for notes in [sums.notes, pins.notes] {
+        assert!(!notes.is_empty() && notes.iter().all(|note| note.contains("line 1") && !note.contains("the-secret")), "{notes:?}");
+    }
+}
+
 #[test]
 fn before_a_step_a_project_without_lock_files_writes_nothing_and_says_nothing() {
     let dir = folder("before-none");
