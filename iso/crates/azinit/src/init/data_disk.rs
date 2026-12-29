@@ -8,6 +8,9 @@
 //! - The root of the disk belongs to root and to the group of the store, with the sticky bit
 //!   ([`ROOT_MODE`]). The store makes files and folders of its own there. It cannot rename or remove what
 //!   is another user's, so `.azlin-log` stays where init put it.
+//! - `.azlin-log` belongs to root and to the group of the log shipper, and nobody else enters it
+//!   ([`RING_MODE`]). The whole disk stands in the store's list of files, so the rights of the folder keep
+//!   the store from reading the log.
 //! - The log shipper sees the ring at `/run/azlin/ring/<label>`, to be read only ([`show_ring`]). Its
 //!   list of files names that folder and no data disk.
 //!
@@ -22,6 +25,7 @@ use rustix::mount::MountFlags;
 use super::beneath::Beneath;
 use super::disks::DATA_ROOT;
 use super::ring::DISK_DIR;
+use super::supervisor::LOGSHIP_UID;
 use super::sys;
 use crate::contract::files::DISK_RINGS;
 use crate::initwarn;
@@ -37,6 +41,9 @@ pub const FLAGS: MountFlags = MountFlags::NOATIME
 /// renames those of another user.
 pub const ROOT_MODE: u32 = 0o1770;
 
+/// The folder of the ring: root writes it, its group reads it.
+pub const RING_MODE: u32 = 0o750;
+
 /// Whether a disk was given to the store by this call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Given {
@@ -51,7 +58,7 @@ pub enum Given {
 /// # Errors
 /// The root of the disk cannot be read or changed.
 pub fn give(target: &str, gid: u32) -> io::Result<Given> {
-    let given = own_root(Path::new(target), (0, gid))?;
+    let given = own_folder(Path::new(target), (0, gid), ROOT_MODE)?;
     let Some(ring) = ring_at(target) else {
         return Ok(given);
     };
@@ -70,16 +77,16 @@ pub fn give(target: &str, gid: u32) -> io::Result<Given> {
     }
 }
 
-/// Makes `root` a folder of `owner` (user, group) with [`ROOT_MODE`], unless it is one already.
-fn own_root(root: &Path, owner: (u32, u32)) -> io::Result<Given> {
+/// Makes `folder` one of `owner` (user, group) with the rights `mode`, unless it is one already.
+fn own_folder(folder: &Path, owner: (u32, u32), mode: u32) -> io::Result<Given> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let is = std::fs::metadata(root)?;
-    if (is.uid(), is.gid()) == owner && is.mode() & 0o7777 == ROOT_MODE {
+    let is = std::fs::metadata(folder)?;
+    if (is.uid(), is.gid()) == owner && is.mode() & 0o7777 == mode {
         return Ok(Given::Before);
     }
     // the owner first: until the mode follows, the group can only read
-    std::os::unix::fs::chown(root, Some(owner.0), Some(owner.1))?;
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(ROOT_MODE))?;
+    std::os::unix::fs::chown(folder, Some(owner.0), Some(owner.1))?;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode))?;
     Ok(Given::Now)
 }
 
@@ -92,32 +99,35 @@ fn ring_at(target: &str) -> Option<String> {
 
 /// Binds the ring of the data disk at `target` to `at`, to be read only.
 fn show_ring(target: &str, at: &str) -> io::Result<()> {
-    let ring = ring_folder(Path::new(target), 0)?;
+    let ring = ring_folder(Path::new(target), (0, LOGSHIP_UID))?;
     std::fs::create_dir_all(at)?;
     // the path cannot lead elsewhere now: the folder is root's, in a folder with the sticky bit
     sys::bind_read_only(&ring.path().to_string_lossy(), at)
 }
 
-/// The folder of the ring on the data disk at `disk`, made when there is none. It must belong to `owner`.
+/// The folder of the ring on the data disk at `disk`, made when there is none. It must belong to the user of
+/// `owner`, and gets its group and [`RING_MODE`].
 ///
 /// # Errors
 /// Something else has the name: a link, a file, or a folder of another user.
-fn ring_folder(disk: &Path, owner: u32) -> io::Result<Beneath> {
+fn ring_folder(disk: &Path, owner: (u32, u32)) -> io::Result<Beneath> {
     let top = Beneath::open(disk)?;
     let name = Path::new(DISK_DIR);
-    match top.mkdir(name, 0o755) {
+    match top.mkdir(name, RING_MODE) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
     let ring = top.sub(name)?;
     let is = ring.owner()?;
-    if is != owner {
+    if is != owner.0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("{DISK_DIR} belongs to user {is}, not to {owner}"),
+            format!("{DISK_DIR} belongs to user {is}, not to {}", owner.0),
         ));
     }
+    // it is root's, in a folder with the sticky bit: the path leads to what was looked at above
+    own_folder(ring.path(), owner, RING_MODE)?;
     Ok(ring)
 }
 

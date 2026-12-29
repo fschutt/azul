@@ -152,7 +152,8 @@ shutdown both 1 among 0-2
 socket logs 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17
 socketpair both 0 kinds 1:1:0
 # SO_REUSEADDR, SO_KEEPALIVE; TCP_NODELAY, TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT, TCP_USER_TIMEOUT; IPV6_V6ONLY, for which musl asks when a name server has an IPv6
-# address
+# address. Not TCP_FASTOPEN_CONNECT (6:30), which makes the first send connect: musl asks for it when a DNS answer comes over TCP, and
+# goes on without it.
 setsockopt logs 1 pairs 1:2,9 6:1,4-6,18 41:26
 
 # The store. Its files: blocks past the memory of the kernel (O_DIRECT above), room that is taken for a volume, and SQLite.

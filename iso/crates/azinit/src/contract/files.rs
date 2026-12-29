@@ -8,6 +8,8 @@ pub const RUN_DIR: &str = "/run/azlin";
 /// init's copy of node.toml, which only root reads. A program gets its part of it over standard input
 /// ([`super::started`]).
 pub const NODE_TOML: &str = "/run/azlin/node.toml";
+/// The most bytes that are read of a node.toml, by init at the start and for a change.
+pub const NODE_TOML_MAX: u64 = 1 << 20;
 /// logship's directory: what it shipped and the block's addresses.
 pub const LOGSHIP_DIR: &str = "/run/azlin/logship";
 /// What logship's scrubber is told to keep readable (the block's node addresses).

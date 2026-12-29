@@ -655,7 +655,7 @@ fn no_node_toml_is_written_without_write_private() {
     let mut bad = Vec::new();
     for f in &files {
         let src = std::fs::read_to_string(f).unwrap();
-        writers += src.matches(".to_toml()").count();
+        writers += src.matches(".to_toml()").count() + src.matches("write_node_toml(").count();
         for s in node_toml_plain_writes(&src) {
             bad.push(format!("{}: {s}", f.display()));
         }

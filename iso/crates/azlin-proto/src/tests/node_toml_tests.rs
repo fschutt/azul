@@ -179,6 +179,30 @@ fn a_change_is_carried_into_the_node_toml_of_another_release() {
     assert!(!why.contains("secret"), "{why}");
 }
 
+/// init says at a boot where a change by hand stands that does not count. It names the names and no value.
+#[test]
+fn the_names_that_differ_are_said_without_their_values() {
+    let text = "control_token = \"secret-a\"\nnode_id = 1\n[firewall]\nenabled = true\nadmin_from = [\"198.51.100.7/32\"]\n[vswitch]\nvlan_id = 4000\n";
+    let other =
+        "control_token = \"secret-b\"\nnode_id = 1\nof_other = 1\n[firewall]\nenabled = true\n";
+    let mut names = names_that_differ(text, other).unwrap();
+    names.sort();
+    assert_eq!(names, ["control_token", "firewall.admin_from", "vswitch"]);
+    // what only the other one has is not said
+    assert_eq!(
+        names_that_differ(other, text).unwrap(),
+        ["control_token", "of_other"]
+    );
+    assert_eq!(names_that_differ(text, text).unwrap(), [""; 0]);
+
+    let pasted = "\"eyJhbGciOi.Secret-Part\" = 1\n[firewall]\n\"Another.Secret\" = 1\n";
+    let mut names = names_that_differ(pasted, "[firewall]\nenabled = true\n").unwrap();
+    names.sort();
+    assert_eq!(names, ["<value>", "firewall.<value>"]);
+    let why = names_that_differ("control_token = \"secret", other).unwrap_err();
+    assert!(!why.contains("secret"), "{why}");
+}
+
 /// The name of the root key decides whose maps count, so a text that is almost one stops the start: one digit short, capital letters, an
 /// empty text, and the keys that stood here before. A good one is written back as it was read.
 #[test]
