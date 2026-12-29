@@ -22,18 +22,7 @@
 //! cargo test -p azlin-srcgate --test env_members_gate -- --ignored
 //! ```
 
-use azul_srcgate::{env, files, hits, packages, register::lowered, self_test, strings, workspace, Hit, Orphans, Register, Root, Rule};
-
-static ROOTS: &[Root] = &[
-    Root { dir: "apps", min_files: 500 },
-    Root { dir: "doc/aztest", min_files: 1 },
-    Root { dir: "iso/azworker", min_files: 2 },
-    Root { dir: "iso/crates", min_files: 50 },
-    Root { dir: "libs", min_files: 500 },
-    Root { dir: "libs/azci-tools", min_files: 1 },
-    Root { dir: "scripts/ci/ssh_phone_proof", min_files: 1 },
-    Root { dir: "webrender", min_files: 40 },
-];
+use azul_srcgate::{env, files, hits, packages, self_test, strings, workspace, Hit, Kept, Orphans, Rule, PROGRAMS};
 
 /// Packages that `env_gate.rs` reads, by their folder.
 static OF_THE_ENGINE: &[&str] = &["core", "css", "dll", "doc", "layout"];
@@ -50,21 +39,14 @@ static LEFT_OUT: &[(&str, &str)] = &[
     ("tests", "tests only"),
 ];
 
-/// A register with the rules whose places it counts.
-struct Counted {
-    file: &'static str,
-    rules: fn() -> Vec<Rule>,
-}
+static INSTEAD: &str = "What a person chooses is a flag or a line in the settings of the program, where it can be seen. What another program hands \
+                        over is read once at the start and passed on as a typed value (azul_css::env::EnvSource, with MapEnv in a test). A switch \
+                        for tests counts only with the cargo feature test-hooks.";
 
-static REGISTERS: &[Counted] = &[
-    Counted { file: "libs/srcgate/tests/env_reads.txt", rules: || vec![env::reads(), env::writes(), env::readers()] },
-    Counted { file: "libs/srcgate/tests/env_names.txt", rules: || vec![names()] },
+static REGISTERS: &[Kept] = &[
+    Kept { file: "libs/srcgate/tests/env_reads.txt", places: || places(&[env::reads(), env::writes(), env::readers()]), instead: INSTEAD },
+    Kept { file: "libs/srcgate/tests/env_names.txt", places: || places(&[names()]), instead: INSTEAD },
 ];
-
-static USE_THIS: &str = "What a person chooses is a flag or a line in the settings of the program, where it can be seen. What another program hands \
-                         over is read once at the start and passed on as a typed value (azul_css::env::EnvSource, with MapEnv in a test). A switch \
-                         for tests counts only with the cargo feature test-hooks.";
-static WRITE_IT: &str = "That is good. Write the lower number down: cargo test -p azlin-srcgate --test env_members_gate -- --ignored";
 
 /// The name of a variable of ours in quotes: `AZ_LOG`, `AZCI_LAN`, `AZMEET_RELAY`.
 fn is_name_of_ours(text: &str) -> bool {
@@ -87,48 +69,28 @@ fn names() -> Rule {
 /// The places of `rules` in every package that `env_gate.rs` does not read.
 fn places(rules: &[Rule]) -> Vec<Hit> {
     self_test(rules);
-    let read = files(&workspace(), ROOTS, Orphans::Ignore).unwrap_or_else(|wrong| panic!("{}", wrong.join("\n")));
+    let read = files(&workspace(), PROGRAMS, Orphans::Ignore).unwrap_or_else(|wrong| panic!("{}", wrong.join("\n")));
     hits(&read, rules)
-}
-
-fn text_of(register: &str) -> String {
-    std::fs::read_to_string(workspace().join(register)).unwrap_or_else(|e| panic!("{register}: {e}"))
 }
 
 #[test]
 fn every_package_is_read_by_one_of_the_two_gates() {
-    let read = files(&workspace(), ROOTS, Orphans::Ignore).unwrap_or_else(|wrong| panic!("{}", wrong.join("\n")));
+    let read = files(&workspace(), PROGRAMS, Orphans::Ignore).unwrap_or_else(|wrong| panic!("{}", wrong.join("\n")));
     let mut unread = packages(&workspace()).unwrap_or_else(|wrong| panic!("{wrong}"));
     unread.retain(|package| !OF_THE_ENGINE.contains(&package.as_str()) && !package.ends_with("/fuzz"));
     unread.retain(|package| !LEFT_OUT.iter().any(|(folder, _)| package.starts_with(folder)));
     unread.retain(|package| !read.iter().any(|file| file.rel.starts_with(&format!("{package}/"))));
-    assert!(unread.is_empty(), "packages that no gate reads for variables; add them to ROOTS: {unread:?}");
+    assert!(unread.is_empty(), "packages that no gate reads for variables; add them to PROGRAMS in libs/srcgate/src/read.rs: {unread:?}");
 }
 
 #[test]
 fn no_program_reads_a_variable_that_the_registers_do_not_hold() {
-    let mut wrong = Vec::new();
-    for Counted { file, rules } in REGISTERS {
-        let register = Register::parse(&text_of(file)).unwrap_or_else(|line| panic!("{file}: {line}"));
-        let judged = register.judge(&places(&rules()));
-        if !judged.more.is_empty() {
-            wrong.push(format!("{file}:\n{}\n{USE_THIS}", judged.more.join("\n")));
-        }
-        if !judged.fewer.is_empty() {
-            wrong.push(format!("{file}:\n{}\n{WRITE_IT}", judged.fewer.join("\n")));
-        }
-        let left = || register.rows().iter().filter(|row| row.stays.is_none());
-        println!("{file}: {} places in {} files are left", left().map(|row| row.count).sum::<usize>(), left().count());
-    }
+    let wrong: Vec<String> = REGISTERS.iter().filter_map(|kept| kept.check().err()).collect();
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n\n"));
 }
 
-/// Writes lower numbers into the registers and takes out the files that have no place any more.
 #[test]
 #[ignore = "it changes env_reads.txt and env_names.txt; start it by hand after a variable is gone"]
 fn write_the_lower_numbers() {
-    for Counted { file, rules } in REGISTERS {
-        let text = lowered(&text_of(file), &places(&rules())).unwrap_or_else(|line| panic!("{file}: {line}"));
-        std::fs::write(workspace().join(file), text).unwrap_or_else(|e| panic!("{file}: {e}"));
-    }
+    REGISTERS.iter().for_each(Kept::write_the_lower_numbers);
 }

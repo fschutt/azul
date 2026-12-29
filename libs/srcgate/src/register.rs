@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::gate::Hit;
+use crate::gate::{workspace, Hit};
 
 /// One line of a register.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +108,55 @@ pub fn lowered(text: &str, hits: &[Hit]) -> Result<String, String> {
         out.push('\n');
     }
     Ok(out)
+}
+
+/// A register beside a gate, and how the gate finds the places.
+pub struct Kept {
+    /// From the root of the workspace: `libs/srcgate/tests/env_reads.txt`.
+    pub file: &'static str,
+    pub places: fn() -> Vec<Hit>,
+    /// What to do in place of one more: a sentence for the person who reads the red test.
+    pub instead: &'static str,
+}
+
+impl Kept {
+    fn text(&self) -> String {
+        std::fs::read_to_string(workspace().join(self.file)).unwrap_or_else(|e| panic!("{}: {e}", self.file))
+    }
+
+    /// Compares the code with the register.
+    ///
+    /// # Errors
+    ///
+    /// Each file with more or fewer places than its line says.
+    pub fn check(&self) -> Result<(), String> {
+        let register = Register::parse(&self.text())?;
+        let judged = register.judge(&(self.places)());
+        let left = || register.rows().iter().filter(|row| row.stays.is_none());
+        println!("{}: {} places in {} files are left", self.file, left().map(|row| row.count).sum::<usize>(), left().count());
+        let mut wrong = Vec::new();
+        if !judged.more.is_empty() {
+            wrong.push(format!("{}\n{}", judged.more.join("\n"), self.instead));
+        }
+        if !judged.fewer.is_empty() {
+            wrong.push(format!("{}\nThat is good. Write the lower number down: start the ignored test of this gate, `-- --ignored`.", judged.fewer.join("\n")));
+        }
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{}:\n{}", self.file, wrong.join("\n")))
+        }
+    }
+
+    /// Writes lower numbers into the register and takes out the files that have no place any more.
+    ///
+    /// # Panics
+    ///
+    /// When the register cannot be read or written.
+    pub fn write_the_lower_numbers(&self) {
+        let text = lowered(&self.text(), &(self.places)()).unwrap_or_else(|line| panic!("{}: {line}", self.file));
+        std::fs::write(workspace().join(self.file), text).unwrap_or_else(|e| panic!("{}: {e}", self.file));
+    }
 }
 
 /// The row of one line; `None` for a comment and an empty line.
