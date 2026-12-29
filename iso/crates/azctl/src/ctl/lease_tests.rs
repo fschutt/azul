@@ -1056,12 +1056,24 @@ fn export_in(w: &World) -> String {
     use azlin_proto::hrana::Value;
     let init = w.run(&["secrets", "init", "--local"]);
     assert_eq!(init.code, 0, "{}", init.said());
-    let cols = ["at", "bucket", "ok"].map(String::from).to_vec();
-    let row = vec![
+    let cols = [
+        "at",
+        "bucket",
+        "ok",
+        "written",
+        "verified",
+        "lost",
+        "wrong",
+        "unreadable",
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut row = vec![
         Value::Integer(1),
         Value::Text("azlin-canary-a".into()),
         Value::Integer(1),
     ];
+    row.extend([5, 5, 0, 0, 0].map(Value::Integer));
     let export = Export {
         format: FORMAT.into(),
         env: "trial".into(),

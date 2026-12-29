@@ -486,7 +486,9 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
         .expect("release_blobs is exported");
     assert_eq!(blobs.rows.len(), 10);
     let restored = open("restored");
-    restore_into(&restored, &ex, false).await.unwrap();
+    // with the program's own tables, as a person restores it: those of these tests stay out
+    let whole = Restorable(loadable(ex.clone()).unwrap());
+    super::restore_into(&restored, &whole, false).await.unwrap();
     let back = azlin_proto::release::read_blob(&restored, "v9", "cloud-x86", 64 << 20)
         .await
         .unwrap();
@@ -1945,9 +1947,13 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
                 .await
                 .unwrap();
             // the server's own row, with the key it signs its exports with
+            let (block, _) = ctl
+                .block_create("b1", "http://b1.test", 2, 1, "local")
+                .await
+                .unwrap();
             let server = azlin_proto::control::Node {
                 id: 1,
-                block_id: 1,
+                block_id: block.id,
                 slot: 0,
                 name: "n1".into(),
                 sign_pubkey: azlin_proto::b64(servers_key().verifying_key().as_bytes()),

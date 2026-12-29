@@ -483,6 +483,19 @@ fn two_drives() -> azlin_proto::backup::TableDump {
     azlin_proto::backup::TableDump::new("drives", cols, &[row("alpha"), row("beta")])
 }
 
+/// An export's `schema_meta` table: the export was made with the schema of this build.
+fn this_schema() -> azlin_proto::backup::TableDump {
+    use super::super::schema::{EPOCH, VERSION};
+    use azlin_proto::hrana::Value;
+    let cols = ["id", "epoch", "version", "applied_at"]
+        .map(String::from)
+        .to_vec();
+    let row = [1, EPOCH, VERSION, 1_760_000_000]
+        .map(Value::Integer)
+        .to_vec();
+    azlin_proto::backup::TableDump::new("schema_meta", cols, &[row])
+}
+
 /// The window's disaster restore (`golive_backup_restore`) into a new, empty database: the old
 /// code opened the control database through the plain schema gate, which refuses a database
 /// without tables ("not set up yet"), and, after a `schema apply`, counted `schema_meta` and the
@@ -515,7 +528,7 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
         format: FORMAT.into(),
         env: "trial".into(),
         made_at: 1_760_000_000,
-        tables: vec![two_drives()],
+        tables: vec![two_drives(), this_schema()],
     };
     let repo = dir.path().join("config").join("secrets");
     let sealed = sealed_here(io_here(), &repo, &export).expect("encrypted to the store");
@@ -534,8 +547,8 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
     let done = golive_backup_restore(io_here(), Some("trial"), Some(&file), Some(&sha), false)
         .expect("the restore");
     assert!(done.done, "{done:?}");
-    assert_eq!(done.result["tables"], 1);
-    assert_eq!(done.result["rows"], 2);
+    assert_eq!(done.result["tables"], 2);
+    assert_eq!(done.result["rows"], 3);
     // the database holds the rows now, and a second restore is refused: it is in use
     let n = rt.block_on(async {
         let ctl = super::super::control::Ctl::with_token(&url, None, "trial");
