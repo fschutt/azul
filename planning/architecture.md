@@ -967,9 +967,9 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
 
 **Signed structures**, each with its own domain string[^domain-string]: `azlin-entitlement-v2`, `azlin-team-log-v1`,
 `azlin-space-chain-v1`, `azlin-sso-attest-v1`, `azlin-member-assert-v1`, `azlin-audit-seg-v1`, `azlin-credential-v2`,
-`azlin-credential-cert-v1` (the identity key's certificate of a credential key, 2.4), `azlin-key-probe-v1` (2.4), plus
-the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas and
-golden fixtures[^golden-fixtures].
+`azlin-credential-cert-v1` (the identity key's certificate of a credential key, 2.4), `azlin-key-probe-v1` (2.4),
+plus the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas
+and golden fixtures[^golden-fixtures].
 
 ### 2.6 Write modes (a), (b), (c)
 
