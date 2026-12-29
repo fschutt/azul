@@ -692,7 +692,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     registry's own list of voters does not decide this, because it goes back with the database.
   - **After a restore** the leader writes the anchors of the newest map first, then the list of voters, then it makes a
     new key. While the registry has the anchors of an older map than a server has seen, that server opens no key and
-    makes none: the older map can name an identity key that was dropped because it was stolen.
+    makes none: the older map can name an identity key that was dropped because it was stolen. Whoever only checks a
+    connection does not wait: a node takes the newer anchors of the two, those of its own newest map or those of the
+    registry, and a revocation that one of the two knows counts. So a new map without a leader stops no reader.
   - **A certificate alone is not enough.** A node also looks for the key in its copy of the registry: the same number,
     the same key, and in use. A voter that was removed may remember the identity key and certify a key of its own, but it
     cannot write the row.

@@ -4,9 +4,9 @@
 diff --git a/iso/crates/azlin-registry/src/keys/pins.rs b/iso/crates/azlin-registry/src/keys/pins.rs
 --- a/iso/crates/azlin-registry/src/keys/pins.rs
 +++ b/iso/crates/azlin-registry/src/keys/pins.rs
-@@ -150,7 +150,7 @@
+@@ -154,7 +154,7 @@
      ///
-     /// Caller: `plan_rotation`, `open_live`, `key_status`; REGCHECK, before `verify_credential`.
+     /// Caller: `plan_rotation`, `open_live`, `open_identity`, `try_waiting_key`, `reseal_command`, `key_status`.
      pub const fn anchors_behind(&self, anchors: &AnchorSet) -> bool {
 -        anchors.map_epoch < self.map_epoch
 +        anchors.map_epoch < self.map_epoch && self.map_epoch == 0

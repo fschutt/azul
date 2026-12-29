@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/keys/pins.rs b/iso/crates/azlin-registry/src/keys/pins.rs
 --- a/iso/crates/azlin-registry/src/keys/pins.rs
 +++ b/iso/crates/azlin-registry/src/keys/pins.rs
-@@ -272,7 +272,7 @@
+@@ -276,7 +276,7 @@
      /// [`PinFault`] otherwise: a refusal, never "nothing was given out yet".
      pub fn of_group(&self, group: MetaGroupId) -> Result<KeyPins, PinFault> {
          match self {
