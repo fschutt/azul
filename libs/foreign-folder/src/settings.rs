@@ -1,5 +1,5 @@
-//! The settings of git as data: what stands in the `config` of a repository, and what `git config --list -z` prints. Nothing that stands there is
-//! obeyed. `git.rs` takes the few values out that it needs, the address of a remote for example, and writes them into settings of its own.
+//! The settings of git as data: what stands in the `config` of a repository, and what `git config --list -z` prints. Nobody obeys what stands there. Whoever
+//! needs a value takes it out by its name, for example the address of a remote. A setting that names a program (`filter.lfs.clean`) stays a text.
 //!
 //! An `include.path` is not followed: it can name any file of the machine.
 
@@ -261,5 +261,5 @@ impl Settings {
 }
 
 #[cfg(test)]
-#[path = "git_config_test.rs"]
+#[path = "settings_test.rs"]
 mod tests;
