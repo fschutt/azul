@@ -302,11 +302,13 @@ mod real_children {
 
     use super::*;
 
+    static ONLY_SYSTEM: &[&[&str]] = &[SYSTEM];
+
     fn job(program: &str, args: &[&str]) -> CliJob {
         CliJob {
             program: program.to_string(),
             args: args.iter().map(|a| (*a).to_string()).collect(),
-            ours: &[SYSTEM],
+            ours: ONLY_SYSTEM,
             env: Vec::new(),
             stdin: Vec::new(),
             timeout: Duration::from_secs(10),

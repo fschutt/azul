@@ -130,7 +130,7 @@ impl Ask {
     }
 
     /// Whether this machine runs the job for `sender`, as far as it can say before the files are here. `find` gives the approvals.
-    pub fn admit(&self, applied: &Applied, here: OfMembers, sender: &str, find: Find) -> Result<(), Refusal> {
+    pub fn may_run(&self, applied: &Applied, here: OfMembers, sender: &str, find: Find) -> Result<(), Refusal> {
         applied.takes_native(&rights::kinds_of(&self.command), here, sender, Size::here())?;
         if self.arch != this_arch() {
             return Err(Refusal::Processor { wanted: self.arch, here: this_arch() });
@@ -211,7 +211,7 @@ struct Look {
 /// Asks what can be said without the files: that the sender is a member, both switches, and that the line `native` of the repository is approved.
 fn may(here: &dyn Here, ask: &Ask, sender: &str) -> Result<(), Refusal> {
     let (applied, of_members) = here.applied(sender)?;
-    ask.admit(&applied, of_members, sender, &|repository| here.approval(repository))
+    ask.may_run(&applied, of_members, sender, &|repository| here.approval(repository))
 }
 
 /// Whether a command that runs may go on. `counted` are the lines that its box was made with. The files are not asked: the command writes in them, and

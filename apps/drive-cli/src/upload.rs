@@ -15,13 +15,14 @@
 
 use std::{
     collections::HashMap,
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
 };
 
+use azlin_deliver::spool::{Spool, SpoolError};
 use azlin_drop::{
-    handover::{ack_file, err_file, name_of_sealed, object_key, to_hex, Ack, ErrNote, DROP_KEY_OBJECT, MAX_RECORD_BYTES, NAME_LEN},
+    handover::{object_key, to_hex, Ack, ErrNote, DROP_KEY_OBJECT, NAME_LEN},
     seal::MAX_SEALED,
     suite::Sha256Stream,
 };
@@ -45,7 +46,7 @@ pub const DOWN_POLL_SECONDS: u64 = 60;
 /// Files looked at in one pass.
 pub const MAX_FILES_PER_PASS: usize = 500;
 /// Bytes read back in one request.
-pub const READ_BACK_CHUNK: u64 = 8 * 1024 * 1024;
+pub const READ_BACK_CHUNK: usize = 8 * 1024 * 1024;
 /// The longest a file waits between two tries.
 pub const MAX_BACKOFF_SECONDS: u64 = 3600;
 /// A temp file of the spool is removed after this many seconds.
@@ -58,8 +59,6 @@ pub use azlin_drop::handover::OBJECT_TAKEN;
 pub static UNPROVEN: &str = "readback-denied";
 /// What the check of a key uploads as a part, and gives up again.
 const PROBE: &[u8] = b"azlin";
-/// The start of the name of a file that is being written.
-pub static TEMP_PREFIX: &str = ".tmp-";
 
 /// Where the files are.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,20 +363,6 @@ fn read_capped(path: &Path, max: usize) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-/// Writes a file of the spool: the owner writes it, the group (`azlin`, which the deliver side is in) reads it.
-fn write_shared(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o640);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
 impl Uploader {
     #[must_use]
     pub fn new(paths: Paths, clock: Box<dyn Clock>, opener: Box<dyn Opener>) -> Uploader {
@@ -406,12 +391,17 @@ impl Uploader {
         }
     }
 
+    /// Ends a pass that could not begin. What waits in the spool is said all the same.
     fn waiting(&mut self, mut status: Status, mut report: PassReport, code: String) -> PassReport {
         self.poll = POLL_SECONDS;
         status.state = "waiting".to_string();
         status.waiting = Some(code.clone());
         status.last_error = Some(code.clone());
-        self.fill_pending(&mut status);
+        status.unreachable_since = self.unreachable_since;
+        // a folder that is not there holds nothing
+        if let Ok(spool) = Spool::open(&self.paths.spool) {
+            self.fill_pending(&spool, &mut status);
+        }
         status.uploaded = self.uploaded;
         status.acked = self.acked;
         if status::write(&self.paths.state, &status).is_err() {
@@ -421,47 +411,20 @@ impl Uploader {
         report
     }
 
-    /// The sealed files without an ack, by name.
-    fn pending(&self) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(&self.paths.spool) else {
-            return Vec::new();
-        };
-        let mut names = Vec::new();
-        for entry in entries.flatten().take(crate::upload::MAX_ENTRIES) {
-            let file_name = entry.file_name();
-            let Some(name) = file_name.to_str().and_then(name_of_sealed) else {
-                continue;
-            };
-            if !self.paths.spool.join(ack_file(name)).exists() {
-                names.push(name.to_string());
-            }
-        }
-        names.sort();
-        names
-    }
-
-    fn fill_pending(&self, status: &mut Status) {
-        let now = self.clock.now();
+    fn fill_pending(&self, spool: &Spool, status: &mut Status) {
         let mut oldest: Option<u64> = None;
-        for name in self.pending() {
+        for name in spool.waiting() {
             status.pending_files += 1;
-            if let Ok(meta) = fs::metadata(self.paths.spool.join(format!("{name}.azx"))) {
-                status.pending_bytes += meta.len();
-                let at = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs());
-                if let Some(at) = at {
-                    oldest = Some(oldest.map_or(at, |o| o.min(at)));
-                }
+            if let Some(sealed) = spool.sealed(&name) {
+                status.pending_bytes += sealed.bytes;
+                oldest = Some(oldest.map_or(sealed.at, |o| o.min(sealed.at)));
             }
-            if self.paths.spool.join(err_file(&name)).exists() {
+            if spool.has_note(&name) {
                 status.failed_files += 1;
             }
         }
+        let now = self.clock.now();
         status.oldest_pending_age = oldest.map(|at| now.saturating_sub(at));
-        status.unreachable_since = self.unreachable_since;
     }
 
     /// One pass.
@@ -480,11 +443,10 @@ impl Uploader {
             Err(code) => return self.waiting(status, report, code),
         };
         status.credentials_expire = expire;
-        if fs::create_dir_all(&self.paths.spool).is_err()
-            || fs::create_dir_all(&self.paths.state).is_err()
-        {
+        // The folder is opened here, once. Every file of this pass is reached from it.
+        let (Ok(spool), Ok(())) = (Spool::open_or_make(&self.paths.spool), fs::create_dir_all(&self.paths.state)) else {
             return self.waiting(status, report, "spool-unusable".to_string());
-        }
+        };
         let handle = match self
             .opener
             .open(&link, credentials, &self.paths.resume_dir())
@@ -492,12 +454,12 @@ impl Uploader {
             Ok(handle) => handle,
             Err(code) => return self.waiting(status, report, code),
         };
-        self.sweep_temp(now);
-        for name in self.pending().into_iter().take(MAX_FILES_PER_PASS) {
+        spool.sweep_temp(now, TEMP_SWEEP_SECONDS);
+        for name in spool.waiting().into_iter().take(MAX_FILES_PER_PASS) {
             if self.tries.get(&name).is_some_and(|(_, next)| *next > now) {
                 continue;
             }
-            match self.send_one(handle.as_ref(), &name) {
+            match self.send_one(&spool, handle.as_ref(), &name) {
                 Ok(()) => {
                     report.uploaded += 1;
                     report.acked += 1;
@@ -506,11 +468,11 @@ impl Uploader {
                     self.proved = true;
                     self.unreachable_since = None;
                     self.tries.remove(&name);
-                    let _ = fs::remove_file(self.paths.spool.join(err_file(&name)));
+                    spool.remove_note(&name);
                 }
                 Err(failure) => {
                     report.errors.push(failure.code.clone());
-                    self.note(&name, &failure);
+                    self.note(&spool, &name, &failure);
                     match failure.kind {
                         Kind::Down => {
                             report.down = true;
@@ -529,7 +491,8 @@ impl Uploader {
             POLL_SECONDS
         };
         let _ = handle.abort_stale();
-        self.fill_pending(&mut status);
+        self.fill_pending(&spool, &mut status);
+        status.unreachable_since = self.unreachable_since;
         status.uploaded = self.uploaded;
         status.acked = self.acked;
         status.last_error = report.errors.first().cloned();
@@ -551,7 +514,7 @@ impl Uploader {
     }
 
     /// Writes the note of a failure next to the file and sets the time of the next try.
-    fn note(&mut self, name: &str, failure: &Failure) {
+    fn note(&mut self, spool: &Spool, name: &str, failure: &Failure) {
         let now = self.clock.now();
         let entry = self.tries.entry(name.to_string()).or_insert((0, 0));
         if failure.kind == Kind::File {
@@ -564,85 +527,44 @@ impl Uploader {
             at: now,
             tries: entry.0,
         };
-        let _ = fs::write(self.paths.spool.join(err_file(name)), note.to_json());
-    }
-
-    fn sweep_temp(&self, now: u64) {
-        let Ok(entries) = fs::read_dir(&self.paths.spool) else {
-            return;
-        };
-        for entry in entries.flatten().take(MAX_ENTRIES) {
-            let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else {
-                continue;
-            };
-            if !file_name.starts_with(TEMP_PREFIX) {
-                continue;
-            }
-            let at = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs());
-            if at.is_some_and(|at| now.saturating_sub(at) > TEMP_SWEEP_SECONDS) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
+        // drop: the next try of this file writes the note again, and the status of this pass holds the same code.
+        let _ = spool.write_note(name, &note.to_json());
     }
 
     /// Uploads the file, makes sure that the storage has its bytes, writes the ack.
-    fn send_one(&self, handle: &dyn Handle, name: &str) -> Result<(), Failure> {
-        let path = self.paths.spool.join(format!("{name}.azx"));
-        let len = fs::metadata(&path)
-            .map_err(|_| Failure::file("spool-read"))?
-            .len();
-        if len == 0 {
+    fn send_one(&self, spool: &Spool, handle: &dyn Handle, name: &str) -> Result<(), Failure> {
+        // Read once: what goes up, what is compared with the storage and what the ack says are the same bytes.
+        let bytes = spool.read_sealed(name, MAX_SEALED as u64).map_err(|e| {
+            Failure::file(match e {
+                SpoolError::TooLarge => "file-too-large",
+                SpoolError::Missing | SpoolError::NoFile | SpoolError::Io(_) => "spool-read",
+            })
+        })?;
+        if bytes.is_empty() {
             return Err(Failure::file("file-empty"));
-        }
-        if len > MAX_SEALED as u64 {
-            return Err(Failure::file("file-too-large"));
         }
         let key = object_key(name).map_err(|_| Failure::file("name-bad"))?;
         // the object this file had no proof for is there: it is this file's own, not somebody else's
-        let unproven = read_capped(&self.paths.spool.join(err_file(name)), MAX_RECORD_BYTES)
-            .ok()
-            .flatten()
-            .and_then(|bytes| ErrNote::parse(&bytes).ok())
-            .is_some_and(|note| note.code == UNPROVEN);
-        let hash = place(handle, &key, &path, len, unproven && !self.proved)?;
+        let unproven = spool.note_code(name).as_deref() == Some(UNPROVEN);
+        let hash = place(handle, &key, &bytes, unproven && !self.proved)?;
         let ack = Ack {
             object: key,
-            size: len,
+            size: bytes.len() as u64,
             sha256: hash,
             at: self.clock.now(),
         };
-        let temp = self
-            .paths
-            .spool
-            .join(format!("{TEMP_PREFIX}{}", ack_file(name)));
-        write_shared(&temp, ack.to_json().as_bytes()).map_err(|_| Failure::file("spool-write"))?;
-        fs::rename(&temp, self.paths.spool.join(ack_file(name)))
-            .map_err(|_| Failure::file("spool-write"))?;
-        Ok(())
+        spool.write_ack(name, &ack.to_json()).map_err(|_| Failure::file("spool-write"))
     }
 }
 
-/// The most entries of the spool that are looked at in one listing.
-pub const MAX_ENTRIES: usize = 200_000;
-
-/// Adds the file as the object `key` and makes sure that the storage has its bytes: by reading them back,
+/// Adds the bytes of a file as the object `key` and makes sure that the storage has its bytes: by reading them back,
 /// or, when this key may not read, by the storage's own answers. The hash of the bytes, as 64 digits.
 /// `unproven`: this file was added before, nothing proved it, and this storage has proved no other since. It is not
 /// sealed again under another name: that one would be as unproven, and the bucket would fill. The files behind it
 /// go on.
-fn place(handle: &dyn Handle, key: &str, path: &Path, len: u64, unproven: bool) -> Result<String, Failure> {
-    let bytes = fs::read(path).map_err(|_| Failure::file("spool-read"))?;
-    if bytes.len() as u64 != len {
-        return Err(Failure::file("spool-read"));
-    }
+fn place(handle: &dyn Handle, key: &str, bytes: &[u8], unproven: bool) -> Result<String, Failure> {
     let mut taken = false;
-    let proved = match handle.add(key, &bytes) {
+    let proved = match handle.add(key, bytes) {
         Ok(proved) => proved,
         Err(DriveError::Conflict { .. }) => {
             taken = true;
@@ -650,11 +572,11 @@ fn place(handle: &dyn Handle, key: &str, path: &Path, len: u64, unproven: bool) 
         }
         Err(e) => return Err(classify(&e)),
     };
-    match read_back(handle.drive(), key, path, len) {
+    match read_back(handle.drive(), key, bytes) {
         Ok(hash) => Ok(hash),
         Err(e) if e.kind == Kind::Denied && e.code == "storage-denied" => {
             if proved {
-                Ok(azlin_drop::handover::sha256_hex(&bytes))
+                Ok(azlin_drop::handover::sha256_hex(bytes))
             } else if taken {
                 Err(Failure::file(if unproven { UNPROVEN } else { OBJECT_TAKEN }))
             } else {
@@ -729,30 +651,26 @@ pub fn reach(handle: &dyn Handle) -> Result<Reach, Failure> {
     Ok(Reach::Drop)
 }
 
-/// Reads the object back in pieces and compares every piece with the file; the hash of what was
+/// Reads the object back in pieces and compares every piece with the bytes of the file; the hash of what was
 /// read, as 64 hexadecimal digits.
-fn read_back(drive: &dyn Drive, key: &str, path: &Path, len: u64) -> Result<String, Failure> {
+fn read_back(drive: &dyn Drive, key: &str, bytes: &[u8]) -> Result<String, Failure> {
+    let len = bytes.len() as u64;
     let info = drive.head(key).map_err(|e| classify(&e))?;
     if info.size != len {
         return Err(Failure::file("readback-size"));
     }
-    let mut file = File::open(path).map_err(|_| Failure::file("spool-read"))?;
     let mut stream = Sha256Stream::new();
     let mut start = 0u64;
-    while start < len {
-        let end = (start + READ_BACK_CHUNK - 1).min(len - 1);
+    for piece in bytes.chunks(READ_BACK_CHUNK) {
+        let end = start + piece.len() as u64;
         let got = drive
-            .get_range(key, ByteRange::new(start, Some(end)))
+            .get_range(key, ByteRange::new(start, Some(end - 1)))
             .map_err(|e| classify(&e))?;
-        let mut local =
-            vec![0u8; usize::try_from(end - start + 1).map_err(|_| Failure::file("spool-read"))?];
-        file.read_exact(&mut local)
-            .map_err(|_| Failure::file("spool-read"))?;
-        if got != local {
+        if got != piece {
             return Err(Failure::file("readback-mismatch"));
         }
         stream.update(&got);
-        start = end + 1;
+        start = end;
     }
     Ok(to_hex(&stream.finish()))
 }

@@ -487,6 +487,15 @@ impl fmt::Debug for Root {
     }
 }
 
+/// What [`Dir::names_up_to`] read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Names {
+    /// Every name in the folder.
+    All(Vec<OsString>),
+    /// As many as were asked for; the folder has more.
+    First(Vec<OsString>),
+}
+
 /// How a [`Dir`] was reached, for the folders the code's own walks make: it may make names in it. The default of
 /// [`Dir`]'s parameter: a `Dir` is a `Dir<Made>` wherever nothing else is said.
 #[derive(Debug, Clone, Copy)]
@@ -981,6 +990,36 @@ impl<K> Dir<K> {
             self.still_here().map_err(io_of_beneath)?;
             Ok(out)
         }
+    }
+
+    /// The names in the folder, `most` at the most: for a folder that another program fills too, which can put millions of names
+    /// there. `most` names take that much memory and no more.
+    ///
+    /// # Errors
+    ///
+    /// When the folder cannot be read.
+    pub fn names_up_to(&self, most: usize) -> io::Result<Names> {
+        #[cfg(unix)]
+        let (names, all) = sys::list_up_to(&self.fd, most)?;
+        #[cfg(not(unix))]
+        let (names, all) = {
+            // As in [`Dir::names`]: the folder is still the one that was opened, before and after.
+            #[cfg(windows)]
+            self.still_here().map_err(io_of_beneath)?;
+            let mut names = Vec::new();
+            let mut all = true;
+            for entry in std::fs::read_dir(&self.path)? {
+                if names.len() == most {
+                    all = false;
+                    break;
+                }
+                names.push(entry?.file_name());
+            }
+            #[cfg(windows)]
+            self.still_here().map_err(io_of_beneath)?;
+            (names, all)
+        };
+        Ok(if all { Names::All(names) } else { Names::First(names) })
     }
 
     /// The target of the link `name`.

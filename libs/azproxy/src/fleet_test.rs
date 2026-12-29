@@ -76,6 +76,28 @@ fn a_look_changes_nothing_on_the_server() {
     assert!(!look_script(&Instance::default().in_mode(Mode::User)).unwrap().contains("AZRUN"), "a service of the user has no runner");
 }
 
+/// Runs the script with a folder of the test as the home folder. `ls` is a stand-in that can fail as it does for a folder without the right to read.
+#[test]
+#[cfg(unix)]
+fn a_folder_of_websites_that_cannot_be_read_is_not_a_server_without_websites() {
+    let dir = TempDir::new("azproxy-fleet-sites");
+    let ls = dir.path().join("bin/ls");
+    std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+    std::fs::write(&ls, "#!/bin/sh\nif [ -e \"$HOME/closed\" ]; then exit 2; fi\nexec /bin/ls \"$@\"\n").unwrap();
+    std::fs::set_permissions(&ls, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let instance = Instance::default().in_mode(Mode::User);
+    let look = || {
+        let path = format!("{}:/usr/bin:/bin", dir.path().join("bin").display());
+        let out = std::process::Command::new("sh").arg("-c").arg(look_script(&instance).unwrap()).env("HOME", dir.path()).env("PATH", path).output().unwrap();
+        Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into(), ..Output::default() }
+    };
+    assert_eq!((look().code, parse_look(&look()).sites), (0, Vec::new()), "no folder yet");
+    std::fs::create_dir_all(instance.root().replace("$HOME", &dir.path().display().to_string()) + "/sites/wp.example.org").unwrap();
+    assert_eq!((look().code, parse_look(&look()).sites), (0, vec!["wp.example.org".to_string()]));
+    std::fs::write(dir.path().join("closed"), "").unwrap();
+    assert_eq!(crate::remote::script_failure(&look(), "looking").code, "sites-unread");
+}
+
 #[test]
 fn the_proxies_of_a_server_are_found_with_their_instance_and_mode() {
     let dir = TempDir::new("azproxy-fleet");

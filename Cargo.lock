@@ -1554,6 +1554,7 @@ name = "azlin-deliver"
 version = "0.2.0"
 dependencies = [
  "azlin-drop",
+ "azlin-storage",
  "base64 0.22.1",
  "libc",
  "serde",
@@ -2450,6 +2451,7 @@ dependencies = [
 name = "azlin-run-program"
 version = "0.1.0"
 dependencies = [
+ "azlin-testroom",
  "libc",
  "windows-sys 0.61.2",
  "zeroize",

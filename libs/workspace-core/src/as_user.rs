@@ -127,15 +127,17 @@ programs_of() {
   LIST=$(table) || return 1
   printf '%s\n' "$LIST" | awk -v who="$1" '($3 == who || $4 == who) && $5 !~ /^Z/ { print $1 }'
 }
-# the kill of the shell itself: "sh -c "$SEND" sh TERM 4711". The program kill is part of a package that can be missing
-SEND='S=$1; shift; kill -"$S" "$@"'
+# the kill of the shell itself: "sh -c "$SEND" sh TERM 4711". The program kill is part of a package that can be missing. It ends with 1 when one of
+# the processes has ended by itself. busybox would end with the number of such processes
+SEND='S=$1; shift; kill -"$S" "$@" || exit 1'
 end_programs() {
   for ROUND in TERM KILL KILL KILL KILL last; do
     NUMBERS=$(programs_of "$2") || return 1
     if [ -z "$NUMBERS" ]; then return 0; fi
     if [ "$ROUND" = last ]; then return 1; fi
     # sent as the user: if a process id was reused by another user in the meantime, the system refuses the signal
-    as_user "$1" sh -c "$SEND" sh "$ROUND" $NUMBERS </dev/null >/dev/null 2>&1 || true
+    # 1: one of the programs has ended by itself. Any other error means that no signal was sent
+    as_user "$1" sh -c "$SEND" sh "$ROUND" $NUMBERS </dev/null >/dev/null 2>&1 || [ $? = 1 ] || return 1
     sleep 1
   done
 }
