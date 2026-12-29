@@ -849,7 +849,7 @@ fn add(store: &Store, args: &[String]) -> Result<u8, String> {
     if !crate::node::valid_name(&name) {
         return Err(format!("{name:?} cannot be a node name: use letters, digits, . _ -"));
     }
-    if !valid_ref_name(&branch) || workflow.is_empty() || workflow.contains(['/', ' ']) {
+    if !valid_ref_name(&branch) || workflow.is_empty() || workflow.contains(|c: char| c == '/' || c.is_whitespace() || c.is_control()) {
         return Err("the branch or the workflow file is not a plain name".to_string());
     }
     if calls > MOST_CALLS {

@@ -282,8 +282,11 @@ pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Opt
 static HOSTS_FILE: &str = "hosts";
 const MOST_HOSTS: usize = 16;
 
-/// Notes the hosts for the job whose folder is `work`, before it starts.
+/// Notes the hosts for the job whose folder is `work`, before it starts: one in each line, so a text that is more than a name and a port is an error.
 pub fn note_hosts(work: &Path, hosts: &[String]) -> Result<(), String> {
+    if let Some(odd) = hosts.iter().find(|host| !host_fits(host)) {
+        return Err(format!("{odd:?} is not a host with a port, such as api.github.com:443"));
+    }
     let Some(folder) = work.parent().filter(|_| !hosts.is_empty()) else { return Ok(()) };
     let file = folder.join(HOSTS_FILE);
     crate::private::write(&file, hosts.join("\n")).map_err(|e| crate::fsio::io_error(&file, &e))
