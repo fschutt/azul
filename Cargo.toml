@@ -165,7 +165,7 @@ members = [
     "libs/azproxy", # azlin-azproxy: the mini PageProxy (install over ssh, connect to a drive, serve the newest verified .sdt as static HTTP); the server side builds without the ssh layer
     "libs/tls-server", # azlin-tls-server: the HTTPS server side of azproxy and of azul's web backend (certificate files checked before use, TLS 1.3, the hybrid groups first)
     "libs/azrun", # azlin-azrun: the app runner of azproxy (starts the app of a wasix site under Wasmer on a loopback port, keeps it healthy, passes the requests of the proxy to it over a unix socket)
-    "libs/fn", # azlin-fn: the side of a site in a server function that is a WebAssembly program of its own; built for wasm32-wasip1, serde_json only
+    "libs/fn", # azlin-fn: the side of a site in a server function that is a WebAssembly program of its own; built for wasm32-wasip1, serde_json only, and with the feature `https` a client for HTTPS
     "dll", # dll module with auto-gen C functions (optional pyO3 support), depends on layout, core and css
     "doc", # doc / test generator, depends on layout, core and css
     "layout", # layout depends on core + css

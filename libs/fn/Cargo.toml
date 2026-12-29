@@ -15,10 +15,21 @@ publish = false
 name = "azlin_fn"
 path = "src/lib.rs"
 
+[features]
+# `Https`: a client for the hosts that `reach` of the function names, encrypted inside the sandbox.
+https = ["dep:azlin-tls", "dep:ureq"]
+
 [dependencies]
 serde_json = "1"
+azlin-tls = { path = "../tls", features = ["ureq"], optional = true }
+ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"], optional = true }
 
 [dev-dependencies]
-# For the example `hostile`: it checks the signature of a webhook. The library itself has serde_json alone.
+# For the example `hostile`: it checks the signature of a webhook. The library itself, without `https`, has serde_json alone.
 hmac = "0.12.1"
 sha2 = "0.10.9"
+
+# Not for wasm, so that the example still builds for the sandbox.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# The server of the tests of `https`, with a certificate made for one run.
+azlin-tls-server = { path = "../tls-server", features = ["testing"] }
