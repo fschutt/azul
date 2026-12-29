@@ -128,7 +128,7 @@ fn an_account_that_moves_takes_no_writes() {
     let unpaid = account(
         &read_only(ReadOnlyWhy::Unpaid),
         Around {
-            frozen_at: Some(5),
+            frozen_at: Some(ByteSize::new(5)),
             ..moving
         },
     );
@@ -153,7 +153,7 @@ fn an_unpaid_account_writes_its_index_within_an_allowance() {
     use azlin_proto::control::INDEX_ALLOWANCE;
     let held = 700 << 20;
     let frozen = Around {
-        frozen_at: Some(held),
+        frozen_at: Some(ByteSize::new(held)),
         ..HERE
     };
     let unpaid = account(&read_only(ReadOnlyWhy::Unpaid), frozen);

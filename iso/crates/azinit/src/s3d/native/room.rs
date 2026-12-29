@@ -70,8 +70,8 @@ impl Room {
 
     /// Whether `bytes` more fit.
     #[must_use]
-    pub const fn takes(self, used: Used, bytes: u64) -> bool {
-        used.own.saturating_add(bytes) <= self.line(used.beside)
+    pub const fn takes(self, used: Used, bytes: ByteSize) -> bool {
+        used.own.saturating_add(bytes.get()) <= self.line(used.beside)
     }
 
     /// The line that the node writes into an entry. The leader puts its own in its place.
