@@ -17,10 +17,13 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use azul_storage::{durable, Drive, DriveError};
+use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
-use crate::args::{AppArgs, Choice, LanguagePref, ModePref, TextSize, Theme};
+use crate::{
+    args::{AppArgs, Choice, LanguagePref, ModePref, TextSize, Theme},
+    safe_write::put_beside,
+};
 
 /// The settings file's name in the app's folder.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -252,18 +255,13 @@ pub fn load(drive: &dyn Drive, key: &str) -> (AppSettings, Found) {
     match AppSettings::read(&bytes) {
         Read::Whole(settings) => (settings, Found::Whole),
         Read::Partly { settings, problem } => (settings, Found::Partly { problem }),
-        Read::Damaged { problem } => (AppSettings::default(), put_beside(drive, key, problem)),
-    }
-}
-
-fn put_beside(drive: &dyn Drive, key: &str, problem: String) -> Found {
-    let Some(path) = drive.local_path(key) else {
-        return Found::NotRead { why: problem };
-    };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-    match durable::set_aside(&path, &now.to_string()) {
-        Ok(aside) => Found::KeptBeside { problem, name: aside.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()) },
-        Err(e) => Found::NotRead { why: format!("{problem}; {e}") },
+        Read::Damaged { problem } => {
+            let found = match put_beside(drive, key) {
+                Ok(name) => Found::KeptBeside { problem, name },
+                Err(e) => Found::NotRead { why: format!("{problem}; {e}") },
+            };
+            (AppSettings::default(), found)
+        }
     }
 }
 

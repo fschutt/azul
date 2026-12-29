@@ -10,7 +10,7 @@
 
 use azul_appkit::{
     opened_from::{self, Kept},
-    safe_write::{Landed, Mark, Seen, Was},
+    safe_write::{put_beside, Landed, Mark, Seen, Was},
 };
 use azul_storage::{file_name::FileName, Drive, DriveError};
 use serde::{Deserialize, Serialize};
@@ -318,7 +318,15 @@ pub struct Marks {
 pub fn load(drive: &dyn Drive, id: &str) -> Result<(Vec<u8>, Sidecar, Marks), DriveError> {
     let bytes = drive.get(&xlsx_key(id))?;
     let (mut sidecar, mark) = match drive.get(&sidecar_key(id)) {
-        Ok(json) => (serde_json::from_slice(&json).unwrap_or_else(|_| Sidecar::titled(id)), Some(Mark::of(&json))),
+        Ok(json) => match serde_json::from_slice(&json) {
+            Ok(sidecar) => (sidecar, Some(Mark::of(&json))),
+            Err(why) => {
+                // it may hold charts: it is kept beside, and one that cannot be moved is not known to the window, so a save leaves it
+                let kept = put_beside(drive, &sidecar_key(id));
+                eprintln!("[azsheets] {id}: the side file is damaged: {why}; {kept:?}");
+                (Sidecar::titled(id), None)
+            }
+        },
         Err(DriveError::NotFound { .. }) => (Sidecar::titled(id), None),
         Err(e) => return Err(e),
     };
@@ -537,6 +545,24 @@ mod tests {
             load(&t.drive, "missing"),
             Err(DriveError::NotFound { .. })
         ));
+    }
+
+    #[test]
+    fn a_damaged_sidecar_is_kept_when_the_workbook_is_saved() {
+        let t = TempDrive::new();
+        t.drive.put(&xlsx_key("w1"), b"one").unwrap();
+        t.drive.put(&sidecar_key("w1"), br#"{"title": "Trip", "charts": [{"#).unwrap();
+        let seen = Seen::default();
+        let (_, mut sidecar, marks) = load(&t.drive, "w1").unwrap();
+        shown(&seen, "w1", marks);
+        assert_eq!(save(&t.drive, &seen, "w1", b"two", &mut sidecar, seen.number()).unwrap(), "w1");
+        let kept: Vec<Vec<u8>> = std::fs::read_dir(t.root.join(DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".damaged-"))
+            .map(|entry| std::fs::read(entry.path()).unwrap())
+            .collect();
+        assert_eq!(kept, [br#"{"title": "Trip", "charts": [{"#.to_vec()]);
     }
 
     #[test]
