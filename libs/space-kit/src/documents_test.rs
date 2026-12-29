@@ -752,7 +752,7 @@ fn the_index_goes_with_the_list(is_ben_first: bool) {
         }
         // Somebody who is out and had the key of before puts the index of before there.
         let index = format!("s/{}/.azlin", hex(anna.space("team", false).unwrap().id.as_bytes()));
-        come_together(&old.path().join(&index), &apart.w.root.path().join(&index), true);
+        crate::tests::come_together(&old.path().join(&index), &apart.w.root.path().join(&index), true);
         let pc = apart.w.computers[0].at_copy(apart.w.root.path());
         assert!(pc.connect().unwrap().space("team", false).and_then(|space| space.ready().map(drop)).is_err(), "{case}: an index of before");
         seen.insert(epoch);
