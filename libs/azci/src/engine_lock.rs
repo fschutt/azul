@@ -33,6 +33,9 @@
 //! All jobs share one folder of compiled modules, and the engine runs a module from there without checking it. So the engine of a job only reads that
 //! folder and writes its own modules into a folder of the job ([`crate::engine_cache`]).
 //!
+//! The lock closes as the last step before the engine begins, after everything that a caller puts on the command ([`Start::spawn`]). A command that is
+//! started without that step ends with `EPERM`.
+//!
 //! A kernel without Landlock refuses WASM jobs. The owner of a machine can write `engine_lock = "off"` under `[jobs]` in its `ci.toml`; the engine then
 //! runs with the empty environment only, and `azci native setup --print` and the log of each job say so.
 //!
@@ -330,7 +333,7 @@ pub(crate) fn what_is(at: &Path) -> io::Result<Named> {
 pub struct Start {
     command: Command,
     #[cfg(target_os = "linux")]
-    watch: Option<system::Watch>,
+    lock: Option<system::Held>,
 }
 
 /// An engine that runs. Its connections are made as long as this value lives.
@@ -360,14 +363,14 @@ impl Start {
         }
         crate::private::like_the_user(&mut command);
         #[cfg(target_os = "linux")]
-        let watch = match reach.lock {
-            Lock::Linux { landlock } => Some(system::put(&mut command, program, landlock, reach)?),
+        let lock = match reach.lock {
+            Lock::Linux { landlock } => Some(system::ready(&mut command, program, landlock, reach)?),
             Lock::Mac | Lock::Off | Lock::NotBuilt => None,
         };
         Ok(Start {
             command,
             #[cfg(target_os = "linux")]
-            watch,
+            lock,
         })
     }
 
@@ -377,32 +380,26 @@ impl Start {
         Start {
             command,
             #[cfg(target_os = "linux")]
-            watch: None,
+            lock: None,
         }
     }
 
-    /// For the streams, and for the variables that the caller names.
+    /// For the streams, for the variables that the caller names, and for steps before the engine begins such as [`crate::system::ends_with_us`]: they run
+    /// before the lock closes. Start it with [`Start::spawn`] or [`Start::output`].
     pub fn command(&mut self) -> &mut Command {
         &mut self.command
     }
 
     pub fn spawn(mut self) -> io::Result<Running> {
-        #[allow(unused_mut)]
-        let mut child = self.command.spawn()?;
         #[cfg(target_os = "linux")]
-        let ways = match self.watch.map(|watch| watch.over(child.id())).transpose() {
-            Ok(ways) => ways,
-            Err(why) => {
-                // drop: the engine waits for the watch that failed to start, so it is ended; the caller gets the reason of that failure
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(why);
-            }
-        };
+        if let Some(lock) = self.lock {
+            let (child, ways) = lock.start(self.command)?;
+            return Ok(Running { child, _ways: Some(ways) });
+        }
         Ok(Running {
-            child,
+            child: self.command.spawn()?,
             #[cfg(target_os = "linux")]
-            _ways: ways,
+            _ways: None,
         })
     }
 
