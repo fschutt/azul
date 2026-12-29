@@ -74,20 +74,7 @@ pub async fn old_copy(
     live: &S3Client,
     old: &S3Client,
 ) -> anyhow::Result<Apart> {
-    match start(http, old).await? {
-        Started::MovedAway => {}
-        Started::Upload(id) => {
-            give_up(http, old, &id).await;
-            return Err(out::err(
-                out::REFUSED,
-                format!(
-                    "the servers at {} still take files into {}: for them it is the bucket itself and no old copy of it. Nothing is deleted. Servers learn of a move within a minute",
-                    old.endpoint, old.bucket
-                ),
-            ));
-        }
-    }
-    let apart = apart(http, live, old).await?;
+    let apart = moved(http, live, old).await?;
     match (content(http, live).await?, content(http, old).await?) {
         (Content::Empty, Content::Files) => Err(out::err(
             out::REFUSED,
@@ -97,6 +84,51 @@ pub async fn old_copy(
             ),
         )),
         (Content::Files, _) | (Content::Empty, Content::Empty) => Ok(apart),
+    }
+}
+
+/// Makes sure that a sweep may read `old` as the place that the bucket has moved away from. The sweep
+/// deletes at `live` what is not at `old` any more: its owner deleted it there while the bucket moved.
+///
+/// # Errors
+/// As [`old_copy`], but here it is the old copy that must have files. An old copy that was deleted in
+/// the meantime looks as if the owner had deleted every file.
+pub async fn sweep_from(
+    http: &reqwest::Client,
+    live: &S3Client,
+    old: &S3Client,
+) -> anyhow::Result<()> {
+    moved(http, live, old).await?;
+    match (content(http, live).await?, content(http, old).await?) {
+        (Content::Files, Content::Empty) => Err(out::err(
+            out::REFUSED,
+            format!(
+                "{} has files at {} and none at {} any more. The sweep of the move would delete every file that the move has copied. Nothing is deleted. If the old copy was deleted after the move, nothing is left to sweep: delete the setting {} from node_config. If the owner deleted all files during the move, they have to be deleted once more",
+                live.bucket,
+                live.endpoint,
+                old.endpoint,
+                azlin_proto::control::bucket_freeze_key(&live.bucket)
+            ),
+        )),
+        (Content::Files, Content::Files) | (Content::Empty, _) => Ok(()),
+    }
+}
+
+/// Makes sure that the servers at `old` say that the bucket has moved away from them, and that `live` is
+/// another place.
+async fn moved(http: &reqwest::Client, live: &S3Client, old: &S3Client) -> anyhow::Result<Apart> {
+    match start(http, old).await? {
+        Started::MovedAway => apart(http, live, old).await,
+        Started::Upload(id) => {
+            give_up(http, old, &id).await;
+            Err(out::err(
+                out::REFUSED,
+                format!(
+                    "the servers at {} still take files into {}: for them it is the bucket itself and no old copy of it. Nothing is deleted. Servers learn of a move within a minute",
+                    old.endpoint, old.bucket
+                ),
+            ))
+        }
     }
 }
 

@@ -1560,7 +1560,7 @@ pub fn node_removed_stmt(master: &MasterKey, id: i64, now: UnixSecs<OperatorCloc
 /// `pins` signed the row.
 pub fn removed_by_pins(pins: &[crate::master::Pin], key: &str, value: &str, sig: &RowSig) -> Option<i64> {
     let id = key.strip_prefix(NODE_REMOVED)?.parse().ok()?;
-    signed_by_pins(pins, &config_msg(key, value, sig.version), sig).then_some(id)
+    config_signed_by_pins(pins, key, value, sig).then_some(id)
 }
 
 /// A new `revocations` row, signed.
@@ -1814,6 +1814,12 @@ pub fn node_signed_by_pins(pins: &[crate::master::Pin], n: &Node, sig: &RowSig) 
 /// [`block_signed`] with the generations' public keys alone.
 pub fn block_signed_by_pins(pins: &[crate::master::Pin], b: &Block, sig: &RowSig) -> bool {
     signed_by_pins(pins, &block_msg(b), sig)
+}
+
+/// Whether a holder of the token master wrote the setting `key` = `value`, with the generations' public
+/// keys alone.
+pub fn config_signed_by_pins(pins: &[crate::master::Pin], key: &str, value: &str, sig: &RowSig) -> bool {
+    signed_by_pins(pins, &config_msg(key, value, sig.version), sig)
 }
 
 /// Signs again, with `master`, every row a node trusts that one of `held` signed (the first
