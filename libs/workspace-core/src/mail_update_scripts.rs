@@ -5,6 +5,12 @@
 //!
 //! A question that got no answer is told as such and never as "no". Example: without the program `ip` the addresses of the server are unknown, so
 //! [`DOOR`] says `AZ-DOOR=unknown:...` and not that the server is closed.
+//!
+//! What a script writes can be read by root alone, because each one begins with `umask 077`. Example: the list of the files of all mailboxes, beside
+//! the copy. A file that others have to read gets its mode by name.
+//!
+//! The password of the administrator goes to port 8080 of the server itself. While the mail server is stopped, any account of the computer can listen
+//! there. [`ADMINISTRATION`] therefore asks the kernel which user listens, before a script sends the password.
 
 use crate::stalwart_plan::PRELUDE;
 
@@ -20,7 +26,8 @@ const LIVE_RULE: &str = "/run/systemd/system.control/stalwart.service.d";
 /// Puts values in the place of `@@NAME@@`. The parts of a script come first, because they hold places of their own.
 pub(crate) fn script(template: &str, values: &[(&str, &str)]) -> String {
     let mut text = template.to_string();
-    let parts = [("PRELUDE", PRELUDE), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("HOLD_FILE", HOLD_FILE), ("LIVE_RULE", LIVE_RULE), ("ROOT", FOLDER)];
+    let start = format!("umask 077\n{PRELUDE}");
+    let parts = [("PRELUDE", start.as_str()), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("HOLD_FILE", HOLD_FILE), ("LIVE_RULE", LIVE_RULE), ("ROOT", FOLDER)];
     for (name, value) in parts.iter().chain(values) {
         text = text.replace(&format!("@@{name}@@"), value);
     }
@@ -50,9 +57,28 @@ own_addresses() {
   # the addresses by which others reach this computer. A connection to one of them from here counts as one from outside for the rule of a unit
   ip -o addr show scope global 2>/dev/null | awk '{ sub("/.*", "", $4); print ($3 == "inet6" ? "[" $4 "]" : $4) }'
 }
+listeners() {
+  # listeners <own|all>: who listens for connections, as "<user number> <address>:<port>" in the numbers of the kernel: 8080 is 1F90, and 127.0.0.1 is
+  # 0100007F. The kernel knows the user behind a socket. The name of a program proves less, because each program chooses its own
+  OWN=$(id -u stalwart 2>/dev/null) || return 1
+  cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v own="$OWN" -v want="$1" '$4 == "0A" && (want == "all" || $8 == own) { print $8, $2 }'
+}
 mail_ports() {
   # the ports on which the mail server listens for others: 25, 443, 465, 993, ... Its administration listens on 127.0.0.1 and is left out
-  $SUDO ss -ltnpH 2>/dev/null | awk '$NF ~ /"stalwart"/ && $4 !~ /^(127\.|\[::1\])/ { n = split($4, at, ":"); print at[n] }' | sort -un
+  listeners own | while read -r _ at; do
+    case "$at" in ??????7F:*|0000000000000000FFFF0000??????7F:*|00000000000000000000000001000000:*) continue ;; esac
+    echo $((0x${at##*:}))
+  done | sort -un
+}
+admin_port() {
+  # who gets what is sent to 127.0.0.1:8080: the mail server (own), somebody else (other), or nobody. A listener on exactly this address comes before
+  # one on all addresses
+  if ! A=$(listeners all) || [ -z "$A" ]; then echo unknown; return 0; fi
+  echo "$A" | awk -v own="$(id -u stalwart)" '
+    function note(kind) { seen[kind] = 1; if ($1 != own) foreign[kind] = 1 }
+    $2 ~ /^(0000000000000000FFFF0000)?0100007F:1F90$/ { note("exact") }
+    $2 ~ /^0+:1F90$/ { note("all") }
+    END { kind = seen["exact"] ? "exact" : "all"; print (seen[kind] ? (foreign[kind] ? "other" : "own") : "nobody") }'
 }
 asks() {
   # asks <address> <port>: the seconds until the connection stood, 0.000000 when it never did
@@ -103,7 +129,10 @@ door() {
   done
   echo unknown:silent
 }
-ready() { [ "$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]; }
+ready() {
+  # the answer counts only when it comes from the mail server
+  [ "$(admin_port)" = own ] && [ "$(curl -s --noproxy '*' -o /dev/null --max-time 5 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]
+}
 "#;
 
 /// The functions that change something.
@@ -129,8 +158,9 @@ wait_until_ready() {
 }
 hold_on() {
   # whatever starts the service from now on: it reaches this computer only, and only this computer reaches it
-  $SUDO mkdir -p "$(dirname @@HOLD_FILE@@)"
+  $SUDO mkdir -p -m 0755 "$(dirname @@HOLD_FILE@@)"
   printf '[Service]\nIPAddressDeny=any\nIPAddressAllow=localhost\n' | $SUDO tee @@HOLD_FILE@@ >/dev/null
+  $SUDO chmod 0644 @@HOLD_FILE@@
   $SUDO systemctl daemon-reload
 }
 hold_off() {
@@ -157,6 +187,17 @@ if [ "$(disk_of @@ROOT@@)" = "$(disk_of /opt/stalwart/releases)" ]; then echo 'O
 if can_hold; then echo 'HOLD=yes'; else echo 'HOLD=no'; fi
 echo "PLACE=$(place_problem)"
 echo 'AZ-LOOKED=1'
+"#;
+
+/// Who listens on the port of the administration, and how the service is. A server that starts is waited for.
+pub(crate) const ADMINISTRATION: &str = r#"# azlin-mail-update:administration
+@@PRELUDE@@@@LOOKS@@for _ in $(seq 1 60); do
+  A=$(admin_port)
+  if [ "$A" != nobody ] || is_down; then break; fi
+  sleep 1
+done
+echo "AZ-ADMINISTRATION=$A"
+echo "AZ-SERVICE=$(service)"
 "#;
 
 /// How much the copy will hold, in kilobytes.

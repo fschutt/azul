@@ -7,7 +7,7 @@ use azlin_update_flow::said::Said;
 use crate::words::Words;
 
 /// The key and the sentence, in the order of the keys. A value stands in it as `{ $name }`, as in the resources of the window.
-static ENGLISH: [(&str, &str); 82] = [
+static ENGLISH: [(&str, &str); 83] = [
     ("azworkspace-dns-name-invalid", "“{ $name }” is not a valid name. Allowed are letters, digits, hyphens and dots."),
     ("azworkspace-install-archive", "The downloaded file did not hold the mail server."),
     ("azworkspace-install-checksum", "The file { $file } does not match its checksum. It was not used."),
@@ -62,6 +62,7 @@ static ENGLISH: [(&str, &str); 82] = [
     ("azworkspace-mailcheck-update-runs", "An upgrade of this server is not finished. Test mail after it."),
     ("azworkspace-ssh-random-failed", "Could not generate random bytes for a key."),
     ("azworkspace-ssh-unreachable", "{ $host } did not answer."),
+    ("azworkspace-upgrade-admin-port", "Another program listens on port 8080 of the server, where the mail server is administered. The administrator password was not sent there."),
     ("azworkspace-upgrade-backup-count", "The backup of your mail is not complete."),
     ("azworkspace-upgrade-cannot-hold", "This server cannot keep others out while the new version is tested. Nothing was changed."),
     ("azworkspace-upgrade-differs-key", "The signing key { $selector } is gone or has changed."),

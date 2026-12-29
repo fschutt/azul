@@ -34,7 +34,7 @@ use crate::{
     limits::{cap_text, Limits},
     mail_check::{names_of, valid_run, KeptNames, KeptRecords, MailCheck, Names, Purpose, SignedWith, Testers, Way, BETWEEN_LOOKS, LOOKS},
     mail_proofs::{Family, MailTest, Round},
-    mail_update_scripts::{script, way_back, CLOSE, DOOR, END, FOLDER, KEEP, LOOK, MAY_GO_BACK, OPEN, OUTSIDE, PUT_BACK, PUT_IN, SIZE, START},
+    mail_update_scripts::{script, way_back, ADMINISTRATION, CLOSE, DOOR, END, FOLDER, KEEP, LOOK, MAY_GO_BACK, OPEN, OUTSIDE, PUT_BACK, PUT_IN, SIZE, START},
     mail_update_words::said_of,
     ssh::{Output, SshTransport, Target},
     stalwart_files::ReleaseFile,
@@ -108,6 +108,17 @@ impl Reach for NotAsked {
     fn can_connect(&self, _host: &str, _port: u16) -> bool {
         false
     }
+}
+
+/// Who gets what is sent to the port where the mail server is administered. While the mail server is stopped, any account of the computer can listen
+/// there, so a script with the administrator's password runs only after [`Administration::Server`].
+#[must_use]
+enum Administration {
+    Server,
+    /// Nobody listens there. The state of the service in the words of systemd, for example `failed`.
+    Nobody(String),
+    /// Somebody else listens there, or it is not known who does.
+    NotKnown(Words),
 }
 
 /// How a script went wrong.
@@ -335,6 +346,20 @@ impl<'a> MailHands<'a> {
         }
     }
 
+    fn administration(&self) -> Administration {
+        let output = match self.ask(Stage::Known, &script(ADMINISTRATION, &[]), 200) {
+            Ok(output) => output,
+            Err(why) => return Administration::NotKnown(why.words),
+        };
+        let last = |key: &str| values(&output.stdout, key, 40).into_iter().next_back().unwrap_or("").trim();
+        match last("AZ-ADMINISTRATION") {
+            "own" => Administration::Server,
+            "nobody" => Administration::Nobody(last("AZ-SERVICE").to_string()),
+            "other" => Administration::NotKnown(Words::new("azworkspace-upgrade-admin-port")),
+            _ => Administration::NotKnown(Words::new("azworkspace-upgrade-look-unreadable").arg("what", "/proc/net/tcp")),
+        }
+    }
+
     fn health(&self) -> Result<HealthReport, Words> {
         // the release of a health look is not used
         let spec = self.spec(Release::default())?;
@@ -344,8 +369,21 @@ impl<'a> MailHands<'a> {
 
     /// Waits until the server is ready, and notes what it says about itself. A server that has ended is not waited for.
     fn look_at_health(&self, version: &str, before: &Findings, tries: &mut u32, round: &mut Round) -> Option<HealthReport> {
+        let not_running = |state: &str| Words::new("azworkspace-upgrade-not-running").arg("state", if state.is_empty() { "?" } else { state });
+        let not_ready = |code: u16| Words::new("azworkspace-upgrade-differs-ready").arg("code", code);
         let report = loop {
             *tries = tries.saturating_sub(1);
+            let stays_silent = match self.administration() {
+                Administration::Server => None,
+                Administration::Nobody(state) if state == "active" && *tries > 0 => continue,
+                Administration::Nobody(state) if state == "active" => Some(not_ready(0)),
+                Administration::Nobody(state) => Some(not_running(&state)),
+                Administration::NotKnown(why) => Some(why),
+            };
+            if let Some(why) = stays_silent {
+                round.note(MailTest::Answers, Finding::Bad(said_of(&why)));
+                return None;
+            }
             let report = match self.health() {
                 Ok(report) => report,
                 Err(why) => {
@@ -358,12 +396,11 @@ impl<'a> MailHands<'a> {
             }
         };
         if report.service != "active" {
-            let state = if report.service.is_empty() { "?" } else { &report.service };
-            round.note(MailTest::Answers, Finding::Bad(said_of(&Words::new("azworkspace-upgrade-not-running").arg("state", state))));
+            round.note(MailTest::Answers, Finding::Bad(said_of(&not_running(&report.service))));
             return None;
         }
         if report.ready != 200 {
-            round.note(MailTest::Answers, Finding::Bad(said_of(&Words::new("azworkspace-upgrade-differs-ready").arg("code", report.ready))));
+            round.note(MailTest::Answers, Finding::Bad(said_of(&not_ready(report.ready))));
             return None;
         }
         round.note(MailTest::Answers, Finding::Works);
@@ -688,7 +725,11 @@ impl Hands for MailHands<'_> {
         }
         if valid_run(&self.run) {
             let names = KeptNames { records: &self.keys, signed_with: self.tools.signed_with };
-            if let Err(why) = self.check(&names).end(&self.run) {
+            let gone = match self.administration() {
+                Administration::Server => self.check(&names).end(&self.run),
+                Administration::Nobody(_) | Administration::NotKnown(_) => Err(Words::new("azworkspace-mailcheck-tester-left").arg("name", names_of(&self.run).join(", "))),
+            };
+            if let Err(why) = gone {
                 (self.tell)(Told::TestersLeft(said_of(&why)));
             }
         }

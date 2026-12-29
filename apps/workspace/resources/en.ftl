@@ -5867,6 +5867,7 @@ azworkspace-mailcheck-cert-bad = The certificate of { $host } is not valid.
 azworkspace-mailcheck-cert-unknown = Certificate not tested: { $host } was not reached.
 azworkspace-ssh-known-hosts-unread = The list of known servers cannot be read: { $file }
 azworkspace-upgrade-change-test = Mail is tested before and after. If something stops working, Azlin goes back by itself.
+azworkspace-upgrade-admin-port = Another program listens on port 8080 of the server, where the mail server is administered. The administrator password was not sent there.
 azworkspace-upgrade-look-unreadable = The answer of the server is not complete ({ $what }).
 azworkspace-upgrade-not-running = The mail server does not run ({ $state }).
 azworkspace-upgrade-old-not-ready = The mail server was started and is not ready ({ $state }).

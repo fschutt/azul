@@ -15,6 +15,15 @@ const OLD: &str = "v1.3.2-v2.0.1";
 const NEW: &str = "v1.4.0-v2.0.1";
 const RUN: &str = "1700000000000-42";
 
+/// The number of the user `stalwart` on the server of the test, and of somebody else.
+const STALWART: u32 = 998;
+const SOMEBODY: u32 = 1000;
+/// `127.0.0.1:8080` and port 22 on every address, as `/proc/net/tcp` writes them.
+const ADMIN: &str = "0100007F:1F90";
+const SSH: &str = "00000000:0016";
+/// Every IPv6 address.
+const ALL6: &str = "00000000000000000000000000000000";
+
 struct Bed {
     dir: TempDir,
 }
@@ -49,6 +58,8 @@ impl Bed {
         fs::write(bed.at("unit/stalwart.service"), "[Unit]\n").unwrap();
         bed.link(OLD);
         bed.service("active");
+        bed.listen(&[(SSH, 0), (ADMIN, STALWART)]);
+        program(&bed.at("bin/id"), &format!("#!/bin/sh\nif [ \"$2\" = stalwart ]; then echo {STALWART}; else exec /usr/bin/id \"$@\"; fi\n"));
         program(&bed.at("bin/sudo"), "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n");
         let at = bed.at("").display().to_string();
         let at = at.trim_end_matches('/');
@@ -86,6 +97,17 @@ impl Bed {
         fs::read_link(self.at("opt/bin")).unwrap().file_name().unwrap().to_string_lossy().into_owned()
     }
 
+    /// What the kernel says about the sockets that wait for connections: the address with the port, and the number of the user.
+    fn listen(&self, sockets: &[(&str, u32)]) {
+        let table = |is_v6: bool| {
+            let head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n".to_string();
+            let mine = sockets.iter().filter(|(at, _)| (at.len() > 13) == is_v6);
+            mine.fold(head, |text, (at, user)| format!("{text}   0: {at} 00000000:0000 0A 00000000:00000000 00:00000000 00000000  {user}        0 11097 1 00000000695cf427 100 0 0 10 0\n"))
+        };
+        fs::write(self.at("tcp"), table(false)).unwrap();
+        fs::write(self.at("tcp6"), table(true)).unwrap();
+    }
+
     fn service(&self, state: &str) {
         fs::write(self.at("service"), format!("{state}\n")).unwrap();
     }
@@ -104,7 +126,7 @@ impl Bed {
 
     fn command(&self, script: &str) -> Command {
         let mut script = script.replace("/etc/systemd/system/", &format!("{}/", self.at("unit").display())).replace("/run/systemd/system.control/", &format!("{}/", self.at("live").display()));
-        for (from, to) in [("/var/backups/azlin", "backups"), ("/var/lib/stalwart", "lib"), ("/etc/stalwart", "etc"), ("/opt/stalwart", "opt")] {
+        for (from, to) in [("/proc/net/tcp", "tcp"), ("/var/backups/azlin", "backups"), ("/var/lib/stalwart", "lib"), ("/etc/stalwart", "etc"), ("/opt/stalwart", "opt")] {
             script = script.replace(from, &self.at(to).display().to_string());
         }
         let mut command = Command::new("sh");
@@ -159,7 +181,8 @@ impl Bed {
         let at = self.at("").display().to_string();
         let at = at.trim_end_matches('/');
         program(&self.at("bin/ip"), "#!/bin/sh\necho '2: eth0    inet 203.0.113.7/24 scope global eth0'\n");
-        program(&self.at("bin/ss"), "#!/bin/sh\nfor p in '[::]:25' '*:465' '127.0.0.1:8080' '[::1]:8080'; do echo \"LISTEN 0 9 $p *:* users:((\\\"stalwart\\\",pid=1,fd=9))\"; done\necho 'LISTEN 0 9 *:443 *:* users:((\"azproxy\",pid=2,fd=9))'\n");
+        // port 25 over IPv6 and IPv4, 465 over IPv4, the administration for this computer alone, and azproxy on 443
+        self.listen(&[(SSH, 0), (ADMIN, STALWART), ("00000000000000000000000001000000:1F90", STALWART), (&format!("{ALL6}:0019"), STALWART), ("00000000:01D1", STALWART), (&format!("{ALL6}:01BB"), SOMEBODY)]);
         let systemctl = fs::read_to_string(self.at("bin/systemctl")).unwrap();
         let rules = format!(
             "set-property) [ -e '{at}/stiff' ] && exit 1; mkdir -p '{at}/live/stalwart.service.d'; for f in Deny Allow; do echo x > \"{at}/live/stalwart.service.d/50-IPAddress$f.conf\"; done; rm -f '{at}/ruled' ;;\n  start|restart) if [ -e '{at}/unit/stalwart.service.d/azlin-hold.conf' ]; then : > '{at}/ruled'; else rm -f '{at}/ruled'; fi;"
@@ -417,7 +440,7 @@ fn a_door_is_shut_only_when_the_question_itself_works() {
     fs::write(bed.at("leaks"), "").unwrap();
     assert_eq!(door(&bed), "open:203.0.113.7:25");
     // a program that is missing or says nothing
-    for (name, says) in [("ip", "unknown:addresses"), ("ss", "unknown:ports"), ("curl", "unknown:silent")] {
+    for (name, says) in [("ip", "unknown:addresses"), ("id", "unknown:ports"), ("curl", "unknown:silent")] {
         let bed = closed();
         program(&bed.at("bin").join(name), "#!/bin/sh\nexit 127\n");
         assert_eq!(door(&bed), says);
@@ -455,6 +478,51 @@ fn a_start_waits_until_the_server_is_ready_and_not_for_one_that_ended() {
 }
 
 #[test]
+fn a_program_of_somebody_else_on_the_port_of_the_administration_is_not_the_mail_server() {
+    let bed = Bed::new();
+    program(&bed.at("bin/sleep"), "#!/bin/sh\n");
+    let who = |sockets: &[(&str, u32)]| {
+        bed.listen(sockets);
+        values(&bed.ok(&script(ADMINISTRATION, &[])), "AZ-ADMINISTRATION", 20).join(" ")
+    };
+    let all6 = format!("{ALL6}:1F90");
+    let mapped = "0000000000000000FFFF00000100007F:1F90";
+    assert_eq!(who(&[(SSH, 0), (ADMIN, STALWART)]), "own");
+    assert_eq!(who(&[(SSH, 0), (ADMIN, SOMEBODY)]), "other");
+    assert_eq!(who(&[(SSH, 0), (mapped, SOMEBODY)]), "other");
+    // the recovery mode listens on every address
+    assert_eq!([who(&[(SSH, 0), (&all6, STALWART)]), who(&[(SSH, 0), (&all6, SOMEBODY)])], ["own", "other"]);
+    // what goes to 127.0.0.1 gets to the listener with exactly this address
+    assert_eq!(who(&[(SSH, 0), (ADMIN, STALWART), (&all6, SOMEBODY)]), "own");
+    assert_eq!(who(&[(SSH, 0), (ADMIN, SOMEBODY), (&all6, STALWART)]), "other");
+    assert_eq!([who(&[(SSH, 0)]), who(&[])], ["nobody", "unknown"]);
+    // the port answers 200, and it is not the mail server: nobody waits for the rest
+    bed.listen(&[(SSH, 0), (ADMIN, SOMEBODY)]);
+    let ran = bed.run(&start());
+    assert!(ran.code == 42 && ran.said.contains("AZ-ERROR=not-ready:active"), "{}", ran.said);
+}
+
+#[test]
+fn what_a_script_writes_is_read_by_root_alone() {
+    for text in [LOOK, ADMINISTRATION, SIZE, CLOSE, DOOR, KEEP, PUT_IN, PUT_BACK, MAY_GO_BACK, START, OPEN, OUTSIDE, END].map(|text| way_back(text, "OLD", "NEW", "RUN")) {
+        assert_eq!(text.lines().nth(1), Some("umask 077"), "{text}");
+    }
+    // the account that signs in lets others read its new files
+    let bed = Bed::new();
+    for text in [script(CLOSE, &[]), keep(), put_in(), script(END, &[("FROM", &sh_quote(OLD)), ("RESULT", "'done'")])] {
+        bed.ok(&format!("umask 022\n{text}"));
+    }
+    let mode = |path: &str| fs::metadata(bed.at(path)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode("backups"), 0o700);
+    for file in ["files", "bin-target"] {
+        assert_eq!(mode(&format!("backups/{OLD}/{file}")), 0o600, "{file}");
+    }
+    assert_eq!(mode("backups/updates.log"), 0o600);
+    // systemd shows the settings of a service to everybody
+    assert_eq!([mode("unit/stalwart.service.d"), mode("unit/stalwart.service.d/azlin-hold.conf")], [0o755, 0o644]);
+}
+
+#[test]
 fn the_look_says_whether_the_system_can_keep_others_out() {
     let bed = Bed::new();
     program(&bed.at("bin/ip"), "#!/bin/sh\necho '2: eth0    inet 203.0.113.7/24 scope global eth0'\necho '2: eth0    inet6 2001:db8::7/64 scope global'\n");
@@ -475,7 +543,7 @@ fn the_look_says_whether_the_system_can_keep_others_out() {
 
 #[test]
 fn the_scripts_delete_only_what_they_made() {
-    let all = [LOOK, SIZE, CLOSE, DOOR, KEEP, PUT_IN, PUT_BACK, MAY_GO_BACK, START, OPEN, OUTSIDE, END].map(|text| way_back(text, "OLD", "NEW", "RUN"));
+    let all = [LOOK, ADMINISTRATION, SIZE, CLOSE, DOOR, KEEP, PUT_IN, PUT_BACK, MAY_GO_BACK, START, OPEN, OUTSIDE, END].map(|text| way_back(text, "OLD", "NEW", "RUN"));
     let mut deleted: Vec<String> = all.iter().flat_map(|text| text.lines()).filter(|line| line.contains("rm -")).map(|line| line.trim().to_string()).collect();
     deleted.sort();
     deleted.dedup();

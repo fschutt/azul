@@ -197,6 +197,8 @@ impl State {
                 let ports: String = [25, 443, 465, 993].iter().map(|port| format!("AZ-PORT={port} 4 {}\n", answers(*port))).collect();
                 format!("{ports}AZ-CERT=0\nAZ-LOOKED=1\n")
             }
+            "administration" if self.running => "AZ-ADMINISTRATION=own\nAZ-SERVICE=active\n".to_string(),
+            "administration" => "AZ-ADMINISTRATION=nobody\nAZ-SERVICE=failed\n".to_string(),
             "health" => self.health(),
             "domains" => "DOMAIN={\"name\":\"example.org\",\"id\":\"b\"}\n".to_string(),
             "fetch" | "end" | "may-go-back" => String::new(),
@@ -520,6 +522,34 @@ fn an_update_that_cannot_work_is_refused_while_the_server_goes_on() {
     let bed = Bed::new(|s| s.fails.push(("fetch", 21, "AZ-ERROR=checksum:stalwart.tar.gz")));
     let changed = bed.with(Bed::server(), &mut |_| {}, |hands, _| hands.ready(&new_release(), pinned())).unwrap_err();
     assert!(changed.to_string().contains("does not match its checksum"), "{changed}");
+}
+
+#[test]
+fn the_password_of_the_administrator_goes_to_the_mail_server_alone() {
+    // these scripts sign in as the administrator
+    let signs_in = |tag: &str| matches!(tag, "health" | "domains" | "mail-begin" | "mail-end");
+    // somebody else listens on the port already: the update is not begun
+    let bed = Bed::new(|s| s.says.push(("administration", "AZ-ADMINISTRATION=other\nAZ-SERVICE=active\n")));
+    let report = bed.update(&mut |_| {});
+    let End::StayedOld { why: Why::NotReady(why) } = &report.end else { panic!("{report:?}") };
+    assert!(why.to_string().contains("port 8080"), "{why}");
+    assert!(bed.read(|s| !s.log.iter().any(|tag| signs_in(tag) || tag == "close")), "{:?}", bed.read(|s| s.log.clone()));
+    // an answer that nobody understands counts the same
+    let bed = Bed::new(|s| s.says.push(("administration", "\n")));
+    assert!(matches!(bed.update(&mut |_| {}).end, End::StayedOld { .. }));
+    assert!(bed.read(|s| !s.log.iter().any(|tag| signs_in(tag))));
+    // each round of tests asks again before it signs in: the server was stopped in between
+    let bed = Bed::new(|_| {});
+    assert!(matches!(bed.update(&mut |_| {}).end, End::Done { .. }));
+    let log = bed.read(|s| s.log.clone());
+    let mut asked = false;
+    for tag in &log {
+        match tag.as_str() {
+            "administration" => asked = true,
+            "close" | "put-in" | "open" => asked = false,
+            other => assert!(asked || !signs_in(other), "{other}: {log:?}"),
+        }
+    }
 }
 
 #[test]

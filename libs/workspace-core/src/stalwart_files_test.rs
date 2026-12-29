@@ -84,7 +84,7 @@ fn a_look_at_an_older_release_still_works_and_the_install_of_one_stops_before_th
 #[cfg(target_os = "linux")]
 mod run {
     use super::*;
-    use crate::stalwart_plan::replace_script;
+    use crate::stalwart_plan::{fetch_script, replace_script};
     use azul_storage::testing::TempDir;
     use std::{
         fs,
@@ -185,6 +185,19 @@ mod run {
         fn replace(&self, guard: &str) -> Ran {
             self.run(&replace_script(&self.spec, X86, guard).unwrap().script)
         }
+    }
+
+    #[test]
+    fn a_release_that_is_only_fetched_can_be_run_by_the_user_of_the_service() {
+        let bed = Bed::new(&["server"]).with_old();
+        let fetch = fetch_script(&bed.spec, X86).unwrap();
+        assert!(fetch.starts_with("umask 077\n"), "{fetch}");
+        let ran = bed.run(&fetch);
+        assert!(ran.code == 0 && ran.said.contains("AZ-STATE=changed"), "{}", ran.said);
+        assert_eq!(ran.link, OLD, "the server goes on with the program that it runs");
+        let mode = |path: &str| fs::metadata(bed.dir.path().join(path)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(["opt", "opt/releases", &format!("opt/releases/{NEW}"), &format!("opt/releases/{NEW}/stalwart")].map(mode), [0o755; 4]);
+        assert_eq!(mode(&format!("opt/releases/{NEW}/SHA256SUMS")), 0o644);
     }
 
     #[test]

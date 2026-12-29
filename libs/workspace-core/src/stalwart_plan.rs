@@ -488,9 +488,9 @@ MISSING=''
 for t in curl tar xz sha256sum openssl; do command -v "$t" >/dev/null 2>&1 || MISSING="$MISSING $t"; done
 if [ -n "$MISSING" ]; then
   if command -v apt-get >/dev/null 2>&1; then
-    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl xz-utils openssl ca-certificates tar coreutils >/dev/null
+    (umask 022; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl xz-utils openssl ca-certificates tar coreutils >/dev/null)
   elif command -v dnf >/dev/null 2>&1; then
-    $SUDO dnf install -y -q curl xz openssl ca-certificates tar coreutils >/dev/null
+    (umask 022; $SUDO dnf install -y -q curl xz openssl ca-certificates tar coreutils >/dev/null)
   else
     echo "AZ-ERROR=missing-tools:$MISSING" >&2
     exit 20
@@ -522,10 +522,12 @@ tar -xJf "$TMP/cli.tar.xz" -C "$TMP/c"
 S=$(find "$TMP/s" -type f -name stalwart | head -1)
 C=$(find "$TMP/c" -type f -name stalwart-cli | head -1)
 if [ -z "$S" ] || [ -z "$C" ]; then echo 'AZ-ERROR=archive' >&2; exit 22; fi
-$SUDO mkdir -p "$DIR"
+# the service runs the program as a user of its own, so the folders are open to all
+$SUDO install -d -m 0755 /opt/stalwart /opt/stalwart/releases "$DIR"
 $SUDO install -m 0755 "$S" "$DIR/stalwart"
 $SUDO install -m 0755 "$C" "$DIR/stalwart-cli"
 (cd "$DIR" && sha256sum stalwart stalwart-cli) | $SUDO tee "$DIR/SHA256SUMS" >/dev/null
+$SUDO chmod 0644 "$DIR/SHA256SUMS"
 if [ "$ONLY_FETCH" = 1 ]; then
   sync
   echo 'AZ-STATE=changed'
@@ -952,7 +954,7 @@ pub fn replace_script(spec: &Spec, triple: &str, guard: &str) -> Outcome<StepScr
 /// No checked file of the release is known for `triple` (`azworkspace-install-not-checked`).
 pub(crate) fn fetch_script(spec: &Spec, triple: &str) -> Outcome<String> {
     spec.files_for(triple)?;
-    Ok(download_script(spec, triple, PRELUDE, Goal::Fetch))
+    Ok(download_script(spec, triple, &format!("umask 077\n{PRELUDE}"), Goal::Fetch))
 }
 
 /// What the Download step is for.
