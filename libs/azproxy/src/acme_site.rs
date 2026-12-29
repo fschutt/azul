@@ -653,13 +653,13 @@ impl Wanted {
 ///
 /// # Errors
 ///
-/// A failure (2) for a site that has none, (78) for a text that is no name.
+/// A failure (2, `acme-account`) for a site that has none, (74) for a file that cannot be read, (78) for a text that is no name.
 pub fn account_of_site(site: &Store) -> Result<AccountName, Failure> {
-    let file = site.acme_account_name_file();
-    if !file.exists() {
-        return Err(Failure::new(exit::REFUSED, "acme-account", "this server has no account at the authority for this website"));
+    match Store::read_text(&site.acme_account_name_file()) {
+        Ok(name) => AccountName::parse(name.trim()),
+        Err(failure) if failure.code == "file-missing" => Err(Failure::new(exit::REFUSED, "acme-account", "this server has no account at the authority for this website")),
+        Err(failure) => Err(failure),
     }
-    AccountName::parse(Store::read_text(&file)?.trim())
 }
 
 /// The key of the account that a site is kept with.

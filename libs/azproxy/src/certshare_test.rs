@@ -163,6 +163,26 @@ fn a_server_with_another_account_takes_the_certificate_alone() {
     assert_eq!(Store::read_text(&b.acme_thumbprint_file(&main_account())).unwrap().trim(), own);
 }
 
+/// The file that says which account is here cannot be read (a bad place of the disk, too many open files): that is no server without an account.
+#[test]
+fn the_account_of_a_server_is_not_written_over_when_it_cannot_be_read() {
+    let dir = TempDir::new("azproxy-certshare");
+    let limits = Limits::default();
+    let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
+    put(&a, HOST, &pki::make(&[HOST], pki::LONG, 1));
+    on_authority(&a, &[]);
+    look(&a, HOST);
+    on_authority(&b, &[]);
+    let site = b.site(HOST).unwrap();
+    std::fs::remove_file(site.acme_file()).unwrap();
+    let key = Store::read_text(&b.acme_account_file(&main_account())).unwrap();
+    perm::write_file(&b.acme_thumbprint_file(&main_account()), b"\xff\xfe", 0o600, true).unwrap();
+    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
+    assert_eq!(take(&b, HOST, "main", &given, &limits, NOW).unwrap_err().code, "file-line");
+    assert_eq!(Store::read_text(&b.acme_account_file(&main_account())).unwrap(), key);
+    assert!(!site.bundle_file().exists() && !site.acme_file().exists(), "it asks again");
+}
+
 /// The seal of an answer is made with a public key that everybody can have: only the server that the list names can make one that is taken.
 #[test]
 fn an_answer_that_another_made_is_refused() {
