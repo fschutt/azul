@@ -1717,20 +1717,38 @@ fn x_delta_azdrive_files_30_the_sync_tasks_that_change_files_hold_a_close_back()
 #[test]
 fn x_delta_azdrive_files_32_a_pairing_folder_with_dots_in_its_path_is_refused() {
     use crate::sync_jobs::pair_folder;
-    assert!(pair_folder("").is_err());
+    let home = TempDir::new("pair-folder");
+    let home = home.path();
+    assert!(pair_folder("", Some(home)).is_err());
+    let photos = home.join("AzDrive").join("Photos");
+    assert_eq!(pair_folder(&photos.to_string_lossy(), Some(home)).unwrap(), photos);
+    assert!(pair_folder("AzDrive/Photos", Some(home)).is_err());
+    for bad in ["AzDrive/../../etc", ".."] {
+        assert!(pair_folder(&home.join(bad).to_string_lossy(), Some(home)).is_err(), "{bad:?}");
+    }
+}
+
+/// S0031: a person synced the home folder with the drive of a club, and the `.zshrc` of another member ran with the next terminal. The
+/// home folder, what starts programs in it and a link to it are refused, each with its own words.
+#[test]
+fn the_home_folder_and_what_starts_programs_in_it_are_not_paired() {
+    use crate::sync_jobs::pair_folder;
+    let disk = TempDir::new("pair-home");
+    let home = disk.path().join("me");
+    std::fs::create_dir_all(&home).unwrap();
+    let whole = Err(Text::key("azdrive-sync-pair-home"));
+    assert_eq!(pair_folder(&home.to_string_lossy(), Some(&home)), whole);
+    assert_eq!(pair_folder(&disk.path().to_string_lossy(), Some(&home)), whole);
     #[cfg(unix)]
     {
-        assert_eq!(
-            pair_folder("/home/me/AzDrive/Photos").unwrap(),
-            PathBuf::from("/home/me/AzDrive/Photos")
-        );
-        for bad in [
-            "AzDrive/Photos",
-            "/home/me/AzDrive/../../etc",
-            "/home/me/..",
-        ] {
-            assert!(pair_folder(bad).is_err(), "{bad:?}");
-        }
+        let link = disk.path().join("club");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        assert_eq!(pair_folder(&link.to_string_lossy(), Some(&home)), whole);
+    }
+    for starts in [".ssh", ".config/autostart"] {
+        let refused = pair_folder(&home.join(starts).to_string_lossy(), Some(&home)).unwrap_err();
+        assert_ne!(refused, Text::key("azdrive-sync-pair-whole-path"), "{starts}");
+        assert!(format!("{refused:?}").contains("azdrive-sync-pair-starts"), "{refused:?}");
     }
 }
 
