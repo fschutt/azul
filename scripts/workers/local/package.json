@@ -1,0 +1,6 @@
+{
+  "name": "azlin-workers-local",
+  "description": "wrangler for `scripts/workers/deploy.sh WORKER --local`, which runs a Worker on this computer. A deploy does not use it.",
+  "private": true,
+  "devDependencies": { "wrangler": "4.168.0" }
+}

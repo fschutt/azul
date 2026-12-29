@@ -112,6 +112,11 @@ export function bareEnv(temp, env = process.env) {
   };
 }
 
+/** Installs what the lock file in `folder` says. No script of a package runs, and npm itself sees no token. */
+export function npmCi(folder, temp) {
+  return run("env", ["-i", ...Object.entries(bareEnv(temp)).map(([k, v]) => `${k}=${v}`), "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: folder });
+}
+
 /** Installs Wrangler as the lock file says, once, and gives its path. */
 function wranglerOf(temp) {
   const program = join(LOCAL, "node_modules/wrangler/bin/wrangler.js");
@@ -119,7 +124,7 @@ function wranglerOf(temp) {
   const there = join(LOCAL, "node_modules/wrangler/package.json");
   if (!existsSync(there) || JSON.parse(readFileSync(there, "utf8")).version !== wanted) {
     say(`  Wrangler ${wanted} is installed into scripts/workers/local (about 200 MB)`);
-    const done = run("env", ["-i", ...Object.entries(bareEnv(temp)).map(([k, v]) => `${k}=${v}`), "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: LOCAL });
+    const done = npmCi(LOCAL, temp);
     if (!done.ok) throw new Stop(`npm did not install it:\n${(done.err || done.out).trim().slice(-600)}`);
   }
   return program;

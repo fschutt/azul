@@ -19,6 +19,8 @@ pixel-diff | python3 -I scripts/test_e2e_pixel_diff.py
 offered-apps | python3 scripts/offered.py check
 desktop-packages | python3 scripts/windows_schemas.py fetch "$RUNNER_TEMP/schemas" && python3 scripts/test_desktop_packages.py --schemas "$RUNNER_TEMP/schemas"
 job-graph | python3 scripts/ci/check_job_graph.py check && python3 scripts/test_check_job_graph.py
+worker-deploys | python3 scripts/workers/test/cloudflare_test.py && python3 libs/azci-tools/worker/deploy-test.py && python3 libs/azci-cache/commands-test.py && node --test scripts/workers/test/*.test.mjs
+azproxy-action | node --test libs/azproxy/action/deploy.test.mjs
 git-in-one-place | python3 scripts/ci/git_gate.py
 shell-limits | python3 scripts/ci/shell_gate.py
 https-lines | python3 scripts/ci/https_lines_gate.py
