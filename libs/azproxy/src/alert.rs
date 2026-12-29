@@ -276,7 +276,7 @@ mod here {
                     Ok(_) => Membership::No,
                     Err(_) => Membership::NotKnown,
                 });
-                let me = Me::new(store.link_key()?, Arc::new(azlin_tls::strict_provider()), members).map_err(|why| failed(why.to_string()))?;
+                let me = crate::peers::me_of(store, members)?;
                 Arc::new(Links { root: store.root().to_path_buf(), network: network.to_string(), me, peers: Mutex::default() })
             }
         };
