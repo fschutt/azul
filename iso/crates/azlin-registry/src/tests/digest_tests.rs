@@ -28,9 +28,9 @@ fn hex(bytes: &[u8]) -> String {
 /// The digest of `golden_registry()` as a hex literal: the format is pinned (any change of a field's
 /// encoding, of a section, of the domain or of the golden registry changes it, and fails S9A-08).
 ///
-/// The two values were also computed without this crate: a Python program puts the messages together from
-/// the tables in `canon.rs` and `digest.rs` and hashes them with a BLAKE3 of its own. With the keys of 32
-/// bytes that the rows had before suite 3 the same program gives the two values that stood here before.
+/// The two values are also computed without this crate, by `digest_by_hand.py` beside this file: it puts the
+/// messages together from the tables in `canon.rs` and `digest.rs` and hashes them with a BLAKE3 of its own.
+/// Whoever changes the format changes that program too, and does not copy the values out of the failed test.
 const GOLDEN_REGISTRY_DIGEST: &str =
     "f696449441053f65f03c869732ebcebae9d2ebd0a49a5525ba41cc2facd0944a";
 
