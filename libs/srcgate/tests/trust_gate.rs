@@ -185,12 +185,6 @@ const ALLOWED: &[Allow] = &[
         "Identity::me: the provider goes into `Me::new` alone, for the links between the machines of one network (libs/mesh/src/me.rs above)",
     ),
     Allow::exactly(
-        "libs/azproxy/src/peers/hub.rs",
-        CLIENT,
-        1,
-        "Hub::new: the provider goes into `Me::new` alone, for the links between the servers of one owner (libs/mesh/src/me.rs above)",
-    ),
-    Allow::exactly(
         "libs/tls/src/run_ca.rs",
         CLIENT,
         1,
