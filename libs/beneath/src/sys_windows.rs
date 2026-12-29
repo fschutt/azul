@@ -8,11 +8,27 @@
 //!
 //! - It goes from the handle of the folder to one name ([`One`], [`New`]), never along a path: `NtCreateFile` with `RootDirectory`. Only
 //!   [`open_dir_path`] and [`open_dir_itself`], where a way begins, take a path.
-//! - Windows has many kinds of entries that stand for something else (reparse points): junctions, links, files that OneDrive has not loaded,
-//!   files that Windows has compressed. None of them is a plain file or folder here ([`fstat`]).
+//! - Windows has many kinds of entries that stand for something else (reparse points): junctions, links, files that OneDrive has not loaded.
+//!   None of them is a plain file or folder here ([`fstat`]).
 //! - No handle is inherited: a program that this one starts does not get the open folders of others.
 //!
-//! What is tried, and what is only read in Microsoft's documents, stands at the head of `sys_windows_test.rs`.
+//! Tried on 29 December 2026 on a Windows Server 2025 (build 26100, x86-64, NTFS), by the tests in `sys_windows_test.rs`:
+//!
+//! - Making, opening, listing, renaming and removing files and folders; none of these goes through a junction.
+//! - A folder that is open here and that somebody turns into a junction meanwhile: every step from it ends with the error 1921, and the
+//!   folder at the other end stays as it was.
+//! - A folder that is swapped for a junction again and again while files in it are read and made.
+//! - A rename over a read-only file, over a file that is open elsewhere, over a folder and over a junction.
+//! - A file that Windows has compressed (`compact /exe`, XPRESS4K). Windows shows it as a plain file here too and gives its real text, so it is
+//!   read like any other.
+//! - Handles are not inherited.
+//!
+//! Only from Microsoft's documents, or not known:
+//!
+//! - Symbolic links, files of OneDrive and files that the server role "Data Deduplication" has stored in pieces. They are refused.
+//! - Disks with another file system than NTFS. A rename on FAT is expected to answer `Unsupported`.
+//! - A name that is about to go because another program still has it open (`STATUS_DELETE_PENDING`).
+//! - Windows 10 and 11, older servers, Windows on ARM.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -156,8 +172,8 @@ pub fn clear_nonblock(_file: &File) -> io::Result<()> {
 }
 
 /// What the open file or folder is. Of all reparse points only links and junctions have a name here, [`Kind::Link`]; every other one is
-/// [`Kind::Other`], and `theirs` neither reads it nor goes into it. Example: a file that Windows has compressed. It is opened as itself, past
-/// the part of Windows that unpacks it, so its bytes need not be the ones that another program reads.
+/// [`Kind::Other`], and `theirs` neither reads it nor goes into it. Example: a file that OneDrive has not loaded yet. It is opened as itself,
+/// past the part of Windows that loads it, so its bytes need not be the ones that another program reads.
 pub fn fstat(file: &File) -> io::Result<Stat> {
     let mut stat = win::fstat(file)?;
     if file.metadata()?.file_attributes() & win::ATTR_REPARSE_POINT != 0 {

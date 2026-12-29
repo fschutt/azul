@@ -247,7 +247,8 @@ fn a_folder_that_is_swapped_for_a_junction_leads_nowhere_else() {
             }
             swaps
         });
-        while rounds < 5_000 || (!swapped.load(Ordering::Relaxed) && rounds < 1_000_000) {
+        // most rounds meet the moment when the folder has no name, so they are counted until enough of them did something
+        while rounds < 5_000 || ((read <= 100 || made <= 100 || !swapped.load(Ordering::Relaxed)) && rounds < 1_000_000) {
             rounds += 1;
             let Ok(sub) = own.below(["sub"]) else { continue };
             if let Ok((mut file, _)) = sub.read("a") {
@@ -314,7 +315,7 @@ fn no_program_that_is_started_gets_a_handle() {
     }
 }
 
-/// A file that Windows itself has compressed (`compact /exe`) is refused, or it gives its real text; never other bytes.
+/// A file that Windows itself has compressed (`compact /exe`) gives its real text, or it is refused where Windows shows it as something else.
 #[test]
 fn a_file_that_windows_has_compressed_gives_no_wrong_bytes() {
     let (dir, own) = two("win-packed");
