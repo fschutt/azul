@@ -118,9 +118,9 @@ ref="${GITHUB_REF_NAME:-}"
 # Whoever forks this repository and opens a pull request gets runs here too, with a workflow file of his own and a branch that he may call `master`. What such a
 # run puts into the store is his. So the branch has to be one of this repository, and the run one of rust.yml that a push started.
 found="$(gh api "repos/${repo}/actions/artifacts?name=${NAME}&per_page=20" \
-  --jq "[.artifacts[] | select(.expired == false) | select(.workflow_run.repository_id != null and .workflow_run.head_repository_id == .workflow_run.repository_id) | select(.workflow_run.head_branch == \"master\" or .workflow_run.head_branch == \"${ref}\")][0] | select(. != null) | \"\(.id) \(.workflow_run.id)\"")" \
+  --jq "[.artifacts[] | select(.expired == false) | select(.workflow_run.repository_id != null and .workflow_run.head_repository_id == .workflow_run.repository_id) | select(.workflow_run.head_branch == \"master\" or .workflow_run.head_branch == \"${ref}\")][0] | select(. != null) | \"\(.id) \(.workflow_run.id) \(.digest)\"")" \
   || { echo "the artifact list could not be read: build"; build; }
-read -r id run <<< "$found" || true  # drop: read says 1 for an empty line, and the next line looks at that
+read -r id run digest <<< "$found" || true  # drop: read says 1 for an empty line, and the next line looks at that
 [ -n "$id" ] && [ -n "$run" ] || { echo "no module of these inputs in the store: build"; build; }
 made="$(gh api "repos/${repo}/actions/runs/${run}" --jq '[.path, .event, (.head_repository.id == .repository.id)] | map(tostring) | join(" ")')" \
   || { echo "the run of the module could not be read: build"; build; }
@@ -130,6 +130,7 @@ case "$made" in
 esac
 echo "found artifact $id of run $run"
 gh api "repos/${repo}/actions/artifacts/${id}/zip" > "$tmp/store.zip" || { echo "the download failed: build"; build; }
+[ "$digest" = "sha256:$(sha "$tmp/store.zip" | cut -c1-64)" ] || { echo "the archive is not the one that the run uploaded ($digest): build"; build; }
 mkdir -p "$tmp/unz"
 py -m zipfile -e "$tmp/store.zip" "$tmp/unz" || { echo "the archive could not be read: build"; build; }
 [ "$(cat "$tmp/unz/INPUTS" 2>/dev/null)" = "$H" ] || { echo "the artifact names other inputs: build"; build; }
