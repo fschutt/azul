@@ -36,7 +36,6 @@ use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
 use azinit::s3d::cluster::roster::has_to_agree;
-use azinit::s3d::placed::map_voters;
 use azinit::s3d::raft::Voters;
 use azinit::util::now;
 
@@ -50,9 +49,10 @@ pub mod keys;
 pub mod root;
 
 pub use keys::{
-    key_init, key_init_with, key_rotate, key_rotate_with, key_rows, map_key, map_key_read,
-    own_card, own_card_checked, own_root, own_trust, signing_key, Root,
+    key_doc, key_init, key_init_with, key_rotate, key_rotate_with, key_rows, key_text, map_key,
+    map_key_read, own_card, own_card_checked, own_root, own_trust, signing_key, Root,
 };
+pub use root::RootArgs;
 
 pub const DEFAULT_CLUSTER: &str = "eu1";
 
@@ -715,10 +715,9 @@ pub fn disk_by_serial(draft: &Draft, serial: &str) -> Option<DiskId> {
 /// Whether the servers that stay need `server`, which leaves with `new`, to change the Raft voters: they are no majority of the voters
 /// that `old` names. The servers judge it by the same rule ([`has_to_agree`]) and by the voters that Raft holds.
 fn still_votes(old: &ClusterMap, new: &ClusterMap, server: ServerId) -> bool {
-    let ids = |map: &ClusterMap| -> BTreeSet<u64> {
-        map_voters(map).unwrap_or_default().into_keys().collect()
-    };
-    has_to_agree(u64::from(server), &Voters::Are(vec![ids(old)]), &ids(new))
+    let voted = old.voting().into_iter().map(u64::from).collect();
+    let stay = new.members().map(|s| u64::from(s.id)).collect();
+    has_to_agree(u64::from(server), &Voters::Are(vec![voted]), &stay)
 }
 
 /// What a server that stays is called, where it answers and which key it has, when the draft changes

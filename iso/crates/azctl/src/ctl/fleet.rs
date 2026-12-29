@@ -5933,7 +5933,7 @@ mod move_tests {
         };
         // 4 has no vote: it applies the entries like the others
         let mut a = map("eu1", &[1, 2, 3, 4]);
-        a.eligible = vec![1, 2, 3];
+        a.meta_eligible = vec![1, 2, 3];
         let mut b = map("eu2", &[10, 11, 12, 13]);
         // 13 is removed. The only disk of 12 is out for another one, and it goes on
         b.disks = [(1, 13), (2, 12)]

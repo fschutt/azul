@@ -28,6 +28,30 @@ pub struct RootFile {
     pub pass: Passphrase,
 }
 
+/// The file of the root key as a command names it. The passphrase is never an argument: other programs of this computer can read
+/// those.
+#[derive(clap::Args, Debug)]
+pub struct RootArgs {
+    /// The file with the root key, sealed with a passphrase. Keep it on a stick or in a safe
+    #[arg(long, value_name = "FILE")]
+    root_file: Option<PathBuf>,
+    /// Its passphrase from one line of stdin (default: asked for in the terminal)
+    #[arg(long, requires = "root_file")]
+    passphrase_stdin: bool,
+}
+
+impl RootArgs {
+    #[must_use]
+    pub fn file(self) -> Option<RootFile> {
+        let pass = if self.passphrase_stdin {
+            Passphrase::Stdin
+        } else {
+            Passphrase::Terminal
+        };
+        self.root_file.map(|path| RootFile { path, pass })
+    }
+}
+
 /// A root key at hand, and whether this run made it.
 #[derive(Debug, Clone)]
 pub enum AtHand {

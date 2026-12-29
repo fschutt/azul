@@ -3,6 +3,7 @@
 //! steps with who made them and their undo, and the preview's protection and typed confirm.
 
 use azlin_proto::placement::diff;
+use azlin_proto::placement::fixture;
 use azlin_proto::placement::gate::{GateRefusal, Stopped};
 use azlin_proto::placement::map::{Dc, Disk, Server};
 
@@ -18,7 +19,7 @@ const DISK_GB: u32 = 16_000;
 /// disk counts. Servers are `s1`, `s2`, ... over all datacenters, every disk `In` at its full
 /// share.
 fn map_of(rule: Rule, dcs: &[&[u32]]) -> ClusterMap {
-    let mut m = ClusterMap::first("eu1", rule, T0);
+    let mut m = fixture::first("eu1", rule, T0);
     let mut server_id = 0u32;
     let mut disk_id = 0u32;
     for (i, servers) in dcs.iter().enumerate() {
@@ -35,9 +36,8 @@ fn map_of(rule: Rule, dcs: &[&[u32]]) -> ClusterMap {
                 dc,
                 name: format!("s{server_id}"),
                 sign_pubkey: format!("key{server_id}"),
-                state: Default::default(),
                 cluster_addr: format!("10.0.0.{server_id}:9100"),
-                public_url: String::new(),
+                ..fixture::server(server_id, dc)
             });
             for bay in 0..*disks {
                 disk_id += 1;
@@ -58,7 +58,7 @@ fn map_of(rule: Rule, dcs: &[&[u32]]) -> ClusterMap {
 
 /// A draft of the next epoch on top of `published`.
 fn draft_on(published: &ClusterMap) -> Draft {
-    Draft::on(Some(published), "eu1", T0 + 60)
+    Draft::on(published, T0 + 60)
 }
 
 /// The id of the first disk of server `server` in `m`.
@@ -153,7 +153,7 @@ fn the_survival_bound_is_what_the_real_placement_reaches() {
     for m in &maps {
         let ours = survival(m);
         let real = diff::plan(None, m).expect("the map places").survival;
-        let rule = m.rule.name();
+        let rule = m.rule().name();
         assert_eq!(ours.per_server, real.max_per_server, "{rule}: per server");
         assert_eq!(ours.per_dc, real.max_per_dc, "{rule}: per datacenter");
         assert_eq!(ours.disk, real.survives_disk, "{rule}: a disk");
@@ -204,7 +204,7 @@ fn x_ar2_o3_the_editors_prediction_is_never_more_optimistic_than_the_measurement
                         }
                         let what = format!(
                             "{} over {servers} server(s) in {dcs} datacenter(s), {disks} disk(s) each{}",
-                            m.rule.name(),
+                            m.rule().name(),
                             if shared { ", shares 0 and half" } else { "" }
                         );
                         let ours = survival(&m);
@@ -372,9 +372,8 @@ fn the_picture_marks_new_changed_leaving_and_gone_things() {
             dc: dc2,
             name: "s9".into(),
             sign_pubkey: "key9".into(),
-            state: Default::default(),
             cluster_addr: "10.0.0.9:9100".into(),
-            public_url: String::new(),
+            ..fixture::server(9, dc2)
         },
     )
     .unwrap();
@@ -509,9 +508,8 @@ fn a_new_server_is_one_line_with_its_datacenter_disks_and_size() {
             dc: 1,
             name: "s2".into(),
             sign_pubkey: "key2".into(),
-            state: Default::default(),
             cluster_addr: "10.0.0.2:9100".into(),
-            public_url: String::new(),
+            ..fixture::server(2, 1)
         },
     )
     .unwrap();

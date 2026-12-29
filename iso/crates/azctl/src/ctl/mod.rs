@@ -2848,6 +2848,22 @@ pub enum MapCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// Set the name of the operator in the draft. Whoever reads the map sees it.
+    Operator {
+        name: String,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// Set how many servers vote in the metadata group: 1, 3 or 5. Three vote by themselves as soon as three servers may; five
+    /// only by this command.
+    Voters {
+        count: u8,
+        /// Only these servers may vote, e.g. 1,2,3 (default: every server).
+        #[arg(long, value_delimiter = ',')]
+        among: Vec<u32>,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
     /// Add a datacenter to the draft.
     DcAdd {
         name: String,
@@ -2890,7 +2906,7 @@ pub enum MapCmd {
         #[arg(long)]
         discard: bool,
     },
-    /// The operator's map key: init, show (the anchor for node.toml), rotate.
+    /// The operator's map key and the root key that vouches for it: init, show (the root for node.toml), rotate.
     Key {
         #[command(subcommand)]
         cmd: MapKeyCmd,
@@ -2924,15 +2940,19 @@ pub enum OperatorCardCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum MapKeyCmd {
-    /// A first map key in this keychain and its root row in map_keys.
-    Init,
-    /// The current key's generation and its anchor (`[map] keys` in node.toml).
+    /// The root key of a new cluster in a file of its own, sealed with a passphrase, and the first map key in this keychain.
+    Init {
+        #[command(flatten)]
+        root: map::RootArgs,
+    },
+    /// The current key's generation and the name of the root key (`[map] root` in node.toml).
     Show,
-    /// The next generation, vouched for by the current key; the current map is re-signed with it
-    /// as the next epoch.
+    /// The next map key, for which the root key vouches; the current map is signed again with it as the next epoch.
     Rotate {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
+        #[command(flatten)]
+        root: map::RootArgs,
     },
 }
 
@@ -8269,6 +8289,29 @@ async fn run(
                         |_| format!("draft rule: {name}; `azctl map plan` shows what it moves\n"),
                     )?;
                 }
+                MapCmd::Operator { name, cluster } => {
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    map::set_operator(&mut d.map, &name)?;
+                    map::save_draft(&e, &d)?;
+                    out::emit(
+                        &serde_json::json!({ "operator": d.map.operator, "draft_epoch": d.map.epoch }),
+                        |_| format!("draft operator: {}\n", d.map.operator),
+                    )?;
+                }
+                MapCmd::Voters {
+                    count,
+                    among,
+                    cluster,
+                } => {
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    map::set_voters(&mut d.map, count, &among)?;
+                    map::save_draft(&e, &d)?;
+                    let voting = d.map.voting();
+                    out::emit(
+                        &serde_json::json!({ "voters": voting, "draft_epoch": d.map.epoch }),
+                        |_| format!("draft voters: servers {voting:?}\n"),
+                    )?;
+                }
                 MapCmd::DcAdd {
                     name,
                     metro,
@@ -8347,41 +8390,33 @@ async fn run(
                     )?;
                 }
                 MapCmd::Key { cmd } => match cmd {
-                    MapKeyCmd::Init => {
-                        let (k, made) = map::key_init(&ctl, &e).await?;
+                    MapKeyCmd::Init { root } => {
+                        let file = root.file();
+                        let (k, made) =
+                            map::key_init_with(&ctl, &e, map::Root::of(file.as_ref())).await?;
                         out::emit(
-                            &serde_json::json!({ "gen": k.gen, "anchor": k.anchor(), "made": made }),
+                            &serde_json::json!({ "gen": k.gen, "root": k.root(), "made": made }),
                             |_| {
                                 format!(
-                                    "map key g{} ({})\nnode.toml: [map] keys = [\"{}\"]\n",
+                                    "map key g{} ({})\nnode.toml: [map] root = \"{}\"\n",
                                     k.gen,
                                     if made { "new" } else { "already there" },
-                                    k.anchor()
+                                    k.root()
                                 )
                             },
                         )?;
                     }
                     MapKeyCmd::Show => {
-                        let k = map::own_anchor(&e).ok_or_else(|| {
+                        let k = map::own_card_checked(&e)?.ok_or_else(|| {
                             out::err(
                                 out::NOT_CONFIGURED,
                                 "no map key in this keychain: `azctl map key init`",
                             )
                         })?;
-                        let rows = map::key_rows(&ctl).await?;
-                        out::emit(
-                            &serde_json::json!({ "gen": k.gen, "anchor": k.anchor(), "generations": rows }),
-                            |_| {
-                                format!(
-                                    "map key g{}: {}\n{} generation(s) in map_keys\n",
-                                    k.gen,
-                                    k.anchor(),
-                                    rows.len()
-                                )
-                            },
-                        )?;
+                        let doc = map::key_doc(&k, &map::own_trust(&ctl, &e).await?);
+                        out::emit(&doc, map::key_text)?;
                     }
-                    MapKeyCmd::Rotate { cluster } => {
+                    MapKeyCmd::Rotate { cluster, root } => {
                         live_guard(&cfg, &e, yes).await?;
                         if !config::confirm(
                             "rotate the map key and re-sign the current map with it?",
@@ -8389,13 +8424,20 @@ async fn run(
                         )? {
                             return Ok(1);
                         }
-                        let r = map::rotate_and_resign(&ctl, &e, &cluster).await?;
+                        let file = root.file();
+                        let r = map::rotate_and_resign(
+                            &ctl,
+                            &e,
+                            &cluster,
+                            map::Root::of(file.as_ref()),
+                        )
+                        .await?;
                         if let Some(w) = &r.warning {
                             say!("warning: {w}");
                         }
                         let (k, epoch) = (&r.key, r.epoch);
                         out::emit(
-                            &serde_json::json!({ "gen": k.gen, "anchor": k.anchor(), "resigned_epoch": epoch }),
+                            &serde_json::json!({ "gen": k.gen, "root": k.root(), "resigned_epoch": epoch }),
                             |_| {
                                 format!(
                                     "map key g{} active; epoch {:?} re-signed with it\n",

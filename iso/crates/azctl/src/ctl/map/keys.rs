@@ -5,9 +5,10 @@
 //! checked against it: whoever writes there can add a row, and no row of his counts.
 
 use azlin_proto::args;
-use azlin_proto::placement::names::RootId;
+use azlin_proto::placement::names::{MapKeyId, RootId};
 use azlin_proto::placement::rows;
 use azlin_proto::placement::sign::{key_trust, KeyRow, MapKey, MapKeyCard, MapTrust, RootKey};
+use serde::Serialize;
 
 use azinit::util::now;
 
@@ -30,7 +31,16 @@ pub enum Root<'a> {
     Open(&'a RootKey),
 }
 
-impl Root<'_> {
+impl<'a> Root<'a> {
+    /// The file that the person named, if one was.
+    #[must_use]
+    pub const fn of(file: Option<&'a RootFile>) -> Root<'a> {
+        match file {
+            Some(file) => Root::File(file),
+            None => Root::NotNamed,
+        }
+    }
+
     /// Whether a step for `env` that needs the root key can look for it: a plan says so before anything is confirmed.
     ///
     /// # Errors
@@ -150,6 +160,81 @@ fn key_name(env: &str) -> String {
 /// Where a rotation keeps the map key of generation `gen` beside the current one.
 fn kept_key_name(env: &str, gen: u32) -> String {
     secret_name(env, &format!("map-key-g{gen}"))
+}
+
+/// What `map key show` says: the map key of this computer and the ones that count beside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyDoc {
+    pub gen: u32,
+    /// What the servers get as `[map] root` in node.toml.
+    pub root: RootId,
+    /// The name of the key: what two people compare instead of its 3,500 characters.
+    pub key: MapKeyId,
+    pub generations: Vec<Generation>,
+    /// Rows of the table that count for nobody, and why.
+    pub refused: Vec<String>,
+}
+
+/// A map key that the root key vouches for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Generation {
+    pub gen: u32,
+    pub key: MapKeyId,
+    pub counts: Counts,
+}
+
+/// Whether what a map key signed counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Counts {
+    /// It is the newest.
+    Current,
+    /// There is a newer one, and this one counts up to that second.
+    Until(i64),
+}
+
+#[must_use]
+pub fn key_doc(own: &MapKeyCard, trust: &MapTrust) -> KeyDoc {
+    KeyDoc {
+        gen: own.gen,
+        root: own.root,
+        key: own.key,
+        generations: trust
+            .trusted()
+            .iter()
+            .map(|pin| Generation {
+                gen: pin.gen,
+                key: pin.key.map_key_id(),
+                counts: trust
+                    .retires_at(pin.gen)
+                    .map_or(Counts::Current, Counts::Until),
+            })
+            .collect(),
+        refused: trust
+            .refused()
+            .iter()
+            .map(|r| format!("generation {}: {}", r.gen, r.why))
+            .collect(),
+    }
+}
+
+#[must_use]
+pub fn key_text(doc: &KeyDoc) -> String {
+    let mut text = format!(
+        "map key g{} {}\nnode.toml: [map] root = \"{}\"\n",
+        doc.gen, doc.key, doc.root
+    );
+    for g in &doc.generations {
+        let counts = match g.counts {
+            Counts::Current => "signs now".to_string(),
+            Counts::Until(end) => format!("counts until {}", azlin_proto::time::rfc3339(end)),
+        };
+        text.push_str(&format!("  g{} {}: {counts}\n", g.gen, g.key));
+    }
+    for why in &doc.refused {
+        text.push_str(&format!("  does not count: {why}\n"));
+    }
+    text
 }
 
 /// [`own_card_checked`] for a display: none when there is none and when it does not read.
@@ -397,11 +482,7 @@ async fn next_key(
 }
 
 /// The key of the published generation `gen`, which an earlier run kept in this keychain.
-fn kept_key(
-    env: &str,
-    gen: u32,
-    published: &azlin_proto::placement::names::MapKeyId,
-) -> anyhow::Result<MapKey> {
+fn kept_key(env: &str, gen: u32, published: &MapKeyId) -> anyhow::Result<MapKey> {
     let name = kept_key_name(env, gen);
     let held = match keychain::read(&name) {
         keychain::Read::Found(entry) => MapKey::from_entry(&entry)

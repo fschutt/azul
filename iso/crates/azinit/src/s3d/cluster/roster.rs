@@ -12,7 +12,7 @@ use azlin_proto::placement::ClusterMap;
 
 use super::Net;
 use crate::s3d::control::Control;
-use crate::s3d::placed::{map_removed, map_voters};
+use crate::s3d::placed::map_removed;
 use crate::s3d::raft::Voters;
 
 /// What this node's own row says of its id. The others let it in by that id and by no other.
@@ -69,9 +69,9 @@ fn listed(
     me: i64,
     my_id: &Id,
 ) -> Listed {
+    // also the ones without a vote in this map: a server that voted until now goes on voting for the change itself
     let stay: BTreeSet<u64> = map
-        .and_then(map_voters)
-        .map(|voters| voters.into_keys().collect())
+        .map(|map| map.members().map(|s| u64::from(s.id)).collect())
         .unwrap_or_default();
     let mut listed = Listed {
         servers: Vec::new(),

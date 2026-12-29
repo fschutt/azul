@@ -10,14 +10,15 @@
 //! no production verifier yet, so a reader's check is the row's own `verify`, as the code has it.
 
 use azinit::s3d::map::MapState;
+use azinit::s3d::BuildKind;
 use azlin_proto::alerts::{self, Alert};
 use azlin_proto::keys::Seed;
 use azlin_proto::nodesig;
-use azlin_proto::placement::sign::MapKey;
+use azlin_proto::placement::fixture;
 use azlin_proto::units::UnixSecs;
 use azlin_proto::watcher;
 
-use super::d7::{history_with, T0};
+use super::d7::{history_with, put_map_key, T0};
 use super::*;
 
 /// The bytes a record says, sealed to the block's key as the leader seals them.
@@ -153,22 +154,19 @@ fn d8_a_record_of_a_leader_in_another_block_counts_when_the_signed_cluster_map_l
         let at = azinit::util::now();
         let leader = Seed([55; 32]);
         let leader_id = c.toml.node_id + 40;
-        let key = MapKey::from_seed(0, [9; 32]);
-        let root = key.root_row(T0);
-        c.ctl
-            .client
-            .execute(
-                "insert into map_keys (gen, pubkey, vouched_by, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?)",
-                args![root.gen, root.pubkey.as_str(), root.vouched_by, root.vouch.clone(), root.activated_at, T0],
-            )
-            .await
-            .expect("the map key");
+        let key = fixture::map_key(0);
+        put_map_key(&c.ctl, &key).await;
         let server = u32::try_from(leader_id).expect("an id");
         let epochs = history_with(&key, 1, 0, server, &leader.public_keys().0);
         crate::ctl::map::publish(&c.ctl, &epochs[0])
             .await
             .expect("the map");
-        let state = Arc::new(MapState::load("eu1", vec![key.pin(0)], false, None));
+        let state = Arc::new(MapState::load(
+            "eu1",
+            Some(key.root()),
+            BuildKind::Release,
+            None,
+        ));
         let reader = t.client(Some(t.node_token("n1")));
         assert_eq!(state.poll(&reader, T0 + 10).await.took, Some(1));
         record(&c, &leader, leader_id, "bk1", "4096", at).await;

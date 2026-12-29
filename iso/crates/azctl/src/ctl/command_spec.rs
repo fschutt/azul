@@ -347,6 +347,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("map show"),
     local("map init").on(MAP),
     local("map rule").on(MAP),
+    local("map operator").on(MAP),
+    local("map voters").on(MAP),
     local("map dc-add").on(MAP),
     read("map plan"),
     change("map apply").on(MAP).plan(),
