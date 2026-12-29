@@ -394,7 +394,8 @@ fn a_field_that_gets_the_focus_back_does_not_select_the_old_word_again() {
             old_focus,
             moved_by: FocusMovedBy::PressOrApp,
         });
-        window.regenerate_layout().expect("the frame after it");
+        // Every event pass ends with this: the field that got the focus gets its caret.
+        let _ = window.apply_system_change(&SystemChange::FinalizePendingFocusChanges);
     });
     assert_eq!(by_the_app, [], "a caret, and no selection");
 
